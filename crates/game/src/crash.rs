@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
+use bevy::log::{tracing, tracing_subscriber};
 use bevy::prelude::Resource;
 
 /// The panic's report in a run's folder.
@@ -152,10 +153,15 @@ pub fn install_hook(folder: PathBuf, facts: String) {
             // A panic after the render device was lost is what the lost
             // device left behind, such as a buffer that can no longer be
             // written. The crash says first that the driver stopped.
+            // Otherwise, a panic after the render device reported an error
+            // is often what that error left behind, such as a window surface
+            // that was never configured. The crash then says that error
+            // first, as Bevy logged it.
             let lost = device_lost();
-            let message = match &lost {
-                Some(reason) => format!("{}\nthen: {message}", lost_line(reason)),
-                None => message,
+            let message = match (&lost, render_error()) {
+                (Some(reason), _) => format!("{}\nthen: {message}", lost_line(reason)),
+                (None, Some(error)) => format!("{error}\nthen: {message}"),
+                (None, None) => message,
             };
             let facts = match &lost {
                 Some(_) => with_render_facts(&facts),
@@ -233,6 +239,63 @@ fn lost_line(reason: &str) -> String {
 /// Whether the crash in `folder` was the render device's loss.
 pub fn lost_device_in(folder: &Path) -> bool {
     std::fs::read_to_string(folder.join(CRASH)).is_ok_and(|text| text.contains(LOST_MARK))
+}
+
+/// The log target of Bevy's render error handler. Bevy logs there each
+/// wgpu error that its handler catches, before it decides what to do. Its
+/// handler for a lost device logs there too, until `watch_device` replaces
+/// that handler with kjk's own.
+const RENDER_ERRORS: &str = "bevy_render::error_handler";
+
+/// The first error that the render device reported in this run, as Bevy
+/// logged it (`RenderErrorLayer`).
+static RENDER_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+/// Keeps the first render error that Bevy logs, for the panic's report.
+/// Bevy catches the render device's errors itself. It logs each one and
+/// quits the game at the next frame. A panic in the same frame comes first,
+/// such as wgpu's own panic for a window surface whose configuration
+/// failed. Without this layer, that panic's report would name only the
+/// panic and not the error that caused it.
+pub struct RenderErrorLayer;
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for RenderErrorLayer {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        let metadata = event.metadata();
+        if *metadata.level() != tracing::Level::ERROR || metadata.target() != RENDER_ERRORS {
+            return;
+        }
+        let mut message = String::new();
+        event.record(&mut LogMessage(&mut message));
+        // wgpu's error text has blank lines in it. The bug report's summary
+        // (`kjk report show`) keeps a crash's message only up to its first
+        // blank line, so they are left out here.
+        let message = message
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        RENDER_ERROR
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert(message);
+    }
+}
+
+/// Reads the message of a log event.
+struct LogMessage<'a>(&'a mut String);
+
+impl tracing::field::Visit for LogMessage<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            *self.0 = format!("{value:?}");
+        }
+    }
+}
+
+/// The first render error that Bevy logged in this run, if there was one.
+fn render_error() -> Option<String> {
+    RENDER_ERROR.try_lock().ok().and_then(|error| error.clone())
 }
 
 /// Shows `DRIVER_STOPPED` in a dialog, once, in a player's run.

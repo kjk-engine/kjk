@@ -540,11 +540,12 @@ pub fn create_run_folder() -> std::io::Result<PathBuf> {
     Ok(folder)
 }
 
-/// The run's log file, and with `KJK_PERF=1` a Chrome/Perfetto trace, as
-/// extra layers beside the console output.
+/// The run's log file, the first render error kept for a crash's report
+/// (`crash::RenderErrorLayer`), and with `KJK_PERF=1` a Chrome/Perfetto
+/// trace, as extra layers beside the console output.
 fn run_layers(app: &mut App) -> Option<BoxedLayer> {
     let folder = app.world().resource::<RunFolder>().0.clone();
-    let mut layers: Vec<BoxedLayer> = Vec::new();
+    let mut layers: Vec<BoxedLayer> = vec![Box::new(crate::crash::RenderErrorLayer)];
     match std::fs::File::create(folder.join("kjk.log")) {
         Ok(file) => layers.push(Box::new(
             tracing_subscriber::fmt::layer()
