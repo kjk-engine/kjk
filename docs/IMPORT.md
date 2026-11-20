@@ -109,9 +109,11 @@ Every worktree, the main checkout and later the shipped game use the same
 store: a game is imported once per machine, not once per worktree.
 `kjk store path` prints where it is; `kjk store du` shows its size by
 product and game; `kjk store gc --days N` (30 by default; `--dry-run`
-only counts) removes what no run used for N days (a read marks a file used: its
-modified time). A kind whose format changes names it (`bake/k1/area-v6`),
-and `gc` also removes, whatever their age, the kinds a newer format
+only counts) removes the store's own files, each named by its key, that no run
+used for N days (a read marks a file used: its modified time). Other files
+under the store's folder stay. Those are the installs' fingerprints and the
+folders of any other program that shares the folder. A kind whose format
+changes names it (`bake/k1/area-v6`), and `gc` also removes, whatever their age, the kinds a newer format
 supersedes: `<name>-vN` beside a higher `<name>-vM`, and a plain `<name>`
 (made before kinds named their format) beside any. Only versions lower than
 the highest there go, so an older build's gc never drops a newer one's.

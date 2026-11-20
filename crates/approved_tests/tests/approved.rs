@@ -3718,11 +3718,13 @@ fn ui_loot() {
 /// added and approved 2026-11-14), and a companion already available not
 /// made available again, its creature kept by the party table
 /// (`available_again_refused`: TSLRCM's Iziz arrival and Mandalore, issue
-/// 396; added and approved 2026-11-14). The sim alone, on the
-/// proving ground.
+/// 396; added and approved 2026-11-14), and no more than 255 companions
+/// available or 255 rooms playing a script's clip, the most a snapshot
+/// counts in a byte (`at_most_255_companions_and_rooms`; proposed
+/// 2026-11-20, awaiting approval). The sim alone, on the proving ground.
 #[test]
 fn tsl_party_rules() {
-    probed("tsl", &sim::tsl_probes::probes(), 35);
+    probed("tsl", &sim::tsl_probes::probes(), 36);
 }
 
 /// The routines override mods call that the games' own scripts rarely do
@@ -5036,15 +5038,17 @@ fn save_edits() {
 
 /// The saves' safety net (`saves::safety_probes`): the meta's new fields
 /// and an older meta, a damaged save listed and refused, one without a hash
-/// trusted, autosaves rotating, the backup before a new release, a failed
-/// write leaving nothing, a refusal naming the build that made the save;
+/// trusted, autosaves rotating, a new autosave that cannot be written losing
+/// none of the three before it, the backup before a new release, a failed
+/// write leaving nothing, a refusal naming the build that made the save, an
+/// odd commit naming a backup and a refusal without a panic;
 /// and the release gate's corpus (`saves::corpus_probes`): a slot folder read
 /// back whole and a damaged one refused, the corpus's slots found by release,
 /// a current save passing, one older than a fake `breaking` entry expected
 /// (and failing without the entry or when its story restore lost something), the table printed, a slot written only under a plain name, a panicking save a FAIL row among the others; no install.
 #[test]
 fn save_safety() {
-    probed("save safety", &saves::safety_probes(), 11);
+    probed("save safety", &saves::safety_probes(), 15);
     probed("save corpus", &saves::corpus_probes(), 7);
 }
 
@@ -5361,11 +5365,12 @@ fn hold_and_resume() {
 /// planned level-up picks before the class's; a seat's player made so (its
 /// sheet, full hit points, its career in the snapshot, its persona);
 /// scores starting at the class's recommended ones, as a mod's classes.2da
-/// may set them, are taken (added and approved 2026-11-13, issue 370);
+/// may set them, are taken (added and approved 2026-11-13, issue 370); a
+/// mod's class whose skill points pass 255 a level stops at 255;
 /// `sim::player_probes`, no install.
 #[test]
 fn player_creation() {
-    probed("creation", &sim::player_probes::creation(), 13);
+    probed("creation", &sim::player_probes::creation(), 14);
 }
 
 /// TSL's player's level as the scripts read it (`G_PC_LEVEL`, set by the
@@ -5386,11 +5391,18 @@ fn player_levels_told() {
 /// its first level (both games' `GetClassByPosition`), and what a script
 /// delays after it shows the upgrade bench waits until the bench closes, as
 /// both games pause under it; `sim::player_probes`, no install (approved
-/// 2026-11-12).
+/// 2026-11-12). A script giving a character every class number has the
+/// 256th refused, the most a snapshot counts in a byte (proposed
+/// 2026-11-20, awaiting approval).
 #[test]
 fn multiclass_and_bench_scripts() {
     probed("class at once", &sim::player_probes::class_at_once(), 1);
     probed("bench holds", &sim::player_probes::bench_holds(), 1);
+    probed(
+        "classes at most 255",
+        &sim::player_probes::classes_at_most_255(),
+        1,
+    );
 }
 
 /// The scripts read a player's persona of its own character (`GetGender`,

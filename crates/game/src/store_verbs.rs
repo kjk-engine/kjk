@@ -61,8 +61,8 @@ pub fn du() -> ExitCode {
     }
 }
 
-/// `kjk store gc`: removes the kinds a newer format superseded, and what
-/// no run used for `days` days.
+/// `kjk store gc`: removes the kinds a newer format superseded, and the
+/// store's own files that no run used for `days` days.
 pub fn gc(days: u64, dry_run: bool) -> ExitCode {
     let run = || -> Result<(), String> {
         let store = opened()?;
@@ -196,14 +196,20 @@ pub fn check() -> ExitCode {
                 bakes.len()
             ),
         );
+        // Five files are the store's own: two things, the shared key and
+        // the two bakes left. The two tools are another program's.
         let all = store.gc(Duration::ZERO, false).map_err(|e| e.to_string())?;
         report.check(
             done.unused.files == 0
-                && all.unused.files == 7
-                && store.get("check/things", &key).is_none(),
+                && all.unused.files == 5
+                && store.get("check/things", &key).is_none()
+                && foreign.iter().all(|path| path.exists()),
             format!(
-                "gc keeps what was used within the hour ({} to go), removes all when asked ({} files)",
-                done.unused.files, all.unused.files
+                "gc keeps what was used within the hour ({} to go), removes all of its own when asked ({} files) and none of others' ({} of {} kept)",
+                done.unused.files,
+                all.unused.files,
+                foreign.iter().filter(|path| path.exists()).count(),
+                foreign.len()
             ),
         );
         let machine = Store::root_from(|name| match name {

@@ -37,6 +37,7 @@ pub fn all() -> Vec<Probe> {
             write::forced_backs_up_again(),
         ),
         ("write_received_kept", write::received_kept()),
+        ("write_failed_backup_leaves_none", write::failed_backup()),
         (
             "write_meta_follows_player_k1",
             write::meta_follows_player_k1(),

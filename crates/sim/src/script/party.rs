@@ -259,6 +259,22 @@ impl Tutorials {
 }
 
 impl Party {
+    /// The most companions available at once, 255. A snapshot counts those
+    /// waiting at a base in a byte (`Snapshot::waiting`), as the roster
+    /// notice counts those available.
+    pub const MOST_AVAILABLE: usize = u8::MAX as usize;
+
+    /// Makes `npc` available as `slot`, in place of the slot it has if it
+    /// has one. A new companion past `MOST_AVAILABLE` is refused (a mod's
+    /// script making every number available); whether it was made.
+    pub fn make_available(&mut self, npc: u8, slot: Npc) -> bool {
+        if self.available.len() >= Self::MOST_AVAILABLE && !self.available.contains_key(&npc) {
+            return false;
+        }
+        self.available.insert(npc, slot);
+        true
+    }
+
     /// Whether `npc` is in the party.
     pub fn has(&self, npc: u8) -> bool {
         self.members.contains(&npc)
@@ -545,7 +561,9 @@ impl Party {
                 }),
             };
             let data = input.section()?;
-            party.available.insert(
+            // A table past `MOST_AVAILABLE` (none this build writes) keeps
+            // the first companions read.
+            party.make_available(
                 npc,
                 Npc {
                     template,

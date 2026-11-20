@@ -888,10 +888,13 @@ impl Chargen {
     }
 
     /// Creation's ceiling is not levelling's: a level's point may raise
-    /// any score, however high.
+    /// any score below 255, the most a score holds (one from a save, a mod
+    /// or a script may be that high).
     fn can_raise(&self, ability: usize) -> bool {
         let score = self.choices.abilities[ability];
-        (self.levelling() || score < HIGHEST) && self.raise_cost(score) <= self.choices.points
+        score < u8::MAX
+            && (self.levelling() || score < HIGHEST)
+            && self.raise_cost(score) <= self.choices.points
     }
 
     fn can_lower(&self, ability: usize) -> bool {

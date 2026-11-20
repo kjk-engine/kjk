@@ -45,7 +45,10 @@ impl super::engine::Engine<'_> {
         };
         let sheet = self.out.sheet(who, character.worn);
         let mut career = career(self.view, self.state, who, &sheet, 0);
-        if career.iter().any(|(had, _)| *had == class) {
+        // A class had is not taken up again. Nor is one past 255 (a mod's
+        // script giving every class number): a snapshot counts a
+        // character's classes in a byte.
+        if career.iter().any(|(had, _)| *had == class) || career.len() >= usize::from(u8::MAX) {
             return;
         }
         career.push((class, 0));

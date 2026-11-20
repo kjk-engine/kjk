@@ -710,6 +710,23 @@ pub(super) fn all() -> Vec<Check> {
         &["BTN_STEPNAME1", "DEX_PLUS_BTN"],
     );
     let past_eighteen = words(&past, &eighteen, "DEX_POINTS_BTN");
+    // A score at 255, the most it holds (from a save, a mod or a script), is
+    // raised no further levelling up.
+    let highest = ViewModel {
+        levelup: vm.levelup.clone().map(|up| LevelUpView {
+            abilities: [14, 255, 12, 10, 10, 10],
+            ..up
+        }),
+        ..vm.clone()
+    };
+    let mut top = opened("levelup", &mut assets, &highest);
+    presses(
+        &mut top,
+        &mut assets,
+        &highest,
+        &["BTN_STEPNAME1", "DEX_PLUS_BTN"],
+    );
+    let at_most = words(&top, &highest, "DEX_POINTS_BTN");
     // Recommended works levelling up (issue 369): the point goes to the
     // class's primary ability, Strength here.
     presses(&mut levelup, &mut assets, &vm, &["BTN_RECOMMENDED"]);
@@ -920,6 +937,12 @@ pub(super) fn all() -> Vec<Check> {
             expect(
                 &format!("18 raised to 19 levelling up: {past_eighteen:?}"),
                 past_eighteen == "19",
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("255 raised no further levelling up: {at_most:?}"),
+                at_most == "255",
             )
         })
         .and_then(|()| {

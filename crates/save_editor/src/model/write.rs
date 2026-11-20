@@ -181,7 +181,13 @@ fn back_up(root: &Path, id: &str) -> Result<PathBuf, String> {
         .map(|name| root.join(name))
         .find(|path| !path.exists())
         .ok_or(format!("no free backup name for save {id}"))?;
-    copy(&root.join(id), &free).map_err(|error| format!("backing up save {id}: {error}"))?;
+    // A copy that stops part way (a full disk, a file that cannot be read)
+    // is no backup. The folder it made goes, so none is left looking whole.
+    // It is this call's own: the name was free.
+    if let Err(error) = copy(&root.join(id), &free) {
+        let _ = std::fs::remove_dir_all(&free);
+        return Err(format!("backing up save {id}: {error}"));
+    }
     Ok(free)
 }
 

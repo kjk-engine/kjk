@@ -426,7 +426,10 @@ impl Classes {
         } else {
             points / levels::K1_POINTS_DIVISOR
         };
-        (points.max(levels::LEAST_SKILL_POINTS) * first) as u8
+        // Never below 0: `levels::LEAST_SKILL_POINTS` is at least 0 (its
+        // range in data/rules/progression.toml). A mod's classes.2da may
+        // give more than a byte holds, and those stop at 255.
+        u8::try_from(points.max(levels::LEAST_SKILL_POINTS) * first).unwrap_or(u8::MAX)
     }
 
     /// The most ranks a skill may have at `level`: `levels::RANK_CAP_OVER`

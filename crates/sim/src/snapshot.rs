@@ -739,13 +739,20 @@ impl AreaSound {
         }
     }
 
-    /// Plays `clip` on its room, in place of the one the room played.
+    /// The most rooms that keep a clip scripts played, 255: a snapshot
+    /// counts them in a byte.
+    pub const MOST_ROOMS: usize = u8::MAX as usize;
+
+    /// Plays `clip` on its room, in place of the one the room played. A new
+    /// room past `MOST_ROOMS` is refused (a mod's script naming that many
+    /// rooms in one area), while a room already held still changes clip.
     pub fn play_room(&mut self, clip: RoomAnim) {
         match self
             .rooms
             .binary_search_by_key(&clip.room, |room| room.room)
         {
             Ok(at) => self.rooms[at] = clip,
+            Err(_) if self.rooms.len() >= Self::MOST_ROOMS => {}
             Err(at) => self.rooms.insert(at, clip),
         }
     }

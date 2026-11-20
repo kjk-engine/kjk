@@ -10,10 +10,13 @@ use sim::probe::{Checks, check};
 /// - a save whose world is not what its meta's hash says is listed as
 ///   damaged and does not load; one without a hash is trusted;
 /// - autosaves rotate through their three slots;
+/// - a new autosave that cannot be written loses none of the three before it;
 /// - the backup on a new release: none without saves or for the same
 ///   release, a whole copy for a new one, five kept;
 /// - a write that fails leaves no half-written save;
 /// - a save that does not decode names the build that made it;
+/// - a commit that is not what kjk writes names a backup and a refusal by
+///   its first 8 characters, without a panic;
 /// - a backup that fails part way leaves no backup folder;
 /// - listing again does not hash an unchanged save's world again.
 pub fn probes() -> Checks {
@@ -30,8 +33,10 @@ pub fn probes() -> Checks {
         ("save_damaged_listed", damaged(&at("damaged"))),
         ("save_without_hash_trusted", without_hash(&at("unhashed"))),
         ("autos_rotate", autos(&at("autos"))),
+        ("failed_auto_keeps_autos", failed_auto(&at("failed-auto"))),
         ("failed_write_leaves_nothing", failed_write(&at("failed"))),
         ("refusal_names_build", names_build(&at("refused"))),
+        ("odd_commit_named", odd_commit(&at("odd-commit"))),
         (
             "backup_failed_leaves_nothing",
             failed_backup(&at("failed-backup")),
@@ -139,6 +144,47 @@ fn autos(root: &Path) -> Result<String, String> {
     )
 }
 
+/// A new autosave that cannot be written (a file where it is written
+/// first, `.auto.new`) loses none of the three autosaves before it. The
+/// next one that can be written moves them down a slot as usual, and a
+/// folder left by a write that stopped is replaced, never listed.
+fn failed_auto(root: &Path) -> Result<String, String> {
+    for n in 1..=3 {
+        write_auto(
+            root,
+            format!("world {n}").as_bytes(),
+            &meta(&format!("auto {n}")),
+            None,
+        )?;
+    }
+    let names = || -> Vec<String> {
+        AUTOS
+            .iter()
+            .map(|id| {
+                crate::read_meta(&root.join(id)).map_or_else(|_| "none".into(), |meta| meta.name)
+            })
+            .collect()
+    };
+    let fresh = root.join(format!(".{}.new", AUTOS[0]));
+    std::fs::write(&fresh, b"not a folder").map_err(io)?;
+    let failed = write_auto(root, b"world 4", &meta("auto 4"), None);
+    let kept = names();
+    std::fs::remove_file(&fresh).map_err(io)?;
+    std::fs::create_dir_all(fresh.join("left")).map_err(io)?;
+    let written = write_auto(root, b"world 5", &meta("auto 5"), None);
+    let moved = names();
+    let listed = list(root).saves.len();
+    check(
+        failed.is_err()
+            && kept == ["auto 3", "auto 2", "auto 1"]
+            && written.is_ok()
+            && moved == ["auto 5", "auto 3", "auto 2"]
+            && !fresh.exists()
+            && listed == 3,
+        format!("{failed:?}, kept {kept:?}, then {written:?}: {moved:?}, {listed} listed"),
+    )
+}
+
 fn failed_write(root: &Path) -> Result<String, String> {
     // A file where the saves' folder should be: nothing can be written in it.
     std::fs::create_dir_all(root.parent().unwrap_or(root)).map_err(io)?;
@@ -155,6 +201,41 @@ fn names_build(root: &Path) -> Result<String, String> {
     check(
         refused.contains("made with v0.1.0 (ab12cd34)") && refused.contains(BACKUPS),
         refused,
+    )
+}
+
+/// A `.build` whose commit is not what kjk writes (edited by hand, with a
+/// letter of two bytes across its eighth byte) names the backup by the
+/// commit's first 8 characters. A save whose meta names such a build is
+/// refused naming it the same way. Neither panics.
+fn odd_commit(at: &Path) -> Result<String, String> {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let (root, kept) = (at.join("saves"), at.join("save-backups"));
+    write_encoded(&root, Some(crate::QUICK), b"world", &meta("kept"), None)?;
+    std::fs::write(root.join(STAMP), "v0.1.0 abcdefg\u{e9}12").map_err(io)?;
+    let made = catch_unwind(AssertUnwindSafe(|| {
+        backup_on_new_version(&root, &kept, "v0.2.0", "ab12cd34ef")
+    }))
+    .map_err(|_| "the backup panicked".to_string())??;
+    let named = made
+        .as_ref()
+        .and_then(|made| made.file_name())
+        .is_some_and(|name| {
+            name.to_string_lossy()
+                .starts_with("update-v0.1.0-abcdefg\u{e9}-")
+        });
+    let odd = Meta {
+        build: Some("abcdefg\u{e9}12".into()),
+        version: Some("v0.1.0".into()),
+        ..meta("odd")
+    };
+    let id = write_encoded(&root, None, b"KJKV not a world", &odd, None)?;
+    let refused = catch_unwind(AssertUnwindSafe(|| read(&root, &id).err()))
+        .map_err(|_| "the refusal panicked".to_string())?
+        .unwrap_or_else(String::new);
+    check(
+        named && refused.contains("made with v0.1.0 (abcdefg\u{e9})"),
+        format!("{made:?}, {refused}"),
     )
 }
 

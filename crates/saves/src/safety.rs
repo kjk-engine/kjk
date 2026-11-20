@@ -34,6 +34,11 @@ pub(crate) const STAMP: &str = ".build";
 
 /// `world` written as the newest autosave, the earlier two moved down a
 /// slot (the oldest gone), with its `story` if it has one; its id.
+///
+/// The new autosave is written whole first, beside the slots (`.auto.new`,
+/// which is not an id and so never listed). Only then do the slots move
+/// down, the new one last, so a write that fails (a full disk) loses none
+/// of the three autosaves before it.
 pub fn write_auto(
     root: &Path,
     world: &[u8],
@@ -41,17 +46,22 @@ pub fn write_auto(
     story: Option<&crate::Story>,
 ) -> Result<String, String> {
     std::fs::create_dir_all(root).map_err(crate::failed(root))?;
-    for pair in (0..AUTOS.len() - 1).rev() {
-        let (from, to) = (root.join(AUTOS[pair]), root.join(AUTOS[pair + 1]));
+    crate::restore(root);
+    let fresh = crate::write_fresh(root, AUTOS[0], world, meta, story, None)?;
+    let slots: Vec<PathBuf> = std::iter::once(fresh)
+        .chain(AUTOS.map(|id| root.join(id)))
+        .collect();
+    for pair in (0..slots.len() - 1).rev() {
+        let (from, to) = (&slots[pair], &slots[pair + 1]);
         if !from.exists() {
             continue;
         }
         if to.exists() {
-            std::fs::remove_dir_all(&to).map_err(crate::failed(&to))?;
+            std::fs::remove_dir_all(to).map_err(crate::failed(to))?;
         }
-        std::fs::rename(&from, &to).map_err(crate::failed(&from))?;
+        std::fs::rename(from, to).map_err(crate::failed(from))?;
     }
-    crate::write_encoded(root, Some(AUTOS[0]), world, meta, story)
+    Ok(AUTOS[0].to_string())
 }
 
 /// Before `version` (`build`) first touches the saves in `root`: when the
@@ -84,7 +94,7 @@ pub fn backup_on_new_version(
         let (year, month, day) = crate::civil_from_days(days as i64);
         let name = format!(
             "{UPDATE}{old}-{}-{year:04}{month:02}{day:02}",
-            &commit[..8.min(commit.len())]
+            crate::short_commit(commit)
         );
         let mut to = backups.join(&name);
         for n in 2.. {

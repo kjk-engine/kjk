@@ -92,6 +92,31 @@ pub fn failed_check() -> Result<String, String> {
     }
 }
 
+/// A backup that fails part way (a link to nothing in the save's folder:
+/// it cannot be copied) writes nothing and leaves no backup folder.
+#[cfg(not(unix))]
+pub fn failed_backup() -> Result<String, String> {
+    Ok("not on this OS (needs a symlink)".into())
+}
+
+/// The check itself: it needs a symlink to fail on.
+#[cfg(unix)]
+pub fn failed_backup() -> Result<String, String> {
+    let (root, id, mut session) = edited("write-failed-backup")?;
+    std::os::unix::fs::symlink(root.join("nowhere"), root.join(&id).join("broken"))
+        .map_err(|why| why.to_string())?;
+    let result = write::save(&mut session, &root, None, false);
+    let left = (credits(&root, &id)?, backups(&root));
+    let _ = std::fs::remove_dir_all(&root);
+    match result {
+        Err(why) if left.0 != 777 && left.1.is_empty() => Ok(format!("refused: {why}")),
+        other => Err(format!(
+            "{:?}; left {left:?}",
+            other.map(|saved| saved.backup)
+        )),
+    }
+}
+
 /// kjk saved over the save after it was opened: refused, nothing written;
 /// forced, written.
 pub fn saved_over() -> Result<String, String> {

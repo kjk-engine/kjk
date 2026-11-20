@@ -6851,17 +6851,16 @@ impl Engine<'_> {
                 // made anew lost the creature in the party: the leader key
                 // and the level-up no longer found it, and the party
                 // selection screen made a second one (#396).
+                // One past `Party::MOST_AVAILABLE` is refused the same way.
                 let npc = npc.filter(|npc| !party.available.contains_key(npc));
-                let added = npc.zip(template).map(|(npc, template)| {
-                    party.available.insert(
-                        npc,
-                        party::Npc {
-                            template,
-                            object: None,
-                            kept: None,
-                            template_data,
-                        },
-                    );
+                let added = npc.zip(template).and_then(|(npc, template)| {
+                    let slot = party::Npc {
+                        template,
+                        object: None,
+                        kept: None,
+                        template_data,
+                    };
+                    party.make_available(npc, slot).then_some(())
                 });
                 use super::influence::{KREIA, NPC_TAGS};
                 match npc.zip(object).filter(|_| added.is_some()) {

@@ -123,6 +123,14 @@ pub fn checkpoint_id(game: &str, number: usize) -> String {
     format!("{}-{number:02}", game.to_ascii_lowercase())
 }
 
+/// The first 8 characters of a build's commit, as a backup's name and a
+/// refusal show it. It counts characters, not bytes, because the commit is
+/// read from a file (`.build`, a save's meta) that may not be as kjk wrote
+/// it, and cutting a letter of several bytes in half would panic.
+fn short_commit(commit: &str) -> String {
+    commit.chars().take(8).collect()
+}
+
 fn checked(root: &Path, id: &str) -> Result<PathBuf, String> {
     if valid_id(id) {
         Ok(root.join(id))
@@ -188,7 +196,7 @@ pub fn read(root: &Path, id: &str) -> Result<(sim::Save, Meta), String> {
     let save = sim::Save::decode(&bytes).map_err(|error| {
         let made = match (&meta.version, &meta.build) {
             (Some(version), Some(build)) => {
-                format!("; it was made with {version} ({})", &build[..8.min(build.len())])
+                format!("; it was made with {version} ({})", short_commit(build))
             }
             _ => String::new(),
         };
@@ -445,21 +453,13 @@ fn write_files(
 ) -> Result<(), String> {
     let folder = checked(root, id)?;
     restore(root);
-    let (fresh, aside) = (beside(root, id, FRESH), beside(root, id, ASIDE));
-    // Left by a write that stopped (an aside, once its save is in place).
+    let aside = beside(root, id, ASIDE);
+    // Left by a write that stopped, once its save is in place.
     let remove = |path: &Path| std::fs::remove_dir_all(path).map_err(failed(path));
-    if fresh.exists() {
-        remove(&fresh)?;
-    }
     if aside.exists() && folder.exists() {
         remove(&aside)?;
     }
-    std::fs::create_dir_all(&fresh).map_err(failed(&fresh))?;
-    if let Err(error) = fill(&fresh, world, meta, story, received) {
-        // A full disk: nothing half-written is left.
-        let _ = remove(&fresh);
-        return Err(error);
-    }
+    let fresh = write_fresh(root, id, world, meta, story, received)?;
     let replacing = folder.exists();
     if replacing {
         std::fs::rename(&folder, &aside).map_err(failed(&folder))?;
@@ -475,6 +475,31 @@ fn write_files(
         let _ = remove(&aside);
     }
     Ok(())
+}
+
+/// `world`, `meta` and `story` written whole into the folder that `id` is
+/// written in before it is renamed into place (`.<id>.new`); that folder.
+/// One left by a write that stopped is removed first, and a write that
+/// fails (a full disk) leaves nothing half-written.
+fn write_fresh(
+    root: &Path,
+    id: &str,
+    world: &[u8],
+    meta: &Meta,
+    story: Option<&Story>,
+    received: Option<&copies::Received>,
+) -> Result<PathBuf, String> {
+    let fresh = beside(root, id, FRESH);
+    let remove = |path: &Path| std::fs::remove_dir_all(path).map_err(failed(path));
+    if fresh.exists() {
+        remove(&fresh)?;
+    }
+    std::fs::create_dir_all(&fresh).map_err(failed(&fresh))?;
+    if let Err(error) = fill(&fresh, world, meta, story, received) {
+        let _ = remove(&fresh);
+        return Err(error);
+    }
+    Ok(fresh)
 }
 
 /// `world`, `meta` and `story` written as the files of `folder`, which

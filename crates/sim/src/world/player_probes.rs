@@ -233,6 +233,16 @@ pub fn creation() -> Checks {
             format!("{made_modded:?}"),
         ),
     ));
+    // A mod's classes.2da may give 200 skill points a level. The first
+    // level's (200 + 1) / 2 x 4 = 400 points stop at 255, the most a level
+    // holds, rather than wrapping to 144; the ranks bought spend 8 of them.
+    let mut generous = classes.clone();
+    generous.classes[0].skill_points = 200;
+    let unspent = creation::sheet(&generous, &made(vec![PICKED]), 2).map(|(.., unspent)| unspent);
+    checks.push((
+        "a mod's skill points past 255 a level stop at 255",
+        check(unspent == Ok(255 - 8), format!("{unspent:?} unspent")),
+    ));
 
     checks.push((
         "TSL's creation grants the class's player feats besides",
@@ -593,6 +603,46 @@ pub fn class_at_once() -> Checks {
         check(
             made.is_ok() && class == Some(1),
             format!("{made:?}: GetClassByPosition(2) {class:?}"),
+        ),
+    )]
+}
+
+/// A mod's script that gives the player every class number, 0 to 255, with
+/// `AddMultiClass`. A snapshot counts a character's classes in a byte, so
+/// the 256th class is refused, and the snapshot is written without a panic.
+pub fn classes_at_most_255() -> Checks {
+    use fmt_odyssey::ncs::{Const, Op};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let mut asm = script_ncs::probes::Asm::default();
+    for class in 0..=i32::from(u8::MAX) {
+        asm.op(Op::Action {
+            routine: 0,
+            args: 0,
+        })
+        .op(Op::Const(Const::Int(class)))
+        .op(Op::Action {
+            routine: 4,
+            args: 2,
+        });
+    }
+    asm.op(Op::Retn);
+    let mut world = world(
+        vec![("probe_classes", asm.build())],
+        BENCH_CATALOG,
+        Catalog::default(),
+    );
+    let made = world.create(&made(vec![PICKED]));
+    let mut state = world.script_state().clone();
+    state.pending.push(Pending::new("probe_classes", MODULE));
+    world.set_script_state(state);
+    let after = step(&mut world, None);
+    let most = after.progress.careers.values().map(Vec::len).max();
+    let written = catch_unwind(AssertUnwindSafe(|| after.encode())).is_ok();
+    vec![(
+        "a script's classes past 255 are refused",
+        check(
+            made.is_ok() && most == Some(255) && written,
+            format!("{made:?}: {most:?} classes at most, written {written}"),
         ),
     )]
 }

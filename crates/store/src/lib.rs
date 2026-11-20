@@ -209,10 +209,11 @@ impl Store {
                 .ok()
                 .and_then(|relative| relative.parent())
                 .map(|parent| {
-                    // A content-addressed file sits in `<kind>/<xx>/<key>`.
-                    let keyed = path.file_name().is_some_and(|n| n.len() == 64)
-                        && parent.file_name().is_some_and(|n| n.len() == 2);
-                    let kind = if keyed { parent.parent() } else { Some(parent) };
+                    let kind = if keyed(&path) {
+                        parent.parent()
+                    } else {
+                        Some(parent)
+                    };
                     kind.map_or_else(String::new, |kind| kind.display().to_string())
                 })
                 .unwrap_or_else(String::new);
@@ -222,8 +223,10 @@ impl Store {
     }
 
     /// Removes every kind a newer format supersedes (`superseded`), then
-    /// every file not used for `unused` (by its modified time), or only
-    /// counts them with `dry_run`; what it removed (or would).
+    /// every file of the store's own (`keyed`) not used for `unused` (by its
+    /// modified time), or only counts them with `dry_run`; what it removed
+    /// (or would). Other files under the root stay: the installs'
+    /// fingerprints (`named`), and another program's in a root it shares.
     pub fn gc(&self, unused: Duration, dry_run: bool) -> io::Result<Collected> {
         let mut collected = Collected {
             folders: self.superseded()?,
@@ -247,6 +250,7 @@ impl Store {
                 .folders
                 .iter()
                 .any(|folder| path.starts_with(folder))
+                || !keyed(&path)
                 || now.duration_since(used).unwrap_or(Duration::ZERO) < unused
             {
                 continue;
@@ -365,6 +369,26 @@ fn is_kind(folder: &Path) -> io::Result<bool> {
         any = true;
     }
     Ok(any)
+}
+
+/// Whether `path` is a file the store made (`put`): one named by its key,
+/// 64 hex digits, in the folder named by the key's first two
+/// (`<kind>/<xx>/<key>`).
+fn keyed(path: &Path) -> bool {
+    let key = path.file_name().and_then(|name| name.to_str());
+    let folder = path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str());
+    match (key, folder) {
+        (Some(key), Some(folder)) => {
+            key.len() == 64
+                && key.bytes().all(|b| b.is_ascii_hexdigit())
+                && folder.len() == 2
+                && key.starts_with(folder)
+        }
+        _ => false,
+    }
 }
 
 /// A kind folder's name and format version: `area-v3` is `("area", 3)`.

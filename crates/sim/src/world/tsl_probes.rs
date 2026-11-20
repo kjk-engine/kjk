@@ -450,6 +450,7 @@ fn library() -> crate::script::Library {
             ("probe_selectability", selectability()),
             ("probe_atton_twin", atton_twin()),
             ("probe_atton_again", atton_again()),
+            ("probe_every_number", every_number()),
         ],
     )
     .with_creatures(
@@ -793,6 +794,7 @@ pub fn probes() -> Checks {
     checks.push(("party_screen_cancelled", party_screen_cancelled()));
     checks.push(("party_changed_in_play", party_changed_in_play()));
     checks.push(("available_again_refused", available_again_refused()));
+    checks.push(("at_most_255_companions_and_rooms", at_most_255()));
     checks.push(("area_iteration_skips_the_dead", area_skips_the_dead()));
     checks.push(("locals_of_nothing", locals_of_nothing()));
     for (name, game, wanted) in [
@@ -1553,6 +1555,76 @@ fn available_again_refused() -> Result<String, String> {
             "made available again and joined {told:?}; the table's Atton {kept:?} \
              (the first {first:?}); leading through him {led:?}; creatures before the \
              party screen {before}, after {after}"
+        ),
+    )
+}
+
+/// `probe_every_number`: every companion number, 0 to 255, made available
+/// by template, as a mod's script could.
+fn every_number() -> Ncs {
+    let mut asm = Asm::default();
+    for npc in 0..=i32::from(u8::MAX) {
+        asm.op(text(COMPANION))
+            .op(int(npc))
+            .op(call(5, 2))
+            .op(Op::MovSp(-4));
+    }
+    asm.op(Op::Retn);
+    asm.build()
+}
+
+/// A snapshot counts the companions waiting at a base, and the room clips
+/// scripts played, in a byte each. A mod's script that makes all 256
+/// companion numbers available has the 256th refused, and a save's party
+/// table holding all 256 is read with 255. A 256th room's clip is refused
+/// the same way, while a room already playing one still changes it, and the
+/// snapshot then writes and reads back without a panic.
+fn at_most_255() -> Result<String, String> {
+    use crate::script::party::{Npc, Party};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let (mut world, _) = world_of("tsl")?;
+    step(&mut world);
+    run(&mut world, "probe_every_number");
+    step(&mut world);
+    let made = world.script_state().party.available.len();
+    let mut all = Party::default();
+    for npc in 0..=u8::MAX {
+        let slot = Npc {
+            template: COMPANION.into(),
+            object: None,
+            kept: None,
+            template_data: None,
+        };
+        all.available.insert(npc, slot);
+    }
+    let mut out = crate::wire::Writer::default();
+    all.encode(&mut out);
+    let read = Party::decode(&mut crate::wire::Reader::new("probe", &out.0))
+        .map(|party| party.available.len());
+    let mut snapshot = step(&mut world);
+    let clip = |room, anim| crate::snapshot::RoomAnim {
+        room,
+        anim,
+        since_ms: 0,
+    };
+    for room in 0..=u32::from(u8::MAX) {
+        snapshot.area_sound.play_room(clip(room, 1));
+    }
+    snapshot.area_sound.play_room(clip(7, 2));
+    let rooms = snapshot.area_sound.rooms.len();
+    let changed = snapshot.area_sound.room(7).map(|clip| clip.anim);
+    let written = catch_unwind(AssertUnwindSafe(|| snapshot.encode()))
+        .map_err(|_| "the snapshot panicked".to_string())
+        .map(|bytes| Snapshot::decode(&bytes).map(|read| read.area_sound.rooms.len()));
+    check(
+        made == 255
+            && read == Ok(255)
+            && rooms == 255
+            && changed == Some(2)
+            && matches!(written, Ok(Ok(255))),
+        format!(
+            "{made} companions made available, {read:?} read from a save; {rooms} rooms, \
+             room 7 playing {changed:?}, written and read {written:?}"
         ),
     )
 }
