@@ -61,6 +61,9 @@ pub fn write_auto(
         }
         std::fs::rename(from, to).map_err(crate::failed(from))?;
     }
+    // The slots' renames reach the disk, so a power cut after this point
+    // keeps the new autosave.
+    store::sync_folder(root);
     Ok(AUTOS[0].to_string())
 }
 
@@ -112,6 +115,14 @@ pub fn backup_on_new_version(
             return Err(error);
         }
         std::fs::rename(&partial, &to).map_err(at(&to))?;
+        // The backup's name reaches the disk before older backups are
+        // pruned, and before the stamp says that this release has one. The
+        // first backup also made the backups folder, so the name of that
+        // folder is synced in the folder above it.
+        store::sync_folder(backups);
+        if let Some(above) = backups.parent() {
+            store::sync_folder(above);
+        }
         prune(backups);
         Some(to)
     };
@@ -120,7 +131,9 @@ pub fn backup_on_new_version(
     Ok(made)
 }
 
-/// `from` copied into `to`, folders and all.
+/// `from` copied into `to`, folders and all. Every file and folder copied
+/// is synced to the disk, so the backup is whole on the disk before it is
+/// renamed into place and the stamp is written.
 fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
     let at = crate::failed;
     std::fs::create_dir_all(to).map_err(at(to))?;
@@ -129,10 +142,24 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
         if source.is_dir() {
             copy_tree(&source, &target)?;
         } else {
-            std::fs::copy(&source, &target).map_err(at(&source))?;
+            copy_file(&source, &target)?;
         }
     }
+    store::sync_folder(to);
     Ok(())
+}
+
+/// The file `from` copied to `to` and synced to the disk. The handle that
+/// wrote the copy syncs it, because Windows refuses to flush a file opened
+/// read-only.
+fn copy_file(from: &Path, to: &Path) -> Result<(), String> {
+    let mut source = std::fs::File::open(from).map_err(crate::failed(from))?;
+    std::fs::File::create(to)
+        .and_then(|mut copy| {
+            std::io::copy(&mut source, &mut copy)?;
+            copy.sync_all()
+        })
+        .map_err(crate::failed(to))
 }
 
 /// The newest `KEPT_BACKUPS` of the release backups in `backups` kept, by

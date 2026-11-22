@@ -12,7 +12,9 @@
 //!   key made would be.
 //! - **How:** a file is written to a temporary name beside it and renamed
 //!   into place, so a reader never sees half of one and two processes
-//!   making the same key both end with the same file.
+//!   making the same key both end with the same file. The file is synced
+//!   to the disk before the rename, and its folder after it, so a power
+//!   cut leaves the old file or the whole new one, never an empty one.
 //! - **Use:** reading a file marks it used (its modified time), so
 //!   `gc` can remove what nothing used for a while.
 //! - **Formats:** a kind whose maker's format changes names it
@@ -433,12 +435,19 @@ fn is_temporary(path: &Path) -> bool {
 }
 
 /// Writes `bytes` to `path` through a temporary file beside it renamed into
-/// place: readers see the old file or the whole new one.
+/// place. Readers see the old file or the whole new one. The temporary
+/// file is synced to the disk before the rename, and the folder after it
+/// (`sync_folder`), so the same holds after a power cut once this returns.
+/// A write that fails (a full disk) removes its temporary file.
 pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
+    // A bare file name has the empty path as its parent, which names the
+    // working folder but cannot be opened.
+    let folder = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    fs::create_dir_all(folder)?;
     let name = path
         .file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
@@ -447,10 +456,37 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    fs::write(&temporary, bytes)?;
-    fs::rename(&temporary, path).inspect_err(|_| {
+    // The handle that wrote the file syncs it, because Windows refuses to
+    // flush a file opened read-only.
+    let written = fs::File::create(&temporary)
+        .and_then(|mut file| {
+            io::Write::write_all(&mut file, bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&temporary, path));
+    if let Err(error) = written {
         let _ = fs::remove_file(&temporary);
-    })
+        return Err(error);
+    }
+    sync_folder(folder);
+    Ok(())
+}
+
+/// Syncs `folder` itself to the disk, which keeps the names made, renamed
+/// or removed in it through a power cut. A file synced on its own keeps
+/// its bytes, but a rename that put it in its place can still be lost.
+///
+/// This works on Unix only. Windows opens a folder as a file only with
+/// `FILE_FLAG_BACKUP_SEMANTICS`, and NTFS journals renames in order. A
+/// folder that cannot be synced is left as it is. A power cut can then
+/// undo its newest renames, so a reader finds the file that was there
+/// before, but it never leaves a file half written.
+pub fn sync_folder(folder: &Path) {
+    if cfg!(unix) {
+        // ponytail: a refused sync is ignored (some network file systems
+        // refuse one); return the error once a caller has a use for it.
+        let _ = fs::File::open(folder).and_then(|folder| folder.sync_all());
+    }
 }
 
 /// Moves a file that cannot be read out of the way, so that a start can go

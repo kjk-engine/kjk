@@ -470,6 +470,9 @@ fn write_files(
         }
         return Err(failed(&folder)(error));
     }
+    // The renames reach the disk before the save they replace is removed,
+    // so a power cut after this point keeps the new save.
+    store::sync_folder(root);
     // Saved: an aside not removed now is at the next write of `id`.
     if replacing {
         let _ = remove(&aside);
@@ -545,6 +548,9 @@ fn fill(
             })
             .map_err(failed(&path))?;
     }
+    // The files' names in the folder reach the disk too, before the folder
+    // is renamed into place.
+    store::sync_folder(folder);
     Ok(())
 }
 
