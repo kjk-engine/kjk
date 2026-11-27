@@ -80,6 +80,7 @@ const GROUPS: &[Group] = &[
     ("startup files", saves::startup_probes),
     ("checkpoint saves", saves::checkpoint_probes),
     ("settings file", kjk_game::settings::file_probes),
+    ("setup picks", kjk_game::setup::probes),
     ("seat tokens", kjk_game::seat_tokens::probes),
     ("flight", sim::flight::probes),
     ("crash", kjk_game::crash::probes),

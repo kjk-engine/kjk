@@ -293,10 +293,13 @@ found, with:
 - **Type path**: the folder typed or pasted (Bevy's `EditableText`, with
   the system clipboard), Enter to take it, Escape to leave it.
 
-A chosen folder goes in the settings as `install.k1`, `install.ja`,
-`install.tsl`; `discover` reads them after the environment's variables
-(`KJK_KOTOR1`, …) and before `.env`. A folder that is not that game is a
-refusal, shown with its reason, never replaced by another install.
+A chosen folder is checked before it is kept. One that is that game goes in
+the settings as `install.k1`, `install.ja`, `install.tsl`; `discover` reads
+them after the environment's variables (`KJK_KOTOR1`, …) and before `.env`.
+One that is not is shown with its reason and never saved, so the install in
+use before (chosen, or found in Steam or GOG) stays. A saved folder or a
+variable that stops naming that game is a refusal, shown with its reason,
+never replaced by another install.
 
 When all three are found, **Import and play** runs on a thread: Jedi
 Academy's and KOTOR II's files opened (a broken install is told here, not

@@ -253,6 +253,11 @@ approval;
 `prepass_readers_declared` proposed 2026-11-18, awaiting approval;
 `collision_probes` changed 2026-11-18, awaiting approval (its module
 probes go from 4 to 5);
+the probe group "setup picks" (`kjk_game::setup::probes`) proposed
+2026-11-27, awaiting approval: a folder picked in the setup that is not the
+game is shown and not saved, and the install in use before stays, and a
+pick is checked as it is saved (trimmed, as the next start reads it); its
+5 checks are not an approved test, and they run only through `kjk sim probes`;
 `cargo xtask publish-check` refuses tests anywhere else. All 164
 are in `tests/approved.rs`. They call library code and open no window.
 A test may also read the repository's own source files to check a rule

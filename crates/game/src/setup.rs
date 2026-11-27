@@ -4,9 +4,11 @@
 //! KOTOR's shared data imported into the store (`import_verbs::prepare`).
 //! It draws with Bevy's UI and its own font: no game's may be found yet.
 //!
-//! A folder is chosen with the platform's dialog, or typed or pasted; the
-//! choice goes in the settings (`install.k1`, …), which `discover` reads
-//! after the environment's variables. Mouse, keys and gamepads all drive it.
+//! A folder is chosen with the platform's dialog, or typed or pasted; a
+//! choice that is the game's goes in the settings (`install.k1`, …), which
+//! `discover` reads after the environment's variables, and one that is not
+//! is shown and never saved (`Setup::choose_in`). Mouse, keys and gamepads
+//! all drive it.
 //! When it is done (`setup.done`), the program starts again on its main
 //! menu (`restart`).
 
@@ -21,7 +23,7 @@ use bevy::input::gamepad::GamepadButton;
 use bevy::input_focus::AutoFocus;
 use bevy::prelude::*;
 use bevy::text::{EditableText, TextCursorStyle};
-use vfs::{Discovery, Game, Source};
+use vfs::{Discovery, Game, Refusal, Source};
 
 use crate::settings::{Settings, install_key};
 
@@ -156,6 +158,9 @@ enum Step {
 #[derive(Resource)]
 struct Setup {
     discovery: Discovery,
+    /// The last folder picked for each game that is not an install of it:
+    /// shown, never saved (`choose_in`).
+    refused: Vec<Refusal>,
     phase: Phase,
     /// The game whose folder is being typed.
     editing: Option<Game>,
@@ -174,6 +179,7 @@ impl Setup {
     fn new(discovery: Discovery) -> Setup {
         Setup {
             discovery,
+            refused: Vec::new(),
             phase: Phase::Choosing,
             editing: None,
             lines: Vec::new(),
@@ -211,15 +217,51 @@ impl Setup {
         }
     }
 
-    /// `path` taken as the player's folder for `game`, and the games found
-    /// again.
+    /// `path` taken as the player's folder for `game` (`choose_in`), in the
+    /// settings file and with the games found as a start finds them.
     fn choose(&mut self, game: Game, path: &Path) {
-        let mut settings = Settings::load();
+        self.choose_in(game, path, &mut Settings::load(), crate::discover);
+    }
+
+    /// `path` saved in `settings` as the player's folder for `game`, and the
+    /// games found again (`discover`), when it is an install of the game. A
+    /// folder that is not is shown with its reason and never saved, so the
+    /// install in use before (chosen, or found in Steam or GOG) stays. A
+    /// saved folder that stops being an install is still refused, never
+    /// replaced (`vfs::discover`).
+    fn choose_in(
+        &mut self,
+        game: Game,
+        path: &Path,
+        settings: &mut Settings,
+        discover: impl FnOnce() -> Discovery,
+    ) {
+        self.dirty = true;
+        self.refused.retain(|refused| refused.game != game);
+        // The folder is checked as it is saved and read back (`discover`
+        // trims it, and a name that is not UTF-8 is saved lossily), so a
+        // pick that passes here is the folder found next start.
+        let saved = path.to_string_lossy();
+        let path = Path::new(saved.trim());
+        if let Err(reason) = vfs::install_at(game, path) {
+            warn!(target: "setup", game = game.key(), path = %path.display(), "not saved: {reason}");
+            self.refused.push(Refusal {
+                game,
+                path: path.to_path_buf(),
+                source: Source::Env(game.env_var()),
+                reason,
+            });
+            return;
+        }
         settings.apply(&install_key(game), &path.to_string_lossy());
-        self.discovery = crate::discover();
+        self.discovery = discover();
         info!(target: "setup", game = game.key(), path = %path.display(), found = self.discovery.get(game).is_some(), "chosen");
         log_refusal(&self.discovery, game);
-        self.dirty = true;
+    }
+
+    /// The last folder picked for `game` that is not an install of it.
+    fn refused(&self, game: Game) -> Option<&Refusal> {
+        self.refused.iter().find(|refused| refused.game == game)
     }
 
     fn chosen(game: Game) -> Option<String> {
@@ -420,11 +462,28 @@ fn game_row(page: &mut ChildSpawnerCommands, setup: &Setup, game: Game, name: &s
             }
         });
         card.spawn(text(status, 15.0, colour));
+        if let Some(refused) = setup.refused(game) {
+            card.spawn(text(
+                format!(
+                    "{} was not taken: {}",
+                    refused.path.display(),
+                    refused.reason
+                ),
+                15.0,
+                REFUSED,
+            ));
+        }
         if setup.editing == Some(game) {
+            // A folder typed and refused comes back to be put right.
             let current = setup
-                .discovery
-                .get(game)
-                .map(|install| install.root.display().to_string())
+                .refused(game)
+                .map(|refused| refused.path.display().to_string())
+                .or_else(|| {
+                    setup
+                        .discovery
+                        .get(game)
+                        .map(|install| install.root.display().to_string())
+                })
                 .or_else(|| Setup::chosen(game))
                 .unwrap_or_else(String::new);
             card.spawn((
@@ -781,4 +840,157 @@ fn paint(
             _ => PANEL,
         };
     }
+}
+
+/// The probes' names (`probes`).
+#[cfg(feature = "probes")]
+const PICKS: [&str; 5] = [
+    "a_refused_pick_is_shown_not_saved",
+    "a_pick_of_the_game_is_saved",
+    "a_saved_folder_that_breaks_is_refused",
+    "a_refused_pick_keeps_the_saved_folder",
+    "a_pick_is_checked_as_it_is_saved",
+];
+
+/// Folders picked in the setup (`Setup::choose_in`), on a KOTOR install
+/// made up in a temporary folder, with a settings file of its own. A pick
+/// that is not KOTOR is shown and not saved, and the install found in
+/// Steam stays in use. A pick that is KOTOR is saved and used, and the
+/// refusal before it goes. A saved folder that stops being an install is
+/// refused and not replaced, and a refused pick after it leaves it saved.
+/// An install whose folder name ends in a space is checked as the setup
+/// saves it, trimmed: refused where the space is kept (Linux), saved and
+/// used where the folder system drops it (Windows). No installs.
+#[cfg(feature = "probes")]
+pub fn probes() -> sim::probe::Checks {
+    let folder = std::env::temp_dir().join(format!("kjk-setup-picks-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let checks = picks(&folder).unwrap_or_else(|why| sim::probe::failed(PICKS, why));
+    let _ = std::fs::remove_dir_all(&folder);
+    checks
+}
+
+#[cfg(feature = "probes")]
+fn picks(folder: &Path) -> Result<sim::probe::Checks, String> {
+    use sim::probe::check;
+    let game = Game::Kotor1;
+    let (found, wrong) = (folder.join("found"), folder.join("wrong"));
+    let file = folder.join("settings.json");
+    for dir in [found.join("modules"), wrong.clone()] {
+        std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    }
+    for name in ["chitin.key", "dialog.tlk"] {
+        std::fs::write(found.join(name), b"").map_err(|error| error.to_string())?;
+    }
+    // The folder the settings file keeps, and the games found from it alone.
+    let saved = || {
+        Settings::load_from(Some(file.clone()))
+            .value(&install_key(game))
+            .map(PathBuf::from)
+    };
+    let discover = || {
+        let saved = saved().map(|path| path.display().to_string());
+        vfs::discover(|name| saved.clone().filter(|_| name == game.env_var()))
+    };
+    // What the game's row shows: the install in use and how it was found,
+    // and the folder picked that was not taken.
+    let shown = |setup: &Setup| {
+        let install = setup.discovery.get(game);
+        let refused = setup.refused(game);
+        (
+            install.map(|install| (install.root.clone(), install.source.clone())),
+            refused.map(|refused| (refused.path.clone(), refused.reason.clone())),
+        )
+    };
+    let steam = Source::SteamLibrary(folder.to_path_buf());
+    let chosen = Source::Env(game.env_var());
+    let mut install = vfs::install_at(game, &found)?;
+    install.source = steam.clone();
+    let mut setup = Setup::new(Discovery {
+        installs: vec![install],
+        refusals: Vec::new(),
+    });
+    let mut settings = Settings::load_from(Some(file.clone()));
+
+    setup.choose_in(game, &wrong, &mut settings, discover);
+    let (in_use, refused) = shown(&setup);
+    let refused_pick = check(
+        saved().is_none()
+            && in_use == Some((found.clone(), steam))
+            && refused.as_ref().is_some_and(|(path, reason)| {
+                *path == wrong && reason.starts_with("not a KOTOR install")
+            }),
+        format!("saved {:?}, in use {in_use:?}, shown {refused:?}", saved()),
+    );
+
+    setup.choose_in(game, &found, &mut settings, discover);
+    let (in_use, refused) = shown(&setup);
+    let good_pick = check(
+        saved().as_ref() == Some(&found)
+            && in_use == Some((found.clone(), chosen.clone()))
+            && refused.is_none(),
+        format!("saved {:?}, in use {in_use:?}, shown {refused:?}", saved()),
+    );
+
+    std::fs::remove_file(found.join("chitin.key")).map_err(|error| error.to_string())?;
+    setup.discovery = discover();
+    let (line, colour) = status(&setup.discovery, game);
+    let broken = setup
+        .discovery
+        .refusal(game)
+        .map(|refusal| (refusal.path.clone(), refusal.source.clone()));
+    let broken_refused = check(
+        setup.discovery.get(game).is_none()
+            && broken == Some((found.clone(), chosen))
+            && colour == REFUSED
+            && line.ends_with("missing chitin.key"),
+        format!("found again {broken:?}, shown {line:?}"),
+    );
+
+    setup.choose_in(game, &wrong, &mut settings, discover);
+    let (in_use, refused) = shown(&setup);
+    let (line, colour) = status(&setup.discovery, game);
+    let broken_kept = check(
+        saved().as_ref() == Some(&found)
+            && in_use.is_none()
+            && colour == REFUSED
+            && line.starts_with(&found.display().to_string())
+            && refused.as_ref().is_some_and(|(path, _)| *path == wrong),
+        format!("saved {:?}, shown {line:?} and {refused:?}", saved()),
+    );
+
+    // The setup saves the folder trimmed, as `discover` reads it back.
+    let (spaced, trimmed) = (folder.join("spaced "), folder.join("spaced"));
+    std::fs::create_dir_all(spaced.join("modules")).map_err(|error| error.to_string())?;
+    for name in ["chitin.key", "dialog.tlk"] {
+        std::fs::write(spaced.join(name), b"").map_err(|error| error.to_string())?;
+    }
+    let space_kept = !trimmed.exists();
+    setup.choose_in(game, &spaced, &mut settings, discover);
+    let (in_use, refused) = shown(&setup);
+    let checked_as_saved = check(
+        if space_kept {
+            saved().as_ref() == Some(&found)
+                && in_use.is_none()
+                && refused.as_ref().is_some_and(|(path, _)| *path == trimmed)
+        } else {
+            saved().as_ref() == Some(&trimmed)
+                && in_use == Some((trimmed.clone(), Source::Env(game.env_var())))
+                && refused.is_none()
+        },
+        format!(
+            "space kept {space_kept}, saved {:?}, in use {in_use:?}, shown {refused:?}",
+            saved()
+        ),
+    );
+    Ok(PICKS
+        .into_iter()
+        .zip([
+            refused_pick,
+            good_pick,
+            broken_refused,
+            broken_kept,
+            checked_as_saved,
+        ])
+        .collect())
 }
