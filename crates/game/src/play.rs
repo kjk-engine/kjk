@@ -907,7 +907,14 @@ pub fn load_for(
             (models, textures, missing, None)
         } else {
             let resolver = resolver.as_ref().map_err(Clone::clone)?;
-            kotor_body(resolver, (&mut cache, &mut made), wear, &rig, &stage, &mut notes)?
+            kotor_body(
+                resolver,
+                (&mut cache, &mut made),
+                wear,
+                &rig,
+                &stage,
+                &mut notes,
+            )?
         };
         textures.extend(found);
         missing.extend(lost);
@@ -1267,12 +1274,7 @@ fn kotor_body(
     notes: &mut Vec<String>,
 ) -> Result<Body, String> {
     let area_envmap = (stage.scene.as_ref()).and_then(|scene| scene.default_envmap.as_deref());
-    let dressed = dress(
-        resolver,
-        (cache, made),
-        wear,
-        (stage.spawn, area_envmap),
-    )?;
+    let dressed = dress(resolver, (cache, made), wear, (stage.spawn, area_envmap))?;
     notes.push(format!(
         "{}'s hands from {HANDS}: {} finger nodes; out of a fight {:?}",
         wear.body,

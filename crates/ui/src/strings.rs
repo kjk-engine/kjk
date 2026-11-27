@@ -216,13 +216,13 @@ pub const CLOTH_HELP: &str = "Sets which characters' robes and capes swing and f
 
 Off: robes and capes move as in the original game.
 Low: only your own character's robe or cape moves with physics. In co-op, each player's character does.
-Medium: characters within 12 metres of the camera move with physics. Characters from 12 to 25 metres away move with physics at half the rate. Characters farther away or out of view move as in the original game.
+Medium: your own character, and characters within 12 metres of the camera, move with physics. Characters from 12 to 25 metres away move with physics at half the rate. Characters farther away or out of view move as in the original game.
 High: every character moves with physics. This costs the most on the processor.";
 /// kjk's Interface page, which KOTOR 2's options do not have. These are
 /// its title, the names of its stepped rows and the words of their values,
 /// the names of its check boxes, and its descriptions.
 pub const INTERFACE: &str = "Interface";
-pub const INTERFACE_HELP: &str = "Sets how wide the menus are drawn, whether their pictures keep their shape and how large their text is. It also turns on kjk's own changes to the original game's notifications and target block, and sets a frame rate limit and the sharpening.";
+pub const INTERFACE_HELP: &str = "Sets how wide the menus are drawn, whether their pictures keep their shape and how large their text is. It also turns on kjk's own changes to the original game's notifications and target block, and sets a frame rate limit, the sharpening and the cloth physics.";
 pub const MENU_WIDTH: &str = "Menu width";
 pub const MENU_WIDTH_FILL: &str = "Fill the screen";
 pub const MENU_WIDTH_16X9: &str = "Up to 16:9";

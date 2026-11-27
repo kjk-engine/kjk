@@ -26,8 +26,7 @@ pub(crate) struct LooseArgs {
     /// Move the robe skirts and capes with the robe and cape solver, as the
     /// game does. The solver collides them with the body's capsules and a
     /// floor at the model's feet, and it steps by the clip's time. The
-    /// clip's keys on the moved bones are dropped, unless the clip pulls a
-    /// hood up or down
+    /// moved bones aim at their rest pose instead of the clip's keys
     #[arg(long)]
     sim: bool,
     /// Draw the body's surfaces with this opacity, from 0 (invisible) to 1,

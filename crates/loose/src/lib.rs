@@ -5,7 +5,8 @@
 //! The solver runs in the view only. Nothing here reaches the sim, so it
 //! need not be deterministic across machines. It does give the same result
 //! for the same inputs on one machine. It steps by the game time it is
-//! given, in fixed substeps, and never by a frame's wall time.
+//! given, in substeps that share each frame's time evenly, and never by a
+//! frame's wall time.
 //!
 //! - [`Rig`] is the solver's input, made once per body model. It is plain
 //!   data. It lists the points with their values, and the links between
@@ -96,11 +97,6 @@ pub struct Point {
     /// target. At 0 the target is the animated pose. At 1 the bone's target
     /// hangs straight down, as cloth would with nothing under it.
     pub hang: f32,
-    /// The skeleton nodes whose bones move the same garment vertices as the
-    /// point's bone. The point collides with the capsules of these nodes and
-    /// of the capsules near them. When the list is empty, the point may meet
-    /// any capsule.
-    pub reach: Vec<usize>,
 }
 
 /// A distance kept between two points of neighbouring chains, so that a

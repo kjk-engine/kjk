@@ -1281,7 +1281,6 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             EFFECTS,
             AMBIENT_OCCLUSION,
             ANISOTROPY,
-            CLOTH,
         ],
         "options_interface" => &[
             ui::draw::MenuWidth::SETTING,
@@ -1292,6 +1291,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             ui::draw::TARGET_TOP,
             ui::screens::options::FRAME_LIMIT,
             ui::screens::options::SHARPENING,
+            CLOTH,
             ui::screens::options::JOIN_TALKS,
         ],
         // The window's mode and size alone: a start that did not get going

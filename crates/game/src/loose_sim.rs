@@ -110,9 +110,10 @@ fn solve(
                 Some(Frame::new(t.translation, t.rotation))
             },
         );
-        for &(entity, turn) in wearing.turns() {
+        for &(entity, solved) in wearing.turns() {
             if let Ok(mut transform) = transforms.get_mut(entity) {
-                transform.rotation = turn;
+                transform.rotation = solved.rotation;
+                transform.translation = solved.translation;
             }
         }
         let stats = &mut simulated.stats;

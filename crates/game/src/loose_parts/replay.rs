@@ -167,6 +167,11 @@ pub fn replay(discovery: &vfs::Discovery, options: &Options) -> Result<String, S
                 .iter()
                 .map(|n| frame(n)),
         );
+        // A record of v1 also holds its generated skirt bones, after the
+        // model's own nodes.
+        if locals.len() > parents.len() && generated_tail(&value) {
+            locals.truncate(parents.len());
+        }
         if locals.len() != parents.len() {
             return Err(format!(
                 "the record has {} nodes and {} has {}",
@@ -175,6 +180,7 @@ pub fn replay(discovery: &vfs::Discovery, options: &Options) -> Result<String, S
                 parents.len()
             ));
         }
+        at_rest(model.bones(), &mut locals);
         let dt = value["dt"].as_f64().map(|dt| dt as f32);
         let floor = value["floor"].as_f64().map(|f| f as f32);
         let started = Instant::now();
@@ -307,6 +313,13 @@ pub fn replay(discovery: &vfs::Discovery, options: &Options) -> Result<String, S
         ir.name,
         solving * 1e6 / steps.max(1) as f64
     ) + &squeeze)
+}
+
+/// Whether a record line comes from v1 of robe physics, whose models had
+/// generated skirt bones (https://github.com/kjk-engine/kjk/pull/736).
+/// Such a record keeps more nodes than the model has, and no `v2` mark.
+fn generated_tail(value: &serde_json::Value) -> bool {
+    value.get("v2").is_none()
 }
 
 /// How deep in a leg's capsule a corner of a robe triangle must be to count

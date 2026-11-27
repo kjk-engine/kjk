@@ -975,11 +975,12 @@ const PAGES: [Spec; 12] = [
 /// The Interface page's rows: the menu width, whether pictures keep their
 /// shape, the text size, the text scale, the notifications in the corner,
 /// the target block at the top centre, the frame rate limit, the
-/// sharpening, and whether the player joins nearby conversations in co-op.
-/// Each one but the last is off or at KOTOR 2's value while its setting is
-/// unset. The last is on while unset. The sharpening is a graphics setting,
-/// but both graphics pages use every row of their layouts, so it sits here
-/// beside the frame rate limit.
+/// sharpening, Cloth Physics, and whether the player joins nearby
+/// conversations in co-op. Each one but the last is off or at KOTOR 2's
+/// value while its setting is unset, and Cloth Physics is at Medium. The
+/// last is on while unset. The sharpening and Cloth Physics are graphics
+/// settings, but both graphics pages use every row of their layouts, so
+/// they sit here beside the frame rate limit.
 const INTERFACE: [Line; 10] = [
     stepped(
         strings::MENU_WIDTH,

@@ -434,7 +434,6 @@ pub fn reach(ir: &DanglyIr) -> f32 {
     (ir.displacement * free).abs()
 }
 
-/// Whether `KJK_DANGLY=off` is unset.
 fn swaying() -> bool {
     static WANTED: OnceLock<bool> = OnceLock::new();
     *WANTED.get_or_init(|| std::env::var("KJK_DANGLY").as_deref() != Ok("off"))

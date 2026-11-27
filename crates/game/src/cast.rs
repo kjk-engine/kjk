@@ -281,7 +281,6 @@ impl BodyRig {
         }
     }
 
-    /// The same, with the solver of its robe skirts and capes.
     pub(crate) fn wearing(self, loose: Option<Arc<crate::loose_parts::Model>>) -> BodyRig {
         BodyRig { loose, ..self }
     }

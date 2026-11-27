@@ -243,8 +243,8 @@ fn tier(level: ClothPhysics, (player, at): (bool, Vec3), seen: Option<&Seen>, wa
 }
 
 /// Turns the solver on or off for a viewer's run, from its loose part
-/// options, before it reads its model (`add_skirt_chains`). A viewer without them
-/// leaves the run as it was.
+/// options, before it reads its model. A viewer without them leaves the
+/// run as it was.
 pub(crate) fn solve_in_viewer(loose: Option<&Loose>) {
     if let Some(loose) = loose {
         solve_in_this_run(loose.sim);
@@ -305,7 +305,6 @@ fn solver_rig(found: &finder::Rig, kinds: &[Kind]) -> Rig {
                 aero: values.aero,
                 thickness: values.radius,
                 hang: values.hang,
-                reach: point.reach.clone(),
             });
         }
     }
@@ -544,9 +543,7 @@ pub(crate) fn worn(
 
 /// The options of a viewer that shows `ir`, with the clips of its
 /// supermodel chain when `--sim` asks for the solver. A viewer with any of
-/// the loose part options turns the solver on or off for the run here. It
-/// must call this before it binds any clip, because binding drops the keys
-/// of the bones the solver moves.
+/// the loose part options turns the solver on or off for the run here.
 pub(crate) fn viewed(
     loose: Option<&Loose>,
     cache: &mut BTreeMap<String, Option<ModelIr>>,
@@ -591,7 +588,7 @@ pub(crate) struct Wearing {
     solver: Solver,
     bones: Vec<(usize, Frame)>,
     locals: Vec<Frame>,
-    turns: Vec<(Entity, Quat)>,
+    turns: Vec<(Entity, Frame)>,
     substeps: u32,
     reset: bool,
 }
@@ -629,11 +626,7 @@ impl Wearing {
                 .iter()
                 .map(|&node| local(node).unwrap_or(Frame::IDENTITY)),
         );
-        for &(node, rest) in &self.bones {
-            if let Some(local) = self.locals.get_mut(node) {
-                *local = rest;
-            }
-        }
+        at_rest(&self.bones, &mut self.locals);
         if seconds.is_none() {
             self.solver.reset();
         }
@@ -641,13 +634,17 @@ impl Wearing {
         self.substeps = step.substeps;
         self.reset = step.reset;
         self.turns.clear();
-        self.turns.extend(
-            (step.turns.iter()).filter_map(|&(node, turn)| Some((*nodes.get(node)?, turn))),
-        );
+        let bones = &self.bones;
+        self.turns
+            .extend((step.turns.iter()).filter_map(|&(node, turn)| {
+                let &(_, rest) = bones.iter().find(|&&(bone, _)| bone == node)?;
+                Some((*nodes.get(node)?, Frame::new(rest.translation, turn)))
+            }));
     }
 
-    /// Each loose bone's entity and its new local turn.
-    pub(crate) fn turns(&self) -> &[(Entity, Quat)] {
+    /// Each loose bone's entity and its new local frame: its rest
+    /// translation and its solved turn.
+    pub(crate) fn turns(&self) -> &[(Entity, Frame)] {
         &self.turns
     }
 
@@ -661,6 +658,17 @@ impl Wearing {
 
     pub(crate) fn reset(&self) -> bool {
         self.reset
+    }
+}
+
+/// Each bone the solver moves, of `bones`, set to its rest frame in
+/// `locals`, each node's animated frame in its parent's. The clips still
+/// key those bones, and nearly all of their keys only imitate physics.
+pub(crate) fn at_rest(bones: &[(usize, Frame)], locals: &mut [Frame]) {
+    for &(node, rest) in bones {
+        if let Some(local) = locals.get_mut(node) {
+            *local = rest;
+        }
     }
 }
 
@@ -758,6 +766,7 @@ impl State {
             "dt": seconds,
             "root": frame(&model),
             "floor": worn.floor,
+            "v2": true,
             "locals": self.wearing.locals.iter().flat_map(frame).collect::<Vec<f32>>(),
         });
         let mut file = file.lock().unwrap_or_else(|e| e.into_inner());
@@ -947,12 +956,10 @@ fn solve(
     }
     for (_, state) in jobs {
         let weight = state.weight;
-        for &(entity, turn) in state.wearing.turns() {
+        for &(entity, solved) in state.wearing.turns() {
             if let Ok(mut transform) = transforms.get_mut(entity) {
-                transform.rotation = match weight < 1.0 {
-                    true => transform.rotation.slerp(turn, weight),
-                    false => turn,
-                };
+                transform.rotation = transform.rotation.slerp(solved.rotation, weight);
+                transform.translation = transform.translation.lerp(solved.translation, weight);
             }
         }
     }

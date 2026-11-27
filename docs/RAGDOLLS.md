@@ -454,23 +454,33 @@ and capes in play" below), and so does the viewers' `--sim` option.
   second. When a KOTOR clip took over, that node turned 160 to 165 degrees
   in one frame while the bones turned back, and the robe swung round the
   body. The pelvis turns the same way in the world in both cases.
-- The solver steps by the game time it is given, in substeps of 1/240 s,
-  at most 32 in one frame. A frame of 1/60 s therefore takes 4 substeps.
-  Two recordings of the same scene give the same robe. One pass over the
-  constraints is made in each substep.
+- The solver steps by the game time it is given. A frame takes as many
+  substeps as 240 a second need, at least one and at most 32, and they
+  share the frame's time evenly. A frame of 1/60 s therefore takes 4
+  substeps of 1/240 s. A point's speed is its move over the substep
+  before, scaled to the next one's length. Two recordings of the same scene
+  give the same robe. One pass over the constraints is made in each
+  substep. The constraints keep no multiplier between passes, so a second
+  pass would stiffen them without saying so.
 - After the solve, each bone turns to point at its child's solved place,
   from the top of each tree down. A bone with several children aims at all
   of them at once. It keeps the twist the animation gave it, and its
   translation does not change.
 - The body is the 14 capsules of `Template::fit`, posed every frame from
   the animated skeleton and moved evenly across the substeps. Each point
-  meets the parts within two steps of the parts its skin reaches, and the
-  rest of each leg below a leg part among them. A KOTOR 2 robe's skin
-  reaches only the pelvis and the belly. The two steps take it to the
-  thighs, the shins and the upper arms, and the leg rule adds the feet. A
-  leg swings anywhere under a skirt in a kick or a cartwheel. When each
-  point met only the 6 nearest capsules at rest, the knee-height points
-  met the upper arms and never the shins or the feet.
+  meets every part of the body. A skirt thrown over the head in a flip
+  passed through the head when the points met only the parts near the
+  robe's waist.
+- A point that a capsule, a backstop or the floor pushes out keeps none of
+  its speed out of that surface beyond the surface's own speed. A push of
+  15 cm in one substep would otherwise leave it a false speed of 36 m/s.
+  Its speed along the surface, against the surface's own, loses at most
+  0.3 times the depth of the push in a substep, so a moving leg carries
+  the cloth that rests on it. The friction does not depend on the rate of
+  the substeps. A point that the first pass over its capsules moved goes
+  over them a second time, so that a point pushed from one leg into the
+  other comes out of both. The damping is exponential in the substep's
+  length.
 - Each point keeps from a capsule's axis the capsule's radius plus the
   garment's thickness, or its rest distance from the axis less 0.5 cm,
   whichever is smaller. A point that starts inside a capsule therefore
@@ -546,13 +556,12 @@ in one place, `SIMULATED`.
   the bone's target. The solver's turns are blended over the clips' turns
   by the body's weight, so a body that the solver does not move plays its
   clips as the original game does.
-- A flourish keeps its keys. A flourish is a clip that turns a hood bone 90
-  degrees or more from its rest pose. In both games these are the clips
-  that pull a hood up or down: `onhood` and `offhood` of Kreia and the
-  Handmaiden, and four cutscene clips of `p_kreiaevil02`. No other clip
-  turns a hood more than 33 degrees. None of the flourishes turns a robe
-  skirt or a cape away from its standing pose, so for now they change
-  nothing.
+- A flourish is a clip that turns a hood bone 90 degrees or more from its
+  rest pose. In both games these are the clips that pull a hood up or
+  down: `onhood` and `offhood` of Kreia and the Handmaiden, and four
+  cutscene clips of `p_kreiaevil02`. No other clip turns a hood more than
+  33 degrees. The solver does not move hoods yet, so the flourishes play
+  their keys.
 - The cast lists the bodies it posed this frame. One system runs after
   every system that writes bone transforms and before Bevy propagates
   them. It steps the solver of each listed body by the game time of its

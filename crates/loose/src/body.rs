@@ -323,7 +323,6 @@ impl Touched {
         })
     }
 
-    /// A point that the floor, whose way up is `up`, pushed up.
     pub(crate) fn floor(up: Vec3) -> Touched {
         Touched {
             capsule: None,
@@ -348,7 +347,6 @@ impl Touched {
     }
 }
 
-/// The share of the way along `capsule`'s axis of its closest point to `p`.
 pub(crate) fn axis_share(p: Vec3, capsule: &Capsule) -> f32 {
     let [a, b] = capsule.ends;
     let ab = b - a;

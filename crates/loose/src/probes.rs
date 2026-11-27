@@ -120,7 +120,6 @@ fn point(place: Place) -> Point {
         aero: 0.0,
         thickness: 0.02,
         hang: 0.0,
-        reach: vec![TRUNK],
     }
 }
 
@@ -526,10 +525,7 @@ fn on_free(ends: [Vec3; 2], radius: f32) -> Body {
 /// second). The shin stands upright in the chain's plane, so the chain
 /// cannot slide around it. The chain hangs from a root that does not move.
 fn sweep(name: &str, speed: f32) -> Probe {
-    let mut garment = chain(0.0);
-    for point in &mut garment.rig.points {
-        point.reach = vec![FREE];
-    }
+    let garment = chain(0.0);
     let shin = on_free([Vec3::new(0.0, 0.0, -0.4), Vec3::new(0.0, 0.0, 0.4)], 0.07);
     let mut solver = solver(&garment, Some(shin));
     let mut locals = Vec::new();
@@ -572,10 +568,7 @@ fn sweep(name: &str, speed: f32) -> Probe {
 /// about the vertical in two frames, so the lower half of the cape sweeps
 /// sideways into a low post at about 5 m/s.
 fn swing() -> Probe {
-    let mut garment = chain(0.03);
-    for point in &mut garment.rig.points {
-        point.reach = vec![FREE];
-    }
+    let garment = chain(0.03);
     let post = on_free([Vec3::new(0.0, 0.0, -0.3), Vec3::new(0.0, 0.0, 0.3)], 0.06);
     let still = Frame::new(Vec3::new(0.099, -0.099, 0.7), Quat::IDENTITY);
     let mut solver = solver(&garment, Some(post));
@@ -718,10 +711,7 @@ fn aimed() -> Probe {
 /// robe's roots when the body bends. Without a bound on the bone's push,
 /// such a contact threw the point below the root 1.7 m away.
 fn over_the_root() -> Probe {
-    let mut garment = chain(0.03);
-    for point in &mut garment.rig.points {
-        point.reach = vec![FREE];
-    }
+    let garment = chain(0.03);
     let bar = on_free([Vec3::new(-0.4, 0.0, 0.0), Vec3::new(0.4, 0.0, 0.0)], 0.08);
     let mut solver = solver(&garment, Some(bar));
     let mut locals = Vec::new();

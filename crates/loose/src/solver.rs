@@ -1,4 +1,4 @@
-//! The XPBD solver: small fixed substeps of game time, one pass over the
+//! The XPBD solver: small substeps of game time, one pass over the
 //! constraints in each (Macklin and others, "Small Steps in Physics
 //! Simulation", 2019).
 
@@ -200,14 +200,15 @@ pub struct Solver {
     posed: Vec<Vec3>,
     capsules: Vec<Capsule>,
     capsules_now: Vec<Capsule>,
-    /// The capsules at the start of the substep.
     capsules_was: Vec<Capsule>,
+    /// The length of the last substep (seconds). A point's speed is its
+    /// move over that substep, which may be longer or shorter than the next
+    /// one.
+    h_was: f32,
     /// The floor's way up and height in the anchor's space in the last
     /// substep.
     floor_was: Option<(Vec3, f32)>,
-    /// Each point before the contacts of the substep moved it.
     uncollided: Vec<Vec3>,
-    /// What pushed each point out of the body in the substep.
     touched: Vec<Option<Touched>>,
     frames: Vec<Frame>,
     turns: Vec<(usize, Quat)>,
@@ -452,6 +453,7 @@ impl Solver {
             capsules: Vec::new(),
             capsules_now: Vec::new(),
             capsules_was: Vec::new(),
+            h_was: 1.0 / settings.rate,
             floor_was: None,
             uncollided: Vec::with_capacity(count),
             touched: vec![None; count],
@@ -504,7 +506,6 @@ impl Solver {
         })
     }
 
-    /// How many points it moves.
     pub fn len(&self) -> usize {
         self.shape.points.len()
     }
@@ -519,12 +520,10 @@ impl Solver {
         self.before = None;
     }
 
-    /// The substeps per second of game time (`Settings::rate`).
     pub fn rate(&self) -> f32 {
         self.settings.rate
     }
 
-    /// Sets the substeps per second from the next step on.
     pub fn set_rate(&mut self, rate: f32) {
         self.settings.rate = rate;
     }
@@ -630,6 +629,10 @@ impl Solver {
     fn start_over(&mut self, anchor: Frame, capsules: &[Capsule]) {
         self.positions.clone_from(&self.targets);
         self.previous.clone_from(&self.targets);
+        self.capsules_now.clear();
+        self.capsules_now.extend_from_slice(capsules);
+        self.floor_was = None;
+        self.h_was = 1.0 / self.settings.rate;
         self.remember(anchor, capsules);
     }
 
@@ -724,7 +727,7 @@ impl Solver {
                 continue;
             }
             let keep = (-self.shape.points[index].damping * h).exp();
-            let mut velocity = (start - self.previous[index]) / h * keep + gravity * h;
+            let mut velocity = (start - self.previous[index]) / self.h_was * keep + gravity * h;
             let still = (delta.point(start) - start) / h;
             self.airflow[index] = still.distance(velocity);
             let point = self.shape.points[index];
@@ -760,6 +763,7 @@ impl Solver {
             }
         }
         self.limit(anchor_to, floor);
+        self.h_was = h;
         if tracing {
             let bones: Vec<Option<(usize, f32)>> = (self.shape.points.iter())
                 .map(|p| p.parent.map(|parent| (parent, p.offset.length())))
@@ -1176,7 +1180,8 @@ impl Solver {
                 self.positions[index] += push * near_point;
                 if let Some(normal) = push.try_normalize() {
                     let along = axis_share(on_axis, capsule);
-                    for point in [parent, index] {
+                    let pushed = [(parent, near_parent), (index, near_point)];
+                    for (point, _) in pushed.into_iter().filter(|&(_, near)| near > 1e-6) {
                         self.touched[point] = Some(Touched {
                             capsule: Some(contact.capsule),
                             normal,
@@ -1458,7 +1463,7 @@ fn keep_apart(positions: &mut [Vec3], points: &[Resolved], targets: &[Vec3], apa
 /// how deep a point was pushed (`respond`). Blender's cloth folded on
 /// itself and stuck to the body at a friction of 5, and behaved at 0.5
 /// (`docs/research/2026-11-19-loose-parts-plan.md`, 2026-11-24).
-const FRICTION: f32 = 0.4;
+const FRICTION: f32 = 0.3;
 /// The share of its rest length below which a link pushes its strands
 /// apart. At 0.5 a leg kicked through a skirt pushed one strand 6 mm into
 /// the capsule. At 0.85 a robe held its flare 16% less than with links
