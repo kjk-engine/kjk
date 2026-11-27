@@ -25,6 +25,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{CachedPipelineState, Extent3d, PipelineCache};
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::window::PrimaryWindow;
 
 pub use script::{CameraPose, Command, Frames, ParseError, Video, WaitFor, parse};
 pub use video::AUDIO;
@@ -34,6 +35,19 @@ const SETTLED_FRAMES: u32 = 3;
 /// How long a screenshot waits for pipelines, then for the captured frame.
 const PIPELINE_LIMIT: Duration = Duration::from_secs(60);
 const CAPTURE_LIMIT: Duration = Duration::from_secs(10);
+/// The most a film's frames may queue for its writer, in bytes. Writing a
+/// frame can take longer than drawing one, and an unbounded queue grows by
+/// every frame drawn faster than written. The queue holds as many frames of
+/// the film's size as fit in this, at least one (in 8-bit RGBA, 72 at
+/// 1280x720, 32 at 1920x1080, 8 at 3840x2160); a frame that finds it full
+/// waits for room, so the film keeps every frame and each frame's time,
+/// and drawing slows to the writer's pace. Besides the queue, one frame
+/// waits to go in and one is being written. The size is the film's first:
+/// a window made larger during a film makes its queued frames larger.
+const FILM_QUEUE_BYTES: usize = 256 << 20;
+/// The most frames a film's queue holds, however small they are: the
+/// queue makes every place it has at its start.
+const FILM_QUEUE_FRAMES: usize = 1024;
 
 /// Where a run writes its files (screenshots, dumps).
 #[derive(Resource, Clone, Debug)]
@@ -295,24 +309,33 @@ struct Active {
 struct Recording {
     started: Instant,
     times: Vec<u128>,
-    frames: std::sync::mpsc::Sender<Image>,
+    frames: std::sync::mpsc::SyncSender<Image>,
     /// Frames written so far, and the size of the first.
     written: Arc<AtomicUsize>,
     size: Arc<std::sync::Mutex<Option<UVec2>>>,
 }
 
 impl Recording {
-    /// A recording whose frames go to `path` as raw RGB, one after another,
-    /// on a thread of its own (encoding a frame takes longer than one).
-    fn new(path: PathBuf) -> Recording {
-        let (frames, incoming) = std::sync::mpsc::channel::<Image>();
+    /// A recording whose frames, `frame_bytes` each, go to `path` as raw
+    /// RGB, one after another, on a thread of its own (encoding a frame
+    /// takes longer than one), through a queue of `FILM_QUEUE_BYTES`.
+    fn new(path: PathBuf, frame_bytes: usize) -> Recording {
+        // The queue makes all its places at once, so their number is held
+        // to FILM_QUEUE_FRAMES; a frame of no size yet (a minimized window)
+        // could grow to any size, so its queue holds one.
+        let depth = FILM_QUEUE_BYTES
+            .checked_div(frame_bytes)
+            .unwrap_or(1)
+            .clamp(1, FILM_QUEUE_FRAMES);
+        let (frames, incoming) = std::sync::mpsc::sync_channel::<Image>(depth);
         let written = Arc::new(AtomicUsize::new(0));
         let size = Arc::new(std::sync::Mutex::new(None));
         let (count, first) = (written.clone(), size.clone());
         std::thread::spawn(move || {
             use std::io::Write as _;
-            let file = std::fs::File::create(&path).map(std::io::BufWriter::new);
-            let mut file = match file {
+            // Unbuffered: a frame counts once the system has it, and a
+            // frame too small to leave a buffer could fail unseen later.
+            let mut file = match std::fs::File::create(&path) {
                 Ok(file) => Some(file),
                 Err(error) => {
                     error!(target: "console", "{}: {error}", path.display());
@@ -320,21 +343,31 @@ impl Recording {
                 }
             };
             for image in incoming {
-                if let (Some(out), Ok(image)) = (file.as_mut(), image.try_into_dynamic()) {
-                    let rgb = image.to_rgb8();
-                    first
-                        .lock()
-                        .expect("the recording's size")
-                        .get_or_insert(UVec2::new(rgb.width(), rgb.height()));
-                    if let Err(error) = out.write_all(rgb.as_raw()) {
+                let Some(out) = file.as_mut() else { continue };
+                // Only a frame written counts: the film waits for the count,
+                // and fails when it falls short. After a frame that is not
+                // written, none is, so the film's frames never shift.
+                let result = image
+                    .try_into_dynamic()
+                    .map_err(|error| error.to_string())
+                    .and_then(|image| {
+                        let rgb = image.to_rgb8();
+                        first
+                            .lock()
+                            .expect("the recording's size")
+                            .get_or_insert(UVec2::new(rgb.width(), rgb.height()));
+                        out.write_all(rgb.as_raw())
+                            .map_err(|error| error.to_string())
+                    });
+                match result {
+                    Ok(()) => {
+                        count.fetch_add(1, Ordering::Release);
+                    }
+                    Err(error) => {
                         error!(target: "console", "{}: {error}", path.display());
                         file = None;
                     }
                 }
-                count.fetch_add(1, Ordering::Release);
-            }
-            if let Some(mut out) = file {
-                let _ = out.flush();
             }
         });
         Recording {
@@ -353,6 +386,19 @@ fn screenshot(target: &CaptureTarget) -> Screenshot {
         CaptureTarget::PrimaryWindow => Screenshot::primary_window(),
         CaptureTarget::Image(handle) => Screenshot::image(handle.clone()),
     }
+}
+
+/// The bytes of one screenshot of `target` at its size now: an image's
+/// pixels in its own format, a window's at 4 bytes (its 8-bit RGBA or BGRA).
+fn frame_bytes(target: &CaptureTarget, images: &Assets<Image>, window: Option<&Window>) -> usize {
+    let (size, pixel) = match target {
+        CaptureTarget::Image(handle) => images.get(handle).map_or((UVec2::ZERO, 4), |image| {
+            let format = image.texture_descriptor.format;
+            (image.size(), format.block_copy_size(None).unwrap_or(4))
+        }),
+        CaptureTarget::PrimaryWindow => (window.map_or(UVec2::ZERO, Window::physical_size), 4),
+    };
+    size.x as usize * size.y as usize * pixel as usize
 }
 
 /// After the queue ran: a dump starts next frame when nothing is active
@@ -386,6 +432,7 @@ fn run_queue(
     (clock, marks): (Res<GameClock>, Res<AudioMarks>),
     entities: Query<Entity>,
     (mut images, mut minimized): (ResMut<Assets<Image>>, ResMut<FrameMinimized>),
+    window: Query<&Window, With<PrimaryWindow>>,
 ) {
     queue.frame += 1;
     let frame = queue.frame;
@@ -609,7 +656,9 @@ fn run_queue(
             let target = target.as_deref().expect("checked at start");
             match &mut active.recording {
                 None if settled >= SETTLED_FRAMES => {
-                    active.recording = Some(Recording::new(folder.0.join(format!("{name}.rgb"))));
+                    let bytes = frame_bytes(target, &images, window.single().ok());
+                    let path = folder.0.join(format!("{name}.rgb"));
+                    active.recording = Some(Recording::new(path, bytes));
                     false
                 }
                 None => {
