@@ -50,4 +50,5 @@ RTX and DLSS are trademarks of NVIDIA Corporation. kjk is not sponsored or
 endorsed by NVIDIA.
 
 Binary releases include THIRD-PARTY-LICENSES.html for the Rust crates they
-are built from.
+are built from and the Fira Mono font built into kjk (SIL Open Font License
+1.1).
