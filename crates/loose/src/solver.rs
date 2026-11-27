@@ -2,11 +2,14 @@
 //! constraints in each (Macklin and others, "Small Steps in Physics
 //! Simulation", 2019).
 
+use std::sync::Arc;
+
 use glam::{Quat, Vec3, Vec4};
 use ragdoll::closest_on_segment;
 
 use crate::body::{
-    Capsule, Collision, INSIDE_MARGIN, Resting, SMALLEST, closest_between, contacts,
+    Capsule, Collision, INSIDE_MARGIN, Resting, SMALLEST, Touched, axis_share, closest_between,
+    contacts, respond,
 };
 use crate::trace::{self, Push, Record, Touch};
 use crate::{Body, Frame, Place, Rig, Skeleton};
@@ -20,10 +23,6 @@ pub struct Settings {
     /// The most substeps in one frame. A longer frame loses the rest of its
     /// time.
     pub most: u32,
-    /// How many times each substep goes over the shape's constraints. One
-    /// is the small-steps method. A second pass halves the stretch of a tree
-    /// in a fast flip, and it costs about a third more.
-    pub passes: u32,
     /// Gravity in the world (metres per second squared, +Z up).
     pub gravity: Vec3,
     /// An anchor that moves farther than this in one frame (metres) has
@@ -64,7 +63,6 @@ impl Default for Settings {
         Settings {
             rate: 240.0,
             most: 32,
-            passes: 1,
             gravity: Vec3::new(0.0, 0.0, -9.81),
             teleport: 5.0,
             anchor_travel: 0.05,
@@ -151,10 +149,10 @@ struct Before {
     capsules: Vec<Capsule>,
 }
 
-/// The state of one body's loose points.
-#[derive(Debug, Clone)]
-pub struct Solver {
-    settings: Settings,
+/// What every body that wears one model shares: its points, its
+/// constraints and what each point meets, made once by `Solver::new`.
+#[derive(Debug)]
+struct Shape {
     points: Vec<Resolved>,
     parents: Vec<Option<usize>>,
     anchor: usize,
@@ -173,15 +171,24 @@ pub struct Solver {
     /// Each point's way out of its garment at rest, in the frame of the
     /// node its tree hangs on: level and away from that node.
     outward_rest: Vec<(usize, Vec3)>,
-    /// The same in the anchor's space this frame.
+    /// Straight up in the frame of the node each point's tree hangs on, at
+    /// rest.
+    rest_up: Vec<Vec3>,
+}
+
+/// The state of one body's loose points. A clone shares the model's
+/// `Shape` and copies only the state.
+#[derive(Debug, Clone)]
+pub struct Solver {
+    settings: Settings,
+    shape: Arc<Shape>,
+    /// Each point's way out of its garment in the anchor's space this
+    /// frame.
     outward: Vec<Vec3>,
     /// Each point's way around the body, level and square to its way out,
     /// in the anchor's space this frame. With the point's chain, it gives
     /// the face of the cloth that the air meets.
     around: Vec<Vec3>,
-    /// Straight up in the frame of the node each point's tree hangs on, at
-    /// rest.
-    rest_up: Vec<Vec3>,
     /// Each point's speed through still air in the last substep (metres
     /// per second), before the air's drag.
     airflow: Vec<f32>,
@@ -193,11 +200,18 @@ pub struct Solver {
     posed: Vec<Vec3>,
     capsules: Vec<Capsule>,
     capsules_now: Vec<Capsule>,
+    /// The capsules at the start of the substep.
+    capsules_was: Vec<Capsule>,
+    /// The floor's way up and height in the anchor's space in the last
+    /// substep.
+    floor_was: Option<(Vec3, f32)>,
+    /// Each point before the contacts of the substep moved it.
+    uncollided: Vec<Vec3>,
+    /// What pushed each point out of the body in the substep.
+    touched: Vec<Option<Touched>>,
     frames: Vec<Frame>,
     turns: Vec<(usize, Quat)>,
     before: Option<Before>,
-    /// Game time not yet stepped, less than one substep.
-    carry: f32,
     record: Record,
     trace: Vec<String>,
     anchor_world: Frame,
@@ -408,13 +422,8 @@ impl Solver {
                 rest[node].rotation.inverse() * Vec3::Z
             })
             .collect();
-        Ok(Solver {
-            settings,
-            outward_rest,
-            outward: vec![Vec3::ZERO; count],
-            around: vec![Vec3::ZERO; count],
-            rest_up,
-            airflow: vec![0.0; count],
+        let shape = Shape {
+            points,
             parents: skeleton.parents.clone(),
             anchor: skeleton.anchor,
             body,
@@ -426,6 +435,15 @@ impl Solver {
             apart,
             tethers,
             collision,
+            outward_rest,
+            rest_up,
+        };
+        Ok(Solver {
+            settings,
+            shape: Arc::new(shape),
+            outward: vec![Vec3::ZERO; count],
+            around: vec![Vec3::ZERO; count],
+            airflow: vec![0.0; count],
             positions: vec![Vec3::ZERO; count],
             previous: vec![Vec3::ZERO; count],
             targets: vec![Vec3::ZERO; count],
@@ -433,14 +451,16 @@ impl Solver {
             posed: Vec::with_capacity(count),
             capsules: Vec::new(),
             capsules_now: Vec::new(),
+            capsules_was: Vec::new(),
+            floor_was: None,
+            uncollided: Vec::with_capacity(count),
+            touched: vec![None; count],
             frames: Vec::with_capacity(nodes),
             turns: Vec::with_capacity(count),
             before: None,
-            carry: 0.0,
             record: Record::default(),
             trace: Vec::new(),
             anchor_world: Frame::IDENTITY,
-            points,
         })
     }
 
@@ -461,16 +481,16 @@ impl Solver {
     /// and the skeleton node whose joint the point is, if any. A chain is
     /// one pinned root and every point that hangs from it.
     pub fn chains(&self) -> Vec<(usize, Option<usize>)> {
-        let mut root_of: Vec<usize> = Vec::with_capacity(self.points.len());
+        let mut root_of: Vec<usize> = Vec::with_capacity(self.shape.points.len());
         let mut number = Vec::new();
-        for (index, point) in self.points.iter().enumerate() {
+        for (index, point) in self.shape.points.iter().enumerate() {
             let root = point.parent.map_or(index, |parent| root_of[parent]);
             root_of.push(root);
             if root == index {
                 number.push(index);
             }
         }
-        (root_of.iter().zip(&self.points))
+        (root_of.iter().zip(&self.shape.points))
             .map(|(root, point)| (number.binary_search(root).unwrap_or(0), point.node))
             .collect()
     }
@@ -478,7 +498,7 @@ impl Solver {
     /// Each link between neighbouring chains: its two points, its rest
     /// length and its length now (metres).
     pub fn links(&self) -> impl Iterator<Item = (usize, usize, f32, f32)> + '_ {
-        (self.links.iter()).map(|link| {
+        (self.shape.links.iter()).map(|link| {
             let now = self.positions[link.a].distance(self.positions[link.b]);
             (link.a, link.b, link.rest, now)
         })
@@ -486,11 +506,11 @@ impl Solver {
 
     /// How many points it moves.
     pub fn len(&self) -> usize {
-        self.points.len()
+        self.shape.points.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.points.is_empty()
+        self.shape.points.is_empty()
     }
 
     /// Forgets the points' motion. The next step puts them at their target
@@ -504,11 +524,9 @@ impl Solver {
         self.settings.rate
     }
 
-    /// Sets the substeps per second from the next step on. The time left
-    /// over from the last step is kept, up to one substep at the new rate.
+    /// Sets the substeps per second from the next step on.
     pub fn set_rate(&mut self, rate: f32) {
         self.settings.rate = rate;
-        self.carry = self.carry.min(1.0 / rate);
     }
 
     /// Steps the points by `seconds` of game time. `model` is the model's
@@ -523,25 +541,25 @@ impl Solver {
     ) -> Step<'_> {
         assert_eq!(
             locals.len(),
-            self.parents.len(),
+            self.shape.parents.len(),
             "a step has one frame for each node of the skeleton"
         );
         let mut frames = std::mem::take(&mut self.frames);
-        walk(&self.parents, locals, &mut frames);
-        let anchor = model.then(frames[self.anchor]);
+        walk(&self.shape.parents, locals, &mut frames);
+        let anchor = model.then(frames[self.shape.anchor]);
         self.anchor_world = anchor;
         self.trace.clear();
-        let to_anchor = frames[self.anchor].inverse();
+        let to_anchor = frames[self.shape.anchor].inverse();
         let down = (anchor.rotation.inverse() * self.settings.gravity).normalize_or_zero();
         self.target_pose(&frames, to_anchor, down);
-        for (index, &(node, way)) in self.outward_rest.iter().enumerate() {
+        for (index, &(node, way)) in self.shape.outward_rest.iter().enumerate() {
             let turn = to_anchor.rotation * frames[node].rotation;
             self.outward[index] = turn * way;
-            let up = turn * self.rest_up[index];
+            let up = turn * self.shape.rest_up[index];
             self.around[index] = up.cross(self.outward[index]).normalize_or_zero();
         }
         let mut capsules = std::mem::take(&mut self.capsules);
-        if let Some(body) = &self.body {
+        if let Some(body) = &self.shape.body {
             body.pose(|node| to_anchor.then(frames[node]), &mut capsules);
         }
         let (substeps, reset) = self.advance(seconds, anchor, &capsules, floor);
@@ -572,25 +590,15 @@ impl Solver {
             self.start_over(anchor, capsules);
             return (0, true);
         }
-        let rate = self.settings.rate;
-        let leftover = self.carry;
-        let due = ((leftover + seconds) * rate).floor().max(0.0);
-        let substeps = due.min(self.settings.most.max(1) as f32) as u32;
-        let dropped = due > substeps as f32;
-        self.carry = if dropped {
-            0.0
-        } else {
-            (leftover + seconds - substeps as f32 / rate).clamp(0.0, 1.0 / rate)
-        };
-        let share = |k: u32| -> f32 {
-            if dropped {
-                k as f32 / substeps as f32
-            } else if seconds > 0.0 {
-                ((k as f32 / rate - leftover) / seconds).clamp(0.0, 1.0)
-            } else {
-                1.0
-            }
-        };
+        if seconds == 0.0 {
+            return (0, false);
+        }
+        let most = self.settings.most.max(1);
+        // A frame of 1/60 s at 240 a second is 4.0000005 substeps in floats.
+        let due = seconds * self.settings.rate - SUBSTEP_SLACK;
+        let substeps = (due.ceil() as u32).clamp(1, most);
+        let h = seconds.min(most as f32 / self.settings.rate) / substeps as f32;
+        let share = |k: u32| k as f32 / substeps as f32;
         let before = self
             .before
             .take()
@@ -601,6 +609,7 @@ impl Solver {
                 &before,
                 (anchor, capsules, floor),
                 (share(k), share(k + 1), last),
+                h,
             );
         }
         let finite = self
@@ -621,7 +630,6 @@ impl Solver {
     fn start_over(&mut self, anchor: Frame, capsules: &[Capsule]) {
         self.positions.clone_from(&self.targets);
         self.previous.clone_from(&self.targets);
-        self.carry = 0.0;
         self.remember(anchor, capsules);
     }
 
@@ -642,17 +650,19 @@ impl Solver {
     /// `down`, from the top of each tree.
     fn target_pose(&mut self, frames: &[Frame], to_anchor: Frame, down: Vec3) {
         self.posed.clear();
-        for point in &self.points {
+        for point in &self.shape.points {
             self.posed.push(match (point.node, point.parent) {
                 (Some(node), _) => to_anchor.then(frames[node]).translation,
                 (None, Some(bone)) => {
-                    let node = self.points[bone].node.expect("a tip hangs after a joint");
+                    let node = self.shape.points[bone]
+                        .node
+                        .expect("a tip hangs after a joint");
                     to_anchor.then(frames[node]).point(point.offset)
                 }
                 (None, None) => unreachable!("a point is a joint or a tip"),
             });
         }
-        for (index, point) in self.points.iter().enumerate() {
+        for (index, point) in self.shape.points.iter().enumerate() {
             self.targets[index] = match point.parent.filter(|_| point.weight > 0.0) {
                 Some(parent) => {
                     let bone = self.posed[index] - self.posed[parent];
@@ -673,20 +683,20 @@ impl Solver {
         before: &Before,
         (anchor, capsules, floor): (Frame, &[Capsule], Option<f32>),
         (from, to, last): (f32, f32, bool),
+        h: f32,
     ) {
-        let h = 1.0 / self.settings.rate;
         let anchor_from = blend(before.anchor, anchor, from);
         let anchor_to = blend(before.anchor, anchor, to);
         let delta = anchor_to.inverse().then(anchor_from);
         let felt = self.limited(delta);
         let tracing = self.settings.trace;
         if tracing {
-            self.record.start(self.points.len());
+            self.record.start(self.shape.points.len());
             self.record.from.extend_from_slice(&self.capsules_now);
         }
-        for index in 0..self.points.len() {
-            let inertia = self.points[index].inertia;
-            if self.points[index].weight == 0.0 || inertia == 0.0 {
+        for index in 0..self.shape.points.len() {
+            let inertia = self.shape.points[index].inertia;
+            if self.shape.points[index].weight == 0.0 || inertia == 0.0 {
                 continue;
             }
             for p in [&mut self.positions[index], &mut self.previous[index]] {
@@ -696,6 +706,7 @@ impl Solver {
         for (index, target) in self.targets_now.iter_mut().enumerate() {
             *target = before.targets[index].lerp(self.targets[index], to);
         }
+        std::mem::swap(&mut self.capsules_was, &mut self.capsules_now);
         self.capsules_now.clear();
         if before.capsules.len() == capsules.len() {
             self.capsules_now
@@ -705,18 +716,18 @@ impl Solver {
                 }));
         }
         let gravity = anchor_to.rotation.inverse() * self.settings.gravity;
-        for index in 0..self.points.len() {
+        for index in 0..self.shape.points.len() {
             let start = self.positions[index];
-            if self.points[index].weight == 0.0 {
+            if self.shape.points[index].weight == 0.0 {
                 self.previous[index] = start;
                 self.positions[index] = self.targets_now[index];
                 continue;
             }
-            let keep = (1.0 - self.points[index].damping * h).max(0.0);
+            let keep = (-self.shape.points[index].damping * h).exp();
             let mut velocity = (start - self.previous[index]) / h * keep + gravity * h;
             let still = (delta.point(start) - start) / h;
             self.airflow[index] = still.distance(velocity);
-            let point = self.points[index];
+            let point = self.shape.points[index];
             let chain = match point.parent {
                 Some(parent) => start - self.previous[parent],
                 None => Vec3::ZERO,
@@ -737,22 +748,20 @@ impl Solver {
             self.previous[index] = start;
             self.positions[index] = start + velocity * h;
         }
-        for _ in 0..self.settings.passes.max(1) {
-            self.constrain(h);
-        }
+        self.constrain(h);
         if last {
-            for index in 0..self.apart.len() {
+            for index in 0..self.shape.apart.len() {
                 keep_apart(
                     &mut self.positions,
-                    &self.points,
+                    &self.shape.points,
                     &self.targets_now,
-                    self.apart[index],
+                    self.shape.apart[index],
                 );
             }
         }
         self.limit(anchor_to, floor);
         if tracing {
-            let bones: Vec<Option<(usize, f32)>> = (self.points.iter())
+            let bones: Vec<Option<(usize, f32)>> = (self.shape.points.iter())
                 .map(|p| p.parent.map(|parent| (parent, p.offset.length())))
                 .collect();
             let points = trace::Points {
@@ -773,19 +782,19 @@ impl Solver {
     }
 
     pub fn view(&self) -> View {
-        let body = self.body.as_ref();
+        let body = self.shape.body.as_ref();
         View {
             anchor: self.anchor_world,
             positions: self.positions.clone(),
             targets: self.targets.clone(),
-            parents: self.points.iter().map(|p| p.parent).collect(),
+            parents: self.shape.points.iter().map(|p| p.parent).collect(),
             capsules: self
                 .capsules
                 .iter()
                 .enumerate()
                 .map(|(i, c)| (c.ends, c.radius, body.is_some_and(|b| b.parts[i].leg)))
                 .collect(),
-            links: self.links.iter().map(|l| (l.a, l.b)).collect(),
+            links: self.shape.links.iter().map(|l| (l.a, l.b)).collect(),
         }
     }
 
@@ -793,11 +802,12 @@ impl Solver {
     pub fn describe(&self) -> String {
         let mut out = String::new();
         let names = |i: usize| {
-            self.body
+            self.shape
+                .body
                 .as_ref()
                 .map_or(String::new(), |b| b.parts[i].name.to_string())
         };
-        for (i, p) in self.points.iter().enumerate() {
+        for (i, p) in self.shape.points.iter().enumerate() {
             out += &format!(
                 "point {i}: node {:?} parent {:?} weight {:.2} max_distance {:.3} drive {:?} damping {:.2} inertia {:.2} thickness {:.3} rest_len {:.3}\n",
                 p.node,
@@ -810,7 +820,7 @@ impl Solver {
                 p.thickness,
                 p.offset.length()
             );
-            if let Some(c) = &self.collision {
+            if let Some(c) = &self.shape.collision {
                 let list = |l: &Vec<crate::body::Contact>| {
                     l.iter()
                         .map(|k| format!("{}({:.3})", names(k.capsule), k.radius))
@@ -829,22 +839,22 @@ impl Solver {
                 );
             }
         }
-        for l in &self.links {
+        for l in &self.shape.links {
             out += &format!(
                 "link {}-{} rest {:.3} compliance {}\n",
                 l.a, l.b, l.rest, l.compliance
             );
         }
-        for l in &self.bends {
+        for l in &self.shape.bends {
             out += &format!(
                 "bend {}-{} rest {:.3} compliance {}\n",
                 l.a, l.b, l.rest, l.compliance
             );
         }
-        for l in &self.siblings {
+        for l in &self.shape.siblings {
             out += &format!("sibling {}-{} rest {:.3}\n", l.a, l.b, l.rest);
         }
-        for a in &self.apart {
+        for a in &self.shape.apart {
             out += &format!(
                 "apart {} from {}-{} least {:.3}\n",
                 a.point, a.ends[0], a.ends[1], a.least
@@ -881,28 +891,32 @@ impl Solver {
     /// nearer than `FOLD_LEAST` of its rest length. A link that pushed at
     /// any length held a robe's skirt flared at its rest pose's width,
     /// wider than its hanging target.
+    ///
+    /// Each substep makes exactly one pass. The constraints keep no
+    /// multiplier between passes, so a second pass would stiffen every
+    /// compliance without saying so.
     fn constrain(&mut self, h: f32) {
         let scale = 1.0 / (h * h);
-        for list in [&self.lengths, &self.siblings, &self.bends] {
+        for list in [&self.shape.lengths, &self.shape.siblings, &self.shape.bends] {
             for &distance in list {
-                keep_distance(&mut self.positions, &self.points, distance, scale);
+                keep_distance(&mut self.positions, &self.shape.points, distance, scale);
             }
         }
-        for index in 0..self.links.len() {
-            let link = self.links[index];
+        for index in 0..self.shape.links.len() {
+            let link = self.shape.links[index];
             let now = self.positions[link.a].distance(self.positions[link.b]);
             let least = Distance {
                 rest: link.rest * FOLD_LEAST,
                 ..link
             };
             if now < least.rest {
-                keep_distance(&mut self.positions, &self.points, least, scale);
+                keep_distance(&mut self.positions, &self.shape.points, least, scale);
             } else if now > link.rest {
-                keep_distance(&mut self.positions, &self.points, link, scale);
+                keep_distance(&mut self.positions, &self.shape.points, link, scale);
             }
         }
-        for index in 0..self.points.len() {
-            if let Some(drive) = self.points[index].drive {
+        for index in 0..self.shape.points.len() {
+            if let Some(drive) = self.shape.points[index].drive {
                 let target = self.targets_now[index];
                 let was = self.positions[index];
                 self.toward(index, target, drive * scale);
@@ -913,11 +927,11 @@ impl Solver {
         }
         // One pass left a tree 11% longer or shorter in a flip, after the
         // bends and links had pulled on its lengths.
-        for &distance in &self.lengths {
-            keep_distance(&mut self.positions, &self.points, distance, scale);
+        for &distance in &self.shape.lengths {
+            keep_distance(&mut self.positions, &self.shape.points, distance, scale);
         }
-        for index in 0..self.tethers.len() {
-            self.tether(self.tethers[index]);
+        for index in 0..self.shape.tethers.len() {
+            self.tether(self.shape.tethers[index]);
         }
     }
 
@@ -934,8 +948,8 @@ impl Solver {
     /// capsule next to the root.
     fn limit(&mut self, anchor: Frame, floor: Option<f32>) {
         let tracing = self.settings.trace;
-        for index in 0..self.points.len() {
-            if self.points[index].weight == 0.0 {
+        for index in 0..self.shape.points.len() {
+            if self.shape.points[index].weight == 0.0 {
                 continue;
             }
             let start = self.previous[index];
@@ -945,17 +959,17 @@ impl Solver {
                 self.record.max_step[index] = was.distance(self.positions[index]);
             }
         }
-        for index in 0..self.tethers.len() {
-            self.tether(self.tethers[index]);
+        for index in 0..self.shape.tethers.len() {
+            self.tether(self.shape.tethers[index]);
         }
-        for index in 0..self.points.len() {
-            if self.points[index].weight == 0.0 {
+        for index in 0..self.shape.points.len() {
+            if self.shape.points[index].weight == 0.0 {
                 continue;
             }
             let target = self.targets_now[index];
             let was = self.positions[index];
             self.positions[index] =
-                target + (was - target).clamp_length_max(self.points[index].max_distance);
+                target + (was - target).clamp_length_max(self.shape.points[index].max_distance);
             if tracing {
                 self.record.max_distance[index] = was.distance(self.positions[index]);
             }
@@ -963,7 +977,8 @@ impl Solver {
         if tracing {
             self.record.before_bones(&self.positions);
         }
-        let before_contacts = self.positions.clone();
+        self.uncollided.clone_from(&self.positions);
+        self.touched.fill(None);
         self.segments();
         if tracing {
             self.record.after_bones(&self.positions);
@@ -972,72 +987,96 @@ impl Solver {
             let up = anchor.rotation.inverse() * Vec3::Z;
             (up, height - anchor.translation.z)
         });
-        for index in 0..self.points.len() {
-            if self.points[index].weight == 0.0 {
+        for index in 0..self.shape.points.len() {
+            if self.shape.points[index].weight == 0.0 {
                 continue;
             }
             let mut at = self.positions[index];
-            if let Some(collision) = &self.collision {
+            if let Some((up, height)) = floor {
+                let above = at.dot(up) - height;
+                let margin = self.shape.points[index].thickness.max(FLOOR_MARGIN);
+                if above < margin {
+                    at += up * (margin - above);
+                    self.touched[index] = Some(Touched::floor(up));
+                    if tracing {
+                        self.record.floor[index] = margin - above;
+                    }
+                }
+            }
+            if let Some(collision) = &self.shape.collision {
                 let target = self.targets_now[index];
                 if let Some(contact) = collision.backstops[index]
                     && let Some(capsule) = self.capsules_now.get(contact.capsule)
                 {
                     let was = at;
                     at = backstop(at, target, capsule, contact.radius);
+                    if at != was {
+                        self.touched[index] = Touched::capsule(contact.capsule, capsule, at);
+                    }
                     if tracing {
                         self.record.backstop[index] = was != at;
                     }
                 }
-                for contact in &collision.contacts[index] {
-                    if let Some(capsule) = self.capsules_now.get(contact.capsule) {
-                        let was = at;
-                        let lower = self
-                            .body
-                            .as_ref()
-                            .is_some_and(|b| b.lower_leg(contact.capsule));
-                        at = lower
-                            .then(|| out_along(at, capsule, contact.radius, self.outward[index]))
-                            .flatten()
-                            .unwrap_or_else(|| pushed_out(at, target, capsule, contact.radius));
-                        if tracing {
-                            let touch = touch(
-                                (self.previous[index], was, at),
-                                (contact.capsule, contact.radius),
-                                (self.record.from.get(contact.capsule), capsule),
-                            );
-                            self.record.touches[index].extend(touch);
+                for _ in 0..CONTACT_PASSES {
+                    let start = at;
+                    for contact in &collision.contacts[index] {
+                        if let Some(capsule) = self.capsules_now.get(contact.capsule) {
+                            let was = at;
+                            let lower = self
+                                .shape
+                                .body
+                                .as_ref()
+                                .is_some_and(|b| b.lower_leg(contact.capsule));
+                            let along = lower
+                                .then(|| {
+                                    out_along(at, capsule, contact.radius, self.outward[index])
+                                })
+                                .flatten()
+                                .unwrap_or(at);
+                            at = pushed_out(along, target, capsule, contact.radius);
+                            if at != was {
+                                self.touched[index] =
+                                    Touched::capsule(contact.capsule, capsule, at);
+                            }
+                            if tracing {
+                                let touch = touch(
+                                    (self.previous[index], was, at),
+                                    (contact.capsule, contact.radius),
+                                    (self.record.from.get(contact.capsule), capsule),
+                                );
+                                self.record.touches[index].extend(touch);
+                            }
                         }
                     }
-                }
-            }
-            if let Some((up, height)) = floor {
-                let above = at.dot(up) - height;
-                let margin = self.points[index].thickness.max(FLOOR_MARGIN);
-                if above < margin {
-                    at += up * (margin - above);
-                    if tracing {
-                        self.record.floor[index] = margin - above;
+                    if at == start {
+                        break;
                     }
                 }
             }
-            if let Some(parent) = self.points[index].parent
-                && self.points[parent].weight == 0.0
+            if let Some(parent) = self.shape.points[index].parent
+                && self.shape.points[parent].weight == 0.0
             {
                 let root = self.positions[parent];
-                let length = self.points[index].offset.length();
+                let length = self.shape.points[index].offset.length();
                 let target = self.targets_now[index];
                 for pass in 0..=ROOT_PASSES {
                     if let Some(way) = (at - root).try_normalize() {
                         at = root + way * length;
                     }
-                    let Some(collision) = self.collision.as_ref().filter(|_| pass < ROOT_PASSES)
+                    let Some(collision) =
+                        self.shape.collision.as_ref().filter(|_| pass < ROOT_PASSES)
                     else {
                         break;
                     };
                     let was = at;
                     for contact in &collision.contacts[index] {
                         if let Some(capsule) = self.capsules_now.get(contact.capsule) {
+                            let before = at;
                             at = pushed_out(at, target, capsule, contact.radius);
+                            if at != before {
+                                self.touched[index] =
+                                    Touched::capsule(contact.capsule, capsule, at);
+                            }
                         }
                     }
                     if was == at {
@@ -1047,14 +1086,22 @@ impl Solver {
             }
             self.positions[index] = at;
         }
-        let moved = self.positions.iter().zip(&before_contacts);
-        for ((&now, &before), previous) in moved.zip(&mut self.previous) {
-            let Some(normal) = (now - before).try_normalize() else {
-                continue;
-            };
-            let velocity = now - *previous;
-            let sliding = velocity - normal * velocity.dot(normal);
-            *previous += sliding * FRICTION;
+        let floor_moved = match (floor, self.floor_was) {
+            (Some((up, now)), Some((_, was))) => up * (now - was),
+            _ => Vec3::ZERO,
+        };
+        self.floor_was = floor;
+        let capsules = (self.capsules_was.as_slice(), self.capsules_now.as_slice());
+        for index in 0..self.shape.points.len() {
+            if let Some(touched) = self.touched[index] {
+                let depth = self.positions[index].distance(self.uncollided[index]);
+                let surface = touched.surface_moved(capsules, floor_moved);
+                self.previous[index] = respond(
+                    (self.previous[index], self.positions[index]),
+                    (touched.normal, depth, surface),
+                    FRICTION,
+                );
+            }
         }
     }
 
@@ -1070,11 +1117,11 @@ impl Solver {
     /// strands hang from inside the fitted thigh, and the thigh held them
     /// out behind the body as rods.
     fn segments(&mut self) {
-        let Some(collision) = &self.collision else {
+        let Some(collision) = &self.shape.collision else {
             return;
         };
-        for index in 0..self.points.len() {
-            let Some(parent) = self.points[index].parent else {
+        for index in 0..self.shape.points.len() {
+            let Some(parent) = self.shape.points[index].parent else {
                 continue;
             };
             for contact in &collision.segments[index] {
@@ -1106,8 +1153,8 @@ impl Solver {
                     let target = self.targets_now[parent].lerp(self.targets_now[index], share);
                     (target - on_axis).try_normalize().unwrap_or(Vec3::Z)
                 };
-                let near_parent = self.points[parent].weight * (1.0 - share);
-                let near_point = self.points[index].weight * share;
+                let near_parent = self.shape.points[parent].weight * (1.0 - share);
+                let near_point = self.shape.points[index].weight * share;
                 let sum = (near_parent * (1.0 - share) + near_point * share)
                     .max(near_parent)
                     .max(near_point);
@@ -1115,17 +1162,28 @@ impl Solver {
                     continue;
                 }
                 let lower = self
+                    .shape
                     .body
                     .as_ref()
                     .is_some_and(|b| b.lower_leg(contact.capsule));
                 let outward = self.outward[index];
-                let out = (lower && self.points[parent].weight > 0.0)
+                let out = (lower && self.shape.points[parent].weight > 0.0)
                     .then(|| out_along(on_bone, capsule, radius, outward))
                     .flatten()
                     .map_or(way * (radius - distance), |exit| exit - on_bone);
                 let push = out / sum;
                 self.positions[parent] += push * near_parent;
                 self.positions[index] += push * near_point;
+                if let Some(normal) = push.try_normalize() {
+                    let along = axis_share(on_axis, capsule);
+                    for point in [parent, index] {
+                        self.touched[point] = Some(Touched {
+                            capsule: Some(contact.capsule),
+                            normal,
+                            along,
+                        });
+                    }
+                }
                 if self.settings.trace {
                     self.record.pushes[index].push(Push {
                         capsule: contact.capsule,
@@ -1142,13 +1200,13 @@ impl Solver {
     /// A tether only pulls a point toward its root, never pushes it away.
     fn tether(&mut self, tether: Distance) {
         if self.positions[tether.b].distance(self.positions[tether.a]) > tether.rest {
-            keep_distance(&mut self.positions, &self.points, tether, 0.0);
+            keep_distance(&mut self.positions, &self.shape.points, tether, 0.0);
         }
     }
 
     /// The XPBD pull of a point toward a place that does not move.
     fn toward(&mut self, index: usize, place: Vec3, compliance: f32) {
-        let weight = self.points[index].weight;
+        let weight = self.shape.points[index].weight;
         let between = self.positions[index] - place;
         let length = between.length();
         if weight == 0.0 || length < 1e-9 {
@@ -1163,11 +1221,11 @@ impl Solver {
     /// that the animation gave it.
     fn aim(&mut self, frames: &[Frame], to_anchor: Frame, locals: &[Frame]) {
         self.turns.clear();
-        let count = self.points.len();
+        let count = self.shape.points.len();
         let mut world: Vec<Quat> = Vec::with_capacity(count);
         let mut heads: Vec<Vec3> = Vec::with_capacity(count);
         for index in 0..count {
-            let point = self.points[index];
+            let point = self.shape.points[index];
             let Some(node) = point.node else {
                 world.push(Quat::IDENTITY);
                 heads.push(self.positions[index]);
@@ -1188,10 +1246,10 @@ impl Solver {
             let animated = (above * local.rotation).normalize();
             let mut swing = Vec4::ZERO;
             let mut first: Option<Quat> = None;
-            for &child in &self.children[index] {
-                let offset = match self.points[child].node {
+            for &child in &self.shape.children[index] {
+                let offset = match self.shape.points[child].node {
                     Some(node) => locals[node].translation,
-                    None => self.points[child].offset,
+                    None => self.shape.points[child].offset,
                 };
                 let (Some(was), Some(now)) = (
                     (animated * offset).try_normalize(),
@@ -1210,7 +1268,7 @@ impl Solver {
                 Some(swing) => (Quat::from_vec4(swing) * animated).normalize(),
                 None => animated,
             };
-            if !self.children[index].is_empty() {
+            if !self.shape.children[index].is_empty() {
                 self.turns.push((node, (above.inverse() * new).normalize()));
             }
             world.push(new);
@@ -1231,17 +1289,17 @@ impl Solver {
     /// Each point's length from its parent, and each point's tether.
     #[cfg(feature = "probes")]
     pub(crate) fn measures(&self) -> (&[Distance], &[Distance]) {
-        (&self.lengths, &self.tethers)
+        (&self.shape.lengths, &self.shape.tethers)
     }
 
     #[cfg(feature = "probes")]
     pub(crate) fn max_distance(&self, index: usize) -> f32 {
-        self.points[index].max_distance
+        self.shape.points[index].max_distance
     }
 
     #[cfg(feature = "probes")]
     pub(crate) fn collision(&self) -> Option<&Collision> {
-        self.collision.as_ref()
+        self.shape.collision.as_ref()
     }
 
     #[cfg(feature = "probes")]
@@ -1396,15 +1454,22 @@ fn keep_apart(positions: &mut [Vec3], points: &[Resolved], targets: &[Vec3], apa
     positions[q1] -= push * (w1 * t);
 }
 
-/// The share of its speed along a body part that a point pushed out of it
-/// loses in a substep. Without it, a robe resting on a leg slid around it
-/// in every substep and flapped instead of sitting still.
-const FRICTION: f32 = 0.1;
+/// The friction of cloth against the body and the floor, as a share of
+/// how deep a point was pushed (`respond`). Blender's cloth folded on
+/// itself and stuck to the body at a friction of 5, and behaved at 0.5
+/// (`docs/research/2026-11-19-loose-parts-plan.md`, 2026-11-24).
+const FRICTION: f32 = 0.4;
 /// The share of its rest length below which a link pushes its strands
 /// apart. At 0.5 a leg kicked through a skirt pushed one strand 6 mm into
 /// the capsule. At 0.85 a robe held its flare 16% less than with links
 /// that pushed at any length.
 const FOLD_LEAST: f32 = 0.85;
+/// How many times a point goes over the capsules it meets in a substep.
+/// A point that a kicking leg drags against the other leg is pushed out of
+/// one into the other, and a second pass takes it out of both.
+const CONTACT_PASSES: usize = 2;
+/// How much of a substep a frame may run over before it takes one more.
+const SUBSTEP_SLACK: f32 = 1e-3;
 /// How many more times a point under a pinned root is pushed out of its
 /// capsules and put back at its bone's length. Each time turns its bone
 /// further out of a capsule near the root, such as the trunk's over a

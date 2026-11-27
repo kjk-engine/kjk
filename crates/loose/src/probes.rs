@@ -208,10 +208,7 @@ fn tree() -> Garment {
         })
         .collect();
     let mut garment = Garment {
-        rig: Rig {
-            points,
-            links,
-        },
+        rig: Rig { points, links },
         nodes,
     };
     reach_by_depth(&mut garment);
@@ -424,8 +421,10 @@ fn check(solver: &Solver, run: &mut Run) {
         let capsules = solver.capsules();
         for (index, p) in positions.iter().enumerate() {
             for contact in &contacts[index] {
-                let [a, b] = capsules[contact.capsule].ends;
-                let depth = contact.radius - p.distance(ragdoll::closest_on_segment(*p, a, b));
+                let capsule = capsules[contact.capsule];
+                let [a, b] = capsule.ends;
+                let surface = contact.radius.min(capsule.radius);
+                let depth = surface - p.distance(ragdoll::closest_on_segment(*p, a, b));
                 run.inside = run.inside.max(depth);
             }
         }
@@ -950,10 +949,7 @@ fn skirt() -> Garment {
         }
     }
     let mut garment = Garment {
-        rig: Rig {
-            points,
-            links,
-        },
+        rig: Rig { points, links },
         nodes,
     };
     reach_by_depth(&mut garment);

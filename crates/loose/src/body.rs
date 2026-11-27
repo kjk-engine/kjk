@@ -299,3 +299,87 @@ pub(crate) fn closest_between((p0, p1): (Vec3, Vec3), (q0, q1): (Vec3, Vec3)) ->
     };
     (s, p0 + dp * s, q0 + dq * t)
 }
+
+/// What pushed a point out of the body in a substep: a capsule, or the
+/// floor when `capsule` is `None`, the way out, and the share of the way
+/// along the capsule's axis where the point left it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Touched {
+    pub(crate) capsule: Option<usize>,
+    pub(crate) normal: Vec3,
+    pub(crate) along: f32,
+}
+
+impl Touched {
+    /// A point now at `at` that capsule `index`, posed as `capsule`, pushed
+    /// out.
+    pub(crate) fn capsule(index: usize, capsule: &Capsule, at: Vec3) -> Option<Touched> {
+        let [a, b] = capsule.ends;
+        let normal = (at - closest_on_segment(at, a, b)).try_normalize()?;
+        Some(Touched {
+            capsule: Some(index),
+            normal,
+            along: axis_share(at, capsule),
+        })
+    }
+
+    /// A point that the floor, whose way up is `up`, pushed up.
+    pub(crate) fn floor(up: Vec3) -> Touched {
+        Touched {
+            capsule: None,
+            normal: up,
+            along: 0.0,
+        }
+    }
+
+    /// How far the surface that pushed the point moved in the substep. A
+    /// capsule's place is taken at the point's share of its axis, posed at
+    /// the start and the end of the substep (`was` and `now`). The floor
+    /// moved by `floor`.
+    pub(crate) fn surface_moved(&self, (was, now): (&[Capsule], &[Capsule]), floor: Vec3) -> Vec3 {
+        let Some(index) = self.capsule else {
+            return floor;
+        };
+        let (Some(was), Some(now)) = (was.get(index), now.get(index)) else {
+            return Vec3::ZERO;
+        };
+        let at = |c: &Capsule| c.ends[0].lerp(c.ends[1], self.along);
+        at(now) - at(was)
+    }
+}
+
+/// The share of the way along `capsule`'s axis of its closest point to `p`.
+pub(crate) fn axis_share(p: Vec3, capsule: &Capsule) -> f32 {
+    let [a, b] = capsule.ends;
+    let ab = b - a;
+    ((p - a).dot(ab) / ab.length_squared().max(1e-12)).clamp(0.0, 1.0)
+}
+
+/// A point's place in the substep before, `previous`, after a contact
+/// pushed it `depth` along `normal` to `now`, while the surface it touched
+/// moved by `surface`. The point keeps none of its speed out of the
+/// surface beyond the surface's own. A push of 15 cm in one substep at
+/// 240 a second would otherwise leave it a false speed of 36 m/s. Its speed
+/// along the surface, against the surface's, loses at most `friction` times
+/// the depth in the substep, so the friction does not hang on the rate of
+/// the substeps (Macklin and others, "Unified Particle Physics for
+/// Real-Time Applications", 2014). A moving leg therefore carries the
+/// cloth that rests on it instead of braking it.
+pub(crate) fn respond(
+    (previous, now): (Vec3, Vec3),
+    (normal, depth, surface): (Vec3, f32, Vec3),
+    friction: f32,
+) -> Vec3 {
+    let relative = now - previous - surface;
+    let out = relative.dot(normal);
+    let mut previous = previous;
+    if out > 0.0 {
+        previous += normal * out;
+    }
+    let sliding = relative - normal * out;
+    let length = sliding.length();
+    if length > 1e-9 {
+        previous += sliding * ((friction * depth).min(length) / length);
+    }
+    previous
+}
