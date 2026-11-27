@@ -37,8 +37,8 @@
 //!
 //! Level-up (`levelup`, a script's `ShowLevelUpGUI`) is the same screen
 //! on the player's character, titled Level Up: `leveluppnl` over `maincg`,
-//! abilities every fourth level (one point, a point a raise, past
-//! creation's 18), skills ((points + INT
+//! an ability every `levels::ABILITY_EVERY` levels (one point, a point a
+//! raise, past creation's 18), skills ((points + INT
 //! modifier) / 2, at least 1; up to the level and 3 ranks, half for
 //! another class's), feats and powers (`pwrlvlup`) as the level offers
 //! them (hidden when it offers none), one needing another pick of the
@@ -51,6 +51,7 @@
 
 use fmt_odyssey::gui::{Control, Gui};
 use rules::progression::creation::{HIGHEST, LOWEST, POINTS, RAISE_COST};
+use rules::progression::levels;
 
 use crate::edit::EditBox;
 use crate::intent::{CharacterDesc, GameAction, Intent, SessionIntent};
@@ -232,7 +233,8 @@ const NAME_LONGEST: usize = 18;
 /// The most letters Random gives a first or last name.
 const NAME_LETTERS: usize = 8;
 const QUICK: [Step; 3] = [Step::Portrait, Step::Name, Step::Play];
-/// Level-up's steps (`leveluppnl`): abilities only every fourth level;
+/// Level-up's steps (`leveluppnl`): abilities only every
+/// `levels::ABILITY_EVERY` levels;
 /// feats and powers when the level offers some.
 const LEVEL_UP: [Step; 5] = [
     Step::Abilities,
@@ -495,7 +497,9 @@ impl Chargen {
     /// Whether the path's step at `index` is left out.
     fn skipped(&self, index: usize) -> bool {
         match self.path().get(index) {
-            Some(Step::Abilities) if self.levelling() => !self.level().is_multiple_of(4),
+            Some(Step::Abilities) if self.levelling() => {
+                !self.level().is_multiple_of(levels::ABILITY_EVERY)
+            }
             Some(Step::Feats) => self.levelling() && self.offers_none.0,
             Some(Step::Powers) => self.levelling() && self.offers_none.1,
             _ => false,
