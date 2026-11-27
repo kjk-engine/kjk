@@ -315,7 +315,11 @@ fn show(
     };
     // Read: its picture's quad, and its sound.
     let received = screening.loading.as_ref().and_then(|loading| {
-        match loading.lock().expect("the movie's channel").try_recv() {
+        match loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .try_recv()
+        {
             Ok(loaded) => Some(loaded),
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => Some(Err("its reader stopped".into())),

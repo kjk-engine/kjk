@@ -568,7 +568,7 @@ impl Job {
             let message = self
                 .receiver
                 .lock()
-                .expect("the job channel lock")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .try_recv();
             match message {
                 Ok(JobMessage::Screen(screen)) => {
@@ -823,7 +823,11 @@ impl Plugin for SimHostPlugin {
                 ),
             )
             .add_systems(Update, grab_cursor.run_if(resource_exists::<PlayerCursor>));
-        let setup = self.0.lock().expect("the host's setup lock").take();
+        let setup = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         if let Some(setup) = setup
             && let Err(error) = install(app.world_mut(), setup)
         {

@@ -476,7 +476,11 @@ impl UiViewPlugin {
 
 impl Plugin for UiViewPlugin {
     fn build(&self, app: &mut App) {
-        let assets = self.assets.lock().expect("the UI's assets lock").take();
+        let assets = self
+            .assets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         if assets.is_none() {
             warn!("the game's screens cannot be drawn (see above)");
         }

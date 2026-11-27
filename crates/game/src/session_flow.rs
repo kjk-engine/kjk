@@ -620,7 +620,10 @@ fn finish(world: &mut World) {
     let mut offered = None;
     let mut lobby = None;
     loop {
-        let message = job.lock().expect("the session job's lock").try_recv();
+        let message = job
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .try_recv();
         match message {
             Ok(Progress::Lobby(host)) => {
                 lobby = Some(host);

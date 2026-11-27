@@ -6810,3 +6810,51 @@ fn prepass_readers_declared() {
     );
     println!("{} prepass readers, each declared", readers.len());
 }
+
+/// The crates whose locks recover from a poisoned mutex.
+const POISON_RECOVERING_SOURCES: [&str; 2] = ["game/src", "console/src"];
+
+/// Proposed 2026-11-27, awaiting approval.
+#[test]
+fn poisoned_locks_recover() {
+    fn walk(dir: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("the crate's sources") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                walk(&path, files);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                files.push(path);
+            }
+        }
+    }
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut files = Vec::new();
+    for sources in POISON_RECOVERING_SOURCES {
+        walk(&crates.join(sources), &mut files);
+    }
+    // Spaces and line breaks are left out, so a call chain split over
+    // several lines reads as one.
+    let mut breaking: Vec<String> = files
+        .iter()
+        .filter_map(|path| {
+            let text = std::fs::read_to_string(path).expect("a source file");
+            let code: String = text
+                .lines()
+                .map(|line| line.split("//").next().unwrap_or(""))
+                .flat_map(str::chars)
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            let count =
+                code.matches(".lock().expect(").count() + code.matches(".lock().unwrap()").count();
+            let relative = path.strip_prefix(&crates).expect("under the crates");
+            (count > 0).then(|| format!("{} ({count})", relative.to_string_lossy()))
+        })
+        .collect();
+    breaking.sort();
+    assert!(files.len() > 100, "the sources found under {crates:?}");
+    assert!(
+        breaking.is_empty(),
+        "these files take a lock that panics when it is poisoned: {breaking:?}"
+    );
+    println!("{} files, every lock recovers from poisoning", files.len());
+}

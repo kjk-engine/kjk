@@ -363,7 +363,7 @@ impl Recording {
                         let rgb = image.to_rgb8();
                         first
                             .lock()
-                            .expect("the recording's size")
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .get_or_insert(UVec2::new(rgb.width(), rgb.height()));
                         out.write_all(rgb.as_raw())
                             .map_err(|error| error.to_string())
@@ -729,7 +729,10 @@ fn run_queue(
                 }
                 Some(recording) => match recording.finished() {
                     Some(Ok(())) => {
-                        let size = recording.size.lock().expect("the recording's size");
+                        let size = recording
+                            .size
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
                         let size = size.map_or(String::from("0x0"), |s| format!("{}x{}", s.x, s.y));
                         let times: Vec<String> =
                             recording.times.iter().map(u128::to_string).collect();

@@ -661,7 +661,10 @@ fn receive(mut ambience: ResMut<Ambience>, mut added: ResMut<Added>) {
     let Some(worker) = &ambience.worker else {
         return;
     };
-    let read = worker.read.lock().expect("the ambience's channel");
+    let read = worker
+        .read
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let came: Vec<Read> = std::iter::from_fn(|| read.try_recv().ok()).collect();
     drop(read);
     for read in came {

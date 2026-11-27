@@ -562,7 +562,10 @@ fn shoot(
             move |captured: On<bevy::render::view::screenshot::ScreenshotCaptured>| {
                 save(captured);
                 if path.exists() {
-                    saved.lock().expect("shots").push(path.clone());
+                    saved
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(path.clone());
                 }
             },
         );
@@ -571,7 +574,12 @@ fn shoot(
 /// A screenshot saved: "Screenshot saved" at the window's right edge, and
 /// the file's path in the messages.
 fn tell(shots: Res<Shots>, mut ui: ResMut<Ui>, mut told: Option<ResMut<crate::progress::Told>>) {
-    let saved = std::mem::take(&mut *shots.0.lock().expect("shots"));
+    let saved = std::mem::take(
+        &mut *shots
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
     for path in saved {
         ui.vm
             .feedback
