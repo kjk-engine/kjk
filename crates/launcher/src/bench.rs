@@ -32,6 +32,28 @@ macro_rules! forty_foes {
     };
 }
 
+/// Ten of TSL's robed Sith, men and women in turn.
+macro_rules! ten_robed_foes {
+    () => {
+        concat!(
+            "arena spawn g_dark_jed01m001; arena spawn g_dark_jed01f001; ",
+            "arena spawn g_dark_jed01m001; arena spawn g_dark_jed01f001; ",
+            "arena spawn g_dark_jed01m001; arena spawn g_dark_jed01f001; ",
+            "arena spawn g_dark_jed01m001; arena spawn g_dark_jed01f001; ",
+            "arena spawn g_dark_jed01m001; arena spawn g_dark_jed01f001; ",
+        )
+    };
+}
+
+/// One round of the acrobat's moves, about 15 s of game time: a run, a
+/// forward flip, a cartwheel to the right, a back flip, a run into a roll
+/// and two turns on the spot.
+macro_rules! acrobat_round {
+    () => {
+        "800ms w; 600ms w jump; 2s; 150ms d jump attack; 2.4s; 600ms s jump; 2s; 900ms w; 300ms w crouch; 2s; 1.2s turn 720 w; 1s; "
+    };
+}
+
 /// The frames waited let the orders reach the sim before the world runs on,
 /// so they all land on tick 401.
 macro_rules! held_fight {
@@ -243,6 +265,41 @@ pub const SCENES: &[Scene] = &[
         held_out: true,
     },
     Scene {
+        name: "robe_acrobatics",
+        why: "TSL arena@903mal, held out: a robed player (pmbim) flipping, cartwheeling and rolling among 70 Sith and 40 added robed Sith",
+        args: &[
+            "play",
+            "--stage",
+            "arena@903mal",
+            "--class",
+            "jedi",
+            "--body",
+            "pmbim",
+            "--head",
+            "pmha01",
+            "--camera",
+            "side",
+            "--moves",
+            concat!(
+                "300ms attack; 1s; ",
+                acrobat_round!(),
+                acrobat_round!(),
+                acrobat_round!(),
+                acrobat_round!(),
+                acrobat_round!(),
+            ),
+        ],
+        setup: concat!(
+            "tick 125; arena god; ",
+            ten_robed_foes!(),
+            ten_robed_foes!(),
+            ten_robed_foes!(),
+            ten_robed_foes!(),
+            "wait 10f; tick run"
+        ),
+        held_out: true,
+    },
+    Scene {
         name: "proving_grounds",
         why: "TSL arena@906mal, held out: 59 foes at the entry",
         args: &["play", "--stage", "arena@906mal", "--class", "jedi"],
@@ -341,6 +398,12 @@ fn preset(name: &str) -> Option<Value> {
             "display.lighting": "enhanced",
             "display.ambient_occlusion": "on",
         }),
+        // The Cloth Physics setting alone (`game::loose_parts::ClothPhysics`).
+        // The robe_acrobatics scene weighs it.
+        "cloth-off" => json!({ "display.cloth": "off" }),
+        "cloth-low" => json!({ "display.cloth": "low" }),
+        "cloth-medium" => json!({ "display.cloth": "medium" }),
+        "cloth-high" => json!({ "display.cloth": "high" }),
         // The anti-aliasing setting alone: TAA at the window's size, kjk's
         // upscaler at its four sizes, and DLSS at a half of the side where
         // the build and the card have it. The lighting plan's step 6a
@@ -370,6 +433,11 @@ struct Measured {
     seconds: f64,
     windows: Vec<Value>,
     pose: Option<PoseMeans>,
+    /// The danglymesh sway (`game::dangly`), from a build that times it.
+    dangly: Option<Value>,
+    /// The robe and cape solver (`game::loose_parts`), from a build that
+    /// has it.
+    loose: Option<Value>,
     ticks: Option<[u64; 2]>,
     sim: Option<Value>,
     depth_prepass: Option<Value>,
@@ -694,6 +762,8 @@ fn run_scene(
         seconds: ms as f64 / 1000.0,
         windows,
         pose,
+        dangly: dangly_between(first, last),
+        loose: loose_between(first, last),
         ticks,
         sim,
         depth_prepass,
@@ -741,6 +811,49 @@ fn sim_between(first: &Value, last: &Value) -> Option<Value> {
         "picture_age_ms_max": b.get("picture_age_ms_max").and_then(Value::as_f64),
         "step_busy_share": b.get("step_busy_share").and_then(Value::as_f64),
     }))
+}
+
+/// The sway's mean time and work per frame between two dumps, and the
+/// danglymeshes in the world at the last.
+fn dangly_between(first: &Value, last: &Value) -> Option<Value> {
+    let between = |key: &str| {
+        Some(last["facts"]["dangly"][key].as_f64()? - first["facts"]["dangly"][key].as_f64()?)
+    };
+    let frames = between("sway_frames").filter(|frames| *frames > 0.0)?;
+    let fact = &last["facts"]["dangly"];
+    Some(json!({
+        "sway_ms": between("sway_ms_sum")? / frames,
+        "stepped": between("stepped_sum")? / frames,
+        "stepped_vertices": between("stepped_vertices_sum")? / frames,
+        "meshes": fact["meshes"],
+        "vertices": fact["vertices"],
+    }))
+}
+
+/// The robe and cape solver's mean time and work per frame between two
+/// dumps, whether it was on, and its Cloth Physics level. A build from
+/// before the level has no `level`, and its counts of bodies by tier are
+/// left out.
+fn loose_between(first: &Value, last: &Value) -> Option<Value> {
+    let between = |key: &str| {
+        Some(last["facts"]["loose"][key].as_f64()? - first["facts"]["loose"][key].as_f64()?)
+    };
+    let frames = between("frames").filter(|frames| *frames > 0.0)?;
+    let mut loose = json!({
+        "on": last["facts"]["loose"]["on"],
+        "level": last["facts"]["loose"]["level"],
+        "solve_ms": between("ms_sum")? / frames,
+        "bodies": between("bodies_sum")? / frames,
+        "points": between("points_sum")? / frames,
+        "substeps": between("substeps_sum")? / frames,
+        "resets": between("resets_sum")? / frames,
+    });
+    for key in ["reduced", "blending", "animated"] {
+        if let Some(count) = between(&format!("{key}_sum")) {
+            loose[key] = json!(count / frames);
+        }
+    }
+    Some(loose)
 }
 
 fn depth_prepass_between(first: &Value, last: &Value) -> Option<Value> {
@@ -794,7 +907,7 @@ pub fn bench(options: BenchOptions) -> ExitCode {
         report.check(
             false,
             format!(
-                "{}: a preset (default, low, high, shadows-off, shadows-hard, shadows-soft, shadows-ultra, shadows-high-taa, classic, enhanced, effects-high, effects-low, ao-off, ao-on, taa, taa-quality, taa-balanced, taa-performance, taa-ultra-performance, dlss-performance, taa-sharpen-off)",
+                "{}: a preset (default, low, high, shadows-off, shadows-hard, shadows-soft, shadows-ultra, shadows-high-taa, classic, enhanced, effects-high, effects-low, ao-off, ao-on, cloth-off, cloth-low, cloth-medium, cloth-high, taa, taa-quality, taa-balanced, taa-performance, taa-ultra-performance, dlss-performance, taa-sharpen-off)",
                 options.preset
             ),
         );
@@ -1073,6 +1186,8 @@ pub fn bench(options: BenchOptions) -> ExitCode {
                     "sim": measured.sim.clone(),
                     "pose_ms": measured.pose.map(|pose| pose.ms),
                     "posed": measured.pose.map(|pose| pose.posed),
+                    "dangly": measured.dangly.clone(),
+                    "loose": measured.loose.clone(),
                     "opaque_draws": measured.average("opaque_draws", "mean"),
                     "mask_draws": measured.average("mask_draws", "mean"),
                     "prepass_draws": measured.average("prepass_draws", "mean"),

@@ -233,6 +233,9 @@ pub struct BodyRig {
     pub acted: Vec<(u16, Arc<AnimationIr>)>,
     /// The nodes left as the last clip put them (`held_nodes`).
     pub held: Vec<bool>,
+    /// The solver of its robe skirts and capes, where the solver moves them
+    /// (`loose_parts::worn`).
+    pub(crate) loose: Option<Arc<crate::loose_parts::Model>>,
 }
 
 impl BodyRig {
@@ -274,7 +277,13 @@ impl BodyRig {
             gait: crate::gait::GaitClips::default(),
             acted: Vec::new(),
             held: Vec::new(),
+            loose: None,
         }
+    }
+
+    /// The same, with the solver of its robe skirts and capes.
+    pub(crate) fn wearing(self, loose: Option<Arc<crate::loose_parts::Model>>) -> BodyRig {
+        BodyRig { loose, ..self }
     }
 
     /// The body with its scripted clips, its standing one telling which
@@ -317,6 +326,7 @@ impl BodyRig {
         let hold = self.gripping_hold(double, dual);
         let gripped = BodyRig {
             held: self.held.clone(),
+            loose: self.loose.clone(),
             ..BodyRig::with_grips(self.ir, rig, hold, grips)
         };
         Some(gripped.walking(self.gait.clone()))
@@ -2344,6 +2354,8 @@ struct Body {
     /// droid's or beast's own and a script's over it, a humanoid's
     /// scripted and gait clips; empty when it was not posed.
     playing: Option<Vec<(Arc<AnimationIr>, f32)>>,
+    /// Its robes and capes, where the solver moves them (`loose_parts`).
+    loose: Option<crate::loose_parts::Wearer>,
 }
 
 /// A character's body as drawn (`Cast::drawn_body`).
@@ -2672,6 +2684,9 @@ pub struct Cast {
     /// each (seconds), by its model: what keys its emitters and lights
     /// (`own_fx::BodyClips`).
     pub body_clips: BTreeMap<usize, Vec<(Arc<AnimationIr>, f32)>>,
+    /// The bodies posed this frame whose robes or capes the solver moves
+    /// (`loose_parts`).
+    pub(crate) worn: Vec<crate::loose_parts::Worn>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -2788,6 +2803,7 @@ impl Cast {
             unequipped: Vec::new(),
             talking: Vec::new(),
             body_clips: BTreeMap::new(),
+            worn: Vec::new(),
         }
     }
 
@@ -3316,7 +3332,8 @@ impl Cast {
                 .or_insert_with(|| {
                     let hold = placed.clip.as_deref().map_or_else(Vec::new, finger_hold);
                     let rig = BodyRig::new(&placed.ir, &self.rig, hold);
-                    Arc::new(rig.with_acted(view.clips.acted.clone()))
+                    let rig = rig.with_acted(view.clips.acted.clone());
+                    Arc::new(rig.wearing(view.clips.loose.clone()))
                 });
             Look::retargeted(rig.clone(), acting::bind(placed, &view.clips.acted, nodes))
         } else {
@@ -3334,6 +3351,7 @@ impl Cast {
                 acted,
                 strides,
                 creature,
+                ..
             } = &view.clips;
             Look::Clips(Box::new(Clips {
                 clips: [pause, walk, run, die, dead, getup].map(bind),
@@ -3401,6 +3419,15 @@ impl Cast {
             })
         });
         let head = head_bone((&placed.ir, &nodes), hung);
+        // Only a humanoid body has robe skirts or capes to move.
+        let loose = match &look {
+            Look::Retargeted { rig, .. } => rig.loose.clone(),
+            _ => None,
+        }
+        .map(|model| crate::loose_parts::Wearer {
+            model,
+            nodes: nodes.as_slice().into(),
+        });
         if let Look::Retargeted { gait: bound, .. } = &mut look {
             *bound = gait.map(|clips| crate::gait::Gait::bound(placed, &clips, &nodes));
         }
@@ -3445,6 +3472,7 @@ impl Cast {
             playing: (scene.own_fx.iter())
                 .any(|own| own.model == model && matches!(own.plays, crate::viewer::Plays::Body))
                 .then(Vec::new),
+            loose,
         })
     }
 
@@ -4007,6 +4035,12 @@ impl Cast {
             self.floor_states.clone_from(&states);
         }
         self.body_clips.clear();
+        self.worn.clear();
+        let players: Vec<SimId> = newest.map_or_else(Vec::new, |newest| {
+            (0..newest.seats())
+                .filter_map(|seat| Some(newest.body(Seat(seat))?.id))
+                .collect()
+        });
         let mut placing = Vec::new();
         for (&id, member) in &mut self.members {
             let Some(member) = member else {
@@ -4172,11 +4206,26 @@ impl Cast {
             armed,
             drawn,
             sighted,
+            full,
             posed,
             ..
         } in placing
         {
             let moved = posed.as_ref().and_then(|posed| posed.root);
+            if full
+                && !still
+                && let Some(wearer) = &member.body.loose
+            {
+                self.worn.push(crate::loose_parts::Worn {
+                    root: member.body.root,
+                    wearer: wearer.clone(),
+                    ms,
+                    floor: (member.floor.as_ref())
+                        .and_then(|(_, floor)| floor.as_ref())
+                        .map(|floor| floor.z),
+                    player: players.contains(&id),
+                });
+            }
             if !still {
                 if Some(id) == me {
                     self.sight = sighted.and_then(|point| {
@@ -4258,7 +4307,7 @@ impl Cast {
 
 /// With fewer, waking the threads and copying each character's transforms
 /// costs about as much time as it saves.
-const PARALLEL_FROM: usize = 8;
+pub(crate) const PARALLEL_FROM: usize = 8;
 
 /// Posing one character never reads what posing another writes, so the
 /// characters can be posed in any order, or in parallel (`Cast::draw`).

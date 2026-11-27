@@ -57,6 +57,8 @@ pub struct Redress {
     pub gait: crate::gait::GaitClips,
     /// What the engine plays on it (`acting::clips`).
     pub acted: Vec<(u16, std::sync::Arc<asset_odyssey::anim::AnimationIr>)>,
+    /// The solver of its robe skirts and capes (`loose_parts::worn`).
+    pub(crate) loose: Option<std::sync::Arc<crate::loose_parts::Model>>,
     /// The scene swap it was spawned in.
     pub generation: u32,
 }
@@ -68,6 +70,8 @@ pub struct Wardrobe {
     looks: BTreeMap<crate::headgear::SeatLook, Option<Wear>>,
     tables: asset_odyssey::tables::Tables,
     cache: Arc<Mutex<BTreeMap<String, Option<ModelIr>>>>,
+    /// The robe and cape solvers made for those models.
+    loose: Arc<Mutex<crate::loose_parts::Wearables>>,
     loading: BTreeMap<u8, (Wear, Task<Result<Dressed, String>>)>,
     /// For `play_view`, until it hangs them.
     pub done: Vec<Redress>,
@@ -82,6 +86,7 @@ impl Wardrobe {
             looks: BTreeMap::new(),
             tables: asset_odyssey::tables::Tables::default(),
             cache: Arc::default(),
+            loose: Arc::default(),
             loading: BTreeMap::new(),
             done: Vec::new(),
             dressings: 0,
@@ -135,12 +140,14 @@ impl Wardrobe {
     ) -> Option<Task<Result<Dressed, String>>> {
         let resources = self.setup.resources.clone();
         let cache = self.cache.clone();
+        let loose = self.loose.clone();
         Some(AsyncComputeTaskPool::get().spawn(async move {
             let resolver = resources.get().ok_or("no resources")?;
             let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut loose = loose.lock().unwrap_or_else(PoisonError::into_inner);
             crate::play::dress(
                 &resolver,
-                &mut cache,
+                (&mut cache, &mut loose),
                 &wear,
                 ([0.0; 3], area_envmap.as_deref()),
             )
@@ -258,6 +265,7 @@ fn spawn(
         hold,
         gait,
         acted,
+        loose,
         ..
     } = read;
     let first = scene.models.len();
@@ -311,6 +319,7 @@ fn spawn(
         hold,
         gait,
         acted,
+        loose,
         generation: 0,
     }
 }

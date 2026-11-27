@@ -384,6 +384,8 @@ const AO_KEY: &str = "display.ambient_occlusion";
 
 /// The anisotropic filtering setting (`game::scene`).
 pub const ANISOTROPY_KEY: &str = "display.anisotropy";
+/// The cloth physics setting (`game::loose_parts::ClothPhysics`).
+const CLOTH_KEY: &str = "display.cloth";
 
 /// Whether `value` of `key` may be chosen as far as Movie Duels goes:
 /// every value with Movie Duels installed, and without it only those
@@ -483,6 +485,15 @@ const ANISOTROPY: &[(&str, &str)] = &[
     ("4", strings::ANISOTROPY_4X),
     ("8", strings::ANISOTROPY_8X),
     ("16", strings::ANISOTROPY_16X),
+];
+
+/// Cloth Physics: which characters' robes and capes move with physics
+/// (`display.cloth`).
+const CLOTH: &[(&str, &str)] = &[
+    ("off", strings::CLOTH_OFF),
+    ("low", strings::CLOTH_LOW),
+    ("medium", strings::CLOTH_MEDIUM),
+    ("high", strings::CLOTH_HIGH),
 ];
 
 const DEAD_ZONES: &[(&str, &str)] = &[
@@ -969,7 +980,7 @@ const PAGES: [Spec; 12] = [
 /// unset. The last is on while unset. The sharpening is a graphics setting,
 /// but both graphics pages use every row of their layouts, so it sits here
 /// beside the frame rate limit.
-const INTERFACE: [Line; 9] = [
+const INTERFACE: [Line; 10] = [
     stepped(
         strings::MENU_WIDTH,
         strings::MENU_WIDTH_HELP,
@@ -1010,6 +1021,12 @@ const INTERFACE: [Line; 9] = [
         strings::SHARPENING_HELP,
         SHARPENING,
         Values::Named(SHARPENINGS),
+    ),
+    stepped(
+        strings::CLOTH,
+        strings::CLOTH_HELP,
+        CLOTH_KEY,
+        Values::Named(CLOTH),
     ),
     ticked_on_by(JOIN_TALKS, strings::JOIN_TALKS, strings::JOIN_TALKS_HELP),
 ];

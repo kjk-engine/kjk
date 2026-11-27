@@ -202,6 +202,7 @@ impl Plugin for DialogueViewPlugin {
                 PostUpdate,
                 // The mouth over the face its body's clips posed (`face`).
                 lips.run_if(in_play)
+                    .in_set(crate::loose_parts::PosesBones)
                     .after(crate::play_view::Drawn)
                     .before(bevy::transform::TransformSystems::Propagate),
             );

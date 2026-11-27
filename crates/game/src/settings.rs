@@ -1026,6 +1026,7 @@ const DEFAULTS: [(&str, &str); 44] = [
     (EFFECTS, "high"),
     (AMBIENT_OCCLUSION, "off"),
     (ANISOTROPY, "16"),
+    (CLOTH, "medium"),
     (ui::draw::SmallFonts::SETTING, "auto"),
     (ui::draw::TextScale::SETTING, ui::draw::TextScale::DEFAULT),
     (ui::draw::MenuWidth::SETTING, "16x9"),
@@ -1069,6 +1070,8 @@ const AMBIENT_OCCLUSION: &str = "display.ambient_occlusion";
 
 /// The key of Anisotropic Filtering (`scene::set_anisotropy`).
 const ANISOTROPY: &str = ui::screens::options::ANISOTROPY_KEY;
+/// The key of Cloth physics (`loose_parts::ClothPhysics`).
+const CLOTH: &str = "display.cloth";
 
 /// The key of Autosave (saving on each module entered, `sim_host::autosave`).
 pub(crate) const AUTOSAVE: &str = "game.autosave";
@@ -1278,6 +1281,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             EFFECTS,
             AMBIENT_OCCLUSION,
             ANISOTROPY,
+            CLOTH,
         ],
         "options_interface" => &[
             ui::draw::MenuWidth::SETTING,
@@ -1846,6 +1850,13 @@ impl Settings {
             .unwrap_or(16)
     }
 
+    /// Which robes and capes the robe solver moves (the options' Cloth
+    /// physics).
+    pub(crate) fn cloth(&self) -> crate::loose_parts::ClothPhysics {
+        let value = self.values.get(CLOTH);
+        crate::loose_parts::ClothPhysics::named(value.map_or("medium", String::as_str))
+    }
+
     /// The key rows the key mapping shows, each with its binding's name
     /// (empty where none is bound).
     pub fn rows(&self) -> Vec<KeyRow> {
@@ -2276,6 +2287,7 @@ impl Plugin for SettingsPlugin {
             .insert_resource(settings.lighting())
             .insert_resource(settings.effects())
             .insert_resource(settings.ambient_occlusion())
+            .insert_resource(settings.cloth())
             .insert_resource(settings.camera())
             .insert_resource(settings)
             .add_systems(Startup, show)
@@ -2324,8 +2336,9 @@ fn apply(
         ResMut<crate::effects_quality::EffectsQuality>,
         ResMut<DuelOptions>,
     ),
-    (mut occlusion, ui): (
+    (mut occlusion, mut cloth, ui): (
         ResMut<crate::ambient_occlusion::AmbientOcclusion>,
+        ResMut<crate::loose_parts::ClothPhysics>,
         Option<ResMut<Ui>>,
     ),
 ) {
@@ -2351,6 +2364,7 @@ fn apply(
         effects.set_if_neq(settings.effects());
         occlusion.set_if_neq(settings.ambient_occlusion());
         crate::scene::set_anisotropy(settings.anisotropy());
+        cloth.set_if_neq(settings.cloth());
         camera.set_if_neq(settings.camera());
         if let Some(mut ui) = ui {
             settings.shown(&mut ui);

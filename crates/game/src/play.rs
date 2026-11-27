@@ -438,6 +438,7 @@ pub fn compose(
         });
     }
     let scene = LoadedScene {
+        loose: None,
         name,
         models,
         textures,
@@ -894,6 +895,7 @@ pub fn load_for(
     let (mut textures, mut missing) = (BTreeMap::new(), Vec::new());
     let (mut seat_models, mut body_rigs) = (Vec::new(), Vec::new());
     let weapon_sabers = crate::weapons::sheet_lightsabers(&options.sheet);
+    let mut made = crate::loose_parts::Wearables::new();
     for wear in &wears {
         let ja = wear.body.eq_ignore_ascii_case("ja");
         let (mut body_models, found, lost, body_rig): Body = if ja {
@@ -905,7 +907,7 @@ pub fn load_for(
             (models, textures, missing, None)
         } else {
             let resolver = resolver.as_ref().map_err(Clone::clone)?;
-            kotor_body(resolver, &mut cache, wear, &rig, &stage, &mut notes)?
+            kotor_body(resolver, (&mut cache, &mut made), wear, &rig, &stage, &mut notes)?
         };
         textures.extend(found);
         missing.extend(lost);
@@ -1255,14 +1257,22 @@ const HANDS: &str = "pause1";
 /// the `HANDS` clip holds them.
 fn kotor_body(
     resolver: &Resolver,
-    cache: &mut BTreeMap<String, Option<ModelIr>>,
+    (cache, made): (
+        &mut BTreeMap<String, Option<ModelIr>>,
+        &mut crate::loose_parts::Wearables,
+    ),
     wear: &Wear,
     rig: &Rig,
     stage: &Stage,
     notes: &mut Vec<String>,
 ) -> Result<Body, String> {
     let area_envmap = (stage.scene.as_ref()).and_then(|scene| scene.default_envmap.as_deref());
-    let dressed = dress(resolver, cache, wear, (stage.spawn, area_envmap))?;
+    let dressed = dress(
+        resolver,
+        (cache, made),
+        wear,
+        (stage.spawn, area_envmap),
+    )?;
     notes.push(format!(
         "{}'s hands from {HANDS}: {} finger nodes; out of a fight {:?}",
         wear.body,
@@ -1276,10 +1286,12 @@ fn kotor_body(
         hold,
         gait,
         acted,
+        loose,
     } = dressed;
     let body_rig = BodyRig::new(&models[0].ir, rig, hold)
         .walking(gait)
-        .with_acted(acted);
+        .with_acted(acted)
+        .wearing(loose);
     let body_rig = Arc::new(body_rig);
     Ok((models, textures, missing, Some(body_rig)))
 }
@@ -1295,13 +1307,18 @@ pub(crate) struct Dressed {
     pub gait: crate::gait::GaitClips,
     /// What the engine plays on a player (`acting::clips`).
     pub acted: Vec<(u16, Arc<asset_odyssey::anim::AnimationIr>)>,
+    /// The solver of its robe skirts and capes (`loose_parts::worn`).
+    pub(crate) loose: Option<Arc<crate::loose_parts::Model>>,
 }
 
 /// `wear`'s body (in its texture) standing at `at`, dressed, in an area
 /// whose `DefaultEnvMap` is `area_envmap`.
 pub(crate) fn dress(
     resolver: &Resolver,
-    cache: &mut BTreeMap<String, Option<ModelIr>>,
+    (cache, made): (
+        &mut BTreeMap<String, Option<ModelIr>>,
+        &mut crate::loose_parts::Wearables,
+    ),
     wear: &Wear,
     (at, area_envmap): ([f32; 3], Option<&str>),
 ) -> Result<Dressed, String> {
@@ -1324,6 +1341,7 @@ pub(crate) fn dress(
     }
     // What the engine plays on a player (`acting::clips`: a mine's disarm).
     let acted = viewer::scripted_clips(cache, resolver, (Game::Kotor1, false), &body)?;
+    let loose = crate::loose_parts::worn((cache, made), resolver, &body)?;
     let envmap = Some(viewer::WornEnvMap(wear.envmap.resolve(area_envmap)));
     let mut models = vec![
         Placed {
@@ -1350,6 +1368,7 @@ pub(crate) fn dress(
             strides: wear.strides,
         },
         acted,
+        loose,
     })
 }
 

@@ -207,6 +207,17 @@ pub const ANISOTROPY_16X: &str = "Anisotropic Filtering: 16x";
 pub const ANISOTROPY_HELP: &str = "Keeps floors and walls sharp when the camera sees them at a shallow angle. Higher values are sharper. Lower values can raise the frame rate on slower graphics cards.
 
 A change applies when the next area loads.";
+pub const CLOTH: &str = "Cloth Physics";
+pub const CLOTH_OFF: &str = "Off";
+pub const CLOTH_LOW: &str = "Low";
+pub const CLOTH_MEDIUM: &str = "Medium";
+pub const CLOTH_HIGH: &str = "High";
+pub const CLOTH_HELP: &str = "Sets which characters' robes and capes swing and fly with physics. Physics also keeps a character's legs inside their robe.
+
+Off: robes and capes move as in the original game.
+Low: only your own character's robe or cape moves with physics. In co-op, each player's character does.
+Medium: characters within 12 metres of the camera move with physics. Characters from 12 to 25 metres away move with physics at half the rate. Characters farther away or out of view move as in the original game.
+High: every character moves with physics. This costs the most on the processor.";
 /// kjk's Interface page, which KOTOR 2's options do not have. These are
 /// its title, the names of its stepped rows and the words of their values,
 /// the names of its check boxes, and its descriptions.
