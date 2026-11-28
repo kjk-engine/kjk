@@ -53,17 +53,25 @@ use asset_odyssey::model::ModelIr;
 use bevy::prelude::*;
 use bevy::tasks::ComputeTaskPool;
 use console::{DumpDue, DumpFacts};
-use loose::{Body, Frame, Link, Place, Point, Rig, Settings, Skeleton, Solver};
+use loose::{
+    Body, Cloth, Fabric, Frame, Link, Pattern, Place, Point, Rig, Settings, Sheet, Skeleton, Solver,
+};
 use vfs::resolver::Resolver;
 
 use crate::loose_view::Loose;
 use ragdoll::Template;
 
+mod drape;
 pub mod replay;
 
 /// The kinds of garment the solver moves. Hoods, sleeves, flaps and armour
 /// keep playing their clips' keys until they are tuned for the solver.
 const SIMULATED: [Kind; 2] = [Kind::Cape, Kind::RobeSkirt];
+
+/// The body models whose robe skirt is a cloth sheet (`loose::Cloth`)
+/// instead of strands. The other robes keep their strands until the sheet
+/// is tried on them.
+const SHEETS: [&str; 1] = ["pmbim"];
 
 pub(crate) fn wanted() -> bool {
     static WANTED: OnceLock<bool> = OnceLock::new();
@@ -320,16 +328,32 @@ fn solver_rig(found: &finder::Rig, kinds: &[Kind]) -> Rig {
     rig
 }
 
-/// The solver set up for one body model, at rest. Each body that wears the
-/// model starts from a copy.
+/// The solvers set up for one body model, at rest. Each body that wears
+/// the model starts from a copy.
 pub(crate) struct Model {
     /// The body model's name, lowercase.
     name: String,
-    solver: Solver,
-    /// The bones the solver turns, and their rest frames in their parents'.
+    /// The strands, when the model has a cape or a robe skirt that is not
+    /// a sheet.
+    solver: Option<Solver>,
+    sheet: Option<Skirt>,
+    /// The bones the solvers move, and their rest frames in their parents'.
+    /// The strand solver turns its own. A sheet's bones stay at rest, so
+    /// that the skin they carry outside the sheet meets it.
     bones: Vec<(usize, Frame)>,
     /// The node of each foot.
     feet: Vec<usize>,
+}
+
+/// A robe skirt as a cloth sheet: its pattern, made once per model, and
+/// the mesh of the model (an index into `ModelIr::meshes`) that each of its
+/// sheets is.
+pub(crate) struct Skirt {
+    pub(crate) pattern: Arc<Pattern>,
+    pub(crate) meshes: Vec<usize>,
+    /// Each sheet's node and its number of vertices, to find its mesh's
+    /// entity in play.
+    pub(crate) sheets: Vec<(usize, usize)>,
 }
 
 impl Model {
@@ -340,11 +364,10 @@ impl Model {
     /// of the body's in full.
     pub(crate) fn new(ir: &ModelIr, clips: &[&AnimationIr]) -> Option<Model> {
         let found = finder::rig(ir, clips);
-        let rig = solver_rig(&found, &SIMULATED);
-        if rig.points.is_empty() {
+        let moved: Vec<usize> = simulated(&found).flat_map(bones_of).collect();
+        if moved.is_empty() {
             return None;
         }
-        let moved: Vec<usize> = simulated(&found).flat_map(bones_of).collect();
         let Some(pelvis) = ir.node_index(asset_odyssey::hooks::PELVIS) else {
             warn!("{}: no robe solver without a pelvis", ir.name);
             return None;
@@ -382,11 +405,29 @@ impl Model {
             trace: traced().is_some(),
             ..Settings::default()
         };
-        let solver = Solver::new(&rig, &skeleton, body, settings)
-            .inspect_err(|why| warn!("{}: no robe solver: {why}", ir.name))
-            .ok()?;
-        if settings.trace {
+        let sheet = (body.as_ref())
+            .filter(|_| SHEETS.contains(&ir.name.to_ascii_lowercase().as_str()))
+            .and_then(|body| skirt(ir, &found, &skeleton, body));
+        let kinds: &[Kind] = match sheet {
+            Some(_) => &[Kind::Cape],
+            None => &SIMULATED,
+        };
+        let rig = solver_rig(&found, kinds);
+        let solver = match rig.points.is_empty() {
+            true => None,
+            false => Some(
+                Solver::new(&rig, &skeleton, body, settings)
+                    .inspect_err(|why| warn!("{}: no robe solver: {why}", ir.name))
+                    .ok()?,
+            ),
+        };
+        if settings.trace
+            && let Some(solver) = &solver
+        {
             info!("loose trace {}:\n{}", ir.name, solver.describe());
+        }
+        if solver.is_none() && sheet.is_none() {
+            return None;
         }
         let bones = (moved.iter())
             .map(|&node| (node, Frame::new(rest[node].1, rest[node].2)))
@@ -394,6 +435,7 @@ impl Model {
         Some(Model {
             name: ir.name.to_ascii_lowercase(),
             solver,
+            sheet,
             bones,
             feet,
         })
@@ -402,6 +444,95 @@ impl Model {
     pub(crate) fn bones(&self) -> &[(usize, Frame)] {
         &self.bones
     }
+
+    pub(crate) fn sheet(&self) -> Option<&Skirt> {
+        self.sheet.as_ref()
+    }
+}
+
+/// The cloth's values, with those that `KJK_CLOTH_TUNE` names changed
+/// (`loose::Fabric::with`), a tuning aid.
+pub(crate) fn fabric() -> Fabric {
+    static FABRIC: OnceLock<Fabric> = OnceLock::new();
+    *FABRIC.get_or_init(|| {
+        let spec = std::env::var("KJK_CLOTH_TUNE").unwrap_or(String::new());
+        let (fabric, unknown) = Fabric::with(&spec);
+        if !unknown.is_empty() {
+            warn!("KJK_CLOTH_TUNE does not understand {unknown:?}");
+        }
+        fabric
+    })
+}
+
+/// The robe skirt of `ir` as a cloth sheet: the outer side of the skin
+/// that its robe skirt's bones carry. `None` when it has none.
+fn skirt(ir: &ModelIr, found: &finder::Rig, skeleton: &Skeleton, body: &Body) -> Option<Skirt> {
+    let garment: Vec<usize> = (found.trees.iter())
+        .filter(|tree| tree.kind == Kind::RobeSkirt)
+        .flat_map(bones_of)
+        .collect();
+    if garment.is_empty() {
+        return None;
+    }
+    let mut meshes = Vec::new();
+    let sheets: Vec<Sheet> = (ir.meshes.iter().enumerate())
+        .filter_map(|(index, mesh)| {
+            let skin = mesh.skin.as_ref()?;
+            let count = mesh.positions.len();
+            if skin.vertex_joints.len() != count || skin.vertex_weights.len() != count {
+                return None;
+            }
+            meshes.push(index);
+            let normals = match mesh.normals.len() == count {
+                true => mesh.normals.iter().copied().map(Vec3::from_array).collect(),
+                false => vec![Vec3::Z; count],
+            };
+            Some(Sheet {
+                positions: mesh
+                    .positions
+                    .iter()
+                    .copied()
+                    .map(Vec3::from_array)
+                    .collect(),
+                normals,
+                triangles: mesh.indices.as_chunks::<3>().0.to_vec(),
+                joints: skin.joints.clone(),
+                inverse_binds: (skin.inverse_binds.iter())
+                    .map(crate::scene::to_mat4)
+                    .collect(),
+                skin: (skin.vertex_joints.iter())
+                    .zip(&skin.vertex_weights)
+                    .map(|(joints, weights)| std::array::from_fn(|k| (joints[k], weights[k])))
+                    .collect(),
+            })
+        })
+        .collect();
+    let pattern = Pattern::new(
+        &sheets,
+        skeleton,
+        body,
+        &garment,
+        &fabric(),
+        &Settings::default(),
+    )
+    .inspect_err(|why| warn!("{}: no cloth sheet: {why}", ir.name))
+    .ok()?;
+    info!(
+        "{}: a cloth sheet of {} particles, {} free, {} triangles, and {} vertices that follow it",
+        ir.name,
+        pattern.particles(),
+        pattern.free(),
+        pattern.triangles(),
+        pattern.followers()
+    );
+    let sheets = (meshes.iter())
+        .map(|&index| (ir.meshes[index].node, ir.meshes[index].positions.len()))
+        .collect();
+    Some(Skirt {
+        pattern: Arc::new(pattern),
+        meshes,
+        sheets,
+    })
 }
 
 /// Every vertex of `ir`'s skinned meshes that node `node` carries with a
@@ -582,12 +713,15 @@ pub(crate) struct Worn {
     pub(crate) player: bool,
 }
 
-/// One body's solver between frames, in play or in a viewer, and the turns
-/// of its loose bones from its last step.
+/// One body's solvers between frames, in play or in a viewer, and the
+/// turns of its loose bones from its last step.
 pub(crate) struct Wearing {
-    solver: Solver,
+    pub(crate) solver: Option<Solver>,
+    pub(crate) cloth: Option<Cloth>,
     bones: Vec<(usize, Frame)>,
     locals: Vec<Frame>,
+    /// Each node's frame as the clips pose it, before the solvers.
+    clip: Vec<Frame>,
     turns: Vec<(Entity, Frame)>,
     substeps: u32,
     reset: bool,
@@ -597,8 +731,11 @@ impl Wearing {
     pub(crate) fn new(model: &Model) -> Wearing {
         Wearing {
             solver: model.solver.clone(),
+            cloth: (model.sheet.as_ref())
+                .map(|sheet| Cloth::new(sheet.pattern.clone(), fabric(), Settings::default())),
             bones: model.bones.clone(),
             locals: Vec::new(),
+            clip: Vec::new(),
             turns: Vec::new(),
             substeps: 0,
             reset: false,
@@ -610,8 +747,8 @@ impl Wearing {
     /// world and `floor` the floor's height. `nodes` are the body's node
     /// entities, and `local` reads one's animated transform.
     ///
-    /// The clips still key the bones the solver moves. Nearly all of those
-    /// keys only imitate physics, so the solver reads each moved bone at
+    /// The clips still key the bones the solvers move. Nearly all of those
+    /// keys only imitate physics, so the solvers read each moved bone at
     /// its rest frame under its animated parent, which is its target.
     pub(crate) fn step(
         &mut self,
@@ -626,20 +763,75 @@ impl Wearing {
                 .iter()
                 .map(|&node| local(node).unwrap_or(Frame::IDENTITY)),
         );
+        self.clip.clone_from(&self.locals);
         at_rest(&self.bones, &mut self.locals);
-        if seconds.is_none() {
-            self.solver.reset();
-        }
-        let step = (self.solver).step(seconds.unwrap_or(0.0), model, &self.locals, floor);
-        self.substeps = step.substeps;
-        self.reset = step.reset;
+        self.solve(seconds, model, floor);
         self.turns.clear();
-        let bones = &self.bones;
-        self.turns
-            .extend((step.turns.iter()).filter_map(|&(node, turn)| {
-                let &(_, rest) = bones.iter().find(|&&(bone, _)| bone == node)?;
-                Some((*nodes.get(node)?, Frame::new(rest.translation, turn)))
-            }));
+        for (index, &(node, rest)) in self.bones.iter().enumerate() {
+            if let Some(&entity) = nodes.get(node) {
+                self.turns.push((entity, self.locals_solved(index, rest)));
+            }
+        }
+    }
+
+    /// Steps both solvers on `self.locals`.
+    fn solve(&mut self, seconds: Option<f32>, model: Frame, floor: Option<f32>) {
+        self.substeps = 0;
+        self.reset = false;
+        if let Some(solver) = &mut self.solver {
+            if seconds.is_none() {
+                solver.reset();
+            }
+            let step = solver.step(seconds.unwrap_or(0.0), model, &self.locals, floor);
+            self.substeps = step.substeps;
+            self.reset = step.reset;
+            for &(node, turn) in step.turns {
+                if let Some(local) = self.locals.get_mut(node) {
+                    local.rotation = turn;
+                }
+            }
+        }
+        if let Some(cloth) = &mut self.cloth {
+            if seconds.is_none() {
+                cloth.reset();
+            }
+            let step = cloth.step(seconds.unwrap_or(0.0), model, &self.locals, floor);
+            self.substeps = self.substeps.max(step.substeps);
+            self.reset |= step.reset;
+        }
+    }
+
+    /// Moved bone `index`'s frame after the step: its rest translation and
+    /// its solved turn, or its rest turn when a sheet carries it.
+    fn locals_solved(&self, index: usize, rest: Frame) -> Frame {
+        let node = self.bones[index].0;
+        let turn = self
+            .locals
+            .get(node)
+            .map_or(rest.rotation, |local| local.rotation);
+        Frame::new(rest.translation, turn)
+    }
+
+    /// One step as `step`, on `locals` already read, for the replay. The
+    /// moved bones of `locals` take their solved frames.
+    pub(crate) fn step_locals(
+        &mut self,
+        seconds: Option<f32>,
+        (model, floor): (Frame, Option<f32>),
+        locals: &mut Vec<Frame>,
+    ) {
+        std::mem::swap(&mut self.locals, locals);
+        at_rest(&self.bones, &mut self.locals);
+        self.solve(seconds, model, floor);
+        std::mem::swap(&mut self.locals, locals);
+    }
+
+    /// The sheet's drawn vertices `weight` of the way from the clips' skin
+    /// to the cloth, for a body that blends between them.
+    pub(crate) fn blend_drawn(&mut self, model: Frame, weight: f32) {
+        if let Some(cloth) = &mut self.cloth {
+            cloth.blend_drawn(model, &self.clip, weight);
+        }
     }
 
     /// Each loose bone's entity and its new local frame: its rest
@@ -649,7 +841,11 @@ impl Wearing {
     }
 
     pub(crate) fn points(&self) -> usize {
-        self.solver.len()
+        self.solver.as_ref().map_or(0, Solver::len)
+            + self
+                .cloth
+                .as_ref()
+                .map_or(0, |cloth| cloth.pattern().particles())
     }
 
     pub(crate) fn substeps(&self) -> u32 {
@@ -658,6 +854,21 @@ impl Wearing {
 
     pub(crate) fn reset(&self) -> bool {
         self.reset
+    }
+
+    pub(crate) fn rate(&self) -> f32 {
+        (self.solver.as_ref().map(Solver::rate))
+            .or(self.cloth.as_ref().map(Cloth::rate))
+            .unwrap_or(FULL_RATE)
+    }
+
+    pub(crate) fn set_rate(&mut self, rate: f32) {
+        if let Some(solver) = &mut self.solver {
+            solver.set_rate(rate);
+        }
+        if let Some(cloth) = &mut self.cloth {
+            cloth.set_rate(rate);
+        }
     }
 }
 
@@ -683,6 +894,9 @@ struct State {
     tier: Tier,
     /// The game time the body was last posed at (ms).
     posed: Option<f64>,
+    /// Whether the solvers stepped it this frame without going back to
+    /// the target pose.
+    moved: bool,
 }
 
 impl State {
@@ -694,6 +908,7 @@ impl State {
             weight: 0.0,
             tier: Tier::Animated,
             posed: None,
+            moved: false,
         }
     }
 
@@ -712,8 +927,8 @@ impl State {
         } else {
             FULL_RATE
         };
-        if self.wearing.solver.rate() != rate {
-            self.wearing.solver.set_rate(rate);
+        if self.wearing.rate() != rate {
+            self.wearing.set_rate(rate);
         }
         tier != Tier::Animated || self.weight > 0.0
     }
@@ -736,6 +951,7 @@ impl State {
                 let t = transforms.get(node).ok()?;
                 Some(Frame::new(t.translation, t.rotation))
             });
+        self.wearing.blend_drawn(model, self.weight);
         if let Some(traced) = traced() {
             self.write_trace(traced, worn, (frame, seconds), model);
         }
@@ -786,7 +1002,7 @@ impl State {
     ) {
         use std::io::Write;
         let mut file = trace.file.lock().unwrap_or_else(|e| e.into_inner());
-        let pelvis = self.wearing.solver.view().anchor;
+        let pelvis = (self.wearing.solver.as_ref()).map_or(model, |solver| solver.view().anchor);
         let (axis, angle) = pelvis.rotation.to_axis_angle();
         let facing = model.rotation * Vec3::Y;
         let v = |p: Vec3| format!("[{:.4},{:.4},{:.4}]", p.x, p.y, p.z);
@@ -808,7 +1024,7 @@ impl State {
             angle.to_degrees()
         );
         if (trace.from..=trace.to).contains(&(worn.ms / 1000.0)) {
-            for line in self.wearing.solver.trace() {
+            for line in (self.wearing.solver.iter()).flat_map(|solver| solver.trace()) {
                 let _ = writeln!(file, "{line}");
             }
         }
@@ -835,6 +1051,23 @@ impl Solving {
         self.worn = worn;
         self.cut = cut;
         self.seen = seen;
+    }
+
+    /// Each body with a cloth sheet that the solvers keep: its root, its
+    /// skirt, its node entities, its cloth, and whether it moved this frame.
+    fn sheets(&self) -> impl Iterator<Item = (Entity, &Skirt, &[Entity], &Cloth, bool)> {
+        self.states.iter().filter_map(|(&root, state)| {
+            let skirt = state.wearer.model.sheet()?;
+            let cloth = state.wearing.cloth.as_ref()?;
+            Some((root, skirt, &*state.wearer.nodes, cloth, state.moved))
+        })
+    }
+
+    /// The skirt of body `root`, when it has a cloth sheet that the solvers
+    /// keep.
+    fn sheet_of(&self, root: Entity) -> Option<(&Skirt, &Cloth)> {
+        let state = self.states.get(&root)?;
+        Some((state.wearer.model.sheet()?, state.wearing.cloth.as_ref()?))
     }
 }
 
@@ -908,6 +1141,9 @@ fn solve(
             *state = State::new(&one.wearer);
         }
     }
+    for state in states.values_mut() {
+        state.moved = false;
+    }
     let mut jobs: Vec<(&Worn, &mut State)> = states
         .iter_mut()
         .filter_map(|(root, state)| {
@@ -940,6 +1176,9 @@ fn solve(
             }
         }
     }
+    for (_, state) in &mut jobs {
+        state.moved = !state.wearing.reset();
+    }
     let totals = &mut solving.totals;
     for (_, state) in &jobs {
         totals.bodies += 1;
@@ -950,8 +1189,10 @@ fn solve(
         totals.blending += u64::from(state.weight < 1.0);
     }
     totals.animated += animated;
-    if let Some((one, state)) = jobs.first().filter(|_| crate::loose_view::overlaid()) {
-        debug_view.view = Some(state.wearing.solver.view());
+    if let Some((one, state)) = jobs.first().filter(|_| crate::loose_view::overlaid())
+        && let Some(solver) = &state.wearing.solver
+    {
+        debug_view.view = Some(solver.view());
         debug_view.root = Some(one.root);
     }
     for (_, state) in jobs {
@@ -964,6 +1205,7 @@ fn solve(
         }
     }
     states.retain(|_, state| state.tier != Tier::Animated || state.weight > 0.0);
+
     totals.ms += started.elapsed().as_secs_f64() * 1000.0;
     totals.frames += 1;
     if dump_due.0 {
@@ -1000,10 +1242,11 @@ impl Plugin for LoosePartsPlugin {
         tune();
         app.init_resource::<Solving>()
             .init_resource::<DebugView>()
+            .init_resource::<drape::Draping>()
             .init_resource::<ClothPhysics>()
             .add_systems(
                 PostUpdate,
-                crate::loose_view::debug_overlay
+                (crate::loose_view::debug_overlay, drape::drape)
                     .after(bevy::transform::TransformSystems::Propagate),
             )
             .configure_sets(

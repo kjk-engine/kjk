@@ -443,6 +443,11 @@ enum Command {
         /// renderer or cloth solver
         #[arg(long)]
         export: Option<std::path::PathBuf>,
+        /// Count the robe of this export of another build of the same
+        /// record (its --export folder) the same way, frame by frame, to
+        /// compare two builds on one body
+        #[arg(long)]
+        against: Option<std::path::PathBuf>,
     },
     /// Decode a texture (tpc, else tga) and write its first mip as PNG.
     Texture {
@@ -1007,6 +1012,7 @@ pub fn run() -> ExitCode {
             frames,
             dump,
             export,
+            against,
         }) => {
             let game = match game.to_ascii_lowercase().as_str() {
                 "k1" => Game::Kotor1,
@@ -1023,6 +1029,7 @@ pub fn run() -> ExitCode {
                 frames: frames.as_deref(),
                 dump: dump.as_deref(),
                 export: export.as_deref(),
+                against: against.as_deref(),
             };
             match kjk_game::loose_replay::replay(&discover(), &options) {
                 Ok(report) => {

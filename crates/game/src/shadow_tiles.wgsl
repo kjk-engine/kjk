@@ -8,7 +8,7 @@
 // is half or more, as the old shadow maps' shader had it. A danglymesh
 // (`DANGLY`) reads where its vertices sway now from the sway list
 // (`dangly::SWAY`), not from its mesh. So does each vertex of a skinned mesh
-// that is cloth (`CLOTH`, `loose_cloth`), whose slot holds its place in the
+// that is cloth (`CLOTH`, `loose_parts::drape`), whose slot holds its place in the
 // world.
 
 #import kjk::sway::{SwayVertex, last_slot, NO_SLOT}

@@ -1,32 +1,48 @@
-//! The robe solver stepped again on a record of play (`KJK_LOOSE_RECORD`),
-//! without the game, and a count of the boot vertices that come out
-//! through the back of the robe in each frame (`kjk loose-replay`).
+//! The robe solvers stepped again on a record of play (`KJK_LOOSE_RECORD`),
+//! without the game, and counts of what goes wrong with the robe in each
+//! frame (`kjk loose-replay`).
 //!
 //! Two game runs of the same moves never pose the body the same way, so
 //! their recordings cannot weigh a small change to the solver. A record
-//! holds the animated skeleton that the solver read in each frame of one
-//! run. Replayed, it gives the same count every time, and every build of
-//! the solver meets the same strides.
+//! holds the animated skeleton that the solvers read in each frame of one
+//! run. Replayed, it gives the same counts every time, and every build of
+//! the solvers meets the same strides.
 //!
-//! The body is skinned on the CPU as the game skins it. A boot vertex is
-//! one that the foot carries by half or more, and a robe vertex one that
-//! the solved bones carry by half or more.
+//! The body is skinned on the CPU as the game skins it, and the vertices
+//! of a cloth sheet are put where the sheet draws them. A boot vertex is
+//! one that the foot carries by half or more. A robe triangle is one with a
+//! vertex that the moved bones carry by half or more.
 //!
-//! A boot vertex is through the robe's back when a ray from it toward the
-//! robe's back meets no robe triangle, and a ray toward the front meets
-//! one. A boot below the hem meets nothing either way, and a boot inside
-//! the robe meets the robe both ways. A boot under a hem that flares up
-//! behind is seen under the robe, not through it, so the boot must meet no
-//! robe above it either. It must also meet no robe on one side at least,
-//! so that a camera beside the body would see it. The back is the robe's
-//! trailing side, away from the way the pelvis moves, as the side camera
-//! sees it. The rays run across the body's up axis, from the pelvis to the
-//! head. In a roll, where the body lies along the floor, a boot out of the
-//! robe's open bottom is then below the hem and does not count. A frame in
-//! which the pelvis hardly moves has no trailing side and counts nothing.
+//! There are three counts.
 //!
-//! The report also gives the solver's mean time for one step of the body,
-//! without the skinning and the count.
+//! - Boots through the robe's back. A boot vertex is through the robe's
+//!   back when a ray from it toward the robe's back meets no robe triangle,
+//!   and a ray toward the front meets one. A boot below the hem meets
+//!   nothing either way, and a boot inside the robe meets the robe both
+//!   ways. A boot under a hem that flares up behind is seen under the robe,
+//!   not through it, so the boot must meet no robe above it either. It must
+//!   also meet no robe on one side at least, so that a camera beside the
+//!   body would see it. The back is the robe's trailing side, away from the
+//!   way the pelvis moves, as the side camera sees it. The rays run across
+//!   the body's up axis, from the pelvis to the head. In a roll, where the
+//!   body lies along the floor, a boot out of the robe's open bottom is
+//!   then below the hem and does not count. A frame in which the pelvis
+//!   hardly moves has no trailing side and counts nothing.
+//! - Robe corners sunk in the body: the corners of robe triangles deeper
+//!   than `SUNK_IN_LEG` in a leg's capsule, or than `SUNK_IN_TRUNK` of the
+//!   radius in any other capsule.
+//! - Crossings of the robe through itself: the robe's edges that pass
+//!   through one of its triangles that does not share a corner with them.
+//!   The vertices that rest at one place, such as the two sides of a seam
+//!   in the texture, count as one corner.
+//!
+//! With `Options::against`, the counts are also taken on the robe of an
+//! export of another build (`--export`), such as v1 of robe physics
+//! (https://github.com/kjk-engine/kjk/pull/736), frame by frame through the
+//! same code. Both builds then meet the same body and the same capsules.
+//!
+//! The report also gives the solvers' mean time for one step of the body,
+//! without the skinning and the counts.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -39,15 +55,18 @@ pub struct Options<'a> {
     /// The body model the record moved.
     pub body: &'a str,
     pub record: &'a Path,
-    /// Where to write each frame's game time and count (CSV), if anywhere.
+    /// Where to write each frame's game time and counts (CSV), if anywhere.
     pub frames: Option<&'a Path>,
     /// Where to write each frame's robe triangles, boot vertices, trailing
-    /// side, up axis, solved points, targets and capsules in the world (one
-    /// JSON line a frame), if anywhere.
+    /// side, up axis, solved points and capsules in the world (one JSON
+    /// line a frame), if anywhere.
     pub dump: Option<&'a Path>,
     /// A folder to write every frame's skinned body into, twice: as the
-    /// animation poses it, and with the solved bones (`export`).
+    /// animation poses it, and with the solved robe (`export`).
     pub export: Option<&'a Path>,
+    /// An export of another build of the same record to count the same way
+    /// (`Against`).
+    pub against: Option<&'a Path>,
 }
 
 /// How long the pelvis's speed is averaged over to find the robe's
@@ -61,7 +80,18 @@ const LEAST_SPEED: f32 = 0.5;
 /// frame counts as one where the boot shows.
 const SHOWS_FROM: usize = 3;
 
-/// One skinned mesh's vertices that the measure needs.
+/// How deep in a leg's capsule a corner of a robe triangle must be to count
+/// as sunk in the body (metres).
+const SUNK_IN_LEG: f32 = 0.03;
+/// How deep in any other capsule, as a share of its radius from the axis.
+/// Many robe vertices rest a little inside the trunk's capsules.
+const SUNK_IN_TRUNK: f32 = 0.5;
+/// The fewest sunk corners that make a frame count.
+const SUNK_FROM: usize = 10;
+/// The fewest crossings that make a frame count as tangled.
+const CROSSED_FROM: usize = 10;
+
+/// One skinned mesh's vertices that the counts need.
 struct Mesh {
     /// The joint matrices' rest inverses, one for each slot.
     binds: Vec<Mat4>,
@@ -70,16 +100,11 @@ struct Mesh {
     boots: Vec<usize>,
     /// The robe's triangles: those with a robe vertex.
     triangles: Vec<[usize; 3]>,
-    /// The share of each vertex that the solved bones carry.
+    /// The share of each vertex that the moved bones carry.
     loose: Vec<f32>,
 }
 
-/// How far a link between two chains must stretch, as a share of its rest
-/// length, for its frame to count as spread. The cloth drawn between two
-/// chains stretched this far shows as a long thin triangle.
-const SPREAD_FROM: f32 = 1.5;
-
-/// The solver's substeps per second for the replay, from
+/// The solvers' substeps per second for the replay, from
 /// `KJK_LOOSE_RATE`, to test a rate lower than the game's 240 for the
 /// robes far from the camera (`loose_parts::REDUCED_RATE`).
 fn replay_rate() -> Option<f32> {
@@ -87,8 +112,56 @@ fn replay_rate() -> Option<f32> {
     (rate > 0.0).then_some(rate)
 }
 
-/// Steps the solver of `options.body` on the record and counts, in each
-/// frame, the boot vertices through the robe's back. Returns the report.
+/// The counts of one frame.
+#[derive(Debug, Clone, Copy, Default)]
+struct Counts {
+    through: usize,
+    sunk: usize,
+    crossings: usize,
+}
+
+/// The counts of a whole record.
+#[derive(Debug, Clone, Copy, Default)]
+struct Totals {
+    frames: usize,
+    shows: usize,
+    through: usize,
+    sunk_frames: usize,
+    sunk: usize,
+    tangled_frames: usize,
+    crossings: usize,
+    most_crossings: usize,
+}
+
+impl Totals {
+    fn add(&mut self, counts: Counts) {
+        self.frames += 1;
+        self.shows += usize::from(counts.through >= SHOWS_FROM);
+        self.through += counts.through;
+        self.sunk_frames += usize::from(counts.sunk >= SUNK_FROM);
+        self.sunk += counts.sunk;
+        self.tangled_frames += usize::from(counts.crossings >= CROSSED_FROM);
+        self.crossings += counts.crossings;
+        self.most_crossings = self.most_crossings.max(counts.crossings);
+    }
+
+    fn report(&self) -> String {
+        format!(
+            "{} frames, {} with {SHOWS_FROM} or more boot vertices through the robe's back, {} in all; {} with {SUNK_FROM} or more robe corners sunk in the body, {} in all; {} with {CROSSED_FROM} or more crossings of the robe through itself, {} in all, {} at most",
+            self.frames,
+            self.shows,
+            self.through,
+            self.sunk_frames,
+            self.sunk,
+            self.tangled_frames,
+            self.crossings,
+            self.most_crossings
+        )
+    }
+}
+
+/// Steps the solvers of `options.body` on the record and counts, in each
+/// frame, what goes wrong with the robe. Returns the report.
 pub fn replay(discovery: &vfs::Discovery, options: &Options) -> Result<String, String> {
     solve_in_this_run(true);
     tune();
@@ -99,11 +172,17 @@ pub fn replay(discovery: &vfs::Discovery, options: &Options) -> Result<String, S
     let chain = crate::viewer::chain_clips(&mut cache, &resolver, &ir)?;
     let clips: Vec<&AnimationIr> = chain.iter().collect();
     let model = Model::new(&ir, &clips).ok_or(format!("{}: no robe solver", ir.name))?;
-    let found = finder::rig(&ir, &clips);
-    let moved: Vec<usize> = simulated(&found).flat_map(bones_of).collect();
-    let meshes = meshes(&ir, (&moved, &model.feet));
+    let meshes = meshes(&ir, (model.bones(), &model.feet));
     let rest = crate::cast::rest_of(&ir);
     let parents: Vec<Option<usize>> = rest.iter().map(|(parent, ..)| *parent).collect();
+    let rest_locals: Vec<Frame> = (rest.iter())
+        .map(|&(_, translation, rotation)| Frame::new(translation, rotation))
+        .collect();
+    let topology = Topology::new(
+        &ir,
+        &meshes,
+        &world_of(&parents, &rest_locals, Frame::IDENTITY),
+    );
     let pelvis = ir
         .node_index(asset_odyssey::hooks::PELVIS)
         .ok_or("no pelvis")?;
@@ -122,21 +201,25 @@ pub fn replay(discovery: &vfs::Discovery, options: &Options) -> Result<String, S
         Some(dir) => Some(Export::new(dir, &ir, &meshes)?),
         None => None,
     };
-    let mut solver = model.solver.clone();
+    let mut against = match options.against {
+        Some(dir) => Some(Against::read(dir, &ir, &meshes)?),
+        None => None,
+    };
+    let mut wearing = Wearing::new(&model);
     if let Some(rate) = replay_rate() {
-        solver.set_rate(rate);
+        wearing.set_rate(rate);
     }
     let mut body = None;
-    let mut csv = String::from("ms,through,sunk\n");
-    let (mut frames, mut shows, mut total) = (0usize, 0usize, 0usize);
-    let (mut sunk, mut sunk_frames) = (0usize, 0usize);
+    let mut csv =
+        String::from("ms,through,sunk,crossings,against_through,against_sunk,against_crossings\n");
+    let (mut ours, mut theirs) = (Totals::default(), Totals::default());
     let (mut steps, mut solving) = (0usize, 0.0f64);
+    let (mut sheet_tangled, mut sheet_crossings) = (0usize, 0usize);
     let mut locals = Vec::new();
-    let mut squeezes: Vec<f32> = Vec::new();
-    let mut spread_frames = 0usize;
-    let mut spread_most = 0.0f32;
     let mut last_ms = None;
     let (mut moving, mut heading) = (None, Vec3::ZERO);
+    let mut animated_at: Vec<Vec<Vec3>> = Vec::new();
+    let mut solved_at: Vec<Vec<Vec3>> = Vec::new();
     for line in text.lines() {
         let value: serde_json::Value =
             serde_json::from_str(line).map_err(|why| format!("a record line: {why}"))?;
@@ -180,48 +263,18 @@ pub fn replay(discovery: &vfs::Discovery, options: &Options) -> Result<String, S
                 parents.len()
             ));
         }
-        at_rest(model.bones(), &mut locals);
         let dt = value["dt"].as_f64().map(|dt| dt as f32);
         let floor = value["floor"].as_f64().map(|f| f as f32);
-        let started = Instant::now();
-        if dt.is_none() {
-            solver.reset();
-        }
         let animated = export
             .is_some()
             .then(|| world_of(&parents, &locals, placed));
-        let step = solver.step(dt.unwrap_or(0.0), placed, &locals, floor);
-        for &(node, turn) in step.turns {
-            locals[node].rotation = turn;
-        }
+        let started = Instant::now();
+        wearing.step_locals(dt, (placed, floor), &mut locals);
         solving += started.elapsed().as_secs_f64();
         steps += 1;
-        squeezes.extend(
-            (solver.links())
-                .filter(|&(_, _, rest, _)| rest > 0.0)
-                .map(|(_, _, rest, now)| (1.0 - now / rest).max(0.0)),
-        );
-        let widest = (solver.links())
-            .filter(|&(_, _, rest, _)| rest > 0.0)
-            .map(|(_, _, rest, now)| now / rest)
-            .fold(0.0f32, f32::max);
-        spread_frames += usize::from(widest > SPREAD_FROM);
-        spread_most = spread_most.max(widest);
-        let world: Vec<Mat4> = walked(&parents, &locals)
-            .iter()
-            .map(|f| {
-                let f = placed.then(*f);
-                Mat4::from_rotation_translation(f.rotation, f.translation)
-            })
-            .collect();
+        let world = world_of(&parents, &locals, placed);
         let pelvis_at = world[pelvis].w_axis.truncate();
         let ms = value["ms"].as_f64().unwrap_or(0.0);
-        if let (Some(export), Some(animated)) = (export.as_mut(), animated.as_ref())
-            && last_ms != Some(ms)
-        {
-            let up = (world[head].w_axis - world[pelvis].w_axis).truncate();
-            export.frame(&ir, &meshes, (animated, &world), (ms, pelvis_at, up))?;
-        }
         if let Some((at, then)) = moving.replace((pelvis_at, ms))
             && ms > then
         {
@@ -232,87 +285,125 @@ pub fn replay(discovery: &vfs::Discovery, options: &Options) -> Result<String, S
         if last_ms.replace(ms) == Some(ms) {
             continue;
         }
+        skin_meshes(&ir, &meshes, &world, &mut solved_at);
+        if let (Some(cloth), Some(sheet)) = (&wearing.cloth, model.sheet()) {
+            for (index, &mesh) in sheet.meshes.iter().enumerate() {
+                let Some(at) = solved_at.get_mut(mesh) else {
+                    continue;
+                };
+                let drawn = cloth.drawn_of(index);
+                for (&vertex, &(place, _)) in sheet.pattern.drawn_of(index).iter().zip(drawn) {
+                    if let Some(slot) = at.get_mut(vertex as usize) {
+                        *slot = place;
+                    }
+                }
+            }
+        }
+        if let (Some(export), Some(animated)) = (export.as_mut(), animated.as_ref()) {
+            skin_meshes(&ir, &meshes, animated, &mut animated_at);
+            let up = (world[head].w_axis - world[pelvis].w_axis).truncate();
+            export.frame(&meshes, (&animated_at, &solved_at), (ms, pelvis_at, up))?;
+        }
         let up = (world[head].w_axis - world[pelvis].w_axis)
             .truncate()
             .normalize_or(Vec3::Z);
         let across = heading - up * heading.dot(up);
-        let (robe, boots) = skinned(&ir, &meshes, &world);
         let back = -across.normalize_or_zero();
-        let through = match across.length() >= LEAST_SPEED {
-            true => through(&robe, &boots, (back, up)),
-            false => 0,
+        let moving_across = across.length() >= LEAST_SPEED;
+        let capsules: Vec<([Vec3; 2], f32, bool)> = match (&wearing.cloth, &wearing.solver) {
+            (Some(cloth), _) => cloth.capsules().collect(),
+            (None, Some(solver)) => {
+                let view = solver.view();
+                (view.capsules.iter())
+                    .map(|(ends, radius, leg)| (ends.map(|p| view.anchor.point(p)), *radius, *leg))
+                    .collect()
+            }
+            (None, None) => Vec::new(),
         };
-        let in_body = {
-            let view = solver.view();
-            let capsules: Vec<([Vec3; 2], f32, bool)> = (view.capsules.iter())
-                .map(|(ends, radius, leg)| (ends.map(|p| view.anchor.point(p)), *radius, *leg))
-                .collect();
-            (robe.iter().flatten())
-                .filter(|&&p| {
-                    capsules.iter().any(|&([a, b], radius, leg)| {
-                        let from_axis = p.distance(ragdoll::closest_on_segment(p, a, b));
-                        match leg {
-                            true => from_axis < radius - SUNK_IN_LEG,
-                            false => from_axis < radius * SUNK_IN_TRUNK,
-                        }
-                    })
-                })
-                .count()
+        let boots = boots_of(&meshes, &solved_at);
+        let count = |at: &[Vec<Vec3>]| {
+            let robe = topology.robe(at);
+            Counts {
+                through: match moving_across {
+                    true => through(&robe, &boots, (back, up)),
+                    false => 0,
+                },
+                sunk: sunk(&robe, &capsules),
+                crossings: topology.crossings(at),
+            }
         };
-        sunk += in_body;
-        sunk_frames += usize::from(in_body >= SUNK_FROM);
         if let Some(file) = dump.as_mut() {
             use std::io::Write;
-            if frames == 0 {
-                let loose: Vec<[f32; 3]> = (meshes.iter().flatten())
-                    .flat_map(|mesh| mesh.triangles.iter().map(|t| t.map(|v| mesh.loose[v])))
-                    .collect();
-                writeln!(file, "{}", serde_json::json!({ "loose": loose }))
-                    .map_err(|why| format!("the dump: {why}"))?;
-            }
-            let view = solver.view();
-            let world = |p: &Vec3| view.anchor.point(*p).to_array();
+            let points: Vec<[f32; 3]> = match (&wearing.cloth, &wearing.solver) {
+                (Some(cloth), _) => cloth.particles().map(|(p, _)| p.to_array()).collect(),
+                (None, Some(solver)) => {
+                    let view = solver.view();
+                    (view.positions.iter())
+                        .map(|p| view.anchor.point(*p).to_array())
+                        .collect()
+                }
+                (None, None) => Vec::new(),
+            };
             let line = serde_json::json!({
                 "ms": ms,
                 "back": back.to_array(),
                 "up": up.to_array(),
                 "boots": boots.iter().map(|p| p.to_array()).collect::<Vec<_>>(),
-                "robe": robe.iter().map(|t| t.map(|p| p.to_array())).collect::<Vec<_>>(),
-                "points": view.positions.iter().map(world).collect::<Vec<_>>(),
-                "targets": view.targets.iter().map(world).collect::<Vec<_>>(),
-                "parents": view.parents,
-                "capsules": (view.capsules.iter())
-                    .map(|(ends, radius, leg)| (world(&ends[0]), world(&ends[1]), radius, leg))
+                "robe": (topology.robe(&solved_at).iter())
+                    .map(|t| t.map(|p| p.to_array()))
+                    .collect::<Vec<_>>(),
+                "points": points,
+                "sheet": (wearing.cloth.iter())
+                    .flat_map(|cloth| cloth.triangles().iter())
+                    .collect::<Vec<_>>(),
+                "capsules": (capsules.iter())
+                    .map(|(ends, radius, leg)| (ends[0].to_array(), ends[1].to_array(), radius, leg))
                     .collect::<Vec<_>>(),
             });
             writeln!(file, "{line}").map_err(|why| format!("the dump: {why}"))?;
         }
-        let _ = writeln!(csv, "{ms:.2},{through},{in_body}");
-        frames += 1;
-        total += through;
-        shows += usize::from(through >= SHOWS_FROM);
+        let mine = count(&solved_at);
+        ours.add(mine);
+        if let Some(cloth) = &wearing.cloth {
+            let crossings = cloth.crossings();
+            sheet_tangled += usize::from(crossings >= CROSSED_FROM);
+            sheet_crossings += crossings;
+        }
+        let other = match against.as_mut() {
+            Some(against) => against.at(ms).map(count),
+            None => None,
+        };
+        if let Some(other) = other {
+            theirs.add(other);
+        }
+        let other = other.map_or(",,".into(), |c| {
+            format!("{},{},{}", c.through, c.sunk, c.crossings)
+        });
+        let _ = writeln!(
+            csv,
+            "{ms:.2},{},{},{},{other}",
+            mine.through, mine.sunk, mine.crossings
+        );
     }
-    squeezes.sort_by(f32::total_cmp);
-    let at = |share: f64| {
-        squeezes
-            .get((share * squeezes.len() as f64) as usize)
-            .copied()
-            .unwrap_or(0.0)
-    };
-    let squeeze = format!(
-        "; links between chains squeezed: median {:.2}, 90% {:.2}, 99% {:.2}; {spread_frames} frames with a link stretched past {SPREAD_FROM} times its rest, {spread_most:.1} times at most",
-        at(0.5),
-        at(0.9),
-        at(0.99)
-    );
     if let Some(path) = options.frames {
         std::fs::write(path, csv).map_err(|why| format!("{}: {why}", path.display()))?;
     }
-    Ok(format!(
-        "{}: {frames} frames, {shows} with {SHOWS_FROM} or more boot vertices through the robe's back, {total} in all; {sunk_frames} with {SUNK_FROM} or more robe corners sunk in the body, {sunk} in all; the solver took {:.1} µs a step",
+    let mut report = format!(
+        "{}: {}; the solvers took {:.1} µs a step",
         ir.name,
+        ours.report(),
         solving * 1e6 / steps.max(1) as f64
-    ) + &squeeze)
+    );
+    if wearing.cloth.is_some() {
+        let _ = write!(
+            report,
+            "\nthe sheet alone: {sheet_tangled} frames with {CROSSED_FROM} or more crossings through itself, {sheet_crossings} in all"
+        );
+    }
+    if options.against.is_some() {
+        let _ = write!(report, "\nagainst: {}", theirs.report());
+    }
+    Ok(report)
 }
 
 /// Whether a record line comes from v1 of robe physics, whose models had
@@ -321,15 +412,6 @@ pub fn replay(discovery: &vfs::Discovery, options: &Options) -> Result<String, S
 fn generated_tail(value: &serde_json::Value) -> bool {
     value.get("v2").is_none()
 }
-
-/// How deep in a leg's capsule a corner of a robe triangle must be to count
-/// as sunk in the body (metres).
-const SUNK_IN_LEG: f32 = 0.03;
-/// How deep in any other capsule, as a share of its radius from the axis.
-/// Many robe vertices rest a little inside the trunk's capsules.
-const SUNK_IN_TRUNK: f32 = 0.5;
-/// The fewest sunk corners that make a frame count.
-const SUNK_FROM: usize = 10;
 
 /// Each node's matrix in the world, with the model placed at `placed`.
 fn world_of(parents: &[Option<usize>], locals: &[Frame], placed: Frame) -> Vec<Mat4> {
@@ -342,12 +424,263 @@ fn world_of(parents: &[Option<usize>], locals: &[Frame], placed: Frame) -> Vec<M
         .collect()
 }
 
+/// Every vertex of each measured mesh of `ir` placed by the nodes at
+/// `world`, into `at`, one list for each of `ir`'s meshes. A mesh that is
+/// not measured gets an empty list.
+fn skin_meshes(ir: &ModelIr, meshes: &[Option<Mesh>], world: &[Mat4], at: &mut Vec<Vec<Vec3>>) {
+    at.resize_with(ir.meshes.len(), Vec::new);
+    for ((mesh, ir_mesh), at) in meshes.iter().zip(&ir.meshes).zip(at.iter_mut()) {
+        at.clear();
+        let Some(mesh) = mesh else { continue };
+        let skin = ir_mesh.skin.as_ref().expect("a measured mesh is skinned");
+        let joint: Vec<Mat4> = (mesh.joints.iter().zip(&mesh.binds))
+            .map(|(&node, bind)| world[node] * *bind)
+            .collect();
+        at.extend((0..ir_mesh.positions.len()).map(|vertex| {
+            let mut placed = Mat4::ZERO;
+            for (&slot, &weight) in skin.vertex_joints[vertex]
+                .iter()
+                .zip(&skin.vertex_weights[vertex])
+            {
+                if let Some(m) = joint.get(usize::from(slot)) {
+                    placed += *m * weight;
+                }
+            }
+            placed.transform_point3(Vec3::from_array(ir_mesh.positions[vertex]))
+        }));
+    }
+}
+
+/// The boot vertices of `meshes` where `at` places them.
+fn boots_of(meshes: &[Option<Mesh>], at: &[Vec<Vec3>]) -> Vec<Vec3> {
+    (meshes.iter().zip(at))
+        .filter_map(|(mesh, at)| Some((mesh.as_ref()?, at)))
+        .flat_map(|(mesh, at)| mesh.boots.iter().filter_map(|&v| at.get(v).copied()))
+        .collect()
+}
+
+/// How many corners of the robe's triangles `robe` are sunk in the
+/// capsules `capsules`.
+fn sunk(robe: &[[Vec3; 3]], capsules: &[([Vec3; 2], f32, bool)]) -> usize {
+    (robe.iter().flatten())
+        .filter(|&&p| {
+            capsules.iter().any(|&([a, b], radius, leg)| {
+                let from_axis = p.distance(ragdoll::closest_on_segment(p, a, b));
+                match leg {
+                    true => from_axis < radius - SUNK_IN_LEG,
+                    false => from_axis < radius * SUNK_IN_TRUNK,
+                }
+            })
+        })
+        .count()
+}
+
+/// A welded edge of the robe: its two welded corners, and one (mesh,
+/// vertex) for each end.
+type Edge = ([u32; 2], [(usize, usize); 2]);
+
+/// The robe's triangles of every measured mesh, with their corners welded
+/// where they rest at one place, and their edges.
+struct Topology {
+    /// Each robe triangle: its mesh, and its three vertices.
+    triangles: Vec<(usize, [usize; 3])>,
+    /// Each triangle's corners, welded.
+    corners: Vec<[u32; 3]>,
+    edges: Vec<Edge>,
+}
+
+impl Topology {
+    /// The robe of `meshes`, welded where the nodes at rest, `world`,
+    /// place its vertices within 0.1 mm of each other.
+    fn new(ir: &ModelIr, meshes: &[Option<Mesh>], world: &[Mat4]) -> Topology {
+        let mut at = Vec::new();
+        skin_meshes(ir, meshes, world, &mut at);
+        let mut keys: BTreeMap<[i64; 3], u32> = BTreeMap::new();
+        let mut weld = |p: Vec3| {
+            let key = p.to_array().map(|v| (v * 1e4).round() as i64);
+            let next = keys.len() as u32;
+            *keys.entry(key).or_insert(next)
+        };
+        let mut triangles = Vec::new();
+        let mut corners = Vec::new();
+        let mut edges: BTreeMap<[u32; 2], [(usize, usize); 2]> = BTreeMap::new();
+        for (index, mesh) in meshes.iter().enumerate() {
+            let Some(mesh) = mesh else { continue };
+            for &t in &mesh.triangles {
+                let welded = t.map(|v| weld(at[index][v]));
+                if welded[0] == welded[1] || welded[1] == welded[2] || welded[0] == welded[2] {
+                    continue;
+                }
+                triangles.push((index, t));
+                corners.push(welded);
+                for k in 0..3 {
+                    let (a, b) = ((welded[k], t[k]), (welded[(k + 1) % 3], t[(k + 1) % 3]));
+                    let (a, b) = if a.0 < b.0 { (a, b) } else { (b, a) };
+                    edges
+                        .entry([a.0, b.0])
+                        .or_insert([(index, a.1), (index, b.1)]);
+                }
+            }
+        }
+        Topology {
+            triangles,
+            corners,
+            edges: edges.into_iter().collect(),
+        }
+    }
+
+    /// The robe's triangles where `at` places them.
+    fn robe(&self, at: &[Vec<Vec3>]) -> Vec<[Vec3; 3]> {
+        (self.triangles.iter())
+            .map(|&(mesh, t)| t.map(|v| at[mesh][v]))
+            .collect()
+    }
+
+    /// How many of the robe's edges pass through one of its triangles that
+    /// shares no corner with them, where `at` places them.
+    fn crossings(&self, at: &[Vec<Vec3>]) -> usize {
+        let robe = self.robe(at);
+        let boxes: Vec<(Vec3, Vec3)> = (robe.iter())
+            .map(|&[a, b, c]| (a.min(b).min(c), a.max(b).max(c)))
+            .collect();
+        let mut count = 0;
+        for &(ends, [(ma, va), (mb, vb)]) in &self.edges {
+            let (p, q) = (at[ma][va], at[mb][vb]);
+            let (low, high) = (p.min(q), p.max(q));
+            for ((t, corners), &(box_low, box_high)) in robe.iter().zip(&self.corners).zip(&boxes) {
+                if corners.contains(&ends[0])
+                    || corners.contains(&ends[1])
+                    || high.cmplt(box_low).any()
+                    || low.cmpgt(box_high).any()
+                {
+                    continue;
+                }
+                if crosses(p, q, t) {
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+}
+
+/// Whether the segment `p`..`q` passes through the triangle `t`.
+fn crosses(p: Vec3, q: Vec3, t: &[Vec3; 3]) -> bool {
+    let [a, b, c] = *t;
+    let normal = (b - a).cross(c - a);
+    let (dp, dq) = ((p - a).dot(normal), (q - a).dot(normal));
+    if dp * dq > 0.0 || dp == dq {
+        return false;
+    }
+    let hit = p + (q - p) * (dp / (dp - dq));
+    let (ab, ac, ah) = (b - a, c - a, hit - a);
+    let (d00, d01, d11) = (ab.dot(ab), ab.dot(ac), ac.dot(ac));
+    let (d20, d21) = (ah.dot(ab), ah.dot(ac));
+    let denominator = d00 * d11 - d01 * d01;
+    if denominator.abs() < 1e-12 {
+        return false;
+    }
+    let v = (d11 * d20 - d01 * d21) / denominator;
+    let w = (d00 * d21 - d01 * d20) / denominator;
+    v >= 0.0 && w >= 0.0 && v + w <= 1.0
+}
+
+/// An export of another build of the same record (`Export`), read for the
+/// counts: each frame's game time and the solved robe's vertices.
+struct Against {
+    /// Each frame's game time, and its first float in `floats`.
+    frames: Vec<(f64, usize)>,
+    floats: Vec<f32>,
+    /// Each measured mesh of the model, and its vertex count, in the
+    /// export's order.
+    meshes: Vec<(usize, usize)>,
+    next: usize,
+    at: Vec<Vec<Vec3>>,
+}
+
+impl Against {
+    /// The export in `dir`. It must hold the same meshes as `meshes`.
+    fn read(dir: &Path, ir: &ModelIr, meshes: &[Option<Mesh>]) -> Result<Against, String> {
+        let text = std::fs::read_to_string(dir.join("mesh.json"))
+            .map_err(|why| format!("{}: {why}", dir.join("mesh.json").display()))?;
+        let json: serde_json::Value =
+            serde_json::from_str(&text).map_err(|why| format!("mesh.json: {why}"))?;
+        let listed: Vec<(usize, usize)> = (json["meshes"].as_array().into_iter().flatten())
+            .map(|m| {
+                (
+                    m["node"].as_u64().unwrap_or(0) as usize,
+                    m["vertices"].as_u64().unwrap_or(0) as usize,
+                )
+            })
+            .collect();
+        let ours: Vec<(usize, usize)> = (meshes.iter().zip(&ir.meshes).enumerate())
+            .filter(|(_, (mesh, _))| mesh.is_some())
+            .map(|(index, (_, ir_mesh))| (index, ir_mesh.positions.len()))
+            .collect();
+        let nodes: Vec<(usize, usize)> = (ours.iter())
+            .map(|&(index, count)| (ir.meshes[index].node, count))
+            .collect();
+        if listed != nodes {
+            return Err(format!(
+                "the export's meshes {listed:?} are not the model's {nodes:?}"
+            ));
+        }
+        let bytes = std::fs::read(dir.join("frames.bin"))
+            .map_err(|why| format!("{}: {why}", dir.join("frames.bin").display()))?;
+        let floats: Vec<f32> = (bytes.as_chunks::<4>().0.iter())
+            .map(|b| f32::from_le_bytes(*b))
+            .collect();
+        let per_frame = 7 + ours.iter().map(|&(_, count)| 6 * count).sum::<usize>();
+        let frames = (0..floats.len() / per_frame)
+            .map(|k| (f64::from(floats[k * per_frame]), k * per_frame))
+            .collect();
+        Ok(Against {
+            frames,
+            floats,
+            meshes: ours,
+            next: 0,
+            at: vec![Vec::new(); ir.meshes.len()],
+        })
+    }
+
+    /// The solved robe's vertices of the frame at game time `ms`, one list
+    /// for each mesh of the model, or `None` when the export has no such
+    /// frame. The frames are asked for in order.
+    fn at(&mut self, ms: f64) -> Option<&[Vec<Vec3>]> {
+        while self
+            .frames
+            .get(self.next)
+            .is_some_and(|&(at, _)| at < ms - 0.5)
+        {
+            self.next += 1;
+        }
+        let &(at, first) = self.frames.get(self.next)?;
+        if (at - ms).abs() > 0.5 {
+            return None;
+        }
+        let mut cursor = first + 7;
+        for &(index, count) in &self.meshes {
+            let solved = cursor + 3 * count;
+            self.at[index].clear();
+            self.at[index].extend(
+                self.floats[solved..solved + 3 * count]
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .map(|p| Vec3::from_array(*p)),
+            );
+            cursor += 6 * count;
+        }
+        Some(&self.at)
+    }
+}
+
 /// The skinned body written for an offline renderer or cloth solver
 /// (`Options::export`). `mesh.json` holds each skinned mesh's triangles and
-/// each vertex's share on the solved bones. `frames.bin` holds, for each
+/// each vertex's share on the moved bones. `frames.bin` holds, for each
 /// frame, its game time in milliseconds, the pelvis, the body's up axis,
 /// then each mesh's vertices as the animation poses them and as the solved
-/// bones pose them, all as little-endian 32-bit floats.
+/// robe has them, all as little-endian 32-bit floats.
 struct Export {
     file: std::io::BufWriter<std::fs::File>,
 }
@@ -380,21 +713,20 @@ impl Export {
 
     fn frame(
         &mut self,
-        ir: &ModelIr,
         meshes: &[Option<Mesh>],
-        (animated, solved): (&[Mat4], &[Mat4]),
+        (animated, solved): (&[Vec<Vec3>], &[Vec<Vec3>]),
         (ms, pelvis, up): (f64, Vec3, Vec3),
     ) -> Result<(), String> {
         use std::io::Write;
         let mut out: Vec<f32> = vec![ms as f32];
         out.extend(pelvis.to_array());
         out.extend(up.to_array());
-        for (mesh, ir_mesh) in meshes.iter().zip(&ir.meshes) {
-            let Some(mesh) = mesh else { continue };
-            for world in [animated, solved] {
-                for (p, _) in skin_all(ir_mesh, mesh, world) {
-                    out.extend(p.to_array());
-                }
+        for (index, mesh) in meshes.iter().enumerate() {
+            if mesh.is_none() {
+                continue;
+            }
+            for at in [animated, solved] {
+                out.extend(at[index].iter().flat_map(|p| p.to_array()));
             }
         }
         let bytes: Vec<u8> = out.iter().flat_map(|f| f.to_le_bytes()).collect();
@@ -402,36 +734,6 @@ impl Export {
             .write_all(&bytes)
             .map_err(|why| format!("frames.bin: {why}"))
     }
-}
-
-/// Every vertex of a skinned mesh placed by the nodes at `world`, with its
-/// number.
-fn skin_all(
-    ir_mesh: &asset_odyssey::model::MeshIr,
-    mesh: &Mesh,
-    world: &[Mat4],
-) -> Vec<(Vec3, usize)> {
-    let skin = ir_mesh.skin.as_ref().expect("an exported mesh is skinned");
-    let joint: Vec<Mat4> = (mesh.joints.iter().zip(&mesh.binds))
-        .map(|(&node, bind)| world[node] * *bind)
-        .collect();
-    (0..ir_mesh.positions.len())
-        .map(|vertex| {
-            let mut placed = Mat4::ZERO;
-            for (&slot, &weight) in skin.vertex_joints[vertex]
-                .iter()
-                .zip(&skin.vertex_weights[vertex])
-            {
-                if let Some(m) = joint.get(usize::from(slot)) {
-                    placed += *m * weight;
-                }
-            }
-            (
-                placed.transform_point3(Vec3::from_array(ir_mesh.positions[vertex])),
-                vertex,
-            )
-        })
-        .collect()
 }
 
 /// Each node's frame in model space, from each node's frame in its
@@ -449,13 +751,14 @@ fn walked(parents: &[Option<usize>], locals: &[Frame]) -> Vec<Frame> {
 }
 
 /// The robe and boot vertices of each skinned mesh of `ir`: those that the
-/// bones `moved` carry by half or more, and of the others those that the
+/// moved bones `moved` carry by half or more, and of the others those that the
 /// feet `feet` carry by half or more.
-fn meshes(ir: &ModelIr, (moved, feet): (&[usize], &[usize])) -> Vec<Option<Mesh>> {
+fn meshes(ir: &ModelIr, (moved, feet): (&[(usize, Frame)], &[usize])) -> Vec<Option<Mesh>> {
     ir.meshes
         .iter()
         .map(|mesh| {
             let skin = mesh.skin.as_ref()?;
+            let moved: Vec<usize> = moved.iter().map(|&(node, _)| node).collect();
             let share = |vertex: usize, nodes: &[usize]| {
                 let (Some(slots), Some(weights)) = (
                     skin.vertex_joints.get(vertex),
@@ -472,10 +775,10 @@ fn meshes(ir: &ModelIr, (moved, feet): (&[usize], &[usize])) -> Vec<Option<Mesh>
                     .sum::<f32>()
             };
             let robe: Vec<usize> = (0..mesh.positions.len())
-                .filter(|&v| share(v, moved) >= 0.5)
+                .filter(|&v| share(v, &moved) >= 0.5)
                 .collect();
             let boots: Vec<usize> = (0..mesh.positions.len())
-                .filter(|&v| share(v, moved) < 0.5 && share(v, feet) >= 0.5)
+                .filter(|&v| share(v, &moved) < 0.5 && share(v, feet) >= 0.5)
                 .collect();
             let triangles = (mesh.indices.as_chunks::<3>().0.iter())
                 .map(|t| t.map(|v| v as usize))
@@ -488,40 +791,12 @@ fn meshes(ir: &ModelIr, (moved, feet): (&[usize], &[usize])) -> Vec<Option<Mesh>
                 joints: skin.joints.clone(),
                 boots,
                 triangles,
-                loose: (0..mesh.positions.len()).map(|v| share(v, moved)).collect(),
+                loose: (0..mesh.positions.len())
+                    .map(|v| share(v, &moved))
+                    .collect(),
             })
         })
         .collect()
-}
-
-/// The robe's triangles and the boot vertices, skinned with the nodes at
-/// `world`.
-fn skinned(ir: &ModelIr, meshes: &[Option<Mesh>], world: &[Mat4]) -> (Vec<[Vec3; 3]>, Vec<Vec3>) {
-    let mut robe = Vec::new();
-    let mut boots = Vec::new();
-    for (mesh, ir_mesh) in meshes.iter().zip(&ir.meshes) {
-        let Some(mesh) = mesh else { continue };
-        let skin = ir_mesh.skin.as_ref().expect("a measured mesh is skinned");
-        let joint: Vec<Mat4> = (mesh.joints.iter().zip(&mesh.binds))
-            .map(|(&node, bind)| world[node] * *bind)
-            .collect();
-        let mut at: Vec<Option<Vec3>> = vec![None; ir_mesh.positions.len()];
-        let mut place = |vertex: usize| -> Vec3 {
-            *at[vertex].get_or_insert_with(|| {
-                let mut placed = Mat4::ZERO;
-                let slots = skin.vertex_joints[vertex].iter();
-                for (&slot, &weight) in slots.zip(&skin.vertex_weights[vertex]) {
-                    if let Some(m) = joint.get(usize::from(slot)) {
-                        placed += *m * weight;
-                    }
-                }
-                placed.transform_point3(Vec3::from_array(ir_mesh.positions[vertex]))
-            })
-        };
-        robe.extend(mesh.triangles.iter().map(|t| t.map(&mut place)));
-        boots.extend(mesh.boots.iter().map(|&v| place(v)));
-    }
-    (robe, boots)
 }
 
 /// How many of the boot vertices `boots` are through the back of the robe

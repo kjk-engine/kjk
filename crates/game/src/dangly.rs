@@ -83,7 +83,7 @@ pub const SLOT_LOCATION: u32 = 8;
 pub const SLOT_BYTES: usize = 24;
 
 /// The slot of a vertex that has none: a skinned vertex of a mesh whose
-/// other vertices are cloth (`loose_cloth`). The shaders skin it.
+/// other vertices are cloth (`loose_parts::drape`). The shaders skin it.
 pub const NO_SLOT: u32 = u32::MAX;
 
 const SLOTS: u32 = 1 << 17;
@@ -252,7 +252,7 @@ pub fn slot_attribute(
 }
 
 /// The slot attribute of a skinned mesh whose vertices are partly cloth
-/// (`loose_cloth`), read by `cloth.wgsl`.
+/// (`loose_parts::drape`), read by `cloth.wgsl`.
 pub fn cloth_attribute(
     descriptor: &mut RenderPipelineDescriptor,
     layout: &MeshVertexBufferLayoutRef,

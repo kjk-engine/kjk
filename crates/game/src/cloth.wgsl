@@ -1,4 +1,4 @@
-// A skinned mesh some of whose vertices are cloth (`loose_cloth`). A vertex
+// A skinned mesh some of whose vertices are cloth (`loose_parts::drape`). A vertex
 // with a slot reads its place in the world now and in the frame before from
 // the sway list, and its normal from the slot after it. A vertex with
 // `NO_SLOT` is skinned as Bevy's own shaders skin it, so the cloth meets the
