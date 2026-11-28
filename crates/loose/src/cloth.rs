@@ -284,13 +284,17 @@ pub struct Pattern {
     /// Each particle's share of its weight on the legs that hangs from
     /// the anchor (`Sheet::hangs`), or 1 where the sheet gives none.
     hangs: Vec<f32>,
-    /// The fastest a crossing's pull moves a particle, in each crossing it
-    /// belongs to (metres a second).
+    /// The fastest a crossing's pull moves each particle, in each crossing
+    /// it belongs to (metres a second). It is limited on a particle of a
+    /// legs skirt only.
     /// A legs skirt's skinned places blend a leg and a place hanging from
     /// the anchor, and lie far from the flying cloth, so a free pull
     /// snapped a crossing's five particles toward them within one frame,
     /// and the robe jumped.
-    untangle_speed: f32,
+    untangle_speeds: Vec<f32>,
+    /// How many particles have no path along the edges to a pinned one, and
+    /// so stay at rest.
+    stranded: usize,
     /// How far each pinned particle keeps from the thighs.
     pinned_thighs: Vec<Thighs>,
     edges: Vec<Pair>,
@@ -344,7 +348,7 @@ impl Bone {
 /// A legs skirt's floor drops at most this far under a leg (`collide`).
 const STAIR: f32 = 18.0 * 0.0254;
 
-/// `Pattern::untangle_speed` for a skirt that is part of the legs mesh
+/// `Pattern::untangle_speeds` for a skirt that is part of the legs mesh
 /// (metres a second).
 const LEGS_SKIRT_UNTANGLE_SPEED: f32 = 1.0;
 
@@ -386,6 +390,8 @@ struct Vertex {
     /// The share of its weight on the legs that hangs from the anchor
     /// (`Sheet::hangs`), or 1 where the sheet gives none.
     hang: f32,
+    /// Part of a skirt in a legs mesh.
+    legs_skirt: bool,
     /// Carried by the trunk by half or more, or too little by the skirt,
     /// and hardly by the legs (`LEG_WEIGHT`). A raised thigh then pushes a
     /// vertex that it carries out of the way, and does not drag the skirt
@@ -441,7 +447,12 @@ impl Pattern {
             ));
             let mut hung: HashMap<(u16, u32), u32> = HashMap::new();
             for (vertex, (&place, skin)) in sheet.positions.iter().zip(&sheet.skin).enumerate() {
-                let hangs = sheet.hangs.get(vertex).copied().flatten();
+                let worn = skin.iter().any(|&(bone, weight)| {
+                    weight > 0.0
+                        && (sheet.joints.get(bone as usize))
+                            .is_some_and(|node| garment.contains(node))
+                });
+                let hangs = sheet.hangs.get(vertex).copied().flatten().filter(|_| !worn);
                 let share = hangs.map_or(0.0, |share| {
                     (share.clamp(0.0, 1.0) * HANG_STEPS).round() / HANG_STEPS
                 });
@@ -474,7 +485,7 @@ impl Pattern {
                         on_leg += weight;
                     } else if garment.contains(&node) {
                         on_garment += weight;
-                    } else if hung_from.contains(&node) {
+                    } else if hangs.is_none() && hung_from.contains(&node) {
                         on_trunk += weight;
                     } else if leg[node] {
                         on_leg += weight;
@@ -491,6 +502,7 @@ impl Pattern {
                     clip_skin,
                     skirt: on_garment > 0.0 || hangs.is_some(),
                     hang: hangs.map_or(1.0, |_| share),
+                    legs_skirt: hangs.is_some(),
                     pinned: on_leg <= LEG_WEIGHT
                         && (on_trunk >= PINNED_WEIGHT || on_garment < SKIRT_WEIGHT),
                 });
@@ -542,6 +554,7 @@ impl Pattern {
         let mut skins = Vec::new();
         let mut rest_at = Vec::new();
         let mut hangs = Vec::new();
+        let mut untangle_speeds = Vec::new();
         let mut used = vec![false; count];
         for corner in outer.iter().flatten() {
             used[*corner as usize] = true;
@@ -556,6 +569,10 @@ impl Pattern {
             skins.push(vertex.skin);
             rest_at.push(at[p]);
             hangs.push(vertex.hang);
+            untangle_speeds.push(match vertex.legs_skirt {
+                true => LEGS_SKIRT_UNTANGLE_SPEED,
+                false => f32::INFINITY,
+            });
         }
         let particles = places.len();
         let is_pinned: Vec<bool> = (0..count).filter(|&p| used[p]).map(|p| pinned[p]).collect();
@@ -567,8 +584,10 @@ impl Pattern {
         let mut weights = vec![0.0; particles];
         let mut along = vec![0.0; particles];
         let mut tethers = Vec::new();
+        let mut stranded = 0;
         for particle in 0..particles {
             let (Some(path), Some(root)) = (paths[particle], roots[particle]) else {
+                stranded += 1;
                 continue;
             };
             if is_pinned[particle] {
@@ -718,10 +737,8 @@ impl Pattern {
             places,
             skins,
             weights,
-            untangle_speed: match sheets.iter().any(|sheet| !sheet.hangs.is_empty()) {
-                true => LEGS_SKIRT_UNTANGLE_SPEED,
-                false => f32::INFINITY,
-            },
+            untangle_speeds,
+            stranded,
             paths: along,
             hangs,
             pinned_thighs,
@@ -734,6 +751,11 @@ impl Pattern {
             drawn,
             drawn_of,
         })
+    }
+
+    /// How many particles have no path to a pinned one (`Pattern::stranded`).
+    pub fn stranded(&self) -> usize {
+        self.stranded
     }
 
     /// How many particles the cloth moves, pinned ones included.
@@ -1405,7 +1427,6 @@ impl Cloth {
         }
         let untangle = self.fabric.untangle * scale;
         let contacts = &self.pattern.collision.contacts;
-        let most = self.pattern.untangle_speed * h;
         for (group, turn) in self.crossings.iter().zip(&mut self.crossing_turns) {
             let goals = fitted(group, &self.positions, &self.targets_now, turn);
             for (&k, goal) in group.iter().zip(goals) {
@@ -1421,6 +1442,7 @@ impl Cloth {
                     (&contacts[k], &self.pattern.sides[k]),
                     (&self.capsules_now, &self.turns),
                 );
+                let most = self.pattern.untangle_speeds[k] * h;
                 self.positions[k] -= ((at - goal) * (w / (w + untangle))).clamp_length_max(most);
             }
         }
@@ -1737,7 +1759,10 @@ impl Cloth {
                 let side = (start_on - start_line).dot(start_normal) * normal.dot(start_normal);
                 let way = if side < 0.0 { -normal } else { normal };
                 let (way, depth) = if crosses(p, q, at[0], at[1], at[2]) {
-                    (way, (p - on).dot(way).max((q - on).dot(way)) + contact.radius)
+                    (
+                        way,
+                        (p - on).dot(way).max((q - on).dot(way)) + contact.radius,
+                    )
                 } else if shares.iter().all(|&share| share > FACING) {
                     (way, contact.radius - away.dot(way))
                 } else {

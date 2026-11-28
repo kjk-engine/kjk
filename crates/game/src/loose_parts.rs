@@ -362,9 +362,6 @@ pub(crate) struct Model {
     bones: Vec<(usize, Frame)>,
     /// The node of each foot.
     feet: Vec<usize>,
-    /// The garment bones a sheet carries instead of the strand solver, and
-    /// their rest frames.
-    held: Vec<(usize, Frame)>,
 }
 
 /// A body model's garments as a cloth sheet: its pattern, made once per model, and
@@ -459,21 +456,17 @@ impl Model {
             return None;
         }
         let at_rest = |node: usize| (node, Frame::new(rest[node].1, rest[node].2));
-        let (bones, held) = match sheet {
-            Some(_) => {
-                let garment: Vec<(usize, Frame)> =
-                    worn(&SHEET_KINDS).into_iter().map(at_rest).collect();
-                (garment.clone(), garment)
-            }
-            None => (worn(&SIMULATED).into_iter().map(at_rest).collect(), Vec::new()),
+        let bones = match sheet {
+            Some(_) => worn(&SHEET_KINDS),
+            None => worn(&SIMULATED),
         };
+        let bones = bones.into_iter().map(at_rest).collect();
         Some(Model {
             name: ir.name.to_ascii_lowercase(),
             solver,
             sheet,
             bones,
             feet,
-            held,
         })
     }
 
@@ -515,7 +508,7 @@ fn skirt(ir: &ModelIr, found: &finder::Rig, skeleton: &Skeleton, body: &Body) ->
         .collect();
     let hung_from: Vec<usize> = (found.trees.iter())
         .filter(|tree| SHEET_KINDS.contains(&tree.kind))
-        .map(|tree| tree.attach)
+        .flat_map(|tree| [tree.anchor, tree.attach])
         .collect();
     let legs = !garment.is_empty() || has_legs_skirt(&ir.name);
     if !legs {
@@ -571,8 +564,18 @@ fn skirt(ir: &ModelIr, found: &finder::Rig, skeleton: &Skeleton, body: &Body) ->
     .inspect_err(|why| warn!("{}: no cloth sheet: {why}", ir.name))
     .ok()?;
     if pattern.free() == 0 {
-        warn!("{}: no cloth sheet: no particle of the garments is free", ir.name);
+        warn!(
+            "{}: no cloth sheet: no particle of the garments is free",
+            ir.name
+        );
         return None;
+    }
+    if pattern.stranded() > 0 {
+        warn!(
+            "{}: {} particles of the cloth sheet hang from no pinned particle, so they do not move",
+            ir.name,
+            pattern.stranded()
+        );
     }
     info!(
         "{}: a cloth sheet of {} particles, {} free, {} triangles, {} vertices that follow it, and {} vertices of a skirt in a legs mesh",
@@ -619,7 +622,10 @@ fn legs_skirt(ir: &ModelIr, mesh: usize) -> Vec<Option<f32>> {
     if legs.len() != 2 {
         return Vec::new();
     }
-    let hips = legs.iter().map(|leg| place(leg[0]).z).fold(f32::MIN, f32::max);
+    let hips = legs
+        .iter()
+        .map(|leg| place(leg[0]).z)
+        .fold(f32::MIN, f32::max);
     let binds: Vec<Mat4> = (skin.joints.iter().zip(&skin.inverse_binds))
         .map(|(&node, bind)| world(node) * crate::scene::to_mat4(bind))
         .collect();
@@ -676,7 +682,12 @@ fn legs_skirt(ir: &ModelIr, mesh: usize) -> Vec<Option<f32>> {
     let mut first_at: HashMap<[i32; 3], usize> = HashMap::new();
     let key = |p: Vec3| (p * 1e4).round().as_ivec3().to_array();
     let joins = (mesh.indices.as_chunks::<3>().0.iter())
-        .flat_map(|t| [(t[0] as usize, t[1] as usize), (t[1] as usize, t[2] as usize)])
+        .flat_map(|t| {
+            [
+                (t[0] as usize, t[1] as usize),
+                (t[1] as usize, t[2] as usize),
+            ]
+        })
         .chain((0..count).map(|v| (v, *first_at.entry(key(at[v])).or_insert(v))));
     for (a, b) in joins.collect::<Vec<_>>() {
         let (a, b) = (root(&mut piece, a), root(&mut piece, b));
@@ -878,7 +889,6 @@ pub(crate) struct Wearing {
     pub(crate) solver: Option<Solver>,
     pub(crate) cloth: Option<Cloth>,
     bones: Vec<(usize, Frame)>,
-    held: Vec<(usize, Frame)>,
     /// The strand solver's new turns from the last step, by node.
     solved: Vec<(usize, Quat)>,
     locals: Vec<Frame>,
@@ -896,7 +906,6 @@ impl Wearing {
             cloth: (model.sheet.as_ref())
                 .map(|sheet| Cloth::new(sheet.pattern.clone(), fabric(), Settings::default())),
             bones: model.bones.clone(),
-            held: model.held.clone(),
             solved: Vec::new(),
             locals: Vec::new(),
             clip: Vec::new(),
@@ -934,13 +943,17 @@ impl Wearing {
         self.solve(seconds, (model, floor, risen));
         self.turns.clear();
         let bones = &self.bones;
-        self.turns
-            .extend((self.solved.iter()).filter_map(|&(node, turn)| {
-                let &(_, rest) = bones.iter().find(|&&(bone, _)| bone == node)?;
-                Some((*nodes.get(node)?, Frame::new(rest.translation, turn)))
-            }));
-        self.turns
-            .extend((self.held.iter()).filter_map(|&(node, rest)| Some((*nodes.get(node)?, rest))));
+        match self.cloth {
+            Some(_) => self
+                .turns
+                .extend((bones.iter()).filter_map(|&(node, rest)| Some((*nodes.get(node)?, rest)))),
+            None => self
+                .turns
+                .extend((self.solved.iter()).filter_map(|&(node, turn)| {
+                    let &(_, rest) = bones.iter().find(|&&(bone, _)| bone == node)?;
+                    Some((*nodes.get(node)?, Frame::new(rest.translation, turn)))
+                })),
+        }
     }
 
     /// Steps both solvers on `self.locals`.
@@ -1249,7 +1262,11 @@ impl Solving {
     /// them later in the frame.
     pub(crate) fn posed(
         &mut self,
-        (worn, history, own): (Vec<Worn>, &[Arc<sim::Snapshot>], Option<&crate::cast::Own<'_>>),
+        (worn, history, own): (
+            Vec<Worn>,
+            &[Arc<sim::Snapshot>],
+            Option<&crate::cast::Own<'_>>,
+        ),
         cut: bool,
         seen: Option<Seen>,
     ) {
