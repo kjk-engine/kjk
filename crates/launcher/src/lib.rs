@@ -434,8 +434,9 @@ enum Command {
         /// Write each frame's game time and count here (CSV)
         #[arg(long)]
         frames: Option<std::path::PathBuf>,
-        /// Write each frame's robe, boots, solved points and capsules in the
-        /// world here, one JSON line a frame, to plot them
+        /// Write each frame's robe as solved and as skinned, boots, solved
+        /// points and capsules in the world here, one JSON line a frame, to
+        /// plot them
         #[arg(long)]
         dump: Option<std::path::PathBuf>,
         /// Write every frame's skinned body into this folder, as the

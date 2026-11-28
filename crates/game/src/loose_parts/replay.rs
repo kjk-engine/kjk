@@ -33,7 +33,11 @@
 //!   the body's up axis, from the pelvis to the head. In a roll, where the
 //!   body lies along the floor, a boot out of the robe's open bottom is
 //!   then below the hem and does not count. A frame in which the pelvis
-//!   hardly moves has no trailing side and counts nothing.
+//!   hardly moves has no trailing side and counts nothing. A boot that the
+//!   same rule finds through the robe as the model's own skin places it in
+//!   that frame does not count. A KOTOR 1 Jedi robe is skinned to the legs
+//!   like trousers, and in a stride its boots already show through it as
+//!   the original game draws it.
 //! - Robe corners sunk in the body: the corners of robe triangles deeper
 //!   than `SUNK_IN_LEG` in a leg's capsule, or than `SUNK_IN_TRUNK` of the
 //!   radius in any other capsule.
@@ -285,9 +289,7 @@ pub fn replay(discovery: &vfs::Discovery, options: &Options) -> Result<String, S
         }
         let dt = value["dt"].as_f64().map(|dt| dt as f32);
         let floor = value["floor"].as_f64().map(|f| f as f32);
-        let animated = export
-            .is_some()
-            .then(|| world_of(&parents, &locals, placed));
+        let animated = world_of(&parents, &locals, placed);
         let started = Instant::now();
         wearing.step_locals(dt, (placed, floor), &mut locals);
         solving += started.elapsed().as_secs_f64();
@@ -306,6 +308,7 @@ pub fn replay(discovery: &vfs::Discovery, options: &Options) -> Result<String, S
             continue;
         }
         skin_meshes(&ir, &meshes, &world, &mut solved_at);
+        skin_meshes(&ir, &meshes, &animated, &mut animated_at);
         if let (Some(cloth), Some(sheet)) = (&wearing.cloth, model.sheet()) {
             for (index, &mesh) in sheet.meshes.iter().enumerate() {
                 let Some(at) = solved_at.get_mut(mesh) else {
@@ -319,8 +322,7 @@ pub fn replay(discovery: &vfs::Discovery, options: &Options) -> Result<String, S
                 }
             }
         }
-        if let (Some(export), Some(animated)) = (export.as_mut(), animated.as_ref()) {
-            skin_meshes(&ir, &meshes, animated, &mut animated_at);
+        if let Some(export) = export.as_mut() {
             let up = (world[head].w_axis - world[pelvis].w_axis).truncate();
             export.frame(&meshes, (&animated_at, &solved_at), (ms, pelvis_at, up))?;
         }
@@ -344,11 +346,15 @@ pub fn replay(discovery: &vfs::Discovery, options: &Options) -> Result<String, S
         let legs: Vec<[Vec3; 3]> = (leg_nodes.iter())
             .map(|nodes| nodes.map(|node| world[node].w_axis.truncate()))
             .collect();
+        let skinned_through = through(&topology.robe(&animated_at), &boots, &legs, (back, up));
         let count = |at: &[Vec<Vec3>]| {
             let robe = topology.robe(at);
             Counts {
                 through: match moving_across {
-                    true => through(&robe, &boots, &legs, (back, up)),
+                    true => (through(&robe, &boots, &legs, (back, up)).iter())
+                        .zip(&skinned_through)
+                        .filter(|&(&now, &own)| now && !own)
+                        .count(),
                     false => 0,
                 },
                 sunk: sunk(&robe, &capsules),
@@ -382,6 +388,9 @@ pub fn replay(discovery: &vfs::Discovery, options: &Options) -> Result<String, S
                 "up": up.to_array(),
                 "boots": boots.iter().map(|(p, _)| p.to_array()).collect::<Vec<_>>(),
                 "robe": (topology.robe(&solved_at).iter())
+                    .map(|t| t.map(|p| p.to_array()))
+                    .collect::<Vec<_>>(),
+                "skinned_robe": (topology.robe(&animated_at).iter())
                     .map(|t| t.map(|p| p.to_array()))
                     .collect::<Vec<_>>(),
                 "points": points,
@@ -866,15 +875,15 @@ fn meshes(
         .collect()
 }
 
-/// How many of the boot vertices `boots` are through the back of the robe
-/// `robe`, with the back toward `back` and the body's up axis `up`. Each
-/// boot's foot has its leg in `legs`: the hip, the knee and the ankle.
+/// Whether each of the boot vertices `boots` is through the back of the
+/// robe `robe`, with the back toward `back` and the body's up axis `up`.
+/// Each boot's foot has its leg in `legs`: the hip, the knee and the ankle.
 fn through(
     robe: &[[Vec3; 3]],
     boots: &[(Vec3, usize)],
     legs: &[[Vec3; 3]],
     (back, up): (Vec3, Vec3),
-) -> usize {
+) -> Vec<bool> {
     let meets = |from: Vec3, way: Vec3| robe.iter().any(|t| ray_meets(from, way, t));
     let pierces = |p: Vec3, q: Vec3| robe.iter().any(|t| crosses(p, q, t));
     let pierced: Vec<bool> = (legs.iter())
@@ -882,7 +891,7 @@ fn through(
         .collect();
     let side = up.cross(back);
     (boots.iter())
-        .filter(|&&(p, foot)| {
+        .map(|&(p, foot)| {
             let Some(leg) = legs.get(foot) else {
                 return false;
             };
@@ -892,7 +901,7 @@ fn through(
                 && !meets(p, up)
                 && (!meets(p, side) || !meets(p, -side))
         })
-        .count()
+        .collect()
 }
 
 /// Whether the ray from `from` toward `way` meets the triangle `t`.
