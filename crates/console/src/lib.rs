@@ -309,7 +309,7 @@ struct Active {
 }
 
 /// A `film`'s frames: when it started, each frame's ms since, and the
-/// thread that writes them.
+/// thread that writes them and, at the end, syncs the file.
 struct Recording {
     started: Instant,
     times: Vec<u128>,
@@ -317,12 +317,17 @@ struct Recording {
     /// Frames written so far, and the size of the first.
     written: Arc<AtomicUsize>,
     size: Arc<std::sync::Mutex<Option<UVec2>>>,
+    /// The writer, which ends once the queue has: whether the file reached
+    /// its storage.
+    writer: Option<std::thread::JoinHandle<Result<(), String>>>,
 }
 
 impl Recording {
     /// A recording whose frames, `frame_bytes` each, go to `path` as raw
     /// RGB, one after another, on a thread of its own (encoding a frame
     /// takes longer than one), through a queue of `FILM_QUEUE_BYTES`.
+    /// When the queue ends, the thread syncs the file and ends with how
+    /// that went.
     fn new(path: PathBuf, frame_bytes: usize) -> Recording {
         // The queue makes all its places at once, so their number is held
         // to FILM_QUEUE_FRAMES; a frame of no size yet (a minimized window)
@@ -335,7 +340,7 @@ impl Recording {
         let written = Arc::new(AtomicUsize::new(0));
         let size = Arc::new(std::sync::Mutex::new(None));
         let (count, first) = (written.clone(), size.clone());
-        std::thread::spawn(move || {
+        let writer = std::thread::spawn(move || {
             use std::io::Write as _;
             // Unbuffered: a frame counts once the system has it, and a
             // frame too small to leave a buffer could fail unseen later.
@@ -373,6 +378,16 @@ impl Recording {
                     }
                 }
             }
+            // Every frame is in. On a network or a full filesystem a write's
+            // error can wait for the sync or the close, and a dropped file's
+            // close says nothing: the file is synced once, at the end, and a
+            // failed sync fails the film as a failed write does.
+            match file {
+                Some(out) => out
+                    .sync_data()
+                    .map_err(|error| format!("{}: {error}", path.display())),
+                None => Err(format!("{} was not written", path.display())),
+            }
         });
         Recording {
             started: Instant::now(),
@@ -380,7 +395,27 @@ impl Recording {
             frames,
             written,
             size,
+            writer: Some(writer),
         }
+    }
+
+    /// At the film's end: `None` while a frame or the sync is still to
+    /// come, then whether every frame reached the file's storage.
+    fn finished(&mut self) -> Option<Result<(), String>> {
+        if self.written.load(Ordering::Acquire) < self.times.len() {
+            return None;
+        }
+        // Every frame is written, and each frame's share of the queue went
+        // with it: swapped for one that leads nowhere, the film's own share
+        // was the last, so the queue ends and the writer syncs the file.
+        self.frames = std::sync::mpsc::sync_channel(0).0;
+        self.writer
+            .take_if(|writer| writer.is_finished())
+            .map(|writer| {
+                writer
+                    .join()
+                    .unwrap_or(Err("the film's writer panicked".into()))
+            })
     }
 }
 
@@ -677,10 +712,14 @@ fn run_queue(
                     false
                 }
                 Some(recording) if recording.started.elapsed() < *duration => {
-                    let frames = recording.frames.clone();
+                    // The frame's share of the queue goes once the frame is
+                    // sent, so the queue can end with the film (`finished`).
+                    let mut frames = Some(recording.frames.clone());
                     commands.spawn(screenshot(target)).observe(
                         move |captured: On<ScreenshotCaptured>| {
-                            let _ = frames.send(captured.image.clone());
+                            if let Some(frames) = frames.take() {
+                                let _ = frames.send(captured.image.clone());
+                            }
                         },
                     );
                     recording
@@ -688,9 +727,8 @@ fn run_queue(
                         .push(recording.started.elapsed().as_millis());
                     false
                 }
-                Some(recording) => {
-                    let written = recording.written.load(Ordering::Acquire);
-                    if written >= recording.times.len() {
+                Some(recording) => match recording.finished() {
+                    Some(Ok(())) => {
                         let size = recording.size.lock().expect("the recording's size");
                         let size = size.map_or(String::from("0x0"), |s| format!("{}x{}", s.x, s.y));
                         let times: Vec<String> =
@@ -703,14 +741,28 @@ fn run_queue(
                             return;
                         }
                         true
-                    } else {
+                    }
+                    Some(Err(error)) => {
+                        let command = active.command.clone();
+                        fail(&mut exit, &command, &error);
+                        false
+                    }
+                    None => {
                         if recording.started.elapsed() > *duration + CAPTURE_LIMIT * 3 {
                             let command = active.command.clone();
-                            fail(&mut exit, &command, "frames were not written within 30 s");
+                            // Every frame written, only the sync can be late.
+                            let late = if recording.written.load(Ordering::Acquire)
+                                < recording.times.len()
+                            {
+                                "frames were not written within 30 s"
+                            } else {
+                                "the film's file was not synced within 30 s"
+                            };
+                            fail(&mut exit, &command, late);
                         }
                         false
                     }
-                }
+                },
             }
         }
 

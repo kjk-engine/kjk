@@ -61,7 +61,7 @@ ends the run with exit code 1; a script that does not parse exits with 2.
 |---|---|
 | `wait 2s`, `wait 500ms`, `wait 30f` | the time, or that many frames, has passed |
 | `screenshot [name]` | no render pipeline has been compiling for 3 frames (60 s limit), then `<name>.png` exists (10 s) |
-| `film 8s [name]` | as `screenshot`, then every frame for that long (wall time) went to `<name>.rgb` (raw RGB, one frame after another, written on its own thread; once 256 MiB of frames (at the film's first size, 1024 at most) wait for it, drawing waits too, so none is lost; about 1.4 GB for 10 s at 1280×720), and `<name>.txt` gives the size (`1280x720`), then each frame's ms since the first |
+| `film 8s [name]` | as `screenshot`, then every frame for that long (wall time) went to `<name>.rgb` (raw RGB, one frame after another, written on its own thread; once 256 MiB of frames (at the film's first size, 1024 at most) wait for it, drawing waits too, so none is lost; the file synced once at the end, and a frame not written or a failed sync fails the film; about 1.4 GB for 10 s at 1280×720), and `<name>.txt` gives the size (`1280x720`), then each frame's ms since the first |
 | `dump [name]` | `<name>.json` is written: frame, elapsed time, entity count, facts such as the render adapter |
 | `wait world`, `wait loading`, `wait loading_screen` | the state a plugin publishes is true (no module loading; one loading; its screen up) |
 | `module end_m01ab [tag]` | the module is installed (`kjk play`), arriving at the tag's door or waypoint, and the world is up |
