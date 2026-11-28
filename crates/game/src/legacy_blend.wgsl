@@ -10,6 +10,11 @@
 @group(0) @binding(2) var transmittance: texture_2d<f32>;
 @group(0) @binding(3) var<uniform> bounds: vec4<u32>;
 
+fn sanitize_hdr(c: vec3<f32>) -> vec3<f32> {
+    let valid = (c >= vec3<f32>(0.0)) & (c < vec3<f32>(1e20));
+    return select(vec3<f32>(0.0), clamp(c, vec3<f32>(0.0), vec3<f32>(60000.0)), valid);
+}
+
 @fragment
 fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let pixel = vec2<u32>(in.position.xy);
@@ -23,5 +28,5 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let over_lin = max(bg.rgb - vec3<f32>(1.0), vec3<f32>(0.0));
     let blended_gamma = max(trans * encode_22(base_lin) + accum, vec3<f32>(0.0));
     let result = decode_22(blended_gamma) + over_lin * max(trans, vec3<f32>(0.0));
-    return vec4<f32>(result, bg.a);
+    return vec4<f32>(sanitize_hdr(result), bg.a);
 }

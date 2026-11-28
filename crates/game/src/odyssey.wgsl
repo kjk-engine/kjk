@@ -475,7 +475,7 @@ fn ddgi_sample(world_pos: vec3<f32>, surf_n: vec3<f32>, view_dir: vec3<f32>, dyn
     let origin = ddgi.header.origin_flags.xyz;
     let spacing = max(ddgi.header.spacing_frame.xyz, vec3<f32>(0.1));
     let strength = ddgi.header.bounce_params.z;
-    let n = normalize(surf_n);
+    let n = safe_normalize(surf_n, vec3<f32>(0.0, 1.0, 0.0));
     let nw = n * n;
     let p_bias = world_pos + n * 0.12 + view_dir * 0.06;
     let grid_f = p_bias / spacing - vec3<f32>(0.5);
@@ -555,10 +555,11 @@ struct RtDirectSample {
 }
 
 fn rt_direct_sample(pixel_xy: vec2<f32>, view_dist: f32) -> RtDirectSample {
+    let dims = max(min(rt_direct.header.dims_flags.xy, vec2<u32>(RT_DI_W, RT_DI_H)), vec2<u32>(1u));
     let vp_origin = rt_direct.header.vp_bounds.xy;
     let vp_size = max(rt_direct.header.vp_bounds.zw, vec2<f32>(1.0));
     let uv = clamp((pixel_xy - vp_origin) / vp_size, vec2<f32>(0.0), vec2<f32>(0.9999));
-    let coord = uv * vec2<f32>(f32(RT_DI_W), f32(RT_DI_H)) - vec2<f32>(0.5);
+    let coord = uv * vec2<f32>(dims) - vec2<f32>(0.5);
     let base = vec2<i32>(floor(coord));
     let frac = coord - vec2<f32>(base);
 
@@ -570,8 +571,8 @@ fn rt_direct_sample(pixel_xy: vec2<f32>, view_dist: f32) -> RtDirectSample {
 
     for (var dy = 0; dy <= 1; dy++) {
         for (var dx = 0; dx <= 1; dx++) {
-            let p = clamp(base + vec2<i32>(dx, dy), vec2<i32>(0), vec2<i32>(i32(RT_DI_W) - 1, i32(RT_DI_H) - 1));
-            let idx = u32(p.y) * RT_DI_W + u32(p.x);
+            let p = clamp(base + vec2<i32>(dx, dy), vec2<i32>(0), vec2<i32>(dims) - vec2<i32>(1));
+            let idx = u32(p.y) * dims.x + u32(p.x);
             let texel = rt_direct.texels[min(idx, RT_DI_PIXELS - 1u)];
             if texel.irrad_depth.w <= 1e-4 {
                 continue;
@@ -648,6 +649,15 @@ fn ray_debug(position: vec3<f32>, base: vec3<f32>, mask: u32) -> vec4<f32> {
     return vec4<f32>(colour * shade, 1.0);
 }
 #endif
+
+fn sanitize_hdr(c: vec3<f32>) -> vec3<f32> {
+    let valid = (c >= vec3<f32>(0.0)) & (c < vec3<f32>(1e20));
+    return select(vec3<f32>(0.0), clamp(c, vec3<f32>(0.0), vec3<f32>(60000.0)), valid);
+}
+
+fn safe_normalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+    return select(fallback, normalize(v), dot(v, v) > 1e-8);
+}
 
 fn max3(v: vec3<f32>) -> f32 {
     return max(v.x, max(v.y, v.z));
@@ -978,12 +988,12 @@ fn probe_light(owner: u32, normal: vec3<f32>) -> vec4<f32> {
 // surface that faces one of the six ways and close to it for the rest.
 fn probe_sun_curve(light: vec3<f32>) -> vec3<f32> {
     let curve = probe_list.sun_curve.xyz;
-    let level = pow(max(light, vec3<f32>(0.0)), vec3<f32>(1.0 / curve.x));
+    let level = pow(max(light, vec3<f32>(0.0)), vec3<f32>(1.0 / max(curve.x, 1e-4)));
     let brightness = dot(level, vec3<f32>(0.2126, 0.7152, 0.0722));
     var eased = level;
-    if brightness > curve.y {
+    if brightness > curve.y && brightness > 1e-5 {
         let over = brightness - curve.y;
-        eased = level * ((curve.y + over * curve.z / (curve.z + over)) / brightness);
+        eased = level * ((curve.y + over * curve.z / max(curve.z + over, 1e-5)) / brightness);
     }
     return eased * 0.5;
 }
@@ -1195,8 +1205,8 @@ fn capsule_occlusion(position: vec3<f32>, direction: vec3<f32>, distance: f32, s
     let gap = max(length(centre), 1e-4);
     let blocker = asin(min(radius / gap, 1.0));
     let apart = acos(clamp(ahead / gap, -1.0, 1.0));
-    let overlap = saturate((blocker + source - apart) / (2.0 * min(blocker, source)));
-    let covered = min(1.0, (blocker * blocker) / (source * source));
+    let overlap = saturate((blocker + source - apart) / max(2.0 * min(blocker, source), 1e-6));
+    let covered = min(1.0, (blocker * blocker) / max(source * source, 1e-6));
     // A capsule only just in front of the surface, toward the light, hides
     // little, so it does not end at a hard line where it passes behind.
     let in_front = smoothstep(0.0, radius, ahead);
@@ -1510,7 +1520,7 @@ fn ray_visibility(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, 
     let turn = 6.2831853 * noise.y;
     let offset = (across * cos(turn) + up * sin(turn)) * (sqrt(noise.x) * tan(source));
     let way = direction + offset;
-    let length_of_way = length(way);
+    let length_of_way = max(length(way), 1e-6);
     var toward = way / length_of_way;
     var reach = min(distance * length_of_way, RAY_REACH);
     var origin = position;
@@ -2042,7 +2052,7 @@ fn ggx_spec(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, roughness: f32, f0: vec3<f
     let k = (roughness + 1.0) * (roughness + 1.0) * 0.125;
     let gv = ndotv / (ndotv * (1.0 - k) + k);
     let gl = ndotl / (ndotl * (1.0 - k) + k);
-    let fresnel = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - vdoth, 5.0);
+    let fresnel = f0 + (vec3<f32>(1.0) - f0) * pow(max(1.0 - vdoth, 0.0), 5.0);
     return min((d * gv * gl * fresnel) / max(4.0 * ndotv * ndotl, 1e-4) * ndotl, vec3<f32>(PBR_SPEC_CAP));
 }
 
@@ -2072,7 +2082,7 @@ fn compute_shading_normal(
         let tn = bump_texel.xyz * 2.0 - vec3<f32>(1.0);
         let xy = tn.xy * params.glow.y;
         let nz = max(tn.z, 0.05);
-        perturbed = normalize((tangent * xy.x + bitangent * xy.y) * inv_max + geom_n * nz);
+        perturbed = safe_normalize((tangent * xy.x + bitangent * xy.y) * inv_max + geom_n * nz, geom_n);
     } else {
         let dims = max(textureDimensions(bump_normal_texture, 0), vec2<u32>(1u));
         let step_uv = 1.0 / vec2<f32>(dims);
@@ -2080,10 +2090,10 @@ fn compute_shading_normal(
         let hu = textureSampleLevel(bump_normal_texture, base_sampler, uv + vec2<f32>(step_uv.x, 0.0), 0.0).r - h0;
         let hv = textureSampleLevel(bump_normal_texture, base_sampler, uv + vec2<f32>(0.0, step_uv.y), 0.0).r - h0;
         let strength = params.glow.y * BUMP_STRENGTH;
-        perturbed = normalize(geom_n - strength * (hu * tangent + hv * bitangent) * inv_max);
+        perturbed = safe_normalize(geom_n - strength * (hu * tangent + hv * bitangent) * inv_max, geom_n);
     }
     if dot(perturbed, geom_n) < 0.15 {
-        return normalize(mix(geom_n, perturbed, 0.5));
+        return safe_normalize(mix(geom_n, perturbed, 0.5), geom_n);
     }
     return perturbed;
 }
@@ -2170,7 +2180,7 @@ fn fitted_visibility(position: vec3<f32>, surface_normal: vec3<f32>, direction: 
         let turn = 6.2831853 * noise.y;
         let offset = (across * cos(turn) + up * sin(turn)) * (sqrt(noise.x) * tan(source));
         let way = direction + offset;
-        let length_of_way = length(way);
+        let length_of_way = max(length(way), 1e-6);
         let toward = way / length_of_way;
         let origin = select(position, position + surface_normal * 0.04, block_rooms);
         let trimmed = select(distance, max(distance - 0.25, 0.0), block_rooms);
@@ -2490,7 +2500,7 @@ fn fight_highlights(position: vec3<f32>, raw_normal: vec3<f32>, room: u32, near:
         return vec3<f32>(0.0);
     }
     let normal = normalize(raw_normal);
-    let to_eye = normalize(view.world_position - position);
+    let to_eye = safe_normalize(view.world_position - position, vec3<f32>(0.0, 0.0, 1.0));
     let mirrored = reflect(-to_eye, normal);
     var sum = vec3<f32>(0.0);
     for (var i = 0u; i < cc; i++) {
@@ -2504,7 +2514,7 @@ fn fight_highlights(position: vec3<f32>, raw_normal: vec3<f32>, room: u32, near:
         if distance >= radius {
             continue;
         }
-        let halfway = normalize(to_light / max(distance, 1e-4) + to_eye);
+        let halfway = safe_normalize(to_light / max(distance, 1e-4) + to_eye, normal);
         let shine = pow(max(dot(normal, halfway), 0.0), HIGHLIGHT_POWER);
         let strength = light.color_multiplier.w * fight_falloff(distance, radius) * shine;
         if strength > FAINT {
@@ -2984,7 +2994,7 @@ fn water_modern_core(
     let total_slope_xz = ws.slope + shore_slope + cliff_slope;
     let wave_slope = vec3<f32>(-total_slope_xz.x, 0.0, -total_slope_xz.y);
     let raw_water_n = normal - bump_offset + wave_slope;
-    let w_normal = normalize(mix(normal, normalize(raw_water_n), 0.96));
+    let w_normal = safe_normalize(mix(normal, safe_normalize(raw_water_n, normal), 0.96), normal);
 
     let ndotv = max(dot(w_normal, v_dir), 0.0);
     let oma = 1.0 - ndotv;
@@ -3124,7 +3134,7 @@ fn water_modern_core(
     let trough_tint = vec3<f32>(0.54, 0.70, 0.89);
     let crest_tint = vec3<f32>(1.16, 1.28, 1.22);
     let wave_shade = 0.80 + 0.40 * clamp(dot(w_normal, best_dir), 0.0, 1.0);
-    let sss_view = pow(clamp(dot(v_dir, normalize(-best_dir + w_normal * 0.5)), 0.0, 1.0), 3.0);
+    let sss_view = pow(clamp(dot(v_dir, safe_normalize(-best_dir + w_normal * 0.5, w_normal)), 0.0, 1.0), 3.0);
     let sss_crest = max(
         smoothstep(0.45, 0.90, ws.crest) * smoothstep(0.40, 0.85, ws.height),
         foam_crest_lift * 0.85,
@@ -3259,7 +3269,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     let raw_has_normal = dot(in.world_normal, in.world_normal) > 1e-8;
     let geom_normal = select(vec3<f32>(0.0, 1.0, 0.0), normalize(in.world_normal), raw_has_normal);
     let shade_normal = select(geom_normal, compute_shading_normal(geom_normal, uv, bump_texel, dp1, dp2, duv1, duv2), pbr_on && raw_has_normal);
-    let view_dir = normalize(view.world_position - in.world_position.xyz);
+    let view_dir = safe_normalize(view.world_position - in.world_position.xyz, vec3<f32>(0.0, 0.0, 1.0));
     var pbr = PbrProps(0.82, 0.0, vec3<f32>(0.04), 1.0, 0.0);
     if pbr_on {
         pbr = derive_pbr(decode_22(base.rgb), texel.a, rm_texel);
@@ -3864,8 +3874,8 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         // down. The base texture's alpha masks the shine (one minus it
         // weighs the cube's colour, added to the lit texel): an opaque
         // texel has none.
-        let incident = normalize(in.world_position.xyz - view.world_position);
-        let reflect_n = select(normalize(in.world_normal), shade_normal, pbr_on && raw_has_normal);
+        let incident = safe_normalize(in.world_position.xyz - view.world_position, vec3<f32>(0.0, 0.0, -1.0));
+        let reflect_n = select(geom_normal, shade_normal, pbr_on && raw_has_normal);
         let mirrored = reflect(incident, reflect_n);
         // Bevy's world (y up) back to the game's (z up).
         let lookup = vec3<f32>(mirrored.x, -mirrored.z, mirrored.y);
@@ -3975,7 +3985,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         }
         if pbr_on && has_env_shine {
             let ndotv = max(dot(shade_normal, view_dir), 0.0);
-            let f_ibl = pbr.f0 + (max(vec3<f32>(1.0 - pbr.roughness), pbr.f0) - pbr.f0) * pow(1.0 - ndotv, 5.0);
+            let f_ibl = pbr.f0 + (max(vec3<f32>(1.0 - pbr.roughness), pbr.f0) - pbr.f0) * pow(max(1.0 - ndotv, 0.0), 5.0);
             let ext_luma = select(
                 dot(decode_22(lighting) + hdr_over, LUMA),
                 dot(decode_22(min(baked, vec3<f32>(1.0)) * (unshadowed * fitted_kept)) + baked_over, LUMA),
@@ -3993,11 +4003,11 @@ fn shade(in: VertexOutput) -> vec4<f32> {
 #ifdef RAY_QUERIES
         if lit && linear_output && (lights.enhanced & RT_GI_BIT) != 0u && (ddgi.header.origin_flags.w & 8) != 0 {
             let dbg_gi = ddgi_sample(in.world_position.xyz, shade_normal, view_dir, false);
-            return vec4<f32>(dbg_gi.rgb, 1.0);
+            return vec4<f32>(sanitize_hdr(dbg_gi.rgb), 1.0);
         }
         if lit && linear_output && (lights.enhanced & RT_GI_BIT) != 0u && (ddgi.header.origin_flags.w & 16) != 0 {
             let dbg_dyn = ddgi_sample(in.world_position.xyz, shade_normal, view_dir, true);
-            return vec4<f32>(dbg_dyn.rgb, 1.0);
+            return vec4<f32>(sanitize_hdr(dbg_dyn.rgb), 1.0);
         }
         let rt_direct_on = lit && linear_output
             && (lights.enhanced & RT_DIRECT_BIT) != 0u
@@ -4008,7 +4018,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             rt_handled = true;
             let rt_di = rt_direct_sample(in.position.xy, view_distance(in.position.z));
             if (rt_direct.header.dims_flags.z & 4u) != 0u {
-                return vec4<f32>(rt_di.irrad, 1.0);
+                return vec4<f32>(sanitize_hdr(rt_di.irrad), 1.0);
             }
             var rt_irrad = rt_di.irrad;
             var rt_dom = rt_di.dom_packed;
@@ -4063,7 +4073,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             var rt_ibl = vec3<f32>(0.0);
             if pbr_on && has_env_shine {
                 let ndotv = max(dot(shade_normal, view_dir), 0.0);
-                let f_ibl = pbr.f0 + (max(vec3<f32>(1.0 - pbr.roughness), pbr.f0) - pbr.f0) * pow(1.0 - ndotv, 5.0);
+                let f_ibl = pbr.f0 + (max(vec3<f32>(1.0 - pbr.roughness), pbr.f0) - pbr.f0) * pow(max(1.0 - ndotv, 0.0), 5.0);
                 let local_luma = dot(rt_irrad + gi_lin, LUMA);
                 let env_vis = clamp(local_luma * 1.4 + 0.08, 0.08, 1.35);
                 let ibl_mask = select(pbr.shiny, max(pbr.shiny, pbr.metalness), (params.flags & HAS_PBR_RM) != 0u);
@@ -4328,6 +4338,9 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                 alpha = 1.0;
             }
         }
+    }
+    if linear_output {
+        colour = sanitize_hdr(colour);
     }
     return vec4<f32>(colour, alpha);
 }

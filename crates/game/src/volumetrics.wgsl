@@ -50,6 +50,11 @@ struct VolumetricUniform {
 @group(0) @binding(3) var<uniform> vol: VolumetricUniform;
 #endif
 
+fn sanitize_hdr(c: vec3<f32>) -> vec3<f32> {
+    let valid = (c >= vec3<f32>(0.0)) & (c < vec3<f32>(1e20));
+    return select(vec3<f32>(0.0), clamp(c, vec3<f32>(0.0), vec3<f32>(60000.0)), valid);
+}
+
 fn view_distance(depth: f32) -> f32 {
     let projection = view.clip_from_view;
     if projection[3][3] < 0.5 {
@@ -119,7 +124,8 @@ fn march_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 
     let is_sky = d <= 1e-6;
     let far_world = world_from_screen(frame_uv, select(d, 0.02, is_sky));
-    let ray_dir = normalize(far_world - view.world_position);
+    let ray_vec = far_world - view.world_position;
+    let ray_dir = select(vec3<f32>(0.0, 0.0, 1.0), normalize(ray_vec), dot(ray_vec, ray_vec) > 1e-8);
     let scene_dist = select(min(view_distance(d), vol.settings.w), vol.settings.w, is_sky);
 
     let has_sun1 = vol.sun_dir.w > 0.5;
@@ -217,7 +223,7 @@ fn march_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         }
     }
 
-    scatter = min(scatter * vol.settings.x, vec3<f32>(0.15));
+    scatter = sanitize_hdr(min(scatter * vol.settings.x, vec3<f32>(0.15)));
     return vec4<f32>(scatter, scene_dist);
 }
 #endif
@@ -237,34 +243,32 @@ fn composite_upsample(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let vp_origin = vec2<f32>(vol.bounds.xy);
     let half_max = max(vec2<i32>(textureDimensions(half_tex)) - vec2<i32>(1), vec2<i32>(0));
     let h_coord = max((in.position.xy - vp_origin - vec2<f32>(0.5)) * 0.5, vec2<f32>(0.0));
-    let h0 = vec2<i32>(floor(h_coord));
-    let f = fract(h_coord);
-
-    let c00 = clamp(h0, vec2<i32>(0), half_max);
-    let c10 = clamp(h0 + vec2<i32>(1, 0), vec2<i32>(0), half_max);
-    let c01 = clamp(h0 + vec2<i32>(0, 1), vec2<i32>(0), half_max);
-    let c11 = clamp(h0 + vec2<i32>(1, 1), vec2<i32>(0), half_max);
-
-    let s00 = textureLoad(half_tex, c00, 0i);
-    let s10 = textureLoad(half_tex, c10, 0i);
-    let s01 = textureLoad(half_tex, c01, 0i);
-    let s11 = textureLoad(half_tex, c11, 0i);
-
+    let center = vec2<i32>(round(h_coord));
     let inv_sigma = 1.0 / max(pixel_dist * 0.14, 0.35);
-    let w00 = (1.0 - f.x) * (1.0 - f.y) * exp(-abs(pixel_dist - s00.a) * inv_sigma);
-    let w10 = f.x * (1.0 - f.y) * exp(-abs(pixel_dist - s10.a) * inv_sigma);
-    let w01 = (1.0 - f.x) * f.y * exp(-abs(pixel_dist - s01.a) * inv_sigma);
-    let w11 = f.x * f.y * exp(-abs(pixel_dist - s11.a) * inv_sigma);
-    let w_sum = w00 + w10 + w01 + w11;
 
-    var scatter = vec3<f32>(0.0);
-    if w_sum > 1e-4 {
-        scatter = (s00.rgb * w00 + s10.rgb * w10 + s01.rgb * w01 + s11.rgb * w11) / w_sum;
-    } else {
-        let top = mix(s00.rgb, s10.rgb, f.x);
-        let bot = mix(s01.rgb, s11.rgb, f.x);
-        scatter = mix(top, bot, f.y);
+    var acc = vec3<f32>(0.0);
+    var w_sum = 0.0;
+    var best_w = -1.0;
+    var best_rgb = vec3<f32>(0.0);
+    for (var dy = -1i; dy <= 1i; dy++) {
+        for (var dx = -1i; dx <= 1i; dx++) {
+            let tap = center + vec2<i32>(dx, dy);
+            let hc = clamp(tap, vec2<i32>(0), half_max);
+            let s = textureLoad(half_tex, hc, 0i);
+            let delta = vec2<f32>(tap) - h_coord;
+            let spatial_w = exp(-dot(delta, delta) * 0.75);
+            let depth_w = exp(-abs(pixel_dist - s.a) * inv_sigma);
+            let w = spatial_w * depth_w;
+            acc = acc + s.rgb * w;
+            w_sum = w_sum + w;
+            if depth_w > best_w {
+                best_w = depth_w;
+                best_rgb = s.rgb;
+            }
+        }
     }
-    return vec4<f32>(scatter, 1.0);
+
+    let scatter = select(best_rgb, acc / max(w_sum, 1e-4), w_sum > 1e-4);
+    return vec4<f32>(sanitize_hdr(scatter), 1.0);
 }
 #endif

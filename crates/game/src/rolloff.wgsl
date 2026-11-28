@@ -64,17 +64,23 @@ fn roll_off(value: vec3<f32>) -> vec3<f32> {
     return min(value, vec3<f32>(KNEE)) + room * (vec3<f32>(1.0) - exp(-over / room));
 }
 
+fn sanitize_hdr(c: vec3<f32>) -> vec3<f32> {
+    let valid = (c >= vec3<f32>(0.0)) & (c < vec3<f32>(1e20));
+    return select(vec3<f32>(0.0), clamp(c, vec3<f32>(0.0), vec3<f32>(60000.0)), valid);
+}
+
 @fragment
 fn decode_linear(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let drawn = textureSample(scene, nearest, in.uv);
-    return vec4<f32>(decode_22(max(drawn.rgb, vec3<f32>(0.0))), drawn.a);
+    return vec4<f32>(decode_22(sanitize_hdr(drawn.rgb)), drawn.a);
 }
 
 @fragment
 fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let drawn = textureSample(scene, nearest, in.uv);
-    let exposure = select(bitcast<f32>(params.y), 1.0, params.y == 0u);
-    let linear = max(drawn.rgb, vec3<f32>(0.0)) * exposure;
+    let raw_exposure = select(bitcast<f32>(params.y), 1.0, params.y == 0u);
+    let exposure = select(1.0, raw_exposure, raw_exposure >= 0.0 && raw_exposure < 1e10);
+    let linear = sanitize_hdr(drawn.rgb) * exposure;
     var out: vec3<f32>;
     if params.x == 0u {
         out = agx(linear, false);
@@ -85,5 +91,6 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     } else {
         out = roll_off(encode_22(linear));
     }
-    return vec4<f32>(out, drawn.a);
+    let valid_out = (out >= vec3<f32>(0.0)) & (out < vec3<f32>(1e20));
+    return vec4<f32>(select(vec3<f32>(0.0), clamp(out, vec3<f32>(0.0), vec3<f32>(1.0)), valid_out), drawn.a);
 }

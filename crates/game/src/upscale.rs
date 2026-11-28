@@ -35,16 +35,17 @@ use bevy::render::render_resource::binding_types::{
     sampler, texture_2d, texture_depth_2d, uniform_buffer_sized,
 };
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferInitDescriptor,
-    BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites, FilterMode, FragmentState,
-    Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
-    RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
-    TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
+    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer,
+    BufferDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
+    FilterMode, FragmentState, Operations, PipelineCache, RenderPassColorAttachment,
+    RenderPassDescriptor, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor,
+    ShaderStages, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
+    TextureUsages, TextureViewId,
 };
-use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
+use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::sync_world::RenderEntity;
 use bevy::render::texture::{CachedTexture, TextureCache};
-use bevy::render::view::{ExtractedView, ViewTarget};
+use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewTarget};
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
 
 const SHADER: Handle<Shader> = uuid_handle!("d2a46f1e-8b3c-4e57-9c0a-6f1b2e7d4a93");
@@ -355,10 +356,16 @@ fn prepare(
     }
 }
 
+struct ViewUpscaleCache {
+    params_buf: Buffer,
+    bind_groups: Vec<([TextureViewId; 4], BindGroup)>,
+}
+
 /// The resolve: the drawn frame into the window-sized history and frame.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn resolve(
     view: ViewQuery<(
+        &ExtractedView,
         &ExtractedCamera,
         &ViewTarget,
         &History,
@@ -371,9 +378,12 @@ fn resolve(
     pipeline: Option<Res<Pipeline>>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+    mut view_cache: Local<HashMap<RetainedViewEntity, ViewUpscaleCache>>,
     mut ctx: RenderContext,
 ) {
-    let (camera, target, history, prepass, id, drawn, jitter, upscale) = view.into_inner();
+    let (extracted, camera, target, history, prepass, id, drawn, jitter, upscale) =
+        view.into_inner();
     let Some(pipeline) = pipeline else {
         return;
     };
@@ -396,26 +406,55 @@ fn resolve(
         gain(upscale.scale),
         0.0,
     ];
-    let params = device.create_buffer_with_data(&BufferInitDescriptor {
-        label: Some("taa_upscale"),
-        contents: &params
-            .iter()
-            .flat_map(|value: &f32| value.to_le_bytes())
-            .collect::<Vec<u8>>(),
-        usage: BufferUsages::UNIFORM,
-    });
-    let bindings = device.create_bind_group(
-        "taa_upscale",
-        &cache.get_bind_group_layout(&pipeline.layout),
-        &BindGroupEntries::sequential((
-            post.source,
-            &history.read.default_view,
-            &motion.texture.default_view,
-            &depth.texture.default_view,
-            &pipeline.sampler,
-            params.as_entire_binding(),
-        )),
-    );
+    let mut param_bytes = [0u8; 32];
+    for (idx, value) in params.into_iter().enumerate() {
+        param_bytes[idx * 4..(idx + 1) * 4].copy_from_slice(&value.to_le_bytes());
+    }
+    let entry = view_cache
+        .entry(extracted.retained_view_entity)
+        .or_insert_with(|| ViewUpscaleCache {
+            params_buf: device.create_buffer(&BufferDescriptor {
+                label: Some("taa_upscale"),
+                size: 32,
+                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            bind_groups: Vec::with_capacity(4),
+        });
+    queue.write_buffer(&entry.params_buf, 0, &param_bytes);
+    let key = [
+        post.source.id(),
+        history.read.default_view.id(),
+        motion.texture.default_view.id(),
+        depth.texture.default_view.id(),
+    ];
+    let bindings = if let Some(pos) = entry.bind_groups.iter().position(|(k, _)| *k == key) {
+        let last = entry.bind_groups.len() - 1;
+        if pos != last {
+            entry.bind_groups.swap(pos, last);
+        }
+        &entry.bind_groups[last].1
+    } else {
+        if entry.bind_groups.len() >= 4 {
+            entry.bind_groups.remove(0);
+        }
+        entry.bind_groups.push((
+            key,
+            device.create_bind_group(
+                "taa_upscale",
+                &cache.get_bind_group_layout(&pipeline.layout),
+                &BindGroupEntries::sequential((
+                    post.source,
+                    &history.read.default_view,
+                    &motion.texture.default_view,
+                    &depth.texture.default_view,
+                    &pipeline.sampler,
+                    entry.params_buf.as_entire_binding(),
+                )),
+            ),
+        ));
+        &entry.bind_groups[entry.bind_groups.len() - 1].1
+    };
     // The pass's time on the GPU, where a run measures it
     // (`console::gpu_times`).
     let diagnostics = ctx.diagnostic_recorder();
@@ -446,7 +485,7 @@ fn resolve(
                 multiview_mask: None,
             });
         pass.set_pipeline(render);
-        pass.set_bind_group(0, &bindings, &[]);
+        pass.set_bind_group(0, bindings, &[]);
         pass.draw(0..3, 0..1);
     }
     time_span.end(ctx.command_encoder());

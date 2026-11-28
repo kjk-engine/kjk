@@ -28,11 +28,13 @@ use bevy::render::render_resource::binding_types::{
     uniform_buffer,
 };
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferDescriptor,
-    BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites, FilterMode, FragmentState,
-    Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
-    RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
-    ShaderType, TextureFormat, TextureSampleType,
+    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer,
+    BufferDescriptor, BufferId, BufferUsages, CachedRenderPipelineId, ColorTargetState,
+    ColorWrites, Extent3d, FilterMode, FragmentState, LoadOp, Operations, PipelineCache,
+    RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, Sampler,
+    SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType, StoreOp, Texture,
+    TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
+    TextureView, TextureViewDescriptor, TextureViewId,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::storage::GpuShaderBuffer;
@@ -41,6 +43,7 @@ use bevy::render::view::{
     ExtractedView, RetainedViewEntity, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms,
 };
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::shader::ShaderDefVal;
 
 use crate::lifecycle_view::SceneCamera;
 use crate::material::{AREA_LIGHTS, LightList};
@@ -175,13 +178,47 @@ fn mark(
 struct Pipeline {
     layout: BindGroupLayoutDescriptor,
     rt_layout: Option<BindGroupLayoutDescriptor>,
+    composite_layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
     fullscreen: FullscreenShader,
     ids: HashMap<TextureFormat, CachedRenderPipelineId>,
+    half_trace_id: Option<CachedRenderPipelineId>,
+    half_composite_ids: HashMap<TextureFormat, CachedRenderPipelineId>,
 }
 
 #[derive(Component)]
-struct PipelineId(CachedRenderPipelineId);
+struct PipelineId {
+    full: Option<CachedRenderPipelineId>,
+    half_trace: Option<CachedRenderPipelineId>,
+    half_composite: Option<CachedRenderPipelineId>,
+}
+
+struct ViewSsrCache {
+    param_buf: Buffer,
+    half_target: Option<(Texture, TextureView, UVec2)>,
+    trace_bind_groups: Vec<(([TextureViewId; 4], BufferId, Option<BufferId>), BindGroup)>,
+    comp_bind_groups: Vec<(([TextureViewId; 4], BufferId), BindGroup)>,
+}
+
+fn create_half_target(device: &RenderDevice, size: UVec2) -> (Texture, TextureView, UVec2) {
+    let clamped = UVec2::new(size.x.max(1), size.y.max(1));
+    let tex = device.create_texture(&TextureDescriptor {
+        label: Some("ssr_half"),
+        size: Extent3d {
+            width: clamped.x,
+            height: clamped.y,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rgba16Float,
+        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let view = tex.create_view(&TextureViewDescriptor::default());
+    (tex, view, clamped)
+}
 
 fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<FullscreenShader>) {
     let layout = BindGroupLayoutDescriptor::new(
@@ -221,6 +258,20 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
             ),
         )
     });
+    let composite_layout = BindGroupLayoutDescriptor::new(
+        "ssr_half_composite",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::FRAGMENT,
+            (
+                texture_2d(TextureSampleType::Float { filterable: false }),
+                texture_2d(TextureSampleType::Float { filterable: false }),
+                texture_depth_2d(),
+                texture_2d(TextureSampleType::Float { filterable: false }),
+                uniform_buffer::<ViewUniform>(true),
+                uniform_buffer::<SsrParams>(false),
+            ),
+        ),
+    );
     let sampler = device.create_sampler(&SamplerDescriptor {
         label: Some("ssr_linear"),
         mag_filter: FilterMode::Linear,
@@ -230,44 +281,112 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
     commands.insert_resource(Pipeline {
         layout,
         rt_layout,
+        composite_layout,
         sampler,
         fullscreen: fullscreen.clone(),
         ids: HashMap::new(),
+        half_trace_id: None,
+        half_composite_ids: HashMap::new(),
     });
 }
 
 fn prepare(
     mut commands: Commands,
     cache: Res<PipelineCache>,
+    visual: Option<Res<crate::visual_settings::VisualSettings>>,
     mut pipeline: ResMut<Pipeline>,
     views: Query<(Entity, &ExtractedView), With<SsrEnabled>>,
 ) {
     let pipeline = &mut *pipeline;
+    let visual = crate::visual_settings::active(visual.as_deref());
+    let half_mode = visual.ssr_quality == crate::visual_settings::SsrQuality::Half;
     for (entity, view) in &views {
         let format = view.target_format;
-        let id = *pipeline.ids.entry(format).or_insert_with(|| {
-            let (layout, shader, shader_defs) = match pipeline.rt_layout.as_ref() {
-                Some(rt_layout) => (rt_layout.clone(), RAYS_SHADER, vec!["RAY_QUERIES".into()]),
-                None => (pipeline.layout.clone(), SHADER, Vec::new()),
-            };
-            cache.queue_render_pipeline(RenderPipelineDescriptor {
-                label: Some("ssr".into()),
-                layout: vec![layout],
-                vertex: pipeline.fullscreen.to_vertex_state(),
-                fragment: Some(FragmentState {
-                    shader,
-                    shader_defs,
-                    targets: vec![Some(ColorTargetState {
-                        format,
-                        blend: None,
-                        write_mask: ColorWrites::ALL,
-                    })],
+        if half_mode {
+            let half_trace = *pipeline.half_trace_id.get_or_insert_with(|| {
+                let (layout, shader, mut shader_defs) = match pipeline.rt_layout.as_ref() {
+                    Some(rt_layout) => (
+                        rt_layout.clone(),
+                        RAYS_SHADER,
+                        vec![ShaderDefVal::from("RAY_QUERIES")],
+                    ),
+                    None => (pipeline.layout.clone(), SHADER, Vec::new()),
+                };
+                shader_defs.push(ShaderDefVal::from("SSR_HALF_TRACE"));
+                cache.queue_render_pipeline(RenderPipelineDescriptor {
+                    label: Some("ssr_half_trace".into()),
+                    layout: vec![layout],
+                    vertex: pipeline.fullscreen.to_vertex_state(),
+                    fragment: Some(FragmentState {
+                        shader,
+                        shader_defs,
+                        entry_point: Some("trace_half".into()),
+                        targets: vec![Some(ColorTargetState {
+                            format: TextureFormat::Rgba16Float,
+                            blend: None,
+                            write_mask: ColorWrites::ALL,
+                        })],
+                        ..default()
+                    }),
                     ..default()
-                }),
-                ..default()
-            })
-        });
-        commands.entity(entity).insert(PipelineId(id));
+                })
+            });
+            let half_composite = *pipeline
+                .half_composite_ids
+                .entry(format)
+                .or_insert_with(|| {
+                    cache.queue_render_pipeline(RenderPipelineDescriptor {
+                        label: Some("ssr_half_composite".into()),
+                        layout: vec![pipeline.composite_layout.clone()],
+                        vertex: pipeline.fullscreen.to_vertex_state(),
+                        fragment: Some(FragmentState {
+                            shader: SHADER,
+                            shader_defs: vec![ShaderDefVal::from("SSR_HALF_COMPOSITE")],
+                            entry_point: Some("composite_half".into()),
+                            targets: vec![Some(ColorTargetState {
+                                format,
+                                blend: None,
+                                write_mask: ColorWrites::ALL,
+                            })],
+                            ..default()
+                        }),
+                        ..default()
+                    })
+                });
+            commands.entity(entity).insert(PipelineId {
+                full: None,
+                half_trace: Some(half_trace),
+                half_composite: Some(half_composite),
+            });
+        } else {
+            let full = *pipeline.ids.entry(format).or_insert_with(|| {
+                let (layout, shader, shader_defs) = match pipeline.rt_layout.as_ref() {
+                    Some(rt_layout) => (rt_layout.clone(), RAYS_SHADER, vec!["RAY_QUERIES".into()]),
+                    None => (pipeline.layout.clone(), SHADER, Vec::new()),
+                };
+                cache.queue_render_pipeline(RenderPipelineDescriptor {
+                    label: Some("ssr".into()),
+                    layout: vec![layout],
+                    vertex: pipeline.fullscreen.to_vertex_state(),
+                    fragment: Some(FragmentState {
+                        shader,
+                        shader_defs,
+                        targets: vec![Some(ColorTargetState {
+                            format,
+                            blend: None,
+                            write_mask: ColorWrites::ALL,
+                        })],
+                        ..default()
+                    }),
+                    ..default()
+                })
+            });
+            commands.entity(entity).insert(PipelineId {
+                full: Some(full),
+                half_trace: None,
+                half_composite: None,
+            });
+        }
     }
 }
 
@@ -301,21 +420,21 @@ fn pass(
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
-    mut param_buffers: Local<HashMap<RetainedViewEntity, Buffer>>,
+    mut view_cache: Local<HashMap<RetainedViewEntity, ViewSsrCache>>,
     mut ctx: RenderContext,
 ) {
     let (extracted, camera, target, view_offset, prepass, resolution, id) = view.into_inner();
     let (
         Some(pipeline),
-        Some(render),
         Some(view_binding),
+        Some(view_buf),
         Some(depth),
         Some(normal),
         Some(spectrum),
     ) = (
         pipeline,
-        cache.get_render_pipeline(id.0),
         view_uniforms.uniforms.binding(),
+        view_uniforms.uniforms.buffer(),
         &prepass.depth,
         &prepass.normal,
         gpu_images.get(&crate::water_spectrum::WATER_SPECTRUM),
@@ -330,6 +449,23 @@ fn pass(
         return;
     }
     let visual = crate::visual_settings::active(visual.as_deref());
+    let half_mode = visual.ssr_quality == crate::visual_settings::SsrQuality::Half;
+    let (full_render, half_trace_render, half_comp_render) = if half_mode {
+        let (Some(ht), Some(hc)) = (
+            id.half_trace.and_then(|pid| cache.get_render_pipeline(pid)),
+            id.half_composite
+                .and_then(|pid| cache.get_render_pipeline(pid)),
+        ) else {
+            return;
+        };
+        (None, Some(ht), Some(hc))
+    } else {
+        let Some(fr) = id.full.and_then(|pid| cache.get_render_pipeline(pid)) else {
+            return;
+        };
+        (Some(fr), None, None)
+    };
+
     let rt_refl_on =
         visual.rt_reflections && queries.as_deref().is_some_and(|q| q.traced && !q.held);
     let tex_size = target.main_texture().size();
@@ -362,61 +498,194 @@ fn pass(
     {
         param_bytes[idx * 4..(idx + 1) * 4].copy_from_slice(&word.to_le_bytes());
     }
-    let params_buf = param_buffers
+    let entry = view_cache
         .entry(extracted.retained_view_entity)
-        .or_insert_with(|| {
-            device.create_buffer(&BufferDescriptor {
+        .or_insert_with(|| ViewSsrCache {
+            param_buf: device.create_buffer(&BufferDescriptor {
                 label: Some("ssr_params"),
                 size: 48,
                 usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
-            })
+            }),
+            half_target: None,
+            trace_bind_groups: Vec::with_capacity(4),
+            comp_bind_groups: Vec::with_capacity(4),
         });
-    queue.write_buffer(params_buf, 0, &param_bytes);
+    queue.write_buffer(&entry.param_buf, 0, &param_bytes);
+
+    if half_mode {
+        let vp_w = bounds.z.saturating_sub(bounds.x).max(1);
+        let vp_h = bounds.w.saturating_sub(bounds.y).max(1);
+        let half_size = UVec2::new(vp_w.div_ceil(2).max(1), vp_h.div_ceil(2).max(1));
+        if entry
+            .half_target
+            .as_ref()
+            .is_none_or(|(_, _, sz)| *sz != half_size)
+        {
+            entry.half_target = Some(create_half_target(&device, half_size));
+        }
+    }
+
     let post = target.post_process_write();
-    let bindings = if let (Some(rt_layout), Some(structures), Some(rt_gi), Some(lights_buf)) = (
-        pipeline.rt_layout.as_ref(),
-        structures.as_deref(),
-        rt_gi.as_deref(),
-        lights_buf,
-    ) {
-        device.create_bind_group(
-            "ssr_rt",
-            &cache.get_bind_group_layout(rt_layout),
-            &BindGroupEntries::sequential((
-                post.source,
-                &depth.texture.default_view,
-                &normal.texture.default_view,
-                &pipeline.sampler,
-                view_binding,
-                params_buf.as_entire_binding(),
-                &spectrum.texture_view,
-                &spectrum.sampler,
-                structures.tlas().as_binding(),
-                rt_gi.volume().as_entire_binding(),
-                lights_buf.buffer.as_entire_binding(),
-            )),
-        )
+    let view_buf_id = view_buf.id();
+    let trace_key = (
+        [
+            post.source.id(),
+            depth.texture.default_view.id(),
+            normal.texture.default_view.id(),
+            spectrum.texture_view.id(),
+        ],
+        view_buf_id,
+        lights_buf.map(|b| b.buffer.id()),
+    );
+    if let Some(pos) = entry
+        .trace_bind_groups
+        .iter()
+        .position(|(k, _)| *k == trace_key)
+    {
+        let last = entry.trace_bind_groups.len() - 1;
+        if pos != last {
+            entry.trace_bind_groups.swap(pos, last);
+        }
     } else {
-        device.create_bind_group(
-            "ssr",
-            &cache.get_bind_group_layout(&pipeline.layout),
-            &BindGroupEntries::sequential((
-                post.source,
-                &depth.texture.default_view,
-                &normal.texture.default_view,
-                &pipeline.sampler,
-                view_binding,
-                params_buf.as_entire_binding(),
-                &spectrum.texture_view,
-                &spectrum.sampler,
-            )),
-        )
-    };
+        if entry.trace_bind_groups.len() >= 4 {
+            entry.trace_bind_groups.remove(0);
+        }
+        let bg = if let (Some(rt_layout), Some(structures), Some(rt_gi), Some(lights_buf)) = (
+            pipeline.rt_layout.as_ref(),
+            structures.as_deref(),
+            rt_gi.as_deref(),
+            lights_buf,
+        ) {
+            device.create_bind_group(
+                "ssr_rt",
+                &cache.get_bind_group_layout(rt_layout),
+                &BindGroupEntries::sequential((
+                    post.source,
+                    &depth.texture.default_view,
+                    &normal.texture.default_view,
+                    &pipeline.sampler,
+                    view_binding.clone(),
+                    entry.param_buf.as_entire_binding(),
+                    &spectrum.texture_view,
+                    &spectrum.sampler,
+                    structures.tlas().as_binding(),
+                    rt_gi.volume().as_entire_binding(),
+                    lights_buf.buffer.as_entire_binding(),
+                )),
+            )
+        } else {
+            device.create_bind_group(
+                "ssr",
+                &cache.get_bind_group_layout(&pipeline.layout),
+                &BindGroupEntries::sequential((
+                    post.source,
+                    &depth.texture.default_view,
+                    &normal.texture.default_view,
+                    &pipeline.sampler,
+                    view_binding.clone(),
+                    entry.param_buf.as_entire_binding(),
+                    &spectrum.texture_view,
+                    &spectrum.sampler,
+                )),
+            )
+        };
+        entry.trace_bind_groups.push((trace_key, bg));
+    }
+    let trace_bindings = &entry.trace_bind_groups[entry.trace_bind_groups.len() - 1].1;
+
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let time_span = diagnostics.time_span(ctx.command_encoder(), "ssr");
-    {
+
+    if let (Some(ht_render), Some(hc_render), Some((_, half_view, _))) = (
+        half_trace_render,
+        half_comp_render,
+        entry.half_target.as_ref(),
+    ) {
+        let comp_key = (
+            [
+                post.source.id(),
+                half_view.id(),
+                depth.texture.default_view.id(),
+                normal.texture.default_view.id(),
+            ],
+            view_buf_id,
+        );
+        if let Some(pos) = entry
+            .comp_bind_groups
+            .iter()
+            .position(|(k, _)| *k == comp_key)
+        {
+            let last = entry.comp_bind_groups.len() - 1;
+            if pos != last {
+                entry.comp_bind_groups.swap(pos, last);
+            }
+        } else {
+            if entry.comp_bind_groups.len() >= 4 {
+                entry.comp_bind_groups.remove(0);
+            }
+            entry.comp_bind_groups.push((
+                comp_key,
+                device.create_bind_group(
+                    "ssr_half_composite",
+                    &cache.get_bind_group_layout(&pipeline.composite_layout),
+                    &BindGroupEntries::sequential((
+                        post.source,
+                        half_view,
+                        &depth.texture.default_view,
+                        &normal.texture.default_view,
+                        view_binding,
+                        entry.param_buf.as_entire_binding(),
+                    )),
+                ),
+            ));
+        }
+        let comp_bindings = &entry.comp_bind_groups[entry.comp_bind_groups.len() - 1].1;
+        {
+            let mut pass = ctx
+                .command_encoder()
+                .begin_render_pass(&RenderPassDescriptor {
+                    label: Some("ssr_trace_half"),
+                    color_attachments: &[Some(RenderPassColorAttachment {
+                        view: half_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: Operations {
+                            load: LoadOp::Clear(LinearRgba::BLACK.into()),
+                            store: StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+            pass.set_pipeline(ht_render);
+            pass.set_bind_group(0, trace_bindings, &[view_offset.offset]);
+            pass.draw(0..3, 0..1);
+        }
+        {
+            let mut pass = ctx
+                .command_encoder()
+                .begin_render_pass(&RenderPassDescriptor {
+                    label: Some("ssr_composite_half"),
+                    color_attachments: &[Some(RenderPassColorAttachment {
+                        view: post.destination,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: Operations::default(),
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+            pass.set_pipeline(hc_render);
+            pass.set_bind_group(0, comp_bindings, &[view_offset.offset]);
+            pass.draw(0..3, 0..1);
+        }
+    } else if let Some(render) = full_render {
         let mut pass = ctx
             .command_encoder()
             .begin_render_pass(&RenderPassDescriptor {
@@ -433,7 +702,7 @@ fn pass(
                 multiview_mask: None,
             });
         pass.set_pipeline(render);
-        pass.set_bind_group(0, &bindings, &[view_offset.offset]);
+        pass.set_bind_group(0, trace_bindings, &[view_offset.offset]);
         pass.draw(0..3, 0..1);
     }
     time_span.end(ctx.command_encoder());

@@ -24,8 +24,8 @@ use bevy::render::render_resource::binding_types::{
     acceleration_structure, storage_buffer, storage_buffer_read_only, uniform_buffer,
 };
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferDescriptor,
-    BufferInitDescriptor, BufferUsages, CachedComputePipelineId, ComputePassDescriptor,
+    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer,
+    BufferDescriptor, BufferId, BufferUsages, CachedComputePipelineId, ComputePassDescriptor,
     ComputePipelineDescriptor, PipelineCache, ShaderStages,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue};
@@ -67,8 +67,10 @@ fn debug_mode() -> u32 {
 #[derive(Resource)]
 pub struct RtGiResources {
     volume: Buffer,
+    params_buf: Buffer,
     layout: BindGroupLayoutDescriptor,
     pipeline: CachedComputePipelineId,
+    bind_groups: Vec<([BufferId; 2], BindGroup)>,
     was_active: bool,
     frame_counter: u32,
 }
@@ -285,10 +287,18 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, cache: Res<PipelineCa
         entry_point: Some("update".into()),
         ..default()
     });
+    let params_buf = device.create_buffer(&BufferDescriptor {
+        label: Some("rt_gi_params"),
+        size: PARAMS_BYTES as u64,
+        usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
     commands.insert_resource(RtGiResources {
         volume,
+        params_buf,
         layout,
         pipeline,
+        bind_groups: Vec::with_capacity(4),
         was_active: false,
         frame_counter: 0,
     });
@@ -387,22 +397,35 @@ fn update_pass(
     res.frame_counter = res.frame_counter.wrapping_add(1);
     res.was_active = true;
     let params_bytes = pack_params(&state, res.frame_counter);
-    let params_buf = device.create_buffer_with_data(&BufferInitDescriptor {
-        label: Some("rt_gi_params"),
-        contents: &params_bytes,
-        usage: BufferUsages::UNIFORM,
-    });
-    let bind_group = device.create_bind_group(
-        "rt_gi_update",
-        &cache.get_bind_group_layout(&res.layout),
-        &BindGroupEntries::sequential((
-            res.volume.as_entire_binding(),
-            params_buf.as_entire_binding(),
-            structures.tlas().as_binding(),
-            lights_buf.buffer.as_entire_binding(),
-            fitted_buf.buffer.as_entire_binding(),
-        )),
-    );
+    queue.write_buffer(&res.params_buf, 0, &params_bytes);
+    let res = &mut *res;
+    let key = [lights_buf.buffer.id(), fitted_buf.buffer.id()];
+    let bind_group = if let Some(pos) = res.bind_groups.iter().position(|(k, _)| *k == key) {
+        let last = res.bind_groups.len() - 1;
+        if pos != last {
+            res.bind_groups.swap(pos, last);
+        }
+        &res.bind_groups[last].1
+    } else {
+        if res.bind_groups.len() >= 4 {
+            res.bind_groups.remove(0);
+        }
+        res.bind_groups.push((
+            key,
+            device.create_bind_group(
+                "rt_gi_update",
+                &cache.get_bind_group_layout(&res.layout),
+                &BindGroupEntries::sequential((
+                    res.volume.as_entire_binding(),
+                    res.params_buf.as_entire_binding(),
+                    structures.tlas().as_binding(),
+                    lights_buf.buffer.as_entire_binding(),
+                    fitted_buf.buffer.as_entire_binding(),
+                )),
+            ),
+        ));
+        &res.bind_groups[res.bind_groups.len() - 1].1
+    };
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let time_span = diagnostics.time_span(ctx.command_encoder(), "rt_gi");
@@ -414,7 +437,7 @@ fn update_pass(
                 timestamp_writes: None,
             });
         pass.set_pipeline(compute_pipeline);
-        pass.set_bind_group(0, &bind_group, &[]);
+        pass.set_bind_group(0, bind_group, &[]);
         pass.dispatch_workgroups(DDGI_COUNT, 1, 1);
     }
     time_span.end(ctx.command_encoder());

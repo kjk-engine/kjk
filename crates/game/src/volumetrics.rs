@@ -21,12 +21,13 @@ use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_resource::binding_types::{texture_2d, texture_depth_2d, uniform_buffer};
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent,
-    BlendFactor, BlendOperation, BlendState, Buffer, BufferDescriptor, BufferUsages,
+    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent,
+    BlendFactor, BlendOperation, BlendState, Buffer, BufferDescriptor, BufferId, BufferUsages,
     CachedRenderPipelineId, ColorTargetState, ColorWrites, Extent3d, FragmentState, LoadOp,
     Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
     RenderPipelineDescriptor, ShaderStages, StoreOp, Texture, TextureDescriptor, TextureDimension,
     TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
+    TextureViewId,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::view::{
@@ -181,6 +182,7 @@ fn gather_volumetric_lights(
     scene_lights: Option<Res<SceneLights>>,
     blades: Option<Res<BladeLights>>,
     cameras: Query<(&GlobalTransform, Has<VolumetricsEnabled>), SceneCamera>,
+    mut candidates: Local<Vec<(f32, VolLight)>>,
     mut state: ResMut<VolumetricState>,
 ) {
     let visual = crate::visual_settings::active(visual.as_deref());
@@ -226,7 +228,7 @@ fn gather_volumetric_lights(
         (Vec4::ZERO, Vec4::ZERO, Vec4::ZERO, Vec4::ZERO)
     };
 
-    let mut candidates: Vec<(f32, VolLight)> = Vec::new();
+    candidates.clear();
     let max_dist_sq = (MAX_DIST + 8.0) * (MAX_DIST + 8.0);
     let push_candidate =
         |list: &mut Vec<(f32, VolLight)>, pos: Vec3, radius: f32, rgb: Vec3, aim: Vec4| {
@@ -295,10 +297,7 @@ fn gather_volumetric_lights(
     candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut packed = [VolLight::default(); MAX_LIGHTS];
     let count = candidates.len().min(MAX_LIGHTS);
-    for (dst, (_, src)) in packed
-        .iter_mut()
-        .zip(candidates.into_iter().take(MAX_LIGHTS))
-    {
+    for (dst, &(_, src)) in packed.iter_mut().zip(candidates.iter().take(MAX_LIGHTS)) {
         *dst = src;
     }
 
@@ -332,6 +331,8 @@ struct ViewVolumetricsCache {
     half_tex: Texture,
     half_view: TextureView,
     half_size: UVec2,
+    march_bind_groups: Vec<((TextureViewId, BufferId), BindGroup)>,
+    comp_bind_groups: Vec<((TextureViewId, TextureViewId, BufferId), BindGroup)>,
 }
 
 fn create_half_target(device: &RenderDevice, size: UVec2) -> (Texture, TextureView) {
@@ -548,15 +549,25 @@ fn pass(
         return;
     }
     let (extracted, camera, target, view_offset, prepass, resolution, id) = view.into_inner();
-    let (Some(pipeline), Some(march_render), Some(comp_render), Some(view_binding), Some(depth)) = (
+    let (
+        Some(pipeline),
+        Some(march_render),
+        Some(comp_render),
+        Some(view_binding),
+        Some(view_buf),
+        Some(depth),
+    ) = (
         pipeline,
         cache.get_render_pipeline(id.march),
         cache.get_render_pipeline(id.composite),
         view_uniforms.uniforms.binding(),
+        view_uniforms.uniforms.buffer(),
         &prepass.depth,
-    ) else {
+    )
+    else {
         return;
     };
+    let view_buf_id = view_buf.id();
     let tex_size = target.main_texture().size();
     let bounds = match Viewport::from_viewport_and_override(camera.viewport.as_ref(), resolution) {
         Some(vp) => UVec4::new(
@@ -586,6 +597,8 @@ fn pass(
                 half_tex,
                 half_view,
                 half_size,
+                march_bind_groups: Vec::with_capacity(4),
+                comp_bind_groups: Vec::with_capacity(4),
             }
         });
     if entry.half_size != half_size {
@@ -605,25 +618,67 @@ fn pass(
     );
     queue.write_buffer(&entry.uniform_buf, 0, &uniform_bytes);
 
-    let march_bindings = device.create_bind_group(
-        "volumetrics_march",
-        &cache.get_bind_group_layout(&pipeline.march_layout),
-        &BindGroupEntries::sequential((
-            &depth.texture.default_view,
-            view_binding.clone(),
-            entry.uniform_buf.as_entire_binding(),
-        )),
-    );
-    let comp_bindings = device.create_bind_group(
-        "volumetrics_composite",
-        &cache.get_bind_group_layout(&pipeline.composite_layout),
-        &BindGroupEntries::sequential((
-            &entry.half_view,
-            &depth.texture.default_view,
-            view_binding,
-            entry.uniform_buf.as_entire_binding(),
-        )),
-    );
+    let depth_id = depth.texture.default_view.id();
+    let march_key = (depth_id, view_buf_id);
+    let march_bindings = if let Some(pos) = entry
+        .march_bind_groups
+        .iter()
+        .position(|(k, _)| *k == march_key)
+    {
+        let last = entry.march_bind_groups.len() - 1;
+        if pos != last {
+            entry.march_bind_groups.swap(pos, last);
+        }
+        &entry.march_bind_groups[last].1
+    } else {
+        if entry.march_bind_groups.len() >= 4 {
+            entry.march_bind_groups.remove(0);
+        }
+        entry.march_bind_groups.push((
+            march_key,
+            device.create_bind_group(
+                "volumetrics_march",
+                &cache.get_bind_group_layout(&pipeline.march_layout),
+                &BindGroupEntries::sequential((
+                    &depth.texture.default_view,
+                    view_binding.clone(),
+                    entry.uniform_buf.as_entire_binding(),
+                )),
+            ),
+        ));
+        &entry.march_bind_groups[entry.march_bind_groups.len() - 1].1
+    };
+
+    let comp_key = (entry.half_view.id(), depth_id, view_buf_id);
+    let comp_bindings = if let Some(pos) = entry
+        .comp_bind_groups
+        .iter()
+        .position(|(k, _)| *k == comp_key)
+    {
+        let last = entry.comp_bind_groups.len() - 1;
+        if pos != last {
+            entry.comp_bind_groups.swap(pos, last);
+        }
+        &entry.comp_bind_groups[last].1
+    } else {
+        if entry.comp_bind_groups.len() >= 4 {
+            entry.comp_bind_groups.remove(0);
+        }
+        entry.comp_bind_groups.push((
+            comp_key,
+            device.create_bind_group(
+                "volumetrics_composite",
+                &cache.get_bind_group_layout(&pipeline.composite_layout),
+                &BindGroupEntries::sequential((
+                    &entry.half_view,
+                    &depth.texture.default_view,
+                    view_binding,
+                    entry.uniform_buf.as_entire_binding(),
+                )),
+            ),
+        ));
+        &entry.comp_bind_groups[entry.comp_bind_groups.len() - 1].1
+    };
 
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
@@ -648,7 +703,7 @@ fn pass(
                 multiview_mask: None,
             });
         march_pass.set_pipeline(march_render);
-        march_pass.set_bind_group(0, &march_bindings, &[view_offset.offset]);
+        march_pass.set_bind_group(0, march_bindings, &[view_offset.offset]);
         march_pass.draw(0..3, 0..1);
     }
     {
@@ -671,7 +726,7 @@ fn pass(
                 multiview_mask: None,
             });
         comp_pass.set_pipeline(comp_render);
-        comp_pass.set_bind_group(0, &comp_bindings, &[view_offset.offset]);
+        comp_pass.set_bind_group(0, comp_bindings, &[view_offset.offset]);
         comp_pass.draw(0..3, 0..1);
     }
     time_span.end(ctx.command_encoder());

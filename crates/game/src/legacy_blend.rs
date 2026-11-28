@@ -36,17 +36,17 @@ use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_phase::{SortedRenderPhase, ViewSortedRenderPhases};
 use bevy::render::render_resource::binding_types::{texture_2d, uniform_buffer};
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent,
-    BlendFactor, BlendOperation, BlendState, BufferInitDescriptor, BufferUsages,
+    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent,
+    BlendFactor, BlendOperation, BlendState, Buffer, BufferDescriptor, BufferUsages,
     CachedRenderPipelineId, ColorTargetState, ColorWrites, Extent3d, FragmentState, LoadOp,
     MultisampleState, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
     RenderPipelineDescriptor, ShaderStages, StoreOp, TextureDescriptor, TextureDimension,
-    TextureFormat, TextureSampleType, TextureUsages,
+    TextureFormat, TextureSampleType, TextureUsages, TextureViewId,
 };
-use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
+use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::sync_world::MainEntity;
 use bevy::render::texture::{CachedTexture, TextureCache};
-use bevy::render::view::{ExtractedView, ViewDepthTexture, ViewTarget};
+use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewDepthTexture, ViewTarget};
 use bevy::shader::ShaderDefVal;
 
 const SHADER: Handle<Shader> = uuid_handle!("9d4e71a2-6c38-4b09-a2f5-8e1c4d7b3a91");
@@ -425,22 +425,31 @@ fn hold_back(
 }
 
 type DrawnView = (
+    &'static ExtractedView,
     &'static ExtractedCamera,
     &'static ViewTarget,
     &'static ViewDepthTexture,
     Option<&'static MainPassResolutionOverride>,
 );
 
+struct ViewLegacyBlendCache {
+    bounds_buf: Buffer,
+    bind_groups: Vec<([TextureViewId; 3], BindGroup)>,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_legacy_blend(
     world: &World,
     view: ViewQuery<DrawnView, With<LinearLegacyBlend>>,
     held: Res<Held>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+    mut view_cache: Local<HashMap<RetainedViewEntity, ViewLegacyBlendCache>>,
     mut ctx: RenderContext,
 ) {
     let view_entity = view.entity();
-    let (camera, target, depth, resolution) = view.into_inner();
+    let (extracted, camera, target, depth, resolution) = view.into_inner();
     let Some(frame) = &held.frame else {
         return;
     };
@@ -489,25 +498,52 @@ fn draw_legacy_blend(
     }
 
     let post = target.post_process_write();
-    let bounds = device.create_buffer_with_data(&BufferInitDescriptor {
-        label: Some("legacy_blend_bounds"),
-        contents: &frame
-            .bounds
-            .iter()
-            .flat_map(|v| v.to_le_bytes())
-            .collect::<Vec<u8>>(),
-        usage: BufferUsages::UNIFORM,
-    });
-    let bindings = device.create_bind_group(
-        "legacy_blend_composite",
-        &cache.get_bind_group_layout(&frame.composite.layout),
-        &BindGroupEntries::sequential((
-            post.source,
-            &frame.accum.default_view,
-            &frame.trans.default_view,
-            bounds.as_entire_binding(),
-        )),
-    );
+    let mut bound_bytes = [0u8; 16];
+    for (idx, word) in frame.bounds.into_iter().enumerate() {
+        bound_bytes[idx * 4..(idx + 1) * 4].copy_from_slice(&word.to_le_bytes());
+    }
+    let entry = view_cache
+        .entry(extracted.retained_view_entity)
+        .or_insert_with(|| ViewLegacyBlendCache {
+            bounds_buf: device.create_buffer(&BufferDescriptor {
+                label: Some("legacy_blend_bounds"),
+                size: 16,
+                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            bind_groups: Vec::with_capacity(4),
+        });
+    queue.write_buffer(&entry.bounds_buf, 0, &bound_bytes);
+    let key = [
+        post.source.id(),
+        frame.accum.default_view.id(),
+        frame.trans.default_view.id(),
+    ];
+    let bindings = if let Some(pos) = entry.bind_groups.iter().position(|(k, _)| *k == key) {
+        let last = entry.bind_groups.len() - 1;
+        if pos != last {
+            entry.bind_groups.swap(pos, last);
+        }
+        &entry.bind_groups[last].1
+    } else {
+        if entry.bind_groups.len() >= 4 {
+            entry.bind_groups.remove(0);
+        }
+        entry.bind_groups.push((
+            key,
+            device.create_bind_group(
+                "legacy_blend_composite",
+                &cache.get_bind_group_layout(&frame.composite.layout),
+                &BindGroupEntries::sequential((
+                    post.source,
+                    &frame.accum.default_view,
+                    &frame.trans.default_view,
+                    entry.bounds_buf.as_entire_binding(),
+                )),
+            ),
+        ));
+        &entry.bind_groups[entry.bind_groups.len() - 1].1
+    };
     {
         let mut pass = ctx
             .command_encoder()
@@ -525,7 +561,7 @@ fn draw_legacy_blend(
                 multiview_mask: None,
             });
         pass.set_pipeline(composite);
-        pass.set_bind_group(0, &bindings, &[]);
+        pass.set_bind_group(0, bindings, &[]);
         pass.draw(0..3, 0..1);
     }
 
