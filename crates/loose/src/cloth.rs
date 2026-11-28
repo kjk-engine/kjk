@@ -99,8 +99,9 @@ pub struct Fabric {
     pub stretch: f32,
     /// The most an edge may grow, as a share of its rest length.
     pub most_stretch: f32,
-    /// The compliance of the distance across two triangles that share an
-    /// edge (metres per newton). It keeps the cloth from folding sharply.
+    /// The compliance of the fold between two triangles that share an
+    /// edge, against the fold they have at rest (radians squared per
+    /// joule), before it is divided by the pair's `Hinge::shape`.
     pub bend: f32,
     /// The share of its speed that a particle loses each second.
     pub damping: f32,
@@ -139,7 +140,7 @@ impl Default for Fabric {
         Fabric {
             stretch: 0.0,
             most_stretch: 0.1,
-            bend: 3e-7,
+            bend: 3e-2,
             damping: 0.5,
             edge_damping: 30.0,
             inertia: 1.0,
@@ -155,7 +156,7 @@ impl Default for Fabric {
 
 impl Fabric {
     /// The defaults with the values that `spec` names changed, as
-    /// `bend=1e-5,damping=2`. It is a tuning aid. Returns the names it
+    /// `bend=1e-1,damping=2`. It is a tuning aid. Returns the names it
     /// does not know.
     pub fn with(spec: &str) -> (Fabric, Vec<String>) {
         let mut fabric = Fabric::default();
@@ -209,6 +210,23 @@ struct Pair {
     b: u32,
     rest: f32,
 }
+
+/// Two triangles that share the edge from `a` to `b`, with their other
+/// corners `c` and `d`. The cloth keeps the signed angle of their fold
+/// (`fold_of`) near the angle it has at rest, so a fold and its mirror
+/// image differ.
+#[derive(Debug, Clone, Copy)]
+struct Hinge {
+    corners: [u32; 4],
+    rest: f32,
+    /// How much stiffer than `Fabric::bend` the pair is, so that the cloth
+    /// bends the same however finely it is cut.
+    shape: f32,
+}
+
+/// A triangle whose area, doubled, is less than this share of a side's
+/// length squared is too thin to say which way it faces.
+const THIN: f32 = 1e-3;
 
 /// A drawn vertex that is not a particle. It keeps its place over one
 /// triangle of the sheet: at `shares` of its corners, then `offset` in the
@@ -298,7 +316,7 @@ pub struct Pattern {
     /// How far each pinned particle keeps from the thighs.
     pinned_thighs: Vec<Thighs>,
     edges: Vec<Pair>,
-    bends: Vec<Pair>,
+    bends: Vec<Hinge>,
     tethers: Vec<Pair>,
     /// The outer side's triangles with a free corner, in particles.
     triangles: Vec<[u32; 3]>,
@@ -544,9 +562,11 @@ impl Pattern {
             first_vertex += sheet.positions.len();
         }
         let stranded = pin_unheld_pieces(&facing, &mut pinned);
+        let mut pinned_faces = Vec::new();
         for particles in facing {
             if particles.iter().all(|&p| pinned[p as usize]) {
                 pinned_outer.push(particles.map(|p| at[p as usize]));
+                pinned_faces.push(particles);
             } else {
                 outer.push(particles);
             }
@@ -584,7 +604,11 @@ impl Pattern {
         let triangles: Vec<[u32; 3]> = (outer.iter())
             .map(|corners| corners.map(|p| number[p as usize]))
             .collect();
-        let (edges, bends) = edges_and_bends(&triangles, &rest_at);
+        let pinned_triangles: Vec<[u32; 3]> = (pinned_faces.iter())
+            .filter(|corners| corners.iter().all(|&p| number[p as usize] != u32::MAX))
+            .map(|corners| corners.map(|p| number[p as usize]))
+            .collect();
+        let (edges, bends) = edges_and_bends(&triangles, &pinned_triangles, &rest_at);
         let (paths, roots) = paths_from_pins(particles, &edges, &is_pinned);
         let mut weights = vec![0.0; particles];
         let mut along = vec![0.0; particles];
@@ -826,14 +850,23 @@ fn weld(vertices: &[Vertex]) -> (Vec<u32>, usize) {
     (of, count as usize)
 }
 
-/// Each edge once, with its rest length, and the distance across each pair
-/// of triangles that share an edge.
-fn edges_and_bends(triangles: &[[u32; 3]], at: &[Vec3]) -> (Vec<Pair>, Vec<Pair>) {
-    let mut sides: Vec<(u32, u32, u32)> = Vec::with_capacity(triangles.len() * 3);
-    for triangle in triangles {
+/// Each edge of `triangles` once, with its rest length, and each pair of
+/// triangles that share an edge. A triangle of `pinned`, whose corners are
+/// all pinned, only bends against its free neighbours, so that the cloth
+/// folds over its pinned waist as stiffly as anywhere else.
+fn edges_and_bends(
+    triangles: &[[u32; 3]],
+    pinned: &[[u32; 3]],
+    at: &[Vec3],
+) -> (Vec<Pair>, Vec<Hinge>) {
+    let mut sides: Vec<(u32, u32, u32, bool)> =
+        Vec::with_capacity((triangles.len() + pinned.len()) * 3);
+    for (triangle, free) in
+        (triangles.iter().map(|t| (t, true))).chain(pinned.iter().map(|t| (t, false)))
+    {
         for k in 0..3 {
             let (a, b, across) = (triangle[k], triangle[(k + 1) % 3], triangle[(k + 2) % 3]);
-            sides.push((a.min(b), a.max(b), across));
+            sides.push((a.min(b), a.max(b), across, free));
         }
     }
     sides.sort_unstable();
@@ -845,12 +878,28 @@ fn edges_and_bends(triangles: &[[u32; 3]], at: &[Vec3]) -> (Vec<Pair>, Vec<Pair>
     let mut edges = Vec::new();
     let mut bends = Vec::new();
     for group in sides.chunk_by(|x, y| (x.0, x.1) == (y.0, y.1)) {
-        let (a, b, _) = group[0];
-        edges.push(pair(a, b));
-        if let [(_, _, one), (_, _, other)] = group
+        let (a, b, ..) = group[0];
+        if group.iter().any(|side| side.3) {
+            edges.push(pair(a, b));
+        }
+        if let [(_, _, one, free), (_, _, other, other_free)] = group
             && one != other
+            && (*free || *other_free)
         {
-            bends.push(pair(*one, *other));
+            let corners = [a, b, *one, *other];
+            let [pa, pb, pc, pd] = corners.map(|k| at[k as usize]);
+            let edge = pb - pa;
+            let (one_area, other_area) =
+                (edge.cross(pc - pa).length(), edge.cross(pd - pa).length());
+            let thin = THIN * edge.length_squared();
+            if one_area > thin && other_area > thin {
+                let areas = (one_area + other_area) / 2.0;
+                bends.push(Hinge {
+                    corners,
+                    rest: fold_of([pa, pb, pc, pd]),
+                    shape: 3.0 * edge.length_squared() / areas,
+                });
+            }
         }
     }
     (edges, bends)
@@ -1460,8 +1509,13 @@ impl Cloth {
                 self.fabric.stretch * scale,
             );
         }
-        for &bend in &self.pattern.bends {
-            keep_distance(&mut self.positions, weights, bend, self.fabric.bend * scale);
+        for &hinge in &self.pattern.bends {
+            keep_fold(
+                &mut self.positions,
+                weights,
+                hinge,
+                self.fabric.bend * scale,
+            );
         }
         let untangle = self.fabric.untangle * scale;
         let contacts = &self.pattern.collision.contacts;
@@ -2378,6 +2432,55 @@ fn keep_distance(positions: &mut [Vec3], weights: &[f32], pair: Pair, alpha: f32
     let lambda = -(length - pair.rest) / (wa + wb + alpha);
     positions[a] -= way * (lambda * wa);
     positions[b] += way * (lambda * wb);
+}
+
+/// The signed angle of the fold across the edge from `a` to `b` between
+/// the triangles `a b c` and `b a d`, 0 when they lie flat.
+fn fold_of([a, b, c, d]: [Vec3; 4]) -> f32 {
+    let edge = b - a;
+    let (one, other) = (edge.cross(c - a), (d - a).cross(edge));
+    let along = edge.normalize_or_zero();
+    one.cross(other).dot(along).atan2(one.dot(other))
+}
+
+/// The XPBD constraint that keeps a hinge's fold at its rest angle, with
+/// `alpha` the compliance over the substep's time squared. A fold past a
+/// half turn is measured the short way round.
+fn keep_fold(positions: &mut [Vec3], weights: &[f32], hinge: Hinge, alpha: f32) {
+    let corners = hinge.corners.map(|k| k as usize);
+    let w = corners.map(|k| weights[k]);
+    if w.iter().sum::<f32>() == 0.0 {
+        return;
+    }
+    let [a, b, c, d] = corners.map(|k| positions[k]);
+    let edge = b - a;
+    let length = edge.length();
+    let (one, other) = (edge.cross(c - a), (d - a).cross(edge));
+    let (one_squared, other_squared) = (one.length_squared(), other.length_squared());
+    let thin = (THIN * length * length).powi(2);
+    if length < 1e-9 || one_squared < thin || other_squared < thin {
+        return;
+    }
+    let along = edge / length;
+    let angle = one.cross(other).dot(along).atan2(one.dot(other));
+    let mut error = angle - hinge.rest;
+    if error > std::f32::consts::PI {
+        error -= std::f32::consts::TAU;
+    } else if error < -std::f32::consts::PI {
+        error += std::f32::consts::TAU;
+    }
+    let (one, other) = (one / one_squared, other / other_squared);
+    let gradients = [
+        -(one * (c - b).dot(along) + other * (d - b).dot(along)),
+        one * (c - a).dot(along) + other * (d - a).dot(along),
+        -one * length,
+        -other * length,
+    ];
+    let sum: f32 = (0..4).map(|k| w[k] * gradients[k].length_squared()).sum();
+    let lambda = -error / (sum + alpha / hinge.shape);
+    for k in 0..4 {
+        positions[corners[k]] += gradients[k] * (lambda * w[k]);
+    }
 }
 
 /// The shares of `a`, `b` and `c` in `p`, when `p` lies on the triangle.
