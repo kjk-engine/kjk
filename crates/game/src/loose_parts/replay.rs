@@ -487,6 +487,9 @@ struct Topology {
     /// Each triangle's corners, welded.
     corners: Vec<[u32; 3]>,
     edges: Vec<Edge>,
+    /// The edges and triangles, by number, that cross already at rest. The
+    /// robe's panels overlap at rest, so these are not counted.
+    at_rest: std::collections::BTreeSet<(usize, usize)>,
 }
 
 impl Topology {
@@ -522,11 +525,14 @@ impl Topology {
                 }
             }
         }
-        Topology {
+        let mut topology = Topology {
             triangles,
             corners,
             edges: edges.into_iter().collect(),
-        }
+            at_rest: Default::default(),
+        };
+        topology.at_rest = topology.crossing(&at).collect();
+        topology
     }
 
     /// The robe's triangles where `at` places them.
@@ -537,17 +543,28 @@ impl Topology {
     }
 
     /// How many of the robe's edges pass through one of its triangles that
-    /// shares no corner with them, where `at` places them.
+    /// shares no corner with them, where `at` places them, beyond those
+    /// that cross at rest.
     fn crossings(&self, at: &[Vec<Vec3>]) -> usize {
+        self.crossing(at)
+            .filter(|pair| !self.at_rest.contains(pair))
+            .count()
+    }
+
+    /// Each edge and triangle, by number, where the edge passes through
+    /// the triangle and shares no corner with it, where `at` places them.
+    fn crossing(&self, at: &[Vec<Vec3>]) -> impl Iterator<Item = (usize, usize)> {
         let robe = self.robe(at);
         let boxes: Vec<(Vec3, Vec3)> = (robe.iter())
             .map(|&[a, b, c]| (a.min(b).min(c), a.max(b).max(c)))
             .collect();
-        let mut count = 0;
-        for &(ends, [(ma, va), (mb, vb)]) in &self.edges {
+        let mut found = Vec::new();
+        for (e, &(ends, [(ma, va), (mb, vb)])) in self.edges.iter().enumerate() {
             let (p, q) = (at[ma][va], at[mb][vb]);
             let (low, high) = (p.min(q), p.max(q));
-            for ((t, corners), &(box_low, box_high)) in robe.iter().zip(&self.corners).zip(&boxes) {
+            for (t, ((triangle, corners), &(box_low, box_high))) in
+                robe.iter().zip(&self.corners).zip(&boxes).enumerate()
+            {
                 if corners.contains(&ends[0])
                     || corners.contains(&ends[1])
                     || high.cmplt(box_low).any()
@@ -555,12 +572,12 @@ impl Topology {
                 {
                     continue;
                 }
-                if crosses(p, q, t) {
-                    count += 1;
+                if crosses(p, q, triangle) {
+                    found.push((e, t));
                 }
             }
         }
-        count
+        found.into_iter()
     }
 }
 
