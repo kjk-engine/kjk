@@ -542,6 +542,10 @@ pub(super) fn move_actors(
             .unwrap_or(crate::snapshot::ObjectState::GONE)
     };
     bumped.0.clear();
+    // The bodies a walker may run into (`walk::Met`), made afresh for each
+    // walker in the one buffer the step keeps, so no walker allocates its
+    // own.
+    let mut mets: Vec<walk::Met> = Vec::new();
     for (id, avatar, object, sheet, player, fighting) in actors.iter_mut() {
         let (id, avatar, object, sheet) = (*id, *avatar, *object, *sheet);
         let placed_object = object;
@@ -861,28 +865,34 @@ pub(super) fn move_actors(
         let leader = avatar.is_some_and(|avatar| avatar.0 == LEADER_SEAT) || leads.is_some();
         let pusher = walkers_push && !leader && (avatar.is_none() || object.is_some());
         let space = personal_space(object);
-        let mets: Vec<walk::Met> = bodies
-            .iter()
-            .filter(|_| routed)
-            .filter(|body| body.entity & BODY != 0 && body.entity != own)
-            .filter_map(|body| {
-                let who = SimId(body.entity & !BODY);
-                let at = pushable.binary_search_by_key(&who, |(id, ..)| *id).ok()?;
-                let (_, side, theirs, walks) = pushable[at];
-                let push = side
-                    .zip(me)
-                    .filter(|(side, me)| {
-                        pusher && crate::module::relation(None, *me, *side) != Relation::Hostile
-                    })
-                    .map(|_| theirs);
-                Some(walk::Met {
-                    who,
-                    at: origin_of(body),
-                    push,
-                    walks,
-                })
-            })
-            .collect();
+        mets.clear();
+        if routed {
+            let mut next = 0;
+            mets.extend(
+                bodies
+                    .iter()
+                    .filter(|body| body.entity & BODY != 0 && body.entity != own)
+                    .filter_map(|body| {
+                        let who = SimId(body.entity & !BODY);
+                        let at = seek(&pushable, &mut next, who)?;
+                        let (_, side, theirs, walks) = pushable[at];
+                        let push = side
+                            .zip(me)
+                            .filter(|(side, me)| {
+                                pusher
+                                    && crate::module::relation(None, *me, *side)
+                                        != Relation::Hostile
+                            })
+                            .map(|_| theirs);
+                        Some(walk::Met {
+                            who,
+                            at: origin_of(body),
+                            push,
+                            walks,
+                        })
+                    }),
+            );
+        }
         let stepped = kotor.and_then(|rates| {
             let multiplier = crate::combat::effects::kotor_multiplier(
                 &fighting.0,
@@ -1325,6 +1335,26 @@ pub(super) fn move_actors(
             player.0.velocity = [0.0; 3];
         }
     }
+}
+
+/// Where character `who` is in `pushable` (in order of id), looked for on
+/// from `next`, where the last look stopped. A walker's bodies are in
+/// order of entity, so of id, and each is found a step or two on from the
+/// last rather than by a search of them all; an id below the last starts
+/// the look again from the first. The place is the one a binary search
+/// finds, each id being there once.
+fn seek(
+    pushable: &[(SimId, Option<Side>, f32, bool)],
+    next: &mut usize,
+    who: SimId,
+) -> Option<usize> {
+    if pushable[..*next].last().is_some_and(|(id, ..)| *id >= who) {
+        *next = 0;
+    }
+    while pushable.get(*next).is_some_and(|(id, ..)| *id < who) {
+        *next += 1;
+    }
+    (pushable.get(*next)?.0 == who).then_some(*next)
 }
 
 /// The bodies a move meets (`clear_of`): those given less the living ones
