@@ -104,6 +104,11 @@ pub struct Fabric {
     /// newton). Such a particle also passes through the cloth's other
     /// tangled particles, so that the crossing can come undone.
     pub untangle: f32,
+    /// How much of the air's speed along the cloth's face the drag takes,
+    /// against the drag across it. A robe that hangs straight while the
+    /// body falls meets the air along its face, so this share decides how
+    /// much it lifts.
+    pub along: f32,
 }
 
 impl Default for Fabric {
@@ -121,6 +126,7 @@ impl Default for Fabric {
             fold: 0.012,
             self_friction: 0.3,
             untangle: 3e-5,
+            along: crate::solver::AERO_ALONG,
         }
     }
 }
@@ -150,6 +156,7 @@ impl Fabric {
                     "fold" => &mut fabric.fold,
                     "self_friction" => &mut fabric.self_friction,
                     "untangle" => &mut fabric.untangle,
+                    "along" => &mut fabric.along,
                     _ => return None,
                 };
                 Some((field, value))
@@ -941,7 +948,13 @@ impl Cloth {
                 let felt_move = (felt.point(start) - start) * inertia;
                 let still = (delta.point(start) - start - felt_move) / h;
                 velocity = match self.normals[index].try_normalize() {
-                    Some(face) => aerodynamic(velocity, still, face, self.fabric.aero, h),
+                    Some(face) => aerodynamic(
+                        velocity,
+                        still,
+                        face,
+                        (self.fabric.aero, self.fabric.along),
+                        h,
+                    ),
                     None => velocity,
                 };
             }

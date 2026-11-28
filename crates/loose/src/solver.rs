@@ -738,7 +738,7 @@ impl Solver {
             let face = chain.cross(self.around[index]).try_normalize();
             if point.aero > 0.0 {
                 velocity = match face {
-                    Some(face) => aerodynamic(velocity, still, face, point.aero, h),
+                    Some(face) => aerodynamic(velocity, still, face, (point.aero, AERO_ALONG), h),
                     None => {
                         let against = still - velocity;
                         velocity + against * (1.0 - (-point.aero * against.length() * h).exp())
@@ -1300,7 +1300,7 @@ impl Solver {
 
 /// How much of the air's speed the drag along the cloth's face takes,
 /// against the drag on it.
-const AERO_ALONG: f32 = 0.1;
+pub(crate) const AERO_ALONG: f32 = 0.1;
 /// How strong the lift across the airflow is, against the drag on the face.
 const AERO_LIFT: f32 = 0.5;
 
@@ -1312,13 +1312,19 @@ const AERO_LIFT: f32 = 0.5;
 /// is exact for a rate held through the substep, so it never passes the
 /// air's speed. The lift pushes across the airflow, in the plane of the flow
 /// and the face's normal, and it is held to half the speed against the air.
-pub(crate) fn aerodynamic(velocity: Vec3, still: Vec3, face: Vec3, aero: f32, h: f32) -> Vec3 {
+pub(crate) fn aerodynamic(
+    velocity: Vec3,
+    still: Vec3,
+    face: Vec3,
+    (aero, along_share): (f32, f32),
+    h: f32,
+) -> Vec3 {
     let against = still - velocity;
     let on_face = face * against.dot(face);
     let along = against - on_face;
     let mut out = velocity
         + on_face * (1.0 - (-aero * on_face.length() * h).exp())
-        + along * (1.0 - (-aero * AERO_ALONG * along.length() * h).exp());
+        + along * (1.0 - (-aero * along_share * along.length() * h).exp());
     let speed = against.length();
     if let Some(across) = against.cross(face).cross(against).try_normalize() {
         let lift = across * (aero * AERO_LIFT * against.dot(face) * along.length() * h);
