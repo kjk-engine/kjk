@@ -110,6 +110,43 @@ crate. The icons are the logo,
 through `kjk.rc`) and the window's (`crates/game/icon.png`) are kept in
 the repo and rendered again by `cargo xtask icon` when the logo changes.
 
+The licence page is read back from a package after any change to
+`about.hbs` and at each bump of Bevy, winit or sctk-adwaita (MODS-29,
+MODS-146). Nothing is printed when every notice `about.hbs` writes is on
+the page (on Windows the package is a zip, on macOS the same tar):
+
+```bash
+cargo xtask dist
+tar -xzOf target/packages/kjk-<version>-linux-<arch>.tar.gz \
+  kjk-<version>-linux-<arch>/THIRD-PARTY-LICENSES.html > /tmp/licences.html
+for notice in 'Mozilla Foundation and Telefonica' 'Understanding Limited' \
+  'Copyright (c) 2017 Eric Bruneton' '2008 INRIA' \
+  '2016-2021, Intel Corporation' '2024 CDRIN' \
+  'Copyright (c) 2023 Tomasz Stachowiak' 'Jorge Jimenez' \
+  '2022 Advanced Micro Devices' \
+  '[Playdead]' '(C) 2023 Advanced Micro Devices' \
+  '(C) 2024 Advanced Micro Devices' 'The Khronos Group' \
+  'Apache License 2.0</h2>'; do
+  grep -qF -- "$notice" /tmp/licences.html || echo "missing: $notice"
+done
+```
+
+At a bump, the new versions are also read for notices `cargo about`
+cannot see: the shaders that name a copyright or a licence (each needs its
+notice in `about.hbs`), the shaders that name another project's code as
+their source (read each: code taken from it may need its notice), and
+the files the crates build in. Each is in the build only if the whole file
+is in the built `kjk` (a feature kjk leaves off builds in nothing):
+
+```bash
+cd ~/.cargo/registry/src/index.crates.io-*/
+grep -rliE 'copyright|licen[cs]e' bevy_*-<version>/src --include='*.wgsl'
+grep -rliE 'ported|adapted|based on|github\.com' bevy_*-<version>/src --include='*.wgsl'
+grep -rnE '(include_bytes|embedded_asset|load_internal_binary_asset)!' \
+  bevy_*-<version>/src sctk-adwaita-<version>/src | grep -v '\.wgsl'
+python3 -c 'import sys; b = open(sys.argv[1], "rb").read(); [print(f, open(f, "rb").read() in b) for f in sys.argv[2:]]' <kjk> <files>...
+```
+
 Sizes, macOS arm64 (2026-10-27):
 
 | profile | `kjk` | packed | build |
