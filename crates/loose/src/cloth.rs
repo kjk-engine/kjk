@@ -44,12 +44,13 @@ use std::sync::Arc;
 
 use glam::{Mat4, Quat, Vec3};
 
-use crate::body::{Body, Capsule, Collision, Resting, Touched, contacts, respond};
+use crate::body::{Body, Capsule, Collision, Contact, Resting, Touched, contacts, respond};
 use crate::solver::{
     FLOOR_MARGIN, FRICTION, SUBSTEP_SLACK, aerodynamic, backstop, blend, limited, out_along,
     pushed_out, walk,
 };
 use crate::{Frame, Settings, Skeleton};
+use ragdoll::closest_on_segment;
 
 /// One skinned mesh of a body, in its own space at rest.
 #[derive(Debug, Clone, Default)]
@@ -1161,6 +1162,18 @@ impl Cloth {
                     break;
                 }
             }
+            if let Some((way, capsule)) =
+                between(at, target, &collision.contacts[index], &self.capsules_now)
+            {
+                for contact in &collision.contacts[index] {
+                    if let Some(posed) = self.capsules_now.get(contact.capsule)
+                        && let Some(out) = out_along(at, posed, contact.radius, way)
+                    {
+                        at = out;
+                    }
+                }
+                self.touched[index] = Touched::capsule(capsule, &self.capsules_now[capsule], at);
+            }
             self.positions[index] = at;
         }
     }
@@ -1376,6 +1389,35 @@ fn skinned(matrices: &[Mat4], skin: &[(u32, f32); 4], place: impl Fn(&Mat4) -> V
             sum + place(&matrices[bone as usize]) * weight
         }
     })
+}
+
+/// The way out for a point at `at` that is still inside two of the
+/// capsules `contacts` after the contact passes, and one of those two. Where
+/// two capsules overlap, such as thighs pressed together, a push out of one
+/// goes into the other, and the point stays caught between them. The way
+/// that leaves both runs across the line between their axes, on the
+/// point's side of it, or on `target`'s side when the point is on it.
+/// `None` when the point is inside fewer than two.
+fn between(
+    at: Vec3,
+    target: Vec3,
+    contacts: &[Contact],
+    posed: &[Capsule],
+) -> Option<(Vec3, usize)> {
+    let mut inside = contacts.iter().filter_map(|contact| {
+        let capsule = posed.get(contact.capsule)?;
+        let on_axis = closest_on_segment(at, capsule.ends[0], capsule.ends[1]);
+        (at.distance(on_axis) < contact.radius).then_some((contact.capsule, on_axis))
+    });
+    let (first, one) = inside.next()?;
+    let (_, other) = inside.next()?;
+    let apart = (one - other).normalize_or_zero();
+    let middle = (one + other) / 2.0;
+    let across = |p: Vec3| {
+        let off = p - middle;
+        (off - apart * off.dot(apart)).try_normalize()
+    };
+    Some((across(at).or_else(|| across(target))?, first))
 }
 
 /// Whether the segment `p`..`q` passes through the triangle `a`, `b`, `c`.
