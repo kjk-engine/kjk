@@ -138,6 +138,15 @@ fn sound_device_layouts() {
     probed("sound device", &audio::probes::device_layouts(), 45);
 }
 
+/// `audio::probes::downmix`: WAVs of more than two channels, made here,
+/// heard in stereo as ITU-R BS.775 mixes them down, by the channels' count
+/// or by their mask, extensible ones read as KOTOR's sounds are
+/// (proposed 2026-11-28, awaiting approval).
+#[test]
+fn wide_sounds_downmix() {
+    probed("downmix", &audio::probes::downmix(), 4);
+}
+
 fn near(what: &str, measured: f32, expected: f32, tolerance: f32) {
     assert!(
         (measured - expected).abs() <= tolerance,

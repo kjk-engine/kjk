@@ -10,7 +10,7 @@ use glam::Vec3;
 use kira::backend::cpal::cpal::{FromSample, I24, SampleFormat, SizedSample};
 
 use crate::device;
-use crate::{Channel, Clip, Emitter, Falloff, Mixer, Output, Sound};
+use crate::{Channel, Clip, Emitter, Falloff, Mixer, Output, Sound, Stream};
 
 /// The rate of the test signal's clip.
 const CLIP_RATE: u32 = 22_050;
@@ -192,4 +192,129 @@ fn signal() -> Result<Sound, String> {
         gain: 1.0,
         rate: 1.0,
     })
+}
+
+/// Frames in each of `downmix`'s WAVs.
+const WIDE_FRAMES: usize = 1_000;
+
+/// Sounds of more than two channels heard in stereo, as ITU-R BS.775 mixes
+/// them down (`decode::downmix`): each channel of a WAV made here is held
+/// at its own level, so every frame decoded shows what each channel adds
+/// to each side. A plain WAV of six channels names them by their count
+/// (5.1: front left, front right, centre, LFE, rear left, rear right); a
+/// WAVEFORMATEXTENSIBLE one of four names them by its channel mask (front
+/// left, front right, rear left, rear right), which a count would read as
+/// a centre and an LFE. WAVEFORMATEXTENSIBLE ones are also read as KOTOR's
+/// sounds are (`Clip::kotor`), which take them as PCM by their SubFormat: a
+/// 5.1 (mask 0x3F), which `Stream::kotor` must also open, and a quad (mask
+/// 0x33), whose mix shows the mask is read on that path too.
+pub fn downmix() -> Vec<(String, Result<String, String>)> {
+    const H: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    let surround = [0.1, 0.2, 0.3, 0.4, 0.05, 0.15];
+    let quad = [0.1, 0.2, 0.3, 0.4];
+    let mixed = [0.1 + H * 0.3 + H * 0.05, 0.2 + H * 0.3 + H * 0.15];
+    let extensible = wide_wav(&surround, Some(0x3f));
+    vec![
+        (
+            "a 5.1 WAV is heard in stereo, its LFE left out".into(),
+            downmixed(Clip::decode(&wide_wav(&surround, None)), mixed),
+        ),
+        (
+            "a quad WAV's channel mask puts its rear pair on their sides".into(),
+            downmixed(
+                Clip::decode(&wide_wav(&quad, Some(0x33))),
+                [0.1 + H * 0.3, 0.2 + H * 0.4],
+            ),
+        ),
+        (
+            "an extensible 5.1 WAV is heard in stereo as KOTOR's sounds are".into(),
+            Stream::kotor(&extensible).and_then(|_| downmixed(Clip::kotor(&extensible), mixed)),
+        ),
+        (
+            "an extensible quad WAV's mask is read as KOTOR's sounds are".into(),
+            // By the count its rear left would be a centre (0.2 + H * 0.3
+            // on the right) and its rear right an LFE.
+            downmixed(
+                Clip::kotor(&wide_wav(&quad, Some(0x33))),
+                [0.1 + H * 0.3, 0.2 + H * 0.4],
+            ),
+        ),
+    ]
+}
+
+/// Checks that every frame of `clip` (a WAV decoded) is `want` (left,
+/// right).
+fn downmixed(clip: Result<Clip, String>, want: [f32; 2]) -> Result<String, String> {
+    let clip = clip?;
+    let frames = &clip.0.frames;
+    let off = frames
+        .iter()
+        .map(|frame| {
+            (frame.left - want[0])
+                .abs()
+                .max((frame.right - want[1]).abs())
+        })
+        .fold(0.0, f32::max);
+    let detail = format!(
+        "{} frames, first {:?}, {want:?} wanted, {off:.6} off at most",
+        frames.len(),
+        frames.first().map(|frame| [frame.left, frame.right])
+    );
+    if frames.len() == WIDE_FRAMES && off < 1e-3 {
+        Ok(detail)
+    } else {
+        Err(detail)
+    }
+}
+
+/// A 16-bit PCM WAV of `WIDE_FRAMES` frames, a channel each level of
+/// `levels` (in −1 to 1): a plain one, or with `mask` a
+/// WAVEFORMATEXTENSIBLE one naming its channels by that mask.
+fn wide_wav(levels: &[f32], mask: Option<u32>) -> Vec<u8> {
+    // KSDATAFORMAT_SUBTYPE_PCM, as the file holds it.
+    const PCM: [u8; 16] = [
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b,
+        0x71,
+    ];
+    let channels = levels.len() as u16;
+    let align = channels * 2;
+    let frame: Vec<u8> = levels
+        .iter()
+        .flat_map(|level| ((level * 32_768.0) as i16).to_le_bytes())
+        .collect();
+    let data = frame.repeat(WIDE_FRAMES);
+    let tag: u16 = if mask.is_some() { 0xfffe } else { 1 };
+    let mut fmt = [
+        tag.to_le_bytes().as_slice(),
+        &channels.to_le_bytes(),
+        &CLIP_RATE.to_le_bytes(),
+        &(CLIP_RATE * u32::from(align)).to_le_bytes(),
+        &align.to_le_bytes(),
+        &16u16.to_le_bytes(),
+    ]
+    .concat();
+    if let Some(mask) = mask {
+        // The extension: its size, the valid bits, the mask, the format.
+        fmt.extend(
+            [
+                22u16.to_le_bytes().as_slice(),
+                &16u16.to_le_bytes(),
+                &mask.to_le_bytes(),
+                &PCM,
+            ]
+            .concat(),
+        );
+    }
+    let size = |bytes: &[u8]| (bytes.len() as u32).to_le_bytes();
+    [
+        b"RIFF".as_slice(),
+        &((4 + 8 + fmt.len() + 8 + data.len()) as u32).to_le_bytes(),
+        b"WAVEfmt ",
+        &size(&fmt),
+        &fmt,
+        b"data",
+        &size(&data),
+        &data,
+    ]
+    .concat()
 }

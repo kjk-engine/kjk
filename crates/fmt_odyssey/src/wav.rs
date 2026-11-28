@@ -11,6 +11,13 @@ use crate::reader::Reader;
 const FORMAT: &str = "WAV";
 /// How far into a file `RIFF` may start.
 const MOST_LEADING: usize = 1024;
+/// WAVE_FORMAT_EXTENSIBLE's format tag: its SubFormat GUID names the coding.
+const EXTENSIBLE: u16 = 0xfffe;
+/// KSDATAFORMAT_SUBTYPE_PCM (00000001-0000-0010-8000-00aa00389b71), as a
+/// file holds it.
+const SUBTYPE_PCM: [u8; 16] = [
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71,
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Coding {
@@ -75,6 +82,20 @@ impl<'a> Wav<'a> {
             match id {
                 b"fmt " => {
                     let tag = reader.u16(body)?;
+                    // An extensible PCM file is read as plain PCM (symphonia
+                    // reads its channel mask): its extension (cbSize at 16,
+                    // exactly 22, as symphonia requires) holds the SubFormat
+                    // at 24, inside the chunk. Any other stays extensible,
+                    // and is refused.
+                    let tag = if tag == EXTENSIBLE
+                        && len >= 40
+                        && reader.u16(body + 16)? == 22
+                        && reader.slice(body + 24, 16)? == SUBTYPE_PCM
+                    {
+                        1
+                    } else {
+                        tag
+                    };
                     let (channels, rate) = (reader.u16(body + 2)?, reader.u32(body + 4)?);
                     pcm = Some((
                         tag,
@@ -106,6 +127,14 @@ impl<'a> Wav<'a> {
                         Some((0x55, _)) => wav(Coding::Mp3, data),
                         _ if len == 0 || is_mp3(rest) => wav(Coding::Mp3, rest),
                         Some((1 | 0x11, coding)) => wav(coding, data),
+                        Some((EXTENSIBLE, _)) => {
+                            return Err(FormatError::Unsupported {
+                                format: FORMAT,
+                                what: "a WAVE_FORMAT_EXTENSIBLE that is not PCM, or whose \
+                                       extension is not 22 bytes"
+                                    .into(),
+                            });
+                        }
                         _ => {
                             return Err(FormatError::Unsupported {
                                 format: FORMAT,

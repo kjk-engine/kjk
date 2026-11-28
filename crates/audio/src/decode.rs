@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use fmt_odyssey::wav::{Coding, Ima, Wav};
 use kira::Frame;
-use symphonia::core::audio::GenericAudioBufferRef;
 use symphonia::core::audio::conv::FromSample;
+use symphonia::core::audio::{Channels, GenericAudioBufferRef, Position};
 use symphonia::core::codecs::CodecParameters;
 use symphonia::core::codecs::audio::AudioDecoder;
 use symphonia::core::formats::{FormatReader, TrackType};
@@ -120,6 +120,10 @@ impl Decoder {
                 })
             }
             Coded::Ima(data, ima) => {
+                // ponytail: IMA ADPCM of more than two channels is still
+                // refused (none of the 55 IMA WAVs K1 ships has more, and
+                // TSL and JA ship none); its interleaved samples would go
+                // through `downmix` as a symphonia buffer's planes do.
                 if !(1..=2).contains(&ima.channels) {
                     return Err(STEREO_MOST.into());
                 }
@@ -220,7 +224,8 @@ fn uncounted(bytes: &mut [u8]) {
     }
 }
 
-/// A decoded packet's frames: mono heard in both ears.
+/// A decoded packet's frames: mono heard in both ears, more than two
+/// channels mixed down to two (`downmix`).
 fn frames(buffer: &GenericAudioBufferRef) -> Result<Vec<Frame>, String> {
     let mut planes: Vec<Vec<f32>> = Vec::new();
     buffer.copy_to_vecs_planar(&mut planes);
@@ -231,6 +236,82 @@ fn frames(buffer: &GenericAudioBufferRef) -> Result<Vec<Frame>, String> {
             .zip(right)
             .map(|(&left, &right)| Frame::new(left, right))
             .collect()),
-        _ => Err(STEREO_MOST.into()),
+        _ => {
+            // Ambisonics and unnamed channels have no sides to mix to.
+            //
+            // ponytail: a plain (tag 1) WAV has no channel mask, so symphonia
+            // names its N channels by the first N bits of the WAVE mask (FL
+            // FR FC LFE RL RR FLC FRC). A quad (FL FR RL RR) then hears its
+            // rear left as a centre, in both sides at 0.7071, and loses its
+            // rear right as the LFE. A 5.0 (FL FR C SL SR) loses its side
+            // left as the LFE and hears its side right as a rear left, on
+            // the LEFT. A 6.1 is mis-mixed as well. A 7.1 happens to mix
+            // right (its sides read as FLC and FRC, which go to the same
+            // sides at the same gain). An extensible WAV's mask is read as
+            // it is. Upgrade: give a plain WAV of 4, 5 or 7 channels its
+            // usual layout (quad, 5.0, 6.1) here if a mod ships one.
+            let Channels::Positioned(positions) = buffer.spec().channels() else {
+                return Err("more than two channels, not placed as speakers".into());
+            };
+            let gains = downmix(*positions);
+            let length = planes.first().map_or(0, Vec::len);
+            Ok((0..length)
+                .map(|at| {
+                    (planes.iter().zip(&gains))
+                        .map(|(plane, &[left, right])| {
+                            Frame::new(plane[at] * left, plane[at] * right)
+                        })
+                        .fold(Frame::ZERO, |sum, part| sum + part)
+                })
+                .collect())
+        }
     }
+}
+
+/// Each channel's gains into the left and the right side, in a buffer's
+/// order (its positions' bits, lowest first), as ITU-R BS.775 mixes 5.1
+/// down to stereo (Recommendation BS.775-3, table 2: left = L + 0.7071 C +
+/// 0.7071 Ls, right = R + 0.7071 C + 0.7071 Rs, the LFE left out): the
+/// front pair as it is, a centre (front, rear, top, bottom) in both sides
+/// at 0.7071 (−3 dB), any other channel on its own side at 0.7071, an LFE
+/// in neither. ponytail: no overload guard, as BS.775 has none: channels
+/// loud at once can sum past full scale (2.41 times it at most for 5.1);
+/// scale each side by its gains' sum if a sound is heard clipping.
+fn downmix(positions: Position) -> Vec<[f32; 2]> {
+    const H: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    let left = Position::REAR_LEFT
+        | Position::FRONT_LEFT_CENTER
+        | Position::SIDE_LEFT
+        | Position::TOP_FRONT_LEFT
+        | Position::TOP_REAR_LEFT
+        | Position::TOP_SIDE_LEFT
+        | Position::BOTTOM_FRONT_LEFT
+        | Position::FRONT_LEFT_WIDE;
+    let right = Position::REAR_RIGHT
+        | Position::FRONT_RIGHT_CENTER
+        | Position::SIDE_RIGHT
+        | Position::TOP_FRONT_RIGHT
+        | Position::TOP_REAR_RIGHT
+        | Position::TOP_SIDE_RIGHT
+        | Position::BOTTOM_FRONT_RIGHT
+        | Position::FRONT_RIGHT_WIDE;
+    (0..u64::BITS)
+        .map(|bit| Position::from_bits_retain(1 << bit))
+        .filter(|one| positions.contains(*one))
+        .map(|one| {
+            if one == Position::FRONT_LEFT {
+                [1.0, 0.0]
+            } else if one == Position::FRONT_RIGHT {
+                [0.0, 1.0]
+            } else if (Position::LFE1 | Position::LFE2).contains(one) {
+                [0.0, 0.0]
+            } else if left.contains(one) {
+                [H, 0.0]
+            } else if right.contains(one) {
+                [0.0, H]
+            } else {
+                [H, H]
+            }
+        })
+        .collect()
 }
