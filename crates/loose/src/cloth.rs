@@ -167,6 +167,9 @@ impl Fabric {
 const SKIRT_WEIGHT: f32 = 0.25;
 /// A skin weight on the trunk of at least this pins a vertex.
 const PINNED_WEIGHT: f32 = 0.5;
+/// A skin weight on the legs above this frees a vertex. It is above zero so
+/// that noise in a model's weights does not free a waistband.
+const LEG_WEIGHT: f32 = 0.01;
 /// Vertices closer than this at rest share a particle (metres).
 const WELD: f32 = 1e-4;
 
@@ -245,10 +248,9 @@ struct Vertex {
     /// Carried by the skirt's bones.
     skirt: bool,
     /// Carried by the trunk by half or more, or too little by the skirt,
-    /// and not at all by the legs. A vertex that the legs carry even a
-    /// little is free. A raised thigh then pushes it out of the way, and
-    /// does not drag the skirt with it. Pinned to the trunk, the front of
-    /// the hip stayed inside a thigh raised for a flip.
+    /// and hardly by the legs (`LEG_WEIGHT`). A raised thigh then pushes a
+    /// vertex that it carries out of the way, and does not drag the skirt
+    /// with it.
     pinned: bool,
 }
 
@@ -313,7 +315,7 @@ impl Pattern {
                     place,
                     skin: held,
                     skirt: on_garment > 0.0,
-                    pinned: on_leg == 0.0
+                    pinned: on_leg <= LEG_WEIGHT
                         && (on_trunk >= PINNED_WEIGHT || on_garment < SKIRT_WEIGHT),
                 });
             }

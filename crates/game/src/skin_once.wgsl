@@ -6,6 +6,8 @@
 // has a slot in the sway list (`loose_parts::drape`), which holds its place
 // in the world, and is placed there instead.
 
+#import kjk::sway::{SwayVertex, last_slot, NO_SLOT}
+
 struct Job {
     // Its first vertex in `source`, in 32-bit words.
     source: u32,
@@ -33,11 +35,6 @@ struct Job {
     slot: u32,
 }
 
-// One vertex of the sway list (`sway.wgsl`'s `SwayVertex`).
-struct SwayVertex {
-    now: array<f32, 3>,
-    was: array<f32, 3>,
-}
 
 const NONE: u32 = 0xffffffffu;
 
@@ -104,11 +101,10 @@ fn skin(
             + weights.z * (c * place(at + job.place_2))
             + weights.w * (d * place(at + job.place_3));
     }
-    // A vertex with no slot of its own holds `NONE` (`dangly::NO_SLOT`).
     if job.slot != NONE {
         let slot = source[at + job.slot];
-        if slot != NONE {
-            let now = sway[min(slot, max(arrayLength(&sway), 1u) - 1u)].now;
+        if slot != NO_SLOT {
+            let now = sway[min(slot, last_slot(arrayLength(&sway)))].now;
             world = vec4<f32>(now[0], now[1], now[2], 1.0);
         }
     }
