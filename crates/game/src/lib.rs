@@ -113,6 +113,8 @@ mod loot;
 mod made;
 mod map_view;
 pub mod material;
+pub mod rt_direct;
+pub mod rt_gi;
 pub mod ssr;
 pub mod volumetrics;
 pub mod water_sdf;

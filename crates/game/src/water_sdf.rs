@@ -725,51 +725,56 @@ pub fn build_area_water_sdf(scene: &LoadedScene) -> (Image, WaterSdfParams) {
     (image, params)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cellular_foam_image_builds_clean_tileable_mips() {
+#[cfg(feature = "probes")]
+pub fn probes() -> sim::probe::Checks {
+    let foam_check = || -> Result<String, String> {
         let img = build_cellular_foam_image();
-        assert_eq!(img.texture_descriptor.size.width, 256);
-        assert_eq!(img.texture_descriptor.size.height, 256);
-        assert_eq!(img.texture_descriptor.mip_level_count, 9);
-        let data = img.data.as_ref().expect("foam bytes present");
         let expected: usize = (0..9).map(|m| (256usize >> m) * (256usize >> m) * 4).sum();
-        assert_eq!(data.len(), expected);
-
-        let mip0 = &data[..256 * 256 * 4];
-        let (mut min_r, mut max_r) = (u8::MAX, u8::MIN);
-        for px in mip0.as_chunks::<4>().0 {
-            min_r = min_r.min(px[0]);
-            max_r = max_r.max(px[0]);
+        let data = img.data.as_deref().unwrap_or(&[]);
+        let dims_ok = img.texture_descriptor.size.width == 256
+            && img.texture_descriptor.size.height == 256
+            && img.texture_descriptor.mip_level_count == 9
+            && data.len() == expected;
+        let mut spread_ok = false;
+        let mut wrap_ok = false;
+        let mut detail = String::new();
+        if data.len() >= 256 * 256 * 4 {
+            let mip0 = &data[..256 * 256 * 4];
+            let (mut min_r, mut max_r) = (u8::MAX, u8::MIN);
+            for px in mip0.as_chunks::<4>().0 {
+                min_r = min_r.min(px[0]);
+                max_r = max_r.max(px[0]);
+            }
+            spread_ok = min_r < 85 && max_r > 190;
+            let mut wrap_diff = 0u32;
+            for y in 0..256 {
+                let a = mip0[(y * 256) * 4];
+                let b = mip0[(y * 256 + 255) * 4];
+                wrap_diff += u32::from(a.abs_diff(b));
+            }
+            let avg_diff = wrap_diff as f32 / 256.0;
+            wrap_ok = avg_diff < 26.0;
+            detail = format!("contrast={min_r}..{max_r}, wrap={avg_diff:.2}");
         }
-        assert!(min_r < 85 && max_r > 190, "foam contrast {min_r}..{max_r}");
+        sim::probe::check(dims_ok && spread_ok && wrap_ok, detail)
+    };
 
-        let mut wrap_diff = 0u32;
-        for y in 0..256 {
-            let a = mip0[(y * 256) * 4];
-            let b = mip0[(y * 256 + 255) * 4];
-            wrap_diff += u32::from(a.abs_diff(b));
-        }
-        assert!(
-            (wrap_diff as f32 / 256.0) < 26.0,
-            "foam wrap discontinuity: {}",
-            wrap_diff as f32 / 256.0
-        );
-    }
-
-    #[test]
-    fn euclidean_distance_transform_matches_exact_metric() {
+    let edt_check = || -> Result<String, String> {
         let w = 32usize;
         let h = 32usize;
         let mut mask = vec![false; w * h];
         mask[16 * w + 16] = true;
         let dist = euclidean_distance_transform(&mask, w, h, 0.5, 0.5);
-        assert!((dist[16 * w + 16] - 0.0).abs() < 1e-4);
-        assert!((dist[16 * w + 22] - 3.0).abs() < 1e-4);
+        let d0 = dist[16 * w + 16];
+        let dx = dist[16 * w + 22];
+        let ddiag = dist[24 * w + 22];
         let diag = (6.0f32 * 0.5).hypot(8.0 * 0.5);
-        assert!((dist[24 * w + 22] - diag).abs() < 1e-3);
-    }
+        let ok = d0.abs() < 1e-4 && (dx - 3.0).abs() < 1e-4 && (ddiag - diag).abs() < 1e-3;
+        sim::probe::check(ok, format!("d0={d0}, dx={dx}, ddiag={ddiag}"))
+    };
+
+    vec![
+        ("water cellular foam image builds clean tileable mips", foam_check()),
+        ("water euclidean distance transform matches exact metric", edt_check()),
+    ]
 }

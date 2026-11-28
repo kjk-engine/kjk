@@ -61,6 +61,8 @@ pub const SHADERS: &[(&str, &str)] = &[
     ("refraction.wgsl", include_str!("refraction.wgsl")),
     ("ring_distort.wgsl", include_str!("ring_distort.wgsl")),
     ("rolloff.wgsl", include_str!("rolloff.wgsl")),
+    ("rt_direct.wgsl", include_str!("rt_direct.wgsl")),
+    ("rt_gi.wgsl", include_str!("rt_gi.wgsl")),
     ("screen_copy.wgsl", include_str!("screen_copy.wgsl")),
     ("shadow_tiles.wgsl", include_str!("shadow_tiles.wgsl")),
     ("shell.wgsl", include_str!("shell.wgsl")),
@@ -93,6 +95,8 @@ const CLAMPED: &[(&str, &[&str])] = &[
             "ray_numbers[",
             "probe_list.entries[",
             "probe_list.room_lights[",
+            "ddgi.probes[",
+            "rt_direct.texels[",
         ],
     ),
     ("odyssey_prepass.wgsl", &["animated["]),
@@ -102,6 +106,18 @@ const CLAMPED: &[(&str, &[&str])] = &[
     ("shell.wgsl", &["sway["]),
     ("glow_shell.wgsl", &["sway["]),
     ("volumetrics.wgsl", &["vol.lights["]),
+    ("ssr.wgsl", &["ddgi.probes[", "lights.lights["]),
+    ("rt_gi.wgsl", &["ddgi.probes[", "lights.lights[", "fitted["]),
+    (
+        "rt_direct.wgsl",
+        &[
+            "res_prev[",
+            "res_temp[",
+            "res_next[",
+            "out_grid.texels[",
+            "fitted[",
+        ],
+    ),
 ];
 
 /// The reads of `CLAMPED` whose index does not start with `min(`, as

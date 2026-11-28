@@ -23,7 +23,8 @@ use bevy::render::camera::ExtractedCamera;
 use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::binding_types::{
-    sampler, texture_2d, texture_depth_2d, uniform_buffer,
+    acceleration_structure, sampler, storage_buffer_read_only, texture_2d, texture_depth_2d,
+    uniform_buffer,
 };
 use bevy::render::render_resource::{
     BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferDescriptor,
@@ -34,6 +35,7 @@ use bevy::render::render_resource::{
 };
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
+use bevy::render::storage::GpuShaderBuffer;
 use bevy::render::texture::GpuImage;
 use bevy::render::view::{
     ExtractedView, RetainedViewEntity, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms,
@@ -41,10 +43,14 @@ use bevy::render::view::{
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 
 use crate::lifecycle_view::SceneCamera;
+use crate::material::{AREA_LIGHTS, LightList};
 use crate::prepasses::{DeclarePrepassNeeds, DerivedPrepasses, DepthCoverage, Need, PrepassNeeds};
+use crate::ray_structures::{RayQueries, RayStructures};
 use crate::rolloff::LightingMode;
+use crate::rt_gi::RtGiResources;
 
 const SHADER: Handle<Shader> = uuid_handle!("3f8a1e62-7c4d-4b90-8a53-1d2e7c9f4b01");
+const RAYS_SHADER: Handle<Shader> = uuid_handle!("6b2d8e41-9f3c-4a57-b082-1e7f4a3d9c56");
 
 /// System set grouping `ssr::pass` between `main_opaque_pass_3d` and transparents.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -65,6 +71,16 @@ fn debug_mode() -> u32 {
     static DEBUG: OnceLock<u32> = OnceLock::new();
     *DEBUG.get_or_init(|| {
         std::env::var("KJK_SSR_DEBUG")
+            .ok()
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or(0)
+    })
+}
+
+fn rt_debug_mode() -> u32 {
+    static DEBUG: OnceLock<u32> = OnceLock::new();
+    *DEBUG.get_or_init(|| {
+        std::env::var("KJK_RT_REFLECTIONS_DEBUG")
             .ok()
             .and_then(|value| value.trim().parse().ok())
             .unwrap_or(0)
@@ -95,6 +111,24 @@ impl Plugin for SsrPlugin {
                     .after(main_opaque_pass_3d)
                     .before(main_transparent_pass_3d),
             );
+    }
+
+    fn finish(&self, app: &mut App) {
+        if !crate::ray_structures::available() {
+            return;
+        }
+        let rays = crate::shader_checks::wgsl(
+            concat!("enable wgpu_ray_query;\n", include_str!("ssr.wgsl")),
+            std::path::Path::new(file!())
+                .parent()
+                .map_or_else(Default::default, |dir| dir.join("ssr_rays.wgsl"))
+                .to_string_lossy()
+                .into_owned(),
+        );
+        let _ = app
+            .world_mut()
+            .resource_mut::<Assets<Shader>>()
+            .insert(&RAYS_SHADER, rays);
     }
 }
 
@@ -131,6 +165,7 @@ fn mark(
 #[derive(Resource)]
 struct Pipeline {
     layout: BindGroupLayoutDescriptor,
+    rt_layout: Option<BindGroupLayoutDescriptor>,
     sampler: Sampler,
     fullscreen: FullscreenShader,
     ids: HashMap<TextureFormat, CachedRenderPipelineId>,
@@ -156,6 +191,27 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
             ),
         ),
     );
+    let rt_layout = crate::ray_structures::available().then(|| {
+        BindGroupLayoutDescriptor::new(
+            "ssr_rt",
+            &BindGroupLayoutEntries::sequential(
+                ShaderStages::FRAGMENT,
+                (
+                    texture_2d(TextureSampleType::Float { filterable: true }),
+                    texture_depth_2d(),
+                    texture_2d(TextureSampleType::Float { filterable: false }),
+                    sampler(SamplerBindingType::Filtering),
+                    uniform_buffer::<ViewUniform>(true),
+                    uniform_buffer::<SsrParams>(false),
+                    texture_2d(TextureSampleType::Float { filterable: true }),
+                    sampler(SamplerBindingType::Filtering),
+                    acceleration_structure(),
+                    storage_buffer_read_only::<Vec4>(false),
+                    storage_buffer_read_only::<LightList>(false),
+                ),
+            ),
+        )
+    });
     let sampler = device.create_sampler(&SamplerDescriptor {
         label: Some("ssr_linear"),
         mag_filter: FilterMode::Linear,
@@ -164,6 +220,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
     });
     commands.insert_resource(Pipeline {
         layout,
+        rt_layout,
         sampler,
         fullscreen: fullscreen.clone(),
         ids: HashMap::new(),
@@ -180,12 +237,21 @@ fn prepare(
     for (entity, view) in &views {
         let format = view.target_format;
         let id = *pipeline.ids.entry(format).or_insert_with(|| {
+            let (layout, shader, shader_defs) = match pipeline.rt_layout.as_ref() {
+                Some(rt_layout) => (
+                    rt_layout.clone(),
+                    RAYS_SHADER,
+                    vec!["RAY_QUERIES".into()],
+                ),
+                None => (pipeline.layout.clone(), SHADER, Vec::new()),
+            };
             cache.queue_render_pipeline(RenderPipelineDescriptor {
                 label: Some("ssr".into()),
-                layout: vec![pipeline.layout.clone()],
+                layout: vec![layout],
                 vertex: pipeline.fullscreen.to_vertex_state(),
                 fragment: Some(FragmentState {
-                    shader: SHADER,
+                    shader,
+                    shader_defs,
                     targets: vec![Some(ColorTargetState {
                         format,
                         blend: None,
@@ -210,6 +276,12 @@ type SsrView = (
     &'static PipelineId,
 );
 
+type SsrRtRes<'w> = (
+    Option<Res<'w, RayQueries>>,
+    Option<Res<'w, RayStructures>>,
+    Option<Res<'w, RtGiResources>>,
+);
+
 #[allow(clippy::too_many_arguments)]
 fn pass(
     view: ViewQuery<SsrView, With<SsrEnabled>>,
@@ -218,6 +290,8 @@ fn pass(
     frame: Res<FrameCount>,
     time: Res<Time>,
     gpu_images: Res<RenderAssets<GpuImage>>,
+    shader_buffers: Res<RenderAssets<GpuShaderBuffer>>,
+    (queries, structures, rt_gi): SsrRtRes<'_>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
@@ -242,6 +316,16 @@ fn pass(
     ) else {
         return;
     };
+    let lights_buf = shader_buffers.get(AREA_LIGHTS.id());
+    if pipeline.rt_layout.is_some()
+        && (structures.is_none() || rt_gi.is_none() || lights_buf.is_none())
+    {
+        return;
+    }
+    let rt_refl_on = crate::material::rt_reflections_enabled()
+        && queries
+            .as_deref()
+            .is_some_and(|q| q.traced && !q.held);
     let tex_size = target.main_texture().size();
     let bounds = match Viewport::from_viewport_and_override(camera.viewport.as_ref(), resolution) {
         Some(vp) => UVec4::new(
@@ -254,7 +338,12 @@ fn pass(
     };
     let params = SsrParams {
         bounds,
-        frame_debug: UVec4::new(frame.0, debug_mode(), 0, 0),
+        frame_debug: UVec4::new(
+            frame.0,
+            debug_mode(),
+            u32::from(rt_refl_on),
+            rt_debug_mode(),
+        ),
         wave_time: Vec4::new(time.elapsed_secs(), 0.0, 0.0, 0.0),
     };
     let mut param_bytes = [0u8; 48];
@@ -279,20 +368,50 @@ fn pass(
         });
     queue.write_buffer(params_buf, 0, &param_bytes);
     let post = target.post_process_write();
-    let bindings = device.create_bind_group(
-        "ssr",
-        &cache.get_bind_group_layout(&pipeline.layout),
-        &BindGroupEntries::sequential((
-            post.source,
-            &depth.texture.default_view,
-            &normal.texture.default_view,
-            &pipeline.sampler,
-            view_binding,
-            params_buf.as_entire_binding(),
-            &spectrum.texture_view,
-            &spectrum.sampler,
-        )),
-    );
+    let bindings = if let (
+        Some(rt_layout),
+        Some(structures),
+        Some(rt_gi),
+        Some(lights_buf),
+    ) = (
+        pipeline.rt_layout.as_ref(),
+        structures.as_deref(),
+        rt_gi.as_deref(),
+        lights_buf,
+    ) {
+        device.create_bind_group(
+            "ssr_rt",
+            &cache.get_bind_group_layout(rt_layout),
+            &BindGroupEntries::sequential((
+                post.source,
+                &depth.texture.default_view,
+                &normal.texture.default_view,
+                &pipeline.sampler,
+                view_binding,
+                params_buf.as_entire_binding(),
+                &spectrum.texture_view,
+                &spectrum.sampler,
+                structures.tlas().as_binding(),
+                rt_gi.volume().as_entire_binding(),
+                lights_buf.buffer.as_entire_binding(),
+            )),
+        )
+    } else {
+        device.create_bind_group(
+            "ssr",
+            &cache.get_bind_group_layout(&pipeline.layout),
+            &BindGroupEntries::sequential((
+                post.source,
+                &depth.texture.default_view,
+                &normal.texture.default_view,
+                &pipeline.sampler,
+                view_binding,
+                params_buf.as_entire_binding(),
+                &spectrum.texture_view,
+                &spectrum.sampler,
+            )),
+        )
+    };
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let time_span = diagnostics.time_span(ctx.command_encoder(), "ssr");

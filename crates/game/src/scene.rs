@@ -376,6 +376,8 @@ impl Plugin for ScenePlugin {
             crate::legacy_blend::LegacyBlendPlugin,
             crate::ssr::SsrPlugin,
             crate::volumetrics::VolumetricsPlugin,
+            crate::rt_gi::RtGiPlugin,
+            crate::rt_direct::RtDirectPlugin,
             crate::fixed_bounds::FixedBoundsPlugin,
         ))
         .add_systems(Startup, spawn_camera)
@@ -2288,7 +2290,7 @@ pub(crate) fn spawn_scene(
     // `KJK_FITTED_LIGHTS=on`: the area's own light fittings shine
     // (`fitted_lights`). They reach the rooms and every object, as a
     // fight's light does. A trial's switch.
-    if crate::fitted_lights::wanted_in(loaded.baked) {
+    if crate::fitted_lights::wanted_in_rt(loaded.baked) {
         let fitted = if loaded.lit {
             crate::fitted_lights::lights(loaded)
         } else {

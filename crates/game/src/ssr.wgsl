@@ -25,6 +25,179 @@ struct SsrParams {
 @group(0) @binding(5) var<uniform> ssr: SsrParams;
 @group(0) @binding(6) var water_spectrum_tex: texture_2d<f32>;
 @group(0) @binding(7) var water_spectrum_sampler: sampler;
+#ifdef RAY_QUERIES
+const DDGI_DIM_X: u32 = 16u;
+const DDGI_DIM_Y: u32 = 8u;
+const DDGI_DIM_Z: u32 = 16u;
+const DDGI_COUNT: u32 = 2048u;
+const MAX_LIGHTS: u32 = 32u;
+const LIGHT_COMBAT: u32 = 1u;
+const RAY_WALLS: u32 = 3u;
+
+struct DdgiHeader {
+    origin_flags: vec4<i32>,
+    spacing_frame: vec4<f32>,
+    sky_ambient: vec4<f32>,
+    bounce_params: vec4<f32>,
+}
+
+struct DdgiProbe {
+    irrad: array<vec4<f32>, 6>,
+    dyn_irrad: array<vec4<f32>, 6>,
+    vis: array<vec4<f32>, 6>,
+    cell_state: vec4<i32>,
+    reloc: vec4<f32>,
+}
+
+struct DdgiVolume {
+    header: DdgiHeader,
+    probes: array<DdgiProbe, 2048>,
+}
+
+struct GpuLight {
+    position_radius: vec4<f32>,
+    color_multiplier: vec4<f32>,
+    kind: vec4<u32>,
+    way: vec4<f32>,
+    unseen: vec4<u32>,
+    aim: vec4<f32>,
+}
+
+struct LightList {
+    flash_at: vec4<f32>,
+    flash_colour: vec4<f32>,
+    sun_pos_valid: vec4<f32>,
+    sun_color: vec4<f32>,
+    count: u32,
+    enhanced: u32,
+    combat_count: u32,
+    _pad: u32,
+    lights: array<GpuLight, 32>,
+}
+
+@group(0) @binding(8) var scene_rays: acceleration_structure;
+@group(0) @binding(9) var<storage, read> ddgi: DdgiVolume;
+@group(0) @binding(10) var<storage, read> lights: LightList;
+
+fn rt_ddgi_sample(world_pos: vec3<f32>, surf_n: vec3<f32>) -> vec3<f32> {
+    if (ddgi.header.origin_flags.w & 1) == 0 {
+        return vec3<f32>(0.0);
+    }
+    let origin = ddgi.header.origin_flags.xyz;
+    let spacing = max(ddgi.header.spacing_frame.xyz, vec3<f32>(0.1));
+    let n = normalize(surf_n);
+    let nw = n * n;
+    let grid_f = (world_pos + n * 0.14) / spacing - vec3<f32>(0.5);
+    let base_cell = vec3<i32>(floor(grid_f));
+    let frac = grid_f - vec3<f32>(base_cell);
+    var acc = vec3<f32>(0.0);
+    var w_sum = 0.0;
+    for (var dz = 0; dz <= 1; dz++) {
+        for (var dy = 0; dy <= 1; dy++) {
+            for (var dx = 0; dx <= 1; dx++) {
+                let cell = base_cell + vec3<i32>(dx, dy, dz);
+                if cell.x < origin.x || cell.x >= origin.x + i32(DDGI_DIM_X)
+                    || cell.y < origin.y || cell.y >= origin.y + i32(DDGI_DIM_Y)
+                    || cell.z < origin.z || cell.z >= origin.z + i32(DDGI_DIM_Z)
+                {
+                    continue;
+                }
+                let tri = select(1.0 - frac.x, frac.x, dx == 1)
+                    * select(1.0 - frac.y, frac.y, dy == 1)
+                    * select(1.0 - frac.z, frac.z, dz == 1);
+                if tri <= 1e-4 {
+                    continue;
+                }
+                let sx = u32(cell.x) & 15u;
+                let sy = u32(cell.y) & 7u;
+                let sz = u32(cell.z) & 15u;
+                let slot = sx | (sy << 4u) | (sz << 7u);
+                let p = ddgi.probes[min(slot, DDGI_COUNT - 1u)];
+                if p.cell_state.w <= 0 || any(p.cell_state.xyz != cell) {
+                    continue;
+                }
+                let x = select(p.irrad[1].rgb, p.irrad[0].rgb, n.x > 0.0);
+                let y = select(p.irrad[3].rgb, p.irrad[2].rgb, n.y > 0.0);
+                let z = select(p.irrad[5].rgb, p.irrad[4].rgb, n.z > 0.0);
+                acc = acc + (x * nw.x + y * nw.y + z * nw.z) * tri;
+                w_sum = w_sum + tri;
+            }
+        }
+    }
+    return select(vec3<f32>(0.0), acc / max(w_sum, 1e-4), w_sum > 1e-4) * ddgi.header.bounce_params.z;
+}
+
+fn rt_reflection_fallback(
+    origin: vec3<f32>,
+    refl_dir: vec3<f32>,
+    roughness: f32,
+    refl_str: f32,
+    surf_n: vec3<f32>,
+    view_dir: vec3<f32>,
+    src_rgb: vec3<f32>,
+    is_water_ssr: bool,
+    cam_dist: f32,
+) -> vec4<f32> {
+    if !is_water_ssr && roughness > 0.36 {
+        if ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u {
+            return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        }
+        return vec4<f32>(src_rgb, 1.0);
+    }
+    var q: ray_query;
+    rayQueryInitialize(&q, scene_rays, RayDesc(RAY_FLAG_FORCE_OPAQUE, RAY_WALLS, 0.04, 36.0, origin, refl_dir));
+    _ = rayQueryProceed(&q);
+    let hit = rayQueryGetCommittedIntersection(&q);
+
+    var hit_col = vec3<f32>(0.0);
+    var hit_t = 36.0;
+    if hit.kind == RAY_QUERY_INTERSECTION_NONE {
+        if (ddgi.header.origin_flags.w & 2) == 0 && ddgi.header.sky_ambient.w > 0.01 {
+            let hemi = 0.5 + 0.5 * clamp(refl_dir.y, 0.0, 1.0);
+            hit_col = ddgi.header.sky_ambient.rgb * hemi;
+        } else {
+            if ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u {
+                return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+            }
+            return vec4<f32>(src_rgb, 1.0);
+        }
+    } else {
+        hit_t = hit.t;
+        let hit_pos = origin + refl_dir * hit.t;
+        let hit_n = normalize(-refl_dir + vec3<f32>(0.0, 0.15, 0.0));
+        var rad = rt_ddgi_sample(hit_pos, hit_n);
+        let n_lights = min(lights.combat_count, MAX_LIGHTS);
+        for (var i = 0u; i < n_lights; i++) {
+            let lgt = lights.lights[min(i, MAX_LIGHTS - 1u)];
+            if lgt.kind.z != LIGHT_COMBAT {
+                continue;
+            }
+            let r = lgt.position_radius.w;
+            let d = length(lgt.position_radius.xyz - hit_pos);
+            if d < r && r > 1e-4 {
+                let fall = clamp(1.0 - d / r, 0.0, 1.0);
+                let lcol = pow(max(lgt.color_multiplier.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
+                rad = rad + lcol * (lgt.color_multiplier.w * fall * fall * 0.45);
+            }
+        }
+        hit_col = min(rad * 0.42, vec3<f32>(4.0));
+    }
+
+    let dist_fade = 1.0 - smoothstep(18.0, 36.0, hit_t);
+    let cam_fade = select(1.0, 1.0 - smoothstep(85.0, 145.0, cam_dist), is_water_ssr);
+    let rough_fade = 1.0 - smoothstep(0.06, 0.36, roughness);
+    let ndotv = max(dot(surf_n, view_dir), 0.0);
+    let f0 = select(mix(0.04, 0.72, refl_str), 0.07, is_water_ssr);
+    let fresnel = f0 + (1.0 - f0) * pow(1.0 - ndotv, select(5.0, 4.0, is_water_ssr));
+    let weight = clamp(fresnel * refl_str * rough_fade * dist_fade * cam_fade * 0.65, 0.0, 0.68);
+    if ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u {
+        return vec4<f32>(hit_col * weight, 1.0);
+    }
+    let atten_base = select(0.35, 0.55, is_water_ssr);
+    let out_col = src_rgb * (1.0 - weight * atten_base) + hit_col * weight;
+    return vec4<f32>(out_col, 1.0);
+}
+#endif
 
 const SSR_C1_CS: vec2<f32> = vec2<f32>(0.9703779, 0.2415921);
 const SSR_C2_CS: vec2<f32> = vec2<f32>(-0.2927307, 0.9561950);
@@ -200,7 +373,22 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     }
 
     if !found {
-        if ssr.frame_debug.y != 0u {
+#ifdef RAY_QUERIES
+        if ssr.frame_debug.z != 0u {
+            return rt_reflection_fallback(
+                origin,
+                refl_dir,
+                roughness,
+                refl_str,
+                surf_n,
+                view_dir,
+                src.rgb,
+                is_water_ssr,
+                cam_dist,
+            );
+        }
+#endif
+        if ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u {
             return vec4<f32>(0.0, 0.0, 0.0, 1.0);
         }
         return vec4<f32>(src.rgb, 1.0);

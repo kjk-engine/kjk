@@ -45,7 +45,7 @@ use crate::legacy_blend::LinearLegacyBlend;
 use crate::lifecycle_view::SceneCamera;
 use crate::material::{
     AreaLights, CONTACT_SHADOWS_BIT, ENHANCED_BIT, LINEAR_MAIN_BIT, MODERN_WATER_BIT, PBR_BIT,
-    SOFT_PARTICLES_BIT, SSR_BIT,
+    RT_DIRECT_BIT, RT_GI_BIT, RT_REFLECTIONS_BIT, SOFT_PARTICLES_BIT, SSR_BIT,
 };
 use crate::prepasses::{DeclarePrepassNeeds, DepthCoverage, Need, PrepassNeeds};
 use crate::scene::AreaFogColor;
@@ -193,12 +193,30 @@ type MarkedCamera = (
     Has<DecodeBeforeBloom>,
 );
 
+/// Whether Phase 6 live ReSTIR DI fitted-light + twin-sun shading is active
+/// for the current area (`baked`) and RT trace state (`traced`).
+pub(crate) fn rt_direct_active_for(baked: bool, traced: bool) -> bool {
+    if !traced {
+        return false;
+    }
+    match crate::material::rt_direct_mode() {
+        crate::material::RtDirectMode::Off => false,
+        crate::material::RtDirectMode::Auto => !baked,
+        crate::material::RtDirectMode::All => true,
+    }
+}
+
 fn mark(
     lighting: Res<LightingMode>,
+    queries: Option<Res<crate::ray_structures::RayQueries>>,
+    scene: Option<Res<crate::scene::SceneContent>>,
     cameras: Query<MarkedCamera, SceneCamera>,
     mut needs: ResMut<PrepassNeeds>,
     mut commands: Commands,
 ) {
+    let traced = queries.is_some_and(|q| q.traced);
+    let baked = scene.as_ref().is_some_and(|s| s.0.baked);
+    let rt_needs = traced && (rt_direct_active_for(baked, traced) || crate::material::rt_gi_enabled());
     for (camera, hdr, msaa, rolled, legacy, decoded) in &cameras {
         let wanted = lighting.enhanced() && hdr;
         let wanted_legacy = wanted && *msaa == Msaa::Off;
@@ -215,6 +233,16 @@ fn mark(
                     depth: DepthCoverage::Full,
                     normals: false,
                     motion: false,
+                },
+            );
+        }
+        if wanted_legacy && rt_needs {
+            needs.declare(
+                "phase6 rt",
+                Need {
+                    depth: DepthCoverage::Full,
+                    normals: true,
+                    motion: true,
                 },
             );
         }
@@ -257,17 +285,16 @@ pub(crate) fn linear_main_active(
 
 fn tell_shader(
     lighting: Res<LightingMode>,
+    queries: Option<Res<crate::ray_structures::RayQueries>>,
+    scene: Option<Res<crate::scene::SceneContent>>,
     cameras: Query<&Msaa, SceneCamera>,
     area: Option<ResMut<AreaLights>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) {
     let Some(mut area) = area else { return };
     let enhanced = if lighting.enhanced() {
-        let linear = if linear_main_active(Some(&lighting), &cameras) {
-            LINEAR_MAIN_BIT
-        } else {
-            0
-        };
+        let linear_on = linear_main_active(Some(&lighting), &cameras);
+        let linear = if linear_on { LINEAR_MAIN_BIT } else { 0 };
         let pbr = if crate::material::pbr_enabled() {
             PBR_BIT
         } else {
@@ -293,7 +320,33 @@ fn tell_shader(
         } else {
             0
         };
-        ENHANCED_BIT | linear | pbr | cs | water | ssr | soft
+        let traced = linear_on && queries.is_some_and(|q| q.traced);
+        let baked = scene.as_ref().is_some_and(|s| s.0.baked);
+        let rt_direct = if rt_direct_active_for(baked, traced) {
+            RT_DIRECT_BIT
+        } else {
+            0
+        };
+        let rt_gi = if traced && crate::material::rt_gi_enabled() {
+            RT_GI_BIT
+        } else {
+            0
+        };
+        let rt_refl = if traced && crate::material::rt_reflections_enabled() {
+            RT_REFLECTIONS_BIT
+        } else {
+            0
+        };
+        ENHANCED_BIT
+            | linear
+            | pbr
+            | cs
+            | water
+            | ssr
+            | soft
+            | rt_direct
+            | rt_gi
+            | rt_refl
     } else {
         0
     };

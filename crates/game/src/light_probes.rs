@@ -1400,6 +1400,34 @@ fn own_armed_meshes(
 /// lit by the body's entry. A model is worked out again only when it moves
 /// or the lamps change. Only under Enhanced lighting, unless
 /// `KJK_PROBES=off`.
+/// Pair of optional primary and secondary directional sun rays + linear colours.
+pub(crate) type FallbackSuns = (Option<(Vec3, Vec3)>, Option<(Vec3, Vec3)>);
+
+/// Extracts up to two primary directional suns from `scene_lights` when an area
+/// has no baked `ProbeSun` metadata (e.g. unbaked Dune Sea / custom mods).
+pub(crate) fn fallback_suns(lights: &[GpuLight]) -> FallbackSuns {
+    let mut suns = lights.iter().filter_map(|light| {
+        if light.position_radius.w < crate::shadows::SUN_RADIUS
+            || light.kind.x != 0
+            || light.color_multiplier.w <= 0.01
+        {
+            return None;
+        }
+        let way = light.position_radius.truncate().normalize_or_zero();
+        if way.length_squared() < 1e-6 {
+            return None;
+        }
+        let mult = light.color_multiplier.w.min(3.0);
+        let col = Vec3::new(
+            light.color_multiplier.x.max(0.0).powf(2.2),
+            light.color_multiplier.y.max(0.0).powf(2.2),
+            light.color_multiplier.z.max(0.0).powf(2.2),
+        ) * mult;
+        Some((way, col))
+    });
+    (suns.next(), suns.next())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn light_objects(
     placed: Query<(&SceneModel, &GlobalTransform)>,
@@ -1412,6 +1440,7 @@ fn light_objects(
     time: Res<Time>,
     cameras: Query<&GlobalTransform, With<crate::scene::FlyCamera>>,
     mut state: Local<ProbeState>,
+    mut last_sun: Local<Option<[Vec4; 5]>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut facts: ResMut<DumpFacts>,
 ) {
@@ -1572,32 +1601,56 @@ fn light_objects(
         }
         state.shown |= state.entries.iter().any(|entry| entry.valid);
     }
+    let hybrid = loaded.probes.hybrid;
+    let (fb_sun1, fb_sun2) = if loaded.probes.sun.is_some() {
+        (None, None)
+    } else {
+        fallback_suns(&scene_lights.all)
+    };
+    let sun_way = loaded
+        .probes
+        .sun
+        .map_or_else(
+            || fb_sun1.map_or(Vec4::ZERO, |(way, _)| way.extend(1.0)),
+            |sun| sun.way.extend(1.0),
+        );
+    let sun_colour = loaded
+        .probes
+        .sun
+        .map_or_else(
+            || fb_sun1.map_or(Vec3::ZERO, |(_, col)| col),
+            |sun| sun.colour,
+        )
+        .extend(if hybrid { 1.0 } else { 0.0 });
+    // Legacy probes-sun.txt sets curve.x >= 1.0; live unbaked sun uses curve.x = 0.0, w = 1.0
+    // so `probe_sun()` in odyssey.wgsl does not apply `probe_sun_curve`.
+    let sun_curve = loaded.probes.sun.map_or_else(
+        || {
+            if fb_sun1.is_some() {
+                Vec4::new(0.0, 0.0, 0.0, 1.0)
+            } else {
+                Vec4::ZERO
+            }
+        },
+        |sun| sun.curve.extend(0.0),
+    );
+    let sun2_src = loaded.probes.sun2.or(fb_sun2);
+    let sun2_way = sun2_src.map_or(Vec4::ZERO, |(way, _)| way.extend(1.0));
+    let sun2_colour = sun2_src.map_or(Vec4::ZERO, |(_, colour)| colour.extend(0.0));
+    let sun_pack = [sun_way, sun_colour, sun_curve, sun2_way, sun2_colour];
+    if *last_sun != Some(sun_pack) {
+        *last_sun = Some(sun_pack);
+        changed = true;
+    }
     if changed {
-        let hybrid = loaded.probes.hybrid;
         let mut list = Box::new(ProbeList {
             mode: if mode == Mode::Only { 1 } else { term_mode() },
             lamps_off: u32::from(lamps_off()),
-            sun_way: loaded
-                .probes
-                .sun
-                .map_or(Vec4::ZERO, |sun| sun.way.extend(1.0)),
-            sun_colour: loaded
-                .probes
-                .sun
-                .map_or(Vec3::ZERO, |sun| sun.colour)
-                .extend(if hybrid { 1.0 } else { 0.0 }),
-            sun_curve: loaded
-                .probes
-                .sun
-                .map_or(Vec4::ZERO, |sun| sun.curve.extend(0.0)),
-            sun2_way: loaded
-                .probes
-                .sun2
-                .map_or(Vec4::ZERO, |(way, _)| way.extend(1.0)),
-            sun2_colour: loaded
-                .probes
-                .sun2
-                .map_or(Vec4::ZERO, |(_, colour)| colour.extend(0.0)),
+            sun_way,
+            sun_colour,
+            sun_curve,
+            sun2_way,
+            sun2_colour,
             ..default()
         });
         for ((slot, room), entry) in list

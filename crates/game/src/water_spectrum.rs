@@ -293,20 +293,19 @@ pub fn build_ocean_spectrum_image() -> Image {
     image
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ocean_spectrum_image_builds_clean_tileable_mips() {
-        let img = build_ocean_spectrum_image();
-        assert_eq!(img.texture_descriptor.size.width, 256);
-        assert_eq!(img.texture_descriptor.size.height, 256);
-        assert_eq!(img.texture_descriptor.mip_level_count, 9);
-        let data = img.data.as_ref().expect("image bytes present");
-        let expected_bytes: usize = (0..9).map(|m| (256usize >> m) * (256usize >> m) * 4).sum();
-        assert_eq!(data.len(), expected_bytes);
-
+#[cfg(feature = "probes")]
+pub fn probes() -> sim::probe::Checks {
+    let img = build_ocean_spectrum_image();
+    let expected_bytes: usize = (0..9).map(|m| (256usize >> m) * (256usize >> m) * 4).sum();
+    let data = img.data.as_deref().unwrap_or(&[]);
+    let dims_ok = img.texture_descriptor.size.width == 256
+        && img.texture_descriptor.size.height == 256
+        && img.texture_descriptor.mip_level_count == 9
+        && data.len() == expected_bytes;
+    let mut spread_ok = false;
+    let mut wrap_ok = false;
+    let mut detail = String::new();
+    if data.len() >= 256 * 256 * 4 {
         let mip0 = &data[..256 * 256 * 4];
         let (mut min_sx, mut max_sx) = (u8::MAX, u8::MIN);
         let (mut min_h, mut max_h) = (u8::MAX, u8::MIN);
@@ -316,16 +315,19 @@ mod tests {
             min_h = min_h.min(px[2]);
             max_h = max_h.max(px[2]);
         }
-        assert!(min_sx < 75 && max_sx > 180, "slope spread {min_sx}..{max_sx}");
-        assert!(min_h < 70 && max_h > 185, "height spread {min_h}..{max_h}");
-
-        // Periodic wrap continuity at edges vs interior
+        spread_ok = min_sx < 75 && max_sx > 180 && min_h < 70 && max_h > 185;
         let mut edge_diff = 0u32;
         for y in 0..256 {
             let a = mip0[(y * 256) * 4 + 2];
             let b = mip0[(y * 256 + 255) * 4 + 2];
             edge_diff += u32::from(a.abs_diff(b));
         }
-        assert!((edge_diff as f32 / 256.0) < 16.0, "non-seamless wrap edge");
+        let avg_edge = edge_diff as f32 / 256.0;
+        wrap_ok = avg_edge < 16.0;
+        detail = format!("sx={min_sx}..{max_sx}, h={min_h}..{max_h}, edge={avg_edge:.2}");
     }
+    vec![(
+        "water ocean spectrum image builds clean tileable mips",
+        sim::probe::check(dims_ok && spread_ok && wrap_ok, detail),
+    )]
 }

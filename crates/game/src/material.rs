@@ -181,6 +181,9 @@ const SHORE_WATER: u32 = 1 << 31;
 /// - `MODERN_WATER_BIT`: Phase 5 physical linear water shader.
 /// - `SSR_BIT`: Phase 5 screen-space reflections.
 /// - `SOFT_PARTICLES_BIT`: Phase 5 depth-softened & room-lit particles.
+/// - `RT_DIRECT_BIT`: Phase 6 live ReSTIR DI fitted lights + twin suns on HW RT.
+/// - `RT_GI_BIT`: Phase 6 live DDGI diffuse global illumination on HW RT.
+/// - `RT_REFLECTIONS_BIT`: Phase 6 1-spp HW RT reflection fallback on SSR misses.
 pub const ENHANCED_BIT: u32 = 1;
 pub const LINEAR_MAIN_BIT: u32 = 2;
 pub const PBR_BIT: u32 = 4;
@@ -188,6 +191,9 @@ pub const CONTACT_SHADOWS_BIT: u32 = 8;
 pub const MODERN_WATER_BIT: u32 = 16;
 pub const SSR_BIT: u32 = 32;
 pub const SOFT_PARTICLES_BIT: u32 = 64;
+pub const RT_DIRECT_BIT: u32 = 128;
+pub const RT_GI_BIT: u32 = 256;
+pub const RT_REFLECTIONS_BIT: u32 = 512;
 
 /// Whether Phase 4 PBR material response, normal mapping, and directional GI
 /// shading are enabled under Enhanced mode (`KJK_PBR=off` disables for A/B).
@@ -237,6 +243,55 @@ pub fn volumetrics_enabled() -> bool {
 pub fn soft_particles_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| phase5_enabled() && env_enabled("KJK_SOFT_PARTICLES"))
+}
+
+/// Master Phase 6 HW RT toggle (`KJK_RT=off` or `KJK_PHASE6=off` disables all Phase 6 RT passes).
+pub fn phase6_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| env_enabled("KJK_RT") && env_enabled("KJK_PHASE6"))
+}
+
+/// Live ReSTIR DI direct lighting mode under HW RT (`KJK_RT_DIRECT=off|auto|all`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RtDirectMode {
+    /// Disabled (`KJK_RT_DIRECT=off` or `0`).
+    Off,
+    /// Enabled automatically on unbaked areas (Dune Sea, mods) while baked areas use `.klm` + live probes.
+    Auto,
+    /// Forced on for every area (including baked areas, for A/B comparison against lightmaps).
+    All,
+}
+
+pub(crate) fn rt_direct_mode_from(phase6: bool, value: Option<&str>) -> RtDirectMode {
+    if !phase6 {
+        return RtDirectMode::Off;
+    }
+    match value.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("off" | "0" | "false") => RtDirectMode::Off,
+        Some("all" | "force" | "on" | "1" | "true") => RtDirectMode::All,
+        _ => RtDirectMode::Auto,
+    }
+}
+
+/// Active `KJK_RT_DIRECT` mode.
+pub fn rt_direct_mode() -> RtDirectMode {
+    static MODE: std::sync::OnceLock<RtDirectMode> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| {
+        let env = std::env::var("KJK_RT_DIRECT").ok();
+        rt_direct_mode_from(phase6_enabled(), env.as_deref())
+    })
+}
+
+/// Whether Phase 6 live DDGI dynamic bounce global illumination is enabled (`KJK_RTGI=off` disables).
+pub fn rt_gi_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| phase6_enabled() && env_enabled("KJK_RTGI"))
+}
+
+/// Whether Phase 6 1-spp HW RT reflection fallback on SSR misses is enabled (`KJK_RT_REFLECTIONS=off` disables).
+pub fn rt_reflections_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| phase6_enabled() && env_enabled("KJK_RT_REFLECTIONS"))
 }
 
 /// The alpha a punch-through texel must be above to be drawn. Both games'
@@ -1315,6 +1370,12 @@ const RAYS_BINDING: u32 = 17;
 /// geometries (`odyssey.wgsl`'s `ray_numbers`, `RayStructures::numbers`).
 const NUMBERS_BINDING: u32 = 18;
 
+/// The binding of Phase 6 live DDGI diffuse GI probe volume (`odyssey.wgsl`'s `ddgi`).
+const DDGI_BINDING: u32 = 30;
+
+/// The binding of Phase 6 live ReSTIR DI half-res direct lighting grid (`odyssey.wgsl`'s `rt_direct`).
+const RT_DIRECT_BINDING: u32 = 31;
+
 impl OdysseyMaterial {
     fn bound(&self) -> OdysseyBound {
         OdysseyBound {
@@ -1354,6 +1415,8 @@ impl AsBindGroup for OdysseyMaterial {
     type Param = (
         <OdysseyBound as AsBindGroup>::Param,
         Option<SRes<crate::ray_structures::RayStructures>>,
+        Option<SRes<crate::rt_gi::RtGiResources>>,
+        Option<SRes<crate::rt_direct::RtDirectResources>>,
     );
 
     fn label() -> &'static str {
@@ -1397,7 +1460,9 @@ impl AsBindGroup for OdysseyMaterial {
             })
             .collect();
         if crate::ray_structures::available() {
-            let Some(structures) = param.1.as_ref() else {
+            let (Some(structures), Some(rt_gi), Some(rt_direct)) =
+                (param.1.as_ref(), param.2.as_ref(), param.3.as_ref())
+            else {
                 return Err(AsBindGroupError::RetryNextUpdate);
             };
             entries.push(BindGroupEntry {
@@ -1407,6 +1472,14 @@ impl AsBindGroup for OdysseyMaterial {
             entries.push(BindGroupEntry {
                 binding: NUMBERS_BINDING,
                 resource: structures.numbers().as_entire_binding(),
+            });
+            entries.push(BindGroupEntry {
+                binding: DDGI_BINDING,
+                resource: rt_gi.volume().as_entire_binding(),
+            });
+            entries.push(BindGroupEntry {
+                binding: RT_DIRECT_BINDING,
+                resource: rt_direct.output().as_entire_binding(),
             });
         }
         let bind_group = device.create_bind_group(Self::label(), &layout, &entries);
@@ -1432,6 +1505,26 @@ impl AsBindGroup for OdysseyMaterial {
             });
             entries.push(BindGroupLayoutEntry {
                 binding: NUMBERS_BINDING,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            });
+            entries.push(BindGroupLayoutEntry {
+                binding: DDGI_BINDING,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            });
+            entries.push(BindGroupLayoutEntry {
+                binding: RT_DIRECT_BINDING,
                 visibility: ShaderStages::FRAGMENT,
                 ty: BindingType::Buffer {
                     ty: BufferBindingType::Storage { read_only: true },
@@ -2292,7 +2385,52 @@ pub fn phase5_probes() -> sim::probe::Checks {
         )
     };
 
-    vec![
+    let water_tex_check = || -> Result<String, String> {
+        let plain = TextureFacts::default();
+        let txi_ocean = TextureFacts {
+            water_alpha: Some(1.0),
+            envmap: Some("CM_unwbeach".to_owned()),
+            bumpmap: Some("LUN_Water01B".to_owned()),
+            ..TextureFacts::default()
+        };
+        let txi_river = TextureFacts {
+            water_alpha: Some(0.75),
+            ..txi_ocean.clone()
+        };
+        let alpha_tex = TextureFacts {
+            alpha: true,
+            ..TextureFacts::default()
+        };
+
+        let ok = is_opaque_water(Some("LUN_water01"), Some(&txi_ocean))
+            && is_opaque_water(Some("LUN_sea01"), Some(&plain))
+            && is_opaque_water(Some("lun_sea02"), None)
+            && is_opaque_water(Some("LMA_ocean2"), Some(&plain))
+            && is_opaque_water(Some("lma_sea04"), Some(&plain))
+            && !is_opaque_water(Some("LMA_seat01"), Some(&plain))
+            && !is_opaque_water(Some("C_seabeast01"), Some(&plain))
+            && !is_opaque_water(Some("LUN_waves"), Some(&plain))
+            && !is_opaque_water(Some("LDA_riverbed01"), Some(&plain))
+            && !is_opaque_water(Some("P_watersuit01"), Some(&plain))
+            && !is_opaque_water(Some("LDA_water03"), Some(&txi_river))
+            && is_shore_water(Some("LUN_sand02"), Some(&alpha_tex))
+            && is_shore_water(Some("lun_sand02"), Some(&alpha_tex))
+            && !is_shore_water(Some("LUN_sand02"), Some(&plain))
+            && !is_shore_water(Some("LUN_sand01"), Some(&alpha_tex))
+            && !is_shore_water(Some("LUN_sand04"), Some(&alpha_tex))
+            && !is_shore_water(Some("LUN_sand05"), Some(&alpha_tex))
+            && !is_shore_water(Some("LUN_sea01"), Some(&alpha_tex))
+            && is_legacy_wave_emitter("LUN_Waves")
+            && is_legacy_wave_emitter("LMA_waves")
+            && is_legacy_wave_emitter("LMA_waves02")
+            && is_legacy_wave_emitter("LDA_waves01")
+            && !is_legacy_wave_emitter("LUN_droplets")
+            && !is_legacy_wave_emitter("fx_smoke")
+            && !is_legacy_wave_emitter("LUN_sea01");
+        sim::probe::check(ok, format!("water_tex_check={ok}"))
+    };
+
+    let mut checks = vec![
         ("ssr f16 alpha pack/unpack roundtrip", ssr_pack_check()),
         (
             "water fresnel, shore feathering, and beer-lambert depth bounds",
@@ -2305,6 +2443,58 @@ pub fn phase5_probes() -> sim::probe::Checks {
         (
             "phase 5 enhanced bitmask and opaque surface flag non-overlapping",
             bitmask_check(),
+        ),
+        (
+            "opaque/shore water and legacy wave emitter texture matching",
+            water_tex_check(),
+        ),
+    ];
+    checks.extend(crate::water_sdf::probes());
+    checks.extend(crate::water_spectrum::probes());
+    checks
+}
+
+/// Phase 6 env-var mode parsing and bitmask uniqueness checks.
+#[cfg(feature = "probes")]
+pub fn phase6_probes() -> sim::probe::Checks {
+    let modes_ok = rt_direct_mode_from(false, Some("all")) == RtDirectMode::Off
+        && rt_direct_mode_from(true, None) == RtDirectMode::Auto
+        && rt_direct_mode_from(true, Some("auto")) == RtDirectMode::Auto
+        && rt_direct_mode_from(true, Some("off")) == RtDirectMode::Off
+        && rt_direct_mode_from(true, Some("0")) == RtDirectMode::Off
+        && rt_direct_mode_from(true, Some("all")) == RtDirectMode::All
+        && rt_direct_mode_from(true, Some("on")) == RtDirectMode::All
+        && rt_direct_mode_from(true, Some("1")) == RtDirectMode::All;
+
+    let bits = [
+        ENHANCED_BIT,
+        LINEAR_MAIN_BIT,
+        PBR_BIT,
+        CONTACT_SHADOWS_BIT,
+        MODERN_WATER_BIT,
+        SSR_BIT,
+        SOFT_PARTICLES_BIT,
+        RT_DIRECT_BIT,
+        RT_GI_BIT,
+        RT_REFLECTIONS_BIT,
+    ];
+    let mut combined = 0u32;
+    let mut distinct = true;
+    for &b in &bits {
+        if !b.is_power_of_two() || (combined & b) != 0 {
+            distinct = false;
+        }
+        combined |= b;
+    }
+
+    vec![
+        (
+            "phase 6 rt direct mode parsing",
+            sim::probe::check(modes_ok, format!("modes_ok={modes_ok}")),
+        ),
+        (
+            "phase 6 enhanced feature bits power-of-two and unique",
+            sim::probe::check(distinct, format!("bits={bits:?}")),
         ),
     ]
 }
@@ -2660,7 +2850,12 @@ impl Material for OdysseyMaterial {
             // surface that is not a room's. Their code still made the
             // particles cost more: under Enhanced Lightmaps the crowd
             // brawl's 930 particles took 0.75 ms of GPU time against 0.15 ms.
-            if crate::fitted_lights::in_shaders() && !key.particles {
+            if (crate::fitted_lights::in_shaders()
+                || (crate::ray_structures::available()
+                    && jittered
+                    && rt_direct_mode() != RtDirectMode::Off))
+                && !key.particles
+            {
                 fragment.shader_defs.push("FITTED_LIGHTS".into());
             }
             if key.glowing {
@@ -2693,61 +2888,5 @@ impl Material for OdysseyMaterial {
             }
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn plain_facts() -> TextureFacts {
-        TextureFacts::default()
-    }
-
-    #[test]
-    fn is_opaque_water_matches_seas_and_rejects_props() {
-        let plain = plain_facts();
-        let mut txi_ocean = plain_facts();
-        txi_ocean.water_alpha = Some(1.0);
-        txi_ocean.envmap = Some("CM_unwbeach".to_owned());
-        txi_ocean.bumpmap = Some("LUN_Water01B".to_owned());
-        let mut txi_river = txi_ocean.clone();
-        txi_river.water_alpha = Some(0.75);
-
-        assert!(is_opaque_water(Some("LUN_water01"), Some(&txi_ocean)));
-        assert!(is_opaque_water(Some("LUN_sea01"), Some(&plain)));
-        assert!(is_opaque_water(Some("lun_sea02"), None));
-        assert!(is_opaque_water(Some("LMA_ocean2"), Some(&plain)));
-        assert!(is_opaque_water(Some("lma_sea04"), Some(&plain)));
-
-        assert!(!is_opaque_water(Some("LMA_seat01"), Some(&plain)));
-        assert!(!is_opaque_water(Some("C_seabeast01"), Some(&plain)));
-        assert!(!is_opaque_water(Some("LUN_waves"), Some(&plain)));
-        assert!(!is_opaque_water(Some("LDA_riverbed01"), Some(&plain)));
-        assert!(!is_opaque_water(Some("P_watersuit01"), Some(&plain)));
-        assert!(!is_opaque_water(Some("LDA_water03"), Some(&txi_river)));
-    }
-
-    #[test]
-    fn shore_water_and_legacy_wave_emitters_match_expected_textures() {
-        let mut alpha_tex = plain_facts();
-        alpha_tex.alpha = true;
-        let plain = plain_facts();
-
-        assert!(is_shore_water(Some("LUN_sand02"), Some(&alpha_tex)));
-        assert!(is_shore_water(Some("lun_sand02"), Some(&alpha_tex)));
-        assert!(!is_shore_water(Some("LUN_sand02"), Some(&plain)));
-        assert!(!is_shore_water(Some("LUN_sand01"), Some(&alpha_tex)));
-        assert!(!is_shore_water(Some("LUN_sand04"), Some(&alpha_tex)));
-        assert!(!is_shore_water(Some("LUN_sand05"), Some(&alpha_tex)));
-        assert!(!is_shore_water(Some("LUN_sea01"), Some(&alpha_tex)));
-
-        assert!(is_legacy_wave_emitter("LUN_Waves"));
-        assert!(is_legacy_wave_emitter("LMA_waves"));
-        assert!(is_legacy_wave_emitter("LMA_waves02"));
-        assert!(is_legacy_wave_emitter("LDA_waves01"));
-        assert!(!is_legacy_wave_emitter("LUN_droplets"));
-        assert!(!is_legacy_wave_emitter("fx_smoke"));
-        assert!(!is_legacy_wave_emitter("LUN_sea01"));
     }
 }

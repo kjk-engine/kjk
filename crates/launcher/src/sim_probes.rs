@@ -44,6 +44,7 @@ const GROUPS: &[Group] = &[
     ("transparency hints", kjk_game::material::hint_probes),
     ("pbr material", kjk_game::material::pbr_probes),
     ("phase5 visuals", kjk_game::material::phase5_probes),
+    ("phase6 rt", phase6_rt_probes),
     ("item_keys", kjk_game::pick_view::probes),
     ("action_bar", kjk_game::bar_view::probes::probes),
     ("power_wheel", kjk_game::wheel_view::probes::probes),
@@ -322,6 +323,14 @@ fn klm_lightmap_probes() -> sim::probe::Checks {
         .collect()
 }
 
+/// Phase 6 real-time RT tier probes (DDGI, ReSTIR DI, and env-var feature bits).
+fn phase6_rt_probes() -> sim::probe::Checks {
+    let mut checks = kjk_game::material::phase6_probes();
+    checks.extend(kjk_game::rt_gi::probes());
+    checks.extend(kjk_game::rt_direct::probes());
+    checks
+}
+
 /// Creatures' speeds and head arc (`session::speed_probes`), with K1's own
 /// table where this machine has the install.
 fn speeds() -> sim::probe::Checks {
@@ -339,10 +348,16 @@ fn speeds() -> sim::probe::Checks {
 pub fn probes(only: Option<&str>) -> ExitCode {
     let wanted: Option<Vec<&str>> = only.map(|only| only.split(',').map(str::trim).collect());
     let picked = |name: &str| wanted.as_ref().is_none_or(|wanted| wanted.contains(&name));
+    let groups_only = wanted.as_ref().is_some_and(|wanted| {
+        !wanted.is_empty() && wanted.iter().all(|name| GROUPS.iter().any(|(g, _)| g == name))
+    });
     let mut failed = 0;
     let mut facts = Vec::new();
     for (group, run) in GROUPS {
         let whole = picked(group);
+        if groups_only && !whole {
+            continue;
+        }
         let cases: Vec<_> = run()
             .into_iter()
             .filter(|(name, _)| whole || picked(name))
