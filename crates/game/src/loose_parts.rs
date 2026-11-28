@@ -868,6 +868,9 @@ pub(crate) struct Worn {
     pub(crate) floor: Option<f32>,
     /// Whether the body is a player's own character.
     pub(crate) player: bool,
+    /// The character the body draws, whose stair steps the solvers carry
+    /// it through (`Wearing::step`).
+    pub(crate) id: sim::SimId,
 }
 
 /// One body's solvers between frames, in play or in a viewer, and the
@@ -906,7 +909,9 @@ impl Wearing {
 
     /// One step of `seconds` of game time. With `None`, the points go back
     /// to their target pose instead. `model` is the model's place in the
-    /// world and `floor` the floor's height. `nodes` are the body's node
+    /// world, `floor` the floor's height, and `risen` how far the body
+    /// stepped up or down stairs since the last step (metres,
+    /// `loose::Cloth::rise`). `nodes` are the body's node
     /// entities, and `local` reads one's animated transform.
     ///
     /// The clips still key the bones the solvers move. Nearly all of those
@@ -915,7 +920,7 @@ impl Wearing {
     pub(crate) fn step(
         &mut self,
         seconds: Option<f32>,
-        (model, floor): (Frame, Option<f32>),
+        (model, floor, risen): (Frame, Option<f32>, f32),
         nodes: &[Entity],
         local: impl Fn(Entity) -> Option<Frame>,
     ) {
@@ -927,7 +932,7 @@ impl Wearing {
         );
         self.clip.clone_from(&self.locals);
         at_rest(&self.bones, &mut self.locals);
-        self.solve(seconds, model, floor);
+        self.solve(seconds, (model, floor, risen));
         self.turns.clear();
         let bones = &self.bones;
         self.turns
@@ -940,7 +945,7 @@ impl Wearing {
     }
 
     /// Steps both solvers on `self.locals`.
-    fn solve(&mut self, seconds: Option<f32>, model: Frame, floor: Option<f32>) {
+    fn solve(&mut self, seconds: Option<f32>, (model, floor, risen): (Frame, Option<f32>, f32)) {
         self.substeps = 0;
         self.reset = false;
         self.solved.clear();
@@ -948,6 +953,7 @@ impl Wearing {
             if seconds.is_none() {
                 solver.reset();
             }
+            solver.rise(risen);
             let step = solver.step(seconds.unwrap_or(0.0), model, &self.locals, floor);
             self.substeps = step.substeps;
             self.reset = step.reset;
@@ -962,6 +968,7 @@ impl Wearing {
             if seconds.is_none() {
                 cloth.reset();
             }
+            cloth.rise(risen);
             let step = cloth.step(seconds.unwrap_or(0.0), model, &self.locals, floor);
             self.substeps = self.substeps.max(step.substeps);
             self.reset |= step.reset;
@@ -973,12 +980,12 @@ impl Wearing {
     pub(crate) fn step_locals(
         &mut self,
         seconds: Option<f32>,
-        (model, floor): (Frame, Option<f32>),
+        ground: (Frame, Option<f32>, f32),
         locals: &mut Vec<Frame>,
     ) {
         std::mem::swap(&mut self.locals, locals);
         at_rest(&self.bones, &mut self.locals);
-        self.solve(seconds, model, floor);
+        self.solve(seconds, ground);
         std::mem::swap(&mut self.locals, locals);
     }
 
@@ -1097,18 +1104,27 @@ impl State {
     /// A step to the game time of `worn` in frame `frame`. The points go
     /// back to their target pose after a frame the body was not solved in,
     /// and on a cut.
-    fn step(&mut self, worn: &Worn, (frame, cut): (u64, bool), transforms: &Query<&mut Transform>) {
+    fn step(
+        &mut self,
+        worn: &Worn,
+        (frame, cut): (u64, bool),
+        (transforms, history): (&Query<&mut Transform>, &[Arc<sim::Snapshot>]),
+    ) {
         let Ok(placed) = transforms.get(worn.root) else {
             return;
         };
-        let seconds = self
-            .last
+        let was = (self.last)
             .filter(|&(last, _)| last + 1 == frame && !cut)
-            .map(|(_, ms)| ((worn.ms - ms) / 1000.0) as f32);
+            .map(|(_, ms)| ms);
+        let seconds = was.map(|ms| ((worn.ms - ms) / 1000.0) as f32);
+        let risen = was.map_or(0.0, |ms| {
+            crate::first_person::stepped(history, worn.id, (ms, worn.ms))
+        });
         self.last = Some((frame, worn.ms));
         let model = Frame::new(placed.translation, placed.rotation);
+        let ground = (model, worn.floor, risen);
         self.wearing
-            .step(seconds, (model, worn.floor), &self.wearer.nodes, |node| {
+            .step(seconds, ground, &self.wearer.nodes, |node| {
                 let t = transforms.get(node).ok()?;
                 Some(Frame::new(t.translation, t.rotation))
             });
@@ -1117,7 +1133,7 @@ impl State {
             self.write_trace(traced, worn, (frame, seconds), model);
         }
         if let Some(file) = recorded() {
-            self.write_record(file, worn, (seconds, model));
+            self.write_record(file, worn, (seconds, model, risen));
         }
     }
 
@@ -1131,7 +1147,7 @@ impl State {
         &self,
         file: &Mutex<std::fs::File>,
         worn: &Worn,
-        (seconds, model): (Option<f32>, Frame),
+        (seconds, model, risen): (Option<f32>, Frame, f32),
     ) {
         use std::io::Write;
         let frame = |f: &Frame| {
@@ -1145,6 +1161,7 @@ impl State {
             "dt": seconds,
             "root": frame(&model),
             "floor": worn.floor,
+            "risen": risen,
             "v2": true,
             "locals": self.wearing.locals.iter().flat_map(frame).collect::<Vec<f32>>(),
         });
@@ -1199,6 +1216,9 @@ impl State {
 #[derive(Resource, Default)]
 pub(crate) struct Solving {
     worn: Vec<Worn>,
+    /// The snapshots the cast drew this frame from, for the stair steps
+    /// of each body (`first_person::stepped`).
+    history: Vec<Arc<sim::Snapshot>>,
     cut: bool,
     seen: Option<Seen>,
     states: HashMap<Entity, State>,
@@ -1207,11 +1227,18 @@ pub(crate) struct Solving {
 }
 
 impl Solving {
-    /// The bodies the cast posed this frame, whether a cutscene cut to
-    /// another staged line, and the camera. `solve` steps them later in the
-    /// frame.
-    pub(crate) fn posed(&mut self, worn: Vec<Worn>, cut: bool, seen: Option<Seen>) {
+    /// The bodies the cast posed this frame, the snapshots it drew them
+    /// from, whether a cutscene cut to another staged line, and the camera.
+    /// `solve` steps them later in the frame.
+    pub(crate) fn posed(
+        &mut self,
+        (worn, history): (Vec<Worn>, &[Arc<sim::Snapshot>]),
+        cut: bool,
+        seen: Option<Seen>,
+    ) {
         self.worn = worn;
+        self.history.clear();
+        self.history.extend_from_slice(history);
         self.cut = cut;
         self.seen = seen;
     }
@@ -1324,7 +1351,7 @@ fn solve(
             }
         })
         .collect();
-    let world = &transforms;
+    let world = (&transforms, &*solving.history);
     match ComputeTaskPool::try_get().filter(|_| jobs.len() >= crate::cast::PARALLEL_FROM) {
         Some(pool) => {
             let size = jobs.len().div_ceil(pool.thread_num() * 4).max(1);

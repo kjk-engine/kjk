@@ -292,9 +292,10 @@ pub fn replay(discovery: &vfs::Discovery, options: &Options) -> Result<String, S
         }
         let dt = value["dt"].as_f64().map(|dt| dt as f32);
         let floor = value["floor"].as_f64().map(|f| f as f32);
+        let risen = value["risen"].as_f64().unwrap_or(0.0) as f32;
         let animated = world_of(&parents, &locals, placed);
         let started = Instant::now();
-        wearing.step_locals(dt, (placed, floor), &mut locals);
+        wearing.step_locals(dt, (placed, floor, risen), &mut locals);
         solving += started.elapsed().as_secs_f64();
         steps += 1;
         let world = world_of(&parents, &locals, placed);

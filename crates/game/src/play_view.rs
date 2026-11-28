@@ -2062,7 +2062,7 @@ fn draw(
     // its target.
     let line = staged_line(view);
     loose.posed(
-        std::mem::take(&mut view.cast.worn),
+        (std::mem::take(&mut view.cast.worn), &view.history),
         line != view.staged,
         camera.map(|_| crate::loose_parts::Seen { eye, sees }),
     );

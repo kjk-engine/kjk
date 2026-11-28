@@ -4223,6 +4223,7 @@ impl Cast {
                         .and_then(|(_, floor)| floor.as_ref())
                         .map(|floor| floor.z),
                     player: players.contains(&id),
+                    id,
                 });
             }
             if !still {

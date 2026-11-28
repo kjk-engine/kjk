@@ -517,6 +517,17 @@ impl Solver {
         self.before = None;
     }
 
+    /// The body stepped up or down a stair by `metres` (along the world's
+    /// Z) since the last step. The next step carries the points through
+    /// that rise with the body, instead of feeling it as movement. The game
+    /// lifts a body onto a stair within one frame, so a cape that felt the
+    /// lift shook at every stair.
+    pub fn rise(&mut self, metres: f32) {
+        if let Some(before) = &mut self.before {
+            before.anchor.translation.z += metres;
+        }
+    }
+
     pub fn rate(&self) -> f32 {
         self.settings.rate
     }

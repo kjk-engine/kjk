@@ -103,7 +103,7 @@ fn solve(
         let wearing = &mut simulated.wearing;
         wearing.step(
             elapsed,
-            (model_frame, Some(placed.translation.z)),
+            (model_frame, Some(placed.translation.z), 0.0),
             &model.nodes,
             |node| {
                 let t = transforms.get(node).ok()?;
