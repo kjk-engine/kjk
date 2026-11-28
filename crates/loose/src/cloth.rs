@@ -288,6 +288,12 @@ pub struct Pattern {
     /// Each particle's share of its weight on the legs that hangs from
     /// the anchor (`Sheet::hangs`), or 1 for a skirt with its own bones.
     hangs: Vec<f32>,
+    /// The fastest a crossing's pull moves a particle (metres a second).
+    /// A legs skirt's skinned places blend a leg and a place hanging from
+    /// the anchor, and lie far from the flying cloth, so a free pull
+    /// snapped a crossing's five particles toward them within one frame,
+    /// and the robe jumped.
+    untangle_speed: f32,
     /// How far each pinned particle keeps from the thighs.
     pinned_thighs: Vec<Thighs>,
     edges: Vec<Pair>,
@@ -327,6 +333,10 @@ impl Bone {
         }
     }
 }
+
+/// `Pattern::untangle_speed` for a skirt that is part of the legs mesh
+/// (metres a second).
+const LEGS_SKIRT_UNTANGLE_SPEED: f32 = 1.0;
 
 /// The shares of the legs' weight that may hang from the anchor
 /// (`Sheet::hangs`) are rounded to this many steps, so that few bones
@@ -655,6 +665,10 @@ impl Pattern {
             places,
             skins,
             weights,
+            untangle_speed: match hangs.iter().any(|&hang| hang < 1.0) {
+                true => LEGS_SKIRT_UNTANGLE_SPEED,
+                false => f32::INFINITY,
+            },
             paths: along,
             hangs,
             pinned_thighs,
@@ -1325,6 +1339,7 @@ impl Cloth {
         }
         let untangle = self.fabric.untangle * scale;
         let contacts = &self.pattern.collision.contacts;
+        let most = self.pattern.untangle_speed * h;
         for (group, turn) in self.crossings.iter().zip(&mut self.crossing_turns) {
             let goals = fitted(group, &self.positions, &self.targets_now, turn);
             for (&k, goal) in group.iter().zip(goals) {
@@ -1340,7 +1355,7 @@ impl Cloth {
                     (&contacts[k], &self.pattern.sides[k]),
                     (&self.capsules_now, &self.turns),
                 );
-                self.positions[k] -= (at - goal) * (w / (w + untangle));
+                self.positions[k] -= ((at - goal) * (w / (w + untangle))).clamp_length_max(most);
             }
         }
         for (index, &w) in weights.iter().enumerate() {
