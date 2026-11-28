@@ -113,9 +113,6 @@ pub struct Fabric {
     /// The drag of still air on the cloth's face (per metre), as
     /// `Point::aero`.
     pub aero: f32,
-    /// How far a free particle may go from its skinned place, for each
-    /// metre of its path along the mesh from the pinned band.
-    pub reach: f32,
     /// How far a particle keeps from a capsule's surface and from the floor
     /// (metres).
     pub thickness: f32,
@@ -145,14 +142,13 @@ impl Default for Fabric {
             bend: 3e-7,
             damping: 0.5,
             edge_damping: 30.0,
-            inertia: 0.6,
-            aero: 0.5,
-            reach: 1.2,
+            inertia: 1.0,
+            aero: 2.0,
             thickness: 0.02,
             fold: 0.012,
             self_friction: 0.3,
             untangle: 3e-5,
-            along: crate::solver::AERO_ALONG,
+            along: 1.0,
         }
     }
 }
@@ -177,7 +173,6 @@ impl Fabric {
                     "edge_damping" => &mut fabric.edge_damping,
                     "inertia" => &mut fabric.inertia,
                     "aero" => &mut fabric.aero,
-                    "reach" => &mut fabric.reach,
                     "thickness" => &mut fabric.thickness,
                     "fold" => &mut fabric.fold,
                     "self_friction" => &mut fabric.self_friction,
@@ -1448,8 +1443,11 @@ impl Cloth {
     }
 
     /// The most a particle moves in one substep, then the hard limits:
-    /// each edge's most stretch, the tethers and the maximum distance from
-    /// the skinned place.
+    /// each edge's most stretch and the tethers. A particle of a legs skirt
+    /// also keeps within `path * hang / (1 - hang)` of its skinned place,
+    /// with its path from the pinned band and its share `hang` that hangs
+    /// from the anchor (`Pattern::hangs`). One that hangs wholly is free,
+    /// and one that does not hang stays on its leg.
     fn limit(&mut self) {
         let weights = &self.pattern.weights;
         for (index, &w) in weights.iter().enumerate() {
@@ -1485,13 +1483,11 @@ impl Cloth {
             }
             let target = self.targets_now[index];
             let off = self.positions[index] - target;
-            let path = self.pattern.paths[index];
             let hang = self.pattern.hangs[index];
-            let mut reach = path * self.fabric.reach;
             if hang < 1.0 {
-                reach = reach.min(path * hang / (1.0 - hang));
+                let reach = self.pattern.paths[index] * hang / (1.0 - hang);
+                self.positions[index] = target + off.clamp_length_max(reach);
             }
-            self.positions[index] = target + off.clamp_length_max(reach);
         }
     }
 
