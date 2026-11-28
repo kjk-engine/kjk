@@ -244,9 +244,11 @@ struct Vertex {
     skin: [(u32, f32); 4],
     /// Carried by the skirt's bones.
     skirt: bool,
-    /// Carried by the trunk, or too little by the skirt and more by the
-    /// trunk than by the legs. A vertex that the legs carry is free, so
-    /// that a thigh does not drag the skirt with it.
+    /// Carried by the trunk by half or more, or too little by the skirt,
+    /// and not at all by the legs. A vertex that the legs carry even a
+    /// little is free. A raised thigh then pushes it out of the way, and
+    /// does not drag the skirt with it. Pinned to the trunk, the front of
+    /// the hip stayed inside a thigh raised for a flip.
     pinned: bool,
 }
 
@@ -311,8 +313,8 @@ impl Pattern {
                     place,
                     skin: held,
                     skirt: on_garment > 0.0,
-                    pinned: on_trunk >= PINNED_WEIGHT
-                        || (on_garment < SKIRT_WEIGHT && on_trunk >= on_leg),
+                    pinned: on_leg == 0.0
+                        && (on_trunk >= PINNED_WEIGHT || on_garment < SKIRT_WEIGHT),
                 });
             }
         }
