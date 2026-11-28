@@ -911,8 +911,9 @@ pub struct Cloth {
     /// them.
     drawn_ways: Vec<Ways>,
     drawn_offsets: Vec<Vec3>,
-    /// How far a drawn vertex's move out of the thighs may change in this
-    /// frame (`WAIST_SPEED`). It has no bound on the frame after a reset.
+    /// How far a drawn vertex's move out of the thighs may change, from the
+    /// last stepped frame's time (`WAIST_SPEED`). It has no bound after a
+    /// reset.
     waist_slide: f32,
     /// Scratch for the drawn normals: the skinned surface's and the
     /// cloth's.
@@ -1839,7 +1840,6 @@ fn out_of_thighs(at: Vec3, thighs: &Thighs, posed: &[Capsule], ways: &mut Ways) 
             continue;
         };
         let Some((capsule, on_axis)) = inside(at, contact) else {
-            *way = None;
             continue;
         };
         let out = (at - on_axis).try_normalize();
