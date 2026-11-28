@@ -806,7 +806,6 @@ pub struct Cloth {
     capsules_now: Vec<Capsule>,
     capsules_was: Vec<Capsule>,
     h_was: f32,
-    floor_was: Option<(Vec3, f32)>,
     uncollided: Vec<Vec3>,
     /// How each capsule has turned from its rest pose in the anchor's
     /// space during this substep, for the thighs' sides. `None` for a
@@ -849,7 +848,6 @@ impl Cloth {
             capsules_now: Vec::new(),
             capsules_was: Vec::new(),
             h_was: 1.0 / settings.rate,
-            floor_was: None,
             uncollided: vec![Vec3::ZERO; count],
             turns: Vec::with_capacity(pattern.axes.len()),
             touched: vec![None; count],
@@ -992,7 +990,6 @@ impl Cloth {
         self.previous.clone_from(&self.targets);
         self.capsules_now.clear();
         self.capsules_now.extend_from_slice(capsules);
-        self.floor_was = None;
         self.h_was = 1.0 / self.settings.rate;
         self.remember(anchor, capsules);
     }
@@ -1024,13 +1021,13 @@ impl Cloth {
         });
         let delta = anchor_to.inverse().then(anchor_from);
         let felt = limited(delta, &self.settings);
-        let weights = &self.pattern.weights;
         let inertia = self.fabric.inertia;
-        for (index, &w) in weights.iter().enumerate() {
-            if w == 0.0 || inertia == 0.0 {
-                continue;
-            }
-            for p in [&mut self.positions[index], &mut self.previous[index]] {
+        // A pinned particle is carried too, though its skinned place then
+        // replaces it. Its move in the substep is then measured as a free
+        // particle's is, so the edge damping and the friction against the
+        // cloth do not read the body's own movement as sliding.
+        if inertia > 0.0 {
+            for p in self.positions.iter_mut().chain(&mut self.previous) {
                 *p += (felt.point(*p) - *p) * inertia;
             }
         }
@@ -1090,7 +1087,7 @@ impl Cloth {
         self.limit();
         self.separate();
         self.collide(floor);
-        self.respond_contacts(floor);
+        self.respond_contacts(delta, felt);
         self.h_was = h;
     }
 
@@ -1368,19 +1365,42 @@ impl Cloth {
     }
 
     /// Each particle that a contact pushed this substep keeps none of the
-    /// push as speed (`respond`).
-    fn respond_contacts(&mut self, floor: Option<(Vec3, f32)>) {
+    /// push as speed (`respond`). The anchor's movement in the substep is
+    /// `delta`, and `felt` is the share of it that the particles feel.
+    ///
+    /// A particle's move in a substep is measured against the world, for
+    /// the share of the anchor's movement it feels (`Fabric::inertia`). The
+    /// surface's move is measured the same way: a capsule's move in the
+    /// anchor's space, less the anchor's movement that the particles feel,
+    /// and the floor still in the world. Measured in the anchor's space
+    /// instead, a capsule that the body carries upward kept the cloth on it
+    /// from leaving it, and the robe could not lift as the body slowed at
+    /// the top of a jump.
+    fn respond_contacts(&mut self, delta: Frame, felt: Frame) {
         let weights = &self.pattern.weights;
-        let floor_moved = match (floor, self.floor_was) {
-            (Some((up, now)), Some((_, was))) => up * (now - was),
-            _ => Vec3::ZERO,
-        };
-        self.floor_was = floor;
-        let capsules = (self.capsules_was.as_slice(), self.capsules_now.as_slice());
+        let inertia = self.fabric.inertia;
+        let carried = |p: Vec3| p + (felt.point(p) - p) * inertia;
         for index in 0..weights.len() {
             if let Some(touched) = self.touched[index] {
                 let depth = self.positions[index].distance(self.uncollided[index]);
-                let surface = touched.surface_moved(capsules, floor_moved);
+                let surface = match touched.capsule {
+                    Some(capsule) => {
+                        match (
+                            self.capsules_was.get(capsule),
+                            self.capsules_now.get(capsule),
+                        ) {
+                            (Some(was), Some(now)) => {
+                                let at = |c: &Capsule| c.ends[0].lerp(c.ends[1], touched.along);
+                                at(now) - carried(at(was))
+                            }
+                            _ => Vec3::ZERO,
+                        }
+                    }
+                    None => {
+                        let at = self.uncollided[index];
+                        delta.point(at) - carried(at)
+                    }
+                };
                 self.previous[index] = respond(
                     (self.previous[index], self.positions[index]),
                     (touched.normal, depth, surface),
