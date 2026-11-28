@@ -28,11 +28,11 @@ use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, uniform_buffer};
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferDescriptor,
-    BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites, FilterMode, FragmentState,
-    Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
-    RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
-    TextureFormat, TextureSampleType,
+    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer,
+    BufferDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
+    FilterMode, FragmentState, Operations, PipelineCache, RenderPassColorAttachment,
+    RenderPassDescriptor, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor,
+    ShaderStages, TextureFormat, TextureSampleType, TextureViewId,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::storage::ShaderBuffer;
@@ -472,13 +472,22 @@ fn prepare(
 }
 
 fn decode_pass(
-    view: ViewQuery<(&ExtractedCamera, &ViewTarget, &DecodePipelineId), With<DecodeBeforeBloom>>,
+    view: ViewQuery<
+        (
+            &ExtractedView,
+            &ExtractedCamera,
+            &ViewTarget,
+            &DecodePipelineId,
+        ),
+        With<DecodeBeforeBloom>,
+    >,
     pipeline: Res<Pipeline>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
+    mut bind_groups: Local<HashMap<RetainedViewEntity, Vec<(TextureViewId, BindGroup)>>>,
     mut ctx: RenderContext,
 ) {
-    let (camera, target, id) = view.into_inner();
+    let (extracted, camera, target, id) = view.into_inner();
     if !camera.hdr {
         return;
     }
@@ -486,11 +495,30 @@ fn decode_pass(
         return;
     };
     let post = target.post_process_write();
-    let bindings = device.create_bind_group(
-        "decode_linear",
-        &cache.get_bind_group_layout(&pipeline.decode_layout),
-        &BindGroupEntries::sequential((post.source, &pipeline.sampler)),
-    );
+    let view_bgs = bind_groups
+        .entry(extracted.retained_view_entity)
+        .or_insert_with(|| Vec::with_capacity(4));
+    let source_id = post.source.id();
+    let bindings = if let Some(pos) = view_bgs.iter().position(|(k, _)| *k == source_id) {
+        let last = view_bgs.len() - 1;
+        if pos != last {
+            view_bgs.swap(pos, last);
+        }
+        &view_bgs[last].1
+    } else {
+        if view_bgs.len() >= 4 {
+            view_bgs.remove(0);
+        }
+        view_bgs.push((
+            source_id,
+            device.create_bind_group(
+                "decode_linear",
+                &cache.get_bind_group_layout(&pipeline.decode_layout),
+                &BindGroupEntries::sequential((post.source, &pipeline.sampler)),
+            ),
+        ));
+        &view_bgs[view_bgs.len() - 1].1
+    };
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let time_span = diagnostics.time_span(ctx.command_encoder(), "decode_linear");
@@ -511,10 +539,15 @@ fn decode_pass(
                 multiview_mask: None,
             });
         pass.set_pipeline(render);
-        pass.set_bind_group(0, &bindings, &[]);
+        pass.set_bind_group(0, bindings, &[]);
         pass.draw(0..3, 0..1);
     }
     time_span.end(ctx.command_encoder());
+}
+
+struct ViewRollOffCache {
+    uniform_buf: Buffer,
+    bind_groups: Vec<(TextureViewId, BindGroup)>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -525,7 +558,7 @@ fn pass(
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
-    mut uniform_buffers: Local<HashMap<RetainedViewEntity, Buffer>>,
+    mut view_cache: Local<HashMap<RetainedViewEntity, ViewRollOffCache>>,
     mut ctx: RenderContext,
 ) {
     let (extracted, camera, target, id) = view.into_inner();
@@ -544,26 +577,43 @@ fn pass(
     for (idx, word) in params.into_iter().enumerate() {
         param_bytes[idx * 4..(idx + 1) * 4].copy_from_slice(&word.to_le_bytes());
     }
-    let uniform = uniform_buffers
+    let entry = view_cache
         .entry(extracted.retained_view_entity)
-        .or_insert_with(|| {
-            device.create_buffer(&BufferDescriptor {
+        .or_insert_with(|| ViewRollOffCache {
+            uniform_buf: device.create_buffer(&BufferDescriptor {
                 label: Some("roll_off_mode"),
                 size: 16,
                 usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
-            })
+            }),
+            bind_groups: Vec::with_capacity(4),
         });
-    queue.write_buffer(uniform, 0, &param_bytes);
-    let bindings = device.create_bind_group(
-        "roll_off",
-        &cache.get_bind_group_layout(&pipeline.layout),
-        &BindGroupEntries::sequential((
-            post.source,
-            &pipeline.sampler,
-            uniform.as_entire_binding(),
-        )),
-    );
+    queue.write_buffer(&entry.uniform_buf, 0, &param_bytes);
+    let source_id = post.source.id();
+    let bindings = if let Some(pos) = entry.bind_groups.iter().position(|(k, _)| *k == source_id) {
+        let last = entry.bind_groups.len() - 1;
+        if pos != last {
+            entry.bind_groups.swap(pos, last);
+        }
+        &entry.bind_groups[last].1
+    } else {
+        if entry.bind_groups.len() >= 4 {
+            entry.bind_groups.remove(0);
+        }
+        entry.bind_groups.push((
+            source_id,
+            device.create_bind_group(
+                "roll_off",
+                &cache.get_bind_group_layout(&pipeline.layout),
+                &BindGroupEntries::sequential((
+                    post.source,
+                    &pipeline.sampler,
+                    entry.uniform_buf.as_entire_binding(),
+                )),
+            ),
+        ));
+        &entry.bind_groups[entry.bind_groups.len() - 1].1
+    };
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let time_span = diagnostics.time_span(ctx.command_encoder(), "roll_off");
@@ -584,7 +634,7 @@ fn pass(
                 multiview_mask: None,
             });
         pass.set_pipeline(render);
-        pass.set_bind_group(0, &bindings, &[]);
+        pass.set_bind_group(0, bindings, &[]);
         pass.draw(0..3, 0..1);
     }
     time_span.end(ctx.command_encoder());

@@ -26,9 +26,9 @@ use bevy::render::render_resource::binding_types::{
     uniform_buffer,
 };
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferDescriptor,
-    BufferInitDescriptor, BufferUsages, CachedComputePipelineId, ComputePassDescriptor,
-    ComputePipelineDescriptor, PipelineCache, ShaderStages, TextureSampleType,
+    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer,
+    BufferDescriptor, BufferId, BufferUsages, CachedComputePipelineId, ComputePassDescriptor,
+    ComputePipelineDescriptor, PipelineCache, ShaderStages, TextureSampleType, TextureViewId,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::storage::GpuShaderBuffer;
@@ -67,18 +67,23 @@ fn debug_mode() -> u32 {
 #[derive(Component, ExtractComponent, Clone, Copy)]
 struct RtDirectEnabled;
 
+type RtDirectBindKey = (usize, [TextureViewId; 3], [BufferId; 2]);
+
 /// GPU buffers and compute pipelines for ReSTIR DI.
 #[derive(Resource)]
 pub struct RtDirectResources {
     output: Buffer,
     res_temp: Buffer,
     res_history: [Buffer; 2],
+    params_buf: Buffer,
     parity: usize,
     last_gen: u32,
+    last_dims: UVec2,
     was_active: bool,
     layout: BindGroupLayoutDescriptor,
     initial_pipeline: CachedComputePipelineId,
     spatial_pipeline: CachedComputePipelineId,
+    bind_groups: Vec<(RtDirectBindKey, BindGroup)>,
 }
 
 impl RtDirectResources {
@@ -282,16 +287,25 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, cache: Res<PipelineCa
         entry_point: Some("spatial_resolve".into()),
         ..default()
     });
+    let params_buf = device.create_buffer(&BufferDescriptor {
+        label: Some("rt_direct_params"),
+        size: PARAMS_BYTES as u64,
+        usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
     commands.insert_resource(RtDirectResources {
         output,
         res_temp,
         res_history,
+        params_buf,
         parity: 0,
         last_gen: 0,
+        last_dims: UVec2::ZERO,
         was_active: false,
         layout,
         initial_pipeline,
         spatial_pipeline,
+        bind_groups: Vec::with_capacity(4),
     });
 }
 
@@ -304,6 +318,7 @@ fn write_words(bytes: &mut [u8], at: &mut usize, words: [u32; 4]) {
 
 fn pack_params(
     state: &RtDirectState,
+    active_dims: UVec2,
     bounds: Vec4,
     tex_dims: UVec2,
     frame: u32,
@@ -312,7 +327,11 @@ fn pack_params(
     let mut out = [0u8; PARAMS_BYTES];
     let mut at = 0usize;
     let flags = 1u32 | (u32::from(state.force_baked) << 1) | (u32::from(state.debug) << 2);
-    write_words(&mut out, &mut at, [RT_DI_W, RT_DI_H, flags, frame]);
+    write_words(
+        &mut out,
+        &mut at,
+        [active_dims.x, active_dims.y, flags, frame],
+    );
     write_words(&mut out, &mut at, bounds.to_array().map(f32::to_bits));
     write_words(
         &mut out,
@@ -392,6 +411,7 @@ fn pass(
         Some(structures),
         Some(fitted_buf),
         Some(view_binding),
+        Some(view_buf),
         Some(depth),
         Some(normal),
         Some(motion),
@@ -401,6 +421,7 @@ fn pass(
         structures.as_deref(),
         shader_buffers.get(crate::fitted_lights::grid_handle().id()),
         view_uniforms.uniforms.binding(),
+        view_uniforms.uniforms.buffer(),
         &prepass.depth,
         &prepass.normal,
         &prepass.motion_vectors,
@@ -410,55 +431,90 @@ fn pass(
     };
 
     let depth_size = depth.texture.texture.size();
-    let vp_bounds = match Viewport::from_viewport_and_override(camera.viewport.as_ref(), resolution)
-    {
-        Some(vp) => Vec4::new(
-            vp.physical_position.x as f32,
-            vp.physical_position.y as f32,
-            vp.physical_size.x as f32,
-            vp.physical_size.y as f32,
-        ),
-        None => Vec4::new(0.0, 0.0, depth_size.width as f32, depth_size.height as f32),
-    };
+    let (vp_bounds, vp_w, vp_h) =
+        match Viewport::from_viewport_and_override(camera.viewport.as_ref(), resolution) {
+            Some(vp) => (
+                Vec4::new(
+                    vp.physical_position.x as f32,
+                    vp.physical_position.y as f32,
+                    vp.physical_size.x as f32,
+                    vp.physical_size.y as f32,
+                ),
+                vp.physical_size.x,
+                vp.physical_size.y,
+            ),
+            None => (
+                Vec4::new(0.0, 0.0, depth_size.width as f32, depth_size.height as f32),
+                depth_size.width,
+                depth_size.height,
+            ),
+        };
+    let active_dims = UVec2::new(
+        vp_w.div_ceil(2).clamp(1, RT_DI_W),
+        vp_h.div_ceil(2).clamp(1, RT_DI_H),
+    );
 
-    let reset = !res.was_active || res.last_gen != state.generation;
+    let reset = !res.was_active || res.last_gen != state.generation || res.last_dims != active_dims;
     res.last_gen = state.generation;
+    res.last_dims = active_dims;
     res.was_active = true;
 
     let prev_idx = res.parity & 1;
     let next_idx = prev_idx ^ 1;
     let params_bytes = pack_params(
         &state,
+        active_dims,
         vp_bounds,
         UVec2::new(depth_size.width, depth_size.height),
         frame.0,
         reset,
     );
-    let params_buf = device.create_buffer_with_data(&BufferInitDescriptor {
-        label: Some("rt_direct_params"),
-        contents: &params_bytes,
-        usage: BufferUsages::UNIFORM,
-    });
-    let bind_group = device.create_bind_group(
-        "rt_direct",
-        &cache.get_bind_group_layout(&res.layout),
-        &BindGroupEntries::sequential((
-            view_binding,
-            params_buf.as_entire_binding(),
-            &depth.texture.default_view,
-            &normal.texture.default_view,
-            &motion.texture.default_view,
-            structures.tlas().as_binding(),
-            fitted_buf.buffer.as_entire_binding(),
-            res.res_history[prev_idx].as_entire_binding(),
-            res.res_temp.as_entire_binding(),
-            res.res_history[next_idx].as_entire_binding(),
-            res.output.as_entire_binding(),
-        )),
+    queue.write_buffer(&res.params_buf, 0, &params_bytes);
+    let res = &mut *res;
+    let key = (
+        prev_idx,
+        [
+            depth.texture.default_view.id(),
+            normal.texture.default_view.id(),
+            motion.texture.default_view.id(),
+        ],
+        [view_buf.id(), fitted_buf.buffer.id()],
     );
+    let bind_group = if let Some(pos) = res.bind_groups.iter().position(|(k, _)| *k == key) {
+        let last = res.bind_groups.len() - 1;
+        if pos != last {
+            res.bind_groups.swap(pos, last);
+        }
+        &res.bind_groups[last].1
+    } else {
+        if res.bind_groups.len() >= 4 {
+            res.bind_groups.remove(0);
+        }
+        res.bind_groups.push((
+            key,
+            device.create_bind_group(
+                "rt_direct",
+                &cache.get_bind_group_layout(&res.layout),
+                &BindGroupEntries::sequential((
+                    view_binding,
+                    res.params_buf.as_entire_binding(),
+                    &depth.texture.default_view,
+                    &normal.texture.default_view,
+                    &motion.texture.default_view,
+                    structures.tlas().as_binding(),
+                    fitted_buf.buffer.as_entire_binding(),
+                    res.res_history[prev_idx].as_entire_binding(),
+                    res.res_temp.as_entire_binding(),
+                    res.res_history[next_idx].as_entire_binding(),
+                    res.output.as_entire_binding(),
+                )),
+            ),
+        ));
+        &res.bind_groups[res.bind_groups.len() - 1].1
+    };
 
-    let wg_x = RT_DI_W.div_ceil(8);
-    let wg_y = RT_DI_H.div_ceil(8);
+    let wg_x = active_dims.x.div_ceil(8);
+    let wg_y = active_dims.y.div_ceil(8);
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let time_span = diagnostics.time_span(ctx.command_encoder(), "rt_direct");
@@ -470,7 +526,7 @@ fn pass(
                 timestamp_writes: None,
             });
         p1.set_pipeline(init_pipe);
-        p1.set_bind_group(0, &bind_group, &[view_offset.offset]);
+        p1.set_bind_group(0, bind_group, &[view_offset.offset]);
         p1.dispatch_workgroups(wg_x, wg_y, 1);
     }
     {
@@ -481,7 +537,7 @@ fn pass(
                 timestamp_writes: None,
             });
         p2.set_pipeline(spat_pipe);
-        p2.set_bind_group(0, &bind_group, &[view_offset.offset]);
+        p2.set_bind_group(0, bind_group, &[view_offset.offset]);
         p2.dispatch_workgroups(wg_x, wg_y, 1);
     }
     time_span.end(ctx.command_encoder());

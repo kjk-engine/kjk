@@ -63,6 +63,24 @@ struct RtDirectParams {
 @group(0) @binding(9) var<storage, read_write> res_next: array<RtReservoir>;
 @group(0) @binding(10) var<storage, read_write> out_grid: RtDirectGrid;
 
+fn sanitize_hdr(c: vec3<f32>) -> vec3<f32> {
+    let valid = (c >= vec3<f32>(0.0)) & (c < vec3<f32>(1e20));
+    return select(vec3<f32>(0.0), clamp(c, vec3<f32>(0.0), vec3<f32>(60000.0)), valid);
+}
+
+fn sanitize_signed(c: vec3<f32>) -> vec3<f32> {
+    let valid = (c > vec3<f32>(-1e20)) & (c < vec3<f32>(1e20));
+    return select(vec3<f32>(0.0), clamp(c, vec3<f32>(-60000.0), vec3<f32>(60000.0)), valid);
+}
+
+fn sanitize_scalar(x: f32, hi: f32) -> f32 {
+    return select(0.0, clamp(x, 0.0, hi), x >= 0.0 && x < 1e20);
+}
+
+fn active_dims() -> vec2<u32> {
+    return max(min(di_params.header.dims_flags.xy, vec2<u32>(RT_DI_W, RT_DI_H)), vec2<u32>(1u));
+}
+
 fn luma3(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.299, 0.587, 0.114));
 }
@@ -112,7 +130,7 @@ fn oct_decode(packed: u32) -> vec3<f32> {
         v.x = vx;
         v.y = vy;
     }
-    return normalize(v);
+    return select(vec3<f32>(0.0, 1.0, 0.0), normalize(v), dot(v, v) > 1e-8);
 }
 
 fn fitted_word(at: u32, len_words: u32) -> u32 {
@@ -176,12 +194,14 @@ fn trace_vis_jittered(
     if max_dist <= 0.12 {
         return 1.0;
     }
-    let side = normalize(select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(dir.x) > 0.9));
-    let across = normalize(cross(dir, side));
+    let side = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(dir.x) > 0.9);
+    let cross_raw = cross(dir, side);
+    let across = select(vec3<f32>(0.0, 0.0, 1.0), normalize(cross_raw), dot(cross_raw, cross_raw) > 1e-8);
     let up = cross(across, dir);
     let ang = 6.2831853 * u2;
-    let offset = (across * cos(ang) + up * sin(ang)) * (sqrt(u1) * spread_tan);
-    let ray_dir = normalize(dir + offset);
+    let offset = (across * cos(ang) + up * sin(ang)) * (sqrt(max(u1, 0.0)) * spread_tan);
+    let ray_raw = dir + offset;
+    let ray_dir = select(dir, normalize(ray_raw), dot(ray_raw, ray_raw) > 1e-8);
     let reach = max(max_dist - 0.12, 0.05);
     var q: ray_query;
     rayQueryInitialize(
@@ -201,10 +221,10 @@ fn trace_vis_jittered(
     return select(1.0, 0.0, hit.kind != RAY_QUERY_INTERSECTION_NONE);
 }
 
-fn vp_tap_of(texel_xy: vec2<u32>) -> vec2<i32> {
+fn vp_tap_of(texel_xy: vec2<u32>, dims: vec2<u32>) -> vec2<i32> {
     let vp_origin = di_params.header.vp_bounds.xy;
     let vp_size = max(di_params.header.vp_bounds.zw, vec2<f32>(1.0));
-    let uv = (vec2<f32>(texel_xy) + vec2<f32>(0.5)) / vec2<f32>(f32(RT_DI_W), f32(RT_DI_H));
+    let uv = (vec2<f32>(texel_xy) + vec2<f32>(0.5)) / vec2<f32>(dims);
     let px = vec2<i32>(floor(vp_origin + uv * vp_size));
     let tex_max = max(vec2<i32>(di_params.tex_dims.xy), vec2<i32>(1)) - vec2<i32>(1);
     let vp_min = clamp(vec2<i32>(vp_origin), vec2<i32>(0), tex_max);
@@ -237,11 +257,12 @@ fn update_reservoir(
 
 @compute @workgroup_size(8, 8, 1)
 fn initial_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if gid.x >= RT_DI_W || gid.y >= RT_DI_H {
+    let dims = active_dims();
+    if gid.x >= dims.x || gid.y >= dims.y {
         return;
     }
-    let idx = gid.y * RT_DI_W + gid.x;
-    let tap = vp_tap_of(gid.xy);
+    let idx = gid.y * dims.x + gid.x;
+    let tap = vp_tap_of(gid.xy, dims);
     let depth_val = textureLoad(depth_tex, tap, 0i);
     if depth_val <= 1e-6 {
         res_temp[min(idx, RT_DI_PIXELS - 1u)] = empty_reservoir();
@@ -253,7 +274,7 @@ fn initial_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let surf_n = normalize(raw_n);
-    let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) / vec2<f32>(f32(RT_DI_W), f32(RT_DI_H));
+    let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) / vec2<f32>(dims);
     let world_pos = world_from_screen(uv, depth_val);
     let lin_depth = view_distance(depth_val);
 
@@ -313,10 +334,10 @@ fn initial_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
         let prev_uv = uv - motion;
         if prev_uv.x >= 0.0 && prev_uv.x < 1.0 && prev_uv.y >= 0.0 && prev_uv.y < 1.0 {
             let pxy = vec2<u32>(
-                min(u32(prev_uv.x * f32(RT_DI_W)), RT_DI_W - 1u),
-                min(u32(prev_uv.y * f32(RT_DI_H)), RT_DI_H - 1u),
+                min(u32(prev_uv.x * f32(dims.x)), dims.x - 1u),
+                min(u32(prev_uv.y * f32(dims.y)), dims.y - 1u),
             );
-            let prev_idx = pxy.y * RT_DI_W + pxy.x;
+            let prev_idx = pxy.y * dims.x + pxy.x;
             let prev = res_prev[min(prev_idx, RT_DI_PIXELS - 1u)];
             if prev.light_data.x != NONE_LIGHT && prev.light_data.y > 0u {
                 let prev_depth = bitcast<f32>(prev.light_data.w);
@@ -342,20 +363,26 @@ fn initial_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     res_temp[min(idx, RT_DI_PIXELS - 1u)] = RtReservoir(
         vec4<u32>(chosen, m_count, oct_encode(surf_n), bitcast<u32>(lin_depth)),
-        vec4<f32>(w_sum, big_w, chosen_phat, vis),
+        vec4<f32>(
+            sanitize_scalar(w_sum, 60000.0),
+            sanitize_scalar(big_w, 8.0),
+            sanitize_scalar(chosen_phat, 60000.0),
+            sanitize_scalar(vis, 1.0),
+        ),
     );
 }
 
 @compute @workgroup_size(8, 8, 1)
 fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if gid.x >= RT_DI_W || gid.y >= RT_DI_H {
+    let dims = active_dims();
+    if gid.x >= dims.x || gid.y >= dims.y {
         return;
     }
     if gid.x == 0u && gid.y == 0u {
         out_grid.header = di_params.header;
     }
-    let idx = gid.y * RT_DI_W + gid.x;
-    let tap = vp_tap_of(gid.xy);
+    let idx = gid.y * dims.x + gid.x;
+    let tap = vp_tap_of(gid.xy, dims);
     let depth_val = textureLoad(depth_tex, tap, 0i);
     if depth_val <= 1e-6 {
         res_next[min(idx, RT_DI_PIXELS - 1u)] = empty_reservoir();
@@ -363,7 +390,7 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let center = res_temp[min(idx, RT_DI_PIXELS - 1u)];
-    let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) / vec2<f32>(f32(RT_DI_W), f32(RT_DI_H));
+    let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) / vec2<f32>(dims);
     let world_pos = world_from_screen(uv, depth_val);
     let lin_depth = view_distance(depth_val);
     let raw_n = textureLoad(normal_tex, tap, 0i).rgb * 2.0 - vec3<f32>(1.0);
@@ -383,8 +410,8 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
         let ang = pcg_next(&rng) * 6.2831853;
         let rad = 2.0 + pcg_next(&rng) * 6.0;
         let off = vec2<i32>(i32(round(cos(ang) * rad)), i32(round(sin(ang) * rad)));
-        let nxy = clamp(vec2<i32>(gid.xy) + off, vec2<i32>(0), vec2<i32>(i32(RT_DI_W) - 1, i32(RT_DI_H) - 1));
-        let n_idx = u32(nxy.y) * RT_DI_W + u32(nxy.x);
+        let nxy = clamp(vec2<i32>(gid.xy) + off, vec2<i32>(0), vec2<i32>(dims) - vec2<i32>(1));
+        let n_idx = u32(nxy.y) * dims.x + u32(nxy.x);
         let nb = res_temp[min(n_idx, RT_DI_PIXELS - 1u)];
         if nb.light_data.x == NONE_LIGHT || nb.light_data.y == 0u {
             continue;
@@ -429,7 +456,12 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     res_next[min(idx, RT_DI_PIXELS - 1u)] = RtReservoir(
         vec4<u32>(chosen, min(m_count, 16u), oct_encode(surf_n), bitcast<u32>(lin_depth)),
-        vec4<f32>(w_sum, big_w, chosen_phat, vis),
+        vec4<f32>(
+            sanitize_scalar(w_sum, 60000.0),
+            sanitize_scalar(big_w, 8.0),
+            sanitize_scalar(chosen_phat, 60000.0),
+            sanitize_scalar(vis, 1.0),
+        ),
     );
 
     // Evaluate Twin Suns with 1 jittered HW RT shadow ray each.
@@ -463,9 +495,9 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     let dom_dir = select(surf_n, normalize(dom_vec), dot(dom_vec, dom_vec) > 1e-6);
-    let dom_packed = dom_dir * min(dom_w, 16.0);
+    let dom_packed = sanitize_signed(dom_dir * min(dom_w, 16.0));
     out_grid.texels[min(idx, RT_DI_PIXELS - 1u)] = RtDirectTexel(
-        vec4<f32>(min(direct_rad, vec3<f32>(16.0)), lin_depth),
-        vec4<f32>(dom_packed, sun1_vis),
+        vec4<f32>(sanitize_hdr(min(direct_rad, vec3<f32>(16.0))), sanitize_scalar(lin_depth, 60000.0)),
+        vec4<f32>(dom_packed, sanitize_scalar(sun1_vis, 1.0)),
     );
 }

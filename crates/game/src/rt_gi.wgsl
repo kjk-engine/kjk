@@ -81,6 +81,15 @@ var<workgroup> w_rad: array<vec4<f32>, 32>;
 var<workgroup> w_dyn: array<vec4<f32>, 32>;
 var<workgroup> w_info: array<vec4<f32>, 32>;
 
+fn sanitize_hdr(c: vec3<f32>) -> vec3<f32> {
+    let valid = (c >= vec3<f32>(0.0)) & (c < vec3<f32>(1e20));
+    return select(vec3<f32>(0.0), clamp(c, vec3<f32>(0.0), vec3<f32>(60000.0)), valid);
+}
+
+fn sanitize_scalar(x: f32, hi: f32) -> f32 {
+    return select(0.0, clamp(x, 0.0, hi), x >= 0.0 && x < 1e20);
+}
+
 fn luma3(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.299, 0.587, 0.114));
 }
@@ -254,11 +263,11 @@ fn probe_slot_of_cell(cell: vec3<i32>) -> u32 {
 
 fn sample_prev_ddgi(pos: vec3<f32>, surf_n: vec3<f32>, use_dyn: bool) -> vec3<f32> {
     let origin = gi_params.header.origin_flags.xyz;
-    let spacing = gi_params.header.spacing_frame.xyz;
+    let spacing = max(gi_params.header.spacing_frame.xyz, vec3<f32>(0.1));
     let grid_f = pos / spacing;
     let base_cell = vec3<i32>(floor(grid_f));
     let frac = grid_f - vec3<f32>(base_cell);
-    let n = normalize(surf_n);
+    let n = select(vec3<f32>(0.0, 1.0, 0.0), normalize(surf_n), dot(surf_n, surf_n) > 1e-8);
     let nw = n * n;
     var acc = vec3<f32>(0.0);
     var w_sum = 0.0;
@@ -359,7 +368,8 @@ fn update(
     } else {
         hit_dist = hit.t;
         let hit_pos = probe_pos + ray_dir * hit.t;
-        let hit_n = normalize(-ray_dir + vec3<f32>(0.0, 0.2, 0.0));
+        let hit_n_raw = -ray_dir + vec3<f32>(0.0, 0.2, 0.0);
+        let hit_n = select(vec3<f32>(0.0, 1.0, 0.0), normalize(hit_n_raw), dot(hit_n_raw, hit_n_raw) > 1e-8);
         var direct = eval_fitted_at(hit_pos, hit_n);
         if gi_params.sun1_dir_on.w > 0.5 {
             let s1_face = max(dot(hit_n, gi_params.sun1_dir_on.xyz), 0.0);
@@ -377,8 +387,8 @@ fn update(
         let bounce_static = sample_prev_ddgi(hit_pos + hit_n * 0.12, hit_n, false);
         let bounce_dyn = sample_prev_ddgi(hit_pos + hit_n * 0.12, hit_n, true);
         let albedo_approx = 0.42;
-        hit_rad = min((direct + combat) * albedo_approx + bounce_static * 0.30, vec3<f32>(4.0));
-        dyn_rad = min(combat * 0.48 + bounce_dyn * 0.28, vec3<f32>(3.0));
+        hit_rad = sanitize_hdr(min((direct + combat) * albedo_approx + bounce_static * 0.30, vec3<f32>(4.0)));
+        dyn_rad = sanitize_hdr(min(combat * 0.48 + bounce_dyn * 0.28, vec3<f32>(3.0)));
     }
 
     w_dir[ray_idx] = vec4<f32>(ray_dir, hit_dist);
@@ -464,18 +474,23 @@ fn update(
             sum_sky = sum_sky + w_info[k].z * w_vis;
         }
         let inv_w = select(1.0, 1.0 / w_tot, w_tot > 1e-4);
-        let cur_r = sum_r * inv_w;
-        let cur_d = sum_d * inv_w;
+        let cur_r = sanitize_hdr(sum_r * inv_w);
+        let cur_d = sanitize_hdr(sum_d * inv_w);
         var vis_w = 0.0;
         for (var k = 0u; k < RAYS_PER_PROBE; k++) {
             let w = max(dot(w_dir[k].xyz, a_dir), 0.0);
             vis_w = vis_w + pow(w, 1.35) + 0.04;
         }
         let inv_vw = 1.0 / max(vis_w, 1e-4);
-        let cur_vis = vec4<f32>(sum_m1 * inv_vw, sum_m2 * inv_vw, sum_sky * inv_vw, back_ratio);
+        let cur_vis = vec4<f32>(
+            sanitize_scalar(sum_m1 * inv_vw, 60000.0),
+            sanitize_scalar(sum_m2 * inv_vw, 60000.0),
+            sanitize_scalar(sum_sky * inv_vw, 1.0),
+            sanitize_scalar(back_ratio, 1.0),
+        );
         if same_cell {
-            out_probe.irrad[axis] = vec4<f32>(mix(stored.irrad[axis].rgb, cur_r, alpha_static), cur_vis.x);
-            out_probe.dyn_irrad[axis] = vec4<f32>(mix(stored.dyn_irrad[axis].rgb, cur_d, alpha_dyn), 0.0);
+            out_probe.irrad[axis] = vec4<f32>(sanitize_hdr(mix(stored.irrad[axis].rgb, cur_r, alpha_static)), cur_vis.x);
+            out_probe.dyn_irrad[axis] = vec4<f32>(sanitize_hdr(mix(stored.dyn_irrad[axis].rgb, cur_d, alpha_dyn)), 0.0);
             out_probe.vis[axis] = mix(stored.vis[axis], cur_vis, vec4<f32>(alpha_static, alpha_static, alpha_static, 0.25));
         } else {
             out_probe.irrad[axis] = vec4<f32>(cur_r, cur_vis.x);

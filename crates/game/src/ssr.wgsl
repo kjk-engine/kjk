@@ -17,6 +17,115 @@ struct SsrParams {
     wave_time: vec4<f32>,
 }
 
+fn sanitize_hdr(c: vec3<f32>) -> vec3<f32> {
+    let valid = (c >= vec3<f32>(0.0)) & (c < vec3<f32>(1e20));
+    return select(vec3<f32>(0.0), clamp(c, vec3<f32>(0.0), vec3<f32>(60000.0)), valid);
+}
+
+fn view_distance(depth: f32) -> f32 {
+    let projection = view.clip_from_view;
+    if projection[3][3] < 0.5 {
+        return projection[3][2] / max(depth, 1e-9);
+    }
+    return (projection[3][2] - depth) / projection[2][2];
+}
+
+#ifdef SSR_HALF_COMPOSITE
+@group(0) @binding(0) var scene_tex: texture_2d<f32>;
+@group(0) @binding(1) var half_tex: texture_2d<f32>;
+@group(0) @binding(2) var depth_tex: texture_depth_2d;
+@group(0) @binding(3) var normal_tex: texture_2d<f32>;
+@group(0) @binding(4) var<uniform> view: View;
+@group(0) @binding(5) var<uniform> ssr: SsrParams;
+
+@fragment
+fn composite_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    let pixel_u = vec2<u32>(in.position.xy);
+    let tex_size_i = vec2<i32>(textureDimensions(scene_tex));
+    let pixel_i = clamp(vec2<i32>(pixel_u), vec2<i32>(0), tex_size_i - vec2<i32>(1));
+    let src = textureLoad(scene_tex, pixel_i, 0i);
+    if any(pixel_u < ssr.bounds.xy) || any(pixel_u >= ssr.bounds.zw) {
+        return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
+    }
+    if src.a < 2.5 {
+        if ssr.frame_debug.y != 0u {
+            return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        }
+        return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
+    }
+    let depth_size_i = vec2<i32>(textureDimensions(depth_tex));
+    let depth_i = clamp(vec2<i32>(pixel_u), vec2<i32>(0), depth_size_i - vec2<i32>(1));
+    let d = textureLoad(depth_tex, depth_i, 0i);
+    if d <= 1e-6 {
+        if ssr.frame_debug.y != 0u {
+            return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        }
+        return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
+    }
+    let pixel_dist = view_distance(d);
+    let norm_size_i = vec2<i32>(textureDimensions(normal_tex));
+    let norm_i = clamp(vec2<i32>(pixel_u), vec2<i32>(0), norm_size_i - vec2<i32>(1));
+    let raw_n = textureLoad(normal_tex, norm_i, 0i).rgb * 2.0 - vec3<f32>(1.0);
+    let has_n = dot(raw_n, raw_n) > 1e-6;
+    let center_n = select(vec3<f32>(0.0, 1.0, 0.0), normalize(raw_n), has_n);
+
+    let vp_origin = vec2<f32>(ssr.bounds.xy);
+    let bounds_min_i = vec2<i32>(ssr.bounds.xy);
+    let bounds_max_i = max(vec2<i32>(ssr.bounds.zw) - vec2<i32>(1), bounds_min_i);
+    let half_max = max(vec2<i32>(textureDimensions(half_tex)) - vec2<i32>(1), vec2<i32>(0));
+    let h_coord = max((in.position.xy - vp_origin - vec2<f32>(0.5)) * 0.5, vec2<f32>(0.0));
+    let h0 = vec2<i32>(floor(h_coord));
+    let f = fract(h_coord);
+
+    let inv_depth_sigma = 1.0 / max(pixel_dist * 0.12, 0.20);
+    var acc_refl = vec3<f32>(0.0);
+    var acc_atten = 0.0;
+    var w_sum = 0.0;
+    for (var dy = 0i; dy <= 1i; dy++) {
+        for (var dx = 0i; dx <= 1i; dx++) {
+            let hc = clamp(h0 + vec2<i32>(dx, dy), vec2<i32>(0), half_max);
+            let s = textureLoad(half_tex, hc, 0i);
+            if s.a < -0.5 {
+                continue;
+            }
+            let full_tap = clamp(bounds_min_i + hc * 2i, bounds_min_i, bounds_max_i);
+            let tap_d = textureLoad(depth_tex, clamp(full_tap, vec2<i32>(0), depth_size_i - vec2<i32>(1)), 0i);
+            if tap_d <= 1e-6 {
+                continue;
+            }
+            let tap_dist = view_distance(tap_d);
+            let dw = exp(-abs(pixel_dist - tap_dist) * inv_depth_sigma);
+
+            let tap_raw_n = textureLoad(normal_tex, clamp(full_tap, vec2<i32>(0), norm_size_i - vec2<i32>(1)), 0i).rgb * 2.0 - vec3<f32>(1.0);
+            var nw = 1.0;
+            if has_n && dot(tap_raw_n, tap_raw_n) > 1e-6 {
+                let tap_n = normalize(tap_raw_n);
+                let ndot = max(dot(center_n, tap_n), 0.0);
+                nw = pow(ndot, 8.0);
+            }
+            let bx = select(1.0 - f.x, f.x, dx == 1i);
+            let by = select(1.0 - f.y, f.y, dy == 1i);
+            let w = bx * by * dw * max(nw, 0.01);
+            acc_refl = acc_refl + s.rgb * w;
+            acc_atten = acc_atten + max(s.a, 0.0) * w;
+            w_sum = w_sum + w;
+        }
+    }
+
+    var refl = vec3<f32>(0.0);
+    var atten = 0.0;
+    if w_sum > 1e-4 {
+        let inv_w = 1.0 / w_sum;
+        refl = acc_refl * inv_w;
+        atten = clamp(acc_atten * inv_w, 0.0, 1.0);
+    }
+    if ssr.frame_debug.y != 0u {
+        return vec4<f32>(sanitize_hdr(refl), 1.0);
+    }
+    let out_col = src.rgb * (1.0 - atten) + refl;
+    return vec4<f32>(sanitize_hdr(out_col), 1.0);
+}
+#else
 @group(0) @binding(0) var scene_tex: texture_2d<f32>;
 @group(0) @binding(1) var depth_tex: texture_depth_2d;
 @group(0) @binding(2) var normal_tex: texture_2d<f32>;
@@ -85,7 +194,7 @@ fn rt_ddgi_sample(world_pos: vec3<f32>, surf_n: vec3<f32>) -> vec3<f32> {
     }
     let origin = ddgi.header.origin_flags.xyz;
     let spacing = max(ddgi.header.spacing_frame.xyz, vec3<f32>(0.1));
-    let n = normalize(surf_n);
+    let n = select(vec3<f32>(0.0, 1.0, 0.0), normalize(surf_n), dot(surf_n, surf_n) > 1e-8);
     let nw = n * n;
     let grid_f = (world_pos + n * 0.14) / spacing - vec3<f32>(0.5);
     let base_cell = vec3<i32>(floor(grid_f));
@@ -137,12 +246,17 @@ fn rt_reflection_fallback(
     src_rgb: vec3<f32>,
     is_water_ssr: bool,
     cam_dist: f32,
+    half_mode: bool,
 ) -> vec4<f32> {
+    let debug_isolated = ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u;
     if !is_water_ssr && roughness > 0.36 {
-        if ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u {
+        if half_mode {
+            return vec4<f32>(0.0, 0.0, 0.0, select(0.0, 1.0, debug_isolated));
+        }
+        if debug_isolated {
             return vec4<f32>(0.0, 0.0, 0.0, 1.0);
         }
-        return vec4<f32>(src_rgb, 1.0);
+        return vec4<f32>(sanitize_hdr(src_rgb), 1.0);
     }
     var q: ray_query;
     rayQueryInitialize(&q, scene_rays, RayDesc(RAY_FLAG_FORCE_OPAQUE, RAY_WALLS, 0.04, 36.0, origin, refl_dir));
@@ -156,15 +270,19 @@ fn rt_reflection_fallback(
             let hemi = 0.5 + 0.5 * clamp(refl_dir.y, 0.0, 1.0);
             hit_col = ddgi.header.sky_ambient.rgb * hemi;
         } else {
-            if ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u {
+            if half_mode {
+                return vec4<f32>(0.0, 0.0, 0.0, select(0.0, 1.0, debug_isolated));
+            }
+            if debug_isolated {
                 return vec4<f32>(0.0, 0.0, 0.0, 1.0);
             }
-            return vec4<f32>(src_rgb, 1.0);
+            return vec4<f32>(sanitize_hdr(src_rgb), 1.0);
         }
     } else {
         hit_t = hit.t;
         let hit_pos = origin + refl_dir * hit.t;
-        let hit_n = normalize(-refl_dir + vec3<f32>(0.0, 0.15, 0.0));
+        let hit_n_raw = -refl_dir + vec3<f32>(0.0, 0.15, 0.0);
+        let hit_n = select(vec3<f32>(0.0, 1.0, 0.0), normalize(hit_n_raw), dot(hit_n_raw, hit_n_raw) > 1e-8);
         var rad = rt_ddgi_sample(hit_pos, hit_n);
         let n_lights = min(lights.combat_count, MAX_LIGHTS);
         for (var i = 0u; i < n_lights; i++) {
@@ -188,18 +306,23 @@ fn rt_reflection_fallback(
     let rough_fade = 1.0 - smoothstep(0.06, 0.36, roughness);
     let ndotv = max(dot(surf_n, view_dir), 0.0);
     let f0 = select(mix(0.04, 0.72, refl_str), 0.07, is_water_ssr);
-    let fresnel = f0 + (1.0 - f0) * pow(1.0 - ndotv, select(5.0, 4.0, is_water_ssr));
+    let fresnel = f0 + (1.0 - f0) * pow(max(1.0 - ndotv, 0.0), select(5.0, 4.0, is_water_ssr));
     let weight = clamp(
         fresnel * refl_str * rough_fade * dist_fade * cam_fade * 0.65 * select(ssr.wave_time.y, 1.0, ssr.wave_time.y <= 0.0),
         0.0,
         0.85,
     );
-    if ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u {
-        return vec4<f32>(hit_col * weight, 1.0);
-    }
     let atten_base = select(0.35, 0.55, is_water_ssr);
-    let out_col = src_rgb * (1.0 - weight * atten_base) + hit_col * weight;
-    return vec4<f32>(out_col, 1.0);
+    let refl = sanitize_hdr(hit_col * weight);
+    if half_mode {
+        let atten = select(clamp(weight * atten_base, 0.0, 1.0), 1.0, debug_isolated);
+        return vec4<f32>(refl, atten);
+    }
+    if debug_isolated {
+        return vec4<f32>(refl, 1.0);
+    }
+    let out_col = src_rgb * (1.0 - weight * atten_base) + refl;
+    return vec4<f32>(sanitize_hdr(out_col), 1.0);
 }
 #endif
 
@@ -239,14 +362,6 @@ fn sample_ssr_water_slope(world_xz: vec2<f32>, t: f32, cam_dist: f32) -> vec2<f3
     return (c1 * 0.24 + c2 * 0.26) * 0.62;
 }
 
-fn view_distance(depth: f32) -> f32 {
-    let projection = view.clip_from_view;
-    if projection[3][3] < 0.5 {
-        return projection[3][2] / max(depth, 1e-9);
-    }
-    return (projection[3][2] - depth) / projection[2][2];
-}
-
 fn ign_noise(pixel_xy: vec2<f32>, phase: f32) -> f32 {
     let shifted = pixel_xy + vec2<f32>(phase * 5.588238, phase * 5.588238);
     return fract(52.9829189 * fract(dot(shifted, vec2<f32>(0.06711056, 0.00583715))));
@@ -259,26 +374,33 @@ fn world_from_screen(frame_uv: vec2<f32>, depth_val: f32) -> vec3<f32> {
     return world_h.xyz / (max(abs(world_h.w), 1e-6) * w_sign);
 }
 
-@fragment
-fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
-    let pixel_u = vec2<u32>(in.position.xy);
+fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mode: bool) -> vec4<f32> {
     let tex_size_i = vec2<i32>(textureDimensions(scene_tex));
     let pixel_i = clamp(vec2<i32>(pixel_u), vec2<i32>(0), tex_size_i - vec2<i32>(1));
     let src = textureLoad(scene_tex, pixel_i, 0i);
     if any(pixel_u < ssr.bounds.xy) || any(pixel_u >= ssr.bounds.zw) {
-        return vec4<f32>(src.rgb, 1.0);
+        if half_mode {
+            return vec4<f32>(0.0, 0.0, 0.0, -1.0);
+        }
+        return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
     }
     if src.a < 2.5 {
+        if half_mode {
+            return vec4<f32>(0.0, 0.0, 0.0, -1.0);
+        }
         if ssr.frame_debug.y != 0u {
             return vec4<f32>(0.0, 0.0, 0.0, 1.0);
         }
-        return vec4<f32>(src.rgb, 1.0);
+        return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
     }
     let depth_size_i = vec2<i32>(textureDimensions(depth_tex));
     let depth_i = clamp(vec2<i32>(pixel_u), vec2<i32>(0), depth_size_i - vec2<i32>(1));
     let depth_val = textureLoad(depth_tex, depth_i, 0i);
     if depth_val <= 1e-6 {
-        return vec4<f32>(src.rgb, 1.0);
+        if half_mode {
+            return vec4<f32>(0.0, 0.0, 0.0, -1.0);
+        }
+        return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
     }
     let packed = u32(max(round(src.a - 2.0), 0.0));
     let r_bin = min(packed >> 4u, 15u);
@@ -288,7 +410,6 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 
     let vp_origin = vec2<f32>(ssr.bounds.xy);
     let vp_size = max(vec2<f32>(ssr.bounds.zw - ssr.bounds.xy), vec2<f32>(1.0));
-    let pixel_f = in.position.xy;
     let frame_uv = (pixel_f - vp_origin) / vp_size;
     let world_pos = world_from_screen(frame_uv, depth_val);
 
@@ -296,7 +417,10 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let norm_i = clamp(vec2<i32>(pixel_u), vec2<i32>(0), norm_size_i - vec2<i32>(1));
     let raw_n = textureLoad(normal_tex, norm_i, 0i).rgb * 2.0 - vec3<f32>(1.0);
     if dot(raw_n, raw_n) <= 1e-6 {
-        return vec4<f32>(src.rgb, 1.0);
+        if half_mode {
+            return vec4<f32>(0.0, 0.0, 0.0, -1.0);
+        }
+        return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
     }
     var surf_n = normalize(raw_n);
     let is_water_ssr = (r_bin == 0u && s_bin == 15u && surf_n.y > 0.85);
@@ -305,18 +429,22 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let view_dir = view_vec / max(cam_dist, 1e-4);
     if is_water_ssr {
         if cam_dist > 145.0 {
+            if half_mode {
+                return vec4<f32>(0.0, 0.0, 0.0, -1.0);
+            }
             if ssr.frame_debug.y != 0u {
                 return vec4<f32>(0.0, 0.0, 0.0, 1.0);
             }
-            return vec4<f32>(src.rgb, 1.0);
+            return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
         }
         let dw = sample_ssr_water_slope(world_pos.xz, ssr.wave_time.x, cam_dist);
-        surf_n = normalize(vec3<f32>(surf_n.x - dw.x, surf_n.y, surf_n.z - dw.y));
+        let rip_n = vec3<f32>(surf_n.x - dw.x, surf_n.y, surf_n.z - dw.y);
+        surf_n = select(surf_n, normalize(rip_n), dot(rip_n, rip_n) > 1e-8);
     }
     var refl_dir = reflect(-view_dir, surf_n);
     if is_water_ssr {
         refl_dir.y = max(refl_dir.y, 0.012);
-        refl_dir = normalize(refl_dir);
+        refl_dir = select(vec3<f32>(0.0, 1.0, 0.0), normalize(refl_dir), dot(refl_dir, refl_dir) > 1e-8);
     }
 
     // Reject reflections pointing predominantly back into the camera off grazing walls cleanly,
@@ -326,7 +454,7 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         world_pos + vec3<f32>(0.0, 0.12 + cam_dist * 0.004, 0.0),
         is_water_ssr,
     );
-    let jitter = ign_noise(pixel_f, f32(ssr.frame_debug.x & 63u));
+    let jitter = ign_noise(ign_xy, f32(ssr.frame_debug.x & 63u));
     var cur_step = select(0.10, 0.24, is_water_ssr);
     var ray_t = cur_step * (0.35 + 0.65 * jitter);
     var prev_t = 0.0;
@@ -389,13 +517,17 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
                 src.rgb,
                 is_water_ssr,
                 cam_dist,
+                half_mode,
             );
         }
 #endif
+        if half_mode {
+            return vec4<f32>(0.0, 0.0, 0.0, select(0.0, 1.0, ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u));
+        }
         if ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u {
             return vec4<f32>(0.0, 0.0, 0.0, 1.0);
         }
-        return vec4<f32>(src.rgb, 1.0);
+        return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
     }
 
     // 3 binary refinement steps for sub-step contact accuracy.
@@ -437,15 +569,18 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let sample_texel = clamp(vp_origin + hit_uv * vp_size, vp_origin + 0.5, vp_origin + vp_size - 0.5);
     let hit_i = clamp(vec2<i32>(sample_texel), vec2<i32>(0), norm_size_i - vec2<i32>(1));
     if is_water_ssr && abs(textureLoad(scene_tex, hit_i, 0i).a - 17.0) < 0.6 {
+        if half_mode {
+            return vec4<f32>(0.0, 0.0, 0.0, select(0.0, 1.0, ssr.frame_debug.y != 0u));
+        }
         if ssr.frame_debug.y != 0u {
             return vec4<f32>(0.0, 0.0, 0.0, 1.0);
         }
-        return vec4<f32>(src.rgb, 1.0);
+        return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
     }
-    let hit_col = min(
+    let hit_col = sanitize_hdr(min(
         textureSampleLevel(scene_tex, linear_sampler, sample_texel / whole_size, 0.0).rgb,
         vec3<f32>(6.0),
-    );
+    ));
 
     // Reject hits whose surface faces away from our incoming reflection vector slightly.
     let hit_raw_n = textureLoad(normal_tex, hit_i, 0i).rgb * 2.0 - vec3<f32>(1.0);
@@ -462,15 +597,37 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let rough_fade = 1.0 - smoothstep(0.06, 0.58, roughness);
     let ndotv = max(dot(surf_n, view_dir), 0.0);
     let f0 = select(mix(0.04, 0.72, refl_str), 0.07, is_water_ssr);
-    let fresnel = f0 + (1.0 - f0) * pow(1.0 - ndotv, select(5.0, 4.0, is_water_ssr));
+    let fresnel = f0 + (1.0 - f0) * pow(max(1.0 - ndotv, 0.0), select(5.0, 4.0, is_water_ssr));
     let max_w = select(0.78, 0.82, is_water_ssr);
     let str_scale = clamp(select(ssr.wave_time.y, 1.0, ssr.wave_time.y <= 0.0), 0.0, 2.0);
     let weight = clamp(fresnel * refl_str * rough_fade * edge_u * edge_v * dist_fade * cam_fade * back_fade * str_scale, 0.0, max_w * max(str_scale, 1.0));
 
-    if ssr.frame_debug.y != 0u {
-        return vec4<f32>(hit_col * weight, 1.0);
-    }
+    let refl = sanitize_hdr(hit_col * weight);
     let atten_base = select(0.42, 0.65, is_water_ssr);
-    let out_col = src.rgb * (1.0 - weight * atten_base) + hit_col * weight;
-    return vec4<f32>(out_col, 1.0);
+    if half_mode {
+        return vec4<f32>(refl, clamp(weight * atten_base, 0.0, 1.0));
+    }
+    if ssr.frame_debug.y != 0u {
+        return vec4<f32>(refl, 1.0);
+    }
+    let out_col = src.rgb * (1.0 - weight * atten_base) + refl;
+    return vec4<f32>(sanitize_hdr(out_col), 1.0);
 }
+
+#ifdef SSR_HALF_TRACE
+@fragment
+fn trace_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    let half_u = vec2<u32>(in.position.xy);
+    let max_px = max(ssr.bounds.zw, ssr.bounds.xy + vec2<u32>(1u)) - vec2<u32>(1u);
+    let full_px = clamp(ssr.bounds.xy + half_u * 2u, ssr.bounds.xy, max_px);
+    let pixel_f = vec2<f32>(full_px) + vec2<f32>(0.5);
+    return trace_ssr(full_px, pixel_f, in.position.xy, true);
+}
+#else
+@fragment
+fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    let pixel_u = vec2<u32>(in.position.xy);
+    return trace_ssr(pixel_u, in.position.xy, in.position.xy, false);
+}
+#endif
+#endif
