@@ -11,7 +11,9 @@
 //! it at rest. A vertex nearer a pinned part of the outer side than to the
 //! sheet is drawn by its skin, as that part is. Its nearest triangle of the
 //! sheet can be several centimetres away, and the vertex then swings with
-//! that triangle's turn.
+//! that triangle's turn. Every robe vertex drawn by its skin, and every
+//! pinned particle, is kept out of the thighs, so that a raised thigh does
+//! not sink into the robe's waist.
 //!
 //! - [`Sheet`] is one skinned mesh of a body, as the cloth reads it.
 //! - [`Pattern`] is made once per body model from its sheets, and every
@@ -213,7 +215,13 @@ struct Follower {
 enum Drawing {
     Particle(u32),
     Follower(Follower),
+    /// Drawn by its skin, out of the thighs it meets (`out_of_thighs`).
+    Skinned(Thighs),
 }
+
+/// The thighs that a vertex drawn by its skin meets, as `out_of_thighs`
+/// keeps it out of them.
+type Thighs = [Option<Contact>; 2];
 
 /// One vertex that the cloth draws, with its skin for its normal.
 #[derive(Debug, Clone, Copy)]
@@ -252,6 +260,8 @@ pub struct Pattern {
     /// Each free particle's path along the mesh from the pinned band
     /// (metres).
     paths: Vec<f32>,
+    /// The thighs that each pinned particle meets.
+    pinned_thighs: Vec<Thighs>,
     edges: Vec<Pair>,
     bends: Vec<Pair>,
     tethers: Vec<Pair>,
@@ -468,6 +478,27 @@ impl Pattern {
                     .collect()
             })
             .collect();
+        let thigh = |capsule: usize| body.parts[capsule].leg && !body.lower_leg(capsule);
+        let thighs_at = |at: Vec3| {
+            let resting = Resting {
+                thickness: fabric.thickness,
+                at,
+                parent_at: None,
+                pinned: false,
+            };
+            let met = contacts(&[resting], body, &posed);
+            let mut thighs: Thighs = [None; 2];
+            let found = met.contacts[0]
+                .iter()
+                .filter(|contact| thigh(contact.capsule));
+            for (slot, contact) in thighs.iter_mut().zip(found) {
+                *slot = Some(*contact);
+            }
+            thighs
+        };
+        let pinned_thighs = (rest_at.iter().zip(&weights))
+            .map(|(&at, &w)| if w == 0.0 { thighs_at(at) } else { [None; 2] })
+            .collect();
         let mut drawn = Vec::new();
         let mut drawn_of: Vec<(usize, Vec<u32>)> = vec![(0, Vec::new()); sheets.len()];
         let mut in_robe = vec![false; vertices.len()];
@@ -492,6 +523,8 @@ impl Pattern {
                 })
             {
                 Drawing::Follower(follower)
+            } else if in_robe[index] {
+                Drawing::Skinned(thighs_at(vertex.rest))
             } else {
                 continue;
             };
@@ -515,6 +548,7 @@ impl Pattern {
             skins,
             weights,
             paths: along,
+            pinned_thighs,
             edges,
             bends,
             tethers,
@@ -1059,7 +1093,11 @@ impl Cloth {
             let start = self.positions[index];
             if w == 0.0 {
                 self.previous[index] = start;
-                self.positions[index] = self.targets_now[index];
+                self.positions[index] = out_of_thighs(
+                    self.targets_now[index],
+                    &self.pattern.pinned_thighs[index],
+                    &self.capsules_now,
+                );
                 continue;
             }
             let mut velocity = (start - self.previous[index]) / self.h_was * keep + gravity * h;
@@ -1442,6 +1480,13 @@ impl Cloth {
                     let (_, was) = place(&self.targets);
                     (at, was, now)
                 }
+                Drawing::Skinned(thighs) => {
+                    let at = skinned(&self.bone_matrices, &drawn.skin, |m| {
+                        m.transform_point3(drawn.place)
+                    });
+                    let at = out_of_thighs(at, &thighs, &self.capsules);
+                    (at, Vec3::Z, Vec3::Z)
+                }
             };
             let turn = match (was.try_normalize(), now.try_normalize()) {
                 (Some(was), Some(now)) => Quat::from_rotation_arc(was, now),
@@ -1642,6 +1687,20 @@ fn between(at: Vec3, target: Vec3, contacts: &[Contact], posed: &[Capsule]) -> O
         (off - apart * off.dot(apart)).try_normalize()
     };
     across(at).or_else(|| across(target))
+}
+
+/// A place on the robe that its skin sets, `at`, moved straight out of the
+/// thighs `thighs` it lies in. Each keeps the depth it has inside a thigh
+/// at rest. A raised thigh reaches up into the robe's waist, which the
+/// skin carries with the pelvis, and the waist then sinks into the thigh.
+fn out_of_thighs(at: Vec3, thighs: &Thighs, posed: &[Capsule]) -> Vec3 {
+    thighs
+        .iter()
+        .flatten()
+        .fold(at, |at, contact| match posed.get(contact.capsule) {
+            Some(capsule) => pushed_out(at, at, capsule, contact.radius),
+            None => at,
+        })
 }
 
 /// `at` moved out of `capsule` to `radius` from its axis on the side `way`,
