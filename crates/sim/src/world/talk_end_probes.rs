@@ -118,6 +118,11 @@ fn library() -> crate::script::Library {
     let dialogues: BTreeMap<String, fmt_odyssey::dlg::Dlg> = [
         ("probe_talk", talking(2, "")),
         ("probe_one_liner", talking(0, "")),
+        ("probe_delayed_one_liner", {
+            let mut dlg = talking(0, "");
+            dlg.entries[0].delay = Some(30);
+            dlg
+        }),
         ("probe_cutscene_one_liner", {
             let mut dlg = talking(0, "");
             dlg.animated_cut = true;
@@ -246,6 +251,8 @@ enum Ending {
     Leave,
     /// A one-liner, ended as it is spoken.
     OneLiner,
+    /// A one-liner whose spoken entry has a delay (TSL's `controls`).
+    DelayedOneLiner,
     /// No entry to start from: it ends as it starts.
     NothingToSay,
 }
@@ -314,6 +321,7 @@ fn ends(ending: Ending) -> Result<Vec<String>, String> {
         .ok_or("no player")?;
     let dialog = match ending {
         Ending::OneLiner => "probe_one_liner",
+        Ending::DelayedOneLiner => "probe_delayed_one_liner",
         Ending::NothingToSay => "probe_nothing_to_say",
         Ending::Reply | Ending::Leave => "probe_talk",
     };
@@ -337,7 +345,7 @@ fn ends(ending: Ending) -> Result<Vec<String>, String> {
     let pick = match ending {
         Ending::Reply => Some(Pick::Reply(1)),
         Ending::Leave => Some(Pick::Leave),
-        Ending::OneLiner | Ending::NothingToSay => None,
+        Ending::OneLiner | Ending::DelayedOneLiner | Ending::NothingToSay => None,
     };
     // The pick sent once the replies are up (the line played), held (one
     // answer, however many steps carry it) until it is taken; a leave at
@@ -908,6 +916,14 @@ pub fn probes() -> Checks {
         (
             "one_liner_end_heard_by_its_owner",
             ended(Ending::OneLiner, &["owner".to_string()], "a one-liner"),
+        ),
+        (
+            "delayed_one_liner_end_heard_by_its_owner",
+            ended(
+                Ending::DelayedOneLiner,
+                &["owner".to_string()],
+                "a one-liner with a delay",
+            ),
         ),
         (
             "cut_short_end_heard_by_none",
