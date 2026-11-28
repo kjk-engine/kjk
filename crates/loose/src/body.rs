@@ -342,21 +342,6 @@ impl Touched {
             along: 0.0,
         }
     }
-
-    /// How far the surface that pushed the point moved in the substep. A
-    /// capsule's place is taken at the point's share of its axis, posed at
-    /// the start and the end of the substep (`was` and `now`). The floor
-    /// moved by `floor`.
-    pub(crate) fn surface_moved(&self, (was, now): (&[Capsule], &[Capsule]), floor: Vec3) -> Vec3 {
-        let Some(index) = self.capsule else {
-            return floor;
-        };
-        let (Some(was), Some(now)) = (was.get(index), now.get(index)) else {
-            return Vec3::ZERO;
-        };
-        let at = |c: &Capsule| c.ends[0].lerp(c.ends[1], self.along);
-        at(now) - at(was)
-    }
 }
 
 pub(crate) fn axis_share(p: Vec3, capsule: &Capsule) -> f32 {
