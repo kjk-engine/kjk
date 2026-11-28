@@ -1310,6 +1310,12 @@ impl Cloth {
             .map(move |(p, w)| (anchor.point(*p), *w > 0.0))
     }
 
+    /// Each particle's skinned place in the world after the last step.
+    pub fn skinned_places(&self) -> impl Iterator<Item = Vec3> + '_ {
+        let anchor = self.anchor_world;
+        self.targets.iter().map(move |p| anchor.point(*p))
+    }
+
     /// The sheet's triangles, in particles.
     pub fn triangles(&self) -> &[[u32; 3]] {
         &self.pattern.triangles

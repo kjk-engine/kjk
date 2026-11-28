@@ -344,8 +344,17 @@ pub fn replay(discovery: &vfs::Discovery, options: &Options) -> Result<String, S
                 }
                 (None, None) => Vec::new(),
             };
+            let (free, skinned): (Vec<bool>, Vec<[f32; 3]>) = match &wearing.cloth {
+                Some(cloth) => (
+                    cloth.particles().map(|(_, free)| free).collect(),
+                    cloth.skinned_places().map(|p| p.to_array()).collect(),
+                ),
+                None => Default::default(),
+            };
             let line = serde_json::json!({
                 "ms": ms,
+                "free": free,
+                "skinned": skinned,
                 "back": back.to_array(),
                 "up": up.to_array(),
                 "boots": boots.iter().map(|p| p.to_array()).collect::<Vec<_>>(),
