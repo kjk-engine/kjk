@@ -1056,13 +1056,17 @@ impl Cloth {
         let delta = anchor_to.inverse().then(anchor_from);
         let felt = limited(delta, &self.settings);
         let inertia = self.fabric.inertia;
-        // A pinned particle is carried too, though its skinned place then
-        // replaces it. Its move in the substep is then measured as a free
+        // A pinned particle is carried too, although its skinned place
+        // replaces it below. Its move in the substep is measured as a free
         // particle's is, so the edge damping and the friction against the
         // cloth do not read the body's own movement as sliding.
         if inertia > 0.0 {
-            for p in self.positions.iter_mut().chain(&mut self.previous) {
-                *p += (felt.point(*p) - *p) * inertia;
+            for (index, &w) in self.pattern.weights.iter().enumerate() {
+                let carried = |p: Vec3| p + (felt.point(p) - p) * inertia;
+                self.positions[index] = carried(self.positions[index]);
+                if w > 0.0 {
+                    self.previous[index] = carried(self.previous[index]);
+                }
             }
         }
         for (index, target) in self.targets_now.iter_mut().enumerate() {
@@ -1404,16 +1408,14 @@ impl Cloth {
 
     /// Each particle that a contact pushed this substep keeps none of the
     /// push as speed (`respond`). The anchor's movement in the substep is
-    /// `delta`, and `felt` is the share of it that the particles feel.
+    /// `delta`, and `felt` is that movement limited by
+    /// `Settings::anchor_travel` and `Settings::anchor_turn`.
     ///
     /// A particle's move in a substep is measured against the world, for
     /// the share of the anchor's movement it feels (`Fabric::inertia`). The
     /// surface's move is measured the same way: a capsule's move in the
     /// anchor's space, less the anchor's movement that the particles feel,
-    /// and the floor still in the world. Measured in the anchor's space
-    /// instead, a capsule that the body carries upward kept the cloth on it
-    /// from leaving it, and the robe could not lift as the body slowed at
-    /// the top of a jump.
+    /// and the floor still in the world.
     fn respond_contacts(&mut self, delta: Frame, felt: Frame) {
         let weights = &self.pattern.weights;
         let inertia = self.fabric.inertia;
