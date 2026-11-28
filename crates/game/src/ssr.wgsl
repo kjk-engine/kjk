@@ -26,16 +26,19 @@ struct SsrParams {
 @group(0) @binding(6) var water_spectrum_tex: texture_2d<f32>;
 @group(0) @binding(7) var water_spectrum_sampler: sampler;
 
+const SSR_C1_CS: vec2<f32> = vec2<f32>(0.9703779, 0.2415921);
+const SSR_C2_CS: vec2<f32> = vec2<f32>(-0.2927307, 0.9561950);
+
 fn sample_ssr_water_cascade(
     world_xz: vec2<f32>,
     tile_m: f32,
-    angle: f32,
+    cs: vec2<f32>,
     drift: vec2<f32>,
     t: f32,
     lod: f32,
 ) -> vec2<f32> {
-    let ca = cos(angle);
-    let sa = sin(angle);
+    let ca = cs.x;
+    let sa = cs.y;
     let rot_pos = vec2<f32>(
         world_xz.x * ca - world_xz.y * sa,
         world_xz.x * sa + world_xz.y * ca,
@@ -50,35 +53,13 @@ fn sample_ssr_water_cascade(
 }
 
 fn sample_ssr_water_slope(world_xz: vec2<f32>, t: f32, cam_dist: f32) -> vec2<f32> {
-    let w1 = textureSampleLevel(
-        water_spectrum_tex,
-        water_spectrum_sampler,
-        world_xz / 88.0 + vec2<f32>(0.004, 0.002) * t,
-        3.0,
-    ).b;
-    let w2 = textureSampleLevel(
-        water_spectrum_tex,
-        water_spectrum_sampler,
-        world_xz / 173.0 + vec2<f32>(-0.002, 0.003) * t,
-        3.5,
-    ).b;
-    let wind_raw = clamp(0.5 * (w1 + w2), 0.0, 1.0);
-    let wind_patch = mix(0.38, 1.38, smoothstep(0.18, 0.82, wind_raw));
-
     let lod1 = clamp(log2(max(cam_dist / 38.0, 1.0)), 0.0, 5.5);
-    let c1 = sample_ssr_water_cascade(world_xz, 32.0, 0.244, vec2<f32>(0.022, 0.011), t, lod1);
+    let c1 = sample_ssr_water_cascade(world_xz, 32.0, SSR_C1_CS, vec2<f32>(0.022, 0.011), t, lod1);
 
     let lod2 = clamp(log2(max(cam_dist / 16.0, 1.0)), 0.0, 6.0);
-    let c2 = sample_ssr_water_cascade(world_xz, 12.7, 1.868, vec2<f32>(0.032, -0.015), t, lod2);
+    let c2 = sample_ssr_water_cascade(world_xz, 12.7, SSR_C2_CS, vec2<f32>(0.032, -0.015), t, lod2);
 
-    let lod3 = clamp(log2(max(cam_dist / 5.5, 1.0)), 0.0, 6.5);
-    let c3 = sample_ssr_water_cascade(world_xz, 4.1, 3.857, vec2<f32>(-0.044, 0.019), t, lod3);
-
-    let fine_fade = smoothstep(140.0, 18.0, cam_dist);
-    let slope = c1 * (0.24 * mix(0.65, 1.15, wind_raw))
-        + c2 * (0.26 * wind_patch)
-        + c3 * (0.19 * wind_patch * fine_fade);
-    return slope * 0.62;
+    return (c1 * 0.24 + c2 * 0.26) * 0.62;
 }
 
 fn view_distance(depth: f32) -> f32 {
@@ -175,17 +156,18 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     var found = false;
     var hit_uv = vec2<f32>(0.0);
     var hit_t = 0.0;
-    let max_steps = select(20u, 32u, is_water_ssr);
+    let max_steps = select(18u, 22u, is_water_ssr);
     let max_dist = select(18.0, 140.0, is_water_ssr);
-    let step_mult = select(1.18, 1.16, is_water_ssr);
+    let step_mult = select(1.20, 1.24, is_water_ssr);
     let min_depth_val = select(1e-6, 1e-4, is_water_ssr);
+    let clip_origin = view.clip_from_world * vec4<f32>(origin, 1.0);
+    let clip_dir = view.clip_from_world * vec4<f32>(refl_dir, 0.0);
 
     for (var i = 0u; i < max_steps; i++) {
         if ray_t > max_dist {
             break;
         }
-        let march_pos = origin + refl_dir * ray_t;
-        let clip_pos = view.clip_from_world * vec4<f32>(march_pos, 1.0);
+        let clip_pos = clip_origin + clip_dir * ray_t;
         if clip_pos.w <= 1e-4 {
             break;
         }
@@ -196,7 +178,7 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         let uv = vec2<f32>(ndc_xy.x * 0.5 + 0.5, 0.5 - ndc_xy.y * 0.5);
         let tap = clamp(vec2<i32>(vp_origin + uv * vp_size), vec2<i32>(ssr.bounds.xy), vec2<i32>(ssr.bounds.zw) - vec2<i32>(1));
         let tap_depth = textureLoad(depth_tex, tap, 0i);
-        if tap_depth > min_depth_val && !(is_water_ssr && (ray_t < 0.8 || abs(textureLoad(scene_tex, tap, 0i).a - 17.0) < 0.6)) {
+        if tap_depth > min_depth_val && (!is_water_ssr || ray_t >= 0.8) {
             let ray_dist = view_distance(clip_pos.z / clip_pos.w);
             let occ_dist = view_distance(tap_depth);
             let delta = ray_dist - occ_dist;
@@ -205,7 +187,7 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
                 clamp(0.32 + cur_step * 1.15, 0.32, 4.0),
                 is_water_ssr,
             );
-            if delta > 0.015 && delta < thickness {
+            if delta > 0.015 && delta < thickness && !(is_water_ssr && abs(textureLoad(scene_tex, tap, 0i).a - 17.0) < 0.6) {
                 found = true;
                 hit_uv = uv;
                 hit_t = ray_t;
@@ -224,14 +206,13 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         return vec4<f32>(src.rgb, 1.0);
     }
 
-    // 4 binary refinement steps for sub-step contact accuracy.
+    // 3 binary refinement steps for sub-step contact accuracy.
     var lo_t = prev_t;
     var hi_t = hit_t;
     let binary_thick = select(1.35, 4.0, is_water_ssr);
-    for (var j = 0u; j < 4u; j++) {
+    for (var j = 0u; j < 3u; j++) {
         let mid_t = 0.5 * (lo_t + hi_t);
-        let mid_pos = origin + refl_dir * mid_t;
-        let clip_pos = view.clip_from_world * vec4<f32>(mid_pos, 1.0);
+        let clip_pos = clip_origin + clip_dir * mid_t;
         if clip_pos.w <= 1e-4 {
             break;
         }
@@ -242,10 +223,16 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         let uv = vec2<f32>(ndc_xy.x * 0.5 + 0.5, 0.5 - ndc_xy.y * 0.5);
         let tap = clamp(vec2<i32>(vp_origin + uv * vp_size), vec2<i32>(ssr.bounds.xy), vec2<i32>(ssr.bounds.zw) - vec2<i32>(1));
         let tap_depth = textureLoad(depth_tex, tap, 0i);
-        let ray_dist = view_distance(clip_pos.z / clip_pos.w);
-        let occ_dist = view_distance(tap_depth);
-        let delta = ray_dist - occ_dist;
-        if tap_depth > min_depth_val && !(is_water_ssr && abs(textureLoad(scene_tex, tap, 0i).a - 17.0) < 0.6) && delta > 0.01 && delta < binary_thick {
+        var hit_mid = false;
+        if tap_depth > min_depth_val {
+            let ray_dist = view_distance(clip_pos.z / clip_pos.w);
+            let occ_dist = view_distance(tap_depth);
+            let delta = ray_dist - occ_dist;
+            if delta > 0.01 && delta < binary_thick && !(is_water_ssr && abs(textureLoad(scene_tex, tap, 0i).a - 17.0) < 0.6) {
+                hit_mid = true;
+            }
+        }
+        if hit_mid {
             hi_t = mid_t;
             hit_uv = uv;
         } else {

@@ -310,11 +310,18 @@ pub struct LightList {
     /// Its colour: its keyed colour × its multiplier, added to the stored
     /// (gamma-encoded) values the shader works on.
     pub flash_colour: Vec4,
+    /// Dominant non-combat outdoor lamp: xyz world position, w = 1.0 if valid.
+    pub sun_pos_valid: Vec4,
+    /// Dominant outdoor lamp linear color (`decode_22(rgb) * mult * 1.15`).
+    pub sun_color: Vec4,
     pub count: u32,
     /// 1 under the options' Enhanced lighting (`rolloff`), else 0. The
     /// shader then adds a fight's lights as linear light and lets the
     /// effects that glow pass white.
     pub enhanced: u32,
+    /// Upper bound index of leading `LIGHT_COMBAT` slots (`0` when no combat lights exist).
+    pub combat_count: u32,
+    pub _pad: u32,
     pub lights: [GpuLight; MAX_LIGHTS],
 }
 
@@ -333,12 +340,30 @@ impl AreaLights {
 }
 
 impl LightList {
-    /// The first `MAX_LIGHTS` of `lights`.
+    /// The first `MAX_LIGHTS` of `lights`, tracking leading combat lights and the
+    /// dominant non-combat outdoor sun lamp in O(1) for the fragment shaders.
     pub fn of(lights: impl IntoIterator<Item = GpuLight>) -> LightList {
         let mut list = LightList::default();
+        let mut best_score = 0.0_f32;
         for (slot, light) in list.lights.iter_mut().zip(lights) {
             *slot = light;
             list.count += 1;
+            if light.kind.z == LIGHT_COMBAT {
+                list.combat_count = list.count;
+            } else if light.position_radius.w > 12.0 && light.position_radius.y > 0.0 {
+                let mult = light.color_multiplier.w.max(0.0);
+                let r = light.color_multiplier.x.max(0.0).powf(2.2) * mult;
+                let g = light.color_multiplier.y.max(0.0).powf(2.2) * mult;
+                let b = light.color_multiplier.z.max(0.0).powf(2.2) * mult;
+                let luma = 0.299 * r + 0.587 * g + 0.114 * b;
+                let elev = light.position_radius.y.clamp(0.0, 100.0) * 0.01;
+                let score = luma * (0.25 + elev);
+                if score > best_score {
+                    best_score = score;
+                    list.sun_pos_valid = light.position_radius.truncate().extend(1.0);
+                    list.sun_color = Vec4::new(r * 1.15, g * 1.15, b * 1.15, 0.0);
+                }
+            }
         }
         list
     }
@@ -2387,6 +2412,7 @@ pub struct OdysseyKey {
     on_top: bool,
     glowing: bool,
     water: bool,
+    ocean_shore: bool,
 }
 
 impl From<&OdysseyMaterial> for OdysseyKey {
@@ -2410,6 +2436,7 @@ impl From<&OdysseyMaterial> for OdysseyKey {
             on_top: material.on_top,
             glowing: material.params.glow.x > 1.0,
             water: material.params.flags & WATER != 0,
+            ocean_shore: material.params.flags & (OPAQUE_WATER | SHORE_WATER) != 0,
         }
     }
 }
@@ -2641,6 +2668,12 @@ impl Material for OdysseyMaterial {
             }
             if key.water && modern_water_enabled() {
                 fragment.shader_defs.push("MODERN_WATER".into());
+            }
+            if (key.water || key.ocean_shore) && modern_water_enabled() {
+                fragment.shader_defs.push("WATER_SURFACE".into());
+            }
+            if key.particles {
+                fragment.shader_defs.push("PARTICLE_SURFACE".into());
             }
             // A surface of the opaque pass is in the prepass the occlusion
             // is worked out from, so it takes the occlusion. What is truly

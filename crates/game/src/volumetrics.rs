@@ -21,14 +21,20 @@ use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_resource::binding_types::{texture_2d, texture_depth_2d, uniform_buffer};
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferInitDescriptor,
-    BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites, FragmentState, Operations,
-    PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor,
-    ShaderStages, TextureFormat, TextureSampleType,
+    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent,
+    BlendFactor, BlendOperation, BlendState, Buffer, BufferDescriptor, BufferUsages,
+    CachedRenderPipelineId, ColorTargetState, ColorWrites, Extent3d, FragmentState, LoadOp,
+    Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
+    RenderPipelineDescriptor, ShaderStages, StoreOp, Texture, TextureDescriptor,
+    TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
+    TextureViewDescriptor,
 };
-use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
-use bevy::render::view::{ExtractedView, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms};
+use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
+use bevy::render::view::{
+    ExtractedView, RetainedViewEntity, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms,
+};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::shader::ShaderDefVal;
 
 use crate::fitted_lights::GridLight;
 use crate::lifecycle_view::SceneCamera;
@@ -301,17 +307,63 @@ fn gather_volumetric_lights(
 
 #[derive(Resource)]
 struct Pipeline {
-    layout: BindGroupLayoutDescriptor,
+    march_layout: BindGroupLayoutDescriptor,
+    composite_layout: BindGroupLayoutDescriptor,
     fullscreen: FullscreenShader,
-    ids: HashMap<TextureFormat, CachedRenderPipelineId>,
+    march_id: CachedRenderPipelineId,
+    composite_ids: HashMap<(TextureFormat, bool), CachedRenderPipelineId>,
 }
 
 #[derive(Component)]
-struct PipelineId(CachedRenderPipelineId);
+struct PipelineId {
+    march: CachedRenderPipelineId,
+    composite: CachedRenderPipelineId,
+}
 
-fn init(mut commands: Commands, fullscreen: Res<FullscreenShader>) {
-    let layout = BindGroupLayoutDescriptor::new(
-        "volumetrics",
+struct ViewVolumetricsCache {
+    uniform_buf: Buffer,
+    half_tex: Texture,
+    half_view: TextureView,
+    half_size: UVec2,
+}
+
+fn create_half_target(device: &RenderDevice, size: UVec2) -> (Texture, TextureView) {
+    let tex = device.create_texture(&TextureDescriptor {
+        label: Some("volumetrics_half"),
+        size: Extent3d {
+            width: size.x.max(1),
+            height: size.y.max(1),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rgba16Float,
+        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let view = tex.create_view(&TextureViewDescriptor::default());
+    (tex, view)
+}
+
+fn init(
+    mut commands: Commands,
+    cache: Res<PipelineCache>,
+    fullscreen: Res<FullscreenShader>,
+) {
+    let march_layout = BindGroupLayoutDescriptor::new(
+        "volumetrics_march",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::FRAGMENT,
+            (
+                texture_depth_2d(),
+                uniform_buffer::<ViewUniform>(true),
+                uniform_buffer::<[Vec4; 55]>(false),
+            ),
+        ),
+    );
+    let composite_layout = BindGroupLayoutDescriptor::new(
+        "volumetrics_composite",
         &BindGroupLayoutEntries::sequential(
             ShaderStages::FRAGMENT,
             (
@@ -322,10 +374,28 @@ fn init(mut commands: Commands, fullscreen: Res<FullscreenShader>) {
             ),
         ),
     );
+    let march_id = cache.queue_render_pipeline(RenderPipelineDescriptor {
+        label: Some("volumetrics_march".into()),
+        layout: vec![march_layout.clone()],
+        vertex: fullscreen.to_vertex_state(),
+        fragment: Some(FragmentState {
+            shader: SHADER,
+            shader_defs: vec![ShaderDefVal::from("VOL_MARCH")],
+            entry_point: Some("march_half".into()),
+            targets: vec![Some(ColorTargetState {
+                format: TextureFormat::Rgba16Float,
+                blend: None,
+                write_mask: ColorWrites::ALL,
+            })],
+        }),
+        ..default()
+    });
     commands.insert_resource(Pipeline {
-        layout,
+        march_layout,
+        composite_layout,
         fullscreen: fullscreen.clone(),
-        ids: HashMap::new(),
+        march_id,
+        composite_ids: HashMap::new(),
     });
 }
 
@@ -336,26 +406,46 @@ fn prepare(
     views: Query<(Entity, &ExtractedView), With<VolumetricsEnabled>>,
 ) {
     let pipeline = &mut *pipeline;
+    let debug = debug_mode() != 0;
     for (entity, view) in &views {
         let format = view.target_format;
-        let id = *pipeline.ids.entry(format).or_insert_with(|| {
-            cache.queue_render_pipeline(RenderPipelineDescriptor {
-                label: Some("volumetrics".into()),
-                layout: vec![pipeline.layout.clone()],
-                vertex: pipeline.fullscreen.to_vertex_state(),
-                fragment: Some(FragmentState {
-                    shader: SHADER,
-                    targets: vec![Some(ColorTargetState {
-                        format,
-                        blend: None,
-                        write_mask: ColorWrites::ALL,
-                    })],
+        let composite = *pipeline
+            .composite_ids
+            .entry((format, debug))
+            .or_insert_with(|| {
+                let blend = (!debug).then_some(BlendState {
+                    color: BlendComponent {
+                        src_factor: BlendFactor::One,
+                        dst_factor: BlendFactor::One,
+                        operation: BlendOperation::Add,
+                    },
+                    alpha: BlendComponent {
+                        src_factor: BlendFactor::Zero,
+                        dst_factor: BlendFactor::One,
+                        operation: BlendOperation::Add,
+                    },
+                });
+                cache.queue_render_pipeline(RenderPipelineDescriptor {
+                    label: Some("volumetrics_composite".into()),
+                    layout: vec![pipeline.composite_layout.clone()],
+                    vertex: pipeline.fullscreen.to_vertex_state(),
+                    fragment: Some(FragmentState {
+                        shader: SHADER,
+                        shader_defs: vec![ShaderDefVal::from("VOL_COMPOSITE")],
+                        entry_point: Some("composite_upsample".into()),
+                        targets: vec![Some(ColorTargetState {
+                            format,
+                            blend,
+                            write_mask: ColorWrites::ALL,
+                        })],
+                    }),
                     ..default()
-                }),
-                ..default()
-            })
+                })
+            });
+        commands.entity(entity).insert(PipelineId {
+            march: pipeline.march_id,
+            composite,
         });
-        commands.entity(entity).insert(PipelineId(id));
     }
 }
 
@@ -393,6 +483,7 @@ fn pack_uniform(state: &VolumetricState, bounds: UVec4, frame_count: u32) -> [u8
 }
 
 type VolumetricsView = (
+    &'static ExtractedView,
     &'static ExtractedCamera,
     &'static ViewTarget,
     &'static ViewUniformOffset,
@@ -410,16 +501,19 @@ fn pass(
     frame: Res<FrameCount>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+    mut view_cache: Local<HashMap<RetainedViewEntity, ViewVolumetricsCache>>,
     mut ctx: RenderContext,
 ) {
     let has_suns = state.sun_dir.w > 0.5 || state.sun2_dir.w > 0.5;
     if !has_suns && state.light_count == 0 {
         return;
     }
-    let (camera, target, view_offset, prepass, resolution, id) = view.into_inner();
-    let (Some(pipeline), Some(render), Some(view_binding), Some(depth)) = (
+    let (extracted, camera, target, view_offset, prepass, resolution, id) = view.into_inner();
+    let (Some(pipeline), Some(march_render), Some(comp_render), Some(view_binding), Some(depth)) = (
         pipeline,
-        cache.get_render_pipeline(id.0),
+        cache.get_render_pipeline(id.march),
+        cache.get_render_pipeline(id.composite),
         view_uniforms.uniforms.binding(),
         &prepass.depth,
     ) else {
@@ -435,45 +529,105 @@ fn pass(
         ),
         None => UVec4::new(0, 0, tex_size.width, tex_size.height),
     };
+    let vp_w = bounds.z.saturating_sub(bounds.x).max(1);
+    let vp_h = bounds.w.saturating_sub(bounds.y).max(1);
+    let half_size = UVec2::new(vp_w.div_ceil(2).max(1), vp_h.div_ceil(2).max(1));
+
+    let entry = view_cache
+        .entry(extracted.retained_view_entity)
+        .or_insert_with(|| {
+            let uniform_buf = device.create_buffer(&BufferDescriptor {
+                label: Some("volumetrics_uniform"),
+                size: UNIFORM_BYTES as u64,
+                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let (half_tex, half_view) = create_half_target(&device, half_size);
+            ViewVolumetricsCache {
+                uniform_buf,
+                half_tex,
+                half_view,
+                half_size,
+            }
+        });
+    if entry.half_size != half_size {
+        let (half_tex, half_view) = create_half_target(&device, half_size);
+        entry.half_tex = half_tex;
+        entry.half_view = half_view;
+        entry.half_size = half_size;
+    }
+
     let uniform_bytes = pack_uniform(&state, bounds, frame.0);
-    let uniform_buf = device.create_buffer_with_data(&BufferInitDescriptor {
-        label: Some("volumetrics_uniform"),
-        contents: &uniform_bytes,
-        usage: BufferUsages::UNIFORM,
-    });
-    let post = target.post_process_write();
-    let bindings = device.create_bind_group(
-        "volumetrics",
-        &cache.get_bind_group_layout(&pipeline.layout),
+    queue.write_buffer(&entry.uniform_buf, 0, &uniform_bytes);
+
+    let march_bindings = device.create_bind_group(
+        "volumetrics_march",
+        &cache.get_bind_group_layout(&pipeline.march_layout),
         &BindGroupEntries::sequential((
-            post.source,
             &depth.texture.default_view,
-            view_binding,
-            uniform_buf.as_entire_binding(),
+            view_binding.clone(),
+            entry.uniform_buf.as_entire_binding(),
         )),
     );
+    let comp_bindings = device.create_bind_group(
+        "volumetrics_composite",
+        &cache.get_bind_group_layout(&pipeline.composite_layout),
+        &BindGroupEntries::sequential((
+            &entry.half_view,
+            &depth.texture.default_view,
+            view_binding,
+            entry.uniform_buf.as_entire_binding(),
+        )),
+    );
+
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let time_span = diagnostics.time_span(ctx.command_encoder(), "volumetrics");
     {
-        let mut pass = ctx
+        let mut march_pass = ctx
             .command_encoder()
             .begin_render_pass(&RenderPassDescriptor {
-                label: Some("volumetrics"),
+                label: Some("volumetrics_march"),
                 color_attachments: &[Some(RenderPassColorAttachment {
-                    view: post.destination,
+                    view: &entry.half_view,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: Operations::default(),
+                    ops: Operations {
+                        load: LoadOp::Clear(LinearRgba::BLACK.into()),
+                        store: StoreOp::Store,
+                    },
                 })],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-        pass.set_pipeline(render);
-        pass.set_bind_group(0, &bindings, &[view_offset.offset]);
-        pass.draw(0..3, 0..1);
+        march_pass.set_pipeline(march_render);
+        march_pass.set_bind_group(0, &march_bindings, &[view_offset.offset]);
+        march_pass.draw(0..3, 0..1);
+    }
+    {
+        let mut comp_pass = ctx
+            .command_encoder()
+            .begin_render_pass(&RenderPassDescriptor {
+                label: Some("volumetrics_composite"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: target.main_texture_view(),
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Load,
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+        comp_pass.set_pipeline(comp_render);
+        comp_pass.set_bind_group(0, &comp_bindings, &[view_offset.offset]);
+        comp_pass.draw(0..3, 0..1);
     }
     time_span.end(ctx.command_encoder());
 }

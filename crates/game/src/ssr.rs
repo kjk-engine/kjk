@@ -26,16 +26,18 @@ use bevy::render::render_resource::binding_types::{
     sampler, texture_2d, texture_depth_2d, uniform_buffer,
 };
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferInitDescriptor,
+    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferDescriptor,
     BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites, FilterMode, FragmentState,
     Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
     RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
     ShaderType, TextureFormat, TextureSampleType,
 };
 use bevy::render::render_asset::RenderAssets;
-use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
+use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::texture::GpuImage;
-use bevy::render::view::{ExtractedView, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms};
+use bevy::render::view::{
+    ExtractedView, RetainedViewEntity, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms,
+};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 
 use crate::lifecycle_view::SceneCamera;
@@ -199,6 +201,7 @@ fn prepare(
 }
 
 type SsrView = (
+    &'static ExtractedView,
     &'static ExtractedCamera,
     &'static ViewTarget,
     &'static ViewUniformOffset,
@@ -217,9 +220,11 @@ fn pass(
     gpu_images: Res<RenderAssets<GpuImage>>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+    mut param_buffers: Local<HashMap<RetainedViewEntity, Buffer>>,
     mut ctx: RenderContext,
 ) {
-    let (camera, target, view_offset, prepass, resolution, id) = view.into_inner();
+    let (extracted, camera, target, view_offset, prepass, resolution, id) = view.into_inner();
     let (
         Some(pipeline),
         Some(render),
@@ -262,11 +267,17 @@ fn pass(
     {
         param_bytes[idx * 4..(idx + 1) * 4].copy_from_slice(&word.to_le_bytes());
     }
-    let params_buf = device.create_buffer_with_data(&BufferInitDescriptor {
-        label: Some("ssr_params"),
-        contents: &param_bytes,
-        usage: BufferUsages::UNIFORM,
-    });
+    let params_buf = param_buffers
+        .entry(extracted.retained_view_entity)
+        .or_insert_with(|| {
+            device.create_buffer(&BufferDescriptor {
+                label: Some("ssr_params"),
+                size: 48,
+                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
+    queue.write_buffer(params_buf, 0, &param_bytes);
     let post = target.post_process_write();
     let bindings = device.create_bind_group(
         "ssr",

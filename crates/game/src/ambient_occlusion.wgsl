@@ -210,9 +210,15 @@ fn load_normal_view_space(uv: vec2<f32>) -> vec3<f32> {
 
 fn reconstruct_view_space_position(depth: f32, uv: vec2<f32>) -> vec3<f32> {
     let clip_xy = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - 2.0 * uv.y);
+    let proj = view.clip_from_view;
+    if proj[3][3] < 0.5 {
+        let neg_z = proj[3][2] / max(depth + proj[2][2], 1e-7);
+        let x = (clip_xy.x + proj[2][0]) * neg_z / proj[0][0];
+        let y = (clip_xy.y + proj[2][1]) * neg_z / proj[1][1];
+        return vec3<f32>(x, y, -neg_z);
+    }
     let t = view.view_from_clip * vec4<f32>(clip_xy, depth, 1.0);
-    let view_xyz = t.xyz / t.w;
-    return view_xyz;
+    return t.xyz / t.w;
 }
 
 fn load_and_reconstruct_view_space_position(uv: vec2<f32>, sample_mip_level: f32) -> vec3<f32> {
@@ -279,9 +285,18 @@ fn ssao(@builtin(global_invocation_id) global_id: vec3<u32>) {
     let uv = (vec2<f32>(pixel_coordinates) + 0.5) / drawn();
 
     var pixel_depth = calculate_neighboring_depth_differences(pixel_coordinates);
+    if pixel_depth <= 1e-6 {
+        textureStore(ambient_occlusion, pixel_coordinates, vec4<f32>(1.0, 0.0, 0.0, 0.0));
+        return;
+    }
     pixel_depth += 0.00001;
 
     let pixel_position = reconstruct_view_space_position(pixel_depth, uv);
+    let cam_z = -pixel_position.z;
+    if cam_z > 65.0 {
+        textureStore(ambient_occlusion, pixel_coordinates, vec4<f32>(1.0, 0.0, 0.0, 0.0));
+        return;
+    }
     let pixel_normal = load_normal_view_space(uv);
     let view_vec = normalize(-pixel_position);
 
@@ -333,6 +348,7 @@ fn ssao(@builtin(global_invocation_id) global_id: vec3<u32>) {
     visibility = 1.0 - f32(occluded_sample_count) / (slice_count * 2.0 * samples_per_slice_side);
 
     visibility = clamp(visibility, 0.03, 1.0);
+    visibility = mix(visibility, 1.0, smoothstep(48.0, 65.0, cam_z));
 
     textureStore(ambient_occlusion, pixel_coordinates, vec4<f32>(visibility, 0.0, 0.0, 0.0));
 }

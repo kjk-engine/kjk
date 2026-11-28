@@ -1,12 +1,10 @@
-// Volumetric Fog / Light Shafts & Local Fitted/Saber Light Cones (`volumetrics.rs`).
+// Volumetric Fog, Sun Light Shafts & Local Fitted/Saber Light Cones (`volumetrics.rs`).
 //
-// Runs in linear HDR after `Core3dSystems::MainPass` and before temporal resolve /
-// upscaling (`Core3dSystems::EarlyPostProcess`) so TAA / Upscaler / DLSS stabilize
-// the 16-step temporally jittered raymarch at render resolution.
-//
-// Designed around KJK's moody lighting direction: adds luminous scattering only
-// inside unoccluded sunbeams and near bright light fittings/sabers, never flat haze
-// over shadowed indoor blacks.
+// Two-pass half-resolution bilateral pipeline:
+// 1. `VOL_MARCH` (`march_half`): Marches sun shafts and ray-sphere-culled local lights at half resolution
+//    into `Rgba16Float` (rgb = linear in-scattered light, a = linear pixel distance).
+// 2. `VOL_COMPOSITE` (`composite_upsample`): Depth-aware bilateral upsample with hardware additive blend
+//    directly onto the HDR view target (zero full-screen copy overhead).
 
 #import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput
 #import bevy_render::view::View
@@ -41,10 +39,16 @@ struct VolumetricUniform {
     lights: array<VolumetricLight, 16>,
 }
 
-@group(0) @binding(0) var scene_tex: texture_2d<f32>;
+#ifdef VOL_MARCH
+@group(0) @binding(0) var depth_tex: texture_depth_2d;
+@group(0) @binding(1) var<uniform> view: View;
+@group(0) @binding(2) var<uniform> vol: VolumetricUniform;
+#else
+@group(0) @binding(0) var half_tex: texture_2d<f32>;
 @group(0) @binding(1) var depth_tex: texture_depth_2d;
 @group(0) @binding(2) var<uniform> view: View;
 @group(0) @binding(3) var<uniform> vol: VolumetricUniform;
+#endif
 
 fn view_distance(depth: f32) -> f32 {
     let projection = view.clip_from_view;
@@ -54,6 +58,7 @@ fn view_distance(depth: f32) -> f32 {
     return (projection[3][2] - depth) / projection[2][2];
 }
 
+#ifdef VOL_MARCH
 fn ign_noise(pixel_xy: vec2<f32>, phase: f32) -> f32 {
     let shifted = pixel_xy + vec2<f32>(phase * 5.588238, phase * 5.588238);
     return fract(52.9829189 * fract(dot(shifted, vec2<f32>(0.06711056, 0.00583715))));
@@ -69,17 +74,19 @@ fn world_from_screen(frame_uv: vec2<f32>, depth_val: f32) -> vec3<f32> {
 fn hg_phase(cos_theta: f32, g: f32) -> f32 {
     let g2 = g * g;
     let denom = max(1.0 + g2 - 2.0 * g * cos_theta, 1e-4);
-    return (1.0 - g2) / (4.0 * PI * pow(denom, 1.5));
+    return (1.0 - g2) / (4.0 * PI * denom * sqrt(denom));
 }
 
-// Fast screen-space depth occlusion probe along a sun direction from march point `p`.
-fn screen_sun_vis(p: vec3<f32>, sun_dir: vec3<f32>, probe_dist: f32, vp_origin: vec2<f32>, vp_size: vec2<f32>) -> f32 {
-    let probe = p + sun_dir * probe_dist;
-    let clip_pos = view.clip_from_world * vec4<f32>(probe, 1.0);
-    if clip_pos.w <= 1e-4 {
+// Screen-space depth occlusion probe using precomputed clip-space deltas.
+fn screen_sun_vis_clip(
+    clip_probe: vec4<f32>,
+    vp_origin: vec2<f32>,
+    vp_size: vec2<f32>,
+) -> f32 {
+    if clip_probe.w <= 1e-4 {
         return 0.22;
     }
-    let ndc_xy = clip_pos.xy / clip_pos.w;
+    let ndc_xy = clip_probe.xy / clip_probe.w;
     if abs(ndc_xy.x) > 1.05 || abs(ndc_xy.y) > 1.05 {
         return 0.22;
     }
@@ -89,31 +96,30 @@ fn screen_sun_vis(p: vec3<f32>, sun_dir: vec3<f32>, probe_dist: f32, vp_origin: 
     if occ_depth <= 1e-6 {
         return 1.0;
     }
-    let ray_dist = view_distance(clip_pos.z / clip_pos.w);
+    let ray_dist = view_distance(clip_probe.z / clip_probe.w);
     let occ_dist = view_distance(occ_depth);
     return smoothstep(0.65, -0.15, ray_dist - occ_dist);
 }
 
 @fragment
-fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
-    let pixel_u = vec2<u32>(in.position.xy);
-    let tex_size_i = vec2<i32>(textureDimensions(scene_tex));
-    let pixel_i = clamp(vec2<i32>(pixel_u), vec2<i32>(0), tex_size_i - vec2<i32>(1));
-    let src = textureLoad(scene_tex, pixel_i, 0i);
-    if any(pixel_u < vol.bounds.xy) || any(pixel_u >= vol.bounds.zw) {
-        return src;
-    }
+fn march_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    let half_u = vec2<u32>(in.position.xy);
+    let full_px = clamp(
+        vol.bounds.xy + half_u * 2u,
+        vol.bounds.xy,
+        max(vol.bounds.zw, vol.bounds.xy + vec2<u32>(1u)) - vec2<u32>(1u),
+    );
     let depth_size_i = vec2<i32>(textureDimensions(depth_tex));
-    let depth_i = clamp(vec2<i32>(pixel_u), vec2<i32>(0), depth_size_i - vec2<i32>(1));
+    let depth_i = clamp(vec2<i32>(full_px), vec2<i32>(0), depth_size_i - vec2<i32>(1));
     let d = textureLoad(depth_tex, depth_i, 0i);
+
     let vp_origin = vec2<f32>(vol.bounds.xy);
     let vp_size = max(vec2<f32>(vol.bounds.zw - vol.bounds.xy), vec2<f32>(1.0));
-    let frame_uv = (in.position.xy - vp_origin) / vp_size;
+    let frame_uv = (vec2<f32>(full_px) + vec2<f32>(0.5) - vp_origin) / vp_size;
 
     let is_sky = d <= 1e-6;
     let far_world = world_from_screen(frame_uv, select(d, 0.02, is_sky));
-    let to_pixel = far_world - view.world_position;
-    let ray_dir = normalize(to_pixel);
+    let ray_dir = normalize(far_world - view.world_position);
     let scene_dist = select(min(view_distance(d), vol.settings.w), vol.settings.w, is_sky);
 
     let has_sun1 = vol.sun_dir.w > 0.5;
@@ -134,46 +140,77 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             scatter = scatter + vol.sun2_color.rgb * (pow(max(sun2_cos, 0.0), 10.0) * 0.08);
         }
     } else {
-        let steps: u32 = 16u;
-        let step_len = scene_dist / f32(steps);
         let jitter = ign_noise(in.position.xy, f32(vol.counts.x & 63u));
+
+        // 1. Directional sun shafts (only along rays oriented within the forward phase lobe).
+        if (has_sun1 && sun1_phase > 0.002) || (has_sun2 && sun2_phase > 0.002) {
+            let sun_steps: u32 = 10u;
+            let sun_step_len = scene_dist / f32(sun_steps);
+            let clip_cam = view.clip_from_world * vec4<f32>(view.world_position, 1.0);
+            let clip_ray = view.clip_from_world * vec4<f32>(ray_dir, 0.0);
+            let clip_sun1 = select(vec4<f32>(0.0), view.clip_from_world * vec4<f32>(vol.sun_dir.xyz, 0.0), has_sun1 && sun1_phase > 0.002);
+            let clip_sun2 = select(vec4<f32>(0.0), view.clip_from_world * vec4<f32>(vol.sun2_dir.xyz, 0.0), has_sun2 && sun2_phase > 0.002);
+
+            for (var s = 0u; s < sun_steps; s++) {
+                let march_t = (f32(s) + 0.2 + 0.8 * jitter) * sun_step_len;
+                let dist_fade = 1.0 - smoothstep(vol.settings.w * 0.6, vol.settings.w, march_t);
+                let probe_step = clamp(1.2 + march_t * 0.14, 1.2, 6.0);
+                let clip_p = clip_cam + clip_ray * march_t;
+
+                if has_sun1 && sun1_phase > 0.002 {
+                    let vis = screen_sun_vis_clip(clip_p + clip_sun1 * probe_step, vp_origin, vp_size);
+                    scatter = scatter + vol.sun_color.rgb * (vis * sun1_phase * sun_step_len * vol.settings.z * dist_fade);
+                }
+                if has_sun2 && sun2_phase > 0.002 {
+                    let vis2 = screen_sun_vis_clip(clip_p + clip_sun2 * probe_step, vp_origin, vp_size);
+                    scatter = scatter + vol.sun2_color.rgb * (vis2 * sun2_phase * sun_step_len * vol.settings.z * dist_fade);
+                }
+            }
+        }
+
+        // 2. Local light cones with analytical ray-sphere chord bounds.
         let light_count = min(vol.counts.y, VOL_LIGHTS);
-
-        for (var s = 0u; s < steps; s++) {
-            let march_t = (f32(s) + 0.2 + 0.8 * jitter) * step_len;
-            let p = view.world_position + ray_dir * march_t;
-            let dist_fade = 1.0 - smoothstep(vol.settings.w * 0.6, vol.settings.w, march_t);
-
-            if has_sun1 {
-                let probe_step = clamp(1.2 + march_t * 0.14, 1.2, 6.0);
-                let vis = screen_sun_vis(p, vol.sun_dir.xyz, probe_step, vp_origin, vp_size);
-                scatter = scatter + vol.sun_color.rgb * (vis * sun1_phase * step_len * vol.settings.z * dist_fade);
+        for (var l = 0u; l < min(light_count, VOL_LIGHTS); l++) {
+            let light = vol.lights[min(l, VOL_LIGHTS - 1u)];
+            let to_c = light.pos_radius.xyz - view.world_position;
+            let proj = dot(to_c, ray_dir);
+            let radius = max(light.pos_radius.w, 0.1);
+            let r2 = radius * radius;
+            let perp_sq = dot(to_c, to_c) - proj * proj;
+            if perp_sq >= r2 {
+                continue;
             }
-            if has_sun2 {
-                let probe_step = clamp(1.2 + march_t * 0.14, 1.2, 6.0);
-                let vis2 = screen_sun_vis(p, vol.sun2_dir.xyz, probe_step, vp_origin, vp_size);
-                scatter = scatter + vol.sun2_color.rgb * (vis2 * sun2_phase * step_len * vol.settings.z * dist_fade);
+            let half_chord = sqrt(max(r2 - perp_sq, 0.0));
+            let t_start = max(0.0, proj - half_chord);
+            let t_end = min(scene_dist, proj + half_chord);
+            if t_end <= t_start {
+                continue;
             }
+            let chord_len = t_end - t_start;
+            let local_steps: u32 = 6u;
+            let step_len = chord_len / f32(local_steps);
+            let inv_r2 = 1.0 / r2;
+            let core_scale = 1.0 / max(radius * radius * 0.1764, 0.0225);
 
-            for (var l = 0u; l < min(light_count, VOL_LIGHTS); l++) {
-                let light = vol.lights[min(l, VOL_LIGHTS - 1u)];
+            for (var s = 0u; s < local_steps; s++) {
+                let march_t = t_start + (f32(s) + 0.2 + 0.8 * jitter) * step_len;
+                let p = view.world_position + ray_dir * march_t;
                 let to_light = light.pos_radius.xyz - p;
-                let radius = max(light.pos_radius.w, 0.1);
                 let dist_sq = dot(to_light, to_light);
-                if dist_sq >= radius * radius {
+                if dist_sq >= r2 {
                     continue;
                 }
-                let dist_l = sqrt(dist_sq);
-                let l_dir = to_light / max(dist_l, 1e-4);
-                let x = dist_l / max(radius * 0.42, 0.15);
-                let edge = dist_l / radius;
-                let win = saturate(1.0 - edge * edge * edge * edge);
-                let atten = (win * win) / (1.0 + x * x);
+                let inv_d = inverseSqrt(max(dist_sq, 1e-8));
+                let l_dir = to_light * inv_d;
+                let edge2 = dist_sq * inv_r2;
+                let win = saturate(1.0 - edge2 * edge2);
+                let atten = (win * win) / (1.0 + dist_sq * core_scale);
                 var cone = 1.0;
                 if light.aim_cone.w > 0.0 {
                     let out_cos = dot(light.aim_cone.xyz, -l_dir);
                     cone = smoothstep(light.aim_cone.w - 0.35, light.aim_cone.w + 0.12, out_cos);
                 }
+                let dist_fade = 1.0 - smoothstep(vol.settings.w * 0.6, vol.settings.w, march_t);
                 let phase = hg_phase(dot(ray_dir, l_dir), 0.42);
                 scatter = scatter + light.color_strength.rgb * (atten * cone * phase * step_len * vol.settings.y * dist_fade);
             }
@@ -181,8 +218,53 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     }
 
     scatter = min(scatter * vol.settings.x, vec3<f32>(0.15));
-    if vol.counts.z != 0u {
-        return vec4<f32>(scatter, 1.0);
-    }
-    return vec4<f32>(src.rgb + scatter, src.a);
+    return vec4<f32>(scatter, scene_dist);
 }
+#endif
+
+#ifdef VOL_COMPOSITE
+@fragment
+fn composite_upsample(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    let pixel_u = vec2<u32>(in.position.xy);
+    if any(pixel_u < vol.bounds.xy) || any(pixel_u >= vol.bounds.zw) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    let depth_size_i = vec2<i32>(textureDimensions(depth_tex));
+    let depth_i = clamp(vec2<i32>(pixel_u), vec2<i32>(0), depth_size_i - vec2<i32>(1));
+    let d = textureLoad(depth_tex, depth_i, 0i);
+    let pixel_dist = select(min(view_distance(d), vol.settings.w), vol.settings.w, d <= 1e-6);
+
+    let vp_origin = vec2<f32>(vol.bounds.xy);
+    let half_max = max(vec2<i32>(textureDimensions(half_tex)) - vec2<i32>(1), vec2<i32>(0));
+    let h_coord = max((in.position.xy - vp_origin - vec2<f32>(0.5)) * 0.5, vec2<f32>(0.0));
+    let h0 = vec2<i32>(floor(h_coord));
+    let f = fract(h_coord);
+
+    let c00 = clamp(h0, vec2<i32>(0), half_max);
+    let c10 = clamp(h0 + vec2<i32>(1, 0), vec2<i32>(0), half_max);
+    let c01 = clamp(h0 + vec2<i32>(0, 1), vec2<i32>(0), half_max);
+    let c11 = clamp(h0 + vec2<i32>(1, 1), vec2<i32>(0), half_max);
+
+    let s00 = textureLoad(half_tex, c00, 0i);
+    let s10 = textureLoad(half_tex, c10, 0i);
+    let s01 = textureLoad(half_tex, c01, 0i);
+    let s11 = textureLoad(half_tex, c11, 0i);
+
+    let inv_sigma = 1.0 / max(pixel_dist * 0.14, 0.35);
+    let w00 = (1.0 - f.x) * (1.0 - f.y) * exp(-abs(pixel_dist - s00.a) * inv_sigma);
+    let w10 = f.x * (1.0 - f.y) * exp(-abs(pixel_dist - s10.a) * inv_sigma);
+    let w01 = (1.0 - f.x) * f.y * exp(-abs(pixel_dist - s01.a) * inv_sigma);
+    let w11 = f.x * f.y * exp(-abs(pixel_dist - s11.a) * inv_sigma);
+    let w_sum = w00 + w10 + w01 + w11;
+
+    var scatter = vec3<f32>(0.0);
+    if w_sum > 1e-4 {
+        scatter = (s00.rgb * w00 + s10.rgb * w10 + s01.rgb * w01 + s11.rgb * w11) / w_sum;
+    } else {
+        let top = mix(s00.rgb, s10.rgb, f.x);
+        let bot = mix(s01.rgb, s11.rgb, f.x);
+        scatter = mix(top, bot, f.y);
+    }
+    return vec4<f32>(scatter, 1.0);
+}
+#endif
