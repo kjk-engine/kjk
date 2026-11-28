@@ -65,6 +65,7 @@ pub struct ExternalUpscalers {
 
 /// Classifies external upscaler / neural modules by DLL basename and optional
 /// `OptiScaler.ini` presence beside the executable.
+#[cfg_attr(not(any(windows, feature = "probes")), allow(dead_code))]
 pub(crate) fn classify_external_modules(
     modules: &[&str],
     has_optiscaler_ini: bool,
