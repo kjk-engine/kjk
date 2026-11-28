@@ -158,6 +158,82 @@ fn jump_under_a_seat() -> Result<String, String> {
     )
 }
 
+/// A creature placed on a walkable floor beneath a placeable's drawn shape
+/// (`Contents::SHAPE`, including `SHAPE | NONWALK` overhead or `SHAPE` base)
+/// stays at its placed mark rather than being pushed out of the shape
+/// (`bos_czerka` `bos_tran` inside his cage).
+fn arrival_under_drawn_shape() -> Result<String, String> {
+    use crate::combat::Sheet;
+    use crate::module::{ObjectData, ObjectKind, Placement};
+    use crate::world::{Id, Object};
+
+    let walkable = square(3.0, 0.0);
+    let mut builder = LevelBuilder::new();
+    for triangle in walkable {
+        builder.triangle(triangle, Tag::level(Contents::SOLID, 1));
+    }
+    let shape_tag = |contents: Contents| Tag {
+        contents,
+        surface: collision::Surface::default(),
+        entity: None,
+        states: 1,
+    };
+    for triangle in square(0.5, 2.5) {
+        builder.triangle(
+            triangle,
+            shape_tag(Contents::SHAPE | Contents::NONWALK),
+        );
+    }
+    for triangle in square(0.5, 0.01) {
+        builder.triangle(triangle, shape_tag(Contents::SHAPE));
+    }
+    let nav = collision::nav::NavMesh::build(&walkable, crate::walk::CLEARANCE * UNIT);
+    let mut data = (**proving_ground()
+        .module()
+        .expect("the proving ground is a module"))
+    .clone();
+    data.name = "probe_shape_cage".into();
+    data.entry.position = ground_point(1.5, 0.0, 0.0);
+    let mark = ground_point(0.0, 0.0, 0.0);
+    let creature = ObjectData {
+        sheet: Some(Sheet::commoner()),
+        ..ObjectData::bare(ObjectKind::Creature, "caged", mark)
+    };
+    data.placements.push(Placement::Own(creature));
+    let level = Level::new(
+        "under_drawn_shape",
+        Arc::new(builder.build()),
+        Arc::new(AnimTable::stand_in()),
+    )
+    .with_nav(nav)
+    .with_module(data);
+
+    let mut world = SimWorld::new(WorldConfig::one_seat(), level.clone())
+        .map_err(|error| error.to_string())?;
+    let id = {
+        let mut objects = world.world.query::<(&Id, &Object)>();
+        objects
+            .iter(&world.world)
+            .find(|(_, object)| object.facts.as_ref().is_some_and(|f| f.tag == "caged"))
+            .map(|(id, _)| id.0)
+            .ok_or("missing caged creature")?
+    };
+    let snap = world.snapshot();
+    let placed = snap
+        .entities
+        .iter()
+        .find(|e| e.id == id)
+        .and_then(|e| e.player)
+        .ok_or("missing caged entity")?
+        .origin;
+    let off = flat_m(placed, mark);
+    let rise = (placed[2] + crate::motion::SOLE_Z) * UNIT - mark[2];
+    told(
+        off <= 0.05 && rise.abs() <= 0.05,
+        format!("{off:.2} m from the mark, soles {rise:.2} m over the floor"),
+    )
+}
+
 /// `level` installed over `world`: the snapshot after and the line the
 /// install gave for its fallback.
 fn install(mut world: SimWorld, level: &Level) -> Result<(Snapshot, String), String> {
@@ -285,6 +361,10 @@ pub fn probes() -> Checks {
         (
             "an entry under a walkable pad stands on the pad",
             arrival_under_a_pad(),
+        ),
+        (
+            "a creature placed under a drawn shape stands on the floor",
+            arrival_under_drawn_shape(),
         ),
     ]
 }

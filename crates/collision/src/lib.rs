@@ -344,6 +344,20 @@ pub trait CollisionWorld {
     /// `mask`.
     fn trace(&self, start: [f32; 3], end: [f32; 3], extents: &Extents, mask: Contents) -> Trace;
 
+    /// Sweeps `extents` from `start` to `end`, stopping at contents in
+    /// `mask` and skipping any brush or body whose contents meet `exclude`.
+    fn trace_excluding(
+        &self,
+        start: [f32; 3],
+        end: [f32; 3],
+        extents: &Extents,
+        mask: Contents,
+        exclude: Contents,
+    ) -> Trace {
+        let _ = exclude;
+        self.trace(start, end, extents, mask)
+    }
+
     /// Sweeps `shape` from `start` to `end`. A world that has no capsule
     /// or cylinder clip of its own ([`BoxWorld`], whose solids are all
     /// axis-aligned) sweeps the shape's box.

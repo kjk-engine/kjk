@@ -1278,13 +1278,20 @@ pub(crate) fn jump_place(
         let reach = motion::STEP_HEIGHT * JUMP_FLOOR_STEPS;
         let from = [origin[0], origin[1], origin[2] + motion::STEP_HEIGHT];
         let below = [origin[0], origin[1], origin[2] - reach];
-        let trace = world.trace(
+        let trace = world.trace_excluding(
             math::scale(from, UNIT),
             math::scale(below, UNIT),
             &soles_extents,
             Contents::PLAYER_SOLID,
+            Contents::SHAPE,
         );
-        let room = world.trace(trace.end, trace.end, &box_extents, WALKMESH_SOLID);
+        let room = world.trace_excluding(
+            trace.end,
+            trace.end,
+            &box_extents,
+            WALKMESH_SOLID,
+            Contents::SHAPE,
+        );
         let stands = !trace.start_solid
             && trace.fraction < 1.0
             && trace.plane.normal[2] >= motion::WALKABLE_NORMAL_Z

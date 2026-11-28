@@ -70,8 +70,10 @@ impl<'a> Bodies<'a> {
         if inside.entity.is_some() { inside } else { met }
     }
 
-    fn solid(&self, body: &Body, mask: Contents) -> bool {
-        body.contents.intersects(mask) && !self.skip.contains(&Some(body.entity))
+    fn solid(&self, body: &Body, mask: Contents, exclude: Contents) -> bool {
+        body.contents.intersects(mask)
+            && !body.contents.intersects(exclude)
+            && !self.skip.contains(&Some(body.entity))
     }
 }
 
@@ -87,6 +89,7 @@ impl Bodies<'_> {
         end: [f32; 3],
         extents: &Extents,
         mask: Contents,
+        exclude: Contents,
         round: bool,
     ) -> Trace {
         if trace.all_solid {
@@ -101,7 +104,11 @@ impl Bodies<'_> {
         };
         let reach = (extents.mins, extents.maxs);
         let mut moved = false;
-        for body in self.bodies.iter().filter(|body| self.solid(body, mask)) {
+        for body in self
+            .bodies
+            .iter()
+            .filter(|body| self.solid(body, mask, exclude))
+        {
             if !crate::reaches(start, end, reach, &body.min, &body.max) {
                 continue;
             }
@@ -166,7 +173,21 @@ impl Bodies<'_> {
 impl CollisionWorld for Bodies<'_> {
     fn trace(&self, start: [f32; 3], end: [f32; 3], extents: &Extents, mask: Contents) -> Trace {
         let trace = self.world.trace(start, end, extents, mask);
-        self.bodies_after(trace, start, end, extents, mask, false)
+        self.bodies_after(trace, start, end, extents, mask, Contents::NONE, false)
+    }
+
+    fn trace_excluding(
+        &self,
+        start: [f32; 3],
+        end: [f32; 3],
+        extents: &Extents,
+        mask: Contents,
+        exclude: Contents,
+    ) -> Trace {
+        let trace = self
+            .world
+            .trace_excluding(start, end, extents, mask, exclude);
+        self.bodies_after(trace, start, end, extents, mask, exclude, false)
     }
 
     fn sweep(&self, start: [f32; 3], end: [f32; 3], shape: &Shape, mask: Contents) -> Trace {
@@ -174,7 +195,7 @@ impl CollisionWorld for Bodies<'_> {
             Shape::Box(extents) => self.trace(start, end, extents, mask),
             Shape::Upright(extents) => {
                 let trace = self.world.sweep(start, end, shape, mask);
-                self.bodies_after(trace, start, end, extents, mask, true)
+                self.bodies_after(trace, start, end, extents, mask, Contents::NONE, true)
             }
             Shape::Capsule(capsule) => self.trace(start, end, &capsule.bounds(), mask),
         }
@@ -188,14 +209,14 @@ impl CollisionWorld for Bodies<'_> {
         };
         self.world.fits(at, shape, mask)
             && !self
-                .bodies_after(Trace::clear(at), at, at, extents, mask, round)
+                .bodies_after(Trace::clear(at), at, at, extents, mask, Contents::NONE, round)
                 .all_solid
     }
 
     fn point_contents(&self, point: [f32; 3], mask: Contents) -> Contents {
         self.bodies
             .iter()
-            .filter(|body| self.solid(body, mask))
+            .filter(|body| self.solid(body, mask, Contents::NONE))
             .filter(|body| (0..3).all(|i| point[i] >= body.min[i] && point[i] <= body.max[i]))
             .fold(self.world.point_contents(point, mask), |all, body| {
                 all | body.contents
@@ -251,6 +272,18 @@ impl<'a> Masked<'a> {
 impl CollisionWorld for Masked<'_> {
     fn trace(&self, start: [f32; 3], end: [f32; 3], extents: &Extents, mask: Contents) -> Trace {
         self.world.trace(start, end, extents, self.mask(mask))
+    }
+
+    fn trace_excluding(
+        &self,
+        start: [f32; 3],
+        end: [f32; 3],
+        extents: &Extents,
+        mask: Contents,
+        exclude: Contents,
+    ) -> Trace {
+        self.world
+            .trace_excluding(start, end, extents, self.mask(mask), exclude)
     }
 
     fn sweep(&self, start: [f32; 3], end: [f32; 3], shape: &Shape, mask: Contents) -> Trace {

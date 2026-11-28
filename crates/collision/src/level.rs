@@ -441,6 +441,7 @@ struct MemoKey {
     shape: [u32; 6],
     kind: u8,
     mask: u32,
+    exclude: u32,
     states: u32,
 }
 
@@ -531,6 +532,7 @@ fn memo_key(
     shape: [f32; 6],
     kind: u8,
     mask: Contents,
+    exclude: Contents,
     states: u32,
 ) -> MemoKey {
     MemoKey {
@@ -539,6 +541,7 @@ fn memo_key(
         shape: shape.map(f32::to_bits),
         kind,
         mask: mask.0,
+        exclude: exclude.0,
         states,
     }
 }
@@ -549,6 +552,7 @@ impl Stated<'_> {
         ends: ([f32; 3], [f32; 3]),
         (shape, kind): ([f32; 6], u8),
         mask: Contents,
+        exclude: Contents,
         answers: fn(&mut Memo) -> &mut Answers<T>,
         compute: impl FnOnce() -> T,
     ) -> T {
@@ -563,7 +567,7 @@ impl Stated<'_> {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let states = memo.states(self.states);
-            let key = memo_key(ends, shape, kind, mask, states);
+            let key = memo_key(ends, shape, kind, mask, exclude, states);
             if let Some(answer) = answers(&mut memo).recall(&key) {
                 return answer;
             }
@@ -886,7 +890,7 @@ impl Level {
             .unwrap_or(&self.states);
         let mut out = Vec::new();
         self.visit(min, max, |index, brush| {
-            if !Level::active(brush, mask, states) {
+            if !Level::active(brush, mask, Contents::NONE, states) {
                 return;
             }
             let planes = &self.planes[brush.first as usize..(brush.first + brush.count) as usize];
@@ -1102,8 +1106,8 @@ impl Level {
         hasher.finalize().to_hex().to_string()
     }
 
-    fn active(brush: &Brush, mask: Contents, states: &[u8]) -> bool {
-        if !brush.tag.contents.intersects(mask) {
+    fn active(brush: &Brush, mask: Contents, exclude: Contents, states: &[u8]) -> bool {
+        if !brush.tag.contents.intersects(mask) || brush.tag.contents.intersects(exclude) {
             return false;
         }
         if brush.slot == u32::MAX {
@@ -1163,6 +1167,7 @@ impl Level {
         swept: Swept,
         reach: ([f32; 3], [f32; 3]),
         mask: Contents,
+        exclude: Contents,
         states: &[u8],
     ) -> Trace {
         let path = Path::new(start, end, reach);
@@ -1208,7 +1213,7 @@ impl Level {
             }
             for &index in &self.order[node.a as usize..(node.a + node.count) as usize] {
                 let brush = &self.brushes[index as usize];
-                if !Level::active(brush, mask, states) {
+                if !Level::active(brush, mask, exclude, states) {
                     continue;
                 }
                 if enter(&brush.min, &brush.max).is_none_or(|t| t > found.limit) {
@@ -1257,7 +1262,7 @@ impl Level {
             }
             for &index in &self.order[node.a as usize..(node.a + node.count) as usize] {
                 let brush = &self.brushes[index as usize];
-                if !Level::active(brush, mask, states)
+                if !Level::active(brush, mask, Contents::NONE, states)
                     || enter(&brush.min, &brush.max).is_none()
                     || !crate::reaches(at, at, reach, &brush.min, &brush.max)
                 {
@@ -1538,7 +1543,7 @@ impl Level {
                 break;
             }
             let brush = &self.brushes[number as usize];
-            if !Level::active(brush, mask, &self.states)
+            if !Level::active(brush, mask, Contents::NONE, &self.states)
                 || !crate::reaches(start, end, reach, &brush.min, &brush.max)
             {
                 continue;
@@ -1663,7 +1668,7 @@ impl Level {
         let mut found = Found::new(end);
         let reach = (extents.mins, extents.maxs);
         for (index, brush) in self.brushes.iter().enumerate() {
-            if Level::active(brush, mask, &self.states)
+            if Level::active(brush, mask, Contents::NONE, &self.states)
                 && crate::reaches(start, end, reach, &brush.min, &brush.max)
             {
                 found.consider(self, index as u32, brush, start, end, &swept);
@@ -1677,6 +1682,18 @@ impl CollisionWorld for Level {
     fn trace(&self, start: [f32; 3], end: [f32; 3], extents: &Extents, mask: Contents) -> Trace {
         self.with_states(&self.states)
             .trace(start, end, extents, mask)
+    }
+
+    fn trace_excluding(
+        &self,
+        start: [f32; 3],
+        end: [f32; 3],
+        extents: &Extents,
+        mask: Contents,
+        exclude: Contents,
+    ) -> Trace {
+        self.with_states(&self.states)
+            .trace_excluding(start, end, extents, mask, exclude)
     }
 
     fn sweep(&self, start: [f32; 3], end: [f32; 3], shape: &Shape, mask: Contents) -> Trace {
@@ -1699,15 +1716,26 @@ impl CollisionWorld for Level {
 
 impl CollisionWorld for Stated<'_> {
     fn trace(&self, start: [f32; 3], end: [f32; 3], extents: &Extents, mask: Contents) -> Trace {
+        self.trace_excluding(start, end, extents, mask, Contents::NONE)
+    }
+
+    fn trace_excluding(
+        &self,
+        start: [f32; 3],
+        end: [f32; 3],
+        extents: &Extents,
+        mask: Contents,
+        exclude: Contents,
+    ) -> Trace {
         let swept = Swept::Box {
             mins: extents.mins,
             maxs: extents.maxs,
         };
         let reach = (extents.mins, extents.maxs);
         let shape = (bounds_of(extents), BOX);
-        self.remember((start, end), shape, mask, traces, || {
+        self.remember((start, end), shape, mask, exclude, traces, || {
             self.level
-                .sweep_with(start, end, swept, reach, mask, self.states)
+                .sweep_with(start, end, swept, reach, mask, exclude, self.states)
         })
     }
 
@@ -1717,13 +1745,14 @@ impl CollisionWorld for Stated<'_> {
             Shape::Upright(extents) => {
                 let reach = (extents.mins, extents.maxs);
                 let shape = (bounds_of(extents), UPRIGHT);
-                self.remember((start, end), shape, mask, traces, || {
+                self.remember((start, end), shape, mask, Contents::NONE, traces, || {
                     self.level.sweep_with(
                         start,
                         end,
                         Swept::upright(extents),
                         reach,
                         mask,
+                        Contents::NONE,
                         self.states,
                     )
                 })
@@ -1731,9 +1760,14 @@ impl CollisionWorld for Stated<'_> {
             Shape::Capsule(capsule) => {
                 let c = capsule.center;
                 let size = [c[0], c[1], c[2], capsule.radius, capsule.half_height, 0.0];
-                self.remember((start, end), (size, CAPSULE), mask, traces, || {
-                    self.level.capsule(start, end, capsule, mask, self.states)
-                })
+                self.remember(
+                    (start, end),
+                    (size, CAPSULE),
+                    mask,
+                    Contents::NONE,
+                    traces,
+                    || self.level.capsule(start, end, capsule, mask, self.states),
+                )
             }
         }
     }
@@ -1752,9 +1786,17 @@ impl CollisionWorld for Stated<'_> {
             Shape::Capsule(_) => return !self.sweep(at, at, shape, mask).all_solid,
         };
         let reach = (extents.mins, extents.maxs);
-        self.remember((at, at), (bounds_of(extents), kind), mask, fits, || {
-            self.level.fits_with(at, swept, reach, mask, self.states)
-        })
+        self.remember(
+            (at, at),
+            (bounds_of(extents), kind),
+            mask,
+            Contents::NONE,
+            fits,
+            || {
+                self.level
+                    .fits_with(at, swept, reach, mask, self.states)
+            },
+        )
     }
 
     fn point_contents(&self, point: [f32; 3], mask: Contents) -> Contents {
@@ -1762,7 +1804,9 @@ impl CollisionWorld for Stated<'_> {
         let mut all = Contents::NONE;
         level.visit(point, point, |_, brush| {
             let planes = &level.planes[brush.first as usize..(brush.first + brush.count) as usize];
-            if Level::active(brush, mask, self.states) && brush::contains(planes, point) {
+            if Level::active(brush, mask, Contents::NONE, self.states)
+                && brush::contains(planes, point)
+            {
                 all = all | brush.tag.contents;
             }
         });
@@ -1795,7 +1839,7 @@ impl Level {
         let r = capsule.radius;
         let h = capsule.half_height;
         let reach = ([-r, -r, -h], [r, r, h]);
-        let mut trace = self.sweep_with(from, to, swept, reach, mask, states);
+        let mut trace = self.sweep_with(from, to, swept, reach, mask, Contents::NONE, states);
         trace.end = if trace.all_solid {
             start
         } else if trace.fraction < 1.0 {
