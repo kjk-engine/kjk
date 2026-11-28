@@ -11,6 +11,12 @@
 # and Linux on x86-64 (Linux on Ubuntu 22.04's older glibc, so it runs on
 # newer systems and the Steam Deck too). Nothing is signed (the
 # owner's call; the player's readme says how to open the app).
+#
+# Beside each package goes its symbols' archive, named like the package
+# with `-symbols` at the end. It holds the programs' debug symbols, which
+# turn the addresses in a player's crash.txt into functions, files and
+# lines (docs/RELEASE.md, "Reading a crash"). Players do not need it, and
+# nexus-release.yml leaves it out.
 name: release
 
 on:
@@ -127,6 +133,17 @@ jobs:
           for f in README.txt LICENSE.txt NOTICE.txt THIRD-PARTY-LICENSES.html THIRD-PARTY-LICENSES-save-editor.html; do
             test -f "$stage$f" || { echo "missing $f"; exit 1; }
           done
+          # Both programs' symbols, in their own archive beside the package.
+          symbols="${stage%/}-symbols"
+          case "$RUNNER_OS" in
+            macOS) archive=$symbols.tar.gz files="kjk.dSYM kjk-save-editor.dSYM" ;;
+            Windows) archive=$symbols.zip files="kjk.pdb kjk_save_editor.pdb" ;;
+            *) archive=$symbols.tar.gz files="kjk.debug kjk-save-editor.debug" ;;
+          esac
+          test -s "$archive" || { echo "missing $archive"; exit 1; }
+          for f in $files; do
+            test -e "symbols/$symbols/$f" || { echo "missing the symbols $f"; exit 1; }
+          done
           # NVIDIA's release library (never a development one), its
           # licence and notices.
           if [ "$DIST" = --dlss ]; then
@@ -168,6 +185,8 @@ jobs:
             target/packages/*.tar.gz
             target/packages/*.zip
 
+      # The package and its symbols' archive, each a file of its own on the
+      # Release.
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
@@ -289,7 +308,7 @@ jobs:
             # `v0.14.0-rc.1`, `v0.14.0-beta`: a pre-release of a version.
             case $tag in *-*) how+=(--prerelease) ;; esac
           fi
-          notes="${intro}Unsigned builds for $built. Read README.txt in the package first; SHA256SUMS lists each file's checksum; \`gh attestation verify <file> --repo $GITHUB_REPOSITORY\` proves a package was built by this repository's release workflow."
+          notes="${intro}Unsigned builds for $built. Read README.txt in the package first; SHA256SUMS lists each file's checksum; \`gh attestation verify <file> --repo $GITHUB_REPOSITORY\` proves a package was built by this repository's release workflow. Each file ending in -symbols holds the debug symbols of the package with the same name, for reading crash reports. Players do not need them."
           [ -z "$missing" ] || notes+=" The $missing build is not here yet."
           gh release create "$tag" packages/* \
             --repo "$GITHUB_REPOSITORY" --draft "${how[@]}" \

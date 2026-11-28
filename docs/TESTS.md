@@ -253,6 +253,14 @@ approval;
 `prepass_readers_declared` proposed 2026-11-18, awaiting approval;
 `collision_probes` changed 2026-11-18, awaiting approval (its module
 probes go from 4 to 5);
+`crash_frames_located` (group "crash", `kjk_game::crash::probes`) proposed
+2026-11-27, awaiting approval: a backtrace listed as a build without
+symbols lists it names each frame by the program or library that holds it
+and by its offset in that file. Some of the frames are in the running
+program, and they are named `kjk` whatever name the program was started
+by. A backtrace is listed so only when a frame of the program itself has
+no name, and a library's frame without a name keeps std's short form
+(docs/RELEASE.md, "Reading a crash");
 `cargo xtask publish-check` refuses tests anywhere else. All 164
 are in `tests/approved.rs`. They call library code and open no window.
 A test may also read the repository's own source files to check a rule

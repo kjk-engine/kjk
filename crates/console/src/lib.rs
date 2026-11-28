@@ -10,6 +10,7 @@
 //! they finish shows nothing of the scene.
 
 mod gpu_times;
+mod modules;
 mod script;
 mod video;
 mod vitals;
@@ -26,6 +27,7 @@ use bevy::render::render_resource::{CachedPipelineState, Extent3d, PipelineCache
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use bevy::render::{Render, RenderApp, RenderSystems};
 
+pub use modules::{Module, PROGRAM, module_of};
 pub use script::{CameraPose, Command, Frames, ParseError, Video, WaitFor, parse};
 pub use video::AUDIO;
 

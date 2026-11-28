@@ -135,15 +135,29 @@ debug = false
 incremental = true
 
 # What players get (docs/RELEASE.md): `cargo build --profile dist -p
-# launcher --no-default-features`. Built once, so no incremental state;
-# fat LTO in one codegen unit, no symbols: 67 MB where thin LTO made 99 MB
-# (28 and 33 MB packed), for 16.5 minutes of build where thin took 7.5
-# (macOS arm64, 2026-10-27). Fat LTO is the owner's choice (2026-11-13):
-# the fastest kjk, though its last step runs on one core and took 29.5
-# minutes of the Windows release build of v0.18.1.
+# launcher --no-default-features`, which `cargo xtask dist` runs. Built
+# once, so no incremental state; fat LTO in one codegen unit: 67 MB where
+# thin LTO made 99 MB (28 and 33 MB packed), for 16.5 minutes of build
+# where thin took 7.5 (macOS arm64, 2026-10-27). Fat LTO is the owner's
+# choice (2026-11-13): the fastest kjk, though its last step runs on one
+# core and took 29.5 minutes of the Windows release build of v0.18.1.
+#
+# The programs are built with line tables, which tie each instruction to
+# its function, file and line. `cargo xtask dist` ships them in a symbols
+# archive beside the package and never in the program, so that a player's
+# crash report can be read (docs/RELEASE.md, "Reading a crash"). On
+# Windows the linker writes them to a pdb file. On macOS rustc gathers them
+# into a dSYM bundle and then strips the program, because `dist` sets
+# `split-debuginfo` to "packed" and `strip` to "symbols" there. On Linux
+# `dist` copies them out with objcopy and ships the program stripped. A
+# program built by hand with this profile keeps them inside it on Linux.
+# On Linux the shipped kjk grew by 15 KB to 101.4 MB, its `kjk.debug` is
+# 506 MB, and the symbols archive with the save editor's is 111 MB packed
+# (x86-64, 2026-11-27).
 [profile.dist]
 inherits = "release"
 incremental = false
 lto = "fat"
 codegen-units = 1
-strip = true
+debug = "line-tables-only"
+strip = false

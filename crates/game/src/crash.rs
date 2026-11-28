@@ -162,7 +162,7 @@ pub fn install_hook(folder: PathBuf, facts: String) {
                 None => facts,
             };
             let thread = std::thread::current();
-            let backtrace = std::backtrace::Backtrace::force_capture().to_string();
+            let backtrace = listed(&std::backtrace::Backtrace::force_capture());
             let crumbs = crumbs();
             let written = write_crash(
                 &folder,
@@ -185,6 +185,88 @@ pub fn install_hook(folder: PathBuf, facts: String) {
         }
         default(info);
     }));
+}
+
+/// A backtrace as `crash.txt` lists it. In a build with symbols, std names
+/// the function of each frame, and the backtrace is listed in std's short
+/// form. A player's build has no symbols in it (docs/RELEASE.md, "Reading a
+/// crash"), so std prints `<unknown>` for each of kjk's frames. The frames
+/// are then listed by where they are (`located`), and the build's symbols
+/// archive turns those places into functions, files and lines.
+fn listed(backtrace: &std::backtrace::Backtrace) -> String {
+    let full = format!("{backtrace:#}");
+    if stripped(&full) {
+        located(&full)
+    } else {
+        backtrace.to_string()
+    }
+}
+
+/// Whether std's full backtrace (`{:#}`) has a frame in the program itself
+/// that std could not name, which means that the program has no symbols in
+/// it. A library without symbols does not count. The system's libc is one
+/// on most Linux systems, and a graphics driver is often another. A build
+/// with symbols therefore keeps std's short form, whose first lines name the
+/// function that panicked, and `kjk report` shows only those first lines.
+fn stripped(full: &str) -> bool {
+    full.lines().filter_map(frame).any(|(_, address, name)| {
+        matches!(name, "<unknown>" | "")
+            && holder(address).is_some_and(|(module, _)| module.name == console::PROGRAM)
+    })
+}
+
+/// std's full backtrace (`{:#}`) with the address of each frame written as
+/// the file that holds it and the offset in that file, such as
+/// `   4: kjk+0x2d1f3f`. A frame's first line in std's full form starts with
+/// its number and its address (`   4:     0x55d0c1a2b3c4 - <unknown>`), and
+/// that line is rewritten. The name std found is kept after the place, and
+/// `<unknown>` is left out. The other lines are kept as std wrote them.
+fn located(full: &str) -> String {
+    full.lines()
+        .map(|line| match frame(line) {
+            Some((number, address, "<unknown>" | "")) => {
+                format!("{number:4}: {}\n", place(address))
+            }
+            Some((number, address, name)) => format!("{number:4}: {} {name}\n", place(address)),
+            None => format!("{line}\n"),
+        })
+        .collect()
+}
+
+/// The number, the address and the name of a frame's first line in std's
+/// full backtrace. Any other line is none.
+fn frame(line: &str) -> Option<(usize, usize, &str)> {
+    let (number, rest) = line.split_once(':')?;
+    let number = number.trim().parse().ok()?;
+    let rest = rest.trim_start().strip_prefix("0x")?;
+    let end = rest
+        .find(|c: char| !c.is_ascii_hexdigit())
+        .unwrap_or(rest.len());
+    let address = usize::from_str_radix(&rest[..end], 16).ok()?;
+    let name = rest[end..].trim_start().trim_start_matches('-').trim();
+    Some((number, address, name))
+}
+
+/// Where a frame's address is: `kjk+0x2d1f3f`, the name of the program or
+/// library that holds it and the offset in that file. The program is always
+/// written as `kjk` (`console::PROGRAM`), whatever its file is called. An
+/// address that no loaded file holds is written as it is.
+fn place(address: usize) -> String {
+    holder(address).map_or_else(
+        || format!("{address:#x}"),
+        |(module, offset)| format!("{}+{offset:#x}", module.name),
+    )
+}
+
+/// The program or library that holds a frame, and the frame's offset in
+/// that file. A frame's address is where its call returns to. The byte
+/// before it is in the call itself, whose line is the one a reader wants,
+/// and std looks a frame's name up by that byte too.
+fn holder(address: usize) -> Option<(console::Module, usize)> {
+    let call = address.checked_sub(1)?;
+    let module = console::module_of(call)?;
+    let offset = call.checked_sub(module.base)?;
+    Some((module, offset))
 }
 
 /// What the player is told when the graphics driver stopped responding.

@@ -52,4 +52,7 @@ jobs:
           fi
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir packages \
             --pattern 'kjk-*.tar.gz' --pattern 'kjk-*.zip'
+          # The symbols' archives are for reading crash reports, not for
+          # players (release.yml), so they are not uploaded.
+          rm -f packages/kjk-*-symbols.*
           bash .github/nexus-upload.sh "$TAG" packages/*

@@ -7,6 +7,11 @@ use sim::probe::{Checks, check};
 /// - `crash.txt` holds the message, place, thread, backtrace, facts and
 ///   breadcrumbs, and says when the breadcrumbs could not be read;
 /// - the breadcrumbs read as none while another thread holds them;
+/// - a backtrace listed by its frames' places names each frame's file and
+///   offset, and the running program's frames are named `kjk` whatever it
+///   was started as;
+/// - a backtrace is listed so only when a frame of the program has no
+///   name, and a library's frame without a name keeps the short form;
 /// - which earlier run ended unexpectedly;
 /// - the pruning keeps the newest runs and recent crashes.
 pub fn probes() -> Checks {
@@ -22,6 +27,7 @@ pub fn probes() -> Checks {
             without_crumbs(&root.join("without")),
         ),
         ("crumbs_while_held", while_held()),
+        ("crash_frames_located", frames_located()),
     ];
     checks.push(("lost_device_told", lost_device_told(&root.join("lost"))));
     checks.push((
@@ -134,6 +140,59 @@ fn lost_device_render_facts(folder: &Path) -> Result<String, String> {
     check(
         text.contains("kjk 9.9\nrender facts, a line for each") && text.contains("capsules 77"),
         text,
+    )
+}
+
+/// A backtrace of this probe, listed as a build without symbols lists it
+/// (`located`). Every frame with an address is written as a file and an
+/// offset. Some of the frames are in the running program, and they are
+/// named `kjk` (`console::PROGRAM`) even when the program was started by
+/// another name, such as through a link. The probe says the name it was
+/// started by. A backtrace is listed by its frames' places (`stripped`) only
+/// when a frame of the program itself has no name. A frame of a library
+/// without a name keeps std's short form.
+fn frames_located() -> Result<String, String> {
+    let full = format!("{:#}", std::backtrace::Backtrace::force_capture());
+    let text = located(&full);
+    let started = std::env::args_os()
+        .next()
+        .and_then(|path| Some(Path::new(&path).file_name()?.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "no name".to_string());
+    let frames = full
+        .lines()
+        .filter(|line| frame(line).is_some_and(|(_, address, _)| address != 0))
+        .count();
+    let places: Vec<&str> = text
+        .lines()
+        .filter_map(|line| Some(line.split_once(": ")?.1.split_once("+0x")?.0))
+        .collect();
+    let own = places
+        .iter()
+        .filter(|name| **name == console::PROGRAM)
+        .count();
+    // Two made-up frames: one in this probe and one in a library that holds
+    // a frame of the backtrace above. `holder` looks a frame up by the byte
+    // before its address, so the probe's frame is one byte after its start.
+    let program = frames_located as fn() -> Result<String, String> as usize + 1;
+    let library = full
+        .lines()
+        .filter_map(frame)
+        .map(|(_, address, _)| address)
+        .find(|address| holder(*address).is_some_and(|(module, _)| module.name != console::PROGRAM))
+        .ok_or("no frame of the backtrace is in a library")?;
+    let named = format!("   0: {program:#x} - frames_located\n   1: {library:#x} - <unknown>\n");
+    let unnamed = format!("   0: {program:#x} - <unknown>\n   1: {library:#x} - <unknown>\n");
+    let short = !stripped(&named);
+    let by_place = stripped(&unnamed);
+    check(
+        frames > 0 && places.len() == frames && own > 0 && short && by_place,
+        format!(
+            "started as {started}, {frames} frames, {} placed, {own} in {}, \
+             an unnamed library frame keeps the short form: {short}, \
+             an unnamed frame of the program lists by place: {by_place}:\n{text}",
+            places.len(),
+            console::PROGRAM
+        ),
     )
 }
 

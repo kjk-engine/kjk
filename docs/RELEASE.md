@@ -19,7 +19,8 @@ cargo xtask dist --dlss          # Windows and Linux: with DLSS (below)
 ```
 
 `dist` builds `kjk` with the `dist` profile (`Cargo.toml`: release with
-fat LTO in one codegen unit, no incremental state, no symbols) and
+fat LTO in one codegen unit, no incremental state, and line tables that
+are packed apart from the program, as "Reading a crash" below says) and
 `--no-default-features`:
 no verbs that check and measure, no probes and no Steam, the game alone
 with co-op by address. A release ships MIT code and the crates' own
@@ -37,7 +38,11 @@ as Valve's test app 480), so Steam co-op is for builds made from source
 
 `<version>` is `git describe --tags --match 'v*' --always --dirty`. Each OS packs its
 own: a Windows package is made on Windows, a macOS one on a Mac (both
-architectures need a build each), a Linux one on Linux.
+architectures need a build each), a Linux one on Linux. Beside each
+package, `dist` packs both programs' symbols into an archive of their own,
+`kjk-<version>-<os>-<arch>-symbols` (a `.zip` on Windows and a `.tar.gz`
+elsewhere). The symbols are never in the package. "Reading a crash" below
+says what they are for.
 
 ### DLSS in a Windows or Linux package
 
@@ -104,6 +109,144 @@ Sizes, macOS arm64 (2026-10-27):
 | release (development, with probes) | 129 MB, 86 MB stripped | 30 MB | |
 | dist, thin LTO, 16 codegen units | 99 MB | 33.7 MB | 7.5 min |
 | **dist, fat LTO, 1 codegen unit** (in use) | **67 MB** | **28.6 MB** | 16.5 min |
+
+### Reading a crash
+
+A crash writes `crash.txt` into its run's folder, and a bug report carries
+it (`docs/BUG-REPORTS.md`). A development build has its symbols, so std
+names the function, the file and the line of each frame in the backtrace.
+A frame in a library without symbols, such as the system's libc or a
+graphics driver, reads `<unknown>` there, and the other frames keep their
+names. A player's build has no symbols in it, so std can name none of
+kjk's frames. `crash.txt` then lists each frame by the program or library
+that holds it and by the frame's offset in that file. The program is
+always written as `kjk`, on every system and whatever its file is called.
+A renamed copy, a link with another name and `kjk.exe` on Windows
+therefore all read the same. A frame that std could name keeps its name
+after the offset, and `...` marks frames left out here:
+
+```text
+backtrace:
+   0: kjk+0x573df78
+   1: kjk+0x573dec4
+   2: kjk+0x3f8f7c4
+   3: kjk+0x1f0a980
+   ...
+   9: kjk+0x393f93b
+   ...
+  27: libc.so.6+0x27780
+  28: libc.so.6+0x278b8 __libc_start_main
+  29: kjk+0x14e80e4
+  30: 0x0
+```
+
+The system loads the program at another address on every run, but the
+offset stays the same. Each offset is the frame's return address minus
+one byte. It therefore falls inside the call, and it names the line that
+made the call. The line `kjk <version> (<commit>)` among `crash.txt`'s
+facts names the build that crashed.
+
+The `dist` profile builds both programs with line tables (`debug =
+"line-tables-only"`), which tie each instruction to its function, its file
+and its line. `dist` keeps them out of the package, in the symbols archive
+beside it:
+
+| OS | in the symbols archive | how `dist` keeps them out of the program |
+|---|---|---|
+| Linux | `kjk.debug`, `kjk-save-editor.debug` | objcopy copies the line tables and the symbol table out of each program, then ships the program without them. The shipped program records the debug file's name and checksum, by which gdb finds the file when it lies beside the program. |
+| Windows | `kjk.pdb`, `kjk_save_editor.pdb` | The linker writes the pdb file beside the program, and the program holds no symbols. |
+| macOS | `kjk.dSYM`, `kjk-save-editor.dSYM` | rustc gathers the line tables into the dSYM bundle and then strips the program, because `dist` sets `split-debuginfo` to "packed" and `strip` to "symbols" there. |
+
+On Linux, `dist` refuses a program that has no line tables, because its
+`.debug` file could name no file and no line. `--skip-build` would
+otherwise pack such a program when an older build left it in the target
+folder.
+
+`release.yml` puts each symbols archive on the Release beside its
+package. Players do not need it, so `nexus-release.yml` does not upload it
+to Nexus, and the Discord announcement does not list it.
+
+To read a crash, download the symbols archive of the build that crashed
+and unpack it. For a release, that is the archive of the version that
+`crash.txt` names. For a pre-release or a build between releases, the
+archive's name holds the commit's first seven characters after a `g`. Then
+look up the offsets of kjk's frames, as below for each OS. A frame in one
+of the system's libraries, such as `libc.so.6`, is looked up in that
+system's own symbols, when it matters at all. The save editor writes no
+`crash.txt`, and its symbols are kept for a debugger.
+
+On Linux, binutils' addr2line prints the function, the file and the line
+of each frame. It adds a line `(inlined by)` for each call that the
+compiler inlined at that place:
+
+```bash
+grep -o 'kjk+0x[0-9a-f]*' crash.txt | cut -d+ -f2 |
+  addr2line -e kjk.debug -f -C -i -p
+```
+
+LLVM's `llvm-symbolizer --obj=kjk.debug` reads the same offsets from its
+input and prints the column too. The crash above came from a Linux
+package, which the console command `crash` stopped (`kjk --headless --cmds
+crash`), and addr2line read it as above on 2026-11-27. The package was
+started through a link named `kjk-renamed`, and its frames still read
+`kjk`. The first frames are std taking the backtrace and handling the
+panic. The frame that panicked is frame 9, `console::run_queue` at
+`lib.rs:450`. It is the place that
+`crash.txt` gives for the panic (`crates/console/src/lib.rs:450:31`):
+
+```text
+<std::backtrace::Backtrace>::create at kjk.e2bdcab5ebd8a2f7-cgu.0:?
+<std::backtrace::Backtrace>::force_capture at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/std/src/backtrace.rs:312
+kjk_game::crash::install_hook::{closure#0} at ./crates/game/src/crash.rs:171
+...
+core::panicking::panic_fmt at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/core/src/panicking.rs:80
+console::run_queue at ./crates/console/src/lib.rs:450
+...
+kjk_game::runtime::run at /rustc/48a229ceaefd4985c50990b14116b6d856af0985/library/alloc/src/boxed.rs:2319
+ (inlined by) run at ./~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/bevy_app-0.19.1/src/app.rs:194
+ (inlined by) run at ./crates/game/src/runtime.rs:327
+kjk::play at ./crates/launcher/src/lib.rs:887
+kjk::run at ./crates/launcher/src/lib.rs:676
+...
+main at ??:?
+_start at ??:?
+```
+
+On Windows, `llvm-symbolizer` reads the pdb file. It also needs `kjk.exe`
+from the same package, because the offsets count from the start of the
+program's image (`--relative-address`). This has not been tried on a
+Windows crash yet:
+
+```bash
+grep -o 'kjk+0x[0-9a-f]*' crash.txt | cut -d+ -f2 |
+  llvm-symbolizer --obj=kjk.exe --pdb=kjk.pdb --relative-address
+```
+
+On macOS, `atos` reads the dSYM bundle, and `-offset` makes it take the
+offsets as they are. This has not been tried on a macOS crash yet:
+
+```bash
+atos -o kjk.dSYM -arch arm64 -offset $(grep -o 'kjk+0x[0-9a-f]*' crash.txt | cut -d+ -f2)
+```
+
+Sizes, Linux x86-64 (2026-11-27, without DLSS, each file measured with
+`stat -c %s`). The build before is v0.20.1 and 14 commits, and the build
+with line tables is v0.20.1 and 16 commits:
+
+| file | before (no line tables, `strip = true`) | with line tables |
+|---|---|---|
+| `kjk` in the package | 101,360,504 bytes | 101,376,160 bytes |
+| `kjk.debug` | | 505,572,128 bytes |
+| `kjk-save-editor.debug` | | 76,985,400 bytes |
+| the package, packed | | 46.3 MB |
+| the symbols archive, packed | | 111.1 MB |
+
+The program that players get grew by 15 KB. The symbols archive is more
+than twice the package's size, but only those who read crashes download
+it. addr2line took 20 seconds to read the 28 offsets of kjk's frames
+above, and 36 seconds on a later run beside other builds. The build of
+`kjk` took 39 minutes where it took 29 before, both on a machine busy
+with other builds, so the difference is not a measurement.
 
 ### A profile-guided build
 
@@ -227,8 +370,9 @@ attempts"), and one OS missing does not hold back the others. The draft's
 notes name the missing build. To add it later, re-run the failed job
 (Actions → the run → Re-run failed jobs) and upload its artifact, or build
 it on a Mac at the tag (`cargo xtask dist`), then `gh release upload <tag>
-target/packages/kjk-<tag>-macos-aarch64.tar.gz` and add its line to
-`SHA256SUMS`. A package added after publishing reaches Nexus with
+target/packages/kjk-<tag>-macos-aarch64.tar.gz
+target/packages/kjk-<tag>-macos-aarch64-symbols.tar.gz` and add their
+lines to `SHA256SUMS`. A package added after publishing reaches Nexus with
 nexus release → Run workflow and the tag.
 
 Publishing the draft announces it in the Discord server's #releases
@@ -342,3 +486,7 @@ Nothing is written next to the program or into a game's folder.
   licence, above). The splash screen that carries the marks is not built.
 - **A Linux AppImage**, and Linux and Windows on ARM. `release.yml` packs
   macOS on Apple silicon (no Intel build), Windows and Linux on x86-64.
+- **Reading a Windows or macOS crash.** `dist` keeps the pdb files on
+  Windows and the dSYM bundles on macOS, but neither has been built or read
+  yet. A Linux package's crash was read with its symbols on 2026-11-27
+  ("Reading a crash", above).

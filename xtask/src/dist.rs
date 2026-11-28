@@ -15,6 +15,12 @@
 //! with or without it) and staged beside kjk: `kjk Save Editor.app` on
 //! macOS, with its own `THIRD-PARTY-LICENSES-save-editor.html`.
 //!
+//! Both programs' symbols go into an archive of their own beside the
+//! package, `kjk-<version>-<os>-<arch>-symbols` (a zip on Windows and a
+//! gzipped tar elsewhere), and never into the package (`ship`). They turn
+//! the addresses in a player's `crash.txt` into functions, files and lines
+//! (docs/RELEASE.md, "Reading a crash").
+//!
 //! Everything goes to `target/packages/`. `--skip-build` packs the
 //! programs the last run built; `--pgo <profile>` builds kjk with a profile
 //! `cargo xtask pgo` made (docs/RELEASE.md, "A profile-guided build").
@@ -168,6 +174,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let root = repo_root();
     let packages = target_dir(&root).join("packages");
     create(&packages)?;
+    let os = match std::env::consts::OS {
+        "macos" => "macos",
+        "windows" => "windows",
+        _ => "linux",
+    };
     // The licence pages are written while the programs build: `cargo about`
     // reads the crates' manifests and needs no build.
     let mut licences = Vec::new();
@@ -192,13 +203,23 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 flags.push(format!("-Cprofile-use={}", profile.display()));
                 flags.push("-Cllvm-args=-no-pgo-warn-mismatch".to_string());
             }
-            let build = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+            let mut build = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+            build
                 .current_dir(&root)
                 .env("CARGO_ENCODED_RUSTFLAGS", flags.join("\u{1f}"))
                 .args(["build", "--profile", "dist", "-p", program.package])
                 .arg("--target-dir")
                 .arg(build_dir(&root, &program))
-                .args(features)
+                .args(features);
+            // On macOS rustc gathers the line tables into a dSYM bundle
+            // first and strips the program after it (`ship`). cargo makes
+            // no bundle on its own there: with line tables it leaves them
+            // in the object files ("unpacked"), and "packed" asks for one.
+            if os == "macos" {
+                build.env("CARGO_PROFILE_DIST_SPLIT_DEBUGINFO", "packed");
+                build.env("CARGO_PROFILE_DIST_STRIP", "symbols");
+            }
+            let build = build
                 .spawn()
                 .map_err(|error| format!("cargo build: {error}"))?;
             builds.push((program, build));
@@ -232,17 +253,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let builds = [built(&KJK)?, built(&EDITOR)?];
 
     let version = version()?;
-    let os = match std::env::consts::OS {
-        "macos" => "macos",
-        "windows" => "windows",
-        _ => "linux",
-    };
     let name = format!("kjk-{version}-{os}-{}", std::env::consts::ARCH);
     let stage = packages.join(&name);
-    if stage.exists() {
-        std::fs::remove_dir_all(&stage).map_err(|error| format!("{}: {error}", stage.display()))?;
-    }
-    std::fs::create_dir_all(&stage).map_err(|error| format!("{}: {error}", stage.display()))?;
+    fresh(&stage)?;
+    // The symbols are staged in a folder of their own, so the package's
+    // folder stays the only `kjk-…` folder in `packages` (release.yml
+    // checks the first one it finds).
+    let symbols_name = format!("{name}-symbols");
+    let symbols_folder = packages.join("symbols");
+    let symbols = symbols_folder.join(&symbols_name);
+    fresh(&symbols)?;
 
     for (program, built) in [KJK, EDITOR].iter().zip(&builds) {
         if os == "macos" {
@@ -251,10 +271,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
             create(&binaries)?;
             write(&app.join("Info.plist"), &info_plist(&version, program))?;
             app_icon(&packages, &app.join("Resources"))?;
-            copy(built, &binaries.join(program.file()))?;
+            ship(os, program, built, &binaries.join(program.file()), &symbols)?;
             sign_ad_hoc(&stage.join(program.app))?;
         } else {
-            copy(built, &stage.join(program.file()))?;
+            ship(os, program, built, &stage.join(program.file()), &symbols)?;
         }
     }
     let readme = match &dlss_sdk {
@@ -280,19 +300,29 @@ pub fn run(args: &[String]) -> Result<(), String> {
             .map_err(|error| format!("{}: {error}", page.display()))?;
     }
 
-    let archive = if os == "windows" {
-        packages.join(format!("{name}.zip"))
-    } else {
-        packages.join(format!("{name}.tar.gz"))
-    };
+    let extension = if os == "windows" { "zip" } else { "tar.gz" };
+    for (folder, packed) in [(&packages, &name), (&symbols_folder, &symbols_name)] {
+        let archive = packages.join(format!("{packed}.{extension}"));
+        pack(os, folder, packed, &archive)?;
+        let bytes = std::fs::metadata(&archive).map_or(0, |meta| meta.len());
+        println!(
+            "dist: {} ({:.1} MB)",
+            archive.display(),
+            bytes as f64 / 1_000_000.0
+        );
+    }
+    Ok(())
+}
+
+/// Packs the folder `name` in `folder` into `archive`.
+fn pack(os: &str, folder: &Path, name: &str, archive: &Path) -> Result<(), String> {
     if archive.exists() {
-        std::fs::remove_file(&archive)
-            .map_err(|error| format!("{}: {error}", archive.display()))?;
+        std::fs::remove_file(archive).map_err(|error| format!("{}: {error}", archive.display()))?;
     }
     // bsdtar on Windows (10 and later) writes zips with `-a`; elsewhere a
     // gzipped tar keeps the program's executable bit.
     let mut tar = Command::new("tar");
-    tar.current_dir(&packages);
+    tar.current_dir(folder);
     // A tar names no one: its files are owned by number 0 with no user or
     // group name (the builder's login otherwise, in bsdtar on macOS and GNU
     // tar on Linux alike), and macOS adds none of its metadata or extended
@@ -319,19 +349,115 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     tar.arg("-f");
     let status = tar
-        .arg(&archive)
-        .arg(&name)
+        .arg(archive)
+        .arg(name)
         .status()
         .map_err(|error| format!("tar: {error}"))?;
     if !status.success() {
         return Err("dist: tar failed".to_string());
     }
-    let bytes = std::fs::metadata(&archive).map_or(0, |meta| meta.len());
-    println!(
-        "dist: {} ({:.1} MB)",
-        archive.display(),
-        bytes as f64 / 1_000_000.0
-    );
+    Ok(())
+}
+
+/// Copies a built program to `to`, where the package holds it, and puts its
+/// symbols into `symbols`. The `dist` profile builds the programs with line
+/// tables (`Cargo.toml`), and where those are after the build depends on
+/// the system.
+/// - Windows: the linker wrote them to a pdb file beside the program. cargo
+///   names it after the crate, with `_` for each `-`
+///   (`kjk_save_editor.pdb`), which is the name the program records.
+/// - macOS: rustc gathered them into a dSYM bundle beside the program
+///   (`kjk.dSYM`, a link to the bundle in cargo's `deps`) and stripped the
+///   program after it (`CARGO_PROFILE_DIST_SPLIT_DEBUGINFO` and
+///   `CARGO_PROFILE_DIST_STRIP` in `run`).
+/// - Linux: they are still in the program. objcopy copies them out to
+///   `<program>.debug`. It then copies the program without them and without
+///   its symbol table, and adds the debug file's name and checksum, by
+///   which gdb finds the file. A program without line tables is refused
+///   (`line_tables`).
+///
+/// A program built without line tables has no pdb file or dSYM bundle
+/// beside it, so the copy fails on Windows and macOS.
+fn ship(
+    os: &str,
+    program: &Program,
+    built: &Path,
+    to: &Path,
+    symbols: &Path,
+) -> Result<(), String> {
+    let folder = built
+        .parent()
+        .ok_or_else(|| format!("dist: {} is in no folder", built.display()))?;
+    let binary = program.binary;
+    match os {
+        "windows" => {
+            let pdb = format!("{}.pdb", binary.replace('-', "_"));
+            copy(&folder.join(&pdb), &symbols.join(&pdb))?;
+            copy(built, to)
+        }
+        "macos" => {
+            let bundle = format!("{binary}.dSYM");
+            copy_tree(&folder.join(&bundle), &symbols.join(&bundle))?;
+            copy(built, to)
+        }
+        _ => {
+            line_tables(built)?;
+            let debug = symbols.join(format!("{binary}.debug"));
+            objcopy(&["--only-keep-debug".to_string()], built, &debug)?;
+            let link = format!("--add-gnu-debuglink={}", debug.display());
+            objcopy(&["--strip-all".to_string(), link], built, to)
+        }
+    }
+}
+
+/// Refuses a Linux program that has no line tables in it. objcopy would
+/// still write its `.debug` file, but that file could name no file and no
+/// line of a crash. A program has none when it was built before the `dist`
+/// profile kept them, or when it was stripped since, and `--skip-build`
+/// packs whatever program the last build left. readelf lists the program's
+/// sections, and it comes with binutils, as objcopy does.
+fn line_tables(built: &Path) -> Result<(), String> {
+    let listed = Command::new("readelf")
+        .args(["--section-headers", "--wide"])
+        .arg(built)
+        .output()
+        .map_err(|error| {
+            format!(
+                "dist: readelf ({error}) checks the programs' line tables; it comes with binutils"
+            )
+        })?;
+    if !listed.status.success() {
+        return Err(format!("dist: readelf failed on {}", built.display()));
+    }
+    let sections = String::from_utf8_lossy(&listed.stdout);
+    if sections
+        .split_whitespace()
+        .any(|word| word == ".debug_line")
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "dist: {} has no line tables (it has no .debug_line section), so its \
+         symbols archive could not turn a crash's offsets into files and lines. \
+         It was built before the dist profile kept them, or it was stripped \
+         since. Build it again without --skip-build.",
+        built.display()
+    ))
+}
+
+/// Runs objcopy with `options`, from `from` to `to`.
+fn objcopy(options: &[String], from: &Path, to: &Path) -> Result<(), String> {
+    let status = Command::new("objcopy")
+        .args(options)
+        .arg(from)
+        .arg(to)
+        .status()
+        .map_err(|error| {
+            format!("dist: objcopy ({error}) splits the symbols out of the programs; it comes with binutils")
+        })?;
+    if !status.success() {
+        return Err(format!("dist: objcopy failed on {}", from.display()));
+    }
     Ok(())
 }
 
@@ -651,6 +777,29 @@ fn info_plist(version: &str, program: &Program) -> String {
 
 fn create(dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))
+}
+
+/// Makes `dir` empty, without what an earlier run left in it.
+fn fresh(dir: &Path) -> Result<(), String> {
+    if dir.exists() {
+        std::fs::remove_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    }
+    create(dir)
+}
+
+/// Copies a file, or a folder with everything in it. Links are followed.
+fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+    if !from.is_dir() {
+        return copy(from, to);
+    }
+    create(to)?;
+    let entries =
+        std::fs::read_dir(from).map_err(|error| format!("{}: {error}", from.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("{}: {error}", from.display()))?;
+        copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+    }
+    Ok(())
 }
 
 fn write(path: &Path, text: &str) -> Result<(), String> {

@@ -11,7 +11,9 @@ bevy.workspace = true
 movie.workspace = true
 serde_json.workspace = true
 
-[target.'cfg(target_os = "macos")'.dependencies]
+# The process's memory on macOS (`vitals`), and on Linux and macOS which
+# file holds a crash's address (`modules`).
+[target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
 [lints]
