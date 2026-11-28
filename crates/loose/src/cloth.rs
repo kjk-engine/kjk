@@ -285,6 +285,9 @@ pub struct Pattern {
     /// Each free particle's path along the mesh from the pinned band
     /// (metres).
     paths: Vec<f32>,
+    /// Each particle's share of its weight on the legs that hangs from
+    /// the anchor (`Sheet::hangs`), or 1 for a skirt with its own bones.
+    hangs: Vec<f32>,
     /// How far each pinned particle keeps from the thighs.
     pinned_thighs: Vec<Thighs>,
     edges: Vec<Pair>,
@@ -342,6 +345,9 @@ struct Vertex {
     clip_skin: [(u32, f32); 4],
     /// Carried by the skirt's bones.
     skirt: bool,
+    /// The share of its weight on the legs that hangs from the anchor
+    /// (`Sheet::hangs`), or 1 for a skirt with its own bones.
+    hang: f32,
     /// Carried by the trunk by half or more, or too little by the skirt,
     /// and hardly by the legs (`LEG_WEIGHT`). A raised thigh then pushes a
     /// vertex that it carries out of the way, and does not drag the skirt
@@ -441,6 +447,7 @@ impl Pattern {
                     skin: held,
                     clip_skin,
                     skirt: on_garment > 0.0 || hangs.is_some(),
+                    hang: hangs.map_or(1.0, |_| share),
                     pinned: on_leg <= LEG_WEIGHT
                         && (on_trunk >= PINNED_WEIGHT || on_garment < SKIRT_WEIGHT),
                 });
@@ -491,6 +498,7 @@ impl Pattern {
         let mut places = Vec::new();
         let mut skins = Vec::new();
         let mut rest_at = Vec::new();
+        let mut hangs = Vec::new();
         let mut used = vec![false; count];
         for corner in outer.iter().flatten() {
             used[*corner as usize] = true;
@@ -504,6 +512,7 @@ impl Pattern {
             places.push(vertex.place);
             skins.push(vertex.skin);
             rest_at.push(at[p]);
+            hangs.push(vertex.hang);
         }
         let particles = places.len();
         let is_pinned: Vec<bool> = (0..count).filter(|&p| used[p]).map(|p| pinned[p]).collect();
@@ -647,6 +656,7 @@ impl Pattern {
             skins,
             weights,
             paths: along,
+            hangs,
             pinned_thighs,
             edges,
             bends,
@@ -1416,7 +1426,12 @@ impl Cloth {
             }
             let target = self.targets_now[index];
             let off = self.positions[index] - target;
-            let reach = self.pattern.paths[index] * self.fabric.reach;
+            let path = self.pattern.paths[index];
+            let hang = self.pattern.hangs[index];
+            let mut reach = path * self.fabric.reach;
+            if hang < 1.0 {
+                reach = reach.min(path * hang / (1.0 - hang));
+            }
             self.positions[index] = target + off.clamp_length_max(reach);
         }
     }
