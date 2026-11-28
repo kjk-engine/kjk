@@ -36,8 +36,11 @@
 //!   hardly moves has no trailing side and counts nothing. A boot that the
 //!   same rule finds through the robe as the model's own skin places it in
 //!   that frame does not count. A KOTOR 1 Jedi robe is skinned to the legs
-//!   like trousers, and in a stride its boots already show through it as
-//!   the original game draws it.
+//!   like trousers, and in a back kick its boots already show through it
+//!   as the original game draws it. For a robe with its own bones, such as
+//!   pmbim, the skin places the robe with those bones at rest under their
+//!   parents. That is how the original look shows in the acrobatics, whose
+//!   Jedi Academy clips do not key the robe bones.
 //! - Robe corners sunk in the body: the corners of robe triangles deeper
 //!   than `SUNK_IN_LEG` in a leg's capsule, or than `SUNK_IN_TRUNK` of the
 //!   radius in any other capsule.
@@ -346,7 +349,10 @@ pub fn replay(discovery: &vfs::Discovery, options: &Options) -> Result<String, S
         let legs: Vec<[Vec3; 3]> = (leg_nodes.iter())
             .map(|nodes| nodes.map(|node| world[node].w_axis.truncate()))
             .collect();
-        let skinned_through = through(&topology.robe(&animated_at), &boots, &legs, (back, up));
+        let skinned_through = match moving_across {
+            true => through(&topology.robe(&animated_at), &boots, &legs, (back, up)),
+            false => Vec::new(),
+        };
         let count = |at: &[Vec<Vec3>]| {
             let robe = topology.robe(at);
             Counts {

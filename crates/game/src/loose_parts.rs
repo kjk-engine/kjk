@@ -1123,8 +1123,10 @@ impl State {
 
     /// The step's line of the record (`recorded`): the body's model, its
     /// root entity, the game time, the seconds stepped (`null` for a reset),
-    /// the model's place, the floor, and each node's animated frame in its
-    /// parent's, seven numbers each (place, then turn).
+    /// the model's place, the floor, and each node's frame in its parent's
+    /// after the step, seven numbers each (place, then turn). The bones the
+    /// solver moves are there at rest, as the solver read them, and the
+    /// clip's own keys for them are not written.
     fn write_record(
         &self,
         file: &Mutex<std::fs::File>,

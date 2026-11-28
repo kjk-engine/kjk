@@ -282,9 +282,10 @@ pub struct Pattern {
     /// (metres).
     paths: Vec<f32>,
     /// Each particle's share of its weight on the legs that hangs from
-    /// the anchor (`Sheet::hangs`), or 1 for a skirt with its own bones.
+    /// the anchor (`Sheet::hangs`), or 1 where the sheet gives none.
     hangs: Vec<f32>,
-    /// The fastest a crossing's pull moves a particle (metres a second).
+    /// The fastest a crossing's pull moves a particle, in each crossing it
+    /// belongs to (metres a second).
     /// A legs skirt's skinned places blend a leg and a place hanging from
     /// the anchor, and lie far from the flying cloth, so a free pull
     /// snapped a crossing's five particles toward them within one frame,
@@ -375,7 +376,7 @@ struct Vertex {
     /// Carried by the skirt's bones.
     skirt: bool,
     /// The share of its weight on the legs that hangs from the anchor
-    /// (`Sheet::hangs`), or 1 for a skirt with its own bones.
+    /// (`Sheet::hangs`), or 1 where the sheet gives none.
     hang: f32,
     /// Carried by the trunk by half or more, or too little by the skirt,
     /// and hardly by the legs (`LEG_WEIGHT`). A raised thigh then pushes a
@@ -702,7 +703,7 @@ impl Pattern {
             places,
             skins,
             weights,
-            untangle_speed: match hangs.iter().any(|&hang| hang < 1.0) {
+            untangle_speed: match sheets.iter().any(|sheet| !sheet.hangs.is_empty()) {
                 true => LEGS_SKIRT_UNTANGLE_SPEED,
                 false => f32::INFINITY,
             },
@@ -1649,10 +1650,14 @@ impl Cloth {
     ///
     /// A triangle keeps to the side of a line that it was on when the
     /// substep started, so it never newly crosses one. A triangle that a
-    /// line already crosses then is left to come off as the body moves.
+    /// line already crosses then is left to come off as the body moves. A
+    /// push moves no corner more than its depth, and no more than
+    /// `Settings::max_step`. A corner beside pinned ones would otherwise
+    /// take the whole push alone, divided by its small share.
     fn keep_off_lines(&mut self) {
         let Cloth {
             pattern,
+            settings,
             positions,
             previous,
             capsules_now,
@@ -1691,10 +1696,8 @@ impl Cloth {
                     + start[1] * start_shares[1]
                     + start[2] * start_shares[2];
                 let start_normal = (start[1] - start[0]).cross(start[2] - start[0]);
-                let way = match (start_on - start_line).dot(start_normal) < 0.0 {
-                    true => -normal,
-                    false => normal,
-                };
+                let side = (start_on - start_line).dot(start_normal) * normal.dot(start_normal);
+                let way = if side < 0.0 { -normal } else { normal };
                 let (way, depth) = if crosses(p, q, at[0], at[1], at[2]) {
                     (way, (p - on).dot(way).max((q - on).dot(way)) + contact.radius)
                 } else if shares.iter().all(|&share| share > FACING) {
@@ -1706,6 +1709,7 @@ impl Cloth {
                     }
                     (away / distance, contact.radius - distance)
                 };
+                let depth = depth.min(settings.max_step);
                 let sum: f32 = (0..3).map(|i| weights[k[i]] * shares[i] * shares[i]).sum();
                 if depth <= 0.0 || sum < 1e-9 {
                     continue;
@@ -1718,7 +1722,7 @@ impl Cloth {
                     if w == 0.0 {
                         continue;
                     }
-                    positions[k[i]] += way * (depth * w / sum);
+                    positions[k[i]] += way * (depth * (w / sum).min(1.0));
                     touched[k[i]] = Some(Touched {
                         capsule: Some(line.capsule),
                         normal: way,
@@ -2172,13 +2176,21 @@ const MOST_TURNED: f32 = -0.9;
 const MEETING: f32 = 0.02;
 
 /// The lines of the body that the cloth's triangles keep off: the axes of
-/// the head and of the trunk above the pelvis. The pelvis and the belly are
-/// left out, because the robe's waist rests against them.
+/// the head and of the trunk two parts or more above its root, the chest
+/// on a humanoid. The pelvis and the belly are left out, because the
+/// robe's waist rests against them.
 fn lines_of(body: &Body) -> Vec<Line> {
-    (body.parts.iter().enumerate())
-        .filter(|(_, part)| {
-            part.head || (part.trunk && part.parent.is_some() && part.ends[0] != part.ends[1])
-        })
+    let parts = &body.parts;
+    let trunk_depth = |mut part: usize| {
+        let mut depth = 0;
+        while let Some(parent) = parts[part].parent.filter(|&p| parts[p].trunk) {
+            part = parent;
+            depth += 1;
+        }
+        depth
+    };
+    (parts.iter().enumerate())
+        .filter(|&(index, part)| part.head || (part.trunk && trunk_depth(index) >= 2))
         .map(|(index, part)| Line {
             ends: [(index, 0), (index, 1)],
             radius: part.radius,
