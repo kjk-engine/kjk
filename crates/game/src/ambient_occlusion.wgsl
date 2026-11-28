@@ -5,7 +5,9 @@
 // These are Bevy 0.19.1's own passes (`bevy_pbr/src/ssao/`, MIT or Apache
 // 2.0): `preprocess_depth.wgsl` as DEPTH_PASS, `ssao.wgsl` as
 // OCCLUSION_PASS and `spatial_denoise.wgsl` as DENOISE_PASS. The occlusion
-// is Bevy's visibility bitmask method, which is based on Intel's XeGTAO.
+// is Bevy's visibility bitmask method, which is based on Intel's XeGTAO and
+// CDRIN's SSRT3 (both MIT). Bevy's licence and their notices ship with kjk
+// in THIRD-PARTY-LICENSES.html (`about.hbs`, bevy_pbr's shaders).
 //
 // Two things are changed. The first is the size of the frame. Bevy measures
 // a place on the frame by the view's size (`view.viewport`), which is the

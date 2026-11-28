@@ -19,6 +19,9 @@ their source is at the crates.io link beside each.</p>
 {{#each overview}}<li><a href="#{{id}}">{{name}}</a> ({{count}})</li>
 {{/each}}{{#each crates}}{{#if (eq package.name "bevy_text")}}<li><a href="#fira-mono">Fira Mono, a font</a> (SIL Open Font License 1.1)</li>
 {{/if}}{{/each}}{{#each crates}}{{#if (eq package.name "sctk-adwaita")}}<li><a href="#cantarell">Cantarell, a font</a> (SIL Open Font License 1.1)</li>
+{{/if}}{{/each}}{{#each crates}}{{#if (eq package.name "bevy_pbr")}}<li><a href="#bevy-pbr-shaders">Code in bevy_pbr's shaders</a> (BSD 3-Clause, MIT)</li>
+{{/if}}{{/each}}{{#each crates}}{{#if (eq package.name "bevy_anti_alias")}}<li><a href="#bevy-anti-alias-shaders">Code in bevy_anti_alias's shaders</a> (MIT)</li>
+{{/if}}{{/each}}{{#each crates}}{{#if (eq package.name "bevy_core_pipeline")}}<li><a href="#bevy-core-pipeline-shaders">Code in bevy_core_pipeline's shaders</a> (MIT, Apache 2.0)</li>
 {{/if}}{{/each}}</ul>
 {{#each licenses}}
 <h2 id="{{id}}">{{name}}</h2>
@@ -242,6 +245,270 @@ INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
 DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.</pre>
+{{/if}}{{/each~}}
+{{!-- Bevy builds its shaders into the program as their source text
+(`embedded_asset!`, `load_shader_library!`), and some of that source is
+third-party code under a licence of its own, whose notice the binary
+distribution must carry. cargo about sees only the crates' licences. The
+texts below are copied from the shaders' headers and, where a shader names
+its source without the notice, from that source's licence at the commit it
+names (SSRT3 and Khronos's ToneMapping name none: their main branch on
+2026-11-28). Two are not plain copies: SPD's carries the copyright lines
+of both versions of AMD's ffx_spd.h that Bevy's downsamplers name, with
+the later one's permission text, and the ray march's dual licence is
+followed by the MIT License's text, the licence kjk takes. kjk's own
+ambient_occlusion.wgsl is a changed copy of bevy_pbr's ssao passes and is
+covered by bevy_pbr's notices.
+ponytail: keyed on the crates and pinned to Bevy 0.19.1's shaders; at each
+Bevy bump, grep its shaders for copyright and licence lines again
+(docs/RELEASE.md). --}}
+{{#each crates}}{{#if (eq package.name "bevy_pbr")}}
+<h2 id="bevy-pbr-shaders">Code in bevy_pbr's shaders</h2>
+<p>Bevy's licence is above, with its crates. These parts of bevy_pbr's
+shaders are under licences of their own.</p>
+<p>The atmosphere (<code>src/atmosphere/bruneton_functions.wgsl</code> and
+<code>functions.wgsl</code>) is Eric Bruneton's precomputed atmospheric
+scattering, under the BSD 3-Clause License:</p>
+<pre>Copyright (c) 2017 Eric Bruneton
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. Neither the name of the copyright holders nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+THE POSSIBILITY OF SUCH DAMAGE.</pre>
+<pre>Precomputed Atmospheric Scattering
+Copyright (c) 2008 INRIA
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. Neither the name of the copyright holders nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+THE POSSIBILITY OF SUCH DAMAGE.</pre>
+<p>The ambient occlusion (<code>src/ssao/</code>, and kjk's changed copy of
+it, <code>crates/game/src/ambient_occlusion.wgsl</code>) is heavily based on
+Intel's XeGTAO and on CDRIN's SSRT3, both under the MIT License:</p>
+<pre>MIT License
+
+Copyright (C) 2016-2021, Intel Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.</pre>
+<pre>MIT License
+
+Copyright (c) 2024 CDRIN
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.</pre>
+<p>The screen-space reflections' ray march (<code>src/ssr/raymarch.wgsl</code>)
+is Tomasz Stachowiak's, under the MIT License or the Apache License 2.0 at
+the user's option; kjk takes the MIT License:</p>
+<pre>Copyright (c) 2023 Tomasz Stachowiak
+
+This contribution is dual licensed under EITHER OF
+
+    Apache License, Version 2.0, (http://www.apache.org/licenses/LICENSE-2.0)
+    MIT license (http://opensource.org/licenses/MIT)
+
+at your option.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.</pre>
+{{/if}}{{/each~}}
+{{#each crates}}{{#if (eq package.name "bevy_anti_alias")}}
+<h2 id="bevy-anti-alias-shaders">Code in bevy_anti_alias's shaders</h2>
+<p>Bevy's licence is above, with its crates. These parts of
+bevy_anti_alias's shaders are under the MIT License.</p>
+<p>SMAA (<code>src/smaa/smaa.wgsl</code>):</p>
+<pre>Copyright (C) 2013 Jorge Jimenez (jorge@iryoku.com)
+Copyright (C) 2013 Jose I. Echevarria (joseignacioechevarria@gmail.com)
+Copyright (C) 2013 Belen Masia (bmasia@unizar.es)
+Copyright (C) 2013 Fernando Navarro (fernandn@microsoft.com)
+Copyright (C) 2013 Diego Gutierrez (diegog@unizar.es)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to
+do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software. As clarification, there
+is no requirement that the copyright notice and permission be included in
+binary distributions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.</pre>
+<p>Contrast adaptive sharpening
+(<code>src/contrast_adaptive_sharpening/robust_contrast_adaptive_sharpening.wgsl</code>),
+from AMD's FidelityFX FSR 2:</p>
+<pre>Copyright (c) 2022 Advanced Micro Devices, Inc. All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.</pre>
+<p>Temporal anti-aliasing (<code>src/taa/taa.wgsl</code>), whose colour space
+functions are Playdead's:</p>
+<pre>The MIT License (MIT)
+
+Copyright (c) [2015] [Playdead]
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.</pre>
+{{/if}}{{/each~}}
+{{#each crates}}{{#if (eq package.name "bevy_core_pipeline")}}
+<h2 id="bevy-core-pipeline-shaders">Code in bevy_core_pipeline's shaders</h2>
+<p>Bevy's licence is above, with its crates. These parts of
+bevy_core_pipeline's shaders are under licences of their own.</p>
+<p>The mip chain and depth pyramid downsampling
+(<code>src/mip_generation/downsample.wgsl</code> and
+<code>experimental/downsample_depth.wgsl</code>) are ported from AMD's
+FidelityFX Single Pass Downsampler, under the MIT License:</p>
+<pre>This file is part of the FidelityFX SDK.
+
+Copyright (C) 2023 Advanced Micro Devices, Inc.
+Copyright (C) 2024 Advanced Micro Devices, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files(the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and /or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions :
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.</pre>
+<p>The PBR Neutral tone mapping
+(<code>src/tonemapping/tonemapping_shared.wgsl</code>) is adapted from
+Khronos's, under the Apache License 2.0, whose text is on this page
+(<a href="#Apache-2.0">Apache License 2.0</a>):</p>
+<pre>PBR Neutral tone mapping, https://github.com/KhronosGroup/ToneMapping
+Copyright 2024 The Khronos Group, Inc.
+SPDX-License-Identifier: Apache-2.0</pre>
 {{/if}}{{/each~}}
 </body>
 </html>

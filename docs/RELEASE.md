@@ -94,7 +94,16 @@ the crates the player's build is made of, and with them the licences of
 two fonts that `cargo about` does not see: Fira Mono, the setup's font,
 which `bevy_text` builds in, and Cantarell, which `sctk-adwaita` builds in
 on Linux for the window's title bar on Wayland (`about.hbs` writes each on
-the page of any program built with its crate). The icons are the logo,
+the page of any program built with its crate). It also writes the notices
+of the third-party code in Bevy's shaders, which Bevy builds in as their
+source text and `cargo about` does not see either: the atmosphere's
+(Bruneton, INRIA), the ambient occlusion's (XeGTAO, SSRT3; also those of
+kjk's copy of it, `crates/game/src/ambient_occlusion.wgsl`) and the
+screen-space reflections' in `bevy_pbr`, SMAA's, contrast adaptive
+sharpening's and TAA's (Playdead) in `bevy_anti_alias`, and the
+downsampling's (FidelityFX SPD) and PBR Neutral tone mapping's (Khronos)
+in `bevy_core_pipeline`, each on the page of a program built with its
+crate. The icons are the logo,
 `docs/logo/kjk.svg` (our own design, no game's art), rendered by `xtask`
 (`xtask/src/icon.rs`): the macOS app's as it packs (made into an
 `.icns` by `iconutil`); `kjk.exe`'s (`crates/launcher/kjk.ico`, built in
