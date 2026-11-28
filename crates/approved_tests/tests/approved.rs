@@ -6512,7 +6512,7 @@ fn choice_scores() {
                 in_reach: true,
                 ..foe
             }),
-            Zero,
+            Scores,
         ),
         (
             "storm, one target, staggered in reach",
@@ -6612,7 +6612,7 @@ fn choice_scores() {
                 in_reach: true,
                 ..foe
             }),
-            Zero,
+            Scores,
         ),
         (
             "lightning, target out of reach",
@@ -7066,6 +7066,24 @@ fn choice_scores() {
         )),
         "staggered target out of reach scores stagger damage with staggered reason"
     );
+    assert_eq!(
+        score_with_why(
+            &offer(Choice::Power(LIGHTNING)),
+            &at(Target {
+                in_reach: true,
+                ..foe
+            }),
+        ),
+        Some((rules::ai::choices::scores::MELEE_DAMAGE, ChoiceWhy::InReach)),
+        "in-reach non-staggered target scores melee damage with in-reach reason"
+    );
+    const {
+        assert!(
+            rules::ai::choices::scores::MELEE_DAMAGE + rules::ai::choices::TIE
+                < rules::ai::choices::scores::PLAIN_BUFF,
+            "in-reach damage does not tie with plain buffs or out-of-reach casts"
+        );
+    }
     let fact = |hostile: bool, category: u16| Some(SpellFacts { hostile, category });
     let kinds = [
         (

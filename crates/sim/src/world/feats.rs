@@ -2323,7 +2323,9 @@ fn companion_abilities() -> (&'static str, Result<String, String>) {
 
     let healthy = Fighter::fresh(h11.max_hp, h11.max_fp);
     let ai_picks = super::minds::probe_choice(&h11, &healthy, 1000)
-        == Some(crate::combat::choose::Choice::Power(spells::WOOKIEE_RAGE_II));
+        == Some(crate::combat::choose::Choice::Power(
+            spells::WOOKIEE_RAGE_II,
+        ));
     let mut furious = healthy;
     furious.effects.lasting[0] = Some(Lasting {
         modifies: Modifies::Fury,

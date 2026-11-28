@@ -233,6 +233,7 @@ pub enum ChoiceWhy {
     Cluster,
     Staggered,
     OutOfReach,
+    InReach,
 }
 
 /// How good `option` is now, from 0 to 1, and why. A score of 0 means the
@@ -299,7 +300,7 @@ pub fn score_with_why(option: &Option_, scene: &Scene) -> Option<(f32, ChoiceWhy
                 } else if !target.in_reach {
                     Some((scores::FAR_DAMAGE, ChoiceWhy::OutOfReach))
                 } else {
-                    None
+                    Some((scores::MELEE_DAMAGE, ChoiceWhy::InReach))
                 }
             };
             // A disable that is not made for droids does not work on a droid.

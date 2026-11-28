@@ -2067,16 +2067,34 @@ fn run_chooser(
             .map(|_| ctx.now);
         earlier.chain(this_step).filter(|at| *at > 0).max()
     };
+    let eye = mind::eye(ctx.ps);
+    let aimed_at = |them: &Seen| {
+        let (pitch, yaw) = mind::aim(eye, them.chest());
+        mind::turn(yaw, ctx.ps.view[1]).abs() <= ai::THROW_FACING
+            && mind::turn(pitch, ctx.ps.view[0]).abs() <= ai::THROW_FACING
+    };
     let doable = |option: &choose::Option_| {
         let side_waited = choose::side_kind(option.choice)
             .is_none_or(|kind| choose::side_allows(kind, ctx.now, allies_used(kind)));
+        let lull = !ctx.own.swinging
+            && ctx.now >= fighter.mind.pace.power_at
+            && ctx.target.is_none_or(|entry| !entry.swinging);
+        let hostile_power = matches!(
+            option.kind,
+            choose::Kind::Disable | choose::Kind::Damage | choose::Kind::AreaDamage
+        );
         side_waited
             && match option.choice {
-                choose::Choice::Power(_) => waited_for(
-                    (ctx.spaced, ctx.out_of_reach),
-                    (ctx.ps, ctx.own, ctx.target),
-                    (ctx.now, fighter.mind.pace.power_at),
-                ),
+                choose::Choice::Power(_) => {
+                    fighter_now.hand_free(ctx.now, false)
+                        && (!hostile_power || ctx.target.is_some_and(aimed_at))
+                        && fighter.mind.pace.charging_at().is_none()
+                        && (waited_for(
+                            (ctx.spaced, ctx.out_of_reach),
+                            (ctx.ps, ctx.own, ctx.target),
+                            (ctx.now, fighter.mind.pace.power_at),
+                        ) || lull)
+                }
                 choose::Choice::Grenade(_) => ctx.target.is_some_and(ctx.faces),
                 choose::Choice::Item(_) => true,
             }

@@ -1412,10 +1412,12 @@ title = "Force Powers"
 summary = """
 Under the Advanced rules, a creature uses the Force powers its script chooses
 only between exchanges. It waits until no swing of its own is playing and its
-target is outside the reach of its weapon. It then starts at most one power in
-a wait that its tier sets. Grenades, medpacs and feats are not delayed. A
-creature that knows Force Push also starts one itself to break a block that
-its target has held for a long time, and a Boss starts one before it charges.
+target is outside the reach of its weapon (or, for a chooser-picked power, in
+a lull between exchanges when neither fighter is swinging). It then starts at
+most one power in a wait that its tier sets. Grenades, medpacs and feats are
+not delayed. A creature that knows Force Push also starts one itself to break a
+block that its target has held for a long time, and a Boss starts one before it
+charges.
 """
 applies = ["kind:lightsaber", "kind:melee", "kind:creature"]
 
@@ -1847,6 +1849,14 @@ value = 0.65
 range = [0.0, 1.0]
 summary = "A damage power used on an out-of-reach target scores {ai.choices.scores.far_damage:bare}."
 source = "combat AI review of 27 November 2026"
+see = "sim::combat::choose::score"
+
+[choices.scores.melee_damage]
+name = "In-Reach Damage Score"
+value = 0.52
+range = [0.0, 1.0]
+summary = "A damage or area-damage Force power used on a single non-staggered target within weapon reach scores {ai.choices.scores.melee_damage:bare}."
+source = "combat AI 1v1 balance review of 28 November 2026"
 see = "sim::combat::choose::score"
 
 [choices.scores.plain_buff]

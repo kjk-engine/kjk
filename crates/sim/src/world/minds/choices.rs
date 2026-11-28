@@ -80,7 +80,12 @@ impl Chooser<'_> {
             .filter_map(|row| {
                 let (kind, droids_only) = choose::kind_of(row, (self.spell_facts)(row))?;
                 let at_enemy = matches!(kind, Kind::Disable | Kind::Damage | Kind::AreaDamage);
-                let reach = ai::power_reach(row, self.scripted);
+                let reach = match force::of_row(row) {
+                    Some((Power::Push | Power::Pull, _)) if (self.scripted)(row).is_none() => {
+                        0.5 * ai::power_reach(row, self.scripted)
+                    }
+                    _ => ai::power_reach(row, self.scripted),
+                };
                 let works = |&(distance, mark): &(f32, choose::Mark)| {
                     distance <= reach && choose::does_something(row, mark)
                 };
@@ -488,6 +493,7 @@ pub(super) fn log(tag: &str, option: &Option_, scene: &Scene) {
         ),
         ChoiceWhy::Staggered => "the target is staggered".to_string(),
         ChoiceWhy::OutOfReach => "the target is out of reach".to_string(),
+        ChoiceWhy::InReach => "the target is within reach".to_string(),
     };
     eprintln!(
         "choice {} ms {tag} {:?} {:?} score {score:.2}: {reason}",
@@ -496,11 +502,7 @@ pub(super) fn log(tag: &str, option: &Option_, scene: &Scene) {
 }
 
 #[cfg(feature = "probes")]
-pub(in crate::world) fn probe_choice(
-    sheet: &Sheet,
-    fighter: &Fighter,
-    now: u64,
-) -> Option<Choice> {
+pub(in crate::world) fn probe_choice(sheet: &Sheet, fighter: &Fighter, now: u64) -> Option<Choice> {
     let chooser = Chooser {
         sheet,
         fighter,

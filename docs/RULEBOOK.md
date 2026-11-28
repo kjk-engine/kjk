@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `b336645cf41c43c2`.
+Edition `9842f49fbd3e556f`.
 
 ## Contents
 
@@ -8071,10 +8071,12 @@ A bolt counts as headed at a creature when it is moving toward the creature and 
 
 Under the Advanced rules, a creature uses the Force powers its script chooses
 only between exchanges. It waits until no swing of its own is playing and its
-target is outside the reach of its weapon. It then starts at most one power in
-a wait that its tier sets. Grenades, medpacs and feats are not delayed. A
-creature that knows Force Push also starts one itself to break a block that
-its target has held for a long time, and a Boss starts one before it charges.
+target is outside the reach of its weapon (or, for a chooser-picked power, in
+a lull between exchanges when neither fighter is swinging). It then starts at
+most one power in a wait that its tier sets. Grenades, medpacs and feats are
+not delayed. A creature that knows Force Push also starts one itself to break a
+block that its target has held for a long time, and a Boss starts one before it
+charges.
 
 <a id="ai-duelling-powers-wait-ms"></a>**Wait Between Force Powers** = **6 seconds / 10 seconds** (`6000 / 10000 ms`) · `ai.duelling.powers.wait_ms`
 
@@ -8375,6 +8377,12 @@ A damage power used on a staggered target scores 0.78.
 A damage power used on an out-of-reach target scores 0.65.
 
 <sub>Source: combat AI review of 27 November 2026. Code: `sim::combat::choose::score`.</sub>
+
+<a id="ai-choices-scores-melee-damage"></a>**In-Reach Damage Score** = **0.52** · `ai.choices.scores.melee_damage`
+
+A damage or area-damage Force power used on a single non-staggered target within weapon reach scores 0.52.
+
+<sub>Source: combat AI 1v1 balance review of 28 November 2026. Code: `sim::combat::choose::score`.</sub>
 
 <a id="ai-choices-scores-plain-buff"></a>**Plain Buff Score** = **0.65** · `ai.choices.scores.plain_buff`
 
