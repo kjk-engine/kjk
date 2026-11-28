@@ -62,7 +62,8 @@ use glam::{Mat4, Quat, Vec3};
 use ragdoll::closest_on_segment;
 
 use crate::body::{
-    Body, Capsule, Collision, Contact, Resting, Touched, axis_share, contacts, respond,
+    Body, Capsule, Collision, Contact, INSIDE_MARGIN, Resting, SMALLEST, Touched, axis_share,
+    closest_between, contacts, respond,
 };
 use crate::solver::{
     FLOOR_MARGIN, FRICTION, SUBSTEP_SLACK, aerodynamic, backstop, blend, limited, out_along,
@@ -301,6 +302,12 @@ pub struct Pattern {
     tethers: Vec<Pair>,
     /// The outer side's triangles with a free corner, in particles.
     triangles: Vec<[u32; 3]>,
+    /// The lines of the body that the triangles keep off
+    /// (`Cloth::keep_off_lines`).
+    lines: Vec<Line>,
+    /// The lines that each triangle keeps off, and how far from each. A
+    /// contact's `capsule` is the line's index in `lines`.
+    faces: Vec<Vec<Contact>>,
     drawn: Vec<Drawn>,
     /// Each sheet's first entry in `drawn`, and its drawn vertices in
     /// order.
@@ -337,6 +344,23 @@ impl Bone {
 /// `Pattern::untangle_speed` for a skirt that is part of the legs mesh
 /// (metres a second).
 const LEGS_SKIRT_UNTANGLE_SPEED: f32 = 1.0;
+
+/// A line of the body that the cloth's triangles keep off. Each end is a
+/// capsule and which of its two ends.
+#[derive(Debug, Clone, Copy)]
+struct Line {
+    ends: [(usize, usize); 2],
+    radius: f32,
+    /// The capsule that a push off this line touches.
+    capsule: usize,
+}
+
+impl Line {
+    fn at(&self, capsules: &[Capsule]) -> Option<[Vec3; 2]> {
+        let end = |(capsule, end): (usize, usize)| Some(capsules.get(capsule)?.ends[end]);
+        Some([end(self.ends[0])?, end(self.ends[1])?])
+    }
+}
 
 /// The shares of the legs' weight that may hang from the anchor
 /// (`Sheet::hangs`) are rounded to this many steps, so that few bones
@@ -607,6 +631,24 @@ impl Pattern {
         let pinned_thighs = (rest_at.iter().zip(&weights))
             .map(|(&at, &w)| if w == 0.0 { thighs_at(at) } else { [None; 2] })
             .collect();
+        let lines = lines_of(body);
+        let faces = (triangles.iter())
+            .map(|corners| {
+                let at = corners.map(|k| rest_at[k as usize]);
+                (lines.iter().enumerate())
+                    .filter_map(|(index, line)| {
+                        let (shares, on_line) = nearest_to_segment(line.at(&posed)?, at);
+                        let on = at[0] * shares[0] + at[1] * shares[1] + at[2] * shares[2];
+                        let radius = (line.radius + fabric.thickness)
+                            .min(on.distance(on_line) - INSIDE_MARGIN);
+                        (radius > SMALLEST).then_some(Contact {
+                            capsule: index,
+                            radius,
+                        })
+                    })
+                    .collect()
+            })
+            .collect();
         let mut rest_normals = vec![Vec3::ZERO; particles];
         normals_of(&triangles, &rest_at, &mut rest_normals);
         let mut drawn = Vec::new();
@@ -676,6 +718,8 @@ impl Pattern {
             bends,
             tethers,
             triangles,
+            lines,
+            faces,
             drawn,
             drawn_of,
         })
@@ -1528,10 +1572,11 @@ impl Cloth {
     /// Each free particle against the floor, the backstop and its capsules,
     /// then the response that takes away the push's speed (`respond`).
     fn collide(&mut self, floor: Option<(Vec3, f32)>) {
-        let weights = &self.pattern.weights;
-        let collision = &self.pattern.collision;
         self.uncollided.clone_from(&self.positions);
         self.touched.fill(None);
+        self.keep_off_lines();
+        let weights = &self.pattern.weights;
+        let collision = &self.pattern.collision;
         for (index, &w) in weights.iter().enumerate() {
             if w == 0.0 {
                 continue;
@@ -1598,6 +1643,93 @@ impl Cloth {
                 }
             }
             self.positions[index] = at;
+        }
+    }
+
+    /// Each triangle kept off the lines of the body, so that the head
+    /// cannot pass between the particles. A robe thrown over the head
+    /// in a backflip lay on it for a second with its corners outside the
+    /// head and its triangles through the face.
+    ///
+    /// A triangle keeps to the side of a line that it was on when the
+    /// substep started, so it never newly crosses one. A triangle that a
+    /// line already crosses then is left to come off as the body moves.
+    fn keep_off_lines(&mut self) {
+        let Cloth {
+            pattern,
+            positions,
+            previous,
+            capsules_now,
+            capsules_was,
+            touched,
+            ..
+        } = self;
+        let weights = &pattern.weights;
+        for (corners, contacts) in pattern.triangles.iter().zip(&pattern.faces) {
+            let k = corners.map(|k| k as usize);
+            for contact in contacts {
+                let line = &pattern.lines[contact.capsule];
+                let (Some([p, q]), Some(was)) = (line.at(capsules_now), line.at(capsules_was))
+                else {
+                    continue;
+                };
+                let at = k.map(|k| positions[k]);
+                let grow = Vec3::splat(contact.radius);
+                let low = at[0].min(at[1]).min(at[2]) - grow;
+                let high = at[0].max(at[1]).max(at[2]) + grow;
+                if p.min(q).cmpgt(high).any() || p.max(q).cmplt(low).any() {
+                    continue;
+                }
+                let start = k.map(|k| previous[k]);
+                if crosses(was[0], was[1], start[0], start[1], start[2]) {
+                    continue;
+                }
+                let Some(normal) = (at[1] - at[0]).cross(at[2] - at[0]).try_normalize() else {
+                    continue;
+                };
+                let (shares, on_line) = nearest_to_segment([p, q], at);
+                let on = at[0] * shares[0] + at[1] * shares[1] + at[2] * shares[2];
+                let away = on - on_line;
+                let (start_shares, start_line) = nearest_to_segment(was, start);
+                let start_on = start[0] * start_shares[0]
+                    + start[1] * start_shares[1]
+                    + start[2] * start_shares[2];
+                let start_normal = (start[1] - start[0]).cross(start[2] - start[0]);
+                let way = match (start_on - start_line).dot(start_normal) < 0.0 {
+                    true => -normal,
+                    false => normal,
+                };
+                let (way, depth) = if crosses(p, q, at[0], at[1], at[2]) {
+                    (way, (p - on).dot(way).max((q - on).dot(way)) + contact.radius)
+                } else if shares.iter().all(|&share| share > FACING) {
+                    (way, contact.radius - away.dot(way))
+                } else {
+                    let distance = away.length();
+                    if away.dot(way) <= 0.0 || distance < 1e-6 {
+                        continue;
+                    }
+                    (away / distance, contact.radius - distance)
+                };
+                let sum: f32 = (0..3).map(|i| weights[k[i]] * shares[i] * shares[i]).sum();
+                if depth <= 0.0 || sum < 1e-9 {
+                    continue;
+                }
+                let along = capsules_now
+                    .get(line.capsule)
+                    .map_or(0.0, |posed| axis_share(on_line, posed));
+                for i in 0..3 {
+                    let w = weights[k[i]] * shares[i];
+                    if w == 0.0 {
+                        continue;
+                    }
+                    positions[k[i]] += way * (depth * w / sum);
+                    touched[k[i]] = Some(Touched {
+                        capsule: Some(line.capsule),
+                        normal: way,
+                        along,
+                    });
+                }
+            }
         }
     }
 
@@ -2042,6 +2174,60 @@ const MOST_TURNED: f32 = -0.9;
 /// How near two capsules' axes must come for `between` to treat them as
 /// meeting at a point (metres).
 const MEETING: f32 = 0.02;
+
+/// The lines of the body that the cloth's triangles keep off: the axes of
+/// the head and of the trunk above the pelvis. The pelvis and the belly are
+/// left out, because the robe's waist rests against them.
+fn lines_of(body: &Body) -> Vec<Line> {
+    (body.parts.iter().enumerate())
+        .filter(|(_, part)| {
+            part.head || (part.trunk && part.parent.is_some() && part.ends[0] != part.ends[1])
+        })
+        .map(|(index, part)| Line {
+            ends: [(index, 0), (index, 1)],
+            radius: part.radius,
+            capsule: index,
+        })
+        .collect()
+}
+
+/// A triangle's corner shares are each above this where a line faces the
+/// triangle's inside, rather than an edge or a corner.
+const FACING: f32 = 1e-4;
+
+/// The shares of the corners `at` in the point of the triangle nearest to
+/// the segment `p`..`q`, and the segment's point nearest to it.
+fn nearest_to_segment([p, q]: [Vec3; 2], at: [Vec3; 3]) -> ([f32; 3], Vec3) {
+    let [a, b, c] = at;
+    let normal = (b - a).cross(c - a);
+    let (dp, dq) = ((p - a).dot(normal), (q - a).dot(normal));
+    if dp * dq <= 0.0 && dp != dq {
+        let x = p + (q - p) * (dp / (dp - dq));
+        if let Some(shares) = inside(x, a, b, c) {
+            return (shares, x);
+        }
+    }
+    let mut best = (f32::MAX, [1.0, 0.0, 0.0], p);
+    for end in [p, q] {
+        let shares = closest_on_triangle(end, a, b, c);
+        let on = a * shares[0] + b * shares[1] + c * shares[2];
+        let distance = end.distance_squared(on);
+        if distance < best.0 {
+            best = (distance, shares, end);
+        }
+    }
+    for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+        let (share, on_edge, on_line) = closest_between((at[i], at[j]), (p, q));
+        let distance = on_edge.distance_squared(on_line);
+        if distance < best.0 {
+            let mut shares = [0.0; 3];
+            shares[i] = 1.0 - share;
+            shares[j] = share;
+            best = (distance, shares, on_line);
+        }
+    }
+    (best.1, best.2)
+}
 
 /// Whether the segment `p`..`q` passes through the triangle `a`, `b`, `c`.
 fn crosses(p: Vec3, q: Vec3, a: Vec3, b: Vec3, c: Vec3) -> bool {
