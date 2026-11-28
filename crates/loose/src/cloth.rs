@@ -8,7 +8,10 @@
 //! texture, are welded into one particle. Every other vertex of the robe
 //! follows the outer side: the inner side, and loose panels such as a
 //! front flap. Each one keeps its place over the outer triangle nearest to
-//! it at rest.
+//! it at rest. A vertex nearer a pinned part of the outer side than to the
+//! sheet is drawn by its skin, as that part is. Its nearest triangle of the
+//! sheet can be several centimetres away, and the vertex then swings with
+//! that triangle's turn.
 //!
 //! - [`Sheet`] is one skinned mesh of a body, as the cloth reads it.
 //! - [`Pattern`] is made once per body model from its sheets, and every
@@ -349,6 +352,7 @@ impl Pattern {
         }
         let axis = rest[skeleton.anchor].translation;
         let mut outer = Vec::new();
+        let mut pinned_outer = Vec::new();
         let mut robe = Vec::new();
         let mut first_vertex = 0;
         for sheet in sheets {
@@ -363,13 +367,15 @@ impl Pattern {
                     continue;
                 }
                 robe.push(index);
-                if particles.iter().all(|&p| pinned[p as usize]) {
-                    continue;
-                }
                 let [a, b, c] = particles.map(|p| at[p as usize]);
                 let middle = (a + b + c) / 3.0;
                 let away = (middle - axis) * Vec3::new(1.0, 1.0, 0.0);
-                if (b - a).cross(c - a).dot(away) > 0.0 {
+                if (b - a).cross(c - a).dot(away) <= 0.0 {
+                    continue;
+                }
+                if particles.iter().all(|&p| pinned[p as usize]) {
+                    pinned_outer.push([a, b, c]);
+                } else {
                     outer.push(particles);
                 }
             }
@@ -473,8 +479,15 @@ impl Pattern {
             let p = number[particle as usize];
             let drawing = if p != u32::MAX && weights[p as usize] > 0.0 {
                 Drawing::Particle(p)
-            } else if p == u32::MAX && in_robe[index] && !vertex.pinned {
-                Drawing::Follower(follower(vertex.rest, &triangles, &rest_at))
+            } else if p == u32::MAX
+                && in_robe[index]
+                && !vertex.pinned
+                && let (follower, distance) = follower(vertex.rest, &triangles, &rest_at)
+                && (pinned_outer.iter()).all(|&[a, b, c]| {
+                    vertex.rest.distance(on_triangle(vertex.rest, a, b, c)) > distance
+                })
+            {
+                Drawing::Follower(follower)
             } else {
                 continue;
             };
@@ -640,8 +653,9 @@ fn paths_from_pins(
     (path, root)
 }
 
-/// The place of `p` over the triangle of `triangles` nearest to it.
-fn follower(p: Vec3, triangles: &[[u32; 3]], at: &[Vec3]) -> Follower {
+/// The place of `p` over the triangle of `triangles` nearest to it, and
+/// its distance from that triangle.
+fn follower(p: Vec3, triangles: &[[u32; 3]], at: &[Vec3]) -> (Follower, f32) {
     let mut best = (f32::MAX, 0, [1.0, 0.0, 0.0]);
     for (index, corners) in triangles.iter().enumerate() {
         let [a, b, c] = corners.map(|k| at[k as usize]);
@@ -655,11 +669,18 @@ fn follower(p: Vec3, triangles: &[[u32; 3]], at: &[Vec3]) -> Follower {
     let (_, triangle, shares) = best;
     let [a, b, c] = triangles[triangle].map(|k| at[k as usize]);
     let on = a * shares[0] + b * shares[1] + c * shares[2];
-    Follower {
+    let follower = Follower {
         triangle: triangle as u32,
         shares,
         offset: frame_of(a, b, c).inverse() * (p - on),
-    }
+    };
+    (follower, p.distance(on))
+}
+
+/// The point of the triangle `a`, `b`, `c` nearest to `p`.
+fn on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
+    let shares = closest_on_triangle(p, a, b, c);
+    a * shares[0] + b * shares[1] + c * shares[2]
 }
 
 /// A triangle's own frame: along its first edge, across it in its plane,
