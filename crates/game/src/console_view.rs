@@ -16,8 +16,9 @@
 //! fact and a bug report keeps.
 //!
 //! The overlay (`Overlay`, drawn by `ui::screens::console`) opens and
-//! closes with the console's key (`settings::Action::Console`) once the
-//! Console option is on. While it is open it takes every key, the mouse
+//! closes with the console's key (`settings::Action::Console`) whenever it
+//! is bound (or with `` ` `` when running with `--cmds` or
+//! `KJK_CONSOLE=1`). While it is open it takes every key, the mouse
 //! wheel and the mouse buttons, so no key acts in the game and the
 //! character stands still. The screens count it as open (`UiOpen`), so the
 //! cursor is free and the host counts the player as busy. It is not a
@@ -27,10 +28,10 @@
 //!
 //! The host's game also keeps the simulation's cheat rule
 //! (`sim::cheats::Rule`) as the player chose it (`send_rule`). A game played
-//! alone with a command script, or with the Console option on, plays under
-//! the rule Host only. Any other game played alone plays under the rule
-//! Off. A hosted game plays under the lobby's Cheats row (the setting
-//! `game.cheats`, Host only until the host changes it).
+//! alone with a command script, `KJK_CONSOLE=1`, or `Action::Console` bound
+//! plays under the rule Host only. Any other game played alone plays under
+//! the rule Off. A hosted game plays under the lobby's Cheats row (the
+//! setting `game.cheats`, Host only until the host changes it).
 //!
 //! The overlay opens at the main menu and in the co-op lobby too. There the
 //! table's `warp`, `sandbox`, `load`, `host` and `join` start a game through
@@ -144,25 +145,32 @@ impl ConsoleLog {
 #[derive(Resource, Default, Debug, Clone, Copy)]
 pub struct Scripted(pub bool);
 
-/// The settings key of the console's switch (the Console option).
-pub(crate) const CONSOLE: &str = ui::screens::options::CONSOLE;
-
 /// How many frames the host waits for its rule to show in the snapshots
 /// before it sends the rule again.
 const RULE_RESEND_FRAMES: u32 = 120;
 
-/// Whether the console may be used in this run: the Console option is on,
+/// Whether `KJK_CONSOLE=1` enables the console from the environment.
+fn env_console() -> bool {
+    std::env::var_os("KJK_CONSOLE").is_some_and(|value| value == "1")
+}
+
+/// Whether the console may be used in this run: `Action::Console` is bound,
 /// `KJK_CONSOLE` is 1, or the run has a command script.
-fn enabled(scripted: bool, settings: Option<&crate::settings::Settings>) -> bool {
+fn enabled(scripted: bool, map: Option<&crate::settings::KeyMap>) -> bool {
     scripted
-        || settings.is_some_and(|settings| settings.on(CONSOLE))
-        || std::env::var_os("KJK_CONSOLE").is_some_and(|value| value == "1")
+        || env_console()
+        || map.is_some_and(|map| map.binding(crate::settings::Action::Console).is_some())
 }
 
 /// The cheat rule a game plays under, `alone` or hosted (see the module
 /// documentation).
-fn wanted_rule(scripted: bool, settings: Option<&crate::settings::Settings>, alone: bool) -> Rule {
-    match (alone, enabled(scripted, settings)) {
+fn wanted_rule(
+    scripted: bool,
+    settings: Option<&crate::settings::Settings>,
+    map: Option<&crate::settings::KeyMap>,
+    alone: bool,
+) -> Rule {
+    match (alone, enabled(scripted, map)) {
         (false, _) => coop_rule(settings),
         (true, true) => Rule::Host,
         (true, false) => Rule::Off,
@@ -247,6 +255,7 @@ type Seated<'w> = (
 fn send_rule(
     scripted: Res<Scripted>,
     settings: Option<Res<crate::settings::Settings>>,
+    map: Option<Res<crate::settings::KeyMap>>,
     (presented, own, here): Seated,
     mut outgoing: Option<ResMut<crate::loot::Outgoing>>,
     mut mark: ResMut<WarpMark>,
@@ -260,7 +269,7 @@ fn send_rule(
     if own.0 != sim::Seat(0) {
         return;
     }
-    let wanted = wanted_rule(scripted.0, settings.as_deref(), here.alone);
+    let wanted = wanted_rule(scripted.0, settings.as_deref(), map.as_deref(), here.alone);
     if presented.0.current().cheats.rule == wanted {
         *waiting = 0;
         // The rule is in force, so the warp's mark is carried out.
@@ -807,9 +816,9 @@ type Inputs<'w> = (
 /// What decides whether the console may open now.
 type Allowed<'w> = (
     Res<'w, Scripted>,
-    Option<Res<'w, crate::settings::Settings>>,
     Option<Res<'w, crate::settings::KeyMap>>,
     Option<Res<'w, crate::movie_view::Showing>>,
+    Option<Res<'w, crate::ui_view::Ui>>,
 );
 
 /// Runs after Bevy reads the frame's input and before play does. The
@@ -819,7 +828,7 @@ type Allowed<'w> = (
 /// the console, not play.
 fn capture(
     (mut keyboard, mut keys, buttons, wheel): Inputs,
-    (scripted, settings, map, showing): Allowed,
+    (scripted, map, showing, ui): Allowed,
     (mut overlay, mut log, mut lines): (
         ResMut<Overlay>,
         ResMut<ConsoleLog>,
@@ -832,14 +841,24 @@ fn capture(
 ) {
     overlay.clock += time.delta_secs();
     let movie = showing.is_some_and(|showing| showing.0);
-    let allowed = !movie && enabled(scripted.0, settings.as_deref());
-    if !allowed {
+    let binding = map
+        .as_ref()
+        .and_then(|map| map.binding(crate::settings::Action::Console));
+    let fallback = (scripted.0 || env_console()).then_some(crate::settings::Binding::from(
+        crate::settings::Input::Key(KeyCode::Backquote),
+    ));
+    let toggle = binding.or(fallback);
+    let rebinding = !overlay.open
+        && ui
+            .as_ref()
+            .is_some_and(|ui| ui.stack.top().is_some_and(|id| id.0 == "key_entry"));
+    if movie || toggle.is_none() {
         overlay.set_open(false);
         return;
     }
-    let toggle = map
-        .as_ref()
-        .and_then(|map| map.binding(crate::settings::Action::Console));
+    if rebinding {
+        return;
+    }
     if !overlay.open
         && let Some(keys) = keys.as_deref()
     {

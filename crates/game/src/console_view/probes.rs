@@ -12,7 +12,7 @@ use super::{Asked, ConsoleLog, Overlay, Press, Scripted, capture};
 
 /// A world with what `capture` reads: the frame's keys, the default key
 /// map, and a run that may use the console when `scripted`.
-fn world(scripted: bool) -> World {
+fn world(bound: bool) -> World {
     let mut world = World::new();
     world.init_resource::<Messages<KeyboardInput>>();
     world.init_resource::<ButtonInput<KeyCode>>();
@@ -20,8 +20,14 @@ fn world(scripted: bool) -> World {
     world.init_resource::<ConsoleLog>();
     world.init_resource::<crate::swallow::Swallowed>();
     world.init_resource::<Time>();
-    world.insert_resource(Scripted(scripted));
-    world.insert_resource(crate::settings::KeyMap::defaults().clone());
+    world.insert_resource(Scripted(false));
+    let map = crate::settings::KeyMap::defaults().clone();
+    let map = if bound {
+        map.with_key(crate::settings::Action::Console, KeyCode::Backquote)
+    } else {
+        map
+    };
+    world.insert_resource(map);
     world
 }
 
@@ -106,7 +112,7 @@ pub fn probes() -> sim::probe::Checks {
                 opened == (true, String::new())
                     && closed == (false, "a".into())
                     && refused == (false, String::new()),
-                format!("opened {opened:?}, closed {closed:?}, with the option off {refused:?}"),
+                format!("opened {opened:?}, closed {closed:?}, when unbound {refused:?}"),
             )
         }),
         (
