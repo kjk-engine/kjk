@@ -215,10 +215,11 @@ struct Follower {
 enum Drawing {
     Particle(u32),
     Follower(Follower),
-    /// Drawn by its skin, out of the thighs (`out_of_thighs`), on the side
-    /// of each thigh where the pinned particle nearest to it at rest is.
-    /// Both sides of the robe's waist then go the same way around a thigh.
-    Skinned(Thighs, u32),
+    /// Drawn by its skin, out of the thighs (`out_of_thighs`). A thigh
+    /// that it newly meets, it goes around on the side where the pinned
+    /// particle nearest to it at rest went, if any. Both sides of the
+    /// robe's waist then go the same way around a thigh.
+    Skinned(Thighs, Option<u32>),
 }
 
 /// How far a vertex drawn by its skin, or a pinned particle, keeps from the
@@ -532,16 +533,14 @@ impl Pattern {
                 })
             {
                 Drawing::Follower(follower)
-            } else if in_robe[index]
-                && let Some(nearest) =
-                    (0..particles)
-                        .filter(|&k| weights[k] == 0.0)
-                        .min_by(|&a, &b| {
-                            let distance = |k: usize| vertex.rest.distance_squared(rest_at[k]);
-                            distance(a).total_cmp(&distance(b))
-                        })
-            {
-                Drawing::Skinned(thighs_at(vertex.rest), nearest as u32)
+            } else if in_robe[index] {
+                let nearest = (0..particles)
+                    .filter(|&k| weights[k] == 0.0)
+                    .min_by(|&a, &b| {
+                        let distance = |k: usize| vertex.rest.distance_squared(rest_at[k]);
+                        distance(a).total_cmp(&distance(b))
+                    });
+                Drawing::Skinned(thighs_at(vertex.rest), nearest.map(|k| k as u32))
             } else {
                 continue;
             };
@@ -904,11 +903,17 @@ pub struct Cloth {
     bone_matrices: Vec<Mat4>,
     before: Option<Before>,
     anchor_world: Frame,
-    /// The ways out of the thighs of each pinned particle and of each drawn
-    /// vertex (`out_of_thighs`).
+    /// The ways out of the thighs of each pinned particle (`out_of_thighs`),
+    /// and how far each is moved from its skinned place.
     pinned_ways: Vec<Ways>,
-    /// How far each pinned particle is moved from its skinned place.
     pinned_offsets: Vec<Vec3>,
+    /// The same for each drawn vertex. Only those drawn by their skin use
+    /// them.
+    drawn_ways: Vec<Ways>,
+    drawn_offsets: Vec<Vec3>,
+    /// How far a drawn vertex's move out of the thighs may change in this
+    /// frame (`WAIST_SPEED`). It has no bound on the frame after a reset.
+    waist_slide: f32,
     /// Scratch for the drawn normals: the skinned surface's and the
     /// cloth's.
     surface: Vec<Vec3>,
@@ -945,6 +950,9 @@ impl Cloth {
             drawn: Vec::with_capacity(pattern.drawn.len()),
             pinned_ways: vec![[None; 2]; count],
             pinned_offsets: vec![Vec3::ZERO; count],
+            drawn_ways: vec![[None; 2]; pattern.drawn.len()],
+            drawn_offsets: vec![Vec3::ZERO; pattern.drawn.len()],
+            waist_slide: f32::INFINITY,
             pattern,
         }
     }
@@ -1036,6 +1044,7 @@ impl Cloth {
         let due = seconds * self.settings.rate - SUBSTEP_SLACK;
         let substeps = (due.ceil() as u32).clamp(1, most);
         let h = seconds.min(most as f32 / self.settings.rate) / substeps as f32;
+        self.waist_slide = WAIST_SPEED * h * substeps as f32;
         let before = self
             .before
             .take()
@@ -1070,6 +1079,8 @@ impl Cloth {
 
     fn start_over(&mut self, anchor: Frame, capsules: &[Capsule]) {
         self.pinned_ways.fill([None; 2]);
+        self.drawn_ways.fill([None; 2]);
+        self.waist_slide = f32::INFINITY;
         for (index, (&w, &target)) in self.pattern.weights.iter().zip(&self.targets).enumerate() {
             self.pinned_offsets[index] = match w == 0.0 {
                 true => {
@@ -1168,7 +1179,7 @@ impl Cloth {
                     &mut self.pinned_ways[index],
                 );
                 let was = self.pinned_offsets[index];
-                let offset = was + (pushed - target - was).clamp_length_max(WAIST_SLIDE);
+                let offset = was + (pushed - target - was).clamp_length_max(WAIST_SPEED * h);
                 self.pinned_offsets[index] = offset;
                 self.positions[index] = target + offset;
                 continue;
@@ -1528,7 +1539,7 @@ impl Cloth {
         normals_of(&pattern.triangles, &self.positions, &mut self.normals);
         self.drawn.clear();
         let anchor = self.anchor_world;
-        for drawn in &pattern.drawn {
+        for (index, drawn) in pattern.drawn.iter().enumerate() {
             let normal = skinned(&self.bone_matrices, &drawn.skin, |m| {
                 m.transform_vector3(drawn.normal)
             });
@@ -1555,9 +1566,27 @@ impl Cloth {
                     let at = skinned(&self.bone_matrices, &drawn.skin, |m| {
                         m.transform_point3(drawn.place)
                     });
-                    let mut ways = self.pinned_ways[nearest as usize];
-                    let at = out_of_thighs(at, &thighs, &self.capsules, &mut ways);
-                    (at, Vec3::Z, Vec3::Z)
+                    let ways = &mut self.drawn_ways[index];
+                    if let Some(nearest) = nearest {
+                        let nearest = nearest as usize;
+                        let theirs =
+                            (pattern.pinned_thighs[nearest].iter()).zip(&self.pinned_ways[nearest]);
+                        for (thigh, way) in thighs.iter().zip(ways.iter_mut()) {
+                            if way.is_none()
+                                && let Some(thigh) = thigh
+                                && let Some((_, theirs)) = theirs.clone().find(|(other, _)| {
+                                    other.is_some_and(|other| other.capsule == thigh.capsule)
+                                })
+                            {
+                                *way = *theirs;
+                            }
+                        }
+                    }
+                    let pushed = out_of_thighs(at, &thighs, &self.capsules, ways);
+                    let was = self.drawn_offsets[index];
+                    let offset = was + (pushed - at - was).clamp_length_max(self.waist_slide);
+                    self.drawn_offsets[index] = offset;
+                    (at + offset, Vec3::Z, Vec3::Z)
                 }
             };
             let turn = match (was.try_normalize(), now.try_normalize()) {
@@ -1769,7 +1798,7 @@ fn between(at: Vec3, target: Vec3, contacts: &[Contact], posed: &[Capsule]) -> O
 ///
 /// The place goes straight out from the axis the first time. While it stays
 /// inside, it keeps going out on that side (`ways`) until the axis has
-/// passed it by half the thigh's radius. Straight out at once, it would
+/// passed it by half the distance it keeps from the axis. Straight out at once, it would
 /// jump across the thigh in one substep when a thigh rising for a flip
 /// sweeps through the waist. A place still inside both thighs pressed
 /// together leaves both across the line between their axes (`between`).
@@ -1779,18 +1808,26 @@ fn out_of_thighs(at: Vec3, thighs: &Thighs, posed: &[Capsule], ways: &mut Ways) 
         let on_axis = closest_on_segment(at, capsule.ends[0], capsule.ends[1]);
         (at.distance(on_axis) < contact.radius).then_some((capsule, on_axis))
     };
-    let across =
-        |way: Vec3, capsule: &Capsule| match (capsule.ends[1] - capsule.ends[0]).try_normalize() {
-            Some(axis) => (way - axis * way.dot(axis)).normalize_or(way),
-            None => way,
-        };
+    let across = |way: Vec3, capsule: &Capsule, at: Vec3| {
+        let share = axis_share(at, capsule);
+        match (capsule.ends[1] - capsule.ends[0]).try_normalize() {
+            Some(axis) if share > 0.0 && share < 1.0 => {
+                (way - axis * way.dot(axis)).try_normalize().unwrap_or(way)
+            }
+            _ => way,
+        }
+    };
     for (contact, way) in thighs.iter().zip(ways.iter_mut()) {
-        let Some((capsule, on_axis)) = contact.and_then(|contact| inside(at, &contact)) else {
+        let Some(contact) = contact else {
+            *way = None;
+            continue;
+        };
+        let Some((capsule, on_axis)) = inside(at, contact) else {
             *way = None;
             continue;
         };
         if let Some(last) = *way
-            && (at - on_axis).dot(across(last, capsule)) < -capsule.radius / 2.0
+            && (at - on_axis).dot(across(last, capsule, at)) < -contact.radius / 2.0
         {
             *way = None;
         }
@@ -1802,10 +1839,11 @@ fn out_of_thighs(at: Vec3, thighs: &Thighs, posed: &[Capsule], ways: &mut Ways) 
             continue;
         };
         let Some((capsule, on_axis)) = inside(at, contact) else {
+            *way = None;
             continue;
         };
         let out = (at - on_axis).try_normalize();
-        let last = way.map(|last| across(last, capsule));
+        let last = way.map(|last| across(last, capsule, at));
         let side = match (out, last) {
             (Some(out), Some(last)) if out.dot(last) < 0.0 => last,
             (Some(out), _) => out,
@@ -1828,11 +1866,13 @@ fn out_of_thighs(at: Vec3, thighs: &Thighs, posed: &[Capsule], ways: &mut Ways) 
     at
 }
 
-/// The most that a pinned particle's move out of the thighs may change in
-/// one substep (metres). A thigh that sweeps through the waist lets go of
-/// it on the far side, and the place then goes back over the width of the
-/// thigh. At once, that would fling the free cloth that hangs from it.
-const WAIST_SLIDE: f32 = 0.02;
+/// How fast a waist place's move out of the thighs may change (metres per
+/// second). A thigh that sweeps through the waist lets go of it on the far
+/// side, and the place then goes back over the width of the thigh. At once,
+/// that would fling the free cloth that hangs from it. A thigh's surface
+/// near the hip moves at up to about 3 m/s in a flip, so a place it pushes
+/// keeps up with it.
+const WAIST_SPEED: f32 = 4.8;
 
 /// `at` moved out of `capsule` to `radius` from its axis on the side `way`,
 /// or `at` when it is outside.
