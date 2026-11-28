@@ -701,7 +701,7 @@ impl Pattern {
                 Drawing::Particle(p)
             } else if p == u32::MAX
                 && in_robe[index]
-                && !vertex.pinned
+                && !pinned[particle as usize]
                 && let (follower, distance) =
                     follower(vertex.rest, &triangles, &rest_at, &rest_normals)
                 && (pinned_outer.iter()).all(|&[a, b, c]| {
@@ -756,8 +756,7 @@ impl Pattern {
         })
     }
 
-    /// How many particles were pinned because their piece of the sheet has
-    /// no pinned particle (`Pattern::stranded`).
+    /// `Pattern::stranded`.
     pub fn stranded(&self) -> usize {
         self.stranded
     }
@@ -859,11 +858,8 @@ fn edges_and_bends(triangles: &[[u32; 3]], at: &[Vec3]) -> (Vec<Pair>, Vec<Pair>
 
 /// Pins every particle of each piece of the outer side, joined by its
 /// triangles `facing`, that has no pinned particle. Such a piece, like the
-/// cuff of Nihilus's robe around his ankles, is carried by the legs alone.
-/// It has no path to hang from, so it could only stay at its skinned place.
-/// Left in the sheet, the hem over it crossed it in the model's rest pose
-/// already, and the hem was held in its untangle pull for good.
-/// Returns how many particles it pins.
+/// cuff of Nihilus's robe around his ankles, is carried by the legs alone,
+/// and has no path to hang from.
 fn pin_unheld_pieces(facing: &[[u32; 3]], pinned: &mut [bool]) -> usize {
     let mut piece: Vec<u32> = (0..pinned.len() as u32).collect();
     fn root(piece: &mut [u32], mut p: u32) -> u32 {

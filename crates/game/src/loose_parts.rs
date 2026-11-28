@@ -567,12 +567,14 @@ fn skirt(ir: &ModelIr, found: &finder::Rig, skeleton: &Skeleton, body: &Body) ->
             ..
         } = sheet;
         for (hang, skin) in hangs.iter_mut().zip(skin.iter()) {
-            let on_bare = |&(bone, weight): &(u16, f32)| {
-                weight >= 0.5
-                    && (joints.get(usize::from(bone))).is_some_and(|node| bare.contains(node))
-            };
-            if hang.is_some() && skin.iter().any(on_bare) {
-                *hang = Some(0.0);
+            let on_bare: f32 = (skin.iter())
+                .filter(|&&(bone, _)| {
+                    (joints.get(usize::from(bone))).is_some_and(|node| bare.contains(node))
+                })
+                .map(|&(_, weight)| weight)
+                .sum();
+            if let Some(share) = hang {
+                *share *= 1.0 - on_bare.min(1.0);
             }
         }
     }
@@ -596,7 +598,7 @@ fn skirt(ir: &ModelIr, found: &finder::Rig, skeleton: &Skeleton, body: &Body) ->
         return None;
     }
     if pattern.stranded() > 0 {
-        warn!(
+        info!(
             "{}: {} particles of the cloth sheet hang from no pinned particle, so the skin carries them",
             ir.name,
             pattern.stranded()
@@ -622,27 +624,27 @@ fn skirt(ir: &ModelIr, found: &finder::Rig, skeleton: &Skeleton, body: &Body) ->
     })
 }
 
-/// The shins of `ir` that no vertex of `sheets` outside a legs skirt
-/// carries by half or more. Nihilus's robe is the only thing drawn on his
-/// shins, while a KOTOR 1 Jedi robe has boot-and-shin pieces under its
-/// skirt from the knee down. A skirt vertex that a bare shin carries hangs
-/// by no share and stays on the shin, as in the original model. Hanging
-/// free, the robe stayed behind a shin that stepped forward in a fighting
-/// stance, and the boot stood alone on the floor with nothing above it.
+/// The shins of `ir` that no mesh draws but its legs skirt: no vertex of
+/// `sheets` outside a legs skirt carries one by half or more, and no mesh
+/// hangs on one. Nihilus's robe is the only thing on his shins, while a
+/// KOTOR 1 Jedi robe has boot-and-shin pieces under its skirt. A skirt
+/// vertex loses the share of its hanging that a bare shin carries, so it
+/// stays on the shin as in the original model.
 fn bare_shins(ir: &ModelIr, sheets: &[Sheet]) -> Vec<usize> {
     let shins = ["lfoot_g", "rfoot_g"]
         .iter()
         .filter_map(|name| ir.nodes[ir.node_index(name)?].parent);
     shins
         .filter(|&shin| {
-            !sheets.iter().any(|sheet| {
-                (sheet.skin.iter().enumerate()).any(|(vertex, skin)| {
-                    sheet.hangs.get(vertex).copied().flatten().is_none()
-                        && skin.iter().any(|&(bone, weight)| {
-                            weight >= 0.5 && sheet.joints.get(usize::from(bone)) == Some(&shin)
-                        })
+            !ir.meshes.iter().any(|mesh| mesh.node == shin)
+                && !sheets.iter().any(|sheet| {
+                    (sheet.skin.iter().enumerate()).any(|(vertex, skin)| {
+                        sheet.hangs.get(vertex).copied().flatten().is_none()
+                            && skin.iter().any(|&(bone, weight)| {
+                                weight >= 0.5 && sheet.joints.get(usize::from(bone)) == Some(&shin)
+                            })
+                    })
                 })
-            })
         })
         .collect()
 }
