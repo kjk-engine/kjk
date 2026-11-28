@@ -1,0 +1,1 @@
+sim = "spawn creatures placed at zero hit points dead, clear queued actions on immediate script jumps, and exclude placeable drawn shapes from walkmesh placement checks"
