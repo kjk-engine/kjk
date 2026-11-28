@@ -982,7 +982,7 @@ pub struct Settings {
 /// KOTOR 2 has none, and it starts off. KOTOR 2's feedback options and
 /// their defaults are listed by the Feedback page (`ui::feedback::defaults`). A settings file that
 /// already holds a value for one keeps it.
-const DEFAULTS: [(&str, &str); 39] = [
+const DEFAULTS: [(&str, &str); 40] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     ("pad.invert", "false"),
@@ -1003,6 +1003,7 @@ const DEFAULTS: [(&str, &str); 39] = [
     ("display.msaa", "4"),
     ("display.shadows", "high"),
     ("display.lighting", "classic"),
+    (ui::screens::options::GRAPHICS_API, "auto"),
     (EFFECTS, "high"),
     (AMBIENT_OCCLUSION, "off"),
     (ui::draw::SmallFonts::SETTING, "auto"),
@@ -1247,6 +1248,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             "display.lighting",
             EFFECTS,
             AMBIENT_OCCLUSION,
+            ui::screens::options::GRAPHICS_API,
         ],
         "options_interface" => &[
             ui::draw::MenuWidth::SETTING,
@@ -1277,8 +1279,12 @@ pub(crate) const JA_MOD: &str = "ja.mod";
 /// it does not read. What loading reads before any app (`discover`, the
 /// view's options), saving nothing.
 pub(crate) fn stored() -> BTreeMap<String, String> {
-    file()
-        .and_then(|path| std::fs::read_to_string(path).ok())
+    stored_from(file().as_deref())
+}
+
+/// `stored` from the file at `path` (none: nothing).
+pub(crate) fn stored_from(path: Option<&std::path::Path>) -> BTreeMap<String, String> {
+    path.and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|text| serde_json::from_str::<BTreeMap<String, String>>(&text).ok())
         .unwrap_or_else(BTreeMap::new)
 }

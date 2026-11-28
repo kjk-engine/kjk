@@ -137,7 +137,7 @@ pub const LOOK_SPEED_HELP: &str = "How fast the right stick looks around.";
 pub const DEAD_ZONE_HELP: &str = "How far a stick must move before it registers.\n\nA worn stick that drifts on its own needs a larger dead zone.";
 pub const ANTI_ALIASING_HELP: &str = "Smooths jagged edges.\n\nQuality, Balanced, Performance and Ultra Performance draw the game smaller and enlarge it to fit the screen. The game runs faster, and looks softer.";
 pub const ADVANCED_GRAPHICS_HELP: &str =
-    "Anti-aliasing, Ambient Occlusion, Lighting, V-Sync and Effects Quality.";
+    "Graphics API, Anti-aliasing, Ambient Occlusion, Lighting, V-Sync and Effects Quality.";
 pub const V_SYNC: &str = "V-Sync";
 pub const SHADOWS_OFF: &str = "Shadows: Off";
 pub const SHADOWS_LOW: &str = "Shadows: Low";
@@ -178,6 +178,15 @@ pub const LIGHTING_HELP: &str = "Classic uses the original game's lighting.\n\nE
 pub const EFFECTS_LOW: &str = "Effects Quality: Low";
 pub const EFFECTS_HIGH: &str = "Effects Quality: High";
 pub const EFFECTS_HELP: &str = "Low draws smoke and mist at half resolution, which raises the frame rate on slower graphics cards.";
+pub const GRAPHICS_API_AUTO: &str = "Graphics API: Auto";
+pub const GRAPHICS_API_DX12: &str = "Graphics API: DirectX 12";
+pub const GRAPHICS_API_VULKAN: &str = "Graphics API: Vulkan";
+pub const GRAPHICS_API_HELP: &str = "The graphics API is the way kjk talks to the graphics card. Auto and DirectX 12 try DirectX 12 first and Vulkan second. Vulkan tries Vulkan first and DirectX 12 second.\n\nWhen kjk fails to start with one graphics API, it starts with the other one the next time and keeps it. A change takes effect the next time kjk starts.";
+pub const GRAPHICS_API_ONE_HELP: &str = "The graphics API is the way kjk talks to the graphics card. This system has a single graphics API, so Auto is the only choice.";
+/// The graphics API's help once the render device is made: `{api}` is the
+/// API's name.
+pub const GRAPHICS_API_IN_USE: &str = "kjk draws with {api} now.";
+pub const GRAPHICS_API_BY_VARIABLE: &str = "The environment variable WGPU_BACKEND chose it. The variable overrides this setting while it is set.";
 pub const AMBIENT_OCCLUSION_OFF: &str = "Ambient Occlusion: Off";
 pub const AMBIENT_OCCLUSION_ON: &str = "Ambient Occlusion: On";
 pub const AMBIENT_OCCLUSION_HELP: &str = "Adds soft shade in corners, and where characters and objects stand close to each other, to walls or to the floor.

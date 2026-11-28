@@ -1377,6 +1377,17 @@ pub struct DisplayChoice {
     pub current: bool,
 }
 
+/// The graphics API row (`display.backend`): the values this system offers
+/// besides Auto (`dx12`, `vulkan`; none on a system with one API), the API
+/// the render device was made on as the player reads it (empty until it is
+/// made), and whether `WGPU_BACKEND` chose it in the setting's place.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GraphicsApiView {
+    pub offered: Vec<String>,
+    pub in_use: String,
+    pub by_variable: bool,
+}
+
 /// The name of the duel rules, the Advanced rules, as
 /// `ViewModel::session_rules` holds it (`SaberRules::name`).
 pub const DUEL_RULES: &str = "advanced";
@@ -1437,6 +1448,8 @@ pub struct ViewModel {
     /// Shadows at Ultra is offered: the graphics card can trace rays
     /// (`display.shadows`).
     pub ultra_shadows: bool,
+    /// The graphics API row's values and the API in use.
+    pub graphics_api: GraphicsApiView,
     pub session: SessionView,
     /// The saved games found, the latest first.
     pub saves: Vec<SaveView>,

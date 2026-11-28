@@ -454,14 +454,18 @@ pub struct BackupFailed(pub String);
 /// On the main menu, tells why the game came back to it, when it was told
 /// (`session_flow::back_to_menu_saying`, any run given `kjk --notice`);
 /// and on a player's, of the last run that ended unexpectedly, once
-/// (`unexpected_end`, then `SEEN`), of saves not backed up, and of a
-/// display put back to a window (`display::recover`).
+/// (`unexpected_end`, then `SEEN`), of saves not backed up, of a
+/// display put back to a window (`display::recover`), and of a graphics API
+/// replaced by the next one (`render_backend::BackendReset`).
 pub(crate) fn notice(
     mut commands: bevy::prelude::Commands,
     player: bevy::prelude::Res<PlayerRun>,
     folder: bevy::prelude::Res<console::RunFolder>,
     backup: Option<bevy::prelude::Res<BackupFailed>>,
-    display: Option<bevy::prelude::Res<crate::display::DisplayReset>>,
+    (display, backend): (
+        Option<bevy::prelude::Res<crate::display::DisplayReset>>,
+        Option<bevy::prelude::Res<crate::render_backend::BackendReset>>,
+    ),
     map: bevy::prelude::Res<crate::settings::KeyMap>,
     ui: Option<bevy::prelude::ResMut<crate::ui_view::Ui>>,
 ) {
@@ -486,6 +490,9 @@ pub(crate) fn notice(
         }
         if let Some(display) = display {
             told.push(display.notice());
+        }
+        if let Some(backend) = backend {
+            told.push(backend.notice());
         }
     }
     if told.is_empty() {

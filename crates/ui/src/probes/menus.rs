@@ -2257,6 +2257,130 @@ fn option_rows(page: &Stack, vm: &ViewModel) -> Vec<crate::paint::Row> {
         .map_or(Vec::new(), |list| list.rows)
 }
 
+/// The advanced graphics page's Graphics API row, in KOTOR 2's Texture
+/// Quality row (`BTN_TEXQUAL`). On a system with DirectX 12 and Vulkan, the
+/// row shows the setting. Its right arrow steps from Auto to DirectX 12 and
+/// from Vulkan back to Auto, and its left arrow steps from Auto to Vulkan.
+/// On a system with one API, Auto is the only choice, and a saved DirectX
+/// 12 shows as Auto. The description tells the order on the first system
+/// and the single API on the other. Once the render device is made, it
+/// names the API in use, and says when `WGPU_BACKEND` chose it. The page
+/// opens with the focus on the row.
+pub(super) fn graphics_api_option() -> Vec<Check> {
+    use crate::screens::options::GRAPHICS_API;
+    use crate::strings;
+    use crate::vm::GraphicsApiView;
+    let mut assets = Fake::new();
+    assets.layouts.insert(
+        "optgraphicsadv",
+        root(
+            640,
+            480,
+            vec![
+                linked("BTN_ANTIALIAS", 0, 100, -1, 1),
+                linked("BTN_TEXQUAL", 1, 140, 0, -1),
+                linked("BTN_TEXQUALLEFT", 2, 180, -1, -1),
+                linked("BTN_TEXQUALRIGHT", 3, 220, -1, -1),
+                linked("LB_DESC", 4, 260, -1, -1),
+            ],
+        ),
+    );
+    let on = |setting: &str, offered: &[&str], in_use: &str, by_variable: bool| ViewModel {
+        settings: [(GRAPHICS_API.to_string(), setting.to_string())]
+            .into_iter()
+            .collect(),
+        graphics_api: GraphicsApiView {
+            offered: offered.iter().map(|api| api.to_string()).collect(),
+            in_use: in_use.into(),
+            by_variable,
+        },
+        ..ViewModel::default()
+    };
+    let both = ["dx12", "vulkan"];
+    let windows = on("auto", &both, "DirectX 12", false);
+    let mut page = opened("options_graphics_advanced", &mut assets, &windows);
+    let focused = page.focused().map(String::from);
+    let text = |page: &Stack, tag: &str, vm: &ViewModel| {
+        page.state_of(tag, vm)
+            .and_then(|state| state.text)
+            .map(|text| String::from_utf8_lossy(&text).into_owned())
+            .unwrap_or_else(String::new)
+    };
+    let labels: Vec<String> = ["auto", "dx12", "vulkan", "gl"]
+        .map(|setting| text(&page, "BTN_TEXQUAL", &on(setting, &both, "", false)))
+        .to_vec();
+    let steps = [
+        press(&mut page, &mut assets, &windows, "BTN_TEXQUAL"),
+        press(&mut page, &mut assets, &windows, "BTN_TEXQUALRIGHT"),
+        press(&mut page, &mut assets, &windows, "BTN_TEXQUALLEFT"),
+        press(
+            &mut page,
+            &mut assets,
+            &on("vulkan", &both, "", false),
+            "BTN_TEXQUALRIGHT",
+        ),
+    ]
+    .map(|intents| settings_of(&intents));
+    let linux = on("dx12", &[], "Vulkan", false);
+    let linux_label = text(&page, "BTN_TEXQUAL", &linux);
+    let linux_steps = [
+        press(&mut page, &mut assets, &linux, "BTN_TEXQUALRIGHT"),
+        press(&mut page, &mut assets, &linux, "BTN_TEXQUALLEFT"),
+    ]
+    .map(|intents| settings_of(&intents));
+    let in_use = |api: &str| strings::GRAPHICS_API_IN_USE.replace("{api}", api);
+    let helps = [
+        text(&page, "LB_DESC", &windows),
+        text(&page, "LB_DESC", &on("dx12", &both, "Vulkan", true)),
+        text(&page, "LB_DESC", &on("auto", &both, "", false)),
+        text(&page, "LB_DESC", &linux),
+    ];
+    let wanted_helps = [
+        format!("{}\n\n{}", strings::GRAPHICS_API_HELP, in_use("DirectX 12")),
+        format!(
+            "{}\n\n{} {}",
+            strings::GRAPHICS_API_HELP,
+            in_use("Vulkan"),
+            strings::GRAPHICS_API_BY_VARIABLE
+        ),
+        strings::GRAPHICS_API_HELP.to_string(),
+        format!("{}\n\n{}", strings::GRAPHICS_API_ONE_HELP, in_use("Vulkan")),
+    ];
+    let set = |value: &str| vec![(GRAPHICS_API.to_string(), value.to_string())];
+    let result = (|| {
+        expect(
+            &format!("the page opened with the focus on {focused:?}, not the row"),
+            focused.as_deref() == Some("BTN_TEXQUAL"),
+        )?;
+        expect(
+            &format!("the row shows {labels:?}"),
+            labels
+                == [
+                    strings::GRAPHICS_API_AUTO,
+                    strings::GRAPHICS_API_DX12,
+                    strings::GRAPHICS_API_VULKAN,
+                    strings::GRAPHICS_API_AUTO,
+                ],
+        )?;
+        expect(
+            &format!("the row steps to {steps:?}"),
+            steps == [set("dx12"), set("dx12"), set("vulkan"), set("auto")],
+        )?;
+        expect(
+            &format!("with one API the row shows {linux_label:?} and steps to {linux_steps:?}"),
+            linux_label == strings::GRAPHICS_API_AUTO && linux_steps == [set("auto"), set("auto")],
+        )?;
+        expect(
+            &format!("the descriptions are {helps:?}"),
+            helps == wanted_helps,
+        )?;
+        Ok(format!(
+            "the page opens on the row, the row shows {labels:?}, steps to {steps:?}, holds Auto alone with one API, and the description names the API in use"
+        ))
+    })();
+    vec![check("graphics_api_option", result)]
+}
+
 /// The settings among `intents`, as key and value.
 fn settings_of(intents: &[Intent]) -> Vec<(String, String)> {
     intents

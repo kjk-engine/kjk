@@ -66,10 +66,12 @@ macOS app, which has no DLSS). The macOS package is as before.
 
 What a DLSS build changes for every player, card or not: Bevy makes the
 renderer through a Vulkan instance alone (so it can add NVIDIA's
-extensions), where wgpu would otherwise pick among Vulkan and DX12 (on
-Windows, Vulkan first when the driver has it). When no Vulkan instance
-can be made (no Vulkan driver), it falls back to wgpu's own choice, DX12
-on Windows; `WGPU_BACKEND` is then read as before. Without an RTX card, or
+extensions), where a build without DLSS asks for the options' Graphics API
+(`game::render_backend`). On Windows, Auto asks for DirectX 12, and the
+next start asks for Vulkan when DirectX 12 fails. When no Vulkan instance
+can be made (no Vulkan driver), a DLSS build asks for the Graphics API's
+choice in the same way, and `WGPU_BACKEND` is then read as before. In a DLSS build the Graphics API therefore only decides on a
+machine without a Vulkan driver. Without an RTX card, or
 a driver without DLSS, the DLSS choices are hidden and a saved one plays as
 TAA (`temporal::choose`).
 

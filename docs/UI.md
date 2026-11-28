@@ -752,8 +752,23 @@ Running and checking:
   and TAA, DLSS or kjk's own upscaler. Under Classic lighting or
   multisampling it has no effect. KOTOR 2 has no such option, so this is
   also a deliberate change.
-  Greyed: texture quality,
-  the advanced sound page, the feedback list,
+  KOTOR 2's Texture Quality row, the top row of the advanced page, is the
+  Graphics API (`display.backend`, Auto). kjk always reads the high
+  quality textures, so the row had no use. The page opens with
+  the focus on it. On Windows its arrows step
+  between Auto, DirectX 12 and Vulkan. A start asks for one API. Auto and
+  DirectX 12 ask for DirectX 12, and Vulkan asks for Vulkan. When a
+  player's start fails with that API, the next start asks for the other one
+  and saves it as the setting, and the main menu says so. Linux and macOS
+  have a single graphics API, so the row offers
+  Auto alone there, and a saved DirectX 12 or Vulkan shows as Auto. A
+  change takes effect at the next start (`game::render_backend`). The
+  label has no room for the API in use: "Graphics API: Auto (DirectX 12)"
+  is 297 pixels wide in KOTOR 2's font, and the row is 280. The
+  description names the API in use once the render device is made, and
+  says when the variable `WGPU_BACKEND` chose it in the setting's place.
+  KOTOR 2 has no such option, so this is also a deliberate change.
+  Greyed: the advanced sound page, the feedback list,
   difficulty, auto level-up, autosave and the minigames' axis. `dump`'s
   `display` shows the window. The main page's unused auto-pause button is
   Debug: it starts the combat sandbox alone (`SessionIntent::Sandbox`,

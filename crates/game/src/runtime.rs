@@ -132,18 +132,24 @@ pub fn run(options: RunOptions) -> AppExit {
         ..default()
     };
     // `KJK_RAYS=off` makes the render device without ray queries, as on a
-    // card that has none (`ray_structures`).
+    // card that has none (`ray_structures`). The graphics API is the
+    // setting's, on trial in a player's run (`render_backend`).
+    let (graphics_api, backend_reset) =
+        crate::render_backend::choose(!options.headless || player.0, player.0);
+    let mut wgpu = bevy::render::settings::WgpuSettings::default();
+    if crate::ray_structures::asked() == Some(false) {
+        wgpu.disabled_features = Some(crate::ray_structures::RAY_FEATURES);
+    }
+    graphics_api.apply(&mut wgpu);
     let render = bevy::render::RenderPlugin {
-        render_creation: match crate::ray_structures::asked() {
-            Some(false) => bevy::render::settings::WgpuSettings {
-                disabled_features: Some(crate::ray_structures::RAY_FEATURES),
-                ..default()
-            }
-            .into(),
-            _ => default(),
-        },
+        render_creation: wgpu.into(),
         ..default()
     };
+    let ended_api = graphics_api.clone();
+    app.insert_resource(graphics_api);
+    if let Some(reset) = backend_reset {
+        app.insert_resource(reset);
+    }
     let mut laps = crate::launch_times::Laps::new("app");
     // NVIDIA's runtime wants the project's id before the render device is
     // made (Bevy's DLSS panics without it).
@@ -309,6 +315,7 @@ pub fn run(options: RunOptions) -> AppExit {
         crate::launch_times::LaunchTimesPlugin,
         crate::crash::DeviceLostPlugin,
         crate::render_facts::RenderFactsPlugin,
+        crate::render_backend::RenderBackendPlugin,
     ))
     .add_systems(
         Startup,
@@ -328,6 +335,9 @@ pub fn run(options: RunOptions) -> AppExit {
     crate::crash::mark(&folder, crate::crash::ENDED);
     if !options.headless && exit.is_success() {
         crate::display::ended_well();
+    }
+    if player.0 && exit.is_success() {
+        ended_api.ended_well();
     }
     if let Ok(games) = games.join() {
         add_games(&folder.join("manifest.json"), games);

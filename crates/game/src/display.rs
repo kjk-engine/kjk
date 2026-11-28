@@ -356,9 +356,11 @@ fn cameras_in_step(
     }
 }
 
+/// The group's checks, with the graphics API's (`render_backend`), whose
+/// trial is modelled on the display's.
 #[cfg(feature = "probes")]
 pub fn probes() -> sim::probe::Checks {
-    vec![
+    let mut checks = vec![
         ("cameras_share_a_resize", cameras_share_a_resize()),
         ("smallest_window_draws", smallest_window_draws()),
         ("minimized_window_keeps_screens", minimized_keeps_screens()),
@@ -376,7 +378,9 @@ pub fn probes() -> sim::probe::Checks {
             fullscreen_by_system(),
         ),
         ("a_display_change_is_put_once", change_put_once()),
-    ]
+    ];
+    checks.extend(crate::render_backend::probes());
+    checks
 }
 
 /// A 1920 x 1080 screen at 60 Hz with that one mode.
@@ -1252,8 +1256,9 @@ fn show(
 /// The file a display on trial is noted in, beside the settings.
 const TRIAL: &str = "display-trial";
 
-/// How long frames run before a display on trial is taken as good.
-const TRIAL_SECONDS: f64 = 5.0;
+/// How long frames run before a display on trial is taken as good. A
+/// graphics API on trial is taken as good after as long (`render_backend`).
+pub(crate) const TRIAL_SECONDS: f64 = 5.0;
 
 /// The display on trial: since when (real seconds) and in which file.
 #[derive(Resource)]
@@ -1296,7 +1301,7 @@ fn trial_file() -> Option<PathBuf> {
 }
 
 /// Notes `tried` on trial by this process in `file`.
-fn begin_trial(file: &Path, tried: &str) {
+pub(crate) fn begin_trial(file: &Path, tried: &str) {
     let text = format!("{}\n{tried}\n", std::process::id());
     if let Err(error) = std::fs::write(file, text) {
         warn!(target: "display", "{}: {error}", file.display());
@@ -1305,7 +1310,7 @@ fn begin_trial(file: &Path, tried: &str) {
 
 /// Removes `file` when this process wrote it (another may be trying its
 /// own: the menu's next process, started as this one ends).
-fn end_trial(file: &Path) {
+pub(crate) fn end_trial(file: &Path) {
     let ours = std::process::id().to_string();
     let written = std::fs::read_to_string(file).ok();
     if written.is_some_and(|text| text.lines().next() == Some(ours.as_str())) {

@@ -150,6 +150,7 @@ pub mod held_probes;
 mod particle_surfaces;
 pub mod ray_structures;
 mod remote_view;
+pub mod render_backend;
 pub mod render_facts;
 mod rig_ground;
 pub mod rig_timeline;

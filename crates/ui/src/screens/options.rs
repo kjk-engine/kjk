@@ -263,6 +263,9 @@ enum Help {
     Told(u32),
     /// Ours, where the setting is not KOTOR 2's.
     Ours(&'static str),
+    /// The graphics API's: the choices this system has, then the API in
+    /// use and whether `WGPU_BACKEND` chose it (`ViewModel::graphics_api`).
+    GraphicsApi,
 }
 
 struct Spec {
@@ -389,11 +392,20 @@ fn movie_duels_offers(vm: &ViewModel, key: &str, value: &str) -> bool {
 /// Whether a step comes to `value` of `key`. An anti-aliasing choice is
 /// offered when this machine has it (DLSS needs its card). Shadows at Ultra
 /// is offered when the card traces rays (`ViewModel::ultra_shadows`). A
-/// choice of Movie Duels' own is offered with Movie Duels installed
-/// (`movie_duels_offers`).
+/// graphics API is offered when the system has more than one
+/// (`ViewModel::graphics_api`), and Auto always is. A choice of Movie
+/// Duels' own is offered with Movie Duels installed (`movie_duels_offers`).
 fn offered(vm: &ViewModel, key: &str, value: &str) -> bool {
     if key == ANTIALIAS {
         return vm.antialias.is_empty() || vm.antialias.iter().any(|offered| offered == value);
+    }
+    if key == GRAPHICS_API {
+        return value == GRAPHICS_APIS[0].0
+            || vm
+                .graphics_api
+                .offered
+                .iter()
+                .any(|offered| offered == value);
     }
     if key == SHADOWS_KEY && value == ULTRA {
         return vm.ultra_shadows;
@@ -449,6 +461,14 @@ const LIGHTING: &[(&str, &str)] = &[
 const EFFECTS: &[(&str, &str)] = &[
     ("low", strings::EFFECTS_LOW),
     ("high", strings::EFFECTS_HIGH),
+];
+
+/// Graphics API: Auto, or the API asked for first (`GRAPHICS_API`).
+/// DirectX 12 and Vulkan are offered on a system that has both (`offered`).
+const GRAPHICS_APIS: &[(&str, &str)] = &[
+    ("auto", strings::GRAPHICS_API_AUTO),
+    ("dx12", strings::GRAPHICS_API_DX12),
+    ("vulkan", strings::GRAPHICS_API_VULKAN),
 ];
 
 /// Ambient Occlusion: the room's light darkened where something stands
@@ -537,6 +557,11 @@ const TEXT_SIZES: &[(&str, &str)] = &[
     ("small", strings::TEXT_SIZE_SMALL),
     ("large", strings::TEXT_SIZE_LARGE),
 ];
+
+/// The setting of the graphics API the render device is made on
+/// (`game::render_backend`): `auto`, `dx12` or `vulkan`. It takes effect at
+/// the next start.
+pub const GRAPHICS_API: &str = "display.backend";
 
 /// The setting of the frame rate limit (`game::display`): frames a second,
 /// 0 for none. KOTOR 2 has no such limit, so it is on the Interface page.
@@ -738,9 +763,22 @@ const PAGES: [Spec; 12] = [
             // Lighting sits in KOTOR 2's Frame Buffer Effects box. That box
             // turned the game's own glow on and off.
             ("CB_FRAMEBUFF", Stepped("display.lighting", LIGHTING)),
-            ("BTN_TEXQUAL", Greyed),
-            ("BTN_TEXQUALLEFT", Greyed),
-            ("BTN_TEXQUALRIGHT", Greyed),
+            // The graphics API sits in KOTOR 2's Texture Quality row. kjk
+            // always reads the high quality textures, so that row had no
+            // use. The row's label has no room for the API in use, so the
+            // description names it.
+            (
+                "BTN_TEXQUAL",
+                Cycle(GRAPHICS_API, GRAPHICS_APIS, Step::Shown),
+            ),
+            (
+                "BTN_TEXQUALLEFT",
+                Cycle(GRAPHICS_API, GRAPHICS_APIS, Step::Back),
+            ),
+            (
+                "BTN_TEXQUALRIGHT",
+                Cycle(GRAPHICS_API, GRAPHICS_APIS, Step::On),
+            ),
             // Ambient Occlusion sits in KOTOR 2's Anisotropy row, which kjk
             // does not use, just above Lighting.
             (
@@ -760,12 +798,15 @@ const PAGES: [Spec; 12] = [
             ("BTN_CANCEL", Cancel),
             ("BTN_BACK", Back),
         ],
-        first: "BTN_ANTIALIAS",
+        // The page opens on its top row, the graphics API.
+        first: "BTN_TEXQUAL",
         help: &[
             ("BTN_ANTIALIAS", Ours(strings::ANTI_ALIASING_HELP)),
             ("BTN_ANTIALIASLEFT", Ours(strings::ANTI_ALIASING_HELP)),
             ("BTN_ANTIALIASRIGHT", Ours(strings::ANTI_ALIASING_HELP)),
-            ("BTN_TEXQUAL", Told(48712)),
+            ("BTN_TEXQUAL", Help::GraphicsApi),
+            ("BTN_TEXQUALLEFT", Help::GraphicsApi),
+            ("BTN_TEXQUALRIGHT", Help::GraphicsApi),
             ("CB_FRAMEBUFF", Ours(strings::LIGHTING_HELP)),
             ("BTN_ANISOTROPY", Ours(strings::AMBIENT_OCCLUSION_HELP)),
             ("BTN_ANISOTROPYLEFT", Ours(strings::AMBIENT_OCCLUSION_HELP)),
@@ -1288,6 +1329,10 @@ impl Help {
                 ))),
                 ..ControlState::default()
             },
+            Help::GraphicsApi => ControlState {
+                text: Some(strings::bytes(&format!("{first}{}", graphics_api_help(vm)))),
+                ..ControlState::default()
+            },
         }
     }
 }
@@ -1338,6 +1383,8 @@ fn list_rows(vm: &ViewModel, lines: &[Line]) -> ListView {
             text: strings::bytes(name),
             ..Row::default()
         },
+        // The graphics API's help names no list's row.
+        (Help::GraphicsApi, _) => Row::default(),
     };
     let row = |line: &Line| match line.kind {
         LineKind::Check { .. } if line.kind.needs_movie_duels(vm) => Row {
@@ -1370,8 +1417,32 @@ fn list_rows(vm: &ViewModel, lines: &[Line]) -> ListView {
     }
 }
 
+/// The graphics API's help. A system with DirectX 12 and Vulkan has the
+/// order they are tried in, and any other system says it has one. Once the
+/// render device is made, a paragraph names the API in use, and says so
+/// when `WGPU_BACKEND` chose it.
+fn graphics_api_help(vm: &ViewModel) -> String {
+    let api = &vm.graphics_api;
+    let mut help = if api.offered.is_empty() {
+        strings::GRAPHICS_API_ONE_HELP.to_string()
+    } else {
+        strings::GRAPHICS_API_HELP.to_string()
+    };
+    if !api.in_use.is_empty() {
+        help.push_str("\n\n");
+        help.push_str(&strings::GRAPHICS_API_IN_USE.replace("{api}", &api.in_use));
+        if api.by_variable {
+            help.push(' ');
+            help.push_str(strings::GRAPHICS_API_BY_VARIABLE);
+        }
+    }
+    help
+}
+
 /// Where `key`'s value is among `choices` (the first when it is none of
 /// them, or when Movie Duels' absence holds it back: what is played then).
+/// A graphics API this system does not offer shows as the first, Auto,
+/// which is what the system plays then.
 /// A value a running session keeps is the session's (`kept_by_session`).
 fn chosen(vm: &ViewModel, key: &str, choices: &[(&str, &str)]) -> usize {
     kept_by_session(vm, key)
@@ -1380,6 +1451,7 @@ fn chosen(vm: &ViewModel, key: &str, choices: &[(&str, &str)]) -> usize {
                 .get(key)
                 .map(String::as_str)
                 .filter(|value| movie_duels_offers(vm, key, value))
+                .filter(|value| key != GRAPHICS_API || offered(vm, key, value))
         })
         .and_then(|value| choices.iter().position(|(choice, _)| *choice == value))
         .unwrap_or(0)
