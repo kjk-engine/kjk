@@ -203,13 +203,13 @@ impl Screen for SaveLoad {
         }
     }
 
-    /// A row clicked is pointed at; Save (Load), or a double click
+    /// A row clicked is selected; Save (Load), or a double click
     /// (`primary`), acts on it.
     fn row(&mut self, _: &str, index: usize, _: &ViewModel, _: &mut Vec<Intent>) {
         self.pointed = index;
     }
 
-    fn pointed(&mut self, _: &str, index: usize, _: &ViewModel) {
+    fn select(&mut self, _: &str, index: usize, _: &ViewModel) {
         self.pointed = index;
     }
 

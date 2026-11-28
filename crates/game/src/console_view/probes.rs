@@ -12,7 +12,7 @@ use super::{Asked, ConsoleLog, Overlay, Press, Scripted, capture};
 
 /// A world with what `capture` reads: the frame's keys, the default key
 /// map, and a run that may use the console when `scripted`.
-fn world(scripted: bool) -> World {
+fn world(bound: bool) -> World {
     let mut world = World::new();
     world.init_resource::<Messages<KeyboardInput>>();
     world.init_resource::<ButtonInput<KeyCode>>();
@@ -20,8 +20,14 @@ fn world(scripted: bool) -> World {
     world.init_resource::<ConsoleLog>();
     world.init_resource::<crate::swallow::Swallowed>();
     world.init_resource::<Time>();
-    world.insert_resource(Scripted(scripted));
-    world.insert_resource(crate::settings::KeyMap::defaults().clone());
+    world.insert_resource(Scripted(false));
+    let map = crate::settings::KeyMap::defaults().clone();
+    let map = if bound {
+        map.with_key(crate::settings::Action::Console, KeyCode::Backquote)
+    } else {
+        map
+    };
+    world.insert_resource(map);
     world
 }
 
@@ -39,6 +45,9 @@ fn frame(world: &mut World, code: KeyCode, text: &str) -> bool {
             repeat: false,
             window: Entity::PLACEHOLDER,
         });
+    // Match Bevy's First::message_update_system rotating events to messages_a
+    // before PreUpdate runs `capture`.
+    world.resource_mut::<Messages<KeyboardInput>>().update();
     if let Err(error) = world.run_system_once(capture) {
         warn!("the console's capture did not run: {error}");
     }
@@ -46,7 +55,6 @@ fn frame(world: &mut World, code: KeyCode, text: &str) -> bool {
     let mut keys = world.resource_mut::<ButtonInput<KeyCode>>();
     keys.release(code);
     keys.clear();
-    world.resource_mut::<Messages<KeyboardInput>>().update();
     held
 }
 
@@ -106,7 +114,7 @@ pub fn probes() -> sim::probe::Checks {
                 opened == (true, String::new())
                     && closed == (false, "a".into())
                     && refused == (false, String::new()),
-                format!("opened {opened:?}, closed {closed:?}, with the option off {refused:?}"),
+                format!("opened {opened:?}, closed {closed:?}, when unbound {refused:?}"),
             )
         }),
         (
@@ -361,9 +369,9 @@ pub fn probes() -> sim::probe::Checks {
                             repeat: false,
                             window: Entity::PLACEHOLDER,
                         });
+                    world.resource_mut::<Messages<KeyboardInput>>().update();
                     let _ = world.run_system_once(capture);
                     world.resource_mut::<ButtonInput<KeyCode>>().clear();
-                    world.resource_mut::<Messages<KeyboardInput>>().update();
                 };
                 world
                     .resource_mut::<ConsoleLog>()
@@ -475,6 +483,65 @@ pub fn probes() -> sim::probe::Checks {
                         && single.lines.is_empty()
                         && pasted == "find café; giveitem g_w_lghtsbr01",
                     format!("picked_ok {picked_ok}, single {single:?}, pasted {pasted:?}"),
+                )
+            },
+        ),
+        (
+            "standalone modifier and mouse button bindings toggle console",
+            {
+                let mut alt_world = world(false);
+                alt_world.insert_resource(
+                    crate::settings::KeyMap::defaults()
+                        .clone()
+                        .with_key(crate::settings::Action::Console, KeyCode::AltRight),
+                );
+                frame(&mut alt_world, KeyCode::AltRight, "");
+                let alt_opened = state(&alt_world).0;
+                alt_world
+                    .resource_mut::<Messages<KeyboardInput>>()
+                    .write(KeyboardInput {
+                        key_code: KeyCode::AltRight,
+                        logical_key: Key::Alt,
+                        state: ButtonState::Released,
+                        text: None,
+                        repeat: false,
+                        window: Entity::PLACEHOLDER,
+                    });
+                alt_world.resource_mut::<Messages<KeyboardInput>>().update();
+                let _ = alt_world.run_system_once(capture);
+                // Second frame with new input must not replay AltRight.
+                frame(&mut alt_world, KeyCode::KeyA, "a");
+                let alt_typed = state(&alt_world);
+                frame(&mut alt_world, KeyCode::AltRight, "");
+                let alt_closed = state(&alt_world).0;
+
+                let mut mouse_world = world(false);
+                mouse_world.init_resource::<ButtonInput<MouseButton>>();
+                let mut mouse_settings = crate::settings::Settings::defaults();
+                mouse_settings.apply("key.console", "MouseBack");
+                mouse_world.insert_resource(mouse_settings.keys());
+                mouse_world
+                    .resource_mut::<ButtonInput<MouseButton>>()
+                    .press(MouseButton::Back);
+                let _ = mouse_world.run_system_once(capture);
+                let mouse_opened = state(&mouse_world).0;
+                mouse_world
+                    .resource_mut::<ButtonInput<MouseButton>>()
+                    .clear();
+                mouse_world
+                    .resource_mut::<ButtonInput<MouseButton>>()
+                    .press(MouseButton::Back);
+                let _ = mouse_world.run_system_once(capture);
+                let mouse_closed = state(&mouse_world).0;
+                check(
+                    alt_opened
+                        && alt_typed == (true, "a".into())
+                        && !alt_closed
+                        && mouse_opened
+                        && !mouse_closed,
+                    format!(
+                        "alt_opened {alt_opened}, alt_typed {alt_typed:?}, alt_closed {alt_closed}, mouse_opened {mouse_opened}, mouse_closed {mouse_closed}"
+                    ),
                 )
             },
         ),

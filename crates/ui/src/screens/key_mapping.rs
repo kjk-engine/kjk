@@ -16,7 +16,7 @@ use fmt_odyssey::gui::Control;
 
 use crate::intent::Intent;
 use crate::paint::{ControlState, ListView, Row};
-use crate::screen::{Screen, ScreenId};
+use crate::screen::{ListMode, Screen, ScreenId};
 use crate::strings;
 use crate::vm::{KeyRow, ViewModel};
 
@@ -165,6 +165,14 @@ impl Screen for KeyMapping {
 
     fn layout(&self) -> &str {
         "optkeymapping"
+    }
+
+    fn list_mode(&self, list: &str) -> ListMode {
+        if list == "LST_EventList" {
+            ListMode::Instant
+        } else {
+            ListMode::Scroll
+        }
     }
 
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {

@@ -1522,13 +1522,20 @@ impl Screen for Chargen {
         }
     }
 
-    fn pointed(&mut self, list: &str, index: usize, _: &ViewModel) {
+    fn select(&mut self, list: &str, index: usize, _: &ViewModel) {
         if matches!(list, "LB_FEATS" | "LB_POWERS") {
             self.row = Some(index);
         }
     }
 
-    fn cell(&mut self, list: &str, index: usize, cell: usize, _: &ViewModel) {
+    fn select_cell(&mut self, list: &str, index: usize, cell: usize, _: &ViewModel) {
+        if matches!(list, "LB_FEATS" | "LB_POWERS") {
+            self.row = Some(index);
+            self.cell = cell;
+        }
+    }
+
+    fn hover_cell(&mut self, list: &str, index: usize, cell: usize, _: &ViewModel) {
         if matches!(list, "LB_FEATS" | "LB_POWERS") {
             self.row = Some(index);
             self.cell = cell;

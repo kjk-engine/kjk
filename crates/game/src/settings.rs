@@ -134,8 +134,8 @@ pub enum Action {
     Report,
     /// Save a picture of the window in the screenshots folder (`report`).
     Screenshot,
-    /// Open or close the console (`console_view`), once the Console option
-    /// is on.
+    /// Open or close the console (`console_view`), active whenever it is
+    /// bound.
     Console,
 }
 
@@ -582,13 +582,7 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 63] = [
         Some(Input::Key(KeyCode::PrintScreen)),
         false,
     ),
-    (
-        Action::Console,
-        "console",
-        "Console",
-        Some(Input::Key(KeyCode::Backquote)),
-        false,
-    ),
+    (Action::Console, "console", "Console", None, false),
 ];
 
 /// Keys a binding may name, by the name the screens and the file use.
@@ -1007,7 +1001,7 @@ pub struct Settings {
 /// KOTOR 2 has none, and it starts off. KOTOR 2's feedback options and
 /// their defaults are listed by the Feedback page (`ui::feedback::defaults`). A settings file that
 /// already holds a value for one keeps it.
-const DEFAULTS: [(&str, &str); 45] = [
+const DEFAULTS: [(&str, &str); 44] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     ("pad.invert", "false"),
@@ -1039,7 +1033,6 @@ const DEFAULTS: [(&str, &str); 45] = [
     (ui::draw::CORNER_NOTICES, "true"),
     (ui::draw::TARGET_TOP, "true"),
     (AUTOSAVE, "true"),
-    (ui::screens::options::CONSOLE, "false"),
     (
         ui::screens::options::CHEATS,
         ui::screens::options::CHEATS_DEFAULT,
@@ -1257,12 +1250,7 @@ const RETIRED: [&str; 8] = [
 /// What a page's Default button puts back.
 fn page_keys(page: &str) -> &'static [&'static str] {
     match page {
-        "options_gameplay" => &[
-            "camera.invert",
-            AUTOSAVE,
-            COLLISION,
-            ui::screens::options::CONSOLE,
-        ],
+        "options_gameplay" => &["camera.invert", AUTOSAVE, COLLISION],
         "options_sabers" => &[
             SABER_RULES,
             DUEL_BARS,
