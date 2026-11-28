@@ -75,25 +75,42 @@ impl Accumulator {
     /// Adds `elapsed` wall time and returns the ticks now due, in order,
     /// each with its milliseconds.
     pub fn advance(&mut self, elapsed: Duration) -> Vec<(u64, u32)> {
-        self.advance_capped(elapsed, MAX_CATCH_UP)
+        self.advance_budget(elapsed, MAX_CATCH_UP, 0)
     }
 
-    /// Adds `elapsed` wall time and returns up to `max_ticks` ticks now due,
-    /// in order, each with its milliseconds. Any remaining catch-up time past
-    /// the cap is dropped so queued step budgets stay bounded without
-    /// rewinding.
-    pub fn advance_capped(&mut self, elapsed: Duration, max_ticks: u32) -> Vec<(u64, u32)> {
+    /// Adds `elapsed` wall time, returning up to `max_issue` ticks now due
+    /// and keeping at most `max_carry` ticks of unissued time (or discarding
+    /// remaining catch-up time when `max_carry` is zero).
+    pub fn advance_budget(
+        &mut self,
+        elapsed: Duration,
+        max_issue: u32,
+        max_carry: u32,
+    ) -> Vec<(u64, u32)> {
         self.residual_ns += elapsed.as_nanos() as u64;
         let mut due = Vec::new();
         loop {
+            if due.len() as u32 == max_issue {
+                if max_carry == 0 {
+                    let needed = u64::from(self.rate.msec(self.tick + 1)) * 1_000_000;
+                    if self.residual_ns >= needed {
+                        self.dropped_ns += self.residual_ns;
+                        self.residual_ns = 0;
+                    }
+                } else {
+                    let carry_ms = self.rate.time_ms(self.tick + u64::from(max_carry))
+                        - self.rate.time_ms(self.tick);
+                    let carry_cap_ns = carry_ms * 1_000_000;
+                    if self.residual_ns > carry_cap_ns {
+                        self.dropped_ns += self.residual_ns - carry_cap_ns;
+                        self.residual_ns = carry_cap_ns;
+                    }
+                }
+                break;
+            }
             let msec = self.rate.msec(self.tick + 1);
             let needed = u64::from(msec) * 1_000_000;
             if self.residual_ns < needed {
-                break;
-            }
-            if due.len() as u32 == max_ticks {
-                self.dropped_ns += self.residual_ns;
-                self.residual_ns = 0;
                 break;
             }
             self.residual_ns -= needed;

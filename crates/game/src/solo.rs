@@ -579,24 +579,59 @@ impl Solo {
         let _span = bevy::log::info_span!("net.pump").entered();
         let now = self.now();
         let hosting = self.net.is_some();
-        let mut hosted = lock(&self.hosted);
-        hosted.server.can_step(now);
-        for _ in 0..PUMP_ROUNDS {
+        for round in 0..PUMP_ROUNDS {
             let mut moved = false;
             while let Some((to, bytes)) = self.client.poll_transmit(now) {
                 self.client_end.send(to, &bytes);
                 moved = true;
             }
-            moved |= if hosting {
-                hosted.route_local(now)
-            } else {
-                hosted.route(now)
-            };
-            while let Some(datagram) = hosted.host_end.recv_at(now) {
-                hosted
-                    .server
-                    .receive(datagram.at, datagram.from, &datagram.bytes);
-                moved = true;
+            let mut reseat_to = None;
+            {
+                let mut hosted = lock(&self.hosted);
+                if round == 0 {
+                    hosted.server.can_step(now);
+                }
+                moved |= if hosting {
+                    hosted.route_local(now)
+                } else {
+                    hosted.route(now)
+                };
+                while let Some(datagram) = hosted.host_end.recv_at(now) {
+                    hosted
+                        .server
+                        .receive(datagram.at, datagram.from, &datagram.bytes);
+                    moved = true;
+                }
+                while let Some(event) = hosted.server.poll_event() {
+                    match event {
+                        ServerEvent::Asked { peer } => {
+                            bevy::log::info!(target: "net", "a player at {peer} asks to join");
+                        }
+                        ServerEvent::Refused { peer, refusal } => {
+                            bevy::log::warn!(target: "net", "refused {peer:?}: {refusal}");
+                        }
+                        // The host's own player took the first seat, which its
+                        // player left: its client follows at once.
+                        ServerEvent::Moved { peer, from, to }
+                            if peer == hosted.host_end.remote() =>
+                        {
+                            bevy::log::info!(target: "net", ?from, ?to, "the host plays the main character");
+                            reseat_to = Some(to);
+                        }
+                        ServerEvent::Resumed { tick, late } if !late.is_empty() => {
+                            self.late_resumes += 1;
+                            bevy::log::warn!(
+                                target: "net",
+                                "the world resumes at tick {tick} without {} player(s) still loading: {late:?}",
+                                late.len()
+                            );
+                        }
+                        event => bevy::log::info!(target: "net", "{event:?}"),
+                    }
+                }
+            }
+            if let Some(to) = reseat_to {
+                self.client.reseat(to);
             }
             while let Some(datagram) = self.client_end.recv_at(now) {
                 self.client
@@ -623,31 +658,6 @@ impl Solo {
                 self.level_owed = false;
                 self.client.provide_level(now, Ok(self.level.clone()));
                 moved = true;
-            }
-            while let Some(event) = hosted.server.poll_event() {
-                match event {
-                    ServerEvent::Asked { peer } => {
-                        bevy::log::info!(target: "net", "a player at {peer} asks to join");
-                    }
-                    ServerEvent::Refused { peer, refusal } => {
-                        bevy::log::warn!(target: "net", "refused {peer:?}: {refusal}");
-                    }
-                    // The host's own player took the first seat, which its
-                    // player left: its client follows at once.
-                    ServerEvent::Moved { peer, from, to } if peer == hosted.host_end.remote() => {
-                        bevy::log::info!(target: "net", ?from, ?to, "the host plays the main character");
-                        self.client.reseat(to);
-                    }
-                    ServerEvent::Resumed { tick, late } if !late.is_empty() => {
-                        self.late_resumes += 1;
-                        bevy::log::warn!(
-                            target: "net",
-                            "the world resumes at tick {tick} without {} player(s) still loading: {late:?}",
-                            late.len()
-                        );
-                    }
-                    event => bevy::log::info!(target: "net", "{event:?}"),
-                }
             }
             if !moved {
                 break;
@@ -745,30 +755,52 @@ impl Solo {
         self.pump();
     }
 
+    /// Tells `seat`'s player what became of its action without pumping.
+    pub(crate) fn record_notice(&mut self, seat: Seat, text: &str) {
+        lock(&self.hosted).server.notice(seat, text);
+    }
+
     /// Tells `seat`'s player what became of its action.
     pub fn notice(&mut self, seat: Seat, text: &str) {
-        lock(&self.hosted).server.notice(seat, text);
-        self.pump();
-        self.wake();
+        self.record_notice(seat, text);
+        self.flush();
+    }
+
+    /// Opens a screen a script asked for on `seat`'s player's side without pumping.
+    pub(crate) fn record_screen(&mut self, seat: Seat, screen: sim::notice::Screen) {
+        lock(&self.hosted).server.screen(seat, screen);
     }
 
     /// Opens a screen a script asked for on `seat`'s player's side.
     pub fn screen(&mut self, seat: Seat, screen: sim::notice::Screen) {
-        lock(&self.hosted).server.screen(seat, screen);
-        self.pump();
-        self.wake();
+        self.record_screen(seat, screen);
+        self.flush();
+    }
+
+    /// Plays a sound a script played on `seat`'s player's side without pumping.
+    pub(crate) fn record_sound(&mut self, seat: Seat, sound: sim::notice::Sound) {
+        lock(&self.hosted).server.sound(seat, sound);
     }
 
     /// Plays a sound a script played on `seat`'s player's side.
     pub fn sound(&mut self, seat: Seat, sound: sim::notice::Sound) {
-        lock(&self.hosted).server.sound(seat, sound);
-        self.pump();
-        self.wake();
+        self.record_sound(seat, sound);
+        self.flush();
+    }
+
+    /// Shows a mine that went off on `seat`'s player's side without pumping.
+    pub(crate) fn record_explosion(&mut self, seat: Seat, explosion: sim::notice::Explosion) {
+        lock(&self.hosted).server.explosion(seat, explosion);
     }
 
     /// Shows a mine that went off on `seat`'s player's side.
     pub fn explosion(&mut self, seat: Seat, explosion: sim::notice::Explosion) {
-        lock(&self.hosted).server.explosion(seat, explosion);
+        self.record_explosion(seat, explosion);
+        self.flush();
+    }
+
+    /// Pumps the session and wakes `net_thread` once after a batch of landed ticks.
+    pub(crate) fn flush(&mut self) {
         self.pump();
         self.wake();
     }
@@ -831,15 +863,24 @@ impl Solo {
         self.stepped_at(input, snapshot, now);
     }
 
-    /// `stepped` stamped with `at`, when the tick actually stepped (for
-    /// batched steps that land a frame later).
-    pub fn stepped_at(&mut self, input: &TickInput, snapshot: &Arc<Snapshot>, at: NetTime) {
+    /// Records a stepped tick at `at` without pumping or waking yet.
+    pub(crate) fn record_stepped_at(
+        &mut self,
+        input: &TickInput,
+        snapshot: &Arc<Snapshot>,
+        at: NetTime,
+    ) {
         lock(&self.hosted)
             .server
             .stepped_shared(at, input, snapshot.clone());
         self.log_hash(snapshot);
-        self.pump();
-        self.wake();
+    }
+
+    /// `stepped` stamped with `at`, when the tick actually stepped (for
+    /// batched steps that land a frame later).
+    pub fn stepped_at(&mut self, input: &TickInput, snapshot: &Arc<Snapshot>, at: NetTime) {
+        self.record_stepped_at(input, snapshot, at);
+        self.flush();
     }
 
     /// `stepped` with the snapshot hashed already, and split when a frame
@@ -857,8 +898,8 @@ impl Solo {
         self.stepped_hashed_at(input, snapshot, hash, split, now);
     }
 
-    /// `stepped_hashed` stamped with `at`, when the step thread stepped the tick.
-    pub fn stepped_hashed_at(
+    /// Records a hashed/split stepped tick at `at` without pumping or waking yet.
+    pub(crate) fn record_stepped_hashed_at(
         &mut self,
         input: &TickInput,
         snapshot: &Arc<Snapshot>,
@@ -879,18 +920,44 @@ impl Solo {
             let hash = hash.unwrap_or_else(|| snapshot.hash());
             let _ = writeln!(file, "{epoch} {tick} {hash}");
         }
-        self.pump();
-        self.wake();
+    }
+
+    /// `stepped_hashed` stamped with `at`, when the step thread stepped the tick.
+    pub fn stepped_hashed_at(
+        &mut self,
+        input: &TickInput,
+        snapshot: &Arc<Snapshot>,
+        hash: Option<sim::SnapshotHash>,
+        split: Option<net::codec::Stepped>,
+        at: NetTime,
+    ) {
+        self.record_stepped_hashed_at(input, snapshot, hash, split, at);
+        self.flush();
+    }
+
+    /// Records hashes for a tick already published by the step thread without
+    /// locking `hosted`.
+    pub(crate) fn record_published_stepped(
+        &mut self,
+        snapshot: &Arc<Snapshot>,
+        hash: Option<sim::SnapshotHash>,
+        epoch: u16,
+    ) {
+        if let Some(file) = &mut self.hashes {
+            let hash = hash.unwrap_or_else(|| snapshot.hash());
+            let _ = writeln!(file, "{epoch} {} {hash}", snapshot.tick);
+        }
     }
 
     /// Completes main-thread bookkeeping after the step thread published
     /// `snapshot` directly into `Hosted::server` and woke `net_thread`.
-    pub fn published_stepped(&mut self, snapshot: &Arc<Snapshot>, hash: Option<sim::SnapshotHash>) {
-        if let Some(file) = &mut self.hashes {
-            let epoch = lock(&self.hosted).server.epoch();
-            let hash = hash.unwrap_or_else(|| snapshot.hash());
-            let _ = writeln!(file, "{epoch} {} {hash}", snapshot.tick);
-        }
+    pub fn published_stepped(
+        &mut self,
+        snapshot: &Arc<Snapshot>,
+        hash: Option<sim::SnapshotHash>,
+        epoch: u16,
+    ) {
+        self.record_published_stepped(snapshot, hash, epoch);
         self.pump();
     }
 

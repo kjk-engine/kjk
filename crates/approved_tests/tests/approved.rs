@@ -633,27 +633,29 @@ fn reload_while_held() {
 /// sync parity, break and proving-ground transition cuts returning
 /// unstepped actions in FIFO order, save-checkout draining, live
 /// talk streaming while checked in, and direct step-thread publishing
-/// for co-op hosts. Needs `--features rig`; no installs.
+/// for co-op hosts with notice ordering. Needs `--features rig`; no installs
+/// (proposed 2026-11-28, awaiting approval).
 #[test]
 fn sim_worker_queue() {
     #[cfg(not(feature = "rig"))]
     println!("sim_worker_queue skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
-    probed("sim worker queue", &kjk_game::sim_worker::queue_probes(), 6);
+    probed("sim worker queue", &kjk_game::sim_worker::queue_probes(), 8);
 }
 
 /// Monotonic `ViewClock` interpolation for async sim presentation
 /// (`kjk_game::sim_host::view_clock_probes`, also `kjk sim probes --only "view clock"`).
 /// Verifies monotonic render time under slow/burst ticks, no extrapolation with
 /// `view_held_frames`, safe equal-`time_ms` handling across paused ticks,
-/// slow-motion/pause invariance, and queue-mode leave/re-enter continuity.
-/// Needs `--features rig`; no installs.
+/// slow-motion/pause invariance, queue-mode leave/re-enter continuity,
+/// saturated slow-sim pacing, and `ViewMode` state transitions.
+/// Needs `--features rig`; no installs (proposed 2026-11-28, awaiting approval).
 #[test]
 fn view_clock() {
     #[cfg(not(feature = "rig"))]
     println!("view_clock skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
-    probed("view clock", &kjk_game::sim_host::view_clock_probes(), 5);
+    probed("view clock", &kjk_game::sim_host::view_clock_probes(), 7);
 }
 
 /// The headgear a conversation hides (`kjk_game::headgear::probes`): a DLG

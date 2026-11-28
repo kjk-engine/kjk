@@ -1002,6 +1002,7 @@ pub fn load_for(
         }),
         net: crate::sim_host::Net::Solo,
         seat: sim::Seat(options.seat),
+        step_policy: crate::sim_host::StepPolicy::from_env(),
     };
     let view = PlayViewSetup {
         bodies,
