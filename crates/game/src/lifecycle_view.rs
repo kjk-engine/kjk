@@ -962,7 +962,7 @@ fn doors(
         }
         for lit in door.lit.iter_mut().flatten() {
             match &shown {
-                Some((name, at)) => lit.key((&fx, &placed.ir), name, *at),
+                Some((name, at)) => lit.key(&fx, name, *at),
                 None => lit.reset(&placed.ir),
             }
             lit.show(&mut materials, animated.as_deref_mut());

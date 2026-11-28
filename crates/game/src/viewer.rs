@@ -2434,7 +2434,7 @@ pub(crate) fn fx_through_chain_cached(
     }
     let mut fx = ModelFx::read(model);
     for parent in &parents {
-        fx.add_clips(parent);
+        fx.add_clips(parent, model);
     }
     let arc = Arc::new(fx);
     if let Some(key) = fx_key
