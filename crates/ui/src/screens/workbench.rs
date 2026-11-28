@@ -69,6 +69,7 @@ pub struct Workbench {
     group: u8,
     filter: Filter,
     chosen: Option<usize>,
+    anew: bool,
 }
 
 impl Workbench {
@@ -81,6 +82,7 @@ impl Workbench {
             group: if lab { 0 } else { 4 },
             filter: Filter::new(filter::BREAKDOWN),
             chosen: None,
+            anew: false,
         }
     }
 
@@ -258,6 +260,7 @@ impl Screen for Workbench {
             "BTN_Examine" => {
                 self.breaking = !self.breaking;
                 self.chosen = None;
+                self.anew = true;
                 return;
             }
             _ => {}
@@ -265,8 +268,10 @@ impl Screen for Workbench {
         if let Some(group) = self.group_of(tag) {
             self.group = group;
             self.chosen = None;
+            self.anew = true;
         } else if !self.lab && self.filter.press(tag) {
             self.chosen = None;
+            self.anew = true;
         } else if tag == "BTN_Accept"
             && let Some(action) = vm.workbench.as_ref().and_then(|bench| self.action(bench))
         {
@@ -274,12 +279,15 @@ impl Screen for Workbench {
         }
     }
 
-    fn row(&mut self, list: &str, index: usize, vm: &ViewModel, _: &mut Vec<Intent>) {
-        self.pointed(list, index, vm);
+    fn lists_anew(&mut self) -> bool {
+        std::mem::take(&mut self.anew)
     }
 
-    /// The row the pointer or the cursor comes to is chosen, as in KOTOR 2.
-    fn pointed(&mut self, list: &str, index: usize, _: &ViewModel) {
+    fn row(&mut self, list: &str, index: usize, vm: &ViewModel, _: &mut Vec<Intent>) {
+        self.select(list, index, vm);
+    }
+
+    fn select(&mut self, list: &str, index: usize, _: &ViewModel) {
         if matches!(list, RECIPES | CARRIED) {
             self.chosen = Some(index);
         }

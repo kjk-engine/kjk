@@ -127,7 +127,7 @@ impl Screen for Scrolled {
         }
     }
     fn press(&mut self, _: &str, _: &ViewModel, _: &mut Vec<Intent>) {}
-    fn pointed(&mut self, _: &str, index: usize, _: &ViewModel) {
+    fn select(&mut self, _: &str, index: usize, _: &ViewModel) {
         self.pointed.store(index, Ordering::Relaxed);
     }
 }
@@ -371,6 +371,25 @@ pub(super) fn all() -> Vec<Check> {
     };
     let (hovered, clicked) = hit((1920.0, 1080.0), [480.0 + 225.0 * 1.5, 180.0 + 10.0 * 1.5]);
     let (small, _) = hit((480.0, 270.0), [60.0 + 225.0 * 0.5625, 10.0 * 0.5625]);
+    // Moving the pointer off a button onto empty space clears hover immediately.
+    let mut off = stack_on("grid");
+    let over_c = UiInput {
+        window: (640.0, 480.0),
+        pointer: Some([225.0, 10.0]),
+        moved: true,
+        ..keys(&[])
+    };
+    off.step(&mut assets, &vm, &over_c);
+    let hover_on = off.hovered().map(str::to_string);
+    off.step(
+        &mut assets,
+        &vm,
+        &UiInput {
+            pointer: Some([320.0, 320.0]),
+            ..over_c
+        },
+    );
+    let hover_off = off.hovered().map(str::to_string);
     // Half the track down, all of it, back to the top.
     let rows = dragged(&[28.5, 57.0, 0.0]);
     let (wheeled, wheel_pointed, last) = wheeled_fitted();
@@ -477,6 +496,14 @@ pub(super) fn all() -> Vec<Check> {
                 expect(
                     &format!("a click presses it: {clicked:?}"),
                     clicked == vec![Intent::Quit],
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!(
+                        "moving off to empty space clears hover: {hover_on:?} -> {hover_off:?}"
+                    ),
+                    hover_on.as_deref() == Some("BTN_C") && hover_off.is_none(),
                 )
             })
             .map(|()| "hover and click".into())

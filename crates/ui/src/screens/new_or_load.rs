@@ -170,13 +170,13 @@ impl Screen for NewOrLoad {
         }
     }
 
-    /// A row clicked is pointed at; Start, or a double click (`primary`),
+    /// A row clicked is selected; Start, or a double click (`primary`),
     /// starts it.
     fn row(&mut self, _: &str, index: usize, _: &ViewModel, _: &mut Vec<Intent>) {
         self.pointed = index;
     }
 
-    fn pointed(&mut self, _: &str, index: usize, _: &ViewModel) {
+    fn select(&mut self, _: &str, index: usize, _: &ViewModel) {
         self.pointed = index;
     }
 

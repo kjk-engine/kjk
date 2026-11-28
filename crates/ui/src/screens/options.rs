@@ -29,7 +29,7 @@ use crate::feedback::{self, Choice};
 use crate::input::Key;
 use crate::intent::{GuiSound, Intent};
 use crate::paint::{ControlState, ListView, Row};
-use crate::screen::{Screen, ScreenId};
+use crate::screen::{ListMode, Screen, ScreenId};
 use crate::screens::key_mapping;
 use crate::skin::Source;
 use crate::strings;
@@ -1656,9 +1656,17 @@ impl Screen for Page {
 
     /// The pointer came to part `part` of a row with arrows: its minus
     /// arrow, its plus arrow or the rest (`paint::arrow_at`).
-    fn cell(&mut self, list: &str, _index: usize, part: usize, _vm: &ViewModel) {
+    fn select_cell(&mut self, list: &str, _index: usize, part: usize, _vm: &ViewModel) {
         if self.list().is_some_and(|(tag, _)| tag == list) {
             self.part = part;
+        }
+    }
+
+    fn list_mode(&self, list: &str) -> ListMode {
+        if self.list().is_some_and(|(tag, _)| tag == list) {
+            ListMode::Instant
+        } else {
+            ListMode::Select
         }
     }
 
@@ -1704,7 +1712,7 @@ impl Screen for Page {
 
     /// The pointer or the cursor came to a row: the description box tells
     /// it from now on.
-    fn pointed(&mut self, list: &str, index: usize, _vm: &ViewModel) {
+    fn select(&mut self, list: &str, index: usize, _vm: &ViewModel) {
         if self.list().is_some_and(|(tag, _)| tag == list) {
             self.row = index;
         }
