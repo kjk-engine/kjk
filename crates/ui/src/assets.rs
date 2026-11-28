@@ -1427,7 +1427,7 @@ fn has_upper_glyphs(font: &Font, pixels: &Pixels) -> bool {
     if font.glyphs.len() <= 0xC0 || pixels.width == 0 || pixels.height == 0 {
         return false;
     }
-    let alpha_shaped = pixels.rgba.chunks_exact(4).any(|p| p[3] < 240);
+    let alpha_shaped = pixels.rgba.as_chunks::<4>().0.iter().any(|p| p[3] < 240);
     let (w, h) = (pixels.width as usize, pixels.height as usize);
     let mut seen = std::collections::BTreeSet::new();
     for glyph in &font.glyphs[0xC0..font.glyphs.len().min(256)] {

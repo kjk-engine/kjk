@@ -1864,7 +1864,8 @@ impl Engine<'_> {
     /// shorter or the farthest reachable step away; none when it is that far
     /// already or no way leads anywhere further.
     fn away(&self, from: [f32; 3], threat: [f32; 3], range: f32) -> Option<([f32; 3], f32)> {
-        use rules::scripts::moves::{ARRIVAL_FLOOR, away};
+        use rules::scripts::moves::ARRIVAL_FLOOR;
+        use rules::scripts::moves::away;
         let here = flat(from, threat);
         if here >= range {
             return None;

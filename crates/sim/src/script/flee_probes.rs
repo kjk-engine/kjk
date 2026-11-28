@@ -19,7 +19,10 @@ use crate::notice::Notice;
 use crate::probe::{Checks, check};
 use crate::world::{Level, SimWorld, StepReason, WorldConfig, step};
 
-fn floor_level(quads: &[([f32; 3], [f32; 3], [f32; 3], [f32; 3])]) -> Level {
+/// A floor quad's four corners, in metres, in winding order.
+type Quad = ([f32; 3], [f32; 3], [f32; 3], [f32; 3]);
+
+fn floor_level(quads: &[Quad]) -> Level {
     let mut builder = LevelBuilder::new();
     let mut tris = Vec::new();
     let tag = Tag::level(Contents::SOLID, 0);
@@ -95,10 +98,7 @@ void PlaySound(string sSoundName);
     )
 }
 
-fn run_flee(
-    quads: &[([f32; 3], [f32; 3], [f32; 3], [f32; 3])],
-    creature_at: [f32; 3],
-) -> Result<(usize, [f32; 3], f32), String> {
+fn run_flee(quads: &[Quad], creature_at: [f32; 3]) -> Result<(usize, [f32; 3], f32), String> {
     let mut data = (**crate::determinism::proving_ground()
         .module()
         .ok_or("proving ground module")?)

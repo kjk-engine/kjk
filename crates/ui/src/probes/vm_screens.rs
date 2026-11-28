@@ -1058,14 +1058,14 @@ fn weapon_damage_types() -> Check {
         Some(word.as_bytes().to_vec())
     };
     let fmt = |flags, dice, sides, unstoppable| {
-        String::from_utf8(crate::assets::format_weapon_damage(
+        String::from_utf8_lossy(&crate::assets::format_weapon_damage(
             flags,
             dice,
             sides,
             |id| tlk(unstoppable, id),
             |bit| (bit == 13).then(|| b"Custom".to_vec()),
         ))
-        .unwrap_or_default()
+        .into_owned()
     };
     let cases = [
         (fmt(4096, 2, 8, false), "Damage: Energy, 2-16"),
@@ -1081,14 +1081,14 @@ fn weapon_damage_types() -> Check {
         (fmt(1 << 13, 1, 6, false), "Damage: Custom, 1-6"),
         (fmt(0, 1, 6, false), "Damage: 1-6"),
         (
-            String::from_utf8(crate::assets::format_weapon_damage(
+            String::from_utf8_lossy(&crate::assets::format_weapon_damage(
                 4096,
                 2,
                 8,
                 |_| None,
                 |_| None,
             ))
-            .unwrap_or_default(),
+            .into_owned(),
             "Damage: 2-16",
         ),
     ];
