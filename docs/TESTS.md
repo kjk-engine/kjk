@@ -269,8 +269,18 @@ place (`kjk_game::variable`), while a blank `KJK_WORKSHOP` or `KJK_JA_MOD`
 is read as it is, as before; `status` now takes
 the saved folder from its caller, so `a_saved_folder_that_breaks_is_refused`
 and `a_refused_pick_keeps_the_saved_folder` call it in the new way, with no
-change to what they check; its
-9 checks are not an approved test, and they run only through `kjk sim probes`;
+change to what they check; its check `a_bare_drive_is_its_root` was added
+2026-11-28 for MODS-39 (K-40), awaiting approval: a bare drive typed in the
+setup (`C:`, typed while a KOTOR install on that drive is the current
+folder) is checked and saved as the drive's root (`C:\`), never as the
+drive's current folder, so the root is refused, or saved where it is an
+install itself, and on Linux `C:` is a folder name, checked as it is,
+while a drive with a folder after it (`C:Games`) is shown as typed and
+never saved; on 2026-11-28 the install whose folder name ends in a space came to
+be made in the folder the folder system makes for it (Windows drops the
+space from the last name of a path only), so the group runs on Windows,
+with no change to what `a_pick_is_checked_as_it_is_saved` checks; its
+10 checks are not an approved test, and they run only through `kjk sim probes`;
 `cargo xtask publish-check` refuses tests anywhere else. All 164
 are in `tests/approved.rs`. They call library code and open no window.
 A test may also read the repository's own source files to check a rule

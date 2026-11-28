@@ -16,7 +16,7 @@
 //! When it is done (`setup.done`), the program starts again on its main
 //! menu (`restart`).
 
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, Prefix};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -272,9 +272,10 @@ impl Setup {
         self.refused.retain(|refused| refused.game != game);
         // The folder is checked as it is saved and read back (`discover`
         // trims it, and a name that is not UTF-8 is saved lossily), so a
-        // pick that passes here is the folder found next start.
+        // pick that passes here is the folder found next start. A bare
+        // drive is made its root first (`drive_root`).
         let saved = path.to_string_lossy();
-        let path = Path::new(saved.trim());
+        let path = &drive_root(Path::new(saved.trim()));
         if let Err(reason) = vfs::install_at(game, path) {
             warn!(target: "setup", game = game.key(), path = %path.display(), "not saved: {reason}");
             self.refused.push(Refusal {
@@ -300,6 +301,28 @@ impl Setup {
         Settings::load()
             .value(&install_key(game))
             .map(str::to_string)
+    }
+}
+
+/// `path`, or the drive's root (`D:\`) when `path` is a bare drive (`D:`).
+/// On Windows `D:` alone is the current folder of drive D, which a player
+/// typing it does not mean, and which a start from another folder finds
+/// elsewhere. Paths have no drive outside Windows, so nothing changes there.
+// ponytail: a drive with a folder after it (`D:Games`) is left as typed,
+// relative to the drive's current folder, as a folder typed with no drive
+// (`Games`) is relative to the current folder; both are saved as typed. If
+// that bites, `std::path::absolute` before the check fixes the two at once.
+fn drive_root(path: &Path) -> PathBuf {
+    let mut parts = path.components();
+    match (parts.next(), parts.next()) {
+        (Some(std::path::Component::Prefix(prefix)), None)
+            if matches!(prefix.kind(), Prefix::Disk(_)) =>
+        {
+            let mut root = path.as_os_str().to_owned();
+            root.push("\\");
+            PathBuf::from(root)
+        }
+        _ => path.to_path_buf(),
     }
 }
 
@@ -918,12 +941,13 @@ fn paint(
 
 /// The probes' names (`probes`).
 #[cfg(feature = "probes")]
-const PICKS: [&str; 5] = [
+const PICKS: [&str; 6] = [
     "a_refused_pick_is_shown_not_saved",
     "a_pick_of_the_game_is_saved",
     "a_saved_folder_that_breaks_is_refused",
     "a_refused_pick_keeps_the_saved_folder",
     "a_pick_is_checked_as_it_is_saved",
+    "a_bare_drive_is_its_root",
 ];
 
 /// The names of the probes of a game set by its variable (`probes`).
@@ -943,7 +967,13 @@ const VARIABLES: [&str; 4] = [
 /// refused and not replaced, and a refused pick after it leaves it saved.
 /// An install whose folder name ends in a space is checked as the setup
 /// saves it, trimmed: refused where the space is kept (Linux), saved and
-/// used where the folder system drops it (Windows).
+/// used where the folder system drops it (Windows, from the last name of a
+/// path only, so the install is made in the folder it makes). A bare drive
+/// typed (`C:`, the drive of that install, while it is the current folder)
+/// is checked and saved as the drive's root (`C:\`), not as the current
+/// folder of the drive (Windows); on Linux `C:` is a folder name, checked
+/// as it is. A drive with a folder after it (`C:Games`) is shown as typed
+/// and never saved.
 ///
 /// Then KOTOR's variable is set (`Setup::set_by_env`, never this
 /// process's environment). KOTOR's Locate and Type are drawn without a
@@ -1214,13 +1244,18 @@ fn picks(folder: &Path) -> Result<sim::probe::Checks, String> {
         format!("saved {:?}, shown {line:?} and {refused:?}", saved()),
     );
 
-    // The setup saves the folder trimmed, as `discover` reads it back.
+    // The setup saves the folder trimmed, as `discover` reads it back. The
+    // install goes in the folder made for `spaced `: Windows drops the space
+    // from the last name of a path only, so it makes `spaced`, and
+    // `spaced \modules` names a folder that is not there.
     let (spaced, trimmed) = (folder.join("spaced "), folder.join("spaced"));
-    std::fs::create_dir_all(spaced.join("modules")).map_err(|error| error.to_string())?;
-    for name in ["chitin.key", "dialog.tlk"] {
-        std::fs::write(spaced.join(name), b"").map_err(|error| error.to_string())?;
-    }
+    std::fs::create_dir(&spaced).map_err(|error| error.to_string())?;
     let space_kept = !trimmed.exists();
+    let made = if space_kept { &spaced } else { &trimmed };
+    std::fs::create_dir(made.join("modules")).map_err(|error| error.to_string())?;
+    for name in ["chitin.key", "dialog.tlk"] {
+        std::fs::write(made.join(name), b"").map_err(|error| error.to_string())?;
+    }
     setup.choose_in(game, &spaced, &mut settings, discover);
     let (in_use, refused) = shown(&setup);
     let checked_as_saved = check(
@@ -1238,6 +1273,51 @@ fn picks(folder: &Path) -> Result<sim::probe::Checks, String> {
             saved()
         ),
     );
+
+    // A bare drive is the drive's root, not its current folder: typed while
+    // the install just made (`found` is broken by now) is the current
+    // folder, the install must not be what is checked and saved. The root
+    // is refused, or saved where it is an install itself. A drive with a
+    // folder after it (`C:Games`) is checked and shown as typed. A temporary
+    // folder on no drive (a share, or a `\\?\` path) types `C:`, whose root
+    // is `C:\` on Windows and which is a folder name elsewhere.
+    let (typed, root) = match made.components().next() {
+        Some(std::path::Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)) => {
+            let drive = prefix.as_os_str().to_string_lossy().into_owned();
+            (drive.clone(), PathBuf::from(drive + "\\"))
+        }
+        _ => {
+            let root = if cfg!(windows) { "C:\\" } else { "C:" };
+            ("C:".to_string(), PathBuf::from(root))
+        }
+    };
+    let with_folder = PathBuf::from(format!("{typed}Games"));
+    let before = saved();
+    let here = std::env::current_dir().map_err(|error| error.to_string())?;
+    std::env::set_current_dir(made).map_err(|error| error.to_string())?;
+    setup.choose_in(game, Path::new(&typed), &mut settings, discover);
+    let root_installed = vfs::install_at(game, &root).is_ok();
+    let (_, refused) = shown(&setup);
+    let after_drive = saved();
+    setup.choose_in(game, &with_folder, &mut settings, discover);
+    std::env::set_current_dir(here).map_err(|error| error.to_string())?;
+    let (_, folder_refused) = shown(&setup);
+    let drive_as_root = if root_installed {
+        after_drive.as_ref() == Some(&root) && refused.is_none()
+    } else {
+        after_drive == before && refused.as_ref().is_some_and(|(path, _)| *path == root)
+    };
+    let folder_as_typed = saved() == after_drive
+        && folder_refused
+            .as_ref()
+            .is_some_and(|(path, _)| *path == with_folder);
+    let bare_drive = check(
+        drive_as_root && folder_as_typed,
+        format!(
+            "typed {typed:?}, root {root:?} an install {root_installed}, saved {after_drive:?}, shown {refused:?}; typed {with_folder:?}, saved {:?}, shown {folder_refused:?}",
+            saved()
+        ),
+    );
     Ok(PICKS
         .into_iter()
         .zip([
@@ -1246,6 +1326,7 @@ fn picks(folder: &Path) -> Result<sim::probe::Checks, String> {
             broken_refused,
             broken_kept,
             checked_as_saved,
+            bare_drive,
         ])
         .collect())
 }
