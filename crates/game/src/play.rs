@@ -1300,8 +1300,9 @@ fn kotor_body(
 }
 
 /// A body as `wear` names it: its models (the body, then its head hung at
-/// its `headhook` unless the head is `none`), their textures and those missing, its fingers' hold
-/// (`HANDS`), its clips out of a fight and those the engine plays on it.
+/// its `headhook` unless the head is `none`), their textures and those
+/// missing, its fingers' hold (`HANDS`), its clips out of a fight and those
+/// the engine plays on it.
 pub(crate) struct Dressed {
     pub models: Vec<Placed>,
     pub textures: BTreeMap<String, TextureIr>,
@@ -1329,7 +1330,6 @@ pub(crate) fn dress(
     let mut body =
         viewer::cached(cache, resolver, body_name)?.ok_or(format!("{body_name}.mdl: not found"))?;
     viewer::retexture(&mut body, wear.texture.as_deref());
-    // `none` leaves the head out, for a body that has its own (Malak's).
     let head = match head_name.eq_ignore_ascii_case("none") {
         true => None,
         false => {

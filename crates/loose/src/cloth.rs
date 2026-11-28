@@ -1676,8 +1676,7 @@ impl Cloth {
             let k = corners.map(|k| k as usize);
             for contact in contacts {
                 let line = &pattern.lines[contact.capsule];
-                let (Some([p, q]), Some(was)) = (line.at(capsules_now), line.at(capsules_was))
-                else {
+                let Some([p, q]) = line.at(capsules_now) else {
                     continue;
                 };
                 let at = k.map(|k| positions[k]);
@@ -1687,6 +1686,9 @@ impl Cloth {
                 if p.min(q).cmpgt(high).any() || p.max(q).cmplt(low).any() {
                     continue;
                 }
+                let Some(was) = line.at(capsules_was) else {
+                    continue;
+                };
                 let start = k.map(|k| previous[k]);
                 if crosses(was[0], was[1], start[0], start[1], start[2]) {
                     continue;
