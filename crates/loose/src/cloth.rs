@@ -202,7 +202,7 @@ struct Pair {
 
 /// A drawn vertex that is not a particle. It keeps its place over one
 /// triangle of the sheet: at `shares` of its corners, then `offset` in the
-/// triangle's own frame (`frame_of`).
+/// frame of the sheet there (`follower_frame`).
 #[derive(Debug, Clone, Copy)]
 struct Follower {
     triangle: u32,
@@ -503,6 +503,8 @@ impl Pattern {
         let pinned_thighs = (rest_at.iter().zip(&weights))
             .map(|(&at, &w)| if w == 0.0 { thighs_at(at) } else { [None; 2] })
             .collect();
+        let mut rest_normals = vec![Vec3::ZERO; particles];
+        normals_of(&triangles, &rest_at, &mut rest_normals);
         let mut drawn = Vec::new();
         let mut drawn_of: Vec<(usize, Vec<u32>)> = vec![(0, Vec::new()); sheets.len()];
         let mut in_robe = vec![false; vertices.len()];
@@ -521,7 +523,8 @@ impl Pattern {
             } else if p == u32::MAX
                 && in_robe[index]
                 && !vertex.pinned
-                && let (follower, distance) = follower(vertex.rest, &triangles, &rest_at)
+                && let (follower, distance) =
+                    follower(vertex.rest, &triangles, &rest_at, &rest_normals)
                 && (pinned_outer.iter()).all(|&[a, b, c]| {
                     vertex.rest.distance(on_triangle(vertex.rest, a, b, c)) > distance
                 })
@@ -695,7 +698,7 @@ fn paths_from_pins(
     (path, root)
 }
 
-fn follower(p: Vec3, triangles: &[[u32; 3]], at: &[Vec3]) -> (Follower, f32) {
+fn follower(p: Vec3, triangles: &[[u32; 3]], at: &[Vec3], normals: &[Vec3]) -> (Follower, f32) {
     let mut best = (f32::MAX, 0, [1.0, 0.0, 0.0]);
     for (index, corners) in triangles.iter().enumerate() {
         let [a, b, c] = corners.map(|k| at[k as usize]);
@@ -709,12 +712,36 @@ fn follower(p: Vec3, triangles: &[[u32; 3]], at: &[Vec3]) -> (Follower, f32) {
     let (_, triangle, shares) = best;
     let [a, b, c] = triangles[triangle].map(|k| at[k as usize]);
     let on = a * shares[0] + b * shares[1] + c * shares[2];
+    let frame = follower_frame(triangles[triangle], shares, at, normals);
     let follower = Follower {
         triangle: triangle as u32,
         shares,
-        offset: frame_of(a, b, c).inverse() * (p - on),
+        offset: frame.inverse() * (p - on),
     };
     (follower, p.distance(on))
+}
+
+/// The frame of the sheet at `shares` of the corners `corners`, whose
+/// places are in `at` and whose normals (`normals_of`) are in `normals`. It
+/// lies along the triangle's first edge, and its normal is the corners'
+/// normals blended. With the triangle's own normal, the inner side of the
+/// robe, which follows the outer side a few millimetres under it, cut
+/// through the outer side wherever the sheet folds sharply.
+fn follower_frame(corners: [u32; 3], shares: [f32; 3], at: &[Vec3], normals: &[Vec3]) -> Quat {
+    let [a, b, c] = corners.map(|k| at[k as usize]);
+    let frame = frame_of(a, b, c);
+    let normal = (corners.iter().zip(shares))
+        .map(|(&k, share)| normals[k as usize].normalize_or_zero() * share)
+        .sum::<Vec3>()
+        .try_normalize();
+    match normal {
+        Some(normal) => {
+            let along = frame * Vec3::X;
+            let along = (along - normal * along.dot(normal)).normalize_or(along);
+            Quat::from_mat3(&glam::Mat3::from_cols(along, normal.cross(along), normal))
+        }
+        None => frame,
+    }
 }
 
 /// The skinned places `targets` of the particles `group`, moved together
@@ -1492,16 +1519,16 @@ impl Cloth {
                 }
                 Drawing::Follower(follower) => {
                     let corners = pattern.triangles[follower.triangle as usize];
-                    let place = |at: &[Vec3]| {
+                    let place = |at: &[Vec3], normals: &[Vec3]| {
                         let [a, b, c] = corners.map(|k| at[k as usize]);
                         let on = a * follower.shares[0]
                             + b * follower.shares[1]
                             + c * follower.shares[2];
-                        let frame = frame_of(a, b, c);
+                        let frame = follower_frame(corners, follower.shares, at, normals);
                         (on + frame * follower.offset, frame * Vec3::Z)
                     };
-                    let (at, now) = place(&self.positions);
-                    let (_, was) = place(&self.targets);
+                    let (at, now) = place(&self.positions, &self.normals);
+                    let (_, was) = place(&self.targets, &self.surface);
                     (at, was, now)
                 }
                 Drawing::Skinned(thighs) => {
