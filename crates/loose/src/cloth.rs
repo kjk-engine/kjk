@@ -340,6 +340,10 @@ impl Bone {
     }
 }
 
+/// The highest stair the game steps a body onto (metres), JA's 18 units.
+/// A legs skirt's floor drops at most this far under a leg (`collide`).
+const STAIR: f32 = 18.0 * 0.0254;
+
 /// `Pattern::untangle_speed` for a skirt that is part of the legs mesh
 /// (metres a second).
 const LEGS_SKIRT_UNTANGLE_SPEED: f32 = 1.0;
@@ -1121,11 +1125,11 @@ impl Cloth {
         self.before = None;
     }
 
-    /// The body stepped up or down a stair by `metres` (along the world's
-    /// Z) since the last step. The next step carries the particles through
-    /// that rise with the body, instead of feeling it as movement. The game
-    /// lifts a body onto a stair within one frame, so a robe that felt the
-    /// lift shook at every stair.
+    /// The body stepped up a stair by `metres` (along the world's Z) since
+    /// the last step. The game lifts a body onto a stair within one frame,
+    /// so the next step carries the particles through that rise with the body
+    /// instead of feeling it as a kick. The game steps a body down stairs
+    /// by falling, which needs no carry.
     pub fn rise(&mut self, metres: f32) {
         if let Some(before) = &mut self.before {
             before.anchor.translation.z += metres;
@@ -1588,9 +1592,9 @@ impl Cloth {
     ///
     /// The floor is one height under the body, and a leg stepping down a
     /// stair goes below it. Under a particle of a legs skirt whose skinned
-    /// place lies lower, the floor drops to that place. Otherwise the floor
-    /// pushed the robe up, its hold near the leg (`limit`) pulled it back
-    /// down, and the robe shook by 10 cm each substep.
+    /// place lies lower, the floor drops to that place, by one stair at
+    /// most. Otherwise the floor and the particle's hold near its leg
+    /// (`limit`) pushed it back and forth each substep.
     fn collide(&mut self, floor: Option<(Vec3, f32)>) {
         self.uncollided.clone_from(&self.positions);
         self.touched.fill(None);
@@ -1606,7 +1610,7 @@ impl Cloth {
             if let Some((up, height)) = floor {
                 let margin = self.fabric.thickness.max(FLOOR_MARGIN);
                 let height = match self.pattern.hangs[index] < 1.0 {
-                    true => height.min(target.dot(up) - margin),
+                    true => height.min(target.dot(up) - margin).max(height - STAIR),
                     false => height,
                 };
                 let above = at.dot(up) - height;

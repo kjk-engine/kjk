@@ -1108,7 +1108,7 @@ impl State {
         &mut self,
         worn: &Worn,
         (frame, cut): (u64, bool),
-        (transforms, history): (&Query<&mut Transform>, &[Arc<sim::Snapshot>]),
+        (transforms, histories): (&Query<&mut Transform>, &Histories),
     ) {
         let Ok(placed) = transforms.get(worn.root) else {
             return;
@@ -1118,7 +1118,7 @@ impl State {
             .map(|(_, ms)| ms);
         let seconds = was.map(|ms| ((worn.ms - ms) / 1000.0) as f32);
         let risen = was.map_or(0.0, |ms| {
-            crate::first_person::stepped(history, worn.id, (ms, worn.ms))
+            crate::first_person::stepped(histories.of(worn.id), worn.id, (ms, worn.ms))
         });
         self.last = Some((frame, worn.ms));
         let model = Frame::new(placed.translation, placed.rotation);
@@ -1211,14 +1211,31 @@ impl State {
     }
 }
 
+/// The snapshots the cast drew the bodies from this frame, for each body's
+/// stair steps (`first_person::stepped`). A joined guest draws its own
+/// character from its own prediction, the others from the host's.
+#[derive(Default)]
+struct Histories {
+    all: Vec<Arc<sim::Snapshot>>,
+    own: Vec<Arc<sim::Snapshot>>,
+    own_id: Option<sim::SimId>,
+}
+
+impl Histories {
+    fn of(&self, id: sim::SimId) -> &[Arc<sim::Snapshot>] {
+        match self.own_id == Some(id) {
+            true => &self.own,
+            false => &self.all,
+        }
+    }
+}
+
 /// The bodies the cast posed this frame, with what the solver did over
 /// the run, for the dumps.
 #[derive(Resource, Default)]
 pub(crate) struct Solving {
     worn: Vec<Worn>,
-    /// The snapshots the cast drew this frame from, for the stair steps
-    /// of each body (`first_person::stepped`).
-    history: Vec<Arc<sim::Snapshot>>,
+    histories: Histories,
     cut: bool,
     seen: Option<Seen>,
     states: HashMap<Entity, State>,
@@ -1228,17 +1245,24 @@ pub(crate) struct Solving {
 
 impl Solving {
     /// The bodies the cast posed this frame, the snapshots it drew them
-    /// from, whether a cutscene cut to another staged line, and the camera.
-    /// `solve` steps them later in the frame.
+    /// from (`own` for the own character's predicted body), whether a
+    /// cutscene cut to another staged line, and the camera. `solve` steps
+    /// them later in the frame.
     pub(crate) fn posed(
         &mut self,
-        (worn, history): (Vec<Worn>, &[Arc<sim::Snapshot>]),
+        (worn, history, own): (Vec<Worn>, &[Arc<sim::Snapshot>], Option<&crate::cast::Own<'_>>),
         cut: bool,
         seen: Option<Seen>,
     ) {
         self.worn = worn;
-        self.history.clear();
-        self.history.extend_from_slice(history);
+        let histories = &mut self.histories;
+        histories.all.clear();
+        histories.all.extend_from_slice(history);
+        histories.own.clear();
+        histories.own_id = own.map(|own| own.id);
+        if let Some(own) = own {
+            histories.own.extend_from_slice(own.history);
+        }
         self.cut = cut;
         self.seen = seen;
     }
@@ -1351,7 +1375,7 @@ fn solve(
             }
         })
         .collect();
-    let world = (&transforms, &*solving.history);
+    let world = (&transforms, &solving.histories);
     match ComputeTaskPool::try_get().filter(|_| jobs.len() >= crate::cast::PARALLEL_FROM) {
         Some(pool) => {
             let size = jobs.len().div_ceil(pool.thread_num() * 4).max(1);
