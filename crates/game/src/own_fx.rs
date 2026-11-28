@@ -558,6 +558,13 @@ fn pose(
     }
 }
 
+type DrawVisuals<'w> = (
+    Option<Res<'w, crate::rolloff::LightingMode>>,
+    Option<Res<'w, crate::visual_settings::VisualSettings>>,
+    ResMut<'w, DumpFacts>,
+    Res<'w, DumpDue>,
+);
+
 /// Keys each model's emitters by the clips it plays, steps their particles
 /// and draws a shown model's, facing the camera as placed.
 fn draw(
@@ -567,12 +574,7 @@ fn draw(
     cameras: Query<(Entity, &Projection), SceneCamera>,
     mut visibility: Query<&mut Visibility>,
     (mut stores, mut body_lights): (model_fx::SprayStores, ResMut<crate::scene::BodyLights>),
-    (lighting, visual, mut facts, dump_due): (
-        Option<Res<crate::rolloff::LightingMode>>,
-        Option<Res<crate::visual_settings::VisualSettings>>,
-        ResMut<DumpFacts>,
-        Res<DumpDue>,
-    ),
+    (lighting, visual, mut facts, dump_due): DrawVisuals<'_>,
 ) {
     let modern_water = visual
         .as_deref()

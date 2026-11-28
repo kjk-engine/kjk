@@ -329,7 +329,7 @@ fn pass(
     {
         return;
     }
-    let visual = visual.as_deref().copied().unwrap_or_default();
+    let visual = crate::visual_settings::active(visual.as_deref());
     let rt_refl_on =
         visual.rt_reflections && queries.as_deref().is_some_and(|q| q.traced && !q.held);
     let tex_size = target.main_texture().size();

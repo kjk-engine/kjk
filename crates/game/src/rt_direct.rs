@@ -152,7 +152,7 @@ fn update_state(
     mut state: ResMut<RtDirectState>,
     mut commands: Commands,
 ) {
-    let visual = visual.as_deref().copied().unwrap_or_default();
+    let visual = crate::visual_settings::active(visual.as_deref());
     let traced = queries.is_some_and(|q| q.traced);
     let baked = scene.as_ref().is_some_and(|s| s.0.baked);
     let enhanced = lighting.is_some_and(|l| l.enhanced());

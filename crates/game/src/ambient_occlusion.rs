@@ -297,7 +297,7 @@ fn active_ao(
     visual.map_or_else(|| chosen(*setting), |v| v.ao_quality)
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn mark(
     setting: Res<AmbientOcclusion>,
     visual: Option<Res<crate::visual_settings::VisualSettings>>,

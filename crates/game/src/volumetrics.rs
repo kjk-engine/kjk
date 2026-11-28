@@ -146,7 +146,7 @@ fn mark(
     >,
     mut commands: Commands,
 ) {
-    let visual = visual.as_deref().copied().unwrap_or_default();
+    let visual = crate::visual_settings::active(visual.as_deref());
     let enhanced = lighting.is_some_and(|mode| mode.enhanced());
     let enabled = enhanced
         && visual.volumetrics_quality != crate::visual_settings::VolumetricsQuality::Off
@@ -183,7 +183,7 @@ fn gather_volumetric_lights(
     cameras: Query<(&GlobalTransform, Has<VolumetricsEnabled>), SceneCamera>,
     mut state: ResMut<VolumetricState>,
 ) {
-    let visual = visual.as_deref().copied().unwrap_or_default();
+    let visual = crate::visual_settings::active(visual.as_deref());
     let active_cam = cameras.iter().find(|(_, has)| *has);
     if !lighting.is_some_and(|mode| mode.enhanced())
         || visual.volumetrics_quality == crate::visual_settings::VolumetricsQuality::Off
@@ -595,7 +595,7 @@ fn pass(
         entry.half_size = half_size;
     }
 
-    let visual = visual.as_deref().copied().unwrap_or_default();
+    let visual = crate::visual_settings::active(visual.as_deref());
     let uniform_bytes = pack_uniform(
         &state,
         bounds,

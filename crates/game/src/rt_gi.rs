@@ -152,7 +152,7 @@ fn update_state(
     mut last_gen: Local<(u32, bool)>,
     mut state: ResMut<RtGiState>,
 ) {
-    let visual = visual.as_deref().copied().unwrap_or_default();
+    let visual = crate::visual_settings::active(visual.as_deref());
     let traced = queries.is_some_and(|q| q.traced);
     let linear = linear_main_active(lighting.as_deref(), &msaa_q);
     let baked = scene.as_ref().is_some_and(|s| s.0.baked);

@@ -318,6 +318,11 @@ impl Default for VisualSettings {
     }
 }
 
+/// Returns `*visual` when present, else `VisualSettings::default()` (avoids `Option::unwrap_or_default`).
+pub(crate) fn active(visual: Option<&VisualSettings>) -> VisualSettings {
+    visual.copied().unwrap_or_else(VisualSettings::default)
+}
+
 /// Optional startup `KJK_*` environment overrides so CI/capture scripts keep
 /// precedence over saved settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

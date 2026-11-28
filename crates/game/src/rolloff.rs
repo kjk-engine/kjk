@@ -196,7 +196,7 @@ fn mark(
     mut needs: ResMut<PrepassNeeds>,
     mut commands: Commands,
 ) {
-    let visual = visual.as_deref().copied().unwrap_or_default();
+    let visual = crate::visual_settings::active(visual.as_deref());
     let traced = queries.is_some_and(|q| q.traced);
     let baked = scene.as_ref().is_some_and(|s| s.0.baked);
     let rt_needs =
@@ -289,7 +289,7 @@ fn tell_shader(
     mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) {
     let Some(mut area) = area else { return };
-    let visual = visual.as_deref().copied().unwrap_or_default();
+    let visual = crate::visual_settings::active(visual.as_deref());
     let visual_scales =
         crate::visual_settings::pack_visual_scales(visual.pbr_specular, visual.ao_strength);
     let enhanced = if lighting.enhanced() {
@@ -536,7 +536,7 @@ fn pass(
     let Some(render) = cache.get_render_pipeline(id.0) else {
         return;
     };
-    let visual = visual.as_deref().copied().unwrap_or_default();
+    let visual = crate::visual_settings::active(visual.as_deref());
     let post = target.post_process_write();
     let exposure_scale = 2.0_f32.powf(visual.exposure_bias);
     let params = [visual.tonemap.as_u32(), exposure_scale.to_bits(), 0, 0];
