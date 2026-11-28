@@ -9,6 +9,10 @@
 //! `discover` reads after the environment's variables, and one that is not
 //! is shown and never saved (`Setup::choose_in`). Mouse, keys and gamepads
 //! all drive it.
+//! A game whose variable (`KJK_KOTOR1`, `KJK_JA` or `KJK_KOTOR2`) is set in
+//! the environment takes its folder from that variable, which outranks a
+//! folder chosen here. Its Locate and Type are therefore disabled, and its
+//! row names the variable (`set_by_environment`).
 //! When it is done (`setup.done`), the program starts again on its main
 //! menu (`restart`).
 
@@ -72,6 +76,19 @@ pub fn needed(discovery: &Discovery) -> bool {
         || Game::ALL.iter().any(|game| discovery.get(*game).is_none())
 }
 
+/// The games whose variable (`KJK_KOTOR1`, `KJK_JA` or `KJK_KOTOR2`) is set
+/// in the environment (`env`). `crate::discover` reads the environment
+/// before the folders chosen here, so a folder picked for such a game would
+/// be saved and never used. A blank variable names no folder, and
+/// `crate::variable` reads the chosen folder in its place, so it does not
+/// count here.
+fn set_by_environment(env: impl Fn(&str) -> Option<String>) -> Vec<Game> {
+    Game::ALL
+        .into_iter()
+        .filter(|game| env(game.env_var()).is_some_and(|value| !value.trim().is_empty()))
+        .collect()
+}
+
 /// Whether this run's setup finished.
 pub fn finished() -> bool {
     FINISHED.load(Ordering::Acquire)
@@ -108,7 +125,10 @@ pub struct SetupPlugin {
 
 impl Plugin for SetupPlugin {
     fn build(&self, app: &mut App) {
-        let mut setup = Setup::new(crate::discover());
+        let mut setup = Setup::new(
+            crate::discover(),
+            set_by_environment(|name| std::env::var(name).ok()),
+        );
         for game in Game::ALL {
             log_refusal(&setup.discovery, game);
         }
@@ -158,6 +178,9 @@ enum Step {
 #[derive(Resource)]
 struct Setup {
     discovery: Discovery,
+    /// The games whose variable is set in the environment
+    /// (`set_by_environment`). The setup cannot pick a folder for them.
+    set_by_env: Vec<Game>,
     /// The last folder picked for each game that is not an install of it:
     /// shown, never saved (`choose_in`).
     refused: Vec<Refusal>,
@@ -176,9 +199,10 @@ struct Setup {
 }
 
 impl Setup {
-    fn new(discovery: Discovery) -> Setup {
+    fn new(discovery: Discovery, set_by_env: Vec<Game>) -> Setup {
         Setup {
             discovery,
+            set_by_env,
             refused: Vec::new(),
             phase: Phase::Choosing,
             editing: None,
@@ -196,7 +220,14 @@ impl Setup {
             .all(|game| self.discovery.get(*game).is_some())
     }
 
-    /// The buttons on the screen, in the order focus moves through them.
+    /// Whether a folder can be picked for `game`. It cannot when the game's
+    /// variable is set in the environment, as the variable outranks a pick.
+    fn pickable(&self, game: Game) -> bool {
+        !self.set_by_env.contains(&game)
+    }
+
+    /// The buttons on the screen, in the order focus moves through them. The
+    /// disabled Locate and Type of a game set by its variable are left out.
     fn acts(&self) -> Vec<Act> {
         if self.editing.is_some() {
             return vec![Act::Accept, Act::Cancel];
@@ -205,6 +236,7 @@ impl Setup {
             Phase::Choosing | Phase::Failed(_) => {
                 let mut acts: Vec<Act> = GAMES
                     .iter()
+                    .filter(|(game, _, _)| self.pickable(*game))
                     .flat_map(|(game, _, _)| [Act::Locate(*game), Act::Type(*game)])
                     .collect();
                 if self.all_found() {
@@ -287,21 +319,36 @@ fn text(value: impl Into<String>, size: f32, color: Color) -> impl Bundle {
     )
 }
 
+fn button_node() -> Node {
+    Node {
+        padding: UiRect::axes(px(18), px(9)),
+        border: UiRect::all(px(2)),
+        border_radius: BorderRadius::all(px(6)),
+        justify_content: JustifyContent::Center,
+        align_items: AlignItems::Center,
+        ..default()
+    }
+}
+
 fn button(act: Act, label: &str) -> impl Bundle {
     (
         Button,
         act,
-        Node {
-            padding: UiRect::axes(px(18), px(9)),
-            border: UiRect::all(px(2)),
-            border_radius: BorderRadius::all(px(6)),
-            justify_content: JustifyContent::Center,
-            align_items: AlignItems::Center,
-            ..default()
-        },
+        button_node(),
         BackgroundColor(PANEL),
         BorderColor::all(EDGE),
         children![text(label, 17.0, TEXT)],
+    )
+}
+
+/// A button drawn dim that cannot be pressed. It has no `Button` and no
+/// `Act`, so the mouse, the keys and the gamepads all pass it by.
+fn disabled_button(label: &str) -> impl Bundle {
+    (
+        button_node(),
+        BackgroundColor(BACKGROUND),
+        BorderColor::all(PANEL),
+        children![text(label, 17.0, DIM)],
     )
 }
 
@@ -317,16 +364,21 @@ fn log_refusal(discovery: &Discovery, game: Game) {
 }
 
 /// What the screen says of `game`'s install: where it is and how it was
-/// found, or why not.
-fn status(discovery: &Discovery, game: Game) -> (String, Color) {
+/// found, or why not. `chosen` is the folder saved for the game in the
+/// settings (`Setup::chosen`).
+fn status(setup: &Setup, game: Game, chosen: Option<&str>) -> (String, Color) {
+    let discovery = &setup.discovery;
+    let set_by_env = !setup.pickable(game);
     if let Some(install) = discovery.get(game) {
         let how = match &install.source {
             Source::SteamLibrary(_) => "found in Steam".to_string(),
             Source::GogDefault => "found in GOG".to_string(),
             Source::Env(var) => {
-                let chosen =
-                    Setup::chosen(game).is_some_and(|chosen| Path::new(&chosen) == install.root);
-                if chosen {
+                // A variable set in the environment outranks the saved
+                // folder. The row names the variable even when the two
+                // name the same folder.
+                let chosen = chosen.is_some_and(|chosen| Path::new(chosen) == install.root);
+                if chosen && !set_by_env {
                     "chosen".to_string()
                 } else {
                     format!("set by {var}")
@@ -342,6 +394,20 @@ fn status(discovery: &Discovery, game: Game) -> (String, Color) {
         );
     }
     match discovery.refusal(game) {
+        // Locate and Type are disabled for this game, so the player can
+        // fix its folder only by changing the variable.
+        Some(refusal) if set_by_env => {
+            let var = game.env_var();
+            (
+                format!(
+                    "{}  (set by {var}): {}\nA folder cannot be picked here while {var} is set. \
+                     Change {var} or remove it to use another folder.",
+                    refusal.path.display(),
+                    refusal.reason
+                ),
+                REFUSED,
+            )
+        }
         Some(refusal) => (
             format!("{}: {}", refusal.path.display(), refusal.reason),
             REFUSED,
@@ -417,7 +483,7 @@ fn build(
 }
 
 fn game_row(page: &mut ChildSpawnerCommands, setup: &Setup, game: Game, name: &str, role: &str) {
-    let (status, colour) = status(&setup.discovery, game);
+    let (status, colour) = status(setup, game, Setup::chosen(game).as_deref());
     let choosing = matches!(setup.phase, Phase::Choosing | Phase::Failed(_));
     page.spawn((
         Node {
@@ -456,8 +522,13 @@ fn game_row(page: &mut ChildSpawnerCommands, setup: &Setup, game: Game, name: &s
                     ..default()
                 })
                 .with_children(|buttons| {
-                    buttons.spawn(button(Act::Locate(game), "Locate..."));
-                    buttons.spawn(button(Act::Type(game), "Type path"));
+                    if setup.pickable(game) {
+                        buttons.spawn(button(Act::Locate(game), "Locate..."));
+                        buttons.spawn(button(Act::Type(game), "Type path"));
+                    } else {
+                        buttons.spawn(disabled_button("Locate..."));
+                        buttons.spawn(disabled_button("Type path"));
+                    }
                 });
             }
         });
@@ -689,6 +760,9 @@ fn act(
     for act in pending {
         info!(target: "setup", ?act, "pressed");
         match act {
+            // A game set by its variable has no Locate or Type on the
+            // screen. A press that comes anyway does nothing.
+            Act::Locate(game) | Act::Type(game) if !setup.pickable(game) => {}
             Act::Locate(game) => {
                 if headless.0 {
                     continue;
@@ -852,6 +926,15 @@ const PICKS: [&str; 5] = [
     "a_pick_is_checked_as_it_is_saved",
 ];
 
+/// The names of the probes of a game set by its variable (`probes`).
+#[cfg(feature = "probes")]
+const VARIABLES: [&str; 4] = [
+    "a_variable_disables_its_pick",
+    "a_refused_variable_is_named",
+    "a_variable_that_is_the_pick_is_shown_as_the_variable",
+    "a_blank_variable_leaves_the_pick",
+];
+
 /// Folders picked in the setup (`Setup::choose_in`), on a KOTOR install
 /// made up in a temporary folder, with a settings file of its own. A pick
 /// that is not KOTOR is shown and not saved, and the install found in
@@ -860,14 +943,183 @@ const PICKS: [&str; 5] = [
 /// refused and not replaced, and a refused pick after it leaves it saved.
 /// An install whose folder name ends in a space is checked as the setup
 /// saves it, trimmed: refused where the space is kept (Linux), saved and
-/// used where the folder system drops it (Windows). No installs.
+/// used where the folder system drops it (Windows).
+///
+/// Then KOTOR's variable is set (`Setup::set_by_env`, never this
+/// process's environment). KOTOR's Locate and Type are drawn without a
+/// button, the focus passes them by, and a press of them does nothing,
+/// while Jedi Academy's and KOTOR II's still work. A folder the variable
+/// names that is not KOTOR is shown with the variable's name. A variable
+/// that names the saved folder is shown as set by the variable. A blank
+/// variable does not lock the pick, and the folder chosen in the setup, or
+/// else the one `.env` names, is found in its place (`crate::variable`).
+/// Blank `KJK_WORKSHOP` and `KJK_JA_MOD` are read as they are. No
+/// installs.
 #[cfg(feature = "probes")]
 pub fn probes() -> sim::probe::Checks {
     let folder = std::env::temp_dir().join(format!("kjk-setup-picks-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
-    let checks = picks(&folder).unwrap_or_else(|why| sim::probe::failed(PICKS, why));
+    let mut checks = picks(&folder).unwrap_or_else(|why| sim::probe::failed(PICKS, why));
+    checks.extend(variables(&folder).unwrap_or_else(|why| sim::probe::failed(VARIABLES, why)));
     let _ = std::fs::remove_dir_all(&folder);
     checks
+}
+
+/// KOTOR set by its variable, beside Jedi Academy and KOTOR II with none
+/// (`probes`).
+#[cfg(feature = "probes")]
+fn variables(folder: &Path) -> Result<sim::probe::Checks, String> {
+    use bevy::ecs::system::RunSystemOnce as _;
+    use sim::probe::check;
+    let game = Game::Kotor1;
+    let var = game.env_var();
+    let (set, wrong) = (folder.join("variable"), folder.join("variable-wrong"));
+    for dir in [set.join("modules"), wrong.clone()] {
+        std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    }
+    for name in ["chitin.key", "dialog.tlk"] {
+        std::fs::write(set.join(name), b"").map_err(|error| error.to_string())?;
+    }
+    // KOTOR found where its variable names, with the variable set or not.
+    let found = |set_by_env: Vec<Game>| -> Result<Setup, String> {
+        let installs = vec![vfs::install_at(game, &set)?];
+        let discovery = Discovery {
+            installs,
+            refusals: Vec::new(),
+        };
+        Ok(Setup::new(discovery, set_by_env))
+    };
+
+    // The screen built, and Type pressed for KOTOR and for Jedi Academy,
+    // through the setup's own systems.
+    let mut app = App::new();
+    app.insert_resource(crate::scene::Headless(true))
+        .insert_resource(found(vec![game])?);
+    let world = app.world_mut();
+    world.spawn(Camera2d);
+    world
+        .run_system_once(build)
+        .map_err(|error| error.to_string())?;
+    let focus_order = world.resource::<Setup>().acts();
+    let pressable: Vec<Act> = world
+        .query_filtered::<&Act, With<Button>>()
+        .iter(world)
+        .copied()
+        .collect();
+    let locates: Vec<Entity> = world
+        .query::<(&Text, &ChildOf)>()
+        .iter(world)
+        .filter(|(label, _)| label.0 == "Locate...")
+        .map(|(_, parent)| parent.parent())
+        .collect();
+    let locates_pressable = locates
+        .iter()
+        .filter(|locate| world.get::<Button>(**locate).is_some())
+        .count();
+    let mut typing = Vec::new();
+    for pressed in [game, Game::JediAcademy] {
+        world
+            .resource_mut::<Setup>()
+            .pending
+            .push(Act::Type(pressed));
+        world
+            .run_system_once(act)
+            .map_err(|error| error.to_string())?;
+        typing.push(world.resource_mut::<Setup>().editing.take());
+    }
+    let kotor = [Act::Locate(game), Act::Type(game)];
+    let others: Vec<Act> = [Game::JediAcademy, Game::Kotor2]
+        .into_iter()
+        .flat_map(|other| [Act::Locate(other), Act::Type(other)])
+        .collect();
+    let disabled = check(
+        kotor
+            .iter()
+            .all(|act| !focus_order.contains(act) && !pressable.contains(act))
+            && others
+                .iter()
+                .all(|act| focus_order.contains(act) && pressable.contains(act))
+            && locates.len() == 3
+            && locates_pressable == 2
+            && typing == [None, Some(Game::JediAcademy)],
+        format!(
+            "focus order {focus_order:?}, buttons {pressable:?}, {} Locate shown and \
+             {locates_pressable} pressable, typing after each press {typing:?}",
+            locates.len()
+        ),
+    );
+
+    // KOTOR's variable names a folder that is not KOTOR. The same refusal
+    // of a saved folder, with no variable set, keeps its plain line.
+    let refused = |set_by_env: Vec<Game>| {
+        let discovery = vfs::discover(|name| (name == var).then(|| wrong.display().to_string()));
+        Setup::new(discovery, set_by_env)
+    };
+    let (line, colour) = status(&refused(vec![game]), game, None);
+    let (saved_line, _) = status(&refused(Vec::new()), game, None);
+    let named = check(
+        colour == REFUSED
+            && line.starts_with(&format!(
+                "{}  (set by {var}): not a KOTOR install",
+                wrong.display()
+            ))
+            && line.contains(&format!("Change {var} or remove it"))
+            && !saved_line.contains(var),
+        format!("shown {line:?}, and {saved_line:?} with no variable set"),
+    );
+
+    // The variable and the saved folder name the same folder.
+    let chosen = set.display().to_string();
+    let (by_variable, _) = status(&found(vec![game])?, game, Some(&chosen));
+    let (by_pick, _) = status(&found(Vec::new())?, game, Some(&chosen));
+    let shown_as_variable = check(
+        by_variable.lines().next() == Some(format!("{chosen}  (set by {var})").as_str())
+            && by_pick.lines().next() == Some(format!("{chosen}  (chosen)").as_str()),
+        format!("shown {by_variable:?} with the variable set, and {by_pick:?} with none"),
+    );
+
+    // KOTOR's variable is blank in the environment, as are `KJK_WORKSHOP`
+    // and `KJK_JA_MOD`. KOTOR's folder is chosen in the setup, or named in
+    // `.env` alone.
+    use std::collections::HashMap;
+    let blank = |name: &str| {
+        [var, vfs::WORKSHOP_VAR, vfs::JA_MOD_VAR]
+            .contains(&name)
+            .then(|| " ".to_string())
+    };
+    let none = HashMap::new();
+    let saved = HashMap::from([
+        (var.to_string(), chosen.clone()),
+        (vfs::JA_MOD_VAR.to_string(), "mod".to_string()),
+    ]);
+    let env_file = HashMap::from([
+        (var.to_string(), chosen.clone()),
+        (vfs::WORKSHOP_VAR.to_string(), "off".to_string()),
+    ]);
+    let in_use = |saved: &HashMap<String, String>, env_file: &HashMap<String, String>| {
+        vfs::discover(|name| crate::variable(name, blank, saved, env_file))
+            .get(game)
+            .map(|install| install.root.clone())
+    };
+    let (from_pick, from_env_file) = (in_use(&saved, &none), in_use(&none, &env_file));
+    let workshop = crate::variable(vfs::WORKSHOP_VAR, blank, &none, &env_file);
+    let ja_mod = crate::variable(vfs::JA_MOD_VAR, blank, &saved, &none);
+    let locked = set_by_environment(blank);
+    let blank_leaves_pick = check(
+        from_pick.as_ref() == Some(&set)
+            && from_env_file.as_ref() == Some(&set)
+            && workshop.as_deref() == Some(" ")
+            && ja_mod.as_deref() == Some(" ")
+            && locked.is_empty(),
+        format!(
+            "in use {from_pick:?} with a chosen folder and {from_env_file:?} with .env, \
+             KJK_WORKSHOP {workshop:?}, KJK_JA_MOD {ja_mod:?}, locked {locked:?}"
+        ),
+    );
+    Ok(VARIABLES
+        .into_iter()
+        .zip([disabled, named, shown_as_variable, blank_leaves_pick])
+        .collect())
 }
 
 #[cfg(feature = "probes")]
@@ -906,10 +1158,13 @@ fn picks(folder: &Path) -> Result<sim::probe::Checks, String> {
     let chosen = Source::Env(game.env_var());
     let mut install = vfs::install_at(game, &found)?;
     install.source = steam.clone();
-    let mut setup = Setup::new(Discovery {
-        installs: vec![install],
-        refusals: Vec::new(),
-    });
+    let mut setup = Setup::new(
+        Discovery {
+            installs: vec![install],
+            refusals: Vec::new(),
+        },
+        Vec::new(),
+    );
     let mut settings = Settings::load_from(Some(file.clone()));
 
     setup.choose_in(game, &wrong, &mut settings, discover);
@@ -934,7 +1189,7 @@ fn picks(folder: &Path) -> Result<sim::probe::Checks, String> {
 
     std::fs::remove_file(found.join("chitin.key")).map_err(|error| error.to_string())?;
     setup.discovery = discover();
-    let (line, colour) = status(&setup.discovery, game);
+    let (line, colour) = status(&setup, game, None);
     let broken = setup
         .discovery
         .refusal(game)
@@ -949,7 +1204,7 @@ fn picks(folder: &Path) -> Result<sim::probe::Checks, String> {
 
     setup.choose_in(game, &wrong, &mut settings, discover);
     let (in_use, refused) = shown(&setup);
-    let (line, colour) = status(&setup.discovery, game);
+    let (line, colour) = status(&setup, game, None);
     let broken_kept = check(
         saved().as_ref() == Some(&found)
             && in_use.is_none()

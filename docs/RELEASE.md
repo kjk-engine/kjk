@@ -301,6 +301,20 @@ use before (chosen, or found in Steam or GOG) stays. A saved folder or a
 variable that stops naming that game is a refusal, shown with its reason,
 never replaced by another install.
 
+The variables `KJK_KOTOR1`, `KJK_JA` and `KJK_KOTOR2` outrank a chosen
+folder, so a folder picked for a game whose variable is set in the
+environment would be saved and never used. The setup therefore disables
+that game's **Locate…** and **Type path**. The game's folder is shown as
+"set by" its variable, even when the saved folder is the same one. When
+the variable's folder is not the game, the setup shows the variable's name
+with the reason and tells the player to change the variable or remove it.
+A variable in `.env` comes after a chosen folder, so it leaves the buttons
+as they are. A variable that is blank in the environment, or holds only
+spaces, names no folder and counts as unset. It does not disable the
+buttons, and the chosen folder, or else the one in `.env`, is used in its
+place. `KJK_WORKSHOP` and `KJK_JA_MOD` are not install variables, and they
+are read as before, blank or not.
+
 When all three are found, **Import and play** runs on a thread: Jedi
 Academy's and KOTOR II's files opened (a broken install is told here, not
 in the menu), then KOTOR's install fingerprinted and its templates and

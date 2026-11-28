@@ -257,7 +257,20 @@ the probe group "setup picks" (`kjk_game::setup::probes`) proposed
 2026-11-27, awaiting approval: a folder picked in the setup that is not the
 game is shown and not saved, and the install in use before stays, and a
 pick is checked as it is saved (trimmed, as the next start reads it); its
-5 checks are not an approved test, and they run only through `kjk sim probes`;
+four checks of a game's variable (`KJK_KOTOR1`, …) were added 2026-11-27
+for MODS-21, also awaiting approval: a game whose variable is set has its
+Locate and Type drawn without a button, passed by the focus and doing
+nothing when pressed, while the other games' still work; a folder the
+variable names that is not the game is shown with the variable's name; a
+variable that names the saved folder is shown as set by the variable; a
+variable that is blank in the environment does not lock the pick, and the
+folder chosen in the setup, or else the one `.env` names, is found in its
+place (`kjk_game::variable`), while a blank `KJK_WORKSHOP` or `KJK_JA_MOD`
+is read as it is, as before; `status` now takes
+the saved folder from its caller, so `a_saved_folder_that_breaks_is_refused`
+and `a_refused_pick_keeps_the_saved_folder` call it in the new way, with no
+change to what they check; its
+9 checks are not an approved test, and they run only through `kjk sim probes`;
 `cargo xtask publish-check` refuses tests anywhere else. All 164
 are in `tests/approved.rs`. They call library code and open no window.
 A test may also read the repository's own source files to check a rule
