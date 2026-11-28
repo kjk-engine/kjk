@@ -441,16 +441,28 @@ pub fn proto_height(proto: &Control, view: Option<&ListView>) -> i32 {
     }
 }
 
-/// How many prototype rows a list box shows.
+/// How many prototype rows fit inside a list box's inset room so the last
+/// visible row is not clipped below the list.
 pub fn rows_that_fit(list: &Control, view: Option<&ListView>) -> usize {
     let Some(proto) = &list.proto else {
         return 0;
     };
-    let step = proto_height(proto, view) + list.padding;
+    let height = proto_height(proto, view);
+    let step = height + list.padding;
     if step <= 0 {
         return 0;
     }
-    (list.extent.height / step).max(0) as usize
+    let inset = (proto.extent.top - list.extent.top).max(0);
+    let symmetric = list.extent.height - 2 * inset;
+    let room = if symmetric >= height {
+        symmetric
+    } else {
+        list.extent.top + list.extent.height - proto.extent.top
+    };
+    if room < height {
+        return 0;
+    }
+    ((room + list.padding) / step).max(0) as usize
 }
 
 impl<'a> Painter<'a> {
