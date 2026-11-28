@@ -1463,6 +1463,9 @@ fn copy_of(install: &Install, base: &Path) -> Result<PathBuf, String> {
 
 /// Copies `from`'s files and folders into `to`, each file cloned where the
 /// disk can. A symbolic link is refused, since no port's install has one.
+/// A file is never hard-linked where it cannot be cloned: kjk and the game
+/// write into the copy in place (the settings file, the saves, the scripts
+/// in `override`), and through a link that writes into the install itself.
 fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
     let error = |path: &Path, error: std::io::Error| format!("{}: {error}", path.display());
     std::fs::create_dir_all(to).map_err(|e| error(to, e))?;
