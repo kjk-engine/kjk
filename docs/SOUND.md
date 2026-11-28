@@ -194,6 +194,9 @@ the view's:
   speed 1 ± `PitchVariation`, `Elevation` metres up, a random spot within
   `RandomRangeX/Y` (`RandomPosition`); full within `MinDistance`, nothing
   past `MaxDistance`, placed if `Positional`, else in both ears alike.
+  A wall or closed door between the camera and a positional sound object
+  lowers its gain by 12 dB. A held loop checks the path as the camera moves
+  or a door opens. A single sound checks its sampled position when it starts.
   `Hours` and `Times` are not read (no time of day yet). A script's
   `SoundObjectPlay` starts one at once from its first sound, each time it
   is called (`ObjectState::plays`), not within its first interval. In a minigame one

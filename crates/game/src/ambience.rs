@@ -882,6 +882,7 @@ fn play(
     (mut heard, mut heard_at): (ResMut<Heard>, ResMut<HeardAt>),
     mut facts: ResMut<console::DumpFacts>,
     ui: Option<Res<crate::ui_view::Ui>>,
+    cameras: Query<&GlobalTransform, crate::lifecycle_view::SceneCamera>,
 ) {
     let ambience = &mut *ambience;
     ambience.worker.get_or_insert_with(Worker::start);
@@ -1043,14 +1044,50 @@ fn play(
             .minigame
             .as_ref()
             .map(|course| course.run_of(seat.0));
-        objects(
-            ambience,
-            (&instances, swap.level.module().map(|module| &**module)),
-            (current, run),
-            now,
-            anywhere,
-            (&mut loops, &mut cues),
-        );
+        let eye = cameras
+            .iter()
+            .next()
+            .map(|camera| crate::scene_fx::eye_of(camera).eye);
+        let states = swap.level.states_in(current);
+        let walls = swap.level.sight_states(states.as_deref(), None);
+        let dumping = facts.wanted();
+        let mut muffled = Vec::new();
+        swap.level.with_unremembered(walls.as_deref(), |world| {
+            objects(
+                ambience,
+                (&instances, swap.level.module().map(|module| &**module)),
+                (current, run),
+                now,
+                anywhere,
+                |name, at, far| {
+                    let Some(eye) = eye else { return 1.0 };
+                    if eye.distance_squared(at) >= far * far {
+                        return 1.0;
+                    }
+                    let hit = world.trace(
+                        (eye * UNIT).to_array(),
+                        (at * UNIT).to_array(),
+                        &Extents::POINT,
+                        Contents::SOLID,
+                    );
+                    if hit.fraction < 1.0 || hit.start_solid {
+                        if dumping {
+                            muffled.push(name.to_owned());
+                        }
+                        // About 12 dB down behind a wall or closed door.
+                        0.25
+                    } else {
+                        1.0
+                    }
+                },
+                (&mut loops, &mut cues),
+            )
+        });
+        if dumping {
+            facts
+                .0
+                .insert("muffled_ambience".into(), serde_json::json!(muffled));
+        }
         footsteps(
             ambience,
             (&swap.level, &instances),
@@ -1411,6 +1448,7 @@ fn objects(
     (current, run): (&Snapshot, Option<&sim::minigame::Course>),
     now: f64,
     anywhere: bool,
+    mut transmission: impl FnMut(&str, Vec3, f32) -> f32,
     (loops, cues): (&mut Loops, &mut Cues),
 ) {
     let made = made_placeables(ambience, (instances, module), current);
@@ -1488,6 +1526,7 @@ fn objects(
                     turn,
                     rng,
                     &ambience.clips,
+                    &mut transmission,
                     loops,
                     cues,
                 ) {
@@ -1552,6 +1591,7 @@ fn emit(
     turn: &mut Turn,
     rng: &mut Rng,
     clips: &BTreeMap<String, f64>,
+    transmission: &mut impl FnMut(&str, Vec3, f32) -> f32,
     loops: &mut Loops,
     cues: &mut Cues,
 ) -> bool {
@@ -1573,14 +1613,21 @@ fn emit(
         (false, true) => Group::PositionalShot,
         (false, false) => Group::GlobalShot,
     };
-    let gain = |volume: u8| placed_gain(tables, group, volume, emitter.looping);
+    let mut gain = |volume: u8, file: &str, position: Vec3| {
+        let direct = if emitter.positional {
+            transmission(file, position, emitter.far.max(emitter.near) / UNIT)
+        } else {
+            1.0
+        };
+        placed_gain(tables, group, volume, emitter.looping) * direct
+    };
     // One looping sound loops seamlessly; several play in turn.
     if emitter.looping && emitter.sounds.len() == 1 {
         let file = &emitter.sounds[0];
         if clips.contains_key(file) {
             loops.0.push(Hold {
                 falloff,
-                gain: gain(volume),
+                gain: gain(volume, file, at),
                 rate: fixed.unwrap_or(1.0).max(0.1),
                 ..Hold::at(named(file), at)
             });
@@ -1629,6 +1676,8 @@ fn emit(
         gain: gain(
             varied(f32::from(volume), f32::from(emitter.volume_variation), rng).clamp(0.0, 127.0)
                 as u8,
+            file,
+            at,
         ),
         rate: fixed
             .unwrap_or_else(|| f64::from(varied(1.0, emitter.pitch_variation, rng).max(0.1))),
