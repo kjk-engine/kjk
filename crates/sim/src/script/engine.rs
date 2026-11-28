@@ -4982,6 +4982,7 @@ impl Engine<'_> {
                     self.place(args, 0)
                 };
                 if let Some((to, yaw)) = place {
+                    clear_queue(self.state, self.view, caller);
                     self.out.changes.push(Change::Jump {
                         who: caller,
                         to,
