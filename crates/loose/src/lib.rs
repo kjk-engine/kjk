@@ -28,12 +28,14 @@
 //! the world either way.
 
 mod body;
+mod cloth;
 #[cfg(feature = "probes")]
 pub mod probes;
 mod solver;
 mod trace;
 
 pub use body::Body;
+pub use cloth::{Cloth, ClothStep, Fabric, Pattern, Sheet};
 pub use ragdoll::Frame;
 pub use solver::{Settings, Solver, Step, View};
 

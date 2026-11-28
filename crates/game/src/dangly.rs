@@ -82,6 +82,10 @@ pub const SLOT_LOCATION: u32 = 8;
 
 pub const SLOT_BYTES: usize = 24;
 
+/// The slot of a vertex that has none: a skinned vertex of a mesh whose
+/// other vertices are cloth (`loose_cloth`). The shaders skin it.
+pub const NO_SLOT: u32 = u32::MAX;
+
 const SLOTS: u32 = 1 << 17;
 
 static UPLOADED: AtomicU64 = AtomicU64::new(0);
@@ -129,7 +133,7 @@ pub struct SwaySlots {
 }
 
 impl SwaySlots {
-    fn take(&mut self, count: u32) -> Option<u32> {
+    pub(crate) fn take(&mut self, count: u32) -> Option<u32> {
         if let Some(at) = self.free.iter().position(|&(_, n)| n >= count) {
             let (first, n) = self.free[at];
             if n == count {
@@ -175,7 +179,7 @@ impl SwaySlots {
         }
     }
 
-    fn write(&mut self, first: u32, places: impl Iterator<Item = (Vec3, Vec3)>) {
+    pub(crate) fn write(&mut self, first: u32, places: impl Iterator<Item = (Vec3, Vec3)>) {
         let from = self.bytes.len();
         for (now, was) in places {
             for value in now.to_array().into_iter().chain(was.to_array()) {
@@ -187,6 +191,12 @@ impl SwaySlots {
             Some((last, n)) if *last + *n == first => *n += count,
             _ => self.runs.push((first, count)),
         }
+    }
+
+    /// Gives `count` slots from `first` back when `mesh` is removed.
+    pub(crate) fn hold_run(&mut self, mesh: AssetId<Mesh>, first: u32, count: u32) {
+        self.held.insert(mesh, (first, count));
+        self.held_changed = true;
     }
 
     pub fn hold(&mut self, mesh: AssetId<Mesh>, slotted: &mut Slotted) {
@@ -238,6 +248,28 @@ pub fn slot_attribute(
         .vertex
         .shader_defs
         .push(ShaderDefVal::UInt("DANGLY_SLOT".into(), SLOT_LOCATION));
+    Ok(true)
+}
+
+/// The slot attribute of a skinned mesh whose vertices are partly cloth
+/// (`loose_cloth`), read by `cloth.wgsl`.
+pub fn cloth_attribute(
+    descriptor: &mut RenderPipelineDescriptor,
+    layout: &MeshVertexBufferLayoutRef,
+) -> Result<bool, SpecializedMeshPipelineError> {
+    if !descriptor.vertex.shader_defs.contains(&"SKINNED".into()) || !layout.0.contains(SLOT) {
+        return Ok(false);
+    }
+    let slot = layout
+        .0
+        .get_layout(&[SLOT.at_shader_location(SLOT_LOCATION)])?;
+    if let Some(buffer) = descriptor.vertex.buffers.first_mut() {
+        buffer.attributes.extend(slot.attributes);
+    }
+    descriptor
+        .vertex
+        .shader_defs
+        .push(ShaderDefVal::UInt("CLOTH_SLOT".into(), SLOT_LOCATION));
     Ok(true)
 }
 

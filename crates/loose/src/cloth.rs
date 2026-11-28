@@ -1,0 +1,1464 @@
+//! Cloth sheets: the real mesh of a robe's skirt moved by the solver, for
+//! step 2 of `docs/research/2026-11-28-loose-parts-v2-plan.md`.
+//!
+//! A KOTOR robe skirt is a closed shell, with an outer and an inner side
+//! joined at the hem. Simulated whole, the shell bunches like a bag, and
+//! its two sides tangle. Only the outer side is simulated here. Its
+//! vertices that share a place, such as the two sides of a seam in the
+//! texture, are welded into one particle. Every other vertex of the robe
+//! follows the outer side: the inner side, and loose panels such as a
+//! front flap. Each one keeps its place over the outer triangle nearest to
+//! it at rest.
+//!
+//! - [`Sheet`] is one skinned mesh of a body, as the cloth reads it.
+//! - [`Pattern`] is made once per body model from its sheets, and every
+//!   body that wears the model shares it.
+//! - [`Cloth`] is one body's cloth between frames. [`Cloth::step`] reads
+//!   each node's animated frame and moves the particles.
+//!   [`Cloth::drawn_of`] gives each drawn vertex's place and normal in the
+//!   world.
+//!
+//! The cloth steps the way the strand solver does (`Solver`). Each frame
+//! takes `ceil(seconds * rate)` substeps that share its time evenly. The
+//! particles are solved in the anchor's space and feel its movement through
+//! the world by `Fabric::inertia`. Each substep makes one pass over the
+//! edges' lengths and the bends across them, then limits each particle's
+//! move, its stretch, its tether and its distance from its skinned place.
+//! The cloth then keeps out of itself, and last out of the body, so no
+//! particle ends a substep inside a capsule. A contact keeps none of its
+//! push as speed, and its friction works against the moving surface
+//! (`body::respond`).
+//!
+//! The cloth keeps out of itself with each free particle against the
+//! sheet's triangles near it. A particle that comes within `SELF_REACH` of
+//! a triangle remembers which side of it the particle was on, for as long
+//! as it stays that near. A push out of a capsule, or a fast fold, can take
+//! a particle through the cloth in one substep. The side it remembers then
+//! brings it back, where a side taken from the last substep would keep it
+//! on the wrong side for good. That is how mesh cloth tangled after the
+//! cartwheel on the branch `loose-parts-cloth`.
+
+use std::sync::Arc;
+
+use glam::{Mat4, Quat, Vec3};
+
+use crate::body::{Body, Capsule, Collision, Resting, Touched, contacts, respond};
+use crate::solver::{
+    FLOOR_MARGIN, FRICTION, SUBSTEP_SLACK, aerodynamic, backstop, blend, limited, out_along,
+    pushed_out, walk,
+};
+use crate::{Frame, Settings, Skeleton};
+
+/// One skinned mesh of a body, in its own space at rest.
+#[derive(Debug, Clone, Default)]
+pub struct Sheet {
+    pub positions: Vec<Vec3>,
+    pub normals: Vec<Vec3>,
+    pub triangles: Vec<[u32; 3]>,
+    /// The skeleton node of each of the skin's bones.
+    pub joints: Vec<usize>,
+    /// Takes the mesh's vertices into each bone's space at rest.
+    pub inverse_binds: Vec<Mat4>,
+    /// Each vertex's four bones, as indices into `joints`, and their
+    /// weights.
+    pub skin: Vec<[(u16, f32); 4]>,
+}
+
+/// How the cloth moves.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fabric {
+    /// The compliance of each edge's length (metres per newton).
+    pub stretch: f32,
+    /// The most an edge may grow, as a share of its rest length.
+    pub most_stretch: f32,
+    /// The compliance of the distance across two triangles that share an
+    /// edge (metres per newton). It keeps the cloth from folding sharply.
+    pub bend: f32,
+    /// The share of its speed that a particle loses each second.
+    pub damping: f32,
+    /// The share of the speed along each edge, of one end against the
+    /// other, that the edge takes away each second.
+    pub edge_damping: f32,
+    /// The share of the anchor's movement through the world that a
+    /// particle feels, as `Point::inertia`.
+    pub inertia: f32,
+    /// The drag of still air on the cloth's face (per metre), as
+    /// `Point::aero`.
+    pub aero: f32,
+    /// How far a free particle may go from its skinned place, for each
+    /// metre of its path along the mesh from the pinned band.
+    pub reach: f32,
+    /// How far a particle keeps from a capsule's surface and from the floor
+    /// (metres).
+    pub thickness: f32,
+    /// How far two layers of the cloth keep apart (metres).
+    pub fold: f32,
+    /// The friction of the cloth against itself, as `FRICTION` against the
+    /// body.
+    pub self_friction: f32,
+}
+
+impl Default for Fabric {
+    fn default() -> Fabric {
+        Fabric {
+            stretch: 0.0,
+            most_stretch: 0.1,
+            bend: 3e-7,
+            damping: 0.5,
+            edge_damping: 30.0,
+            inertia: 0.6,
+            aero: 0.5,
+            reach: 1.2,
+            thickness: 0.02,
+            fold: 0.012,
+            self_friction: 0.3,
+        }
+    }
+}
+
+impl Fabric {
+    /// The defaults with the values that `spec` names changed, as
+    /// `bend=1e-5,damping=2`. It is a tuning aid. Returns the names it
+    /// does not know.
+    pub fn with(spec: &str) -> (Fabric, Vec<String>) {
+        let mut fabric = Fabric::default();
+        let mut unknown = Vec::new();
+        for pair in spec.split(',').filter(|pair| !pair.trim().is_empty()) {
+            let parsed = pair
+                .split_once('=')
+                .and_then(|(name, value)| Some((name.trim(), value.trim().parse::<f32>().ok()?)));
+            let field = parsed.and_then(|(name, value)| {
+                let field = match name {
+                    "stretch" => &mut fabric.stretch,
+                    "most_stretch" => &mut fabric.most_stretch,
+                    "bend" => &mut fabric.bend,
+                    "damping" => &mut fabric.damping,
+                    "edge_damping" => &mut fabric.edge_damping,
+                    "inertia" => &mut fabric.inertia,
+                    "aero" => &mut fabric.aero,
+                    "reach" => &mut fabric.reach,
+                    "thickness" => &mut fabric.thickness,
+                    "fold" => &mut fabric.fold,
+                    "self_friction" => &mut fabric.self_friction,
+                    _ => return None,
+                };
+                Some((field, value))
+            });
+            match field {
+                Some((field, value)) => *field = value,
+                None => unknown.push(pair.to_string()),
+            }
+        }
+        (fabric, unknown)
+    }
+}
+
+/// A skin weight on the skirt's bones of at least this makes a vertex part
+/// of the skirt.
+const SKIRT_WEIGHT: f32 = 0.25;
+/// A skin weight on the trunk of at least this pins a vertex.
+const PINNED_WEIGHT: f32 = 0.5;
+/// Vertices closer than this at rest share a particle (metres).
+const WELD: f32 = 1e-4;
+
+/// A distance kept between two particles.
+#[derive(Debug, Clone, Copy)]
+struct Pair {
+    a: u32,
+    b: u32,
+    rest: f32,
+}
+
+/// A drawn vertex that is not a particle. It keeps its place over one
+/// triangle of the sheet: at `shares` of its corners, then `offset` in the
+/// triangle's own frame (`frame_of`).
+#[derive(Debug, Clone, Copy)]
+struct Follower {
+    triangle: u32,
+    shares: [f32; 3],
+    offset: Vec3,
+}
+
+/// What places one drawn vertex.
+#[derive(Debug, Clone, Copy)]
+enum Drawing {
+    Particle(u32),
+    Follower(Follower),
+}
+
+/// One vertex that the cloth draws, with its skin for its normal.
+#[derive(Debug, Clone, Copy)]
+struct Drawn {
+    drawing: Drawing,
+    /// Its place and normal in its mesh's space.
+    place: Vec3,
+    normal: Vec3,
+    skin: [(u32, f32); 4],
+}
+
+/// The skirt of one body model, made once from its meshes.
+#[derive(Debug)]
+pub struct Pattern {
+    anchor: usize,
+    parents: Vec<Option<usize>>,
+    body: Body,
+    collision: Collision,
+    /// Each skin bone of every sheet: its node and its inverse bind.
+    bones: Vec<(usize, Mat4)>,
+    /// Each particle's place in its mesh's space, and its skin.
+    places: Vec<Vec3>,
+    skins: Vec<[(u32, f32); 4]>,
+    /// The inverse mass: 0 for a pinned particle, 1 for a free one.
+    weights: Vec<f32>,
+    /// Each free particle's path along the mesh from the pinned band
+    /// (metres).
+    paths: Vec<f32>,
+    edges: Vec<Pair>,
+    bends: Vec<Pair>,
+    tethers: Vec<Pair>,
+    /// The outer side's triangles with a free corner, in particles.
+    triangles: Vec<[u32; 3]>,
+    drawn: Vec<Drawn>,
+    /// Each sheet's first entry in `drawn`, and its drawn vertices in
+    /// order.
+    drawn_of: Vec<(usize, Vec<u32>)>,
+}
+
+/// A vertex of a sheet while the pattern is made.
+struct Vertex {
+    sheet: usize,
+    vertex: u32,
+    /// In the model's space at rest.
+    rest: Vec3,
+    /// In its mesh's space.
+    place: Vec3,
+    skin: [(u32, f32); 4],
+    /// Carried by the skirt's bones.
+    skirt: bool,
+    /// Carried by the trunk, or too little by the skirt and more by the
+    /// trunk than by the legs. A vertex that the legs carry is free, so
+    /// that a thigh does not drag the skirt with it.
+    pinned: bool,
+}
+
+impl Pattern {
+    /// The outer side of the robe skirt that the bones `garment` carry, in
+    /// the meshes `sheets` of a body whose skeleton rests as `skeleton`
+    /// says and whose capsules are `body`. It fails when there is no skirt,
+    /// or when a sheet's lists do not match.
+    pub fn new(
+        sheets: &[Sheet],
+        skeleton: &Skeleton,
+        body: &Body,
+        garment: &[usize],
+        fabric: &Fabric,
+        settings: &Settings,
+    ) -> Result<Pattern, String> {
+        let nodes = skeleton.parents.len();
+        let mut rest = Vec::new();
+        walk(&skeleton.parents, &skeleton.rest, &mut rest);
+        let leg: Vec<bool> = (0..nodes)
+            .map(|node| {
+                body.part_of(&skeleton.parents, node)
+                    .is_some_and(|part| body.parts[part].leg)
+            })
+            .collect();
+        let mut bones = Vec::new();
+        let mut vertices = Vec::new();
+        for (index, sheet) in sheets.iter().enumerate() {
+            let count = sheet.positions.len();
+            if sheet.skin.len() != count
+                || sheet.normals.len() != count
+                || sheet.inverse_binds.len() != sheet.joints.len()
+                || sheet.joints.iter().any(|&node| node >= nodes)
+            {
+                return Err(format!("sheet {index}'s lists do not match"));
+            }
+            let first = bones.len() as u32;
+            bones.extend((sheet.joints.iter().copied()).zip(sheet.inverse_binds.iter().copied()));
+            for (vertex, (&place, skin)) in sheet.positions.iter().zip(&sheet.skin).enumerate() {
+                let mut held = [(0u32, 0.0f32); 4];
+                let (mut on_garment, mut on_trunk, mut on_leg) = (0.0, 0.0, 0.0);
+                let mut at = Vec3::ZERO;
+                for (slot, &(bone, weight)) in held.iter_mut().zip(skin) {
+                    let Some(&node) = sheet.joints.get(bone as usize) else {
+                        continue;
+                    };
+                    *slot = (first + u32::from(bone), weight);
+                    let matrix = matrix_of(rest[node]) * sheet.inverse_binds[bone as usize];
+                    at += matrix.transform_point3(place) * weight;
+                    if garment.contains(&node) {
+                        on_garment += weight;
+                    } else if leg[node] {
+                        on_leg += weight;
+                    } else {
+                        on_trunk += weight;
+                    }
+                }
+                vertices.push(Vertex {
+                    sheet: index,
+                    vertex: vertex as u32,
+                    rest: at,
+                    place,
+                    skin: held,
+                    skirt: on_garment > 0.0,
+                    pinned: on_trunk >= PINNED_WEIGHT
+                        || (on_garment < SKIRT_WEIGHT && on_trunk >= on_leg),
+                });
+            }
+        }
+        let (welded, count) = weld(&vertices);
+        let mut pinned = vec![false; count];
+        let mut at = vec![Vec3::ZERO; count];
+        for (vertex, &particle) in vertices.iter().zip(&welded) {
+            pinned[particle as usize] |= vertex.pinned;
+            at[particle as usize] = vertex.rest;
+        }
+        let axis = rest[skeleton.anchor].translation;
+        let mut outer = Vec::new();
+        let mut robe = Vec::new();
+        let mut first_vertex = 0;
+        for sheet in sheets {
+            for corners in &sheet.triangles {
+                let index = corners.map(|v| first_vertex + v as usize);
+                let particles = index.map(|v| welded[v]);
+                if particles[0] == particles[1]
+                    || particles[1] == particles[2]
+                    || particles[0] == particles[2]
+                    || !index.iter().any(|&v| vertices[v].skirt)
+                {
+                    continue;
+                }
+                robe.push(index);
+                if particles.iter().all(|&p| pinned[p as usize]) {
+                    continue;
+                }
+                let [a, b, c] = particles.map(|p| at[p as usize]);
+                let middle = (a + b + c) / 3.0;
+                let away = (middle - axis) * Vec3::new(1.0, 1.0, 0.0);
+                if (b - a).cross(c - a).dot(away) > 0.0 {
+                    outer.push(particles);
+                }
+            }
+            first_vertex += sheet.positions.len();
+        }
+        if outer.is_empty() {
+            return Err("no vertex is the skirt".into());
+        }
+        let mut number = vec![u32::MAX; count];
+        let mut places = Vec::new();
+        let mut skins = Vec::new();
+        let mut rest_at = Vec::new();
+        let mut used = vec![false; count];
+        for corner in outer.iter().flatten() {
+            used[*corner as usize] = true;
+        }
+        for (vertex, &particle) in vertices.iter().zip(&welded) {
+            let p = particle as usize;
+            if !used[p] || number[p] != u32::MAX {
+                continue;
+            }
+            number[p] = places.len() as u32;
+            places.push(vertex.place);
+            skins.push(vertex.skin);
+            rest_at.push(at[p]);
+        }
+        let particles = places.len();
+        let is_pinned: Vec<bool> = (0..count).filter(|&p| used[p]).map(|p| pinned[p]).collect();
+        let triangles: Vec<[u32; 3]> = (outer.iter())
+            .map(|corners| corners.map(|p| number[p as usize]))
+            .collect();
+        let (edges, bends) = edges_and_bends(&triangles, &rest_at);
+        let (paths, roots) = paths_from_pins(particles, &edges, &is_pinned);
+        let mut weights = vec![0.0; particles];
+        let mut along = vec![0.0; particles];
+        let mut tethers = Vec::new();
+        for particle in 0..particles {
+            let (Some(path), Some(root)) = (paths[particle], roots[particle]) else {
+                continue;
+            };
+            if is_pinned[particle] {
+                continue;
+            }
+            weights[particle] = 1.0;
+            along[particle] = path;
+            tethers.push(Pair {
+                a: root as u32,
+                b: particle as u32,
+                rest: path * (1.0 + settings.tether_slack),
+            });
+        }
+        let mut posed = Vec::new();
+        body.pose(|node| rest[node], &mut posed);
+        let resting: Vec<Resting> = (0..particles)
+            .map(|particle| Resting {
+                thickness: fabric.thickness,
+                at: rest_at[particle],
+                parent_at: None,
+                pinned: weights[particle] == 0.0,
+            })
+            .collect();
+        let collision = contacts(&resting, body, &posed);
+        let mut drawn = Vec::new();
+        let mut drawn_of: Vec<(usize, Vec<u32>)> = vec![(0, Vec::new()); sheets.len()];
+        let mut in_robe = vec![false; vertices.len()];
+        for vertex in robe.iter().flatten() {
+            in_robe[*vertex] = true;
+        }
+        let mut last_sheet = usize::MAX;
+        for (index, (vertex, &particle)) in vertices.iter().zip(&welded).enumerate() {
+            if vertex.sheet != last_sheet {
+                last_sheet = vertex.sheet;
+                drawn_of[vertex.sheet].0 = drawn.len();
+            }
+            let p = number[particle as usize];
+            let drawing = if p != u32::MAX && weights[p as usize] > 0.0 {
+                Drawing::Particle(p)
+            } else if p == u32::MAX && in_robe[index] && !vertex.pinned {
+                Drawing::Follower(follower(vertex.rest, &triangles, &rest_at))
+            } else {
+                continue;
+            };
+            drawn_of[vertex.sheet].1.push(vertex.vertex);
+            drawn.push(Drawn {
+                drawing,
+                place: vertex.place,
+                normal: sheets[vertex.sheet].normals[vertex.vertex as usize],
+                skin: vertex.skin,
+            });
+        }
+        Ok(Pattern {
+            anchor: skeleton.anchor,
+            parents: skeleton.parents.clone(),
+            body: body.clone(),
+            collision,
+            bones,
+            places,
+            skins,
+            weights,
+            paths: along,
+            edges,
+            bends,
+            tethers,
+            triangles,
+            drawn,
+            drawn_of,
+        })
+    }
+
+    /// How many particles the cloth moves, pinned ones included.
+    pub fn particles(&self) -> usize {
+        self.places.len()
+    }
+
+    /// How many particles are free.
+    pub fn free(&self) -> usize {
+        self.weights.iter().filter(|&&w| w > 0.0).count()
+    }
+
+    pub fn triangles(&self) -> usize {
+        self.triangles.len()
+    }
+
+    /// How many drawn vertices follow the sheet instead of being one of its
+    /// particles.
+    pub fn followers(&self) -> usize {
+        (self.drawn.iter())
+            .filter(|drawn| matches!(drawn.drawing, Drawing::Follower(_)))
+            .count()
+    }
+
+    /// The vertices of sheet `sheet` that the cloth draws, in the order of
+    /// [`Cloth::drawn_of`].
+    pub fn drawn_of(&self, sheet: usize) -> &[u32] {
+        self.drawn_of
+            .get(sheet)
+            .map_or(&[], |(_, list)| list.as_slice())
+    }
+}
+
+/// Each vertex's particle, numbered in the order of each particle's first
+/// vertex, and how many particles there are. Vertices that share a place to
+/// `WELD` share a particle.
+fn weld(vertices: &[Vertex]) -> (Vec<u32>, usize) {
+    let mut keys: Vec<([i64; 3], usize)> = (vertices.iter().enumerate())
+        .map(|(index, vertex)| {
+            (
+                vertex.rest.to_array().map(|v| (v / WELD).round() as i64),
+                index,
+            )
+        })
+        .collect();
+    keys.sort_unstable();
+    let mut first_of = vec![0; vertices.len()];
+    for group in keys.chunk_by(|a, b| a.0 == b.0) {
+        let first = group.iter().map(|&(_, index)| index).min().unwrap_or(0);
+        for &(_, index) in group {
+            first_of[index] = first;
+        }
+    }
+    let mut number = vec![u32::MAX; vertices.len()];
+    let mut of = vec![0u32; vertices.len()];
+    let mut count = 0;
+    for index in 0..vertices.len() {
+        let first = first_of[index];
+        if number[first] == u32::MAX {
+            number[first] = count;
+            count += 1;
+        }
+        of[index] = number[first];
+    }
+    (of, count as usize)
+}
+
+/// Each edge once, with its rest length, and the distance across each pair
+/// of triangles that share an edge.
+fn edges_and_bends(triangles: &[[u32; 3]], at: &[Vec3]) -> (Vec<Pair>, Vec<Pair>) {
+    let mut sides: Vec<(u32, u32, u32)> = Vec::with_capacity(triangles.len() * 3);
+    for triangle in triangles {
+        for k in 0..3 {
+            let (a, b, across) = (triangle[k], triangle[(k + 1) % 3], triangle[(k + 2) % 3]);
+            sides.push((a.min(b), a.max(b), across));
+        }
+    }
+    sides.sort_unstable();
+    let pair = |a: u32, b: u32| Pair {
+        a,
+        b,
+        rest: at[a as usize].distance(at[b as usize]),
+    };
+    let mut edges = Vec::new();
+    let mut bends = Vec::new();
+    for group in sides.chunk_by(|x, y| (x.0, x.1) == (y.0, y.1)) {
+        let (a, b, _) = group[0];
+        edges.push(pair(a, b));
+        if let [(_, _, one), (_, _, other)] = group
+            && one != other
+        {
+            bends.push(pair(*one, *other));
+        }
+    }
+    (edges, bends)
+}
+
+/// Each particle's shortest path along the edges from a pinned particle,
+/// and that pinned particle. A particle with no path has none.
+fn paths_from_pins(
+    count: usize,
+    edges: &[Pair],
+    pinned: &[bool],
+) -> (Vec<Option<f32>>, Vec<Option<usize>>) {
+    let mut next: Vec<Vec<(usize, f32)>> = vec![Vec::new(); count];
+    for edge in edges {
+        next[edge.a as usize].push((edge.b as usize, edge.rest));
+        next[edge.b as usize].push((edge.a as usize, edge.rest));
+    }
+    let mut path: Vec<Option<f32>> = vec![None; count];
+    let mut root: Vec<Option<usize>> = vec![None; count];
+    let mut done = vec![false; count];
+    for particle in (0..count).filter(|&p| pinned[p]) {
+        path[particle] = Some(0.0);
+        root[particle] = Some(particle);
+    }
+    // A plain search for the nearest particle not done. A skirt is a few
+    // hundred particles, and this runs once per model.
+    while let Some((at, length)) = (0..count)
+        .filter(|&p| !done[p])
+        .filter_map(|p| path[p].map(|length| (p, length)))
+        .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
+    {
+        done[at] = true;
+        for &(to, step) in &next[at] {
+            let through = length + step;
+            if path[to].is_none_or(|old| through < old) {
+                path[to] = Some(through);
+                root[to] = root[at];
+            }
+        }
+    }
+    (path, root)
+}
+
+/// The place of `p` over the triangle of `triangles` nearest to it.
+fn follower(p: Vec3, triangles: &[[u32; 3]], at: &[Vec3]) -> Follower {
+    let mut best = (f32::MAX, 0, [1.0, 0.0, 0.0]);
+    for (index, corners) in triangles.iter().enumerate() {
+        let [a, b, c] = corners.map(|k| at[k as usize]);
+        let shares = closest_on_triangle(p, a, b, c);
+        let on = a * shares[0] + b * shares[1] + c * shares[2];
+        let distance = p.distance_squared(on);
+        if distance < best.0 {
+            best = (distance, index, shares);
+        }
+    }
+    let (_, triangle, shares) = best;
+    let [a, b, c] = triangles[triangle].map(|k| at[k as usize]);
+    let on = a * shares[0] + b * shares[1] + c * shares[2];
+    Follower {
+        triangle: triangle as u32,
+        shares,
+        offset: frame_of(a, b, c).inverse() * (p - on),
+    }
+}
+
+/// A triangle's own frame: along its first edge, across it in its plane,
+/// and its normal.
+fn frame_of(a: Vec3, b: Vec3, c: Vec3) -> Quat {
+    let along = (b - a).normalize_or(Vec3::X);
+    let normal = (b - a)
+        .cross(c - a)
+        .normalize_or(along.any_orthonormal_vector());
+    let across = normal.cross(along);
+    Quat::from_mat3(&glam::Mat3::from_cols(along, across, normal))
+}
+
+/// The shares of the corners `a`, `b` and `c` in the point of the triangle
+/// nearest to `p` (Ericson, "Real-Time Collision Detection", 5.1.5).
+fn closest_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> [f32; 3] {
+    let (ab, ac, ap) = (b - a, c - a, p - a);
+    let (d1, d2) = (ab.dot(ap), ac.dot(ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return [1.0, 0.0, 0.0];
+    }
+    let bp = p - b;
+    let (d3, d4) = (ab.dot(bp), ac.dot(bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return [0.0, 1.0, 0.0];
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        return [1.0 - v, v, 0.0];
+    }
+    let cp = p - c;
+    let (d5, d6) = (ab.dot(cp), ac.dot(cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return [0.0, 0.0, 1.0];
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        return [1.0 - w, 0.0, w];
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return [0.0, 1.0 - w, w];
+    }
+    let denominator = 1.0 / (va + vb + vc);
+    let (v, w) = (vb * denominator, vc * denominator);
+    [1.0 - v - w, v, w]
+}
+
+/// The frame before, in its own anchor space.
+#[derive(Debug, Clone)]
+struct Before {
+    anchor: Frame,
+    targets: Vec<Vec3>,
+    capsules: Vec<Capsule>,
+}
+
+/// What one frame's step did.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ClothStep {
+    pub substeps: u32,
+    /// Whether the particles went back to their skinned places, as
+    /// `Step::reset`.
+    pub reset: bool,
+}
+
+/// One body's cloth between frames. A clone shares the model's `Pattern`.
+#[derive(Debug, Clone)]
+pub struct Cloth {
+    pattern: Arc<Pattern>,
+    fabric: Fabric,
+    settings: Settings,
+    positions: Vec<Vec3>,
+    previous: Vec<Vec3>,
+    targets: Vec<Vec3>,
+    targets_now: Vec<Vec3>,
+    capsules: Vec<Capsule>,
+    capsules_now: Vec<Capsule>,
+    capsules_was: Vec<Capsule>,
+    h_was: f32,
+    floor_was: Option<(Vec3, f32)>,
+    uncollided: Vec<Vec3>,
+    touched: Vec<Option<Touched>>,
+    /// Each particle's normal, from the sheet at the start of the substep.
+    normals: Vec<Vec3>,
+    grid: Grid,
+    frames: Vec<Frame>,
+    bone_matrices: Vec<Mat4>,
+    before: Option<Before>,
+    anchor_world: Frame,
+    /// Scratch for the drawn normals: the skinned surface's and the
+    /// cloth's.
+    surface: Vec<Vec3>,
+    drawn: Vec<(Vec3, Vec3)>,
+}
+
+impl Cloth {
+    pub fn new(pattern: Arc<Pattern>, fabric: Fabric, settings: Settings) -> Cloth {
+        let count = pattern.places.len();
+        Cloth {
+            fabric,
+            settings,
+            positions: vec![Vec3::ZERO; count],
+            previous: vec![Vec3::ZERO; count],
+            targets: vec![Vec3::ZERO; count],
+            targets_now: vec![Vec3::ZERO; count],
+            capsules: Vec::new(),
+            capsules_now: Vec::new(),
+            capsules_was: Vec::new(),
+            h_was: 1.0 / settings.rate,
+            floor_was: None,
+            uncollided: vec![Vec3::ZERO; count],
+            touched: vec![None; count],
+            normals: vec![Vec3::ZERO; count],
+            grid: Grid::default(),
+            frames: Vec::new(),
+            bone_matrices: Vec::with_capacity(pattern.bones.len()),
+            before: None,
+            anchor_world: Frame::IDENTITY,
+            surface: vec![Vec3::ZERO; count],
+            drawn: Vec::with_capacity(pattern.drawn.len()),
+            pattern,
+        }
+    }
+
+    pub fn pattern(&self) -> &Pattern {
+        &self.pattern
+    }
+
+    /// Forgets the particles' motion. The next step puts them at their
+    /// skinned places.
+    pub fn reset(&mut self) {
+        self.before = None;
+    }
+
+    pub fn rate(&self) -> f32 {
+        self.settings.rate
+    }
+
+    pub fn set_rate(&mut self, rate: f32) {
+        self.settings.rate = rate;
+    }
+
+    /// Steps the cloth by `seconds` of game time, as `Solver::step`. `model`
+    /// is the model's place in the world, `locals` each node's animated
+    /// frame in its parent's, and `floor` the floor's height.
+    pub fn step(
+        &mut self,
+        seconds: f32,
+        model: Frame,
+        locals: &[Frame],
+        floor: Option<f32>,
+    ) -> ClothStep {
+        assert_eq!(
+            locals.len(),
+            self.pattern.parents.len(),
+            "a step has one frame for each node of the skeleton"
+        );
+        let mut frames = std::mem::take(&mut self.frames);
+        walk(&self.pattern.parents, locals, &mut frames);
+        let anchor = model.then(frames[self.pattern.anchor]);
+        self.anchor_world = anchor;
+        let to_anchor = frames[self.pattern.anchor].inverse();
+        self.skin_targets(&frames, to_anchor);
+        let mut capsules = std::mem::take(&mut self.capsules);
+        (self.pattern.body).pose(|node| to_anchor.then(frames[node]), &mut capsules);
+        self.frames = frames;
+        let step = self.advance(seconds, anchor, &capsules, floor);
+        self.capsules = capsules;
+        self.place_drawn();
+        step
+    }
+
+    /// Each particle's skinned place in the anchor's space.
+    fn skin_targets(&mut self, frames: &[Frame], to_anchor: Frame) {
+        self.bone_matrices.clear();
+        self.bone_matrices.extend(
+            (self.pattern.bones.iter())
+                .map(|&(node, inverse)| matrix_of(to_anchor.then(frames[node])) * inverse),
+        );
+        for (target, (place, skin)) in
+            (self.targets.iter_mut()).zip(self.pattern.places.iter().zip(&self.pattern.skins))
+        {
+            *target = skinned(&self.bone_matrices, skin, |m| m.transform_point3(*place));
+        }
+    }
+
+    fn advance(
+        &mut self,
+        seconds: f32,
+        anchor: Frame,
+        capsules: &[Capsule],
+        floor: Option<f32>,
+    ) -> ClothStep {
+        let jumped = self.before.as_ref().is_none_or(|before| {
+            before.anchor.translation.distance(anchor.translation) > self.settings.teleport
+        });
+        let bad_time = !seconds.is_finite() || !(0.0..=1.0).contains(&seconds);
+        if jumped || bad_time {
+            self.start_over(anchor, capsules);
+            return ClothStep {
+                substeps: 0,
+                reset: true,
+            };
+        }
+        if seconds == 0.0 {
+            return ClothStep::default();
+        }
+        let most = self.settings.most.max(1);
+        let due = seconds * self.settings.rate - SUBSTEP_SLACK;
+        let substeps = (due.ceil() as u32).clamp(1, most);
+        let h = seconds.min(most as f32 / self.settings.rate) / substeps as f32;
+        let before = self
+            .before
+            .take()
+            .expect("a step after the first has the frame before");
+        let floor = floor.map(|height| {
+            let up = anchor.rotation.inverse() * Vec3::Z;
+            (up, height - anchor.translation.z)
+        });
+        for k in 0..substeps {
+            let share = |k: u32| k as f32 / substeps as f32;
+            self.substep(
+                &before,
+                (anchor, capsules, floor),
+                (share(k), share(k + 1)),
+                h,
+            );
+        }
+        self.before = Some(before);
+        let finite = (self.positions.iter())
+            .chain(&self.previous)
+            .all(|p| p.is_finite());
+        if !finite {
+            self.start_over(anchor, capsules);
+            return ClothStep {
+                substeps,
+                reset: true,
+            };
+        }
+        self.remember(anchor, capsules);
+        ClothStep {
+            substeps,
+            reset: false,
+        }
+    }
+
+    fn start_over(&mut self, anchor: Frame, capsules: &[Capsule]) {
+        self.positions.clone_from(&self.targets);
+        self.previous.clone_from(&self.targets);
+        self.capsules_now.clear();
+        self.capsules_now.extend_from_slice(capsules);
+        self.floor_was = None;
+        self.h_was = 1.0 / self.settings.rate;
+        self.remember(anchor, capsules);
+    }
+
+    fn remember(&mut self, anchor: Frame, capsules: &[Capsule]) {
+        let before = self.before.get_or_insert_with(|| Before {
+            anchor,
+            targets: Vec::new(),
+            capsules: Vec::new(),
+        });
+        before.anchor = anchor;
+        before.targets.clone_from(&self.targets);
+        before.capsules.clear();
+        before.capsules.extend_from_slice(capsules);
+    }
+
+    fn substep(
+        &mut self,
+        before: &Before,
+        (anchor, capsules, floor): (Frame, &[Capsule], Option<(Vec3, f32)>),
+        (from, to): (f32, f32),
+        h: f32,
+    ) {
+        let anchor_from = blend(before.anchor, anchor, from);
+        let anchor_to = blend(before.anchor, anchor, to);
+        let delta = anchor_to.inverse().then(anchor_from);
+        let felt = limited(delta, &self.settings);
+        let weights = &self.pattern.weights;
+        let inertia = self.fabric.inertia;
+        for (index, &w) in weights.iter().enumerate() {
+            if w == 0.0 || inertia == 0.0 {
+                continue;
+            }
+            for p in [&mut self.positions[index], &mut self.previous[index]] {
+                *p += (felt.point(*p) - *p) * inertia;
+            }
+        }
+        for (index, target) in self.targets_now.iter_mut().enumerate() {
+            *target = before.targets[index].lerp(self.targets[index], to);
+        }
+        std::mem::swap(&mut self.capsules_was, &mut self.capsules_now);
+        self.capsules_now.clear();
+        if before.capsules.len() == capsules.len() {
+            self.capsules_now
+                .extend(before.capsules.iter().zip(capsules).map(|(a, b)| Capsule {
+                    ends: [a.ends[0].lerp(b.ends[0], to), a.ends[1].lerp(b.ends[1], to)],
+                    radius: a.radius + (b.radius - a.radius) * to,
+                }));
+        }
+        normals_of(&self.pattern.triangles, &self.positions, &mut self.normals);
+        let gravity = anchor_to.rotation.inverse() * self.settings.gravity;
+        let keep = (-self.fabric.damping * h).exp();
+        let weights = &self.pattern.weights;
+        for (index, &w) in weights.iter().enumerate() {
+            let start = self.positions[index];
+            if w == 0.0 {
+                self.previous[index] = start;
+                self.positions[index] = self.targets_now[index];
+                continue;
+            }
+            let mut velocity = (start - self.previous[index]) / self.h_was * keep + gravity * h;
+            if self.fabric.aero > 0.0 {
+                let still = (delta.point(start) - start) / h;
+                velocity = match self.normals[index].try_normalize() {
+                    Some(face) => aerodynamic(velocity, still, face, self.fabric.aero, h),
+                    None => velocity,
+                };
+            }
+            self.previous[index] = start;
+            self.positions[index] = start + velocity * h;
+        }
+        self.constrain(h);
+        self.limit();
+        self.separate();
+        self.collide(floor);
+        self.respond_contacts(floor);
+        self.h_was = h;
+    }
+
+    /// One pass over the edges and the bends, then the edges' damping.
+    fn constrain(&mut self, h: f32) {
+        let scale = 1.0 / (h * h);
+        let weights = &self.pattern.weights;
+        for &edge in &self.pattern.edges {
+            keep_distance(
+                &mut self.positions,
+                weights,
+                edge,
+                self.fabric.stretch * scale,
+            );
+        }
+        for &bend in &self.pattern.bends {
+            keep_distance(&mut self.positions, weights, bend, self.fabric.bend * scale);
+        }
+        let damped = 1.0 - (-self.fabric.edge_damping * h).exp();
+        if damped > 0.0 {
+            for edge in &self.pattern.edges {
+                let (a, b) = (edge.a as usize, edge.b as usize);
+                let (wa, wb) = (weights[a], weights[b]);
+                let Some(way) = (self.positions[b] - self.positions[a]).try_normalize() else {
+                    continue;
+                };
+                if wa + wb == 0.0 {
+                    continue;
+                }
+                let moved_a = self.positions[a] - self.previous[a];
+                let moved_b = self.positions[b] - self.previous[b];
+                let apart = (moved_b - moved_a).dot(way) * damped / (wa + wb);
+                self.positions[a] += way * (apart * wa);
+                self.positions[b] -= way * (apart * wb);
+            }
+        }
+    }
+
+    /// The most a particle moves in one substep, then the hard limits:
+    /// each edge's most stretch, the tethers and the maximum distance from
+    /// the skinned place.
+    fn limit(&mut self) {
+        let weights = &self.pattern.weights;
+        for (index, &w) in weights.iter().enumerate() {
+            if w == 0.0 {
+                continue;
+            }
+            let start = self.previous[index];
+            let moved = self.positions[index] - start;
+            self.positions[index] = start + moved.clamp_length_max(self.settings.max_step);
+        }
+        let most = 1.0 + self.fabric.most_stretch;
+        for &edge in &self.pattern.edges {
+            let longest = Pair {
+                rest: edge.rest * most,
+                ..edge
+            };
+            if self.positions[edge.a as usize].distance(self.positions[edge.b as usize])
+                > longest.rest
+            {
+                keep_distance(&mut self.positions, weights, longest, 0.0);
+            }
+        }
+        for &tether in &self.pattern.tethers {
+            if self.positions[tether.a as usize].distance(self.positions[tether.b as usize])
+                > tether.rest
+            {
+                keep_distance(&mut self.positions, weights, tether, 0.0);
+            }
+        }
+        for (index, &w) in weights.iter().enumerate() {
+            if w == 0.0 {
+                continue;
+            }
+            let target = self.targets_now[index];
+            let off = self.positions[index] - target;
+            let reach = self.pattern.paths[index] * self.fabric.reach;
+            self.positions[index] = target + off.clamp_length_max(reach);
+        }
+    }
+
+    /// Each free particle kept `Fabric::fold` from the sheet's triangles
+    /// that it is not a corner of, on the side it was on when the substep
+    /// started.
+    fn separate(&mut self) {
+        let Cloth {
+            pattern,
+            fabric,
+            positions,
+            previous,
+            grid,
+            ..
+        } = self;
+        let (triangles, weights) = (&pattern.triangles, &pattern.weights);
+        grid.fill(triangles, positions, fabric.fold);
+        for index in 0..weights.len() {
+            let w = weights[index];
+            if w == 0.0 {
+                continue;
+            }
+            for t in grid.near(positions[index]) {
+                let corners = triangles[t];
+                if corners.contains(&(index as u32)) {
+                    continue;
+                }
+                let [a, b, c] = corners.map(|k| k as usize);
+                let (pa, pb, pc) = (positions[a], positions[b], positions[c]);
+                let Some(normal) = (pb - pa).cross(pc - pa).try_normalize() else {
+                    continue;
+                };
+                let p = positions[index];
+                let height = (p - pa).dot(normal);
+                if height.abs() > fabric.fold {
+                    continue;
+                }
+                let Some(shares) = inside(p - normal * height, pa, pb, pc) else {
+                    continue;
+                };
+                let (qa, qb, qc) = (previous[a], previous[b], previous[c]);
+                let was = (previous[index] - qa).dot((qb - qa).cross(qc - qa));
+                let side = if was < 0.0 { -1.0 } else { 1.0 };
+                let gap = side * height - fabric.fold;
+                if gap >= 0.0 {
+                    continue;
+                }
+                let corner_weights = [weights[a], weights[b], weights[c]];
+                let sum = w
+                    + (0..3)
+                        .map(|k| shares[k] * shares[k] * corner_weights[k])
+                        .sum::<f32>();
+                if sum < 1e-9 {
+                    continue;
+                }
+                let lambda = -gap / sum;
+                let way = normal * side;
+                let mut surface_moved = Vec3::ZERO;
+                for (k, corner) in [a, b, c].into_iter().enumerate() {
+                    positions[corner] -= way * (lambda * corner_weights[k] * shares[k]);
+                    surface_moved += (positions[corner] - previous[corner]) * shares[k];
+                }
+                positions[index] += way * (lambda * w);
+                let relative = positions[index] - previous[index] - surface_moved;
+                let sliding = relative - way * relative.dot(way);
+                let length = sliding.length();
+                if length > 1e-9 {
+                    let brake = (fabric.self_friction * (-gap)).min(length) / length;
+                    positions[index] -= sliding * brake;
+                }
+            }
+        }
+    }
+
+    /// Each free particle against the floor, the backstop and its capsules,
+    /// then the response that takes away the push's speed (`respond`).
+    fn collide(&mut self, floor: Option<(Vec3, f32)>) {
+        let weights = &self.pattern.weights;
+        let collision = &self.pattern.collision;
+        self.uncollided.clone_from(&self.positions);
+        self.touched.fill(None);
+        for (index, &w) in weights.iter().enumerate() {
+            if w == 0.0 {
+                continue;
+            }
+            let target = self.targets_now[index];
+            let mut at = self.positions[index];
+            if let Some((up, height)) = floor {
+                let above = at.dot(up) - height;
+                let margin = self.fabric.thickness.max(FLOOR_MARGIN);
+                if above < margin {
+                    at += up * (margin - above);
+                    self.touched[index] = Some(Touched::floor(up));
+                }
+            }
+            if let Some(contact) = collision.backstops[index]
+                && let Some(capsule) = self.capsules_now.get(contact.capsule)
+            {
+                let was = at;
+                at = backstop(at, target, capsule, contact.radius);
+                if at != was {
+                    self.touched[index] = Touched::capsule(contact.capsule, capsule, at);
+                }
+            }
+            let outward = self.normals[index].normalize_or_zero();
+            for _ in 0..CONTACT_PASSES {
+                let start = at;
+                for contact in &collision.contacts[index] {
+                    let Some(capsule) = self.capsules_now.get(contact.capsule) else {
+                        continue;
+                    };
+                    let was = at;
+                    let along = (self.pattern.body.lower_leg(contact.capsule))
+                        .then(|| out_along(at, capsule, contact.radius, outward))
+                        .flatten()
+                        .unwrap_or(at);
+                    at = pushed_out(along, target, capsule, contact.radius);
+                    if at != was {
+                        self.touched[index] = Touched::capsule(contact.capsule, capsule, at);
+                    }
+                }
+                if at == start {
+                    break;
+                }
+            }
+            self.positions[index] = at;
+        }
+    }
+
+    /// Each particle that a contact pushed this substep keeps none of the
+    /// push as speed (`respond`).
+    fn respond_contacts(&mut self, floor: Option<(Vec3, f32)>) {
+        let weights = &self.pattern.weights;
+        let floor_moved = match (floor, self.floor_was) {
+            (Some((up, now)), Some((_, was))) => up * (now - was),
+            _ => Vec3::ZERO,
+        };
+        self.floor_was = floor;
+        let capsules = (self.capsules_was.as_slice(), self.capsules_now.as_slice());
+        for index in 0..weights.len() {
+            if let Some(touched) = self.touched[index] {
+                let depth = self.positions[index].distance(self.uncollided[index]);
+                let surface = touched.surface_moved(capsules, floor_moved);
+                self.previous[index] = respond(
+                    (self.previous[index], self.positions[index]),
+                    (touched.normal, depth, surface),
+                    FRICTION,
+                );
+            }
+        }
+    }
+
+    /// Each drawn vertex's place and normal in the world. A normal is the
+    /// vertex's skinned normal, turned as the cloth turned from the skinned
+    /// surface where the vertex is.
+    fn place_drawn(&mut self) {
+        let pattern = &self.pattern;
+        normals_of(&pattern.triangles, &self.targets, &mut self.surface);
+        normals_of(&pattern.triangles, &self.positions, &mut self.normals);
+        self.drawn.clear();
+        let anchor = self.anchor_world;
+        for drawn in &pattern.drawn {
+            let normal = skinned(&self.bone_matrices, &drawn.skin, |m| {
+                m.transform_vector3(drawn.normal)
+            });
+            let (at, was, now) = match drawn.drawing {
+                Drawing::Particle(p) => {
+                    let p = p as usize;
+                    (self.positions[p], self.surface[p], self.normals[p])
+                }
+                Drawing::Follower(follower) => {
+                    let corners = pattern.triangles[follower.triangle as usize];
+                    let place = |at: &[Vec3]| {
+                        let [a, b, c] = corners.map(|k| at[k as usize]);
+                        let on = a * follower.shares[0]
+                            + b * follower.shares[1]
+                            + c * follower.shares[2];
+                        let frame = frame_of(a, b, c);
+                        (on + frame * follower.offset, frame * Vec3::Z)
+                    };
+                    let (at, now) = place(&self.positions);
+                    let (_, was) = place(&self.targets);
+                    (at, was, now)
+                }
+            };
+            let turn = match (was.try_normalize(), now.try_normalize()) {
+                (Some(was), Some(now)) => Quat::from_rotation_arc(was, now),
+                _ => Quat::IDENTITY,
+            };
+            let normal = (turn * normal).normalize_or_zero();
+            self.drawn
+                .push((anchor.point(at), anchor.rotation * normal));
+        }
+    }
+
+    /// Each drawn vertex `weight` of the way from its place on the skin that
+    /// `locals` pose, each node's frame in its parent's, to its place on the
+    /// cloth. A body that blends between its clips and the solver draws its
+    /// skirt this way. `model` is the model's place in the world.
+    pub fn blend_drawn(&mut self, model: Frame, locals: &[Frame], weight: f32) {
+        if weight >= 1.0 || locals.len() != self.pattern.parents.len() {
+            return;
+        }
+        let mut frames = std::mem::take(&mut self.frames);
+        walk(&self.pattern.parents, locals, &mut frames);
+        self.bone_matrices.clear();
+        self.bone_matrices.extend(
+            (self.pattern.bones.iter())
+                .map(|&(node, inverse)| matrix_of(model.then(frames[node])) * inverse),
+        );
+        self.frames = frames;
+        for (drawn, (at, normal)) in self.pattern.drawn.iter().zip(self.drawn.iter_mut()) {
+            let skin_at = skinned(&self.bone_matrices, &drawn.skin, |m| {
+                m.transform_point3(drawn.place)
+            });
+            let skin_normal = skinned(&self.bone_matrices, &drawn.skin, |m| {
+                m.transform_vector3(drawn.normal)
+            });
+            *at = skin_at.lerp(*at, weight);
+            *normal = skin_normal.lerp(*normal, weight).normalize_or_zero();
+        }
+    }
+
+    /// The place and normal in the world of each drawn vertex of sheet
+    /// `sheet` after the last step, in the order of [`Pattern::drawn_of`].
+    pub fn drawn_of(&self, sheet: usize) -> &[(Vec3, Vec3)] {
+        let Some((first, list)) = self.pattern.drawn_of.get(sheet) else {
+            return &[];
+        };
+        self.drawn.get(*first..first + list.len()).unwrap_or(&[])
+    }
+
+    /// Each particle's place in the world, and whether it is free.
+    pub fn particles(&self) -> impl Iterator<Item = (Vec3, bool)> + '_ {
+        let anchor = self.anchor_world;
+        (self.positions.iter())
+            .zip(&self.pattern.weights)
+            .map(move |(p, w)| (anchor.point(*p), *w > 0.0))
+    }
+
+    /// The sheet's triangles, in particles.
+    pub fn triangles(&self) -> &[[u32; 3]] {
+        &self.pattern.triangles
+    }
+
+    /// How many of the sheet's edges pass through one of its triangles that
+    /// shares no corner with them. It is a measuring aid.
+    pub fn crossings(&self) -> usize {
+        let (positions, triangles) = (&self.positions, &self.pattern.triangles);
+        let boxes: Vec<(Vec3, Vec3)> = (triangles.iter())
+            .map(|corners| {
+                let [a, b, c] = corners.map(|k| positions[k as usize]);
+                (a.min(b).min(c), a.max(b).max(c))
+            })
+            .collect();
+        let mut count = 0;
+        for edge in &self.pattern.edges {
+            let (p, q) = (positions[edge.a as usize], positions[edge.b as usize]);
+            let (low, high) = (p.min(q), p.max(q));
+            for (corners, &(box_low, box_high)) in triangles.iter().zip(&boxes) {
+                if corners.contains(&edge.a)
+                    || corners.contains(&edge.b)
+                    || high.cmplt(box_low).any()
+                    || low.cmpgt(box_high).any()
+                {
+                    continue;
+                }
+                let [a, b, c] = corners.map(|k| positions[k as usize]);
+                let normal = (b - a).cross(c - a);
+                let (dp, dq) = ((p - a).dot(normal), (q - a).dot(normal));
+                if dp * dq > 0.0 || dp == dq {
+                    continue;
+                }
+                let hit = p + (q - p) * (dp / (dp - dq));
+                if inside(hit, a, b, c).is_some() {
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+
+    /// Each capsule of the body in the world after the last step: its ends,
+    /// its radius, and whether it is a leg's.
+    pub fn capsules(&self) -> impl Iterator<Item = ([Vec3; 2], f32, bool)> + '_ {
+        let anchor = self.anchor_world;
+        (self.capsules.iter())
+            .zip(&self.pattern.body.parts)
+            .map(move |(capsule, part)| {
+                (
+                    capsule.ends.map(|p| anchor.point(p)),
+                    capsule.radius,
+                    part.leg,
+                )
+            })
+    }
+}
+
+/// How many times a particle goes over the capsules it meets in a substep,
+/// as the strand solver's `CONTACT_PASSES`.
+const CONTACT_PASSES: usize = 2;
+
+fn matrix_of(frame: Frame) -> Mat4 {
+    Mat4::from_rotation_translation(frame.rotation, frame.translation)
+}
+
+/// The sum of `place` under each of a vertex's bones, by its weights.
+fn skinned(matrices: &[Mat4], skin: &[(u32, f32); 4], place: impl Fn(&Mat4) -> Vec3) -> Vec3 {
+    skin.iter().fold(Vec3::ZERO, |sum, &(bone, weight)| {
+        if weight == 0.0 {
+            sum
+        } else {
+            sum + place(&matrices[bone as usize]) * weight
+        }
+    })
+}
+
+/// The XPBD distance constraint between two particles, with the compliance
+/// over the substep's time squared.
+fn keep_distance(positions: &mut [Vec3], weights: &[f32], pair: Pair, alpha: f32) {
+    let (a, b) = (pair.a as usize, pair.b as usize);
+    let (wa, wb) = (weights[a], weights[b]);
+    let between = positions[b] - positions[a];
+    let length = between.length();
+    if wa + wb == 0.0 || length < 1e-9 {
+        return;
+    }
+    let way = between / length;
+    let lambda = -(length - pair.rest) / (wa + wb + alpha);
+    positions[a] -= way * (lambda * wa);
+    positions[b] += way * (lambda * wb);
+}
+
+/// The shares of `a`, `b` and `c` in `p`, when `p` lies on the triangle.
+fn inside(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<[f32; 3]> {
+    let (ab, ac, ap) = (b - a, c - a, p - a);
+    let (d00, d01, d11) = (ab.dot(ab), ab.dot(ac), ac.dot(ac));
+    let (d20, d21) = (ap.dot(ab), ap.dot(ac));
+    let denominator = d00 * d11 - d01 * d01;
+    if denominator.abs() < 1e-12 {
+        return None;
+    }
+    let v = (d11 * d20 - d01 * d21) / denominator;
+    let w = (d00 * d21 - d01 * d20) / denominator;
+    let u = 1.0 - v - w;
+    (u >= 0.0 && v >= 0.0 && w >= 0.0).then_some([u, v, w])
+}
+
+/// Each particle's normal, the sum of its triangles' normals weighted by
+/// their areas.
+fn normals_of(triangles: &[[u32; 3]], positions: &[Vec3], normals: &mut [Vec3]) {
+    normals.fill(Vec3::ZERO);
+    for corners in triangles {
+        let [a, b, c] = corners.map(|k| k as usize);
+        let normal = (positions[b] - positions[a]).cross(positions[c] - positions[a]);
+        for k in [a, b, c] {
+            normals[k] += normal;
+        }
+    }
+}
+
+/// The triangles of the sheet sorted into the cells of a grid, by the box
+/// around each triangle. The grid is a hash of the cells, so it needs no
+/// bounds.
+#[derive(Debug, Clone, Default)]
+struct Grid {
+    size: f32,
+    starts: Vec<u32>,
+    next: Vec<u32>,
+    entries: Vec<u32>,
+    cells: Vec<(u32, u32)>,
+    /// Each triangle's box, grown by the margin.
+    boxes: Vec<(Vec3, Vec3)>,
+}
+
+/// The grid's number of buckets.
+const BUCKETS: usize = 1 << 12;
+
+impl Grid {
+    /// The triangles at `positions`, each in every cell its box touches,
+    /// grown by `margin`. A cell is as wide as the mean edge, so that a
+    /// bucket holds few triangles.
+    fn fill(&mut self, triangles: &[[u32; 3]], positions: &[Vec3], margin: f32) {
+        let mut sum = 0.0;
+        self.boxes.clear();
+        for corners in triangles {
+            let [a, b, c] = corners.map(|k| positions[k as usize]);
+            sum += a.distance(b) + b.distance(c) + c.distance(a);
+            self.boxes.push((
+                a.min(b).min(c) - Vec3::splat(margin),
+                a.max(b).max(c) + Vec3::splat(margin),
+            ));
+        }
+        let mean = sum / (3 * triangles.len()).max(1) as f32;
+        self.size = (mean + 2.0 * margin).max(1e-3);
+        self.cells.clear();
+        for (index, &(low, high)) in self.boxes.iter().enumerate() {
+            let (low, high) = (self.cell(low), self.cell(high));
+            for x in low[0]..=high[0] {
+                for y in low[1]..=high[1] {
+                    for z in low[2]..=high[2] {
+                        self.cells.push((hash([x, y, z]), index as u32));
+                    }
+                }
+            }
+        }
+        self.cells.sort_unstable();
+        self.cells.dedup();
+        self.starts.clear();
+        self.starts.resize(BUCKETS + 1, 0);
+        for &(bucket, _) in &self.cells {
+            self.starts[bucket as usize + 1] += 1;
+        }
+        for bucket in 0..BUCKETS {
+            self.starts[bucket + 1] += self.starts[bucket];
+        }
+        self.entries.clear();
+        self.entries.resize(self.cells.len(), 0);
+        self.next.clear();
+        self.next.extend_from_slice(&self.starts);
+        for &(bucket, triangle) in &self.cells {
+            let at = &mut self.next[bucket as usize];
+            self.entries[*at as usize] = triangle;
+            *at += 1;
+        }
+    }
+
+    fn cell(&self, p: Vec3) -> [i32; 3] {
+        (p / self.size).floor().as_ivec3().to_array()
+    }
+
+    /// The triangles whose grown box holds `p`.
+    fn near(&self, p: Vec3) -> impl Iterator<Item = usize> + '_ {
+        let bucket = hash(self.cell(p)) as usize;
+        let (low, high) = (
+            self.starts[bucket] as usize,
+            self.starts[bucket + 1] as usize,
+        );
+        self.entries[low..high]
+            .iter()
+            .map(|&t| t as usize)
+            .filter(move |&t| {
+                let (low, high) = self.boxes[t];
+                p.cmpge(low).all() && p.cmple(high).all()
+            })
+    }
+}
+
+fn hash([x, y, z]: [i32; 3]) -> u32 {
+    let h = (x as u32).wrapping_mul(73_856_093)
+        ^ (y as u32).wrapping_mul(19_349_663)
+        ^ (z as u32).wrapping_mul(83_492_791);
+    h & (BUCKETS as u32 - 1)
+}

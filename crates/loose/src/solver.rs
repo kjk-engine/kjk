@@ -219,7 +219,7 @@ pub struct Solver {
 }
 
 /// Each node's frame in model space, from each node's frame in its parent's.
-fn walk(parents: &[Option<usize>], locals: &[Frame], frames: &mut Vec<Frame>) {
+pub(crate) fn walk(parents: &[Option<usize>], locals: &[Frame], frames: &mut Vec<Frame>) {
     frames.clear();
     for (node, &local) in locals.iter().enumerate() {
         let frame = match parents[node] {
@@ -397,7 +397,7 @@ impl Solver {
                 .iter()
                 .enumerate()
                 .map(|(index, point)| Resting {
-                    point,
+                    thickness: point.thickness,
                     at: at[index],
                     parent_at: points[index].parent.map(|parent| at[parent]),
                     pinned: points[index].weight == 0.0,
@@ -870,22 +870,7 @@ impl Solver {
     /// The anchor's movement in one substep, as the points feel it. It
     /// moves and turns them no more than the settings allow.
     fn limited(&self, delta: Frame) -> Frame {
-        let travel = delta
-            .translation
-            .clamp_length_max(self.settings.anchor_travel);
-        let (axis, angle) = delta.rotation.to_axis_angle();
-        let angle = if angle > std::f32::consts::PI {
-            angle - std::f32::consts::TAU
-        } else {
-            angle
-        };
-        let turn = angle.clamp(-self.settings.anchor_turn, self.settings.anchor_turn);
-        let rotation = if axis.is_finite() && axis.length_squared() > 0.5 {
-            Quat::from_axis_angle(axis, turn)
-        } else {
-            Quat::IDENTITY
-        };
-        Frame::new(travel, rotation)
+        limited(delta, &self.settings)
     }
 
     /// One pass over the constraints that keep the shape. They are the
@@ -1327,7 +1312,7 @@ const AERO_LIFT: f32 = 0.5;
 /// is exact for a rate held through the substep, so it never passes the
 /// air's speed. The lift pushes across the airflow, in the plane of the flow
 /// and the face's normal, and it is held to half the speed against the air.
-fn aerodynamic(velocity: Vec3, still: Vec3, face: Vec3, aero: f32, h: f32) -> Vec3 {
+pub(crate) fn aerodynamic(velocity: Vec3, still: Vec3, face: Vec3, aero: f32, h: f32) -> Vec3 {
     let against = still - velocity;
     let on_face = face * against.dot(face);
     let along = against - on_face;
@@ -1463,7 +1448,7 @@ fn keep_apart(positions: &mut [Vec3], points: &[Resolved], targets: &[Vec3], apa
 /// how deep a point was pushed (`respond`). Blender's cloth folded on
 /// itself and stuck to the body at a friction of 5, and behaved at 0.5
 /// (`docs/research/2026-11-19-loose-parts-plan.md`, 2026-11-24).
-const FRICTION: f32 = 0.3;
+pub(crate) const FRICTION: f32 = 0.3;
 /// The share of its rest length below which a link pushes its strands
 /// apart. At 0.5 a leg kicked through a skirt pushed one strand 6 mm into
 /// the capsule. At 0.85 a robe held its flare 16% less than with links
@@ -1474,14 +1459,14 @@ const FOLD_LEAST: f32 = 0.85;
 /// one into the other, and a second pass takes it out of both.
 const CONTACT_PASSES: usize = 2;
 /// How much of a substep a frame may run over before it takes one more.
-const SUBSTEP_SLACK: f32 = 1e-3;
+pub(crate) const SUBSTEP_SLACK: f32 = 1e-3;
 /// How many more times a point under a pinned root is pushed out of its
 /// capsules and put back at its bone's length. Each time turns its bone
 /// further out of a capsule near the root, such as the trunk's over a
 /// robe's waist.
 const ROOT_PASSES: usize = 3;
 /// How far a point keeps above the floor at least (metres).
-const FLOOR_MARGIN: f32 = 0.01;
+pub(crate) const FLOOR_MARGIN: f32 = 0.01;
 /// How deep in a trunk capsule, as a share of its radius, a point on the
 /// far side from its target must be to count as having passed through.
 const THROUGH: f32 = 0.5;
@@ -1513,7 +1498,7 @@ fn touch(
 
 /// `at` moved out of `capsule` to `radius` from its axis. It goes straight
 /// out, or toward `target` when it sits on the axis.
-fn pushed_out(at: Vec3, target: Vec3, capsule: &Capsule, radius: f32) -> Vec3 {
+pub(crate) fn pushed_out(at: Vec3, target: Vec3, capsule: &Capsule, radius: f32) -> Vec3 {
     let [a, b] = capsule.ends;
     let closest = closest_on_segment(at, a, b);
     let out = at - closest;
@@ -1547,7 +1532,7 @@ const LEAST_LEVEL: f32 = 0.05;
 /// shins and feet. A thigh or a bar that comes down over a chain near its
 /// root must push it down and away from the axis, not lift it over the
 /// capsule.
-fn out_along(at: Vec3, capsule: &Capsule, radius: f32, way: Vec3) -> Option<Vec3> {
+pub(crate) fn out_along(at: Vec3, capsule: &Capsule, radius: f32, way: Vec3) -> Option<Vec3> {
     let [a, b] = capsule.ends;
     let ab = b - a;
     let t = ((at - a).dot(ab) / ab.length_squared().max(1e-8)).clamp(0.0, 1.0);
@@ -1585,7 +1570,7 @@ fn leaves(from: Vec3, way: Vec3, radius: f32) -> Option<f32> {
 
 /// `at` put back on `target`'s side of a trunk capsule when it is deep in
 /// the capsule on the far side. A fast move took it through the body.
-fn backstop(at: Vec3, target: Vec3, capsule: &Capsule, radius: f32) -> Vec3 {
+pub(crate) fn backstop(at: Vec3, target: Vec3, capsule: &Capsule, radius: f32) -> Vec3 {
     let [a, b] = capsule.ends;
     let closest = closest_on_segment(at, a, b);
     let out = at - closest;
@@ -1620,9 +1605,28 @@ fn hung(bone: Vec3, down: Vec3, share: f32) -> Vec3 {
 }
 
 /// The frame `share` of the way from `a` to `b`.
-fn blend(a: Frame, b: Frame, share: f32) -> Frame {
+pub(crate) fn blend(a: Frame, b: Frame, share: f32) -> Frame {
     Frame::new(
         a.translation.lerp(b.translation, share),
         a.rotation.slerp(b.rotation, share),
     )
+}
+
+/// The anchor's movement in one substep, `delta`, as the points feel it. It
+/// moves and turns them no more than `settings` allow.
+pub(crate) fn limited(delta: Frame, settings: &Settings) -> Frame {
+    let travel = delta.translation.clamp_length_max(settings.anchor_travel);
+    let (axis, angle) = delta.rotation.to_axis_angle();
+    let angle = if angle > std::f32::consts::PI {
+        angle - std::f32::consts::TAU
+    } else {
+        angle
+    };
+    let turn = angle.clamp(-settings.anchor_turn, settings.anchor_turn);
+    let rotation = if axis.is_finite() && axis.length_squared() > 0.5 {
+        Quat::from_axis_angle(axis, turn)
+    } else {
+        Quat::IDENTITY
+    };
+    Frame::new(travel, rotation)
 }

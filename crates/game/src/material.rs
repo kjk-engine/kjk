@@ -52,6 +52,7 @@ const SHADER: Handle<Shader> = uuid_handle!("5d0f3b8e-3f7c-4d8e-9a51-0b7c2e61d4a
 const RAYS_SHADER: Handle<Shader> = uuid_handle!("9e3c6a14-58d2-4b7f-a0e9-2d4f81c5b736");
 const PREPASS_SHADER: Handle<Shader> = uuid_handle!("e2a7c5d1-0b84-4f3e-9c26-7d1f8a3b5e90");
 const DANGLY_SHADER: Handle<Shader> = uuid_handle!("41c8e6b2-9d37-4a05-b8f1-6e2a0c7d93b4");
+const CLOTH_SHADER: Handle<Shader> = uuid_handle!("24c5c236-8992-4e3c-81e6-6c38b1cd624b");
 /// A motion proxy's vertex stage outside the prepass: every vertex off the
 /// screen, so it draws nothing there (`motion_proxy`).
 const NOWHERE_SHADER: Handle<Shader> = uuid_handle!("d93a0f57-2b6e-4c18-a7d4-85e1b3c6f209");
@@ -569,6 +570,7 @@ impl Plugin for OdysseyMaterialPlugin {
             "dangly.wgsl",
             crate::shader_checks::wgsl
         );
+        load_internal_asset!(app, CLOTH_SHADER, "cloth.wgsl", crate::shader_checks::wgsl);
         load_internal_asset!(
             app,
             NOWHERE_SHADER,
@@ -2084,6 +2086,8 @@ fn swayed(
 ) -> Result<(), SpecializedMeshPipelineError> {
     if crate::dangly::slot_attribute(descriptor, layout)? {
         descriptor.vertex.shader = DANGLY_SHADER;
+    } else if crate::dangly::cloth_attribute(descriptor, layout)? {
+        descriptor.vertex.shader = CLOTH_SHADER;
     }
     Ok(())
 }

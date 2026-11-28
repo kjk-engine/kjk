@@ -13,7 +13,7 @@
 use glam::Vec3;
 use ragdoll::{Group, Solid, Template, closest_on_segment};
 
-use crate::{Frame, Point};
+use crate::Frame;
 
 /// A capsule: the segment between its two ends, and its radius.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -192,6 +192,18 @@ impl Body {
         part.radius = radius;
     }
 
+    /// The part that owns node `node`: the part of the nearest node at or
+    /// above it.
+    pub(crate) fn part_of(&self, parents: &[Option<usize>], node: usize) -> Option<usize> {
+        let mut at = node;
+        loop {
+            if let Some(part) = self.parts.iter().position(|part| part.node == at) {
+                return Some(part);
+            }
+            at = (*parents.get(at)?)?;
+        }
+    }
+
     /// The capsules where the skeleton's `frames` put their nodes.
     pub(crate) fn pose(&self, frames: impl Fn(usize) -> Frame, posed: &mut Vec<Capsule>) {
         posed.clear();
@@ -206,9 +218,9 @@ impl Body {
 }
 
 /// A point as the collision sees it: its rest place, its parent's rest
-/// place, whether it is pinned, and the point itself.
-pub(crate) struct Resting<'a> {
-    pub(crate) point: &'a Point,
+/// place, whether it is pinned, and the garment's thickness around it.
+pub(crate) struct Resting {
+    pub(crate) thickness: f32,
     pub(crate) at: Vec3,
     pub(crate) parent_at: Option<Vec3>,
     pub(crate) pinned: bool,
@@ -221,7 +233,7 @@ pub(crate) fn contacts(points: &[Resting], body: &Body, rest: &[Capsule]) -> Col
     let mut collision = Collision::default();
     for resting in points {
         let candidates: Vec<usize> = (0..body.parts.len()).collect();
-        let thick = resting.point.thickness;
+        let thick = resting.thickness;
         let from_axis = |capsule: usize, at: Vec3| {
             let [a, b] = rest[capsule].ends;
             at.distance(closest_on_segment(at, a, b))

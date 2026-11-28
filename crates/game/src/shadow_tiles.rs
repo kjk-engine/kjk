@@ -1432,6 +1432,10 @@ fn pipeline(
         attributes.push(crate::dangly::SLOT.at_shader_location(7));
         shader_defs.push("DANGLY".into());
     }
+    if kind == Kind::Skinned && layout.0.contains(crate::dangly::SLOT) {
+        attributes.push(crate::dangly::SLOT.at_shader_location(7));
+        shader_defs.push("CLOTH".into());
+    }
     if kind == Kind::Baked {
         attributes.push(PLACE_1.at_shader_location(4));
         attributes.push(PLACE_2.at_shader_location(5));

@@ -46,6 +46,7 @@ pub const SHADERS: &[(&str, &str)] = &[
         "ambient_occlusion.wgsl",
         include_str!("ambient_occlusion.wgsl"),
     ),
+    ("cloth.wgsl", include_str!("cloth.wgsl")),
     ("dangly.wgsl", include_str!("dangly.wgsl")),
     ("effects_quality.wgsl", include_str!("effects_quality.wgsl")),
     ("glow_shell.wgsl", include_str!("glow_shell.wgsl")),
@@ -97,6 +98,7 @@ const CLAMPED: &[(&str, &[&str])] = &[
     ("shadow_tiles.wgsl", &["joints[", "draws[", "sway["]),
     ("particles.wgsl", &["particles["]),
     ("dangly.wgsl", &["sway["]),
+    ("cloth.wgsl", &["sway["]),
     ("shell.wgsl", &["sway["]),
     ("glow_shell.wgsl", &["sway["]),
 ];
