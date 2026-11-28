@@ -96,6 +96,11 @@ pub struct Fabric {
     /// The friction of the cloth against itself, as `FRICTION` against the
     /// body.
     pub self_friction: f32,
+    /// The compliance of the pull toward its skinned place of a particle
+    /// that is part of a crossing of the cloth through itself (metres per
+    /// newton). Such a particle also passes through the cloth's other
+    /// tangled particles, so that the crossing can come undone.
+    pub untangle: f32,
 }
 
 impl Default for Fabric {
@@ -112,6 +117,7 @@ impl Default for Fabric {
             thickness: 0.02,
             fold: 0.012,
             self_friction: 0.3,
+            untangle: 3e-5,
         }
     }
 }
@@ -140,6 +146,7 @@ impl Fabric {
                     "thickness" => &mut fabric.thickness,
                     "fold" => &mut fabric.fold,
                     "self_friction" => &mut fabric.self_friction,
+                    "untangle" => &mut fabric.untangle,
                     _ => return None,
                 };
                 Some((field, value))
@@ -687,6 +694,10 @@ pub struct Cloth {
     /// Each particle's normal, from the sheet at the start of the substep.
     normals: Vec<Vec3>,
     grid: Grid,
+    /// Whether each particle is part of a crossing of the sheet through
+    /// itself, found at the start of the frame (`find_tangles`).
+    tangled: Vec<bool>,
+    boxes: Vec<(Vec3, Vec3)>,
     frames: Vec<Frame>,
     bone_matrices: Vec<Mat4>,
     before: Option<Before>,
@@ -716,6 +727,8 @@ impl Cloth {
             touched: vec![None; count],
             normals: vec![Vec3::ZERO; count],
             grid: Grid::default(),
+            tangled: vec![false; count],
+            boxes: Vec::new(),
             frames: Vec::new(),
             bone_matrices: Vec::with_capacity(pattern.bones.len()),
             before: None,
@@ -821,6 +834,7 @@ impl Cloth {
             let up = anchor.rotation.inverse() * Vec3::Z;
             (up, height - anchor.translation.z)
         });
+        self.find_tangles();
         for k in 0..substeps {
             let share = |k: u32| k as f32 / substeps as f32;
             self.substep(
@@ -948,6 +962,13 @@ impl Cloth {
         for &bend in &self.pattern.bends {
             keep_distance(&mut self.positions, weights, bend, self.fabric.bend * scale);
         }
+        let untangle = self.fabric.untangle * scale;
+        for (index, &w) in weights.iter().enumerate() {
+            if w > 0.0 && self.tangled[index] {
+                let off = self.positions[index] - self.targets_now[index];
+                self.positions[index] -= off * (w / (w + untangle));
+            }
+        }
         let damped = 1.0 - (-self.fabric.edge_damping * h).exp();
         if damped > 0.0 {
             for edge in &self.pattern.edges {
@@ -1021,6 +1042,7 @@ impl Cloth {
             positions,
             previous,
             grid,
+            tangled,
             ..
         } = self;
         let (triangles, weights) = (&pattern.triangles, &pattern.weights);
@@ -1032,7 +1054,9 @@ impl Cloth {
             }
             for t in grid.near(positions[index]) {
                 let corners = triangles[t];
-                if corners.contains(&(index as u32)) {
+                if corners.contains(&(index as u32))
+                    || (tangled[index] && corners.iter().any(|&k| tangled[k as usize]))
+                {
                     continue;
                 }
                 let [a, b, c] = corners.map(|k| k as usize);
@@ -1256,38 +1280,30 @@ impl Cloth {
     /// How many of the sheet's edges pass through one of its triangles that
     /// shares no corner with them. It is a measuring aid.
     pub fn crossings(&self) -> usize {
-        let (positions, triangles) = (&self.positions, &self.pattern.triangles);
-        let boxes: Vec<(Vec3, Vec3)> = (triangles.iter())
-            .map(|corners| {
-                let [a, b, c] = corners.map(|k| positions[k as usize]);
-                (a.min(b).min(c), a.max(b).max(c))
-            })
-            .collect();
         let mut count = 0;
-        for edge in &self.pattern.edges {
-            let (p, q) = (positions[edge.a as usize], positions[edge.b as usize]);
-            let (low, high) = (p.min(q), p.max(q));
-            for (corners, &(box_low, box_high)) in triangles.iter().zip(&boxes) {
-                if corners.contains(&edge.a)
-                    || corners.contains(&edge.b)
-                    || high.cmplt(box_low).any()
-                    || low.cmpgt(box_high).any()
-                {
-                    continue;
-                }
-                let [a, b, c] = corners.map(|k| positions[k as usize]);
-                let normal = (b - a).cross(c - a);
-                let (dp, dq) = ((p - a).dot(normal), (q - a).dot(normal));
-                if dp * dq > 0.0 || dp == dq {
-                    continue;
-                }
-                let hit = p + (q - p) * (dp / (dp - dq));
-                if inside(hit, a, b, c).is_some() {
-                    count += 1;
-                }
-            }
-        }
+        let mut boxes = Vec::new();
+        each_crossing(&self.positions, &self.pattern, &mut boxes, |_, _| {
+            count += 1
+        });
         count
+    }
+
+    /// Marks each particle of an edge that passes through a triangle of the
+    /// sheet, and each corner of that triangle, as tangled.
+    fn find_tangles(&mut self) {
+        let Cloth {
+            pattern,
+            positions,
+            boxes,
+            tangled,
+            ..
+        } = self;
+        tangled.fill(false);
+        each_crossing(positions, pattern, boxes, |edge, corners| {
+            for k in corners.into_iter().chain([edge.a, edge.b]) {
+                tangled[k as usize] = true;
+            }
+        });
     }
 
     /// Each capsule of the body in the world after the last step: its ends,
@@ -1323,6 +1339,46 @@ fn skinned(matrices: &[Mat4], skin: &[(u32, f32); 4], place: impl Fn(&Mat4) -> V
             sum + place(&matrices[bone as usize]) * weight
         }
     })
+}
+
+/// Calls `found` with each edge of `pattern` that passes through one of its
+/// triangles that shares no corner with it, where `positions` places them,
+/// and that triangle's corners. `boxes` is scratch.
+fn each_crossing(
+    positions: &[Vec3],
+    pattern: &Pattern,
+    boxes: &mut Vec<(Vec3, Vec3)>,
+    mut found: impl FnMut(&Pair, [u32; 3]),
+) {
+    let triangles = &pattern.triangles;
+    boxes.clear();
+    boxes.extend(triangles.iter().map(|corners| {
+        let [a, b, c] = corners.map(|k| positions[k as usize]);
+        (a.min(b).min(c), a.max(b).max(c))
+    }));
+    for edge in &pattern.edges {
+        let (p, q) = (positions[edge.a as usize], positions[edge.b as usize]);
+        let (low, high) = (p.min(q), p.max(q));
+        for (&corners, &(box_low, box_high)) in triangles.iter().zip(boxes.iter()) {
+            if corners.contains(&edge.a)
+                || corners.contains(&edge.b)
+                || high.cmplt(box_low).any()
+                || low.cmpgt(box_high).any()
+            {
+                continue;
+            }
+            let [a, b, c] = corners.map(|k| positions[k as usize]);
+            let normal = (b - a).cross(c - a);
+            let (dp, dq) = ((p - a).dot(normal), (q - a).dot(normal));
+            if dp * dq > 0.0 || dp == dq {
+                continue;
+            }
+            let hit = p + (q - p) * (dp / (dp - dq));
+            if inside(hit, a, b, c).is_some() {
+                found(edge, corners);
+            }
+        }
+    }
 }
 
 /// The XPBD distance constraint between two particles, with the compliance
