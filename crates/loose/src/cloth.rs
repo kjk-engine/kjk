@@ -226,15 +226,14 @@ pub struct Pattern {
     body: Body,
     collision: Collision,
     /// For each particle, beside its contacts in `collision`: the side of
-    /// a thigh's axis it rests on, square to the axis, or `None` for the
-    /// other capsules. A robe is a tube around the legs, so a thigh never
-    /// rightly reaches the other side of its cloth. A push out of a thigh
-    /// that would leave a particle on the far half from this side, turned
-    /// as the thigh turned, puts it on this side instead. A thigh raised
-    /// fast in a flip sweeps deep into the robe's front in one substep, and
-    /// the way straight out from its axis then often leads to the far side.
+    /// a thigh's axis it rests on, square to the axis, in the anchor's
+    /// space. `None` for the other capsules, and for a particle that rests
+    /// past an end of the thigh's axis, where the side says little. A robe
+    /// is a tube around the legs, so a thigh never rightly reaches the
+    /// other side of its cloth.
     sides: Vec<Vec<Option<Vec3>>>,
-    /// Each capsule's axis at rest, from its first end to its second.
+    /// Each capsule's axis at rest in the anchor's space, from its first
+    /// end to its second.
     axes: Vec<Vec3>,
     /// Each skin bone of every sheet: its node and its inverse bind.
     bones: Vec<(usize, Mat4)>,
@@ -433,8 +432,9 @@ impl Pattern {
             })
             .collect();
         let collision = contacts(&resting, body, &posed);
+        let to_anchor = rest[skeleton.anchor].rotation.inverse();
         let axes: Vec<Vec3> = (posed.iter())
-            .map(|capsule| (capsule.ends[1] - capsule.ends[0]).normalize_or_zero())
+            .map(|capsule| to_anchor * (capsule.ends[1] - capsule.ends[0]).normalize_or_zero())
             .collect();
         let sides = (collision.contacts.iter().zip(&rest_at))
             .map(|(contacts, &at)| {
@@ -445,8 +445,13 @@ impl Pattern {
                         if !thigh {
                             return None;
                         }
-                        let [a, b] = posed[contact.capsule].ends;
-                        let off = at - closest_on_segment(at, a, b);
+                        let capsule = &posed[contact.capsule];
+                        let share = axis_share(at, capsule);
+                        if share <= 0.0 || share >= 1.0 {
+                            return None;
+                        }
+                        let off = to_anchor
+                            * (at - closest_on_segment(at, capsule.ends[0], capsule.ends[1]));
                         let axis = axes[contact.capsule];
                         (off - axis * off.dot(axis)).try_normalize()
                     })
@@ -739,6 +744,10 @@ pub struct Cloth {
     h_was: f32,
     floor_was: Option<(Vec3, f32)>,
     uncollided: Vec<Vec3>,
+    /// How each capsule has turned from its rest pose in the anchor's
+    /// space during this substep, for the thighs' sides. `None` for a
+    /// thigh turned nearly end over end, where the turn has no steady way.
+    turns: Vec<Option<Quat>>,
     touched: Vec<Option<Touched>>,
     /// Each particle's normal, from the sheet at the start of the substep.
     normals: Vec<Vec3>,
@@ -772,6 +781,7 @@ impl Cloth {
             h_was: 1.0 / settings.rate,
             floor_was: None,
             uncollided: vec![Vec3::ZERO; count],
+            turns: Vec::with_capacity(pattern.axes.len()),
             touched: vec![None; count],
             normals: vec![Vec3::ZERO; count],
             grid: Grid::default(),
@@ -964,6 +974,14 @@ impl Cloth {
                     radius: a.radius + (b.radius - a.radius) * to,
                 }));
         }
+        self.turns.clear();
+        self.turns
+            .extend(
+                (self.capsules_now.iter().zip(&self.pattern.axes)).map(|(capsule, &rest)| {
+                    let axis = (capsule.ends[1] - capsule.ends[0]).try_normalize()?;
+                    (axis.dot(rest) > MOST_TURNED).then(|| Quat::from_rotation_arc(rest, axis))
+                }),
+            );
         normals_of(&self.pattern.triangles, &self.positions, &mut self.normals);
         let gravity = anchor_to.rotation.inverse() * self.settings.gravity;
         let keep = (-self.fabric.damping * h).exp();
@@ -1027,8 +1045,8 @@ impl Cloth {
                 let goal = clear_of(
                     self.targets_now[index],
                     at,
-                    &contacts[index],
-                    &self.capsules_now,
+                    (&contacts[index], &self.pattern.sides[index]),
+                    (&self.capsules_now, &self.turns),
                 );
                 self.positions[index] -= (at - goal) * (w / (w + untangle));
             }
@@ -1215,16 +1233,10 @@ impl Cloth {
                         .unwrap_or(at);
                     at = pushed_out(along, target, capsule, contact.radius);
                     if at != was
-                        && let Some(side) = side
-                        && let Some(axis) = (capsule.ends[1] - capsule.ends[0]).try_normalize()
+                        && let Some(side) = turned(*side, self.turns.get(contact.capsule))
+                        && on_far_half(at, side, capsule)
                     {
-                        let side =
-                            Quat::from_rotation_arc(self.pattern.axes[contact.capsule], axis)
-                                * *side;
-                        let off = at - closest_on_segment(at, capsule.ends[0], capsule.ends[1]);
-                        if off.dot(side) < 0.0 {
-                            at = out_toward(at, side, capsule, contact.radius);
-                        }
+                        at = out_toward(at, side, capsule, contact.radius);
                     }
                     if at != was {
                         self.touched[index] = Touched::capsule(contact.capsule, capsule, at);
@@ -1516,16 +1528,17 @@ fn out_toward(at: Vec3, way: Vec3, capsule: &Capsule, radius: f32) -> Vec3 {
     on_axis + way * radius
 }
 
-/// `target` moved out of each of the capsules `contacts` that it lies in,
-/// toward `side`. A raised thigh holds the skinned places of the robe's
-/// front, a few centimetres from its axis. A particle pulled to such a
-/// place and then pushed out of the thigh leaves it on whatever side the
-/// pull left it, often the far one, and the thigh then stays through the
-/// sheet. Moved out toward the particle, the place stays on the
-/// particle's side of the thigh.
-fn clear_of(target: Vec3, side: Vec3, contacts: &[Contact], posed: &[Capsule]) -> Vec3 {
+/// `target` moved out of each of the capsules `contacts` that it lies in:
+/// out of a thigh on the particle's side at rest (`sides`, turned by
+/// `turns`), and out of the others toward `toward`.
+fn clear_of(
+    target: Vec3,
+    toward: Vec3,
+    (contacts, sides): (&[Contact], &[Option<Vec3>]),
+    (posed, turns): (&[Capsule], &[Option<Quat>]),
+) -> Vec3 {
     let mut at = target;
-    for contact in contacts {
+    for (contact, side) in contacts.iter().zip(sides) {
         let Some(capsule) = posed.get(contact.capsule) else {
             continue;
         };
@@ -1534,15 +1547,34 @@ fn clear_of(target: Vec3, side: Vec3, contacts: &[Contact], posed: &[Capsule]) -
         if at.distance(on_axis) >= contact.radius {
             continue;
         }
-        let way = (side - closest_on_segment(side, a, b))
-            .try_normalize()
+        let way = turned(*side, turns.get(contact.capsule))
+            .or_else(|| (toward - closest_on_segment(toward, a, b)).try_normalize())
             .or_else(|| (at - on_axis).try_normalize());
         if let Some(way) = way {
-            at = on_axis + way * contact.radius;
+            at = out_toward(at, way, capsule, contact.radius);
         }
     }
     at
 }
+
+/// A thigh's side at rest, `side`, turned as the thigh has turned.
+fn turned(side: Option<Vec3>, turn: Option<&Option<Quat>>) -> Option<Vec3> {
+    Some(turn.copied().flatten()? * side?)
+}
+
+/// Whether `at` lies across the axis of `capsule` from `side`, between the
+/// axis's ends.
+fn on_far_half(at: Vec3, side: Vec3, capsule: &Capsule) -> bool {
+    let share = axis_share(at, capsule);
+    share > 0.0
+        && share < 1.0
+        && (at - closest_on_segment(at, capsule.ends[0], capsule.ends[1])).dot(side) < 0.0
+}
+
+/// The least cosine between a thigh's axis and its axis at rest for which
+/// its side is kept. Turned further, nearly end over end, the shortest turn
+/// between the two has no steady way.
+const MOST_TURNED: f32 = -0.9;
 
 /// How near two capsules' axes must come for `between` to treat them as
 /// meeting at a point (metres).
