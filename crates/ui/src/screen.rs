@@ -1623,9 +1623,11 @@ impl Entry {
             self.lists.clear();
         }
         self.follow_selection(&gui, vm);
+        self.normalize_list_cursors(&gui, vm);
         if let Some((tag, row)) = self.screen.cursor_to(vm)
             && let Some((count, shown)) = self.rows(&gui, vm, tag)
             && row < count
+            && !self.is_section(&gui, vm, tag, row)
         {
             self.focus = Some(tag.to_string());
             let cursor = self.lists.entry(tag.to_string()).or_default();
@@ -1869,10 +1871,15 @@ impl Entry {
                     self.screen.slide(&tag, value.clamp(0.0, 1.0), out);
                 }
                 None => {
-                    self.point_row(gui, textures, vm, &tag, at);
-                    self.sound_click(gui, out);
-                    self.activate(gui, vm, out);
-                    self.double_click(gui, vm, &tag, out);
+                    let on_section = self
+                        .row_at(gui, textures, vm, &tag, at)
+                        .is_some_and(|row| self.is_section(gui, vm, &tag, row));
+                    if !on_section {
+                        self.point_row(gui, textures, vm, &tag, at);
+                        self.sound_click(gui, out);
+                        self.activate(gui, vm, out);
+                        self.double_click(gui, vm, &tag, out);
+                    }
                 }
             }
         }
@@ -1922,7 +1929,7 @@ impl Entry {
         let Some((count, shown)) = self.rows(gui, vm, tag) else {
             return;
         };
-        if row >= count {
+        if row >= count || self.is_section(gui, vm, tag, row) {
             return;
         }
         self.focus = Some(tag.to_string());
@@ -2012,6 +2019,39 @@ impl Entry {
         Some((control.clone(), self.state(control, vm).list))
     }
 
+    /// A list box's `ListView` as the screen shows it.
+    fn list_view(&self, gui: &Gui, vm: &ViewModel, tag: &str) -> Option<ListView> {
+        self.view(gui, vm, tag).and_then(|(_, view)| view)
+    }
+
+    /// Whether row `row` of list `tag` is a non-interactive section header.
+    fn is_section(&self, gui: &Gui, vm: &ViewModel, tag: &str, row: usize) -> bool {
+        self.list_view(gui, vm, tag)
+            .and_then(|view| view.rows.get(row).map(|row| row.section))
+            .unwrap_or(false)
+    }
+
+    /// Ensures no list cursor rests on a non-interactive section header row.
+    fn normalize_list_cursors(&mut self, gui: &Gui, vm: &ViewModel) {
+        for control in gui.walk().filter(|control| control.kind == Kind::ListBox) {
+            let Some(view) = self.state(control, vm).list else {
+                continue;
+            };
+            if view.fit && !view.pick {
+                continue;
+            }
+            let current = self.lists.get(&control.tag).map_or(0, |cursor| cursor.row);
+            if view.rows.get(current).is_none_or(|row| row.section)
+                && let Some(first_row) = view.rows.iter().position(|row| !row.section)
+            {
+                let shown = rows_that_fit(control, Some(&view)).max(1);
+                let cursor = self.lists.entry(control.tag.clone()).or_default();
+                cursor.row = first_row;
+                Entry::keep_in_view(cursor, shown);
+            }
+        }
+    }
+
     /// A list without the focus has its cursor on the row its screen has
     /// selected, so the focus comes back to that row, as KOTOR 2's list
     /// keeps its selection while another control has the focus. A focused
@@ -2025,7 +2065,10 @@ impl Entry {
             let Some(view) = self.state(control, vm).list else {
                 continue;
             };
-            let Some(row) = view.selected.filter(|row| *row < view.rows.len()) else {
+            let Some(row) = view
+                .selected
+                .filter(|row| *row < view.rows.len() && !view.rows[*row].section)
+            else {
                 continue;
             };
             let shown = rows_that_fit(control, Some(&view)).max(1);
@@ -2073,6 +2116,12 @@ impl Entry {
         let Some((count, shown)) = self.rows(gui, vm, &tag) else {
             return false;
         };
+        let view = self.list_view(gui, vm, &tag);
+        let is_section = |row: usize| {
+            view.as_ref()
+                .and_then(|view| view.rows.get(row))
+                .is_some_and(|row| row.section)
+        };
         let fitted = self.fitted(gui, textures, vm, &tag);
         // A cursor the list has shrunk under (its rows changed since it
         // moved) steps from the list's last row.
@@ -2082,9 +2131,17 @@ impl Entry {
         let cells = self.cells(gui, vm, &tag, at.row);
         let next_cells = |row: usize| self.cells(gui, vm, &tag, row);
         let (next, cell) = match key {
-            Key::Up if at.row > 0 => (at.row - 1, at.cell.min(next_cells(at.row - 1).max(1) - 1)),
-            Key::Down if at.row + 1 < count => {
-                (at.row + 1, at.cell.min(next_cells(at.row + 1).max(1) - 1))
+            Key::Up => {
+                let Some(prev) = (0..at.row).rev().find(|&row| !is_section(row)) else {
+                    return false;
+                };
+                (prev, at.cell.min(next_cells(prev).max(1) - 1))
+            }
+            Key::Down => {
+                let Some(next) = (at.row + 1..count).find(|&row| !is_section(row)) else {
+                    return false;
+                };
+                (next, at.cell.min(next_cells(next).max(1) - 1))
             }
             Key::Left if at.cell > 0 => (at.row, at.cell - 1),
             Key::Right if at.cell + 1 < cells => (at.row, at.cell + 1),
@@ -2104,7 +2161,17 @@ impl Entry {
                     cursor.first += 1;
                 }
             }
-            None => Entry::keep_in_view(cursor, shown),
+            None => {
+                Entry::keep_in_view(cursor, shown);
+                if cursor.first > 0
+                    && cursor.row < shown
+                    && view
+                        .as_ref()
+                        .is_some_and(|view| (0..cursor.row).all(|i| view.rows[i].section))
+                {
+                    cursor.first = 0;
+                }
+            }
         }
         true
     }
@@ -2518,6 +2585,43 @@ impl Entry {
         self.place(&tag, &reach, to as usize);
     }
 
+    fn row_at(
+        &self,
+        gui: &Gui,
+        textures: &mut dyn Textures,
+        vm: &ViewModel,
+        tag: &str,
+        at: [f32; 2],
+    ) -> Option<usize> {
+        let list = gui
+            .find(tag)
+            .filter(|control| control.kind == Kind::ListBox)?;
+        let (proto, (count, _)) = (list.proto.as_deref()?, self.rows(gui, vm, tag)?);
+        let view = self.list_view(gui, vm, tag);
+        let height = proto_height(proto, view.as_ref());
+        let below = at[1] - proto.extent.top as f32;
+        if below < 0.0 {
+            return None;
+        }
+        let fitted = self.fitted(gui, textures, vm, tag);
+        let first = self.lists.get(tag).map_or(0, |cursor| cursor.first);
+        let row = match fitted {
+            Some((heights, _)) => {
+                let mut top = 0.0;
+                let offset = heights.iter().skip(first).position(|height| {
+                    top += *height as f32;
+                    below < top
+                })?;
+                first + offset
+            }
+            None => {
+                let step = (height + list.padding).max(1) as f32;
+                first + (below / step).floor() as usize
+            }
+        };
+        (row < count).then_some(row)
+    }
+
     fn point_row(
         &mut self,
         gui: &Gui,
@@ -2526,53 +2630,31 @@ impl Entry {
         tag: &str,
         at: [f32; 2],
     ) {
-        let Some(list) = gui
+        let Some(row) = self.row_at(gui, textures, vm, tag, at) else {
+            return;
+        };
+        let Some(proto) = gui
             .find(tag)
             .filter(|control| control.kind == Kind::ListBox)
+            .and_then(|list| list.proto.as_deref())
         else {
             return;
         };
-        let (Some(proto), Some((count, _))) = (list.proto.as_deref(), self.rows(gui, vm, tag))
-        else {
-            return;
-        };
-        let view = self.view(gui, vm, tag).and_then(|(_, view)| view);
-        let height = proto_height(proto, view.as_ref());
-        let below = at[1] - proto.extent.top as f32;
-        if below < 0.0 {
+        let view = self.list_view(gui, vm, tag);
+        let shown = view.as_ref().and_then(|view| view.rows.get(row));
+        if shown.is_some_and(|row| row.section) {
             return;
         }
-        let fitted = self.fitted(gui, textures, vm, tag);
         let cursor = self.lists.entry(tag.to_string()).or_default();
-        let row = match fitted {
-            Some((heights, _)) => {
-                let mut top = 0.0;
-                let pointed = heights.iter().skip(cursor.first).position(|height| {
-                    top += *height as f32;
-                    below < top
-                });
-                let Some(offset) = pointed else {
-                    return;
-                };
-                cursor.first + offset
-            }
-            None => {
-                let step = (height + list.padding).max(1) as f32;
-                cursor.first + (below / step).floor() as usize
-            }
+        cursor.row = row;
+        let cells = shown.map_or(0, |row| row.cells.len());
+        cursor.cell = if cells > 0 {
+            flow_cell_at(proto, at[0], cells)
+        } else if shown.is_some_and(|row| row.arrows) {
+            arrow_at(proto, at[0])
+        } else {
+            0
         };
-        if row < count {
-            cursor.row = row;
-            let shown = view.as_ref().and_then(|view| view.rows.get(row));
-            let cells = shown.map_or(0, |row| row.cells.len());
-            cursor.cell = if cells > 0 {
-                flow_cell_at(proto, at[0], cells)
-            } else if shown.is_some_and(|row| row.arrows) {
-                arrow_at(proto, at[0])
-            } else {
-                0
-            };
-        }
     }
 
     fn move_focus(&mut self, gui: &Gui, targets: &[&Control], key: Key) {
@@ -2621,7 +2703,7 @@ impl Entry {
         match self.rows(gui, vm, &tag) {
             Some((count, _)) => {
                 let row = self.lists.get(&tag).map_or(0, |cursor| cursor.row);
-                if row < count {
+                if row < count && !self.is_section(gui, vm, &tag, row) {
                     // The screen knows the cell before it hears the row.
                     let cell = self.lists.get(&tag).map_or(0, |cursor| cursor.cell);
                     self.screen.pointed(&tag, row, vm);
@@ -2681,7 +2763,12 @@ impl Entry {
                     .unwrap_or(Cursor::default());
                 list.first = cursor.first.min(list.rows.len().saturating_sub(1));
                 list.follow &= !cursor.pinned;
-                list.focused = focused.then_some(cursor.row);
+                let row = if list.rows.get(cursor.row).is_some_and(|row| row.section) {
+                    list.rows.iter().position(|row| !row.section)
+                } else {
+                    (!list.rows.is_empty()).then_some(cursor.row)
+                };
+                list.focused = focused.then_some(row).flatten();
                 if list.roll.is_some() {
                     list.offset = cursor.risen as i32 - control.extent.height;
                 } else if list.fit && !list.pick && !list.follow {

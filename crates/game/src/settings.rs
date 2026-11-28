@@ -1293,6 +1293,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             STANCE_SETS,
             DAMAGE_PARTY,
             DAMAGE_ENEMIES,
+            ui::screens::options::JOIN_TALKS,
         ],
         "options_mouse" => &["mouse.sensitivity"],
         "options_controller" => &[
@@ -1302,14 +1303,38 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             "pad.rumble",
         ],
         "options_sound" => &["sound.music", "sound.voice", "sound.effects", "sound.movie"],
-        "options_graphics" => &["display.gamma", "display.shadows", "display.grass"],
-        "options_graphics_advanced" => &[
+        "options_graphics" => &[
             "display.vsync",
-            "display.msaa",
+            ui::screens::options::FRAME_LIMIT,
+            "display.gamma",
+            "display.preset",
             "display.lighting",
-            EFFECTS,
+            "display.tonemap",
+            "display.bloom",
+            "display.exposure_bias",
+            "display.msaa",
+            ui::screens::options::SHARPENING,
+            "display.dlss_exposure",
+            "display.pbr",
+            "display.pbr_specular",
+            "display.shadows",
+            "display.contact_shadows",
             AMBIENT_OCCLUSION,
+            "display.ao_strength",
+            "display.rt_direct",
+            "display.rt_gi",
+            "display.rt_gi_strength",
+            "display.rt_reflections",
+            "display.water",
+            "display.ssr",
+            "display.ssr_strength",
+            "display.volumetrics",
+            "display.volumetrics_strength",
+            "display.soft_particles",
+            EFFECTS,
+            "display.grass",
             ANISOTROPY,
+            "display.overlay_key",
         ],
         "options_interface" => &[
             ui::draw::MenuWidth::SETTING,
@@ -1318,9 +1343,6 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             ui::draw::TextScale::SETTING,
             ui::draw::CORNER_NOTICES,
             ui::draw::TARGET_TOP,
-            ui::screens::options::FRAME_LIMIT,
-            ui::screens::options::SHARPENING,
-            ui::screens::options::JOIN_TALKS,
         ],
         // The window's mode and size alone: a start that did not get going
         // with them (`display::recover`), `kjk --reset-display`.
@@ -1375,6 +1397,28 @@ pub(crate) fn file() -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| folder().map(|folder| folder.join("settings.json")))
 }
+
+/// Graphics keys managed by `display.preset`; changing any of them manually
+/// flips `display.preset` to `"custom"`.
+const BUNDLED_GRAPHICS_KEYS: [&str; 17] = [
+    "display.lighting",
+    "display.tonemap",
+    "display.bloom",
+    "display.pbr",
+    "display.shadows",
+    "display.contact_shadows",
+    AMBIENT_OCCLUSION,
+    "display.rt_direct",
+    "display.rt_gi",
+    "display.rt_reflections",
+    "display.water",
+    "display.ssr",
+    "display.volumetrics",
+    "display.soft_particles",
+    EFFECTS,
+    "display.grass",
+    ANISOTROPY,
+];
 
 impl Settings {
     fn default_values() -> BTreeMap<String, String> {
@@ -1488,10 +1532,130 @@ impl Settings {
         }
     }
 
+    /// Applies a curated graphics preset (`classic`, `low`, `medium`, `high`,
+    /// `ultra`); `"custom"` changes nothing else.
+    fn apply_graphics_preset(&mut self, preset: &str) {
+        let enhanced_lighting = if self.value("display.lighting")
+            == Some(crate::lighting_bakes::SETTING_VALUE)
+            || crate::lighting_bakes::chosen()
+        {
+            crate::lighting_bakes::SETTING_VALUE
+        } else {
+            "enhanced"
+        };
+        let bundle: [(&str, &str); 17] = match preset {
+            "classic" => [
+                ("display.lighting", "classic"),
+                ("display.tonemap", "agx"),
+                ("display.bloom", "1.00"),
+                ("display.pbr", "true"),
+                ("display.shadows", "high"),
+                ("display.contact_shadows", "true"),
+                (AMBIENT_OCCLUSION, "off"),
+                ("display.rt_direct", "off"),
+                ("display.rt_gi", "false"),
+                ("display.rt_reflections", "false"),
+                ("display.water", "classic"),
+                ("display.ssr", "off"),
+                ("display.volumetrics", "off"),
+                ("display.soft_particles", "true"),
+                (EFFECTS, "high"),
+                ("display.grass", "true"),
+                (ANISOTROPY, "16"),
+            ],
+            "low" => [
+                ("display.lighting", enhanced_lighting),
+                ("display.tonemap", "agx"),
+                ("display.bloom", "1.00"),
+                ("display.pbr", "false"),
+                ("display.shadows", "low"),
+                ("display.contact_shadows", "false"),
+                (AMBIENT_OCCLUSION, "off"),
+                ("display.rt_direct", "off"),
+                ("display.rt_gi", "false"),
+                ("display.rt_reflections", "false"),
+                ("display.water", "classic"),
+                ("display.ssr", "off"),
+                ("display.volumetrics", "off"),
+                ("display.soft_particles", "false"),
+                (EFFECTS, "low"),
+                ("display.grass", "true"),
+                (ANISOTROPY, "4"),
+            ],
+            "medium" => [
+                ("display.lighting", enhanced_lighting),
+                ("display.tonemap", "agx"),
+                ("display.bloom", "1.00"),
+                ("display.pbr", "true"),
+                ("display.shadows", "high"),
+                ("display.contact_shadows", "true"),
+                (AMBIENT_OCCLUSION, "medium"),
+                ("display.rt_direct", "off"),
+                ("display.rt_gi", "false"),
+                ("display.rt_reflections", "false"),
+                ("display.water", "enhanced"),
+                ("display.ssr", "half"),
+                ("display.volumetrics", "low"),
+                ("display.soft_particles", "true"),
+                (EFFECTS, "high"),
+                ("display.grass", "true"),
+                (ANISOTROPY, "8"),
+            ],
+            "high" => [
+                ("display.lighting", enhanced_lighting),
+                ("display.tonemap", "agx"),
+                ("display.bloom", "1.00"),
+                ("display.pbr", "true"),
+                ("display.shadows", "high"),
+                ("display.contact_shadows", "true"),
+                (AMBIENT_OCCLUSION, "high"),
+                ("display.rt_direct", "off"),
+                ("display.rt_gi", "false"),
+                ("display.rt_reflections", "false"),
+                ("display.water", "enhanced"),
+                ("display.ssr", "full"),
+                ("display.volumetrics", "high"),
+                ("display.soft_particles", "true"),
+                (EFFECTS, "high"),
+                ("display.grass", "true"),
+                (ANISOTROPY, "16"),
+            ],
+            "ultra" => [
+                ("display.lighting", enhanced_lighting),
+                ("display.tonemap", "agx"),
+                ("display.bloom", "1.00"),
+                ("display.pbr", "true"),
+                ("display.shadows", "ultra"),
+                ("display.contact_shadows", "true"),
+                (AMBIENT_OCCLUSION, "high"),
+                ("display.rt_direct", "auto"),
+                ("display.rt_gi", "true"),
+                ("display.rt_reflections", "true"),
+                ("display.water", "enhanced"),
+                ("display.ssr", "full"),
+                ("display.volumetrics", "high"),
+                ("display.soft_particles", "true"),
+                (EFFECTS, "high"),
+                ("display.grass", "true"),
+                (ANISOTROPY, "16"),
+            ],
+            _ => return,
+        };
+        for (name, val) in bundle {
+            self.values.insert(name.into(), val.into());
+        }
+    }
+
     /// `key` set to `value`; `reset` puts a page's settings (or `keys`, or
     /// the pad's chords, `pad`) back. Keys must name a key a binding may
     /// use, chords a chord (or `none`).
     pub fn apply(&mut self, key: &str, value: &str) {
+        if key == "display.preset" {
+            self.apply_graphics_preset(value);
+            self.values.insert(key.into(), value.into());
+            self.save();
+            return;
+        }
         // A camera's preset sets its sliders (Custom, the cycle's last, and
         // the guns' Same as Melee move none); a slider moved names its
         // camera's preset again.
@@ -1566,6 +1730,9 @@ impl Settings {
                     self.held_rules = None;
                 }
                 self.values.insert(name.to_string(), value.to_string());
+                if BUNDLED_GRAPHICS_KEYS.contains(&name) {
+                    self.values.insert("display.preset".into(), "custom".into());
+                }
             }
         }
         self.save();
@@ -2394,7 +2561,61 @@ pub fn binding_probes() -> sim::probe::Checks {
 /// read is kept aside and the defaults are saved in its place.
 #[cfg(feature = "probes")]
 pub fn file_probes() -> sim::probe::Checks {
-    probes::file_checks()
+    let mut checks = probes::file_checks();
+    checks.push(("graphics presets and reset", graphics_preset_probe()));
+    checks
+}
+
+#[cfg(feature = "probes")]
+fn graphics_preset_probe() -> Result<String, String> {
+    let mut s = Settings::defaults();
+    s.apply("display.preset", "low");
+    let low_ok = s.value("display.preset") == Some("low")
+        && s.value("display.lighting") == Some("enhanced")
+        && s.value("display.pbr") == Some("false")
+        && s.value("display.ssr") == Some("off")
+        && s.value("display.volumetrics") == Some("off")
+        && s.value(AMBIENT_OCCLUSION) == Some("off")
+        && s.value("display.contact_shadows") == Some("false")
+        && s.value("display.soft_particles") == Some("false")
+        && s.value("display.shadows") == Some("low");
+
+    s.apply("display.preset", "ultra");
+    let ultra_ok = s.value("display.preset") == Some("ultra")
+        && s.value("display.shadows") == Some("ultra")
+        && s.value("display.rt_direct") == Some("auto")
+        && s.value("display.rt_gi") == Some("true")
+        && s.value("display.rt_reflections") == Some("true");
+
+    // Respects baked lighting when active.
+    s.apply("display.lighting", crate::lighting_bakes::SETTING_VALUE);
+    let custom_flip_ok = s.value("display.preset") == Some("custom");
+    s.apply("display.preset", "high");
+    let baked_kept = s.value("display.lighting") == Some(crate::lighting_bakes::SETTING_VALUE)
+        && s.value("display.ssr") == Some("full")
+        && s.value(AMBIENT_OCCLUSION) == Some("high");
+
+    // "custom" changes nothing else.
+    s.apply("display.preset", "custom");
+    let custom_noop = s.value("display.preset") == Some("custom")
+        && s.value("display.ssr") == Some("full")
+        && s.value(AMBIENT_OCCLUSION) == Some("high");
+
+    // Resetting options_graphics restores defaults without touching display.mode/size.
+    s.apply("display.mode", "borderless");
+    s.apply("display.size", "1920x1080");
+    s.apply("reset", "options_graphics");
+    let reset_ok = s.value("display.preset") == Some("custom")
+        && s.value("display.lighting") == Some("classic")
+        && s.value("display.mode") == Some("borderless")
+        && s.value("display.size") == Some("1920x1080");
+
+    sim::probe::check(
+        low_ok && ultra_ok && custom_flip_ok && baked_kept && custom_noop && reset_ok,
+        format!(
+            "low={low_ok} ultra={ultra_ok} custom_flip={custom_flip_ok} baked={baked_kept} custom_noop={custom_noop} reset={reset_ok}"
+        ),
+    )
 }
 
 #[cfg(feature = "probes")]
