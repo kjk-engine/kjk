@@ -42,8 +42,8 @@
 //! fitted where the group is now (`Fabric::untangle`), so the crossing
 //! comes undone. Without that, a crossing stayed for good, and that is how
 //! mesh cloth tangled after the cartwheel on the branch `loose-parts-cloth`.
-//! Each particle was once pulled toward its own skinned place. That held
-//! the whole robe in its hanging shape, and it did not lift on the way down
+//! A pull of each particle toward its own skinned place would hold the
+//! whole robe in its hanging shape, and it would not lift on the way down
 //! from a jump.
 
 use std::sync::Arc;
@@ -657,8 +657,6 @@ fn paths_from_pins(
     (path, root)
 }
 
-/// The place of `p` over the triangle of `triangles` nearest to it, and
-/// its distance from that triangle.
 fn follower(p: Vec3, triangles: &[[u32; 3]], at: &[Vec3]) -> (Follower, f32) {
     let mut best = (f32::MAX, 0, [1.0, 0.0, 0.0]);
     for (index, corners) in triangles.iter().enumerate() {
@@ -686,7 +684,7 @@ fn follower(p: Vec3, triangles: &[[u32; 3]], at: &[Vec3]) -> (Follower, f32) {
 /// one onto the other (shape matching), and with the group's centre. The
 /// group's skinned places do not cross, and the fit leaves the robe free
 /// to lift or turn as a whole.
-fn fitted(group: &[u32; 5], positions: &[Vec3], targets: &[Vec3]) -> [Vec3; 5] {
+fn fitted(group: &[u32; 5], positions: &[Vec3], targets: &[Vec3], turn: &mut Quat) -> [Vec3; 5] {
     let count = group.len() as f32;
     let centre = group.iter().map(|&k| positions[k as usize]).sum::<Vec3>() / count;
     let rest_centre = group.iter().map(|&k| targets[k as usize]).sum::<Vec3>() / count;
@@ -698,14 +696,15 @@ fn fitted(group: &[u32; 5], positions: &[Vec3], targets: &[Vec3]) -> [Vec3; 5] {
         );
         spread += glam::Mat3::from_cols(p * q.x, p * q.y, p * q.z);
     }
-    let turn = turn_of(spread);
-    group.map(|k| centre + turn * (targets[k as usize] - rest_centre))
+    *turn = turn_of(spread, *turn);
+    group.map(|k| centre + *turn * (targets[k as usize] - rest_centre))
 }
 
-/// The turn nearest to `spread` (Müller and others, "A Robust Method to
-/// Extract the Rotational Part of Deformations", 2016).
-fn turn_of(spread: glam::Mat3) -> Quat {
-    let mut turn = Quat::IDENTITY;
+/// The turn nearest to `spread`, from `start` (Müller and others, "A Robust
+/// Method to Extract the Rotational Part of Deformations", 2016). Started
+/// far from the answer, near a half turn, the method can go astray.
+fn turn_of(spread: glam::Mat3, start: Quat) -> Quat {
+    let mut turn = start;
     for _ in 0..TURN_ITERATIONS {
         let r = glam::Mat3::from_quat(turn);
         let pairs = [0, 1, 2].map(|k| (r.col(k), spread.col(k)));
@@ -722,7 +721,6 @@ fn turn_of(spread: glam::Mat3) -> Quat {
 
 const TURN_ITERATIONS: usize = 10;
 
-/// The point of the triangle `a`, `b`, `c` nearest to `p`.
 fn on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
     let shares = closest_on_triangle(p, a, b, c);
     a * shares[0] + b * shares[1] + c * shares[2]
@@ -824,6 +822,9 @@ pub struct Cloth {
     /// Each crossing found at the start of the frame: the edge's two ends
     /// and the corners of the triangle it passes through.
     crossings: Vec<[u32; 5]>,
+    /// Each crossing's turn from its skinned places in the last substep,
+    /// where the next substep's fit starts.
+    crossing_turns: Vec<Quat>,
     frames: Vec<Frame>,
     bone_matrices: Vec<Mat4>,
     before: Option<Before>,
@@ -856,6 +857,7 @@ impl Cloth {
             grid: Grid::default(),
             tangled: vec![false; count],
             crossings: Vec::new(),
+            crossing_turns: Vec::new(),
             frames: Vec::new(),
             bone_matrices: Vec::with_capacity(pattern.bones.len()),
             before: None,
@@ -1109,8 +1111,8 @@ impl Cloth {
         }
         let untangle = self.fabric.untangle * scale;
         let contacts = &self.pattern.collision.contacts;
-        for group in &self.crossings {
-            let goals = fitted(group, &self.positions, &self.targets_now);
+        for (group, turn) in self.crossings.iter().zip(&mut self.crossing_turns) {
+            let goals = fitted(group, &self.positions, &self.targets_now, turn);
             for (&k, goal) in group.iter().zip(goals) {
                 let k = k as usize;
                 let w = weights[k];
@@ -1128,6 +1130,9 @@ impl Cloth {
             }
         }
         for (index, &w) in weights.iter().enumerate() {
+            if w == 0.0 {
+                continue;
+            }
             let at = self.positions[index];
             let across = (contacts[index].iter())
                 .zip(&self.pattern.sides[index])
@@ -1139,7 +1144,7 @@ impl Cloth {
                                 .is_some_and(|side| on_far_half(at, side, capsule))
                         })
                 });
-            if w > 0.0 && across {
+            if across {
                 let goal = clear_of(
                     self.targets_now[index],
                     at,
@@ -1522,10 +1527,13 @@ impl Cloth {
             grid,
             tangled,
             crossings,
+            crossing_turns,
+            targets,
             ..
         } = self;
         tangled.fill(false);
         crossings.clear();
+        crossing_turns.clear();
         let half = (pattern.edges.iter())
             .map(|edge| positions[edge.a as usize].distance(positions[edge.b as usize]))
             .fold(0.0, f32::max)
@@ -1541,6 +1549,9 @@ impl Cloth {
                 let [a, b, c] = corners.map(|k| positions[k as usize]);
                 if crosses(p, q, a, b, c) {
                     crossings.push([edge.a, edge.b, corners[0], corners[1], corners[2]]);
+                    let rest = corners.map(|k| targets[k as usize]);
+                    crossing_turns
+                        .push(frame_of(a, b, c) * frame_of(rest[0], rest[1], rest[2]).inverse());
                     for k in corners.into_iter().chain([edge.a, edge.b]) {
                         tangled[k as usize] = true;
                     }
