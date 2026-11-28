@@ -274,7 +274,8 @@ pub struct Pattern {
     /// Each capsule's axis at rest in the anchor's space, from its first
     /// end to its second.
     axes: Vec<Vec3>,
-    /// Each skin bone of every sheet.
+    /// The skin bones of every sheet, then the bones that carry a legs
+    /// skirt from the anchor.
     bones: Vec<Bone>,
     /// Each particle's place in its mesh's space, and its skin.
     places: Vec<Vec3>,
@@ -297,10 +298,10 @@ pub struct Pattern {
     drawn_of: Vec<(usize, Vec<u32>)>,
 }
 
-/// One bone of a sheet's skin: its node and its inverse bind. A bone that
-/// carries a skirt in a legs mesh (`Sheet::hangs`) is `hung` of the way
-/// moved onto the anchor, where it keeps its rest place under the anchor
-/// (`hung_inverse`).
+/// One bone of a sheet's skin: its node and its inverse bind. A bone can
+/// also carry a skirt in a legs mesh (`Sheet::hangs`). Its matrix then
+/// blends its own matrix with one that holds the bone's rest place under
+/// the anchor (`hung_inverse`). The share `hung` comes from the anchor's.
 #[derive(Debug, Clone, Copy)]
 struct Bone {
     node: usize,
@@ -310,7 +311,8 @@ struct Bone {
 }
 
 impl Bone {
-    /// Its matrix, with `frames` each node's frame in the space wanted.
+    /// The bone's matrix. `frames` gives each node's frame, in the space
+    /// the matrix is wanted in.
     fn matrix(&self, frames: impl Fn(usize) -> Frame, anchor: usize) -> Mat4 {
         let own = matrix_of(frames(self.node)) * self.inverse;
         match self.hung > 0.0 {

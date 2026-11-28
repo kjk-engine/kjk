@@ -83,13 +83,19 @@ const LEGS_SKIRTS: [&str; 2] = ["pmbj", "pfbj"];
 /// boots, and trousers inside a robe, hug the legs.
 const SKIRT_LEAST: usize = 30;
 const SKIRT_AWAY: f32 = 0.12;
-/// Of a legs skirt's weight on the legs, a vertex nearer than `HANG_NEAR`
-/// to a leg keeps all on the leg, and one farther than `HANG_FAR` from both
-/// hangs all from the pelvis (`loose::Sheet::hangs`). The robe's sides hug
-/// the legs, and a skirt that hung whole from the pelvis would cut through
-/// a thigh in a wide stance.
+/// How much of a legs skirt vertex's weight on the legs hangs from the
+/// pelvis (`loose::Sheet::hangs`). A vertex nearer than `HANG_NEAR` to a
+/// leg keeps all of its weight on the leg. A vertex farther than
+/// `HANG_FAR` from both legs hangs all of it from the pelvis. The share
+/// grows smoothly in between. The robe's sides hug the legs, and a skirt
+/// that hung whole from the pelvis would cut through a thigh in a wide
+/// stance.
 const HANG_NEAR: f32 = 0.08;
 const HANG_FAR: f32 = 0.15;
+/// The share also grows smoothly from nothing at the hips to its full
+/// value this far below them (metres), so that the rows of the robe above
+/// and below the hips do not part when a thigh rises.
+const HANG_DROP: f32 = 0.1;
 
 pub(crate) fn wanted() -> bool {
     static WANTED: OnceLock<bool> = OnceLock::new();
@@ -431,7 +437,9 @@ impl Model {
         };
         let sheet = (body.as_ref())
             .filter(|_| {
-                SHEETS.contains(&ir.name.to_ascii_lowercase().as_str()) || has_legs_skirt(&ir.name)
+                SHEETS.contains(&ir.name.to_ascii_lowercase().as_str())
+                    || (has_legs_skirt(&ir.name)
+                        && !(found.trees.iter()).any(|tree| tree.kind == Kind::RobeSkirt))
             })
             .and_then(|body| skirt(ir, &found, &skeleton, body));
         let kinds: &[Kind] = match sheet {
@@ -564,6 +572,10 @@ fn skirt(ir: &ModelIr, found: &finder::Rig, skeleton: &Skeleton, body: &Body) ->
     )
     .inspect_err(|why| warn!("{}: no cloth sheet: {why}", ir.name))
     .ok()?;
+    if pattern.free() == 0 {
+        warn!("{}: no cloth sheet: no particle of the skirt is free", ir.name);
+        return None;
+    }
     info!(
         "{}: a cloth sheet of {} particles, {} free, {} triangles, and {} vertices that follow it",
         ir.name,
@@ -645,11 +657,13 @@ fn legs_skirt(ir: &ModelIr, mesh: usize) -> Vec<Option<f32>> {
             })
             .fold(f32::MAX, f32::min);
         far.push(on_legs >= 0.5 && p.z < hips && away > SKIRT_AWAY);
-        let t = ((away - HANG_NEAR) / (HANG_FAR - HANG_NEAR)).clamp(0.0, 1.0);
-        shares.push(match p.z < hips {
-            true => t * t * (3.0 - 2.0 * t),
-            false => 0.0,
-        });
+        let ease = |t: f32| {
+            let t = t.clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        shares.push(
+            ease((away - HANG_NEAR) / (HANG_FAR - HANG_NEAR)) * ease((hips - p.z) / HANG_DROP),
+        );
         at.push(p);
     }
     let mut piece: Vec<usize> = (0..count).collect();

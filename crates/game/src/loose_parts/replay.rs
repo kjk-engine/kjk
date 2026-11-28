@@ -24,10 +24,10 @@
 //!   boot vertex. A boot whose leg leaves the robe by its open bottom is
 //!   out of the robe, even where the robe streams along the leg past it in
 //!   a kick or a roll. A boot below the hem meets nothing either way, and
-//!   a boot inside the robe meets the robe both ways. A boot under a hem that flares up behind is seen under the robe,
-//!   not through it, so the boot must meet no robe above it either. It must
-//!   also meet no robe on one side at least, so that a camera beside the
-//!   body would see it. The back is the robe's trailing side, away from the
+//!   a boot inside the robe meets the robe both ways. A boot under a hem
+//!   that flares up behind is seen under the robe, not through it, so the
+//!   boot must meet no robe above it either. It must also meet no robe on
+//!   one side at least, so that a camera beside the body would see it. The back is the robe's trailing side, away from the
 //!   way the pelvis moves, as the side camera sees it. The rays run across
 //!   the body's up axis, from the pelvis to the head. In a roll, where the
 //!   body lies along the floor, a boot out of the robe's open bottom is
