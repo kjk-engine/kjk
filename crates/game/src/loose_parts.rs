@@ -64,14 +64,15 @@ use ragdoll::Template;
 mod drape;
 pub mod replay;
 
-/// The kinds of garment the solver moves. Hoods, sleeves, flaps and armour
-/// keep playing their clips' keys until they are tuned for the solver.
+/// The kinds of garment the strand solver moves on a model whose garments
+/// make no cloth sheet. Hoods, sleeves and armour keep playing their
+/// clips' keys until they are tuned for the solver.
 const SIMULATED: [Kind; 2] = [Kind::Cape, Kind::RobeSkirt];
 
-/// The body models whose robe skirt is a cloth sheet (`loose::Cloth`)
-/// instead of strands. The other robes keep their strands until the sheet
-/// is tried on them.
-const SHEETS: [&str; 1] = ["pmbim"];
+/// The kinds of garment whose meshes are one cloth sheet (`loose::Cloth`).
+/// A KOTOR 2 robe's panels hang from the trunk as a cape's do, so the
+/// finder's label does not choose the solver.
+const SHEET_KINDS: [Kind; 3] = [Kind::Cape, Kind::RobeSkirt, Kind::Flap];
 
 /// The starts of the names of the body models whose robe skirt is part of
 /// their legs mesh, with no bones of its own: KOTOR 1's Jedi robes. Their
@@ -283,13 +284,6 @@ pub(crate) fn solve_in_viewer(loose: Option<&Loose>) {
     }
 }
 
-/// The trees of `rig` that the solver moves.
-fn simulated(rig: &finder::Rig) -> impl Iterator<Item = &finder::Tree> {
-    rig.trees
-        .iter()
-        .filter(|tree| SIMULATED.contains(&tree.kind))
-}
-
 fn bones_of(tree: &finder::Tree) -> impl Iterator<Item = usize> + '_ {
     tree.points
         .iter()
@@ -394,8 +388,13 @@ impl Model {
     /// of the body's in full.
     pub(crate) fn new(ir: &ModelIr, clips: &[&AnimationIr]) -> Option<Model> {
         let found = finder::rig(ir, clips);
-        let moved: Vec<usize> = simulated(&found).flat_map(bones_of).collect();
-        if moved.is_empty() && !has_legs_skirt(&ir.name) {
+        let worn = |kinds: &[Kind]| -> Vec<usize> {
+            (found.trees.iter())
+                .filter(|tree| kinds.contains(&tree.kind))
+                .flat_map(bones_of)
+                .collect()
+        };
+        if worn(&SHEET_KINDS).is_empty() && !has_legs_skirt(&ir.name) {
             return None;
         }
         let Some(pelvis) = ir.node_index(asset_odyssey::hooks::PELVIS) else {
@@ -435,15 +434,9 @@ impl Model {
             trace: traced().is_some(),
             ..Settings::default()
         };
-        let sheet = (body.as_ref())
-            .filter(|_| {
-                SHEETS.contains(&ir.name.to_ascii_lowercase().as_str())
-                    || (has_legs_skirt(&ir.name)
-                        && !(found.trees.iter()).any(|tree| tree.kind == Kind::RobeSkirt))
-            })
-            .and_then(|body| skirt(ir, &found, &skeleton, body));
+        let sheet = (body.as_ref()).and_then(|body| skirt(ir, &found, &skeleton, body));
         let kinds: &[Kind] = match sheet {
-            Some(_) => &[Kind::Cape],
+            Some(_) => &[],
             None => &SIMULATED,
         };
         let rig = solver_rig(&found, kinds);
@@ -465,14 +458,12 @@ impl Model {
             return None;
         }
         let at_rest = |node: usize| (node, Frame::new(rest[node].1, rest[node].2));
-        let bones = moved.iter().map(|&node| at_rest(node)).collect();
-        let held = match sheet {
-            Some(_) => (found.trees.iter())
-                .filter(|tree| tree.kind == Kind::RobeSkirt)
-                .flat_map(bones_of)
-                .map(at_rest)
-                .collect(),
-            None => Vec::new(),
+        let (bones, held) = match sheet {
+            Some(_) => {
+                let garment: Vec<(usize, Frame)> = worn(&SHEET_KINDS).into_iter().map(at_rest).collect();
+                (garment.clone(), garment)
+            }
+            None => (worn(&SIMULATED).into_iter().map(at_rest).collect(), Vec::new()),
         };
         Some(Model {
             name: ir.name.to_ascii_lowercase(),
@@ -512,12 +503,12 @@ fn has_legs_skirt(name: &str) -> bool {
     LEGS_SKIRTS.iter().any(|start| name.starts_with(start))
 }
 
-/// The robe skirt of `ir` as a cloth sheet: the outer side of the skin
-/// that its robe skirt's bones carry, or of its legs skirt (`legs_skirt`).
-/// `None` when it has none.
+/// The garments of `ir` as one cloth sheet: the outer side of the skin
+/// that the bones of its capes, robe panels and flaps carry, or of its legs
+/// skirt (`legs_skirt`). `None` when it has none.
 fn skirt(ir: &ModelIr, found: &finder::Rig, skeleton: &Skeleton, body: &Body) -> Option<Skirt> {
     let garment: Vec<usize> = (found.trees.iter())
-        .filter(|tree| tree.kind == Kind::RobeSkirt)
+        .filter(|tree| SHEET_KINDS.contains(&tree.kind))
         .flat_map(bones_of)
         .collect();
     let legs = garment.is_empty() && has_legs_skirt(&ir.name);
