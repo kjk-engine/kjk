@@ -27,7 +27,7 @@ use std::sync::OnceLock;
 use fmt_odyssey::ResType;
 
 use crate::Game;
-use crate::resolver::{Layer, Location, Rank};
+use crate::resolver::{Layer, Location, Rank, ResKey};
 
 /// The layer's name in `kjk ls --shadowed`.
 pub const LAYER: &str = "project";
@@ -63,16 +63,20 @@ pub(crate) fn modules(folder: &Path) -> BTreeMap<String, PathBuf> {
         .collect()
 }
 
-/// The active project's folder as a layer, when the project is `game`'s and
-/// its folder holds any resource.
-pub(crate) fn layer(game: Game) -> Option<Layer> {
-    let (active, folder) = active()?;
-    if active != game {
-        return None;
-    }
-    let mut resources = BTreeMap::new();
+/// The resources a project's `folder` holds now: each file at its top
+/// level that is named as a resource type other than TXT, by its name and
+/// type, with its path.
+///
+/// A resolver lists the folder once, when it is opened (`layer`), and keeps
+/// each file's size from then. The level editor saves into the folder while
+/// it runs. What it reads of its own project after a save, it reads through
+/// this, so a file that changed size or is new since the editor started is
+/// read whole.
+pub fn files(folder: &Path) -> BTreeMap<ResKey, PathBuf> {
+    let mut found = BTreeMap::new();
     let mut names: Vec<(String, PathBuf)> = std::fs::read_dir(folder)
-        .ok()?
+        .into_iter()
+        .flatten()
         .filter_map(Result::ok)
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
         .map(|entry| {
@@ -93,11 +97,22 @@ pub(crate) fn layer(game: Game) -> Option<Layer> {
         if restype == ResType::TXT || crate::system_file(&name) {
             continue;
         }
+        found.insert((resref.to_string(), restype), path);
+    }
+    found
+}
+
+/// The active project's folder as a layer, when the project is `game`'s and
+/// its folder holds any resource.
+pub(crate) fn layer(game: Game) -> Option<Layer> {
+    let (active, folder) = active()?;
+    if active != game {
+        return None;
+    }
+    let mut resources = BTreeMap::new();
+    for (key, path) in files(folder) {
         let size = std::fs::metadata(&path).map_or(0, |meta| meta.len());
-        resources.insert(
-            (resref.to_string(), restype),
-            Location::on_disk(path, 0, size),
-        );
+        resources.insert(key, Location::on_disk(path, 0, size));
     }
     (!resources.is_empty()).then(|| Layer {
         name: LAYER.into(),

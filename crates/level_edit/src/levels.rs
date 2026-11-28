@@ -112,6 +112,15 @@ pub struct BakeEntry {
 
 /// `module`'s bake as `bake.toml`'s text says it, `[default]`'s where it
 /// has no entry.
+/// Whether `file` names a file inside the light data by plain names
+/// alone: `levels/danm13.txt`. A bake entry's levels file is joined to the
+/// light data's folder, where it is read and, by Publish, written. A full
+/// path, a drive or a `..` in it would lead out of that folder.
+pub fn plain_file(file: &str) -> bool {
+    let mut parts = std::path::Path::new(file).components().peekable();
+    parts.peek().is_some() && parts.all(|part| matches!(part, std::path::Component::Normal(_)))
+}
+
 pub fn bake_entry(text: &str, module: &str) -> BakeEntry {
     let Ok(document) = text.parse::<DocumentMut>() else {
         return BakeEntry::default();

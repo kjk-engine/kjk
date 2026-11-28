@@ -14,6 +14,16 @@
 //! to take it (`take`), as one edit that undo takes back, or to discard
 //! it.
 //!
+//! A copy is written into a folder beside the last one (`<project>.new`),
+//! and takes its place only once every file of it is written (`swap`). A
+//! copy that cannot be written leaves the last one as it is. That happens
+//! without any fault of the disk: a save is refused while the level has a
+//! problem that blocks it, such as a tag that is too long.
+//!
+//! A copy that was taken stays on disk. The work it holds is then in the
+//! editor's memory alone until the next save, which removes the copy, or
+//! the next copy, which takes its place.
+//!
 //! A copy is of one level: the one that was being edited, which is the
 //! only one with work that was not saved. It is taken with that level
 //! open. With another level open it is refused, and stays.
@@ -56,9 +66,58 @@ fn folder_of(name: &str) -> Option<PathBuf> {
         .map(|folder| folder.join("recovery").join(name))
 }
 
+/// The folder beside the copy `folder` that ends in `end`: `new` for the
+/// copy being written, `old` for the last one while the new one takes its
+/// place. A project's name has no dot, so neither is another project's
+/// copy.
+fn beside(folder: &Path, end: &str) -> PathBuf {
+    let mut name = folder
+        .file_name()
+        .map_or_else(Default::default, |name| name.to_os_string());
+    name.push(".");
+    name.push(end);
+    folder.with_file_name(name)
+}
+
+/// Puts the copy written whole into `fresh` in the place of the one in
+/// `folder`. The last copy is moved aside first and removed last, so at
+/// every moment one whole copy is on disk. When the new one cannot be
+/// moved in, the last one is put back.
+fn swap(fresh: &Path, folder: &Path) -> Result<(), String> {
+    let old = beside(folder, "old");
+    let failed = |path: &Path, error: std::io::Error| format!("{}: {error}", path.display());
+    let _ = std::fs::remove_dir_all(&old);
+    let had = folder.exists();
+    if had {
+        std::fs::rename(folder, &old).map_err(|error| failed(folder, error))?;
+    }
+    if let Err(error) = std::fs::rename(fresh, folder) {
+        if had {
+            let _ = std::fs::rename(&old, folder);
+        }
+        return Err(failed(fresh, error));
+    }
+    let _ = std::fs::remove_dir_all(&old);
+    Ok(())
+}
+
+/// Tidies what an editor that ended while it wrote a copy left beside
+/// `folder`. The last copy, moved aside and not yet replaced, is put back.
+/// A copy that was not written whole is removed.
+fn mend(folder: &Path) {
+    let old = beside(folder, "old");
+    if !folder.exists() && old.exists() {
+        let _ = std::fs::rename(&old, folder);
+    }
+    let _ = std::fs::remove_dir_all(&old);
+    let _ = std::fs::remove_dir_all(beside(folder, "new"));
+}
+
 /// The recovery copy of the project `name` an editor left, if there is one.
 pub(crate) fn found(name: &str) -> Option<PathBuf> {
-    folder_of(name).filter(|folder| level_edit::Project::exists(folder))
+    let folder = folder_of(name)?;
+    mend(&folder);
+    Some(folder).filter(|folder| level_edit::Project::exists(folder))
 }
 
 /// The drafts' texts as one number, to tell when one changed.
@@ -99,15 +158,28 @@ pub(crate) fn tick(state: &mut EditorState) {
     }
 }
 
-/// Writes the copy now.
+/// Writes the copy now: whole into a folder beside the last copy, which
+/// it then replaces (`swap`). When it cannot be written, the last copy
+/// stays. It was removed first, so a level with a problem that blocks its
+/// save lost its copy at the next turn and got no new one.
 pub(crate) fn write(state: &EditorState) -> Result<PathBuf, String> {
+    let folder = folder_of(&state.editor.project.name).ok_or("kjk's folder is not known")?;
+    let fresh = beside(&folder, "new");
+    let _ = std::fs::remove_dir_all(&fresh);
+    if let Err(why) = write_into(state, &fresh) {
+        let _ = std::fs::remove_dir_all(&fresh);
+        return Err(why);
+    }
+    swap(&fresh, &folder)?;
+    Ok(folder)
+}
+
+/// Writes a copy into `folder`, which holds nothing: what an earlier copy
+/// held and this one does not (a script no longer changed) is not in it.
+fn write_into(state: &EditorState, folder: &Path) -> Result<(), String> {
     let project = &state.editor.project;
-    let folder = folder_of(&project.name).ok_or("kjk's folder is not known")?;
-    // What an earlier copy held and this one does not (a script no longer
-    // changed) goes first.
-    let _ = std::fs::remove_dir_all(&folder);
     let mut copy = project.clone();
-    copy.folder = folder.clone();
+    copy.folder = folder.to_path_buf();
     copy.save(&format!("kjk {} (recovery copy)", kjk_game::GIT_SHA))?;
     let file = |name: &str, bytes: &[u8]| {
         let path = folder.join(name);
@@ -131,10 +203,10 @@ pub(crate) fn write(state: &EditorState) -> Result<PathBuf, String> {
     for (name, draft) in &state.drafts {
         if draft.changed() {
             let mut held = draft.clone();
-            crate::script_edit::write(&folder, name, &mut held)?;
+            crate::script_edit::write(folder, name, &mut held)?;
         }
     }
-    Ok(folder)
+    Ok(())
 }
 
 /// Removes this editor's copy: after a save, or when the level is left by
@@ -144,7 +216,8 @@ pub(crate) fn clear(state: &mut EditorState) {
         return;
     }
     if let Some(folder) = folder_of(&state.editor.project.name) {
-        let _ = std::fs::remove_dir_all(folder);
+        let _ = std::fs::remove_dir_all(&folder);
+        mend(&folder);
     }
     state.autosave.written = None;
 }
@@ -190,6 +263,11 @@ fn of_another_level(made_of: &str, open: &str) -> Option<String> {
 /// that were being written. The project's folder is not touched until the
 /// next save. A copy of another level than the one edited is refused
 /// (`of_another_level`), and stays.
+///
+/// The copy stays on disk once it is taken. It is this editor's copy from
+/// then on: the next save removes it, and the next copy takes its place.
+/// It was removed here, so an editor that ended before either lost the
+/// work it had just taken.
 pub(crate) fn take(state: &mut EditorState) -> Result<(), String> {
     let folder = state
         .recovery
@@ -247,7 +325,6 @@ pub(crate) fn take(state: &mut EditorState) -> Result<(), String> {
         scripts += 1;
     }
     state.recovery = None;
-    let _ = std::fs::remove_dir_all(&folder);
     state.say(format!(
         "took the recovery copy, with {scripts} scripts that were being written; undo gives the saved level back"
     ));

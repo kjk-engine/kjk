@@ -347,15 +347,24 @@ pub fn apply(gff: &mut Gff, restype: ResType, change: &Change) -> Result<(), Str
     Ok(())
 }
 
-/// A name for a copy of `from`: `kjeN_from`, cut to a resref's length, for
-/// the smallest N from 1 that `taken` refuses.
+/// The name of copy `n` of `from`: `kjeN_from`, cut to a resref's length.
+/// The cut is made before a whole character. A name cut inside a letter
+/// that takes more than one byte stopped the program.
+pub fn series_name(n: u32, from: &str) -> String {
+    let mut name = format!("{PREFIX}{n}_{from}");
+    let mut end = name.len().min(RESREF_LEN);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    name.truncate(end);
+    name
+}
+
+/// A name for a copy of `from`: `kjeN_from`, cut to a resref's length
+/// (`series_name`), for the smallest N from 1 that `taken` refuses.
 pub fn fresh_name(from: &str, taken: impl Fn(&str) -> bool) -> String {
     (1..)
-        .map(|n| {
-            let mut name = format!("{PREFIX}{n}_{from}");
-            name.truncate(RESREF_LEN);
-            name
-        })
+        .map(|n| series_name(n, from))
         .find(|name| !taken(name))
         .expect("some number is free")
 }

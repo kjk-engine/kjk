@@ -12,6 +12,17 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+/// The argument that names the project to `kjk` and to the editor itself.
+///
+/// A name is given to a program in one of two ways. An option's value is
+/// joined to the option with `=`, as here. A game, a module, a script or a
+/// conversation goes after a `--`, which ends the options. A project's and
+/// a level's name may start with `-`, and a tag is any text. Passed as an
+/// argument of its own, such a name would be read as an option.
+pub fn project_arg(name: &str) -> String {
+    format!("--project={name}")
+}
+
 /// The runs going now.
 static RUNNING: Mutex<Vec<Arc<Mutex<Child>>>> = Mutex::new(Vec::new());
 

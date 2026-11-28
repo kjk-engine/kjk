@@ -143,7 +143,14 @@ pub(crate) fn field(
         let choices = choices();
         let rows = ranked(&choices, text);
         if down {
-            remembered.highlight = (remembered.highlight + 1).min(rows.len().saturating_sub(1));
+            // The first press takes the first row, where the highlight
+            // waits. It went one down from there, so the first row was
+            // reached only by going down and up again.
+            remembered.highlight = if remembered.chosen {
+                (remembered.highlight + 1).min(rows.len().saturating_sub(1))
+            } else {
+                0
+            };
             remembered.chosen = true;
         }
         if up {
@@ -189,7 +196,11 @@ pub(crate) fn field(
                             });
                     });
                 });
-            remembered.over_list = shown.response.contains_pointer();
+            // A button pressed on the list and still held keeps the list
+            // open: a drag of its scrollbar may leave the list. The list
+            // closed then, and the field took what was typed so far.
+            let held = remembered.over_list && ui.input(|input| input.pointer.any_down());
+            remembered.over_list = shown.response.contains_pointer() || held;
         } else {
             remembered.over_list = false;
         }
@@ -278,7 +289,7 @@ fn localized(state: &EditorState, gff: &Gff, label: &str) -> String {
 /// The name of each row of `baseitems.2da`, as the game shows it, else
 /// its label.
 fn base_item_names(state: &EditorState) -> Vec<String> {
-    let Some(table) = state.setup.resolver.two_da("baseitems") else {
+    let Some(table) = state.table("baseitems") else {
         return Vec::new();
     };
     (0..table.row_labels.len())
@@ -362,14 +373,9 @@ fn game_creatures(state: &EditorState) -> &[Choice] {
             .map(|resref| {
                 let gff = (state.setup.resolver.read(resref, ResType::UTC))
                     .and_then(|bytes| Gff::parse(&bytes).ok());
-                let name = gff.map_or_else(String::new, |gff| {
-                    let first = localized(state, &gff, "FirstName");
-                    let last = localized(state, &gff, "LastName");
-                    format!("{first} {last}").trim().to_string()
-                });
                 Choice {
                     value: resref.clone(),
-                    name,
+                    name: gff.map_or_else(String::new, |gff| creature_name(state, &gff)),
                     note: String::new(),
                 }
             })
@@ -377,9 +383,41 @@ fn game_creatures(state: &EditorState) -> &[Choice] {
     })
 }
 
-/// Every creature template an encounter can spawn.
+/// A creature's name as its template has it: its first and its last name.
+fn creature_name(state: &EditorState, gff: &Gff) -> String {
+    let first = localized(state, gff, "FirstName");
+    let last = localized(state, gff, "LastName");
+    format!("{first} {last}").trim().to_string()
+}
+
+/// Every creature template an encounter can spawn: the project's own
+/// first, then the game's. The project's own were left out, so an
+/// encounter could spawn one only by a command.
 pub(crate) fn creatures(state: &EditorState) -> Vec<Choice> {
-    game_creatures(state).to_vec()
+    let mut all: Vec<Choice> = (state.editor.project.templates.iter())
+        .filter(|(_, made)| made.restype == ResType::UTC)
+        .map(|(name, made)| Choice {
+            value: name.clone(),
+            name: creature_name(state, &made.gff),
+            note: "the project's own".to_string(),
+        })
+        .collect();
+    let own = all.len();
+    let game = game_creatures(state).iter();
+    // The project's copy stands for the game's creature of the same name.
+    let game = game.filter(|choice| !all[..own].iter().any(|made| made.value == choice.value));
+    let game: Vec<Choice> = game.cloned().collect();
+    all.extend(game);
+    all
+}
+
+/// Whether an encounter can spawn the creature `name`: the project has
+/// it, or the game does.
+pub(crate) fn creature_known(state: &EditorState, name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    state.setup.creatures.binary_search(&name).is_ok()
+        || (state.editor.project.templates.get(&name))
+            .is_some_and(|made| made.restype == ResType::UTC)
 }
 
 /// The tags of the level's objects, each with its kind and template.

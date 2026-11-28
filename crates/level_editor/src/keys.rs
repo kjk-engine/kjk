@@ -400,8 +400,35 @@ const KEYS: &[(&str, KeyCode, Option<egui::Key>)] = &[
     ("Alt", KeyCode::AltLeft, None),
 ];
 
+/// Whether this is a Mac, where a chord's `ctrl` is the Command key.
+const MAC: bool = cfg!(target_os = "macos");
+
+/// The keys that are a chord's `ctrl` on this system, and the system's
+/// other such keys, which belong to no chord. On a Mac the first are the
+/// Command keys and the others the Control keys. Elsewhere the first are
+/// the Ctrl keys and the others the Windows keys.
+///
+/// The panels' own keys already take the Command key on a Mac (a script
+/// is saved with Cmd+S, a click with Cmd adds to the selection), so the
+/// chords do too. Only Ctrl, Shift and Alt were looked at, so Cmd+W on a
+/// Mac and Win+E on Windows were the plain W and E, which pick a tool.
+fn command_keys(mac: bool) -> ([KeyCode; 2], [KeyCode; 2]) {
+    let control = [KeyCode::ControlLeft, KeyCode::ControlRight];
+    let system = [KeyCode::SuperLeft, KeyCode::SuperRight];
+    if mac {
+        (system, control)
+    } else {
+        (control, system)
+    }
+}
+
 /// A key with the modifiers held with it: `Ctrl+Shift+C`. A chord of a
 /// modifier alone (`Shift`) holds no other modifier.
+///
+/// `ctrl` is the system's command key (`command_keys`): Ctrl, and the
+/// Command key on a Mac, where the chord is shown and written as
+/// `Cmd+Shift+C`. `Ctrl` and `Cmd` read as the same on every system, so
+/// one keys file serves all of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct Chord {
     pub(crate) ctrl: bool,
@@ -428,10 +455,14 @@ impl Chord {
         };
         for modifier in modifiers {
             match modifier.to_ascii_lowercase().as_str() {
-                "ctrl" | "control" => chord.ctrl = true,
+                "ctrl" | "control" | "cmd" | "command" => chord.ctrl = true,
                 "shift" => chord.shift = true,
                 "alt" => chord.alt = true,
-                _ => return Err(format!("{text:?}: {modifier:?} is not Ctrl, Shift or Alt")),
+                _ => {
+                    return Err(format!(
+                        "{text:?}: {modifier:?} is not Ctrl, Cmd, Shift or Alt"
+                    ));
+                }
             }
         }
         Ok(chord)
@@ -442,6 +473,30 @@ impl Chord {
         KEYS[self.key].1
     }
 
+    /// Why the chord cannot be a key of an action of `place`, if it
+    /// cannot.
+    ///
+    /// A fly key is held down, and the fly controls ask for its key alone
+    /// (`fly_keys`): it has no modifier before it, and it may be Shift,
+    /// Ctrl or Alt alone. A key of another place is pressed with exactly
+    /// its modifiers held (`pressed`), which a modifier alone never is.
+    ///
+    /// Neither was asked. `Ctrl+W` given to a fly action flew on a plain
+    /// W, and Shift alone given to another action never did anything.
+    fn problem(self, place: Place) -> Option<String> {
+        let alone = KEYS[self.key].2.is_none();
+        let shown = self.shown();
+        match place {
+            Place::Flying if self.ctrl || self.shift || self.alt => Some(format!(
+                "{shown}: a fly key is one key that is held down, without Ctrl, Shift or Alt before it"
+            )),
+            Place::View | Place::Conversation if alone => Some(format!(
+                "{shown}: Shift, Ctrl or Alt alone is a fly key only"
+            )),
+            _ => None,
+        }
+    }
+
     /// Whether the chord was pressed this frame: its key went down with
     /// its modifiers held and no other modifier.
     fn pressed(self, keys: &ButtonInput<KeyCode>) -> bool {
@@ -449,10 +504,11 @@ impl Chord {
     }
 
     fn modifiers_held(self, keys: &ButtonInput<KeyCode>) -> bool {
-        let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+        let (command, other) = command_keys(MAC);
+        let ctrl = keys.any_pressed(command);
         let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
         let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
-        (ctrl, shift, alt) == (self.ctrl, self.shift, self.alt)
+        (ctrl, shift, alt) == (self.ctrl, self.shift, self.alt) && !keys.any_pressed(other)
     }
 
     /// Takes the chord out of egui's events, if it was pressed this frame
@@ -465,7 +521,11 @@ impl Chord {
             let at = input.events.iter().position(|event| {
                 matches!(event, egui::Event::Key { key: pressed, pressed: true, modifiers, .. }
                     if *pressed == key
-                        && modifiers.ctrl == self.ctrl
+                        // egui's `command` is the Command key on a Mac
+                        // and Ctrl elsewhere. Its `ctrl` is then the
+                        // Mac's Control key, which no chord holds.
+                        && modifiers.command == self.ctrl
+                        && !(MAC && modifiers.ctrl)
                         && modifiers.shift == self.shift
                         && modifiers.alt == self.alt)
             });
@@ -473,11 +533,12 @@ impl Chord {
         })
     }
 
-    /// The chord as the file writes it.
+    /// The chord as the file writes it: with `Cmd+` on a Mac where it is
+    /// `Ctrl+` elsewhere.
     pub(crate) fn shown(self) -> String {
         let mut text = String::new();
         for (on, name) in [
-            (self.ctrl, "Ctrl+"),
+            (self.ctrl, if MAC { "Cmd+" } else { "Ctrl+" }),
             (self.shift, "Shift+"),
             (self.alt, "Alt+"),
         ] {
@@ -492,13 +553,19 @@ impl Chord {
     /// The chord pressed this frame, if a key went down: the first key
     /// pressed that is not a modifier, with the modifiers held. A modifier
     /// pressed alone counts once it is let go with no other key pressed.
+    ///
+    /// A key pressed while the system's other key is held (`command_keys`)
+    /// is not caught: no chord holds that key, so it would be caught as
+    /// the key without it.
     fn caught(keys: &ButtonInput<KeyCode>) -> Option<Chord> {
-        let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+        let (command, other) = command_keys(MAC);
+        let ctrl = keys.any_pressed(command);
         let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
         let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
         if let Some(key) = KEYS
             .iter()
             .position(|(_, code, egui)| egui.is_some() && keys.just_pressed(*code))
+            .filter(|_| !keys.any_pressed(other))
         {
             return Some(Chord {
                 ctrl,
@@ -605,18 +672,18 @@ impl Keymap {
     /// Reads a keys file: the default keys, with each action the file
     /// names given the file's keys. What the file gets wrong is told, and
     /// that action keeps its default keys.
-    pub(crate) fn read(text: &str) -> (Keymap, Vec<String>) {
+    ///
+    /// A file that is not written as such a file is (a quote left open, a
+    /// `=` missing) gives no keys at all, and why.
+    pub(crate) fn read(text: &str) -> Result<(Keymap, Vec<String>), String> {
         let mut map = Keymap::default();
         let mut problems = Vec::new();
-        let document = match text.parse::<toml_edit::DocumentMut>() {
-            Ok(document) => document,
-            Err(why) => return (map, vec![format!("the keys file does not read: {why}")]),
-        };
+        let document = (text.parse::<toml_edit::DocumentMut>()).map_err(|why| why.to_string())?;
         let table = document
             .get("keys")
             .and_then(toml_edit::Item::as_table_like);
         let Some(table) = table else {
-            return (map, problems);
+            return Ok((map, problems));
         };
         for (name, item) in table.iter() {
             let Some(about) = ACTIONS.iter().find(|about| about.name == name) else {
@@ -641,12 +708,16 @@ impl Keymap {
                 .filter(|text| !text.trim().is_empty())
                 .map(|text| Chord::parse(text))
                 .collect();
+            let chords = chords.and_then(|chords| {
+                let problem = chords.iter().find_map(|chord| chord.problem(about.place));
+                problem.map_or(Ok(chords), Err)
+            });
             match chords {
                 Ok(chords) => map.set(about.action, chords),
                 Err(why) => problems.push(format!("{name}: {why}")),
             }
         }
-        (map, problems)
+        Ok((map, problems))
     }
 
     /// The keys file: every action with its keys, each under what it does.
@@ -655,10 +726,14 @@ impl Keymap {
             "# The level editor's keys. Each action takes one key or combination,\n\
              # such as \"Ctrl+D\", or a list of them, such as [\"Alt+P\", \"F5\"].\n\
              # An empty list leaves the action without keys. The modifiers are\n\
-             # Ctrl, Shift and Alt. The other keys are the letters, the digits,\n\
+             # Ctrl, Shift and Alt. On a Mac, Ctrl is the Command key, and it\n\
+             # is written Cmd. Ctrl and Cmd read as the same on every system.\n\
+             # The other keys are the letters, the digits,\n\
              # F1 to F12, Escape, Enter, Space, Tab, Backspace, Delete, Insert,\n\
              # Home, End, PageUp, PageDown, Up, Down, Left, Right and [ ] , . / ; - = `.\n\
-             # The fly keys work while the right mouse button is held. The\n\
+             # The fly keys work while the right mouse button is held. A fly\n\
+             # key is one key without a modifier before it, and Shift, Ctrl or\n\
+             # Alt alone is a fly key only. The\n\
              # conversation keys work while a line of a conversation is typed.\n\
              # The editor reads this file again when it changes.\n\n[keys]\n",
         );
@@ -694,6 +769,15 @@ pub(crate) struct Keys {
     pub(crate) file: Option<PathBuf>,
     changed: Option<std::time::SystemTime>,
     looked: std::time::Instant,
+    /// Whether the file on disk did not read as the keys: it is no text
+    /// (a text editor saved it as UTF-16), it could not be opened, or it
+    /// is not written as a keys file is. The editor's keys are then not
+    /// the file's, so the file is not written over: `save` keeps it
+    /// beside the new one first.
+    unread: bool,
+    /// The time of the changed file that `follow_file` last said it could
+    /// not read, so it says so once and not every second.
+    complained: Option<std::time::SystemTime>,
 }
 
 impl Keys {
@@ -704,31 +788,46 @@ impl Keys {
             file: None,
             changed: None,
             looked: std::time::Instant::now(),
+            unread: false,
+            complained: None,
         }
     }
 
     /// Reads the keys file, and writes it with the default keys when there
     /// is none. What it gets wrong goes to `say`.
+    ///
+    /// Only a file that is not there is written. A file that is there and
+    /// does not read is the person's keys with a fault in them. It was
+    /// written over with the default keys, without a word, whatever kept
+    /// it from being read.
     pub(crate) fn load(say: &mut dyn FnMut(String)) -> Keys {
-        let file = file();
         let mut keys = Keys {
-            map: Keymap::default(),
-            file,
-            changed: None,
-            looked: std::time::Instant::now(),
+            file: file(),
+            ..Keys::standard()
         };
+        // What was done about it first: the fault's own text has lines.
+        let left = "the keys file does not read, so the default keys are used and the file is left as it is";
         match keys.file.as_ref().map(std::fs::read_to_string) {
-            Some(Ok(text)) => {
-                let (map, problems) = Keymap::read(&text);
-                keys.map = map;
-                for problem in problems {
-                    say(problem);
+            Some(Ok(text)) => match Keymap::read(&text) {
+                Ok((map, problems)) => {
+                    keys.map = map;
+                    for problem in problems {
+                        say(problem);
+                    }
                 }
-            }
-            Some(Err(_)) => {
+                Err(why) => {
+                    keys.unread = true;
+                    say(format!("{left}: {why}"));
+                }
+            },
+            Some(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
                 if let Err(why) = keys.save() {
                     say(why);
                 }
+            }
+            Some(Err(error)) => {
+                keys.unread = true;
+                say(format!("{left}: {error}"));
             }
             None => {}
         }
@@ -743,18 +842,33 @@ impl Keys {
             .ok()
     }
 
-    /// Writes the keys to their file.
-    pub(crate) fn save(&mut self) -> Result<(), String> {
+    /// Writes the keys to their file. A file there that did not read
+    /// (`unread`) is copied beside it first, as `<its name>.unread.toml`:
+    /// that copy's path, when one was made. The file is not written when
+    /// the copy cannot be made.
+    pub(crate) fn save(&mut self) -> Result<Option<PathBuf>, String> {
         let Some(file) = &self.file else {
             return Err("the keys have no file: kjk's own folder is not known".into());
         };
         if let Some(folder) = file.parent() {
             let _ = std::fs::create_dir_all(folder);
         }
+        let mut kept = None;
+        if self.unread && file.exists() {
+            let beside = file.with_extension("unread.toml");
+            std::fs::copy(file, &beside).map_err(|why| {
+                format!(
+                    "the keys file did not read, and it could not be kept as {}: {why}",
+                    beside.display()
+                )
+            })?;
+            kept = Some(beside);
+        }
         std::fs::write(file, self.map.write())
             .map_err(|why| format!("{}: {why}", file.display()))?;
+        self.unread = false;
         self.changed = self.modified();
-        Ok(())
+        Ok(kept)
     }
 
     /// Reads the file again when it was changed since: about once a
@@ -769,17 +883,42 @@ impl Keys {
         if now.is_none() || now == self.changed {
             return false;
         }
-        self.changed = now;
-        let Some(Ok(text)) = self.file.as_ref().map(std::fs::read_to_string) else {
-            return false;
+        // The file's time is noted once it was read. A file that does
+        // not read now (a text editor is still writing it) is tried again
+        // at the next look. The time was noted first, so one failed read
+        // was the last.
+        let stays = "the keys file does not read, so the keys stay as they were";
+        let text = match self.file.as_ref().map(std::fs::read_to_string) {
+            Some(Ok(text)) => text,
+            Some(Err(error)) => {
+                self.unread = true;
+                if self.complained != now {
+                    self.complained = now;
+                    say(format!("{stays}: {error}"));
+                }
+                return false;
+            }
+            None => return false,
         };
-        let (map, problems) = Keymap::read(&text);
-        self.map = map;
-        for problem in problems {
-            say(problem);
+        self.changed = now;
+        match Keymap::read(&text) {
+            Ok((map, problems)) => {
+                self.map = map;
+                self.unread = false;
+                for problem in problems {
+                    say(problem);
+                }
+                say("read the keys file again".into());
+                true
+            }
+            // A fault in how the file is written: the keys the editor has
+            // are kept. They were replaced by the default keys.
+            Err(why) => {
+                self.unread = true;
+                say(format!("{stays}: {why}"));
+                false
+            }
         }
-        say("read the keys file again".into());
-        true
     }
 }
 
@@ -934,7 +1073,7 @@ pub(crate) fn window(
         window.catching = None;
     }
     if let Some(command) = command {
-        state.pending_command = Some(command);
+        state.pending_commands.push(command);
     }
 }
 
@@ -979,6 +1118,10 @@ pub(crate) fn command(state: &mut crate::state::EditorState, words: &[&str]) -> 
                 .iter()
                 .map(|text| Chord::parse(text))
                 .collect::<Result<Vec<Chord>, String>>()?;
+            let place = about(action).place;
+            if let Some(problem) = chords.iter().find_map(|chord| chord.problem(place)) {
+                return Err(problem);
+            }
             state.keys.map.set(action, chords);
         }
         ["clear", name] => {
@@ -997,10 +1140,16 @@ pub(crate) fn command(state: &mut crate::state::EditorState, words: &[&str]) -> 
             );
         }
     }
-    state.keys.save()?;
+    let kept = state.keys.save()?;
     let saved =
         (state.keys.file.as_ref()).map_or_else(String::new, |file| file.display().to_string());
-    state.say(format!("keys saved to {saved}"));
+    state.say(match kept {
+        Some(kept) => format!(
+            "keys saved to {saved}. The file that was there did not read, and is kept as {}",
+            kept.display()
+        ),
+        None => format!("keys saved to {saved}"),
+    });
     Ok(())
 }
 
@@ -1021,8 +1170,17 @@ pub(crate) fn facts(map: &Keymap) -> serde_json::Value {
 }
 
 /// The fly controls' keys (`FlyControls::keys`) as the map gives them.
+///
+/// Shift, Ctrl or Alt is its left key and its right key, for every fly
+/// action. Only flying faster took both, and another took the left alone.
 pub(crate) fn fly_keys(map: &Keymap) -> kjk_game::scene::FlyKeys {
-    let codes = |action| map.of(action).iter().map(|chord| chord.code()).collect();
+    let both = |chord: &Chord| match chord.code() {
+        KeyCode::ShiftLeft => vec![KeyCode::ShiftLeft, KeyCode::ShiftRight],
+        KeyCode::ControlLeft => vec![KeyCode::ControlLeft, KeyCode::ControlRight],
+        KeyCode::AltLeft => vec![KeyCode::AltLeft, KeyCode::AltRight],
+        code => vec![code],
+    };
+    let codes = |action| map.of(action).iter().flat_map(both).collect();
     kjk_game::scene::FlyKeys {
         forward: codes(Action::FlyForward),
         back: codes(Action::FlyBack),
@@ -1030,15 +1188,6 @@ pub(crate) fn fly_keys(map: &Keymap) -> kjk_game::scene::FlyKeys {
         right: codes(Action::FlyRight),
         down: codes(Action::FlyDown),
         up: codes(Action::FlyUp),
-        faster: map
-            .of(Action::FlyFaster)
-            .iter()
-            .flat_map(|chord| match chord.code() {
-                KeyCode::ShiftLeft => vec![KeyCode::ShiftLeft, KeyCode::ShiftRight],
-                KeyCode::ControlLeft => vec![KeyCode::ControlLeft, KeyCode::ControlRight],
-                KeyCode::AltLeft => vec![KeyCode::AltLeft, KeyCode::AltRight],
-                code => vec![code],
-            })
-            .collect(),
+        faster: codes(Action::FlyFaster),
     }
 }

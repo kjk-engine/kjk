@@ -160,9 +160,6 @@ pub fn problem(check: &Check) -> Option<String> {
     })
 }
 
-/// The longest name of a script: a resource's name.
-const MOST_NAME: usize = 16;
-
 /// What is wrong with `name` as the name of the script a line runs after a
 /// check's cost is spent, if anything is. A name is 1 to 16 characters,
 /// each a letter, a digit, `_`, `-` or `+`. The games' own scripts are
@@ -173,11 +170,7 @@ const MOST_NAME: usize = 16;
 /// into a string of the code, which a quote ends. With either in it, the
 /// editor no longer knew the script as a check's, or it did not compile.
 pub fn script_problem(name: &str) -> Option<String> {
-    let fits = (1..=MOST_NAME).contains(&name.len())
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+'));
-    (!fits).then(|| {
+    (!crate::resource_name(name)).then(|| {
         format!("{name:?} is not a script's name: use 1 to 16 letters, digits, _, - and +")
     })
 }

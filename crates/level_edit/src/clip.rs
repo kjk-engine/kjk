@@ -215,14 +215,24 @@ impl Clip {
                     .ok_or(format!("{extension} is not a template's kind"))?;
                 let gff = Gff::parse(&unhex(&field("gff")?)?)
                     .map_err(|error| format!("a copied template does not read: {error}"))?;
-                templates.push((
-                    field("name")?.to_ascii_lowercase(),
-                    Template {
-                        restype,
-                        from: field("from")?,
-                        gff,
-                    },
-                ));
+                // The text may be anyone's. The template's name becomes a
+                // file of the project, and a new name is made from the
+                // name it was copied from (`template::fresh_name`). A
+                // template that names itself in no field was copied from
+                // none.
+                let name = field("name")?.to_ascii_lowercase();
+                let from = field("from")?;
+                let named = [Some(&name), Some(&from).filter(|from| !from.is_empty())];
+                if let Some(wrong) = named
+                    .into_iter()
+                    .flatten()
+                    .find(|name| !crate::resource_name(name))
+                {
+                    return Err(format!(
+                        "a copied template is named {wrong:?}: a name is 1 to 16 letters, digits, _, - and +"
+                    ));
+                }
+                templates.push((name, Template { restype, from, gff }));
             }
         }
         Ok(Clip {

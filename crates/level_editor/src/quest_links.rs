@@ -6,7 +6,8 @@
 //!   the quest's tag and the entry's number written out
 //!   (`level_edit::journal::added_by_source`), with what runs that script:
 //!   the level's events, a new map's module events, the events of the
-//!   level's objects, and the lines of the project's conversations;
+//!   level's objects, the same of the project's other levels, and the
+//!   lines of the project's conversations;
 //! - a line or a reply of one of the project's conversations that adds the
 //!   entry when it is spoken.
 //!
@@ -80,8 +81,18 @@ fn drafts_digest(state: &EditorState) -> u64 {
 }
 
 /// What runs each script, by the script's name: the level's events, a new
-/// map's module events, the events of the level's objects, and the lines
-/// of the project's conversations.
+/// map's module events, the events of the level's objects, the same of
+/// the project's other levels, and the lines of the project's
+/// conversations.
+///
+/// What another level runs is named with its level ("the OnOpen event of
+/// the door d1 in the level danm14aa"). Only the level edited now was
+/// read, so a script that another level runs was said to be run by
+/// nothing.
+///
+/// Another level's events are read where the project has them: a new
+/// map's, or the project's copy of an installed area's. An installed area
+/// the project has not changed runs the game's own scripts.
 fn runners(state: &EditorState) -> BTreeMap<String, BTreeSet<String>> {
     let mut runs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut add = |script: &str, by: String| {
@@ -90,29 +101,42 @@ fn runners(state: &EditorState) -> BTreeMap<String, BTreeSet<String>> {
             runs.entry(script).or_default().insert(by);
         }
     };
-    if let Some(are) = state::area_are(state) {
+    let project = &state.editor.project;
+    let mut levels = vec![(None, state::area_are(state), &project.map, &project.git)];
+    for (module, level) in &project.parked {
+        let are = (level.map.as_ref().map(|map| map.are.clone())).or_else(|| level.are.clone());
+        levels.push((Some(module.as_str()), are, &level.map, &level.git));
+    }
+    for (other, are, map, git) in levels {
         for label in level_edit::settings::AREA_SCRIPTS {
-            if let Some(script) = are.root.resref(label) {
-                add(&script, format!("the level's {label} event"));
+            if let Some(script) = are.as_ref().and_then(|are| are.root.resref(label)) {
+                let by = match other {
+                    None => format!("the level's {label} event"),
+                    Some(module) => format!("the {label} event of the level {module}"),
+                };
+                add(&script, by);
             }
         }
-    }
-    if let Some(map) = &state.editor.project.map {
-        for (label, script) in &map.module_scripts {
-            add(script, format!("the module's {label} event"));
+        for (label, script) in map.iter().flat_map(|map| &map.module_scripts) {
+            let by = match other {
+                None => format!("the module's {label} event"),
+                Some(module) => format!("the {label} event of the module {module}"),
+            };
+            add(script, by);
         }
-    }
-    for entry in state.editor.entries() {
-        let Some(gff) = state.behaviour_source(entry.kind, &entry) else {
-            continue;
-        };
-        let what = state::kind_name(entry.kind);
-        let tag = state.tag_of(&entry);
-        for run in level_edit::links::of_events(&gff) {
-            add(
-                &run.script,
-                format!("the {} event of the {what} {tag}", run.at),
-            );
+        let place = other.map_or_else(String::new, |module| format!(" in the level {module}"));
+        for entry in level_edit::git::entries(git) {
+            let Some(gff) = state.behaviour_source_in(git, entry.kind, &entry) else {
+                continue;
+            };
+            let what = state::kind_name(entry.kind);
+            let tag = state.tag_of(&entry);
+            for run in level_edit::links::of_events(&gff) {
+                add(
+                    &run.script,
+                    format!("the {} event of the {what} {tag}{place}", run.at),
+                );
+            }
         }
     }
     for (name, gff) in &state.editor.project.conversations {

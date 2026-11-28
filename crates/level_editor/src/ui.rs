@@ -185,7 +185,7 @@ pub struct UiState {
         usize,
         Option<level_edit::dialog::LinkAt>,
     )>,
-    dialog_typing: Option<String>,
+    dialog_typing: Option<(String, u64)>,
     new_dialog: String,
     dialog_try: (String, String),
     /// What each condition script checks (`condition_checks`), read once.
@@ -201,6 +201,9 @@ pub struct UiState {
     /// What the fields of that window hold while they are typed in, by
     /// each field's name.
     texts: BTreeMap<String, String>,
+    /// The texts of several lines those fields took in this frame, set
+    /// after the panels are laid out (`state::take_typed`).
+    typed_texts: Vec<(state::TypedText, String)>,
     /// The property being chosen for each item of that window: its kind,
     /// its subtype, its value and its parameter.
     new_property: BTreeMap<String, (Option<u16>, u16, u16, u16)>,
@@ -225,6 +228,11 @@ pub struct UiState {
     /// An outline being drawn by clicks on the floor: the trigger or
     /// encounter, and the points so far.
     drawing: Option<(Target, Vec<[f32; 3]>)>,
+    /// Whether this frame began in one of the view's modes that end with
+    /// Enter or Escape: an outline drawn (`drawing`), spawn points placed
+    /// (`spawning`) or a link placed (`placing_link`). The two keys are
+    /// the mode's then, and not the shortcuts' (`shortcuts`).
+    in_mode: bool,
     /// The point of the selected outline being dragged.
     dragging_point: Option<usize>,
     /// The viewer is in a window of its own, not under the details.
@@ -309,6 +317,7 @@ impl Default for UiState {
             adventure_open: false,
             quest_adders: crate::quest_links::Kept::default(),
             texts: BTreeMap::new(),
+            typed_texts: Vec::new(),
             new_property: BTreeMap::new(),
             number_drag: None,
             spawning: None,
@@ -324,6 +333,7 @@ impl Default for UiState {
             breakpoints: BTreeMap::new(),
             debug_at: 0,
             drawing: None,
+            in_mode: false,
             dragging_point: None,
             viewer_window: false,
             read_scripts: BTreeMap::new(),
@@ -598,7 +608,9 @@ fn framing(point: Vec3, eye: Vec3) -> CameraPose {
     CameraPose {
         position: position.to_array(),
         yaw: look.y.atan2(look.x).to_degrees(),
-        pitch: look.z.asin().to_degrees(),
+        // Rounding can leave the unit vector's Z a hair past 1, straight
+        // above or below the point, where `asin` gives no number.
+        pitch: look.z.clamp(-1.0, 1.0).asin().to_degrees(),
         fov: None,
     }
 }
@@ -655,6 +667,7 @@ fn free_move(
     (camera, eye): (&Camera, &GlobalTransform),
     transform: &GizmoTransform,
     eye_at: bevy::math::DVec3,
+    view: egui::Rect,
 ) -> Option<(f64, f64)> {
     let middle = from_mint(transform.translation);
     if ui_state.tool != Tool::Move {
@@ -667,8 +680,11 @@ fn free_move(
             .world_to_viewport(eye, game_to_bevy() * middle.as_vec3())
             .ok()
             .map(|at| egui::pos2(at.x, at.y));
-        let on_middle = (on_screen.zip(pointer))
-            .is_some_and(|(at, pointer)| at.distance(pointer) <= FREE_MOVE_REACH);
+        // Only a press in the view starts it. A press on a panel that
+        // covers the gizmo's middle started it too.
+        let on_middle = (on_screen.zip(pointer)).is_some_and(|(at, pointer)| {
+            view.contains(pointer) && at.distance(pointer) <= FREE_MOVE_REACH
+        });
         ui_state.free_move = on_middle.then_some(1.0);
     }
     let before = ui_state.free_move?;
@@ -849,6 +865,10 @@ fn modes(tool: Tool, target: Target) -> Option<EnumSet<GizmoMode>> {
     }
     match (tool, target) {
         (Tool::Select | Tool::Measure, _) => None,
+        // A light the game places at a fitting is not changed here. This
+        // stood last, after the Move and Rotate tools had taken every
+        // target, so the light had a gizmo that moved nothing.
+        (_, Target::Fitted(_)) => None,
         // The sun only turns round the level.
         (Tool::Move | Tool::Scale, Target::Sun) => None,
         (Tool::Move, _) => Some(GizmoMode::all_from_kind(GizmoModeKind::Translate)),
@@ -872,7 +892,26 @@ fn modes(tool: Tool, target: Target) -> Option<EnumSet<GizmoMode>> {
             | Target::Light(_)
             | Target::Lamp(_),
         ) => None,
-        (_, Target::Fitted(_)) => None,
+    }
+}
+
+/// The gizmo's modes for several things selected: to move them when a
+/// move moves any of them, and to turn them about Z when a turn turns any
+/// of them. Nothing scales several things.
+///
+/// The modes were those of the one whose details show (`modes`). With the
+/// sun first, as a box drawn round its marker left it, the Move tool had
+/// no gizmo for the things selected with it.
+fn modes_of_several(tool: Tool, editor: &level_edit::Editor) -> Option<EnumSet<GizmoMode>> {
+    use transform_gizmo_egui::config::GizmoModeKind;
+    match tool {
+        Tool::Move if !editor.moves_by([0.0; 3]).is_empty() => {
+            Some(GizmoMode::all_from_kind(GizmoModeKind::Translate))
+        }
+        Tool::Rotate if !editor.turns_round([0.0; 3], 0.0, (0.0, 1.0)).is_empty() => {
+            Some(EnumSet::only(GizmoMode::RotateZ))
+        }
+        _ => None,
     }
 }
 
@@ -1005,6 +1044,7 @@ pub(crate) fn ui_command(
         ["tab", "encounters"] => ui.tab = Tab::Encounters,
         ["tab", "lights"] => ui.tab = Tab::Lights,
         ["tab", "lamps"] => ui.tab = Tab::Lamps,
+        ["tab", "effects"] => ui.tab = Tab::Effects,
         ["levels", on @ ("on" | "off")] => state.show_levels = *on == "on",
         ["search", rest @ ..] => ui.asset_search = rest.join(" "),
         ["elsewhere", on @ ("on" | "off")] => ui.assets_elsewhere = *on == "on",
@@ -1061,7 +1101,13 @@ pub(crate) fn ui_command(
             ui.way_in_arrival = arrival.to_string();
         }
         ["view"] => ui.viewing = None,
-        ["view", script] => ui.viewing = Some(script.to_ascii_lowercase()),
+        ["view", script] => {
+            let script = script.to_ascii_lowercase();
+            if let Some(problem) = level_edit::checks::script_problem(&script) {
+                return Err(problem);
+            }
+            ui.viewing = Some(script);
+        }
         ["view", "window", on @ ("on" | "off")] => ui.viewer_window = *on == "on",
         ["view", "tab", tab] => {
             ui.view_tab = match *tab {
@@ -1129,6 +1175,23 @@ fn panels(
             .layer_id(egui::LayerId::background())
             .max_rect(ctx.viewport_rect()),
     );
+    // Whether the keys are another's this frame: the Keys window waits
+    // for a key, or the prompt or the New map dialog is open over
+    // everything. It is noted before the windows are drawn and again
+    // after, and either counts.
+    //
+    // Asked only after, the Keys window had stopped waiting in the frame
+    // it caught its key, so the key ran as the shortcut it had just been
+    // made: a key given to Delete deleted the selection. The two dialogs
+    // were not asked about at all, so behind "Save your changes?" Delete
+    // and undo still changed the level and the camera still flew.
+    let taken = |ui: &UiState| {
+        ui.keys_window.catching() || ui.file.asking.is_some() || ui.file.new_map.is_some()
+    };
+    let elsewhere = taken(ui);
+    // Noted before the panels are drawn, as the mode ends in the frame
+    // its key is pressed.
+    ui.in_mode = ui.drawing.is_some() || ui.spawning.is_some() || ui.placing_link.is_some();
     toolbar(&mut root, state, ui);
     outliner(&mut root, state, ui, &mut camera_request, &cameras);
     details(&mut root, state, ui, &mut camera_request, &cameras);
@@ -1139,6 +1202,7 @@ fn panels(
     conversation_window(&ctx, state, ui);
     adventure_window(&ctx, state, ui);
     crate::keys::window(&ctx, state, &mut ui.keys_window, keys.as_deref());
+    let elsewhere = elsewhere || taken(ui);
     // The keys file, changed by hand, is read again. The camera flies by
     // its keys.
     let mut heard = Vec::new();
@@ -1151,8 +1215,12 @@ fn panels(
         controls.keys = Some(fly);
     }
     room_levels(&ctx, state);
-    // The buttons' commands, run as their keys run them.
-    if let Some(command) = state.pending_command.take() {
+    // The texts the fields took come first: a field left by a click on a
+    // button has its text set before the button's command runs.
+    state::take_typed(state, std::mem::take(&mut ui.typed_texts));
+    // The buttons' commands, run as their keys run them, in the order
+    // the panels asked for them.
+    for command in std::mem::take(&mut state.pending_commands) {
         let words: Vec<&str> = command.split_whitespace().collect();
         state::run(state, &words, &cameras);
     }
@@ -1161,7 +1229,7 @@ fn panels(
     if let Some(text) = state.copied.take() {
         ctx.copy_text(text);
     }
-    if !ctx.egui_wants_keyboard_input() {
+    if !elsewhere && !ctx.egui_wants_keyboard_input() {
         let pasted = ctx.input(|input| {
             input.events.iter().find_map(|event| match event {
                 egui::Event::Paste(text) if text.starts_with(level_edit::clip::HEAD) => {
@@ -1198,11 +1266,11 @@ fn panels(
     let typing = ctx.egui_wants_keyboard_input();
     let pointer = ctx.pointer_hover_pos();
     let over_view = pointer.is_some_and(|at| ui.viewport.contains(at));
-    controls.paused = typing || !(over_view || looking);
+    controls.paused = typing || elsewhere || !(over_view || looking);
     if let Some(keys) = keys
         && !typing
         && !looking
-        && !ui.keys_window.catching()
+        && !elsewhere
     {
         shortcuts(state, ui, &keys, &mut camera_request, &cameras);
     }
@@ -1265,8 +1333,14 @@ fn shortcuts(
                 select_everything(state);
                 &[]
             }
+            // Escape and Enter end a mode of the view (`UiState::in_mode`)
+            // and do nothing else in that frame. They ran here too: Escape
+            // also took the selection away, and Enter at the end of an
+            // outline also placed the asset picked in the picker.
             Action::SelectNone => {
-                state.editor.select(None, false);
+                if !ui.in_mode {
+                    state.editor.select(None, false);
+                }
                 &[]
             }
             Action::Undo => &["undo"],
@@ -1278,7 +1352,9 @@ fn shortcuts(
                 &[]
             }
             Action::PlacePicked => {
-                if let Some(asset) = ui.picked.clone() {
+                if !ui.in_mode
+                    && let Some(asset) = ui.picked.clone()
+                {
                     let at = state::place_point(state, cameras);
                     place(state, &asset, at, ui.snapping);
                 }
@@ -1431,7 +1507,7 @@ fn toolbar(root: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiState)
                     .on_disabled_hover_text(crate::state::NO_TOOLS)
                     .clicked()
                 {
-                    state.pending_command = Some(command.to_string());
+                    state.pending_commands.push(command.to_string());
                 }
             }
             play_lighting_menu(ui, state);
@@ -1517,7 +1593,11 @@ fn toolbar(root: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiState)
                 project.name,
                 project.game,
                 project.module,
-                if state.editor.unsaved() {
+                // Everything that is not saved (`EditorState::unsaved`):
+                // the level's edits, a script changed in the viewer, and
+                // lighting rules a save could not write. Only the level's
+                // edits were asked about.
+                if state.unsaved() {
                     ", not saved"
                 } else {
                     ""
@@ -2059,8 +2139,21 @@ fn details(
                             }
                         });
                     });
+                    // A light's, a lamp's or an effect's field changed
+                    // outside a drag, such as its reason typed a letter
+                    // at a time, is a run of edits (`apply_run`). Each
+                    // letter was an undo step.
+                    let typed = !dragging && !ui_state.dragging && !ctx.egui_is_using_pointer();
                     for edit in edits {
-                        drag_edit(state, ui_state, edit);
+                        let set = matches!(
+                            edit,
+                            Edit::SetLight(..) | Edit::SetLamp(..) | Edit::SetEffect(..)
+                        );
+                        if typed && set {
+                            state.apply_run(&format!("details {target:?}"), edit);
+                        } else {
+                            drag_edit(state, ui_state, edit);
+                        }
                     }
                     if released
                         || (!dragging
@@ -2079,10 +2172,10 @@ fn details(
                     ui.horizontal(|ui| {
                         ui.add_enabled_ui(editable, |ui| {
                             if ui.button("Duplicate").on_hover_text("Ctrl+D").clicked() {
-                                state.pending_command = Some("duplicate".into());
+                                state.pending_commands.push("duplicate".into());
                             }
                             if ui.button("Delete").on_hover_text("Delete").clicked() {
-                                state.pending_command = Some("delete".into());
+                                state.pending_commands.push("delete".into());
                             }
                             if ui
                                 .button("Drop to floor")
@@ -2091,7 +2184,7 @@ fn details(
                                 )
                                 .clicked()
                             {
-                                state.pending_command = Some("drop".into());
+                                state.pending_commands.push("drop".into());
                             }
                             if matches!(target, Target::Object(Kind::Door, _))
                                 && ui
@@ -2101,7 +2194,7 @@ fn details(
                                     )
                                     .clicked()
                             {
-                                state.pending_command = Some("snap door".into());
+                                state.pending_commands.push("snap door".into());
                             }
                         });
                         if let Target::Room(_) = target
@@ -2112,7 +2205,7 @@ fn details(
                                 )
                                 .clicked()
                         {
-                            state.pending_command = Some("seam".into());
+                            state.pending_commands.push("seam".into());
                         }
                         if let Target::Fitted(_) = target
                             && ui
@@ -2120,7 +2213,7 @@ fn details(
                                 .on_hover_text("An editable copy, saved with the level's lights")
                                 .clicked()
                         {
-                            state.pending_command = Some("light copy".into());
+                            state.pending_commands.push("light copy".into());
                         }
                         if ui.button("Frame").on_hover_text("F").clicked() {
                             frame_selection(state, camera_request, cameras);
@@ -2259,7 +2352,9 @@ fn behaviour(
                     .on_hover_text("Copies the game's conversation into the project, to change it.")
                     .clicked()
             {
-                state.pending_command = Some(format!("conversation copy {now}"));
+                state
+                    .pending_commands
+                    .push(format!("conversation copy {now}"));
             } else if now.is_empty()
                 && ui
                     .small_button("New")
@@ -2286,7 +2381,9 @@ fn behaviour(
                     .find(|name| !taken(name))
                     .expect("some number is free");
                 changes.push(Change::Conversation(name.clone()));
-                state.pending_command = Some(format!("conversation new {name}"));
+                state
+                    .pending_commands
+                    .push(format!("conversation new {name}"));
             }
         });
     }
@@ -2896,7 +2993,7 @@ fn encounter_lists(
                         crate::choose::creatures(state)
                     });
                 let name = typed.trim().to_ascii_lowercase();
-                let ready = state.setup.creatures.binary_search(&name).is_ok();
+                let ready = crate::choose::creature_known(state, &name);
                 let add = ui
                     .add_enabled(ready, egui::Button::new("Add creature"))
                     .clicked();
@@ -2993,7 +3090,7 @@ fn encounter_lists(
 /// The rows of a 2DA as a list shows them: each row's number and its
 /// `Resource` (the sound's file), or its label.
 fn sound_rows(state: &EditorState, table: &str) -> Vec<(u32, String)> {
-    let Some(table) = state.setup.resolver.two_da(table) else {
+    let Some(table) = state.table(table) else {
         return Vec::new();
     };
     (0..table.row_labels.len())
@@ -3318,7 +3415,7 @@ fn area_settings(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiSt
     });
     let replay = replay.map(String::from);
     for change in asked {
-        state::change_area(state, change);
+        state::change_area_run(state, change);
     }
     if let Some(label) = replay {
         listen = Some(Some(label));
@@ -3717,7 +3814,15 @@ fn ways_in(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiState) {
             .selected_text(shown)
             .height(360.0)
             .show_ui(ui, |ui| {
-                for module in state.setup.modules.iter().filter(|m| **m != own) {
+                // The project's other levels are left out: a way in
+                // from one of them is set in that level itself, and
+                // the edit refuses it (`Editor::not_a_level`). The list
+                // offered them, and each of their doors was refused
+                // when it was clicked.
+                let parked = &state.editor.project.parked;
+                for module in
+                    (state.setup.modules.iter()).filter(|m| **m != own && !parked.contains_key(*m))
+                {
                     if ui
                         .selectable_label(ui_state.way_in_module.as_ref() == Some(module), module)
                         .clicked()
@@ -3810,7 +3915,7 @@ fn ways_in(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiState) {
         }
     }
     if let Some(asked) = asked {
-        state.pending_command = Some(asked);
+        state.pending_commands.push(asked);
     }
 }
 
@@ -3856,7 +3961,7 @@ fn conversations_menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut
                     .on_hover_text("A conversation with no lines yet.")
                     .clicked()
                 {
-                    state.pending_command = Some(format!("conversation new {name}"));
+                    state.pending_commands.push(format!("conversation new {name}"));
                     ui_state.new_dialog.clear();
                     ui.close();
                 }
@@ -3877,7 +3982,7 @@ fn conversations_menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut
                     )
                     .clicked()
                 {
-                    state.pending_command = Some(format!("conversation copy {name}"));
+                    state.pending_commands.push(format!("conversation copy {name}"));
                     ui_state.new_dialog.clear();
                     ui.close();
                 }
@@ -4123,17 +4228,32 @@ fn typed_edit(
     response: &egui::Response,
     edit: Option<Edit>,
 ) {
+    //
+    // The field is remembered with the count of the project's changes
+    // after its edit, and the next edit joins only while that count
+    // stands: nothing else was edited since. It is forgotten when the
+    // field is left or its drag ends.
+    //
+    // Only the field's name was remembered, until the field lost the
+    // keys. A number changed by a drag never has the keys, so it stayed
+    // remembered, and its next drag joined whatever edit was the last by
+    // then, such as an object moved in between.
     if response.changed()
         && let Some(edit) = edit
     {
-        if ui_state.dialog_typing.as_deref() == Some(key) {
+        let before = state.editor.changes();
+        let joins = (ui_state.dialog_typing.as_ref())
+            .is_some_and(|(had, count)| had == key && *count == before);
+        if joins {
             state.apply_continuing(edit);
         } else {
             state.apply(edit);
-            ui_state.dialog_typing = Some(key.to_string());
         }
+        // A refused edit changed nothing, and nothing joins it.
+        let now = state.editor.changes();
+        ui_state.dialog_typing = (now != before).then(|| (key.to_string(), now));
     }
-    if response.lost_focus() {
+    if response.lost_focus() || response.drag_stopped() {
         ui_state.dialog_typing = None;
     }
 }
@@ -4275,7 +4395,7 @@ fn conversation_window(ctx: &egui::Context, state: &mut EditorState, ui_state: &
     }
     let mut open = true;
     let mut asked: Vec<Edit> = Vec::new();
-    let mut command: Option<String> = None;
+    let mut command: Vec<String> = Vec::new();
     let mut select: Option<(Side, usize, Option<LinkAt>)> = None;
     let title = if own {
         format!("Conversation {name}")
@@ -4305,7 +4425,7 @@ fn conversation_window(ctx: &egui::Context, state: &mut EditorState, ui_state: &
                         )
                         .clicked()
                     {
-                        command = Some(format!("conversation copy {name}"));
+                        command.push(format!("conversation copy {name}"));
                     }
                 });
                 ui.separator();
@@ -4350,7 +4470,7 @@ fn conversation_window(ctx: &egui::Context, state: &mut EditorState, ui_state: &
                     .clicked()
                 {
                     let picks: Vec<&str> = ui_state.dialog_try.1.split([',', ' ']).filter(|p| !p.is_empty()).collect();
-                    command = Some(format!("conversation try {name} {tag} {}", picks.join(" ")));
+                    command.push(format!("conversation try {name} {tag} {}", picks.join(" ")));
                 }
                 if trying {
                     ui.spinner();
@@ -4445,6 +4565,24 @@ fn conversation_window(ctx: &egui::Context, state: &mut EditorState, ui_state: &
                 let Some(node) = nodes.get(index) else {
                     return;
                 };
+                // The links the selected line's link is among. The link is
+                // known by its place there. Once the link of that place
+                // leads to another line (an undo took a move back), the
+                // line is selected with no link, and is clicked in the
+                // tree again for its link's fields.
+                let among = |at: LinkAt| -> &[fmt_odyssey::dlg::Link] {
+                    match at {
+                        LinkAt::Start(_) => &dlg.starts[..],
+                        LinkAt::From(from, parent, _) => (if from == Side::Entry { &dlg.entries } else { &dlg.replies })
+                            .get(parent)
+                            .map_or(&[][..], |parent| &parent.links[..]),
+                    }
+                };
+                let astray = via.is_some_and(|at| among(at).get(at.place()).is_some_and(|link| link.index as usize != index));
+                let via = via.filter(|_| !astray);
+                if astray {
+                    select = Some((side, index, None));
+                }
                 let what = if side == Side::Entry { "Line" } else { "Reply" };
                 ui.label(egui::RichText::new(format!("{what} {index}")).strong());
                 ui.label(
@@ -4464,7 +4602,10 @@ fn conversation_window(ctx: &egui::Context, state: &mut EditorState, ui_state: &
                 } else {
                     // While the line is typed, a key adds the next line under
                     // it, or another beside it, and moves the typing there.
-                    let text_id = egui::Id::new(("talk line text", side, index));
+                    // Named by its conversation too, so its undo steps
+                    // are not those of the line at the same place in the
+                    // conversation shown before (`script_text`).
+                    let text_id = egui::Id::new(("talk line text", &name, side, index));
                     let mut go_on = None;
                     if ui.memory(|memory| memory.has_focus(text_id)) {
                         for (action, beside) in [(crate::keys::Action::TalkBeside, true), (crate::keys::Action::TalkNext, false)] {
@@ -4549,7 +4690,7 @@ fn conversation_window(ctx: &egui::Context, state: &mut EditorState, ui_state: &
                             picked_edit(state, ui_state, &format!("{name} script {side:?} {index}"), &field, Some(Edit::Conversation(name.clone(), Talk::Script(side, index, typed.trim().to_string()))));
                         }
                         if !own_script.is_empty() && ui.small_button("Write it").on_hover_text("Opens the script to be written: the project's own, else a copy of the game's, else a new one.").clicked() {
-                            command = Some(format!("script edit {own_script}"));
+                            command.push(format!("script edit {own_script}"));
                         }
                     });
                     ui.end_row();
@@ -4559,28 +4700,22 @@ fn conversation_window(ctx: &egui::Context, state: &mut EditorState, ui_state: &
                         ui.label(egui::RichText::new(format!("First it spends {cost} {items}, the cost of its skill check.")).small());
                         ui.end_row();
                     }
-                    if let Some(at) = via {
-                        let link = match at {
-                            LinkAt::Start(n) => dlg.starts.get(n),
-                            LinkAt::From(from, parent, n) => (if from == Side::Entry { &dlg.entries } else { &dlg.replies })
-                                .get(parent)
-                                .and_then(|parent| parent.links.get(n)),
-                        };
-                        if let Some(link) = link {
-                            ui.label(if side == Side::Entry { "Said only if" } else { "Offered only if" });
-                            ui.horizontal(|ui| {
-                                let mut typed = link.active.script.clone();
-                                let field = crate::choose::field(ui, "talk condition", &mut typed, ("always", 120.0), || crate::choose::scripts(state));
-                                picked_edit(state, ui_state, &format!("{name} condition {at:?}"), &field, Some(Edit::Conversation(name.clone(), Talk::Condition(at, typed.trim().to_string()))));
-                                let script = link.active.script.clone();
-                                if !script.is_empty() && ui.small_button("Write it").on_hover_text("Opens the condition to be written; a new one is a StartingConditional that answers TRUE.").clicked() {
-                                    let known = state.project_scripts.contains(&script) || state.drafts.contains_key(&script) || state.setup.resolver.find(&script, ResType::NSS).is_some() || state.setup.resolver.find(&script, ResType::NCS).is_some();
-                                    command = Some(if known { format!("script edit {script}") } else { format!("script new {script} conditional") });
-                                }
-                            });
-                            ui.end_row();
-                            skill_check_row(ui, state, &name, at);
-                        }
+                    if let Some(at) = via
+                        && let Some(link) = among(at).get(at.place())
+                    {
+                        ui.label(if side == Side::Entry { "Said only if" } else { "Offered only if" });
+                        ui.horizontal(|ui| {
+                            let mut typed = link.active.script.clone();
+                            let field = crate::choose::field(ui, "talk condition", &mut typed, ("always", 120.0), || crate::choose::scripts(state));
+                            picked_edit(state, ui_state, &format!("{name} condition {at:?}"), &field, Some(Edit::Conversation(name.clone(), Talk::Condition(at, typed.trim().to_string()))));
+                            let script = link.active.script.clone();
+                            if !script.is_empty() && ui.small_button("Write it").on_hover_text("Opens the condition to be written; a new one is a StartingConditional that answers TRUE.").clicked() {
+                                let known = state.project_scripts.contains(&script) || state.drafts.contains_key(&script) || state.setup.resolver.find(&script, ResType::NSS).is_some() || state.setup.resolver.find(&script, ResType::NCS).is_some();
+                                command.push(if known { format!("script edit {script}") } else { format!("script new {script} conditional") });
+                            }
+                        });
+                        ui.end_row();
+                        skill_check_row(ui, state, &name, at);
                     }
                     ui.label("Journal");
                     ui.horizontal(|ui| {
@@ -4616,11 +4751,21 @@ fn conversation_window(ctx: &egui::Context, state: &mut EditorState, ui_state: &
                             }
                         });
                     if let Some(at) = via {
-                        if ui.small_button("Up").on_hover_text("Earlier among its links: replies are offered, and lines tried, in this order.").clicked() {
-                            asked.push(Edit::Conversation(name.clone(), Talk::Shift(at, -1)));
-                        }
-                        if ui.small_button("Down").clicked() {
-                            asked.push(Edit::Conversation(name.clone(), Talk::Shift(at, 1)));
+                        // The line stays selected by its link's new place.
+                        // Left at the old place, the selection named the
+                        // neighbour's link: a second Up moved the
+                        // neighbour back, and a condition typed next was
+                        // the neighbour's. The first link has no Up and
+                        // the last no Down.
+                        let count = among(at).len();
+                        for (label, by) in [("Up", -1), ("Down", 1)] {
+                            let to = at.shifted(by, count);
+                            let button = ui.add_enabled(to.is_some(), egui::Button::new(label).small());
+                            let button = if by < 0 { button.on_hover_text("Earlier among its links: replies are offered, and lines tried, in this order.") } else { button };
+                            if button.clicked() {
+                                asked.push(Edit::Conversation(name.clone(), Talk::Shift(at, by)));
+                                select = Some((side, index, to));
+                            }
                         }
                         if ui.small_button("Remove this link").on_hover_text("The line is no longer reached from here; it stays in the conversation.").clicked() {
                             asked.push(Edit::Conversation(name.clone(), Talk::Unlink(at)));
@@ -4649,9 +4794,7 @@ fn conversation_window(ctx: &egui::Context, state: &mut EditorState, ui_state: &
     for edit in asked {
         state.apply(edit);
     }
-    if let Some(command) = command {
-        state.pending_command = Some(command);
-    }
+    state.pending_commands.extend(command);
 }
 
 /// The Scripts menu: the project's own scripts, each opened in the
@@ -4682,7 +4825,7 @@ fn scripts_menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiSta
                     name.clone()
                 };
                 if ui.button(label).clicked() {
-                    state.pending_command = Some(format!("script edit {name}"));
+                    state.pending_commands.push(format!("script edit {name}"));
                     ui_state.view_tab = ViewTab::Source;
                     ui.close();
                 }
@@ -4715,7 +4858,7 @@ fn scripts_menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiSta
                         .on_disabled_hover_text(problem.clone().unwrap_or_else(String::new))
                         .clicked()
                     {
-                        state.pending_command = Some(if conditional {
+                        state.pending_commands.push(if conditional {
                             format!("script new {name} conditional")
                         } else {
                             format!("script new {name}")
@@ -4869,13 +5012,18 @@ fn script_viewer(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiSt
                 .filter(|stop| stop.file == name)
                 .map(|stop| stop.line as usize);
             let marks = ui_state.breakpoints.entry(name.clone()).or_default();
-            writing |= script_text(ui, &mut draft.text, (error_line, stop_line, marks), help.0);
+            writing |= script_text(
+                ui,
+                (&name, &mut draft.text),
+                (error_line, stop_line, marks),
+                help.0,
+            );
             // Ctrl+S while writing saves the scripts (the editor's own keys
             // are off while a text field has them).
             if writing
                 && ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::S))
             {
-                state.pending_command = Some("script write".into());
+                state.pending_commands.push("script write".into());
             }
         }
         ViewTab::Source => {
@@ -4893,7 +5041,7 @@ fn script_viewer(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiSt
                 )
             };
             if ui.button(label).on_hover_text(hint).clicked() {
-                state.pending_command = Some(format!("script edit {name}"));
+                state.pending_commands.push(format!("script edit {name}"));
             }
             egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
                 if let Some((source, _)) = &view.source {
@@ -5032,15 +5180,15 @@ fn script_tools(ui: &mut egui::Ui, state: &mut EditorState, name: &str) {
         }
     });
     if let Some(ask) = ask {
-        state.pending_command = Some(ask);
+        state.pending_commands.push(ask);
     }
 }
 
-/// A script's text, written in place: coloured, with its lines numbered,
-/// the line of a mistake in red. Whether it has the keys.
+/// The text of the script `name`, written in place: coloured, with its
+/// lines numbered, the line of a mistake in red. Whether it has the keys.
 fn script_text(
     ui: &mut egui::Ui,
-    text: &mut String,
+    (name, text): (&str, &mut String),
     (error_line, stop_line, marks): (
         Option<usize>,
         Option<usize>,
@@ -5119,8 +5267,13 @@ fn script_text(
                     let job = crate::script_view::highlighted(text.as_str(), dark);
                     ui.fonts_mut(|fonts| fonts.layout_job(job))
                 };
+                // The field is named by its script. The window keeps a
+                // field's undo steps, each a whole text, under its name.
+                // Every script's field had one name, so Ctrl+Z after
+                // another script was opened put the last script's text
+                // in this one.
                 let output = egui::TextEdit::multiline(text)
-                    .id_salt("script text field")
+                    .id_salt(("script text field", name))
                     .code_editor()
                     .frame(egui::Frame::NONE)
                     .margin(egui::Margin::ZERO)
@@ -5534,7 +5687,7 @@ fn sun_details(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiStat
     let Some(sun) = state.editor.sun() else {
         ui.label("This level has no sun. A sun is a light far over the level, which casts the shadows of daylight.");
         if ui.button("Add a sun").clicked() {
-            state.pending_command = Some("sun add".into());
+            state.pending_commands.push("sun add".into());
         }
         return;
     };
@@ -5631,7 +5784,7 @@ fn sun_details(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiStat
         if dragging {
             drag_edit(state, ui_state, Edit::SetSun(Some(sun)));
         } else {
-            state.apply(Edit::SetSun(Some(sun)));
+            state.apply_run("sun", Edit::SetSun(Some(sun)));
         }
     }
     if own {
@@ -6215,8 +6368,13 @@ fn viewport(
 
             // The gizmo on the selection.
             let mut on_gizmo = on_outline;
+            let several = state.editor.selection().len() > 1;
             if let Some(target) = state.editor.selected
-                && let Some(modes) = modes(ui_state.tool, target)
+                && let Some(modes) = if several {
+                    modes_of_several(ui_state.tool, &state.editor)
+                } else {
+                    modes(ui_state.tool, target)
+                }
                 && let Some(transform) = gizmo_transform(state, target)
                 && !looking
                 && !on_outline
@@ -6264,11 +6422,10 @@ fn viewport(
                     pixels_per_point: ctx.pixels_per_point(),
                     ..GizmoConfig::default()
                 });
-                let several = state.editor.selection().len() > 1;
                 // A free move (the gizmo's middle dragged): the mouse wheel
                 // takes the selection nearer or farther.
                 let eye_at = (game_to_bevy().inverse() * eye.translation()).as_dvec3();
-                let shares = free_move(ctx, ui_state, (camera, eye), &transform, eye_at);
+                let shares = free_move(ctx, ui_state, (camera, eye), &transform, eye_at, rect);
                 let given = match shares {
                     Some((before, _)) => {
                         let mut given = transform;
@@ -6357,13 +6514,24 @@ fn viewport(
                 // A room let go with snapping on meets the nearest seam. A
                 // door let go near a doorway stands in it. Anything else
                 // lines up with what stands near it.
+                //
+                // A room or a door is put so only after a move of it alone.
+                // It was after a turn too, which put a turned door back to
+                // its doorway's facing, and after a move of several
+                // things, where it moved the one and not the others.
                 if ui_state.dragging && ui_state.snapping {
+                    let moved_alone =
+                        ui_state.tool == Tool::Move && state.editor.selection().len() == 1;
                     match state.editor.selected {
                         Some(Target::Room(at)) => {
-                            state::snap_to_seam(state, at, true);
+                            if moved_alone {
+                                state::snap_to_seam(state, at, true);
+                            }
                         }
                         Some(target @ Target::Object(Kind::Door, _)) => {
-                            let _ = state::snap_door(state, target, state::DOOR_REACH, true);
+                            if moved_alone {
+                                let _ = state::snap_door(state, target, state::DOOR_REACH, true);
+                            }
                         }
                         Some(_) if ui_state.tool == Tool::Move => {
                             let _ = state::align_selected(state, state::ALIGN_REACH, true);
@@ -6464,9 +6632,14 @@ fn viewport(
                     ui_state.boxing = None;
                     if area.width() > 4.0 && area.height() > 4.0 {
                         let shown = crate::markers::layout(state, camera, eye);
+                        // The sun and the lights the game places at
+                        // fittings are left out: they are not moved,
+                        // copied or deleted with the rest. Each is
+                        // still selected by a click.
                         let inside: Vec<Target> = (shown.iter())
                             .filter(|marker| area.contains(marker.at))
                             .map(|marker| marker.target)
+                            .filter(|target| !matches!(target, Target::Sun | Target::Fitted(_)))
                             .collect();
                         let mut all = if ctx.input(|input| input.modifiers.command) {
                             state.editor.selection()
@@ -6542,6 +6715,13 @@ fn outline_in_view(
             painter.circle_filled(land, 5.0, tint);
         }
     }
+    // A link is placed while its section of the details is shown, which
+    // says how to stop: with the navigation mesh shown and nothing
+    // selected (`nav_links`). The mode went on without it, taking the
+    // view's clicks with nothing on screen that said so.
+    if !state.show_nav || state.editor.selected.is_some() {
+        ui_state.placing_link = None;
+    }
     if let Some((kind, leave)) = ui_state.placing_link {
         if let Some(from) = leave
             && let Some(at) = to_screen(from)
@@ -6606,7 +6786,16 @@ fn outline_in_view(
             return true;
         }
     }
-    // Drawing: each click adds a point, Enter ends, Escape drops it.
+    // Drawing: each click adds a point, Enter ends, Escape drops it. It
+    // ends too when its trigger or encounter is no longer the one
+    // selected, as placing spawn points does. It went on, with its Done
+    // and Cancel buttons gone from the details, and Enter gave the outline
+    // to whatever stood at the remembered place in the list by then.
+    if let Some((target, _)) = &ui_state.drawing
+        && state.editor.selected != Some(*target)
+    {
+        ui_state.drawing = None;
+    }
     if let Some((_, points)) = ui_state.drawing.as_mut() {
         if response.clicked()
             && let Some(at) = response.interact_pointer_pos()
@@ -7210,8 +7399,29 @@ fn markers_menu(ui: &mut egui::Ui, state: &mut EditorState) {
     });
 }
 
+/// A field's text tidied: each run of spaces is one space, and no line
+/// starts or ends with one. A text of several `lines` keeps its line
+/// breaks, but none before its first line or after its last. Another text
+/// is one line.
+fn tidied(text: &str, lines: bool) -> String {
+    let line = |line: &str| line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if lines {
+        let tidy: Vec<String> = text.lines().map(line).collect();
+        tidy.join("\n").trim_matches('\n').to_string()
+    } else {
+        line(text)
+    }
+}
+
 /// A text field that keeps what is typed until the typing is done. The
 /// text to change `now` to, once the field is left with another text.
+///
+/// A field of several rows keeps its line breaks, and both texts are
+/// tidied alike before they are held against each other (`tidied`). Every
+/// line break became a space, and only the typed text was tidied. So a
+/// description could not have paragraphs, and a text that had a line break
+/// or two spaces in a row counted as changed once its field was clicked
+/// into and left again.
 fn kept_text(
     ui: &mut egui::Ui,
     ui_state: &mut UiState,
@@ -7227,9 +7437,8 @@ fn kept_text(
     };
     let response = ui.add(edit.desired_width(width));
     if response.lost_focus() {
-        let typed = ui_state.texts.remove(key)?;
-        let typed = typed.split_whitespace().collect::<Vec<_>>().join(" ");
-        return (typed != now).then_some(typed);
+        let typed = tidied(&ui_state.texts.remove(key)?, rows > 1);
+        return (typed != tidied(now, rows > 1)).then_some(typed);
     }
     if !response.has_focus() {
         ui_state.texts.remove(key);
@@ -7262,7 +7471,7 @@ fn adventure_window(ctx: &egui::Context, state: &mut EditorState, ui_state: &mut
         return;
     }
     let mut open = true;
-    let mut command = None;
+    let mut command: Vec<String> = Vec::new();
     egui::Window::new("Items and quests")
         .open(&mut open)
         .default_width(460.0)
@@ -7277,9 +7486,7 @@ fn adventure_window(ctx: &egui::Context, state: &mut EditorState, ui_state: &mut
             });
         });
     ui_state.adventure_open = open;
-    if let Some(command) = command {
-        state.pending_command = Some(command);
-    }
+    state.pending_commands.extend(command);
 }
 
 /// The items of the project in its window, and a new one.
@@ -7287,7 +7494,7 @@ fn adventure_items(
     ui: &mut egui::Ui,
     state: &EditorState,
     ui_state: &mut UiState,
-    command: &mut Option<String>,
+    command: &mut Vec<String>,
 ) {
     let items: Vec<(String, level_edit::Template)> = (state.editor.project.templates.iter())
         .filter(|(_, made)| made.restype == ResType::UTI)
@@ -7337,7 +7544,7 @@ fn adventure_items(
                         )
                         .clicked()
                     {
-                        *command = Some(format!("item give {name}"));
+                        command.push(format!("item give {name}"));
                     }
                 });
                 ui.horizontal(|ui| {
@@ -7346,20 +7553,20 @@ fn adventure_items(
                     if let Some(typed) = kept_text(ui, ui_state, &key, &shown, (260.0, 1))
                         && !typed.is_empty()
                     {
-                        *command = Some(format!("item name {name} {typed}"));
+                        command.push(format!("item name {name} {typed}"));
                     }
                 });
                 ui.label("Description");
                 let key = format!("item text {name}");
                 if let Some(typed) = kept_text(ui, ui_state, &key, &text, (400.0, 3)) {
-                    *command = Some(format!("item text {name} {typed}"));
+                    (ui_state.typed_texts).push((state::TypedText::ItemText(name.clone()), typed));
                 }
                 ui.horizontal(|ui| {
                     ui.label("Worth in credits");
                     let cost = made.gff.root.int("Cost").unwrap_or(0).to_string();
                     let key = format!("item cost {name}");
                     if let Some(typed) = kept_text(ui, ui_state, &key, &cost, (80.0, 1)) {
-                        *command = Some(format!("item number {name} Cost {typed}"));
+                        command.push(format!("item number {name} Cost {typed}"));
                     }
                 });
                 ui.label("Properties");
@@ -7370,7 +7577,7 @@ fn adventure_items(
                 for (at, property) in properties.iter().enumerate() {
                     ui.horizontal(|ui| {
                         if ui.small_button("Remove").clicked() {
-                            *command = Some(format!("item property {name} remove {at}"));
+                            command.push(format!("item property {name} remove {at}"));
                         }
                         ui.label(property);
                     });
@@ -7381,7 +7588,7 @@ fn adventure_items(
                     .on_hover_text("Takes it out of the project. What carries it keeps its name.")
                     .clicked()
                 {
-                    *command = Some(format!("item drop {name}"));
+                    command.push(format!("item drop {name}"));
                 }
             });
     }
@@ -7435,7 +7642,7 @@ fn adventure_items(
                 .add_enabled(problem.is_none(), egui::Button::new("New item"))
                 .clicked()
             {
-                *command = Some(format!("item new {name} {base}"));
+                command.push(format!("item new {name} {base}"));
                 ui_state.texts.remove("new item name");
                 ui_state.texts.remove("new item base");
             }
@@ -7478,7 +7685,7 @@ fn new_property(
     state: &EditorState,
     ui_state: &mut UiState,
     name: &str,
-    command: &mut Option<String>,
+    command: &mut Vec<String>,
 ) {
     let (kind, mut subtype, mut value, mut param) =
         (ui_state.new_property.get(name).copied()).unwrap_or((None, 0, 0, 0));
@@ -7522,7 +7729,7 @@ fn new_property(
             pick(ui, &table, "parameter", &mut param);
         }
         if ui.button("Add").clicked() {
-            *command = Some(format!(
+            command.push(format!(
                 "item property {name} add {row} {subtype} {value} {param}"
             ));
         }
@@ -7539,7 +7746,7 @@ fn adventure_quests(
     ui: &mut egui::Ui,
     state: &EditorState,
     ui_state: &mut UiState,
-    command: &mut Option<String>,
+    command: &mut Vec<String>,
 ) {
     let journal = state::journal(state);
     let quests: Vec<level_edit::journal::Shown> = (level_edit::journal::tags(&journal).iter())
@@ -7561,8 +7768,12 @@ fn adventure_quests(
                         if let Some(typed) = kept_text(ui, ui_state, &key, text, (340.0, 2))
                             && !typed.is_empty()
                         {
-                            let verb = if *end { "end" } else { "entry" };
-                            *command = Some(format!("quest {verb} {tag} {id} {typed}"));
+                            let entry = state::TypedText::QuestEntry {
+                                tag: tag.clone(),
+                                id: *id,
+                                end: *end,
+                            };
+                            ui_state.typed_texts.push((entry, typed));
                         }
                     });
                     let adders = ui_state.quest_adders.of(state, &tag, *id);
@@ -7577,14 +7788,14 @@ fn adventure_quests(
                     let good = id.parse::<u32>().is_ok() && !text.is_empty();
                     for (button, verb) in [("Add", "entry"), ("Add as the last", "end")] {
                         if ui.add_enabled(good, egui::Button::new(button)).clicked() {
-                            *command = Some(format!("quest {verb} {tag} {id} {text}"));
+                            command.push(format!("quest {verb} {tag} {id} {text}"));
                             ui_state.texts.remove(&format!("new entry id {tag}"));
                             ui_state.texts.remove(&format!("new entry text {tag}"));
                         }
                     }
                 });
                 if ui.button("Take the quest out").clicked() {
-                    *command = Some(format!("quest drop {tag}"));
+                    command.push(format!("quest drop {tag}"));
                 }
             });
     }
@@ -7598,7 +7809,7 @@ fn adventure_quests(
             .add_enabled(good, egui::Button::new("New quest"))
             .clicked()
         {
-            *command = Some(format!("quest new {tag} {name}"));
+            command.push(format!("quest new {tag} {name}"));
             ui_state.texts.remove("new quest tag");
             ui_state.texts.remove("new quest name");
         }
@@ -7614,7 +7825,7 @@ fn quest_adders(
     ui_state: &mut UiState,
     (tag, id): (&str, u32),
     adders: &[crate::quest_links::Adder],
-    command: &mut Option<String>,
+    command: &mut Vec<String>,
 ) {
     use crate::quest_links::Adder;
     let small = |text: String| egui::RichText::new(text).small();
@@ -7630,7 +7841,7 @@ fn quest_adders(
                 )
                 .clicked()
             {
-                *command = Some(format!("quest script {tag} {id}"));
+                command.push(format!("quest script {tag} {id}"));
                 ui_state.view_tab = ViewTab::Source;
             }
         });
@@ -7646,7 +7857,7 @@ fn quest_adders(
                         .on_hover_text(format!("Opens the script {name} in the script viewer."))
                         .clicked()
                     {
-                        *command = Some(format!("script edit {name}"));
+                        command.push(format!("script edit {name}"));
                         ui_state.view_tab = ViewTab::Source;
                     }
                 }
@@ -7687,7 +7898,7 @@ fn recovery_window(ctx: &egui::Context, state: &mut EditorState) {
             ui.label(format!(
                 "The editor did not close the project {} the last time. A copy of the work that was not saved was kept, {}.",
                 state.editor.project.name,
-                crate::recover::describe(&folder)
+                state.recovery_said(&folder)
             ));
             ui.label(
                 egui::RichText::new(
@@ -7705,7 +7916,7 @@ fn recovery_window(ctx: &egui::Context, state: &mut EditorState) {
             });
         });
     if let Some(command) = command {
-        state.pending_command = Some(command.to_string());
+        state.pending_commands.push(command.to_string());
     }
 }
 
@@ -7734,7 +7945,9 @@ fn play_lighting_menu(ui: &mut egui::Ui, state: &mut EditorState) {
             shown.hint
         ));
     if let Some(value) = chosen {
-        state.pending_command = Some(format!("play lighting {}", value.unwrap_or("options")));
+        state
+            .pending_commands
+            .push(format!("play lighting {}", value.unwrap_or("options")));
     }
 }
 
@@ -7803,11 +8016,11 @@ fn lighting_menu(ui: &mut egui::Ui, state: &mut EditorState) {
                 )
                 .clicked()
             {
-                state.pending_command = Some("bake keep".into());
+                state.pending_commands.push("bake keep".into());
                 ui.close();
             }
             if kept.is_some() && ui.button("Take the project's bake out").clicked() {
-                state.pending_command = Some("bake drop".into());
+                state.pending_commands.push("bake drop".into());
                 ui.close();
             }
             ui.separator();
@@ -7825,7 +8038,7 @@ fn lighting_menu(ui: &mut egui::Ui, state: &mut EditorState) {
                 )
                 .clicked()
             {
-                state.pending_command = Some("publish".into());
+                state.pending_commands.push("publish".into());
                 ui.close();
             }
             ui.separator();
@@ -7906,7 +8119,7 @@ fn lighting_menu(ui: &mut egui::Ui, state: &mut EditorState) {
                 })
                 .clicked()
             {
-                state.pending_command = Some("bake renew".into());
+                state.pending_commands.push("bake renew".into());
                 ui.close();
             }
             ui.separator();
@@ -7924,7 +8137,7 @@ fn lighting_menu(ui: &mut egui::Ui, state: &mut EditorState) {
             })
             .clicked()
         {
-            state.pending_command = Some("bake".into());
+            state.pending_commands.push("bake".into());
             ui.close();
         }
         if state.setup.bakes.len() >= 2
@@ -7933,14 +8146,14 @@ fn lighting_menu(ui: &mut egui::Ui, state: &mut EditorState) {
                 .on_hover_text("Shows the newest bake and the one before it in turn")
                 .clicked()
         {
-            state.pending_command = Some("bake compare".into());
+            state.pending_commands.push("bake compare".into());
         }
         if ui
             .button("Walk   F7")
             .on_hover_text("Saves, then walks the level in play's walk mode, lit as the view is")
             .clicked()
         {
-            state.pending_command = Some("walk".into());
+            state.pending_commands.push("walk".into());
             ui.close();
         }
         ui.separator();
@@ -8025,7 +8238,7 @@ fn kind_section(ui: &mut egui::Ui, state: &mut EditorState) {
         ui.end_row();
     });
     if touched {
-        state::set_kind(state, changed);
+        state::set_kind_run(state, changed);
     }
 }
 
@@ -8106,6 +8319,7 @@ fn room_levels(ctx: &egui::Context, state: &mut EditorState) {
         });
     state.show_levels = open;
     for (room, level) in edits {
-        state.apply(Edit::SetLevel(room, level));
+        let key = format!("level {room}");
+        state.apply_run(&key, Edit::SetLevel(room, level));
     }
 }

@@ -1344,9 +1344,13 @@ entries, what in the project adds that entry to the player's journal.
   written out, such as `AddJournalQuestEntry("kje_vessk", 30)`. The
   window names the script and what runs it: one of the level's events,
   one of a new map's module events, an event of one of the level's
-  objects, or a line of one of the project's conversations. A script
-  that nothing runs never adds its entry, and the window says so. The
-  **Open** button opens the script in the script viewer.
+  objects, or a line of one of the project's conversations. The
+  project's other levels are read too, and what one of them runs is
+  named with its level, such as "the OnEnter event of the level
+  danm14aa". An installed level's own events are read only where the
+  project changed that level's settings. A script that nothing runs
+  never adds its entry, and the window says so. The **Open** button
+  opens the script in the script viewer.
 - Logic blocks are listed as the script they are written to, with the
   object event that runs them.
 - A line or a reply of one of the project's conversations adds an entry
@@ -1785,7 +1789,8 @@ user's own folder can send the editor commands. The editor saves only on
   A marker stands over a creature's head, at a light's or a lamp's own
   place, and a little above any other thing's place. A marker grows the
   nearer it is and fades the farther it is. Markers more than 80 m away
-  are not drawn. The selected one is ringed in yellow and drawn over the
+  are not drawn, but for the selected one and the sun's, which are drawn
+  at any distance. The selected one is ringed in yellow and drawn over the
   rest. A click on a marker selects its thing before any model under the
   pointer. A box is drawn see-through in its role's colour: a solid box
   cyan, a walked-on box green-blue, a nav blocker red and a nav floor
@@ -1893,6 +1898,18 @@ action takes one key, such as `frame = "F"`, or a list of keys, such as
 An action the file leaves out keeps its default keys, and so does an
 action whose keys the file gets wrong, which the messages name. The
 Jedi Academy rooms tool flies with the same keys.
+
+On a Mac, Ctrl in a combination is the Command key. Ctrl+S is pressed as
+Cmd+S, and the Keys window and the file write it as `Cmd+S`. The file
+reads `Ctrl` and `Cmd` as the same on every system, so one keys file
+works on Windows, Linux and a Mac. No key of the editor acts while the
+Windows key is held, or the Control key on a Mac.
+
+A fly key is one key that is held down, without Ctrl, Shift or Alt before
+it. Shift, Ctrl or Alt alone can be a fly key, and each stands for its
+left and its right key. No other action takes one of the three alone. The
+Keys window, `edit keys set` and the keys file refuse a key that breaks
+these rules and say why.
 
 **Moving a thing nearer or farther.** The move gizmo's middle, a small
 circle, moves the selection across the view, at the distance it had from
@@ -2046,7 +2063,7 @@ about 20 frames (`wait 20f`) before a screenshot of the result.
 | `edit play lighting options`, `classic`, `enhanced`, `baked` | the Lighting that Play starts kjk with, kept for the next time ("Play's lighting") |
 | `edit audit` | saves, then runs `kjk collision audit` on the project. The audit runs beside the editor, which says its result among the messages when it ends |
 | `edit ui tool select`, `move`, `rotate`, `scale`, `measure` | picks the tool |
-| `edit ui tab placeables`, `creatures`, `props`, `shapes`, `waypoints`, `triggers`, `sounds`, `stores`, `encounters`, `lights` | shows a tab of the asset picker |
+| `edit ui tab placeables`, `creatures`, `props`, `shapes`, `waypoints`, `triggers`, `sounds`, `stores`, `encounters`, `lights`, `effects` | shows a tab of the asset picker |
 | `edit ui search TEXT`, `edit ui find TEXT` | sets the asset picker's or the outliner's search |
 | `edit ui snap on`, `edit ui snap off` | turns snapping on or off |
 | `edit ui view SCRIPT`, `edit ui view` | opens the script viewer on the script, or closes it |
@@ -2450,7 +2467,9 @@ unless a share from 0 to 1 is given), `edit points undo`,
 `edit unshape ROOM N`, `edit view textures` or `edit view rooms`, and
 `edit undo`. A room is named by its number in the list or by its name. A
 point is named by its number, from 1, in the order the points were
-placed. `dump` writes the rooms as the fact `ja_rooms`.
+placed. A number is finite: `nan` and `inf` are refused. `edit cut` ends
+an adjusting, and the adjusted shape stays as it was. `dump` writes the
+rooms as the fact `ja_rooms`.
 
 ### Jedi Academy rooms in a new map
 

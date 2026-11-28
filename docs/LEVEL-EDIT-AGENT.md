@@ -95,8 +95,9 @@ changed. It holds these fields:
   data holds. `kinds_own` names each kind of fitting the project
   changed, and `levels_own` is true when the level's room levels are the
   project's own. A save keeps all of these in the project. `publish`
-  writes them into kjk's own light data for every player: do not send it
-  unless the person asks.
+  writes them into kjk's own light data for every player. The link does
+  not run `publish`: it answers with a refusal. The person publishes in
+  the editor's window.
 - `markers_hidden` names the kinds of object whose markers the person has
   hidden. They are still in the level and in `objects.json`.
 - `auditing` is true while a containment audit runs. `audit` holds the
@@ -344,12 +345,19 @@ begins with `if_has_item` shows only what happens without the item.
 - `export` saves, then writes the project as a mod of the game to a
   folder. It replaces the export made there before. Send it when the
   person asks for the mod.
+- A command sent through the link reads and writes files only in two
+  places: kjk's own folder, which holds this link's folder, the projects
+  and the exports, and the project's folder. `copy to FILE`,
+  `paste from FILE`, `script text NAME FILE`, `export FOLDER` and
+  `light view baked FOLDER` answer with a refusal for a path anywhere
+  else. A way out through `..` or a link is refused too. Use this link's
+  folder for files of your own.
 - `play`, `walk`, `audit` and `bake` save first, then start another
   program. `script try` and `script debug` save first too. A bake, an
   audit or a try still running when the editor closes is stopped with
   it. A play or walk window stays open.
-- To give a script text of your own, write the text to a file anywhere,
-  then send `script text NAME FILE`. The editor takes the file's text as
+- To give a script text of your own, write the text to a file in this
+  link's folder, then send `script text NAME FILE`. The editor takes the file's text as
   the script's, makes the script when the project has none of that name,
   and opens it in its script window. `save` or `script compile` then
   writes and compiles it, and `script_errors` names it if it does not

@@ -200,14 +200,21 @@ fn draw(faces: &[Face], textures: &[Texels]) -> Option<Picture> {
 }
 
 /// `draw` seen from `eye`'s way (from the model's middle).
+///
+/// A face with a corner that is not a finite place is left out, and so
+/// is a point whose depth is not a number. Neither was checked: such a
+/// face took part in the framing, and its points were drawn over nearer
+/// ones, since no comparison with what is not a number holds.
 fn draw_from(faces: &[Face], textures: &[Texels], eye: Vec3) -> Option<Picture> {
-    let (low, high) = faces.iter().flat_map(|face| face.corners).fold(
-        None,
-        |span: Option<(Vec3, Vec3)>, p| match span {
+    let whole = |face: &&Face| face.corners.iter().all(|corner| corner.is_finite());
+    let (low, high) = faces
+        .iter()
+        .filter(whole)
+        .flat_map(|face| face.corners)
+        .fold(None, |span: Option<(Vec3, Vec3)>, p| match span {
             None => Some((p, p)),
             Some((low, high)) => Some((low.min(p), high.max(p))),
-        },
-    )?;
+        })?;
     let centre = (low + high) * 0.5;
     let radius = ((high - low).length() * 0.5).max(0.01);
     // Looking from `eye`'s side, toward the centre.
@@ -225,7 +232,7 @@ fn draw_from(faces: &[Face], textures: &[Texels], eye: Vec3) -> Option<Picture> 
             -v.z,
         )
     };
-    for face in faces {
+    for face in faces.iter().filter(whole) {
         let normal = (face.corners[1] - face.corners[0])
             .cross(face.corners[2] - face.corners[0])
             .normalize_or_zero();
@@ -233,7 +240,7 @@ fn draw_from(faces: &[Face], textures: &[Texels], eye: Vec3) -> Option<Picture> 
         let lit = 0.45 + 0.55 * normal.dot(light).abs();
         let s = face.corners.map(to_screen);
         let area = (s[1].x - s[0].x) * (s[2].y - s[0].y) - (s[2].x - s[0].x) * (s[1].y - s[0].y);
-        if area.abs() < 1e-6 {
+        if !area.is_finite() || area.abs() < 1e-6 {
             continue;
         }
         let min_x = s
@@ -274,7 +281,7 @@ fn draw_from(faces: &[Face], textures: &[Texels], eye: Vec3) -> Option<Picture> 
                 }
                 let z = w0 * s[0].z + w1 * s[1].z + w2 * s[2].z;
                 let at = y * SIDE + x;
-                if z >= depth[at] {
+                if !z.is_finite() || z >= depth[at] {
                     continue;
                 }
                 let texel = match face.texture.and_then(|t| textures.get(t)) {

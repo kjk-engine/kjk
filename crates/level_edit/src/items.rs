@@ -69,7 +69,16 @@ fn own_text(text: &str) -> GffValue {
 
 /// Why `name` cannot be an item's name, if it cannot: a template's name is
 /// 1 to 16 lowercase letters, digits and `_`.
+///
+/// The journal's name (`journal::NAME`) is no item's. The journal is one
+/// of the project's templates, and a project keeps one template of a name.
+/// With an item of that name, the project could get no quest.
 pub fn name_problem(name: &str) -> Option<String> {
+    if name == crate::journal::NAME {
+        return Some(format!(
+            "{name:?} is the name of the games' journal, which holds the quests: use another name for the item"
+        ));
+    }
     let fits = !name.is_empty()
         && name.len() <= RESREF_LEN
         && name

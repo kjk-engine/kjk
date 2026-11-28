@@ -96,6 +96,73 @@ pub fn file_name_problem(name: &str) -> Option<String> {
     })
 }
 
+/// Whether `name` can be the name of a game's resource: 1 to 16
+/// characters, each a letter, a digit, `_`, `-` or `+`. Every template,
+/// conversation and script of both games is named so.
+///
+/// Text that is pasted may be anyone's. A name in it is checked with this
+/// before it names a template of the project (`clip::Clip::read`).
+pub fn resource_name(name: &str) -> bool {
+    (1..=16).contains(&name.len())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+'))
+}
+
+/// Whether `name` with an ending is one file of a folder: it is not empty
+/// and holds no separator, no drive's colon and no control character.
+///
+/// A project's templates and conversations are written as `NAME.utc`,
+/// `NAME.dlg` and so on in its folder (`Project::save`). Their names come
+/// from the files of a level, which a mod may have brought. A name that is
+/// not one file's would be written outside the folder.
+pub fn one_file(name: &str) -> bool {
+    !name.is_empty()
+        && !name
+            .chars()
+            .any(|c| matches!(c, '/' | '\\' | ':') || c.is_control())
+}
+
+/// `path` as the system finds it: made whole from the folder the program
+/// runs in, its links followed and its `..` taken out. The part of it that
+/// exists is resolved by the system. What comes after that part is new, and
+/// must be plain names: a `..` there is refused, since nothing says where
+/// it would lead once the folders before it exist.
+fn resolved(path: &std::path::Path) -> Result<PathBuf, String> {
+    let odd = || format!("{} names no place", path.display());
+    let whole = std::path::absolute(path).map_err(|_| odd())?;
+    let mut exists = whole.as_path();
+    let mut new = Vec::new();
+    loop {
+        if let Ok(found) = exists.canonicalize() {
+            return Ok(new.iter().rev().fold(found, |out, name| out.join(name)));
+        }
+        new.push(exists.file_name().ok_or_else(odd)?);
+        exists = exists.parent().ok_or_else(odd)?;
+    }
+}
+
+/// `path` resolved, when it lies in one of the folders `roots` or is one of
+/// them. Refused otherwise. Both are compared as the system finds them
+/// (`resolved`), so `..`, a link and another spelling of a folder do not
+/// lead out of the roots.
+///
+/// The editor's agent link takes paths in its commands (`copy to`, `export`
+/// and others). It keeps them to kjk's own folder and the project's with
+/// this, so a line an agent was talked into sending cannot write over a
+/// file of the person's elsewhere.
+pub fn inside(path: &std::path::Path, roots: &[PathBuf]) -> Result<PathBuf, String> {
+    let found = resolved(path)?;
+    let within = (roots.iter())
+        .filter_map(|root| resolved(root).ok())
+        .any(|root| found.starts_with(root));
+    if within {
+        Ok(found)
+    } else {
+        Err(format!("{} is outside the folders allowed", path.display()))
+    }
+}
+
 /// A text a person typed, as the bytes a game file keeps it in. The games
 /// write text in Windows-1252, a byte a character
 /// (`fmt_odyssey::CodePage::Western`), and their fonts draw a glyph for

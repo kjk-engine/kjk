@@ -150,14 +150,9 @@ fn detail_bake(
     log: &Path,
 ) -> Result<String, String> {
     let mut bake = std::process::Command::new(&plan.program);
-    bake.args([
-        "--project",
-        &plan.project,
-        "detail-bake",
-        &plan.module,
-        "--game",
-        &plan.game,
-    ]);
+    bake.arg(crate::child::project_arg(&plan.project));
+    bake.arg("detail-bake");
+    bake.arg(format!("--game={}", plan.game));
     bake.arg("--lights").arg(&plan.dump).arg("--gpu");
     if let Some(sun) = &plan.entry.sun_args {
         bake.args(["--sun", sun]);
@@ -196,6 +191,8 @@ fn detail_bake(
         bake.arg("--levels").arg(levels);
     }
     bake.arg("--out").arg(out);
+    // The module last, after the options' end (`child::project_arg`).
+    bake.arg("--").arg(&plan.module);
     let output = crate::child::output(bake)
         .map_err(|error| format!("kjk detail-bake did not start: {error}"))?;
     let text = format!(

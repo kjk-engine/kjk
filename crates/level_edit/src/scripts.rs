@@ -25,6 +25,20 @@ pub struct Compiled {
     pub outcome: Result<PathBuf, String>,
 }
 
+/// The file of the script `name` in `folder`: its source (`nss`), its
+/// compiled form (`ncs`) or its debug notes (`ndb`), by `extension`. `None`
+/// for a name that is no script's name (`checks::script_problem`).
+///
+/// A script's name reaches the editor from a command, and from the
+/// templates and conversations of a project or a mod that another person
+/// may have made. A name of 16 characters is enough for `..\..\x`. The
+/// editor makes every script's path with this, so such a name reads and
+/// writes no file outside the folder.
+pub fn file(folder: &Path, name: &str, extension: &str) -> Option<PathBuf> {
+    (crate::checks::script_problem(name).is_none())
+        .then(|| folder.join(format!("{name}.{extension}")))
+}
+
 /// The `.nss` files at the top of `folder`, by lowercase name.
 pub fn sources(folder: &Path) -> Vec<(String, PathBuf)> {
     let Ok(entries) = std::fs::read_dir(folder) else {

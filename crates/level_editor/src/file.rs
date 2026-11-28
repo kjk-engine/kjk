@@ -55,10 +55,10 @@ pub(crate) fn want(state: &EditorState, file: &mut FileState, leave: Leave) {
 /// The arguments that open `project`, a project of the projects' folder.
 fn open_args(found: &crate::picker::Found) -> Vec<String> {
     vec![
+        crate::child::project_arg(&found.name),
+        "--".into(),
         found.game.clone(),
         found.module.clone(),
-        "--project".into(),
-        found.name.clone(),
     ]
 }
 
@@ -67,10 +67,10 @@ fn open_args(found: &crate::picker::Found) -> Vec<String> {
 fn level_args(state: &EditorState, module: &str) -> Vec<String> {
     let project = &state.editor.project;
     vec![
+        crate::child::project_arg(&project.name),
+        "--".into(),
         project.game.clone(),
         module.to_ascii_lowercase(),
-        "--project".into(),
-        project.name.clone(),
     ]
 }
 
@@ -113,12 +113,11 @@ fn new_map_args(state: &EditorState, name: &str) -> Result<Vec<String>, String> 
         .as_ref()
         .map_or(project.module.clone(), |map| map.base.clone());
     Ok(vec![
+        crate::child::project_arg(&project.name),
+        format!("--new-map={base}"),
+        "--".into(),
         project.game.clone(),
         name.to_string(),
-        "--project".into(),
-        project.name.clone(),
-        "--new-map".into(),
-        base,
     ])
 }
 
@@ -134,11 +133,20 @@ pub(crate) fn command(
             want(state, file, Leave::Start(Vec::new()));
             Ok(())
         }
-        ["file", "open", name] => crate::picker::projects()
-            .into_iter()
-            .find(|found| found.name.eq_ignore_ascii_case(name))
-            .map(|found| want(state, file, Leave::Start(open_args(&found))))
-            .ok_or(format!("there is no project named {name}")),
+        // The project of that name itself, before the Jedi Academy
+        // levels its folder keeps rooms of. The list has each of those
+        // under the project's name too, the newest first, so the name
+        // opened the rooms tool whenever the rooms were changed last.
+        ["file", "open", name] => {
+            let ja = vfs::Game::JediAcademy.key();
+            let named: Vec<crate::picker::Found> = (crate::picker::projects().into_iter())
+                .filter(|found| found.name.eq_ignore_ascii_case(name))
+                .collect();
+            (named.iter().find(|found| found.game != ja))
+                .or(named.first())
+                .map(|found| want(state, file, Leave::Start(open_args(found))))
+                .ok_or(format!("there is no project named {name}"))
+        }
         ["file", "level", module] => to_level(state, file, module),
         ["file", "new", name] => {
             new_map_args(state, name).map(|args| want(state, file, Leave::Start(args)))
@@ -279,7 +287,7 @@ pub(crate) fn menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut Ui
         ui.separator();
         let save_keys = state.keys.map.shown(crate::keys::Action::Save);
         if ui.button(format!("Save    {save_keys}")).clicked() {
-            state.pending_command = Some("save".into());
+            state.pending_commands.push("save".into());
             ui.close();
         }
         if ui
@@ -289,7 +297,7 @@ pub(crate) fn menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut Ui
             )
             .clicked()
         {
-            state.pending_command = Some("export".into());
+            state.pending_commands.push("export".into());
             ui.close();
         }
         ui.separator();
@@ -404,6 +412,13 @@ pub(crate) fn leave(
     let Some(leave) = ui_state.file.leaving.take() else {
         return;
     };
+    // Left by choice: what was not saved was given up, so no copy of it
+    // waits for the next start. The copy goes before the next editor is
+    // started, which looks for one as it opens the project. It went
+    // after, so that editor could find a copy this one was still
+    // removing. When the next editor does not start and the level stays
+    // open, the next turn of the recovery copy writes it again.
+    crate::recover::clear(&mut state);
     if let Leave::Start(args) = &leave {
         if headless.0 {
             info!(target: "editor", "would start kjk-level-editor {}", args.join(" "));
@@ -430,9 +445,6 @@ pub(crate) fn leave(
             }
         }
     }
-    // Left by choice: what was not saved was given up, so no copy of it
-    // waits for the next start.
-    crate::recover::clear(&mut state);
     info!(target: "editor", "left the level: {leave:?}");
     exit.write(AppExit::Success);
 }

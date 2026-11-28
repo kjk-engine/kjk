@@ -85,5 +85,9 @@ pub(crate) fn save(value: Option<&str>) -> Result<(), String> {
          lighting = \"{}\"\n",
         value.unwrap_or("options")
     );
+    // kjk's own folder is not there before something is kept in it.
+    if let Some(folder) = path.parent() {
+        let _ = std::fs::create_dir_all(folder);
+    }
     std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))
 }

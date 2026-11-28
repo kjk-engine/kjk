@@ -62,6 +62,31 @@ pub enum LinkAt {
     From(Side, usize, usize),
 }
 
+impl LinkAt {
+    /// The link's place among the links of its list.
+    pub fn place(self) -> usize {
+        match self {
+            LinkAt::Start(n) | LinkAt::From(_, _, n) => n,
+        }
+    }
+
+    /// Where the link is once `Edit::Shift` has moved it by `by` (`-1` up,
+    /// `1` down) in its list of `count` links. None when the list has no
+    /// such link, or the link is at the end it would move past.
+    ///
+    /// A link is known by its place alone. What goes on with a link it
+    /// has moved (the conversation window's selected line) asks here for
+    /// the new place. At the old place is the neighbour's link.
+    pub fn shifted(self, by: i32, count: usize) -> Option<LinkAt> {
+        let n = self.place();
+        let to = usize::try_from(n as i64 + i64::from(by)).ok()?;
+        (n < count && to < count).then_some(match self {
+            LinkAt::Start(_) => LinkAt::Start(to),
+            LinkAt::From(side, index, _) => LinkAt::From(side, index, to),
+        })
+    }
+}
+
 /// One change to a conversation.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Edit {
@@ -352,11 +377,8 @@ pub fn apply(gff: &mut Gff, edit: &Edit) -> Result<Option<(Side, usize)>, String
         }
         Edit::Shift(at, by) => {
             let (links, n) = links_mut(gff, *at)?;
-            let to = n as i64 + i64::from(*by);
-            if n >= links.len() || to < 0 || to as usize >= links.len() {
-                return Err("the link cannot move that way".into());
-            }
-            links.swap(n, to as usize);
+            let to = (at.shifted(*by, links.len())).ok_or("the link cannot move that way")?;
+            links.swap(n, to.place());
             renumber(links);
         }
         Edit::Delete(side, index) => {

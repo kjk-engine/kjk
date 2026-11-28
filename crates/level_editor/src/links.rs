@@ -84,7 +84,8 @@ pub struct Kept {
 /// The strings of the compiled script `name`: the project's own, else the
 /// install's.
 fn strings_of(state: &EditorState, name: &str) -> Arc<[String]> {
-    let own = std::fs::read(state.editor.project.folder.join(format!("{name}.ncs"))).ok();
+    let own = level_edit::scripts::file(&state.editor.project.folder, name, "ncs")
+        .and_then(|file| std::fs::read(file).ok());
     let bytes = own.or_else(|| state.setup.resolver.read(name, ResType::NCS));
     let strings = bytes.map_or_else(Vec::new, |bytes| level_edit::links::strings(&bytes));
     Arc::from(strings)
@@ -149,7 +150,10 @@ pub(crate) fn table(state: &EditorState) -> Arc<Table> {
                     .or_insert_with(|| talk_runs(state, &name, &mut games));
                 runs.extend(spoken.iter().cloned());
             }
-            (state.tag_of(&entry), runs)
+            // The template's own tag, which every object of the template
+            // shares. The first object's own tag was kept here, and another
+            // object of the template that had none went by it.
+            (state.template_tag(entry.kind, &entry.template), runs)
         };
         // A door and a waypoint are read whole from their own entries.
         let (tag, runs) = if level_edit::template::restype(entry.kind).is_some() {
@@ -265,7 +269,9 @@ pub(crate) fn section(ui: &mut egui::Ui, state: &mut EditorState, (kind, index):
                     .on_hover_text("Selects this object.")
                     .clicked()
                 {
-                    state.pending_command = Some(format!("select {word} {index}"));
+                    state
+                        .pending_commands
+                        .push(format!("select {word} {index}"));
                 }
                 ui.label(
                     egui::RichText::new(format!("{} runs {}", link.run.at, link.run.script))

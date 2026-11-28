@@ -248,8 +248,23 @@ pub(crate) struct Drawn {
     pub(crate) room_yaws: Vec<f32>,
 }
 
+/// One of the game's tables, as `EditorState::table` keeps it.
+pub(crate) type Table = std::sync::Arc<fmt_odyssey::twoda::TwoDa>;
+
 /// Where a running audit's output arrives, or why it did not start.
 type AuditResult = std::sync::Arc<std::sync::Mutex<Option<Result<std::process::Output, String>>>>;
+
+/// What a drawing shows of the editor's state: how many changes there
+/// have been, whether the collision and the navigation mesh are drawn, the
+/// lighting (`EditorState::shown_lights`), and whether the rooms are
+/// measured from it.
+type DrawWanted = (
+    u64,
+    bool,
+    bool,
+    (kjk_game::fitted_lights::Mode, Option<PathBuf>, bool),
+    bool,
+);
 
 /// The editor's state.
 #[derive(Resource)]
@@ -335,6 +350,9 @@ pub struct EditorState {
     /// it last was.
     pub(crate) show_nav: bool,
     shown_nav: bool,
+    /// What the last drawing was to show, when it failed (`redraw`). It is
+    /// not tried again until one of these changes.
+    draw_failed: Option<DrawWanted>,
     pub(crate) nav_facts: Option<NavFacts>,
     /// A gizmo is being dragged: the scene is not drawn again until it is
     /// let go.
@@ -345,9 +363,15 @@ pub struct EditorState {
     pub(crate) pending_pick_adds: bool,
     /// Objects copied (`edit copy`), for the window's clipboard.
     pub(crate) copied: Option<String>,
-    /// A command a toolbar or details button asked for, run after the
-    /// panels are laid out.
-    pub(crate) pending_command: Option<String>,
+    /// The commands the window's buttons and fields asked for in this
+    /// frame, run in order after the panels are laid out.
+    ///
+    /// It held one command. A second one asked for in the same frame took
+    /// the place of the first, which was dropped: a field left by a click
+    /// on Save took the save's place. A press and its release fall into
+    /// one frame when the frame is slow, as it is while the level is drawn
+    /// again.
+    pub(crate) pending_commands: Vec<String>,
     /// `edit ui ...` commands for the window's own state.
     pub(crate) pending_ui: Vec<Vec<String>>,
     pub(crate) messages: Vec<String>,
@@ -355,8 +379,32 @@ pub struct EditorState {
     /// A recovery copy an editor that did not close left of this project
     /// (`recover`), until it is taken or discarded.
     pub(crate) recovery: Option<PathBuf>,
+    /// Whether the command being run came through the agent link
+    /// (`agent`), not from the window or the command line. Such a command
+    /// reads and writes files only in kjk's folder and the project's
+    /// (`link_path`), and does not publish.
+    pub(crate) from_link: bool,
     /// When this editor's own recovery copy was last written.
     pub(crate) autosave: crate::recover::Autosave,
+    /// Whether the last save did not write the project's own lighting
+    /// rules (`save_own_rules`). The project then counts as not saved
+    /// (`unsaved`), though its other files were written.
+    pub(crate) rules_unsaved: bool,
+    /// What the panels ask for in every frame and nothing changes while
+    /// the editor is open, each read once: the game's tables by name
+    /// (`table`), the area's settings as the install has them
+    /// (`install_are`), kjk's light data for the game (`shipped_kind`), and
+    /// what the recovery copy is (`recovery_said`).
+    ///
+    /// Each was read from its file and parsed again in every frame its
+    /// panel was open.
+    tables: std::sync::Mutex<BTreeMap<String, Option<Table>>>,
+    install_are: std::sync::OnceLock<Option<fmt_odyssey::gff::Gff>>,
+    kinds_text: std::sync::OnceLock<String>,
+    recovery_said: std::sync::OnceLock<String>,
+    /// When the editor opened. The time of an edit in a run (`apply_run`)
+    /// is counted from it.
+    opened: std::time::Instant,
     /// The kinds of object whose markers and labels the view hides.
     pub(crate) hidden: Vec<Kind>,
     /// Why the last edit was refused and when, for the view to show over
@@ -448,7 +496,10 @@ impl EditorState {
                 let entry = std::fs::read_to_string(folder.join("bake.toml"))
                     .map(|text| level_edit::levels::bake_entry(&text, &project.module))
                     .unwrap_or_else(|_| level_edit::levels::BakeEntry::default());
+                // A levels file that is not named inside the light data
+                // is not read (`plain_file`).
                 let levels = (entry.levels.as_ref())
+                    .filter(|file| level_edit::levels::plain_file(file))
                     .and_then(|file| std::fs::read_to_string(folder.join(file)).ok())
                     .map(|text| level_edit::levels::read_levels(&text))
                     .unwrap_or_else(BTreeMap::new);
@@ -486,6 +537,7 @@ impl EditorState {
             shown_collision: false,
             show_nav: false,
             shown_nav: false,
+            draw_failed: None,
             light_view: kjk_game::fitted_lights::mode(),
             bake: None,
             show_lights: false,
@@ -512,12 +564,19 @@ impl EditorState {
             pending_pick: None,
             pending_pick_adds: false,
             copied: None,
-            pending_command: None,
+            pending_commands: Vec::new(),
             pending_ui: Vec::new(),
             messages: Vec::new(),
             audit: Vec::new(),
             recovery,
+            from_link: false,
             autosave: Default::default(),
+            rules_unsaved: false,
+            tables: Default::default(),
+            install_are: Default::default(),
+            kinds_text: Default::default(),
+            recovery_said: Default::default(),
+            opened: std::time::Instant::now(),
             hidden: Vec::new(),
             refusal: None,
             shipped_lights,
@@ -554,7 +613,7 @@ impl EditorState {
             ));
         }
         if let Some(folder) = &state.recovery {
-            let what = crate::recover::describe(folder);
+            let what = state.recovery_said(folder).to_string();
             state.say(format!(
                 "work that was not saved was found, {what}: Recover takes it, Discard removes it"
             ));
@@ -569,10 +628,29 @@ impl EditorState {
 }
 
 impl EditorState {
-    /// Whether anything is not saved: the project's edits, or a script
-    /// written in the viewer.
+    /// Whether anything is not saved: the project's edits, a script
+    /// written in the viewer, or the lighting rules the last save could
+    /// not write (`rules_unsaved`).
     pub(crate) fn unsaved(&self) -> bool {
-        self.editor.unsaved() || self.drafts.values().any(crate::script_edit::Draft::changed)
+        self.editor.unsaved()
+            || self.drafts.values().any(crate::script_edit::Draft::changed)
+            || self.rules_unsaved
+    }
+
+    /// The game's table `name` (`NAME.2da`), read the first time it is
+    /// asked for; `None` when the game has none that reads.
+    pub(crate) fn table(&self, name: &str) -> Option<Table> {
+        let mut tables = (self.tables.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        tables
+            .entry(name.to_ascii_lowercase())
+            .or_insert_with(|| self.setup.resolver.two_da(name).map(std::sync::Arc::new))
+            .clone()
+    }
+
+    /// What the recovery copy in `folder` is (`recover::describe`), as it
+    /// was when it was first asked for.
+    pub(crate) fn recovery_said(&self, folder: &std::path::Path) -> &str {
+        (self.recovery_said).get_or_init(|| crate::recover::describe(folder))
     }
 
     /// Writes every script changed in the viewer to the project's folder.
@@ -710,6 +788,21 @@ impl EditorState {
         let (before, follows) = (self.editor.changes(), self.follows(&edit));
         self.talks_stale |= changes_talk(&edit);
         if let Err(why) = self.editor.apply_continuing(edit) {
+            self.refuse(why);
+        }
+        self.followed_to(before, follows);
+        self.quiet = 0;
+    }
+
+    /// `apply`, as one of a run of edits to the setting `key`
+    /// (`Editor::apply_run`): what a slider, a colour picker or a text
+    /// field of the window changes once a frame or a letter. The commands
+    /// do not make runs: each command is an undo step.
+    pub(crate) fn apply_run(&mut self, key: &str, edit: Edit) {
+        let (before, follows) = (self.editor.changes(), self.follows(&edit));
+        self.talks_stale |= changes_talk(&edit);
+        let at = self.opened.elapsed();
+        if let Err(why) = self.editor.apply_run(key, at, edit) {
             self.refuse(why);
         }
         self.followed_to(before, follows);
@@ -923,12 +1016,20 @@ impl EditorState {
 
     /// A template as the object would be made from it: the project's own
     /// (saved or not), else the install's.
+    ///
+    /// The project's own is taken when it is of the kind asked for. The
+    /// project keeps its templates by lowercase name, one of a name, of
+    /// any kind. Found by the name alone, an item was given to what asked
+    /// for a creature's template or for the journal. A name in capitals
+    /// found none, and the install's template was shown for an object
+    /// whose own the project had changed.
     pub(crate) fn template_gff(
         &self,
         resref: &str,
         restype: ResType,
     ) -> Option<fmt_odyssey::gff::Gff> {
-        if let Some(made) = self.editor.project.templates.get(resref) {
+        let own = (self.editor.project.templates).get(&resref.to_ascii_lowercase());
+        if let Some(made) = own.filter(|made| made.restype == restype) {
             return Some(made.gff.clone());
         }
         let read = || {
@@ -954,14 +1055,23 @@ impl EditorState {
         kind: Kind,
         entry: &Entry,
     ) -> Option<fmt_odyssey::gff::Gff> {
+        self.behaviour_source_in(&self.editor.project.git, kind, entry)
+    }
+
+    /// `behaviour_source` for an object of the GIT `git`: the level edited
+    /// now, or another level of the project.
+    pub(crate) fn behaviour_source_in(
+        &self,
+        git: &fmt_odyssey::gff::Gff,
+        kind: Kind,
+        entry: &Entry,
+    ) -> Option<fmt_odyssey::gff::Gff> {
         match level_edit::template::restype(kind) {
             Some(restype) => self.template_gff(&entry.template, restype),
             None => {
-                level_edit::git::item(&self.editor.project.git, kind, entry.index).map(|item| {
-                    fmt_odyssey::gff::Gff {
-                        file_type: *b"GIT ",
-                        root: item.clone(),
-                    }
+                level_edit::git::item(git, kind, entry.index).map(|item| fmt_odyssey::gff::Gff {
+                    file_type: *b"GIT ",
+                    root: item.clone(),
                 })
             }
         }
@@ -1029,8 +1139,14 @@ impl EditorState {
         if !entry.tag.is_empty() {
             return entry.tag.clone();
         }
-        let (_, restype) = entry.kind.list_and_type();
-        self.template_gff(&entry.template, restype)
+        self.template_tag(entry.kind, &entry.template)
+    }
+
+    /// The tag the template `template` gives an object of `kind` that has
+    /// none of its own.
+    pub(crate) fn template_tag(&self, kind: Kind, template: &str) -> String {
+        let (_, restype) = kind.list_and_type();
+        self.template_gff(template, restype)
             .and_then(|gff| {
                 gff.root
                     .bytes("Tag")
@@ -1433,7 +1549,13 @@ fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
     if let Some(label) = state.bake_request.take() {
         match start_bake(state, &scene, label) {
             Ok(job) => state.bake_job = Some(job),
-            Err(why) => state.say(format!("the bake did not start: {why}")),
+            // The notes for the bake go with it. They stayed until the
+            // next bake wrote over them.
+            Err(why) => {
+                state.bake_from = None;
+                state.bake_renew = false;
+                state.say(format!("the bake did not start: {why}"));
+            }
         }
     }
 
@@ -1462,6 +1584,14 @@ fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
             .map(|(light, source, _)| (light.placed(), source.clone()))
             .collect();
         state.editor.seen_on_placeable = fitted.iter().map(|(_, _, on)| *on).collect();
+    }
+    // A fitted light is selected by its place in the list. Once the list
+    // no longer has that place (the lights are no longer shown), nothing
+    // is selected.
+    if let Some(Target::Fitted(at)) = state.editor.selected
+        && at >= state.editor.seen_lights.len()
+    {
+        state.editor.select(None, false);
     }
     state.shown_lights = (state.light_view, state.bake.clone(), state.show_lights);
     state.creature_talks = crate::markers::creature_talks(state);
@@ -1645,9 +1775,18 @@ pub(crate) fn redraw(
             }
         }
     }
-    // An audit that ended is shown.
-    let audited = (state.audit_job.as_ref())
-        .and_then(|(_, result)| result.lock().ok().and_then(|mut slot| slot.take()));
+    // An audit that ended is shown. Its thread writes the result and then
+    // lets go of its hold on the place for it. When only the editor's hold
+    // is left and the place is empty, the thread is gone without a
+    // result, and the audit is over. It was waited for without end, and
+    // every later audit was refused as "an audit is running".
+    let audited = (state.audit_job.as_ref()).and_then(|(_, result)| {
+        let gone = std::sync::Arc::strong_count(result) == 1;
+        let ended = (result.lock())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        ended.or_else(|| gone.then(|| Err("the audit's thread ended without a result".into())))
+    });
     if let Some(audited) = audited {
         let seconds =
             (state.audit_job.take()).map_or(0, |(started, _)| started.elapsed().as_secs());
@@ -1708,11 +1847,39 @@ pub(crate) fn redraw(
         }
         return;
     }
+    // A drawing that failed is tried again once what it shows changes, or
+    // a bake is asked for.
+    //
+    // Only the edits counted as drawn after a failure. A bake asked for
+    // stayed asked for, so every later bake was refused. A view choice
+    // changed (the collision, the navigation mesh, the lighting, the Room
+    // levels window opened) stayed not drawn, so the drawing was tried,
+    // and its failure said, in every frame.
+    let wanted: DrawWanted = (
+        state.editor.changes(),
+        state.show_collision,
+        state.show_nav,
+        (state.light_view, state.bake.clone(), state.show_lights),
+        measure,
+    );
+    if !asked && state.draw_failed.as_ref() == Some(&wanted) {
+        return;
+    }
     match draw(&mut state) {
-        Ok(scene) => commands.insert_resource(SceneContent(Box::new(scene))),
+        Ok(scene) => {
+            state.draw_failed = None;
+            commands.insert_resource(SceneContent(Box::new(scene)));
+        }
         Err(why) => {
             state.say(format!("the area does not draw: {why}"));
             state.built = state.editor.changes();
+            state.draw_failed = Some(wanted);
+            // The bake that waited for this drawing goes with it.
+            if state.bake_request.take().is_some() {
+                state.bake_from = None;
+                state.bake_renew = false;
+                state.say("the bake did not start: the area does not draw");
+            }
         }
     }
 }
@@ -2217,6 +2384,12 @@ fn keep_shown_bake(state: &mut EditorState) -> Result<(), String> {
 
 /// The most places `floor_map` lists.
 const FLOOR_PLACES: usize = 60_000;
+/// The most grid points `floor_map` tests against the floor's faces, all
+/// faces together: 20 million.
+const FLOOR_TESTS: f64 = 20_000_000.0;
+/// How far from the origin a grid point of `floor_map` may lie, in grid
+/// steps. The steps are counted in `i32`.
+const FLOOR_REACH: f64 = 1_000_000_000.0;
 
 /// The level's walkable floor as places `cell` metres apart, for the agent
 /// link's `floor.json`: each place's X, Y and height, the floor's bounds,
@@ -2241,6 +2414,14 @@ pub(crate) fn floor_map(state: &mut EditorState, cell: f32) -> Result<serde_json
     // level name the same places.
     let at = |index: i32| index as f32 * cell;
     let mut places: BTreeMap<(i32, i32), Vec<f32>> = BTreeMap::new();
+    // A face's grid points are counted before they are tested, and the
+    // places are counted as each is found.
+    //
+    // The places were counted after a whole face, and the grid points not
+    // at all. One very large face, the top of a walkable box 10 km across,
+    // was tested point by point and its places kept, which took minutes
+    // and all the memory, before the count refused the map.
+    let mut tests = 0.0_f64;
     for face in &faces {
         let span = |axis: usize| {
             let (least, most) = face
@@ -2248,9 +2429,26 @@ pub(crate) fn floor_map(state: &mut EditorState, cell: f32) -> Result<serde_json
                 .fold((f32::MAX, f32::MIN), |(least, most), corner| {
                     (least.min(corner[axis]), most.max(corner[axis]))
                 });
-            ((least / cell).ceil() as i32, (most / cell).floor() as i32)
+            let cell = f64::from(cell);
+            (
+                (f64::from(least) / cell).ceil(),
+                (f64::from(most) / cell).floor(),
+            )
         };
         let ((x0, x1), (y0, y1)) = (span(0), span(1));
+        if [x0, x1, y0, y1].iter().any(|step| step.abs() > FLOOR_REACH) {
+            return Err(format!(
+                "a face of the floor lies too far out for places {cell} m apart: ask for places further apart"
+            ));
+        }
+        tests += (x1 - x0 + 1.0).max(0.0) * (y1 - y0 + 1.0).max(0.0);
+        if tests > FLOOR_TESTS {
+            return Err(format!(
+                "the floor's faces span more than 20 million grid points {cell} m apart: ask for places further apart"
+            ));
+        }
+        // Within `FLOOR_REACH`, so each is a whole `i32`.
+        let (x0, x1, y0, y1) = (x0 as i32, x1 as i32, y0 as i32, y1 as i32);
         for i in x0..=x1 {
             for j in y0..=y1 {
                 if let Some(z) = height_in(face, at(i), at(j)) {
@@ -2258,13 +2456,13 @@ pub(crate) fn floor_map(state: &mut EditorState, cell: f32) -> Result<serde_json
                     if !heights.iter().any(|had| (had - z).abs() < 0.05) {
                         heights.push(z);
                     }
+                    if places.len() > FLOOR_PLACES {
+                        return Err(format!(
+                            "the floor has more than {FLOOR_PLACES} places {cell} m apart: ask for places further apart"
+                        ));
+                    }
                 }
             }
-        }
-        if places.len() > FLOOR_PLACES {
-            return Err(format!(
-                "the floor has more than {FLOOR_PLACES} places {cell} m apart: ask for places further apart"
-            ));
         }
     }
     let round = |value: f32| (f64::from(value) * 100.0).round() / 100.0;
@@ -2402,7 +2600,8 @@ fn drop_to_floor(state: &mut EditorState) -> Result<(), String> {
 
 /// The text of the project's script `name` as its folder holds it.
 pub(crate) fn script_text_on_disk(state: &EditorState, name: &str) -> Option<String> {
-    let bytes = std::fs::read(state.editor.project.folder.join(format!("{name}.nss"))).ok()?;
+    let file = level_edit::scripts::file(&state.editor.project.folder, name, "nss")?;
+    let bytes = std::fs::read(file).ok()?;
     Some(bytes.into_iter().map(char::from).collect())
 }
 
@@ -2485,10 +2684,19 @@ pub(crate) fn pick(
         let floor = Vec3::from_array(floor);
         let mut smallest: Option<(f32, Target)> = None;
         for (target, models) in &state.drawn.things {
-            let (Target::Room(_), Some((position, _))) = (target, state.editor.placement(*target))
+            let (Target::Room(at), Some((position, facing))) =
+                (target, state.editor.placement(*target))
             else {
                 continue;
             };
+            // The room's model was drawn turned (`Drawn::room_yaws`), and
+            // `follow` turns it on by what the room has turned since,
+            // without the level being drawn again. The point is turned
+            // back by as much before it is held against the model's box.
+            // It was not, so a click found a turned room where it had
+            // stood before the turn.
+            let turned = facing - state.drawn.room_yaws.get(*at).copied().unwrap_or(facing);
+            let back = Quat::from_rotation_z(-turned.to_radians());
             for &model in models {
                 let Some((low, high)) = scene
                     .models
@@ -2497,7 +2705,7 @@ pub(crate) fn pick(
                 else {
                     continue;
                 };
-                let local = floor - Vec3::from_array(position);
+                let local = back * (floor - Vec3::from_array(position));
                 let slack = Vec3::splat(0.05);
                 if local.cmpge(low - slack).all() && local.cmple(high + slack).all() {
                     let size = (high - low).x * (high - low).y;
@@ -2688,20 +2896,23 @@ pub(crate) fn add_object(
             .is_some_and(|made| made.restype == restype);
     // A template only another level of the game has is copied into the
     // project with what it names (`elsewhere`).
+    //
+    // Its scripts' names are checked here, and their files are written
+    // once the edits are made. They were written first, so an add that
+    // was refused left them in the project's folder.
     let mut edits = Vec::new();
     let mut read = None;
+    let mut copied = None;
     if !here {
-        let import = crate::elsewhere::import(state, &template, restype, !whole).ok_or(
+        let mut import = crate::elsewhere::import(state, &template, restype, !whole).ok_or(
             format!("the game has no {} template {template}", kind_name(kind)),
         )??;
-        let scripts = crate::elsewhere::write_scripts(state, &import)?;
-        let (items, conversations, creatures) = import.with;
-        state.say(format!(
-            "{template} is copied from the level {}, with {items} items, {conversations} conversations, {creatures} creatures and {scripts} scripts it names",
-            import.module
-        ));
-        edits = import.edits;
-        read = Some(import.gff);
+        if let Some(problem) = crate::elsewhere::script_problem(&import) {
+            return Err(problem);
+        }
+        edits = std::mem::take(&mut import.edits);
+        read = Some(import.gff.clone());
+        copied = Some(import);
     }
     let base = if whole {
         let gff = read
@@ -2713,13 +2924,48 @@ pub(crate) fn add_object(
     };
     edits.push(Edit::AddObject {
         kind,
-        template,
+        template: template.clone(),
         position,
         facing: 0.0,
         base,
     });
     let imported = edits.len() > 1;
+    let before = state.editor.changes();
     state.apply_many(edits);
+    // A refused add changed nothing and has said why (`refuse`). What
+    // follows is for the new object. It ran after a refused add too, with
+    // the thing selected before: a door selected was put in a doorway, and
+    // the selection was cut down to its last thing.
+    if state.editor.changes() == before {
+        return Ok(());
+    }
+    let mut unwritten = None;
+    if let Some(import) = copied {
+        let (items, conversations, creatures) = import.with;
+        match crate::elsewhere::write_scripts(state, &import) {
+            Ok(scripts) => {
+                // The project's scripts are listed again, and what was
+                // read of them counts as old (`script_round`). They were
+                // not, so the copied scripts were missing where a script
+                // is picked and counted as unknown where one is named.
+                if scripts > 0 {
+                    state.project_scripts =
+                        crate::script_edit::project_scripts(&state.editor.project.folder);
+                    state.script_round = state.script_round.wrapping_add(1);
+                }
+                state.say(format!(
+                    "{template} is copied from the level {}, with {items} items, {conversations} conversations, {creatures} creatures and {scripts} scripts it names",
+                    import.module
+                ));
+            }
+            Err(why) => {
+                unwritten = Some(format!(
+                    "{template} is added, copied from the level {}, but its scripts were not written: {why}",
+                    import.module
+                ));
+            }
+        }
+    }
     // A door added near a doorway of the layout stands in it.
     if kind == Kind::Door
         && let Some(added) = state.editor.selection().last().copied()
@@ -2736,7 +2982,50 @@ pub(crate) fn add_object(
     if imported && let Some(added) = state.editor.selection().last().copied() {
         state.editor.select(Some(added), false);
     }
-    Ok(())
+    unwritten.map_or(Ok(()), Err)
+}
+
+/// A text of several lines that a field of the window sets: an item's
+/// description, or a quest entry's text with whether the entry closes the
+/// quest.
+///
+/// The window hands these over as they are (`take_typed`). It sent them as
+/// commands, and a command's words are split at every space and line
+/// break, so a text of several paragraphs came out as one line.
+pub(crate) enum TypedText {
+    ItemText(String),
+    QuestEntry { tag: String, id: u32, end: bool },
+}
+
+/// Sets `text` as what `what` names. The commands `item text` and `quest
+/// entry` set theirs here too.
+fn set_typed(state: &mut EditorState, what: TypedText, text: &str) -> Result<(), String> {
+    match what {
+        TypedText::ItemText(name) => change_item(
+            state,
+            &name,
+            level_edit::items::ItemChange::Text(text.to_string()),
+        ),
+        TypedText::QuestEntry { tag, id, end } => {
+            let mut jrl = journal(state);
+            level_edit::journal::set_entry(&mut jrl, &tag, id, text, end)?;
+            set_journal(state, jrl);
+            Ok(())
+        }
+    }
+}
+
+/// Sets the texts the window's fields took in this frame, and says why one
+/// was not set.
+pub(crate) fn take_typed(state: &mut EditorState, typed: Vec<(TypedText, String)>) {
+    for (what, text) in typed {
+        if let Err(why) = set_typed(state, what, &text)
+            // A refused edit has said why already (`EditorState::refuse`).
+            && state.messages.last() != Some(&why)
+        {
+            state.say(why);
+        }
+    }
 }
 
 /// Runs one `edit` command (`docs/LEVEL-EDIT.md`). Keys run the same
@@ -2913,6 +3202,12 @@ fn command_words(
         // The level's lights and lamps given to kjk's light data, then the
         // project saved without them.
         ["publish"] => {
+            if state.from_link {
+                return Err(
+                    "publish changes kjk's own light data for every player, and the agent link does not run it: the person publishes in the window"
+                        .into(),
+                );
+            }
             if state.setup.light_data.is_none() {
                 return Err(
                     "kjk's light data was not found: publishing needs kjk built from source, or KJK_LIGHT_DATA set to a data/lights folder"
@@ -2935,7 +3230,7 @@ fn command_words(
                     .ok_or("kjk's folder is not known: name a folder to export to")?
                     .join("exports")
                     .join(&project.name),
-                words => PathBuf::from(words.join(" ")),
+                words => link_path(state, &words.join(" "))?,
             };
             let needs = crate::elsewhere::needs(state);
             let exported = level_edit::mods::export(project, &to, &needs)?;
@@ -3037,14 +3332,15 @@ fn command_words(
             state.copied = Some(copy_text(state)?);
         }
         ["copy", "to", path @ ..] => {
-            let path = path.join(" ");
-            std::fs::write(&path, copy_text(state)?).map_err(|error| format!("{path}: {error}"))?;
-            state.say(format!("copied to {path}"));
+            let path = link_path(state, &path.join(" "))?;
+            std::fs::write(&path, copy_text(state)?)
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+            state.say(format!("copied to {}", path.display()));
         }
         ["paste", "from", path @ ..] => {
-            let path = path.join(" ");
-            let text =
-                std::fs::read_to_string(&path).map_err(|error| format!("{path}: {error}"))?;
+            let path = link_path(state, &path.join(" "))?;
+            let text = std::fs::read_to_string(&path)
+                .map_err(|error| format!("{}: {error}", path.display()))?;
             paste(state, &text, cameras)?;
         }
         ["move", "by", dx, dy, dz] => {
@@ -3114,9 +3410,8 @@ fn command_words(
         },
         // Several selected: each is copied, or deleted, as one edit.
         ["duplicate"] => {
-            let selection = state.editor.selection();
-            if selection.len() > 1 {
-                state.apply_many(selection.into_iter().map(Edit::Duplicate).collect());
+            if state.editor.selection().len() > 1 {
+                state.apply_many(state.editor.duplicates());
             } else {
                 let target = selected(state)?;
                 state.apply(Edit::Duplicate(target));
@@ -3197,7 +3492,8 @@ fn command_words(
             let Target::Effect(at) = selected(state)? else {
                 return Err("select an effect first".into());
             };
-            let mut effect = state.editor.project.kjk.effects[at].clone();
+            let effects = &state.editor.project.kjk.effects;
+            let mut effect = effects.get(at).cloned().ok_or("the effect is gone")?;
             let value = |words: &[&str]| -> Result<f32, String> {
                 match words {
                     [word] => word
@@ -3246,7 +3542,8 @@ fn command_words(
             let Target::Lamp(at) = selected(state)? else {
                 return Err("select a lamp first".into());
             };
-            let mut lamp = state.editor.project.kjk.lamps[at].clone();
+            let lamps = &state.editor.project.kjk.lamps;
+            let mut lamp = lamps.get(at).cloned().ok_or("the lamp is gone")?;
             match (*field, rest) {
                 ("kind", [on @ ("room" | "placeable")]) => lamp.on_placeable = *on == "placeable",
                 ("reason", words) => lamp.reason = words.join(" "),
@@ -3400,8 +3697,11 @@ fn command_words(
                 "baked" => Mode::Baked,
                 _ => return Err("light view takes game, live, lamps or baked".into()),
             };
-            if let [folder] = rest {
-                state.bake = Some(PathBuf::from(folder));
+            // The folder's path may hold spaces, which split it into
+            // several words. Only a path of one word was taken, and a
+            // longer one was passed over without a word.
+            if !rest.is_empty() {
+                state.bake = Some(link_path(state, &rest.join(" "))?);
             } else if state.light_view == Mode::Baked && state.bake.is_none() {
                 state.bake = state.setup.bakes.first().cloned();
                 if state.bake.is_none() {
@@ -3434,7 +3734,10 @@ fn command_words(
             let Target::Fitted(at) = selected(state)? else {
                 return Err("only a fitted light is copied as a placed light".into());
             };
-            let (mut light, source) = state.editor.seen_lights[at].clone();
+            // The list is made again with every drawing, and is empty
+            // while the lights are not shown.
+            let seen = state.editor.seen_lights.get(at).cloned();
+            let (mut light, source) = seen.ok_or("the light is gone: show the lights again")?;
             light.reason = format!("Copied from the fitted light of {source}.");
             state.apply(Edit::AddLight(light));
         }
@@ -3446,7 +3749,8 @@ fn command_words(
             let Target::Light(at) = selected(state)? else {
                 return Err("only a light placed by hand is changed".into());
             };
-            let mut light = state.editor.project.kjk.lights[at].clone();
+            let lights = &state.editor.project.kjk.lights;
+            let mut light = lights.get(at).cloned().ok_or("the light is gone")?;
             match (*field, rest) {
                 ("colour", [r, g, b]) => light.colour = [number(r)?, number(g)?, number(b)?],
                 ("radius", [r]) => light.radius = number(r)?,
@@ -3638,17 +3942,29 @@ fn command_words(
         }
         // A script's whole text, from a file: for an agent, which cannot
         // type in the viewer.
+        //
+        // The file is UTF-8, or in the games' code page, every byte one
+        // character, as a script's own file is (`draft_of`). It was read
+        // as UTF-8 alone, so a letter such as "ä" in a file of the games'
+        // code page became a character no script holds, and a save wrote
+        // it as `?`.
         ["script", "text", name, path @ ..] if !path.is_empty() => {
             let name = name.to_ascii_lowercase();
-            let path = path.join(" ");
-            let bytes = std::fs::read(&path).map_err(|error| format!("{path}: {error}"))?;
-            let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
+            let path = link_path(state, &path.join(" "))?;
+            let bytes =
+                std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            let text = match String::from_utf8(bytes) {
+                Ok(text) => text,
+                Err(other) => other.into_bytes().into_iter().map(char::from).collect(),
+            };
+            let text = text.replace("\r\n", "\n");
             state.draft_of(&name)?;
             if let Some(draft) = state.drafts.get_mut(&name) {
                 draft.text = text;
             }
             state.say(format!(
-                "{name} has the text of {path}; a save writes and compiles it"
+                "{name} has the text of {}; a save writes and compiles it",
+                path.display()
             ));
             state.pending_ui.push(vec!["view".into(), name]);
         }
@@ -3726,12 +4042,11 @@ fn command_words(
         }
         ["item", what @ ("name" | "text"), name, words @ ..] => {
             let text = words.join(" ");
-            let change = if *what == "name" {
-                level_edit::items::ItemChange::Name(text)
+            if *what == "name" {
+                change_item(state, name, level_edit::items::ItemChange::Name(text))?;
             } else {
-                level_edit::items::ItemChange::Text(text)
-            };
-            change_item(state, name, change)?;
+                set_typed(state, TypedText::ItemText(name.to_string()), &text)?;
+            }
         }
         ["item", "tag", name, tag] => {
             change_item(
@@ -3822,9 +4137,12 @@ fn command_words(
             let id: u32 = n
                 .parse()
                 .map_err(|_| format!("{n:?} is not an entry's number"))?;
-            let mut jrl = journal(state);
-            level_edit::journal::set_entry(&mut jrl, tag, id, &text.join(" "), *how == "end")?;
-            set_journal(state, jrl);
+            let entry = TypedText::QuestEntry {
+                tag: tag.to_string(),
+                id,
+                end: *how == "end",
+            };
+            set_typed(state, entry, &text.join(" "))?;
         }
         ["quest", "drop", tag] => {
             let mut jrl = journal(state);
@@ -3999,14 +4317,8 @@ fn command_words(
             command(state, &["save"], cameras)?;
             let project = &state.editor.project;
             let mut audit = std::process::Command::new(&state.setup.program);
-            audit.args([
-                "--project",
-                &project.name,
-                "collision",
-                "audit",
-                &project.game,
-                &project.module,
-            ]);
+            audit.arg(crate::child::project_arg(&project.name));
+            audit.args(["collision", "audit", "--", &project.game, &project.module]);
             let result = AuditResult::default();
             let slot = result.clone();
             std::thread::spawn(move || {
@@ -4183,11 +4495,13 @@ fn shipped_kind(
     placeable: bool,
 ) -> level_edit::kinds::KindEdit {
     let game = &state.editor.project.game;
-    let text = (state.setup.light_data.as_ref())
-        .and_then(|folder| std::fs::read_to_string(folder.join(format!("{game}.toml"))).ok())
-        .or_else(|| kjk_game::fitted_lights::kinds_text(game).map(std::borrow::Cow::into_owned))
-        .unwrap_or_else(String::new);
-    level_edit::kinds::read_kind(&text, texture, placeable).unwrap_or(level_edit::kinds::KindEdit {
+    let text = state.kinds_text.get_or_init(|| {
+        (state.setup.light_data.as_ref())
+            .and_then(|folder| std::fs::read_to_string(folder.join(format!("{game}.toml"))).ok())
+            .or_else(|| kjk_game::fitted_lights::kinds_text(game).map(std::borrow::Cow::into_owned))
+            .unwrap_or_else(String::new)
+    });
+    level_edit::kinds::read_kind(text, texture, placeable).unwrap_or(level_edit::kinds::KindEdit {
         texture: texture.to_string(),
         placeable,
         lamp: true,
@@ -4203,13 +4517,27 @@ fn shipped_kind(
 /// Changes a kind of fitting (`Edit::SetKind`), keeping how the light data
 /// held it the first time, for the view to show again on undo.
 pub(crate) fn set_kind(state: &mut EditorState, kind: level_edit::kinds::KindEdit) {
+    keep_kind_original(state, &kind);
+    state.apply(Edit::SetKind(kind));
+}
+
+/// `set_kind` for a change the window makes: its numbers, its colour and
+/// its reason are changed a frame or a letter at a time, so those changes
+/// are a run named by the kind (`apply_run`).
+pub(crate) fn set_kind_run(state: &mut EditorState, kind: level_edit::kinds::KindEdit) {
+    keep_kind_original(state, &kind);
+    let key = format!("kind {} {}", kind.texture, kind.placeable);
+    state.apply_run(&key, Edit::SetKind(kind));
+}
+
+/// Keeps how the light data held `kind` before its first change.
+fn keep_kind_original(state: &mut EditorState, kind: &level_edit::kinds::KindEdit) {
     let key = (kind.texture.clone(), kind.placeable);
     if !state.kind_originals.contains_key(&key)
         && let Ok(original) = kind_of(state, &kind.texture, kind.placeable)
     {
         state.kind_originals.insert(key, original);
     }
-    state.apply(Edit::SetKind(kind));
 }
 
 /// A light placed by hand of a ready shape at `at`: a lamp that shines all
@@ -4294,14 +4622,23 @@ pub(crate) fn view_spot(
         .ok_or("the view has no camera")?;
     let at =
         ground(state, ray).ok_or("the view's centre does not meet the level: look at a floor")?;
-    let ahead = kjk_game::scene::game_to_bevy().inverse() * ray.1;
-    let facing = ahead.y.atan2(ahead.x).to_degrees();
+    // The ray is in the game's space already (`ray_at`). It was turned
+    // there a second time, which put the camera's tilt where its sideways
+    // part belongs: a camera that looked a little down faced 0 or 180.
+    let facing = ray.1.y.atan2(ray.1.x).to_degrees();
     Ok((at, facing))
 }
 
-/// The `--at` of a place to start.
-fn at_arg((at, facing): ([f32; 3], f32)) -> String {
+/// A place to start, as `--at` takes it: X,Y,Z,FACING.
+fn at_value((at, facing): ([f32; 3], f32)) -> String {
     format!("{},{},{},{facing:.0}", at[0], at[1], at[2])
+}
+
+/// The `--at` of a place to start, as one argument. Given as `--at` and
+/// the place after it, a place whose X is under 0 begins with a minus
+/// sign, which kjk read as an option and refused.
+fn at_arg(spot: ([f32; 3], f32)) -> String {
+    format!("--at={}", at_value(spot))
 }
 
 /// Starts `kjk play` on the project's module, at its entry or at `spot`.
@@ -4309,17 +4646,12 @@ fn play(state: &mut EditorState, spot: Option<([f32; 3], f32)>) -> Result<(), St
     let project = state.editor.project.clone();
     let mut play = std::process::Command::new(&state.setup.program);
     play.args(lighting_args(state));
-    play.args([
-        "--project",
-        &project.name,
-        "play",
-        "--stage",
-        &project.module,
-        "--class",
-        "jedi",
-    ]);
+    play.arg(crate::child::project_arg(&project.name));
+    play.arg("play");
+    play.arg(format!("--stage={}", project.module));
+    play.args(["--class", "jedi"]);
     if let Some(spot) = spot {
-        play.args(["--at", &at_arg(spot)]);
+        play.arg(at_arg(spot));
     }
     play.spawn()
         .map_err(|error| format!("kjk play did not start: {error}"))?;
@@ -4328,7 +4660,7 @@ fn play(state: &mut EditorState, spot: Option<([f32; 3], f32)>) -> Result<(), St
         Some(spot) => format!(
             "kjk play started on {} at {}, lighting {lit}",
             project.module,
-            at_arg(spot)
+            at_value(spot)
         ),
         None => format!("kjk play started on {}, lighting {lit}", project.module),
     });
@@ -4351,16 +4683,12 @@ pub(crate) fn walk(state: &mut EditorState, spot: Option<([f32; 3], f32)>) -> Re
     let project = state.editor.project.clone();
     let mut walk = std::process::Command::new(&state.setup.program);
     walk.args(lighting_args(state));
-    walk.args([
-        "--project",
-        &project.name,
-        "play",
-        "--stage",
-        &project.module,
-        "--walk",
-    ]);
+    walk.arg(crate::child::project_arg(&project.name));
+    walk.arg("play");
+    walk.arg(format!("--stage={}", project.module));
+    walk.arg("--walk");
     if let Some(spot) = spot {
-        walk.args(["--at", &at_arg(spot)]);
+        walk.arg(at_arg(spot));
     }
     walk.env(
         "KJK_FITTED_LIGHTS",
@@ -4572,11 +4900,8 @@ pub(crate) fn paste(
         // `template::fresh_name`'s names, `kjeN_from` cut to a resref. A
         // number outside the project's own series is taken too
         // (`own_series`).
-        let names = std::iter::once((0, name.clone())).chain((1..SERIES * 9).map(|n| {
-            let mut candidate = format!("{}{n}_{}", level_edit::template::PREFIX, made.from);
-            candidate.truncate(level_edit::git::RESREF_LEN);
-            (n, candidate)
-        }));
+        let names = std::iter::once((0, name.clone()))
+            .chain((1..SERIES * 9).map(|n| (n, level_edit::template::series_name(n, &made.from))));
         for (n, candidate) in names {
             let outside = n != 0 && n % SERIES != series;
             if !state.editor.project.templates.contains_key(&candidate)
@@ -4937,6 +5262,12 @@ pub(crate) fn try_conversation(
         return Err("a try is running".into());
     }
     let name = name.to_ascii_lowercase();
+    // A conversation is named as a script is.
+    if level_edit::checks::script_problem(&name).is_some() {
+        return Err(format!(
+            "{name:?} is not a conversation's name: use 1 to 16 letters, digits, _, - and +"
+        ));
+    }
     command(state, &["save"], cameras)?;
     let project = &state.editor.project;
     let plan = crate::script_edit::Plan {
@@ -4960,7 +5291,8 @@ pub(crate) fn script_text(state: &EditorState, name: &str) -> Option<String> {
     if let Some(draft) = state.drafts.get(name) {
         return Some(draft.text.clone());
     }
-    let bytes = std::fs::read(state.editor.project.folder.join(format!("{name}.nss"))).ok()?;
+    let file = level_edit::scripts::file(&state.editor.project.folder, name, "nss")?;
+    let bytes = std::fs::read(file).ok()?;
     Some(bytes.into_iter().map(char::from).collect())
 }
 
@@ -5258,11 +5590,14 @@ pub(crate) fn area_are(state: &EditorState) -> Option<fmt_odyssey::gff::Gff> {
 
 /// The installed area's ARE as the install has it.
 fn install_are(state: &EditorState) -> Option<fmt_odyssey::gff::Gff> {
-    let bytes = state
-        .setup
-        .resolver
-        .read(&state.editor.project.area, ResType::ARE)?;
-    fmt_odyssey::gff::Gff::parse(&bytes).ok()
+    let read = || {
+        let bytes = state
+            .setup
+            .resolver
+            .read(&state.editor.project.area, ResType::ARE)?;
+        fmt_odyssey::gff::Gff::parse(&bytes).ok()
+    };
+    state.install_are.get_or_init(read).clone()
 }
 
 /// Changes one of the area's settings (`level_edit::settings`).
@@ -5271,6 +5606,21 @@ pub(crate) fn change_area(state: &mut EditorState, change: level_edit::settings:
         .then(|| install_are(state))
         .flatten();
     state.apply(Edit::Area { change, base });
+}
+
+/// `change_area` for a change the window makes. A number or a colour of
+/// the area is changed once a frame while its slider or picker is dragged,
+/// so those changes are a run named by the setting (`apply_run`).
+pub(crate) fn change_area_run(state: &mut EditorState, change: level_edit::settings::AreaChange) {
+    use level_edit::settings::AreaChange;
+    let key = match &change {
+        AreaChange::Property(label, _) | AreaChange::Are(label, _) => format!("area {label}"),
+        _ => return change_area(state, change),
+    };
+    let base = (state.editor.project.map.is_none() && state.editor.project.are.is_none())
+        .then(|| install_are(state))
+        .flatten();
+    state.apply_run(&key, Edit::Area { change, base });
 }
 
 /// `edit area ...`: the area's music, ambient sound, fog, ambient light and
@@ -5624,7 +5974,7 @@ fn row_number(word: &str) -> Result<u16, String> {
 /// something else). Rows with neither are left out.
 pub(crate) fn table_names(state: &EditorState, table: &str) -> Vec<(u16, String)> {
     let mut rows = Vec::new();
-    let Some(two) = state.setup.resolver.two_da(table) else {
+    let Some(two) = state.table(table) else {
         return rows;
     };
     let talk = state.setup.talk.as_deref();
@@ -5673,14 +6023,14 @@ fn indexed_table(
     column: &str,
 ) -> Option<(u8, String)> {
     let at = u8::try_from(at?).ok().filter(|at| *at != 255)?;
-    let table = (state.setup.resolver.two_da(index))?.resref(usize::from(at), column)?;
+    let table = state.table(index)?.resref(usize::from(at), column)?;
     Some((at, table))
 }
 
 /// The kind of item property row `row` of `itempropdef.2da` is, when the
 /// game has one there.
 pub(crate) fn property_kind(state: &EditorState, row: u16) -> Option<PropertyKind> {
-    let def = state.setup.resolver.two_da("itempropdef")?;
+    let def = state.table("itempropdef")?;
     let at = usize::from(row);
     if at >= def.row_labels.len() {
         return None;
@@ -5708,7 +6058,7 @@ pub(crate) fn property_kind(state: &EditorState, row: u16) -> Option<PropertyKin
 
 /// How many rows the 2DA `table` has.
 pub(crate) fn table_len(state: &EditorState, table: &str) -> usize {
-    (state.setup.resolver.two_da(table)).map_or(0, |two| two.row_labels.len())
+    state.table(table).map_or(0, |two| two.row_labels.len())
 }
 
 /// The parameter table of a property: its own, else the one its subtype's
@@ -5720,7 +6070,9 @@ pub(crate) fn param_table(
 ) -> Option<(u8, String)> {
     kind.params.clone().or_else(|| {
         let table = kind.subtypes.as_deref()?;
-        let at = (state.setup.resolver.two_da(table))?.int(usize::from(subtype), "param1resref");
+        let at = state
+            .table(table)?
+            .int(usize::from(subtype), "param1resref");
         indexed_table(state, "iprp_paramtable", at, "tableresref")
     })
 }
@@ -6043,6 +6395,10 @@ fn try_script(
         return Err("a script is being tried".into());
     }
     let name = name.to_ascii_lowercase();
+    // Before the save, and before the name becomes a file's.
+    if let Some(problem) = level_edit::checks::script_problem(&name) {
+        return Err(problem);
+    }
     command(state, &["save"], cameras)?;
     if let Some(why) = state.script_errors.get(&name) {
         return Err(format!("{name} did not compile: {why}"));
@@ -6056,7 +6412,7 @@ fn try_script(
         script: name.clone(),
         on: on.map(str::to_string),
         seconds: 3.0,
-        debug: debug.then(|| project.folder.join(format!("{name}.ndb"))),
+        debug: (debug.then(|| level_edit::scripts::file(&project.folder, &name, "ndb"))).flatten(),
         conversation: None,
     };
     state.script_try = Some(crate::script_edit::Try::start(plan));
@@ -6144,6 +6500,13 @@ pub(crate) fn save(state: &mut EditorState) -> Result<(), String> {
 /// the project's scripts, and saves the project's own lighting rules
 /// (`save_own_rules`). When the rules do not save, the project's other
 /// files are saved all the same, and the error says so.
+///
+/// The recovery copy is removed once the rules are written too. It holds
+/// the rules, which no other file of the save holds. It was removed
+/// before the rules were written, and the project counted as saved when
+/// they were not, so the editor closed without asking and the changed
+/// kinds of fitting and room levels were lost. Now the copy stays and the
+/// project counts as not saved (`rules_unsaved`) until a save writes them.
 fn save_timed(state: &mut EditorState) -> Result<(), String> {
     let made_by = format!("kjk {}", kjk_game::GIT_SHA);
     let warnings: Vec<String> = state
@@ -6168,15 +6531,21 @@ fn save_timed(state: &mut EditorState) -> Result<(), String> {
     let read = |name: &str, restype: ResType| resolver.read(name, restype);
     let written = state.editor.save_with(&made_by, &read)?;
     state.write_drafts()?;
-    crate::recover::clear(state);
+    let rules = save_own_rules(state);
+    state.rules_unsaved = rules.is_err();
+    if rules.is_ok() {
+        crate::recover::clear(state);
+    }
     state.say(format!(
         "saved {} files to {}",
         written.len(),
         state.editor.project.folder.display()
     ));
     compile_scripts(state);
-    save_own_rules(state).map_err(|why| {
-        format!("the project's own files were saved, but its lighting rules were not: {why}")
+    rules.map_err(|why| {
+        format!(
+            "the project's own files were saved, but its lighting rules were not, so the project still counts as not saved: {why}"
+        )
     })
 }
 
@@ -6340,6 +6709,11 @@ fn publish_rules(state: &mut EditorState) -> Result<(), String> {
         let module = state.editor.project.module.clone();
         let file =
             (state.bake_entry.levels.clone()).unwrap_or_else(|| format!("levels/{module}.txt"));
+        if !level_edit::levels::plain_file(&file) {
+            return Err(format!(
+                "bake.toml names {file:?} as this level's levels file, which is not a file inside the light data"
+            ));
+        }
         let path = folder.join(&file);
         let old = std::fs::read_to_string(&path).ok();
         let text = level_edit::levels::write_levels(
@@ -6367,6 +6741,30 @@ fn publish_rules(state: &mut EditorState) -> Result<(), String> {
         state.say(format!("published the rooms' levels to {}", path.display()));
     }
     Ok(())
+}
+
+/// The file or folder `path` that a command names, as the command may use
+/// it. A command from the window or the command line is the person's own,
+/// and uses any path. A command that came through the agent link
+/// (`EditorState::from_link`) uses a path only in kjk's own folder, which
+/// holds the link's folder, the projects and the exports, or in the
+/// project's folder (`level_edit::inside`). An agent reads text other
+/// people wrote (a mod's files, a project's conversations), and a line it
+/// was talked into sending must not write over a file of the person's.
+fn link_path(state: &EditorState, path: &str) -> Result<PathBuf, String> {
+    if !state.from_link {
+        return Ok(PathBuf::from(path));
+    }
+    let mut roots = vec![state.editor.project.folder.clone()];
+    roots.extend(store::kjk_folder(|var| std::env::var(var).ok()));
+    // The path is used as it was given once it is known to lie inside:
+    // the resolved one is the system's own long spelling of it.
+    match level_edit::inside(std::path::Path::new(path), &roots) {
+        Ok(_) => Ok(PathBuf::from(path)),
+        Err(_) => Err(format!(
+            "{path} is outside kjk's folder and the project's folder: the agent link reads and writes files only there"
+        )),
+    }
 }
 
 /// `edit` commands from `--cmds`, in order.

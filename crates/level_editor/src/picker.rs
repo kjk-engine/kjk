@@ -296,10 +296,10 @@ fn open(
         ));
         return;
     }
-    let mut args = vec![game.key(), module, "--project", project];
-    if let Some(base) = base {
-        args.extend(["--new-map", base]);
-    }
+    // The names as `child::project_arg` says they are given.
+    let mut args = vec![crate::child::project_arg(project)];
+    args.extend(base.map(|base| format!("--new-map={base}")));
+    args.extend(["--", game.key(), module].map(str::to_string));
     if picker.headless {
         let message = format!("would start kjk-level-editor {}", args.join(" "));
         info!(target: "editor", "{message}");

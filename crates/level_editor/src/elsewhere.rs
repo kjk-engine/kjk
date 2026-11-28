@@ -169,9 +169,19 @@ fn mod_path(found: &vfs::resolver::Resolved<'_>) -> Option<String> {
 /// override folder or from a module's mod file, and the project does not
 /// bring its own. The project is read as its folder holds it, so it is
 /// saved first.
+///
+/// The project's own files are listed and read here, as the folder holds
+/// them now (`vfs::project::files`). The install's resolver also lists the
+/// folder, but once, when the editor started, with each file's size from
+/// then. A level's file changes size with every object added or deleted.
+/// Read through the resolver, such a file was cut off or not read at all,
+/// and nothing it names was found. A template the project got since the
+/// start was not in the resolver's list, so the install's file of that
+/// name was read in its place.
 pub(crate) fn needs(state: &EditorState) -> Vec<(String, std::path::PathBuf)> {
     let project = &state.editor.project;
     let discovery = kjk_game::discover();
+    let own = vfs::project::files(&project.folder);
     let mut needs = BTreeMap::new();
     for (module, area) in project.level_list() {
         let Ok(source) = kjk_game::viewer::resolver(&discovery, state.setup.game, Some(&module))
@@ -188,17 +198,37 @@ pub(crate) fn needs(state: &EditorState) -> Vec<(String, std::path::PathBuf)> {
             if !seen.insert((name.clone(), restype)) {
                 continue;
             }
-            let Some(found) = source.find(&name, restype) else {
-                continue;
+            // The project's own file as it is now: no other mod's.
+            let bytes = if let Some(path) = own.get(&(name.clone(), restype)) {
+                std::fs::read(path).ok()
+            } else {
+                let Some(found) = source.find(&name, restype) else {
+                    continue;
+                };
+                // The resolver's list of the project's folder is the one
+                // from the editor's start. A file it still holds that the
+                // folder no longer has is passed over for the install's.
+                let mut holders = std::iter::once((found.layer, found.location))
+                    .chain(found.shadowed.iter().copied());
+                let Some((layer, location)) =
+                    holders.find(|(layer, _)| layer.name != vfs::project::LAYER)
+                else {
+                    continue;
+                };
+                let found = vfs::resolver::Resolved {
+                    layer,
+                    location,
+                    shadowed: Vec::new(),
+                };
+                if let Some(path) = mod_path(&found) {
+                    needs.insert(path, location.path.clone());
+                }
+                location.read().ok()
             };
-            if let Some(path) = mod_path(&found) {
-                needs.insert(path, found.location.path.clone());
-            }
             if restype == ResType::NCS {
                 continue;
             }
-            let Some(gff) = (found.location.read().ok()).and_then(|bytes| Gff::parse(&bytes).ok())
-            else {
+            let Some(gff) = bytes.and_then(|bytes| Gff::parse(&bytes).ok()) else {
                 continue;
             };
             let mut named = BTreeSet::new();
@@ -278,8 +308,20 @@ pub(crate) fn import(
             for &kind in kinds {
                 // Only what no file of the edited level or of the project
                 // is, and what the template's own level has.
-                let had = project.templates.contains_key(&name)
-                    || (kind == ResType::DLG && project.conversations.contains_key(&name));
+                //
+                // The project keeps a conversation among its conversations
+                // and a script as a file of its folder, which
+                // `write_scripts` leaves alone when it is there. Only an
+                // item or a creature is a template, and the templates are
+                // kept by name alone, so one is not copied over a template
+                // of its name. Every kind was held against the templates,
+                // so a conversation or a script named like one of them was
+                // not copied.
+                let had = match kind {
+                    ResType::DLG => project.conversations.contains_key(&name),
+                    ResType::NCS => false,
+                    _ => project.templates.contains_key(&name),
+                };
                 if had
                     || elsewhere.module_of(&name, kind).is_none()
                     || source.find(&name, kind).is_none()
@@ -331,10 +373,23 @@ pub(crate) fn import(
     Some(Ok(import))
 }
 
+/// Why an import's scripts cannot be written, if one of their names is no
+/// script's name (`write_scripts`). It is asked before the import's edits
+/// are made.
+pub(crate) fn script_problem(import: &Import) -> Option<String> {
+    let named = |(name, _): &(String, Vec<u8>)| level_edit::checks::script_problem(name);
+    import.scripts.iter().find_map(named)
+}
+
 /// Writes an import's compiled scripts to the project's folder. A script
-/// the folder has already is left as it is.
+/// the folder has already is left as it is. The scripts' names come from
+/// the files of another level, which a mod may have brought. When one of
+/// them is no script's name, nothing is written.
 pub(crate) fn write_scripts(state: &EditorState, import: &Import) -> Result<usize, String> {
     let folder = &state.editor.project.folder;
+    if let Some(problem) = script_problem(import) {
+        return Err(problem);
+    }
     let mut written = 0;
     for (name, bytes) in &import.scripts {
         let path = folder.join(format!("{name}.ncs"));

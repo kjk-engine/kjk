@@ -87,7 +87,15 @@ pub fn project_scripts(folder: &Path) -> std::collections::BTreeSet<String> {
 /// it does not have (a curly quote, a letter of another alphabet) is
 /// written as `?`. The file's path, and how many characters were written
 /// so.
+///
+/// The draft's text becomes the text as written, with each `?` in it. It
+/// kept the characters the file does not hold and counted as saved, so
+/// the viewer showed a text the file did not have until the script was
+/// opened again.
 pub fn write(folder: &Path, name: &str, draft: &mut Draft) -> Result<(PathBuf, usize), String> {
+    if let Some(problem) = level_edit::checks::script_problem(name) {
+        return Err(problem);
+    }
     let path = folder.join(format!("{name}.nss"));
     let fresh = path.with_extension("nss.new");
     let mut replaced = 0;
@@ -101,9 +109,12 @@ pub fn write(folder: &Path, name: &str, draft: &mut Draft) -> Result<(PathBuf, u
             })
         })
         .collect();
-    std::fs::write(&fresh, bytes)
+    std::fs::write(&fresh, &bytes)
         .and_then(|()| std::fs::rename(&fresh, &path))
         .map_err(|error| format!("{}: {error}", path.display()))?;
+    if replaced > 0 {
+        draft.text = bytes.into_iter().map(char::from).collect();
+    }
     draft.saved = draft.text.clone();
     Ok((path, replaced))
 }
@@ -210,43 +221,35 @@ impl Try {
         let (send, done) = channel();
         let (script, on) = (plan.script.clone(), plan.on.clone());
         std::thread::spawn(move || {
+            // Each name is joined to its option or goes after the `--`
+            // (`child::project_arg`): the tag of an object is any text, and
+            // one that starts with `-` is not read as an option.
             let mut command = std::process::Command::new(&plan.program);
+            command.arg(crate::child::project_arg(&plan.project));
             match &plan.conversation {
                 Some(picks) => {
-                    command.args([
-                        "--project",
-                        &plan.project,
-                        "try-conversation",
-                        &plan.game,
-                        &plan.module,
-                        &plan.script,
-                        "--seconds",
-                        &(plan.seconds.ceil() as u64).to_string(),
-                    ]);
+                    command.arg("try-conversation");
+                    command.arg(format!("--seconds={}", plan.seconds.ceil() as u64));
                     if !picks.is_empty() {
                         let picks: Vec<String> = picks.iter().map(u8::to_string).collect();
-                        command.args(["--picks", &picks.join(",")]);
+                        command.arg(format!("--picks={}", picks.join(",")));
                     }
                 }
                 None => {
-                    command.args([
-                        "--project",
-                        &plan.project,
-                        "try-script",
-                        &plan.game,
-                        &plan.module,
-                        &plan.script,
-                        "--seconds",
-                        &plan.seconds.to_string(),
-                    ]);
+                    command.arg("try-script");
+                    command.arg(format!("--seconds={}", plan.seconds));
                 }
             }
             if let Some(on) = &plan.on {
-                command.args(["--on", on]);
+                command.arg(format!("--on={on}"));
             }
             if let Some(debug) = &plan.debug {
-                command.arg("--debug").arg(debug);
+                let mut notes = std::ffi::OsString::from("--debug=");
+                notes.push(debug);
+                command.arg(notes);
             }
+            command.arg("--");
+            command.args([&plan.game, &plan.module, &plan.script]);
             let result = crate::child::output(command)
                 .map_err(|error| format!("kjk try-script did not start: {error}"))
                 .map(|output| {

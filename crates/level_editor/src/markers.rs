@@ -322,13 +322,16 @@ pub fn layout(state: &EditorState, camera: &Camera, eye: &GlobalTransform) -> Ve
         }
         let world = game_to_bevy() * (Vec3::from_array(position) + Vec3::Z * rise(target));
         let distance = world.distance(eye_at);
-        if distance > FARTHEST || (world - eye_at).dot(ahead) <= 0.0 {
+        let selected = state.editor.selected == Some(target);
+        // The selected marker and the sun's are drawn however far they
+        // are. They were left out past `FARTHEST` like the rest.
+        let far = distance > FARTHEST && !selected && target != Target::Sun;
+        if far || (world - eye_at).dot(ahead) <= 0.0 {
             continue;
         }
         let Ok(at) = camera.world_to_viewport(eye, world) else {
             continue;
         };
-        let selected = state.editor.selected == Some(target);
         let grown = if selected { 1.35 } else { 1.0 };
         let side = (360.0 / distance.max(0.1)).clamp(20.0, 32.0) * size * grown;
         // A far marker fades, so the near ones stand out.
@@ -347,7 +350,14 @@ pub fn layout(state: &EditorState, camera: &Camera, eye: &GlobalTransform) -> Ve
         });
     }
     shown.sort_by(|a, b| a.distance.total_cmp(&b.distance));
-    shown.truncate(MOST);
+    // The nearest are kept, and with them the selection and the sun. Those
+    // two were dropped with the rest when `MOST` markers were nearer.
+    let mut others = 0;
+    shown.retain(|marker| {
+        let always = state.editor.selected == Some(marker.target) || marker.target == Target::Sun;
+        others += usize::from(!always);
+        always || others <= MOST
+    });
     // The selection is always drawn, last, over the rest.
     shown.reverse();
     if let Some(at) = shown

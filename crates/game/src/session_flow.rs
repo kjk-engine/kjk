@@ -104,7 +104,10 @@ pub fn restart_into_menu() -> std::io::Error {
     if let Some((_, folder)) = vfs::project::active()
         && let Some(name) = folder.file_name()
     {
-        command.arg("--project").arg(name);
+        // Joined to the option: a project's name may start with `-`.
+        let mut project = std::ffi::OsString::from("--project=");
+        project.push(name);
+        command.arg(project);
     }
     if let Some(notice) = take_notice() {
         command.arg("--notice").arg(notice);

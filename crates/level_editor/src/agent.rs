@@ -487,7 +487,11 @@ impl Link {
                 }
                 words => {
                     state.answer = None;
+                    // The command's paths are kept to kjk's folder and the
+                    // project's, and it does not publish (`link_path`).
+                    state.from_link = true;
                     let done = state::command(state, words, cameras);
+                    state.from_link = false;
                     match done {
                         Ok(()) => match state.answer.take() {
                             Some(more) => format!("ok: {more}"),

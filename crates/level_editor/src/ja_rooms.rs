@@ -373,8 +373,17 @@ impl Rooms {
     }
 
     /// Gives everything inside the placed shape to `room`, or to a new
-    /// room named `name` (the lowest `room N` not taken when left out).
+    /// room named `name` (the lowest `room N` not taken when left out, or
+    /// when the name is only spaces).
+    ///
+    /// A cut made while a shape is adjusted ends the adjusting, and the
+    /// adjusted shape stays as it was. The tool went on adjusting with no
+    /// points placed, so the shape was not drawn and the window's cut
+    /// buttons stayed off until Cancel.
     fn cut(&mut self, room: Option<usize>, name: Option<String>) {
+        let name = name
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty());
         let shape = self.placed();
         if shape.solid().is_none() {
             self.message = "The points have no inside yet. Place more points, or set how far \
@@ -420,6 +429,7 @@ impl Rooms {
             };
             rooms.rooms.cuts.push(Cut { room, shape });
             rooms.points.clear();
+            rooms.adjusting = None;
             rooms.select(Some(room));
             said
         });
@@ -520,12 +530,15 @@ impl Rooms {
         {
             self.message = format!("Another room is named {name}.");
         } else {
+            let asked = self.rebuild;
             self.change(|rooms| {
                 rooms.rooms.names[room] = name.clone();
                 format!("Named the room {name}.")
             });
-            // A name changes no triangle, only the room's colour.
-            self.rebuild = false;
+            // A name changes no triangle, only the room's colour. A rebuild
+            // that a change before it asked for still stands: it was
+            // dropped, when a cut and a rename came in the same frame.
+            self.rebuild = asked;
         }
     }
 
@@ -536,9 +549,10 @@ impl Rooms {
                 self.selected = None;
                 self.adjusting = None;
                 self.points.clear();
+                // Said before the save, whose error takes its place.
+                self.message = "Took the last change back.".to_string();
                 self.save();
                 self.rebuild = true;
-                self.message = "Took the last change back.".to_string();
             }
             None => self.message = "There is no change to take back.".to_string(),
         }
@@ -547,7 +561,9 @@ impl Rooms {
 
     /// One `edit …` command, for checks and for an agent.
     fn command(&mut self, words: &[&str]) {
-        let number = |word: &str| word.parse::<f32>().ok();
+        // A number is finite: `nan` and `inf` read as numbers too, and
+        // put a point or a reach into the shape that is no place.
+        let number = |word: &str| word.parse::<f32>().ok().filter(|number| number.is_finite());
         let length = |rooms: &mut Rooms, word: &str, set: fn(&mut Rooms, f32)| match number(word) {
             Some(metres) if metres >= 0.0 => set(rooms, metres),
             _ => rooms.message = format!("{word} is not a length in metres."),
@@ -568,17 +584,23 @@ impl Rooms {
                 }
             }
             ["edge", a, b] | ["edge", a, b, _] => {
-                let share = words.get(3).and_then(|word| number(word)).unwrap_or(0.5);
+                // Half way, unless a share is given. A share that is no
+                // number is refused: it was taken as half way.
+                let share = words.get(3).map_or(Some(0.5), |word| number(word));
                 let point = |word: &str| {
                     (word.parse::<usize>().ok())
                         .and_then(|number| number.checked_sub(1))
                         .filter(|index| *index < self.points.len())
                 };
-                match (point(a), point(b)) {
-                    (Some(a), Some(b)) if a != b => {
+                match (point(a), point(b), share) {
+                    (Some(a), Some(b), Some(share)) if a != b => {
                         self.insert(a, b, share);
                     }
-                    _ => self.message = "edit edge takes two points' numbers.".to_string(),
+                    _ => {
+                        self.message = "edit edge takes two points' numbers, and a share from \
+                                        0 to 1 if one is given."
+                            .to_string();
+                    }
                 }
             }
             ["points", "undo"] => {
@@ -826,6 +848,12 @@ fn window(
             let met = ray.and_then(|ray| at_height(ray, at[2])).unwrap_or(at);
             (index, [at[0] - met[0], at[1] - met[1]])
         });
+    }
+    // The dragged point may be gone: a command cleared the points, or
+    // took the last one back. The drag ends then. It read the point by its
+    // number, and the tool stopped.
+    if (rooms.dragging).is_some_and(|(index, _)| index >= rooms.points.len()) {
+        rooms.dragging = None;
     }
     if let Some((index, held)) = rooms.dragging
         && view.dragged_by(egui::PointerButton::Primary)

@@ -207,6 +207,10 @@ pub const ADDABLE: [Kind; 8] = [
 /// How many edits can be taken back. An older edit is forgotten.
 pub const UNDO_STEPS: usize = 200;
 
+/// How long after an edit of a run (`Editor::apply_run`) the next edit of
+/// the same setting still joins it.
+pub const RUN_GAP: std::time::Duration = std::time::Duration::from_secs(1);
+
 #[derive(Debug, Clone)]
 struct State {
     /// Which state of the project this is (`Editor::state_id`).
@@ -249,6 +253,10 @@ pub struct Editor {
     pub seen_on_placeable: Vec<bool>,
     undo: Vec<State>,
     redo: Vec<State>,
+    /// The run of edits the last edit belongs to, if it was made by
+    /// `apply_run`: the setting's name, `changes` after it, and when it
+    /// was made.
+    run: Option<(String, u64, std::time::Duration)>,
     /// Counts every change of the project (edits, undos, redos), so a view
     /// knows when to draw it again.
     changes: u64,
@@ -272,6 +280,7 @@ impl Editor {
             seen_on_placeable: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
+            run: None,
             changes: 0,
             state_id: 0,
             saved: 0,
@@ -454,16 +463,27 @@ impl Editor {
         self.also = (self.selected, all.collect());
     }
 
+    /// Whether a move of the selection moves `target`: it can be changed
+    /// here, and it is not the sun, which is turned and not moved.
+    fn moves(target: Target) -> bool {
+        Self::editable(target).is_ok() && target != Target::Sun
+    }
+
     /// The middle of the selection's places (metres), if anything is
-    /// selected. The sun has no place of its own: it is turned round the
-    /// level's middle. It counts, as that middle, only when nothing else
-    /// is selected. Counted among others, it pulled the middle of the
-    /// selection towards the middle of the level.
+    /// selected: the middle of what a move of the selection moves
+    /// (`moves`). The gizmo stands there, and the selection turns round
+    /// it.
+    ///
+    /// What does not move counts only when nothing selected moves. That
+    /// is the sun, which stands for the level's middle it is turned
+    /// round, a light the game places at a fitting, and an object of a
+    /// kind that is not changed here. Counted among others, each pulled
+    /// the middle away from the things that move.
     pub fn selection_centre(&self) -> Option<[f32; 3]> {
         let all = self.selection();
-        let sun_alone = all.iter().all(|target| *target == Target::Sun);
+        let any_moves = all.iter().any(|target| Self::moves(*target));
         let places: Vec<[f32; 3]> = (all.into_iter())
-            .filter(|target| sun_alone || *target != Target::Sun)
+            .filter(|target| !any_moves || Self::moves(*target))
             .filter_map(|target| self.placement(target))
             .map(|(at, _)| at)
             .collect();
@@ -482,7 +502,7 @@ impl Editor {
     /// moves of everything else selected back with it.
     pub fn moves_by(&self, by: [f32; 3]) -> Vec<Edit> {
         (self.selection().into_iter())
-            .filter(|target| Self::editable(*target).is_ok() && *target != Target::Sun)
+            .filter(|target| Self::moves(*target))
             .filter_map(|target| {
                 let (at, _) = self.placement(target)?;
                 Some(Edit::Move(
@@ -521,6 +541,20 @@ impl Editor {
             }
         }
         edits
+    }
+
+    /// The edits that copy everything selected that can be copied. The
+    /// sun, a map's entry, a light the game places at a fitting and an
+    /// object of a kind that is not changed here are passed over: an area
+    /// has one sun and a map one entry. A copy was asked of each selected
+    /// thing, so one of these among them had the copies of all refused.
+    pub fn duplicates(&self) -> Vec<Edit> {
+        (self.selection().into_iter())
+            .filter(|target| {
+                Self::editable(*target).is_ok() && !matches!(target, Target::Entry | Target::Sun)
+            })
+            .map(Edit::Duplicate)
+            .collect()
     }
 
     /// The edits that delete everything selected that can be deleted, each
@@ -1567,6 +1601,37 @@ impl Editor {
                 Err(why)
             }
         }
+    }
+
+    /// Makes `edit` as one of a run of edits to the setting named `key`,
+    /// at the time `at`, counted from any fixed start. A slider dragged, a
+    /// colour picked or a text typed changes one setting many times, a
+    /// frame or a letter at a time, and one undo takes the run back.
+    ///
+    /// The edit joins the one before it (`apply_continuing`) when that one
+    /// was of the same setting, nothing else has changed the project
+    /// since, and less than `RUN_GAP` has passed. Otherwise it is an edit
+    /// of its own (`apply`), and so is the one after a refused edit.
+    ///
+    /// Each such edit was an undo step of its own, so one drag of a slider
+    /// filled the `UNDO_STEPS` kept and pushed out all the steps before
+    /// it.
+    pub fn apply_run(
+        &mut self,
+        key: &str,
+        at: std::time::Duration,
+        edit: Edit,
+    ) -> Result<(), String> {
+        let joins = self.run.take().is_some_and(|(had, count, when)| {
+            had == key && count == self.changes && at.saturating_sub(when) < RUN_GAP
+        });
+        if joins {
+            self.apply_continuing(edit)?;
+        } else {
+            self.apply(edit)?;
+        }
+        self.run = Some((key.to_string(), self.changes, at));
+        Ok(())
     }
 
     /// Gives the edited level what `other` holds of it, as one edit that

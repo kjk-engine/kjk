@@ -583,13 +583,20 @@ impl Project {
 
     /// What is wrong with a name of the project that becomes part of a
     /// path, if any is (`file_name_problem`): its levels' and their areas',
-    /// and the other areas it changes with their modules.
+    /// and the other areas it changes with their modules. Also a template
+    /// or a conversation whose name is not one file of the folder
+    /// (`one_file`).
     pub fn unsafe_name(&self) -> Option<String> {
         let levels = self.level_list();
         let others = (self.others.iter()).map(|(area, other)| (other.module.clone(), area.clone()));
         (levels.into_iter().chain(others))
             .flat_map(|(module, area)| [module, area])
             .find_map(|name| crate::file_name_problem(&name))
+            .or_else(|| {
+                (self.templates.keys().chain(self.conversations.keys()))
+                    .find(|name| !crate::one_file(name))
+                    .map(|name| format!("{name:?} cannot name a template or a conversation's file"))
+            })
     }
 
     /// Writes the folder: `project.toml`, the area's `.git`, and
