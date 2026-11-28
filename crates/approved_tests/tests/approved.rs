@@ -7642,7 +7642,7 @@ fn program_image(bytes: &[u8]) -> Result<(original_find::Image<'_>, bool), Strin
     }
 }
 
-const PREPASS_READERS: [(&str, &str); 3] = [
+const PREPASS_READERS: [(&str, &str); 6] = [
     (
         "upscale.rs",
         "kjk's upscaler reads the depth and the motion. `temporal::apply` declares `Need::TEMPORAL` for it.",
@@ -7654,6 +7654,18 @@ const PREPASS_READERS: [(&str, &str); 3] = [
     (
         "motion_debug.wgsl",
         "The motion debug view reads the motion. `temporal::motion_debug` declares `Need::TEMPORAL` for it.",
+    ),
+    (
+        "rt_direct.rs",
+        "ReSTIR DI reads full depth, normals, and motion. `rolloff::mark` declares `phase6 rt` (`PrepassNeeds`) for it.",
+    ),
+    (
+        "ssr.rs",
+        "SSR reads full depth and normals. `ssr::mark` declares `ssr` (`PrepassNeeds`) for it.",
+    ),
+    (
+        "volumetrics.rs",
+        "Volumetrics reads full depth. `volumetrics::mark` declares `volumetrics` (`PrepassNeeds`) for it.",
     ),
 ];
 
