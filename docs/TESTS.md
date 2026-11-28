@@ -118,6 +118,11 @@ awaits approval. It checks that a mesh with a transparency hint above 1 is
 blended only when its texture has alpha, and that a skinned mesh keeps
 blending with the depth kept. It is not an approved test, and it runs only
 through `kjk sim probes`.
+The probe group "room objects" (issues 850 and 820) was proposed 2026-11-28
+and awaits approval. It checks that a mesh under a room model's node named
+after the model with an "a" added counts as an object, and that a mesh beside
+that node does not. It is not an approved test, and it runs only through
+`kjk sim probes --only "room objects"`.
 The probe `story_restores_item_fields` of the group "save story" (issue 701)
 was proposed 2026-11-24 and awaits approval. It checks that a story restore
 keeps stacks that differ in upgrades or charges apart, keeps the plot,

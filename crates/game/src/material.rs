@@ -1740,11 +1740,11 @@ pub fn room_object_probes() -> sim::probe::Checks {
         children: Vec::new(),
         animated: false,
     };
-    let mut trunk_parent = node("M01aa_01aA", false);
-    trunk_parent.children.push(node("trunk", true));
+    let mut room_node = node("M01aa_01aA", false);
+    room_node.children.push(node("trunk", true));
     let mut root = node("m01aa_01a", false);
     root.children.push(node("wall", true));
-    root.children.push(trunk_parent);
+    root.children.push(room_node);
     let model = Model {
         name: "m01aa_01a".into(),
         classification: 0,
@@ -1758,7 +1758,7 @@ pub fn room_object_probes() -> sim::probe::Checks {
         animations: Vec::new(),
     };
     let ir = ModelIr::from_model(&model);
-    let object = |name: &str| {
+    let in_object = |name: &str| {
         ir.meshes
             .iter()
             .find(|mesh| ir.nodes[mesh.node].name == name)
@@ -1768,15 +1768,15 @@ pub fn room_object_probes() -> sim::probe::Checks {
         (
             "a mesh under the room's \"a\" node is an object, whatever the node's case",
             sim::probe::check(
-                object("trunk") == Some(true),
-                format!("{:?}", object("trunk")),
+                in_object("trunk") == Some(true),
+                format!("{:?}", in_object("trunk")),
             ),
         ),
         (
             "a mesh beside that node is part of the room",
             sim::probe::check(
-                object("wall") == Some(false),
-                format!("{:?}", object("wall")),
+                in_object("wall") == Some(false),
+                format!("{:?}", in_object("wall")),
             ),
         ),
     ]
