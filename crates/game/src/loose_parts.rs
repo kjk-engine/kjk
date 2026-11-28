@@ -597,8 +597,8 @@ fn skirt(ir: &ModelIr, found: &finder::Rig, skeleton: &Skeleton, body: &Body) ->
 
 /// For each vertex of mesh `mesh` of `ir` that is part of a skirt in a
 /// legs mesh, the share of its weight on the legs that hangs from the
-/// pelvis (`HANG_NEAR`, `HANG_FAR`). The mesh is cut into its pieces, with
-/// the vertices that rest at one place welded. A piece is a skirt when it
+/// pelvis (`HANG_NEAR`, `HANG_FAR`, `HANG_DROP`). The mesh is cut into
+/// its pieces, with the vertices that rest at one place welded. A piece is a skirt when it
 /// has `SKIRT_LEAST` vertices far from the legs (`SKIRT_AWAY`). Each leg is
 /// the line from the hip to the knee and the ankle.
 fn legs_skirt(ir: &ModelIr, mesh: usize) -> Vec<Option<f32>> {

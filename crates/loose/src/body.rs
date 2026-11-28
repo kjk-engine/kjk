@@ -344,6 +344,36 @@ impl Touched {
     }
 }
 
+impl Touched {
+    /// How far the surface that pushed a point moved in the substep. It is
+    /// measured as the point's own move is, against the world for the
+    /// share `inertia` of the anchor's movement `felt` that the point
+    /// feels. The anchor moved by `delta`. A capsule's place is taken at
+    /// the point's share of its axis at the start and the end of the
+    /// substep (`was` and `now`). The floor stays still in the world, and
+    /// `at` is where the point met it.
+    ///
+    /// Measured in the anchor's space instead, a capsule that the body
+    /// carries upward keeps a point on it from leaving it, and a robe
+    /// cannot lift as the body slows at the top of a jump.
+    pub(crate) fn surface_moved(
+        &self,
+        (was, now): (&[Capsule], &[Capsule]),
+        (delta, felt, inertia): (Frame, Frame, f32),
+        at: Vec3,
+    ) -> Vec3 {
+        let carried = |p: Vec3| p + (felt.point(p) - p) * inertia;
+        let Some(index) = self.capsule else {
+            return delta.point(at) - carried(at);
+        };
+        let (Some(was), Some(now)) = (was.get(index), now.get(index)) else {
+            return Vec3::ZERO;
+        };
+        let on = |c: &Capsule| c.ends[0].lerp(c.ends[1], self.along);
+        on(now) - carried(on(was))
+    }
+}
+
 pub(crate) fn axis_share(p: Vec3, capsule: &Capsule) -> f32 {
     let [a, b] = capsule.ends;
     let ab = b - a;

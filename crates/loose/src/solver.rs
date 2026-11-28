@@ -205,8 +205,7 @@ pub struct Solver {
     /// move over that substep, which may be longer or shorter than the next
     /// one.
     h_was: f32,
-    /// The floor's way up and height in the anchor's space in the last
-    /// substep.
+    /// Each point's place before the contacts of the substep pushed it.
     uncollided: Vec<Vec3>,
     touched: Vec<Option<Touched>>,
     frames: Vec<Frame>,
@@ -696,8 +695,8 @@ impl Solver {
         }
         // A pinned point is carried too, though its target then replaces
         // it. Its move in the substep is then measured as a free point's
-        // is, against the world for the share of the anchor's movement it
-        // feels, and a child's chain does not read the body's own movement.
+        // move is. A child's chain then does not read the body's own
+        // movement as a turn of the bone.
         for index in 0..self.shape.points.len() {
             let inertia = self.shape.points[index].inertia;
             if inertia == 0.0 {
@@ -1077,35 +1076,15 @@ impl Solver {
             }
             self.positions[index] = at;
         }
-        // A point's move is measured against the world for the share of the
-        // anchor's movement it feels, so the surface's move is too: a
-        // capsule's move in the anchor's space, less that share, and the
-        // floor still in the world. Measured in the anchor's space instead,
-        // a capsule that the body carries upward keeps the cloth on it from
-        // leaving it as the body slows at the top of a jump.
         for index in 0..self.shape.points.len() {
             if let Some(touched) = self.touched[index] {
                 let depth = self.positions[index].distance(self.uncollided[index]);
                 let inertia = self.shape.points[index].inertia;
-                let carried = |p: Vec3| p + (felt.point(p) - p) * inertia;
-                let surface = match touched.capsule {
-                    Some(capsule) => {
-                        match (
-                            self.capsules_was.get(capsule),
-                            self.capsules_now.get(capsule),
-                        ) {
-                            (Some(was), Some(now)) => {
-                                let at = |c: &Capsule| c.ends[0].lerp(c.ends[1], touched.along);
-                                at(now) - carried(at(was))
-                            }
-                            _ => Vec3::ZERO,
-                        }
-                    }
-                    None => {
-                        let at = self.uncollided[index];
-                        delta.point(at) - carried(at)
-                    }
-                };
+                let surface = touched.surface_moved(
+                    (&self.capsules_was, &self.capsules_now),
+                    (delta, felt, inertia),
+                    self.uncollided[index],
+                );
                 self.previous[index] = respond(
                     (self.previous[index], self.positions[index]),
                     (touched.normal, depth, surface),

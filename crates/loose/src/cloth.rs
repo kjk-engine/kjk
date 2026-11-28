@@ -301,7 +301,8 @@ pub struct Pattern {
 /// One bone of a sheet's skin: its node and its inverse bind. A bone can
 /// also carry a skirt in a legs mesh (`Sheet::hangs`). Its matrix then
 /// blends its own matrix with one that holds the bone's rest place under
-/// the anchor (`hung_inverse`). The share `hung` comes from the anchor's.
+/// the anchor (`hung_inverse`). `hung` is the share of the blend that the
+/// anchor's matrix takes.
 #[derive(Debug, Clone, Copy)]
 struct Bone {
     node: usize,
@@ -1583,28 +1584,14 @@ impl Cloth {
     fn respond_contacts(&mut self, delta: Frame, felt: Frame) {
         let weights = &self.pattern.weights;
         let inertia = self.fabric.inertia;
-        let carried = |p: Vec3| p + (felt.point(p) - p) * inertia;
         for index in 0..weights.len() {
             if let Some(touched) = self.touched[index] {
                 let depth = self.positions[index].distance(self.uncollided[index]);
-                let surface = match touched.capsule {
-                    Some(capsule) => {
-                        match (
-                            self.capsules_was.get(capsule),
-                            self.capsules_now.get(capsule),
-                        ) {
-                            (Some(was), Some(now)) => {
-                                let at = |c: &Capsule| c.ends[0].lerp(c.ends[1], touched.along);
-                                at(now) - carried(at(was))
-                            }
-                            _ => Vec3::ZERO,
-                        }
-                    }
-                    None => {
-                        let at = self.uncollided[index];
-                        delta.point(at) - carried(at)
-                    }
-                };
+                let surface = touched.surface_moved(
+                    (&self.capsules_was, &self.capsules_now),
+                    (delta, felt, inertia),
+                    self.uncollided[index],
+                );
                 self.previous[index] = respond(
                     (self.previous[index], self.positions[index]),
                     (touched.normal, depth, surface),
