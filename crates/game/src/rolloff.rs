@@ -91,6 +91,17 @@ pub struct RollOff;
 #[derive(Component, ExtractComponent, Clone, Copy)]
 pub(crate) struct DecodeBeforeBloom;
 
+/// On a Classic-lighting scene camera using DLSS (`Hdr` float target), which
+/// decodes gamma to linear before DLSS (`PreNeuralSlot`) and re-encodes back
+/// to Classic sRGB `[0, 1]` after DLSS (`RollOffPass`).
+#[derive(Component, ExtractComponent, Clone, Copy)]
+pub(crate) struct ClassicDlssGuard;
+
+/// Whether the Classic + DLSS linear guard should be active on this camera.
+pub(crate) fn classic_dlss_guard_active(lighting: LightingMode, hdr: bool, dlss: bool) -> bool {
+    !lighting.enhanced() && hdr && dlss
+}
+
 #[cfg_attr(not(feature = "probes"), allow(dead_code))]
 pub(crate) fn tonemap_mode_from(value: Option<&str>) -> u32 {
     value.map_or(0, |v| {
@@ -120,6 +131,7 @@ impl Plugin for RollOffPlugin {
             .add_plugins((
                 ExtractComponentPlugin::<RollOff>::default(),
                 ExtractComponentPlugin::<DecodeBeforeBloom>::default(),
+                ExtractComponentPlugin::<ClassicDlssGuard>::default(),
                 BloomPlugin,
             ))
             .add_systems(
@@ -144,7 +156,15 @@ impl Plugin for RollOffPlugin {
                         .in_set(Core3dSystems::PostProcess)
                         .in_set(DecodeLinearPass)
                         .before(bevy_post_process::bloom::bloom),
+                    classic_dlss_decode
+                        .in_set(crate::exposure::PreNeuralSlot)
+                        .in_set(ClassicDlssDecodePass),
                     pass.in_set(Core3dSystems::PostProcess)
+                        .in_set(RollOffPass)
+                        .after(bevy_post_process::bloom::bloom)
+                        .before(crate::video_effect::VideoEffectPass),
+                    classic_dlss_encode
+                        .in_set(Core3dSystems::PostProcess)
                         .in_set(RollOffPass)
                         .after(bevy_post_process::bloom::bloom)
                         .before(crate::video_effect::VideoEffectPass),
@@ -157,6 +177,9 @@ impl Plugin for RollOffPlugin {
 pub(crate) struct DecodeLinearPass;
 
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ClassicDlssDecodePass;
+
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct RollOffPass;
 
 type MarkedCamera = (
@@ -167,6 +190,7 @@ type MarkedCamera = (
     Option<&'static mut Bloom>,
     Has<LinearLegacyBlend>,
     Has<DecodeBeforeBloom>,
+    Has<ClassicDlssGuard>,
 );
 
 /// Whether Phase 6 live ReSTIR DI fitted-light + twin-sun shading is active
@@ -189,6 +213,7 @@ pub(crate) fn rt_direct_active_for(
 #[allow(clippy::too_many_arguments)]
 fn mark(
     lighting: Res<LightingMode>,
+    temporal: Option<Res<crate::temporal::Temporal>>,
     visual: Option<Res<crate::visual_settings::VisualSettings>>,
     queries: Option<Res<crate::ray_structures::RayQueries>>,
     scene: Option<Res<crate::scene::SceneContent>>,
@@ -202,10 +227,19 @@ fn mark(
     let rt_needs =
         traced && (rt_direct_active_for(baked, traced, visual.rt_direct) || visual.rt_gi);
     let bloom_wanted = visual.bloom_strength > 0.0;
-    for (camera, hdr, msaa, rolled, existing_bloom, legacy, decoded) in &mut cameras {
+    let dlss = temporal.is_some_and(|t| {
+        matches!(
+            t.used,
+            crate::temporal::Antialias::Upscale(crate::temporal::Upscaler::Dlss, _)
+        )
+    });
+    for (camera, hdr, msaa, rolled, existing_bloom, legacy, decoded, classic_guarded) in
+        &mut cameras
+    {
         let wanted = lighting.enhanced() && hdr;
         let wanted_legacy = wanted && *msaa == Msaa::Off;
         let wanted_decode = wanted && *msaa != Msaa::Off;
+        let wanted_classic_guard = classic_dlss_guard_active(*lighting, hdr, dlss);
 
         if wanted_legacy && (visual.contact_shadows || visual.modern_water || visual.soft_particles)
         {
@@ -260,6 +294,12 @@ fn mark(
         }
         if !wanted_decode && decoded {
             commands.entity(camera).try_remove::<DecodeBeforeBloom>();
+        }
+        if wanted_classic_guard && !classic_guarded {
+            commands.entity(camera).try_insert(ClassicDlssGuard);
+        }
+        if !wanted_classic_guard && classic_guarded {
+            commands.entity(camera).try_remove::<ClassicDlssGuard>();
         }
     }
 }
@@ -371,6 +411,7 @@ struct Pipeline {
     fullscreen: FullscreenShader,
     ids: HashMap<TextureFormat, CachedRenderPipelineId>,
     decode_ids: HashMap<TextureFormat, CachedRenderPipelineId>,
+    encode_classic_ids: HashMap<TextureFormat, CachedRenderPipelineId>,
 }
 
 #[derive(Component)]
@@ -378,6 +419,9 @@ struct PipelineId(CachedRenderPipelineId);
 
 #[derive(Component)]
 struct DecodePipelineId(CachedRenderPipelineId);
+
+#[derive(Component)]
+struct EncodeClassicPipelineId(CachedRenderPipelineId);
 
 fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<FullscreenShader>) {
     let layout = BindGroupLayoutDescriptor::new(
@@ -414,15 +458,21 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
         fullscreen: fullscreen.clone(),
         ids: HashMap::new(),
         decode_ids: HashMap::new(),
+        encode_classic_ids: HashMap::new(),
     });
 }
 
+#[allow(clippy::type_complexity)]
 fn prepare(
     mut commands: Commands,
     cache: Res<PipelineCache>,
     mut pipeline: ResMut<Pipeline>,
     views: Query<(Entity, &ExtractedView), With<RollOff>>,
-    decode_views: Query<(Entity, &ExtractedView), With<DecodeBeforeBloom>>,
+    decode_views: Query<
+        (Entity, &ExtractedView),
+        Or<(With<DecodeBeforeBloom>, With<ClassicDlssGuard>)>,
+    >,
+    encode_classic_views: Query<(Entity, &ExtractedView), With<ClassicDlssGuard>>,
 ) {
     let pipeline = &mut *pipeline;
     for (entity, view) in &views {
@@ -469,29 +519,50 @@ fn prepare(
         });
         commands.entity(entity).insert(DecodePipelineId(id));
     }
+    for (entity, view) in &encode_classic_views {
+        let format = view.target_format;
+        let id = *pipeline
+            .encode_classic_ids
+            .entry(format)
+            .or_insert_with(|| {
+                cache.queue_render_pipeline(RenderPipelineDescriptor {
+                    label: Some("encode_classic_srgb".into()),
+                    layout: vec![pipeline.decode_layout.clone()],
+                    vertex: pipeline.fullscreen.to_vertex_state(),
+                    fragment: Some(FragmentState {
+                        shader: SHADER,
+                        entry_point: Some("encode_classic_srgb".into()),
+                        targets: vec![Some(ColorTargetState {
+                            format,
+                            blend: None,
+                            write_mask: ColorWrites::ALL,
+                        })],
+                        ..default()
+                    }),
+                    ..default()
+                })
+            });
+        commands.entity(entity).insert(EncodeClassicPipelineId(id));
+    }
 }
 
-fn decode_pass(
-    view: ViewQuery<
-        (
-            &ExtractedView,
-            &ExtractedCamera,
-            &ViewTarget,
-            &DecodePipelineId,
-        ),
-        With<DecodeBeforeBloom>,
-    >,
-    pipeline: Res<Pipeline>,
-    cache: Res<PipelineCache>,
-    device: Res<RenderDevice>,
-    mut bind_groups: Local<HashMap<RetainedViewEntity, Vec<(TextureViewId, BindGroup)>>>,
-    mut ctx: RenderContext,
+#[allow(clippy::too_many_arguments)]
+fn run_fullscreen_transfer(
+    label: &'static str,
+    extracted: &ExtractedView,
+    camera: &ExtractedCamera,
+    target: &ViewTarget,
+    pipeline_id: CachedRenderPipelineId,
+    pipeline: &Pipeline,
+    cache: &PipelineCache,
+    device: &RenderDevice,
+    bind_groups: &mut HashMap<RetainedViewEntity, Vec<(TextureViewId, BindGroup)>>,
+    ctx: &mut RenderContext,
 ) {
-    let (extracted, camera, target, id) = view.into_inner();
     if !camera.hdr {
         return;
     }
-    let Some(render) = cache.get_render_pipeline(id.0) else {
+    let Some(render) = cache.get_render_pipeline(pipeline_id) else {
         return;
     };
     let post = target.post_process_write();
@@ -512,7 +583,7 @@ fn decode_pass(
         view_bgs.push((
             source_id,
             device.create_bind_group(
-                "decode_linear",
+                label,
                 &cache.get_bind_group_layout(&pipeline.decode_layout),
                 &BindGroupEntries::sequential((post.source, &pipeline.sampler)),
             ),
@@ -521,12 +592,12 @@ fn decode_pass(
     };
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
-    let time_span = diagnostics.time_span(ctx.command_encoder(), "decode_linear");
+    let time_span = diagnostics.time_span(ctx.command_encoder(), label);
     {
         let mut pass = ctx
             .command_encoder()
             .begin_render_pass(&RenderPassDescriptor {
-                label: Some("decode_linear"),
+                label: Some(label),
                 color_attachments: &[Some(RenderPassColorAttachment {
                     view: post.destination,
                     depth_slice: None,
@@ -543,6 +614,99 @@ fn decode_pass(
         pass.draw(0..3, 0..1);
     }
     time_span.end(ctx.command_encoder());
+}
+
+fn decode_pass(
+    view: ViewQuery<
+        (
+            &ExtractedView,
+            &ExtractedCamera,
+            &ViewTarget,
+            &DecodePipelineId,
+        ),
+        With<DecodeBeforeBloom>,
+    >,
+    pipeline: Res<Pipeline>,
+    cache: Res<PipelineCache>,
+    device: Res<RenderDevice>,
+    mut bind_groups: Local<HashMap<RetainedViewEntity, Vec<(TextureViewId, BindGroup)>>>,
+    mut ctx: RenderContext,
+) {
+    let (extracted, camera, target, id) = view.into_inner();
+    run_fullscreen_transfer(
+        "decode_linear",
+        extracted,
+        camera,
+        target,
+        id.0,
+        &pipeline,
+        &cache,
+        &device,
+        &mut bind_groups,
+        &mut ctx,
+    );
+}
+
+fn classic_dlss_decode(
+    view: ViewQuery<
+        (
+            &ExtractedView,
+            &ExtractedCamera,
+            &ViewTarget,
+            &DecodePipelineId,
+        ),
+        With<ClassicDlssGuard>,
+    >,
+    pipeline: Res<Pipeline>,
+    cache: Res<PipelineCache>,
+    device: Res<RenderDevice>,
+    mut bind_groups: Local<HashMap<RetainedViewEntity, Vec<(TextureViewId, BindGroup)>>>,
+    mut ctx: RenderContext,
+) {
+    let (extracted, camera, target, id) = view.into_inner();
+    run_fullscreen_transfer(
+        "classic_dlss_decode",
+        extracted,
+        camera,
+        target,
+        id.0,
+        &pipeline,
+        &cache,
+        &device,
+        &mut bind_groups,
+        &mut ctx,
+    );
+}
+
+fn classic_dlss_encode(
+    view: ViewQuery<
+        (
+            &ExtractedView,
+            &ExtractedCamera,
+            &ViewTarget,
+            &EncodeClassicPipelineId,
+        ),
+        With<ClassicDlssGuard>,
+    >,
+    pipeline: Res<Pipeline>,
+    cache: Res<PipelineCache>,
+    device: Res<RenderDevice>,
+    mut bind_groups: Local<HashMap<RetainedViewEntity, Vec<(TextureViewId, BindGroup)>>>,
+    mut ctx: RenderContext,
+) {
+    let (extracted, camera, target, id) = view.into_inner();
+    run_fullscreen_transfer(
+        "classic_dlss_encode",
+        extracted,
+        camera,
+        target,
+        id.0,
+        &pipeline,
+        &cache,
+        &device,
+        &mut bind_groups,
+        &mut ctx,
+    );
 }
 
 struct ViewRollOffCache {

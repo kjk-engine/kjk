@@ -55,6 +55,28 @@ pub struct Reshade {
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Overlay(pub bool);
 
+/// External upscaling / neural-rendering modules detected in the process.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ExternalUpscalers {
+    pub optiscaler: bool,
+    pub dlss_nr: bool,
+    pub dlss_fg: bool,
+}
+
+/// Classifies external upscaler / neural modules by DLL basename and optional
+/// `OptiScaler.ini` presence beside the executable.
+pub(crate) fn classify_external_modules(
+    modules: &[&str],
+    has_optiscaler_ini: bool,
+) -> ExternalUpscalers {
+    let has_mod = |target: &str| modules.iter().any(|m| m.eq_ignore_ascii_case(target));
+    ExternalUpscalers {
+        optiscaler: has_optiscaler_ini || has_mod("optiscaler.dll"),
+        dlss_nr: has_mod("nvngx_dlssnr.dll"),
+        dlss_fg: has_mod("nvngx_dlssg.dll"),
+    }
+}
+
 /// Written by ReShade's callback on the thread that presents the frame
 /// (Bevy's render thread), read once a frame by `sync_overlay`.
 static OPEN: AtomicBool = AtomicBool::new(false);
@@ -67,6 +89,7 @@ impl Plugin for ReshadePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Reshade>()
             .init_resource::<Overlay>()
+            .init_resource::<ExternalUpscalers>()
             .add_systems(
                 PreUpdate,
                 (sync_overlay, drop_mouse.run_if(overlay_open))
@@ -88,6 +111,19 @@ impl Plugin for ReshadePlugin {
     fn finish(&self, app: &mut App) {
         let loaded = self.window && platform::find();
         let registered = loaded && platform::register();
+        let external = if self.window {
+            platform::detect_external_upscalers()
+        } else {
+            ExternalUpscalers::default()
+        };
+        if external.optiscaler || external.dlss_nr || external.dlss_fg {
+            info!(
+                optiscaler = external.optiscaler,
+                dlss_nr = external.dlss_nr,
+                dlss_fg = external.dlss_fg,
+                "external upscaler / neural modules detected"
+            );
+        }
         let env = |name: &str| std::env::var(name).ok();
         let depth = keeps_depth_choice(env("KJK_RESHADE_DEPTH").as_deref(), loaded);
         KEEPS_DEPTH.store(depth, Ordering::Relaxed);
@@ -96,6 +132,7 @@ impl Plugin for ReshadePlugin {
         } else {
             debug!("ReShade is not loaded");
         }
+        app.insert_resource(external);
         app.insert_resource(Reshade {
             loaded,
             registered,
@@ -203,8 +240,12 @@ pub(crate) fn overlay_cursor(open: bool, was_open: &mut bool) -> OverlayCursor {
     }
 }
 
-/// Adds "ReShade loaded" to the run's facts, next to the render adapter.
-fn note_fact(reshade: Res<Reshade>, facts: Option<ResMut<console::DumpFacts>>) {
+/// Adds "ReShade loaded" and external upscaler flags to the run's facts.
+fn note_fact(
+    reshade: Res<Reshade>,
+    external: Res<ExternalUpscalers>,
+    facts: Option<ResMut<console::DumpFacts>>,
+) {
     if let Some(mut facts) = facts {
         facts.0.insert(
             "reshade".into(),
@@ -212,6 +253,14 @@ fn note_fact(reshade: Res<Reshade>, facts: Option<ResMut<console::DumpFacts>>) {
                 "loaded": reshade.loaded,
                 "registered": reshade.registered,
                 "keeps_depth": KEEPS_DEPTH.load(Ordering::Relaxed),
+            }),
+        );
+        facts.0.insert(
+            "external_upscalers".into(),
+            serde_json::json!({
+                "optiscaler": external.optiscaler,
+                "dlss_nr": external.dlss_nr,
+                "dlss_fg": external.dlss_fg,
             }),
         );
     }
@@ -234,8 +283,20 @@ pub(crate) fn depth_limit(used: Antialias) -> Option<&'static str> {
 }
 
 /// One log line, at startup and when the anti-aliasing changes, when ReShade
-/// is loaded and its depth effects cannot work with the choice.
-fn note_depth_limits(reshade: Res<Reshade>, temporal: Res<Temporal>) {
+/// or an external upscaler has a compatibility limitation with the active choice.
+fn note_depth_limits(
+    reshade: Res<Reshade>,
+    external: Res<ExternalUpscalers>,
+    temporal: Res<Temporal>,
+) {
+    if (external.optiscaler || external.dlss_nr)
+        && matches!(temporal.used, Antialias::Msaa(samples) if samples > 1)
+    {
+        info!(
+            antialias = ?temporal.used,
+            "OptiScaler / DLSS NR requires single-sample depth and motion vectors; switch Anti-aliasing to DLAA, DLSS, or TAA."
+        );
+    }
     if !reshade.loaded {
         return;
     }
@@ -266,7 +327,7 @@ mod platform {
         GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
         GetModuleHandleExW, GetProcAddress,
     };
-    use windows_sys::Win32::System::ProcessStatus::K32EnumProcessModules;
+    use windows_sys::Win32::System::ProcessStatus::{K32EnumProcessModules, K32GetModuleBaseNameW};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
     /// The API version kjk asks for. 10 is `RESHADE_API_VERSION` in ReShade
@@ -299,6 +360,35 @@ mod platform {
     extern "C" fn on_open_overlay(_runtime: *mut c_void, open: bool, _source: i32) -> bool {
         super::OPEN.store(open, Ordering::Relaxed);
         false
+    }
+
+    /// Detects loaded OptiScaler / DLSS NR / DLSS FG modules in the current process.
+    pub(super) fn detect_external_upscalers() -> super::ExternalUpscalers {
+        let mut modules: [HMODULE; 1024] = [std::ptr::null_mut(); 1024];
+        let mut needed = 0u32;
+        let size = std::mem::size_of_val(&modules) as u32;
+        let process = unsafe { GetCurrentProcess() };
+        let listed =
+            unsafe { K32EnumProcessModules(process, modules.as_mut_ptr(), size, &mut needed) };
+        let mut names = Vec::new();
+        if listed != 0 {
+            let count = (needed.min(size) as usize) / std::mem::size_of::<HMODULE>();
+            let mut buf = [0u16; 260];
+            for &module in &modules[..count] {
+                let len = unsafe {
+                    K32GetModuleBaseNameW(process, module, buf.as_mut_ptr(), buf.len() as u32)
+                } as usize;
+                if len > 0 {
+                    names.push(String::from_utf16_lossy(&buf[..len.min(buf.len())]));
+                }
+            }
+        }
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let has_optiscaler_ini = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("OptiScaler.ini").is_file()))
+            .unwrap_or(false);
+        super::classify_external_modules(&refs, has_optiscaler_ini)
     }
 
     /// Looks for ReShade's module among the process's modules, as ReShade's
@@ -440,6 +530,10 @@ mod platform {
 
     pub(super) fn register() -> bool {
         false
+    }
+
+    pub(super) fn detect_external_upscalers() -> super::ExternalUpscalers {
+        super::ExternalUpscalers::default()
     }
 
     pub(super) fn unregister() {}

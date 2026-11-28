@@ -54,6 +54,7 @@ const GROUPS: &[Group] = &[
     ("console overlay", kjk_game::console_view::probes::probes),
     ("photo mode", kjk_game::photo_mode::probes),
     ("reshade", kjk_game::reshade::probes),
+    ("dlss5 readiness", kjk_game::exposure::probes),
     ("stance sets table", kjk_game::stance_sets::probes),
     ("flinch", kjk_game::acting::flinch_probes),
     ("kept on", kjk_game::acting::kept_probes),

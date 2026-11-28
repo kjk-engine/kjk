@@ -61,6 +61,80 @@ struct TraceGuard(#[allow(dead_code)] std::sync::Mutex<tracing_chrome::FlushGuar
 #[derive(Resource)]
 struct Manifest(serde_json::Value);
 
+/// Parses `KJK_VULKAN_EXTRA_EXTS` (comma-separated Vulkan device extension names),
+/// filtering invalid entries and preserving first-seen order without duplicates.
+pub(crate) fn parse_vulkan_extra_exts(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in raw.split(',') {
+        let trimmed = item.trim();
+        if trimmed.is_empty() || !trimmed.is_ascii() || trimmed.bytes().any(|b| b == 0) {
+            continue;
+        }
+        if !out.iter().any(|existing: &String| existing == trimmed) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+fn configure_vulkan_extra_exts(app: &mut App) {
+    let Ok(raw) = std::env::var("KJK_VULKAN_EXTRA_EXTS") else {
+        return;
+    };
+    let exts = parse_vulkan_extra_exts(&raw);
+    if exts.is_empty() {
+        return;
+    }
+    #[cfg(dlss)]
+    {
+        let leaked: Vec<&'static std::ffi::CStr> = exts
+            .into_iter()
+            .filter_map(|name| {
+                std::ffi::CString::new(name)
+                    .ok()
+                    .map(|c| &*Box::leak(c.into_boxed_c_str()))
+            })
+            .collect();
+        if leaked.is_empty() {
+            return;
+        }
+        let mut raw_vulkan = app
+            .world_mut()
+            .get_resource_or_init::<bevy::render::renderer::raw_vulkan_init::RawVulkanInitSettings>(
+        );
+        // SAFETY: appends only supported Vulkan device extensions without disabling any features.
+        unsafe {
+            raw_vulkan.add_create_device_callback(move |args, adapter, _| {
+                let caps = adapter.physical_device_capabilities();
+                for &ext in &leaked {
+                    if !caps.supports_extension(ext) {
+                        bevy::log::warn!(
+                            extension = ?ext,
+                            "skipping unsupported extra Vulkan device extension"
+                        );
+                        continue;
+                    }
+                    if !args.extensions.contains(&ext) {
+                        args.extensions.push(ext);
+                        bevy::log::info!(
+                            extension = ?ext,
+                            "enabling extra Vulkan device extension"
+                        );
+                    }
+                }
+            });
+        }
+    }
+    #[cfg(not(dlss))]
+    {
+        let _ = app;
+        bevy::log::info!(
+            ?exts,
+            "KJK_VULKAN_EXTRA_EXTS ignored on builds without `dlss` / raw Vulkan init"
+        );
+    }
+}
+
 pub fn run(options: RunOptions) -> AppExit {
     let folder = match create_run_folder() {
         Ok(folder) => folder,
@@ -148,6 +222,7 @@ pub fn run(options: RunOptions) -> AppExit {
     // made (Bevy's DLSS panics without it).
     #[cfg(dlss)]
     app.insert_resource(crate::temporal::dlss_project_id());
+    configure_vulkan_extra_exts(&mut app);
     if options.headless {
         app.add_plugins(
             DefaultPlugins

@@ -15,6 +15,10 @@ pub fn probes() -> Checks {
         ("reshade overlay mouse", mouse_dropped()),
         ("reshade depth switch", depth_switch()),
         ("reshade depth limits", depth_limits()),
+        (
+            "external upscaler module classification",
+            external_modules(),
+        ),
     ]
 }
 
@@ -217,5 +221,31 @@ fn depth_limits() -> Result<String, String> {
     check(
         wrong.is_empty(),
         format!("choices (anti-aliasing, depth works) that are wrong: {wrong:?}"),
+    )
+}
+
+fn external_modules() -> Result<String, String> {
+    let none = classify_external_modules(&["kernel32.dll", "dxgi.dll"], false);
+    let ini_proxy = classify_external_modules(&["dxgi.dll"], true);
+    let dlls = classify_external_modules(
+        &["OptiScaler.dll", "nvngx_dlssnr.dll", "NVNGX_DLSSG.DLL"],
+        false,
+    );
+    let ok = none == ExternalUpscalers::default()
+        && ini_proxy
+            == ExternalUpscalers {
+                optiscaler: true,
+                dlss_nr: false,
+                dlss_fg: false,
+            }
+        && dlls
+            == ExternalUpscalers {
+                optiscaler: true,
+                dlss_nr: true,
+                dlss_fg: true,
+            };
+    check(
+        ok,
+        format!("none={none:?}, ini={ini_proxy:?}, dlls={dlls:?}"),
     )
 }

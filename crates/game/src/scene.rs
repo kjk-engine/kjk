@@ -377,6 +377,7 @@ impl Plugin for ScenePlugin {
                 crate::legacy_blend::LegacyBlendPlugin,
                 crate::ssr::SsrPlugin,
                 crate::volumetrics::VolumetricsPlugin,
+                crate::exposure::ExposurePlugin,
                 crate::rt_gi::RtGiPlugin,
                 crate::rt_direct::RtDirectPlugin,
                 crate::fixed_bounds::FixedBoundsPlugin,

@@ -48,6 +48,7 @@ pub const SHADERS: &[(&str, &str)] = &[
     ),
     ("dangly.wgsl", include_str!("dangly.wgsl")),
     ("effects_quality.wgsl", include_str!("effects_quality.wgsl")),
+    ("exposure.wgsl", include_str!("exposure.wgsl")),
     ("glow_shell.wgsl", include_str!("glow_shell.wgsl")),
     ("grass.wgsl", include_str!("grass.wgsl")),
     ("heat_haze.wgsl", include_str!("heat_haze.wgsl")),

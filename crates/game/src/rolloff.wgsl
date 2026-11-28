@@ -76,6 +76,13 @@ fn decode_linear(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 }
 
 @fragment
+fn encode_classic_srgb(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    let drawn = textureSample(scene, nearest, in.uv);
+    let encoded = encode_22(sanitize_hdr(drawn.rgb));
+    return vec4<f32>(clamp(encoded, vec3<f32>(0.0), vec3<f32>(1.0)), drawn.a);
+}
+
+@fragment
 fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let drawn = textureSample(scene, nearest, in.uv);
     let raw_exposure = select(bitcast<f32>(params.y), 1.0, params.y == 0u);
