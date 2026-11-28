@@ -53,6 +53,9 @@ winit = { version = "0.30", default-features = false }
 tracing-chrome.workspace = true
 rfd.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+
 # The `dlss` feature's Bevy (`bevy/dlss` is `bevy_internal/dlss`).
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 bevy_internal = { version = "0.19.1", default-features = false, features = ["dlss"], optional = true }
