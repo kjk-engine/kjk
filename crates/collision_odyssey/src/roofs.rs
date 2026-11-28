@@ -101,6 +101,8 @@ pub fn walls(
     solid: &Level,
     surfaces: &Surfaces,
 ) -> Vec<ClipShape> {
+    use std::collections::{BTreeMap, BTreeSet};
+
     let Some(bounds) = bounds(walkable) else {
         return Vec::new();
     };
@@ -266,18 +268,57 @@ pub fn walls(
         ((bounds[1][1] - origin[1]) / cell).ceil() as usize,
     ];
     let corner = |i: usize, j: usize| [origin[0] + i as f32 * cell, origin[1] + j as f32 * cell];
-    let tops: Vec<Option<f32>> = (0..columns[1])
-        .flat_map(|j| (0..columns[0]).map(move |i| (i, j)))
-        .map(|(i, j)| {
+    // Only columns overlapped by solid geometry high enough to be a perch
+    // (`brush.max[2] > walk_min_z + PERCH`) and low enough to be reached
+    // (`brush.min[2] <= bounds[1][2] + REACH + player.maxs[2]`) can hold a top.
+    let min_top_z = walkmesh.bounds().map_or(bounds[0][2], |(lo, _)| lo[2]) + PERCH;
+    let max_top_z = bounds[1][2] + REACH + player.maxs[2];
+    let range = |lo: f32, hi: f32, o: f32, count: usize| -> Option<(usize, usize)> {
+        if count == 0 {
+            return None;
+        }
+        let min_i = ((lo - half - o) / cell - 0.5).floor();
+        let max_i = ((hi + half - o) / cell - 0.5).ceil();
+        if max_i < 0.0 || min_i >= count as f32 {
+            return None;
+        }
+        Some((min_i.max(0.0) as usize, (max_i as usize).min(count - 1)))
+    };
+    let mut candidates = BTreeSet::new();
+    for idx in 0..solid.brush_count() {
+        let Some(brush) = solid.brush(idx) else {
+            continue;
+        };
+        if (brush.tag.contents.0 & rests_on.0) == 0
+            || brush.max[2] <= min_top_z
+            || brush.min[2] > max_top_z
+        {
+            continue;
+        }
+        let (Some((i0, i1)), Some((j0, j1))) = (
+            range(brush.min[0], brush.max[0], origin[0], columns[0]),
+            range(brush.min[1], brush.max[1], origin[1], columns[1]),
+        ) else {
+            continue;
+        };
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                candidates.insert((i, j));
+            }
+        }
+    }
+    let tops: BTreeMap<(usize, usize), f32> = candidates
+        .into_iter()
+        .filter_map(|(i, j)| {
             let [x, y] = corner(i, j);
-            top(x + cell * 0.5, y + cell * 0.5)
+            top(x + cell * 0.5, y + cell * 0.5).map(|spot| ((i, j), spot))
         })
         .collect();
     let high_top = |i: isize, j: isize| -> Option<f32> {
         if i < 0 || j < 0 || i as usize >= columns[0] || j as usize >= columns[1] {
             return None;
         }
-        tops[j as usize * columns[0] + i as usize]
+        tops.get(&(i as usize, j as usize)).copied()
     };
 
     // The ends of a stretch of the grid's lines: which way the line runs (0
@@ -290,11 +331,7 @@ pub fn walls(
     // y, 1 along x), the line, where along it the side starts, and its
     // heights.
     let mut sides: Vec<(u8, usize, usize, [f32; 2])> = Vec::new();
-    for (index, spot) in tops.iter().enumerate() {
-        let Some(spot) = *spot else {
-            continue;
-        };
-        let (i, j) = (index % columns[0], index / columns[0]);
+    for (&(i, j), &spot) in &tops {
         let (si, sj) = (i as isize, j as isize);
         for (beside, side) in [
             ((si - 1, sj), (0, i, j)),

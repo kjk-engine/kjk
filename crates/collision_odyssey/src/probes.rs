@@ -317,6 +317,7 @@ pub fn awaiting_approval() -> Vec<(&'static str, Result<String, String>)> {
         ("roof_walls_high_tops", high_tops()),
         ("roof_walls_catwalk", catwalk()),
         ("roof_walls_slope_merge", slope_merge()),
+        ("roof_walls_sparse_sky", sparse_sky()),
     ]
 }
 
@@ -424,6 +425,22 @@ fn slope_merge() -> Result<String, String> {
     );
     let ok = runs.len() > 1 && covered == 12 && spread <= crate::roofs::MERGE + 1e-4;
     if ok { Ok(detail) } else { Err(detail) }
+}
+
+/// A 4 km wide walkable floor with one small 4 m pillar over its middle
+/// finishes roof wall generation promptly, producing walls only around the
+/// pillar (turret minigame areas like `m12ab` span kilometres).
+fn sparse_sky() -> Result<String, String> {
+    let slab = ([-1.0, -1.0, 4.0], [1.0, 1.0, 4.3]);
+    let (level, count) = roof_walls(&rect([-2000.0, -2000.0], [2000.0, 2000.0]), &[slab]);
+    let onto = run_along_x(&level, -3.0, 0.0, 4.4);
+    let (_, empty_count) = roof_walls(&rect([-2000.0, -2000.0], [2000.0, 2000.0]), &[]);
+    let detail = format!("{count} walls around pillar, onto {onto:.2} m of 3, empty {empty_count}");
+    if count > 0 && onto < 2.0 && empty_count == 0 {
+        Ok(detail)
+    } else {
+        Err(detail)
+    }
 }
 
 /// Which rooms' drawn triangles are left out of the level

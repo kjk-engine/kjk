@@ -806,12 +806,14 @@ fn build_area(
         .map_err(PlanError::Data)?;
     let surfaces = collision_odyssey::Surfaces::read(source).ok_or(PlanError::NoSurfaces)?;
     let loader = collision_odyssey::Loader { source };
+    let mut options = request.collision.options();
+    options.roof_walls &= area.minigame.is_none();
     let built = collision_odyssey::build_area(
         &loader,
         area,
         &surfaces,
         clip.as_ref(),
-        &request.collision.options(),
+        &options,
     );
     progress(PLAN_COLLISION);
     let walkable = built.nav_faces();
