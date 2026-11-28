@@ -2402,6 +2402,97 @@ fn git_entry_keeps_template_fields() {
     );
 }
 
+/// A door made from its template keeps its template's `Tag` in KOTOR 1
+/// (even when its GIT entry carries an empty or stale `Tag`, preserving any
+/// non-empty stale GIT `Tag` in `placed_tag`), and reads its GIT entry's
+/// `Tag` in KOTOR 2 when present. No installs (awaiting approval).
+#[test]
+fn door_template_tag_follows_game_rule() {
+    use asset_odyssey::made::{Files, blank_module, gff, node, resref};
+    use asset_odyssey::module::{Kind, ModuleIr, Source};
+    use fmt_odyssey::ResType;
+    use fmt_odyssey::gff::GffValue;
+
+    struct GameFiles<'a>(&'a Files, bool);
+    impl Source for GameFiles<'_> {
+        fn read(&self, resref: &str, restype: ResType) -> Option<Vec<u8>> {
+            self.0.read(resref, restype)
+        }
+        fn exists(&self, resref: &str, restype: ResType) -> bool {
+            self.0.exists(resref, restype)
+        }
+        fn door_tag_from_git(&self) -> bool {
+            self.1
+        }
+    }
+
+    let text = |value: &str| GffValue::String(value.as_bytes().to_vec());
+    let door = |template: &str, tag: Option<&str>| {
+        let mut fields = vec![("TemplateResRef", resref(template))];
+        if let Some(tag) = tag {
+            fields.push(("Tag", text(tag)));
+        }
+        node(fields)
+    };
+    let mut files = blank_module(Vec::new(), &["room_a"]);
+    files.0.insert(
+        "area.git".into(),
+        gff(
+            b"GIT ",
+            vec![(
+                "Door List",
+                GffValue::List(vec![
+                    door("utd_empty", Some("")),
+                    door("utd_stale", Some("git_tag")),
+                    door("utd_bare", None),
+                ]),
+            )],
+        ),
+    );
+    for (tpl, tag) in [
+        ("utd_empty", "VaultDoor"),
+        ("utd_stale", "Elevator"),
+        ("utd_bare", "BareDoor"),
+    ] {
+        files
+            .0
+            .insert(format!("{tpl}.utd"), gff(b"UTD ", vec![("Tag", text(tag))]));
+    }
+
+    let tags = |from_git: bool| -> Vec<(String, String)> {
+        ModuleIr::build("blank", &GameFiles(&files, from_git))
+            .expect("builds")
+            .areas[0]
+            .instances
+            .iter()
+            .filter(|instance| instance.kind == Kind::Door)
+            .map(|instance| {
+                (
+                    String::from_utf8_lossy(&instance.tag).into_owned(),
+                    String::from_utf8_lossy(&instance.placed_tag).into_owned(),
+                )
+            })
+            .collect()
+    };
+
+    assert_eq!(
+        tags(false),
+        [
+            ("VaultDoor".into(), String::new()),
+            ("Elevator".into(), "git_tag".into()),
+            ("BareDoor".into(), String::new()),
+        ]
+    );
+    assert_eq!(
+        tags(true),
+        [
+            (String::new(), String::new()),
+            ("git_tag".into(), String::new()),
+            ("BareDoor".into(), String::new()),
+        ]
+    );
+}
+
 /// A trigger that names a module and a tag leads there, whatever its
 /// `LinkedToFlags` say, as K1's executable takes it out. A door whose flags
 /// are 0 leads nowhere, as the Taris hideout's door does. Mission to
@@ -6310,6 +6401,9 @@ fn armour_body_from_base_item() {
         }
         fn exists(&self, resref: &str, restype: ResType) -> bool {
             self.install.exists(resref, restype)
+        }
+        fn door_tag_from_git(&self) -> bool {
+            self.install.door_tag_from_git()
         }
     }
 
