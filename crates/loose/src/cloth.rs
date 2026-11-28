@@ -935,7 +935,11 @@ impl Cloth {
             }
             let mut velocity = (start - self.previous[index]) / self.h_was * keep + gravity * h;
             if self.fabric.aero > 0.0 {
-                let still = (delta.point(start) - start) / h;
+                // A particle's speed is against the world for the share of
+                // the anchor's movement it feels (`Fabric::inertia`), so the
+                // still air moves only by the rest of that movement.
+                let felt_move = (felt.point(start) - start) * inertia;
+                let still = (delta.point(start) - start - felt_move) / h;
                 velocity = match self.normals[index].try_normalize() {
                     Some(face) => aerodynamic(velocity, still, face, self.fabric.aero, h),
                     None => velocity,
