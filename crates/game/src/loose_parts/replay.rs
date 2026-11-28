@@ -16,10 +16,13 @@
 //! There are three counts.
 //!
 //! - Boots through the robe's back. A boot vertex is through the robe's
-//!   back when a ray from it toward the robe's back meets no robe triangle,
-//!   and a ray toward the front meets one. A boot below the hem meets
-//!   nothing either way, and a boot inside the robe meets the robe both
-//!   ways. A boot under a hem that flares up behind is seen under the robe,
+//!   back when its leg passes through the robe, a ray from it toward the
+//!   robe's back meets no robe triangle, and a ray toward the front meets
+//!   one. The leg is the line from the hip to the knee, the ankle and the
+//!   boot vertex. A boot whose leg leaves the robe by its open bottom is
+//!   out of the robe, even where the robe streams along the leg past it in
+//!   a kick or a roll. A boot below the hem meets nothing either way, and
+//!   a boot inside the robe meets the robe both ways. A boot under a hem that flares up behind is seen under the robe,
 //!   not through it, so the boot must meet no robe above it either. It must
 //!   also meet no robe on one side at least, so that a camera beside the
 //!   body would see it. The back is the robe's trailing side, away from the
@@ -96,8 +99,9 @@ struct Mesh {
     /// The joint matrices' rest inverses, one for each slot.
     binds: Vec<Mat4>,
     joints: Vec<usize>,
-    /// Each boot vertex, by number.
-    boots: Vec<usize>,
+    /// Each boot vertex, by number, and the foot in `Model::feet` that
+    /// carries it most.
+    boots: Vec<(usize, usize)>,
     /// The robe's triangles: those with a robe vertex.
     triangles: Vec<[usize; 3]>,
     /// The share of each vertex that the moved bones carry.
@@ -175,6 +179,12 @@ pub fn replay(discovery: &vfs::Discovery, options: &Options) -> Result<String, S
     let meshes = meshes(&ir, (model.bones(), &model.feet));
     let rest = crate::cast::rest_of(&ir);
     let parents: Vec<Option<usize>> = rest.iter().map(|(parent, ..)| *parent).collect();
+    let leg_nodes: Vec<[usize; 3]> = (model.feet.iter())
+        .map(|&foot| {
+            let knee = parents[foot].unwrap_or(foot);
+            [parents[knee].unwrap_or(knee), knee, foot]
+        })
+        .collect();
     let rest_locals: Vec<Frame> = (rest.iter())
         .map(|&(_, translation, rotation)| Frame::new(translation, rotation))
         .collect();
@@ -321,11 +331,14 @@ pub fn replay(discovery: &vfs::Discovery, options: &Options) -> Result<String, S
             (None, None) => Vec::new(),
         };
         let boots = boots_of(&meshes, &solved_at);
+        let legs: Vec<[Vec3; 3]> = (leg_nodes.iter())
+            .map(|nodes| nodes.map(|node| world[node].w_axis.truncate()))
+            .collect();
         let count = |at: &[Vec<Vec3>]| {
             let robe = topology.robe(at);
             Counts {
                 through: match moving_across {
-                    true => through(&robe, &boots, (back, up)),
+                    true => through(&robe, &boots, &legs, (back, up)),
                     false => 0,
                 },
                 sunk: sunk(&robe, &capsules),
@@ -357,7 +370,7 @@ pub fn replay(discovery: &vfs::Discovery, options: &Options) -> Result<String, S
                 "skinned": skinned,
                 "back": back.to_array(),
                 "up": up.to_array(),
-                "boots": boots.iter().map(|p| p.to_array()).collect::<Vec<_>>(),
+                "boots": boots.iter().map(|(p, _)| p.to_array()).collect::<Vec<_>>(),
                 "robe": (topology.robe(&solved_at).iter())
                     .map(|t| t.map(|p| p.to_array()))
                     .collect::<Vec<_>>(),
@@ -460,11 +473,14 @@ fn skin_meshes(ir: &ModelIr, meshes: &[Option<Mesh>], world: &[Mat4], at: &mut V
     }
 }
 
-/// The boot vertices of `meshes` where `at` places them.
-fn boots_of(meshes: &[Option<Mesh>], at: &[Vec<Vec3>]) -> Vec<Vec3> {
+/// The boot vertices of `meshes` where `at` places them, each with its
+/// foot.
+fn boots_of(meshes: &[Option<Mesh>], at: &[Vec<Vec3>]) -> Vec<(Vec3, usize)> {
     (meshes.iter().zip(at))
         .filter_map(|(mesh, at)| Some((mesh.as_ref()?, at)))
-        .flat_map(|(mesh, at)| mesh.boots.iter().filter_map(|&v| at.get(v).copied()))
+        .flat_map(|(mesh, at)| {
+            (mesh.boots.iter()).filter_map(|&(v, foot)| Some((*at.get(v)?, foot)))
+        })
         .collect()
 }
 
@@ -803,8 +819,14 @@ fn meshes(ir: &ModelIr, (moved, feet): (&[(usize, Frame)], &[usize])) -> Vec<Opt
             let robe: Vec<usize> = (0..mesh.positions.len())
                 .filter(|&v| share(v, &moved) >= 0.5)
                 .collect();
-            let boots: Vec<usize> = (0..mesh.positions.len())
+            let boots: Vec<(usize, usize)> = (0..mesh.positions.len())
                 .filter(|&v| share(v, &moved) < 0.5 && share(v, feet) >= 0.5)
+                .filter_map(|v| {
+                    let foot = (0..feet.len()).max_by(|&a, &b| {
+                        share(v, &feet[a..=a]).total_cmp(&share(v, &feet[b..=b]))
+                    })?;
+                    Some((v, foot))
+                })
                 .collect();
             let triangles = (mesh.indices.as_chunks::<3>().0.iter())
                 .map(|t| t.map(|v| v as usize))
@@ -826,13 +848,27 @@ fn meshes(ir: &ModelIr, (moved, feet): (&[(usize, Frame)], &[usize])) -> Vec<Opt
 }
 
 /// How many of the boot vertices `boots` are through the back of the robe
-/// `robe`, with the back toward `back` and the body's up axis `up`.
-fn through(robe: &[[Vec3; 3]], boots: &[Vec3], (back, up): (Vec3, Vec3)) -> usize {
+/// `robe`, with the back toward `back` and the body's up axis `up`. Each
+/// boot's foot has its leg in `legs`: the hip, the knee and the ankle.
+fn through(
+    robe: &[[Vec3; 3]],
+    boots: &[(Vec3, usize)],
+    legs: &[[Vec3; 3]],
+    (back, up): (Vec3, Vec3),
+) -> usize {
     let meets = |from: Vec3, way: Vec3| robe.iter().any(|t| ray_meets(from, way, t));
+    let pierces = |p: Vec3, q: Vec3| robe.iter().any(|t| crosses(p, q, t));
+    let pierced: Vec<bool> = (legs.iter())
+        .map(|[hip, knee, ankle]| pierces(*hip, *knee) || pierces(*knee, *ankle))
+        .collect();
     let side = up.cross(back);
     (boots.iter())
-        .filter(|&&p| {
-            !meets(p, back)
+        .filter(|&&(p, foot)| {
+            let Some(leg) = legs.get(foot) else {
+                return false;
+            };
+            (pierced[foot] || pierces(leg[2], p))
+                && !meets(p, back)
                 && meets(p, -back)
                 && !meets(p, up)
                 && (!meets(p, side) || !meets(p, -side))
