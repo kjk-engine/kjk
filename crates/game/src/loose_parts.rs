@@ -4,9 +4,10 @@
 //!
 //! - The loose bone finder (`asset_ja::loose`) reads each body model once,
 //!   when it is loaded, with the clips of its supermodel chain (`worn`).
-//!   `solver_rig` turns what it finds into the solver's input. Only the
-//!   kinds of garment in `SIMULATED` are moved. Every other loose bone keeps
-//!   its clips' keys.
+//!   Its capes, robe panels and flaps (`SHEET_KINDS`), and a skirt in its
+//!   legs mesh, are one cloth sheet. On a model whose garments make no
+//!   sheet, `solver_rig` gives the kinds in `SIMULATED` to the strand
+//!   solver. Every other loose bone keeps its clips' keys.
 //! - The solver works on top of the models. It never changes a model or a
 //!   clip as they are read. The clips still key the bones it moves, and the
 //!   solver reads each of those bones at its rest frame under its animated
@@ -361,12 +362,12 @@ pub(crate) struct Model {
     bones: Vec<(usize, Frame)>,
     /// The node of each foot.
     feet: Vec<usize>,
-    /// The robe bones a sheet carries instead of the strand solver, and
+    /// The garment bones a sheet carries instead of the strand solver, and
     /// their rest frames.
     held: Vec<(usize, Frame)>,
 }
 
-/// A robe skirt as a cloth sheet: its pattern, made once per model, and
+/// A body model's garments as a cloth sheet: its pattern, made once per model, and
 /// the mesh of the model (an index into `ModelIr::meshes`) that each of its
 /// sheets is.
 pub(crate) struct Skirt {
@@ -460,7 +461,8 @@ impl Model {
         let at_rest = |node: usize| (node, Frame::new(rest[node].1, rest[node].2));
         let (bones, held) = match sheet {
             Some(_) => {
-                let garment: Vec<(usize, Frame)> = worn(&SHEET_KINDS).into_iter().map(at_rest).collect();
+                let garment: Vec<(usize, Frame)> =
+                    worn(&SHEET_KINDS).into_iter().map(at_rest).collect();
                 (garment.clone(), garment)
             }
             None => (worn(&SIMULATED).into_iter().map(at_rest).collect(), Vec::new()),
@@ -511,8 +513,12 @@ fn skirt(ir: &ModelIr, found: &finder::Rig, skeleton: &Skeleton, body: &Body) ->
         .filter(|tree| SHEET_KINDS.contains(&tree.kind))
         .flat_map(bones_of)
         .collect();
-    let legs = garment.is_empty() && has_legs_skirt(&ir.name);
-    if garment.is_empty() && !legs {
+    let hung_from: Vec<usize> = (found.trees.iter())
+        .filter(|tree| SHEET_KINDS.contains(&tree.kind))
+        .map(|tree| tree.attach)
+        .collect();
+    let legs = !garment.is_empty() || has_legs_skirt(&ir.name);
+    if !legs {
         return None;
     }
     let mut meshes = Vec::new();
@@ -545,35 +551,37 @@ fn skirt(ir: &ModelIr, found: &finder::Rig, skeleton: &Skeleton, body: &Body) ->
                     .zip(&skin.vertex_weights)
                     .map(|(joints, weights)| std::array::from_fn(|k| (joints[k], weights[k])))
                     .collect(),
-                hangs: match legs {
-                    true => legs_skirt(ir, index),
-                    false => Vec::new(),
+                hangs: match legs_skirt(ir, index) {
+                    hangs if hangs.iter().any(Option::is_some) => hangs,
+                    _ => Vec::new(),
                 },
             })
         })
         .collect();
-    let hangs = sheets.iter().map(|sheet| sheet.hangs.clone()).collect();
+    let hangs: Vec<Vec<Option<f32>>> = sheets.iter().map(|sheet| sheet.hangs.clone()).collect();
+    let in_legs = hangs.iter().flatten().filter(|hang| hang.is_some()).count();
     let pattern = Pattern::new(
         &sheets,
         skeleton,
         body,
-        &garment,
+        (&garment, &hung_from),
         &fabric(),
         &Settings::default(),
     )
     .inspect_err(|why| warn!("{}: no cloth sheet: {why}", ir.name))
     .ok()?;
     if pattern.free() == 0 {
-        warn!("{}: no cloth sheet: no particle of the skirt is free", ir.name);
+        warn!("{}: no cloth sheet: no particle of the garments is free", ir.name);
         return None;
     }
     info!(
-        "{}: a cloth sheet of {} particles, {} free, {} triangles, and {} vertices that follow it",
+        "{}: a cloth sheet of {} particles, {} free, {} triangles, {} vertices that follow it, and {} vertices of a skirt in a legs mesh",
         ir.name,
         pattern.particles(),
         pattern.free(),
         pattern.triangles(),
-        pattern.followers()
+        pattern.followers(),
+        in_legs
     );
     let sheets = (meshes.iter())
         .map(|&index| (ir.meshes[index].node, ir.meshes[index].positions.len()))

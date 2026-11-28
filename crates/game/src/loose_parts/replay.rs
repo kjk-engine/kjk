@@ -213,9 +213,9 @@ pub fn replay(discovery: &vfs::Discovery, options: &Options) -> Result<String, S
     let pelvis = ir
         .node_index(asset_odyssey::hooks::PELVIS)
         .ok_or("no pelvis")?;
-    let head = ir
-        .node_index(asset_odyssey::hooks::HEAD_HOOK)
-        .ok_or("no head hook")?;
+    let head = (ir.node_index(asset_odyssey::hooks::HEAD_HOOK))
+        .or_else(|| ir.node_index("head_g"))
+        .ok_or("no head hook and no head")?;
     let text = std::fs::read_to_string(options.record)
         .map_err(|why| format!("{}: {why}", options.record.display()))?;
     let mut dump = match options.dump {

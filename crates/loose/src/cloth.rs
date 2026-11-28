@@ -394,15 +394,18 @@ struct Vertex {
 }
 
 impl Pattern {
-    /// The outer side of the robe skirt that the bones `garment` carry, in
-    /// the meshes `sheets` of a body whose skeleton rests as `skeleton`
-    /// says and whose capsules are `body`. It fails when there is no skirt,
-    /// or when a sheet's lists do not match.
+    /// The outer side of the garments that the bones `garment` carry, and
+    /// of the sheets' skirts in a legs mesh (`Sheet::hangs`), in the meshes
+    /// `sheets` of a body whose skeleton rests as `skeleton` says and whose
+    /// capsules are `body`. The nodes `hung_from` are those the garments
+    /// hang from. A vertex they carry is pinned as the trunk pins one, so a
+    /// flap that hangs from a shin is pinned there. It fails when there is
+    /// no garment, or when a sheet's lists do not match.
     pub fn new(
         sheets: &[Sheet],
         skeleton: &Skeleton,
         body: &Body,
-        garment: &[usize],
+        (garment, hung_from): (&[usize], &[usize]),
         fabric: &Fabric,
         settings: &Settings,
     ) -> Result<Pattern, String> {
@@ -471,6 +474,8 @@ impl Pattern {
                         on_leg += weight;
                     } else if garment.contains(&node) {
                         on_garment += weight;
+                    } else if hung_from.contains(&node) {
+                        on_trunk += weight;
                     } else if leg[node] {
                         on_leg += weight;
                     } else {
