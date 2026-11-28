@@ -1574,6 +1574,12 @@ impl Cloth {
 
     /// Each free particle against the floor, the backstop and its capsules,
     /// then the response that takes away the push's speed (`respond`).
+    ///
+    /// The floor is one height under the body, and a leg stepping down a
+    /// stair goes below it. Under a particle of a legs skirt whose skinned
+    /// place lies lower, the floor drops to that place. Otherwise the floor
+    /// pushed the robe up, its hold near the leg (`limit`) pulled it back
+    /// down, and the robe shook by 10 cm each substep.
     fn collide(&mut self, floor: Option<(Vec3, f32)>) {
         self.uncollided.clone_from(&self.positions);
         self.touched.fill(None);
@@ -1587,8 +1593,12 @@ impl Cloth {
             let target = self.targets_now[index];
             let mut at = self.positions[index];
             if let Some((up, height)) = floor {
-                let above = at.dot(up) - height;
                 let margin = self.fabric.thickness.max(FLOOR_MARGIN);
+                let height = match self.pattern.hangs[index] < 1.0 {
+                    true => height.min(target.dot(up) - margin),
+                    false => height,
+                };
+                let above = at.dot(up) - height;
                 if above < margin {
                     at += up * (margin - above);
                     self.touched[index] = Some(Touched::floor(up));
