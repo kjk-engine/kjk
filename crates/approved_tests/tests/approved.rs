@@ -8160,7 +8160,22 @@ fn room_model_written() {
 /// A text is written into the file as TOML quotes it. A new map's title
 /// with a non-breaking space, a zero-width space, a soft hyphen, a zero
 /// byte, a quote, a backslash and a line break reads back the same from the
-/// saved project. No installs.
+/// saved project.
+///
+/// A path that a command of the editor's agent link names is kept to the
+/// folders it may use. A file that is not there yet is taken when it lies
+/// inside. The folder beside, a way out through `..` and a folder whose
+/// name only starts the same are refused. A bake entry's levels file is a
+/// plain name inside the light data, not a full path or one with `..`.
+///
+/// A script's file is made from its name. The games' own names give a file
+/// in the folder, the two of KOTOR 1 with `+` and `-` among them. A name
+/// with a separator, a dot or a drive, an empty name and a name of 17
+/// characters give none.
+///
+/// A project with a template or a conversation whose name holds a
+/// separator or a drive, or is empty, is not saved, and no file is written
+/// where the name leads. No installs.
 #[test]
 fn level_edit_file_names() {
     use level_edit::{Project, git, ja_rooms, lighting};
@@ -8280,6 +8295,97 @@ fn level_edit_file_names() {
         "{:?}",
         opened.as_ref().err()
     );
+
+    // A path a command of the editor's agent link names is kept to the
+    // folders it may use (`level_edit::inside`). A file or a folder that
+    // is not there yet is taken when it lies inside. The folder beside,
+    // a way out through `..`, and a folder whose name only starts the
+    // same are refused.
+    let home = root.join("home");
+    std::fs::create_dir_all(home.join("exports")).unwrap();
+    let roots = vec![home.clone()];
+    for within in [
+        home.clone(),
+        home.join("clip.txt"),
+        home.join("exports").join("new").join("deep"),
+        home.join("exports").join("..").join("clip.txt"),
+    ] {
+        let found = level_edit::inside(&within, &roots);
+        assert!(found.is_ok(), "{}: {found:?}", within.display());
+    }
+    for outside in [
+        root.clone(),
+        root.join("other.txt"),
+        root.join("home2").join("clip.txt"),
+        home.join("..").join("other.txt"),
+        home.join("new").join("..").join("..").join("other.txt"),
+    ] {
+        let found = level_edit::inside(&outside, &roots);
+        assert!(found.is_err(), "{}: {found:?}", outside.display());
+    }
+    // A bake entry's levels file is named inside the light data by plain
+    // names. A full path and a `..` are not such a name.
+    use level_edit::levels::plain_file;
+    assert!(plain_file("levels/danm13.txt") && plain_file("danm13.txt"));
+    for wrong in [
+        "",
+        "../danm13.txt",
+        "levels/../../danm13.txt",
+        "/levels/danm13.txt",
+    ] {
+        assert!(!plain_file(wrong), "{wrong:?}");
+    }
+    // A template or a conversation is written as a file of its name. One
+    // whose name is not one file of the folder is not saved, and no file
+    // is written where the name leads.
+    for name in ["../../x", "..\\..\\x", "c:x", ""] {
+        let deep = root.join("deep").join("in").join("escaping");
+        let mut escaping = Project::new(&deep, "k1", "ebo_m12aa", "m12aa", git::empty());
+        (escaping.templates).insert(
+            name.to_string(),
+            level_edit::template::Template {
+                restype: fmt_odyssey::ResType::UTP,
+                from: String::new(),
+                gff: git::empty(),
+            },
+        );
+        let why = escaping.save("test").unwrap_err();
+        assert!(why.contains("cannot name a template"), "{name:?}: {why}");
+        let mut talking = Project::new(&deep, "k1", "ebo_m12aa", "m12aa", git::empty());
+        talking.conversations.insert(name.to_string(), git::empty());
+        let why = talking.save("test").unwrap_err();
+        assert!(why.contains("cannot name a template"), "{name:?}: {why}");
+    }
+    assert!(!root.join("deep").join("x.utp").exists());
+    assert!(!root.join("deep").join("x.dlg").exists());
+    // A script's file is made from its name (`level_edit::scripts::file`).
+    // The games' own names give a file in the folder, the two of KOTOR 1
+    // with `+` and `-` among them. A name with a separator, a dot or a
+    // drive, an empty name and a name of 17 characters give none.
+    use level_edit::scripts::file as script_file;
+    for name in ["kje_hello", "k_hmis_talk0+", "k_hmis_talk6-8", "K_PDAN_13"] {
+        let made = script_file(&home, name, "nss");
+        assert_eq!(made, Some(home.join(format!("{name}.nss"))), "{name}");
+    }
+    assert_eq!(
+        script_file(&home, "kje_hello", "ndb"),
+        Some(home.join("kje_hello.ndb"))
+    );
+    for wrong in [
+        "",
+        "..",
+        "../other",
+        "..\\..\\x",
+        "a/b",
+        "c:x",
+        "a.b",
+        "a b",
+        "-\"",
+        "seventeen_letters",
+    ] {
+        assert_eq!(script_file(&home, wrong, "nss"), None, "{wrong:?}");
+        assert_eq!(script_file(&home, wrong, "ncs"), None, "{wrong:?}");
+    }
     let _ = std::fs::remove_dir_all(&root);
     eprintln!("a project's file names no file outside its folder");
 }
@@ -9091,7 +9197,18 @@ fn level_edit_nav_links() {
 /// copied and deleted together, each as one undo step; and objects copied
 /// out of one project, with the template of its own they use, and pasted
 /// into another, where a template of that name holding something else is
-/// pasted under a new name. No installs.
+/// pasted under a new name.
+///
+/// Pasted text whose template is named with a separator, a letter outside
+/// ASCII, 17 characters or nothing is refused, for the template's own name
+/// and for the name it was copied from. A template copied from none is
+/// read. A copy's new name is cut to 16 bytes before a whole character,
+/// where a cut inside a letter of two bytes stopped the program.
+///
+/// Three edits of one setting, each less than a second after the one
+/// before, are one undo step, as a slider dragged makes them. An edit
+/// starts a new step after an undo, after a second, for another setting,
+/// after another edit, and after a refused edit. No installs.
 #[test]
 fn level_edit_selection() {
     use fmt_odyssey::gff::{Gff, GffField, GffStruct, GffValue};
@@ -9251,6 +9368,46 @@ fn level_edit_selection() {
         clip,
         "a copy reads back as written"
     );
+    // Pasted text may be anyone's. A copied template's own name and the
+    // name it was copied from are a game resource's names: 1 to 16
+    // letters, digits, `_`, `-` and `+`. A template that was copied from
+    // none has no such name, and is read.
+    let named = |key: &str, with: &str| {
+        let (name, made) = &clip.templates[0];
+        let had = match key {
+            "name" => format!("name = \"{name}\""),
+            _ => format!("from = \"{}\"", made.from),
+        };
+        assert_eq!(text.matches(&had).count(), 1, "{had} in {text}");
+        text.replace(&had, &format!("{key} = {with}"))
+    };
+    for wrong in [
+        "'..\\..\\x'",
+        "\"a/b\"",
+        "\"seventeen_letters\"",
+        "\"plc_ch\u{e4}ir\"",
+        "\"\"",
+    ] {
+        assert!(Clip::read(&named("name", wrong)).is_err(), "name {wrong}");
+    }
+    for wrong in ["'..\\..\\x'", "\"plc_ch\u{e4}ir\"", "\"seventeen_letters\""] {
+        assert!(Clip::read(&named("from", wrong)).is_err(), "from {wrong}");
+    }
+    assert!(Clip::read(&named("from", "\"\"")).is_ok());
+    assert!(Clip::read(&named("from", "\"k_hmis_talk0+\"")).is_ok());
+    // A copy's new name is `kjeN_` and the name it was copied from, cut to
+    // 16 bytes before a whole character. Cut inside a letter of two bytes,
+    // the name stopped the program.
+    use level_edit::template::{fresh_name, series_name};
+    assert_eq!(series_name(12, "plc_footlocker01"), "kje12_plc_footlo");
+    assert_eq!(
+        series_name(1, "\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}"),
+        "kje1_\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}"
+    );
+    assert_eq!(
+        fresh_name("\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}", |_| false),
+        "kje1_\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}"
+    );
 
     let mut other_project = Editor::new(Project::new(
         &folder.join("other"),
@@ -9347,6 +9504,53 @@ fn level_edit_selection() {
             })
             .is_err()
     );
+
+    // A run of edits to one setting, as a slider dragged makes them, is
+    // one undo step. Each was a step of its own.
+    let ms = std::time::Duration::from_millis;
+    let mut runs = Editor::new(Project::new(&folder, "k1", "danm13", "m13aa", git::empty()));
+    for x in [0.0, 5.0] {
+        runs.apply(Edit::AddObject {
+            kind: Kind::Placeable,
+            template: "plc_chair1".into(),
+            position: [x, 0.0, 0.0],
+            facing: 0.0,
+            base: None,
+        })
+        .unwrap();
+    }
+    let chair = Target::Object(Kind::Placeable, 0);
+    let to = |x: f32| Edit::Move(chair, [x, 0.0, 0.0]);
+    let depth = runs.undo_depth();
+    runs.apply_run("x", ms(0), to(1.0)).unwrap();
+    runs.apply_run("x", ms(300), to(2.0)).unwrap();
+    runs.apply_run("x", ms(1200), to(3.0)).unwrap();
+    assert_eq!(runs.undo_depth(), depth + 1);
+    assert!(runs.undo());
+    assert_eq!(runs.entries()[0].position, [0.0, 0.0, 0.0]);
+    assert!(runs.redo());
+    assert_eq!(runs.entries()[0].position, [3.0, 0.0, 0.0]);
+    // An undo and a redo changed the project, so the run does not go on.
+    runs.apply_run("x", ms(1300), to(4.0)).unwrap();
+    assert_eq!(runs.undo_depth(), depth + 2);
+    // A second after the edit before it, an edit starts a new step.
+    runs.apply_run("x", ms(2300), to(5.0)).unwrap();
+    assert_eq!(runs.undo_depth(), depth + 3);
+    // So does an edit of another setting.
+    runs.apply_run("y", ms(2400), to(6.0)).unwrap();
+    assert_eq!(runs.undo_depth(), depth + 4);
+    // So does an edit after something else was edited in between.
+    let other = Target::Object(Kind::Placeable, 1);
+    runs.apply(Edit::Move(other, [9.0, 0.0, 0.0])).unwrap();
+    runs.apply_run("y", ms(2500), to(7.0)).unwrap();
+    assert_eq!(runs.undo_depth(), depth + 6);
+    // A refused edit changes nothing, and the edit after it joins nothing.
+    assert!(runs.apply_run("y", ms(2600), to(f32::NAN)).is_err());
+    assert_eq!(runs.undo_depth(), depth + 6);
+    runs.apply_run("y", ms(2700), to(8.0)).unwrap();
+    assert_eq!(runs.undo_depth(), depth + 7);
+    assert!(runs.undo());
+    assert_eq!(runs.entries()[0].position, [7.0, 0.0, 0.0]);
 }
 
 /// The area's sun set by a level editor project (`docs/LEVEL-EDIT.md`,
@@ -9357,7 +9561,12 @@ fn level_edit_selection() {
 /// The sun selected with two boxes: the selection's middle is the boxes'
 /// middle, a move of the selection moves the boxes and leaves the sun, and a
 /// turn of the selection turns the sun as many degrees round the level's
-/// middle. No installs.
+/// middle.
+///
+/// A light the game places at a fitting, selected with the boxes and the
+/// sun, does not count in the selection's middle. Alone, its place is the
+/// middle. A copy of the selection copies the boxes and passes over the
+/// sun, the fitted light and a map's entry. No installs.
 #[test]
 fn level_edit_sun() {
     use level_edit::area::{KjkArea, SunLight};
@@ -9478,6 +9687,36 @@ fn level_edit_sun() {
     assert!((editor.project.kjk.boxes.iter()).all(|shape| shape.yaw == 90.0));
     let (b, h, _) = editor.sun().unwrap().seen_from(middle);
     assert!(near(b.abs(), 180.0) && near(h, 45.0), "{b} {h}");
+
+    // A light the game places at a fitting is not moved. Selected with
+    // the boxes and the sun, it does not count in the selection's middle.
+    // It counted, so the gizmo stood off the boxes, towards the light.
+    // Selected alone, the light's own place is the middle.
+    let fitted = level_edit::PlacedLight {
+        at: [9.0, 9.0, 9.0],
+        ..level_edit::PlacedLight::default()
+    };
+    editor.seen_lights = vec![(fitted, "a fitting".into())];
+    let mixed = vec![
+        Target::Box(0),
+        Target::Sun,
+        Target::Fitted(0),
+        Target::Box(1),
+    ];
+    editor.select_all(mixed.clone());
+    assert_eq!(editor.selection_centre(), Some([1.0, 0.0, 3.0]));
+    editor.select_all(vec![Target::Fitted(0)]);
+    assert_eq!(editor.selection_centre(), Some([9.0, 9.0, 9.0]));
+    // Copied together, the boxes are copied, and the sun, the fitted light
+    // and a map's entry are passed over. A copy was asked of each, the
+    // sun's was refused, and nothing was copied.
+    editor.select_all(mixed);
+    assert_eq!(editor.duplicates().len(), 2);
+    editor.apply_many(editor.duplicates()).unwrap();
+    assert_eq!(editor.project.kjk.boxes.len(), 4);
+    assert_eq!(editor.selection(), [Target::Box(2), Target::Box(3)]);
+    editor.select_all(vec![Target::Entry, Target::Sun, Target::Fitted(0)]);
+    assert!(editor.duplicates().is_empty());
 }
 
 /// The level editor's data (`level_edit`, proposed 2026-11-19, awaiting
@@ -10296,6 +10535,10 @@ fn level_edit_logic_blocks() {
 /// `level_edit::dialog`: a conversation made and changed in the level
 /// editor, read as the walk reads it, and kept by a project
 /// (`docs/LEVEL-EDIT.md`).
+///
+/// A link that is moved up or down is found at its new place. The first
+/// link has no place above it and the last none below. The last of three
+/// replies, moved up twice by its new place each time, is the first.
 #[test]
 fn level_edit_conversations() {
     use fmt_odyssey::gff::Gff;
@@ -10391,6 +10634,41 @@ fn level_edit_conversations() {
         [1, 0]
     );
     assert!(dialog::apply(&mut gff, &Talk::Shift(LinkAt::From(Side::Entry, 0, 0), -1)).is_err());
+    // A link that is moved is found at its new place (`LinkAt::shifted`).
+    // The first link has no place above it, the last none below, and a
+    // link the list does not have has none.
+    let first = LinkAt::From(Side::Entry, 0, 0);
+    assert_eq!(first.shifted(1, 2), Some(LinkAt::From(Side::Entry, 0, 1)));
+    assert_eq!(first.shifted(-1, 2), None);
+    assert_eq!(LinkAt::From(Side::Entry, 0, 1).shifted(1, 2), None);
+    assert_eq!(LinkAt::Start(1).shifted(-1, 3), Some(LinkAt::Start(0)));
+    assert_eq!(LinkAt::Start(2).shifted(1, 3), None);
+    assert_eq!(LinkAt::Start(3).shifted(-1, 3), None);
+    // The last of three replies, moved up twice by its new place each
+    // time, is the first. Moved twice by its old place, it was back where
+    // it started.
+    let mut three = dialog::empty();
+    dialog::apply(&mut three, &Talk::Add { under: None }).unwrap();
+    for _ in 0..3 {
+        let under = Some((Side::Entry, 0));
+        dialog::apply(&mut three, &Talk::Add { under }).unwrap();
+    }
+    let mut at = LinkAt::From(Side::Entry, 0, 2);
+    for _ in 0..2 {
+        let to = at.shifted(-1, 3).unwrap();
+        dialog::apply(&mut three, &Talk::Shift(at, -1)).unwrap();
+        at = to;
+    }
+    assert_eq!(at, first);
+    assert_eq!(
+        dialog::read(&three).entries[0]
+            .links
+            .iter()
+            .map(|link| link.index)
+            .collect::<Vec<_>>(),
+        [2, 0, 1]
+    );
+    assert!(dialog::apply(&mut three, &Talk::Shift(at, -1)).is_err());
     dialog::apply(&mut gff, &Talk::Delete(Side::Reply, 0)).unwrap();
     let read = dialog::read(&gff);
     assert_eq!(read.replies.len(), 1);
@@ -10671,6 +10949,14 @@ fn level_edit_templates() {
             "an item named as a creature's copy"
         );
         assert_eq!(editor.project.templates[&first].restype, ResType::UTC);
+        // No item is named as the journal is. The journal is one of the
+        // project's templates, so an item of its name left the project
+        // with no way to a quest.
+        let item = made(b"UTI ", vec![("TemplateResRef", resref("g_i_thing"))]);
+        let journal = level_edit::journal::NAME;
+        assert!(level_edit::items::name_problem(journal).is_some());
+        assert!(level_edit::items::new_item(&item, journal).is_err());
+        assert!(level_edit::items::new_item(&item, "kje_global").is_ok());
         let named = |template| Edit::SetTemplate {
             name: "kje_thing".into(),
             template,
