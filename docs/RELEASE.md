@@ -90,10 +90,11 @@ The app's `Info.plist` carries the release tag's numbers (`v0.2.1` is
 0.2.1), 0.0.0 on a build that is not a release.
 `THIRD-PARTY-LICENSES.html` is written by `cargo about` (`about.toml`,
 `about.hbs`; `cargo install --locked cargo-about --features cli`), for
-the crates the player's build is made of, and with them the licence of
-Fira Mono, the setup's font, which `bevy_text` builds in and `cargo about`
-does not see (`about.hbs` writes it on the page of any program built with
-`bevy_text`). The icons are the logo,
+the crates the player's build is made of, and with them the licences of
+two fonts that `cargo about` does not see: Fira Mono, the setup's font,
+which `bevy_text` builds in, and Cantarell, which `sctk-adwaita` builds in
+on Linux for the window's title bar on Wayland (`about.hbs` writes each on
+the page of any program built with its crate). The icons are the logo,
 `docs/logo/kjk.svg` (our own design, no game's art), rendered by `xtask`
 (`xtask/src/icon.rs`): the macOS app's as it packs (made into an
 `.icns` by `iconutil`); `kjk.exe`'s (`crates/launcher/kjk.ico`, built in
