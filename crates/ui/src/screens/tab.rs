@@ -8,7 +8,7 @@ use crate::draw::{Quad, Textures};
 use crate::input::Key;
 use crate::intent::Intent;
 use crate::paint::{ControlState, Painter};
-use crate::screen::{Pointer, Screen, ScreenId};
+use crate::screen::{ListMode, Pointer, Screen, ScreenId};
 use crate::screens::tabs;
 use crate::skin::Source;
 use crate::vm::ViewModel;
@@ -19,14 +19,17 @@ pub trait Page: Send + Sync {
     const NAME: &'static str;
     const LAYOUT: &'static str;
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState;
+    fn list_mode(&self, _list: &str) -> ListMode {
+        ListMode::Select
+    }
     /// Its own tabs, in order (`Screen::tabs`: the triggers step them).
     fn tabs(&self) -> Vec<&'static str> {
         Vec::new()
     }
     fn press(&mut self, _tag: &str, _vm: &ViewModel, _out: &mut Vec<Intent>) {}
     fn row(&mut self, _list: &str, _index: usize, _vm: &ViewModel) {}
-    /// A list's cursor moved to `index` (`Screen::pointed`).
-    fn pointed(&mut self, _list: &str, _index: usize, _vm: &ViewModel) {}
+    /// A list's selected row changed to `index` (`Screen::select`).
+    fn select(&mut self, _list: &str, _index: usize, _vm: &ViewModel) {}
     /// A double click on `tag` (the row or button the first click chose).
     fn double(&mut self, _tag: &str, _vm: &ViewModel, _out: &mut Vec<Intent>) {}
     /// The button a double click on a row of `list` presses
@@ -113,6 +116,10 @@ impl<P: Page> Screen for Tab<P> {
         tabs::state(&control.tag, P::NAME, vm).unwrap_or_else(|| self.page.state(control, vm))
     }
 
+    fn list_mode(&self, list: &str) -> ListMode {
+        self.page.list_mode(list)
+    }
+
     fn press(&mut self, tag: &str, vm: &ViewModel, out: &mut Vec<Intent>) {
         if tabs::press(tag, P::NAME, vm, out) {
             return;
@@ -127,8 +134,8 @@ impl<P: Page> Screen for Tab<P> {
         self.page.row(list, index, vm);
     }
 
-    fn pointed(&mut self, list: &str, index: usize, vm: &ViewModel) {
-        self.page.pointed(list, index, vm);
+    fn select(&mut self, list: &str, index: usize, vm: &ViewModel) {
+        self.page.select(list, index, vm);
     }
 
     fn double(&mut self, tag: &str, vm: &ViewModel, out: &mut Vec<Intent>) {

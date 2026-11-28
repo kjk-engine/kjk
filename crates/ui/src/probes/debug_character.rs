@@ -59,12 +59,12 @@ fn page() -> Result<String, String> {
         ],
     )?;
     let mut out = Vec::new();
-    screen.cell("LB_OPTIONS", 1, ROW_MINUS, &shown);
+    screen.select_cell("LB_OPTIONS", 1, ROW_MINUS, &shown);
     screen.row("LB_OPTIONS", 1, &shown, &mut out);
-    screen.cell("LB_OPTIONS", 0, 0, &shown);
+    screen.select_cell("LB_OPTIONS", 0, 0, &shown);
     screen.row("LB_OPTIONS", 0, &shown, &mut out);
     screen.focused("LB_OPTIONS", &shown);
-    screen.pointed("LB_OPTIONS", 1, &shown);
+    screen.select("LB_OPTIONS", 1, &shown);
     screen.key(Key::Left, &shown, &mut out);
     screen.key(Key::Right, &shown, &mut out);
     // The fixed row sends nothing.

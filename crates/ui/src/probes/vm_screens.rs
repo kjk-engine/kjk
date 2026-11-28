@@ -891,7 +891,7 @@ pub(super) fn all() -> Vec<Check> {
                 &format!("Show Sell List shows the party's, to sell: {selling:?}"),
                 // KOTOR 2's "Selling Items", "Sell Item", "Show Buy List"
                 // and "Item Value".
-                selling == (true, [32130, 125553, 41937, 41945].map(Some), true),
+                selling == (true, [32130, 125553, 41937, 41945].map(Some), false),
             )
         })
         .and_then(|()| {

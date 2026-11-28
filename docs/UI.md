@@ -1301,12 +1301,12 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
 
 ## The console
 
-The console is disabled by default until you turn on **Console** in
-Gameplay options (KOTOR 2's unused level-up checkbox). Runs started with
-`--cmds` or `KJK_CONSOLE=1` have the console enabled automatically. By
-default, `` ` `` (Backquote, rebound in Key Mapping) opens and closes the
-console without typing into the input line. The console cannot open while
-a movie is playing.
+The console is disabled by default until you bind **Console** in Key
+Mapping (Game category), which both sets its toggle key and enables the
+console and solo cheats. Runs started with `--cmds` or `KJK_CONSOLE=1`
+have the console enabled automatically (falling back to `` ` `` when
+**Console** is unbound). The console cannot open while a movie is
+playing.
 
 The console drops down from the top of the window (40% of window height,
 minimum 8 log lines) and draws over the HUD, menus, and dialogue without

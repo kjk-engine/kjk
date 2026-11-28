@@ -130,11 +130,7 @@ pub const STANCE_NEEDS: &str =
 /// (whose own come from its talk table).
 pub const INVERT_CAMERA_HELP: &str = "Inverts vertical mouse look.";
 pub const AUTOSAVE_HELP: &str = "Saves the game automatically when you enter a new area.";
-/// The console's option on the Gameplay page, its description, and the
-/// console's own title (`screens::console`).
-pub const CONSOLE: &str = "Console";
-pub const CONSOLE_HELP: &str =
-    "Enable the cheat and debug console. Press {console} on the keyboard to open it.";
+/// The console's own title (`screens::console`).
 pub const CONSOLE_TITLE: &str = "CONSOLE";
 pub const CHEATS: &str = "Cheats";
 pub const CHEATS_OFF: &str = "Off";

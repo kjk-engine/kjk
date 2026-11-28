@@ -1931,7 +1931,9 @@ pub(super) fn options() -> Vec<Check> {
                 .any(|quad| quad.texture != crate::draw::TextureId::WHITE)
         });
     let mut gameplay = opened("options_gameplay", &mut assets, &vm);
-    let console = press(&mut gameplay, &mut assets, &vm, "CB_LEVELUP");
+    let greyed = gameplay
+        .state_of("CB_LEVELUP", &vm)
+        .is_some_and(|state| state.disabled);
     let inverted = press(&mut gameplay, &mut assets, &vm, "CB_INVERTCAM");
     // The gameplay page opens the controller's page from its difficulty
     // button and the sabers' from its reverse box.
@@ -1966,12 +1968,7 @@ pub(super) fn options() -> Vec<Check> {
             slid == vec![Intent::Setting("mouse.sensitivity".into(), "0.55".into())],
         )
         .and_then(|()| expect("the slider's thumb drawn", thumb_drawn))
-        .and_then(|()| {
-            expect(
-                &format!("the level-up box turns the console on: {console:?}"),
-                console == vec![Intent::Setting(crate::screens::options::CONSOLE.into(), "true".into())],
-            )
-        })
+        .and_then(|()| expect("the level-up box stays greyed", greyed))
         .and_then(|()| {
             expect(
                 &format!("the camera inverted: {inverted:?}"),

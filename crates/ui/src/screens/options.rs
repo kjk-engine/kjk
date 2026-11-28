@@ -26,7 +26,7 @@ use crate::feedback::{self, Choice};
 use crate::input::Key;
 use crate::intent::{GuiSound, Intent};
 use crate::paint::{ControlState, ListView, Row};
-use crate::screen::{Screen, ScreenId};
+use crate::screen::{ListMode, Screen, ScreenId};
 use crate::screens::key_mapping;
 use crate::skin::Source;
 use crate::strings;
@@ -776,8 +776,7 @@ const PAGES: [Spec; 11] = [
                 "CB_INVERTCAM",
                 ToggleAs("camera.invert", strings::INVERT_CAMERA),
             ),
-            // KOTOR 2's level-up box, unused: the console's switch.
-            ("CB_LEVELUP", ToggleAs(CONSOLE, strings::CONSOLE)),
+            ("CB_LEVELUP", Greyed),
             ("CB_AUTOSAVE", Toggle("game.autosave")),
             // KOTOR 2's reverse box, unused: the sabers' page.
             ("CB_REVERSE", OpenAs("options_sabers", strings::SABERS)),
@@ -804,7 +803,7 @@ const PAGES: [Spec; 11] = [
             ("CB_INVERTCAM", Ours(strings::INVERT_CAMERA_HELP)),
             ("CB_AUTOSAVE", Ours(strings::AUTOSAVE_HELP)),
             ("CB_DISABLEMOVE", Ours(strings::COLLISION_HELP)),
-            ("CB_LEVELUP", Ours(strings::CONSOLE_HELP)),
+            ("CB_LEVELUP", Told(42266)),
             ("CB_REVERSE", Ours(strings::SABERS_HELP)),
             ("BTN_DIFFICULTY", Ours(strings::CONTROLLER_HELP)),
             ("CB_REVERSE_INGAME", Ours(strings::CAMERA_HELP)),
@@ -1231,10 +1230,6 @@ const GRAPHICS: [Line; 39] = [
 /// The key of "Join nearby conversations" (`game::dialogue_view`): `true`
 /// or `false`, true while unset.
 pub const JOIN_TALKS: &str = "game.join_talks";
-
-/// The key of Console: whether the console's key opens the console
-/// (`kjk_game::console_view`). It is off until the player turns it on.
-pub const CONSOLE: &str = "game.console";
 
 /// The key of the lobby's Cheats row: who may use the console's commands
 /// that change the game in co-op (`sim::cheats::Rule`), and its default.
@@ -1948,9 +1943,17 @@ impl Screen for Page {
 
     /// The pointer came to part `part` of a row with arrows: its minus
     /// arrow, its plus arrow or the rest (`paint::arrow_at`).
-    fn cell(&mut self, list: &str, _index: usize, part: usize, _vm: &ViewModel) {
+    fn select_cell(&mut self, list: &str, _index: usize, part: usize, _vm: &ViewModel) {
         if self.list().is_some_and(|(tag, _)| tag == list) {
             self.part = part;
+        }
+    }
+
+    fn list_mode(&self, list: &str) -> ListMode {
+        if self.list().is_some_and(|(tag, _)| tag == list) {
+            ListMode::Instant
+        } else {
+            ListMode::Select
         }
     }
 
@@ -1996,7 +1999,7 @@ impl Screen for Page {
 
     /// The pointer or the cursor came to a row: the description box tells
     /// it from now on.
-    fn pointed(&mut self, list: &str, index: usize, _vm: &ViewModel) {
+    fn select(&mut self, list: &str, index: usize, _vm: &ViewModel) {
         if self.list().is_some_and(|(tag, _)| tag == list) {
             self.row = index;
         }

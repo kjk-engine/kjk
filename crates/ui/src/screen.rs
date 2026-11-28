@@ -48,6 +48,22 @@ use crate::vm::ViewModel;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ScreenId(pub &'static str);
 
+/// How a list box responds to pointer hover and clicks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ListMode {
+    /// Click-to-select list (saves, inventory, store, journal, equip items,
+    /// chargen feats): hovering washes the row without changing selection;
+    /// clicking selects it; double-clicking or primary button commits.
+    #[default]
+    Select,
+    /// Instant hover-follows-highlight list (dialog replies, container loot,
+    /// computer terminal, key mapping, options): hovering moves highlight and
+    /// sounds Entered; single click activates immediately.
+    Instant,
+    /// Display/scroll-only list: pointer hover does not alter selection.
+    Scroll,
+}
+
 /// One KOTOR layout and what its controls mean.
 pub trait Screen: Send + Sync {
     fn id(&self) -> ScreenId;
@@ -57,16 +73,21 @@ pub trait Screen: Send + Sync {
     fn state(&self, _control: &Control, _vm: &ViewModel) -> ControlState {
         ControlState::default()
     }
+    /// How the list box `list` responds to pointer hover and clicks.
+    fn list_mode(&self, _list: &str) -> ListMode {
+        ListMode::Select
+    }
     /// A control was activated.
     fn press(&mut self, tag: &str, vm: &ViewModel, out: &mut Vec<Intent>);
     /// A list box's row was activated.
     fn row(&mut self, _list: &str, _index: usize, _vm: &ViewModel, _out: &mut Vec<Intent>) {}
-    /// A list box's cursor moved to `index` (what the screen's buttons act
-    /// on).
-    fn pointed(&mut self, _list: &str, _index: usize, _vm: &ViewModel) {}
-    /// A list box's cursor moved to cell `cell` of row `index`, a chain
-    /// row's (heard after `pointed`).
-    fn cell(&mut self, _list: &str, _index: usize, _cell: usize, _vm: &ViewModel) {}
+    /// A list box's selected row changed to `index`.
+    fn select(&mut self, _list: &str, _index: usize, _vm: &ViewModel) {}
+    /// A list box's selected cell changed to `cell` of row `index`.
+    fn select_cell(&mut self, _list: &str, _index: usize, _cell: usize, _vm: &ViewModel) {}
+    /// The pointer hovered cell `cell` of row `index` in a chain list without
+    /// changing its chosen selection.
+    fn hover_cell(&mut self, _list: &str, _index: usize, _cell: usize, _vm: &ViewModel) {}
     /// A click, before the stack acts on it; true when the screen took it
     /// (a line that a click skips).
     fn clicked(&mut self, _vm: &ViewModel, _out: &mut Vec<Intent>) -> bool {
@@ -128,7 +149,7 @@ pub trait Screen: Send + Sync {
         None
     }
     /// Whether the list `list` chooses its row as the cursor moves to it
-    /// (`pointed`: the save picked): Activate on a row then does its
+    /// (`select`: the save picked): Activate on a row then does its
     /// primary (Load), as a double click does, not choose it again.
     fn activates_primary(&self, _list: &str) -> bool {
         false
@@ -316,6 +337,13 @@ struct Reach {
     lines: Option<Vec<i32>>,
 }
 
+/// What the pointer is currently hovering on the top screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Hover {
+    tag: String,
+    row: Option<(usize, usize)>,
+}
+
 struct Entry {
     screen: Box<dyn Screen>,
     gui: Option<Gui>,
@@ -343,6 +371,8 @@ struct Entry {
     /// The extent each control the screen grows has at its largest.
     largest: BTreeMap<&'static str, Rect>,
     focus: Option<String>,
+    hovered: Option<Hover>,
+    nav: bool,
     lists: BTreeMap<String, Cursor>,
     /// The last click: its control, row and cell, and when.
     clicked: Option<((String, usize, usize), f32)>,
@@ -996,6 +1026,8 @@ impl Stack {
             drawn: None,
             largest: BTreeMap::new(),
             focus: None,
+            hovered: None,
+            nav: true,
             lists: BTreeMap::new(),
             clicked: None,
             dragged: None,
@@ -1040,6 +1072,8 @@ impl Stack {
         for entry in &mut self.entries {
             if entry.screen.id().0 == name {
                 entry.focus = None;
+                entry.hovered = None;
+                entry.nav = true;
                 entry.lists.clear();
             }
         }
@@ -1088,7 +1122,29 @@ impl Stack {
     }
 
     pub fn focused(&self) -> Option<&str> {
-        self.entries.last()?.focus.as_deref()
+        let entry = self.entries.last()?;
+        if entry.nav {
+            entry.focus.as_deref()
+        } else {
+            entry
+                .hovered
+                .as_ref()
+                .map(|hover| hover.tag.as_str())
+                .or(entry.focus.as_deref())
+        }
+    }
+
+    pub fn hovered(&self) -> Option<&str> {
+        self.entries
+            .last()?
+            .hovered
+            .as_ref()
+            .map(|hover| hover.tag.as_str())
+    }
+
+    pub fn hovered_row(&self) -> Option<(&str, usize)> {
+        let hover = self.entries.last()?.hovered.as_ref()?;
+        Some((hover.tag.as_str(), hover.row?.0))
     }
 
     /// Whether the top screen's typing goes into an edit box (a name, an
@@ -1224,7 +1280,14 @@ impl Stack {
     /// window's size or the Interface settings change. A layout is loaded
     /// again when the text size changes, with its screen's focus and its
     /// lists' cursors kept.
-    fn load(&mut self, assets: &mut dyn Assets, placed: Placement, frame: &mut Frame, prune: bool) {
+    fn load(
+        &mut self,
+        assets: &mut dyn Assets,
+        vm: &ViewModel,
+        placed: Placement,
+        frame: &mut Frame,
+        prune: bool,
+    ) {
         let sizing = assets.sizing();
         let text_size = sizing.text / sizing.pixel.max(f32::EPSILON);
         for entry in &mut self.entries {
@@ -1236,6 +1299,8 @@ impl Stack {
                 entry.gui = None;
                 entry.stretched = None;
                 entry.focus = None;
+                entry.hovered = None;
+                entry.nav = true;
                 entry.lists.clear();
                 entry.loaded = wanted;
             }
@@ -1245,6 +1310,8 @@ impl Stack {
                 entry.gui = None;
                 entry.stretched = None;
                 entry.focus = None;
+                entry.hovered = None;
+                entry.nav = true;
             }
             if entry.gui.is_some() && entry.text_size != text_size {
                 entry.gui = None;
@@ -1310,6 +1377,13 @@ impl Stack {
                 Some(_) => placed.stretch_by(),
                 None => (1.0, 1.0),
             };
+            if let Some((gui, read)) = entry.take_shown() {
+                if entry.screen.lists_anew() {
+                    entry.lists.clear();
+                }
+                entry.sync_lists(&gui, vm);
+                entry.put_back((gui, read));
+            }
         }
         // A screen whose layout does not load closes at once: it would
         // draw nothing and take every key.
@@ -1347,7 +1421,7 @@ impl Stack {
         self.clock += input.dt;
         let mut frame = Frame::default();
         let placed = Placement::of(vm, input.window);
-        self.load(assets, placed, &mut frame, true);
+        self.load(assets, vm, placed, &mut frame, true);
         let presses = std::mem::take(&mut self.presses);
         let doubles = std::mem::take(&mut self.doubles);
         let mut intents = Vec::new();
@@ -1367,7 +1441,8 @@ impl Stack {
             );
             // As KOTOR 2's panels draw after the frame's input, the screen
             // moves with the focus the input left.
-            entry.screen.animate(input.dt, entry.focus.as_deref());
+            let active = entry.active_tag().map(str::to_string);
+            entry.screen.animate(input.dt, active.as_deref());
         }
         for intent in intents {
             match intent {
@@ -1394,7 +1469,7 @@ impl Stack {
         }
         // A screen opened or swapped to this frame is drawn this frame: a
         // tab's swap must not show the world between.
-        self.load(assets, placed, &mut frame, false);
+        self.load(assets, vm, placed, &mut frame, false);
         // KOTOR's in-game screens over the world: the first one opened and
         // the last one closed are heard.
         let covered = self.covers();
@@ -1607,6 +1682,29 @@ impl Entry {
             .collect()
     }
 
+    fn active_tag(&self) -> Option<&str> {
+        if self.nav {
+            self.focus.as_deref()
+        } else {
+            self.hovered.as_ref().map(|hover| hover.tag.as_str())
+        }
+    }
+
+    fn instant_row(&self, gui: &Gui) -> Option<(String, usize)> {
+        let tag = self.active_tag()?;
+        let is_instant = gui.find(tag).is_some_and(|c| c.kind == Kind::ListBox)
+            && self.screen.list_mode(tag) == ListMode::Instant;
+        if !is_instant {
+            return None;
+        }
+        let row = if self.nav {
+            self.lists.get(tag).map_or(0, |cursor| cursor.row)
+        } else {
+            self.hovered.as_ref()?.row?.0
+        };
+        Some((tag.to_string(), row))
+    }
+
     fn handle(
         &mut self,
         textures: &mut dyn Textures,
@@ -1622,7 +1720,7 @@ impl Entry {
         if self.screen.lists_anew() {
             self.lists.clear();
         }
-        self.follow_selection(&gui, vm);
+        self.sync_lists(&gui, vm);
         self.normalize_list_cursors(&gui, vm);
         if let Some((tag, row)) = self.screen.cursor_to(vm)
             && let Some((count, shown)) = self.rows(&gui, vm, tag)
@@ -1630,17 +1728,26 @@ impl Entry {
             && !self.is_section(&gui, vm, tag, row)
         {
             self.focus = Some(tag.to_string());
+            self.nav = true;
+            self.hovered = None;
             let cursor = self.lists.entry(tag.to_string()).or_default();
             cursor.row = row;
             Entry::keep_in_view(cursor, shown);
+            if self.screen.list_mode(tag) != ListMode::Scroll {
+                self.screen.select(tag, row, vm);
+            }
         }
         // The focus as it was before the screen's own move of it, so that
         // the screen is told of that move too (`Screen::focused`).
-        let before = self.focus.clone();
+        let before = self.active_tag().map(str::to_string);
+        let before_focus = self.focus.clone();
+        let before_instant = self.instant_row(&gui);
         if let Some(tag) = self.screen.focus_to(vm)
             && gui.find(&tag).is_some()
         {
             self.focus = Some(tag);
+            self.nav = true;
+            self.hovered = None;
         }
         let rows: BTreeMap<String, (usize, usize)> = self
             .lists
@@ -1653,39 +1760,49 @@ impl Entry {
             self.double_row(&gui, vm, tag, *row, out);
         }
         self.roll(&gui, textures, vm, input.dt, out);
-        // KOTOR's controls sound as the focus comes to them (each list row
-        // is a control of its own there); not the first focus a screen
-        // takes as it opens.
-        let entered = before.is_some() && self.focus != before
-            || self
-                .lists
-                .iter()
-                .any(|(tag, cursor)| rows.get(tag).map_or(0, |(row, _)| *row) != cursor.row);
+        let after = self.active_tag().map(str::to_string);
+        let after_instant = self.instant_row(&gui);
+        // KOTOR's controls sound Entered as focus/hover enters a button or an
+        // Instant list row, or as keyboard/pad navigation moves through any
+        // list — never on screen open, empty space, or Select/Scroll row hover.
+        let entered = if self.nav {
+            (before_focus.is_some() && self.focus != before_focus)
+                || (before.is_some() && after != before)
+                || self
+                    .lists
+                    .iter()
+                    .any(|(tag, cursor)| rows.get(tag).map_or(0, |(row, _)| *row) != cursor.row)
+        } else {
+            let enter_new_control = after != before
+                && after.as_deref().is_some_and(|tag| {
+                    !gui.find(tag).is_some_and(|c| c.kind == Kind::ListBox)
+                        || self.screen.list_mode(tag) == ListMode::Instant
+                });
+            let enter_instant_row = after_instant.is_some() && after_instant != before_instant;
+            enter_new_control || enter_instant_row
+        };
         if entered {
             out.insert(start, Intent::Sound(GuiSound::Entered));
         }
-        if self.focus != before {
+        if after != before {
             if let Some(tag) = &before {
                 self.screen.left(tag);
             }
-            if let Some(tag) = &self.focus {
+            if let Some(tag) = &after {
                 self.screen.focused(tag, vm);
-                // A list taken up again points at where its cursor stands.
-                if let Some(cursor) = self.lists.get(tag) {
-                    self.screen.pointed(tag, cursor.row, vm);
-                    self.screen.cell(tag, cursor.row, cursor.cell, vm);
+                if self.nav
+                    && let Some(cursor) = self.lists.get(tag)
+                    && self.screen.list_mode(tag) != ListMode::Scroll
+                {
+                    self.screen.select(tag, cursor.row, vm);
+                    self.screen.select_cell(tag, cursor.row, cursor.cell, vm);
                 }
             }
         }
-        for (tag, cursor) in &self.lists {
-            let (row, cell) = rows.get(tag).copied().unwrap_or((0, 0));
-            if row != cursor.row {
-                self.screen.pointed(tag, cursor.row, vm);
-            }
-            if (row, cell) != (cursor.row, cursor.cell) {
-                self.screen.cell(tag, cursor.row, cursor.cell, vm);
-            }
+        if self.screen.lists_anew() {
+            self.lists.clear();
         }
+        self.sync_lists(&gui, vm);
         self.put_back((gui, read));
     }
 
@@ -1738,12 +1855,62 @@ impl Entry {
         if raw.into_iter().any(|key| self.screen.raw(key, vm, out)) {
             return;
         }
-        if input.moved
-            && self.dragged.is_none()
-            && let Some((tag, at)) = &under
-        {
-            self.focus = Some(tag.clone());
-            self.point_row(gui, textures, vm, tag, *at);
+        if input.moved && self.dragged.is_none() {
+            self.nav = false;
+            match &under {
+                Some((tag, at))
+                    if gui
+                        .find(tag)
+                        .is_some_and(|control| control.kind == Kind::ListBox) =>
+                {
+                    match self.row_at(gui, textures, vm, tag, *at) {
+                        Some((row, cell)) => {
+                            let mode = self.screen.list_mode(tag);
+                            self.hovered = Some(Hover {
+                                tag: tag.clone(),
+                                row: Some((row, cell)),
+                            });
+                            let cells = self.cells(gui, vm, tag, row);
+                            if mode == ListMode::Instant {
+                                self.focus = Some(tag.clone());
+                                let cursor = self.lists.entry(tag.clone()).or_default();
+                                let changed = (cursor.row, cursor.cell) != (row, cell);
+                                cursor.row = row;
+                                cursor.cell = cell;
+                                if changed {
+                                    self.screen.select(tag, row, vm);
+                                    self.screen.select_cell(tag, row, cell, vm);
+                                }
+                            } else if mode == ListMode::Select && cells > 0 {
+                                self.focus = Some(tag.clone());
+                                let cursor = self.lists.entry(tag.clone()).or_default();
+                                cursor.row = row;
+                                cursor.cell = cell;
+                                self.screen.hover_cell(tag, row, cell, vm);
+                            }
+                        }
+                        None => self.hovered = None,
+                    }
+                }
+                Some((tag, _)) => {
+                    self.hovered = Some(Hover {
+                        tag: tag.clone(),
+                        row: None,
+                    });
+                }
+                None => self.hovered = None,
+            }
+        }
+        if !input.keys.is_empty() {
+            self.nav = true;
+            if let Some(hover) = self.hovered.take()
+                && (!gui
+                    .find(&hover.tag)
+                    .is_some_and(|control| control.kind == Kind::ListBox)
+                    || self.screen.list_mode(&hover.tag) == ListMode::Instant)
+            {
+                self.focus = Some(hover.tag);
+            }
         }
         for key in &input.keys {
             if self.screen.key(*key, vm, out) {
@@ -1860,32 +2027,60 @@ impl Entry {
             && !self.screen.clicked(vm, out)
             && let Some((tag, at)) = under
         {
-            self.focus = Some(tag.clone());
-            match gui
-                .find(&tag)
-                .filter(|control| control.kind == Kind::Slider)
-            {
-                Some(slider) => {
-                    let e = slider.extent;
+            let control = gui.find(&tag);
+            match control.map(|c| c.kind) {
+                Some(Kind::Slider) => {
+                    self.focus = Some(tag.clone());
+                    self.hovered = Some(Hover {
+                        tag: tag.clone(),
+                        row: None,
+                    });
+                    let e = control.expect("slider").extent;
                     let value = (at[0] - e.left as f32) / e.width.max(1) as f32;
                     self.screen.slide(&tag, value.clamp(0.0, 1.0), out);
                 }
-                None => {
-                    let on_section = self
-                        .row_at(gui, textures, vm, &tag, at)
-                        .is_some_and(|row| self.is_section(gui, vm, &tag, row));
-                    if !on_section {
-                        self.point_row(gui, textures, vm, &tag, at);
+                Some(Kind::ListBox) => {
+                    if let Some((row, cell)) = self.row_at(gui, textures, vm, &tag, at) {
+                        self.focus = Some(tag.clone());
+                        self.hovered = Some(Hover {
+                            tag: tag.clone(),
+                            row: Some((row, cell)),
+                        });
+                        if let Some((_, shown)) = self.rows(gui, vm, &tag) {
+                            let cursor = self.lists.entry(tag.clone()).or_default();
+                            cursor.row = row;
+                            cursor.cell = cell;
+                            Entry::keep_in_view(cursor, shown);
+                        }
+                        let mode = self.screen.list_mode(&tag);
+                        if mode != ListMode::Scroll {
+                            self.screen.select(&tag, row, vm);
+                            self.screen.select_cell(&tag, row, cell, vm);
+                        }
                         self.sound_click(gui, out);
-                        self.activate(gui, vm, out);
+                        if mode != ListMode::Scroll {
+                            self.screen.row(&tag, row, vm, out);
+                        }
                         self.double_click(gui, vm, &tag, out);
                     }
+                }
+                _ => {
+                    self.focus = Some(tag.clone());
+                    self.hovered = Some(Hover {
+                        tag: tag.clone(),
+                        row: None,
+                    });
+                    self.sound_click(gui, out);
+                    self.activate(gui, vm, out);
+                    self.double_click(gui, vm, &tag, out);
                 }
             }
         }
         for tag in presses {
             if gui.find(tag).is_some() {
                 self.focus = Some(tag.clone());
+                self.nav = true;
+                self.hovered = None;
                 self.sound_click(gui, out);
                 self.activate(gui, vm, out);
             }
@@ -2052,30 +2247,52 @@ impl Entry {
         }
     }
 
-    /// A list without the focus has its cursor on the row its screen has
-    /// selected, so the focus comes back to that row, as KOTOR 2's list
-    /// keeps its selection while another control has the focus. A focused
-    /// list leads instead: its screen's selection follows the cursor
-    /// (`Screen::pointed`).
-    fn follow_selection(&mut self, gui: &Gui, vm: &ViewModel) {
+    /// Synchronizes list cursors with the screen's selection state. Non-empty
+    /// `Select` lists (excluding chain-cell charts) default to row `0` when
+    /// nothing valid is selected, and keep their cursor on the selected row.
+    fn sync_lists(&mut self, gui: &Gui, vm: &ViewModel) {
         for control in gui.walk().filter(|control| control.kind == Kind::ListBox) {
-            if self.focus.as_deref() == Some(control.tag.as_str()) {
+            let state = self.state(control, vm);
+            if read(control, &state) {
                 continue;
             }
-            let Some(view) = self.state(control, vm).list else {
+            let Some(view) = state.list else {
                 continue;
             };
-            let Some(row) = view
-                .selected
-                .filter(|row| *row < view.rows.len() && !view.rows[*row].section)
-            else {
+            let count = view.rows.len();
+            if count == 0 {
                 continue;
-            };
-            let shown = rows_that_fit(control, Some(&view)).max(1);
-            let cursor = self.lists.entry(control.tag.clone()).or_default();
-            if cursor.row != row {
-                cursor.row = row;
-                Entry::keep_in_view(cursor, shown);
+            }
+            let mode = self.screen.list_mode(&control.tag);
+            let is_chain = view.rows.iter().any(|row| !row.cells.is_empty());
+            let existed = self.lists.contains_key(&control.tag);
+            if mode == ListMode::Select && !is_chain {
+                match view.selected {
+                    None => {
+                        if !existed {
+                            self.screen.select(&control.tag, 0, vm);
+                            self.lists.entry(control.tag.clone()).or_default();
+                        }
+                    }
+                    Some(sel) if sel >= count => {
+                        let clamped = count - 1;
+                        self.screen.select(&control.tag, clamped, vm);
+                        let shown = rows_that_fit(control, Some(&view)).max(1);
+                        let cursor = self.lists.entry(control.tag.clone()).or_default();
+                        cursor.row = clamped;
+                        Entry::keep_in_view(cursor, shown);
+                    }
+                    Some(row) => {
+                        let shown = rows_that_fit(control, Some(&view)).max(1);
+                        let cursor = self.lists.entry(control.tag.clone()).or_default();
+                        if !existed || cursor.row != row {
+                            cursor.row = row;
+                            Entry::keep_in_view(cursor, shown);
+                        }
+                    }
+                }
+            } else if let Some(cursor) = self.lists.get_mut(&control.tag) {
+                cursor.row = cursor.row.min(count - 1);
             }
         }
     }
@@ -2147,7 +2364,8 @@ impl Entry {
             Key::Right if at.cell + 1 < cells => (at.row, at.cell + 1),
             _ => return false,
         };
-        let cursor = self.lists.entry(tag).or_default();
+        let has_cells = cells > 0 || next_cells(next) > 0;
+        let cursor = self.lists.entry(tag.clone()).or_default();
         cursor.row = next;
         cursor.cell = cell;
         match fitted {
@@ -2172,6 +2390,13 @@ impl Entry {
                     cursor.first = 0;
                 }
             }
+        }
+        if self.screen.list_mode(&tag) != ListMode::Scroll {
+            if has_cells {
+                self.screen.hover_cell(&tag, next, cell, vm);
+            }
+            self.screen.select(&tag, next, vm);
+            self.screen.select_cell(&tag, next, cell, vm);
         }
         true
     }
@@ -2585,6 +2810,9 @@ impl Entry {
         self.place(&tag, &reach, to as usize);
     }
 
+    /// Pure hit-test returning `(row, cell)` at layout coordinate `at` inside
+    /// list `tag`, excluding section headers, the scrollbar, and empty space
+    /// below existing or visible rows.
     fn row_at(
         &self,
         gui: &Gui,
@@ -2592,69 +2820,69 @@ impl Entry {
         vm: &ViewModel,
         tag: &str,
         at: [f32; 2],
-    ) -> Option<usize> {
+    ) -> Option<(usize, usize)> {
         let list = gui
             .find(tag)
             .filter(|control| control.kind == Kind::ListBox)?;
-        let (proto, (count, _)) = (list.proto.as_deref()?, self.rows(gui, vm, tag)?);
-        let view = self.list_view(gui, vm, tag);
+        if list
+            .scrollbar
+            .as_deref()
+            .is_some_and(|bar| contains(bar, at))
+        {
+            return None;
+        }
+        let proto = list.proto.as_deref()?;
+        let (count, shown) = self.rows(gui, vm, tag)?;
+        if count == 0 {
+            return None;
+        }
+        let view = self.view(gui, vm, tag).and_then(|(_, view)| view);
         let height = proto_height(proto, view.as_ref());
         let below = at[1] - proto.extent.top as f32;
         if below < 0.0 {
             return None;
         }
+        let first = self
+            .lists
+            .get(tag)
+            .map_or(0, |cursor| cursor.first)
+            .min(count - 1);
         let fitted = self.fitted(gui, textures, vm, tag);
-        let first = self.lists.get(tag).map_or(0, |cursor| cursor.first);
         let row = match fitted {
-            Some((heights, _)) => {
+            Some((heights, room)) => {
                 let mut top = 0.0;
                 let offset = heights.iter().skip(first).position(|height| {
+                    let start = top;
                     top += *height as f32;
-                    below < top
+                    below < top && start < room as f32
                 })?;
                 first + offset
             }
             None => {
                 let step = (height + list.padding).max(1) as f32;
-                first + (below / step).floor() as usize
+                let offset = (below / step).floor() as usize;
+                if offset >= shown {
+                    return None;
+                }
+                first + offset
             }
         };
-        (row < count).then_some(row)
-    }
-
-    fn point_row(
-        &mut self,
-        gui: &Gui,
-        textures: &mut dyn Textures,
-        vm: &ViewModel,
-        tag: &str,
-        at: [f32; 2],
-    ) {
-        let Some(row) = self.row_at(gui, textures, vm, tag, at) else {
-            return;
-        };
-        let Some(proto) = gui
-            .find(tag)
-            .filter(|control| control.kind == Kind::ListBox)
-            .and_then(|list| list.proto.as_deref())
-        else {
-            return;
-        };
-        let view = self.list_view(gui, vm, tag);
-        let shown = view.as_ref().and_then(|view| view.rows.get(row));
-        if shown.is_some_and(|row| row.section) {
-            return;
+        if row >= count {
+            return None;
         }
-        let cursor = self.lists.entry(tag.to_string()).or_default();
-        cursor.row = row;
-        let cells = shown.map_or(0, |row| row.cells.len());
-        cursor.cell = if cells > 0 {
+        let shown_row = view.as_ref().and_then(|view| view.rows.get(row));
+        if shown_row.is_some_and(|row| row.section) {
+            return None;
+        }
+        let cells = shown_row.map_or(0, |row| row.cells.len());
+        let cell = if cells > 0 {
             flow_cell_at(proto, at[0], cells)
-        } else if shown.is_some_and(|row| row.arrows) {
+        } else if shown_row.is_some_and(|row| row.arrows) {
             arrow_at(proto, at[0])
         } else {
             0
         };
+        Some((row, cell))
     }
 
     fn move_focus(&mut self, gui: &Gui, targets: &[&Control], key: Key) {
@@ -2703,11 +2931,14 @@ impl Entry {
         match self.rows(gui, vm, &tag) {
             Some((count, _)) => {
                 let row = self.lists.get(&tag).map_or(0, |cursor| cursor.row);
-                if row < count && !self.is_section(gui, vm, &tag, row) {
+                if row < count
+                    && !self.is_section(gui, vm, &tag, row)
+                    && self.screen.list_mode(&tag) != ListMode::Scroll
+                {
                     // The screen knows the cell before it hears the row.
                     let cell = self.lists.get(&tag).map_or(0, |cursor| cursor.cell);
-                    self.screen.pointed(&tag, row, vm);
-                    self.screen.cell(&tag, row, cell, vm);
+                    self.screen.select(&tag, row, vm);
+                    self.screen.select_cell(&tag, row, cell, vm);
                     self.screen.row(&tag, row, vm, out);
                 }
             }
@@ -2746,6 +2977,7 @@ impl Entry {
             ..Control::default()
         };
         states.insert(gui.tag.clone(), self.state(&root, vm));
+        let visual = self.active_tag().map(str::to_string);
         for control in gui.walk() {
             let mut state = self.state(control, vm);
             if state.scene.is_some()
@@ -2753,7 +2985,7 @@ impl Entry {
             {
                 state.scene_size = Some([largest.width as f32, largest.height as f32]);
             }
-            let focused = top && self.focus.as_deref() == Some(control.tag.as_str());
+            let focused = top && visual.as_deref() == Some(control.tag.as_str());
             state.focused = focused && control.kind != Kind::ListBox;
             if let Some(list) = &mut state.list {
                 let cursor = self
@@ -2763,12 +2995,39 @@ impl Entry {
                     .unwrap_or(Cursor::default());
                 list.first = cursor.first.min(list.rows.len().saturating_sub(1));
                 list.follow &= !cursor.pinned;
-                let row = if list.rows.get(cursor.row).is_some_and(|row| row.section) {
+                let safe_row = if list.rows.get(cursor.row).is_some_and(|row| row.section) {
                     list.rows.iter().position(|row| !row.section)
                 } else {
                     (!list.rows.is_empty()).then_some(cursor.row)
                 };
-                list.focused = focused.then_some(row).flatten();
+                let hover_at = if top && !self.nav {
+                    self.hovered
+                        .as_ref()
+                        .filter(|hover| hover.tag == control.tag)
+                        .and_then(|hover| hover.row)
+                        .filter(|(row, _)| list.rows.get(*row).is_none_or(|r| !r.section))
+                } else {
+                    None
+                };
+                match self.screen.list_mode(&control.tag) {
+                    ListMode::Instant => {
+                        list.focused = if self.nav {
+                            focused.then_some(safe_row).flatten()
+                        } else {
+                            hover_at.map(|(row, _)| row)
+                        };
+                    }
+                    ListMode::Select => {
+                        list.focused = None;
+                        if list.hover.is_none() {
+                            list.hover = hover_at;
+                        }
+                    }
+                    ListMode::Scroll => {
+                        list.focused = None;
+                        list.hover = None;
+                    }
+                }
                 if list.roll.is_some() {
                     list.offset = cursor.risen as i32 - control.extent.height;
                 } else if list.fit && !list.pick && !list.follow {
