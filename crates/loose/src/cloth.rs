@@ -302,7 +302,10 @@ pub struct Pattern {
     /// (`Cloth::keep_off_lines`).
     lines: Vec<Line>,
     /// The lines that each triangle keeps off, and how far from each. A
-    /// contact's `capsule` is the line's index in `lines`.
+    /// contact's `capsule` is the line's index in `lines`. A triangle of a
+    /// legs skirt with a corner that the legs carry keeps off no leg line.
+    /// The original skin already puts the leg's line through such a
+    /// triangle, and pushing it off folded the robe through itself.
     faces: Vec<Vec<Contact>>,
     drawn: Vec<Drawn>,
     /// Each sheet's first entry in `drawn`, and its drawn vertices in
@@ -341,7 +344,8 @@ impl Bone {
 /// (metres a second).
 const LEGS_SKIRT_UNTANGLE_SPEED: f32 = 1.0;
 
-/// A line of the body that the cloth's triangles keep off. Each end is a
+/// A line of the body that the cloth's triangles keep off: a capsule's
+/// axis, or the gap between the ends of two leg capsules. Each end is a
 /// capsule and which of its two ends.
 #[derive(Debug, Clone, Copy)]
 struct Line {
@@ -631,7 +635,9 @@ impl Pattern {
         let faces = (triangles.iter())
             .map(|corners| {
                 let at = corners.map(|k| rest_at[k as usize]);
+                let on_legs = corners.iter().any(|&k| hangs[k as usize] < 1.0);
                 (lines.iter().enumerate())
+                    .filter(|(_, line)| !(on_legs && body.parts[line.capsule].leg))
                     .filter_map(|(index, line)| {
                         let (shares, on_line) = nearest_to_segment(line.at(&posed)?, at);
                         let on = at[0] * shares[0] + at[1] * shares[1] + at[2] * shares[2];
@@ -1643,8 +1649,8 @@ impl Cloth {
         }
     }
 
-    /// Each triangle kept off the lines of the body, so that the head
-    /// cannot pass between the particles. A robe thrown over the head
+    /// Each triangle kept off the lines of the body, so that the head or a
+    /// leg cannot pass between the particles. A robe thrown over the head
     /// in a backflip lay on it for a second with its corners outside the
     /// head and its triangles through the face.
     ///
@@ -2177,8 +2183,9 @@ const MEETING: f32 = 0.02;
 
 /// The lines of the body that the cloth's triangles keep off: the axes of
 /// the head and of the trunk two parts or more above its root, the chest
-/// on a humanoid. The pelvis and the belly are left out, because the
-/// robe's waist rests against them.
+/// on a humanoid, and each leg from the hip to the foot, with the gaps
+/// between its capsules at the knee and the ankle. The pelvis and the
+/// belly are left out, because the robe's waist rests against them.
 fn lines_of(body: &Body) -> Vec<Line> {
     let parts = &body.parts;
     let trunk_depth = |mut part: usize| {
@@ -2189,14 +2196,29 @@ fn lines_of(body: &Body) -> Vec<Line> {
         }
         depth
     };
-    (parts.iter().enumerate())
+    let mut lines: Vec<Line> = (parts.iter().enumerate())
         .filter(|&(index, part)| part.head || (part.trunk && trunk_depth(index) >= 2))
         .map(|(index, part)| Line {
             ends: [(index, 0), (index, 1)],
             radius: part.radius,
             capsule: index,
         })
-        .collect()
+        .collect();
+    for (index, part) in parts.iter().enumerate().filter(|(_, part)| part.leg) {
+        if let Some(parent) = part.parent.filter(|&parent| parts[parent].leg) {
+            lines.push(Line {
+                ends: [(parent, 1), (index, 0)],
+                radius: part.radius.min(parts[parent].radius),
+                capsule: index,
+            });
+        }
+        lines.push(Line {
+            ends: [(index, 0), (index, 1)],
+            radius: part.radius,
+            capsule: index,
+        });
+    }
+    lines
 }
 
 /// A triangle's corner shares are each above this where a line faces the
