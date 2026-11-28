@@ -315,7 +315,8 @@ buttons, and the chosen folder, or else the one in `.env`, is used in its
 place. `KJK_WORKSHOP` and `KJK_JA_MOD` are not install variables, and they
 are read as before, blank or not. The save editor reads the variables by
 the same rule (`vfs::variable`), so a blank one does not hide the chosen
-folder there either.
+folder there either. `kjk installs` and the approved tests read them by
+that rule too.
 
 When all three are found, **Import and play** runs on a thread: Jedi
 Academy's and KOTOR II's files opened (a broken install is told here, not

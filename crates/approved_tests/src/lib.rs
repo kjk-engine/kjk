@@ -41,17 +41,17 @@ fn dotenv() -> HashMap<String, String> {
         .collect()
 }
 
-/// The game installs, found as kjk finds them: the environment first,
-/// then `.env`, then the usual places. The scenarios were approved on the
-/// games' own data, so they play the game folders alone, without the
+/// The game installs, found as kjk finds them: the environment first (a
+/// blank install variable counting as unset, `vfs::variable`), then `.env`,
+/// then the usual places. The scenarios were approved on the games' own
+/// data, so they play the game folders alone, without the
 /// Steam Workshop items a player subscribed to (TSLRCM's 907mal.mod has a
 /// script that is source text, which `script_vm` rightly refuses), unless
 /// `KJK_WORKSHOP` says otherwise, as in every build with the verbs.
 pub fn discovery() -> Discovery {
     let env_file = dotenv();
     vfs::discover(|name| {
-        std::env::var(name)
-            .ok()
+        vfs::variable(name, |name| std::env::var(name).ok())
             .or_else(|| env_file.get(name).cloned())
             .or_else(|| (name == vfs::WORKSHOP_VAR).then(|| "off".to_string()))
     })

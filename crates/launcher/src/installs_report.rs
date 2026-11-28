@@ -14,7 +14,7 @@ use vfs::{Discovery, Game, Source};
 /// was found), refused (with the folder and why), or missing. `chosen` holds
 /// the folders the settings name, by variable; `env` is the process
 /// environment. A variable's install counts as `settings` when only the
-/// settings name it.
+/// settings name it, a blank variable naming nothing (`vfs::variable`).
 pub(crate) fn report(
     discovery: &Discovery,
     chosen: &HashMap<String, String>,
@@ -24,7 +24,9 @@ pub(crate) fn report(
     let source = |source: &Source| match source {
         Source::SteamLibrary(_) => "steam",
         Source::GogDefault => "gog",
-        Source::Env(var) if chosen.contains_key(*var) && env(var).is_none() => "settings",
+        Source::Env(var) if chosen.contains_key(*var) && vfs::variable(var, &env).is_none() => {
+            "settings"
+        }
         Source::Env(_) => "env",
     };
     let games: Vec<Value> = Game::ALL

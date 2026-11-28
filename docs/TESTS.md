@@ -276,7 +276,12 @@ proposed 2026-11-28 for MODS-150 (K-61), awaiting approval: the save
 editor finds a K1 folder chosen in kjk's settings while `KJK_KOTOR1` is
 set but blank, or holds only spaces, as the game finds it
 (`vfs::variable`), and a `KJK_KOTOR1` that names a K1 folder still comes
-before the settings;
+before the settings; the approved tests' own `discovery`
+(`crates/approved_tests/src/lib.rs`) changed 2026-11-28 for MODS-150
+(K-61), and the change awaits approval: a blank or space-only install
+variable in the environment counts as unset, as in the game, so the
+folder `.env` names is used in its place; what each test checks is
+unchanged;
 `cargo xtask publish-check` refuses tests anywhere else. All 164
 are in `tests/approved.rs`. They call library code and open no window.
 A test may also read the repository's own source files to check a rule
