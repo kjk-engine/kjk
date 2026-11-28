@@ -115,6 +115,8 @@ mod map_view;
 pub mod material;
 pub mod ssr;
 pub mod volumetrics;
+pub mod water_sdf;
+pub mod water_spectrum;
 mod menu_figure;
 mod merchant;
 mod message_log;

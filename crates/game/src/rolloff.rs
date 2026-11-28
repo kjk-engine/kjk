@@ -595,7 +595,7 @@ pub fn probes() -> sim::probe::Checks {
             }
         }
         let out = mul_mat3_cols(AGX_OUTSET_COLS, v);
-        out.map(|c| encode_srgb(c.clamp(0.0, 1.0).powf(2.2)))
+        out.map(|c| c.clamp(0.0, 1.0))
     }
 
     fn aces_ref(rgb: [f32; 3]) -> [f32; 3] {

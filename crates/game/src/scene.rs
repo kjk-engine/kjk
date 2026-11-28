@@ -386,6 +386,7 @@ impl Plugin for ScenePlugin {
             // to the render world.
             (
                 forget_animated,
+                update_water_sdf,
                 spawn_scene,
                 clear_to_fog,
                 crate::warmup::start,
@@ -1692,6 +1693,8 @@ impl<'t> Spawner<'t> {
                     .pbr_rm(rm_handle)
                     .dir_lightmap(dir_handle)
                     .water_if(water.map(|(alpha, bump)| (handle(bump), alpha)))
+                    .opaque_water(water.is_none() && material::is_opaque_water(texture, diffuse))
+                    .shore_water(water.is_none() && material::is_shore_water(texture, diffuse))
                     .lamp_texels(switched > 0.0)
                     .vertex_light(light.is_some())
                     .culled(culled)
@@ -2100,6 +2103,19 @@ pub(crate) struct AreaFogColor(pub [f32; 3]);
 /// as KOTOR sets its clear colour with the fog's: what no room draws (a
 /// room the VIS leaves out beyond an open door, a gap in a wall) shows as
 /// the far fog does.
+fn update_water_sdf(
+    scene: Option<Res<SceneContent>>,
+    mut images: ResMut<Assets<Image>>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+) {
+    let Some(scene) = scene else { return };
+    let (sdf_img, params) = crate::water_sdf::build_area_water_sdf(&scene.0);
+    let _ = images.insert(&crate::water_sdf::WATER_SDF, sdf_img);
+    if let Some(mut buf) = buffers.get_mut(&crate::water_sdf::WATER_SDF_PARAMS) {
+        buf.set_data(params);
+    }
+}
+
 fn clear_to_fog(scene: Res<SceneContent>, mut commands: Commands) {
     let rgb = scene.0.fog.as_ref().map_or([0.0; 3], |fog| fog.color);
     commands.insert_resource(AreaFogColor(rgb));

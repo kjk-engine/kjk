@@ -23,6 +23,9 @@
 #import bevy_pbr::mesh_view_bindings::depth_prepass_texture
 #endif
 #endif
+#ifdef MODERN_WATER
+#import bevy_pbr::mesh_view_bindings::{view_transmission_texture, view_transmission_sampler}
+#endif
 
 struct GpuLight {
     position_radius: vec4<f32>,
@@ -290,6 +293,8 @@ const HAS_NORMAL_MAP: u32 = 67108864u;
 const HAS_PBR_RM: u32 = 134217728u;
 const HAS_DIR_LIGHTMAP: u32 = 268435456u;
 const OPAQUE_SURFACE: u32 = 536870912u;
+const OPAQUE_WATER: u32 = 1073741824u;
+const SHORE_WATER: u32 = 2147483648u;
 // Bits of `LightList::enhanced` (`material.rs`).
 const ENHANCED_BIT: u32 = 1u;
 const LINEAR_MAIN_BIT: u32 = 2u;
@@ -358,6 +363,17 @@ const LUMA: vec3<f32> = vec3<f32>(0.299, 0.587, 0.114);
 @group(#{MATERIAL_BIND_GROUP}) @binding(21) var bump_normal_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(22) var pbr_rm_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(23) var dir_lightmap_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(24) var water_spectrum_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(25) var water_spectrum_sampler: sampler;
+struct WaterSdfParams {
+    bounds: vec4<f32>,
+    info: vec4<f32>,
+    extra: vec4<f32>,
+}
+@group(#{MATERIAL_BIND_GROUP}) @binding(26) var water_foam_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(27) var water_sdf_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(28) var water_sdf_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(29) var<storage, read> water_sdf_params: WaterSdfParams;
 // The fitted lights' grid (`fitted_lights::grid`, `GRID_WORDS` / 4 long),
 // or one `vec4` of zeros where no area has had fitted lights yet
 // (`fitted_lights::NO_GRID`). A grid whose first word is 0 holds no light,
@@ -2381,77 +2397,471 @@ fn screen_contact_shadow(
 #endif
 }
 
-// Phase 5 Modern Water shader: dual-layer animated ripple normals, depth-based
-// absorption, shoreline feathering & animated foam, Schlick Fresnel reflections,
-// and HDR GGX specular from Twin Suns, fitted lights, and combat beams.
-fn water_modern(in: VertexOutput, uv: vec2<f32>, linear_output: bool) -> vec4<f32> {
-    let tex_step = 1.0 / max(vec2<f32>(textureDimensions(base_texture, 0)), vec2<f32>(1.0));
-    let h1 = textureSampleLevel(base_texture, base_sampler, uv, 0.0).r;
-    let h1_u = textureSampleLevel(base_texture, base_sampler, uv + vec2<f32>(tex_step.x, 0.0), 0.0).r - h1;
-    let h1_v = textureSampleLevel(base_texture, base_sampler, uv + vec2<f32>(0.0, tex_step.y), 0.0).r - h1;
+struct WaterSample {
+    slope: vec2<f32>,
+    height: f32,
+    crest: f32,
+    wind: f32,
+}
 
+fn sample_water_cascade(
+    world_xz: vec2<f32>,
+    tile_m: f32,
+    angle: f32,
+    drift: vec2<f32>,
+    t: f32,
+    lod: f32,
+) -> vec4<f32> {
+    let ca = cos(angle);
+    let sa = sin(angle);
+    let rot_pos = vec2<f32>(
+        world_xz.x * ca - world_xz.y * sa,
+        world_xz.x * sa + world_xz.y * ca,
+    );
+    let uv = rot_pos / tile_m + drift * t;
+    let s = textureSampleLevel(water_spectrum_texture, water_spectrum_sampler, uv, lod);
+    let local_slope = s.rg * 2.0 - vec2<f32>(1.0);
+    // Rotate slope gradient back into world XZ.
+    let world_slope = vec2<f32>(
+        local_slope.x * ca + local_slope.y * sa,
+        -local_slope.x * sa + local_slope.y * ca,
+    );
+    return vec4<f32>(world_slope, s.b, s.a);
+}
+
+// Non-repeating 3-cascade Phillips ocean spectrum + macro wind-gust variation patches.
+fn sample_water_spectrum(
+    world_xz: vec2<f32>,
+    t: f32,
+    cam_dist: f32,
+    is_opaque_water: bool,
+) -> WaterSample {
+    let coord = select(world_xz * 1.85, world_xz, is_opaque_water);
+
+    // Macro wind-gust / calm-slick patches (~88 m & ~173 m non-harmonic scales).
+    let w1 = textureSampleLevel(
+        water_spectrum_texture,
+        water_spectrum_sampler,
+        coord / 88.0 + vec2<f32>(0.004, 0.002) * t,
+        3.0,
+    );
+    let w2 = textureSampleLevel(
+        water_spectrum_texture,
+        water_spectrum_sampler,
+        coord / 173.0 + vec2<f32>(-0.002, 0.003) * t,
+        3.5,
+    );
+    let wind_raw = clamp(0.5 * (w1.b + w2.b), 0.0, 1.0);
+    let wind_patch = mix(0.38, 1.38, smoothstep(0.18, 0.82, wind_raw));
+
+    // Cascade 1: Macro swells (~32 m tile, 14 deg, calm speed)
+    let lod1 = clamp(log2(max(cam_dist / 38.0, 1.0)), 0.0, 5.5);
+    let c1 = sample_water_cascade(coord, 32.0, 0.244, vec2<f32>(0.022, 0.011), t, lod1);
+
+    // Cascade 2: Mid-scale wind chop (~12.7 m tile, 107 deg)
+    let lod2 = clamp(log2(max(cam_dist / 16.0, 1.0)), 0.0, 6.0);
+    let c2 = sample_water_cascade(coord, 12.7, 1.868, vec2<f32>(0.032, -0.015), t, lod2);
+
+    // Cascade 3: Fine sparkle ripples (~4.1 m tile, 221 deg, smoothed in the distance)
+    let lod3 = clamp(log2(max(cam_dist / 5.5, 1.0)), 0.0, 6.5);
+    let c3 = sample_water_cascade(coord, 4.1, 3.857, vec2<f32>(-0.044, 0.019), t, lod3);
+
+    let fine_fade = smoothstep(140.0, 18.0, cam_dist);
+    let slope = c1.xy * (0.24 * mix(0.65, 1.15, wind_raw))
+        + c2.xy * (0.26 * wind_patch)
+        + c3.xy * (0.19 * wind_patch * fine_fade);
+    let height = clamp(c1.z * 0.50 + c2.z * 0.34 + c3.z * 0.16, 0.0, 1.0);
+    let crest = clamp(c1.w * 0.45 + c2.w * 0.40 + c3.w * 0.15, 0.0, 1.0);
+    return WaterSample(slope, height, crest, wind_patch);
+}
+
+#ifdef MODERN_WATER
+fn water_frame_uv(pixel_xy: vec2<f32>) -> vec2<f32> {
+    return (pixel_xy - view.main_pass_viewport.xy) / max(view.main_pass_viewport.zw, vec2<f32>(1.0));
+}
+
+fn water_screen_at(at: vec2<f32>) -> vec4<f32> {
+    let corner = view.main_pass_viewport.xy;
+    let size = max(view.main_pass_viewport.zw, vec2<f32>(1.0));
+    let texel = clamp(corner + at * size, corner + 0.5, corner + size - 0.5);
+    let whole = max(vec2<f32>(textureDimensions(view_transmission_texture)), vec2<f32>(1.0));
+    return textureSampleLevel(view_transmission_texture, view_transmission_sampler, texel / whole, 0.0);
+}
+#endif
+
+// Multi-scale cellular Voronoi seafoam (`WATER_FOAM`), physically advected along `advect_dir`.
+fn sample_cellular_foam(
+    world_xz: vec2<f32>,
+    advect_dir: vec2<f32>,
+    flow_speed: f32,
+    t: f32,
+    cam_dist: f32,
+) -> vec3<f32> {
+    let lod1 = clamp(log2(max(cam_dist / 8.0, 1.0)), 0.0, 4.5);
+    let lod2 = clamp(log2(max(cam_dist / 4.5, 1.0)), 0.0, 5.0);
+    let adv1 = advect_dir * (t * flow_speed);
+    let uv1 = (world_xz - adv1) / 3.1;
+    let rot_xz = vec2<f32>(
+        world_xz.x * 0.78 - world_xz.y * 0.62,
+        world_xz.x * 0.62 + world_xz.y * 0.78,
+    );
+    let rot_adv = vec2<f32>(
+        adv1.x * 0.78 - adv1.y * 0.62,
+        adv1.x * 0.62 + adv1.y * 0.78,
+    );
+    let uv2 = (rot_xz - rot_adv * 0.72) / 1.35;
+    let s1 = textureSampleLevel(water_foam_texture, water_spectrum_sampler, uv1, lod1);
+    let s2 = textureSampleLevel(water_foam_texture, water_spectrum_sampler, uv2, lod2);
+    let fine = clamp(s1.r * 0.55 + s2.r * 0.45, 0.0, 1.0);
+    let med = clamp(s1.g * 0.60 + s2.g * 0.40, 0.0, 1.0);
+    let clump = clamp(s1.b * 0.65 + s2.a * 0.35, 0.0, 1.0);
+    return vec3<f32>(fine, med, clump);
+}
+
+// Dual-scrolled shallow underwater caustic filaments.
+fn water_caustics(world_xz: vec2<f32>, t: f32) -> f32 {
+    let c1 = textureSampleLevel(
+        water_spectrum_texture,
+        water_spectrum_sampler,
+        world_xz / 2.9 + vec2<f32>(0.028, 0.017) * t,
+        0.5,
+    );
+    let rot_xz = vec2<f32>(
+        world_xz.x * 0.83 + world_xz.y * 0.55,
+        -world_xz.x * 0.55 + world_xz.y * 0.83,
+    );
+    let c2 = textureSampleLevel(
+        water_spectrum_texture,
+        water_spectrum_sampler,
+        rot_xz / 1.85 + vec2<f32>(-0.022, 0.026) * t,
+        0.5,
+    );
+    let ridge1 = pow(clamp(1.0 - abs(c1.b * 2.0 - 1.0), 0.0, 1.0), 4.0);
+    let ridge2 = pow(clamp(1.0 - abs(c2.a * 2.0 - 1.0), 0.0, 1.0), 4.5);
+    return clamp(ridge1 * 0.72 + ridge2 * 0.68, 0.0, 1.35);
+}
+
+struct WaterSdfSample {
+    shore_dist: f32,
+    cliff_dist: f32,
+    shore_dir: vec2<f32>,
+    cliff_away: vec2<f32>,
+    water_y: f32,
+    valid: bool,
+}
+
+// Samples the area's baked 2D world-space shoreline & cliff SDF (`WATER_SDF`).
+fn sample_water_sdf(world_xz: vec2<f32>) -> WaterSdfSample {
+    let max_shore = water_sdf_params.info.z;
+    let land_range = water_sdf_params.info.w;
+    let max_cliff = water_sdf_params.extra.x;
+    if water_sdf_params.info.y < 0.5 {
+        return WaterSdfSample(max_shore, max_cliff, vec2<f32>(0.0, 1.0), vec2<f32>(0.0, 1.0), 0.0, false);
+    }
+    let uv = (world_xz - water_sdf_params.bounds.xy) * water_sdf_params.bounds.zw;
+    if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) {
+        return WaterSdfSample(max_shore, max_cliff, vec2<f32>(0.0, 1.0), vec2<f32>(0.0, 1.0), water_sdf_params.info.x, true);
+    }
+    let texel = textureSampleLevel(water_sdf_texture, water_sdf_sampler, uv, 0.0);
+    let shore_dist = texel.r * (max_shore + land_range) - land_range;
+    let cliff_dist = texel.g * max_cliff;
+    let raw_dir = texel.ba * 2.0 - vec2<f32>(1.0);
+    let dlen2 = dot(raw_dir, raw_dir);
+    let shore_dir = select(vec2<f32>(0.0, 1.0), raw_dir * inverseSqrt(dlen2), dlen2 > 1e-5);
+
+    var cliff_away = -shore_dir;
+    if cliff_dist < 6.5 {
+        let dims = max(vec2<f32>(textureDimensions(water_sdf_texture, 0)), vec2<f32>(1.0));
+        let step_uv = 1.0 / dims;
+        let gx = textureSampleLevel(water_sdf_texture, water_sdf_sampler, uv + vec2<f32>(step_uv.x, 0.0), 0.0).g
+            - textureSampleLevel(water_sdf_texture, water_sdf_sampler, uv - vec2<f32>(step_uv.x, 0.0), 0.0).g;
+        let gz = textureSampleLevel(water_sdf_texture, water_sdf_sampler, uv + vec2<f32>(0.0, step_uv.y), 0.0).g
+            - textureSampleLevel(water_sdf_texture, water_sdf_sampler, uv - vec2<f32>(0.0, step_uv.y), 0.0).g;
+        let g = vec2<f32>(gx, gz);
+        let gl2 = dot(g, g);
+        if gl2 > 1e-8 {
+            cliff_away = g * inverseSqrt(gl2);
+        }
+    }
+    return WaterSdfSample(shore_dist, cliff_dist, shore_dir, cliff_away, water_sdf_params.info.x, true);
+}
+
+fn shore_coast_warp_m(world_xz: vec2<f32>, t: f32) -> f32 {
+    let w1 = textureSampleLevel(
+        water_spectrum_texture,
+        water_spectrum_sampler,
+        world_xz / 32.0 + vec2<f32>(0.0025, -0.0015) * t,
+        2.5,
+    ).b;
+    let w2 = textureSampleLevel(
+        water_spectrum_texture,
+        water_spectrum_sampler,
+        world_xz / 14.0 + vec2<f32>(-0.0035, 0.0025) * t,
+        1.5,
+    ).a;
+    return (w1 * 0.65 + w2 * 0.35 - 0.5) * 2.8;
+}
+
+struct WaterShade {
+    rgb: vec3<f32>,
+    alpha: f32,
+    foam: f32,
+    foam_col: vec3<f32>,
+}
+
+// Phase 5 Modern Water shader: supports translucent refractive pools/rivers (`WATER`),
+// opaque ocean water with SDF rolling shoaling waves & cliff/hull impact foam (`OPAQUE_WATER`),
+// and seamless shoreline swash (`SHORE_WATER`).
+fn water_modern(
+    in: VertexOutput,
+    uv: vec2<f32>,
+    dp1: vec3<f32>,
+    dp2: vec3<f32>,
+    duv1: vec2<f32>,
+    duv2: vec2<f32>,
+    linear_output: bool,
+    base_rgb: vec3<f32>,
+    is_opaque_water: bool,
+) -> WaterShade {
     let uv2 = vec2<f32>(uv.x * 0.8 - uv.y * 0.6, uv.x * 0.6 + uv.y * 0.8) * 1.65
-        + vec2<f32>(-globals.time * 0.022, globals.time * 0.017);
-    let h2 = textureSampleLevel(base_texture, base_sampler, uv2, 0.0).r;
-    let h2_u = textureSampleLevel(base_texture, base_sampler, uv2 + vec2<f32>(tex_step.x, 0.0), 0.0).r - h2;
-    let h2_v = textureSampleLevel(base_texture, base_sampler, uv2 + vec2<f32>(0.0, tex_step.y), 0.0).r - h2;
+        + vec2<f32>(-globals.time * 0.006, globals.time * 0.005);
+    var h1 = 0.5;
+    var h1_u = 0.0;
+    var h1_v = 0.0;
+    var h2 = 0.5;
+    var h2_u = 0.0;
+    var h2_v = 0.0;
+    if !is_opaque_water {
+        let tex_step = 1.0 / max(vec2<f32>(textureDimensions(base_texture, 0)), vec2<f32>(1.0));
+        h1 = textureSampleLevel(base_texture, base_sampler, uv, 0.0).r;
+        h1_u = textureSampleLevel(base_texture, base_sampler, uv + vec2<f32>(tex_step.x, 0.0), 0.0).r - h1;
+        h1_v = textureSampleLevel(base_texture, base_sampler, uv + vec2<f32>(0.0, tex_step.y), 0.0).r - h1;
+        h2 = textureSampleLevel(base_texture, base_sampler, uv2, 0.0).r;
+        h2_u = textureSampleLevel(base_texture, base_sampler, uv2 + vec2<f32>(tex_step.x, 0.0), 0.0).r - h2;
+        h2_v = textureSampleLevel(base_texture, base_sampler, uv2 + vec2<f32>(0.0, tex_step.y), 0.0).r - h2;
+    } else if (params.flags & HAS_BUMPMAP) != 0u {
+        let tex_step = 1.0 / max(vec2<f32>(textureDimensions(bump_normal_texture, 0)), vec2<f32>(1.0));
+        let uv_b = uv + vec2<f32>(globals.time * 0.005, -globals.time * 0.003);
+        h1 = textureSampleLevel(bump_normal_texture, base_sampler, uv_b, 0.0).r;
+        h1_u = textureSampleLevel(bump_normal_texture, base_sampler, uv_b + vec2<f32>(tex_step.x, 0.0), 0.0).r - h1;
+        h1_v = textureSampleLevel(bump_normal_texture, base_sampler, uv_b + vec2<f32>(0.0, tex_step.y), 0.0).r - h1;
+        h2 = textureSampleLevel(bump_normal_texture, base_sampler, uv2, 0.0).r;
+        h2_u = textureSampleLevel(bump_normal_texture, base_sampler, uv2 + vec2<f32>(tex_step.x, 0.0), 0.0).r - h2;
+        h2_v = textureSampleLevel(bump_normal_texture, base_sampler, uv2 + vec2<f32>(0.0, tex_step.y), 0.0).r - h2;
+    }
 
     let raw_has_n = dot(in.world_normal, in.world_normal) > 1e-8;
-    let normal = select(vec3<f32>(0.0, 1.0, 0.0), normalize(in.world_normal), raw_has_n);
-    let dp1 = dpdx(in.world_position.xyz);
-    let dp2 = dpdy(in.world_position.xyz);
-    let duv1 = dpdx(uv);
-    let duv2 = dpdy(uv);
+    let geom_n = select(vec3<f32>(0.0, 1.0, 0.0), normalize(in.world_normal), raw_has_n);
+    let is_shore_mat = (params.flags & SHORE_WATER) != 0u;
+    let normal = select(geom_n, vec3<f32>(0.0, 1.0, 0.0), is_shore_mat);
     let dp2perp = cross(dp2, normal);
     let dp1perp = cross(normal, dp1);
     let tangent = dp2perp * duv1.x + dp1perp * duv2.x;
     let bitangent = dp2perp * duv1.y + dp1perp * duv2.y;
     let scale = inverseSqrt(max(max(dot(tangent, tangent), dot(bitangent, bitangent)), 1e-20));
-    let along_u = h1_u * 0.68 + (h2_u * 0.8 + h2_v * 0.6) * 0.48;
-    let along_v = h1_v * 0.68 + (-h2_u * 0.6 + h2_v * 0.8) * 0.48;
-    let phase_a = in.world_position.x * 2.4 + globals.time * 1.45;
-    let phase_b = in.world_position.z * 2.9 - globals.time * 1.15;
-    let proc_ripple = vec3<f32>(cos(phase_a) * 0.028, 0.0, sin(phase_b) * 0.028);
-    let raw_water_n = normal - WATER_BUMP * (along_u * tangent + along_v * bitangent) * scale + proc_ripple;
-    let w_normal = normalize(mix(normal, normalize(raw_water_n), 0.92));
+    let along_u = h1_u * 0.65 + (h2_u * 0.8 + h2_v * 0.6) * 0.45;
+    let along_v = h1_v * 0.65 + (-h2_u * 0.6 + h2_v * 0.8) * 0.45;
+    let view_vec = view.world_position - in.world_position.xyz;
+    let cam_dist = length(view_vec);
+    let v_dir = view_vec / max(cam_dist, 1e-4);
+    let ws = sample_water_spectrum(in.world_position.xz, globals.time, cam_dist, is_opaque_water);
 
-    let v_dir = normalize(view.world_position - in.world_position.xyz);
+    var shore_slope = vec2<f32>(0.0);
+    var cliff_slope = vec2<f32>(0.0);
+    var shallow_t = 0.0;
+    var foam = 0.0;
+    var foam_crest_lift = 0.0;
+    var water_depth = 2.5;
+    var shore_alpha = 1.0;
+
+    if is_opaque_water {
+        let sdf = sample_water_sdf(in.world_position.xz);
+        if sdf.valid && abs(in.world_position.y - sdf.water_y) < 2.2 {
+            let warp_m = shore_coast_warp_m(in.world_position.xz, globals.time);
+
+            // 1. Shoaling 3D shore waves rolling steadily from the bay onto the beach (`~9.0 s` period).
+            if sdf.shore_dist < 17.5 && sdf.shore_dist > -2.5 {
+                let d_shoal = sdf.shore_dist + warp_m + 1.55 * sqrt(max(sdf.shore_dist + 0.5, 0.0));
+                let wave_u = fract(d_shoal * 0.135 + globals.time * 0.111);
+                let front_tilt = smoothstep(0.0, 0.16, wave_u) * (1.0 - smoothstep(0.16, 0.34, wave_u));
+                let back_tilt = smoothstep(0.28, 0.55, wave_u) * (1.0 - smoothstep(0.55, 0.96, wave_u));
+                let shoal_amp = smoothstep(17.5, 2.4, sdf.shore_dist) * smoothstep(-1.8, 0.4, sdf.shore_dist);
+                shore_slope = sdf.shore_dir * ((front_tilt * 0.48 - back_tilt * 0.20) * shoal_amp);
+                foam_crest_lift = front_tilt * shoal_amp;
+
+                // Coherent breaking whitewater bore with physically advected cellular foam webbing.
+                if sdf.shore_dist < 6.5 {
+                    let bore_env = smoothstep(0.07, 0.18, wave_u)
+                        * smoothstep(0.68, 0.20, wave_u)
+                        * smoothstep(6.5, 1.5, sdf.shore_dist)
+                        * smoothstep(-1.8, -0.1, sdf.shore_dist);
+                    if bore_env > 0.005 {
+                        let cf = sample_cellular_foam(in.world_position.xz, sdf.shore_dir, 0.95, globals.time, cam_dist);
+                        let bore_core = smoothstep(0.35, 0.82, bore_env)
+                            * smoothstep(0.12, 0.52, cf.z + bore_env * 0.52);
+                        let bore_lace = smoothstep(0.05, 0.50, bore_env)
+                            * smoothstep(0.24, 0.68, cf.x * 0.64 + cf.y * 0.52) * 0.85;
+                        foam = max(foam, max(bore_core, bore_lace));
+                    }
+                }
+            }
+
+            // 2. Cliff, boulder, seawall, and crashed starship hull impact waves & waterline collar.
+            if sdf.cliff_dist < 5.2 {
+                let cliff_near = smoothstep(4.8, 0.15, sdf.cliff_dist);
+                let lap_phase = sdf.cliff_dist * 2.1 - globals.time * 0.92 + warp_m * 0.65;
+                cliff_slope = sdf.cliff_away * (cos(lap_phase) * 0.24 * cliff_near);
+
+                let cf_c = sample_cellular_foam(in.world_position.xz, sdf.cliff_away, 0.52, globals.time, cam_dist);
+                let collar = smoothstep(1.15, 0.08, sdf.cliff_dist)
+                    * smoothstep(0.15, 0.54, cf_c.z + 0.36 * smoothstep(0.55, 0.0, sdf.cliff_dist));
+                let c_u = fract(globals.time * 0.133 - sdf.cliff_dist * 0.24 + warp_m * 0.18);
+                let c_wave = smoothstep(0.0, 0.15, c_u) * smoothstep(0.62, 0.18, c_u);
+                let c_ring = c_wave * smoothstep(4.2, 0.25, sdf.cliff_dist)
+                    * smoothstep(0.24, 0.66, cf_c.x * 0.62 + cf_c.y * 0.52) * 0.88;
+                foam = clamp(max(foam, max(collar * 0.96, c_ring)), 0.0, 0.96);
+            }
+
+            shallow_t = clamp(
+                max(smoothstep(7.8, 0.2, sdf.shore_dist), smoothstep(4.4, 0.25, sdf.cliff_dist)),
+                0.0,
+                1.0,
+            );
+        }
+    }
+
+    let total_slope_xz = ws.slope + shore_slope + cliff_slope;
+    let wave_slope = vec3<f32>(-total_slope_xz.x, 0.0, -total_slope_xz.y);
+    let raw_water_n = normal - WATER_BUMP * 0.85 * (along_u * tangent + along_v * bitangent) * scale + wave_slope;
+    let w_normal = normalize(mix(normal, normalize(raw_water_n), 0.96));
+
     let ndotv = max(dot(w_normal, v_dir), 0.0);
     let fresnel = 0.02 + 0.98 * pow(1.0 - ndotv, 5.0);
 
-    let mirrored = reflect(-v_dir, w_normal);
-    let lookup = vec3<f32>(mirrored.x, -mirrored.z, mirrored.y);
-    let env_sample = textureSampleLevel(envmap_texture, envmap_sampler, lookup, 0.0);
-    let env_lin = decode_22(env_sample.rgb);
+    let water_amb = clamp(
+        dot(decode_22(params.world_ambient.rgb), LUMA) * 1.8 + select(0.24, 0.65, probe_list.sun_way.w > 0.5),
+        0.22,
+        1.15,
+    );
 
-    var water_depth = 2.5;
-    var shore_alpha = 1.0;
-    var foam = 0.0;
+    let mirrored = reflect(-v_dir, w_normal);
+    var env_lin = vec3<f32>(0.0);
+    var env_a = 1.0;
+    if (params.flags & ENVMAP) != 0u {
+        let lookup = vec3<f32>(mirrored.x, -mirrored.z, mirrored.y);
+        let env_sample = textureSampleLevel(envmap_texture, envmap_sampler, lookup, 0.0);
+        env_lin = decode_22(env_sample.rgb) * water_amb;
+        env_a = clamp(env_sample.a, 0.35, 1.0);
+    } else {
+        // Synthesize a rich cerulean sky reflection gradient when an opaque sea mesh
+        // (such as Lehon's lightmapped `LUN_sea01`) ships without an envmap texture.
+        let fog_lin = decode_22(params.fog_color.rgb);
+        let sky_lum = clamp(
+            dot(fog_lin, LUMA) * 0.85 + dot(decode_22(params.world_ambient.rgb), LUMA) * 0.45,
+            0.16,
+            0.72,
+        );
+        let sky_horizon = mix(fog_lin * 0.88, vec3<f32>(0.48, 0.64, 0.82) * max(sky_lum, 0.32), 0.40);
+        let sky_zenith = vec3<f32>(0.04, 0.14, 0.38) * (sky_lum * 1.45);
+        let sky_t = pow(clamp(max(mirrored.y, 0.0), 0.0, 1.0), 0.55);
+        env_lin = mix(sky_horizon, sky_zenith, sky_t);
+    }
+
+    var refr_body = vec3<f32>(0.0);
+    var has_refraction = false;
+    if !is_opaque_water {
 #ifdef DEPTH_PREPASS
 #ifndef MULTISAMPLED
-    let tex_max = vec2<i32>(textureDimensions(depth_prepass_texture)) - vec2<i32>(1);
-    let tap = clamp(vec2<i32>(in.position.xy), vec2<i32>(0), tex_max);
-    let bg_depth = textureLoad(depth_prepass_texture, tap, 0i);
-    if bg_depth > 1e-6 {
-        water_depth = max(view_distance(bg_depth) - view_distance(in.position.z), 0.0);
-        shore_alpha = smoothstep(0.0, 0.22, water_depth);
-        let ripple_h = clamp((h1 + h2) * 0.5, 0.0, 1.0);
-        let foam_band = smoothstep(0.38, 0.04, water_depth) * smoothstep(0.0, 0.05, water_depth);
-        let foam_wave = 0.12 * sin(globals.time * 2.2 + in.world_position.x * 3.1 + in.world_position.z * 2.7);
-        foam = foam_band * smoothstep(0.42, 0.76, ripple_h + foam_wave) * 0.55;
-    }
-#endif
-#endif
+        let tex_max = vec2<i32>(textureDimensions(depth_prepass_texture)) - vec2<i32>(1);
+        let tap = clamp(vec2<i32>(in.position.xy), vec2<i32>(0), tex_max);
+        let bg_depth = textureLoad(depth_prepass_texture, tap, 0i);
+        if bg_depth > 1e-6 {
+            let surf_dist = view_distance(in.position.z);
+            water_depth = max(view_distance(bg_depth) - surf_dist, 0.0);
+            shore_alpha = smoothstep(0.0, 0.16, water_depth);
+            let edge_band = smoothstep(0.58, 0.04, water_depth) * smoothstep(0.0, 0.04, water_depth);
+            let cf_pool = sample_cellular_foam(in.world_position.xz, vec2<f32>(0.6, 0.8), 0.35, globals.time, cam_dist);
+            foam = clamp(edge_band * smoothstep(0.24, 0.68, cf_pool.x * 0.65 + cf_pool.y * 0.55) * 0.82, 0.0, 0.90);
 
-    let deep = 1.0 - exp(-water_depth * 0.55);
-    let body_tint = mix(vec3<f32>(0.015, 0.045, 0.055), env_lin * 0.22 + vec3<f32>(0.01, 0.035, 0.045), 0.55);
+#ifdef MODERN_WATER
+            let base_frame_uv = water_frame_uv(in.position.xy);
+            let refr_strength = 0.022 * smoothstep(0.0, 0.35, water_depth) / max(cam_dist * 0.16, 1.0);
+            let refr_uv = clamp(base_frame_uv + vec2<f32>(ws.slope.x, -ws.slope.y) * refr_strength, vec2<f32>(0.001), vec2<f32>(0.999));
+            let vp_origin = view.main_pass_viewport.xy;
+            let vp_size = max(view.main_pass_viewport.zw, vec2<f32>(1.0));
+            let vp_min_i = clamp(vec2<i32>(vp_origin), vec2<i32>(0), tex_max);
+            let vp_max_i = clamp(vec2<i32>(vp_origin + vp_size) - vec2<i32>(1), vp_min_i, tex_max);
+            let refr_tap = clamp(vec2<i32>(vp_origin + refr_uv * vp_size), vp_min_i, vp_max_i);
+            let refr_depth = textureLoad(depth_prepass_texture, refr_tap, 0i);
+            var use_uv = base_frame_uv;
+            var use_depth = water_depth;
+            if refr_depth > 1e-6 {
+                let refr_dist = view_distance(refr_depth);
+                if refr_dist > surf_dist + 0.015 {
+                    use_uv = refr_uv;
+                    use_depth = max(refr_dist - surf_dist, 0.0);
+                }
+            }
+            let raw_under = water_screen_at(use_uv).rgb;
+            var under_lin = select(decode_22(max(raw_under, vec3<f32>(0.0))), raw_under, linear_output);
+            let caus = water_caustics(in.world_position.xz + ws.slope * 0.32, globals.time);
+            let caus_mask = smoothstep(0.02, 0.16, use_depth) * exp(-use_depth * 0.50);
+            under_lin = under_lin + vec3<f32>(0.72, 0.94, 1.00) * (caus * caus_mask * 0.24 * max(water_amb, 0.45));
+            let transmittance = exp(-use_depth * vec3<f32>(0.55, 0.17, 0.075));
+            let deep_scatter = mix(
+                vec3<f32>(0.014, 0.062, 0.088) * max(water_amb, 0.45),
+                env_lin * 0.22 + vec3<f32>(0.012, 0.045, 0.062),
+                0.35,
+            );
+            refr_body = under_lin * transmittance + deep_scatter * (vec3<f32>(1.0) - transmittance);
+            has_refraction = true;
+#endif
+        }
+#endif
+#endif
+    }
+
+    let wind_t = clamp(ws.wind - 0.35, 0.0, 1.0);
+    let rough1 = mix(0.018, 0.042, wind_t);
+    let rough2 = mix(0.10, 0.19, wind_t);
     var spec = vec3<f32>(0.0);
     let f0 = vec3<f32>(0.04);
+    var best_dir = normalize(vec3<f32>(-0.32, 0.52, 0.79));
+    var best_col = vec3<f32>(1.15, 1.12, 1.02) * max(water_amb, 0.55);
     if probe_list.sun_way.w > 0.5 {
-        spec = spec + probe_list.sun_colour.rgb * ggx_spec(w_normal, v_dir, probe_list.sun_way.xyz, 0.07, f0) * 1.4;
-    }
-    if probe_list.sun2_way.w > 0.5 {
-        spec = spec + probe_list.sun2_colour.rgb * ggx_spec(w_normal, v_dir, probe_list.sun2_way.xyz, 0.07, f0) * 1.4;
+        best_dir = probe_list.sun_way.xyz;
+        best_col = probe_list.sun_colour.rgb;
+        let glint = ggx_spec(w_normal, v_dir, best_dir, rough1, f0) * 4.5
+            + ggx_spec(w_normal, v_dir, best_dir, rough2, f0) * 0.85;
+        spec = spec + best_col * glint;
+        if probe_list.sun2_way.w > 0.5 {
+            let s2_dir = probe_list.sun2_way.xyz;
+            let glint2 = ggx_spec(w_normal, v_dir, s2_dir, rough1, f0) * 4.5
+                + ggx_spec(w_normal, v_dir, s2_dir, rough2, f0) * 0.85;
+            spec = spec + probe_list.sun2_colour.rgb * glint2;
+        }
+    } else {
+        // Unbaked outdoor seas (Lehon, Manaan): scan area lights for an outdoor sun lamp,
+        // falling back cleanly to warm daylight glint so wave crests sparkle.
+        var best_score = 0.0;
+        let lc = light_count();
+        for (var i = 0u; i < lc; i++) {
+            let light = light_at(i);
+            if light.kind.z != LIGHT_COMBAT && light.position_radius.w > 12.0 {
+                let to_l = light.position_radius.xyz - in.world_position.xyz;
+                let dist = length(to_l);
+                let l_col = decode_22(max(light.color_multiplier.rgb, vec3<f32>(0.0))) * max(light.color_multiplier.w, 0.0);
+                let sc = dot(l_col, LUMA) * (0.25 + max(to_l.y / max(dist, 1.0), 0.0));
+                if sc > best_score && dist > 1.0 && to_l.y > 0.0 {
+                    best_score = sc;
+                    best_dir = to_l / dist;
+                    best_col = l_col * 1.15;
+                }
+            }
+        }
+        let glint = ggx_spec(w_normal, v_dir, best_dir, rough1, f0) * 4.5
+            + ggx_spec(w_normal, v_dir, best_dir, rough2, f0) * 0.85;
+        spec = spec + best_col * glint;
     }
     let room = mesh_room(in.instance_index);
     spec = spec + fight_highlights_pbr(in.world_position.xyz, w_normal, normal, v_dir, 0.10, f0, room, no_casters());
@@ -2459,21 +2869,55 @@ fn water_modern(in: VertexOutput, uv: vec2<f32>, linear_output: bool) -> vec4<f3
     let water_fitted = fitted_lights(in.world_position.xyz, w_normal, normal, true, room, no_casters(), 0.0, 0.0, false, true, v_dir, 0.12, f0);
     spec = spec + water_fitted.spec * 0.75;
 #endif
-    let water_amb = clamp(
-        dot(decode_22(params.world_ambient.rgb), LUMA) * 1.8 + select(0.18, 0.65, probe_list.sun_way.w > 0.5),
-        0.18,
-        1.15,
+    spec = min(spec, vec3<f32>(5.5));
+
+    let deep = 1.0 - exp(-water_depth * 0.55);
+    let trough_tint = vec3<f32>(0.54, 0.70, 0.89);
+    let crest_tint = vec3<f32>(1.16, 1.28, 1.22);
+    let wave_shade = 0.80 + 0.40 * clamp(dot(w_normal, best_dir), 0.0, 1.0);
+    let sss_view = pow(clamp(dot(v_dir, normalize(-best_dir + w_normal * 0.5)), 0.0, 1.0), 3.0);
+    let sss_crest = max(
+        smoothstep(0.45, 0.90, ws.crest) * smoothstep(0.40, 0.85, ws.height),
+        foam_crest_lift * 0.85,
     );
-    var out_lin = mix(body_tint, env_lin * water_amb, clamp(fresnel * 1.15 + 0.12, 0.0, 0.96))
-        + spec
-        + vec3<f32>(0.85, 0.90, 0.92) * (foam * water_amb);
+    let sss_col = vec3<f32>(0.035, 0.27, 0.28) * (sss_crest * (0.28 + 0.72 * sss_view) * max(water_amb, 0.45));
+    var ocean_body = decode_22(base_rgb) * mix(trough_tint, crest_tint, ws.height) * wave_shade + sss_col;
+    if shallow_t > 0.001 {
+        let shelf_turq = vec3<f32>(0.055, 0.30, 0.32) * max(water_amb, 0.48);
+        let obs_caus = water_caustics(in.world_position.xz, globals.time) * shallow_t * 0.14 * max(water_amb, 0.45);
+        ocean_body = mix(ocean_body, shelf_turq, shallow_t * 0.45) + vec3<f32>(0.72, 0.96, 1.00) * obs_caus;
+    }
+    let legacy_body = mix(vec3<f32>(0.015, 0.045, 0.055), env_lin * 0.22 + vec3<f32>(0.01, 0.035, 0.045), 0.55);
+    let non_opaque_body = select(legacy_body, refr_body + sss_col * 0.5, has_refraction);
+    let body_tint = select(non_opaque_body, ocean_body, is_opaque_water);
+
+    let env_mix = select(
+        clamp(fresnel * 0.96 + 0.06, 0.05, 0.88),
+        clamp(fresnel * 0.85 + 0.04, 0.04, 0.78),
+        is_opaque_water,
+    ) * (1.0 - foam * 0.82);
+
+    // Sunlit foam shading: white crests catch the sun & sky fill, thin edges tint tropical aqua.
+    let foam_sun = min(best_col * (0.48 + 0.52 * max(dot(w_normal, best_dir), 0.0)), vec3<f32>(1.45)) * 0.72;
+    let foam_fill = env_lin * 0.32 + vec3<f32>(0.24, 0.30, 0.33) * max(water_amb, 0.45);
+    let foam_albedo = mix(vec3<f32>(0.62, 0.89, 0.93), vec3<f32>(1.00, 0.99, 0.96), smoothstep(0.18, 0.65, foam));
+    let foam_lit = clamp(foam_albedo * (foam_sun + foam_fill), vec3<f32>(0.0), vec3<f32>(1.75));
+
+    let surf_lin = mix(body_tint, env_lin, env_mix) + spec * (1.0 - foam * 0.78);
+    var out_lin = mix(surf_lin, foam_lit, foam);
     if !linear_output {
         out_lin = encode_22(clamp(out_lin, vec3<f32>(0.0), vec3<f32>(1.0)));
     }
+    if is_opaque_water {
+        return WaterShade(out_lin, 1.0, foam, foam_lit);
+    }
+    if has_refraction {
+        let final_alpha = clamp(max(shore_alpha, foam * 0.88), 0.0, 1.0);
+        return WaterShade(out_lin, final_alpha, foam, foam_lit);
+    }
     let base_alpha = clamp(max(params.tint.a * 0.75, mix(0.28, 0.90, deep)), 0.0, 0.96);
-    let env_a = clamp(env_sample.a, 0.35, 1.0);
     let final_alpha = clamp(max(base_alpha * env_a, fresnel * 0.92) + foam * 0.6, 0.0, 0.98) * shore_alpha;
-    return vec4<f32>(out_lin, final_alpha);
+    return WaterShade(out_lin, final_alpha, foam, foam_lit);
 }
 
 fn shade(in: VertexOutput) -> vec4<f32> {
@@ -2607,7 +3051,27 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         baked_linear_hdr = max(lin - vec3<f32>(1.0), vec3<f32>(0.0));
         baked = encode_22(min(lin, vec3<f32>(1.0)));
     } else {
-        let lm_rgb = select(lightmap, encode_22(decode_22(lightmap) * dir_mod), pbr_on && dir_mod != 1.0);
+        var lm_rgb = select(lightmap, encode_22(decode_22(lightmap) * dir_mod), pbr_on && dir_mod != 1.0);
+        if enhanced && !baked_room && (params.flags & ROOM) != 0u
+            && (params.flags & HAS_LIGHTMAP) != 0u
+            && (params.flags & OPAQUE_WATER) == 0u
+        {
+            // BioWare's 2003 static lightmaps lack multi-bounce sky fill inside deep outdoor
+            // cast shadows (such as Lehon's steep cliff overhangs). Lift only deep shadow
+            // texels softly from the area's sky/ambient, gated by bright outdoor fog so dark
+            // interiors and night areas keep their true blacks, and weighted by surface
+            // hemisphere so cliff facets and overhangs keep 3D depth. SSAO (`room_kept`)
+            // still multiplies after this lift so crevices remain grounded.
+            let sky_lum = dot(params.fog_color.rgb, LUMA);
+            let outdoor = select(0.0, smoothstep(0.24, 0.54, sky_lum), (params.flags & FOG) != 0u);
+            if outdoor > 0.001 {
+                let lm_luma = dot(lm_rgb, LUMA);
+                let shadow_t = 1.0 - smoothstep(0.04, 0.45, lm_luma);
+                let hemi = select(0.75, 0.55 + 0.45 * clamp(geom_normal.y * 0.5 + 0.5, 0.0, 1.0), raw_has_normal);
+                let sky_fill = mix(params.world_ambient.rgb, params.fog_color.rgb, 0.50) * (0.48 * outdoor * hemi);
+                lm_rgb = min(lm_rgb + sky_fill * shadow_t, vec3<f32>(1.0));
+            }
+        }
         baked = lm_rgb * mix(vec3<f32>(1.0), room_kept, LIGHTMAP_OCCLUDED)
             * select(dimmed, BAKED_GAIN, baked_room);
     }
@@ -2674,6 +3138,11 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         // material's ambient colour scales, and a diffuse sum, which its
         // diffuse colour scales, starting from the surface's own glow.
         let is_static = (params.flags & STATIC) != 0u;
+        let enhanced_room_foliage = enhanced
+            && (params.flags & ROOM) != 0u
+            && (params.flags & PUNCH_THROUGH) != 0u
+            && (params.flags & HAS_LIGHTMAP) == 0u
+            && (params.flags & DARK_UNLIT) == 0u;
         let even = (params.flags & EVEN_LIGHT) != 0u;
         // What scales the ambient sum: the material's ambient colour, or
         // nothing on a surface lit evenly.
@@ -2715,7 +3184,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             if probe_list.mode == 1u {
                 probe_only = vec4<f32>(encode_22(min(indirect_raw, vec3<f32>(1.0))), 1.0);
             }
-        } else if !is_static {
+        } else if !is_static || enhanced_room_foliage {
             // The area's ambient lights a moving mesh (a creature, a
             // placeable) that has no baked light of its own. Under Enhanced
             // lighting a model of an area takes the light probes' light of
@@ -2779,8 +3248,9 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             if room && light.kind.z == LIGHT_COMBAT {
                 continue;
             }
-            // A static mesh takes only the lights meant for everything.
-            if is_static && light.kind.y != LIGHT_DYNAMIC_TYPE_ALL {
+            // A static mesh takes only the lights meant for everything,
+            // except un-lightmapped outdoor room foliage under Enhanced lighting.
+            if is_static && !enhanced_room_foliage && light.kind.y != LIGHT_DYNAMIC_TYPE_ALL {
                 continue;
             }
             // A fight's light lights a character the way it lights the floor
@@ -3146,20 +3616,25 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         }
     }
     let water = (params.flags & WATER) != 0u;
-    let modern_water = water && enhanced && (lights.enhanced & MODERN_WATER_BIT) != 0u;
+    let opaque_water = (params.flags & OPAQUE_WATER) != 0u && enhanced && (lights.enhanced & MODERN_WATER_BIT) != 0u;
+    let modern_water = (water && enhanced && (lights.enhanced & MODERN_WATER_BIT) != 0u) || opaque_water;
     var water_alpha = 1.0;
-    if water {
-        var shine: vec4<f32>;
+    var water_foam = 0.0;
+    if water || opaque_water {
         if modern_water {
-            shine = water_modern(in, uv, linear_output);
+            let lit_base = select(base.rgb, lighting * base.rgb, opaque_water && (params.flags & HAS_LIGHTMAP) != 0u);
+            let w_res = water_modern(in, uv, dp1, dp2, duv1, duv2, linear_output, lit_base, opaque_water);
+            colour = w_res.rgb;
+            water_alpha = w_res.alpha;
+            water_foam = w_res.foam;
         } else {
-            shine = water_shine(in, uv);
+            let shine = water_shine(in, uv);
+            colour = shine.rgb;
+            water_alpha = shine.a;
         }
-        colour = shine.rgb;
-        water_alpha = shine.a;
     }
     var contact_vis = 1.0;
-    if enhanced && (lights.enhanced & CONTACT_SHADOWS_BIT) != 0u && !water
+    if enhanced && (lights.enhanced & CONTACT_SHADOWS_BIT) != 0u && !water && !opaque_water
         && probe_list.mode == 0u
         && (params.flags & SHADOWED) != 0u && (params.flags & ON_TOP) == 0u
         && raw_has_normal && !is_room_emissive
@@ -3190,7 +3665,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             contact_vis = mix(1.0, raw_cs, cs_weight * tex_glow_keep);
         }
     }
-    if enhanced && !water {
+    if enhanced && !water && !opaque_water {
         // The colour so far is the games' own, worked out on stored values
         // and stopped at 1. A fight's lights are added to it as linear
         // light, and the sum may pass 1. Their sum is read as a stored
@@ -3250,6 +3725,104 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     } else if linear_output && !modern_water {
         colour = decode_22(colour);
     }
+    var shore_foam = 0.0;
+    var shore_edge_fade = 1.0;
+    let shore_water = (params.flags & SHORE_WATER) != 0u && enhanced && (lights.enhanced & MODERN_WATER_BIT) != 0u;
+    if shore_water {
+        let shore_active = smoothstep(0.01, 0.14, base.a);
+        if shore_active > 0.001 {
+            let water_chroma = (base.b + base.g) * 0.5 - base.r;
+            let sea_tex_blend = smoothstep(0.02, 0.16, water_chroma);
+            let sea_col_enc = vec3<f32>(0.18, 0.41, 0.45) * clamp(dot(lighting, LUMA) * 1.15, 0.65, 1.05);
+            let lit_shore = mix(sea_col_enc, lighting * base.rgb, sea_tex_blend);
+            let shore_w = water_modern(in, uv, dp1, dp2, duv1, duv2, true, lit_shore, true);
+            let sdf = sample_water_sdf(in.world_position.xz);
+
+            if !sdf.valid || abs(in.world_position.y - sdf.water_y) > 2.2 {
+                let fallback_mask = sea_tex_blend * smoothstep(0.15, 0.65, base.a);
+                let out_f = select(encode_22(clamp(shore_w.rgb, vec3<f32>(0.0), vec3<f32>(1.0))), shore_w.rgb, linear_output);
+                colour = mix(colour, out_f, fallback_mask);
+            } else {
+                // Feather smoothly into LUN_sea01 right at sea elevation so LUN_sand02's
+                // submerged mesh boundary never shows a hard polygonal seam line.
+                shore_edge_fade = smoothstep(0.01, 0.16, in.world_position.y - sdf.water_y);
+                let warp_m = shore_coast_warp_m(in.world_position.xz, globals.time);
+                let phase_0 = fract(warp_m * 0.135 + globals.time * 0.111);
+                let swash_up = smoothstep(0.04, 0.36, phase_0);
+                let swash_back = 1.0 - smoothstep(0.38, 0.94, phase_0);
+                let swash_prog = pow(max(swash_up * swash_back, 0.0), 0.80);
+                let high_water_m = -2.0;
+                let swash_reach_m = mix(0.65, high_water_m, swash_prog);
+
+                // Glossy wet sand rim left behind the receding swash wave.
+                let wet_zone = smoothstep(high_water_m - 0.35, high_water_m + 0.25, sdf.shore_dist);
+                let dry_progress = smoothstep(0.38, 0.96, phase_0);
+                let submerged_wet = smoothstep(swash_reach_m - 0.25, swash_reach_m + 0.10, sdf.shore_dist);
+                let wetness = max(wet_zone * mix(1.0, 0.30, dry_progress), submerged_wet) * shore_active;
+
+                let sand_lin = select(decode_22(colour), colour, linear_output);
+                let shore_amb = clamp(
+                    dot(decode_22(params.world_ambient.rgb), LUMA) * 1.8 + select(0.24, 0.65, probe_list.sun_way.w > 0.5),
+                    0.26,
+                    1.15,
+                );
+                var wet_sand_lin = sand_lin * mix(1.0, 0.54, wetness);
+                let sand_n = normalize(mix(geom_normal, vec3<f32>(0.0, 1.0, 0.0), 0.55));
+                let ndotv_s = max(dot(sand_n, view_dir), 0.0);
+                let wet_fresnel = (0.02 + 0.98 * pow(1.0 - ndotv_s, 5.0)) * wetness * 0.65;
+                let sand_mirr = reflect(-view_dir, sand_n);
+                let sky_t_s = pow(clamp(max(sand_mirr.y, 0.0), 0.0, 1.0), 0.55);
+                let wet_sky = mix(vec3<f32>(0.36, 0.52, 0.70), vec3<f32>(0.06, 0.18, 0.42), sky_t_s) * shore_amb;
+                wet_sand_lin = mix(wet_sand_lin, wet_sky, clamp(wet_fresnel, 0.0, 0.55));
+
+                var sand_sun_dir = normalize(vec3<f32>(-0.32, 0.52, 0.79));
+                var sand_sun_col = vec3<f32>(1.15, 1.12, 1.02) * shore_amb;
+                if probe_list.sun_way.w > 0.5 {
+                    sand_sun_dir = probe_list.sun_way.xyz;
+                    sand_sun_col = probe_list.sun_colour.rgb;
+                } else {
+                    var sand_best = 0.0;
+                    let lc_s = light_count();
+                    for (var li = 0u; li < lc_s; li++) {
+                        let lgt = light_at(li);
+                        if lgt.kind.z != LIGHT_COMBAT && lgt.position_radius.w > 12.0 {
+                            let to_l = lgt.position_radius.xyz - in.world_position.xyz;
+                            let ld = length(to_l);
+                            let lc_col = decode_22(max(lgt.color_multiplier.rgb, vec3<f32>(0.0))) * max(lgt.color_multiplier.w, 0.0);
+                            let sc = dot(lc_col, LUMA) * (0.25 + max(to_l.y / max(ld, 1.0), 0.0));
+                            if sc > sand_best && ld > 1.0 && to_l.y > 0.0 {
+                                sand_best = sc;
+                                sand_sun_dir = to_l / ld;
+                                sand_sun_col = lc_col;
+                            }
+                        }
+                    }
+                }
+                let wet_glint = ggx_spec(sand_n, view_dir, sand_sun_dir, mix(0.32, 0.11, wetness), vec3<f32>(0.04));
+                wet_sand_lin = wet_sand_lin + sand_sun_col * (wet_glint * wetness * 0.85);
+
+                // Smooth swash water sheet with crystal-clear Beer-Lambert transition into LUN_sea01.
+                let swash_depth = max(sdf.shore_dist - swash_reach_m, 0.0);
+                let water_cover = smoothstep(swash_reach_m - 0.18, swash_reach_m + 0.24, sdf.shore_dist) * shore_active;
+                let beach_trans = exp(-swash_depth * vec3<f32>(1.15, 0.42, 0.20));
+                let caus_s = water_caustics(in.world_position.xz, globals.time);
+                let caus_vis = smoothstep(0.02, 0.18, swash_depth) * exp(-swash_depth * 0.95);
+                let lit_wet_sand = wet_sand_lin + vec3<f32>(0.72, 0.96, 1.00) * (caus_s * caus_vis * 0.18 * shore_amb);
+                let shallow_water_col = mix(lit_wet_sand * beach_trans + shore_w.rgb * (vec3<f32>(1.0) - beach_trans), shore_w.rgb, smoothstep(0.45, 0.95, swash_depth));
+
+                // Delicate lacy cellular foam lip right on the sliding swash edge, using shore_w's sunlit white.
+                let cam_dist_s = length(view.world_position - in.world_position.xyz);
+                let cf_swash = sample_cellular_foam(in.world_position.xz, sdf.shore_dir, 0.80, globals.time, cam_dist_s);
+                let lip_band = smoothstep(0.34, 0.02, swash_depth) * smoothstep(-0.14, 0.02, sdf.shore_dist - swash_reach_m);
+                let swash_lip_foam = lip_band * smoothstep(0.18, 0.62, cf_swash.x * 0.68 + cf_swash.z * 0.45) * (0.55 + 0.45 * swash_up) * shore_active;
+
+                shore_foam = max(shore_w.foam * water_cover, swash_lip_foam);
+                var shore_out_lin = mix(wet_sand_lin, shallow_water_col, water_cover);
+                shore_out_lin = mix(shore_out_lin, shore_w.foam_col, swash_lip_foam);
+                colour = select(encode_22(clamp(shore_out_lin, vec3<f32>(0.0), vec3<f32>(1.0))), shore_out_lin, linear_output);
+            }
+        }
+    }
     // `KJK_PROBES=only`: the probe light alone, no lamps and no texture.
     if probe_only.w > 0.0 {
         return probe_only;
@@ -3290,7 +3863,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         water_alpha,
         modern_water,
     );
-    var alpha = select(coverage, 1.0, (params.flags & OPAQUE_ALPHA) != 0u);
+    var alpha = select(coverage, 1.0, (params.flags & OPAQUE_ALPHA) != 0u) * shore_edge_fade;
 #ifdef VERTEX_COLORS
     // Effect primitives carry a colour and fading alpha per vertex (the
     // saber trail); on additive surfaces the alpha scales what is added,
@@ -3347,22 +3920,25 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         let glow_scale = select(params.glow.x, pow(max(params.glow.x, 0.0), 2.2), linear_output);
         colour = colour * glow_scale;
     }
-    if linear_output && pbr_on && (lights.enhanced & SSR_BIT) != 0u && !water
+    if linear_output && (lights.enhanced & SSR_BIT) != 0u && !water
         && (params.flags & OPAQUE_SURFACE) != 0u && (params.flags & ON_TOP) == 0u
-        && !is_room_emissive
     {
-        var ssr_refl = 0.0;
-        if (params.flags & (ENVMAP | HAS_PBR_RM)) != 0u || pbr.shiny > 0.05 || pbr.metalness > 0.15 {
-            ssr_refl = clamp(max(pbr.shiny, pbr.metalness * 0.85), 0.12, 1.0);
-        } else if pbr.roughness < 0.38 {
-            ssr_refl = clamp((0.38 - pbr.roughness) * 1.35, 0.0, 0.36);
-        }
-        if pbr.roughness < 0.52 && ssr_refl > 0.04 {
-            let r_bin = u32(clamp(round((pbr.roughness / 0.52) * 15.0), 0.0, 15.0));
-            let s_bin = u32(clamp(round(ssr_refl * 15.0), 1.0, 15.0));
-            alpha = 2.0 + f32(r_bin * 16u + s_bin);
-        } else {
-            alpha = 1.0;
+        if opaque_water {
+            alpha = select(17.0, 1.0, water_foam > 0.48 || shore_foam > 0.48);
+        } else if pbr_on && !is_room_emissive {
+            var ssr_refl = 0.0;
+            if (params.flags & (ENVMAP | HAS_PBR_RM)) != 0u || pbr.shiny > 0.05 || pbr.metalness > 0.15 {
+                ssr_refl = clamp(max(pbr.shiny, pbr.metalness * 0.85), 0.12, 1.0);
+            } else if pbr.roughness < 0.38 {
+                ssr_refl = clamp((0.38 - pbr.roughness) * 1.35, 0.0, 0.36);
+            }
+            if pbr.roughness < 0.52 && ssr_refl > 0.04 {
+                let r_bin = u32(clamp(round((pbr.roughness / 0.52) * 15.0), 0.0, 15.0));
+                let s_bin = u32(clamp(round(ssr_refl * 15.0), 1.0, 15.0));
+                alpha = 2.0 + f32(r_bin * 16u + s_bin);
+            } else {
+                alpha = 1.0;
+            }
         }
     }
     return vec4<f32>(colour, alpha);

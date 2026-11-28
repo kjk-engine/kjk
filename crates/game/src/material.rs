@@ -166,6 +166,12 @@ const HAS_DIR_LIGHTMAP: u32 = 1 << 28;
 /// Surface uses a non-blended opaque pipeline (`Opaque`, `Cutout`, `OpaqueEnvMasked`)
 /// and may pack Screen-Space Reflection parameters into `ViewTarget.a`.
 const OPAQUE_SURFACE: u32 = 1 << 29;
+/// Opaque ocean/water surface (`wateralpha 1` with bump + envmap), shaded
+/// by Phase 5 physical ocean water (`water_modern`) while preserving Classic parity.
+const OPAQUE_WATER: u32 = 1 << 30;
+/// Shoreline transition mesh with painted shallow water over wet sand
+/// (`LUN_sand02`), seamlessly transitioned into `water_modern` in Enhanced mode.
+const SHORE_WATER: u32 = 1 << 31;
 
 /// Bits of `LightList::enhanced`:
 /// - `ENHANCED_BIT`: Enhanced mode active (HDR lights/glows, AO, bloom, tonemap).
@@ -685,6 +691,34 @@ impl Plugin for OdysseyMaterialPlugin {
                 &STAND_IN_PARTICLES,
                 ShaderBuffer::from([GpuParticle::default()]),
             );
+        let _ = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .insert(
+                &crate::water_spectrum::WATER_SPECTRUM,
+                crate::water_spectrum::build_ocean_spectrum_image(),
+            );
+        let _ = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .insert(
+                &crate::water_sdf::WATER_FOAM,
+                crate::water_sdf::build_cellular_foam_image(),
+            );
+        let _ = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .insert(
+                &crate::water_sdf::WATER_SDF,
+                crate::water_sdf::build_fallback_sdf_image(),
+            );
+        let _ = app
+            .world_mut()
+            .resource_mut::<Assets<ShaderBuffer>>()
+            .insert(
+                &crate::water_sdf::WATER_SDF_PARAMS,
+                ShaderBuffer::from(crate::water_sdf::WaterSdfParams::default()),
+            );
         crate::dangly::init_sway(app);
         app.init_resource::<AreaLights>()
             .init_resource::<Animated>()
@@ -910,10 +944,65 @@ pub fn decal_glow(self_illum: [f32; 3], diffuse: Option<&TextureFacts>) -> [f32;
 }
 
 /// A diffuse texture drawn as water (`OdysseyMaterial::water`): its TXI's
-/// `wateralpha` and the bump map it names, when it also names an env map.
+/// `wateralpha` below 1 and the bump map it names, when it also names an env map.
 pub fn water(diffuse: Option<&TextureFacts>) -> Option<(f32, &str)> {
     let facts = diffuse.filter(|facts| facts.envmap.is_some())?;
-    facts.water_alpha.zip(facts.bumpmap.as_deref())
+    let alpha = facts.water_alpha.filter(|alpha| *alpha < 1.0)?;
+    Some((alpha, facts.bumpmap.as_deref()?))
+}
+
+/// Painted ocean/sea texture names that ship without `wateralpha` TXIs
+/// (such as Lehon's `lun_sea01..02` and Manaan's `lma_sea01..06`, `lma_ocean2`),
+/// excluding unrelated props/creatures (`lma_seat01`, `c_seabeast01`, `lun_waves`).
+fn is_painted_sea_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let Some((_, rest)) = lower.split_once('_') else {
+        return false;
+    };
+    rest.strip_prefix("sea")
+        .is_some_and(|tail| tail.as_bytes().first().is_some_and(u8::is_ascii_digit))
+        || rest
+            .strip_prefix("ocean")
+            .is_some_and(|tail| tail.is_empty() || tail.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Opaque ocean/water surfaces (`wateralpha >= 1.0` with bump + envmap, e.g.
+/// Lehon `lun_water01..03`, Manaan `lma_ocean`, or painted ocean meshes like
+/// `lun_sea01` / `lma_ocean2` that sit above or replace them).
+pub fn is_opaque_water(texture: Option<&str>, diffuse: Option<&TextureFacts>) -> bool {
+    if diffuse.is_some_and(|facts| {
+        facts.water_alpha.is_some_and(|alpha| alpha >= 1.0)
+            && facts.envmap.is_some()
+            && facts.bumpmap.is_some()
+    }) {
+        return true;
+    }
+    texture.is_some_and(is_painted_sea_name)
+        && diffuse.is_none_or(|facts| {
+            facts.blending == Blending::Default && !facts.decal && facts.water_alpha.is_none()
+        })
+}
+
+/// Shoreline transition textures with static shallow water painted on top of
+/// wet sand (such as Lehon's `lun_sand02`), shaded by `water_modern` on the
+/// turquoise water portion in Enhanced mode so ocean swells reach the beach.
+pub fn is_shore_water(texture: Option<&str>, diffuse: Option<&TextureFacts>) -> bool {
+    texture.is_some_and(|name| name.eq_ignore_ascii_case("lun_sand02"))
+        && diffuse.is_some_and(|facts| {
+            facts.alpha
+                && facts.blending == Blending::Default
+                && !facts.decal
+                && facts.water_alpha.is_none()
+        })
+}
+
+/// Legacy flat shoreline wave-sprite emitter textures (`lun_waves`,
+/// `lma_waves*`, `lda_waves*`), suppressed in Enhanced Modern Water mode.
+pub fn is_legacy_wave_emitter(texture: &str) -> bool {
+    texture
+        .to_ascii_lowercase()
+        .split_once('_')
+        .is_some_and(|(_, rest)| rest.starts_with("waves"))
 }
 
 /// Whether a mesh is drawn, given whether it is part of a room, whether it
@@ -1181,6 +1270,16 @@ pub struct OdysseyBound {
     pbr_rm: Option<Handle<Image>>,
     #[texture(23, visibility(fragment))]
     dir_lightmap: Option<Handle<Image>>,
+    #[texture(24, visibility(fragment))]
+    #[sampler(25, visibility(fragment))]
+    water_spectrum: Handle<Image>,
+    #[texture(26, visibility(fragment))]
+    water_foam: Handle<Image>,
+    #[texture(27, visibility(fragment))]
+    #[sampler(28, visibility(fragment))]
+    water_sdf: Handle<Image>,
+    #[storage(29, read_only, visibility(fragment))]
+    water_sdf_params: Handle<ShaderBuffer>,
 }
 
 /// The binding of the scene's acceleration structure (`odyssey.wgsl`'s
@@ -1211,6 +1310,10 @@ impl OdysseyMaterial {
             bump_normal: self.bump_normal.clone(),
             pbr_rm: self.pbr_rm.clone(),
             dir_lightmap: self.dir_lightmap.clone(),
+            water_spectrum: crate::water_spectrum::WATER_SPECTRUM,
+            water_foam: crate::water_sdf::WATER_FOAM,
+            water_sdf: crate::water_sdf::WATER_SDF,
+            water_sdf_params: crate::water_sdf::WATER_SDF_PARAMS,
         }
     }
 }
@@ -1700,6 +1803,7 @@ impl OdysseyMaterial {
         self.surface == Surface::OpaqueAlpha
             && !self.motion_only
             && self.particles.id() == NO_PARTICLES.id()
+            && ((self.params.flags & SHORE_WATER) == 0 || !modern_water_enabled())
     }
 
     /// What of it a motion proxy's material copies (`motion_only`): when
@@ -1772,6 +1876,24 @@ impl OdysseyMaterial {
             Some((bump, alpha)) => self.water(bump, alpha),
             None => self,
         }
+    }
+
+    /// Marks an opaque ocean/water mesh (`wateralpha 1` with bump + envmap)
+    /// so Phase 5 renders physical ocean waves, glitter, and rippling SSR.
+    pub fn opaque_water(mut self, yes: bool) -> OdysseyMaterial {
+        if yes {
+            self.params.flags |= OPAQUE_WATER;
+        }
+        self
+    }
+
+    /// Marks a shoreline water-to-sand transition mesh (`LUN_sand02`) so Phase 5
+    /// blends ocean waves cleanly up to the wet sand edge.
+    pub fn shore_water(mut self, yes: bool) -> OdysseyMaterial {
+        if yes {
+            self.params.flags |= SHORE_WATER;
+        }
+        self
     }
 
     /// Its sort rank (`rank`).
@@ -2538,5 +2660,61 @@ impl Material for OdysseyMaterial {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plain_facts() -> TextureFacts {
+        TextureFacts::default()
+    }
+
+    #[test]
+    fn is_opaque_water_matches_seas_and_rejects_props() {
+        let plain = plain_facts();
+        let mut txi_ocean = plain_facts();
+        txi_ocean.water_alpha = Some(1.0);
+        txi_ocean.envmap = Some("CM_unwbeach".to_owned());
+        txi_ocean.bumpmap = Some("LUN_Water01B".to_owned());
+        let mut txi_river = txi_ocean.clone();
+        txi_river.water_alpha = Some(0.75);
+
+        assert!(is_opaque_water(Some("LUN_water01"), Some(&txi_ocean)));
+        assert!(is_opaque_water(Some("LUN_sea01"), Some(&plain)));
+        assert!(is_opaque_water(Some("lun_sea02"), None));
+        assert!(is_opaque_water(Some("LMA_ocean2"), Some(&plain)));
+        assert!(is_opaque_water(Some("lma_sea04"), Some(&plain)));
+
+        assert!(!is_opaque_water(Some("LMA_seat01"), Some(&plain)));
+        assert!(!is_opaque_water(Some("C_seabeast01"), Some(&plain)));
+        assert!(!is_opaque_water(Some("LUN_waves"), Some(&plain)));
+        assert!(!is_opaque_water(Some("LDA_riverbed01"), Some(&plain)));
+        assert!(!is_opaque_water(Some("P_watersuit01"), Some(&plain)));
+        assert!(!is_opaque_water(Some("LDA_water03"), Some(&txi_river)));
+    }
+
+    #[test]
+    fn shore_water_and_legacy_wave_emitters_match_expected_textures() {
+        let mut alpha_tex = plain_facts();
+        alpha_tex.alpha = true;
+        let plain = plain_facts();
+
+        assert!(is_shore_water(Some("LUN_sand02"), Some(&alpha_tex)));
+        assert!(is_shore_water(Some("lun_sand02"), Some(&alpha_tex)));
+        assert!(!is_shore_water(Some("LUN_sand02"), Some(&plain)));
+        assert!(!is_shore_water(Some("LUN_sand01"), Some(&alpha_tex)));
+        assert!(!is_shore_water(Some("LUN_sand04"), Some(&alpha_tex)));
+        assert!(!is_shore_water(Some("LUN_sand05"), Some(&alpha_tex)));
+        assert!(!is_shore_water(Some("LUN_sea01"), Some(&alpha_tex)));
+
+        assert!(is_legacy_wave_emitter("LUN_Waves"));
+        assert!(is_legacy_wave_emitter("LMA_waves"));
+        assert!(is_legacy_wave_emitter("LMA_waves02"));
+        assert!(is_legacy_wave_emitter("LDA_waves01"));
+        assert!(!is_legacy_wave_emitter("LUN_droplets"));
+        assert!(!is_legacy_wave_emitter("fx_smoke"));
+        assert!(!is_legacy_wave_emitter("LUN_sea01"));
     }
 }

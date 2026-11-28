@@ -39,8 +39,8 @@ use crate::scene::{BladeLights, SceneContent, SceneLights};
 const SHADER: Handle<Shader> = uuid_handle!("8c3f1d90-4a2b-4e78-9d12-6f0e3a5b8c74");
 const MAX_LIGHTS: usize = 16;
 const MAX_DIST: f32 = 36.0;
-const LOCAL_DENSITY: f32 = 0.042;
-const SUN_DENSITY: f32 = 0.055;
+const LOCAL_DENSITY: f32 = 0.014;
+const SUN_DENSITY: f32 = 0.009;
 const UNIFORM_BYTES: usize = 880;
 
 /// System set grouping `volumetrics::pass` between `MainPass` and `EarlyPostProcess`.
@@ -196,11 +196,21 @@ fn gather_volumetric_lights(
     let cam_pos = active_cam.map_or(Vec3::ZERO, |(xf, _)| xf.translation());
 
     let (sun_dir, sun_color, sun2_dir, sun2_color) = if let Some(loaded) = scene.as_ref() {
+        let has_both = loaded.0.probes.sun.is_some() && loaded.0.probes.sun2.is_some();
+        let sun_scale = if has_both { 0.62 } else { 1.0 };
+        let compress_sun = |rgb: Vec3| -> Vec4 {
+            let luma = rgb.x * 0.299 + rgb.y * 0.587 + rgb.z * 0.114;
+            if luma <= 1e-4 {
+                Vec4::ZERO
+            } else {
+                (rgb * (sun_scale / (1.0 + luma * 0.85))).extend(0.0)
+            }
+        };
         let s1 = loaded.0.probes.sun.map_or((Vec4::ZERO, Vec4::ZERO), |sun| {
-            (sun.way.normalize_or_zero().extend(1.0), sun.colour.extend(0.0))
+            (sun.way.normalize_or_zero().extend(1.0), compress_sun(sun.colour))
         });
         let s2 = loaded.0.probes.sun2.map_or((Vec4::ZERO, Vec4::ZERO), |(way, col)| {
-            (way.normalize_or_zero().extend(1.0), col.extend(0.0))
+            (way.normalize_or_zero().extend(1.0), compress_sun(col))
         });
         (s1.0, s1.1, s2.0, s2.1)
     } else {
@@ -257,15 +267,16 @@ fn gather_volumetric_lights(
         for &idx in active {
             if let Some(light) = sl.all.get(idx)
                 && light.kind.x == 0
+                && light.position_radius.w <= 18.0
             {
                 let pos = light.position_radius.truncate();
-                let radius = light.position_radius.w.min(14.0);
+                let radius = light.position_radius.w.min(8.0);
                 let mult = light.color_multiplier.w.clamp(0.0, 2.5);
                 let lin_col = Vec3::new(
                     light.color_multiplier.x.max(0.0).powf(2.2),
                     light.color_multiplier.y.max(0.0).powf(2.2),
                     light.color_multiplier.z.max(0.0).powf(2.2),
-                ) * (mult * 0.55);
+                ) * (mult * 0.25);
                 push_candidate(&mut candidates, pos, radius, lin_col, Vec4::ZERO);
             }
         }
@@ -469,6 +480,7 @@ fn pass(
 
 /// Evaluates the Henyey-Greenstein scattering phase function for cosine angle `cos_theta`
 /// and asymmetry factor `g` in `(-1, 1)`.
+#[cfg_attr(not(feature = "probes"), allow(dead_code))]
 pub(crate) fn hg_phase(cos_theta: f32, g: f32) -> f32 {
     let g2 = g * g;
     let denom = (1.0 + g2 - 2.0 * g * cos_theta).max(1e-4);

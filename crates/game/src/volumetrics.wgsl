@@ -77,11 +77,11 @@ fn screen_sun_vis(p: vec3<f32>, sun_dir: vec3<f32>, probe_dist: f32, vp_origin: 
     let probe = p + sun_dir * probe_dist;
     let clip_pos = view.clip_from_world * vec4<f32>(probe, 1.0);
     if clip_pos.w <= 1e-4 {
-        return 0.65;
+        return 0.22;
     }
     let ndc_xy = clip_pos.xy / clip_pos.w;
     if abs(ndc_xy.x) > 1.05 || abs(ndc_xy.y) > 1.05 {
-        return 0.65;
+        return 0.22;
     }
     let uv = clamp(vec2<f32>(ndc_xy.x * 0.5 + 0.5, 0.5 - ndc_xy.y * 0.5), vec2<f32>(0.0), vec2<f32>(1.0));
     let tap = clamp(vec2<i32>(vp_origin + uv * vp_size), vec2<i32>(vol.bounds.xy), vec2<i32>(vol.bounds.zw) - vec2<i32>(1));
@@ -110,63 +110,77 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let vp_size = max(vec2<f32>(vol.bounds.zw - vol.bounds.xy), vec2<f32>(1.0));
     let frame_uv = (in.position.xy - vp_origin) / vp_size;
 
-    let far_world = world_from_screen(frame_uv, select(d, 0.02, d <= 1e-6));
+    let is_sky = d <= 1e-6;
+    let far_world = world_from_screen(frame_uv, select(d, 0.02, is_sky));
     let to_pixel = far_world - view.world_position;
     let ray_dir = normalize(to_pixel);
-    let scene_dist = select(vol.settings.w, min(view_distance(d), vol.settings.w), d > 1e-6);
-
-    let steps: u32 = 16u;
-    let step_len = scene_dist / f32(steps);
-    let jitter = ign_noise(in.position.xy, f32(vol.counts.x & 63u));
-    let light_count = min(vol.counts.y, VOL_LIGHTS);
+    let scene_dist = select(min(view_distance(d), vol.settings.w), vol.settings.w, is_sky);
 
     let has_sun1 = vol.sun_dir.w > 0.5;
     let has_sun2 = vol.sun2_dir.w > 0.5;
-    let sun1_phase = select(0.0, hg_phase(dot(ray_dir, vol.sun_dir.xyz), 0.68), has_sun1);
-    let sun2_phase = select(0.0, hg_phase(dot(ray_dir, vol.sun2_dir.xyz), 0.68), has_sun2);
+    let sun1_cos = dot(ray_dir, vol.sun_dir.xyz);
+    let sun2_cos = dot(ray_dir, vol.sun2_dir.xyz);
+    let sun1_align = smoothstep(0.05, 0.72, sun1_cos);
+    let sun2_align = smoothstep(0.05, 0.72, sun2_cos);
+    let sun1_phase = select(0.0, min(hg_phase(sun1_cos, 0.76), 1.35) * sun1_align, has_sun1);
+    let sun2_phase = select(0.0, min(hg_phase(sun2_cos, 0.76), 1.35) * sun2_align, has_sun2);
 
     var scatter = vec3<f32>(0.0);
-    for (var s = 0u; s < steps; s++) {
-        let march_t = (f32(s) + 0.2 + 0.8 * jitter) * step_len;
-        let p = view.world_position + ray_dir * march_t;
-        let dist_fade = 1.0 - smoothstep(vol.settings.w * 0.6, vol.settings.w, march_t);
-
+    if is_sky {
         if has_sun1 {
-            let probe_step = clamp(1.2 + march_t * 0.14, 1.2, 6.0);
-            let vis = screen_sun_vis(p, vol.sun_dir.xyz, probe_step, vp_origin, vp_size);
-            scatter = scatter + vol.sun_color.rgb * (vis * sun1_phase * step_len * vol.settings.z * dist_fade);
+            scatter = scatter + vol.sun_color.rgb * (pow(max(sun1_cos, 0.0), 10.0) * 0.08);
         }
         if has_sun2 {
-            let probe_step = clamp(1.2 + march_t * 0.14, 1.2, 6.0);
-            let vis2 = screen_sun_vis(p, vol.sun2_dir.xyz, probe_step, vp_origin, vp_size);
-            scatter = scatter + vol.sun2_color.rgb * (vis2 * sun2_phase * step_len * vol.settings.z * dist_fade);
+            scatter = scatter + vol.sun2_color.rgb * (pow(max(sun2_cos, 0.0), 10.0) * 0.08);
         }
+    } else {
+        let steps: u32 = 16u;
+        let step_len = scene_dist / f32(steps);
+        let jitter = ign_noise(in.position.xy, f32(vol.counts.x & 63u));
+        let light_count = min(vol.counts.y, VOL_LIGHTS);
 
-        for (var l = 0u; l < min(light_count, VOL_LIGHTS); l++) {
-            let light = vol.lights[min(l, VOL_LIGHTS - 1u)];
-            let to_light = light.pos_radius.xyz - p;
-            let radius = max(light.pos_radius.w, 0.1);
-            let dist_sq = dot(to_light, to_light);
-            if dist_sq >= radius * radius {
-                continue;
+        for (var s = 0u; s < steps; s++) {
+            let march_t = (f32(s) + 0.2 + 0.8 * jitter) * step_len;
+            let p = view.world_position + ray_dir * march_t;
+            let dist_fade = 1.0 - smoothstep(vol.settings.w * 0.6, vol.settings.w, march_t);
+
+            if has_sun1 {
+                let probe_step = clamp(1.2 + march_t * 0.14, 1.2, 6.0);
+                let vis = screen_sun_vis(p, vol.sun_dir.xyz, probe_step, vp_origin, vp_size);
+                scatter = scatter + vol.sun_color.rgb * (vis * sun1_phase * step_len * vol.settings.z * dist_fade);
             }
-            let dist_l = sqrt(dist_sq);
-            let l_dir = to_light / max(dist_l, 1e-4);
-            let x = dist_l / max(radius * 0.42, 0.15);
-            let edge = dist_l / radius;
-            let win = saturate(1.0 - edge * edge * edge * edge);
-            let atten = (win * win) / (1.0 + x * x);
-            var cone = 1.0;
-            if light.aim_cone.w > 0.0 {
-                let out_cos = dot(light.aim_cone.xyz, -l_dir);
-                cone = smoothstep(light.aim_cone.w - 0.35, light.aim_cone.w + 0.12, out_cos);
+            if has_sun2 {
+                let probe_step = clamp(1.2 + march_t * 0.14, 1.2, 6.0);
+                let vis2 = screen_sun_vis(p, vol.sun2_dir.xyz, probe_step, vp_origin, vp_size);
+                scatter = scatter + vol.sun2_color.rgb * (vis2 * sun2_phase * step_len * vol.settings.z * dist_fade);
             }
-            let phase = hg_phase(dot(ray_dir, l_dir), 0.42);
-            scatter = scatter + light.color_strength.rgb * (atten * cone * phase * step_len * vol.settings.y * dist_fade);
+
+            for (var l = 0u; l < min(light_count, VOL_LIGHTS); l++) {
+                let light = vol.lights[min(l, VOL_LIGHTS - 1u)];
+                let to_light = light.pos_radius.xyz - p;
+                let radius = max(light.pos_radius.w, 0.1);
+                let dist_sq = dot(to_light, to_light);
+                if dist_sq >= radius * radius {
+                    continue;
+                }
+                let dist_l = sqrt(dist_sq);
+                let l_dir = to_light / max(dist_l, 1e-4);
+                let x = dist_l / max(radius * 0.42, 0.15);
+                let edge = dist_l / radius;
+                let win = saturate(1.0 - edge * edge * edge * edge);
+                let atten = (win * win) / (1.0 + x * x);
+                var cone = 1.0;
+                if light.aim_cone.w > 0.0 {
+                    let out_cos = dot(light.aim_cone.xyz, -l_dir);
+                    cone = smoothstep(light.aim_cone.w - 0.35, light.aim_cone.w + 0.12, out_cos);
+                }
+                let phase = hg_phase(dot(ray_dir, l_dir), 0.42);
+                scatter = scatter + light.color_strength.rgb * (atten * cone * phase * step_len * vol.settings.y * dist_fade);
+            }
         }
     }
 
-    scatter = min(scatter * vol.settings.x, vec3<f32>(0.42));
+    scatter = min(scatter * vol.settings.x, vec3<f32>(0.15));
     if vol.counts.z != 0u {
         return vec4<f32>(scatter, 1.0);
     }

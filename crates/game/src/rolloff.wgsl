@@ -49,8 +49,7 @@ fn agx(value: vec3<f32>, punchy: bool) -> vec3<f32> {
         v = mix(vec3<f32>(luma), v, 1.4);
     }
     v = AGX_OUTSET * v;
-    v = clamp(v, vec3<f32>(0.0), vec3<f32>(1.0));
-    return encode(decode_22(v));
+    return clamp(v, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 fn aces(x: vec3<f32>) -> vec3<f32> {

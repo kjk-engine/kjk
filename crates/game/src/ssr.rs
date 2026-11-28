@@ -32,7 +32,9 @@ use bevy::render::render_resource::{
     RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
     ShaderType, TextureFormat, TextureSampleType,
 };
+use bevy::render::render_asset::RenderAssets;
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
+use bevy::render::texture::GpuImage;
 use bevy::render::view::{ExtractedView, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 
@@ -54,6 +56,7 @@ struct SsrEnabled;
 struct SsrParams {
     bounds: UVec4,
     frame_debug: UVec4,
+    wave_time: Vec4,
 }
 
 fn debug_mode() -> u32 {
@@ -146,6 +149,8 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
                 sampler(SamplerBindingType::Filtering),
                 uniform_buffer::<ViewUniform>(true),
                 uniform_buffer::<SsrParams>(false),
+                texture_2d(TextureSampleType::Float { filterable: true }),
+                sampler(SamplerBindingType::Filtering),
             ),
         ),
     );
@@ -202,22 +207,33 @@ type SsrView = (
     &'static PipelineId,
 );
 
+#[allow(clippy::too_many_arguments)]
 fn pass(
     view: ViewQuery<SsrView, With<SsrEnabled>>,
     pipeline: Option<Res<Pipeline>>,
     view_uniforms: Res<ViewUniforms>,
     frame: Res<FrameCount>,
+    time: Res<Time>,
+    gpu_images: Res<RenderAssets<GpuImage>>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     mut ctx: RenderContext,
 ) {
     let (camera, target, view_offset, prepass, resolution, id) = view.into_inner();
-    let (Some(pipeline), Some(render), Some(view_binding), Some(depth), Some(normal)) = (
+    let (
+        Some(pipeline),
+        Some(render),
+        Some(view_binding),
+        Some(depth),
+        Some(normal),
+        Some(spectrum),
+    ) = (
         pipeline,
         cache.get_render_pipeline(id.0),
         view_uniforms.uniforms.binding(),
         &prepass.depth,
         &prepass.normal,
+        gpu_images.get(&crate::water_spectrum::WATER_SPECTRUM),
     ) else {
         return;
     };
@@ -234,12 +250,14 @@ fn pass(
     let params = SsrParams {
         bounds,
         frame_debug: UVec4::new(frame.0, debug_mode(), 0, 0),
+        wave_time: Vec4::new(time.elapsed_secs(), 0.0, 0.0, 0.0),
     };
-    let mut param_bytes = [0u8; 32];
+    let mut param_bytes = [0u8; 48];
     for (idx, word) in bounds
         .to_array()
         .into_iter()
         .chain(params.frame_debug.to_array())
+        .chain(params.wave_time.to_array().map(f32::to_bits))
         .enumerate()
     {
         param_bytes[idx * 4..(idx + 1) * 4].copy_from_slice(&word.to_le_bytes());
@@ -260,6 +278,8 @@ fn pass(
             &pipeline.sampler,
             view_binding,
             params_buf.as_entire_binding(),
+            &spectrum.texture_view,
+            &spectrum.sampler,
         )),
     );
     let diagnostics = ctx.diagnostic_recorder();
@@ -291,6 +311,7 @@ fn pass(
 /// Pack `(roughness, refl)` into an exact `f16` opaque alpha tag (`>= 3.0`),
 /// matching `odyssey.wgsl` and `ssr.wgsl`. Returns `1.0` when surface should not
 /// receive SSR.
+#[cfg_attr(not(feature = "probes"), allow(dead_code))]
 pub(crate) fn pack_alpha(roughness: f32, refl: f32) -> f32 {
     if roughness < 0.52 && refl > 0.04 {
         let r_bin = ((roughness / 0.52) * 15.0).round().clamp(0.0, 15.0) as u32;
@@ -302,6 +323,7 @@ pub(crate) fn pack_alpha(roughness: f32, refl: f32) -> f32 {
 }
 
 /// Unpack `(roughness, refl)` from `ViewTarget.a` as `ssr.wgsl` does.
+#[cfg_attr(not(feature = "probes"), allow(dead_code))]
 pub(crate) fn unpack_alpha(alpha: f32) -> Option<(f32, f32)> {
     if alpha < 2.5 {
         return None;

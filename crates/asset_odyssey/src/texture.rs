@@ -59,10 +59,10 @@ pub struct TextureFacts {
     /// Sampled clamped to its edges rather than repeated: a JA shader's
     /// `clampmap` or `clampAnimMap` (`GL_CLAMP`).
     pub clamp: bool,
-    /// `wateralpha` below 1: the texture is drawn as water. Both games'
-    /// executables then draw its env map alone, as its bump map turns it,
-    /// at full light and blended by this alpha (`material::Surface`'s
-    /// `water`). The diffuse texture itself is not drawn.
+    /// `wateralpha` in `(0, 1]`: below 1, both games' executables draw its env
+    /// map alone, as its bump map turns it, at full light and blended by this
+    /// alpha (`material::Surface`'s `water`); the diffuse texture is not drawn.
+    /// Equal to 1 (`== 1.0`), Phase 5 uses it to enhance opaque ocean water.
     pub water_alpha: Option<f32>,
 }
 
@@ -134,7 +134,9 @@ impl TextureFacts {
                 .and_then(|(x, y)| Some((x.checked_mul(y)?, txi.number("fps")?))),
             strip: None,
             clamp: false,
-            water_alpha: txi.number("wateralpha").filter(|alpha| *alpha < 1.0),
+            water_alpha: txi
+                .number("wateralpha")
+                .filter(|alpha| alpha.is_finite() && *alpha > 0.0 && *alpha <= 1.0),
         }
     }
 }
