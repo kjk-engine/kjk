@@ -515,7 +515,7 @@ fn skirt(ir: &ModelIr, found: &finder::Rig, skeleton: &Skeleton, body: &Body) ->
         return None;
     }
     let mut meshes = Vec::new();
-    let sheets: Vec<Sheet> = (ir.meshes.iter().enumerate())
+    let mut sheets: Vec<Sheet> = (ir.meshes.iter().enumerate())
         .filter_map(|(index, mesh)| {
             let skin = mesh.skin.as_ref()?;
             let count = mesh.positions.len();
@@ -551,6 +551,31 @@ fn skirt(ir: &ModelIr, found: &finder::Rig, skeleton: &Skeleton, body: &Body) ->
             })
         })
         .collect();
+    let bare = bare_shins(ir, &sheets);
+    if !bare.is_empty() {
+        info!(
+            "{}: {} shins drawn by the legs skirt alone, which stays on them",
+            ir.name,
+            bare.len()
+        );
+    }
+    for sheet in &mut sheets {
+        let Sheet {
+            hangs,
+            skin,
+            joints,
+            ..
+        } = sheet;
+        for (hang, skin) in hangs.iter_mut().zip(skin.iter()) {
+            let on_bare = |&(bone, weight): &(u16, f32)| {
+                weight >= 0.5
+                    && (joints.get(usize::from(bone))).is_some_and(|node| bare.contains(node))
+            };
+            if hang.is_some() && skin.iter().any(on_bare) {
+                *hang = Some(0.0);
+            }
+        }
+    }
     let hangs: Vec<Vec<Option<f32>>> = sheets.iter().map(|sheet| sheet.hangs.clone()).collect();
     let in_legs = hangs.iter().flatten().filter(|hang| hang.is_some()).count();
     let pattern = Pattern::new(
@@ -595,6 +620,31 @@ fn skirt(ir: &ModelIr, found: &finder::Rig, skeleton: &Skeleton, body: &Body) ->
         sheets,
         hangs,
     })
+}
+
+/// The shins of `ir` that no vertex of `sheets` outside a legs skirt
+/// carries by half or more. Nihilus's robe is the only thing drawn on his
+/// shins, while a KOTOR 1 Jedi robe has boot-and-shin pieces under its
+/// skirt from the knee down. A skirt vertex that a bare shin carries hangs
+/// by no share and stays on the shin, as in the original model. Hanging
+/// free, the robe stayed behind a shin that stepped forward in a fighting
+/// stance, and the boot stood alone on the floor with nothing above it.
+fn bare_shins(ir: &ModelIr, sheets: &[Sheet]) -> Vec<usize> {
+    let shins = ["lfoot_g", "rfoot_g"]
+        .iter()
+        .filter_map(|name| ir.nodes[ir.node_index(name)?].parent);
+    shins
+        .filter(|&shin| {
+            !sheets.iter().any(|sheet| {
+                (sheet.skin.iter().enumerate()).any(|(vertex, skin)| {
+                    sheet.hangs.get(vertex).copied().flatten().is_none()
+                        && skin.iter().any(|&(bone, weight)| {
+                            weight >= 0.5 && sheet.joints.get(usize::from(bone)) == Some(&shin)
+                        })
+                })
+            })
+        })
+        .collect()
 }
 
 /// For each vertex of mesh `mesh` of `ir` that is part of a skirt in a
