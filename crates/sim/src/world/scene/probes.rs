@@ -791,21 +791,18 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
                 "probe_sleep_twice",
                 program(&[sleep.clone(), sleep].concat()),
             ),
-            (
-                "probe_jump_mark",
-                {
-                    let [x, y, z] = floor_at(JUMP_MARK);
-                    program(&[
-                        Op::Const(Const::Float(0.0)),
-                        Op::Const(Const::Float(z)),
-                        Op::Const(Const::Float(y)),
-                        Op::Const(Const::Float(x)),
-                        call(18, 3),
-                        call(19, 2),
-                        call(40, 1),
-                    ])
-                },
-            ),
+            ("probe_jump_mark", {
+                let [x, y, z] = floor_at(JUMP_MARK);
+                program(&[
+                    Op::Const(Const::Float(0.0)),
+                    Op::Const(Const::Float(z)),
+                    Op::Const(Const::Float(y)),
+                    Op::Const(Const::Float(x)),
+                    call(18, 3),
+                    call(19, 2),
+                    call(40, 1),
+                ])
+            }),
         ],
     )
     .with_dialogues(dialogues, voices)
@@ -7696,7 +7693,12 @@ const JUMP_MARK: [f32; 2] = [-3.0, 2.0];
 /// Bastila duplicate on the bridge).
 fn jump_clears_forced_move() -> Found {
     let (mut ground, walker) = walking_ground(WALK_FROM, true)?;
-    walked(&mut ground, walker, move_to(WALK_TO, false, Some(1000)), 160);
+    walked(
+        &mut ground,
+        walker,
+        move_to(WALK_TO, false, Some(1000)),
+        160,
+    );
     ground.run_script("probe_jump_mark", WALKER)?;
     let queued_after_jump = ground.queued(walker);
     ground.idle(1500);
@@ -7704,6 +7706,8 @@ fn jump_clears_forced_move() -> Found {
     let queued_later = ground.queued(walker);
     check(
         queued_after_jump == 0 && queued_later == 0 && off <= 0.1,
-        format!("off={off:.3} m, queued_after_jump={queued_after_jump}, queued_later={queued_later}"),
+        format!(
+            "off={off:.3} m, queued_after_jump={queued_after_jump}, queued_later={queued_later}"
+        ),
     )
 }

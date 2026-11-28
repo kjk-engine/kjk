@@ -1792,10 +1792,7 @@ impl CollisionWorld for Stated<'_> {
             mask,
             Contents::NONE,
             fits,
-            || {
-                self.level
-                    .fits_with(at, swept, reach, mask, self.states)
-            },
+            || self.level.fits_with(at, swept, reach, mask, self.states),
         )
     }
 

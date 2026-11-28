@@ -209,7 +209,15 @@ impl CollisionWorld for Bodies<'_> {
         };
         self.world.fits(at, shape, mask)
             && !self
-                .bodies_after(Trace::clear(at), at, at, extents, mask, Contents::NONE, round)
+                .bodies_after(
+                    Trace::clear(at),
+                    at,
+                    at,
+                    extents,
+                    mask,
+                    Contents::NONE,
+                    round,
+                )
                 .all_solid
     }
 

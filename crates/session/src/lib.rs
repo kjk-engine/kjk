@@ -808,13 +808,7 @@ fn build_area(
     let loader = collision_odyssey::Loader { source };
     let mut options = request.collision.options();
     options.roof_walls &= area.minigame.is_none();
-    let built = collision_odyssey::build_area(
-        &loader,
-        area,
-        &surfaces,
-        clip.as_ref(),
-        &options,
-    );
+    let built = collision_odyssey::build_area(&loader, area, &surfaces, clip.as_ref(), &options);
     progress(PLAN_COLLISION);
     let walkable = built.nav_faces();
     let mut nav = collision::nav::NavMesh::build(&walkable, sim::walk::CLEARANCE * collision::UNIT);

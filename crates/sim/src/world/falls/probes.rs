@@ -47,7 +47,10 @@ const CASES: &[(&str, Case)] = &[
     ("free_play_poison_death", free_play_poison_death),
     ("poison_ends_with_the_fall", poison_ends_with_the_fall),
     ("resurrect_percent", resurrect_percent),
-    ("placed_at_zero_hp_spawns_dead", placed_at_zero_hp_spawns_dead),
+    (
+        "placed_at_zero_hp_spawns_dead",
+        placed_at_zero_hp_spawns_dead,
+    ),
 ];
 
 /// A downed fighter, and one being revived, read back as written.
@@ -1199,7 +1202,11 @@ void SetGlobalNumber(string sName, int nValue);
     let placed_body = |tag: &str, dx: f32, sheet: Sheet| ObjectData {
         sheet: Some(sheet),
         hit_points: Some((0, 1)),
-        ..ObjectData::bare(ObjectKind::Creature, tag, [entry[0] + dx, entry[1] - 2.0, entry[2]])
+        ..ObjectData::bare(
+            ObjectKind::Creature,
+            tag,
+            [entry[0] + dx, entry[1] - 2.0, entry[2]],
+        )
     };
     data.placements.extend(
         [
@@ -1241,8 +1248,7 @@ void SetGlobalNumber(string sName, int nValue);
     let library = crate::probe::library(CATALOG, [("probe_check_dead", asm.build())]);
 
     let level = ground.with_module(data).with_scripts(library);
-    let mut world =
-        SimWorld::new(WorldConfig::one_seat(), level).map_err(|e| e.to_string())?;
+    let mut world = SimWorld::new(WorldConfig::one_seat(), level).map_err(|e| e.to_string())?;
     let mut snap = world.snapshot();
     for tick in 1..=5 {
         let mut input = TickInput::default();

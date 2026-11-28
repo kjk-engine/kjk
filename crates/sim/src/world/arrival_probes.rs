@@ -179,10 +179,7 @@ fn arrival_under_drawn_shape() -> Result<String, String> {
         states: 1,
     };
     for triangle in square(0.5, 2.5) {
-        builder.triangle(
-            triangle,
-            shape_tag(Contents::SHAPE | Contents::NONWALK),
-        );
+        builder.triangle(triangle, shape_tag(Contents::SHAPE | Contents::NONWALK));
     }
     for triangle in square(0.5, 0.01) {
         builder.triangle(triangle, shape_tag(Contents::SHAPE));
@@ -208,8 +205,8 @@ fn arrival_under_drawn_shape() -> Result<String, String> {
     .with_nav(nav)
     .with_module(data);
 
-    let mut world = SimWorld::new(WorldConfig::one_seat(), level.clone())
-        .map_err(|error| error.to_string())?;
+    let mut world =
+        SimWorld::new(WorldConfig::one_seat(), level.clone()).map_err(|error| error.to_string())?;
     let id = {
         let mut objects = world.world.query::<(&Id, &Object)>();
         objects
