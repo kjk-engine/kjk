@@ -2,7 +2,9 @@
 // mesh under one skin. Each of its vertices is read from Bevy's vertex
 // buffer, placed in the world by its joints, and written to `skinned`. The
 // shadow tiles' pass then draws the mesh from `skinned`, once for each of
-// its tiles, without skinning it again.
+// its tiles, without skinning it again. A vertex of a robe's cloth sheet
+// has a slot in the sway list (`loose_parts::drape`), which holds its place
+// in the world, and is placed there instead.
 
 struct Job {
     // Its first vertex in `source`, in 32-bit words.
@@ -26,7 +28,15 @@ struct Job {
     place_1: u32,
     place_2: u32,
     place_3: u32,
-    unused: u32,
+    // Where a vertex holds its slot in the sway list, or `NONE` for a mesh
+    // with no slots.
+    slot: u32,
+}
+
+// One vertex of the sway list (`sway.wgsl`'s `SwayVertex`).
+struct SwayVertex {
+    now: array<f32, 3>,
+    was: array<f32, 3>,
 }
 
 const NONE: u32 = 0xffffffffu;
@@ -37,6 +47,7 @@ const GROUP: u32 = 64u;
 @group(0) @binding(0) var<storage, read> joints: array<mat4x4<f32>>;
 @group(0) @binding(1) var<storage, read> jobs: array<Job>;
 @group(0) @binding(2) var<storage, read_write> skinned: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read> sway: array<SwayVertex>;
 
 // One of Bevy's vertex buffers, as words.
 @group(1) @binding(0) var<storage, read> source: array<u32>;
@@ -92,6 +103,14 @@ fn skin(
             + weights.y * (b * place(at + job.place_1))
             + weights.z * (c * place(at + job.place_2))
             + weights.w * (d * place(at + job.place_3));
+    }
+    // A vertex with no slot of its own holds `NONE` (`dangly::NO_SLOT`).
+    if job.slot != NONE {
+        let slot = source[at + job.slot];
+        if slot != NONE {
+            let now = sway[min(slot, max(arrayLength(&sway), 1u) - 1u)].now;
+            world = vec4<f32>(now[0], now[1], now[2], 1.0);
+        }
     }
     // A vertex past the list is not written, so a wrong job never writes
     // over memory that is not the list's.

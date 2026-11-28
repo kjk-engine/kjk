@@ -1696,7 +1696,8 @@ fn prepare(
                 ready.layer.write((remade, list), &pipelines, gpu);
                 // A mesh written anew since its job was made: the draw
                 // calls and the jobs are made anew for the next frame.
-                if !skin.refresh((&meshes, &allocator), ready.layer.matrices.buffer(), gpu) {
+                let read = (ready.layer.matrices.buffer(), list);
+                if !skin.refresh((&meshes, &allocator), read, gpu) {
                     ready.made_of = None;
                 }
             }

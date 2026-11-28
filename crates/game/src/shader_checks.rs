@@ -96,6 +96,7 @@ const CLAMPED: &[(&str, &[&str])] = &[
     ),
     ("odyssey_prepass.wgsl", &["animated["]),
     ("shadow_tiles.wgsl", &["joints[", "draws[", "sway["]),
+    ("skin_once.wgsl", &["sway["]),
     ("particles.wgsl", &["particles["]),
     ("dangly.wgsl", &["sway["]),
     ("cloth.wgsl", &["sway["]),
