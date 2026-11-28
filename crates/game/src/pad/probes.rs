@@ -701,10 +701,9 @@ fn remapped_modifier() -> Result<String, String> {
         West as X,
     };
     let mut settings = crate::settings::Settings::defaults();
+    // Making LT the modifier alone moves Block to LT and Aim and the
+    // alternate attack to LB (`Settings::migrate_pad_modifier`).
     settings.apply("pad.modifier", "LeftTrigger2");
-    settings.apply("pad.block", "LeftTrigger2");
-    settings.apply("pad.aim", "LeftTrigger");
-    settings.apply("pad.alt_attack", "LeftTrigger");
     let pad_map = settings.pads();
 
     let (mut world, pad) = PadWorld::sampling();

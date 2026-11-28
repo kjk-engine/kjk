@@ -1617,49 +1617,35 @@ impl Settings {
             .unwrap_or(crate::pad::DEFAULT_MODIFIER)
     }
 
-    /// Migrates every action whose chord currently uses `old_mod` to use
-    /// `new_mod` instead (swapping `old_mod+new_mod` to `new_mod+old_mod`,
-    /// and swapping with any non-migrating action that already holds the
-    /// target chord).
+    /// Swaps `old_mod` and `new_mod` in every action's chord, so the new
+    /// modifier takes over the old one's chords and the old one takes the
+    /// actions the new one had. With LT as the new modifier, `LB+South`
+    /// becomes `LT+South`, Solo's `LB+LT` becomes `LT+LB`, Block moves from
+    /// LB to LT, and the alternate attack and Aim move from LT to LB. Each
+    /// button changes places with one other button, so no two actions end up
+    /// on one chord that were not on one before.
     fn migrate_pad_modifier(
         &mut self,
         old_mod: bevy::input::gamepad::GamepadButton,
         new_mod: bevy::input::gamepad::GamepadButton,
     ) {
+        let swap = |button| match button {
+            button if button == old_mod => new_mod,
+            button if button == new_mod => old_mod,
+            button => button,
+        };
         let current = self.pads();
-        let mut updates: Vec<(Action, &str, crate::pad::Chord, crate::pad::Chord)> = Vec::new();
         for (action, name, ..) in ACTIONS {
             let Some(chord) = current.chord(action) else {
                 continue;
             };
-            if chord.modifier == Some(old_mod) {
-                let target_button = if chord.button == new_mod {
-                    old_mod
-                } else {
-                    chord.button
-                };
-                let target = crate::pad::Chord {
-                    modifier: Some(new_mod),
-                    button: target_button,
-                };
-                updates.push((action, name, chord, target));
+            let moved = crate::pad::Chord {
+                modifier: chord.modifier.map(swap),
+                button: swap(chord.button),
+            };
+            if moved != chord {
+                self.values.insert(format!("pad.{name}"), moved.name());
             }
-        }
-        for &(action, name, old_chord, target) in &updates {
-            let sharing = shares(action);
-            for (other_action, other_name, ..) in ACTIONS {
-                if other_action == action
-                    || updates.iter().any(|(a, ..)| *a == other_action)
-                    || sharing.iter().any(|s| s == other_name)
-                {
-                    continue;
-                }
-                if current.chord(other_action) == Some(target) {
-                    self.values
-                        .insert(format!("pad.{other_name}"), old_chord.name());
-                }
-            }
-            self.values.insert(format!("pad.{name}"), target.name());
         }
     }
 

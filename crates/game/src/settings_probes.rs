@@ -1165,12 +1165,13 @@ fn pad_rows() -> Result<String, String> {
     )
 }
 
-/// Remapping the controller modifier button (`pad.modifier`) to LT moves
-/// every LB chord onto LT, swaps `Solo` (`LB+LT`) to `LT+LB`, and swaps
-/// with any non-migrating action already on a target LT chord so no clashes
-/// remain. Swapping `Block` (`LB` <-> `LT`) with `Aim`/`AltAttack` leaves
-/// zero clashes, persists across save/load, refuses invalid modifiers
-/// (`Start`, chords, nonsense), and resets on `reset pad`.
+/// Making LT the controller's chord modifier (`pad.modifier`) swaps LB and
+/// LT in every binding. Every LB chord moves onto LT, Solo's `LB+LT` becomes
+/// `LT+LB`, an action already on an LT chord moves to the LB chord, Block
+/// moves to LT alone, and the alternate attack and Aim move to LB alone. No
+/// clash remains, and the result persists across a save and a load. Making
+/// RB the modifier moves the power wheel off RB, onto LB. Start, chords and
+/// unknown names are refused as a modifier, and `reset pad` brings LB back.
 fn pad_modifier() -> Result<String, String> {
     let folder = std::env::temp_dir().join(format!("kjk-pad-modifier-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
@@ -1178,41 +1179,29 @@ fn pad_modifier() -> Result<String, String> {
     let path = folder.join("settings.json");
 
     let mut settings = Settings::load_from(Some(path.clone()));
-    // Pre-bind Jump to LT+A to verify conflict-free swap on modifier migration.
+    // Jump on LT+A must change places with bar slot 1's LB+A.
     settings.apply("pad.jump", "LeftTrigger2+South");
     settings.apply("pad.modifier", "LeftTrigger2");
-    // Swap Block and Aim/AltAttack between LB and LT.
-    settings.apply("pad.block", "LeftTrigger2");
-    settings.apply("pad.aim", "LeftTrigger");
-    settings.apply("pad.alt_attack", "LeftTrigger");
 
     let pad_map = settings.pads();
-    let migrated_ok = pad_map.modifier() == bevy::input::gamepad::GamepadButton::LeftTrigger2
-        && pad_map
-            .chord(Action::Bar1)
-            .map(crate::pad::Chord::name)
-            .as_deref()
-            == Some("LeftTrigger2+South")
-        && pad_map
-            .chord(Action::Jump)
-            .map(crate::pad::Chord::name)
-            .as_deref()
-            == Some("LB+South")
-        && pad_map
-            .chord(Action::Solo)
-            .map(crate::pad::Chord::name)
-            .as_deref()
-            == Some("LeftTrigger2+LeftTrigger")
-        && pad_map
-            .chord(Action::DuelAltAttack)
-            .map(crate::pad::Chord::name)
-            .as_deref()
-            == Some("LeftTrigger2+RightTrigger2")
-        && pad_map
-            .chord(Action::QuickSave)
-            .map(crate::pad::Chord::name)
-            .as_deref()
-            == Some("LeftTrigger2+Start");
+    let named = |map: &crate::pad::PadMap, action| map.chord(action).map(crate::pad::Chord::name);
+    let wrong: Vec<String> = [
+        (Action::Bar1, "LeftTrigger2+South"),
+        (Action::Jump, "LB+South"),
+        (Action::Solo, "LeftTrigger2+LeftTrigger"),
+        (Action::DuelAltAttack, "LeftTrigger2+RightTrigger2"),
+        (Action::QuickSave, "LeftTrigger2+Start"),
+        (Action::Block, "LeftTrigger2"),
+        (Action::Aim, "LeftTrigger"),
+        (Action::AltAttack, "LeftTrigger"),
+        (Action::Wheel, "RightTrigger"),
+    ]
+    .into_iter()
+    .filter(|(action, want)| named(&pad_map, *action).as_deref() != Some(*want))
+    .map(|(action, want)| format!("{action:?} {:?}, not {want}", named(&pad_map, action)))
+    .collect();
+    let migrated_ok =
+        wrong.is_empty() && pad_map.modifier() == bevy::input::gamepad::GamepadButton::LeftTrigger2;
     let clashed = clashes(&settings.pad_rows());
 
     // Persistence across save/load.
@@ -1228,13 +1217,18 @@ fn pad_modifier() -> Result<String, String> {
 
     // Reset puts pad.modifier and all chords back to LB defaults.
     settings.apply("reset", "pad");
-    let reset_ok = settings.pads() == crate::pad::PadMap::default().clone();
+    let reset_ok = settings.pads() == crate::pad::PadMap::default();
+
+    // RB as the modifier takes the power wheel off RB.
+    settings.apply("pad.modifier", "RightTrigger");
+    let wheel = named(&settings.pads(), Action::Wheel);
+    let wheel_ok = wheel.as_deref() == Some("LeftTrigger");
 
     let _ = std::fs::remove_dir_all(&folder);
     check(
-        migrated_ok && clashed.is_empty() && persisted && refused_ok && reset_ok,
+        migrated_ok && clashed.is_empty() && persisted && refused_ok && reset_ok && wheel_ok,
         format!(
-            "migrated={migrated_ok}, clashes={clashed:?}, persisted={persisted}, refused={refused_ok}, reset={reset_ok}"
+            "migrated={migrated_ok} {wrong:?}, clashes={clashed:?}, persisted={persisted}, refused={refused_ok}, reset={reset_ok}, wheel with RB as modifier={wheel:?}"
         ),
     )
 }

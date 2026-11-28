@@ -200,10 +200,11 @@ pub(crate) fn gather(
             (GamepadButton::LeftTrigger2, Key::PrevPage),
             (GamepadButton::RightTrigger2, Key::NextPage),
         ] {
-            // In play B crouches, and a Start chord (such as LB+Menu or
-            // LT+Menu for Quick save) does not open the menu.
-            let play = !open
-                && (button == GamepadButton::East || start_chord && button == GamepadButton::Start);
+            // In play B crouches. A Start chord (LB+Menu for Quick save, or
+            // LT+Menu with LT as the modifier) never sends Menu, whether or
+            // not a menu is open.
+            let play = !open && button == GamepadButton::East
+                || start_chord && button == GamepadButton::Start;
             if gamepad.just_pressed(button) && !play {
                 input.keys.push(key);
             }

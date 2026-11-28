@@ -1453,33 +1453,33 @@ pub(super) fn key_rebinding() -> Vec<Check> {
     let chorded = page.step(&mut assets, &vm, &pad("LB+South")).intents;
     let chord_closed = on(&page, "options_keymap");
     page.step(&mut assets, &vm, &keys(&[Key::Activate]));
-    page.step(&mut assets, &vm, &pad("West"));
-    let first = page.step(&mut assets, &vm, &released("West")).intents;
+    let first = page.step(&mut assets, &vm, &pad("West")).intents;
     let named = page
         .state_of("LB_MESSAGE", &vm)
         .and_then(|state| state.list?.rows.pop())
         .map(|row| String::from_utf8_lossy(&row.text).into_owned())
         .unwrap_or_else(String::new);
-    page.step(&mut assets, &vm, &pad("West"));
-    let swapped = page.step(&mut assets, &vm, &released("West")).intents;
+    let swapped = page.step(&mut assets, &vm, &pad("West")).intents;
     page.step(&mut assets, &vm, &keys(&[Key::Down, Key::Activate]));
-    page.step(&mut assets, &vm, &pad("North"));
-    let shared = page.step(&mut assets, &vm, &released("North")).intents;
-    // Holding LT and pressing A binds LT+A across two frames; holding LT and
-    // pressing Menu binds LT+Menu instead of cancelling; releasing LT alone
-    // binds LT; releasing LT after a chord release does not bind LT alone.
+    let shared = page.step(&mut assets, &vm, &pad("North")).intents;
+    // The modifier (LB here) waits. Holding it and pressing A binds LB+A
+    // across two frames. Holding it and pressing Menu binds LB+Menu instead
+    // of cancelling. Letting it go alone binds LB alone. Any other button,
+    // LT among them, binds alone as soon as it is pressed.
     page.step(&mut assets, &vm, &keys(&[Key::Activate]));
-    let lt_wait = page.step(&mut assets, &vm, &pad("LeftTrigger2")).intents;
-    let lt_chord = page.step(&mut assets, &vm, &pad("South")).intents;
-    let lt_chord_closed = on(&page, "options_keymap");
+    let lb_wait = page.step(&mut assets, &vm, &pad("LeftTrigger")).intents;
+    let lb_chord = page.step(&mut assets, &vm, &pad("South")).intents;
+    let lb_chord_closed = on(&page, "options_keymap");
     page.step(&mut assets, &vm, &keys(&[Key::Activate]));
-    page.step(&mut assets, &vm, &pad("LeftTrigger2"));
-    let lt_alone = page
-        .step(&mut assets, &vm, &released("LeftTrigger2"))
+    page.step(&mut assets, &vm, &pad("LeftTrigger"));
+    let lb_alone = page
+        .step(&mut assets, &vm, &released("LeftTrigger"))
         .intents;
     page.step(&mut assets, &vm, &keys(&[Key::Activate]));
-    page.step(&mut assets, &vm, &pad("LeftTrigger2"));
-    let lt_start = page.step(&mut assets, &vm, &pad("Start")).intents;
+    page.step(&mut assets, &vm, &pad("LeftTrigger"));
+    let lb_start = page.step(&mut assets, &vm, &pad("Start")).intents;
+    page.step(&mut assets, &vm, &keys(&[Key::Activate]));
+    let lt_alone = page.step(&mut assets, &vm, &pad("LeftTrigger2")).intents;
     page.step(&mut assets, &vm, &keys(&[Key::Activate]));
     let cancelled = page.step(&mut assets, &vm, &pad("Start")).intents;
     let cancel_closed = on(&page, "options_keymap");
@@ -1538,13 +1538,14 @@ pub(super) fn key_rebinding() -> Vec<Check> {
         .and_then(|()| {
             expect(
                 &format!(
-                    "LT chord, LT alone, LT+Menu, name: wait {lt_wait:?}, chord {lt_chord:?} {lt_chord_closed}, alone {lt_alone:?}, start {lt_start:?}, shown {shown_lt_chord:?}"
+                    "LB chord, LB alone, LB+Menu, LT at once, name: wait {lb_wait:?}, chord {lb_chord:?} {lb_chord_closed}, alone {lb_alone:?}, start {lb_start:?}, LT {lt_alone:?}, shown {shown_lt_chord:?}"
                 ),
-                lt_wait.is_empty()
-                    && lt_chord == vec![setting("pad.crouch", "LeftTrigger2+South")]
-                    && lt_chord_closed
+                lb_wait.is_empty()
+                    && lb_chord == vec![setting("pad.crouch", "LB+South")]
+                    && lb_chord_closed
+                    && lb_alone == vec![setting("pad.crouch", "LeftTrigger")]
+                    && lb_start == vec![setting("pad.crouch", "LB+Start")]
                     && lt_alone == vec![setting("pad.crouch", "LeftTrigger2")]
-                    && lt_start == vec![setting("pad.crouch", "LeftTrigger2+Start")]
                     && shown_lt_chord == "LT+A",
             )
         })

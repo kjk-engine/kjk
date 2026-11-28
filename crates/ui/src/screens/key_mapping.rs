@@ -38,7 +38,7 @@ const PAD_SHIFT: &str = "LeftTrigger";
 
 /// The entry's instructions while a pad binds. `{shift}` and `{menu}` are
 /// the pad's names for the configured modifier button and Start.
-const PRESS_PAD: &str = "Press a button, or hold {shift} (or another button) and press a second button for a chord. Press {menu} to cancel.";
+const PRESS_PAD: &str = "Press a button. Hold {shift} and press another button for a chord with {shift}. Press {shift} alone and let it go to bind {shift} alone. Press {menu} to cancel.";
 /// The entry's instructions while choosing the controller's chord modifier.
 const PRESS_PAD_MODIFIER: &str =
     "Press a button to use as the chord modifier. Press {menu} to cancel.";
@@ -481,11 +481,11 @@ pub const RELEASED_RAW: &str = "Released:";
 /// is the two together (Shift + Right mouse). If the modifier is let go
 /// first, the binding is the modifier key alone (Left Shift).
 ///
-/// On a controller, any button pressed waits (except when choosing the
-/// chord modifier itself). If a second button is pressed while it is held,
-/// the binding is the chord of the two (`LB+South`, `LeftTrigger2+South`).
-/// If it is let go first without another button pressed, the binding is
-/// that button alone.
+/// On a controller, the chord modifier button (LB by default) waits. If
+/// another button is pressed while it is held, the binding is the chord of
+/// the two (`LB+South`, or `LeftTrigger2+South` with LT as the modifier).
+/// If the modifier is let go first, the binding is the modifier alone. Any
+/// other button binds alone as soon as it is pressed.
 pub struct KeyEntry {
     device: Device,
     action: String,
@@ -496,12 +496,26 @@ pub struct KeyEntry {
     /// The modifier keys held down since the entry opened, in the order
     /// they were pressed.
     held: Vec<String>,
-    /// The pad buttons held down since the entry opened, in the order they
-    /// were pressed.
-    pad_held: Vec<String>,
-    /// Whether the first held pad button has not yet formed a chord; letting
-    /// it go first binds that button alone (`pad_chord`).
+    /// The pad's chord modifier button, by its settings name
+    /// (`LeftTrigger` for LB).
+    modifier: String,
+    /// Whether the modifier went down while the entry was open and is still
+    /// held.
+    modifier_held: bool,
+    /// Whether the held modifier has made no chord yet. Letting it go then
+    /// binds the modifier alone (`pad_chord`).
     pad_waits: bool,
+}
+
+/// The pad's chord modifier button by its settings name (`LeftTrigger` for
+/// LB, the default).
+fn pad_modifier(vm: &ViewModel) -> &str {
+    vm.pad_keys
+        .iter()
+        .find(|row| row.action == PAD_MODIFIER)
+        .map(|row| row.key.as_str())
+        .filter(|key| !key.is_empty())
+        .unwrap_or(PAD_SHIFT)
 }
 
 impl KeyEntry {
@@ -520,49 +534,51 @@ impl KeyEntry {
             current: row.map_or(String::new(), |row| row.key.clone()),
             clash: None,
             held: Vec::new(),
-            pad_held: Vec::new(),
+            modifier: pad_modifier(vm).to_string(),
+            modifier_held: false,
             pad_waits: false,
         }
     }
 
-    /// The pad binding a raw pad input makes (`Pad:South` then
-    /// `Released:Pad:South`, or `Pad:LeftTrigger2` then `Pad:South` for
-    /// `LeftTrigger2+South`, or pre-formed `Pad:LB+South`).
+    /// The pad binding a raw pad input makes (`Pad:South`, `Pad:LeftTrigger`
+    /// then `Pad:South` for `LB+South`, the modifier let go as
+    /// `Released:Pad:LeftTrigger` for LB alone, or a pre-formed
+    /// `Pad:LB+South`). None while the modifier waits, and for a button let
+    /// go that binds nothing.
     fn pad_chord(&mut self, key: &str) -> Option<String> {
         if let Some(released) = key
             .strip_prefix(RELEASED_RAW)
             .and_then(|key| key.strip_prefix(PAD_RAW))
         {
-            let first = self.pad_held.first().is_some_and(|held| held == released);
-            self.pad_held.retain(|held| held != released);
-            let alone = first && std::mem::take(&mut self.pad_waits);
-            return alone.then(|| released.to_string());
+            if released != self.modifier {
+                return None;
+            }
+            self.modifier_held = false;
+            return std::mem::take(&mut self.pad_waits).then(|| released.to_string());
         }
         let pressed = key.strip_prefix(PAD_RAW)?;
-        if self.action == PAD_MODIFIER {
-            self.pad_waits = false;
-            self.pad_held.clear();
-            return (!pressed.contains('+')).then(|| pressed.to_string());
-        }
+        // The modifier itself is one button, never a chord.
         if pressed.contains('+') {
-            self.pad_waits = false;
+            return (self.action != PAD_MODIFIER).then(|| pressed.to_string());
+        }
+        if self.action == PAD_MODIFIER {
             return Some(pressed.to_string());
         }
-        if let Some(modifier) = self.pad_held.first().cloned() {
-            self.pad_waits = false;
-            if !self.pad_held.iter().any(|held| held == pressed) {
-                self.pad_held.push(pressed.to_string());
-            }
-            let prefix = if modifier == PAD_SHIFT {
-                "LB"
-            } else {
-                modifier.as_str()
-            };
-            return Some(format!("{prefix}+{pressed}"));
+        if pressed == self.modifier {
+            self.modifier_held = true;
+            self.pad_waits = true;
+            return None;
         }
-        self.pad_held.push(pressed.to_string());
-        self.pad_waits = true;
-        None
+        if !self.modifier_held {
+            return Some(pressed.to_string());
+        }
+        self.pad_waits = false;
+        let prefix = if self.modifier == PAD_SHIFT {
+            "LB"
+        } else {
+            self.modifier.as_str()
+        };
+        Some(format!("{prefix}+{pressed}"))
     }
 
     /// The binding a key or button pressed now makes, with the modifiers
@@ -695,15 +711,8 @@ impl Screen for KeyEntry {
                 let how = if pad && self.action == PAD_MODIFIER {
                     PRESS_PAD_MODIFIER.replace("{menu}", &chord_name(PAD_CANCEL, vm))
                 } else if pad {
-                    let modifier = vm
-                        .pad_keys
-                        .iter()
-                        .find(|row| row.action == PAD_MODIFIER)
-                        .map(|row| row.key.as_str())
-                        .filter(|key| !key.is_empty())
-                        .unwrap_or(PAD_SHIFT);
                     PRESS_PAD
-                        .replace("{shift}", &chord_name(modifier, vm))
+                        .replace("{shift}", &chord_name(&self.modifier, vm))
                         .replace("{menu}", &chord_name(PAD_CANCEL, vm))
                 } else {
                     strings::PRESS_KEY.to_string()
@@ -711,18 +720,10 @@ impl Screen for KeyEntry {
                 let now = match &self.clash {
                     Some((binding, others)) => self.clash_message(binding, others, vm),
                     None if pad && self.pad_waits => {
-                        if let Some(held) = self.pad_held.first() {
-                            let shown = chord_name(held, vm);
-                            format!(
-                                "Holding {shown}... Release to bind {shown}, or press another button for a chord."
-                            )
-                        } else {
-                            format!(
-                                "{} {}",
-                                strings::NOW_ON,
-                                self.device.shown(&self.current, vm)
-                            )
-                        }
+                        let shown = chord_name(&self.modifier, vm);
+                        format!(
+                            "You are holding {shown}. Let go of it to bind {shown} alone, or press another button for a chord with {shown}."
+                        )
                     }
                     None => format!(
                         "{} {}",
@@ -764,7 +765,7 @@ impl Screen for KeyEntry {
     /// pressed, or any key let go, is noted and passed on.
     fn raw(&mut self, key: &str, vm: &ViewModel, out: &mut Vec<Intent>) -> bool {
         let pad = key.strip_prefix(PAD_RAW);
-        if key == "Escape" || (pad == Some(PAD_CANCEL) && self.pad_held.is_empty()) {
+        if key == "Escape" || (pad == Some(PAD_CANCEL) && !self.modifier_held) {
             out.push(Intent::Close);
             return true;
         }
@@ -786,7 +787,8 @@ impl Screen for KeyEntry {
                         made = chord;
                         made.as_str()
                     }
-                    // LB waiting, or a button let go that binds nothing.
+                    // The modifier waiting, or a button let go that binds
+                    // nothing.
                     None => return pad.is_some(),
                 }
             }
