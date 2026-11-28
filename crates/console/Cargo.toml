@@ -14,5 +14,9 @@ serde_json.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 libc.workspace = true
 
+[features]
+# The film writer's checks (`film_probes`), which `kjk sim probes` runs.
+probes = []
+
 [lints]
 workspace = true

@@ -253,6 +253,16 @@ approval;
 `prepass_readers_declared` proposed 2026-11-18, awaiting approval;
 `collision_probes` changed 2026-11-18, awaiting approval (its module
 probes go from 4 to 5);
+the probe group "film" (`console::film_probes`), its checks
+`film_counts_frames_written` and, on Linux, `film_counts_no_failed_write`,
+proposed 2026-11-28, awaiting approval: a film counts a frame only once
+its writer has written it. Of three frames sent to a film's writer, the
+second with pixels that cannot be made RGB, only the first counts, and
+the file holds that frame alone. Two frames sent to `/dev/full`, where
+every write fails, count none. A film waits for that count and fails
+when it falls short, so a failed frame counted would let a film pass
+with frames missing. Its 2 checks (1 off Linux) are not an approved
+test, and they run only through `kjk sim probes`;
 `cargo xtask publish-check` refuses tests anywhere else. All 164
 are in `tests/approved.rs`. They call library code and open no window.
 A test may also read the repository's own source files to check a rule

@@ -10,6 +10,8 @@
 //! they finish shows nothing of the scene.
 
 mod gpu_times;
+#[cfg(feature = "probes")]
+mod probes;
 mod script;
 mod video;
 mod vitals;
@@ -27,6 +29,8 @@ use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_dis
 use bevy::render::{Render, RenderApp, RenderSystems};
 use bevy::window::PrimaryWindow;
 
+#[cfg(feature = "probes")]
+pub use probes::film_probes;
 pub use script::{CameraPose, Command, Frames, ParseError, Video, WaitFor, parse};
 pub use video::AUDIO;
 

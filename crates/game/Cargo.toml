@@ -69,6 +69,7 @@ dlss = ["dep:bevy_internal"]
 # the game alone. `launcher`'s own `probes` turns it on.
 probes = [
     "collision/probes",
+    "console/probes",
     "collision_odyssey/probes",
     "net/probes",
     "ragdoll/probes",
