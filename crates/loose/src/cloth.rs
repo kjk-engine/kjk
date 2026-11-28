@@ -215,13 +215,17 @@ struct Follower {
 enum Drawing {
     Particle(u32),
     Follower(Follower),
-    /// Drawn by its skin, out of the thighs it meets (`out_of_thighs`).
+    /// Drawn by its skin, out of the thighs (`out_of_thighs`).
     Skinned(Thighs),
 }
 
-/// The thighs that a vertex drawn by its skin meets, as `out_of_thighs`
-/// keeps it out of them.
+/// How far a vertex drawn by its skin, or a pinned particle, keeps from the
+/// axis of each thigh, as `out_of_thighs` keeps it out of them.
 type Thighs = [Option<Contact>; 2];
+
+/// The way out of each thigh that `out_of_thighs` last pushed a place, or
+/// `None` once the place is out of that thigh.
+type Ways = [Option<Vec3>; 2];
 
 /// One vertex that the cloth draws, with its skin for its normal.
 #[derive(Debug, Clone, Copy)]
@@ -260,7 +264,7 @@ pub struct Pattern {
     /// Each free particle's path along the mesh from the pinned band
     /// (metres).
     paths: Vec<f32>,
-    /// The thighs that each pinned particle meets.
+    /// How far each pinned particle keeps from the thighs.
     pinned_thighs: Vec<Thighs>,
     edges: Vec<Pair>,
     bends: Vec<Pair>,
@@ -512,7 +516,7 @@ impl Pattern {
                 drawn_of[vertex.sheet].0 = drawn.len();
             }
             let p = number[particle as usize];
-            let drawing = if p != u32::MAX && weights[p as usize] > 0.0 {
+            let drawing = if p != u32::MAX && (weights[p as usize] > 0.0 || in_robe[index]) {
                 Drawing::Particle(p)
             } else if p == u32::MAX
                 && in_robe[index]
@@ -862,6 +866,10 @@ pub struct Cloth {
     bone_matrices: Vec<Mat4>,
     before: Option<Before>,
     anchor_world: Frame,
+    /// The ways out of the thighs of each pinned particle and of each drawn
+    /// vertex (`out_of_thighs`).
+    pinned_ways: Vec<Ways>,
+    drawn_ways: Vec<Ways>,
     /// Scratch for the drawn normals: the skinned surface's and the
     /// cloth's.
     surface: Vec<Vec3>,
@@ -896,6 +904,8 @@ impl Cloth {
             anchor_world: Frame::IDENTITY,
             surface: vec![Vec3::ZERO; count],
             drawn: Vec::with_capacity(pattern.drawn.len()),
+            pinned_ways: vec![[None; 2]; count],
+            drawn_ways: vec![[None; 2]; pattern.drawn.len()],
             pattern,
         }
     }
@@ -1020,8 +1030,19 @@ impl Cloth {
     }
 
     fn start_over(&mut self, anchor: Frame, capsules: &[Capsule]) {
-        self.positions.clone_from(&self.targets);
-        self.previous.clone_from(&self.targets);
+        self.pinned_ways.fill([None; 2]);
+        for (index, (&w, &target)) in self.pattern.weights.iter().zip(&self.targets).enumerate() {
+            self.positions[index] = match w == 0.0 {
+                true => out_of_thighs(
+                    target,
+                    &self.pattern.pinned_thighs[index],
+                    capsules,
+                    &mut self.pinned_ways[index],
+                ),
+                false => target,
+            };
+        }
+        self.previous.clone_from(&self.positions);
         self.capsules_now.clear();
         self.capsules_now.extend_from_slice(capsules);
         self.h_was = 1.0 / self.settings.rate;
@@ -1101,6 +1122,7 @@ impl Cloth {
                     self.targets_now[index],
                     &self.pattern.pinned_thighs[index],
                     &self.capsules_now,
+                    &mut self.pinned_ways[index],
                 );
                 continue;
             }
@@ -1459,7 +1481,7 @@ impl Cloth {
         normals_of(&pattern.triangles, &self.positions, &mut self.normals);
         self.drawn.clear();
         let anchor = self.anchor_world;
-        for drawn in &pattern.drawn {
+        for (index, drawn) in pattern.drawn.iter().enumerate() {
             let normal = skinned(&self.bone_matrices, &drawn.skin, |m| {
                 m.transform_vector3(drawn.normal)
             });
@@ -1486,7 +1508,8 @@ impl Cloth {
                     let at = skinned(&self.bone_matrices, &drawn.skin, |m| {
                         m.transform_point3(drawn.place)
                     });
-                    let at = out_of_thighs(at, &thighs, &self.capsules);
+                    let at =
+                        out_of_thighs(at, &thighs, &self.capsules, &mut self.drawn_ways[index]);
                     (at, Vec3::Z, Vec3::Z)
                 }
             };
@@ -1691,18 +1714,51 @@ fn between(at: Vec3, target: Vec3, contacts: &[Contact], posed: &[Capsule]) -> O
     across(at).or_else(|| across(target))
 }
 
-/// A place on the robe that its skin sets, `at`, moved straight out of the
-/// thighs `thighs` it lies in. Each keeps the depth it has inside a thigh
-/// at rest. A raised thigh reaches up into the robe's waist, which the
-/// skin carries with the pelvis, and the waist then sinks into the thigh.
-fn out_of_thighs(at: Vec3, thighs: &Thighs, posed: &[Capsule]) -> Vec3 {
-    thighs
-        .iter()
-        .flatten()
-        .fold(at, |at, contact| match posed.get(contact.capsule) {
-            Some(capsule) => pushed_out(at, at, capsule, contact.radius),
-            None => at,
-        })
+/// A place on the robe that its skin sets, `at`, moved out of the thighs
+/// to the distance from each axis that `thighs` gives. That distance is the
+/// place's distance at rest when it rests inside a thigh. A raised thigh
+/// reaches up into the robe's waist, which the skin carries with the
+/// pelvis, and the waist then sinks into the thigh.
+///
+/// The place goes straight out from the axis the first time. While it stays
+/// inside, it keeps going out on that side (`ways`), even after the axis
+/// has swept past it. Straight out, it would jump across the thigh in one
+/// substep when a thigh rising for a flip sweeps through the waist, and the
+/// jump would fling the free cloth that hangs from it. Two passes free a
+/// place that lies in both thighs pressed together.
+fn out_of_thighs(at: Vec3, thighs: &Thighs, posed: &[Capsule], ways: &mut Ways) -> Vec3 {
+    let inside = |at: Vec3, contact: &Contact| {
+        let capsule = posed.get(contact.capsule)?;
+        let on_axis = closest_on_segment(at, capsule.ends[0], capsule.ends[1]);
+        (at.distance(on_axis) < contact.radius).then_some((capsule, on_axis))
+    };
+    for (contact, way) in thighs.iter().zip(ways.iter_mut()) {
+        if contact.is_none_or(|contact| inside(at, &contact).is_none()) {
+            *way = None;
+        }
+    }
+    let mut at = at;
+    for _ in 0..CONTACT_PASSES {
+        for (contact, way) in thighs.iter().zip(ways.iter_mut()) {
+            let Some(contact) = contact else {
+                continue;
+            };
+            let Some((capsule, on_axis)) = inside(at, contact) else {
+                continue;
+            };
+            let out = (at - on_axis).try_normalize();
+            let side = match (out, *way) {
+                (Some(out), Some(last)) if out.dot(last) < 0.0 => last,
+                (Some(out), _) => out,
+                (None, last) => last.unwrap_or(Vec3::Z),
+            };
+            at = out_toward(at, side, capsule, contact.radius);
+            *way = (at - closest_on_segment(at, capsule.ends[0], capsule.ends[1]))
+                .try_normalize()
+                .or(Some(side));
+        }
+    }
+    at
 }
 
 /// `at` moved out of `capsule` to `radius` from its axis on the side `way`,
