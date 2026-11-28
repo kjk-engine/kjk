@@ -15,6 +15,13 @@
 //! pinned particle, is kept out of the thighs, so that a raised thigh does
 //! not sink into the robe's waist.
 //!
+//! A KOTOR 1 Jedi robe has no robe bones. Its skirt is a piece of the legs
+//! mesh, skinned to the thighs and the shins like trousers
+//! (`Sheet::hangs`). Each of its vertices hangs from the anchor by a
+//! share of its weight on the legs, as a robe bone held at rest would
+//! carry it, and keeps the rest on the legs. The robe's sides hug the legs
+//! and stay with them, and its middle hangs between them.
+//!
 //! - [`Sheet`] is one skinned mesh of a body, as the cloth reads it.
 //! - [`Pattern`] is made once per body model from its sheets, and every
 //!   body that wears the model shares it.
@@ -48,6 +55,7 @@
 //! whole robe in its hanging shape, and it would not lift on the way down
 //! from a jump.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use glam::{Mat4, Quat, Vec3};
@@ -75,6 +83,12 @@ pub struct Sheet {
     /// Each vertex's four bones, as indices into `joints`, and their
     /// weights.
     pub skin: Vec<[(u16, f32); 4]>,
+    /// For a skirt that is part of the legs mesh, as on KOTOR 1's Jedi
+    /// robes: for each vertex of the skirt, the share of its weight on the
+    /// legs that hangs from the anchor as it rests, as a robe bone held at
+    /// rest carries it. The rest stays on the legs. `None` for a vertex
+    /// that is not the skirt's. Empty for a skirt that has its own bones.
+    pub hangs: Vec<Option<f32>>,
 }
 
 /// How the cloth moves.
@@ -238,6 +252,9 @@ struct Drawn {
     place: Vec3,
     normal: Vec3,
     skin: [(u32, f32); 4],
+    /// Its skin on the clips, which differs from `skin` where the skirt
+    /// hangs from the legs (`Sheet::hangs`).
+    clip_skin: [(u32, f32); 4],
 }
 
 /// The skirt of one body model, made once from its meshes.
@@ -257,8 +274,8 @@ pub struct Pattern {
     /// Each capsule's axis at rest in the anchor's space, from its first
     /// end to its second.
     axes: Vec<Vec3>,
-    /// Each skin bone of every sheet: its node and its inverse bind.
-    bones: Vec<(usize, Mat4)>,
+    /// Each skin bone of every sheet.
+    bones: Vec<Bone>,
     /// Each particle's place in its mesh's space, and its skin.
     places: Vec<Vec3>,
     skins: Vec<[(u32, f32); 4]>,
@@ -280,6 +297,36 @@ pub struct Pattern {
     drawn_of: Vec<(usize, Vec<u32>)>,
 }
 
+/// One bone of a sheet's skin: its node and its inverse bind. A bone that
+/// carries a skirt in a legs mesh (`Sheet::hangs`) is `hung` of the way
+/// moved onto the anchor, where it keeps its rest place under the anchor
+/// (`hung_inverse`).
+#[derive(Debug, Clone, Copy)]
+struct Bone {
+    node: usize,
+    inverse: Mat4,
+    hung: f32,
+    hung_inverse: Mat4,
+}
+
+impl Bone {
+    /// Its matrix, with `frames` each node's frame in the space wanted.
+    fn matrix(&self, frames: impl Fn(usize) -> Frame, anchor: usize) -> Mat4 {
+        let own = matrix_of(frames(self.node)) * self.inverse;
+        match self.hung > 0.0 {
+            true => {
+                own * (1.0 - self.hung) + matrix_of(frames(anchor)) * self.hung_inverse * self.hung
+            }
+            false => own,
+        }
+    }
+}
+
+/// The shares of the legs' weight that may hang from the anchor
+/// (`Sheet::hangs`) are rounded to this many steps, so that few bones
+/// carry them.
+const HANG_STEPS: f32 = 8.0;
+
 /// A vertex of a sheet while the pattern is made.
 struct Vertex {
     sheet: usize,
@@ -289,6 +336,7 @@ struct Vertex {
     /// In its mesh's space.
     place: Vec3,
     skin: [(u32, f32); 4],
+    clip_skin: [(u32, f32); 4],
     /// Carried by the skirt's bones.
     skirt: bool,
     /// Carried by the trunk by half or more, or too little by the skirt,
@@ -326,25 +374,55 @@ impl Pattern {
             let count = sheet.positions.len();
             if sheet.skin.len() != count
                 || sheet.normals.len() != count
+                || !(sheet.hangs.is_empty() || sheet.hangs.len() == count)
                 || sheet.inverse_binds.len() != sheet.joints.len()
                 || sheet.joints.iter().any(|&node| node >= nodes)
             {
                 return Err(format!("sheet {index}'s lists do not match"));
             }
             let first = bones.len() as u32;
-            bones.extend((sheet.joints.iter().copied()).zip(sheet.inverse_binds.iter().copied()));
+            bones.extend((sheet.joints.iter().zip(&sheet.inverse_binds)).map(
+                |(&node, &inverse)| Bone {
+                    node,
+                    inverse,
+                    hung: 0.0,
+                    hung_inverse: Mat4::IDENTITY,
+                },
+            ));
+            let mut hung: HashMap<(u16, u32), u32> = HashMap::new();
             for (vertex, (&place, skin)) in sheet.positions.iter().zip(&sheet.skin).enumerate() {
+                let hangs = sheet.hangs.get(vertex).copied().flatten();
+                let share = hangs.map_or(0.0, |share| {
+                    (share.clamp(0.0, 1.0) * HANG_STEPS).round() / HANG_STEPS
+                });
                 let mut held = [(0u32, 0.0f32); 4];
+                let mut clip_skin = [(0u32, 0.0f32); 4];
                 let (mut on_garment, mut on_trunk, mut on_leg) = (0.0, 0.0, 0.0);
                 let mut at = Vec3::ZERO;
-                for (slot, &(bone, weight)) in held.iter_mut().zip(skin) {
+                for ((slot, clip_slot), &(bone, weight)) in
+                    held.iter_mut().zip(&mut clip_skin).zip(skin)
+                {
                     let Some(&node) = sheet.joints.get(bone as usize) else {
                         continue;
                     };
-                    *slot = (first + u32::from(bone), weight);
+                    *clip_slot = (first + u32::from(bone), weight);
+                    *slot = *clip_slot;
                     let matrix = matrix_of(rest[node]) * sheet.inverse_binds[bone as usize];
                     at += matrix.transform_point3(place) * weight;
-                    if garment.contains(&node) {
+                    if share > 0.0 && leg[node] && weight > 0.0 {
+                        let level = (share * HANG_STEPS) as u32;
+                        let twin = *hung.entry((bone, level)).or_insert_with(|| {
+                            bones.push(Bone {
+                                node,
+                                inverse: sheet.inverse_binds[bone as usize],
+                                hung: share,
+                                hung_inverse: matrix_of(rest[skeleton.anchor]).inverse() * matrix,
+                            });
+                            bones.len() as u32 - 1
+                        });
+                        *slot = (twin, weight);
+                        on_leg += weight;
+                    } else if garment.contains(&node) {
                         on_garment += weight;
                     } else if leg[node] {
                         on_leg += weight;
@@ -358,7 +436,8 @@ impl Pattern {
                     rest: at,
                     place,
                     skin: held,
-                    skirt: on_garment > 0.0,
+                    clip_skin,
+                    skirt: on_garment > 0.0 || hangs.is_some(),
                     pinned: on_leg <= LEG_WEIGHT
                         && (on_trunk >= PINNED_WEIGHT || on_garment < SKIRT_WEIGHT),
                 });
@@ -550,6 +629,7 @@ impl Pattern {
                 place: vertex.place,
                 normal: sheets[vertex.sheet].normals[vertex.vertex as usize],
                 skin: vertex.skin,
+                clip_skin: vertex.clip_skin,
             });
         }
         Ok(Pattern {
@@ -1009,9 +1089,10 @@ impl Cloth {
     /// Each particle's skinned place in the anchor's space.
     fn skin_targets(&mut self, frames: &[Frame], to_anchor: Frame) {
         self.bone_matrices.clear();
+        let anchor = self.pattern.anchor;
         self.bone_matrices.extend(
             (self.pattern.bones.iter())
-                .map(|&(node, inverse)| matrix_of(to_anchor.then(frames[node])) * inverse),
+                .map(|bone| bone.matrix(|node| to_anchor.then(frames[node]), anchor)),
         );
         for (target, (place, skin)) in
             (self.targets.iter_mut()).zip(self.pattern.places.iter().zip(&self.pattern.skins))
@@ -1611,16 +1692,17 @@ impl Cloth {
         let mut frames = std::mem::take(&mut self.frames);
         walk(&self.pattern.parents, locals, &mut frames);
         self.bone_matrices.clear();
+        let anchor = self.pattern.anchor;
         self.bone_matrices.extend(
             (self.pattern.bones.iter())
-                .map(|&(node, inverse)| matrix_of(model.then(frames[node])) * inverse),
+                .map(|bone| bone.matrix(|node| model.then(frames[node]), anchor)),
         );
         self.frames = frames;
         for (drawn, (at, normal)) in self.pattern.drawn.iter().zip(self.drawn.iter_mut()) {
-            let skin_at = skinned(&self.bone_matrices, &drawn.skin, |m| {
+            let skin_at = skinned(&self.bone_matrices, &drawn.clip_skin, |m| {
                 m.transform_point3(drawn.place)
             });
-            let skin_normal = skinned(&self.bone_matrices, &drawn.skin, |m| {
+            let skin_normal = skinned(&self.bone_matrices, &drawn.clip_skin, |m| {
                 m.transform_vector3(drawn.normal)
             });
             *at = skin_at.lerp(*at, weight);

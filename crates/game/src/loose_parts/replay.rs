@@ -11,7 +11,9 @@
 //! The body is skinned on the CPU as the game skins it, and the vertices
 //! of a cloth sheet are put where the sheet draws them. A boot vertex is
 //! one that the foot carries by half or more. A robe triangle is one with a
-//! vertex that the moved bones carry by half or more.
+//! vertex that the moved bones carry by half or more. In a skirt that is
+//! part of the legs mesh (`loose::Sheet::hangs`), the legs count as the
+//! moved bones.
 //!
 //! There are three counts.
 //!
@@ -176,7 +178,6 @@ pub fn replay(discovery: &vfs::Discovery, options: &Options) -> Result<String, S
     let chain = crate::viewer::chain_clips(&mut cache, &resolver, &ir)?;
     let clips: Vec<&AnimationIr> = chain.iter().collect();
     let model = Model::new(&ir, &clips).ok_or(format!("{}: no robe solver", ir.name))?;
-    let meshes = meshes(&ir, (model.bones(), &model.feet));
     let rest = crate::cast::rest_of(&ir);
     let parents: Vec<Option<usize>> = rest.iter().map(|(parent, ..)| *parent).collect();
     let leg_nodes: Vec<[usize; 3]> = (model.feet.iter())
@@ -185,6 +186,14 @@ pub fn replay(discovery: &vfs::Discovery, options: &Options) -> Result<String, S
             [parents[knee].unwrap_or(knee), knee, foot]
         })
         .collect();
+    let mut hangs: Vec<&[Option<f32>]> = vec![&[]; ir.meshes.len()];
+    if let Some(sheet) = model.sheet() {
+        for (&mesh, list) in sheet.meshes.iter().zip(&sheet.hangs) {
+            hangs[mesh] = list;
+        }
+    }
+    let legs: Vec<usize> = leg_nodes.iter().flatten().copied().collect();
+    let meshes = meshes(&ir, (model.bones(), &model.feet), (&hangs, &legs));
     let rest_locals: Vec<Frame> = (rest.iter())
         .map(|&(_, translation, rotation)| Frame::new(translation, rotation))
         .collect();
@@ -794,13 +803,22 @@ fn walked(parents: &[Option<usize>], locals: &[Frame]) -> Vec<Frame> {
 
 /// The robe and boot vertices of each skinned mesh of `ir`: those that the
 /// moved bones `moved` carry by half or more, and of the others those that the
-/// feet `feet` carry by half or more.
-fn meshes(ir: &ModelIr, (moved, feet): (&[(usize, Frame)], &[usize])) -> Vec<Option<Mesh>> {
-    ir.meshes
-        .iter()
-        .map(|mesh| {
+/// feet `feet` carry by half or more. A vertex that `hangs` marks in its
+/// mesh counts the legs `legs` as moved bones.
+fn meshes(
+    ir: &ModelIr,
+    (moved, feet): (&[(usize, Frame)], &[usize]),
+    (hangs, legs): (&[&[Option<f32>]], &[usize]),
+) -> Vec<Option<Mesh>> {
+    (ir.meshes.iter().zip(hangs))
+        .map(|(mesh, hangs)| {
             let skin = mesh.skin.as_ref()?;
-            let moved: Vec<usize> = moved.iter().map(|&(node, _)| node).collect();
+            let bones: Vec<usize> = moved.iter().map(|&(node, _)| node).collect();
+            let with_legs: Vec<usize> = bones.iter().chain(legs).copied().collect();
+            let moved = |v: usize| match hangs.get(v) {
+                Some(Some(_)) => with_legs.as_slice(),
+                _ => bones.as_slice(),
+            };
             let share = |vertex: usize, nodes: &[usize]| {
                 let (Some(slots), Some(weights)) = (
                     skin.vertex_joints.get(vertex),
@@ -817,10 +835,10 @@ fn meshes(ir: &ModelIr, (moved, feet): (&[(usize, Frame)], &[usize])) -> Vec<Opt
                     .sum::<f32>()
             };
             let robe: Vec<usize> = (0..mesh.positions.len())
-                .filter(|&v| share(v, &moved) >= 0.5)
+                .filter(|&v| share(v, moved(v)) >= 0.5)
                 .collect();
             let boots: Vec<(usize, usize)> = (0..mesh.positions.len())
-                .filter(|&v| share(v, &moved) < 0.5 && share(v, feet) >= 0.5)
+                .filter(|&v| share(v, moved(v)) < 0.5 && share(v, feet) >= 0.5)
                 .filter_map(|v| {
                     let foot = (0..feet.len()).max_by(|&a, &b| {
                         share(v, &feet[a..=a]).total_cmp(&share(v, &feet[b..=b]))
@@ -840,7 +858,7 @@ fn meshes(ir: &ModelIr, (moved, feet): (&[(usize, Frame)], &[usize])) -> Vec<Opt
                 boots,
                 triangles,
                 loose: (0..mesh.positions.len())
-                    .map(|v| share(v, &moved))
+                    .map(|v| share(v, moved(v)))
                     .collect(),
             })
         })
