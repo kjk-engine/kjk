@@ -34,6 +34,7 @@ fmt_ja.workspace = true
 asset_odyssey.workspace = true
 asset_ja.workspace = true
 blake3.workspace = true
+commands.workspace = true
 console.workspace = true
 movie.workspace = true
 sim.workspace = true
@@ -71,7 +72,13 @@ default = ["probes", "steam"]
 # collision`, `kjk combat`, ...; `src/verbs.rs`) and the probes they run,
 # the game's and the layers' (`game/probes`). `--no-default-features`
 # builds the game alone.
-probes = ["editor_tools", "game/probes", "dep:original_hook", "dep:sha2"]
+probes = [
+    "editor_tools",
+    "game/probes",
+    "commands/probes",
+    "dep:original_hook",
+    "dep:sha2",
+]
 # The four verbs the level editor runs: `detail-bake` (its Bake buttons),
 # `collision audit` (its Audit button), and `try-script` and
 # `try-conversation` (its Try buttons). The kjk in a release's level editor

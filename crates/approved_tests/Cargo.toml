@@ -18,6 +18,7 @@ collision = { workspace = true, features = ["probes"] }
 # The `--cmds` script parser (`console::parse`), which builds Bevy: only
 # with `--features rig`.
 console = { workspace = true, optional = true }
+commands = { workspace = true, features = ["probes"] }
 collision_odyssey = { workspace = true, features = ["probes"] }
 fmt_ja.workspace = true
 fmt_odyssey.workspace = true

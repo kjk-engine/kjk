@@ -101,6 +101,16 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // A verb the script parser does not know is a line for the game's
+    // table of console commands (`console::Command::Line`). The editor
+    // runs no game, so nothing would take the line. It is refused here, as
+    // an unknown verb always was.
+    for command in &commands {
+        if let console::Command::Line(line) = command {
+            eprintln!("--cmds: {line:?}: the level editor does not know this command");
+            return ExitCode::from(2);
+        }
+    }
     let size = cli.size.unwrap_or(kjk_game::scene::HEADLESS_SIZE);
     let script = cli.cmds.clone().unwrap_or_else(String::new);
     let (game, module) = match (&cli.game, &cli.module) {
