@@ -296,9 +296,45 @@ pub fn with_bindings(text: &str, vm: &ViewModel) -> String {
     } else {
         Device::Keys
     };
-    device.rows(vm).iter().fold(text.to_string(), |text, row| {
-        text.replace(&format!("{{{}}}", row.action), &device.shown(&row.key, vm))
-    })
+    fill_bindings(text, device.rows(vm), |key| device.shown(key, vm))
+}
+
+/// `text` with each `{action}` that names one of `rows` as `shown` gives
+/// that row's binding. The text is read once from left to right, and
+/// `shown` is asked only for the actions the text names, once for each
+/// brace. An options page's description is made several times a frame,
+/// and asking for every one of the 61 bindings each time took 16 to 25
+/// microseconds a call.
+pub(crate) fn fill_bindings(
+    text: &str,
+    rows: &[KeyRow],
+    mut shown: impl FnMut(&str) -> String,
+) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let named = after
+            .find(['{', '}'])
+            .filter(|&end| after.as_bytes()[end] == b'}')
+            .and_then(|end| {
+                let row = rows.iter().find(|row| row.action == after[..end])?;
+                Some((row, end))
+            });
+        match named {
+            Some((row, end)) => {
+                out.push_str(&shown(&row.key));
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push('{');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The modifier keys a binding can ask to be held with its key or button,

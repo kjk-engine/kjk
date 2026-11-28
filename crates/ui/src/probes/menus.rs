@@ -1679,6 +1679,91 @@ pub(super) fn key_names() -> Vec<Check> {
     )]
 }
 
+/// Words of ours that name actions in braces, as an options page's
+/// description does (`key_mapping::with_bindings`). Each brace that names
+/// an action shows what the action is bound to, the key or, while a pad
+/// plays, the pad's button. A brace that names no action stays as it is
+/// written, and so does a brace left open. Only the actions the words
+/// name are asked for. Words that name 2 of 2,000 bindings ask for 2, and
+/// words that name none ask for none. Before the fix every binding was
+/// asked for, 61 of them on each of the five times a frame an options
+/// page made its description.
+pub(super) fn bindings_in_help() -> Vec<Check> {
+    use crate::screens::key_mapping::{fill_bindings, key_name, with_bindings};
+    use crate::vm::KeyRow;
+    let row = |action: &str, key: &str| KeyRow {
+        action: action.into(),
+        label: action.into(),
+        key: key.into(),
+        movement: false,
+        shares: Vec::new(),
+    };
+    let keys = ViewModel {
+        keys: vec![
+            row("orbit", "MouseLeft"),
+            row("zoom_in", "KeyZ"),
+            row("block", "Shift+MouseRight"),
+        ],
+        pad_keys: vec![row("zoom_in", "LB+North")],
+        ..ViewModel::default()
+    };
+    let pad = ViewModel {
+        pad_playing: true,
+        ..keys.clone()
+    };
+    let words =
+        "Hold {orbit}. Press {zoom_in}, {zoom_in}, {block}, {kick}, {{zoom_in}} or {zoom_in";
+    let shown = with_bindings(words, &keys);
+    let wanted = format!(
+        "Hold Left mouse. Press Z, Z, {}, {{kick}}, {{Z}} or {{zoom_in",
+        key_name("Shift+MouseRight")
+    );
+    let on_pad = with_bindings(words, &pad);
+    let button = with_bindings("{zoom_in}", &pad);
+    let pad_wanted = format!(
+        "Hold {{orbit}}. Press {button}, {button}, {{block}}, {{kick}}, {{{button}}} or {{zoom_in"
+    );
+    let many: Vec<KeyRow> = (0..2000)
+        .map(|n| row(&format!("action_{n}"), "KeyZ"))
+        .collect();
+    let mut asked = 0;
+    let named = fill_bindings("Press {action_1999} or {action_7}.", &many, |_| {
+        asked += 1;
+        "Z".into()
+    });
+    let mut asked_for_none = 0;
+    let plain = fill_bindings(crate::strings::COLLISION_HELP, &many, |_| {
+        asked_for_none += 1;
+        String::new()
+    });
+    vec![check(
+        "bindings_in_help",
+        expect(&format!("keys: {shown:?}"), shown == wanted)
+            .and_then(|()| {
+                expect(
+                    &format!("pad: {on_pad:?}"),
+                    button != "{zoom_in}" && on_pad == pad_wanted,
+                )
+            })
+            .and_then(|()| expect(&format!("named: {named:?}"), named == "Press Z or Z."))
+            .and_then(|()| {
+                expect(
+                    &format!("asked for {asked} of 2000 bindings, not 2"),
+                    asked == 2,
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("words naming none asked for {asked_for_none} bindings"),
+                    asked_for_none == 0 && plain == crate::strings::COLLISION_HELP,
+                )
+            })
+            .map(|()| {
+                "keys, pad buttons, unknown and open braces; 2 of 2000 bindings asked for".into()
+            }),
+    )]
+}
+
 pub(super) fn options() -> Vec<Check> {
     let mut assets = Fake::new();
     assets.layouts.insert(

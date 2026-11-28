@@ -97,6 +97,7 @@ pub fn all() -> Vec<Check> {
     checks.extend(menus::key_chords());
     checks.extend(menus::key_shared_button());
     checks.extend(menus::key_names());
+    checks.extend(menus::bindings_in_help());
     checks.extend(menus::pad_menus());
     checks.extend(menus::pad_saves());
     checks.push(check("pad_icons", crate::icons::probe()));
