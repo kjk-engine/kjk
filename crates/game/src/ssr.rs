@@ -193,11 +193,14 @@ struct PipelineId {
     half_composite: Option<CachedRenderPipelineId>,
 }
 
+type SsrTraceBindKey = ([TextureViewId; 4], BufferId, Option<BufferId>);
+type SsrCompBindKey = ([TextureViewId; 4], BufferId);
+
 struct ViewSsrCache {
     param_buf: Buffer,
     half_target: Option<(Texture, TextureView, UVec2)>,
-    trace_bind_groups: Vec<(([TextureViewId; 4], BufferId, Option<BufferId>), BindGroup)>,
-    comp_bind_groups: Vec<(([TextureViewId; 4], BufferId), BindGroup)>,
+    trace_bind_groups: Vec<(SsrTraceBindKey, BindGroup)>,
+    comp_bind_groups: Vec<(SsrCompBindKey, BindGroup)>,
 }
 
 fn create_half_target(device: &RenderDevice, size: UVec2) -> (Texture, TextureView, UVec2) {
@@ -326,7 +329,6 @@ fn prepare(
                             blend: None,
                             write_mask: ColorWrites::ALL,
                         })],
-                        ..default()
                     }),
                     ..default()
                 })
@@ -348,7 +350,6 @@ fn prepare(
                                 blend: None,
                                 write_mask: ColorWrites::ALL,
                             })],
-                            ..default()
                         }),
                         ..default()
                     })

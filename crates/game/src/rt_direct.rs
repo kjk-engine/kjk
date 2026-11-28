@@ -67,6 +67,8 @@ fn debug_mode() -> u32 {
 #[derive(Component, ExtractComponent, Clone, Copy)]
 struct RtDirectEnabled;
 
+type RtDirectBindKey = (usize, [TextureViewId; 3], [BufferId; 2]);
+
 /// GPU buffers and compute pipelines for ReSTIR DI.
 #[derive(Resource)]
 pub struct RtDirectResources {
@@ -81,7 +83,7 @@ pub struct RtDirectResources {
     layout: BindGroupLayoutDescriptor,
     initial_pipeline: CachedComputePipelineId,
     spatial_pipeline: CachedComputePipelineId,
-    bind_groups: Vec<((usize, [TextureViewId; 3], [BufferId; 2]), BindGroup)>,
+    bind_groups: Vec<(RtDirectBindKey, BindGroup)>,
 }
 
 impl RtDirectResources {
