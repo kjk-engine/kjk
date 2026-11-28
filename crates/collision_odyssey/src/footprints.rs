@@ -330,16 +330,22 @@ pub fn cut(floor: &[[[f32; 3]; 3]], footprints: &[[[f32; 3]; 3]]) -> Vec<[[f32; 
             out.push(*face);
             continue;
         }
-        let mut pieces: Vec<Vec<[f32; 2]>> = vec![face.iter().map(|p| [p[0], p[1]]).collect()];
+        let mut open: Vec<Vec<[f32; 2]>> = vec![face.iter().map(|p| [p[0], p[1]]).collect()];
+        let mut covered: Vec<Vec<[f32; 2]>> = Vec::new();
         for print in over {
             let print: [[f32; 2]; 3] = print.map(|p| [p[0], p[1]]);
-            pieces = pieces
-                .into_iter()
-                .flat_map(|piece| split(piece, &print))
-                .collect();
+            let mut next_open = Vec::with_capacity(open.len());
+            for piece in open {
+                let (outside, inside) = split(piece, &print);
+                next_open.extend(outside);
+                if let Some(inside) = inside {
+                    covered.push(inside);
+                }
+            }
+            open = next_open;
         }
         let height = plane_height(face);
-        for piece in pieces {
+        for piece in open.into_iter().chain(covered) {
             for k in 1..piece.len().saturating_sub(1) {
                 let tri = [piece[0], piece[k], piece[k + 1]];
                 if area(&tri) >= SLIVER {
@@ -351,30 +357,59 @@ pub fn cut(floor: &[[[f32; 3]; 3]], footprints: &[[[f32; 3]; 3]]) -> Vec<[[f32; 
     out
 }
 
-/// A convex piece split by a triangle: its part inside, and the parts
-/// outside each edge in turn (convex, none overlapping).
-fn split(piece: Vec<[f32; 2]>, triangle: &[[f32; 2]; 3]) -> Vec<Vec<[f32; 2]>> {
+/// A convex piece split by a triangle: its outside parts (convex, none
+/// overlapping), and the covered part inside if their overlap is at least
+/// `SLIVER`. Disjoint pieces are returned untouched without slicing.
+fn split(
+    piece: Vec<[f32; 2]>,
+    triangle: &[[f32; 2]; 3],
+) -> (Vec<Vec<[f32; 2]>>, Option<Vec<[f32; 2]>>) {
+    let (mut pmin, mut pmax) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+    for p in &piece {
+        pmin = [pmin[0].min(p[0]), pmin[1].min(p[1])];
+        pmax = [pmax[0].max(p[0]), pmax[1].max(p[1])];
+    }
+    let (mut tmin, mut tmax) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+    for p in triangle {
+        tmin = [tmin[0].min(p[0]), tmin[1].min(p[1])];
+        tmax = [tmax[0].max(p[0]), tmax[1].max(p[1])];
+    }
+    if pmax[0] <= tmin[0] || pmin[0] >= tmax[0] || pmax[1] <= tmin[1] || pmin[1] >= tmax[1] {
+        return (vec![piece], None);
+    }
     // Counter-clockwise, so "inside" is left of each edge.
     let mut t = *triangle;
     if (t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[1][1] - t[0][1]) * (t[2][0] - t[0][0]) < 0.0 {
         t.swap(1, 2);
     }
+    let side = |a: [f32; 2], b: [f32; 2], p: [f32; 2]| {
+        (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+    };
+    let mut inside = piece.clone();
+    for k in 0..3 {
+        let (a, b) = (t[k], t[(k + 1) % 3]);
+        inside = clip(&inside, &|p| side(a, b, p));
+        if inside.len() < 3 {
+            return (vec![piece], None);
+        }
+    }
+    if polygon_area(&inside) < SLIVER {
+        return (vec![piece], None);
+    }
     let mut out = Vec::new();
     let mut rest = piece;
     for k in 0..3 {
         let (a, b) = (t[k], t[(k + 1) % 3]);
-        let side = |p: [f32; 2]| (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
-        let outside = clip(&rest, &|p| -side(p));
+        let outside = clip(&rest, &|p| -side(a, b, p));
         if outside.len() >= 3 && polygon_area(&outside) >= SLIVER {
             out.push(outside);
         }
-        rest = clip(&rest, &side);
+        rest = clip(&rest, &|p| side(a, b, p));
         if rest.len() < 3 {
-            return out;
+            return (out, Some(inside));
         }
     }
-    out.push(rest);
-    out
+    (out, Some(inside))
 }
 
 /// The part of a convex polygon where `side` is not negative.

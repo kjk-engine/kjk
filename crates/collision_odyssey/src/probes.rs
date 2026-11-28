@@ -318,6 +318,7 @@ pub fn awaiting_approval() -> Vec<(&'static str, Result<String, String>)> {
         ("roof_walls_catwalk", catwalk()),
         ("roof_walls_slope_merge", slope_merge()),
         ("roof_walls_sparse_sky", sparse_sky()),
+        ("footprint_cut_many_disjoint", footprint_cut_many_disjoint()),
     ]
 }
 
@@ -437,6 +438,42 @@ fn sparse_sky() -> Result<String, String> {
     let (_, empty_count) = roof_walls(&rect([-2000.0, -2000.0], [2000.0, 2000.0]), &[]);
     let detail = format!("{count} walls around pillar, onto {onto:.2} m of 3, empty {empty_count}");
     if count > 0 && onto < 2.0 && empty_count == 0 {
+        Ok(detail)
+    } else {
+        Err(detail)
+    }
+}
+
+/// Cutting a large floor triangle by 40 multi-triangle footprints keeps the
+/// resulting face count bounded linearly instead of blowing up exponentially on
+/// disjoint pieces (Sleheyron's `slem60` arena has 45 dungheaps on one floor).
+fn footprint_cut_many_disjoint() -> Result<String, String> {
+    let floor = [[[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [0.0, 100.0, 0.0]]];
+    let mut prints = Vec::new();
+    for k in 0..40 {
+        let x = 2.0 + (k % 8) as f32 * 5.0;
+        let y = 2.0 + (k / 8) as f32 * 5.0;
+        // 4 triangles forming a diamond/square footprint per object
+        let c = [x + 0.5, y + 0.5, 0.0];
+        let p = [
+            [x, y, 0.0],
+            [x + 1.0, y, 0.0],
+            [x + 1.0, y + 1.0, 0.0],
+            [x, y + 1.0, 0.0],
+        ];
+        for i in 0..4 {
+            prints.push([c, p[i], p[(i + 1) % 4]]);
+        }
+    }
+    let faces = crate::footprints::cut(&floor, &prints);
+    let total_area: f32 = faces
+        .iter()
+        .map(|[a, b, c]| {
+            ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() * 0.5
+        })
+        .sum();
+    let detail = format!("{} faces, area {total_area:.1} m² of 5000.0", faces.len());
+    if faces.len() < 5000 && (total_area - 5000.0).abs() < 1.0 {
         Ok(detail)
     } else {
         Err(detail)
