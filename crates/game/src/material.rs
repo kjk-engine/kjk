@@ -160,7 +160,7 @@ const WATER: u32 = 4194304;
 /// holes as dark and blue blotches.
 pub const PUNCH_THROUGH_CUT: f32 = 0.35;
 
-/// Most lights a surface is lit by at once: the nearest to the camera win.
+/// Most lights a surface is lit by at once, chosen by `scene::pick_lights`.
 /// Our chosen cap (the shader's light list is this long).
 pub const MAX_LIGHTS: usize = 32;
 

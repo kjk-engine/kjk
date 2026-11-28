@@ -2805,9 +2805,10 @@ type MovingLights<'w> = (
     Option<Res<'w, crate::force_view::ForceLights>>,
 );
 
-/// Chooses the lights as reone does: up to `MAX_LIGHTS` lights nearest
-/// the camera, each within its radius plus `LIGHT_RADIUS_BIAS`, a fight's
-/// (`LIGHT_COMBAT`) before the rest. When the
+/// Chooses up to `MAX_LIGHTS` lights within their radius plus
+/// `LIGHT_RADIUS_BIAS`, a fight's (`LIGHT_COMBAT`) before the rest.
+/// When the list overflows, lights reaching the camera precede those
+/// admitted only by the bias, nearest first within each group. When the
 /// set changes the materials' shared list (`AREA_LIGHTS`) is written anew.
 fn pick_lights(
     cameras: Query<Ref<Transform>, With<FlyCamera>>,
@@ -2863,7 +2864,14 @@ fn pick_lights(
     // A fight's lights first: they come and go in a moment, and a lit
     // area's own would crowd them out.
     let combat = |index: usize| all[index].kind.z == material::LIGHT_COMBAT;
-    near.sort_by(|a, b| (!combat(a.0)).cmp(&!combat(b.0)).then(a.1.total_cmp(&b.1)));
+    let crowded = near.len() > MAX_LIGHTS;
+    let priority = |(index, distance2): (usize, f32)| {
+        let radius = all[index].position_radius.w;
+        // On the Peragus exterior, dozens of short-range walkway lamps
+        // qualify by the bias alone and would displace the ship's light.
+        (!combat(index), crowded && distance2 >= radius * radius)
+    };
+    near.sort_by(|a, b| priority(*a).cmp(&priority(*b)).then(a.1.total_cmp(&b.1)));
     let active: Vec<usize> = near
         .iter()
         .take(MAX_LIGHTS)
