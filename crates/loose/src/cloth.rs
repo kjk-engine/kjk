@@ -292,8 +292,8 @@ pub struct Pattern {
     /// snapped a crossing's five particles toward them within one frame,
     /// and the robe jumped.
     untangle_speeds: Vec<f32>,
-    /// How many particles have no path along the edges to a pinned one, and
-    /// so stay at rest.
+    /// How many particles were pinned because their piece of the sheet has
+    /// no pinned particle (`pin_unheld_pieces`).
     stranded: usize,
     /// How far each pinned particle keeps from the thighs.
     pinned_thighs: Vec<Thighs>,
@@ -516,6 +516,7 @@ impl Pattern {
             at[particle as usize] = vertex.rest;
         }
         let axis = rest[skeleton.anchor].translation;
+        let mut facing = Vec::new();
         let mut outer = Vec::new();
         let mut pinned_outer = Vec::new();
         let mut robe = Vec::new();
@@ -538,13 +539,17 @@ impl Pattern {
                 if (b - a).cross(c - a).dot(away) <= 0.0 {
                     continue;
                 }
-                if particles.iter().all(|&p| pinned[p as usize]) {
-                    pinned_outer.push([a, b, c]);
-                } else {
-                    outer.push(particles);
-                }
+                facing.push(particles);
             }
             first_vertex += sheet.positions.len();
+        }
+        let stranded = pin_unheld_pieces(&facing, &mut pinned);
+        for particles in facing {
+            if particles.iter().all(|&p| pinned[p as usize]) {
+                pinned_outer.push(particles.map(|p| at[p as usize]));
+            } else {
+                outer.push(particles);
+            }
         }
         if outer.is_empty() {
             return Err("no vertex is the skirt".into());
@@ -584,10 +589,8 @@ impl Pattern {
         let mut weights = vec![0.0; particles];
         let mut along = vec![0.0; particles];
         let mut tethers = Vec::new();
-        let mut stranded = 0;
         for particle in 0..particles {
             let (Some(path), Some(root)) = (paths[particle], roots[particle]) else {
-                stranded += 1;
                 continue;
             };
             if is_pinned[particle] {
@@ -753,7 +756,8 @@ impl Pattern {
         })
     }
 
-    /// How many particles have no path to a pinned one (`Pattern::stranded`).
+    /// How many particles were pinned because their piece of the sheet has
+    /// no pinned particle (`Pattern::stranded`).
     pub fn stranded(&self) -> usize {
         self.stranded
     }
@@ -851,6 +855,44 @@ fn edges_and_bends(triangles: &[[u32; 3]], at: &[Vec3]) -> (Vec<Pair>, Vec<Pair>
         }
     }
     (edges, bends)
+}
+
+/// Pins every particle of each piece of the outer side, joined by its
+/// triangles `facing`, that has no pinned particle. Such a piece, like the
+/// cuff of Nihilus's robe around his ankles, is carried by the legs alone.
+/// It has no path to hang from, so it could only stay at its skinned place.
+/// Left in the sheet, the hem over it crossed it in the model's rest pose
+/// already, and the hem was held in its untangle pull for good.
+/// Returns how many particles it pins.
+fn pin_unheld_pieces(facing: &[[u32; 3]], pinned: &mut [bool]) -> usize {
+    let mut piece: Vec<u32> = (0..pinned.len() as u32).collect();
+    fn root(piece: &mut [u32], mut p: u32) -> u32 {
+        while piece[p as usize] != p {
+            piece[p as usize] = piece[piece[p as usize] as usize];
+            p = piece[p as usize];
+        }
+        p
+    }
+    for &[a, b, c] in facing {
+        for (one, other) in [(a, b), (b, c)] {
+            let (one, other) = (root(&mut piece, one), root(&mut piece, other));
+            piece[one as usize] = other;
+        }
+    }
+    let mut held = vec![false; pinned.len()];
+    for p in 0..pinned.len() as u32 {
+        if pinned[p as usize] {
+            held[root(&mut piece, p) as usize] = true;
+        }
+    }
+    let mut count = 0;
+    for &p in facing.iter().flatten() {
+        if !held[root(&mut piece, p) as usize] && !pinned[p as usize] {
+            pinned[p as usize] = true;
+            count += 1;
+        }
+    }
+    count
 }
 
 /// Each particle's shortest path along the edges from a pinned particle,

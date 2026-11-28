@@ -572,7 +572,7 @@ fn skirt(ir: &ModelIr, found: &finder::Rig, skeleton: &Skeleton, body: &Body) ->
     }
     if pattern.stranded() > 0 {
         warn!(
-            "{}: {} particles of the cloth sheet hang from no pinned particle, so they do not move",
+            "{}: {} particles of the cloth sheet hang from no pinned particle, so the skin carries them",
             ir.name,
             pattern.stranded()
         );
