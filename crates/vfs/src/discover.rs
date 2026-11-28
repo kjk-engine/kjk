@@ -584,17 +584,29 @@ impl Discovery {
     }
 }
 
+/// The value of the variable `name`, as `var` reads it, by the rule every
+/// reader of the installs shares (the game's, the save editor's). An install
+/// variable (`KJK_KOTOR1`, `KJK_KOTOR2` or `KJK_JA`) that is blank or holds
+/// only spaces names no folder, so it reads as unset and does not hide a
+/// folder chosen in the setup or named in `.env`. Every other variable,
+/// `KJK_WORKSHOP` and `KJK_JA_MOD` among them, reads as it is.
+pub fn variable(name: &str, var: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let install = Game::ALL.iter().any(|game| game.env_var() == name);
+    var(name).filter(|value| !install || !value.trim().is_empty())
+}
+
 /// Finds one install per game. A variable (`KJK_KOTOR1`, …) wins; a variable
 /// that names something other than that game is a refusal, with no fallback,
 /// so a wrong path is never silently replaced by another install. Without a
-/// variable, Steam libraries are searched, then GOG's default folders.
+/// variable (or with a blank one, `variable`), Steam libraries are searched,
+/// then GOG's default folders.
 /// `KJK_WORKSHOP=off` leaves the installs' Workshop items out;
 /// `KJK_JA_MOD` names Jedi Academy's mod folder.
 pub fn discover(var: impl Fn(&str) -> Option<String>) -> Discovery {
     let mut discovery = Discovery::default();
     let steam_libraries = steam_libraries();
     for game in Game::ALL {
-        if let Some(path) = var(game.env_var()).filter(|path| !path.trim().is_empty()) {
+        if let Some(path) = variable(game.env_var(), &var) {
             let source = Source::Env(game.env_var());
             match probe(game, Path::new(path.trim()), source.clone()) {
                 Ok(install) => discovery.installs.push(install),

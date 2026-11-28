@@ -313,7 +313,9 @@ as they are. A variable that is blank in the environment, or holds only
 spaces, names no folder and counts as unset. It does not disable the
 buttons, and the chosen folder, or else the one in `.env`, is used in its
 place. `KJK_WORKSHOP` and `KJK_JA_MOD` are not install variables, and they
-are read as before, blank or not.
+are read as before, blank or not. The save editor reads the variables by
+the same rule (`vfs::variable`), so a blank one does not hide the chosen
+folder there either.
 
 When all three are found, **Import and play** runs on a thread: Jedi
 Academy's and KOTOR II's files opened (a broken install is told here, not

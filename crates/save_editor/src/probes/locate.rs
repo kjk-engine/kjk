@@ -148,6 +148,49 @@ pub fn installs() -> Result<String, String> {
     ))
 }
 
+/// A K1 folder chosen in kjk's settings is found while `KJK_KOTOR1` is set
+/// but blank, or holds only spaces, as the game finds it: a blank install
+/// variable names no folder. A variable that names a K1 folder still comes
+/// before the settings.
+pub fn blank_variable() -> Result<String, String> {
+    let root = scratch("blank-variable");
+    let chosen = root.join("swkotor");
+    let elsewhere = root.join("elsewhere");
+    fake_install(&chosen)?;
+    fake_install(&elsewhere)?;
+    let settings = root.join("settings.json");
+    let saved = serde_json::json!({ "install.k1": chosen.display().to_string() });
+    std::fs::write(&settings, saved.to_string()).map_err(io)?;
+    let k1 = vfs::Game::Kotor1;
+    let found = |value: &str| {
+        locate::discovery_with(
+            |name| (name == k1.env_var()).then(|| value.to_string()),
+            Some(&settings),
+        )
+        .get(k1)
+        .map(|install| install.root.clone())
+    };
+    let (blank, spaces, named) = (
+        found(""),
+        found("  "),
+        found(&elsewhere.display().to_string()),
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    if blank.as_ref() != Some(&chosen) || spaces.as_ref() != Some(&chosen) {
+        return Err(format!(
+            "with {} chosen, a blank KJK_KOTOR1 found {blank:?} and a spaces-only one {spaces:?}",
+            chosen.display()
+        ));
+    }
+    if named.as_ref() != Some(&elsewhere) {
+        return Err(format!(
+            "KJK_KOTOR1 naming {} found {named:?}",
+            elsewhere.display()
+        ));
+    }
+    Ok("blank and spaces-only KJK_KOTOR1 found the chosen folder, a set one its own".into())
+}
+
 /// A save's game is its meta's, else its place's (a meta without one): never
 /// another game's install for it.
 pub fn game_of_save() -> Result<String, String> {

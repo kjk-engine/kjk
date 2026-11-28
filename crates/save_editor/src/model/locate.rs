@@ -92,7 +92,9 @@ pub fn discovery_over(chosen: &BTreeMap<String, String>) -> vfs::Discovery {
 }
 
 /// The installs `var` names, else those chosen in the settings file
-/// `settings` (`install.k1`, …), else the Steam and GOG folders.
+/// `settings` (`install.k1`, …), else the Steam and GOG folders. An install
+/// variable that is blank or holds only spaces names nothing, so the folder
+/// chosen in the settings is used, as the game does (`vfs::variable`).
 pub fn discovery_with(
     var: impl Fn(&str) -> Option<String>,
     settings: Option<&Path>,
@@ -102,7 +104,7 @@ pub fn discovery_with(
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_else(BTreeMap::new);
     vfs::discover(|name| {
-        var(name).or_else(|| {
+        vfs::variable(name, &var).or_else(|| {
             let game = Game::ALL.into_iter().find(|game| game.env_var() == name)?;
             values.get(&format!("install.{}", game.key())).cloned()
         })

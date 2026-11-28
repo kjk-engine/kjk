@@ -707,20 +707,18 @@ pub fn discover() -> vfs::Discovery {
 /// (`env`) comes first, then the folders chosen in the setup (`chosen`),
 /// then `.env` (`env_file`), then `default_var`. An install variable
 /// (`KJK_KOTOR1`, `KJK_JA` or `KJK_KOTOR2`) that is blank in the environment
-/// names no folder (`vfs::discover`), so it does not hide the chosen folder
-/// or `.env`. The setup does not lock such a game's pick either
-/// (`setup::set_by_environment`). Every other variable, `KJK_WORKSHOP` and
-/// `KJK_JA_MOD` among them, is read from the environment as it is, blank or
-/// not.
+/// names no folder (`vfs::variable`, the save editor's rule too), so it does
+/// not hide the chosen folder or `.env`. The setup does not lock such a
+/// game's pick either (`setup::set_by_environment`). Every other variable,
+/// `KJK_WORKSHOP` and `KJK_JA_MOD` among them, is read from the environment
+/// as it is, blank or not.
 pub(crate) fn variable(
     name: &str,
     env: impl Fn(&str) -> Option<String>,
     chosen: &std::collections::HashMap<String, String>,
     env_file: &std::collections::HashMap<String, String>,
 ) -> Option<String> {
-    let install = Game::ALL.iter().any(|game| game.env_var() == name);
-    env(name)
-        .filter(|value| !install || !value.trim().is_empty())
+    vfs::variable(name, env)
         .or_else(|| chosen.get(name).cloned())
         .or_else(|| env_file.get(name).cloned())
         .or_else(|| default_var(name))

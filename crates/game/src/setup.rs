@@ -85,7 +85,7 @@ pub fn needed(discovery: &Discovery) -> bool {
 fn set_by_environment(env: impl Fn(&str) -> Option<String>) -> Vec<Game> {
     Game::ALL
         .into_iter()
-        .filter(|game| env(game.env_var()).is_some_and(|value| !value.trim().is_empty()))
+        .filter(|game| vfs::variable(game.env_var(), &env).is_some())
         .collect()
 }
 

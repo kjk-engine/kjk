@@ -16,7 +16,7 @@ pub mod rows;
 pub use dir_index::{CaseCollision, DirIndex, FileCopy, WorkshopFolder};
 pub use discover::{
     Discovery, Install, JA_MOD_VAR, MAX_WORKSHOP_ITEMS, MovieDuels, Refusal, Source, Store,
-    WORKSHOP_VAR, WorkshopItem, WorkshopItems, discover, install_at, movie_duels_archive,
+    WORKSHOP_VAR, WorkshopItem, WorkshopItems, discover, install_at, movie_duels_archive, variable,
 };
 
 /// Whether a lowercased file name is the metadata a file browser leaves in
