@@ -75,11 +75,9 @@ pub fn wanted_in(baked: bool) -> bool {
 }
 
 /// Whether the fitted lights grid should be built for an area, including unbaked
-/// areas running under Phase 6 HW RT (`RayStructures` available and `KJK_RT_DIRECT != off`).
+/// areas running under Phase 6 HW RT (`RayStructures` available so live toggles work).
 pub fn wanted_in_rt(baked: bool) -> bool {
-    wanted_in(baked)
-        || (crate::ray_structures::available()
-            && crate::material::rt_direct_mode() != crate::material::RtDirectMode::Off)
+    wanted_in(baked) || (!baked && crate::ray_structures::available())
 }
 
 /// The shaders' trial that `KJK_FITTED_LIGHTS` asks for in every area: 8

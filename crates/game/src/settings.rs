@@ -1007,7 +1007,7 @@ pub struct Settings {
 /// KOTOR 2 has none, and it starts off. KOTOR 2's feedback options and
 /// their defaults are listed by the Feedback page (`ui::feedback::defaults`). A settings file that
 /// already holds a value for one keeps it.
-const DEFAULTS: [(&str, &str); 45] = [
+const DEFAULTS: [(&str, &str); 65] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     ("pad.invert", "false"),
@@ -1027,10 +1027,30 @@ const DEFAULTS: [(&str, &str); 45] = [
     (ui::screens::options::FRAME_LIMIT, "0"),
     ("display.msaa", "4"),
     (ui::screens::options::SHARPENING, "0.35"),
+    ("display.preset", "custom"),
     ("display.shadows", "high"),
     ("display.lighting", "classic"),
+    ("display.tonemap", "agx"),
+    ("display.bloom", "1.00"),
+    ("display.exposure_bias", "0.0"),
+    ("display.dlss_exposure", "auto"),
+    ("display.pbr", "true"),
+    ("display.pbr_specular", "1.00"),
     (EFFECTS, "high"),
     (AMBIENT_OCCLUSION, "off"),
+    ("display.ao_strength", "1.00"),
+    ("display.contact_shadows", "true"),
+    ("display.water", "enhanced"),
+    ("display.ssr", "full"),
+    ("display.ssr_strength", "1.00"),
+    ("display.volumetrics", "high"),
+    ("display.volumetrics_strength", "1.00"),
+    ("display.soft_particles", "true"),
+    ("display.rt_direct", "auto"),
+    ("display.rt_gi", "true"),
+    ("display.rt_gi_strength", "1.00"),
+    ("display.rt_reflections", "true"),
+    ("display.overlay_key", "off"),
     (ANISOTROPY, "16"),
     (ui::draw::SmallFonts::SETTING, "auto"),
     (ui::draw::TextScale::SETTING, ui::draw::TextScale::DEFAULT),
@@ -1402,7 +1422,9 @@ impl Settings {
                     changed = relayout(&mut read)
                         | retire_mda(&mut read, movie_duels_found() != vfs::MovieDuels::Absent)
                         | block_on_alt(&mut read);
-                    changed |= one_shadow_setting(&mut read) | retire_duel_stances(&mut read);
+                    changed |= one_shadow_setting(&mut read)
+                        | retire_duel_stances(&mut read)
+                        | migrate_ambient_occlusion(&mut read);
                     settings.values.extend(read);
                 }
                 // The file is kept aside for the player, and the defaults
@@ -1783,6 +1805,63 @@ impl Settings {
         crate::effects_quality::EffectsQuality::named(value.map_or("high", String::as_str))
     }
 
+    /// Live reactive visual settings built from the saved values without env overrides.
+    pub(crate) fn visual_settings_without_env(&self) -> crate::visual_settings::VisualSettings {
+        use crate::visual_settings::{
+            BLOOM_BASE, DlssExposureMode, OverlayKey, SsrQuality, TonemapMode, VisualSettings,
+            VolumetricsQuality,
+        };
+        let get = |key: &str| self.values.get(key).map(String::as_str);
+        let bool_or = |key: &str, default: bool| match get(key).map(str::trim) {
+            Some("false" | "off" | "0") => false,
+            Some("true" | "on" | "1") => true,
+            _ => default,
+        };
+        let f32_or = |key: &str, default: f32, min: f32, max: f32| -> f32 {
+            get(key)
+                .and_then(|v| v.trim().parse::<f32>().ok())
+                .filter(|v| v.is_finite())
+                .map_or(default, |v| v.clamp(min, max))
+        };
+        let bloom_scale = f32_or("display.bloom", 1.0, 0.0, 2.5);
+        VisualSettings {
+            tonemap: get("display.tonemap").map_or(TonemapMode::AgX, TonemapMode::named),
+            bloom_strength: (BLOOM_BASE * bloom_scale).clamp(0.0, 0.30),
+            exposure_bias: f32_or("display.exposure_bias", 0.0, -1.0, 1.0),
+            dlss_exposure: get("display.dlss_exposure")
+                .map_or(DlssExposureMode::Auto, DlssExposureMode::named),
+            pbr: bool_or("display.pbr", true),
+            pbr_specular: f32_or("display.pbr_specular", 1.0, 0.25, 1.50),
+            ao_quality: self.ambient_occlusion(),
+            ao_strength: f32_or("display.ao_strength", 1.0, 0.25, 1.50),
+            contact_shadows: bool_or("display.contact_shadows", true),
+            modern_water: get("display.water").is_none_or(|v| {
+                let v = v.trim();
+                !v.eq_ignore_ascii_case("classic")
+                    && !v.eq_ignore_ascii_case("off")
+                    && !v.eq_ignore_ascii_case("false")
+                    && v != "0"
+            }),
+            ssr_quality: get("display.ssr").map_or(SsrQuality::Full, SsrQuality::named),
+            ssr_strength: f32_or("display.ssr_strength", 1.0, 0.25, 1.50),
+            volumetrics_quality: get("display.volumetrics")
+                .map_or(VolumetricsQuality::High, VolumetricsQuality::named),
+            volumetrics_strength: f32_or("display.volumetrics_strength", 1.0, 0.0, 2.0),
+            soft_particles: bool_or("display.soft_particles", true),
+            rt_direct: crate::material::rt_direct_mode_from(true, get("display.rt_direct")),
+            rt_gi: bool_or("display.rt_gi", true),
+            rt_gi_strength: f32_or("display.rt_gi_strength", 1.0, 0.0, 3.0),
+            rt_reflections: bool_or("display.rt_reflections", true),
+            overlay_key: get("display.overlay_key").map_or(OverlayKey::Off, OverlayKey::named),
+        }
+    }
+
+    /// Live reactive visual settings with startup `KJK_*` overrides applied.
+    pub fn visual_settings(&self) -> crate::visual_settings::VisualSettings {
+        self.visual_settings_without_env()
+            .with_env(crate::visual_settings::EnvOverrides::global())
+    }
+
     /// Whether the room's light is darkened where something stands close to
     /// a surface (the options' Ambient Occlusion).
     pub fn ambient_occlusion(&self) -> crate::ambient_occlusion::AmbientOcclusion {
@@ -1930,6 +2009,18 @@ fn one_shadow_setting(read: &mut BTreeMap<String, String>) -> bool {
     };
     read.insert("display.shadows".into(), now.into());
     true
+}
+
+/// Migrates legacy binary `display.ambient_occlusion = "on"` to `"high"`.
+fn migrate_ambient_occlusion(read: &mut BTreeMap<String, String>) -> bool {
+    if read
+        .get(AMBIENT_OCCLUSION)
+        .is_some_and(|v| v.eq_ignore_ascii_case("on"))
+    {
+        read.insert(AMBIENT_OCCLUSION.into(), "high".into());
+        return true;
+    }
+    false
 }
 
 /// Drops a saved `game.duel_stances`. The stances come with MDA, so the
@@ -2209,6 +2300,7 @@ impl Plugin for SettingsPlugin {
             .insert_resource(settings.lighting())
             .insert_resource(settings.effects())
             .insert_resource(settings.ambient_occlusion())
+            .insert_resource(settings.visual_settings())
             .insert_resource(settings.camera())
             .insert_resource(settings)
             .add_systems(Startup, show)
@@ -2257,8 +2349,9 @@ fn apply(
         ResMut<crate::effects_quality::EffectsQuality>,
         ResMut<DuelOptions>,
     ),
-    (mut occlusion, ui): (
+    (mut occlusion, mut visual, ui): (
         ResMut<crate::ambient_occlusion::AmbientOcclusion>,
+        ResMut<crate::visual_settings::VisualSettings>,
         Option<ResMut<Ui>>,
     ),
 ) {
@@ -2283,6 +2376,7 @@ fn apply(
         lighting.set_if_neq(settings.lighting());
         effects.set_if_neq(settings.effects());
         occlusion.set_if_neq(settings.ambient_occlusion());
+        visual.set_if_neq(settings.visual_settings());
         crate::scene::set_anisotropy(settings.anisotropy());
         camera.set_if_neq(settings.camera());
         if let Some(mut ui) = ui {

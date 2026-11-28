@@ -25,9 +25,8 @@ use bevy::render::render_resource::{
     BlendFactor, BlendOperation, BlendState, Buffer, BufferDescriptor, BufferUsages,
     CachedRenderPipelineId, ColorTargetState, ColorWrites, Extent3d, FragmentState, LoadOp,
     Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
-    RenderPipelineDescriptor, ShaderStages, StoreOp, Texture, TextureDescriptor,
-    TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
-    TextureViewDescriptor,
+    RenderPipelineDescriptor, ShaderStages, StoreOp, Texture, TextureDescriptor, TextureDimension,
+    TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::view::{
@@ -38,7 +37,7 @@ use bevy::shader::ShaderDefVal;
 
 use crate::fitted_lights::GridLight;
 use crate::lifecycle_view::SceneCamera;
-use crate::prepasses::{DeclarePrepassNeeds, DerivedPrepasses, DepthCoverage, Need, PrepassNeeds};
+use crate::prepasses::{DeclarePrepassNeeds, DepthCoverage, DerivedPrepasses, Need, PrepassNeeds};
 use crate::rolloff::LightingMode;
 use crate::scene::{BladeLights, SceneContent, SceneLights};
 
@@ -92,17 +91,6 @@ impl Default for VolumetricState {
     }
 }
 
-fn strength_scale() -> f32 {
-    static STRENGTH: OnceLock<f32> = OnceLock::new();
-    *STRENGTH.get_or_init(|| {
-        std::env::var("KJK_VOLUMETRICS_STRENGTH")
-            .ok()
-            .and_then(|v| v.trim().parse::<f32>().ok())
-            .filter(|v| v.is_finite() && *v >= 0.0)
-            .unwrap_or(1.0)
-    })
-}
-
 fn debug_mode() -> u32 {
     static DEBUG: OnceLock<u32> = OnceLock::new();
     *DEBUG.get_or_init(|| {
@@ -150,6 +138,7 @@ impl Plugin for VolumetricsPlugin {
 #[allow(clippy::type_complexity)]
 fn mark(
     lighting: Option<Res<LightingMode>>,
+    visual: Option<Res<crate::visual_settings::VisualSettings>>,
     mut needs: ResMut<PrepassNeeds>,
     cameras: Query<
         (Entity, Has<Hdr>, &Msaa, Has<VolumetricsEnabled>),
@@ -157,8 +146,11 @@ fn mark(
     >,
     mut commands: Commands,
 ) {
+    let visual = visual.as_deref().copied().unwrap_or_default();
     let enhanced = lighting.is_some_and(|mode| mode.enhanced());
-    let enabled = enhanced && crate::material::volumetrics_enabled() && strength_scale() > 0.0;
+    let enabled = enhanced
+        && visual.volumetrics_quality != crate::visual_settings::VolumetricsQuality::Off
+        && visual.volumetrics_strength > 0.0;
     for (camera, hdr, msaa, has_vol) in &cameras {
         let on = enabled && hdr && *msaa == Msaa::Off;
         if on {
@@ -180,8 +172,10 @@ fn mark(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn gather_volumetric_lights(
     lighting: Option<Res<LightingMode>>,
+    visual: Option<Res<crate::visual_settings::VisualSettings>>,
     scene: Option<Res<SceneContent>>,
     fitted: Res<FittedVolumeLights>,
     scene_lights: Option<Res<SceneLights>>,
@@ -189,9 +183,11 @@ fn gather_volumetric_lights(
     cameras: Query<(&GlobalTransform, Has<VolumetricsEnabled>), SceneCamera>,
     mut state: ResMut<VolumetricState>,
 ) {
+    let visual = visual.as_deref().copied().unwrap_or_default();
     let active_cam = cameras.iter().find(|(_, has)| *has);
     if !lighting.is_some_and(|mode| mode.enhanced())
-        || !crate::material::volumetrics_enabled()
+        || visual.volumetrics_quality == crate::visual_settings::VolumetricsQuality::Off
+        || visual.volumetrics_strength <= 0.0
         || active_cam.is_none()
     {
         if state.light_count != 0 || state.sun_dir.w != 0.0 || state.sun2_dir.w != 0.0 {
@@ -213,11 +209,18 @@ fn gather_volumetric_lights(
             }
         };
         let s1 = loaded.0.probes.sun.map_or((Vec4::ZERO, Vec4::ZERO), |sun| {
-            (sun.way.normalize_or_zero().extend(1.0), compress_sun(sun.colour))
+            (
+                sun.way.normalize_or_zero().extend(1.0),
+                compress_sun(sun.colour),
+            )
         });
-        let s2 = loaded.0.probes.sun2.map_or((Vec4::ZERO, Vec4::ZERO), |(way, col)| {
-            (way.normalize_or_zero().extend(1.0), compress_sun(col))
-        });
+        let s2 = loaded
+            .0
+            .probes
+            .sun2
+            .map_or((Vec4::ZERO, Vec4::ZERO), |(way, col)| {
+                (way.normalize_or_zero().extend(1.0), compress_sun(col))
+            });
         (s1.0, s1.1, s2.0, s2.1)
     } else {
         (Vec4::ZERO, Vec4::ZERO, Vec4::ZERO, Vec4::ZERO)
@@ -225,25 +228,26 @@ fn gather_volumetric_lights(
 
     let mut candidates: Vec<(f32, VolLight)> = Vec::new();
     let max_dist_sq = (MAX_DIST + 8.0) * (MAX_DIST + 8.0);
-    let push_candidate = |list: &mut Vec<(f32, VolLight)>, pos: Vec3, radius: f32, rgb: Vec3, aim: Vec4| {
-        let luma = rgb.x * 0.299 + rgb.y * 0.587 + rgb.z * 0.114;
-        if luma <= 0.04 || radius <= 0.2 {
-            return;
-        }
-        let dist_sq = pos.distance_squared(cam_pos);
-        if dist_sq > max_dist_sq {
-            return;
-        }
-        let score = (luma * radius.clamp(1.0, 14.0)) / (1.0 + dist_sq * 0.06);
-        list.push((
-            score,
-            VolLight {
-                pos_radius: pos.extend(radius),
-                color_strength: rgb.extend(0.0),
-                aim_cone: aim,
-            },
-        ));
-    };
+    let push_candidate =
+        |list: &mut Vec<(f32, VolLight)>, pos: Vec3, radius: f32, rgb: Vec3, aim: Vec4| {
+            let luma = rgb.x * 0.299 + rgb.y * 0.587 + rgb.z * 0.114;
+            if luma <= 0.04 || radius <= 0.2 {
+                return;
+            }
+            let dist_sq = pos.distance_squared(cam_pos);
+            if dist_sq > max_dist_sq {
+                return;
+            }
+            let score = (luma * radius.clamp(1.0, 14.0)) / (1.0 + dist_sq * 0.06);
+            list.push((
+                score,
+                VolLight {
+                    pos_radius: pos.extend(radius),
+                    color_strength: rgb.extend(0.0),
+                    aim_cone: aim,
+                },
+            ));
+        };
 
     for light in &fitted.0 {
         let pos = light.position_radius.truncate();
@@ -291,7 +295,10 @@ fn gather_volumetric_lights(
     candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut packed = [VolLight::default(); MAX_LIGHTS];
     let count = candidates.len().min(MAX_LIGHTS);
-    for (dst, (_, src)) in packed.iter_mut().zip(candidates.into_iter().take(MAX_LIGHTS)) {
+    for (dst, (_, src)) in packed
+        .iter_mut()
+        .zip(candidates.into_iter().take(MAX_LIGHTS))
+    {
         *dst = src;
     }
 
@@ -346,11 +353,7 @@ fn create_half_target(device: &RenderDevice, size: UVec2) -> (Texture, TextureVi
     (tex, view)
 }
 
-fn init(
-    mut commands: Commands,
-    cache: Res<PipelineCache>,
-    fullscreen: Res<FullscreenShader>,
-) {
+fn init(mut commands: Commands, cache: Res<PipelineCache>, fullscreen: Res<FullscreenShader>) {
     let march_layout = BindGroupLayoutDescriptor::new(
         "volumetrics_march",
         &BindGroupLayoutEntries::sequential(
@@ -456,28 +459,62 @@ fn write_words(bytes: &mut [u8], at: &mut usize, words: [u32; 4]) {
     }
 }
 
-fn pack_uniform(state: &VolumetricState, bounds: UVec4, frame_count: u32) -> [u8; UNIFORM_BYTES] {
+fn pack_uniform(
+    state: &VolumetricState,
+    bounds: UVec4,
+    frame_count: u32,
+    strength: f32,
+    quality: u32,
+) -> [u8; UNIFORM_BYTES] {
     let mut bytes = [0u8; UNIFORM_BYTES];
     let mut at = 0usize;
     write_words(&mut bytes, &mut at, bounds.to_array());
-    write_words(&mut bytes, &mut at, state.sun_dir.to_array().map(f32::to_bits));
-    write_words(&mut bytes, &mut at, state.sun_color.to_array().map(f32::to_bits));
-    write_words(&mut bytes, &mut at, state.sun2_dir.to_array().map(f32::to_bits));
-    write_words(&mut bytes, &mut at, state.sun2_color.to_array().map(f32::to_bits));
     write_words(
         &mut bytes,
         &mut at,
-        [strength_scale(), LOCAL_DENSITY, SUN_DENSITY, MAX_DIST].map(f32::to_bits),
+        state.sun_dir.to_array().map(f32::to_bits),
     );
     write_words(
         &mut bytes,
         &mut at,
-        [frame_count, state.light_count, debug_mode(), 0],
+        state.sun_color.to_array().map(f32::to_bits),
+    );
+    write_words(
+        &mut bytes,
+        &mut at,
+        state.sun2_dir.to_array().map(f32::to_bits),
+    );
+    write_words(
+        &mut bytes,
+        &mut at,
+        state.sun2_color.to_array().map(f32::to_bits),
+    );
+    write_words(
+        &mut bytes,
+        &mut at,
+        [strength, LOCAL_DENSITY, SUN_DENSITY, MAX_DIST].map(f32::to_bits),
+    );
+    write_words(
+        &mut bytes,
+        &mut at,
+        [frame_count, state.light_count, debug_mode(), quality],
     );
     for light in &state.lights {
-        write_words(&mut bytes, &mut at, light.pos_radius.to_array().map(f32::to_bits));
-        write_words(&mut bytes, &mut at, light.color_strength.to_array().map(f32::to_bits));
-        write_words(&mut bytes, &mut at, light.aim_cone.to_array().map(f32::to_bits));
+        write_words(
+            &mut bytes,
+            &mut at,
+            light.pos_radius.to_array().map(f32::to_bits),
+        );
+        write_words(
+            &mut bytes,
+            &mut at,
+            light.color_strength.to_array().map(f32::to_bits),
+        );
+        write_words(
+            &mut bytes,
+            &mut at,
+            light.aim_cone.to_array().map(f32::to_bits),
+        );
     }
     bytes
 }
@@ -496,6 +533,7 @@ type VolumetricsView = (
 fn pass(
     view: ViewQuery<VolumetricsView, With<VolumetricsEnabled>>,
     pipeline: Option<Res<Pipeline>>,
+    visual: Option<Res<crate::visual_settings::VisualSettings>>,
     state: Res<VolumetricState>,
     view_uniforms: Res<ViewUniforms>,
     frame: Res<FrameCount>,
@@ -557,7 +595,14 @@ fn pass(
         entry.half_size = half_size;
     }
 
-    let uniform_bytes = pack_uniform(&state, bounds, frame.0);
+    let visual = visual.as_deref().copied().unwrap_or_default();
+    let uniform_bytes = pack_uniform(
+        &state,
+        bounds,
+        frame.0,
+        visual.volumetrics_strength,
+        visual.volumetrics_quality.as_u32(),
+    );
     queue.write_buffer(&entry.uniform_buf, 0, &uniform_bytes);
 
     let march_bindings = device.create_bind_group(

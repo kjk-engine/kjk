@@ -376,7 +376,8 @@ pub struct LightList {
     pub enhanced: u32,
     /// Upper bound index of leading `LIGHT_COMBAT` slots (`0` when no combat lights exist).
     pub combat_count: u32,
-    pub _pad: u32,
+    /// Packed `(ao_strength << 16) | pbr_specular` (`pack_visual_scales`).
+    pub visual_scales: u32,
     pub lights: [GpuLight; MAX_LIGHTS],
 }
 
@@ -771,27 +772,18 @@ impl Plugin for OdysseyMaterialPlugin {
                 &STAND_IN_PARTICLES,
                 ShaderBuffer::from([GpuParticle::default()]),
             );
-        let _ = app
-            .world_mut()
-            .resource_mut::<Assets<Image>>()
-            .insert(
-                &crate::water_spectrum::WATER_SPECTRUM,
-                crate::water_spectrum::build_ocean_spectrum_image(),
-            );
-        let _ = app
-            .world_mut()
-            .resource_mut::<Assets<Image>>()
-            .insert(
-                &crate::water_sdf::WATER_FOAM,
-                crate::water_sdf::build_cellular_foam_image(),
-            );
-        let _ = app
-            .world_mut()
-            .resource_mut::<Assets<Image>>()
-            .insert(
-                &crate::water_sdf::WATER_SDF,
-                crate::water_sdf::build_fallback_sdf_image(),
-            );
+        let _ = app.world_mut().resource_mut::<Assets<Image>>().insert(
+            &crate::water_spectrum::WATER_SPECTRUM,
+            crate::water_spectrum::build_ocean_spectrum_image(),
+        );
+        let _ = app.world_mut().resource_mut::<Assets<Image>>().insert(
+            &crate::water_sdf::WATER_FOAM,
+            crate::water_sdf::build_cellular_foam_image(),
+        );
+        let _ = app.world_mut().resource_mut::<Assets<Image>>().insert(
+            &crate::water_sdf::WATER_SDF,
+            crate::water_sdf::build_fallback_sdf_image(),
+        );
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
@@ -1918,10 +1910,15 @@ impl OdysseyMaterial {
     /// opaque surface (`OpaqueAlpha`) writes depth in the sorted phase,
     /// which Bevy's prepass never draws.
     pub fn wants_proxy(&self) -> bool {
+        self.wants_proxy_with(modern_water_enabled())
+    }
+
+    /// Live-configurable variant of [`Self::wants_proxy`].
+    pub fn wants_proxy_with(&self, modern_water: bool) -> bool {
         self.surface == Surface::OpaqueAlpha
             && !self.motion_only
             && self.particles.id() == NO_PARTICLES.id()
-            && ((self.params.flags & SHORE_WATER) == 0 || !modern_water_enabled())
+            && ((self.params.flags & SHORE_WATER) == 0 || !modern_water)
     }
 
     /// What of it a motion proxy's material copies (`motion_only`): when
@@ -2230,7 +2227,8 @@ pub fn pbr_probes() -> sim::probe::Checks {
         let heightmap = make([128, 128, 128, 255]);
         let normal_map = make([128, 128, 255, 255]);
         sim::probe::check(
-            !looks_like_tangent_normal_map(&heightmap) && looks_like_tangent_normal_map(&normal_map),
+            !looks_like_tangent_normal_map(&heightmap)
+                && looks_like_tangent_normal_map(&normal_map),
             format!(
                 "height={}, normal={}",
                 looks_like_tangent_normal_map(&heightmap),
@@ -2311,7 +2309,9 @@ pub fn phase5_probes() -> sim::probe::Checks {
         for (roughness, refl) in cases {
             let packed = crate::ssr::pack_alpha(roughness, refl);
             if packed < 3.0 || packed > 257.0 || packed.fract() != 0.0 {
-                errs.push(format!("out of range packed {packed} for ({roughness}, {refl})"));
+                errs.push(format!(
+                    "out of range packed {packed} for ({roughness}, {refl})"
+                ));
                 continue;
             }
             let Some((r_out, s_out)) = crate::ssr::unpack_alpha(packed) else {
@@ -2378,7 +2378,8 @@ pub fn phase5_probes() -> sim::probe::Checks {
             }
             combined |= b;
         }
-        let distinct_flags = (HAS_DIR_LIGHTMAP & OPAQUE_SURFACE) == 0 && OPAQUE_SURFACE.is_power_of_two();
+        let distinct_flags =
+            (HAS_DIR_LIGHTMAP & OPAQUE_SURFACE) == 0 && OPAQUE_SURFACE.is_power_of_two();
         sim::probe::check(
             distinct && distinct_flags,
             format!("bits={bits:?}, distinct_flags={distinct_flags}"),
@@ -2851,9 +2852,7 @@ impl Material for OdysseyMaterial {
             // particles cost more: under Enhanced Lightmaps the crowd
             // brawl's 930 particles took 0.75 ms of GPU time against 0.15 ms.
             if (crate::fitted_lights::in_shaders()
-                || (crate::ray_structures::available()
-                    && jittered
-                    && rt_direct_mode() != RtDirectMode::Off))
+                || (crate::ray_structures::available() && jittered))
                 && !key.particles
             {
                 fragment.shader_defs.push("FITTED_LIGHTS".into());
@@ -2861,10 +2860,10 @@ impl Material for OdysseyMaterial {
             if key.glowing {
                 fragment.shader_defs.push("HDR_GLOW".into());
             }
-            if key.water && modern_water_enabled() {
+            if key.water {
                 fragment.shader_defs.push("MODERN_WATER".into());
             }
-            if (key.water || key.ocean_shore) && modern_water_enabled() {
+            if key.water || key.ocean_shore {
                 fragment.shader_defs.push("WATER_SURFACE".into());
             }
             if key.particles {

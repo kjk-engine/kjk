@@ -314,18 +314,16 @@ fn smooth_scalar_field(field: &mut [f32], w: usize, h: usize, passes: usize) {
             for x in 0..w {
                 let x0 = x.saturating_sub(1);
                 let x1 = (x + 1).min(w - 1);
-                tmp[y * w + x] = 0.25 * field[y * w + x0]
-                    + 0.50 * field[y * w + x]
-                    + 0.25 * field[y * w + x1];
+                tmp[y * w + x] =
+                    0.25 * field[y * w + x0] + 0.50 * field[y * w + x] + 0.25 * field[y * w + x1];
             }
         }
         for y in 0..h {
             let y0 = y.saturating_sub(1);
             let y1 = (y + 1).min(h - 1);
             for x in 0..w {
-                field[y * w + x] = 0.25 * tmp[y0 * w + x]
-                    + 0.50 * tmp[y * w + x]
-                    + 0.25 * tmp[y1 * w + x];
+                field[y * w + x] =
+                    0.25 * tmp[y0 * w + x] + 0.50 * tmp[y * w + x] + 0.25 * tmp[y1 * w + x];
             }
         }
     }
@@ -485,9 +483,7 @@ pub fn build_area_water_sdf(scene: &LoadedScene) -> (Image, WaterSdfParams) {
                 continue;
             }
             if diffuse.is_some_and(|f| {
-                f.decal
-                    || f.blending != Blending::Default
-                    || f.blending == Blending::PunchThrough
+                f.decal || f.blending != Blending::Default || f.blending == Blending::PunchThrough
             }) {
                 continue;
             }
@@ -528,10 +524,10 @@ pub fn build_area_water_sdf(scene: &LoadedScene) -> (Image, WaterSdfParams) {
                     continue;
                 }
                 let ny = (n.y / n_len).abs();
-                let is_beach_candidate =
-                    !rock_or_prop && ny >= 0.72 && tri_max_y > water_y + 0.08;
-                let is_cliff_candidate =
-                    tri_max_y > water_y + 0.18 && tri_min_y < water_y + 4.0 && (ny < 0.72 || rock_or_prop);
+                let is_beach_candidate = !rock_or_prop && ny >= 0.72 && tri_max_y > water_y + 0.08;
+                let is_cliff_candidate = tri_max_y > water_y + 0.18
+                    && tri_min_y < water_y + 4.0
+                    && (ny < 0.72 || rock_or_prop);
                 if !is_beach_candidate && !is_cliff_candidate {
                     continue;
                 }
@@ -593,16 +589,19 @@ pub fn build_area_water_sdf(scene: &LoadedScene) -> (Image, WaterSdfParams) {
                 let cz = min_z + (gz as f32 + 0.5) * cell_z;
                 for gx in gx0..=gx1 {
                     let cx = min_x + (gx as f32 + 0.5) * cell_x;
-                    let w0 = ((t.v1.z - t.v2.z) * (cx - t.v2.x) + (t.v2.x - t.v1.x) * (cz - t.v2.z))
+                    let w0 = ((t.v1.z - t.v2.z) * (cx - t.v2.x)
+                        + (t.v2.x - t.v1.x) * (cz - t.v2.z))
                         * inv_d;
-                    let w1 = ((t.v2.z - t.v0.z) * (cx - t.v2.x) + (t.v0.x - t.v2.x) * (cz - t.v2.z))
+                    let w1 = ((t.v2.z - t.v0.z) * (cx - t.v2.x)
+                        + (t.v0.x - t.v2.x) * (cz - t.v2.z))
                         * inv_d;
                     let w2 = 1.0 - w0 - w1;
                     if w0 >= -0.02 && w1 >= -0.02 && w2 >= -0.02 {
                         let y = w0 * t.v0.y + w1 * t.v1.y + w2 * t.v2.y;
                         if t.is_beach_candidate && y >= water_y + 0.08 {
                             beach_mask[gz * SDF_N + gx] = true;
-                        } else if !t.is_beach_candidate && y >= water_y - 0.35 && y <= water_y + 3.8 {
+                        } else if !t.is_beach_candidate && y >= water_y - 0.35 && y <= water_y + 3.8
+                        {
                             cliff_mask[gz * SDF_N + gx] = true;
                         }
                     }
@@ -653,19 +652,19 @@ pub fn build_area_water_sdf(scene: &LoadedScene) -> (Image, WaterSdfParams) {
             let idx = gz * SDF_N + gx;
 
             // Gradient pointing toward lower `signed_shore` (toward land/beach).
-            let sgx = (signed_shore[gz * SDF_N + x0] - signed_shore[gz * SDF_N + x1])
-                / (2.0 * cell_x);
-            let sgz = (signed_shore[z0 * SDF_N + gx] - signed_shore[z1 * SDF_N + gx])
-                / (2.0 * cell_z);
+            let sgx =
+                (signed_shore[gz * SDF_N + x0] - signed_shore[gz * SDF_N + x1]) / (2.0 * cell_x);
+            let sgz =
+                (signed_shore[z0 * SDF_N + gx] - signed_shore[z1 * SDF_N + gx]) / (2.0 * cell_z);
             let s_mag2 = sgx * sgx + sgz * sgz;
             let (dir_x, dir_z) = if has_beach && s_mag2 > 1e-6 {
                 let inv = 1.0 / s_mag2.sqrt();
                 (sgx * inv, sgz * inv)
             } else {
-                let cgx = (cliff_dist[gz * SDF_N + x0] - cliff_dist[gz * SDF_N + x1])
-                    / (2.0 * cell_x);
-                let cgz = (cliff_dist[z0 * SDF_N + gx] - cliff_dist[z1 * SDF_N + gx])
-                    / (2.0 * cell_z);
+                let cgx =
+                    (cliff_dist[gz * SDF_N + x0] - cliff_dist[gz * SDF_N + x1]) / (2.0 * cell_x);
+                let cgz =
+                    (cliff_dist[z0 * SDF_N + gx] - cliff_dist[z1 * SDF_N + gx]) / (2.0 * cell_z);
                 let c_mag2 = cgx * cgx + cgz * cgz;
                 if c_mag2 > 1e-6 {
                     let inv = 1.0 / c_mag2.sqrt();
@@ -675,8 +674,8 @@ pub fn build_area_water_sdf(scene: &LoadedScene) -> (Image, WaterSdfParams) {
                 }
             };
 
-            let r = ((signed_shore[idx] + LAND_RANGE_M) / (MAX_SHORE_M + LAND_RANGE_M))
-                .clamp(0.0, 1.0);
+            let r =
+                ((signed_shore[idx] + LAND_RANGE_M) / (MAX_SHORE_M + LAND_RANGE_M)).clamp(0.0, 1.0);
             let g = (cliff_dist[idx] / MAX_CLIFF_M).clamp(0.0, 1.0);
             let b = (dir_x * 0.5 + 0.5).clamp(0.0, 1.0);
             let a = (dir_z * 0.5 + 0.5).clamp(0.0, 1.0);
@@ -774,7 +773,13 @@ pub fn probes() -> sim::probe::Checks {
     };
 
     vec![
-        ("water cellular foam image builds clean tileable mips", foam_check()),
-        ("water euclidean distance transform matches exact metric", edt_check()),
+        (
+            "water cellular foam image builds clean tileable mips",
+            foam_check(),
+        ),
+        (
+            "water euclidean distance transform matches exact metric",
+            edt_check(),
+        ),
     ]
 }

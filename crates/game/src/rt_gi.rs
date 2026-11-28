@@ -53,17 +53,6 @@ const PROBE_BYTES: u64 = 320;
 pub(crate) const VOLUME_BYTES: u64 = HEADER_BYTES + (DDGI_COUNT as u64) * PROBE_BYTES;
 const PARAMS_BYTES: usize = 128;
 
-fn strength_scale() -> f32 {
-    static STRENGTH: OnceLock<f32> = OnceLock::new();
-    *STRENGTH.get_or_init(|| {
-        std::env::var("KJK_RTGI_STRENGTH")
-            .ok()
-            .and_then(|v| v.trim().parse::<f32>().ok())
-            .filter(|v| v.is_finite() && *v >= 0.0)
-            .map_or(1.0, |v| v.clamp(0.0, 3.0))
-    })
-}
-
 fn debug_mode() -> u32 {
     static DEBUG: OnceLock<u32> = OnceLock::new();
     *DEBUG.get_or_init(|| {
@@ -154,6 +143,7 @@ fn decode_22_color(c: [f32; 3]) -> Vec3 {
 #[allow(clippy::too_many_arguments)]
 fn update_state(
     lighting: Option<Res<LightingMode>>,
+    visual: Option<Res<crate::visual_settings::VisualSettings>>,
     queries: Option<Res<RayQueries>>,
     scene: Option<Res<SceneContent>>,
     scene_lights: Option<Res<SceneLights>>,
@@ -162,11 +152,12 @@ fn update_state(
     mut last_gen: Local<(u32, bool)>,
     mut state: ResMut<RtGiState>,
 ) {
+    let visual = visual.as_deref().copied().unwrap_or_default();
     let traced = queries.is_some_and(|q| q.traced);
     let linear = linear_main_active(lighting.as_deref(), &msaa_q);
     let baked = scene.as_ref().is_some_and(|s| s.0.baked);
-    let gi_on = crate::material::rt_gi_enabled();
-    let direct_on = rt_direct_active_for(baked, traced);
+    let gi_on = visual.rt_gi;
+    let direct_on = rt_direct_active_for(baked, traced, visual.rt_direct);
     let active = linear && traced && (gi_on || direct_on);
 
     if scene.as_ref().is_some_and(DetectChanges::is_changed) || (active && !last_gen.1) {
@@ -182,7 +173,10 @@ fn update_state(
         return;
     }
 
-    let cam_pos = cam_q.iter().next().map_or(Vec3::ZERO, GlobalTransform::translation);
+    let cam_pos = cam_q
+        .iter()
+        .next()
+        .map_or(Vec3::ZERO, GlobalTransform::translation);
     let origin = IVec3::new(
         (cam_pos.x / DDGI_SPACING[0]).floor() as i32 - (DDGI_DIM_X as i32) / 2,
         (cam_pos.y / DDGI_SPACING[1]).floor() as i32 - (DDGI_DIM_Y as i32) / 2,
@@ -229,7 +223,8 @@ fn update_state(
         let fog_luma = fog_lin.dot(Vec3::new(0.299, 0.587, 0.114));
         let has_sun = sun1_dir_on.w > 0.5 || sun2_dir_on.w > 0.5;
         if has_sun || fog_luma > 0.08 {
-            let sky_col = (fog_lin * 0.65 + amb_lin * 0.55 + Vec3::splat(0.10)).clamp(Vec3::ZERO, Vec3::splat(1.2));
+            let sky_col = (fog_lin * 0.65 + amb_lin * 0.55 + Vec3::splat(0.10))
+                .clamp(Vec3::ZERO, Vec3::splat(1.2));
             (sky_col.extend(1.0), false)
         } else {
             (Vec4::ZERO, true)
@@ -260,7 +255,7 @@ fn update_state(
     state.sun2_dir_on = sun2_dir_on;
     state.sun2_col = sun2_col;
     state.generation = last_gen.0;
-    state.strength = strength_scale();
+    state.strength = visual.rt_gi_strength;
 }
 
 fn init(mut commands: Commands, device: Res<RenderDevice>, cache: Res<PipelineCache>) {
@@ -325,16 +320,36 @@ fn pack_params(state: &RtGiState, frame: u32) -> [u8; PARAMS_BYTES] {
         ]
         .map(f32::to_bits),
     );
-    write_words(&mut out, &mut at, state.sky_ambient.to_array().map(f32::to_bits));
+    write_words(
+        &mut out,
+        &mut at,
+        state.sky_ambient.to_array().map(f32::to_bits),
+    );
     write_words(
         &mut out,
         &mut at,
         [0.08, 0.24, state.strength, state.generation as f32].map(f32::to_bits),
     );
-    write_words(&mut out, &mut at, state.sun1_dir_on.to_array().map(f32::to_bits));
-    write_words(&mut out, &mut at, state.sun1_col.to_array().map(f32::to_bits));
-    write_words(&mut out, &mut at, state.sun2_dir_on.to_array().map(f32::to_bits));
-    write_words(&mut out, &mut at, state.sun2_col.to_array().map(f32::to_bits));
+    write_words(
+        &mut out,
+        &mut at,
+        state.sun1_dir_on.to_array().map(f32::to_bits),
+    );
+    write_words(
+        &mut out,
+        &mut at,
+        state.sun1_col.to_array().map(f32::to_bits),
+    );
+    write_words(
+        &mut out,
+        &mut at,
+        state.sun2_dir_on.to_array().map(f32::to_bits),
+    );
+    write_words(
+        &mut out,
+        &mut at,
+        state.sun2_col.to_array().map(f32::to_bits),
+    );
     out
 }
 

@@ -34,7 +34,7 @@ struct VolumetricUniform {
     sun2_color: vec4<f32>,
     // x: user strength scale, y: local cone density, z: sun shaft density, w: max march dist.
     settings: vec4<f32>,
-    // x: frame_count, y: light_count (<= 16), z: debug_mode, w: unused.
+    // x: frame_count, y: light_count (<= 16), z: debug_mode, w: quality (1 = low, 2/0 = high).
     counts: vec4<u32>,
     lights: array<VolumetricLight, 16>,
 }
@@ -144,7 +144,7 @@ fn march_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 
         // 1. Directional sun shafts (only along rays oriented within the forward phase lobe).
         if (has_sun1 && sun1_phase > 0.002) || (has_sun2 && sun2_phase > 0.002) {
-            let sun_steps: u32 = 10u;
+            let sun_steps: u32 = select(10u, 6u, vol.counts.w == 1u);
             let sun_step_len = scene_dist / f32(sun_steps);
             let clip_cam = view.clip_from_world * vec4<f32>(view.world_position, 1.0);
             let clip_ray = view.clip_from_world * vec4<f32>(ray_dir, 0.0);
@@ -187,7 +187,7 @@ fn march_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
                 continue;
             }
             let chord_len = t_end - t_start;
-            let local_steps: u32 = 6u;
+            let local_steps: u32 = select(6u, 4u, vol.counts.w == 1u);
             let step_len = chord_len / f32(local_steps);
             let inv_r2 = 1.0 / r2;
             let core_scale = 1.0 / max(radius * radius * 0.1764, 0.0225);

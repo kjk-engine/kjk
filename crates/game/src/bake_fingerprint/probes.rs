@@ -706,7 +706,8 @@ fn tolerant_matching_resaved_mdl_and_placeable() -> Result<String, String> {
     let (stamped, _) = stamp(&baked, &BTreeSet::from(["lm0".to_string()]));
     let reparsed = parse(&text(&stamped)).ok_or("reparse failed")?;
 
-    let drifted_square = SQUARE.map(|(p, uv)| ([p[0] + 0.0002, p[1], p[2]], [uv[0] + 0.0001, uv[1]]));
+    let drifted_square =
+        SQUARE.map(|(p, uv)| ([p[0] + 0.0002, p[1], p[2]], [uv[0] + 0.0001, uv[1]]));
     let mut resaved = current_of(
         &[room("room01", [10.0, 20.0, 0.0])],
         vec![("room01", room_model(vec![square_mesh(drifted_square)]))],

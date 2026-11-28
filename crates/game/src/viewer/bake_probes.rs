@@ -294,8 +294,7 @@ fn a_room_lightmap_without_a_fitting_png_shows_its_stored_light() -> Result<Stri
     let stored = one_texel(200);
     let backdrop = crate::stored_fill::backdrop(&stored).ok_or("the backdrop does not decode")?;
     for name in ["lm1", "added"] {
-        let drawn =
-            detail_baked(&with_fit, &rooms, name, &stored).map(|(texture, _)| texture.mips);
+        let drawn = detail_baked(&with_fit, &rooms, name, &stored).map(|(texture, _)| texture.mips);
         if drawn.as_ref() != Some(&vec![backdrop.clone()]) {
             wrong.push(format!("{name} is drawn as {drawn:?}, not {backdrop:?}"));
         }

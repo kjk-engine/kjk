@@ -71,7 +71,7 @@ struct LightList {
     count: u32,
     enhanced: u32,
     combat_count: u32,
-    _pad: u32,
+    visual_scales: u32,
     lights: array<GpuLight, 32>,
 }
 
@@ -189,7 +189,11 @@ fn rt_reflection_fallback(
     let ndotv = max(dot(surf_n, view_dir), 0.0);
     let f0 = select(mix(0.04, 0.72, refl_str), 0.07, is_water_ssr);
     let fresnel = f0 + (1.0 - f0) * pow(1.0 - ndotv, select(5.0, 4.0, is_water_ssr));
-    let weight = clamp(fresnel * refl_str * rough_fade * dist_fade * cam_fade * 0.65, 0.0, 0.68);
+    let weight = clamp(
+        fresnel * refl_str * rough_fade * dist_fade * cam_fade * 0.65 * select(ssr.wave_time.y, 1.0, ssr.wave_time.y <= 0.0),
+        0.0,
+        0.85,
+    );
     if ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u {
         return vec4<f32>(hit_col * weight, 1.0);
     }
@@ -460,7 +464,8 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let f0 = select(mix(0.04, 0.72, refl_str), 0.07, is_water_ssr);
     let fresnel = f0 + (1.0 - f0) * pow(1.0 - ndotv, select(5.0, 4.0, is_water_ssr));
     let max_w = select(0.78, 0.82, is_water_ssr);
-    let weight = clamp(fresnel * refl_str * rough_fade * edge_u * edge_v * dist_fade * cam_fade * back_fade, 0.0, max_w);
+    let str_scale = clamp(select(ssr.wave_time.y, 1.0, ssr.wave_time.y <= 0.0), 0.0, 2.0);
+    let weight = clamp(fresnel * refl_str * rough_fade * edge_u * edge_v * dist_fade * cam_fade * back_fade * str_scale, 0.0, max_w * max(str_scale, 1.0));
 
     if ssr.frame_debug.y != 0u {
         return vec4<f32>(hit_col * weight, 1.0);

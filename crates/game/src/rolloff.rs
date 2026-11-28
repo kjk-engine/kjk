@@ -18,7 +18,6 @@
 //! sRGB `[0, 1]`, followed by `sharpen`, `video_effect`, and `ui_composite`.
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
 
 use bevy::asset::{load_internal_asset, uuid_handle};
 use bevy::camera::Hdr;
@@ -29,15 +28,15 @@ use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, uniform_buffer};
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferInitDescriptor,
-    BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites, FilterMode,
-    FragmentState, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
+    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferDescriptor,
+    BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites, FilterMode, FragmentState,
+    Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
     RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
     TextureFormat, TextureSampleType,
 };
-use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
+use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::storage::ShaderBuffer;
-use bevy::render::view::{ExtractedView, ViewTarget};
+use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy_post_process::bloom::{Bloom, BloomCompositeMode, BloomPlugin, BloomPrefilter};
 
@@ -92,41 +91,17 @@ pub struct RollOff;
 #[derive(Component, ExtractComponent, Clone, Copy)]
 pub(crate) struct DecodeBeforeBloom;
 
-/// Default bloom intensity in linear HDR space (`KJK_BLOOM` overrides).
-const BLOOM_STRENGTH: f32 = 0.12;
-
-fn bloom_strength() -> f32 {
-    static STRENGTH: OnceLock<f32> = OnceLock::new();
-    *STRENGTH.get_or_init(|| {
-        std::env::var("KJK_BLOOM")
-            .ok()
-            .and_then(|v| v.trim().parse::<f32>().ok())
-            .filter(|v| v.is_finite() && *v >= 0.0)
-            .unwrap_or(BLOOM_STRENGTH)
-    })
-}
-
+#[cfg_attr(not(feature = "probes"), allow(dead_code))]
 pub(crate) fn tonemap_mode_from(value: Option<&str>) -> u32 {
-    match value.map(str::trim) {
-        Some("agx_punchy" | "punchy") => 1,
-        Some("aces") => 2,
-        Some("rolloff") => 3,
-        _ => 0,
-    }
-}
-
-fn tonemap_mode() -> u32 {
-    static MODE: OnceLock<u32> = OnceLock::new();
-    *MODE.get_or_init(|| {
-        let env = std::env::var("KJK_TONEMAP").ok();
-        tonemap_mode_from(env.as_deref())
+    value.map_or(0, |v| {
+        crate::visual_settings::TonemapMode::named(v).as_u32()
     })
 }
 
 /// The glow around what is brighter than white in linear HDR.
-fn bloom() -> Bloom {
+fn bloom(intensity: f32) -> Bloom {
     Bloom {
-        intensity: bloom_strength(),
+        intensity,
         composite_mode: BloomCompositeMode::Additive,
         prefilter: BloomPrefilter {
             threshold: 1.0,
@@ -189,43 +164,50 @@ type MarkedCamera = (
     Has<Hdr>,
     &'static Msaa,
     Has<RollOff>,
+    Option<&'static mut Bloom>,
     Has<LinearLegacyBlend>,
     Has<DecodeBeforeBloom>,
 );
 
 /// Whether Phase 6 live ReSTIR DI fitted-light + twin-sun shading is active
-/// for the current area (`baked`) and RT trace state (`traced`).
-pub(crate) fn rt_direct_active_for(baked: bool, traced: bool) -> bool {
+/// for the current area (`baked`), RT trace state (`traced`), and `mode`.
+pub(crate) fn rt_direct_active_for(
+    baked: bool,
+    traced: bool,
+    mode: crate::material::RtDirectMode,
+) -> bool {
     if !traced {
         return false;
     }
-    match crate::material::rt_direct_mode() {
+    match mode {
         crate::material::RtDirectMode::Off => false,
         crate::material::RtDirectMode::Auto => !baked,
         crate::material::RtDirectMode::All => true,
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn mark(
     lighting: Res<LightingMode>,
+    visual: Option<Res<crate::visual_settings::VisualSettings>>,
     queries: Option<Res<crate::ray_structures::RayQueries>>,
     scene: Option<Res<crate::scene::SceneContent>>,
-    cameras: Query<MarkedCamera, SceneCamera>,
+    mut cameras: Query<MarkedCamera, SceneCamera>,
     mut needs: ResMut<PrepassNeeds>,
     mut commands: Commands,
 ) {
+    let visual = visual.as_deref().copied().unwrap_or_default();
     let traced = queries.is_some_and(|q| q.traced);
     let baked = scene.as_ref().is_some_and(|s| s.0.baked);
-    let rt_needs = traced && (rt_direct_active_for(baked, traced) || crate::material::rt_gi_enabled());
-    for (camera, hdr, msaa, rolled, legacy, decoded) in &cameras {
+    let rt_needs =
+        traced && (rt_direct_active_for(baked, traced, visual.rt_direct) || visual.rt_gi);
+    let bloom_wanted = visual.bloom_strength > 0.0;
+    for (camera, hdr, msaa, rolled, existing_bloom, legacy, decoded) in &mut cameras {
         let wanted = lighting.enhanced() && hdr;
         let wanted_legacy = wanted && *msaa == Msaa::Off;
         let wanted_decode = wanted && *msaa != Msaa::Off;
 
-        if wanted_legacy
-            && (crate::material::contact_shadows_enabled()
-                || crate::material::modern_water_enabled()
-                || crate::material::soft_particles_enabled())
+        if wanted_legacy && (visual.contact_shadows || visual.modern_water || visual.soft_particles)
         {
             needs.declare(
                 "phase5 depth",
@@ -249,10 +231,23 @@ fn mark(
 
         // A camera may be gone by the time this is applied.
         if wanted && !rolled {
-            commands.entity(camera).try_insert((RollOff, bloom()));
+            commands.entity(camera).try_insert(RollOff);
         }
         if !wanted && rolled {
-            commands.entity(camera).try_remove::<(RollOff, Bloom)>();
+            commands.entity(camera).try_remove::<RollOff>();
+        }
+        if wanted && bloom_wanted {
+            if let Some(mut existing) = existing_bloom {
+                if (existing.intensity - visual.bloom_strength).abs() > 1e-5 {
+                    existing.intensity = visual.bloom_strength;
+                }
+            } else {
+                commands
+                    .entity(camera)
+                    .try_insert(bloom(visual.bloom_strength));
+            }
+        } else if existing_bloom.is_some() {
+            commands.entity(camera).try_remove::<Bloom>();
         }
         if wanted_legacy && !legacy {
             commands.entity(camera).try_insert(LinearLegacyBlend);
@@ -283,8 +278,10 @@ pub(crate) fn linear_main_active(
         && cameras.iter().next().is_some_and(|msaa| *msaa == Msaa::Off)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn tell_shader(
     lighting: Res<LightingMode>,
+    visual: Option<Res<crate::visual_settings::VisualSettings>>,
     queries: Option<Res<crate::ray_structures::RayQueries>>,
     scene: Option<Res<crate::scene::SceneContent>>,
     cameras: Query<&Msaa, SceneCamera>,
@@ -292,66 +289,53 @@ fn tell_shader(
     mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) {
     let Some(mut area) = area else { return };
+    let visual = visual.as_deref().copied().unwrap_or_default();
+    let visual_scales =
+        crate::visual_settings::pack_visual_scales(visual.pbr_specular, visual.ao_strength);
     let enhanced = if lighting.enhanced() {
         let linear_on = linear_main_active(Some(&lighting), &cameras);
         let linear = if linear_on { LINEAR_MAIN_BIT } else { 0 };
-        let pbr = if crate::material::pbr_enabled() {
-            PBR_BIT
-        } else {
-            0
-        };
-        let cs = if crate::material::contact_shadows_enabled() {
+        let pbr = if visual.pbr { PBR_BIT } else { 0 };
+        let cs = if visual.contact_shadows {
             CONTACT_SHADOWS_BIT
         } else {
             0
         };
-        let water = if crate::material::modern_water_enabled() {
+        let water = if visual.modern_water {
             MODERN_WATER_BIT
         } else {
             0
         };
-        let ssr = if crate::material::ssr_enabled() {
+        let ssr = if visual.ssr_quality != crate::visual_settings::SsrQuality::Off {
             SSR_BIT
         } else {
             0
         };
-        let soft = if crate::material::soft_particles_enabled() {
+        let soft = if visual.soft_particles {
             SOFT_PARTICLES_BIT
         } else {
             0
         };
         let traced = linear_on && queries.is_some_and(|q| q.traced);
         let baked = scene.as_ref().is_some_and(|s| s.0.baked);
-        let rt_direct = if rt_direct_active_for(baked, traced) {
+        let rt_direct = if rt_direct_active_for(baked, traced, visual.rt_direct) {
             RT_DIRECT_BIT
         } else {
             0
         };
-        let rt_gi = if traced && crate::material::rt_gi_enabled() {
-            RT_GI_BIT
-        } else {
-            0
-        };
-        let rt_refl = if traced && crate::material::rt_reflections_enabled() {
+        let rt_gi = if traced && visual.rt_gi { RT_GI_BIT } else { 0 };
+        let rt_refl = if traced && visual.rt_reflections {
             RT_REFLECTIONS_BIT
         } else {
             0
         };
-        ENHANCED_BIT
-            | linear
-            | pbr
-            | cs
-            | water
-            | ssr
-            | soft
-            | rt_direct
-            | rt_gi
-            | rt_refl
+        ENHANCED_BIT | linear | pbr | cs | water | ssr | soft | rt_direct | rt_gi | rt_refl
     } else {
         0
     };
-    if area.0.enhanced != enhanced {
+    if area.0.enhanced != enhanced || area.0.visual_scales != visual_scales {
         area.0.enhanced = enhanced;
+        area.0.visual_scales = visual_scales;
         area.upload(&mut buffers);
     }
 }
@@ -533,14 +517,18 @@ fn decode_pass(
     time_span.end(ctx.command_encoder());
 }
 
+#[allow(clippy::too_many_arguments)]
 fn pass(
-    view: ViewQuery<(&ExtractedCamera, &ViewTarget, &PipelineId), With<RollOff>>,
+    view: ViewQuery<(&ExtractedView, &ExtractedCamera, &ViewTarget, &PipelineId), With<RollOff>>,
+    visual: Option<Res<crate::visual_settings::VisualSettings>>,
     pipeline: Res<Pipeline>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+    mut uniform_buffers: Local<HashMap<RetainedViewEntity, Buffer>>,
     mut ctx: RenderContext,
 ) {
-    let (camera, target, id) = view.into_inner();
+    let (extracted, camera, target, id) = view.into_inner();
     // An 8-bit frame has no value above 1, so there is nothing to tonemap.
     if !camera.hdr {
         return;
@@ -548,20 +536,33 @@ fn pass(
     let Some(render) = cache.get_render_pipeline(id.0) else {
         return;
     };
+    let visual = visual.as_deref().copied().unwrap_or_default();
     let post = target.post_process_write();
-    let params = [tonemap_mode(), 0, 0, 0];
-    let uniform = device.create_buffer_with_data(&BufferInitDescriptor {
-        label: Some("roll_off_mode"),
-        contents: &params
-            .iter()
-            .flat_map(|value: &u32| value.to_le_bytes())
-            .collect::<Vec<u8>>(),
-        usage: BufferUsages::UNIFORM,
-    });
+    let exposure_scale = 2.0_f32.powf(visual.exposure_bias);
+    let params = [visual.tonemap.as_u32(), exposure_scale.to_bits(), 0, 0];
+    let mut param_bytes = [0u8; 16];
+    for (idx, word) in params.into_iter().enumerate() {
+        param_bytes[idx * 4..(idx + 1) * 4].copy_from_slice(&word.to_le_bytes());
+    }
+    let uniform = uniform_buffers
+        .entry(extracted.retained_view_entity)
+        .or_insert_with(|| {
+            device.create_buffer(&BufferDescriptor {
+                label: Some("roll_off_mode"),
+                size: 16,
+                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
+    queue.write_buffer(uniform, 0, &param_bytes);
     let bindings = device.create_bind_group(
         "roll_off",
         &cache.get_bind_group_layout(&pipeline.layout),
-        &BindGroupEntries::sequential((post.source, &pipeline.sampler, uniform.as_entire_binding())),
+        &BindGroupEntries::sequential((
+            post.source,
+            &pipeline.sampler,
+            uniform.as_entire_binding(),
+        )),
     );
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
@@ -628,9 +629,7 @@ pub fn probes() -> sim::probe::Checks {
     fn agx_contrast(x: f32) -> f32 {
         let x2 = x * x;
         let x4 = x2 * x2;
-        15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x
-            + 0.4298 * x2
-            + 0.1191 * x
+        15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x
             - 0.00232
     }
 

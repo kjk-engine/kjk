@@ -1283,7 +1283,9 @@ fn baked_probes(
         let mut sun = None;
         let mut sun2 = None;
         for Used { folder, .. } in used {
-            let Ok(text) = std::fs::read_to_string(folder.path.join(crate::light_probes::HYBRID_FILE)) else {
+            let Ok(text) =
+                std::fs::read_to_string(folder.path.join(crate::light_probes::HYBRID_FILE))
+            else {
                 continue;
             };
             let mut lines = text
@@ -1797,15 +1799,16 @@ fn load_dir_lightmap(path: &std::path::Path) -> Option<TextureIr> {
     let rgba = match image::open(path) {
         Ok(img) => img.into_rgba8(),
         Err(error) => {
-            warn!("directional lightmap {} does not read: {error}", path.display());
+            warn!(
+                "directional lightmap {} does not read: {error}",
+                path.display()
+            );
             return None;
         }
     };
     let (width, height) = (rgba.width(), rgba.height());
-    let mut facts = asset_odyssey::texture::TextureFacts::from_txi(
-        &fmt_odyssey::txi::Txi::default(),
-        true,
-    );
+    let mut facts =
+        asset_odyssey::texture::TextureFacts::from_txi(&fmt_odyssey::txi::Txi::default(), true);
     facts.clamp = true;
     Some(TextureIr {
         width,
@@ -1863,7 +1866,10 @@ fn lightmap_source<'a>(
             let fits = fit.is_none_or(|fit| fit.matching.contains(key));
             let picture = if !fits {
                 Picture::FallBack
-            } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("klm")) {
+            } else if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("klm"))
+            {
                 Picture::Klm(path)
             } else {
                 Picture::Png(path)

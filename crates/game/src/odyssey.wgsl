@@ -80,7 +80,7 @@ struct LightList {
     enhanced: u32,
     // Upper bound index of leading LIGHT_COMBAT slots (0 out of combat).
     combat_count: u32,
-    _pad: u32,
+    visual_scales: u32,
     lights: array<GpuLight, 32>,
 }
 
@@ -1679,9 +1679,20 @@ fn ambient_open(pixel: vec4<f32>) -> f32 {
 // on linear light and brought back to the stored values the lighting is
 // worked out on. Light bounces between bright surfaces, so a bright surface
 // darkens less than a dark one (Bevy's `ssao_multibounce`).
+fn pbr_specular_scale() -> f32 {
+    let raw = lights.visual_scales & 0xffffu;
+    return select(f32(raw - 1u) * 0.001, 1.0, raw == 0u);
+}
+
+fn ao_strength_scale() -> f32 {
+    let raw = (lights.visual_scales >> 16u) & 0xffffu;
+    return select(f32(raw - 1u) * 0.001, 1.0, raw == 0u);
+}
+
 fn room_light_kept(open: f32, base: vec3<f32>) -> vec3<f32> {
 #ifdef OCCLUDED
-    return pow(ssao_multibounce(open, decode(base)), vec3<f32>(1.0 / 2.2));
+    let eff_open = clamp(1.0 - (1.0 - open) * ao_strength_scale(), 0.0, 1.0);
+    return pow(max(ssao_multibounce(eff_open, decode(base)), vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
 #else
     return vec3<f32>(1.0);
 #endif
@@ -4059,7 +4070,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                 rt_ibl = decode_22(env_shine) * f_ibl * (env_vis * ibl_mask * 0.85);
             }
             let rt_total_light = decode_22(self_lit) + rt_irrad * rt_dir_mod * contact_vis + gi_lin + decode_22(fight_added);
-            colour = decode_22(base.rgb) * rt_total_light * diffuse_scale + rt_spec + rt_ibl;
+            colour = decode_22(base.rgb) * rt_total_light * diffuse_scale + rt_spec * pbr_specular_scale() + rt_ibl;
         } else if lit && linear_output && (lights.enhanced & RT_GI_BIT) != 0u && (ddgi.header.origin_flags.w & 1) != 0 {
             let dyn_gi = ddgi_sample(in.world_position.xyz, shade_normal, view_dir, true);
             if max3(dyn_gi.rgb) > 1e-4 {
@@ -4072,7 +4083,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                 if pbr_on {
                     let room = mesh_room(in.instance_index);
                     let fight_spec = fight_highlights_pbr(in.world_position.xyz, shade_normal, geom_normal, view_dir, pbr.roughness, pbr.f0, room, near);
-                    extra = extra + fight_spec + pbr_spec;
+                    extra = extra + (fight_spec + pbr_spec) * pbr_specular_scale();
                 } else {
                     let shiny = 1.0 - texel.a;
                     if shiny > 0.0 && (params.flags & ENVMAP) != 0u {

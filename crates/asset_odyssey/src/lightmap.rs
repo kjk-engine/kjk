@@ -18,7 +18,13 @@ pub fn f32_to_f16(value: f32) -> u16 {
     let exp = ((bits >> 23) & 0xff) as i32;
     let frac = bits & ((1 << 23) - 1);
     if exp == 0xff {
-        return sign | 0x7c00 | if frac != 0 { ((frac >> 13) as u16).max(1) } else { 0 };
+        return sign
+            | 0x7c00
+            | if frac != 0 {
+                ((frac >> 13) as u16).max(1)
+            } else {
+                0
+            };
     }
     let unbiased = exp - 127;
     if unbiased > 15 {
@@ -73,7 +79,11 @@ pub fn f16_to_f32(half: u16) -> f32 {
         return f32::from_bits(sign | f_exp | (m << 13));
     }
     if exp == 0x1f {
-        let f_frac = if frac != 0 { (frac << 13) | (1 << 22) } else { 0 };
+        let f_frac = if frac != 0 {
+            (frac << 13) | (1 << 22)
+        } else {
+            0
+        };
         return f32::from_bits(sign | 0x7f80_0000 | f_frac);
     }
     let f_exp = ((i32::from(exp) - 15 + 127) as u32) << 23;
@@ -83,10 +93,26 @@ pub fn f16_to_f32(half: u16) -> f32 {
 /// Clamps an HDR lightmap texel into finite non-negative `binary16` range
 /// (and sunlit visibility alpha into `[0.0, 1.0]`) and packs 8 LE bytes.
 fn pack_texel(rgba: [f32; 4]) -> [u8; 8] {
-    let r = if rgba[0].is_finite() { rgba[0].clamp(0.0, F16_MAX) } else { 0.0 };
-    let g = if rgba[1].is_finite() { rgba[1].clamp(0.0, F16_MAX) } else { 0.0 };
-    let b = if rgba[2].is_finite() { rgba[2].clamp(0.0, F16_MAX) } else { 0.0 };
-    let a = if rgba[3].is_finite() { rgba[3].clamp(0.0, 1.0) } else { 1.0 };
+    let r = if rgba[0].is_finite() {
+        rgba[0].clamp(0.0, F16_MAX)
+    } else {
+        0.0
+    };
+    let g = if rgba[1].is_finite() {
+        rgba[1].clamp(0.0, F16_MAX)
+    } else {
+        0.0
+    };
+    let b = if rgba[2].is_finite() {
+        rgba[2].clamp(0.0, F16_MAX)
+    } else {
+        0.0
+    };
+    let a = if rgba[3].is_finite() {
+        rgba[3].clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
     let mut out = [0u8; 8];
     for (i, ch) in [r, g, b, a].into_iter().enumerate() {
         let bytes = f32_to_f16(ch).to_le_bytes();
@@ -138,7 +164,12 @@ pub fn dilate_invalid(
                     }
                 }
                 if count > 0.0 {
-                    next_pixels[idx] = [sum[0] / count, sum[1] / count, sum[2] / count, sum[3] / count];
+                    next_pixels[idx] = [
+                        sum[0] / count,
+                        sum[1] / count,
+                        sum[2] / count,
+                        sum[3] / count,
+                    ];
                     next_mask[idx] = true;
                     changed = true;
                 }
@@ -264,8 +295,7 @@ pub fn encode_klm(
         out.extend_from_slice(&compressed);
 
         if level + 1 < mip_count {
-            let (next_px, next_mask, nw, nh) =
-                downsample_level(&level_pixels, &level_mask, mw, mh);
+            let (next_px, next_mask, nw, nh) = downsample_level(&level_pixels, &level_mask, mw, mh);
             level_pixels = next_px;
             level_mask = next_mask;
             mw = nw;
@@ -434,7 +464,10 @@ pub fn probes() -> Vec<(&'static str, bool)> {
             let decoded = f16_to_f32(f32_to_f16(v));
             (decoded - v).abs() <= v * 0.01 + 1e-4
         });
-    results.push(("f16 round-trip preserves HDR and near-black precision", f16_ok));
+    results.push((
+        "f16 round-trip preserves HDR and near-black precision",
+        f16_ok,
+    ));
 
     // Island-aware padded mipmaps: 4x4 with top-left 2x2 valid bright HDR and rest invalid 0.
     let mut pixels = vec![[0.0, 0.0, 0.0, 0.0]; 16];
@@ -474,7 +507,10 @@ pub fn probes() -> Vec<(&'static str, bool)> {
                 && (m2[0][0] - 6.5).abs() < 0.02
                 && (m2[0][3] - 0.75).abs() < 0.01
         });
-    results.push(("klm encode/decode preserves HDR > 1.0 and island seam dilation", klm_ok));
+    results.push((
+        "klm encode/decode preserves HDR > 1.0 and island seam dilation",
+        klm_ok,
+    ));
 
     results
 }

@@ -66,7 +66,7 @@ struct LightList {
     count: u32,
     enhanced: u32,
     combat_count: u32,
-    _pad: u32,
+    visual_scales: u32,
     lights: array<GpuLight, 32>,
 }
 

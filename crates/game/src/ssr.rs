@@ -22,6 +22,7 @@ use bevy::prelude::*;
 use bevy::render::camera::ExtractedCamera;
 use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
+use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{
     acceleration_structure, sampler, storage_buffer_read_only, texture_2d, texture_depth_2d,
     uniform_buffer,
@@ -33,7 +34,6 @@ use bevy::render::render_resource::{
     RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
     ShaderType, TextureFormat, TextureSampleType,
 };
-use bevy::render::render_asset::RenderAssets;
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::storage::GpuShaderBuffer;
 use bevy::render::texture::GpuImage;
@@ -44,7 +44,7 @@ use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 
 use crate::lifecycle_view::SceneCamera;
 use crate::material::{AREA_LIGHTS, LightList};
-use crate::prepasses::{DeclarePrepassNeeds, DerivedPrepasses, DepthCoverage, Need, PrepassNeeds};
+use crate::prepasses::{DeclarePrepassNeeds, DepthCoverage, DerivedPrepasses, Need, PrepassNeeds};
 use crate::ray_structures::{RayQueries, RayStructures};
 use crate::rolloff::LightingMode;
 use crate::rt_gi::RtGiResources;
@@ -135,12 +135,21 @@ impl Plugin for SsrPlugin {
 #[allow(clippy::type_complexity)]
 fn mark(
     lighting: Option<Res<LightingMode>>,
+    visual: Option<Res<crate::visual_settings::VisualSettings>>,
     mut needs: ResMut<PrepassNeeds>,
-    cameras: Query<(Entity, Has<Hdr>, &Msaa, Has<SsrEnabled>), (SceneCamera, With<DerivedPrepasses>)>,
+    cameras: Query<
+        (Entity, Has<Hdr>, &Msaa, Has<SsrEnabled>),
+        (SceneCamera, With<DerivedPrepasses>),
+    >,
     mut commands: Commands,
 ) {
     let enhanced = lighting.is_some_and(|mode| mode.enhanced());
-    let enabled = enhanced && crate::material::ssr_enabled();
+    let enabled = enhanced
+        && visual
+            .as_deref()
+            .map_or_else(crate::material::ssr_enabled, |v| {
+                v.ssr_quality != crate::visual_settings::SsrQuality::Off
+            });
     for (camera, hdr, msaa, has_ssr) in &cameras {
         let on = enabled && hdr && *msaa == Msaa::Off;
         if on {
@@ -238,11 +247,7 @@ fn prepare(
         let format = view.target_format;
         let id = *pipeline.ids.entry(format).or_insert_with(|| {
             let (layout, shader, shader_defs) = match pipeline.rt_layout.as_ref() {
-                Some(rt_layout) => (
-                    rt_layout.clone(),
-                    RAYS_SHADER,
-                    vec!["RAY_QUERIES".into()],
-                ),
+                Some(rt_layout) => (rt_layout.clone(), RAYS_SHADER, vec!["RAY_QUERIES".into()]),
                 None => (pipeline.layout.clone(), SHADER, Vec::new()),
             };
             cache.queue_render_pipeline(RenderPipelineDescriptor {
@@ -286,6 +291,7 @@ type SsrRtRes<'w> = (
 fn pass(
     view: ViewQuery<SsrView, With<SsrEnabled>>,
     pipeline: Option<Res<Pipeline>>,
+    visual: Option<Res<crate::visual_settings::VisualSettings>>,
     view_uniforms: Res<ViewUniforms>,
     frame: Res<FrameCount>,
     time: Res<Time>,
@@ -313,7 +319,8 @@ fn pass(
         &prepass.depth,
         &prepass.normal,
         gpu_images.get(&crate::water_spectrum::WATER_SPECTRUM),
-    ) else {
+    )
+    else {
         return;
     };
     let lights_buf = shader_buffers.get(AREA_LIGHTS.id());
@@ -322,10 +329,9 @@ fn pass(
     {
         return;
     }
-    let rt_refl_on = crate::material::rt_reflections_enabled()
-        && queries
-            .as_deref()
-            .is_some_and(|q| q.traced && !q.held);
+    let visual = visual.as_deref().copied().unwrap_or_default();
+    let rt_refl_on =
+        visual.rt_reflections && queries.as_deref().is_some_and(|q| q.traced && !q.held);
     let tex_size = target.main_texture().size();
     let bounds = match Viewport::from_viewport_and_override(camera.viewport.as_ref(), resolution) {
         Some(vp) => UVec4::new(
@@ -344,7 +350,7 @@ fn pass(
             u32::from(rt_refl_on),
             rt_debug_mode(),
         ),
-        wave_time: Vec4::new(time.elapsed_secs(), 0.0, 0.0, 0.0),
+        wave_time: Vec4::new(time.elapsed_secs(), visual.ssr_strength, 0.0, 0.0),
     };
     let mut param_bytes = [0u8; 48];
     for (idx, word) in bounds
@@ -368,12 +374,7 @@ fn pass(
         });
     queue.write_buffer(params_buf, 0, &param_bytes);
     let post = target.post_process_write();
-    let bindings = if let (
-        Some(rt_layout),
-        Some(structures),
-        Some(rt_gi),
-        Some(lights_buf),
-    ) = (
+    let bindings = if let (Some(rt_layout), Some(structures), Some(rt_gi), Some(lights_buf)) = (
         pipeline.rt_layout.as_ref(),
         structures.as_deref(),
         rt_gi.as_deref(),

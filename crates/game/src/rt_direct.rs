@@ -22,8 +22,8 @@ use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{
-    acceleration_structure, storage_buffer, storage_buffer_read_only, texture_2d,
-    texture_depth_2d, uniform_buffer,
+    acceleration_structure, storage_buffer, storage_buffer_read_only, texture_2d, texture_depth_2d,
+    uniform_buffer,
 };
 use bevy::render::render_resource::{
     BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferDescriptor,
@@ -143,6 +143,7 @@ impl Plugin for RtDirectPlugin {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_state(
     lighting: Option<Res<LightingMode>>,
+    visual: Option<Res<crate::visual_settings::VisualSettings>>,
     queries: Option<Res<RayQueries>>,
     scene: Option<Res<SceneContent>>,
     scene_lights: Option<Res<SceneLights>>,
@@ -151,10 +152,11 @@ fn update_state(
     mut state: ResMut<RtDirectState>,
     mut commands: Commands,
 ) {
+    let visual = visual.as_deref().copied().unwrap_or_default();
     let traced = queries.is_some_and(|q| q.traced);
     let baked = scene.as_ref().is_some_and(|s| s.0.baked);
     let enhanced = lighting.is_some_and(|l| l.enhanced());
-    let direct_wanted = rt_direct_active_for(baked, traced);
+    let direct_wanted = rt_direct_active_for(baked, traced, visual.rt_direct);
 
     let mut any_on = false;
     for (entity, hdr, msaa, has_comp) in &cameras {
@@ -402,7 +404,8 @@ fn pass(
         &prepass.depth,
         &prepass.normal,
         &prepass.motion_vectors,
-    ) else {
+    )
+    else {
         return;
     };
 
@@ -539,7 +542,10 @@ pub fn probes() -> sim::probe::Checks {
         ),
         (
             "restir output and history buffer byte sizes match wgsl layout",
-            check(size_ok, format!("out={OUTPUT_BYTES}, res={RESERVOIRS_BYTES}")),
+            check(
+                size_ok,
+                format!("out={OUTPUT_BYTES}, res={RESERVOIRS_BYTES}"),
+            ),
         ),
     ]
 }

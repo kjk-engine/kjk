@@ -7,6 +7,7 @@
 @group(0) @binding(0) var scene: texture_2d<f32>;
 @group(0) @binding(1) var nearest: sampler;
 // `params.x`: 0 = AgX, 1 = AgX Punchy, 2 = ACES Narkowicz, 3 = legacy KNEE roll-off.
+// `params.y`: bitcast float exposure scale (`exp2(exposure_bias)`), 0u => 1.0.
 @group(0) @binding(2) var<uniform> params: vec4<u32>;
 
 const KNEE: f32 = 0.9;
@@ -72,7 +73,8 @@ fn decode_linear(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 @fragment
 fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let drawn = textureSample(scene, nearest, in.uv);
-    let linear = max(drawn.rgb, vec3<f32>(0.0));
+    let exposure = select(bitcast<f32>(params.y), 1.0, params.y == 0u);
+    let linear = max(drawn.rgb, vec3<f32>(0.0)) * exposure;
     var out: vec3<f32>;
     if params.x == 0u {
         out = agx(linear, false);

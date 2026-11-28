@@ -75,9 +75,7 @@ pub const HYBRID_FILE: &str = "probes-hybrid.txt";
 /// `KJK_HYBRID_PROBES=off` falls back to Phase 2 probe lighting.
 pub fn hybrid_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var("KJK_HYBRID_PROBES").map_or(true, |value| value != "off")
-    })
+    *ON.get_or_init(|| std::env::var("KJK_HYBRID_PROBES").map_or(true, |value| value != "off"))
 }
 
 /// The probes' light, one entry per placed model (`ProbeList`), which
@@ -570,9 +568,7 @@ impl Pixels {
         let data = &texture.mips[level];
         let rgba = match texture.encoding {
             Encoding::Rgba8 => (data.len() >= width * height * 4).then(|| data.clone())?,
-            Encoding::Rgba16Float => {
-                asset_odyssey::lightmap::decode_rgba16f(data, width, height)?
-            }
+            Encoding::Rgba16Float => asset_odyssey::lightmap::decode_rgba16f(data, width, height)?,
             Encoding::Bc1 | Encoding::Bc1Holes => dxt::decode(data, width, height, false)?,
             Encoding::Bc3 => dxt::decode(data, width, height, true)?,
         };
@@ -1507,7 +1503,11 @@ fn light_objects(
             }
             entry.worked = true;
             entry.at = origin;
-            let height = state.sample_heights.get(index).copied().unwrap_or(SAMPLE_HEIGHT);
+            let height = state
+                .sample_heights
+                .get(index)
+                .copied()
+                .unwrap_or(SAMPLE_HEIGHT);
             let sample = origin + Vec3::Y * height;
             let room = culling.fight.room_of(&loaded.rooms, to_game(origin));
             entry.room = room.map_or(material::VIS_ROOMS as u32, |r| r as u32);
@@ -1607,13 +1607,10 @@ fn light_objects(
     } else {
         fallback_suns(&scene_lights.all)
     };
-    let sun_way = loaded
-        .probes
-        .sun
-        .map_or_else(
-            || fb_sun1.map_or(Vec4::ZERO, |(way, _)| way.extend(1.0)),
-            |sun| sun.way.extend(1.0),
-        );
+    let sun_way = loaded.probes.sun.map_or_else(
+        || fb_sun1.map_or(Vec4::ZERO, |(way, _)| way.extend(1.0)),
+        |sun| sun.way.extend(1.0),
+    );
     let sun_colour = loaded
         .probes
         .sun

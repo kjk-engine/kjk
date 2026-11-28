@@ -350,9 +350,15 @@ fn multi_height_3d_probe_interpolation() -> Result<String, String> {
         sun2: 0.0,
     };
     let rp = RoomProbes::new(vec![low, high, upper_storey]);
-    let s_low = rp.blend(Vec3::new(1.0, 1.0, 0.65)).ok_or("missing near 0.65")?;
-    let s_mid = rp.blend(Vec3::new(1.0, 1.0, 1.2)).ok_or("missing near 1.2")?;
-    let s_high = rp.blend(Vec3::new(1.0, 1.0, 1.75)).ok_or("missing near 1.75")?;
+    let s_low = rp
+        .blend(Vec3::new(1.0, 1.0, 0.65))
+        .ok_or("missing near 0.65")?;
+    let s_mid = rp
+        .blend(Vec3::new(1.0, 1.0, 1.2))
+        .ok_or("missing near 1.2")?;
+    let s_high = rp
+        .blend(Vec3::new(1.0, 1.0, 1.75))
+        .ok_or("missing near 1.75")?;
     check(
         s_low.light[0].x < s_mid.light[0].x
             && s_mid.light[0].x < s_high.light[0].x

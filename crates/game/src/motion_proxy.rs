@@ -134,12 +134,16 @@ type Source = (
 #[allow(clippy::type_complexity)]
 fn stand_in(
     prepasses: Option<Res<Prepasses>>,
+    visual: Option<Res<crate::visual_settings::VisualSettings>>,
     mut proxies: ResMut<ProxyMaterials>,
     mut materials: ResMut<Assets<OdysseyMaterial>>,
     sources: Query<Source, Without<MotionProxy>>,
     proxied: Query<Entity, With<Proxied>>,
     mut commands: Commands,
 ) {
+    let modern_water = visual
+        .as_deref()
+        .map_or_else(crate::material::modern_water_enabled, |v| v.modern_water);
     if !prepasses.is_some_and(|prepasses| prepasses.motion) {
         for entity in &proxied {
             commands.entity(entity).remove::<Proxied>();
@@ -166,7 +170,7 @@ fn stand_in(
         let wants = layers.is_none_or(|layers| layers.intersects(&scene))
             && materials
                 .get(&material.0)
-                .is_some_and(OdysseyMaterial::wants_proxy);
+                .is_some_and(|m| m.wants_proxy_with(modern_water));
         if !wants {
             if has_proxy {
                 commands.entity(entity).remove::<Proxied>();

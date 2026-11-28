@@ -350,94 +350,95 @@ impl Plugin for ScenePlugin {
         // still hold the world as drawn, and resolving them over the frame
         // undid every pass between whenever it drew anything.
         app.add_plugins(bevy_post_process::msaa_writeback::MsaaWritebackPlugin);
-        app.add_plugins((
-            OdysseyMaterialPlugin,
-            crate::shell::ShellPlugin,
-            crate::scene_fx::EffectsPlugin,
-            crate::heat_haze::HeatHazePlugin,
-            crate::glow_shell::GlowShellPlugin,
-            crate::speed_blur::SpeedBlurPlugin,
-            crate::temporal::TemporalPlugin,
-            crate::rolloff::RollOffPlugin,
-            crate::own_fx::OwnFxPlugin,
-            crate::grass::GrassPlugin,
-            crate::dangly::DanglyPlugin,
-            crate::wind::WindPlugin,
-            crate::weather::WeatherPlugin,
-            crate::shadows::ShadowsPlugin,
-            crate::shadow_tiles::ShadowTilesPlugin,
-        ))
-        .add_plugins((
-            crate::light_probes::LightProbesPlugin,
-            crate::ray_structures::RayStructuresPlugin,
-            crate::effects_quality::EffectsQualityPlugin,
-            crate::ambient_occlusion::AmbientOcclusionPlugin,
-            crate::prepasses::PrepassesPlugin,
-            crate::legacy_blend::LegacyBlendPlugin,
-            crate::ssr::SsrPlugin,
-            crate::volumetrics::VolumetricsPlugin,
-            crate::rt_gi::RtGiPlugin,
-            crate::rt_direct::RtDirectPlugin,
-            crate::fixed_bounds::FixedBoundsPlugin,
-        ))
-        .add_systems(Startup, spawn_camera)
-        .add_systems(Update, crate::walk::step)
-        .add_systems(
-            Update,
-            // The warm-up reads the new meshes before their data goes
-            // to the render world.
-            (
-                forget_animated,
-                update_water_sdf,
-                spawn_scene,
-                clear_to_fog,
-                crate::warmup::start,
+        app.add_plugins(crate::visual_settings::VisualSettingsPlugin)
+            .add_plugins((
+                OdysseyMaterialPlugin,
+                crate::shell::ShellPlugin,
+                crate::scene_fx::EffectsPlugin,
+                crate::heat_haze::HeatHazePlugin,
+                crate::glow_shell::GlowShellPlugin,
+                crate::speed_blur::SpeedBlurPlugin,
+                crate::temporal::TemporalPlugin,
+                crate::rolloff::RollOffPlugin,
+                crate::own_fx::OwnFxPlugin,
+                crate::grass::GrassPlugin,
+                crate::dangly::DanglyPlugin,
+                crate::wind::WindPlugin,
+                crate::weather::WeatherPlugin,
+                crate::shadows::ShadowsPlugin,
+                crate::shadow_tiles::ShadowTilesPlugin,
+            ))
+            .add_plugins((
+                crate::light_probes::LightProbesPlugin,
+                crate::ray_structures::RayStructuresPlugin,
+                crate::effects_quality::EffectsQualityPlugin,
+                crate::ambient_occlusion::AmbientOcclusionPlugin,
+                crate::prepasses::PrepassesPlugin,
+                crate::legacy_blend::LegacyBlendPlugin,
+                crate::ssr::SsrPlugin,
+                crate::volumetrics::VolumetricsPlugin,
+                crate::rt_gi::RtGiPlugin,
+                crate::rt_direct::RtDirectPlugin,
+                crate::fixed_bounds::FixedBoundsPlugin,
+            ))
+            .add_systems(Startup, spawn_camera)
+            .add_systems(Update, crate::walk::step)
+            .add_systems(
+                Update,
+                // The warm-up reads the new meshes before their data goes
+                // to the render world.
+                (
+                    forget_animated,
+                    update_water_sdf,
+                    spawn_scene,
+                    clear_to_fog,
+                    crate::warmup::start,
+                )
+                    .chain()
+                    .run_if(resource_exists_and_changed::<SceneContent>)
+                    .before(apply_camera_request),
             )
-                .chain()
-                .run_if(resource_exists_and_changed::<SceneContent>)
-                .before(apply_camera_request),
-        )
-        .init_resource::<Culling>()
-        .init_resource::<ControlledRoom>()
-        .init_resource::<ControlledAt>()
-        .init_resource::<SceneLights>()
-        .init_resource::<CarriedLights>()
-        .init_resource::<crate::blaster_view::ShotLights>()
-        .init_resource::<BladeLights>()
-        .init_resource::<AnimatedMaterials>()
-        .init_resource::<LiveBlades>()
-        .init_resource::<DrawnBlades>()
-        .init_resource::<RetiredBlades>()
-        .add_systems(
-            Update,
-            (
-                apply_camera_request,
-                fly,
-                cull_rooms.in_set(RoomsCulled).before(console::ConsoleQueue),
-                find_controlled,
-                pick_lights
-                    .in_set(LightsPicked)
-                    .before(console::ConsoleQueue),
-                scroll_uvs,
-                cycle_flipbooks,
-                animate,
+            .init_resource::<Culling>()
+            .init_resource::<ControlledRoom>()
+            .init_resource::<ControlledAt>()
+            .init_resource::<SceneLights>()
+            .init_resource::<CarriedLights>()
+            .init_resource::<crate::blaster_view::ShotLights>()
+            .init_resource::<BladeLights>()
+            .init_resource::<AnimatedMaterials>()
+            .init_resource::<LiveBlades>()
+            .init_resource::<DrawnBlades>()
+            .init_resource::<RetiredBlades>()
+            .add_systems(
+                Update,
+                (
+                    apply_camera_request,
+                    fly,
+                    cull_rooms.in_set(RoomsCulled).before(console::ConsoleQueue),
+                    find_controlled,
+                    pick_lights
+                        .in_set(LightsPicked)
+                        .before(console::ConsoleQueue),
+                    scroll_uvs,
+                    cycle_flipbooks,
+                    animate,
+                )
+                    .chain(),
             )
-                .chain(),
-        )
-        .add_systems(
-            PostUpdate,
-            // Before the meshes' changes are sent on: drawn after it,
-            // a blade would show where its hilt was a frame earlier.
-            (retire_blades, draw_blades)
-                .chain()
-                .in_set(BladesDrawn)
-                .after(bevy::transform::TransformSystems::Propagate)
-                .before(bevy::asset::AssetEventSystems),
-        )
-        .add_systems(
-            Update,
-            (show_during, follow_paths).before(bevy::transform::TransformSystems::Propagate),
-        );
+            .add_systems(
+                PostUpdate,
+                // Before the meshes' changes are sent on: drawn after it,
+                // a blade would show where its hilt was a frame earlier.
+                (retire_blades, draw_blades)
+                    .chain()
+                    .in_set(BladesDrawn)
+                    .after(bevy::transform::TransformSystems::Propagate)
+                    .before(bevy::asset::AssetEventSystems),
+            )
+            .add_systems(
+                Update,
+                (show_during, follow_paths).before(bevy::transform::TransformSystems::Propagate),
+            );
     }
 
     fn finish(&self, app: &mut App) {
@@ -1654,9 +1655,8 @@ impl<'t> Spawner<'t> {
                         {
                             let bump_handle = textures.get(bump_name).cloned();
                             let bump_ir = self.irs.get(bump_name);
-                            let is_normal = bump_ir.is_some_and(
-                                asset_odyssey::texture::looks_like_tangent_normal_map,
-                            );
+                            let is_normal = bump_ir
+                                .is_some_and(asset_odyssey::texture::looks_like_tangent_normal_map);
                             let bump_scale = scale
                                 .or_else(|| bump_ir.and_then(|ir| ir.facts.bump_scale))
                                 .unwrap_or(1.0);

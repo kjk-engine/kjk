@@ -879,8 +879,11 @@ pub fn scene_hold_probes() -> sim::probe::Checks {
     let stopped_warming_false = !holding_scene(false, committed, &picture);
     picture.observe(committed, None, false);
     let ready_false = !holding_scene(true, committed, &picture);
-    let ok =
-        initial_false && uncommitted_false && committed_warming_true && stopped_warming_false && ready_false;
+    let ok = initial_false
+        && uncommitted_false
+        && committed_warming_true
+        && stopped_warming_false
+        && ready_false;
     vec![(
         "scene_hold_follows_warmup_and_picture_ready",
         check(

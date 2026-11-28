@@ -567,14 +567,17 @@ fn draw(
     cameras: Query<(Entity, &Projection), SceneCamera>,
     mut visibility: Query<&mut Visibility>,
     (mut stores, mut body_lights): (model_fx::SprayStores, ResMut<crate::scene::BodyLights>),
-    (lighting, mut facts, dump_due): (
+    (lighting, visual, mut facts, dump_due): (
         Option<Res<crate::rolloff::LightingMode>>,
+        Option<Res<crate::visual_settings::VisualSettings>>,
         ResMut<DumpFacts>,
         Res<DumpDue>,
     ),
 ) {
-    let suppress_wave_sprites = lighting.is_some_and(|mode| mode.enhanced())
-        && crate::material::modern_water_enabled();
+    let modern_water = visual
+        .as_deref()
+        .map_or_else(crate::material::modern_water_enabled, |v| v.modern_water);
+    let suppress_wave_sprites = lighting.is_some_and(|mode| mode.enhanced()) && modern_water;
     let movers = &mut *movers;
     if movers.movers.is_empty() {
         body_lights.set_if_neq(crate::scene::BodyLights(Vec::new()));
@@ -675,11 +678,9 @@ fn draw(
         .map(|(clip, end)| (clip.name.to_ascii_lowercase(), end));
         for (spray, &space) in mover.sprays.iter_mut().zip(&mover.spaces) {
             if suppress_wave_sprites
-                && own
-                    .fx
-                    .emitters
-                    .get(spray.emitter)
-                    .is_some_and(|emitter| crate::material::is_legacy_wave_emitter(&emitter.texture))
+                && own.fx.emitters.get(spray.emitter).is_some_and(|emitter| {
+                    crate::material::is_legacy_wave_emitter(&emitter.texture)
+                })
             {
                 if let Ok(mut vis) = visibility.get_mut(spray.entity)
                     && *vis != Visibility::Hidden

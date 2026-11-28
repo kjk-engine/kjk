@@ -203,8 +203,7 @@ pub fn build_ocean_spectrum_image() -> Image {
             slope_buf[ky_i * N + kx_i] =
                 C32::new(-ky * hk.re - kx * hk.im, kx * hk.re - ky * hk.im);
             // H + i*(-k_len*H) = (H.re + k_len*H.im) + i*(H.im - k_len*H.re)
-            elev_buf[ky_i * N + kx_i] =
-                C32::new(hk.re + k_len * hk.im, hk.im - k_len * hk.re);
+            elev_buf[ky_i * N + kx_i] = C32::new(hk.re + k_len * hk.im, hk.im - k_len * hk.re);
         }
     }
 
