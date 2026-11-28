@@ -442,6 +442,22 @@ impl ModelIr {
         self.mesh_bounds(&self.rest())
     }
 
+    /// The mesh hangs under this model's animated room node, the node named
+    /// after the model with an "a" added. The games make that node and
+    /// everything under it an object of its own when a room loads.
+    pub fn in_room_object(&self, mesh: &MeshIr) -> bool {
+        let object = format!("{}a", self.name);
+        let mut at = Some(mesh.node);
+        while let Some(index) = at {
+            let node = &self.nodes[index];
+            if node.name.eq_ignore_ascii_case(&object) {
+                return true;
+            }
+            at = node.parent;
+        }
+        false
+    }
+
     /// Each node's place in the rest pose, by node index.
     fn rest(&self) -> Vec<Matrix> {
         self.nodes.iter().map(|node| node.world).collect()

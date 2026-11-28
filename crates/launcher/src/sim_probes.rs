@@ -36,6 +36,7 @@ const GROUPS: &[Group] = &[
     ("ui material", kjk_game::ui_material::probes),
     ("cut-out surfaces", kjk_game::material::cutout_probes),
     ("texture sort key", kjk_game::material::sort_key_probes),
+    ("room objects", kjk_game::material::room_object_probes),
     ("transparency hints", kjk_game::material::hint_probes),
     ("item_keys", kjk_game::pick_view::probes),
     ("action_bar", kjk_game::bar_view::probes::probes),

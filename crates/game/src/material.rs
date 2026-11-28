@@ -449,6 +449,11 @@ pub struct Lighting {
     /// the bench seats of the Manaan hotel have 0.13 (issue 557). Kashyyyk's
     /// root trunk and its vines have none, and show dark (issues 545 and
     /// 546).
+    ///
+    /// A mesh under the room's animated node (the child named after the
+    /// room's model with an "a" added) is an object of its own in the
+    /// games, lit by the area's ambient light. It is not `room_flat`. The
+    /// Unknown World's palm trunks hang there (issue 850).
     pub room_flat: bool,
     /// The model's header lets the area's fog draw over it.
     pub fogged: bool,
@@ -1681,6 +1686,100 @@ pub fn cutout_probes() -> sim::probe::Checks {
         "the prepass reads a cut-out texture as the main pass does",
         prepass_reads_as_main(),
     )]
+}
+
+/// Checks which room meshes the games make objects of their own
+/// (`ModelIr::in_room_object`): the ones under the node named after the
+/// room's model with an "a" added (`kjk sim probes --only "room objects"`;
+/// issue 850).
+#[cfg(feature = "probes")]
+pub fn room_object_probes() -> sim::probe::Checks {
+    use asset_odyssey::model::ModelIr;
+    use fmt_odyssey::mdl::{Face, Mesh, Model, Node};
+
+    let node = |name: &str, mesh: bool| Node {
+        flags: 0,
+        number: 0,
+        name: name.into(),
+        position: [0.0; 3],
+        orientation: [1.0, 0.0, 0.0, 0.0],
+        controllers: Vec::new(),
+        light: None,
+        reference: None,
+        emitter: None,
+        mesh: mesh.then(|| Mesh {
+            bounds: [0.0; 6],
+            textures: ["lun_palm01".into(), "".into(), "".into(), "".into()],
+            diffuse: [1.0; 3],
+            ambient: [1.0; 3],
+            transparency_hint: 0,
+            render: true,
+            shadow: false,
+            lightmapped: false,
+            background: false,
+            beaming: false,
+            rotate_texture: false,
+            animate_uv: None,
+            positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            normals: Vec::new(),
+            uv1: Vec::new(),
+            uv2: Vec::new(),
+            faces: vec![Face {
+                normal: [0.0, 0.0, 1.0],
+                distance: 0.0,
+                material: 0,
+                adjacent: [0xffff; 3],
+                vertices: [0, 1, 2],
+            }],
+            indices: Vec::new(),
+            skin: None,
+            dangly: None,
+            aabb: None,
+            saber: false,
+        }),
+        children: Vec::new(),
+        animated: false,
+    };
+    let mut trunk_parent = node("M01aa_01aA", false);
+    trunk_parent.children.push(node("trunk", true));
+    let mut root = node("m01aa_01a", false);
+    root.children.push(node("wall", true));
+    root.children.push(trunk_parent);
+    let model = Model {
+        name: "m01aa_01a".into(),
+        classification: 0,
+        subclassification: 0,
+        affected_by_fog: false,
+        supermodel: None,
+        bounding_box: [0.0; 6],
+        radius: 0.0,
+        animation_scale: 1.0,
+        root,
+        animations: Vec::new(),
+    };
+    let ir = ModelIr::from_model(&model);
+    let object = |name: &str| {
+        ir.meshes
+            .iter()
+            .find(|mesh| ir.nodes[mesh.node].name == name)
+            .map(|mesh| ir.in_room_object(mesh))
+    };
+    vec![
+        (
+            "a mesh under the room's \"a\" node is an object, whatever the node's case",
+            sim::probe::check(
+                object("trunk") == Some(true),
+                format!("{:?}", object("trunk")),
+            ),
+        ),
+        (
+            "a mesh beside that node is part of the room",
+            sim::probe::check(
+                object("wall") == Some(false),
+                format!("{:?}", object("wall")),
+            ),
+        ),
+    ]
 }
 
 /// Checks `TextureIr::sort_key` (the rule is in `asset_odyssey::texture`)
