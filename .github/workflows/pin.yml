@@ -31,7 +31,7 @@ jobs:
       group: pin
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: main
           # The order the bump files were added in.
@@ -50,7 +50,7 @@ jobs:
         if: steps.pending.outputs.any
         run: rustup toolchain install
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.pending.outputs.any
 
       # The approved tests build the sound device's stream, whose backend

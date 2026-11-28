@@ -6810,3 +6810,65 @@ fn prepass_readers_declared() {
     );
     println!("{} prepass readers, each declared", readers.len());
 }
+
+/// Proposed 2026-11-28, awaiting approval.
+#[test]
+fn actions_pinned_by_commit() {
+    fn walk(dir: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("the repository's .github") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                walk(&path, files);
+            } else if path
+                .extension()
+                .is_some_and(|ext| ext == "yml" || ext == "yaml")
+            {
+                files.push(path);
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    walk(&root.join(".github"), &mut files);
+    let mut remote = 0;
+    let mut unpinned = Vec::new();
+    for path in &files {
+        let text = std::fs::read_to_string(path).expect("a workflow");
+        let relative = path.strip_prefix(&root).expect("under the repository");
+        for (index, line) in text.lines().enumerate() {
+            // A step's `- uses:` or a job's `uses:`; a commented-out line
+            // starts with `#` and is left out.
+            let line = line.trim_start();
+            let line = line.strip_prefix("- ").unwrap_or(line);
+            let Some(value) = line.trim_start().strip_prefix("uses:") else {
+                continue;
+            };
+            let (action, release) = value.split_once('#').unwrap_or((value, ""));
+            let action = action.trim().trim_matches(['"', '\'']);
+            // The repository's own actions come with its commit.
+            if action.starts_with("./") {
+                continue;
+            }
+            remote += 1;
+            let pinned = action.rsplit_once('@').is_some_and(|(_, commit)| {
+                commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit())
+            });
+            if !pinned || release.trim().is_empty() {
+                unpinned.push(format!(
+                    "{}:{} {action}",
+                    relative.to_string_lossy(),
+                    index + 1
+                ));
+            }
+        }
+    }
+    assert!(remote > 0, "the actions used under {root:?}");
+    assert!(
+        unpinned.is_empty(),
+        "these actions are not pinned to a commit with its release in a comment: {unpinned:?}"
+    );
+    println!(
+        "{} files, each of their {remote} actions pinned to a commit",
+        files.len()
+    );
+}

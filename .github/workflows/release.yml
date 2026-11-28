@@ -75,7 +75,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # `git describe` names the package by the tag.
           fetch-depth: 0
@@ -99,13 +99,13 @@ jobs:
         if: matrix.dist == '--dlss' && runner.os == 'Windows'
         run: command -v pdftotext || choco install -y --no-progress xpdf-utils
 
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-about@0.9.3
 
       # The dependencies as built last time (about 9 minutes of a Windows
       # build). Main and hand runs save them; a tag's run only reads.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref_type != 'tag' }}
 
@@ -177,7 +177,7 @@ jobs:
       # commit: a Sigstore-signed provenance anyone can check with
       # `gh attestation verify <file> --repo kjk-engine/kjk`. Hand runs
       # attest too, so a package added to a Release later is covered.
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         # Not main's cache-saving builds, which nobody downloads.
         if: github.ref != 'refs/heads/main'
         with:
@@ -187,7 +187,7 @@ jobs:
 
       # The package and its symbols' archive, each a file of its own on the
       # Release.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.artifact }}
           path: |
@@ -210,7 +210,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # The order the pending bump files reached main numbers them.
           fetch-depth: 0
@@ -231,7 +231,7 @@ jobs:
       - name: passed
         run: echo passed > sim-passed.txt
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: sim-${{ matrix.artifact }}
           path: sim-passed.txt
@@ -250,13 +250,13 @@ jobs:
       contents: write
     steps:
       # A pre-release is named by `git describe`, as its packages are.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: github.event_name == 'workflow_dispatch'
         with:
           fetch-depth: 0
 
       # Each artifact in a folder of its name.
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: artifacts
 
