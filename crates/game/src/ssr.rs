@@ -10,6 +10,7 @@
 //! Controlled via `KJK_SSR=off` (or `KJK_PHASE5=off`) and `KJK_SSR_DEBUG=1`.
 
 use std::collections::HashMap;
+use std::num::NonZero;
 use std::sync::OnceLock;
 
 use bevy::asset::{load_internal_asset, uuid_handle};
@@ -23,8 +24,8 @@ use bevy::render::camera::ExtractedCamera;
 use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::binding_types::{
-    acceleration_structure, sampler, storage_buffer_read_only, texture_2d, texture_depth_2d,
-    uniform_buffer,
+    acceleration_structure, sampler, storage_buffer_read_only, storage_buffer_read_only_sized,
+    texture_2d, texture_depth_2d, uniform_buffer,
 };
 use bevy::render::render_resource::{
     BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferDescriptor,
@@ -206,7 +207,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
                     texture_2d(TextureSampleType::Float { filterable: true }),
                     sampler(SamplerBindingType::Filtering),
                     acceleration_structure(),
-                    storage_buffer_read_only::<Vec4>(false),
+                    storage_buffer_read_only_sized(false, NonZero::new(crate::rt_gi::VOLUME_BYTES)),
                     storage_buffer_read_only::<LightList>(false),
                 ),
             ),

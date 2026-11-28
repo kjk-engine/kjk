@@ -8,6 +8,7 @@
 //! Only registered and compiled when `RayStructures` is available (non-Metal HW RT GPUs).
 //! Controlled via `KJK_RT_DIRECT=off|auto|all` (or `KJK_RT=off`) and `KJK_RT_DIRECT_DEBUG=1`.
 
+use std::num::NonZero;
 use std::sync::OnceLock;
 
 use bevy::asset::uuid_handle;
@@ -22,8 +23,8 @@ use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{
-    acceleration_structure, storage_buffer, storage_buffer_read_only, texture_2d,
-    texture_depth_2d, uniform_buffer,
+    acceleration_structure, storage_buffer, storage_buffer_read_only, storage_buffer_sized,
+    texture_2d, texture_depth_2d, uniform_buffer,
 };
 use bevy::render::render_resource::{
     BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferDescriptor,
@@ -262,7 +263,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, cache: Res<PipelineCa
                 storage_buffer_read_only::<[Vec4; 2]>(false),
                 storage_buffer::<[Vec4; 2]>(false),
                 storage_buffer::<[Vec4; 2]>(false),
-                storage_buffer::<[Vec4; 2]>(false),
+                storage_buffer_sized(false, NonZero::new(OUTPUT_BYTES)),
             ),
         ),
     );
