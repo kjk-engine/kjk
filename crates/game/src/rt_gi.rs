@@ -12,6 +12,7 @@
 //! Controlled via `KJK_RTGI=off` (or `KJK_RT=off`), `KJK_RTGI_STRENGTH=<f32>`,
 //! and `KJK_RTGI_DEBUG=1|2`.
 
+use std::num::NonZero;
 use std::sync::OnceLock;
 
 use bevy::asset::uuid_handle;
@@ -21,7 +22,7 @@ use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{
-    acceleration_structure, storage_buffer, storage_buffer_read_only, uniform_buffer,
+    acceleration_structure, storage_buffer_read_only, storage_buffer_sized, uniform_buffer,
 };
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer,
@@ -272,7 +273,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, cache: Res<PipelineCa
         &BindGroupLayoutEntries::sequential(
             ShaderStages::COMPUTE,
             (
-                storage_buffer::<[Vec4; 4]>(false),
+                storage_buffer_sized(false, NonZero::new(VOLUME_BYTES)),
                 uniform_buffer::<[Vec4; 8]>(false),
                 acceleration_structure(),
                 storage_buffer_read_only::<LightList>(false),

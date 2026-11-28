@@ -19,6 +19,7 @@ const FITTED_COLOUR_MOST: f32 = 4.0;
 const FIGHT_CORE: f32 = 0.45;
 const RAY_WALLS: u32 = 3u;
 const NONE_LIGHT: u32 = 0xffffffffu;
+const SUN_RADIUS: f32 = 100.0;
 const SUN_REACH: f32 = 42.0;
 
 struct RtDirectHeader {
@@ -157,6 +158,9 @@ fn eval_fitted_entry(base_word: u32, pos: vec3<f32>, surf_n: vec3<f32>, len_word
     }
     let rest = fitted[min(base_word + 1u, max_idx)];
     let radius = bitcast<f32>(rest.y);
+    if radius >= SUN_RADIUS && di_params.header.sun1_dir_on.w > 0.5 {
+        return zero;
+    }
     let way = unpack4x8snorm(rest.z);
     let half = place.w - radius;
     let to_light = away + way.xyz * clamp(-dot(away, way.xyz), -half, half);
@@ -187,11 +191,14 @@ fn trace_vis_jittered(
     origin: vec3<f32>,
     dir: vec3<f32>,
     max_dist: f32,
+    t_min: f32,
+    end_trim: f32,
     spread_tan: f32,
     u1: f32,
     u2: f32,
 ) -> f32 {
-    if max_dist <= 0.12 {
+    let reach = max(max_dist - end_trim, 0.05);
+    if reach <= t_min {
         return 1.0;
     }
     let side = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(dir.x) > 0.9);
@@ -202,7 +209,6 @@ fn trace_vis_jittered(
     let offset = (across * cos(ang) + up * sin(ang)) * (sqrt(max(u1, 0.0)) * spread_tan);
     let ray_raw = dir + offset;
     let ray_dir = select(dir, normalize(ray_raw), dot(ray_raw, ray_raw) > 1e-8);
-    let reach = max(max_dist - 0.12, 0.05);
     var q: ray_query;
     rayQueryInitialize(
         &q,
@@ -210,7 +216,7 @@ fn trace_vis_jittered(
         RayDesc(
             RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT,
             RAY_WALLS,
-            0.03,
+            t_min,
             reach,
             origin,
             ray_dir,
@@ -230,6 +236,12 @@ fn vp_tap_of(texel_xy: vec2<u32>, dims: vec2<u32>) -> vec2<i32> {
     let vp_min = clamp(vec2<i32>(vp_origin), vec2<i32>(0), tex_max);
     let vp_max = clamp(vec2<i32>(vp_origin + vp_size) - vec2<i32>(1), vp_min, tex_max);
     return clamp(px, vp_min, vp_max);
+}
+
+fn tap_uv_of(tap: vec2<i32>) -> vec2<f32> {
+    let vp_origin = di_params.header.vp_bounds.xy;
+    let vp_size = max(di_params.header.vp_bounds.zw, vec2<f32>(1.0));
+    return (vec2<f32>(tap) + vec2<f32>(0.5) - vp_origin) / vp_size;
 }
 
 fn empty_reservoir() -> RtReservoir {
@@ -274,8 +286,8 @@ fn initial_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let surf_n = normalize(raw_n);
-    let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) / vec2<f32>(dims);
-    let world_pos = world_from_screen(uv, depth_val);
+    let tap_uv = tap_uv_of(tap);
+    let world_pos = world_from_screen(tap_uv, depth_val);
     let lin_depth = view_distance(depth_val);
 
     var rng = (gid.x * 1973u + gid.y * 9277u + di_params.header.dims_flags.w * 26699u) | 1u;
@@ -316,9 +328,12 @@ fn initial_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     var vis = 1.0;
     if chosen != NONE_LIGHT && chosen_phat > 1e-4 {
         let ev = eval_fitted_entry(chosen, world_pos, surf_n, len_words);
-        let origin = world_pos + surf_n * 0.035;
-        let source_tan = min(0.28 / max(ev.dist, 0.4), 0.45);
-        vis = trace_vis_jittered(origin, ev.to_dir, min(ev.dist, 36.0), source_tan, pcg_next(&rng), pcg_next(&rng));
+        let l_ndotl = max(dot(surf_n, ev.to_dir), 0.0);
+        let l_bias = 0.035 + lin_depth * 0.002 + (1.0 - l_ndotl) * 0.035;
+        let l_origin = world_pos + surf_n * l_bias;
+        let l_tmin = max(0.03, lin_depth * 0.0012);
+        let source_tan = min(0.38 / max(ev.dist, 0.45), 0.50);
+        vis = trace_vis_jittered(l_origin, ev.to_dir, min(ev.dist, 36.0), l_tmin, 0.35, source_tan, pcg_next(&rng), pcg_next(&rng));
         if vis < 0.5 {
             chosen_phat = 0.0;
             w_sum = 0.0;
@@ -326,12 +341,14 @@ fn initial_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     var big_w = select(0.0, w_sum / max(chosen_phat * f32(max(m_count, 1u)), 1e-6), chosen != NONE_LIGHT && chosen_phat > 1e-5);
-    big_w = min(big_w, 8.0);
+    big_w = min(big_w, 4.0);
+    var m_total = m_count;
+    var comb_wsum = chosen_phat * big_w * f32(m_total);
 
     // Temporal reprojection & reservoir combine.
     if di_params.tex_dims.z == 0u {
         let motion = textureLoad(motion_tex, tap, 0i).xy;
-        let prev_uv = uv - motion;
+        let prev_uv = tap_uv - motion;
         if prev_uv.x >= 0.0 && prev_uv.x < 1.0 && prev_uv.y >= 0.0 && prev_uv.y < 1.0 {
             let pxy = vec2<u32>(
                 min(u32(prev_uv.x * f32(dims.x)), dims.x - 1u),
@@ -346,26 +363,24 @@ fn initial_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let prev_m = min(prev.light_data.y, 16u);
                     let prev_ev = eval_fitted_entry(prev.light_data.x, world_pos, surf_n, len_words);
                     let prev_phat = luma3(prev_ev.irrad) * prev.weights.w;
-                    let w_prev = prev_phat * min(prev.weights.y, 8.0) * f32(prev_m);
-                    var comb_wsum = w_sum;
+                    let w_prev = prev_phat * min(prev.weights.y, 4.0) * f32(prev_m);
                     update_reservoir(&comb_wsum, &chosen, &chosen_phat, prev.light_data.x, prev_phat, w_prev, pcg_next(&rng));
-                    m_count = min(m_count + prev_m, 20u);
-                    w_sum = comb_wsum;
+                    m_total = m_total + prev_m;
                     if chosen == prev.light_data.x {
                         vis = prev.weights.w;
                     }
-                    big_w = select(0.0, w_sum / max(chosen_phat * f32(max(m_count, 1u)), 1e-6), chosen != NONE_LIGHT && chosen_phat > 1e-5);
-                    big_w = min(big_w, 8.0);
+                    big_w = select(0.0, comb_wsum / max(chosen_phat * f32(max(m_total, 1u)), 1e-6), chosen != NONE_LIGHT && chosen_phat > 1e-5);
+                    big_w = min(big_w, 4.0);
                 }
             }
         }
     }
 
     res_temp[min(idx, RT_DI_PIXELS - 1u)] = RtReservoir(
-        vec4<u32>(chosen, m_count, oct_encode(surf_n), bitcast<u32>(lin_depth)),
+        vec4<u32>(chosen, min(m_total, 16u), oct_encode(surf_n), bitcast<u32>(lin_depth)),
         vec4<f32>(
-            sanitize_scalar(w_sum, 60000.0),
-            sanitize_scalar(big_w, 8.0),
+            sanitize_scalar(comb_wsum, 60000.0),
+            sanitize_scalar(big_w, 4.0),
             sanitize_scalar(chosen_phat, 60000.0),
             sanitize_scalar(vis, 1.0),
         ),
@@ -390,8 +405,8 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let center = res_temp[min(idx, RT_DI_PIXELS - 1u)];
-    let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) / vec2<f32>(dims);
-    let world_pos = world_from_screen(uv, depth_val);
+    let tap_uv = tap_uv_of(tap);
+    let world_pos = world_from_screen(tap_uv, depth_val);
     let lin_depth = view_distance(depth_val);
     let raw_n = textureLoad(normal_tex, tap, 0i).rgb * 2.0 - vec3<f32>(1.0);
     let has_n = dot(raw_n, raw_n) > 1e-6;
@@ -402,13 +417,13 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     var chosen = center.light_data.x;
     var chosen_phat = center.weights.z;
-    var w_sum = center.weights.x;
-    var m_count = center.light_data.y;
+    var m_total = center.light_data.y;
+    var w_sum = chosen_phat * min(center.weights.y, 4.0) * f32(m_total);
     var vis = center.weights.w;
 
-    for (var s = 0u; s < 3u; s++) {
+    for (var s = 0u; s < 4u; s++) {
         let ang = pcg_next(&rng) * 6.2831853;
-        let rad = 2.0 + pcg_next(&rng) * 6.0;
+        let rad = 1.5 + pcg_next(&rng) * 4.5;
         let off = vec2<i32>(i32(round(cos(ang) * rad)), i32(round(sin(ang) * rad)));
         let nxy = clamp(vec2<i32>(gid.xy) + off, vec2<i32>(0), vec2<i32>(dims) - vec2<i32>(1));
         let n_idx = u32(nxy.y) * dims.x + u32(nxy.x);
@@ -418,24 +433,23 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         let nb_depth = bitcast<f32>(nb.light_data.w);
         let nb_n = oct_decode(nb.light_data.z);
-        if abs(nb_depth - lin_depth) > max(lin_depth * 0.06, 0.10) || dot(nb_n, surf_n) < 0.90 {
+        if abs(nb_depth - lin_depth) > max(lin_depth * 0.05, 0.08) || dot(nb_n, surf_n) < 0.92 {
             continue;
         }
         let nb_m = min(nb.light_data.y, 12u);
         let nb_ev = eval_fitted_entry(nb.light_data.x, world_pos, surf_n, len_words);
         let nb_phat = luma3(nb_ev.irrad) * nb.weights.w;
-        let nb_w = nb_phat * min(nb.weights.y, 8.0) * f32(nb_m);
+        let nb_w = nb_phat * min(nb.weights.y, 4.0) * f32(nb_m);
         update_reservoir(&w_sum, &chosen, &chosen_phat, nb.light_data.x, nb_phat, nb_w, pcg_next(&rng));
-        m_count = min(m_count + nb_m, 28u);
+        m_total = m_total + nb_m;
         if chosen == nb.light_data.x {
             vis = nb.weights.w;
         }
     }
 
-    var big_w = select(0.0, w_sum / max(chosen_phat * f32(max(m_count, 1u)), 1e-6), chosen != NONE_LIGHT && chosen_phat > 1e-5);
-    big_w = min(big_w, 8.0);
+    var big_w = select(0.0, w_sum / max(chosen_phat * f32(max(m_total, 1u)), 1e-6), chosen != NONE_LIGHT && chosen_phat > 1e-5);
+    big_w = min(big_w, 4.0);
 
-    let origin = world_pos + surf_n * 0.035;
     var direct_rad = vec3<f32>(0.0);
     var dom_vec = vec3<f32>(0.0);
     var dom_w = 0.0;
@@ -444,8 +458,12 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
         let ev = eval_fitted_entry(chosen, world_pos, surf_n, len_words);
         let ev_lum = luma3(ev.irrad);
         if ev_lum > 1e-5 {
-            let source_tan = min(0.32 / max(ev.dist, 0.4), 0.45);
-            vis = trace_vis_jittered(origin, ev.to_dir, min(ev.dist, 36.0), source_tan, pcg_next(&rng), pcg_next(&rng));
+            let l_ndotl = max(dot(surf_n, ev.to_dir), 0.0);
+            let l_bias = 0.035 + lin_depth * 0.002 + (1.0 - l_ndotl) * 0.035;
+            let l_origin = world_pos + surf_n * l_bias;
+            let l_tmin = max(0.03, lin_depth * 0.0012);
+            let source_tan = min(0.38 / max(ev.dist, 0.45), 0.50);
+            vis = trace_vis_jittered(l_origin, ev.to_dir, min(ev.dist, 36.0), l_tmin, 0.35, source_tan, pcg_next(&rng), pcg_next(&rng));
             let eff_w = min(ev.irrad * (big_w * vis), vec3<f32>(16.0));
             direct_rad = direct_rad + eff_w;
             let l_w = luma3(eff_w);
@@ -455,10 +473,10 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     res_next[min(idx, RT_DI_PIXELS - 1u)] = RtReservoir(
-        vec4<u32>(chosen, min(m_count, 16u), oct_encode(surf_n), bitcast<u32>(lin_depth)),
+        vec4<u32>(chosen, min(m_total, 16u), oct_encode(surf_n), bitcast<u32>(lin_depth)),
         vec4<f32>(
             sanitize_scalar(w_sum, 60000.0),
-            sanitize_scalar(big_w, 8.0),
+            sanitize_scalar(big_w, 4.0),
             sanitize_scalar(chosen_phat, 60000.0),
             sanitize_scalar(vis, 1.0),
         ),
@@ -470,7 +488,10 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
         let s1_dir = di_params.header.sun1_dir_on.xyz;
         let ndotl = max(dot(surf_n, s1_dir), 0.0);
         if ndotl > 1e-3 {
-            sun1_vis = trace_vis_jittered(origin, s1_dir, SUN_REACH, 0.012, pcg_next(&rng), pcg_next(&rng));
+            let sun_bias = 0.04 + lin_depth * 0.003 + (1.0 - ndotl) * 0.05;
+            let sun_origin = world_pos + surf_n * sun_bias;
+            let sun_tmin = max(0.04, lin_depth * 0.0015);
+            sun1_vis = trace_vis_jittered(sun_origin, s1_dir, SUN_REACH, sun_tmin, 0.0, 0.012, pcg_next(&rng), pcg_next(&rng));
             let s1_col = di_params.header.sun1_col_sun2.rgb * (ndotl * sun1_vis);
             direct_rad = direct_rad + s1_col;
             let s1_lum = luma3(s1_col);
@@ -485,7 +506,10 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
         let s2_dir = di_params.sun2_dir_on.xyz;
         let ndotl = max(dot(surf_n, s2_dir), 0.0);
         if ndotl > 1e-3 {
-            let sun2_vis = trace_vis_jittered(origin, s2_dir, SUN_REACH, 0.012, pcg_next(&rng), pcg_next(&rng));
+            let sun_bias = 0.04 + lin_depth * 0.003 + (1.0 - ndotl) * 0.05;
+            let sun_origin = world_pos + surf_n * sun_bias;
+            let sun_tmin = max(0.04, lin_depth * 0.0015);
+            let sun2_vis = trace_vis_jittered(sun_origin, s2_dir, SUN_REACH, sun_tmin, 0.0, 0.012, pcg_next(&rng), pcg_next(&rng));
             let s2_col = di_params.sun2_col_reset.rgb * (ndotl * sun2_vis);
             direct_rad = direct_rad + s2_col;
             let s2_lum = luma3(s2_col);

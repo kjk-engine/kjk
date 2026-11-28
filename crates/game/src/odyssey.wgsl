@@ -4023,6 +4023,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             var rt_irrad = rt_di.irrad;
             var rt_dom = rt_di.dom_packed;
             var rt_sun1_vis = rt_di.sun1_vis;
+            var c2_vis = 1.0;
             if rt_di.weight < 0.05 {
                 rt_irrad = vec3<f32>(0.0);
                 rt_dom = vec3<f32>(0.0);
@@ -4042,6 +4043,25 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                 }
                 rt_sun1_vis = 1.0;
             }
+#ifdef FITTED_LIGHTS
+            if near.count != 0u && raw_has_normal {
+                if probe_list.sun_way.w > 0.5 && rt_sun1_vis > 0.01 {
+                    let s1_face = max(0.0, dot(geom_normal, probe_list.sun_way.xyz));
+                    if s1_face > 0.0 {
+                        let c1_vis = fitted_visibility(in.world_position.xyz, geom_normal, probe_list.sun_way.xyz, 20.0, SUN_RAY_SOURCE, characters_only(near), false);
+                        rt_irrad = max(rt_irrad - probe_list.sun_colour.rgb * (s1_face * rt_sun1_vis * (1.0 - c1_vis)), vec3<f32>(0.0));
+                        rt_sun1_vis = rt_sun1_vis * c1_vis;
+                    }
+                }
+                if probe_list.sun2_way.w > 0.5 {
+                    let s2_face = max(0.0, dot(geom_normal, probe_list.sun2_way.xyz));
+                    if s2_face > 0.0 {
+                        c2_vis = fitted_visibility(in.world_position.xyz, geom_normal, probe_list.sun2_way.xyz, 20.0, SUN_RAY_SOURCE, characters_only(near), false);
+                        rt_irrad = max(rt_irrad - probe_list.sun2_colour.rgb * (s2_face * (1.0 - c2_vis)), vec3<f32>(0.0));
+                    }
+                }
+            }
+#endif
             var rt_dir_mod = 1.0;
             let rt_dom_len = length(rt_dom);
             if pbr_on && raw_has_normal && rt_dom_len > 0.01 {
@@ -4066,8 +4086,8 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                 if probe_list.sun_way.w > 0.5 && rt_sun1_vis > 0.01 {
                     rt_spec = rt_spec + probe_list.sun_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun_way.xyz, pbr.roughness, pbr.f0) * (rt_sun1_vis * contact_vis);
                 }
-                if probe_list.sun2_way.w > 0.5 {
-                    rt_spec = rt_spec + probe_list.sun2_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun2_way.xyz, pbr.roughness, pbr.f0) * contact_vis;
+                if probe_list.sun2_way.w > 0.5 && c2_vis > 0.01 {
+                    rt_spec = rt_spec + probe_list.sun2_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun2_way.xyz, pbr.roughness, pbr.f0) * (c2_vis * contact_vis);
                 }
             }
             var rt_ibl = vec3<f32>(0.0);

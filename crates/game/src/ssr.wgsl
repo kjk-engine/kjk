@@ -284,23 +284,26 @@ fn rt_reflection_fallback(
         let hit_n_raw = -refl_dir + vec3<f32>(0.0, 0.15, 0.0);
         let hit_n = select(vec3<f32>(0.0, 1.0, 0.0), normalize(hit_n_raw), dot(hit_n_raw, hit_n_raw) > 1e-8);
         var rad = rt_ddgi_sample(hit_pos, hit_n);
-        let n_lights = min(lights.combat_count, MAX_LIGHTS);
+        if (ddgi.header.origin_flags.w & 2) == 0 && ddgi.header.sky_ambient.w > 0.01 {
+            rad = rad + ddgi.header.sky_ambient.rgb * 0.20;
+        }
+        let n_lights = min(lights.count, MAX_LIGHTS);
         for (var i = 0u; i < n_lights; i++) {
             let lgt = lights.lights[min(i, MAX_LIGHTS - 1u)];
-            if lgt.kind.z != LIGHT_COMBAT {
-                continue;
-            }
             let r = lgt.position_radius.w;
             let d = length(lgt.position_radius.xyz - hit_pos);
             if d < r && r > 1e-4 {
                 let fall = clamp(1.0 - d / r, 0.0, 1.0);
                 let lcol = pow(max(lgt.color_multiplier.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
-                rad = rad + lcol * (lgt.color_multiplier.w * fall * fall * 0.45);
+                let lscale = select(0.30, 0.45, lgt.kind.z == LIGHT_COMBAT);
+                rad = rad + lcol * (lgt.color_multiplier.w * fall * fall * lscale);
             }
         }
         hit_col = min(rad * 0.42, vec3<f32>(4.0));
     }
 
+    let hit_luma = dot(hit_col, vec3<f32>(0.299, 0.587, 0.114));
+    let lit_conf = smoothstep(0.003, 0.035, hit_luma);
     let dist_fade = 1.0 - smoothstep(18.0, 36.0, hit_t);
     let cam_fade = select(1.0, 1.0 - smoothstep(85.0, 145.0, cam_dist), is_water_ssr);
     let rough_fade = 1.0 - smoothstep(0.06, 0.36, roughness);
@@ -311,7 +314,7 @@ fn rt_reflection_fallback(
         fresnel * refl_str * rough_fade * dist_fade * cam_fade * 0.65 * select(ssr.wave_time.y, 1.0, ssr.wave_time.y <= 0.0),
         0.0,
         0.85,
-    );
+    ) * lit_conf;
     let atten_base = select(0.35, 0.55, is_water_ssr);
     let refl = sanitize_hdr(hit_col * weight);
     if half_mode {

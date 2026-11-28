@@ -8,6 +8,7 @@
 //! Only registered and compiled when `RayStructures` is available (non-Metal HW RT GPUs).
 //! Controlled via `KJK_RT_DIRECT=off|auto|all` (or `KJK_RT=off`) and `KJK_RT_DIRECT_DEBUG=1`.
 
+use std::num::NonZero;
 use std::sync::OnceLock;
 
 use bevy::asset::uuid_handle;
@@ -22,8 +23,8 @@ use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{
-    acceleration_structure, storage_buffer, storage_buffer_read_only, texture_2d, texture_depth_2d,
-    uniform_buffer,
+    acceleration_structure, storage_buffer, storage_buffer_read_only, storage_buffer_sized,
+    texture_2d, texture_depth_2d, uniform_buffer,
 };
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer,
@@ -269,7 +270,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, cache: Res<PipelineCa
                 storage_buffer_read_only::<[Vec4; 2]>(false),
                 storage_buffer::<[Vec4; 2]>(false),
                 storage_buffer::<[Vec4; 2]>(false),
-                storage_buffer::<[Vec4; 2]>(false),
+                storage_buffer_sized(false, NonZero::new(OUTPUT_BYTES)),
             ),
         ),
     );
@@ -582,8 +583,21 @@ pub fn probes() -> sim::probe::Checks {
     let phat = 0.8f32;
     let w_sum = 3.2f32;
     let m = 2u32;
-    let big_w = (w_sum / (phat * m as f32)).min(8.0);
-    let reservoir_ok = big_w > 0.0 && big_w <= 8.0 && (big_w - 2.0).abs() < 1e-5;
+    let big_w = (w_sum / (phat * m as f32)).min(4.0);
+    let reservoir_ok = big_w > 0.0 && big_w <= 4.0 && (big_w - 2.0).abs() < 1e-5;
+
+    let m_center = 16u32;
+    let m_nb = 12u32;
+    let uniform_w = 1.0f32;
+    let spatial_w_sum =
+        phat * uniform_w * (m_center as f32) + 4.0 * phat * uniform_w * (m_nb as f32);
+    let m_total = m_center + 4 * m_nb;
+    let spatial_big_w = (spatial_w_sum / (phat * m_total as f32)).min(4.0);
+    let m_stored = m_total.min(16);
+    let conservation_ok = m_total == 64
+        && m_stored == 16
+        && (spatial_big_w - 1.0).abs() < 1e-5
+        && spatial_big_w <= 4.0;
 
     let size_ok = OUTPUT_BYTES == 64 + 518400 * 32 && RESERVOIRS_BYTES == 518400 * 32;
 
@@ -594,7 +608,12 @@ pub fn probes() -> sim::probe::Checks {
         ),
         (
             "restir reservoir unbiased weight computation and firefly cap",
-            check(reservoir_ok, format!("big_w={big_w}")),
+            check(
+                reservoir_ok && conservation_ok,
+                format!(
+                    "big_w={big_w}, spatial_big_w={spatial_big_w}, m_total={m_total}, m_stored={m_stored}"
+                ),
+            ),
         ),
         (
             "restir output and history buffer byte sizes match wgsl layout",
