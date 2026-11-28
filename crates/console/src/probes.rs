@@ -11,13 +11,18 @@ use super::*;
 ///   pixels are 32-bit floats), so only the first counts, and the file
 ///   holds that frame alone: none after a failed frame is written;
 /// - on Linux, into `/dev/full`, where every write fails, no frame counts,
-///   though the first was made RGB and its size kept.
+///   though the first was made RGB and its size kept;
+/// - on Linux, into `/dev/null`, where every write succeeds and the sync at
+///   the end fails, both frames count, yet the film's end
+///   (`Recording::finished`) fails it, with the sync's error.
 pub fn film_probes() -> Vec<(&'static str, Result<String, String>)> {
     let path = std::env::temp_dir().join(format!("kjk-film-{}.rgb", std::process::id()));
     let mut checks = vec![("film_counts_frames_written", frames_written(&path))];
     let _ = std::fs::remove_file(&path);
     #[cfg(target_os = "linux")]
     checks.push(("film_counts_no_failed_write", failed_writes()));
+    #[cfg(target_os = "linux")]
+    checks.push(("film_fails_on_failed_sync", failed_sync()));
     checks
 }
 
@@ -40,6 +45,42 @@ fn failed_writes() -> Result<String, String> {
     let (written, size) = film(PathBuf::from("/dev/full"), [rgb.clone(), rgb])?;
     let what = format!("{written} of 2 frames counted, size {size:?}");
     if written == 0 && size == Some(UVec2::new(2, 2)) {
+        Ok(what)
+    } else {
+        Err(what)
+    }
+}
+
+/// A film of 2 frames into `/dev/null`, its end asked for as `run_queue`
+/// asks, until it comes (10 s at most).
+#[cfg(target_os = "linux")]
+fn failed_sync() -> Result<String, String> {
+    let rgb = frame(TextureFormat::Rgba8UnormSrgb);
+    let mut recording = Recording::new(PathBuf::from("/dev/null"), 0);
+    for image in [rgb.clone(), rgb] {
+        let at = recording.started.elapsed().as_millis();
+        recording.times.push(at);
+        recording
+            .frames
+            .send(image)
+            .map_err(|_| "the writer ended early".to_string())?;
+    }
+    let started = Instant::now();
+    let end = loop {
+        if let Some(end) = recording.finished() {
+            break end;
+        }
+        if started.elapsed() > Duration::from_secs(10) {
+            return Err("the film did not end within 10 s".into());
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    let written = recording.written.load(Ordering::Acquire);
+    let what = match &end {
+        Ok(()) => format!("{written} of 2 frames counted, the film passed"),
+        Err(error) => format!("{written} of 2 frames counted, the film failed: {error}"),
+    };
+    if written == 2 && end.is_err_and(|error| error.starts_with("/dev/null: ")) {
         Ok(what)
     } else {
         Err(what)

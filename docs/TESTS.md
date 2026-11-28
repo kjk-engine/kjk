@@ -263,6 +263,14 @@ every write fails, count none. A film waits for that count and fails
 when it falls short, so a failed frame counted would let a film pass
 with frames missing. Its 2 checks (1 off Linux) are not an approved
 test, and they run only through `kjk sim probes`;
+the same group's `film_fails_on_failed_sync`, on Linux, proposed
+2026-11-28, awaiting approval: a film whose file fails its one sync at
+the end fails. On a network or a full filesystem a write's error can wait
+for the sync or the close, so a film could count every frame and pass
+with its file short. Two frames sent to `/dev/null`, where every write
+succeeds and the sync fails, both count, and the film's end gives the
+sync's error. It is not an approved test, and it runs only through
+`kjk sim probes`;
 `cargo xtask publish-check` refuses tests anywhere else. All 164
 are in `tests/approved.rs`. They call library code and open no window.
 A test may also read the repository's own source files to check a rule
