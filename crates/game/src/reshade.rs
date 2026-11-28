@@ -169,9 +169,39 @@ pub(crate) fn overlay_camera() -> Camera3d {
     }
 }
 
-/// Copies the overlay's state from ReShade's callback into `Overlay`.
-fn sync_overlay(reshade: Res<Reshade>, mut overlay: ResMut<Overlay>) {
-    let open = reshade.fake_overlay || OPEN.load(Ordering::Relaxed);
+/// Maps `VisualSettings::overlay_key` to its Bevy `KeyCode`.
+pub(crate) fn overlay_key_code(key: crate::visual_settings::OverlayKey) -> Option<KeyCode> {
+    match key {
+        crate::visual_settings::OverlayKey::Off => None,
+        crate::visual_settings::OverlayKey::Insert => Some(KeyCode::Insert),
+        crate::visual_settings::OverlayKey::Home => Some(KeyCode::Home),
+        crate::visual_settings::OverlayKey::F11 => Some(KeyCode::F11),
+    }
+}
+
+/// Copies the overlay's state from ReShade's callback and manual overlay hotkey
+/// into `Overlay`.
+fn sync_overlay(
+    reshade: Res<Reshade>,
+    visual: Option<Res<crate::visual_settings::VisualSettings>>,
+    keys: Option<Res<ButtonInput<KeyCode>>>,
+    mut manual_open: Local<bool>,
+    mut overlay: ResMut<Overlay>,
+) {
+    let key = crate::visual_settings::active(visual.as_deref()).overlay_key;
+    if let Some(code) = overlay_key_code(key) {
+        if keys.as_deref().is_some_and(|k| k.just_pressed(code)) {
+            *manual_open = !*manual_open;
+            info!(
+                open = *manual_open,
+                key = key.name(),
+                "external overlay cursor release"
+            );
+        }
+    } else {
+        *manual_open = false;
+    }
+    let open = reshade.fake_overlay || OPEN.load(Ordering::Relaxed) || *manual_open;
     if overlay.set_if_neq(Overlay(open)) {
         debug!(open, "ReShade's overlay");
     }

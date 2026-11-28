@@ -19,6 +19,7 @@ pub fn probes() -> Checks {
             "external upscaler module classification",
             external_modules(),
         ),
+        ("external overlay key toggle", overlay_key_toggle()),
     ]
 }
 
@@ -247,5 +248,60 @@ fn external_modules() -> Result<String, String> {
     check(
         ok,
         format!("none={none:?}, ini={ini_proxy:?}, dlls={dlls:?}"),
+    )
+}
+
+fn overlay_key_toggle() -> Result<String, String> {
+    use crate::visual_settings::{OverlayKey, VisualSettings};
+
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins)
+        .init_resource::<Reshade>()
+        .init_resource::<Overlay>()
+        .insert_resource(ButtonInput::<KeyCode>::default())
+        .insert_resource(VisualSettings {
+            overlay_key: OverlayKey::Insert,
+            ..VisualSettings::default()
+        })
+        .add_systems(Update, sync_overlay);
+
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Insert);
+    app.update();
+    let opened = app.world().resource::<Overlay>().0;
+
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .reset_all();
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Insert);
+    app.update();
+    let closed = !app.world().resource::<Overlay>().0;
+
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .reset_all();
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Insert);
+    app.update();
+    let reopened = app.world().resource::<Overlay>().0;
+
+    app.world_mut().resource_mut::<VisualSettings>().overlay_key = OverlayKey::Off;
+    app.update();
+    let cleared_off = !app.world().resource::<Overlay>().0;
+
+    let codes_ok = overlay_key_code(OverlayKey::Off).is_none()
+        && overlay_key_code(OverlayKey::Insert) == Some(KeyCode::Insert)
+        && overlay_key_code(OverlayKey::Home) == Some(KeyCode::Home)
+        && overlay_key_code(OverlayKey::F11) == Some(KeyCode::F11);
+
+    check(
+        opened && closed && reopened && cleared_off && codes_ok,
+        format!(
+            "opened={opened}, closed={closed}, reopened={reopened}, cleared_off={cleared_off}, codes_ok={codes_ok}"
+        ),
     )
 }

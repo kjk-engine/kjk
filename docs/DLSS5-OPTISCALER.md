@@ -44,6 +44,7 @@ In Enhanced and Enhanced Lightmaps modes (on single-sample cameras such as TAA, 
    - Do not enable OptiScaler's built-in filmic tonemapper unless debugging HDR intermediate frames, as `kjk` runs its own AgX/ACES `RollOffPass` + CAS sharpening **after** upscaling and before the HUD.
 4. On startup, `kjk` scans loaded modules via `ExternalUpscalers` (`crates/game/src/reshade.rs`) and logs detection flags for `OptiScaler.dll` / `OptiScaler.ini`, `nvngx_dlssnr.dll`, and `nvngx_dlssg.dll` (also recorded in `facts.json`).
    - If multi-sample MSAA (`2x` or `4x`) is selected while OptiScaler or `nvngx_dlssnr.dll` is loaded, `kjk` logs an advisory to switch Anti-aliasing to **DLAA / DLSS / TAA** for depth, motion vector, and linear HDR compatibility.
+   - Set **External Overlay Key** (`Insert`, `Home`, or `F11`) under Options → Graphics to toggle mouse cursor release while operating OptiScaler's live overlay without fighting game camera grab.
 
 ---
 
