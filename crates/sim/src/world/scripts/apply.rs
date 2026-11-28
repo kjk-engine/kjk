@@ -194,13 +194,15 @@ pub(in crate::world) fn apply(
             origin[2] += 0.125 - crate::motion::SOLE_Z;
             origin
         });
-        stood.push((origin, space));
         // A scaled creature stands whole, as TSL's executable leaves it.
         let whole = crate::combat::Fighter::of(&sheet);
         let mut fighter = match balance {
             Some(_) => whole,
-            None => whole.hurt_as(made.facts.hit_points),
+            None => whole.hurt_as(made.facts.hit_points, sheet.flags),
         };
+        if fighter.alive() {
+            stood.push((origin, space));
+        }
         let named = (made.facts.template.as_str(), made.facts.tag.as_str(), false);
         fighter.stance_set = crate::world::stances::made_with(rules.0, &level.0, named);
         if let Some(kept) = made.kept {
@@ -257,7 +259,11 @@ pub(in crate::world) fn apply(
                 facts: Some(made.facts),
             },
             Placed(made.at),
-            Player(crate::motion::MotionState::standing(origin, made.yaw)),
+            Player(if fighter.alive() {
+                crate::motion::MotionState::standing(origin, made.yaw)
+            } else {
+                crate::motion::MotionState::dead(origin, made.yaw)
+            }),
             Fighting(fighter),
             PlayerSheet(sheet),
         ));

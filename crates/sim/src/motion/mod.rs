@@ -235,6 +235,15 @@ impl MotionState {
         }
     }
 
+    /// A body lying dead at `origin`, facing `yaw` degrees.
+    pub fn dead(origin: Vec3, yaw: f32) -> MotionState {
+        let mut motion = MotionState::standing(origin, yaw);
+        motion.flags |= motion_flags::DEAD;
+        motion.legs.anim = Anim::BOTH_DEATH1;
+        motion.torso.anim = Anim::BOTH_DEATH1;
+        motion
+    }
+
     /// Turns the view to `view` (degrees), whatever the commands' angles:
     /// the deltas take up the difference, so the next command keeps it.
     pub fn set_view(&mut self, view: Vec3) {

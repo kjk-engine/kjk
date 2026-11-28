@@ -898,8 +898,8 @@ pub struct Figure {
     adopted: [Option<sim::combat::saber::blades::Shown>; 2],
     /// The last step's angles: the legs' yaw, the spine's and neck's turns.
     pub turned: Option<angles::Pose>,
-    /// When it died (sim ms).
-    died: Option<u64>,
+    /// When it died (sim ms; negative when already dead before `DEATH_PLAYS_MS`).
+    died: Option<i64>,
     /// Whether its snapshots have been followed yet. A body not yet followed
     /// when it is found dead died before the view first saw it.
     followed: bool,
@@ -1553,9 +1553,9 @@ impl Figure {
             // `DEATH_PLAYS_MS` earlier, so that its death animation has
             // played to its end and the body lies down.
             self.died = Some(if self.followed {
-                time_ms
+                time_ms as i64
             } else {
-                time_ms.saturating_sub(DEATH_PLAYS_MS as u64)
+                time_ms as i64 - DEATH_PLAYS_MS as i64
             });
             self.rising = None;
         }
@@ -1710,13 +1710,13 @@ impl Figure {
                 // A dead body's clip is timed from its death. A body found
                 // dead is therefore drawn at the clip's end, lying down.
                 let at_ms = match alive {
-                    Some(false) => self.died.unwrap_or(time_ms),
-                    _ => time_ms,
+                    Some(false) => self.died.map_or(time_ms as f32, |died| died as f32),
+                    _ => time_ms as f32,
                 };
                 let set = PartSet {
                     part,
                     sequence,
-                    at_ms: at_ms as f32,
+                    at_ms,
                     blends: (blend, blend),
                     // The split kick plays slower than JA's (the sim holds
                     // it as much longer).
@@ -2036,7 +2036,7 @@ impl Figure {
     }
 
     /// When its snapshots first said it was dead (sim ms).
-    pub fn died(&self) -> Option<u64> {
+    pub fn died(&self) -> Option<i64> {
         self.died
     }
 
@@ -4536,7 +4536,7 @@ fn as_drawn_dead(
     // A blasted body falls from the blast, limp at once: no clip of its own
     // to hold to.
     let (died_ms, length_ms) = match blasted {
-        Some(blasted) => (blasted, Some(BLASTED_MS)),
+        Some(blasted) => (blasted as i64, Some(BLASTED_MS)),
         None => (member.figure.died()?, length_ms),
     };
     Some(Dying {

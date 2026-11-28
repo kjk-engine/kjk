@@ -15,7 +15,7 @@ use crate::combat::saber::SaberState;
 use crate::combat::saber::blades::{Posed, Trail};
 use crate::combat::saber::grace::{self, Grace};
 use crate::combat::saber::sweep::Swing;
-use crate::combat::sheet::{Delivery, Sheet};
+use crate::combat::sheet::{Delivery, Sheet, flags};
 use crate::combat::specials::Shooting;
 use crate::input::Command;
 use crate::snapshot::SimId;
@@ -691,11 +691,17 @@ impl Fighter {
 
     /// Short of full by what a template's current hit points are under its
     /// most (`module::ObjectData::hit_points`: a creature placed or made
-    /// hurt), never below 1.
-    pub fn hurt_as(mut self, hit_points: Option<(i32, i32)>) -> Fighter {
+    /// hurt), or dead on spawn when at 0 or below without `MIN_ONE_HP` or
+    /// `IMMORTAL`.
+    pub fn hurt_as(mut self, hit_points: Option<(i32, i32)>, sheet_flags: u8) -> Fighter {
         if let Some((now, most)) = hit_points {
-            let short = most.saturating_sub(now).max(0).saturating_mul(100);
-            self.hp = self.hp.saturating_sub(short).max(100);
+            if now <= 0 && sheet_flags & (flags::MIN_ONE_HP | flags::IMMORTAL) == 0 {
+                self.hp = 0;
+                self.life = Life::Dead;
+            } else {
+                let short = most.saturating_sub(now).max(0).saturating_mul(100);
+                self.hp = self.hp.saturating_sub(short).max(100);
+            }
         }
         self
     }

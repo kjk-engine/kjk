@@ -876,7 +876,13 @@ fn settle(
             player.origin = place;
             entity.position = math::scale(place, UNIT);
         }
-        stood.push((player.origin, mine));
+        if entity
+            .fighter
+            .as_ref()
+            .is_none_or(|fighter| fighter.alive())
+        {
+            stood.push((player.origin, mine));
+        }
     }
 }
 
@@ -974,19 +980,21 @@ pub(crate) fn anew(
     entities
 }
 
-/// Placement `index` (`object`) standing as the module puts it, as entity
-/// `id`: a creature stands up as a character where the GIT puts it, facing
-/// its way, as hurt as its template has it (short of its full by what its
-/// `CurrentHitPoints` is under its most, never below 1).
+/// Placement `index` (`object`) as the module puts it, as entity `id`: a
+/// creature stands up where the GIT puts it facing its way unless placed at 0 HP
+/// without `MIN_ONE_HP` or `IMMORTAL`, in which case it spawns lying dead.
 fn placed(id: SimId, index: u32, object: &ObjectData) -> EntityState {
     let (player, fighter) = if object.kind == ObjectKind::Creature {
         let sheet = object.sheet.unwrap_or_else(Sheet::commoner);
         let mut origin = math::scale(object.position, 1.0 / UNIT);
         origin[2] += 0.125 - motion::SOLE_Z;
-        (
-            Some(MotionState::standing(origin, object.yaw)),
-            Some(Fighter::of(&sheet).hurt_as(object.hit_points)),
-        )
+        let fighter = Fighter::of(&sheet).hurt_as(object.hit_points, sheet.flags);
+        let motion = if fighter.alive() {
+            MotionState::standing(origin, object.yaw)
+        } else {
+            MotionState::dead(origin, object.yaw)
+        };
+        (Some(motion), Some(fighter))
     } else {
         (None, None)
     };

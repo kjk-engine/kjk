@@ -47,6 +47,7 @@ const CASES: &[(&str, Case)] = &[
     ("free_play_poison_death", free_play_poison_death),
     ("poison_ends_with_the_fall", poison_ends_with_the_fall),
     ("resurrect_percent", resurrect_percent),
+    ("placed_at_zero_hp_spawns_dead", placed_at_zero_hp_spawns_dead),
 ];
 
 /// A downed fighter, and one being revived, read back as written.
@@ -1165,4 +1166,129 @@ fn resurrect_percent() -> Result<String, String> {
         hp / 100,
         max_hp
     ))
+}
+
+/// Creatures placed with `CurrentHitPoints <= 0` and without `MIN_ONE_HP`
+/// spawn lying dead (`Life::Dead`, `0` HP, `DEAD` motion flag, `BOTH_DEATH1`)
+/// and report dead to `GetIsDead`, while `MIN_ONE_HP` clamps them to 1 HP.
+fn placed_at_zero_hp_spawns_dead() -> Result<String, String> {
+    use crate::combat::sheet::flags;
+    use crate::module::Global;
+    use crate::motion::{Anim, motion_flags};
+    use fmt_odyssey::ncs::{Const, Op};
+
+    const CORPSE: &str = "probe_corpse";
+    const MIN1: &str = "probe_min1";
+    const DEAD_GLOBAL: &str = "probe_corpse_dead";
+    const CATALOG: &str = r#"
+// 0
+object GetObjectByTag(string sTag, int nNth = 0);
+// 1
+int GetIsDead(object oCreature);
+// 2
+void SetGlobalNumber(string sName, int nValue);
+"#;
+
+    let ground = crate::determinism::proving_ground();
+    let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
+    let entry = data.entry.position;
+    let soldier = Sheet {
+        max_hp: 1,
+        ..Sheet::dev_soldier()
+    };
+    let placed_body = |tag: &str, dx: f32, sheet: Sheet| ObjectData {
+        sheet: Some(sheet),
+        hit_points: Some((0, 1)),
+        ..ObjectData::bare(ObjectKind::Creature, tag, [entry[0] + dx, entry[1] - 2.0, entry[2]])
+    };
+    data.placements.extend(
+        [
+            placed_body(CORPSE, 0.0, soldier),
+            placed_body(
+                MIN1,
+                2.0,
+                Sheet {
+                    flags: flags::MIN_ONE_HP,
+                    ..soldier
+                },
+            ),
+        ]
+        .map(Placement::Own),
+    );
+    data.area_scripts
+        .push(("OnEnter".into(), "probe_check_dead".into()));
+    if !data.globals.is_empty() {
+        data.globals.insert(DEAD_GLOBAL.into(), Global::Number);
+    }
+
+    let mut asm = script_ncs::probes::Asm::default();
+    asm.op(Op::Const(Const::Int(0)))
+        .op(Op::Const(Const::String(CORPSE.as_bytes().to_vec())))
+        .op(Op::Action {
+            routine: 0,
+            args: 2,
+        })
+        .op(Op::Action {
+            routine: 1,
+            args: 1,
+        })
+        .op(Op::Const(Const::String(DEAD_GLOBAL.as_bytes().to_vec())))
+        .op(Op::Action {
+            routine: 2,
+            args: 2,
+        })
+        .op(Op::Retn);
+    let library = crate::probe::library(CATALOG, [("probe_check_dead", asm.build())]);
+
+    let level = ground.with_module(data).with_scripts(library);
+    let mut world =
+        SimWorld::new(WorldConfig::one_seat(), level).map_err(|e| e.to_string())?;
+    let mut snap = world.snapshot();
+    for tick in 1..=5 {
+        let mut input = TickInput::default();
+        input.insert(Seat(0), Command::default());
+        snap = crate::step(&mut world, tick, &input, 8, StepReason::Authority);
+    }
+    let id_of = |world: &mut SimWorld, tag: &str| {
+        let mut objects = world.world.query::<(&Id, &Object)>();
+        objects
+            .iter(&world.world)
+            .find(|(_, object)| object.facts.as_ref().is_some_and(|facts| facts.tag == tag))
+            .map(|(id, _)| id.0)
+            .ok_or_else(|| format!("missing placement {tag}"))
+    };
+    let corpse_id = id_of(&mut world, CORPSE)?;
+    let min1_id = id_of(&mut world, MIN1)?;
+    let corpse = snap
+        .entities
+        .iter()
+        .find(|e| e.id == corpse_id)
+        .ok_or_else(|| format!("missing entity {CORPSE}"))?;
+    let min1 = snap
+        .entities
+        .iter()
+        .find(|e| e.id == min1_id)
+        .ok_or_else(|| format!("missing entity {MIN1}"))?;
+    let cf = corpse.fighter.ok_or("corpse fighter")?;
+    let cp = corpse.player.ok_or("corpse player")?;
+    let mf = min1.fighter.ok_or("min1 fighter")?;
+    let is_dead = world.script_state().numbers.get(DEAD_GLOBAL) == Some(&1);
+    let ok = cf.life == Life::Dead
+        && cf.hp == 0
+        && cp.flags & motion_flags::DEAD != 0
+        && cp.legs.anim == Anim::BOTH_DEATH1
+        && is_dead
+        && mf.life == Life::Alive
+        && mf.hp == 100;
+    let detail = format!(
+        "corpse {:?} hp={} dead_flag={} anim={:?} GetIsDead={}; min1 {:?} hp={}",
+        cf.life,
+        cf.hp,
+        cp.flags & motion_flags::DEAD != 0,
+        cp.legs.anim,
+        is_dead,
+        mf.life,
+        mf.hp
+    );
+    if ok { Ok(detail) } else { Err(detail) }
 }
