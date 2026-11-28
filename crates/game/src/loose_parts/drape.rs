@@ -42,8 +42,10 @@ struct Draped {
     was: Vec<Vec<Vec3>>,
     /// The places and normals of the frame, in Bevy's world.
     now: Vec<(Vec3, Vec3)>,
-    /// The body's sheet pattern, to notice a change of model.
+    /// The body's sheet pattern and its node entities, to notice a change
+    /// of model or a body spawned again.
     pattern: usize,
+    nodes: usize,
 }
 
 impl Draped {
@@ -91,20 +93,20 @@ fn attach(
                     .is_some_and(|m| m.count_vertices() == count);
             fits.then(|| (entity, mesh.0.clone()))
         })?;
-        found.push(Some((entity, mesh, drawn)));
+        let copy = meshes.get(&mesh)?.clone();
+        found.push(Some((entity, mesh, copy, drawn)));
     }
     let wanted: u32 = (found.iter().flatten())
-        .map(|(_, _, drawn)| 2 * drawn.len() as u32)
+        .map(|(_, _, _, drawn)| 2 * drawn.len() as u32)
         .sum();
     let first = slots.take(wanted)?;
     let mut next = first;
     let mut swapped = Vec::with_capacity(found.len());
     for one in found {
-        let Some((entity, own, drawn)) = one else {
+        let Some((entity, own, mut copy, drawn)) = one else {
             swapped.push(None);
             continue;
         };
-        let mut copy = meshes.get(&own)?.clone();
         let mut slot_of = vec![NO_SLOT; copy.count_vertices()];
         for (k, &vertex) in drawn.iter().enumerate() {
             slot_of[vertex as usize] = next + 2 * k as u32;
@@ -141,8 +143,9 @@ pub(crate) fn drape(
     let draping = &mut *draping;
     let stale: Vec<Entity> = (draping.draped.iter())
         .filter(|&(root, draped)| {
-            solving.sheet_of(*root).is_none_or(|(skirt, _)| {
+            solving.sheet_of(*root).is_none_or(|(skirt, nodes)| {
                 std::sync::Arc::as_ptr(&skirt.pattern) as usize != draped.pattern
+                    || nodes.as_ptr() as usize != draped.nodes
             })
         })
         .map(|(&root, _)| root)
@@ -152,10 +155,13 @@ pub(crate) fn drape(
             draped.undrape(&mut commands);
         }
     }
-    for (root, skirt, nodes, cloth, moved) in solving.sheets() {
+    for (root, skirt, nodes, cloth, (stepped, moved)) in solving.sheets() {
         let Ok((local, global)) = transforms.get(root) else {
             continue;
         };
+        if !stepped && draping.draped.contains_key(&root) {
+            continue;
+        }
         let draped = match draping.draped.entry(root) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
@@ -173,6 +179,7 @@ pub(crate) fn drape(
                     swapped,
                     now: Vec::new(),
                     pattern: std::sync::Arc::as_ptr(&skirt.pattern) as usize,
+                    nodes: nodes.as_ptr() as usize,
                 })
             }
         };

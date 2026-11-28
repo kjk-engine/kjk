@@ -343,6 +343,9 @@ pub(crate) struct Model {
     bones: Vec<(usize, Frame)>,
     /// The node of each foot.
     feet: Vec<usize>,
+    /// The robe bones a sheet carries instead of the strand solver, and
+    /// their rest frames.
+    held: Vec<(usize, Frame)>,
 }
 
 /// A robe skirt as a cloth sheet: its pattern, made once per model, and
@@ -418,9 +421,10 @@ impl Model {
             false => Some(
                 Solver::new(&rig, &skeleton, body, settings)
                     .inspect_err(|why| warn!("{}: no robe solver: {why}", ir.name))
-                    .ok()?,
+                    .ok(),
             ),
         };
+        let solver = solver.flatten();
         if settings.trace
             && let Some(solver) = &solver
         {
@@ -429,15 +433,23 @@ impl Model {
         if solver.is_none() && sheet.is_none() {
             return None;
         }
-        let bones = (moved.iter())
-            .map(|&node| (node, Frame::new(rest[node].1, rest[node].2)))
-            .collect();
+        let at_rest = |node: usize| (node, Frame::new(rest[node].1, rest[node].2));
+        let bones = moved.iter().map(|&node| at_rest(node)).collect();
+        let held = match sheet {
+            Some(_) => (found.trees.iter())
+                .filter(|tree| tree.kind == Kind::RobeSkirt)
+                .flat_map(bones_of)
+                .map(at_rest)
+                .collect(),
+            None => Vec::new(),
+        };
         Some(Model {
             name: ir.name.to_ascii_lowercase(),
             solver,
             sheet,
             bones,
             feet,
+            held,
         })
     }
 
@@ -719,6 +731,9 @@ pub(crate) struct Wearing {
     pub(crate) solver: Option<Solver>,
     pub(crate) cloth: Option<Cloth>,
     bones: Vec<(usize, Frame)>,
+    held: Vec<(usize, Frame)>,
+    /// The strand solver's new turns from the last step, by node.
+    solved: Vec<(usize, Quat)>,
     locals: Vec<Frame>,
     /// Each node's frame as the clips pose it, before the solvers.
     clip: Vec<Frame>,
@@ -734,6 +749,8 @@ impl Wearing {
             cloth: (model.sheet.as_ref())
                 .map(|sheet| Cloth::new(sheet.pattern.clone(), fabric(), Settings::default())),
             bones: model.bones.clone(),
+            held: model.held.clone(),
+            solved: Vec::new(),
             locals: Vec::new(),
             clip: Vec::new(),
             turns: Vec::new(),
@@ -767,17 +784,21 @@ impl Wearing {
         at_rest(&self.bones, &mut self.locals);
         self.solve(seconds, model, floor);
         self.turns.clear();
-        for (index, &(node, rest)) in self.bones.iter().enumerate() {
-            if let Some(&entity) = nodes.get(node) {
-                self.turns.push((entity, self.locals_solved(index, rest)));
-            }
-        }
+        let bones = &self.bones;
+        self.turns
+            .extend((self.solved.iter()).filter_map(|&(node, turn)| {
+                let &(_, rest) = bones.iter().find(|&&(bone, _)| bone == node)?;
+                Some((*nodes.get(node)?, Frame::new(rest.translation, turn)))
+            }));
+        self.turns
+            .extend((self.held.iter()).filter_map(|&(node, rest)| Some((*nodes.get(node)?, rest))));
     }
 
     /// Steps both solvers on `self.locals`.
     fn solve(&mut self, seconds: Option<f32>, model: Frame, floor: Option<f32>) {
         self.substeps = 0;
         self.reset = false;
+        self.solved.clear();
         if let Some(solver) = &mut self.solver {
             if seconds.is_none() {
                 solver.reset();
@@ -785,6 +806,7 @@ impl Wearing {
             let step = solver.step(seconds.unwrap_or(0.0), model, &self.locals, floor);
             self.substeps = step.substeps;
             self.reset = step.reset;
+            self.solved.extend_from_slice(step.turns);
             for &(node, turn) in step.turns {
                 if let Some(local) = self.locals.get_mut(node) {
                     local.rotation = turn;
@@ -799,17 +821,6 @@ impl Wearing {
             self.substeps = self.substeps.max(step.substeps);
             self.reset |= step.reset;
         }
-    }
-
-    /// Moved bone `index`'s frame after the step: its rest translation and
-    /// its solved turn, or its rest turn when a sheet carries it.
-    fn locals_solved(&self, index: usize, rest: Frame) -> Frame {
-        let node = self.bones[index].0;
-        let turn = self
-            .locals
-            .get(node)
-            .map_or(rest.rotation, |local| local.rotation);
-        Frame::new(rest.translation, turn)
     }
 
     /// One step as `step`, on `locals` already read, for the replay. The
@@ -835,7 +846,9 @@ impl Wearing {
     }
 
     /// Each loose bone's entity and its new local frame: its rest
-    /// translation and its solved turn.
+    /// translation and its solved turn, or its rest frame when a sheet
+    /// carries it. A moved bone that the strand solver does not turn, such
+    /// as a hem's tip, keeps its clip's frame.
     pub(crate) fn turns(&self) -> &[(Entity, Frame)] {
         &self.turns
     }
@@ -894,6 +907,8 @@ struct State {
     tier: Tier,
     /// The game time the body was last posed at (ms).
     posed: Option<f64>,
+    /// Whether the solvers stepped it this frame.
+    stepped: bool,
     /// Whether the solvers stepped it this frame without going back to
     /// the target pose.
     moved: bool,
@@ -908,6 +923,7 @@ impl State {
             weight: 0.0,
             tier: Tier::Animated,
             posed: None,
+            stepped: false,
             moved: false,
         }
     }
@@ -1054,20 +1070,24 @@ impl Solving {
     }
 
     /// Each body with a cloth sheet that the solvers keep: its root, its
-    /// skirt, its node entities, its cloth, and whether it moved this frame.
-    fn sheets(&self) -> impl Iterator<Item = (Entity, &Skirt, &[Entity], &Cloth, bool)> {
+    /// skirt, its node entities, its cloth, whether the solvers stepped it
+    /// this frame, and whether it moved without going back to its target
+    /// pose.
+    fn sheets(&self) -> impl Iterator<Item = (Entity, &Skirt, &[Entity], &Cloth, (bool, bool))> {
         self.states.iter().filter_map(|(&root, state)| {
             let skirt = state.wearer.model.sheet()?;
             let cloth = state.wearing.cloth.as_ref()?;
-            Some((root, skirt, &*state.wearer.nodes, cloth, state.moved))
+            let flags = (state.stepped, state.moved);
+            Some((root, skirt, &*state.wearer.nodes, cloth, flags))
         })
     }
 
-    /// The skirt of body `root`, when it has a cloth sheet that the solvers
-    /// keep.
-    fn sheet_of(&self, root: Entity) -> Option<(&Skirt, &Cloth)> {
+    /// The skirt and the node entities of body `root`, when it has a cloth
+    /// sheet that the solvers keep.
+    fn sheet_of(&self, root: Entity) -> Option<(&Skirt, &[Entity])> {
         let state = self.states.get(&root)?;
-        Some((state.wearer.model.sheet()?, state.wearing.cloth.as_ref()?))
+        state.wearing.cloth.as_ref()?;
+        Some((state.wearer.model.sheet()?, &*state.wearer.nodes))
     }
 }
 
@@ -1142,6 +1162,7 @@ fn solve(
         }
     }
     for state in states.values_mut() {
+        state.stepped = false;
         state.moved = false;
     }
     let mut jobs: Vec<(&Worn, &mut State)> = states
@@ -1177,6 +1198,7 @@ fn solve(
         }
     }
     for (_, state) in &mut jobs {
+        state.stepped = true;
         state.moved = !state.wearing.reset();
     }
     let totals = &mut solving.totals;
