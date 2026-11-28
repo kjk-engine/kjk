@@ -1048,6 +1048,20 @@ fn sight(g: &mut Gen, now: u64) -> Sight {
         broken: g.chance(0.05),
         parried: g.chance(0.1),
         pain_until: now + u64::from(g.below(800)),
+        veteran: false,
+        restrained: false,
+        older: 0,
+        pool: 0,
+        side_cost: 10,
+        can_jump: true,
+        grenade: None,
+        own_running: false,
+        own_rolling: false,
+        own_drawn: true,
+        foe_away: 0.0,
+        foe_around: 0.0,
+        foe_disabled: false,
+        foe_hit_at: 0,
     }
 }
 
@@ -1216,7 +1230,7 @@ fn scrambled(g: &mut Gen, now: u64) -> Pace {
 /// spoiled at one place.
 fn pace_codec(g: &mut Gen, r: &mut Record, pace: &Pace) {
     let mut out = Writer::default();
-    pace.encode(&mut out);
+    pace.encode_as(&mut out, true);
     let mut bytes = out.0;
     let mut input = Reader::new("pace", &bytes);
     r.hex("pace_bytes", &bytes)

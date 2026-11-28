@@ -30,7 +30,7 @@ use crate::combat::passive::{self, Game};
 use crate::combat::sheet::{
     Ability, Delivery, Rows, Sheet, Weapon, damage_types, factions, feats, flags, skills, type_rows,
 };
-use crate::combat::{Location, ai, force, grenades, spells};
+use crate::combat::{Location, force, grenades, spells};
 use crate::input::{Seat, buttons};
 use crate::inventory::{Catalog, ItemFacts, PARTY, slots};
 use crate::levels::{Career, Choices, Class, Classes, Needs, Refusal, SKILLS, Unpickable};
@@ -2322,16 +2322,8 @@ fn companion_abilities() -> (&'static str, Result<String, String>) {
     });
 
     let healthy = Fighter::fresh(h11.max_hp, h11.max_fp);
-    let foe = ai::Foe {
-        distance: 2.0,
-        stunned: false,
-        deaf: false,
-        droid: false,
-        slowed: false,
-        buff: None,
-    };
-    let ai_picks = ai::choose_power(&h11, &healthy, foe, &|_| Some(0), 0.0, 1000)
-        == Some(ai::Cast::Press(spells::WOOKIEE_RAGE_II));
+    let ai_picks = super::minds::probe_choice(&h11, &healthy, 1000)
+        == Some(crate::combat::choose::Choice::Power(spells::WOOKIEE_RAGE_II));
     let mut furious = healthy;
     furious.effects.lasting[0] = Some(Lasting {
         modifies: Modifies::Fury,
@@ -2344,7 +2336,7 @@ fn companion_abilities() -> (&'static str, Result<String, String>) {
         at: 0,
         third: 0,
     });
-    let ai_skips_active = ai::choose_power(&h11, &furious, foe, &|_| Some(0), 0.0, 1000).is_none();
+    let ai_skips_active = super::minds::probe_choice(&h11, &furious, 1000).is_none();
 
     let g10 = soldier(&[feats::DROID_TRICK]);
     let g15 = soldier(&[feats::DROID_TRICK, feats::SCRAMBLE_DROID]);
