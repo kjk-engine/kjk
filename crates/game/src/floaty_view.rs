@@ -71,7 +71,7 @@ impl Damages {
                     && me.is_some_and(|me| event.by == Some(me) || id == me)
             });
             let new: Vec<_> = hits
-                .map(|event| (id.0, (event.damage + 50) / 100, now))
+                .map(|event| (id.0, event.whole_damage(), now))
                 .collect();
             // Newest first in the events; floated in the order dealt.
             self.shown.extend(new.into_iter().rev());

@@ -74,7 +74,7 @@ fn combat(
         for event in events {
             let target = name(entity.id);
             let by = event.by.map_or_else(|| "Something".to_string(), name);
-            let damage = (event.damage + 50) / 100;
+            let damage = event.whole_damage();
             let line = match event.result {
                 Outcome::Hit | Outcome::Automatic => format!("{by} hit {target}: {damage} damage"),
                 Outcome::Critical => {
