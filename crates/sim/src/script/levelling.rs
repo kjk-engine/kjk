@@ -68,8 +68,15 @@ impl super::engine::Engine<'_> {
         let needed = classes.next(sheet.level).unwrap_or(0) - self.state.xp(holder);
         self.state.give_xp(holder, needed.max(0));
         let banked = banked(self.state, who);
-        if let Some(choices) = classes.auto(&sheet, &career, class, banked)
-            && let Some((after, career, unspent)) = classes.take(&sheet, &career, &choices, banked)
+        let tag = self
+            .view
+            .facts(who)
+            .map(|facts| facts.tag.to_ascii_lowercase())
+            .unwrap_or_default();
+        let npc = super::influence::npc_of(self.state, who, &tag);
+        if let Some(choices) = classes.auto_for(&sheet, &career, class, banked, npc)
+            && let Some((after, career, unspent)) =
+                classes.take_for(&sheet, &career, &choices, banked, npc)
         {
             self.report.line(format!(
                 "#{} takes up class {class}: level {} ({career:?})",
@@ -108,14 +115,20 @@ impl Step<'_> {
                     who.0, sheet.level
                 ));
             }
-            let choices = classes.complete(&sheet, &career, &choices);
+            let tag = self
+                .view
+                .facts(who)
+                .map(|facts| facts.tag.to_ascii_lowercase())
+                .unwrap_or_default();
+            let npc = super::influence::npc_of(self.state, who, &tag);
+            let choices = classes.complete_for(&sheet, &career, &choices, npc);
             let banked = banked(self.state, who);
             let asked = format!(
                 "level {}, career {career:?}, class {}",
                 sheet.level, choices.class
             );
             let taken = match classes.may_level(sheet.level, xp) {
-                true => classes.taken(&sheet, &career, &choices, banked),
+                true => classes.taken_for(&sheet, &career, &choices, banked, npc),
                 false => Err(crate::levels::Refusal::Experience),
             };
             match taken {

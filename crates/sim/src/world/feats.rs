@@ -559,6 +559,7 @@ fn rules() -> Checks {
         same_level_picks(),
         power_level_total(),
         ranks_apart_from_bonuses(),
+        companion_feat_columns(),
     ]
 }
 
@@ -1023,6 +1024,257 @@ fn levels() -> (&'static str, Result<String, String>) {
                 jedi.map(|sheet| sheet.max_fp),
                 CON + 1,
                 short.map(|sheet| sheet.level)
+            ),
+        ),
+    )
+}
+
+/// KOTOR 2's companion feat columns: Kreia and Bao-Dur forbid picks that the
+/// Exile can take, Handmaiden catches up and receives Echani Strike at total
+/// character levels across multiclasses, Hanharr gains Wookiee Toughness II/III
+/// at levels 9 and 17 (and on load catch-up without retroactive HP), and
+/// KOTOR 1 keeps its class digest unchanged when `companions` is empty.
+fn companion_feat_columns() -> (&'static str, Result<String, String>) {
+    use crate::levels::CompanionFeats;
+    use crate::save::Save;
+    use crate::script::party::{Kept, Npc};
+    use crate::wire::Writer;
+    use std::collections::BTreeMap;
+
+    let (soldier_feats, jedi_feats) = (&[3u16, 4, 5, 6, 84], &[3u16, 4, 5, 84]);
+    let mut table = classes(vec![class(soldier_feats, &[]), class(jedi_feats, &[])]);
+    table.classes[0].class_skills = [true; SKILLS];
+    let mut with_companions = table.clone();
+    with_companions.companions = BTreeMap::from([
+        (
+            1u8, // Bao-Dur
+            CompanionFeats {
+                granted: vec![],
+                forbidden: vec![6],
+            },
+        ),
+        (
+            4u8, // Handmaiden
+            CompanionFeats {
+                granted: vec![(5, 209), (11, 210)],
+                forbidden: vec![],
+            },
+        ),
+        (
+            6u8, // Kreia
+            CompanionFeats {
+                granted: vec![],
+                forbidden: vec![3, 9, 85],
+            },
+        ),
+        (
+            10u8, // Hanharr
+            CompanionFeats {
+                granted: vec![(1, 231), (9, 224), (17, 225)],
+                forbidden: vec![],
+            },
+        ),
+    ]);
+
+    let kreia_sheet = soldier(&[]);
+    let kreia_why = with_companions.why_not_feat_for(
+        &with_companions.classes[0],
+        3,
+        &[],
+        &kreia_sheet,
+        Some(6),
+    );
+    let exile_why =
+        with_companions.why_not_feat_for(&with_companions.classes[0], 3, &[], &kreia_sheet, None);
+    let kreia_picks = with_companions
+        .picks_for(&kreia_sheet, &vec![(0, 3)], 0, Some(6))
+        .expect("kreia picks");
+    let exile_picks = with_companions
+        .picks_for(&kreia_sheet, &vec![(0, 3)], 0, None)
+        .expect("exile picks");
+    let kreia_auto = with_companions
+        .auto_for(&kreia_sheet, &vec![(0, 3)], 0, 0, Some(6))
+        .expect("kreia auto");
+    let kreia_taken = with_companions
+        .taken_for(
+            &kreia_sheet,
+            &vec![(0, 3)],
+            &Choices {
+                class: 0,
+                ability: Some(Ability::Strength as u8),
+                feats: vec![3],
+                ..Choices::default()
+            },
+            0,
+            Some(6),
+        )
+        .err();
+    let kreia_ok = kreia_why == Some(Unpickable::NotTheClass)
+        && exile_why.is_none()
+        && !kreia_picks.feats.contains(&3)
+        && exile_picks.feats.contains(&3)
+        && !kreia_picks.chart.iter().flatten().any(|f| *f == Some(3))
+        && exile_picks.chart.iter().flatten().any(|f| *f == Some(3))
+        && !kreia_auto.feats.contains(&3)
+        && kreia_taken == Some(Refusal::Feat(3, Unpickable::NotTheClass));
+
+    let baodur_picks = with_companions
+        .picks_for(&kreia_sheet, &vec![(0, 3)], 0, Some(1))
+        .expect("bao-dur picks");
+    let baodur_ok = !baodur_picks.feats.contains(&6)
+        && !baodur_picks.chart.iter().flatten().any(|f| *f == Some(6))
+        && exile_picks.feats.contains(&6);
+
+    let handmaiden_base = Sheet {
+        level: 10,
+        bab: 10,
+        ..soldier(&[])
+    };
+    let (handmaiden_after, _, _) = with_companions
+        .taken_for(
+            &handmaiden_base,
+            &vec![(0, 6), (1, 4)],
+            &Choices {
+                class: 1,
+                ..Choices::default()
+            },
+            0,
+            Some(4),
+        )
+        .expect("handmaiden level 11");
+    let handmaiden_ok = handmaiden_after.level == 11
+        && handmaiden_after.feats.has(209)
+        && handmaiden_after.feats.has(210);
+
+    let hanharr_at = |lvl: u8| Sheet {
+        level: lvl,
+        bab: lvl,
+        ..soldier(&[])
+    };
+    let (hanharr9, _, _) = with_companions
+        .taken_for(
+            &hanharr_at(8),
+            &vec![(0, 8)],
+            &Choices {
+                class: 0,
+                ..Choices::default()
+            },
+            0,
+            Some(10),
+        )
+        .expect("hanharr 9");
+    let (hanharr17, _, _) = with_companions
+        .taken_for(
+            &hanharr_at(16),
+            &vec![(0, 16)],
+            &Choices {
+                class: 0,
+                ..Choices::default()
+            },
+            0,
+            Some(10),
+        )
+        .expect("hanharr 17");
+    let hanharr_levels_ok =
+        hanharr9.feats.has(224) && !hanharr9.feats.has(225) && hanharr17.feats.has(225);
+
+    let digest_of = |c: &Classes| {
+        let mut w = Writer::default();
+        c.digest_into(&mut w);
+        w.0
+    };
+    let digest_ok = digest_of(&table)
+        == digest_of(&Classes {
+            companions: BTreeMap::new(),
+            ..table.clone()
+        })
+        && digest_of(&table) != digest_of(&with_companions);
+
+    let mut save_ok = false;
+    let ground = crate::determinism::proving_ground();
+    if let Some(module) = ground.module() {
+        let mut data = (**module).clone();
+        let hanharr_sheet = Sheet {
+            level: 12,
+            bab: 12,
+            max_hp: 120,
+            ..soldier(&[feats::WOOKIEE_TOUGHNESS[0]])
+        };
+        data.placements
+            .push(Placement::Own(crate::module::ObjectData {
+                sheet: Some(hanharr_sheet),
+                classes: vec![(0, 12)],
+                template: "hanharr".into(),
+                ..crate::module::ObjectData::bare(
+                    ObjectKind::Creature,
+                    "hanharr",
+                    data.entry.position,
+                )
+            }));
+        let level = ground.with_module(data).with_scripts(
+            crate::probe::library("", [] as [(&str, _); 0]).with_classes(with_companions),
+        );
+        if let Ok(mut world) = SimWorld::new(WorldConfig::one_seat(), level.clone()) {
+            let snap = world.snapshot();
+            let hanharr_id = {
+                let instances = crate::Instances::in_snapshot(&level, &snap);
+                snap.entities
+                    .iter()
+                    .find(|e| {
+                        instances
+                            .of_entity(e)
+                            .is_some_and(|facts| facts.tag == "hanharr")
+                    })
+                    .map(|e| e.id)
+            };
+            if let Some(hanharr_id) = hanharr_id {
+                let mut script = world.script_state().clone();
+                script.party.available.insert(
+                    10,
+                    Npc {
+                        template: "hanharr".into(),
+                        object: Some(hanharr_id.0),
+                        kept: Some(Kept {
+                            from: hanharr_id.0,
+                            sheet: hanharr_sheet,
+                            hp: 12000,
+                            fp: 0,
+                            worn: None,
+                            look: Default::default(),
+                        }),
+                        template_data: None,
+                    },
+                );
+                let save = Save {
+                    hz: crate::TICK_HZ,
+                    level: level.id(),
+                    snapshot: snap,
+                    script,
+                    stances: world.stance_ids(),
+                };
+                if let Ok(mut loaded) = save.world(&level, 1, None) {
+                    let loaded_snap = loaded.snapshot();
+                    let live_sheet = loaded_snap.get(hanharr_id).and_then(|e| e.sheet);
+                    let kept_sheet = loaded
+                        .script_state()
+                        .party
+                        .available
+                        .get(&10)
+                        .and_then(|npc| npc.kept.map(|kept| kept.sheet));
+                    save_ok = live_sheet.is_some_and(|s| s.feats.has(224) && s.max_hp == 120)
+                        && kept_sheet.is_some_and(|s| s.feats.has(224) && s.max_hp == 120);
+                }
+            }
+        }
+    }
+
+    (
+        "companion_feat_columns",
+        check(
+            kreia_ok && baodur_ok && handmaiden_ok && hanharr_levels_ok && digest_ok && save_ok,
+            format!(
+                "kreia {kreia_ok}, baodur {baodur_ok}, handmaiden {handmaiden_ok}, \
+                 hanharr {hanharr_levels_ok}, digest {digest_ok}, save {save_ok}"
             ),
         ),
     )

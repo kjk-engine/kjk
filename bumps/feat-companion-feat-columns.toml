@@ -1,0 +1,7 @@
+sim = "KOTOR 2's seven companion feat columns (`levels::Classes::companions`) grant companion feats at character levels, forbid companion-restricted feats, and catch up missed companion grants on save load; KOTOR 2 level digests move and saves re-stamp as they load"
+
+[formats]
+snapshot = "progress carries the live companions' party numbers by creature id (`Progress::companions`)."
+
+[migrations]
+snapshot = "old saves read an empty companion map until the next step populates it from the party table"

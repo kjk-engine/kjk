@@ -1336,8 +1336,9 @@ fn show(
             .and_then(|member| {
                 let career = &member.career;
                 let &(class, _) = career.last()?;
-                let picks = classes.picks(&member.sheet, career, class)?;
-                let auto = classes.auto(&member.sheet, career, class, me.unspent)?;
+                let npc = progress.companions.get(&member.id).copied();
+                let picks = classes.picks_for(&member.sheet, career, class, npc)?;
+                let auto = classes.auto_for(&member.sheet, career, class, me.unspent, npc)?;
                 Some((class, picks_view(assets, &picks), auto))
             });
         me.auto_level = next.as_ref().map(|(_, _, auto)| AutoLevelView {

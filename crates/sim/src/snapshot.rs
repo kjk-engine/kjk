@@ -2746,6 +2746,10 @@ pub struct Progress {
     /// The feedback floating over objects (`DisplayFeedBackText`) in the
     /// last `Feedback::SHOWN_MS`, oldest first.
     pub feedback: Vec<Feedback>,
+    /// Live companion party numbers (`NPC_*`) by creature id
+    /// (`State::party.available`), so the character and level-up screens know
+    /// which companion column applies without tag matching.
+    pub companions: std::collections::BTreeMap<u32, u8>,
 }
 
 /// A line of feedback floating over an object (`DisplayFeedBackText`: a
@@ -3013,6 +3017,11 @@ impl Progress {
             out.u32(feedback.strref);
             out.u64(feedback.at_ms);
         }
+        out.u32(self.companions.len() as u32);
+        for (id, npc) in &self.companions {
+            out.u32(*id);
+            out.u8(*npc);
+        }
     }
 
     fn decode(input: &mut Reader) -> Result<Progress, DecodeError> {
@@ -3069,6 +3078,20 @@ impl Progress {
                 })
             })
             .collect::<Result<_, DecodeError>>()?;
+        let mut companions = std::collections::BTreeMap::new();
+        if input.since(crate::since::snapshot::FEAT_COMPANION_FEAT_COLUMNS) {
+            for _ in 0..input.u32()? {
+                let at = input.at();
+                let id = input.u32()?;
+                if companions
+                    .last_key_value()
+                    .is_some_and(|(last, _)| *last >= id)
+                {
+                    return Err(input.invalid("companion id", at));
+                }
+                companions.insert(id, input.u8()?);
+            }
+        }
         Ok(Progress {
             journal,
             xp,
@@ -3077,6 +3100,7 @@ impl Progress {
             kills,
             statuses,
             feedback,
+            companions,
         })
     }
 }

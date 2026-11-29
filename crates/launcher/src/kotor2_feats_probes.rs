@@ -42,7 +42,7 @@ fn class_skill_feats() -> Vec<(usize, u16)> {
         .collect()
 }
 
-const CASES: [(&str, Case); 18] = [
+const CASES: [(&str, Case); 19] = [
     ("rows", rows),
     ("names and icons", names),
     ("class picks and grants", class_lists),
@@ -61,6 +61,7 @@ const CASES: [(&str, Case); 18] = [
     ("evasion", evasion),
     ("regenerate force points", regenerate_force_points),
     ("regenerate vitality points", regenerate_vitality_points),
+    ("companion columns", companion_columns),
 ];
 
 pub fn probes() -> Checks {
@@ -695,6 +696,129 @@ fn dual_strike_scene(_: &Data) -> Result<String, String> {
         format!(
             "with an ally attacking: {teamed_without} hundredths without the feat, {teamed_with} with it; \
              alone: {alone_without} without, {alone_with} with"
+        ),
+    )
+}
+
+/// TSL's seven companion columns in `feat.2da` populate `Classes::companions`,
+/// grant companion feats at their character levels, and bar forbidden feats
+/// while KOTOR 1 stays empty.
+fn companion_columns(data: &Data) -> Result<String, String> {
+    let k1_plain = session::classes::classes(&ResolverSource(&data.plain));
+    let k1_lent = session::classes::classes(&ResolverSource(&data.lent));
+    let tsl = session::classes::classes(&ResolverSource(&data.tsl));
+    let k1_empty = k1_plain.companions.is_empty() && k1_lent.companions.is_empty();
+
+    let table = feat_table(&data.tsl)?;
+    let columns = [
+        (0u8, "atton"),
+        (1, "baodur"),
+        (3, "g0t0"),
+        (4, "handmaiden"),
+        (5, "hk47"),
+        (6, "kreia"),
+        (10, "hanharr"),
+    ];
+    let rows = table
+        .row_labels
+        .len()
+        .min(usize::from(Feats::ROWS));
+    let mut table_matches = tsl.companions.len() == columns.len();
+    for (npc, col) in columns {
+        let mut granted = Vec::new();
+        let mut forbidden = Vec::new();
+        for row in 0..rows {
+            match table.int(row, col).and_then(|v| u8::try_from(v).ok()) {
+                Some(u8::MAX) => forbidden.push(row as u16),
+                Some(level) if level > 0 => granted.push((level, row as u16)),
+                _ => {}
+            }
+        }
+        if tsl.companions.get(&npc).is_none_or(|entry| {
+            entry.granted != granted || entry.forbidden != forbidden
+        }) {
+            table_matches = false;
+        }
+    }
+
+    let mut sheet = Sheet::dev_soldier();
+    sheet.level = 1;
+    let scout = tsl.classes.get(1).ok_or("no Scout")?;
+    let consular = tsl.classes.get(4).ok_or("no Jedi Consular")?;
+    let kreia_blocked = tsl
+        .why_not_feat_for(consular, 3, &[], &sheet, Some(6))
+        == Some(sim::levels::Unpickable::NotTheClass)
+        && tsl.why_not_feat_for(consular, 3, &[], &sheet, None).is_none()
+        && !tsl
+            .chart_for(consular, &[], Some(6))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|feat| feat == 3)
+        && tsl
+            .chart_for(consular, &[], None)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|feat| feat == 3);
+    let baodur_blocked = tsl
+        .why_not_feat_for(scout, 4, &[5, 6], &sheet, Some(1))
+        == Some(sim::levels::Unpickable::NotTheClass)
+        && tsl
+            .why_not_feat_for(scout, 4, &[5, 6], &sheet, None)
+            .is_none()
+        && !tsl
+            .chart_for(scout, &[5, 6], Some(1))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|feat| feat == 4);
+
+    let level_up = |npc: u8, to: u8| -> Result<Sheet, String> {
+        let mut base = Sheet::dev_soldier();
+        base.level = to - 1;
+        base.bab = to - 1;
+        base.feats = Feats::default();
+        let career = if to == 1 {
+            Vec::new()
+        } else {
+            vec![(0, to - 1)]
+        };
+        let choices = tsl
+            .auto_for(&base, &career, 0, 0, Some(npc))
+            .ok_or_else(|| format!("no auto_for npc {npc} level {to}"))?;
+        let (after, _, _) = tsl
+            .taken_for(&base, &career, &choices, 0, Some(npc))
+            .map_err(|why| format!("taken_for npc {npc} level {to}: {why:?}"))?;
+        Ok(after)
+    };
+
+    let hanharr9 = level_up(10, 9)?;
+    let hanharr17 = level_up(10, 17)?;
+    let hanharr_ok = hanharr9.feats.has(feats::WOOKIEE_TOUGHNESS[1])
+        && !hanharr9.feats.has(feats::WOOKIEE_TOUGHNESS[2])
+        && hanharr17.feats.has(feats::WOOKIEE_TOUGHNESS[2]);
+
+    let mut grants_ok = true;
+    for npc in [0u8, 1, 3, 4, 5, 10] {
+        let Some(entry) = tsl.companions.get(&npc) else {
+            grants_ok = false;
+            continue;
+        };
+        for &(at, feat) in &entry.granted {
+            let after = level_up(npc, at)?;
+            if !after.feats.has(feat) {
+                grants_ok = false;
+            }
+        }
+    }
+
+    check(
+        k1_empty && table_matches && kreia_blocked && baodur_blocked && hanharr_ok && grants_ok,
+        format!(
+            "k1 empty {k1_empty}, tsl table matches {table_matches}, \
+             kreia {kreia_blocked}, baodur {baodur_blocked}, \
+             hanharr {hanharr_ok}, all grants {grants_ok}"
         ),
     )
 }
