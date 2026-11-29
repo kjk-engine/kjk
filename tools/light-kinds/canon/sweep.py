@@ -11,6 +11,9 @@ game's own lightmap of the same name (default 0.6). With an `<after.txt>` the
 output says how many lightmaps were listed before and after, which left the
 list, and how many lightmaps got brighter than they were, and by how much.
 Exit code 1 when a lightmap is listed (after the change, with two files).
+Exit code 2, with a message on the standard error, when an argument is missing
+or wrong, or when a file cannot be read, is empty or holds a line that is not
+a module followed by a line of `kjk lighting sweep`.
 """
 
 import sys
@@ -49,6 +52,8 @@ def read(path):
             raise Unreadable(
                 f"{path}:{number}: not a line of `<module> <name> stored <mean> baked <mean> ratio <ratio> texels <count>`"
             )
+        if (w[0], w[1]) in maps:
+            raise Unreadable(f"{path}:{number}: {w[1]} of {w[0]} is in the file twice")
         try:
             maps[(w[0], w[1])] = (w[0], float(w[3]), float(w[5]), float(w[7]), int(w[9]))
         except ValueError:

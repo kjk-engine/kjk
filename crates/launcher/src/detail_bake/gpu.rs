@@ -1699,10 +1699,10 @@ pub(super) fn bake_lights(
         // 2.45 and 1.98 today.
         let nearest = nearest_texels(&maps, &points, &counted, &probe_at, &probe_maps);
         let probe_pattern = places_pattern(&pattern, &nearest, options.fill_stored);
-        // The lightmap whose fill a probe or a vertex takes: the one of the
-        // texel nearest it, so that a place on lightmap 2 of a room does not
-        // take the fill of lightmap 0. A place with no texel near keeps the
-        // room's first lightmap.
+        // A probe or a vertex takes the fill of the lightmap of the texel
+        // nearest it. A place on lightmap 2 of a room then does not take the
+        // fill of lightmap 0. A place with no texel near keeps the room's
+        // first lightmap.
         let fill_maps: Vec<Option<usize>> = (0..probe_range.1)
             .map(|j| nearest[j].map(|i| points[i].map).or(probe_maps[j]))
             .collect();
