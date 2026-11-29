@@ -10,6 +10,11 @@
 //!   a hilt's axis is from a tapered capsule (two spheres of different
 //!   sizes and the cone that joins them), the shape the hips, thighs and
 //!   shins are fitted with.
+//! - **The body** (`HipRig`) is measured once per body model in its rest
+//!   pose: where each side's belt loop is, and the capsules of its hips,
+//!   thighs and shins. They are fitted to the outer 98% of the vertices,
+//!   not to the 65% a ragdoll's capsules hold, so that a hilt resting on
+//!   them stays outside the skin and outside a robe's skirt.
 
 use asset_odyssey::model::ModelIr;
 use bevy::prelude::*;
@@ -319,6 +324,9 @@ pub fn closest_between_tapered(from: Vec3, to: Vec3, capsule: &Tapered) -> Close
         normal,
     }
 }
+
+mod rig;
+pub use rig::HipRig;
 
 #[cfg(feature = "probes")]
 pub use probes::probes;

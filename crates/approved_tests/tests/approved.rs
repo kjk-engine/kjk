@@ -410,14 +410,16 @@ fn double_blades_sharing_a_name() {
 /// thinner side faces the body, and a crossguard's side blades are turned
 /// fore and aft. With K1, TSL or JA installed, every lightsaber hilt of the
 /// games is measured from its own mesh, none takes the fallback shape, and
-/// only the double-bladed ones measure as staffs. Needs `--features rig`
-/// (proposed 2026-11-29, awaiting approval).
+/// only the double-bladed ones measure as staffs. A slim body, heavy
+/// armour, K1's Jedi robe and TSL's Jedi robe each get a belt loop on each
+/// hip, outside the capsules of the hips and the thigh in the rest pose.
+/// Needs `--features rig` (proposed 2026-11-29, awaiting approval).
 #[test]
 fn hilt_stow() {
     #[cfg(not(feature = "rig"))]
     println!("hilt_stow skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
-    probed("hilt stow", &kjk_game::hilt_stow::probes(), 3);
+    probed("hilt stow", &kjk_game::hilt_stow::probes(), 4);
 }
 
 /// A walker at a dung heap (`sim::motion::prop_step_probes::heap_probes`).

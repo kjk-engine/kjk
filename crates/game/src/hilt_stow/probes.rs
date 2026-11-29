@@ -8,7 +8,7 @@ use std::sync::Arc;
 use asset_odyssey::model::ModelIr;
 use bevy::prelude::*;
 
-use super::{HiltKind, HiltStowShape, Tapered, closest_between_tapered};
+use super::{HiltKind, HiltStowShape, HipRig, Tapered, closest_between_tapered};
 use crate::probe_kit::{Checks, check, not_installed};
 use crate::viewer::{self, BladeSpec, Placed, SaberColor};
 use crate::weapons::{JaHilt, JaSaber, Sabers, arm};
@@ -18,7 +18,83 @@ pub fn probes() -> Checks {
         ("tapered capsule distances", tapered_distances()),
         ("made-up hilt shapes", made_up_hilts()),
         ("hilt shapes in the games", game_hilts()),
+        ("body rigs in the games", game_bodies()),
     ]
+}
+
+/// The bodies the rigs are checked on: a slim one, heavy armour, K1's Jedi
+/// robe and TSL's Jedi robe.
+const BODIES: [(vfs::Game, &str); 4] = [
+    (vfs::Game::Kotor1, "pfbbm"),
+    (vfs::Game::Kotor2, "pmbmm"),
+    (vfs::Game::Kotor1, "pmbim"),
+    (vfs::Game::Kotor2, "pmbjm"),
+];
+
+/// The rigs of `BODIES` (`HipRig::of`). Each body has one. Its belt loops
+/// lie on opposite sides, and in the rest pose each loop lies outside the
+/// hips' capsule and its thigh's capsule. The radius of the capsule the
+/// humanoid ragdoll fits to the right thigh is shown beside the rig's.
+fn game_bodies() -> Result<String, String> {
+    let discovery = crate::discover();
+    let (mut lines, mut wrong) = (Vec::new(), Vec::new());
+    for (game, name) in BODIES {
+        let Ok(resolver) =
+            crate::installs::open(&discovery, game).and_then(|install| install.resolver(None))
+        else {
+            lines.push(format!("{name}: {}", not_installed(game)));
+            continue;
+        };
+        let ir = viewer::model(&resolver, name)?.ok_or(format!("{name}: no model"))?;
+        let Some(rig) = HipRig::of(&ir) else {
+            wrong.push(format!("{name}: no rig"));
+            continue;
+        };
+        let doll = crate::ragdolls::humanoid_radius(&ir, rig.thighs[0]);
+        let cm = |v: f32| v * 100.0;
+        let [right, left] = rig
+            .belt
+            .map(|belt| format!("{:.1?}", (belt * 100.0).to_array()));
+        lines.push(format!(
+            "{game:?} {name}: belt right {right} left {left} cm; hips {:.1} cm; thighs at the hip {:.1} and {:.1}, at the knee {:.1} and {:.1}; shins {:.1} to {:.1}; the ragdoll's thigh {}",
+            cm(rig.hips.radii[0]),
+            cm(rig.thigh[0].radii[0]),
+            cm(rig.thigh[1].radii[0]),
+            cm(rig.thigh[0].radii[1]),
+            cm(rig.thigh[1].radii[1]),
+            cm(rig.shin[0].radii[0]),
+            cm(rig.shin[0].radii[1]),
+            doll.map_or_else(|| "none".into(), |r| format!("{:.1}", cm(r))),
+        ));
+        if rig.belt[0].x * rig.belt[1].x >= 0.0 {
+            wrong.push(format!("{name}: both loops on one side"));
+        }
+        let rest = crate::cast::rest_of(&ir);
+        for side in 0..2 {
+            let (_, translation, rotation) = rest[rig.thighs[side]];
+            let thigh = Transform::from_translation(translation).with_rotation(rotation);
+            let to_hip = rig.turn.inverse();
+            let thigh = Tapered {
+                ends: rig.thigh[side]
+                    .ends
+                    .map(|end| to_hip * thigh.transform_point(end)),
+                radii: rig.thigh[side].radii,
+            };
+            let belt = rig.belt[side];
+            if [rig.hips, thigh]
+                .iter()
+                .any(|capsule| capsule.distance(belt).0 <= 0.0)
+            {
+                wrong.push(format!(
+                    "{name}: the loop on side {side} is inside the body"
+                ));
+            }
+        }
+    }
+    check(
+        wrong.is_empty(),
+        format!("wrong: {wrong:?}; {}", lines.join("; ")),
+    )
 }
 
 /// The nearest a segment comes to a tapered capsule, by brute force: the
