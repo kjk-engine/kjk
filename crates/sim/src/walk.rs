@@ -2338,10 +2338,19 @@ pub fn kotor_step_at(
         |index: u32| is_door(level, index) || passable(level, index, ways.door(index));
     let is_walled_face = |face: u32| ways.walls(face);
     let blend_units = rules::walking::steering::CORNER_BLEND_M / UNIT;
+    #[derive(Clone, Copy)]
+    struct SteeredStep {
+        raw_target: Vec3,
+        origin: Vec3,
+        far: f32,
+        advance: f32,
+        dir: [f32; 2],
+        slid: bool,
+    }
     // Doorway floor faces remain step-walkable so `near_doors` below meets the
     // closed door panel (`#501`), while `.wok` edges, `.pwk` placeables, and
     // `MadeWalls` clamp cleanly onto the walkmesh.
-    let steer_step = |route: &Walker| -> Result<(Vec3, Vec3, f32, f32, [f32; 2], bool), bool> {
+    let steer_step = |route: &Walker| -> Result<SteeredStep, bool> {
         let raw_target = match route.waypoint {
             Some(corner) if !arrived => corner,
             _ => route.goal,
@@ -2415,14 +2424,20 @@ pub fn kotor_step_at(
             stepped_soles[1] / UNIT,
             stepped_soles[2] / UNIT + LIFT - motion::SOLE_Z,
         ];
-        Ok((raw_target, origin, far, advance, dir, slid))
+        Ok(SteeredStep {
+            raw_target,
+            origin,
+            far,
+            advance,
+            dir,
+            slid,
+        })
     };
-    let (mut raw_target, mut origin, mut far, mut advance, mut dir, mut slid) =
-        match steer_step(route) {
-            Ok(step) => step,
-            Err(true) => return Some(stand(None, None, route.stage == 2)),
-            Err(false) => return None,
-        };
+    let mut cur_step = match steer_step(route) {
+        Ok(step) => step,
+        Err(true) => return Some(stand(None, None, route.stage == 2)),
+        Err(false) => return None,
+    };
     let blocking_at = |route: &Walker, test_origin: Vec3| {
         bodies
             .iter()
@@ -2565,12 +2580,12 @@ pub fn kotor_step_at(
         None
     };
     let mut step_bumped: Option<SimId> = None;
-    let try_deflect = |route: &Walker| -> Option<(Vec3, Vec3, f32, f32, [f32; 2], bool)> {
+    let try_deflect = |route: &Walker| -> Option<SteeredStep> {
         if route.stuck() || route.waypoint.is_none() {
             return None;
         }
         let next_step = steer_step(route).ok()?;
-        let (_, origin2, ..) = next_step;
+        let origin2 = next_step.origin;
         if math::flat_distance(at, origin2) > 1e-4
             && blocking_at(route, origin2).is_none()
             && on_goal_at(route, origin2).is_none()
@@ -2580,24 +2595,24 @@ pub fn kotor_step_at(
             None
         }
     };
-    let pushed = match blocking_at(route, origin) {
+    let pushed = match blocking_at(route, cur_step.origin) {
         Some(met) => match handle_bump(route, met) {
             Some(pushed) => pushed,
             None => match try_deflect(route) {
                 Some(next_step) => {
-                    (raw_target, origin, far, advance, dir, slid) = next_step;
+                    cur_step = next_step;
                     step_bumped = Some(met.who);
                     None
                 }
                 None => return Some(stand(Some(met.who), None, route.stage == 2)),
             },
         },
-        None => match on_goal_at(route, origin) {
+        None => match on_goal_at(route, cur_step.origin) {
             Some(met) if met.push.is_some() || unentered_at => match handle_bump(route, met) {
                 Some(pushed) => pushed,
                 None => match try_deflect(route) {
                     Some(next_step) => {
-                        (raw_target, origin, far, advance, dir, slid) = next_step;
+                        cur_step = next_step;
                         step_bumped = Some(met.who);
                         None
                     }
@@ -2618,6 +2633,14 @@ pub fn kotor_step_at(
             None => None,
         },
     };
+    let SteeredStep {
+        raw_target,
+        origin,
+        far,
+        advance,
+        dir,
+        slid,
+    } = cur_step;
     // A door shut across the step: a closed door whose closed shape the body
     // touches at the step's end and did not touch at its start. KOTOR's
     // walker meets a door only through the door's own walkmesh
