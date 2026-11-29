@@ -189,7 +189,7 @@ pub struct Solver {
     /// in the anchor's space this frame. With the point's chain, it gives
     /// the face of the cloth that the air meets.
     around: Vec<Vec3>,
-    /// Each point's speed through still air in the last substep (metres
+    /// Each point's speed through the air in the last substep (metres
     /// per second), before the air's drag.
     airflow: Vec<f32>,
     positions: Vec<Vec3>,
@@ -214,6 +214,8 @@ pub struct Solver {
     record: Record,
     trace: Vec<String>,
     anchor_world: Frame,
+    /// The wind's speed through the world (metres per second, +Z up).
+    wind: Vec3,
 }
 
 /// Each node's frame in model space, from each node's frame in its parent's.
@@ -460,6 +462,7 @@ impl Solver {
             record: Record::default(),
             trace: Vec::new(),
             anchor_world: Frame::IDENTITY,
+            wind: Vec3::ZERO,
         })
     }
 
@@ -470,7 +473,7 @@ impl Solver {
         &self.trace
     }
 
-    /// Each point's speed through still air in the last substep (metres per
+    /// Each point's speed through the air in the last substep (metres per
     /// second).
     pub fn airflow(&self) -> &[f32] {
         &self.airflow
@@ -534,6 +537,12 @@ impl Solver {
 
     pub fn set_rate(&mut self, rate: f32) {
         self.settings.rate = rate;
+    }
+
+    /// The wind blowing through the world for the next steps (metres per
+    /// second, +Z up). The air drag meets this air instead of still air.
+    pub fn set_wind(&mut self, wind: Vec3) {
+        self.wind = wind;
     }
 
     /// Steps the points by `seconds` of game time. `model` is the model's
@@ -730,6 +739,7 @@ impl Solver {
                 }));
         }
         let gravity = anchor_to.rotation.inverse() * self.settings.gravity;
+        let wind = anchor_to.rotation.inverse() * self.wind;
         for index in 0..self.shape.points.len() {
             let start = self.positions[index];
             if self.shape.points[index].weight == 0.0 {
@@ -740,8 +750,8 @@ impl Solver {
             let keep = (-self.shape.points[index].damping * h).exp();
             let mut velocity = (start - self.previous[index]) / self.h_was * keep + gravity * h;
             let felt_move = (felt.point(start) - start) * self.shape.points[index].inertia;
-            let still = (delta.point(start) - start - felt_move) / h;
-            self.airflow[index] = still.distance(velocity);
+            let air = (delta.point(start) - start - felt_move) / h + wind;
+            self.airflow[index] = air.distance(velocity);
             let point = self.shape.points[index];
             let chain = match point.parent {
                 Some(parent) => start - self.previous[parent],
@@ -750,9 +760,9 @@ impl Solver {
             let face = chain.cross(self.around[index]).try_normalize();
             if point.aero > 0.0 {
                 velocity = match face {
-                    Some(face) => aerodynamic(velocity, still, face, (point.aero, AERO_ALONG), h),
+                    Some(face) => aerodynamic(velocity, air, face, (point.aero, AERO_ALONG), h),
                     None => {
-                        let against = still - velocity;
+                        let against = air - velocity;
                         velocity + against * (1.0 - (-point.aero * against.length() * h).exp())
                     }
                 };
@@ -1315,7 +1325,7 @@ pub(crate) const AERO_ALONG: f32 = 0.1;
 /// How strong the lift across the airflow is, against the drag on the face.
 const AERO_LIFT: f32 = 0.5;
 
-/// A point's `velocity` after one substep `h` of air that moves at `still`,
+/// A point's `velocity` after one substep `h` of air that moves at `air`,
 /// on cloth whose face is `face`, with the drag `aero` on that face (per
 /// metre). The air's speed against the cloth is split into its part along
 /// the face's normal and its part along the face. Each part decays toward
@@ -1325,12 +1335,12 @@ const AERO_LIFT: f32 = 0.5;
 /// and the face's normal, and it is held to half the speed against the air.
 pub(crate) fn aerodynamic(
     velocity: Vec3,
-    still: Vec3,
+    air: Vec3,
     face: Vec3,
     (aero, along_share): (f32, f32),
     h: f32,
 ) -> Vec3 {
-    let against = still - velocity;
+    let against = air - velocity;
     let on_face = face * against.dot(face);
     let along = against - on_face;
     let mut out = velocity

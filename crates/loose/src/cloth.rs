@@ -1186,6 +1186,8 @@ pub struct Cloth {
     /// last stepped frame's time (`WAIST_SPEED`). It has no bound after a
     /// reset.
     waist_slide: f32,
+    /// The wind's speed through the world (metres per second, +Z up).
+    wind: Vec3,
     /// Scratch for the drawn normals: the skinned surface's and the
     /// cloth's.
     surface: Vec<Vec3>,
@@ -1225,6 +1227,7 @@ impl Cloth {
             drawn_ways: vec![[None; 2]; pattern.drawn.len()],
             drawn_offsets: vec![Vec3::ZERO; pattern.drawn.len()],
             waist_slide: f32::INFINITY,
+            wind: Vec3::ZERO,
             pattern,
         }
     }
@@ -1252,6 +1255,12 @@ impl Cloth {
 
     pub fn rate(&self) -> f32 {
         self.settings.rate
+    }
+
+    /// The wind blowing through the world for the next steps (metres per
+    /// second, +Z up). The air drag meets this air instead of still air.
+    pub fn set_wind(&mut self, wind: Vec3) {
+        self.wind = wind;
     }
 
     pub fn set_rate(&mut self, rate: f32) {
@@ -1449,6 +1458,7 @@ impl Cloth {
             );
         normals_of(&self.pattern.triangles, &self.positions, &mut self.normals);
         let gravity = anchor_to.rotation.inverse() * self.settings.gravity;
+        let wind = anchor_to.rotation.inverse() * self.wind;
         let keep = (-self.fabric.damping * h).exp();
         let weights = &self.pattern.weights;
         for (index, &w) in weights.iter().enumerate() {
@@ -1472,13 +1482,13 @@ impl Cloth {
             if self.fabric.aero > 0.0 {
                 // A particle's speed is against the world for the share of
                 // the anchor's movement it feels (`Fabric::inertia`), so the
-                // still air moves only by the rest of that movement.
+                // air moves only by the rest of that movement.
                 let felt_move = (felt.point(start) - start) * inertia;
-                let still = (delta.point(start) - start - felt_move) / h;
+                let air = (delta.point(start) - start - felt_move) / h + wind;
                 velocity = match self.normals[index].try_normalize() {
                     Some(face) => aerodynamic(
                         velocity,
-                        still,
+                        air,
                         face,
                         (self.fabric.aero, self.fabric.along),
                         h,

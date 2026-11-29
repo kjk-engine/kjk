@@ -437,9 +437,12 @@ impl SkinOnce {
             self.write(allocator, (cache, device, queue));
         }
         // The tile pass makes its buffer of matrices again when it grows.
-        let (Some(matrices), Some(jobs), Some(skinned), Some(sway)) =
-            (matrices, self.gpu_jobs.buffer(), self.skinned.as_ref(), sway)
-        else {
+        let (Some(matrices), Some(jobs), Some(skinned), Some(sway)) = (
+            matrices,
+            self.gpu_jobs.buffer(),
+            self.skinned.as_ref(),
+            sway,
+        ) else {
             self.shared = None;
             return whole;
         };

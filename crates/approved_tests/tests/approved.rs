@@ -182,7 +182,8 @@ fn ragdoll_physics() {
 /// faults that once left a robe flared or bunched in play: a capsule over a
 /// pinned root, a point outside its maximum distance, a turn of the placed
 /// node that the bones undo, and a spin of the trunk inside a still
-/// skeleton. One more checks that a target can hang straight down. It
+/// skeleton. One more checks that a target can hang straight down, and
+/// one that a chain leans along a wind and hangs straight without one. It
 /// prints what one body's solve costs on this machine and
 /// does not judge it.
 #[test]
@@ -202,7 +203,7 @@ fn loose_parts() {
         "cost: {} points and {} capsules, {:.1} ns per point per substep, {:.1} µs per body per frame at 60 frames a second",
         cost.points, cost.capsules, cost.per_point_substep_ns, cost.per_body_frame_us
     );
-    assert_eq!(probes.len(), 23);
+    assert_eq!(probes.len(), 24);
     assert!(
         probes.iter().all(|probe| probe.pass),
         "loose part probes failed"

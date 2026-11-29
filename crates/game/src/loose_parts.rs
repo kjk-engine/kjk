@@ -26,6 +26,9 @@
 //!   frame before, when its model changes, when it moves more than 5 m in
 //!   one frame (the solver's own test), and when a cutscene cuts to its
 //!   next staged line.
+//! - The area's wind (`wind`) blows on each body's cloth and strands, read
+//!   once a frame at the body's place. Its air drag meets that moving air
+//!   instead of still air, so an interior, whose wind is still, adds none.
 //!
 //! `KJK_LOOSE=off` turns the solver off for the run. The clips then play
 //! their keys on every loose bone.
@@ -60,6 +63,7 @@ use loose::{
 use vfs::resolver::Resolver;
 
 use crate::loose_view::Loose;
+use crate::wind::Wind;
 use ragdoll::Template;
 
 mod drape;
@@ -964,6 +968,7 @@ pub(crate) struct Wearing {
     turns: Vec<(Entity, Frame)>,
     substeps: u32,
     reset: bool,
+    wind: Vec3,
 }
 
 impl Wearing {
@@ -979,6 +984,7 @@ impl Wearing {
             turns: Vec::new(),
             substeps: 0,
             reset: false,
+            wind: Vec3::ZERO,
         }
     }
 
@@ -1030,6 +1036,18 @@ impl Wearing {
             (self.bones.iter())
                 .filter_map(|&(node, _)| Some((*nodes.get(node)?, *locals.get(node)?))),
         );
+    }
+
+    /// The wind blowing through the world for the next steps (metres per
+    /// second, game space), as `loose::Cloth::set_wind`.
+    pub(crate) fn set_wind(&mut self, wind: Vec3) {
+        self.wind = wind;
+        if let Some(solver) = &mut self.solver {
+            solver.set_wind(wind);
+        }
+        if let Some(cloth) = &mut self.cloth {
+            cloth.set_wind(wind);
+        }
     }
 
     /// Steps both solvers on `self.locals`.
@@ -1193,7 +1211,7 @@ impl State {
         &mut self,
         worn: &Worn,
         (frame, cut): (u64, bool),
-        (transforms, histories): (&Query<&mut Transform>, &Histories),
+        (transforms, histories, wind): (&Query<&mut Transform>, &Histories, &Wind),
     ) {
         let Ok(placed) = transforms.get(worn.root) else {
             return;
@@ -1208,6 +1226,7 @@ impl State {
         self.last = Some((frame, worn.ms));
         let model = Frame::new(placed.translation, placed.rotation);
         let ground = (model, worn.floor, risen);
+        self.wearing.set_wind(wind.at(model.translation, 1.0));
         self.wearing
             .step(seconds, ground, &self.wearer.nodes, |node| {
                 let t = transforms.get(node).ok()?;
@@ -1224,8 +1243,8 @@ impl State {
 
     /// The step's line of the record (`recorded`): the body's model, its
     /// root entity, the game time, the seconds stepped (`null` for a reset),
-    /// the model's place, the floor, and each node's frame in its parent's
-    /// after the step, seven numbers each (place, then turn). The bones the
+    /// the model's place, the floor, the wind, and each node's frame in its
+    /// parent's after the step, seven numbers each (place, then turn). The bones the
     /// solvers move are there as they drew them, and the clip's own keys for
     /// them are not written. A replay therefore holds a hood at rest where
     /// its clip pulls it up or down.
@@ -1248,6 +1267,7 @@ impl State {
             "root": frame(&model),
             "floor": worn.floor,
             "risen": risen,
+            "wind": self.wearing.wind.to_array(),
             "v2": true,
             "locals": self.wearing.locals.iter().flat_map(frame).collect::<Vec<f32>>(),
         });
@@ -1404,6 +1424,7 @@ fn solve(
     mut transforms: Query<&mut Transform>,
     mut level: ResMut<ClothPhysics>,
     (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
+    wind: Res<Wind>,
 ) {
     let started = Instant::now();
     let solving = &mut *solving;
@@ -1465,7 +1486,7 @@ fn solve(
             }
         })
         .collect();
-    let world = (&transforms, &solving.histories);
+    let world = (&transforms, &solving.histories, &*wind);
     match ComputeTaskPool::try_get().filter(|_| jobs.len() >= crate::cast::PARALLEL_FROM) {
         Some(pool) => {
             let size = jobs.len().div_ceil(pool.thread_num() * 4).max(1);
