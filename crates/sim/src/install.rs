@@ -879,7 +879,13 @@ fn settle(
             player.origin = place;
             entity.position = math::scale(place, UNIT);
         }
-        stood.push((player.origin, mine));
+        if entity
+            .fighter
+            .as_ref()
+            .is_none_or(|fighter| fighter.alive())
+        {
+            stood.push((player.origin, mine));
+        }
     }
 }
 
@@ -977,19 +983,23 @@ pub(crate) fn anew(
     entities
 }
 
-/// Placement `index` (`object`) standing as the module puts it, as entity
-/// `id`: a creature stands up as a character where the GIT puts it, facing
-/// its way, as hurt as its template has it (short of its full by what its
-/// `CurrentHitPoints` is under its most, never below 1).
+/// Placement `index` (`object`) as the module puts it, as entity `id`. A
+/// creature is placed where the GIT puts it, facing the GIT's way, as hurt
+/// as its template has it (`Fighter::hurt_as`). A creature that starts
+/// alive stands. A creature that starts dead lies dead there, with no fall
+/// played.
 fn placed(id: SimId, index: u32, object: &ObjectData) -> EntityState {
     let (player, fighter) = if object.kind == ObjectKind::Creature {
         let sheet = object.sheet.unwrap_or_else(Sheet::commoner);
         let mut origin = math::scale(object.position, 1.0 / UNIT);
         origin[2] += 0.125 - motion::SOLE_Z;
-        (
-            Some(MotionState::standing(origin, object.yaw)),
-            Some(Fighter::of(&sheet).hurt_as(object.hit_points)),
-        )
+        let fighter = Fighter::of(&sheet).hurt_as(object.hit_points, sheet.flags);
+        let motion = if fighter.alive() {
+            MotionState::standing(origin, object.yaw)
+        } else {
+            MotionState::dead(origin, object.yaw)
+        };
+        (Some(motion), Some(fighter))
     } else {
         (None, None)
     };
@@ -1231,9 +1241,12 @@ pub(crate) fn on_walkmesh(level: &Level, to: [f32; 3]) -> bool {
 /// bodies `taken` (box origins and clearances, units); where the mark itself
 /// is on the walkmesh and `reach` walks back, a ring's place must also have
 /// a straight walk on the walkmesh to it, so no jump lands beyond a wall.
-/// A `reach` of the whole body (`ARENA`) also needs room in the level for
-/// the body's standing box there. When no place is free, there is no jump,
-/// and the jumper stays where it is.
+/// A placeable's drawn shape takes no room from the column, because the
+/// shape is not part of the walkmesh. The floor under the soles is still
+/// the top of a drawn shape where that top is in reach. A `reach` of the
+/// whole body (`ARENA`, `PARTY`) also needs room in the level for the
+/// body's standing box there, drawn shapes included. When no place is
+/// free, there is no jump, and the jumper stays where it is.
 pub(crate) fn jump_place(
     level: &Level,
     world: &dyn CollisionWorld,
@@ -1273,13 +1286,26 @@ pub(crate) fn jump_place(
         let reach = motion::STEP_HEIGHT * JUMP_FLOOR_STEPS;
         let from = [origin[0], origin[1], origin[2] + motion::STEP_HEIGHT];
         let below = [origin[0], origin[1], origin[2] - reach];
+        // The soles stand on a placeable's drawn shape where its top is
+        // within the trace's reach, as a body walking onto it would. Under
+        // the shape, the body's own moves would meet the shape on every
+        // side (`Contents::PLAYER_SOLID`).
         let trace = world.trace(
             math::scale(from, UNIT),
             math::scale(below, UNIT),
             &soles_extents,
             Contents::PLAYER_SOLID,
         );
-        let room = world.trace(trace.end, trace.end, &box_extents, WALKMESH_SOLID);
+        // A placeable's drawn shape is not part of the walkmesh, so it is
+        // left out of the column's room. A creature placed in a cage stays
+        // under the cage's roof (Brotherhood of Shadow's `bos_tran`).
+        let room = world.trace_excluding(
+            trace.end,
+            trace.end,
+            &box_extents,
+            WALKMESH_SOLID,
+            Contents::SHAPE,
+        );
         let stands = !trace.start_solid
             && trace.fraction < 1.0
             && trace.plane.normal[2] >= motion::WALKABLE_NORMAL_Z

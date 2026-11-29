@@ -2404,6 +2404,118 @@ fn git_entry_keeps_template_fields() {
     );
 }
 
+/// A door made from its template keeps its template's `Tag` in KOTOR 1. It
+/// does so when its GIT entry writes an empty `Tag`, as Mission to
+/// Sleheyron's `slem49` does, and when the entry writes another tag. A
+/// different tag in the entry is kept as the door's `placed_tag`, and the
+/// sim's scripts find the door by that tag as well. A door reads its GIT
+/// entry's `Tag` in KOTOR 2. In both games the door reads the rest of its
+/// GIT entry, such as `Locked` and `Conversation`, over its template. No
+/// installs (awaiting approval).
+#[test]
+fn door_template_tag_follows_game_rule() {
+    use asset_odyssey::made::{Files, blank_module, gff, node, resref};
+    use asset_odyssey::module::{Kind, ModuleIr, Source};
+    use fmt_odyssey::ResType;
+    use fmt_odyssey::gff::GffValue;
+
+    struct GameFiles<'a>(&'a Files, bool);
+    impl Source for GameFiles<'_> {
+        fn read(&self, resref: &str, restype: ResType) -> Option<Vec<u8>> {
+            self.0.read(resref, restype)
+        }
+        fn exists(&self, resref: &str, restype: ResType) -> bool {
+            self.0.exists(resref, restype)
+        }
+        fn door_tag_from_git(&self) -> bool {
+            self.1
+        }
+    }
+
+    let text = |value: &str| GffValue::String(value.as_bytes().to_vec());
+    // Each door's entry locks it and gives it a conversation of its own.
+    let door = |template: &str, tag: Option<&str>| {
+        let mut fields = vec![
+            ("TemplateResRef", resref(template)),
+            ("Locked", GffValue::Byte(1)),
+            ("Conversation", resref("git_talk")),
+        ];
+        if let Some(tag) = tag {
+            fields.push(("Tag", text(tag)));
+        }
+        node(fields)
+    };
+    let mut files = blank_module(Vec::new(), &["room_a"]);
+    files.0.insert(
+        "area.git".into(),
+        gff(
+            b"GIT ",
+            vec![(
+                "Door List",
+                GffValue::List(vec![
+                    door("utd_empty", Some("")),
+                    door("utd_stale", Some("git_tag")),
+                    door("utd_bare", None),
+                ]),
+            )],
+        ),
+    );
+    for (tpl, tag) in [
+        ("utd_empty", "VaultDoor"),
+        ("utd_stale", "Elevator"),
+        ("utd_bare", "BareDoor"),
+    ] {
+        files
+            .0
+            .insert(format!("{tpl}.utd"), gff(b"UTD ", vec![("Tag", text(tag))]));
+    }
+
+    // Each door's tag, its placed tag, whether it is locked, and its
+    // conversation.
+    let doors = |from_git: bool| -> Vec<(String, String, bool, String)> {
+        ModuleIr::build("blank", &GameFiles(&files, from_git))
+            .expect("builds")
+            .areas[0]
+            .instances
+            .iter()
+            .filter(|instance| instance.kind == Kind::Door)
+            .map(|instance| {
+                (
+                    String::from_utf8_lossy(&instance.tag).into_owned(),
+                    String::from_utf8_lossy(&instance.placed_tag).into_owned(),
+                    instance.locked,
+                    instance.conversation.clone(),
+                )
+            })
+            .collect()
+    };
+    let read_as = |tag: &str, placed: &str| {
+        (
+            tag.to_string(),
+            placed.to_string(),
+            true,
+            "git_talk".to_string(),
+        )
+    };
+
+    assert_eq!(
+        doors(false),
+        [
+            read_as("VaultDoor", ""),
+            read_as("Elevator", "git_tag"),
+            read_as("BareDoor", ""),
+        ]
+    );
+    assert_eq!(
+        doors(true),
+        [
+            read_as("", ""),
+            read_as("git_tag", ""),
+            read_as("BareDoor", "")
+        ]
+    );
+}
+
 /// A trigger that names a module and a tag leads there, whatever its
 /// `LinkedToFlags` say, as K1's executable takes it out. A door whose flags
 /// are 0 leads nowhere, as the Taris hideout's door does. Mission to
@@ -6498,6 +6610,9 @@ fn armour_body_from_base_item() {
         }
         fn exists(&self, resref: &str, restype: ResType) -> bool {
             self.install.exists(resref, restype)
+        }
+        fn door_tag_from_git(&self) -> bool {
+            self.install.door_tag_from_git()
         }
     }
 

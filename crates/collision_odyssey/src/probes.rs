@@ -317,6 +317,9 @@ pub fn awaiting_approval() -> Vec<(&'static str, Result<String, String>)> {
         ("roof_walls_high_tops", high_tops()),
         ("roof_walls_catwalk", catwalk()),
         ("roof_walls_slope_merge", slope_merge()),
+        ("roof_walls_sparse_sky", sparse_sky()),
+        ("roof_walls_over_a_shelf", over_a_shelf()),
+        ("footprint_cut_many_disjoint", footprint_cut_many_disjoint()),
     ]
 }
 
@@ -324,10 +327,22 @@ pub fn awaiting_approval() -> Vec<(&'static str, Result<String, String>)> {
 /// `walkable`, with the boxes `solids` standing on them (each walkable
 /// face is solid too), as a level of their own; and how many there are.
 fn roof_walls(walkable: &Floor, solids: &[Corners]) -> (collision::Level, usize) {
+    roof_walls_over(walkable, &[], solids)
+}
+
+/// `roof_walls` with the faces `unwalkable` in the walkmesh and the solid
+/// as well. No character walks on these faces, so they are left out of the
+/// walkable faces that the walls are built over.
+fn roof_walls_over(
+    walkable: &Floor,
+    unwalkable: &Floor,
+    solids: &[Corners],
+) -> (collision::Level, usize) {
     use collision::{LevelBuilder, Tag};
     let mut floor = LevelBuilder::new();
     let mut solid = LevelBuilder::new();
-    for (corners, material) in walkable {
+    let unwalkable = unwalkable.iter().map(|(corners, _)| (corners, &0));
+    for (corners, material) in walkable.iter().map(|(c, m)| (c, m)).chain(unwalkable) {
         let tag = Tag::level(Contents::SOLID, *material as u16);
         floor.triangle(*corners, tag);
         solid.triangle(*corners, tag);
@@ -424,6 +439,89 @@ fn slope_merge() -> Result<String, String> {
     );
     let ok = runs.len() > 1 && covered == 12 && spread <= crate::roofs::MERGE + 1e-4;
     if ok { Ok(detail) } else { Err(detail) }
+}
+
+/// The walls round a top over a walkmesh face that is higher than every
+/// walkable face. A walkable floor 8 m square is at z = 0. A walkmesh face
+/// that no character walks on (a shelf) is 2 m up, from x = 1 to x = 3. A
+/// slab hangs from 13.6 m to 13.8 m over the shelf. The box is let down from
+/// 12.5 m over the shelf, so the box rests on the slab. The skip of empty
+/// columns must still look at the slab's columns, though the slab starts
+/// higher than 12.5 m over the walkable floor. A player's box running at the
+/// slab with its soles just over the slab's top is stopped by a wall.
+fn over_a_shelf() -> Result<String, String> {
+    let shelf: Vec<_> = rect([1.0, -1.0], [3.0, 1.0])
+        .into_iter()
+        .map(|(corners, material)| (corners.map(|[x, y, _]| [x, y, 2.0]), material))
+        .collect();
+    let slab = ([1.0, -1.0, 13.6], [3.0, 1.0, 13.8]);
+    let (level, count) = roof_walls_over(&rect([-4.0, -4.0], [4.0, 4.0]), &shelf, &[slab]);
+    let onto = run_along_x(&level, 0.0, 2.0, 13.9);
+    let detail = format!("{count} walls, onto the slab {onto:.2} m of 2");
+    if count > 0 && onto < 1.0 {
+        Ok(detail)
+    } else {
+        Err(detail)
+    }
+}
+
+/// The walls round high tops over a walkable floor 4 km square, with one
+/// slab 2 m square 4 m over the floor's middle. The walls are built only
+/// round the slab, and a player's box running at the slab's top is stopped
+/// by one. The same floor with no slab gets no walls. A turret area such as
+/// `m12ab` has a walkmesh kilometres wide. Each column of such an area
+/// that no solid overlaps is skipped, so the walls are built quickly.
+fn sparse_sky() -> Result<String, String> {
+    let slab = ([-1.0, -1.0, 4.0], [1.0, 1.0, 4.3]);
+    let (level, count) = roof_walls(&rect([-2000.0, -2000.0], [2000.0, 2000.0]), &[slab]);
+    let onto = run_along_x(&level, -3.0, 0.0, 4.4);
+    let (_, empty_count) = roof_walls(&rect([-2000.0, -2000.0], [2000.0, 2000.0]), &[]);
+    let detail = format!("{count} walls around pillar, onto {onto:.2} m of 3, empty {empty_count}");
+    if count > 0 && onto < 2.0 && empty_count == 0 {
+        Ok(detail)
+    } else {
+        Err(detail)
+    }
+}
+
+/// One floor triangle of 5000 m² cut by the footprints of 40 placeables,
+/// each a square of 1 m made of 4 triangles. The cut floor still covers
+/// 5000 m², and it has fewer than 5000 faces. Before, each footprint cut
+/// every piece left by the footprints before it again, and the count of
+/// faces grew past what the build could finish. Mission to Sleheyron's
+/// arena `slem60` has 45 dung heaps on one floor.
+fn footprint_cut_many_disjoint() -> Result<String, String> {
+    let floor = [[[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [0.0, 100.0, 0.0]]];
+    let mut prints = Vec::new();
+    for k in 0..40 {
+        let x = 2.0 + (k % 8) as f32 * 5.0;
+        let y = 2.0 + (k / 8) as f32 * 5.0;
+        // Each footprint is a square cut into 4 triangles that meet at its
+        // middle.
+        let c = [x + 0.5, y + 0.5, 0.0];
+        let p = [
+            [x, y, 0.0],
+            [x + 1.0, y, 0.0],
+            [x + 1.0, y + 1.0, 0.0],
+            [x, y + 1.0, 0.0],
+        ];
+        for i in 0..4 {
+            prints.push([c, p[i], p[(i + 1) % 4]]);
+        }
+    }
+    let faces = crate::footprints::cut(&floor, &prints);
+    let total_area: f32 = faces
+        .iter()
+        .map(|[a, b, c]| {
+            ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() * 0.5
+        })
+        .sum();
+    let detail = format!("{} faces, area {total_area:.1} m² of 5000.0", faces.len());
+    if faces.len() < 5000 && (total_area - 5000.0).abs() < 1.0 {
+        Ok(detail)
+    } else {
+        Err(detail)
+    }
 }
 
 /// Which rooms' drawn triangles are left out of the level

@@ -80,7 +80,11 @@ hands` check, `stealth_spot`'s `player_sees_foe` check and
 `git_entry_keeps_template_fields` was changed on 2026-11-25 and awaits
 approval. A trigger made from its template now takes its template's tag
 even when its GIT entry writes another, as KOTOR 2's executable does. The
-entry's own tag is kept beside it for the playthrough routes. The
+entry's own tag is kept beside it for the playthrough routes.
+`door_template_tag_follows_game_rule` was proposed 2026-11-29 and awaits
+approval. A KOTOR 1 door made from its template keeps its template's tag,
+and a KOTOR 2 door takes the tag its GIT entry writes. In both games the
+door reads the rest of its GIT entry over its template. The
 minds probe `leash_holds_on_its_edge` (issue 488) was also proposed
 2026-11-16 and awaits approval. It is not an approved test, and it runs
 only through `kjk sim probes`. `placeable_looks`'s `transition_holds_queue`

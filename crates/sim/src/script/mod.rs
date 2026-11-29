@@ -299,7 +299,8 @@ pub(super) struct Tagged {
 /// made this step, as KOTOR's `CreateObject` makes one at once (Ahto's
 /// module load makes the arbiter its area's enter script then sends to the
 /// party; a DLG's speaker made by the node before); none deleted this step
-/// (`Out::deleted`).
+/// (`Out::deleted`). A KOTOR 1 door answers to the tag in its GIT entry as
+/// well as to its template's (`module::ObjectData::placed_tag`).
 pub(super) fn tagged<'a>(
     view: &'a View,
     out: &'a Out,
@@ -313,7 +314,11 @@ pub(super) fn tagged<'a>(
             kind: thing.kind,
             at: thing.position,
         };
-        (thing.tag(), tagged)
+        let placed_tag = (thing.kind == Some(ObjectKind::Door))
+            .then_some(thing.facts.as_ref())
+            .flatten()
+            .map_or("", |facts| facts.placed_tag.as_str());
+        ((thing.tag(), placed_tag), tagged)
     });
     let made = made.iter().map(|made| {
         let tagged = Tagged {
@@ -321,11 +326,11 @@ pub(super) fn tagged<'a>(
             kind: Some(made.facts.kind),
             at: made.at,
         };
-        (made.facts.tag.as_str(), tagged)
+        ((made.facts.tag.as_str(), ""), tagged)
     });
     placed
         .chain(made)
-        .filter(move |(of, _)| *of == tag)
+        .filter(move |((of, placed), _)| *of == tag || (!placed.is_empty() && *placed == tag))
         .map(|(_, tagged)| tagged)
         .filter(|tagged| !out.deleted.contains(&tagged.id))
 }

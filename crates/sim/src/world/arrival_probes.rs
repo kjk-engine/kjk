@@ -158,6 +158,118 @@ fn jump_under_a_seat() -> Result<String, String> {
     )
 }
 
+/// The half width (metres) of the walkable floor under the drawn shapes of
+/// `placed_under_shapes`.
+const SHAPE_FLOOR_HALF_M: f32 = 3.0;
+/// The half width (metres) of each drawn square over the creature's mark.
+const SHAPE_HALF_M: f32 = 0.5;
+/// The heights (metres) of a cage's roof and of its floor plate. The roof
+/// is lower than the top of the column that a place's room is tested in.
+const CAGE_ROOF_M: f32 = 1.5;
+const CAGE_PLATE_M: f32 = 0.01;
+/// The height (metres) of the top of a low placeable, lower than a step.
+const LOW_TOP_M: f32 = 0.2;
+
+/// A creature that the GIT places on a walkable floor under the drawn
+/// shape of a placeable (`Contents::SHAPE`). Each square of `shapes` is
+/// drawn over the creature's mark at its height with its contents. The
+/// result says how far the creature stands from its mark and how high its
+/// soles stand over the floor. Both are in metres.
+fn placed_under_shapes(name: &str, shapes: &[(f32, Contents)]) -> Result<(f32, f32), String> {
+    use crate::combat::Sheet;
+    use crate::module::{ObjectData, ObjectKind, Placement};
+    use crate::world::{Id, Object};
+
+    let walkable = square(SHAPE_FLOOR_HALF_M, 0.0);
+    let mut builder = LevelBuilder::new();
+    for triangle in walkable {
+        builder.triangle(triangle, Tag::level(Contents::SOLID, 1));
+    }
+    for &(z, contents) in shapes {
+        let tag = Tag {
+            contents,
+            surface: collision::Surface::default(),
+            entity: None,
+            states: 1,
+        };
+        for triangle in square(SHAPE_HALF_M, z) {
+            builder.triangle(triangle, tag);
+        }
+    }
+    let nav = collision::nav::NavMesh::build(&walkable, crate::walk::CLEARANCE * UNIT);
+    let mut data = (**proving_ground()
+        .module()
+        .expect("the proving ground is a module"))
+    .clone();
+    data.name = format!("probe_{name}");
+    data.entry.position = ground_point(1.5, 0.0, 0.0);
+    let mark = ground_point(0.0, 0.0, 0.0);
+    let creature = ObjectData {
+        sheet: Some(Sheet::commoner()),
+        ..ObjectData::bare(ObjectKind::Creature, name, mark)
+    };
+    data.placements.push(Placement::Own(creature));
+    let level = Level::new(
+        name,
+        Arc::new(builder.build()),
+        Arc::new(AnimTable::stand_in()),
+    )
+    .with_nav(nav)
+    .with_module(data);
+
+    let mut world =
+        SimWorld::new(WorldConfig::one_seat(), level.clone()).map_err(|error| error.to_string())?;
+    let id = {
+        let mut objects = world.world.query::<(&Id, &Object)>();
+        objects
+            .iter(&world.world)
+            .find(|(_, object)| object.facts.as_ref().is_some_and(|f| f.tag == name))
+            .map(|(id, _)| id.0)
+            .ok_or_else(|| format!("no creature {name}"))?
+    };
+    let placed = world
+        .snapshot()
+        .entities
+        .iter()
+        .find(|e| e.id == id)
+        .and_then(|e| e.player)
+        .ok_or_else(|| format!("no body for {name}"))?
+        .origin;
+    let rise = (placed[2] + crate::motion::SOLE_Z) * UNIT - mark[2];
+    Ok((flat_m(placed, mark), rise))
+}
+
+/// A creature that the GIT places inside a cage stays at its mark. The
+/// cage's roof is a drawn shape over the creature's head, and the cage's
+/// floor plate is a drawn shape under its feet. The executables test the
+/// room over a place against the walkmesh alone, and a drawn shape is not
+/// part of the walkmesh. Brotherhood of Shadow places `bos_tran` in a cage
+/// in `bos_czerka`. A creature that the GIT places on a low placeable
+/// stands on the placeable's drawn top. It does not stand on the floor
+/// inside the placeable's shape, where its own moves would meet the shape
+/// on every side.
+fn arrival_under_drawn_shape() -> Result<String, String> {
+    let roof = Contents::SHAPE | Contents::NONWALK;
+    let cases = [
+        (
+            "caged",
+            vec![(CAGE_ROOF_M, roof), (CAGE_PLATE_M, Contents::SHAPE)],
+            CAGE_PLATE_M,
+        ),
+        ("on_a_low_top", vec![(LOW_TOP_M, roof)], LOW_TOP_M),
+    ];
+    let mut lines = Vec::new();
+    let mut ok = true;
+    for (name, shapes, stands_at) in cases {
+        let (off, rise) = placed_under_shapes(name, &shapes)?;
+        ok &= off <= 0.05 && (rise - stands_at).abs() <= 0.05;
+        lines.push(format!(
+            "{name} {off:.2} m from the mark, soles {rise:.2} m over the floor"
+        ));
+    }
+    told(ok, lines.join("; "))
+}
+
 /// `level` installed over `world`: the snapshot after and the line the
 /// install gave for its fallback.
 fn install(mut world: SimWorld, level: &Level) -> Result<(Snapshot, String), String> {
@@ -285,6 +397,10 @@ pub fn probes() -> Checks {
         (
             "an entry under a walkable pad stands on the pad",
             arrival_under_a_pad(),
+        ),
+        (
+            "a creature placed under a drawn shape stays at its mark",
+            arrival_under_drawn_shape(),
         ),
     ]
 }
