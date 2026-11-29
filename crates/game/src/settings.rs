@@ -1001,7 +1001,7 @@ pub struct Settings {
 /// KOTOR 2 has none, and it starts off. KOTOR 2's feedback options and
 /// their defaults are listed by the Feedback page (`ui::feedback::defaults`). A settings file that
 /// already holds a value for one keeps it.
-const DEFAULTS: [(&str, &str); 64] = [
+const DEFAULTS: [(&str, &str); 63] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     ("pad.invert", "false"),
@@ -1027,7 +1027,6 @@ const DEFAULTS: [(&str, &str); 64] = [
     ("display.tonemap", "agx"),
     ("display.bloom", "1.00"),
     ("display.exposure_bias", "0.0"),
-    ("display.dlss_exposure", "auto"),
     ("display.pbr", "true"),
     ("display.pbr_specular", "1.00"),
     (EFFECTS, "high"),
@@ -1302,7 +1301,6 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             "display.exposure_bias",
             "display.msaa",
             ui::screens::options::SHARPENING,
-            "display.dlss_exposure",
             "display.pbr",
             "display.pbr_specular",
             "display.shadows",
@@ -1388,7 +1386,8 @@ pub(crate) fn file() -> Option<PathBuf> {
 
 /// Graphics keys managed by `display.preset`; changing any of them manually
 /// flips `display.preset` to `"custom"`.
-const BUNDLED_GRAPHICS_KEYS: [&str; 17] = [
+const BUNDLED_GRAPHICS_KEYS: [&str; 18] = [
+    "display.msaa",
     "display.lighting",
     "display.tonemap",
     "display.bloom",
@@ -1522,7 +1521,20 @@ impl Settings {
 
     /// Applies a curated graphics preset (`classic`, `low`, `medium`, `high`,
     /// `ultra`); `"custom"` changes nothing else.
+    ///
+    /// Ultra traces rays only where the card can. On any other card it sets
+    /// Shadows to High and leaves the ray-traced effects off, as High does.
+    /// Medium, High and Ultra turn on ambient occlusion, which runs only under
+    /// a temporal anti-aliasing mode, so they set TAA unless the player has
+    /// already chosen a temporal mode. Classic and Low turn on nothing that
+    /// needs one, so they keep the player's anti-aliasing.
     fn apply_graphics_preset(&mut self, preset: &str) {
+        let rays = crate::ray_structures::available();
+        let (ultra_shadows, ultra_rt_direct, ultra_rt) = if rays {
+            ("ultra", "auto", "true")
+        } else {
+            ("high", "off", "false")
+        };
         let enhanced_lighting = if self.value("display.lighting")
             == Some(crate::lighting_bakes::SETTING_VALUE)
             || crate::lighting_bakes::chosen()
@@ -1613,12 +1625,12 @@ impl Settings {
                 ("display.tonemap", "agx"),
                 ("display.bloom", "1.00"),
                 ("display.pbr", "true"),
-                ("display.shadows", "ultra"),
+                ("display.shadows", ultra_shadows),
                 ("display.contact_shadows", "true"),
                 (AMBIENT_OCCLUSION, "high"),
-                ("display.rt_direct", "auto"),
-                ("display.rt_gi", "true"),
-                ("display.rt_reflections", "true"),
+                ("display.rt_direct", ultra_rt_direct),
+                ("display.rt_gi", ultra_rt),
+                ("display.rt_reflections", ultra_rt),
                 ("display.water", "enhanced"),
                 ("display.ssr", "full"),
                 ("display.volumetrics", "high"),
@@ -1631,6 +1643,11 @@ impl Settings {
         };
         for (name, val) in bundle {
             self.values.insert(name.into(), val.into());
+        }
+        let antialias = crate::temporal::Antialias::named(self.value("display.msaa").unwrap_or(""));
+        if !matches!(preset, "classic" | "low") && !antialias.temporal() {
+            let taa = crate::temporal::Antialias::Taa.name();
+            self.values.insert("display.msaa".into(), taa.into());
         }
     }
 
@@ -2020,8 +2037,7 @@ impl Settings {
     /// Live reactive visual settings built from the saved values without env overrides.
     pub(crate) fn visual_settings_without_env(&self) -> crate::visual_settings::VisualSettings {
         use crate::visual_settings::{
-            BLOOM_BASE, DlssExposureMode, OverlayKey, SsrQuality, TonemapMode, VisualSettings,
-            VolumetricsQuality,
+            BLOOM_BASE, OverlayKey, SsrQuality, TonemapMode, VisualSettings, VolumetricsQuality,
         };
         let get = |key: &str| self.values.get(key).map(String::as_str);
         let bool_or = |key: &str, default: bool| match get(key).map(str::trim) {
@@ -2040,8 +2056,6 @@ impl Settings {
             tonemap: get("display.tonemap").map_or(TonemapMode::AgX, TonemapMode::named),
             bloom_strength: (BLOOM_BASE * bloom_scale).clamp(0.0, 0.30),
             exposure_bias: f32_or("display.exposure_bias", 0.0, -1.0, 1.0),
-            dlss_exposure: get("display.dlss_exposure")
-                .map_or(DlssExposureMode::Auto, DlssExposureMode::named),
             pbr: bool_or("display.pbr", true),
             pbr_specular: f32_or("display.pbr_specular", 1.0, 0.25, 1.50),
             ao_quality: self.ambient_occlusion(),
@@ -2637,22 +2651,49 @@ pub fn file_probes() -> sim::probe::Checks {
 fn graphics_preset_probe() -> Result<String, String> {
     let mut s = Settings::defaults();
     s.apply("display.preset", "low");
+    // A preset keeps Enhanced Lightmaps on a machine whose saved settings
+    // chose them, so the lighting Low sets depends on the machine.
+    let low_lighting = if crate::lighting_bakes::chosen() {
+        crate::lighting_bakes::SETTING_VALUE
+    } else {
+        "enhanced"
+    };
     let low_ok = s.value("display.preset") == Some("low")
-        && s.value("display.lighting") == Some("enhanced")
+        && s.value("display.lighting") == Some(low_lighting)
         && s.value("display.pbr") == Some("false")
         && s.value("display.ssr") == Some("off")
         && s.value("display.volumetrics") == Some("off")
         && s.value(AMBIENT_OCCLUSION) == Some("off")
         && s.value("display.contact_shadows") == Some("false")
         && s.value("display.soft_particles") == Some("false")
-        && s.value("display.shadows") == Some("low");
+        && s.value("display.shadows") == Some("low")
+        && s.value("display.msaa") == Some("4");
 
+    // Ultra traces rays only where the card can, and turns on TAA in place
+    // of 4x anti-aliasing.
     s.apply("display.preset", "ultra");
+    let (shadows, rt_direct, rt) = if crate::ray_structures::available() {
+        ("ultra", "auto", "true")
+    } else {
+        ("high", "off", "false")
+    };
     let ultra_ok = s.value("display.preset") == Some("ultra")
-        && s.value("display.shadows") == Some("ultra")
-        && s.value("display.rt_direct") == Some("auto")
-        && s.value("display.rt_gi") == Some("true")
-        && s.value("display.rt_reflections") == Some("true");
+        && s.value("display.shadows") == Some(shadows)
+        && s.value("display.rt_direct") == Some(rt_direct)
+        && s.value("display.rt_gi") == Some(rt)
+        && s.value("display.rt_reflections") == Some(rt)
+        && s.value("display.msaa") == Some("taa");
+
+    // Anti-aliasing chosen by hand names Custom. A temporal mode is kept by
+    // High, and any choice is kept by Classic.
+    s.apply("display.msaa", "dlaa");
+    let antialias_flip = s.value("display.preset") == Some("custom");
+    s.apply("display.preset", "high");
+    let temporal_kept = s.value("display.msaa") == Some("dlaa");
+    s.apply("display.msaa", "2");
+    s.apply("display.preset", "classic");
+    let classic_kept = s.value("display.msaa") == Some("2");
+    let antialias_ok = antialias_flip && temporal_kept && classic_kept;
 
     // Respects baked lighting when active.
     s.apply("display.lighting", crate::lighting_bakes::SETTING_VALUE);
@@ -2678,9 +2719,15 @@ fn graphics_preset_probe() -> Result<String, String> {
         && s.value("display.size") == Some("1920x1080");
 
     sim::probe::check(
-        low_ok && ultra_ok && custom_flip_ok && baked_kept && custom_noop && reset_ok,
+        low_ok
+            && ultra_ok
+            && antialias_ok
+            && custom_flip_ok
+            && baked_kept
+            && custom_noop
+            && reset_ok,
         format!(
-            "low={low_ok} ultra={ultra_ok} custom_flip={custom_flip_ok} baked={baked_kept} custom_noop={custom_noop} reset={reset_ok}"
+            "low={low_ok} ultra={ultra_ok} antialias={antialias_ok} custom_flip={custom_flip_ok} baked={baked_kept} custom_noop={custom_noop} reset={reset_ok}"
         ),
     )
 }

@@ -264,7 +264,9 @@ fn probe_slot_of_cell(cell: vec3<i32>) -> u32 {
 fn sample_prev_ddgi(pos: vec3<f32>, surf_n: vec3<f32>, use_dyn: bool) -> vec3<f32> {
     let origin = gi_params.header.origin_flags.xyz;
     let spacing = max(gi_params.header.spacing_frame.xyz, vec3<f32>(0.1));
-    let grid_f = pos / spacing;
+    // Probes sit at cell centres, (cell + 0.5) * spacing, so the half cell is taken off
+    // before the trilinear lookup.
+    let grid_f = pos / spacing - vec3<f32>(0.5);
     let base_cell = vec3<i32>(floor(grid_f));
     let frac = grid_f - vec3<f32>(base_cell);
     let n = select(vec3<f32>(0.0, 1.0, 0.0), normalize(surf_n), dot(surf_n, surf_n) > 1e-8);

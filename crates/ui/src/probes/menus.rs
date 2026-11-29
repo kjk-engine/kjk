@@ -2183,19 +2183,19 @@ pub(super) fn display_options() -> Vec<Check> {
     };
     let past_dlss = on_row(&smallest, 13, Key::Activate);
 
-    // Ambient Occlusion (row 21) under Enhanced + TAA: Off -> Low -> Medium -> High.
-    let occlusion_shown = row_text(&graphics, &temporal, 21);
-    let occlusion_low = on_row(&temporal, 21, Key::Activate);
+    // Ambient Occlusion (row 20) under Enhanced + TAA: Off -> Low -> Medium -> High.
+    let occlusion_shown = row_text(&graphics, &temporal, 20);
+    let occlusion_low = on_row(&temporal, 20, Key::Activate);
 
-    // Anisotropic Filtering (row 36): 16x -> 8x.
+    // Anisotropic Filtering (row 35): 16x -> 8x.
     let sharpest = ViewModel {
         settings: [setting("display.anisotropy", "16")].into_iter().collect(),
         ..vm.clone()
     };
-    let anisotropy_shown = row_text(&graphics, &sharpest, 36);
-    let anisotropy_down = on_row(&sharpest, 36, Key::Left);
+    let anisotropy_shown = row_text(&graphics, &sharpest, 35);
+    let anisotropy_down = on_row(&sharpest, 35, Key::Left);
 
-    // Shadows (row 19): High steps to Ultra only when ultra_shadows is true.
+    // Shadows (row 18): High steps to Ultra only when ultra_shadows is true.
     let high = ViewModel {
         settings: [setting("display.shadows", "high")].into_iter().collect(),
         ..vm.clone()
@@ -2204,8 +2204,8 @@ pub(super) fn display_options() -> Vec<Check> {
         ultra_shadows: true,
         ..high.clone()
     };
-    let no_ultra = on_row(&high, 19, Key::Activate);
-    let to_ultra = on_row(&traces, 19, Key::Activate);
+    let no_ultra = on_row(&high, 18, Key::Activate);
+    let to_ultra = on_row(&traces, 18, Key::Activate);
 
     // Gamma (row 5): 0.50 -> 100%, steps in 5% (0.05).
     let gamma_shown = row_text(&graphics, &vm, 5);
@@ -2287,7 +2287,7 @@ pub(super) fn display_options() -> Vec<Check> {
         .intents;
     let stayed_on_graphics = sec_click.top().map(|s| s.0) == Some("options_graphics");
 
-    // Contextual greying: Classic lighting greys Tonemapper (row 9), PBR (17), Water (28), etc.
+    // Contextual greying: Classic lighting greys Tonemapper (row 9), PBR (16), Water (27), etc.
     let classic = ViewModel {
         settings: [
             setting("display.lighting", "classic"),
@@ -2300,19 +2300,38 @@ pub(super) fn display_options() -> Vec<Check> {
     };
     let classic_rows = option_rows(&graphics, &classic);
     let classic_greyed = [
-        9, 17, 18, 20, 21, 22, 23, 24, 25, 26, 28, 29, 30, 31, 32, 33,
+        9, 16, 17, 19, 20, 21, 22, 23, 24, 25, 27, 28, 29, 30, 31, 32,
     ]
     .into_iter()
     .all(|idx| classic_rows[idx].greyed)
         && on_row(&classic, 9, Key::Activate).is_empty()
-        && on_row(&classic, 17, Key::Activate).is_empty();
-    // DLSS Exposure (row 15) active when DLSS is offered, greyed otherwise.
-    let with_dlss = ViewModel {
-        antialias: ["1", "taa", "dlss_quality"].map(String::from).to_vec(),
-        ..temporal.clone()
+        && on_row(&classic, 16, Key::Activate).is_empty();
+    // Under Enhanced lighting with Shadows at Ultra on a card that traces
+    // rays, each anti-aliasing choice greys the rows whose passes it stops:
+    // Ambient Occlusion (20), RT Direct Lighting (22), RT Global
+    // Illumination (23), Screen-Space Reflections (28) and Volumetrics (30).
+    let requirement_rows = [20, 22, 23, 28, 30];
+    let greyed_under = |antialias: &str| {
+        let view = ViewModel {
+            settings: [
+                setting("display.lighting", "enhanced"),
+                setting("display.shadows", "ultra"),
+                setting("display.msaa", antialias),
+            ]
+            .into_iter()
+            .collect(),
+            ultra_shadows: true,
+            ..vm.clone()
+        };
+        let rows = option_rows(&graphics, &view);
+        requirement_rows.map(|idx| rows[idx].greyed)
     };
-    let dlss_greyed = option_rows(&graphics, &temporal)[15].greyed
-        && !option_rows(&graphics, &with_dlss)[15].greyed;
+    let requirements_greyed = [
+        ("4", [true; 5]),
+        ("1", [true, true, true, false, false]),
+        ("taa", [false; 5]),
+    ]
+    .map(|(antialias, wanted)| greyed_under(antialias) == wanted);
 
     // Default reset on unified graphics page.
     let mut reset_page = opened("options_graphics", &mut assets, &vm);
@@ -2508,8 +2527,10 @@ pub(super) fn display_options() -> Vec<Check> {
             })
             .and_then(|()| {
                 expect(
-                    &format!("Classic greys Enhanced rows, DLSS greyed without DLSS: {classic_greyed} {dlss_greyed}"),
-                    classic_greyed && dlss_greyed,
+                    &format!(
+                        "Classic greys Enhanced rows, and each anti-aliasing greys the passes it stops: {classic_greyed} {requirements_greyed:?}"
+                    ),
+                    classic_greyed && requirements_greyed.iter().all(|ok| *ok),
                 )
             })
             .and_then(|()| {

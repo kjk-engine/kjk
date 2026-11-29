@@ -2,10 +2,11 @@
 //! neural reactive mask (`exposure.wgsl`).
 //!
 //! Executes after all scene/post-opaque passes (`VolumetricsPass`) and strictly
-//! before temporal resolve / upscaling (`Core3dSystems::EarlyPostProcess`),
-//! preparing DLSS / DLSS 5 Neural Rendering inputs with zero runtime cost when
-//! `display.dlss_exposure == auto` (default) and `KJK_DLSS_REACTIVE_MASK` is
-//! unset.
+//! before temporal resolve / upscaling (`Core3dSystems::EarlyPostProcess`).
+//! This is an experimental hook. The metered exposure texture and the reactive
+//! mask are computed, but nothing hands them to DLSS or OptiScaler yet. The
+//! passes run only when `KJK_DLSS_EXPOSURE=metered` or
+//! `KJK_DLSS_REACTIVE_MASK=1` is set, and cost nothing otherwise.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -37,7 +38,6 @@ use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use crate::lifecycle_view::SceneCamera;
 use crate::rolloff::LightingMode;
 use crate::temporal::{Antialias, Temporal, TemporalCut, Upscaler};
-use crate::visual_settings::DlssExposureMode;
 
 const SHADER: Handle<Shader> = uuid_handle!("e4f28c71-3b94-4d62-a81e-5c09b32d714a");
 const PARAMS_BYTES: usize = 32;
@@ -70,6 +70,19 @@ struct ExposureFrame {
     dt: f32,
     reset: bool,
     reactive_mask: bool,
+}
+
+/// Whether `KJK_DLSS_EXPOSURE` asks for the metered exposure texture.
+fn metered_exposure_requested() -> bool {
+    static METERED: OnceLock<bool> = OnceLock::new();
+    *METERED.get_or_init(|| {
+        std::env::var("KJK_DLSS_EXPOSURE").is_ok_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "metered" | "engine" | "1"
+            )
+        })
+    })
 }
 
 fn reactive_mask_requested() -> bool {
@@ -125,16 +138,14 @@ fn mark(
     time: Res<Time>,
     lighting: Option<Res<LightingMode>>,
     temporal: Option<Res<Temporal>>,
-    visual: Option<Res<crate::visual_settings::VisualSettings>>,
     cut: Option<Res<TemporalCut>>,
     cameras: Query<(Entity, Has<Hdr>, &Msaa, Has<MeteredExposureEnabled>), SceneCamera>,
     mut frame: ResMut<ExposureFrame>,
     mut commands: Commands,
 ) {
-    let visual = crate::visual_settings::active(visual.as_deref());
     let enhanced = lighting.is_some_and(|l| l.enhanced());
     let dlss = temporal.is_some_and(|t| matches!(t.used, Antialias::Upscale(Upscaler::Dlss, _)));
-    let metered = visual.dlss_exposure == DlssExposureMode::Metered;
+    let metered = metered_exposure_requested();
     let reactive = reactive_mask_requested();
     let want_any = metered || reactive;
 

@@ -507,10 +507,14 @@ fn ddgi_sample(world_pos: vec3<f32>, surf_n: vec3<f32>, view_dir: vec3<f32>, dyn
                 if p.cell_state.w <= 0 || any(p.cell_state.xyz != cell) {
                     continue;
                 }
-                cov_w = cov_w + tri;
+                // A probe that mostly sees back faces is skipped, and it does
+                // not count towards the coverage either. When every probe
+                // around the point is skipped, the coverage stays 0 and the
+                // caller falls back to the distant fill instead of black.
                 if p.vis[0].w > 0.35 {
                     continue;
                 }
+                cov_w = cov_w + tri;
                 let probe_pos = (vec3<f32>(cell) + vec3<f32>(0.5)) * spacing + p.reloc.xyz;
                 let to_p = probe_pos - p_bias;
                 let dist = length(to_p);
@@ -4314,6 +4318,10 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         && (params.flags & (OPAQUE_SURFACE | DISCARD_ZERO_ALPHA | PUNCH_THROUGH | OPAQUE_ALPHA)) == 0u
         && (params.flags & ON_TOP) == 0u
     {
+        // Only an emitter's particles fade where they meet the scene behind
+        // them. A decal or a pane of glass is also blended and sits a few
+        // centimetres in front of a wall, so the same fade would hide it.
+#ifdef PARTICLE_SURFACE
 #ifdef DEPTH_PREPASS
 #ifndef MULTISAMPLED
         let sp_max = vec2<i32>(textureDimensions(depth_prepass_texture)) - vec2<i32>(1);
@@ -4324,6 +4332,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             let soft = smoothstep(0.0, 0.42, max(depth_diff, 0.0));
             alpha = alpha * soft;
         }
+#endif
 #endif
 #endif
         if (params.flags & VERTEX_ALPHA) != 0u && (params.flags & UNLIT) != 0u && params.glow.x <= 1.0 {

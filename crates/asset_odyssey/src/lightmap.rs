@@ -92,7 +92,7 @@ pub fn f16_to_f32(half: u16) -> f32 {
 
 /// Clamps an HDR lightmap texel into finite non-negative `binary16` range
 /// (and sunlit visibility alpha into `[0.0, 1.0]`) and packs 8 LE bytes.
-fn pack_texel(rgba: [f32; 4]) -> [u8; 8] {
+pub fn pack_texel(rgba: [f32; 4]) -> [u8; 8] {
     let r = if rgba[0].is_finite() {
         rgba[0].clamp(0.0, F16_MAX)
     } else {
@@ -372,29 +372,58 @@ pub fn halve_rgba16f(data: &[u8], width: usize, height: usize) -> Vec<u8> {
     out
 }
 
+/// The largest width or height a `.klm` file may declare. A full 8192 x 8192
+/// level decodes to 512 MiB, which is already far beyond any baked lightmap.
+const KLM_MAX_SIDE: u32 = 8192;
+
+/// One byte of an LZ4 block decodes to at most about 255 bytes of output.
+/// If a block's length times this ratio, plus this ratio again as a margin,
+/// is still smaller than the size the block must decode to, the block cannot
+/// be valid. The decoder rejects it before it allocates the output.
+const LZ4_MAX_RATIO: usize = 255;
+
 /// Decodes a `.klm` file buffer into a `TextureIr` (`Encoding::Rgba16Float`).
+/// The buffer is untrusted, so every size is checked before anything is
+/// allocated, and a malformed file returns `None` instead of panicking.
 pub fn decode_klm(bytes: &[u8]) -> Option<TextureIr> {
-    if bytes.len() < 16 || bytes[..4] != KLM_MAGIC {
+    if bytes.get(..4)? != KLM_MAGIC {
         return None;
     }
-    let width = u32::from_le_bytes(bytes[4..8].try_into().ok()?);
-    let height = u32::from_le_bytes(bytes[8..12].try_into().ok()?);
-    let mip_count = u32::from_le_bytes(bytes[12..16].try_into().ok()?) as usize;
-    if width == 0 || height == 0 || mip_count == 0 || mip_count > 16 {
+    let read_u32 = |at: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(
+            bytes.get(at..at.checked_add(4)?)?.try_into().ok()?,
+        ))
+    };
+    let width = read_u32(4)?;
+    let height = read_u32(8)?;
+    let mip_count = read_u32(12)? as usize;
+    if width == 0 || height == 0 || width > KLM_MAX_SIDE || height > KLM_MAX_SIDE {
+        return None;
+    }
+    // A full mip chain halves the larger side down to one texel, so it has
+    // ilog2(max side) + 1 levels. More levels than that would make wgpu reject
+    // the texture.
+    let max_mips = (width.max(height).ilog2() + 1) as usize;
+    if mip_count == 0 || mip_count > max_mips {
         return None;
     }
     let mut cursor = 16usize;
     let mut mips = Vec::with_capacity(mip_count);
     for level in 0..mip_count {
-        let len_end = cursor.checked_add(4)?;
-        let comp_len = u32::from_le_bytes(bytes.get(cursor..len_end)?.try_into().ok()?) as usize;
-        cursor = len_end;
+        let comp_len = read_u32(cursor)? as usize;
+        cursor = cursor.checked_add(4)?;
         let data_end = cursor.checked_add(comp_len)?;
         let compressed = bytes.get(cursor..data_end)?;
         cursor = data_end;
         let mw = ((width as usize) >> level).max(1);
         let mh = ((height as usize) >> level).max(1);
         let expected_raw = mw.checked_mul(mh)?.checked_mul(8)?;
+        let max_raw = comp_len
+            .checked_mul(LZ4_MAX_RATIO)?
+            .checked_add(LZ4_MAX_RATIO)?;
+        if expected_raw > max_raw {
+            return None;
+        }
         let raw = lz4_flex::decompress(compressed, expected_raw).ok()?;
         if raw.len() != expected_raw {
             return None;
@@ -478,38 +507,89 @@ pub fn probes() -> Vec<(&'static str, bool)> {
             valid[y * 4 + x] = true;
         }
     }
-    let encoded = encode_klm(4, 4, &pixels, Some(&valid));
-    let klm_ok = encoded
-        .ok()
-        .and_then(|bytes| decode_klm(&bytes))
-        .is_some_and(|ir| {
-            if ir.width != 4
-                || ir.height != 4
-                || ir.encoding != Encoding::Rgba16Float
-                || ir.mips.len() != 3
-            {
-                return false;
-            }
-            let (Some(m0), Some(m1), Some(m2)) = (
-                decode_rgba16f_f32(&ir.mips[0], 4, 4),
-                decode_rgba16f_f32(&ir.mips[1], 2, 2),
-                decode_rgba16f_f32(&ir.mips[2], 1, 1),
-            ) else {
-                return false;
-            };
-            // Valid texels and padded neighbors preserve HDR [6.5, 2.25, 0.5, 0.75] without black bleed.
-            m0.len() == 16
-                && m1.len() == 4
-                && m2.len() == 1
-                && (m0[0][0] - 6.5).abs() < 0.02
-                && (m0[3][0] - 6.5).abs() < 0.02
-                && (m1[3][0] - 6.5).abs() < 0.02
-                && (m2[0][0] - 6.5).abs() < 0.02
-                && (m2[0][3] - 0.75).abs() < 0.01
-        });
+    let encoded = encode_klm(4, 4, &pixels, Some(&valid)).unwrap_or(Vec::new());
+    let klm_ok = decode_klm(&encoded).is_some_and(|ir| {
+        if ir.width != 4
+            || ir.height != 4
+            || ir.encoding != Encoding::Rgba16Float
+            || ir.mips.len() != 3
+        {
+            return false;
+        }
+        let (Some(m0), Some(m1), Some(m2)) = (
+            decode_rgba16f_f32(&ir.mips[0], 4, 4),
+            decode_rgba16f_f32(&ir.mips[1], 2, 2),
+            decode_rgba16f_f32(&ir.mips[2], 1, 1),
+        ) else {
+            return false;
+        };
+        // Valid texels and padded neighbors preserve HDR [6.5, 2.25, 0.5, 0.75] without black bleed.
+        m0.len() == 16
+            && m1.len() == 4
+            && m2.len() == 1
+            && (m0[0][0] - 6.5).abs() < 0.02
+            && (m0[3][0] - 6.5).abs() < 0.02
+            && (m1[3][0] - 6.5).abs() < 0.02
+            && (m2[0][0] - 6.5).abs() < 0.02
+            && (m2[0][3] - 0.75).abs() < 0.01
+    });
     results.push((
         "klm encode/decode preserves HDR > 1.0 and island seam dilation",
         klm_ok,
+    ));
+
+    // Malformed `.klm` files must all be rejected without panicking or
+    // allocating the size their header claims.
+    let header = |w: u32, h: u32, mips: u32| -> Vec<u8> {
+        let mut out = KLM_MAGIC.to_vec();
+        for v in [w, h, mips] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out
+    };
+    let with_mip = |mut head: Vec<u8>, comp_len: u32, data: &[u8]| -> Vec<u8> {
+        head.extend_from_slice(&comp_len.to_le_bytes());
+        head.extend_from_slice(data);
+        head
+    };
+    let mut too_many_mips = encoded.clone();
+    if too_many_mips.len() >= 16 {
+        too_many_mips[12..16].copy_from_slice(&16u32.to_le_bytes());
+    }
+    let short_mip = lz4_flex::compress(&[0u8; 64]);
+    let malformed: [(&str, Vec<u8>); 7] = [
+        (
+            "oversized dimensions",
+            with_mip(header(1 << 20, 1 << 20, 1), 4, &[0; 4]),
+        ),
+        ("too many mips for the size", too_many_mips),
+        (
+            "truncated header",
+            encoded[..encoded.len().min(10)].to_vec(),
+        ),
+        (
+            "truncated mip",
+            encoded[..encoded.len().saturating_sub(3)].to_vec(),
+        ),
+        (
+            "compressed length beyond the file",
+            with_mip(header(4, 4, 1), u32::MAX, &[0; 8]),
+        ),
+        (
+            "compressed block too short for its size",
+            with_mip(header(KLM_MAX_SIDE, KLM_MAX_SIDE, 1), 1, &[0]),
+        ),
+        (
+            "mip decodes to the wrong size",
+            with_mip(header(4, 4, 1), short_mip.len() as u32, &short_mip),
+        ),
+    ];
+    let all_rejected = malformed
+        .iter()
+        .all(|(_case, bytes)| decode_klm(bytes).is_none());
+    results.push((
+        "klm decoder rejects malformed files without panicking",
+        !encoded.is_empty() && all_rejected,
     ));
 
     results

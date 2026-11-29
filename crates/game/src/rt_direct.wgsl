@@ -5,7 +5,7 @@
 // Entry points:
 // - `initial_temporal`: RIS streaming candidate selection (up to 24 per-cell lights) +
 //   1 visibility ray + motion-vector temporal neighbor validation & combine.
-// - `spatial_resolve`: 3-neighbor spatial reuse + final jittered shadow ray for winning
+// - `spatial_resolve`: 4-neighbor spatial reuse + final jittered shadow ray for winning
 //   light + twin sun visibility rays, writing bilateral-ready `RtDirectGrid`.
 
 #import bevy_render::view::View
@@ -21,6 +21,12 @@ const RAY_WALLS: u32 = 3u;
 const NONE_LIGHT: u32 = 0xffffffffu;
 const SUN_RADIUS: f32 = 100.0;
 const SUN_REACH: f32 = 42.0;
+// Upper bound for a reservoir's unbiased contribution weight. The weight is the sum of the
+// candidates' target values divided by M times the chosen target value. With N equally bright
+// lights it equals N, and a cell lists at most 4,095 lights, so this bound only catches
+// numerical blow-ups. The final radiance is clamped separately. Reservoirs store the weight
+// as a plain f32, so the bound fits the storage.
+const BIG_W_MOST: f32 = 4096.0;
 
 struct RtDirectHeader {
     dims_flags: vec4<u32>,
@@ -308,11 +314,15 @@ fn initial_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
                 if count > 0u {
                     let first = head.z + 2u * (listed >> 12u);
                     let eval_n = min(count, 24u);
-                    let stride = max(count / eval_n, 1u);
-                    let offset = u32(pcg_next(&rng) * f32(stride));
-                    let source_pdf = f32(count) / f32(eval_n);
+                    // Stratified sampling: the cell's lights are split into eval_n equal strata,
+                    // and one jitter per pixel and frame picks a light in each. Every light is
+                    // then picked with the same chance, eval_n / count, so each candidate's
+                    // weight is its target value times count / eval_n.
+                    let stride = f32(count) / f32(eval_n);
+                    let offset = pcg_next(&rng);
+                    let source_pdf = stride;
                     for (var i = 0u; i < eval_n; i++) {
-                        let e_idx = (i * stride + offset) % count;
+                        let e_idx = min(u32((f32(i) + offset) * stride), count - 1u);
                         let bw = first + 2u * e_idx;
                         let ev = eval_fitted_entry(bw, world_pos, surf_n, len_words);
                         let phat = luma3(ev.irrad);
@@ -341,7 +351,7 @@ fn initial_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     var big_w = select(0.0, w_sum / max(chosen_phat * f32(max(m_count, 1u)), 1e-6), chosen != NONE_LIGHT && chosen_phat > 1e-5);
-    big_w = min(big_w, 4.0);
+    big_w = min(big_w, BIG_W_MOST);
     var m_total = m_count;
     var comb_wsum = chosen_phat * big_w * f32(m_total);
 
@@ -363,14 +373,14 @@ fn initial_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let prev_m = min(prev.light_data.y, 16u);
                     let prev_ev = eval_fitted_entry(prev.light_data.x, world_pos, surf_n, len_words);
                     let prev_phat = luma3(prev_ev.irrad) * prev.weights.w;
-                    let w_prev = prev_phat * min(prev.weights.y, 4.0) * f32(prev_m);
+                    let w_prev = prev_phat * min(prev.weights.y, BIG_W_MOST) * f32(prev_m);
                     update_reservoir(&comb_wsum, &chosen, &chosen_phat, prev.light_data.x, prev_phat, w_prev, pcg_next(&rng));
                     m_total = m_total + prev_m;
                     if chosen == prev.light_data.x {
                         vis = prev.weights.w;
                     }
                     big_w = select(0.0, comb_wsum / max(chosen_phat * f32(max(m_total, 1u)), 1e-6), chosen != NONE_LIGHT && chosen_phat > 1e-5);
-                    big_w = min(big_w, 4.0);
+                    big_w = min(big_w, BIG_W_MOST);
                 }
             }
         }
@@ -380,7 +390,7 @@ fn initial_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
         vec4<u32>(chosen, min(m_total, 16u), oct_encode(surf_n), bitcast<u32>(lin_depth)),
         vec4<f32>(
             sanitize_scalar(comb_wsum, 60000.0),
-            sanitize_scalar(big_w, 4.0),
+            sanitize_scalar(big_w, BIG_W_MOST),
             sanitize_scalar(chosen_phat, 60000.0),
             sanitize_scalar(vis, 1.0),
         ),
@@ -418,7 +428,7 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     var chosen = center.light_data.x;
     var chosen_phat = center.weights.z;
     var m_total = center.light_data.y;
-    var w_sum = chosen_phat * min(center.weights.y, 4.0) * f32(m_total);
+    var w_sum = chosen_phat * min(center.weights.y, BIG_W_MOST) * f32(m_total);
     var vis = center.weights.w;
 
     for (var s = 0u; s < 4u; s++) {
@@ -439,7 +449,7 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
         let nb_m = min(nb.light_data.y, 12u);
         let nb_ev = eval_fitted_entry(nb.light_data.x, world_pos, surf_n, len_words);
         let nb_phat = luma3(nb_ev.irrad) * nb.weights.w;
-        let nb_w = nb_phat * min(nb.weights.y, 4.0) * f32(nb_m);
+        let nb_w = nb_phat * min(nb.weights.y, BIG_W_MOST) * f32(nb_m);
         update_reservoir(&w_sum, &chosen, &chosen_phat, nb.light_data.x, nb_phat, nb_w, pcg_next(&rng));
         m_total = m_total + nb_m;
         if chosen == nb.light_data.x {
@@ -448,7 +458,7 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     var big_w = select(0.0, w_sum / max(chosen_phat * f32(max(m_total, 1u)), 1e-6), chosen != NONE_LIGHT && chosen_phat > 1e-5);
-    big_w = min(big_w, 4.0);
+    big_w = min(big_w, BIG_W_MOST);
 
     var direct_rad = vec3<f32>(0.0);
     var dom_vec = vec3<f32>(0.0);
@@ -476,7 +486,7 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
         vec4<u32>(chosen, min(m_total, 16u), oct_encode(surf_n), bitcast<u32>(lin_depth)),
         vec4<f32>(
             sanitize_scalar(w_sum, 60000.0),
-            sanitize_scalar(big_w, 4.0),
+            sanitize_scalar(big_w, BIG_W_MOST),
             sanitize_scalar(chosen_phat, 60000.0),
             sanitize_scalar(vis, 1.0),
         ),

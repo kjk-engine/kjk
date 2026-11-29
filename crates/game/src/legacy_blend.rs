@@ -17,10 +17,14 @@
 //! Then one fullscreen pass composites them onto the linear HDR `ViewTarget`
 //! while preserving linear background radiance above `1.0`:
 //! `decode_22(trans * encode_22(clamp(bg, 0, 1)) + accum) + max(bg - 1, 0) * trans`.
-//! Physical HDR glow draws (`HDR_GLOW`) and post-`first_legacy` items are drawn
-//! back into the linear `ViewTarget` right after the composite.
+//! From the first legacy item on, the sorted phase is split into consecutive
+//! runs of legacy and other items (physical HDR glows and modern water). Each
+//! legacy run clears the two targets, draws and composites on its own, and each
+//! other run draws straight into the linear `ViewTarget`, so back-to-front order
+//! holds between the two kinds.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use bevy::asset::{load_internal_asset, uuid_handle};
 use bevy::camera::{MainPassResolutionOverride, Viewport};
@@ -38,10 +42,10 @@ use bevy::render::render_resource::binding_types::{texture_2d, uniform_buffer};
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent,
     BlendFactor, BlendOperation, BlendState, Buffer, BufferDescriptor, BufferUsages,
-    CachedRenderPipelineId, ColorTargetState, ColorWrites, Extent3d, FragmentState, LoadOp,
-    MultisampleState, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
-    RenderPipelineDescriptor, ShaderStages, StoreOp, TextureDescriptor, TextureDimension,
-    TextureFormat, TextureSampleType, TextureUsages, TextureViewId,
+    CachedPipelineState, CachedRenderPipelineId, ColorTargetState, ColorWrites, Extent3d,
+    FragmentState, LoadOp, MultisampleState, Operations, PipelineCache, RenderPassColorAttachment,
+    RenderPassDescriptor, RenderPipelineDescriptor, ShaderStages, StoreOp, TextureDescriptor,
+    TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureViewId,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::sync_world::MainEntity;
@@ -226,7 +230,15 @@ impl Variants {
         cache: &PipelineCache,
         id: CachedRenderPipelineId,
     ) -> Option<CachedRenderPipelineId> {
-        if let Some(cached) = self.mrt.get(&id) {
+        if let Some(cached) = self.mrt.get_mut(&id) {
+            // A two-target copy that failed to compile is forgotten here, so its
+            // items fall back to their original pipeline instead of staying hidden.
+            if let Some(mrt_id) = *cached
+                && let CachedPipelineState::Err(err) = cache.get_render_pipeline_state(mrt_id)
+            {
+                error!("legacy blend pipeline failed, drawing its items unblended: {err}");
+                *cached = None;
+            }
             return *cached;
         }
         let desc = cache.get_render_pipeline_descriptor(id);
@@ -295,8 +307,12 @@ struct LegacyFrame {
 
 #[derive(Resource, Default)]
 struct Held {
-    legacy: SortedRenderPhase<Transparent3d>,
-    after: SortedRenderPhase<Transparent3d>,
+    /// Every item from the first legacy item on, in sorted order. Legacy items
+    /// carry their two-target pipeline.
+    items: SortedRenderPhase<Transparent3d>,
+    /// Consecutive index ranges of `items`, each marked `true` when it is a run
+    /// of legacy items.
+    runs: Vec<(bool, Range<usize>)>,
     order: Vec<(Entity, MainEntity)>,
     is_legacy: Vec<bool>,
     frame: Option<LegacyFrame>,
@@ -350,17 +366,16 @@ fn hold_back(
     let held = &mut *held;
     held.is_legacy.clear();
     let mut first = None;
-    let mut ready = true;
     let mut last = false;
 
+    // An item whose two-target pipeline is still compiling stays legacy. Its
+    // draw is skipped by `SetItemPipeline` until the pipeline is ready, which
+    // looks better than drawing it unblended into the linear target.
     for item in phase.items.values() {
         let is_legacy = if item.batch_range.is_empty() {
             last
         } else {
-            let mapped = variants.mrt(&cache, item.pipeline).is_some_and(|mrt| {
-                ready &= cache.get_render_pipeline(mrt).is_some();
-                true
-            });
+            let mapped = variants.mrt(&cache, item.pipeline).is_some();
             last = mapped;
             mapped
         };
@@ -374,7 +389,7 @@ fn hold_back(
         return;
     };
     let composite = variants.composite(&cache, &fullscreen, target.main_texture_format());
-    if !ready || cache.get_render_pipeline(composite.pipeline).is_none() {
+    if cache.get_render_pipeline(composite.pipeline).is_none() {
         return;
     }
 
@@ -397,8 +412,8 @@ fn hold_back(
     let trans = textures.get(&device, make_tex("legacy_blend_transmittance"));
 
     held.order.clear();
-    held.legacy.items.clear();
-    held.after.items.clear();
+    held.items.items.clear();
+    held.runs.clear();
 
     for (at, (key, mut item)) in std::mem::take(&mut phase.items).into_iter().enumerate() {
         held.order.push(key);
@@ -406,13 +421,16 @@ fn hold_back(
             phase.items.insert(key, item);
             continue;
         }
-        if held.is_legacy[at] {
-            if let Some(Some(mrt_id)) = variants.mrt.get(&item.pipeline) {
-                item.pipeline = *mrt_id;
-            }
-            held.legacy.items.insert(key, item);
-        } else {
-            held.after.items.insert(key, item);
+        let is_legacy = held.is_legacy[at];
+        if is_legacy && let Some(Some(mrt_id)) = variants.mrt.get(&item.pipeline) {
+            item.pipeline = *mrt_id;
+        }
+        let index = held.items.items.len();
+        held.items.items.insert(key, item);
+        // Batch followers share their leader's kind, so a run never splits a batch.
+        match held.runs.last_mut() {
+            Some((kind, run)) if *kind == is_legacy => run.end = index + 1,
+            _ => held.runs.push((is_legacy, index..index + 1)),
         }
     }
 
@@ -461,43 +479,6 @@ fn draw_legacy_blend(
     let diagnostics = diagnostics.as_deref();
     let time_span = diagnostics.time_span(ctx.command_encoder(), "legacy_blend");
 
-    {
-        let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
-            label: Some("legacy_blend_mrt"),
-            color_attachments: &[
-                Some(RenderPassColorAttachment {
-                    view: &frame.accum.default_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: Operations {
-                        load: LoadOp::Clear(LinearRgba::BLACK.into()),
-                        store: StoreOp::Store,
-                    },
-                }),
-                Some(RenderPassColorAttachment {
-                    view: &frame.trans.default_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: Operations {
-                        load: LoadOp::Clear(LinearRgba::WHITE.into()),
-                        store: StoreOp::Store,
-                    },
-                }),
-            ],
-            depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)),
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        if let Some(viewport) = &viewport {
-            pass.set_camera_viewport(viewport);
-        }
-        if let Err(err) = held.legacy.render(&mut pass, world, view_entity) {
-            error!("drawing legacy transparents: {err:?}");
-        }
-    }
-
-    let post = target.post_process_write();
     let mut bound_bytes = [0u8; 16];
     for (idx, word) in frame.bounds.into_iter().enumerate() {
         bound_bytes[idx * 4..(idx + 1) * 4].copy_from_slice(&word.to_le_bytes());
@@ -514,37 +495,102 @@ fn draw_legacy_blend(
             bind_groups: Vec::with_capacity(4),
         });
     queue.write_buffer(&entry.bounds_buf, 0, &bound_bytes);
-    let key = [
-        post.source.id(),
-        frame.accum.default_view.id(),
-        frame.trans.default_view.id(),
-    ];
-    let bindings = if let Some(pos) = entry.bind_groups.iter().position(|(k, _)| *k == key) {
-        let last = entry.bind_groups.len() - 1;
-        if pos != last {
-            entry.bind_groups.swap(pos, last);
+
+    // Runs are drawn in sorted order. Each legacy run starts from cleared
+    // targets and is composited before the next run, so every composite applies
+    // only that run's accumulation and transmittance to what lies behind it.
+    for (is_legacy, range) in &held.runs {
+        if !*is_legacy {
+            let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
+                label: Some("legacy_blend_hdr_between"),
+                color_attachments: &[Some(target.get_color_attachment())],
+                depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            if let Some(viewport) = &viewport {
+                pass.set_camera_viewport(viewport);
+            }
+            if let Err(err) = held
+                .items
+                .render_range(&mut pass, world, view_entity, range.clone())
+            {
+                error!("drawing HDR transparents between legacy runs: {err:?}");
+            }
+            continue;
         }
-        &entry.bind_groups[last].1
-    } else {
-        if entry.bind_groups.len() >= 4 {
-            entry.bind_groups.remove(0);
+
+        {
+            let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
+                label: Some("legacy_blend_mrt"),
+                color_attachments: &[
+                    Some(RenderPassColorAttachment {
+                        view: &frame.accum.default_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: Operations {
+                            load: LoadOp::Clear(LinearRgba::BLACK.into()),
+                            store: StoreOp::Store,
+                        },
+                    }),
+                    Some(RenderPassColorAttachment {
+                        view: &frame.trans.default_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: Operations {
+                            load: LoadOp::Clear(LinearRgba::WHITE.into()),
+                            store: StoreOp::Store,
+                        },
+                    }),
+                ],
+                depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            if let Some(viewport) = &viewport {
+                pass.set_camera_viewport(viewport);
+            }
+            if let Err(err) = held
+                .items
+                .render_range(&mut pass, world, view_entity, range.clone())
+            {
+                error!("drawing legacy transparents: {err:?}");
+            }
         }
-        entry.bind_groups.push((
-            key,
-            device.create_bind_group(
-                "legacy_blend_composite",
-                &cache.get_bind_group_layout(&frame.composite.layout),
-                &BindGroupEntries::sequential((
-                    post.source,
-                    &frame.accum.default_view,
-                    &frame.trans.default_view,
-                    entry.bounds_buf.as_entire_binding(),
-                )),
-            ),
-        ));
-        &entry.bind_groups[entry.bind_groups.len() - 1].1
-    };
-    {
+
+        let post = target.post_process_write();
+        let key = [
+            post.source.id(),
+            frame.accum.default_view.id(),
+            frame.trans.default_view.id(),
+        ];
+        let bindings = if let Some(pos) = entry.bind_groups.iter().position(|(k, _)| *k == key) {
+            let last = entry.bind_groups.len() - 1;
+            if pos != last {
+                entry.bind_groups.swap(pos, last);
+            }
+            &entry.bind_groups[last].1
+        } else {
+            if entry.bind_groups.len() >= 4 {
+                entry.bind_groups.remove(0);
+            }
+            entry.bind_groups.push((
+                key,
+                device.create_bind_group(
+                    "legacy_blend_composite",
+                    &cache.get_bind_group_layout(&frame.composite.layout),
+                    &BindGroupEntries::sequential((
+                        post.source,
+                        &frame.accum.default_view,
+                        &frame.trans.default_view,
+                        entry.bounds_buf.as_entire_binding(),
+                    )),
+                ),
+            ));
+            &entry.bind_groups[entry.bind_groups.len() - 1].1
+        };
         let mut pass = ctx
             .command_encoder()
             .begin_render_pass(&RenderPassDescriptor {
@@ -564,23 +610,6 @@ fn draw_legacy_blend(
         pass.set_bind_group(0, bindings, &[]);
         pass.draw(0..3, 0..1);
     }
-
-    if !held.after.items.is_empty() {
-        let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
-            label: Some("legacy_blend_hdr_after"),
-            color_attachments: &[Some(target.get_color_attachment())],
-            depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)),
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        if let Some(viewport) = &viewport {
-            pass.set_camera_viewport(viewport);
-        }
-        if let Err(err) = held.after.render(&mut pass, world, view_entity) {
-            error!("drawing HDR glows after legacy composite: {err:?}");
-        }
-    }
     time_span.end(ctx.command_encoder());
 }
 
@@ -599,17 +628,14 @@ fn give_back(
     let held = &mut *held;
     let mut before = std::mem::take(&mut phase.items);
     for key in held.order.drain(..) {
-        let item = before
-            .swap_remove(&key)
-            .or_else(|| {
-                held.legacy.items.swap_remove(&key).map(|mut item| {
-                    if let Some(original) = variants.original.get(&item.pipeline) {
-                        item.pipeline = *original;
-                    }
-                    item
-                })
+        let item = before.swap_remove(&key).or_else(|| {
+            held.items.items.swap_remove(&key).map(|mut item| {
+                if let Some(original) = variants.original.get(&item.pipeline) {
+                    item.pipeline = *original;
+                }
+                item
             })
-            .or_else(|| held.after.items.swap_remove(&key));
+        });
         if let Some(item) = item {
             phase.items.insert(key, item);
         }

@@ -56,30 +56,6 @@ impl TonemapMode {
     }
 }
 
-/// Exposure mode passed to DLSS / tonemapping (`display.dlss_exposure`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum DlssExposureMode {
-    #[default]
-    Auto,
-    Metered,
-}
-
-impl DlssExposureMode {
-    pub fn named(value: &str) -> Self {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "metered" | "engine" | "1" => Self::Metered,
-            _ => Self::Auto,
-        }
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::Metered => "metered",
-        }
-    }
-}
-
 /// Screen-space reflection resolution tier (`display.ssr`, `ssr.rs`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SsrQuality {
@@ -186,7 +162,6 @@ pub struct VisualSettings {
     pub tonemap: TonemapMode,
     pub bloom_strength: f32,
     pub exposure_bias: f32,
-    pub dlss_exposure: DlssExposureMode,
     pub pbr: bool,
     pub pbr_specular: f32,
     pub ao_quality: AmbientOcclusion,
@@ -212,7 +187,6 @@ impl VisualSettings {
             tonemap: TonemapMode::AgX,
             bloom_strength: BLOOM_BASE,
             exposure_bias: 0.0,
-            dlss_exposure: DlssExposureMode::Auto,
             pbr: true,
             pbr_specular: 1.0,
             ao_quality: AmbientOcclusion::Off,
@@ -242,9 +216,6 @@ impl VisualSettings {
         }
         if let Some(v) = env.exposure_bias {
             self.exposure_bias = v;
-        }
-        if let Some(v) = env.dlss_exposure {
-            self.dlss_exposure = v;
         }
         if let Some(v) = env.pbr {
             self.pbr = v;
@@ -330,7 +301,6 @@ pub struct EnvOverrides {
     pub tonemap: Option<TonemapMode>,
     pub bloom_strength: Option<f32>,
     pub exposure_bias: Option<f32>,
-    pub dlss_exposure: Option<DlssExposureMode>,
     pub pbr: Option<bool>,
     pub pbr_specular: Option<f32>,
     pub ao_quality: Option<AmbientOcclusion>,
@@ -390,9 +360,6 @@ impl EnvOverrides {
             tonemap: get("KJK_TONEMAP").as_deref().map(TonemapMode::named),
             bloom_strength: float_var("KJK_BLOOM", 0.0, 0.30),
             exposure_bias: float_var("KJK_EXPOSURE_BIAS", -1.0, 1.0),
-            dlss_exposure: get("KJK_DLSS_EXPOSURE")
-                .as_deref()
-                .map(DlssExposureMode::named),
             pbr: bool_var("KJK_PBR"),
             pbr_specular: float_var("KJK_PBR_SPECULAR", 0.25, 1.50),
             ao_quality: get("KJK_AO").as_deref().map(AmbientOcclusion::named),
@@ -453,7 +420,6 @@ pub fn probes() -> sim::probe::Checks {
     let defaults_ok = defaults.tonemap == TonemapMode::AgX
         && (defaults.bloom_strength - BLOOM_BASE).abs() < 1e-6
         && defaults.exposure_bias == 0.0
-        && defaults.dlss_exposure == DlssExposureMode::Auto
         && defaults.pbr
         && (defaults.pbr_specular - 1.0).abs() < 1e-6
         && defaults.ao_quality == AmbientOcclusion::Off

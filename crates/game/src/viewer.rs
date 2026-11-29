@@ -1761,6 +1761,45 @@ fn add_stored_fill(picture: &mut image::RgbaImage, stored: &TextureIr, fill: f32
     }
 }
 
+/// Adds the stored fill and floor to a `.klm` lightmap, on every mip level.
+/// A `.klm` texel is linear light at its whole level, with no 1 / `GAIN` and
+/// no easing, so the fill is added to it directly, as it is to a hybrid
+/// probe's linear light (`stored_fill::with_fill_linear`). The texel then
+/// shows its lamps plus `fill` times the stored light, and at least `floor`
+/// times the stored light. The sunlit share in alpha does not change.
+fn add_stored_fill_klm(
+    klm: &mut TextureIr,
+    stored: &TextureIr,
+    fill: Option<f32>,
+    floor: Option<f32>,
+) {
+    use asset_odyssey::lightmap::{decode_rgba16f_f32, pack_texel};
+    let Some(texels) = crate::stored_fill::StoredTexels::of(stored) else {
+        return;
+    };
+    let (width, height) = (klm.width as usize, klm.height as usize);
+    for (level, mip) in klm.mips.iter_mut().enumerate() {
+        let (w, h) = ((width >> level).max(1), (height >> level).max(1));
+        let Some(pixels) = decode_rgba16f_f32(mip, w, h) else {
+            continue;
+        };
+        let mut out = Vec::with_capacity(mip.len());
+        for (i, [r, g, b, a]) in pixels.into_iter().enumerate() {
+            // The stored level at the middle of this texel of this level.
+            let u = ((i % w) as f32 + 0.5) / w as f32;
+            let v = ((i / w) as f32 + 0.5) / h as f32;
+            let light = crate::stored_fill::with_fill_linear(
+                Vec3::new(r, g, b),
+                texels.at(u, v),
+                fill,
+                floor,
+            );
+            out.extend_from_slice(&pack_texel([light.x, light.y, light.z, a]));
+        }
+        *mip = out;
+    }
+}
+
 /// Puts each baked lightmap of the folders `used` in the place of the
 /// stored lightmap of its name in `textures` (`detail_baked`), and gives
 /// back the stored lightmaps it replaced, by name in lower case.
@@ -1909,13 +1948,20 @@ fn detail_baked<'a>(
             .ok()
             .and_then(|bytes| asset_odyssey::lightmap::decode_klm(&bytes))
         {
-            Some(klm) => Some((
-                TextureIr {
-                    facts: texture.facts.clone(),
-                    ..klm
-                },
-                dir_path,
-            )),
+            Some(mut klm) => {
+                let fill = folder.fills.get(&key).copied();
+                let floor = folder.floors.get(&key).copied();
+                if fill.is_some() || floor.is_some() {
+                    add_stored_fill_klm(&mut klm, texture, fill, floor);
+                }
+                Some((
+                    TextureIr {
+                        facts: texture.facts.clone(),
+                        ..klm
+                    },
+                    dir_path,
+                ))
+            }
             None => {
                 warn!("baked lightmap {} does not read", path.display());
                 None

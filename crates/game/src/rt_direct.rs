@@ -384,7 +384,7 @@ type RtDirectView = (
 
 #[allow(clippy::too_many_arguments)]
 fn pass(
-    view: ViewQuery<RtDirectView, With<RtDirectEnabled>>,
+    view: Option<ViewQuery<RtDirectView, With<RtDirectEnabled>>>,
     state: Res<RtDirectState>,
     queries: Res<RayQueries>,
     res: Option<ResMut<RtDirectResources>>,
@@ -405,6 +405,9 @@ fn pass(
         }
         return;
     }
+    // The view is optional so that the header reset above still runs after the marker
+    // leaves the scene camera. Only the marked camera traces.
+    let Some(view) = view else { return };
     let (camera, view_offset, prepass, resolution) = view.into_inner();
     let (
         Some(init_pipe),

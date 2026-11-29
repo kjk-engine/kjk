@@ -1099,6 +1099,11 @@ fn zipped_areas(zip: &Path) -> Result<BTreeMap<String, Zipped>, Failure> {
             continue;
         };
         let area = area.to_string();
+        // A directional companion map (`x.dir.png`) is not a lightmap of its
+        // own, as in `bake_fingerprint::set_lightmaps`.
+        if file.ends_with(".dir.png") {
+            continue;
+        }
         if let Some(stem) = file
             .strip_suffix(".klm")
             .or_else(|| file.strip_suffix(".png"))

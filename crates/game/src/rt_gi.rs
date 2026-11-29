@@ -19,6 +19,7 @@ use bevy::asset::uuid_handle;
 use bevy::core_pipeline::{Core3d, Core3dSystems};
 use bevy::prelude::*;
 use bevy::render::diagnostic::RecordDiagnostics;
+use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{
@@ -29,7 +30,7 @@ use bevy::render::render_resource::{
     BufferDescriptor, BufferId, BufferUsages, CachedComputePipelineId, ComputePassDescriptor,
     ComputePipelineDescriptor, PipelineCache, ShaderStages,
 };
-use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue};
+use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::storage::GpuShaderBuffer;
 use bevy::render::{RenderApp, RenderStartup};
 
@@ -63,6 +64,11 @@ fn debug_mode() -> u32 {
             .unwrap_or(0)
     })
 }
+
+/// Marks the one scene camera whose view updates the DDGI volume, so the probe update runs
+/// once per frame and not again for every overlay camera.
+#[derive(Component, ExtractComponent, Clone, Copy)]
+struct RtGiEnabled;
 
 /// GPU buffer and compute pipeline backing the live DDGI volume.
 #[derive(Resource)]
@@ -102,7 +108,10 @@ pub struct RtGiPlugin;
 impl Plugin for RtGiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<RtGiState>()
-            .add_plugins(ExtractResourcePlugin::<RtGiState>::default())
+            .add_plugins((
+                ExtractComponentPlugin::<RtGiEnabled>::default(),
+                ExtractResourcePlugin::<RtGiState>::default(),
+            ))
             .add_systems(Last, update_state.after(crate::temporal::Applied));
     }
 
@@ -151,9 +160,10 @@ fn update_state(
     scene: Option<Res<SceneContent>>,
     scene_lights: Option<Res<SceneLights>>,
     msaa_q: Query<&Msaa, SceneCamera>,
-    cam_q: Query<&GlobalTransform, SceneCamera>,
+    cam_q: Query<(Entity, &GlobalTransform, Has<RtGiEnabled>), SceneCamera>,
     mut last_gen: Local<(u32, bool)>,
     mut state: ResMut<RtGiState>,
+    mut commands: Commands,
 ) {
     let visual = crate::visual_settings::active(visual.as_deref());
     let traced = queries.is_some_and(|q| q.traced);
@@ -161,7 +171,19 @@ fn update_state(
     let baked = scene.as_ref().is_some_and(|s| s.0.baked);
     let gi_on = visual.rt_gi;
     let direct_on = rt_direct_active_for(baked, traced, visual.rt_direct);
-    let active = linear && traced && (gi_on || direct_on);
+    // The RT reflection fallback samples the DDGI volume, so the volume stays live for it too.
+    let active = linear && traced && (gi_on || direct_on || visual.rt_reflections);
+
+    // Only the first scene camera, the one the volume is centred on, carries the marker.
+    for (index, (entity, _, has_marker)) in cam_q.iter().enumerate() {
+        let on = active && index == 0;
+        if on && !has_marker {
+            commands.entity(entity).try_insert(RtGiEnabled);
+        }
+        if !on && has_marker {
+            commands.entity(entity).try_remove::<RtGiEnabled>();
+        }
+    }
 
     if scene.as_ref().is_some_and(DetectChanges::is_changed) || (active && !last_gen.1) {
         last_gen.0 = last_gen.0.wrapping_add(1);
@@ -179,7 +201,7 @@ fn update_state(
     let cam_pos = cam_q
         .iter()
         .next()
-        .map_or(Vec3::ZERO, GlobalTransform::translation);
+        .map_or(Vec3::ZERO, |(_, transform, _)| transform.translation());
     let origin = IVec3::new(
         (cam_pos.x / DDGI_SPACING[0]).floor() as i32 - (DDGI_DIM_X as i32) / 2,
         (cam_pos.y / DDGI_SPACING[1]).floor() as i32 - (DDGI_DIM_Y as i32) / 2,
@@ -366,6 +388,7 @@ fn pack_params(state: &RtGiState, frame: u32) -> [u8; PARAMS_BYTES] {
 
 #[allow(clippy::too_many_arguments)]
 fn update_pass(
+    view: Option<ViewQuery<(), With<RtGiEnabled>>>,
     state: Res<RtGiState>,
     queries: Res<RayQueries>,
     res: Option<ResMut<RtGiResources>>,
@@ -382,6 +405,11 @@ fn update_pass(
             queue.write_buffer(&res.volume, 0, &[0u8; HEADER_BYTES as usize]);
             res.was_active = false;
         }
+        return;
+    }
+    // The Core3d schedule runs once per camera. The volume is updated only for the marked
+    // scene camera, while the reset above still runs for any camera once the volume turns off.
+    if view.is_none() {
         return;
     }
     let Some(compute_pipeline) = cache.get_compute_pipeline(res.pipeline) else {

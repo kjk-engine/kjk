@@ -559,11 +559,6 @@ const EXPOSURE_BIASES: &[(&str, &str)] = &[
     ("1.0", "+1.0 EV"),
 ];
 
-const DLSS_EXPOSURES: &[(&str, &str)] = &[
-    ("auto", strings::DLSS_EXPOSURE_AUTO),
-    ("metered", strings::DLSS_EXPOSURE_METERED),
-];
-
 const PERCENT_25_150: &[(&str, &str)] = &[
     ("0.25", "25%"),
     ("0.50", "50%"),
@@ -1044,8 +1039,8 @@ const SHARPENINGS: &[(&str, &str)] = &[
     ("1", "100%"),
 ];
 
-/// Unified Graphics page (`GRAPHICS`): 6 section headers + 33 option rows.
-const GRAPHICS: [Line; 39] = [
+/// Unified Graphics page (`GRAPHICS`): 6 section headers + 32 option rows.
+const GRAPHICS: [Line; 38] = [
     section(strings::SECTION_DISPLAY),
     open_page(
         strings::DISPLAY_RESOLUTION,
@@ -1113,12 +1108,6 @@ const GRAPHICS: [Line; 39] = [
         strings::SHARPENING_HELP,
         SHARPENING,
         Values::Choice(SHARPENINGS, "0.35"),
-    ),
-    stepped(
-        strings::DLSS_EXPOSURE,
-        strings::DLSS_EXPOSURE_HELP,
-        "display.dlss_exposure",
-        Values::Choice(DLSS_EXPOSURES, "auto"),
     ),
     section(strings::SECTION_MATERIALS_RT),
     ticked_on_by("display.pbr", strings::PBR, strings::PBR_HELP),
@@ -1482,14 +1471,38 @@ fn classic_lighting(vm: &ViewModel) -> bool {
     !matches!(setting(vm, LIGHTING_KEY), "enhanced" | BAKED)
 }
 
-fn is_msaa(vm: &ViewModel) -> bool {
-    matches!(setting(vm, ANTIALIAS), "" | "1" | "2" | "4")
+/// Whether the anti-aliasing blends frames together: TAA, a TAA upscaling
+/// mode, DLAA or DLSS.
+fn temporal_antialiasing(vm: &ViewModel) -> bool {
+    !matches!(setting(vm, ANTIALIAS), "" | "1" | "2" | "4")
 }
 
-fn has_dlss(vm: &ViewModel) -> bool {
-    vm.antialias
-        .iter()
-        .any(|choice| choice == "dlaa" || choice.starts_with("dlss_"))
+/// Whether the world is drawn with one sample a pixel, as screen-space
+/// reflections and volumetrics need. Anti-aliasing at Off or a temporal mode
+/// draws it so, and 2x or 4x does not.
+fn single_sample(vm: &ViewModel) -> bool {
+    !matches!(setting(vm, ANTIALIAS), "" | "2" | "4")
+}
+
+/// Whether ambient occlusion can run: Enhanced lighting and a temporal
+/// anti-aliasing mode.
+fn ao_can_run(vm: &ViewModel) -> bool {
+    !classic_lighting(vm) && temporal_antialiasing(vm)
+}
+
+/// Whether screen-space reflections and volumetrics can run: Enhanced
+/// lighting and one sample a pixel.
+fn screen_space_can_run(vm: &ViewModel) -> bool {
+    !classic_lighting(vm) && single_sample(vm)
+}
+
+/// Whether rays are traced: the card traces rays, the lighting is Enhanced,
+/// Shadows is at Ultra and the anti-aliasing is a temporal mode.
+fn rays_traced(vm: &ViewModel) -> bool {
+    vm.ultra_shadows
+        && !classic_lighting(vm)
+        && setting(vm, SHADOWS_KEY) == ULTRA
+        && temporal_antialiasing(vm)
 }
 
 fn ao_is_off(vm: &ViewModel) -> bool {
@@ -1521,7 +1534,9 @@ fn volumetrics_is_off(vm: &ViewModel) -> bool {
 
 fn graphics_greyed(vm: &ViewModel, key: &str) -> bool {
     let classic = classic_lighting(vm);
-    let msaa = is_msaa(vm);
+    let ao = ao_can_run(vm);
+    let screen_space = screen_space_can_run(vm);
+    let rays = rays_traced(vm);
     match key {
         "display.tonemap"
         | "display.bloom"
@@ -1529,21 +1544,17 @@ fn graphics_greyed(vm: &ViewModel, key: &str) -> bool {
         | "display.pbr"
         | "display.contact_shadows"
         | "display.water"
-        | "display.volumetrics"
         | "display.soft_particles" => classic,
         "display.pbr_specular" => classic || !set_or(vm, "display.pbr", true),
-        SHARPENING => msaa,
-        "display.dlss_exposure" => !has_dlss(vm),
-        AO_KEY | "display.ssr" => classic || msaa,
-        "display.ao_strength" => classic || msaa || ao_is_off(vm),
-        "display.ssr_strength" => classic || msaa || ssr_is_off(vm),
-        "display.volumetrics_strength" => classic || volumetrics_is_off(vm),
-        "display.rt_direct" => !vm.ultra_shadows || classic || setting(vm, SHADOWS_KEY) != ULTRA,
-        "display.rt_gi" => !vm.ultra_shadows || classic,
-        "display.rt_gi_strength" => {
-            !vm.ultra_shadows || classic || !set_or(vm, "display.rt_gi", true)
-        }
-        "display.rt_reflections" => !vm.ultra_shadows || classic || ssr_is_off(vm),
+        SHARPENING => !temporal_antialiasing(vm),
+        AO_KEY => !ao,
+        "display.ao_strength" => !ao || ao_is_off(vm),
+        "display.ssr" | "display.volumetrics" => !screen_space,
+        "display.ssr_strength" => !screen_space || ssr_is_off(vm),
+        "display.volumetrics_strength" => !screen_space || volumetrics_is_off(vm),
+        "display.rt_direct" | "display.rt_gi" => !rays,
+        "display.rt_gi_strength" => !rays || !set_or(vm, "display.rt_gi", true),
+        "display.rt_reflections" => !rays || ssr_is_off(vm),
         _ => false,
     }
 }

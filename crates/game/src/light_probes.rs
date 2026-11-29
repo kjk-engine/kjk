@@ -530,7 +530,8 @@ impl AreaProbes {
 }
 
 /// A lightmap's texels at a small mip level, as stored (gamma-encoded),
-/// for the bake.
+/// for the bake. A `.klm` lightmap's linear texels are turned into the
+/// levels a PNG bake would store (`Pixels::of`).
 pub struct Pixels {
     width: usize,
     height: usize,
@@ -566,19 +567,29 @@ impl Pixels {
             .or(texture.mips.len().checked_sub(1))?;
         let (width, height) = size(level);
         let data = &texture.mips[level];
-        let rgba = match texture.encoding {
-            Encoding::Rgba8 => (data.len() >= width * height * 4).then(|| data.clone())?,
-            Encoding::Rgba16Float => asset_odyssey::lightmap::decode_rgba16f(data, width, height)?,
-            Encoding::Bc1 | Encoding::Bc1Holes => dxt::decode(data, width, height, false)?,
-            Encoding::Bc3 => dxt::decode(data, width, height, true)?,
+        let bytes = |rgba: Vec<u8>| -> Vec<Vec3> {
+            (rgba.as_chunks::<4>().0.iter())
+                .take(width * height)
+                .map(|&[r, g, b, _]| Vec3::new(r.into(), g.into(), b.into()) / 255.0)
+                .collect()
         };
-        let rgb = rgba
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .take(width * height)
-            .map(|[r, g, b, _]| Vec3::new(f32::from(*r), f32::from(*g), f32::from(*b)) / 255.0)
-            .collect::<Vec<_>>();
+        let rgb = match texture.encoding {
+            Encoding::Rgba8 => bytes((data.len() >= width * height * 4).then(|| data.clone())?),
+            // A `.klm` lightmap holds linear light at its whole level. A PNG
+            // bake stores the eased level at 1 / `GAIN`, and the shader
+            // multiplies the probes made from either by `BAKED_GAIN_PROBES`.
+            // So a `.klm` texel is stored here as a PNG bake would store it.
+            // The eased level never passes `KNEE + OVER`, so after the
+            // division by `GAIN` it stays below 1 and no light is clipped.
+            Encoding::Rgba16Float => {
+                use crate::stored_fill::{GAIN, level_of};
+                (asset_odyssey::lightmap::decode_rgba16f_f32(data, width, height)?.into_iter())
+                    .map(|[r, g, b, _]| level_of(Vec3::new(r, g, b)) / GAIN)
+                    .collect()
+            }
+            Encoding::Bc1 | Encoding::Bc1Holes => bytes(dxt::decode(data, width, height, false)?),
+            Encoding::Bc3 => bytes(dxt::decode(data, width, height, true)?),
+        };
         (rgb.len() == width * height).then_some(Pixels {
             width,
             height,
