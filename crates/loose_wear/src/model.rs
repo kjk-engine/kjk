@@ -437,10 +437,15 @@ fn skirt(ir: &ModelIr, found: &finder::Rig, skeleton: &Skeleton, body: &Body) ->
 /// vertex loses the share of its hanging that a bare shin carries, so it
 /// stays on the shin as in the original model.
 fn bare_shins(ir: &ModelIr, sheets: &[Sheet]) -> Vec<usize> {
-    let shins = ["lfoot_g", "rfoot_g"]
+    let shins: Vec<usize> = ["lfoot_g", "rfoot_g"]
         .iter()
-        .filter_map(|name| ir.nodes[ir.node_index(name)?].parent);
-    shins
+        .filter_map(|name| ir.nodes[ir.node_index(name)?].parent)
+        .collect();
+    let thighs = (shins.iter())
+        .filter(|_| loose::switches::on("bare_thighs"))
+        .filter_map(|&shin| ir.nodes[shin].parent);
+    let legs: Vec<usize> = shins.iter().copied().chain(thighs).collect();
+    legs.into_iter()
         .filter(|&shin| {
             !ir.meshes.iter().any(|mesh| mesh.node == shin)
                 && !sheets.iter().any(|sheet| {
