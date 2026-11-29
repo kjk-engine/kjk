@@ -81,6 +81,14 @@ hands` check, `stealth_spot`'s `player_sees_foe` check and
 approval. A trigger made from its template now takes its template's tag
 even when its GIT entry writes another, as KOTOR 2's executable does. The
 entry's own tag is kept beside it for the playthrough routes.
+The battle music probe "a blow stamped ahead of the clock: none" and the event
+clock probes (issue 864, https://github.com/kjk-engine/kjk/issues/864) were
+proposed 2026-11-29 and await approval. They are not approved tests, and they
+run only through `kjk sim probes --only "battle music,event clock"`. A fighter
+that carries a blow stamped 5000 steps ahead of the current step starts no
+battle music, even with a hostile creature 12 m from the player. A load drops
+the fighters' events stamped after the loaded step, keeps the others, and keeps
+the events' sequence count.
 `door_template_tag_follows_game_rule` was proposed 2026-11-29 and awaits
 approval. A KOTOR 1 door made from its template keeps its template's tag,
 and a KOTOR 2 door takes the tag its GIT entry writes. In both games the

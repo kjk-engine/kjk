@@ -449,6 +449,14 @@ impl Save {
         if let Some(tick) = tick {
             snapshot.tick = tick;
         }
+        // A fighter's recent events keep the clock of the session that
+        // recorded them. One stamped after the loaded tick would count as
+        // a new blow on every step until the clock caught up.
+        for entity in &mut snapshot.entities {
+            if let Some(fighter) = entity.fighter.as_mut() {
+                fighter.forget_after(snapshot.tick);
+            }
+        }
         let mut script = self.script.clone();
         let dropped = match (level.scripts(), level.place()) {
             (Some(library), Some(place)) => {
