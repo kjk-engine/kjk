@@ -1490,9 +1490,9 @@ fn island_jump() -> Result<String, String> {
 /// [`island_jump`]: the hole holds non-walkable floor, and each case adds
 /// solid to it. A drawn shape (contents `SHAPE`) 1.6 m high on the island, a
 /// hollow pillar 2.5 m high (its faces are thin shells, with air
-/// inside). In each case the wall stays whole, and no island is lowered. A
-/// low bump drawn as a shape is the one case that lowers it. A roof 4 m
-/// over a low bump is no island ([`crate::edges::island_top`]).
+/// inside). In those two cases the wall stays whole, and no island is
+/// lowered. A low bump drawn as a shape, the third case, lowers its island.
+/// A roof 4 m over a low bump is no island ([`crate::edges::island_top`]).
 fn island_refusals() -> Result<String, String> {
     use collision::Tag;
     let mut grid = Vec::new();

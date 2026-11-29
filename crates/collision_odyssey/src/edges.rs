@@ -121,7 +121,8 @@ const LEVEL_TOP: f32 = 0.9;
 /// over the furniture.
 const RISE: f32 = 0.125;
 /// Furniture the probe cannot rise this far from its top is under a roof
-/// (the containment audit's measure of indoors).
+/// (the containment audit's measure of indoors). An island's top is read
+/// from this far over its highest vertex, so a roof over it is seen.
 const ROOF: f32 = 10.0;
 /// How much of a room's walkable floor is under a roof for the room to be
 /// indoors. The enclave's courtyard on Dantooine has eaves over a plinth
@@ -506,6 +507,9 @@ pub fn walls_and_islands(
                 let perches: Vec<Option<f32>> = (0..=samples)
                     .map(|k| {
                         found[k].or_else(|| {
+                            if island.is_some() {
+                                return None;
+                            }
                             let (one, two) = (k.checked_sub(1)?, k + 1);
                             let top = match (found[one], *found.get(two)?) {
                                 (Some(one), Some(two)) => one.min(two),
@@ -513,9 +517,6 @@ pub fn walls_and_islands(
                                 (None, Some(top)) => stands(one, top).then_some(top)?,
                                 (None, None) => return None,
                             };
-                            if island.is_some() {
-                                return None;
-                            }
                             gap_top(rooms?, point(k), out_n, edge_at(k), top)
                         })
                     })
@@ -654,14 +655,15 @@ fn holes(
 /// An island is a hole in the walkable floor that is filled with
 /// non-walkable walkmesh faces and nothing else. Over every point inside the
 /// loop, the topmost face of the walkmesh is non-walkable, and the rooms'
-/// solid is there. That solid is no higher than a plain jump reaches
-/// ([`PLAIN_REACH`]) over the highest vertex of the loop, and has nothing
-/// solid over it within that reach. A single
-/// point that fails keeps all the loop's walls whole.
+/// solid and drawn shapes are there. The highest of them over a point is no
+/// higher than a plain jump reaches ([`PLAIN_REACH`]) over the highest
+/// vertex of the loop. A roof, a bridge or a hollow pillar standing over the
+/// point within [`ROOF`] is the highest, so it fails. A single point that
+/// fails keeps all the loop's walls whole.
 ///
 /// A hole with nothing in it (a drop), furniture standing in a gap of the
 /// walkmesh with no walkmesh face under it, a hole over [`ISLAND_SPAN`]
-/// across, and an island with a bridge or a roof close over it all fail. So
+/// across, and an island with a bridge or a roof over it all fail. So
 /// does a loop whose floor belongs to more than one room.
 fn islands(
     solid: &Level,
