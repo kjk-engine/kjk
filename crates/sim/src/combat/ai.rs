@@ -132,14 +132,21 @@ impl Mind {
     }
 
     /// Walks to `goal`: a new walk if it had none or the goal moved more
-    /// than `moved` units (seen from above) from the one it had.
+    /// than `moved` units (seen from above) from the one it had. When a
+    /// walk is rebuilt because its moving target shifted, its bump memory
+    /// (`bumps` and `bumped`) carries over.
     pub fn walk_to(&mut self, goal: Vec3, moved: f32) -> &mut Walker {
-        let stale = self.walker.is_none_or(|walker| {
+        let carry = self.walker.and_then(|walker| {
             let d = [walker.goal[0] - goal[0], walker.goal[1] - goal[1]];
-            d[0] * d[0] + d[1] * d[1] > moved * moved
+            (d[0] * d[0] + d[1] * d[1] > moved * moved).then_some((walker.bumps, walker.bumped))
         });
-        if stale {
-            self.walker = Some(Walker::new(goal));
+        if self.walker.is_none() || carry.is_some() {
+            let mut next = Walker::new(goal);
+            if let Some((bumps, bumped)) = carry {
+                next.bumps = bumps;
+                next.bumped = bumped;
+            }
+            self.walker = Some(next);
         }
         self.walker.as_mut().expect("set above")
     }

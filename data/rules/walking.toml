@@ -281,6 +281,15 @@ summary = "If the first spot is blocked, a pushed character is placed in the nea
 source = "ours"
 see = "sim::walk::pushed_aside"
 
+[walker.arrive_beside_m]
+name = "Arriving Beside a Taken Spot"
+value = 1.2
+unit = "m"
+range = [0.5, 3.0]
+summary = "A character sent to a spot where another character already stands stops beside that character when it comes within {walking.walker.arrive_beside_m:bare} meters of the spot."
+source = "ours"
+see = "sim::walk::kotor_step"
+
 [jam]
 title = "Getting Unstuck"
 applies = ["kind:creature", "kind:companion", "kind:player"]

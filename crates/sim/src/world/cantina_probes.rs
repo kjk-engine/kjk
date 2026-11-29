@@ -440,9 +440,8 @@ fn probe_2_beside_cutout_rejected() -> Result<String, String> {
     }
     let fallback = finished.map_or(0, |m| m.fallback_ticks);
     let passed = !rounded_across_cutout && fallback == 0 && max_y <= 1.91;
-    expected_fail(
+    check(
         passed,
-        "PR 1",
         format!(
             "rounded_across_cutout={rounded_across_cutout} fallback_ticks={fallback} max_y={max_y:.2}"
         ),
@@ -476,13 +475,13 @@ fn probe_3_boundary_edge_slide() -> Result<String, String> {
         &[],
         &open,
     );
-    let passed = stepped.is_some_and(|s| s.origin[0] > ps.origin[0] && s.origin[1] * UNIT <= 1.901);
-    expected_fail(
+    let passed = stepped
+        .is_some_and(|s| s.slid && s.origin[0] > ps.origin[0] && s.origin[1] * UNIT <= 1.901);
+    check(
         passed,
-        "PR 1",
         format!(
             "kotor_step_across_edge={:?}",
-            stepped.map(|s| [s.origin[0] * UNIT, s.origin[1] * UNIT])
+            stepped.map(|s| ([s.origin[0] * UNIT, s.origin[1] * UNIT], s.slid))
         ),
     )
 }
@@ -531,9 +530,8 @@ fn probe_4_two_walkers_one_mark() -> Result<String, String> {
         .copied();
     let ok_end = |e: Ended| matches!(e, Ended::Arrived | Ended::ArrivedBeside);
     let passed = m_a.is_some_and(|m| ok_end(m.ended)) && m_b.is_some_and(|m| ok_end(m.ended));
-    expected_fail(
+    check(
         passed,
-        "PR 1",
         format!("a={:?} b={:?}", m_a.map(|m| m.ended), m_b.map(|m| m.ended)),
     )
 }
@@ -560,9 +558,8 @@ fn probe_5a_player_on_nontrigger_mark() -> Result<String, String> {
     );
     let m = c.step_until_moved(mover, 6000);
     let passed = m.is_some_and(|m| m.ended == Ended::ArrivedBeside && m.end_gap_mm <= 1200);
-    expected_fail(
+    check(
         passed,
-        "PR 1",
         format!(
             "ended={:?} gap_mm={:?}",
             m.map(|m| m.ended),
@@ -646,9 +643,8 @@ fn probe_6_forced_move_occupied_mark() -> Result<String, String> {
     let passed = m.is_some_and(|m| {
         m.ended == Ended::ArrivedBeside && m.to_ms.saturating_sub(m.from_ms) < 3000
     });
-    expected_fail(
+    check(
         passed,
-        "PR 1",
         format!(
             "ended={:?} dur_ms={:?}",
             m.map(|m| m.ended),
@@ -740,9 +736,8 @@ fn probe_9a_walk_to_keeps_bumps() -> Result<String, String> {
     }
     let rebuilt = *mind.walk_to([50.0, 0.0, 0.0], 10.0);
     let passed = rebuilt.bumps == 3 && rebuilt.bumped == Some((SimId(42), [1.0, 2.0]));
-    expected_fail(
+    check(
         passed,
-        "PR 1",
         format!("bumps={} bumped={:?}", rebuilt.bumps, rebuilt.bumped),
     )
 }
@@ -958,11 +953,8 @@ fn probe_12_head_on_corridor() -> Result<String, String> {
     let m_w = moves.iter().find(|m| m.who.0 == west.0);
     let passed = m_e.is_some_and(|m| m.ended == Ended::Arrived && m.fallback_ticks == 0)
         && m_w.is_some_and(|m| m.ended == Ended::Arrived && m.fallback_ticks == 0);
-    // Let's check baseline vs PR 1: in a 1.6 m corridor with square 0.762 m
-    // contact and unvalidated 1.37 m `beside`, head-on walkers fail on baseline!
-    expected_fail(
+    check(
         passed,
-        "PR 1",
         format!(
             "east={:?}(fb={:?}) west={:?}(fb={:?})",
             m_e.map(|m| m.ended),

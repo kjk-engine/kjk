@@ -5804,6 +5804,7 @@ fn bump_rules() -> Found {
         let body = crate::walk::Met {
             who: SimId(who),
             at: ahead(route),
+            space: 0.35,
             push: None,
             walks: false,
         };
@@ -5868,6 +5869,7 @@ fn pushes_idle_aside() -> Found {
         let met = crate::walk::Met {
             who: SimId(100),
             at: body,
+            space: push.unwrap_or(0.35),
             push,
             walks: false,
         };

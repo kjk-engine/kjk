@@ -943,6 +943,151 @@ impl NavMesh {
             .is_some_and(|face| self.cross(face, from, to).is_ok())
     }
 
+    /// `keeps_to`, also refusing faces that are `covered`, `walled`, or carry
+    /// an entity `passable` shuts out.
+    pub fn keeps_to_through(
+        &self,
+        from: Vec3,
+        to: Vec3,
+        passable: &dyn Fn(u32) -> bool,
+        walled: &dyn Fn(u32) -> bool,
+    ) -> bool {
+        let Some(start) = self.locate(from, 1.0, 0.5) else {
+            return false;
+        };
+        let allowed = |f: u32| {
+            let face = &self.faces[f as usize];
+            !face.covered && face.entity.is_none_or(passable) && !walled(f)
+        };
+        match self.walk_segment(start, from, to, &allowed) {
+            SegmentWalk::Reached(end_face, _) => allowed(end_face),
+            SegmentWalk::Blocked { .. } => false,
+        }
+    }
+
+    /// Steps from `from` toward `to` (metres, soles) face-by-face across
+    /// passable, un-`walled` portals. Returns `None` only when `from` itself
+    /// has no walkmesh floor within `(below, above)`. When the step hits a
+    /// non-portal or blocked edge, stops `1 cm` inside that face and slides
+    /// the remaining displacement tangentially along the edge (`slid = true`).
+    pub fn clamp_step(
+        &self,
+        from: Vec3,
+        to: Vec3,
+        (below, above): (f32, f32),
+        passable: &dyn Fn(u32) -> bool,
+        walled: &dyn Fn(u32) -> bool,
+    ) -> Option<(Vec3, bool)> {
+        let start = self.locate(from, below, above)?;
+        let start_z = self.faces[start as usize].height_at(from)?;
+        if flat_length(from, to) <= 1e-5 {
+            return Some(([from[0], from[1], start_z], false));
+        }
+        let allowed = |f: u32| {
+            let face = &self.faces[f as usize];
+            !face.covered && face.entity.is_none_or(passable) && !walled(f)
+        };
+        let p = [from[0], from[1], start_z];
+        let q = [to[0], to[1], start_z];
+        match self.walk_segment(start, p, q, &allowed) {
+            SegmentWalk::Reached(_, z) => Some(([to[0], to[1], z], false)),
+            SegmentWalk::Blocked {
+                face,
+                edge,
+                cross_pt,
+            } => {
+                let (start_in, tang) = inset_on_edge(&self.faces[face as usize], edge, cross_pt);
+                let rem = [to[0] - cross_pt[0], to[1] - cross_pt[1]];
+                let slide_dist = rem[0] * tang[0] + rem[1] * tang[1];
+                if slide_dist.abs() <= 1e-4 {
+                    return Some((start_in, true));
+                }
+                let slide_to = [
+                    start_in[0] + tang[0] * slide_dist,
+                    start_in[1] + tang[1] * slide_dist,
+                    start_in[2],
+                ];
+                match self.walk_segment(face, start_in, slide_to, &allowed) {
+                    SegmentWalk::Reached(_, z) => Some(([slide_to[0], slide_to[1], z], true)),
+                    SegmentWalk::Blocked {
+                        face: face2,
+                        edge: edge2,
+                        cross_pt: cross2,
+                    } => {
+                        let (end_in, _) = inset_on_edge(&self.faces[face2 as usize], edge2, cross2);
+                        Some((end_in, true))
+                    }
+                }
+            }
+        }
+    }
+
+    fn walk_segment(
+        &self,
+        mut face: u32,
+        p: Vec3,
+        q: Vec3,
+        allowed: &dyn Fn(u32) -> bool,
+    ) -> SegmentWalk {
+        let (mut at_t, mut met) = (-1.0f32, Vec::new());
+        for _ in 0..self.faces.len() {
+            let here = &self.faces[face as usize];
+            let ref_z = here.height_at(lerp(p, q, at_t.max(0.0))).unwrap_or(p[2]);
+            if let Some(floor) = here
+                .height_at(q)
+                .filter(|floor| (-LEG_BELOW..=LEG_ABOVE).contains(&(floor - ref_z)))
+            {
+                return SegmentWalk::Reached(face, floor);
+            }
+            let mut hit: Option<(usize, f32)> = None;
+            for i in 0..3 {
+                let (a, b) = (here.corners[i], here.corners[(i + 1) % 3]);
+                let side = |x: Vec3| cross_z(sub(b, a), sub(x, a));
+                let (sp, sq) = (side(p), side(q));
+                if sp > sq {
+                    let t = (sp / (sp - sq)).clamp(0.0, 1.0);
+                    if hit.is_none_or(|(_, best)| t < best) {
+                        hit = Some((i, t));
+                    }
+                }
+            }
+            let Some((edge, t)) = hit else {
+                return SegmentWalk::Reached(face, here.height_at(q).unwrap_or(ref_z));
+            };
+            let cross_pt = lerp(p, q, t);
+            let beyond = lerp(
+                p,
+                q,
+                (t + ON_PORTAL / flat_length(p, q).max(ON_PORTAL)).min(1.0),
+            );
+            let next = self
+                .through_allowed(face, (cross_pt, beyond), &met, allowed)
+                .and_then(|next| {
+                    let floor = self.faces[next as usize].height_at(cross_pt)?;
+                    let here_at = here.height_at(cross_pt).unwrap_or(ref_z);
+                    let rise = floor - here_at;
+                    ((-LEG_BELOW..=LEG_ABOVE).contains(&rise)).then_some(next)
+                });
+            let Some(next) = next else {
+                return SegmentWalk::Blocked {
+                    face,
+                    edge,
+                    cross_pt,
+                };
+            };
+            if t > at_t + f32::EPSILON {
+                (at_t, met) = (t, Vec::new());
+            }
+            met.push(face);
+            face = next;
+        }
+        SegmentWalk::Blocked {
+            face,
+            edge: 0,
+            cross_pt: p,
+        }
+    }
+
     /// The faces the leg from `p` (over `face`) toward `q` crosses before
     /// it ends or leaves the mesh (`cross`), in order.
     fn crossed(&self, face: u32, p: Vec3, q: Vec3) -> Vec<u32> {
@@ -1032,6 +1177,16 @@ impl NavMesh {
     /// many faces share, one round that corner reached by such portals; not
     /// one of those it `met` there already.
     fn through(&self, face: u32, (at, beyond): (Vec3, Vec3), met: &[u32]) -> Option<u32> {
+        self.through_allowed(face, (at, beyond), met, &|_| true)
+    }
+
+    fn through_allowed(
+        &self,
+        face: u32,
+        (at, beyond): (Vec3, Vec3),
+        met: &[u32],
+        allowed: &dyn Fn(u32) -> bool,
+    ) -> Option<u32> {
         let mut round = vec![face];
         round.extend_from_slice(met);
         let mut next = 0;
@@ -1039,7 +1194,10 @@ impl NavMesh {
             let here = &self.faces[round[next] as usize];
             next += 1;
             for portal in here.portals.iter() {
-                if !on_stretch(portal.a, portal.b, at) || round.contains(&portal.to) {
+                if !on_stretch(portal.a, portal.b, at)
+                    || round.contains(&portal.to)
+                    || !allowed(portal.to)
+                {
                     continue;
                 }
                 if self.faces[portal.to as usize].holds(beyond) {
@@ -1450,6 +1608,39 @@ const FAN: usize = 16;
 /// How near (metres, seen from above) a point must lie to a portal's
 /// stretch to cross by it.
 const ON_PORTAL: f32 = 1e-3;
+
+enum SegmentWalk {
+    Reached(u32, f32),
+    Blocked {
+        face: u32,
+        edge: usize,
+        cross_pt: Vec3,
+    },
+}
+
+/// Insets `cross_pt` on `face`'s `edge` (`a -> b`) `1 cm` toward the opposite
+/// corner `c` (capped at a quarter of the triangle's altitude so thin slivers
+/// stay strictly inside `face`), returning `(inset_point, unit_edge_tangent)`.
+fn inset_on_edge(face: &Face, edge: usize, cross_pt: Vec3) -> (Vec3, [f32; 2]) {
+    let a = face.corners[edge];
+    let b = face.corners[(edge + 1) % 3];
+    let c = face.corners[(edge + 2) % 3];
+    let ab = sub(b, a);
+    let edge_len = (ab[0] * ab[0] + ab[1] * ab[1]).sqrt();
+    if edge_len <= 1e-4 {
+        return (lerp(cross_pt, face.centre, 0.05), [0.0, 0.0]);
+    }
+    let alt = (cross_z(ab, sub(c, a)) / edge_len).max(1e-4);
+    let s = (0.01_f32 / alt).clamp(1e-3, 0.25);
+    let ap = sub(cross_pt, a);
+    let u_edge = ((ap[0] * ab[0] + ap[1] * ab[1]) / (edge_len * edge_len)).clamp(0.01, 0.99);
+    let a_in = lerp(a, c, s);
+    let b_in = lerp(b, c, s);
+    (
+        lerp(a_in, b_in, u_edge),
+        [ab[0] / edge_len, ab[1] / edge_len],
+    )
+}
 
 /// Whether `at` lies on the stretch from `a` to `b`, seen from above
 /// (within `ON_PORTAL` of it).

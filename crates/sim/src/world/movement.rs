@@ -883,6 +883,7 @@ pub(super) fn move_actors(
                 Some(walk::Met {
                     who,
                     at: origin_of(body),
+                    space: theirs,
                     push,
                     walks,
                 })
@@ -1037,6 +1038,7 @@ pub(super) fn move_actors(
                 bumped: None,
                 door: None,
                 pushed: None,
+                slid: false,
             })
         });
         // One KOTOR's walker moved last step and no longer walking stops
@@ -1243,7 +1245,15 @@ pub(super) fn move_actors(
                 .filter_map(|entity| mets.iter().find(|met| met.who.0 == entity & !BODY))
                 .find(|met| !walker.passes(met) && ahead(met.at));
             if let Some(met) = met {
-                if let Some(spot) = walker.meet(&level.0, &player.0, space, met, &mets) {
+                let doors = |index: u32| match object_state(index) {
+                    state if party && held => walk::opening_none(state),
+                    state => state,
+                };
+                let walled = walk::Walled {
+                    doors: &doors,
+                    walled: &made_faces.0,
+                };
+                if let Some(spot) = walker.meet(&level.0, &player.0, space, met, &mets, &walled) {
                     #[cfg(feature = "probes")]
                     {
                         fallback_push = true;
@@ -1342,15 +1352,19 @@ pub(super) fn move_actors(
                 stats.pushes = stats.pushes.saturating_add(1);
             }
             let at_door = stepped.as_ref().is_some_and(|s| s.door.is_some());
-            let at_goal = scripts.state.goals.get(&id.0.0).is_some_and(|goal| {
-                let target = walk::on_floor(&level.0, goal.point);
-                let reach = goal.range.max(rules::scripts::moves::ARRIVAL_FLOOR / UNIT);
-                math::flat_distance(player.0.origin, target) <= reach
-            });
+            let at_goal = fighting.0.mind.walker.is_some_and(|w| w.arrived_beside)
+                || scripts.state.goals.get(&id.0.0).is_some_and(|goal| {
+                    let target = walk::on_floor(&level.0, goal.point);
+                    let reach = goal.range.max(rules::scripts::moves::ARRIVAL_FLOOR / UNIT);
+                    math::flat_distance(player.0.origin, target) <= reach
+                });
             if at_door {
                 stats.door_ticks = stats.door_ticks.saturating_add(1);
             } else if !at_goal && step_dist <= WALKED {
                 stats.stand_ticks = stats.stand_ticks.saturating_add(1);
+            }
+            if stepped.as_ref().is_some_and(|s| s.slid) {
+                stats.slide_ticks = stats.slide_ticks.saturating_add(1);
             }
             if kotor_tried && stepped.is_none() && !floorless {
                 stats.fallback_ticks = stats.fallback_ticks.saturating_add(1);

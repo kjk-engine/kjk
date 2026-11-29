@@ -682,6 +682,10 @@ pub(super) fn scripts(
                         .bumped
                         .is_some_and(|(body, _)| will_clear.contains(&body))
             }),
+            arrived_beside: fighter
+                .mind
+                .walker
+                .is_some_and(|walker| walker.arrived_beside),
             walking: fighter.mind.walker.is_some_and(|walker| walker.stalls == 0)
                 && player.is_some_and(|player| {
                     crate::math::flat_length(player.0.velocity) * collision::UNIT
