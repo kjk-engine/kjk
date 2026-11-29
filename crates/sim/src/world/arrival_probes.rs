@@ -86,6 +86,92 @@ fn under_a_seat() -> Level {
     )
 }
 
+/// A walkable floor with a seat drawn as a solid block standing on it,
+/// as a cantina's chairs are drawn. The block is in the level's collision
+/// alone, as a placeable's drawn shape is, and the floor under it is
+/// walkable.
+fn in_a_seat() -> Level {
+    let floor = square(SEAT_FLOOR_HALF_M, 0.0);
+    let mut builder = LevelBuilder::new();
+    for &triangle in &floor {
+        builder.triangle(triangle, Tag::level(Contents::SOLID, 1));
+    }
+    let middle = ground_point(0.0, 0.0, 0.0);
+    builder.aabb(
+        [middle[0] - SEAT_HALF_M, middle[1] - SEAT_HALF_M, middle[2]],
+        [
+            middle[0] + SEAT_HALF_M,
+            middle[1] + SEAT_HALF_M,
+            middle[2] + SEAT_HEIGHT_M,
+        ],
+        Tag::level(Contents::SHAPE, 0),
+    );
+    let nav = collision::nav::NavMesh::build(&floor, crate::walk::CLEARANCE * UNIT);
+    Level::new(
+        "in_a_seat",
+        Arc::new(builder.build()),
+        Arc::new(AnimTable::stand_in()),
+    )
+    .with_nav(nav)
+}
+
+/// A place on the floor inside a drawn seat stays where it is, as a
+/// seated character's place in a module's creature list does: the
+/// executables test a creature's place against the walkmesh and the other
+/// creatures alone (issue 824, TSLRCM's cantina in Iziz).
+fn place_inside_a_seat() -> Result<String, String> {
+    let level = in_a_seat();
+    let mark = ground_point(0.05, 0.1, 0.0);
+    let space = crate::world::strikes::humanoid_space(0.0);
+    let place = level
+        .with(None, |world| {
+            crate::install::jump_place(&level, world, mark, &[], (space, crate::install::JUMP))
+        })
+        .ok_or("no place found")?;
+    let soles = (place[2] + crate::motion::SOLE_Z) * UNIT;
+    let (off, rise) = (flat_m(place, mark), soles - mark[2]);
+    told(
+        off <= 0.001 && rise.abs() <= 0.05,
+        format!("{off:.2} m from the mark, soles {rise:.2} m over the floor"),
+    )
+}
+
+/// The slope (height over distance) of `on_a_slope`'s floor: a surface
+/// normal 0.697 up, just under the steepest floor a walker climbs.
+const SLOPE: f32 = 1.03;
+
+/// The half width (metres) of `on_a_slope`'s floor: low enough that the
+/// whole slope rises less than a step, which the walkmesh keeps however
+/// steep it is.
+const SLOPE_HALF_M: f32 = 0.2;
+
+/// A walkable floor rising along its x axis at `SLOPE`.
+fn on_a_slope() -> Level {
+    let half = SLOPE_HALF_M;
+    let corner = |x: f32, y: f32| ground_point(x * half, y * half, x * half * SLOPE);
+    let [a, b, c, d] =
+        [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| corner(x, y));
+    floors("on_a_slope", &[[a, b, c], [a, c, d]], &[])
+}
+
+/// A place on a slope steeper than a walker climbs stays where it is: the
+/// executables put a creature at the walkmesh's height under its place and
+/// test no slope there (issue 808, TSLRCM's Nar Shaddaa cantina).
+fn place_on_a_slope() -> Result<String, String> {
+    let level = on_a_slope();
+    let mark = ground_point(0.05, 0.05, 0.05 * SLOPE);
+    let space = crate::world::strikes::humanoid_space(0.0);
+    let place = level
+        .with(None, |world| {
+            crate::install::jump_place(&level, world, mark, &[], (space, crate::install::JUMP))
+        })
+        .ok_or("no place found")?;
+    told(
+        flat_m(place, mark) <= 0.001,
+        format!("{:.2} m from the mark", flat_m(place, mark)),
+    )
+}
+
 /// The half widths (metres) of `under_a_pad`'s ground and pad, and the
 /// pad's height over the ground.
 const PAD_GROUND_HALF_M: f32 = 10.0;
@@ -393,6 +479,14 @@ pub fn probes() -> Checks {
         (
             "a jump to the floor under a drawn seat stands there",
             jump_under_a_seat(),
+        ),
+        (
+            "a place inside a drawn seat stays where it is",
+            place_inside_a_seat(),
+        ),
+        (
+            "a place on a steep slope stays where it is",
+            place_on_a_slope(),
         ),
         (
             "an entry under a walkable pad stands on the pad",
