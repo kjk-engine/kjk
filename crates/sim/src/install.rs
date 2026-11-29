@@ -1194,13 +1194,10 @@ const JUMP_FLOOR_STEPS: f32 = 2.0;
 /// a table's top or a room's wall, and kjk's walls along the walkmesh's
 /// open edges and the creatures' bodies stand in for its edges and its
 /// creatures. The level drawn round the walkmesh (a chair's seat over the
-/// floor) is not in it, and neither are the placeables' drawn shapes.
+/// floor) is not in it. The traces with this mask leave out the placeables'
+/// drawn shapes (`Contents::SHAPE`).
 const WALKMESH_SOLID: Contents = Contents(
-    Contents::NONWALK.0
-        | Contents::WALK_CLIP.0
-        | Contents::PLAYER_CLIP.0
-        | Contents::BODY.0
-        | Contents::WITHOUT_SHAPE.0,
+    Contents::NONWALK.0 | Contents::WALK_CLIP.0 | Contents::PLAYER_CLIP.0 | Contents::BODY.0,
 );
 
 /// Whether a walker's column (`WALKER_HALF_WIDTH_M` across, from its soles
@@ -1215,7 +1212,9 @@ pub(crate) fn walker_has_room(world: &dyn CollisionWorld, at: [f32; 3], top: f32
         ],
         maxs: [WALKER_HALF_WIDTH_M, WALKER_HALF_WIDTH_M, top * UNIT],
     };
-    !world.trace(at, at, &column, WALKMESH_SOLID).start_solid
+    !world
+        .trace_excluding(at, at, &column, WALKMESH_SOLID, Contents::SHAPE)
+        .start_solid
 }
 
 /// Where the safe-location search (`jump_place`) stands a body of personal
@@ -1335,11 +1334,12 @@ pub(crate) fn jump_place(
                 // above its walkmesh). It may start inside what is drawn, a
                 // chair the walkmesh runs through.
                 let step = motion::STEP_HEIGHT * UNIT;
-                let near = world.trace(
+                let near = world.trace_excluding(
                     [x, y, z + step],
                     [x, y, z - step * JUMP_FLOOR_STEPS],
                     &soles_extents,
-                    Contents::PLAYER_SOLID | Contents::WITHOUT_SHAPE,
+                    Contents::PLAYER_SOLID,
+                    Contents::SHAPE,
                 );
                 let drawn = near.start_solid || near.fraction < 1.0;
                 // A body that moves by its box (the party's, the arena's)
