@@ -607,7 +607,7 @@ pub(in crate::world) fn apply(
                         });
                         not_stuck
                             && scripts.state.goals.get(&id.0.0).is_some_and(|goal| {
-                                let target = crate::walk::on_floor(&level.0, goal.point);
+                                let target = crate::walk::on_floor_walkmesh(&level.0, goal.point);
                                 let open_state = |i: u32| {
                                     door_states
                                         .get(&i)
@@ -625,13 +625,17 @@ pub(in crate::world) fn apply(
                                         open_state(i)
                                     }
                                 };
-                                crate::walk::leads(&level.0, player.0.origin, target, &open_state)
-                                    && !crate::walk::leads(
-                                        &level.0,
-                                        player.0.origin,
-                                        target,
-                                        &shut_state,
-                                    )
+                                crate::walk::leads_walkmesh(
+                                    &level.0,
+                                    player.0.origin,
+                                    target,
+                                    &open_state,
+                                ) && !crate::walk::leads_walkmesh(
+                                    &level.0,
+                                    player.0.origin,
+                                    target,
+                                    &shut_state,
+                                )
                             })
                     });
                 if !open && passing {

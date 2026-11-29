@@ -36,9 +36,25 @@ const GOAL_COLUMN_M: f32 = rules::walking::searches::GOAL_COLUMN_M;
 pub const REACHED: f32 = rules::walking::route::REACHED;
 
 /// The navigation mesh's face under a point (metres): its floor within
-/// `FLOOR_BELOW_M` under it or `FLOOR_ABOVE_M` over it.
+/// `FLOOR_BELOW_M` under it or `FLOOR_ABOVE_M` over it (`JaBox`).
 fn face_under(nav: &collision::nav::NavMesh, point: Vec3) -> Option<u32> {
-    nav.locate(point, FLOOR_BELOW_M, FLOOR_ABOVE_M)
+    face_under_profile(nav, point, collision::nav::NavProfile::JaBox)
+}
+
+fn face_under_profile(
+    nav: &collision::nav::NavMesh,
+    point: Vec3,
+    profile: collision::nav::NavProfile,
+) -> Option<u32> {
+    nav.locate_profile(point, FLOOR_BELOW_M, FLOOR_ABOVE_M, profile)
+}
+
+/// Narrow-gap cost parameters for [`collision::nav::NavProfile::Walkmesh`].
+pub fn walkmesh_costs() -> collision::nav::WalkmeshCosts {
+    collision::nav::WalkmeshCosts {
+        preferred_clear_mm: rules::walking::walkmesh::PREFERRED_CLEAR_MM,
+        narrow_max_pct: rules::walking::walkmesh::NARROW_MAX_PCT,
+    }
 }
 
 /// How far (metres) under and over a point its floor on the mesh is
@@ -147,11 +163,33 @@ pub fn route(
 /// farther off has no way (a Vulkar patrol droid told otherwise walked on
 /// and on and never came to its fight). A level with no mesh is open.
 pub fn leads(level: &Level, from: Vec3, to: Vec3, state: &dyn Fn(u32) -> ObjectState) -> bool {
+    leads_profile(level, from, to, state, collision::nav::NavProfile::JaBox)
+}
+
+/// [`leads`] on [`collision::nav::NavProfile::Walkmesh`].
+pub fn leads_walkmesh(
+    level: &Level,
+    from: Vec3,
+    to: Vec3,
+    state: &dyn Fn(u32) -> ObjectState,
+) -> bool {
+    leads_profile(level, from, to, state, collision::nav::NavProfile::Walkmesh)
+}
+
+fn leads_profile(
+    level: &Level,
+    from: Vec3,
+    to: Vec3,
+    state: &dyn Fn(u32) -> ObjectState,
+    profile: collision::nav::NavProfile,
+) -> bool {
     level.nav().is_none()
-        || route(level, from, to, state).is_some()
-        || back_on(level, from)
+        || route_round_profile(level, from, to, state, &|_| false, profile).is_some()
+        || back_on_profile(level, from, profile)
             .filter(|on| math::flat_distance(*on, from) <= REACHED)
-            .is_some_and(|on| route(level, on, to, state).is_some())
+            .is_some_and(|on| {
+                route_round_profile(level, on, to, state, &|_| false, profile).is_some()
+            })
 }
 
 /// `route`, keeping off the faces of the navigation mesh `walled` names (by
@@ -164,17 +202,30 @@ pub fn route_round(
     state: &dyn Fn(u32) -> ObjectState,
     walled: &dyn Fn(u32) -> bool,
 ) -> Option<Vec<Vec3>> {
+    route_round_profile(
+        level,
+        from,
+        to,
+        state,
+        walled,
+        collision::nav::NavProfile::JaBox,
+    )
+}
+
+/// `route_round` parameterized by [`collision::nav::NavProfile`]. Under
+/// `Walkmesh`, `walk::clear` and `fit_legs` are skipped so every leg stays
+/// strictly on `.wok`.
+pub fn route_round_profile(
+    level: &Level,
+    from: Vec3,
+    to: Vec3,
+    state: &dyn Fn(u32) -> ObjectState,
+    walled: &dyn Fn(u32) -> bool,
+    profile: collision::nav::NavProfile,
+) -> Option<Vec<Vec3>> {
     let nav = level.nav()?;
-    // A walker a step into the doorway of a door it may not pass routes from
-    // the nearest floor outside the door's faces, on its own side (one by
-    // Korriban's sealed door at the way in to Dreshdae found every way shut;
-    // letting it through the door's faces sent another across a closed door
-    // by Hrakert's sub).
     let start = soles(from);
-    // So too a walker standing at a placeable's footprint, its middle at the
-    // outline over a face under it (the walls stop it there; Dantooine's
-    // landspeeder in the enclave's courtyard shut every way out).
-    let shut = face_under(nav, start)
+    let shut = face_under_profile(nav, start, profile)
         .and_then(|face| nav.faces[face as usize].entity)
         .filter(|index| {
             level.placed().get(*index as usize).is_some_and(|object| {
@@ -182,21 +233,22 @@ pub fn route_round(
                     || object.kind == ObjectKind::Door && !passable(level, *index, state(*index))
             })
         });
-    // The floor round it, nearest first (a face once each), from which a
-    // way leads: the doorway's side the goal is on. Where none does, from
-    // where it stands (the search lets a walker off its own face): a door's
-    // face can reach 3 m into a room, as the Unknown World Elders' entrance
-    // does, all its floor near the player the doorway's.
-    let mut starts = shut.map_or_else(Vec::new, |door| outside(nav, start, door));
+    let mut starts = shut.map_or_else(Vec::new, |door| outside_profile(nav, start, door, profile));
     starts.push(start);
+    let costs = match profile {
+        collision::nav::NavProfile::JaBox => collision::nav::WalkmeshCosts::NONE,
+        collision::nav::NavProfile::Walkmesh => walkmesh_costs(),
+    };
     let corners = starts.into_iter().find_map(|start| {
         note_replan();
-        nav.route_round(
+        nav.route_round_profile(
             start,
             soles(to),
             false,
             &|index| passable(level, index, state(index)),
             walled,
+            profile,
+            costs,
         )
     })?;
     let last = corners.len().saturating_sub(1);
@@ -206,14 +258,16 @@ pub fn route_round(
         .map(|(at, corner)| {
             let [x, y, z] = math::scale(corner, 1.0 / UNIT);
             let origin = [x, y, z - motion::SOLE_Z];
-            if at == last {
+            if profile == collision::nav::NavProfile::Walkmesh || at == last {
                 origin
             } else {
                 clear(level, origin)
             }
         })
         .collect();
-    fit_legs(level, from, &mut corners);
+    if profile == collision::nav::NavProfile::JaBox {
+        fit_legs(level, from, &mut corners);
+    }
     Some(corners)
 }
 
@@ -496,6 +550,34 @@ pub fn route_ways(level: &Level, from: Vec3, to: Vec3, ways: &dyn Ways) -> Optio
     .or_else(|| route(level, from, to, &|index| ways.door(index)))
 }
 
+/// [`route_ways`] on [`collision::nav::NavProfile::Walkmesh`].
+pub fn route_ways_walkmesh(
+    level: &Level,
+    from: Vec3,
+    to: Vec3,
+    ways: &dyn Ways,
+) -> Option<Vec<Vec3>> {
+    let profile = collision::nav::NavProfile::Walkmesh;
+    route_round_profile(
+        level,
+        from,
+        to,
+        &|index| ways.door(index),
+        &|face| ways.walls(face),
+        profile,
+    )
+    .or_else(|| {
+        route_round_profile(
+            level,
+            from,
+            to,
+            &|index| ways.door(index),
+            &|_| false,
+            profile,
+        )
+    })
+}
+
 /// The faces of the navigation mesh a body standing at `at` (its origin,
 /// units) keeps a walker off: those within `PASS` of it, seen from above, on
 /// its floor. KOTOR's planner tests each line of a way for creatures on it
@@ -619,10 +701,12 @@ fn segments_cross(a: [f32; 2], b: [f32; 2], c: [f32; 2], d: [f32; 2]) -> bool {
     (d1 > 0.0) != (d2 > 0.0) && (d3 > 0.0) != (d4 > 0.0)
 }
 
-/// The points (metres, rings of `DOORWAY_STEP` out to `DOORWAY_REACH` round
-/// `at`, nearest first) over faces of the mesh that are not door (or
-/// placeable) `door`'s, the first over each face.
-fn outside(nav: &collision::nav::NavMesh, at: Vec3, door: u32) -> Vec<Vec3> {
+fn outside_profile(
+    nav: &collision::nav::NavMesh,
+    at: Vec3,
+    door: u32,
+    profile: collision::nav::NavProfile,
+) -> Vec<Vec3> {
     let mut faces = std::collections::BTreeSet::new();
     (1..=(DOORWAY_REACH / DOORWAY_STEP) as u32)
         .flat_map(|ring| {
@@ -633,7 +717,7 @@ fn outside(nav: &collision::nav::NavMesh, at: Vec3, door: u32) -> Vec<Vec3> {
             })
         })
         .filter(|p| {
-            face_under(nav, *p)
+            face_under_profile(nav, *p, profile)
                 .filter(|face| nav.faces[*face as usize].entity != Some(door))
                 .is_some_and(|face| faces.insert(face))
         })
@@ -645,56 +729,67 @@ const DOORWAY_REACH: f32 = rules::walking::searches::DOORWAY_REACH;
 const DOORWAY_STEP: f32 = rules::walking::searches::DOORWAY_STEP;
 
 /// Where a character's origin (units) would be to stand at `to` on the
-/// floor: `to` itself when it is over the mesh, else over the floor above
-/// or below it nearest in height (within `GOAL_COLUMN_M`), as KOTOR puts a
-/// scripted mover on its walkmesh by x and y (Dantooine's Council waypoints
-/// lie under the enclave's floor: Bastila and Carth never walked to it).
+/// floor (`JaBox`).
 pub fn on_floor(level: &Level, to: Vec3) -> Vec3 {
-    floor_within(level, to, GOAL_COLUMN_M)
+    floor_within(level, to, GOAL_COLUMN_M, collision::nav::NavProfile::JaBox)
 }
 
-/// Where a body in the air at `to` comes down. It is `on_floor` with no
-/// floor more than `FLOOR_ABOVE_M` over `to`, the same allowance as for a
-/// character standing. A catwalk the body rose past is therefore not its
-/// floor.
+/// [`on_floor`] on [`collision::nav::NavProfile::Walkmesh`].
+pub fn on_floor_walkmesh(level: &Level, to: Vec3) -> Vec3 {
+    floor_within(
+        level,
+        to,
+        GOAL_COLUMN_M,
+        collision::nav::NavProfile::Walkmesh,
+    )
+}
+
+/// Where a body in the air at `to` comes down (`JaBox`).
 pub fn floor_under(level: &Level, to: Vec3) -> Vec3 {
-    floor_within(level, to, FLOOR_ABOVE_M)
+    floor_within(level, to, FLOOR_ABOVE_M, collision::nav::NavProfile::JaBox)
 }
 
-fn floor_within(level: &Level, to: Vec3, above: f32) -> Vec3 {
+fn floor_within(level: &Level, to: Vec3, above: f32, profile: collision::nav::NavProfile) -> Vec3 {
     let Some(nav) = level.nav() else {
         return to;
     };
     let goal = soles(to);
-    if face_under(nav, goal).is_some() {
+    if face_under_profile(nav, goal, profile).is_some() {
         return to;
     }
-    match nav.height(goal, GOAL_COLUMN_M, above) {
+    match nav.height_profile(goal, GOAL_COLUMN_M, above, profile) {
         Some(height) => [to[0], to[1], height / UNIT - motion::SOLE_Z],
         None => to,
     }
 }
 
-/// Where a script's mover standing at `from` and sent to `to` (origins,
-/// units) with no floor over or under `to` (`on_floor` finds none) makes
-/// for instead: the origin over the point of the mesh nearest `to` within
-/// `SAFE_SPOT_M` of it seen from above, its floor from `FLOOR_BELOW_M`
-/// under `to` to `FLOOR_ABOVE_M` over it (never the storey below a
-/// balcony's edge), on the mover's own island of the mesh when it stands
-/// on one (never a room the walls shut off). KOTOR moves a path's end
-/// point off the walkmesh to a safe spot that near, and the move ends
-/// there (Sasha and Lur Arka run down the Ebon Hawk's ramp to its exit
-/// waypoint, which lies past the ramp's walkable floor). None when the
-/// floor is under `to`, or no spot is that near.
+/// Safe spot near `to` on [`collision::nav::NavProfile::JaBox`].
 pub fn safe_spot(level: &Level, from: Vec3, to: Vec3) -> Option<Vec3> {
+    safe_spot_profile(level, from, to, collision::nav::NavProfile::JaBox)
+}
+
+/// [`safe_spot`] on [`collision::nav::NavProfile::Walkmesh`].
+pub fn safe_spot_walkmesh(level: &Level, from: Vec3, to: Vec3) -> Option<Vec3> {
+    safe_spot_profile(level, from, to, collision::nav::NavProfile::Walkmesh)
+}
+
+fn safe_spot_profile(
+    level: &Level,
+    from: Vec3,
+    to: Vec3,
+    profile: collision::nav::NavProfile,
+) -> Option<Vec3> {
     let nav = level.nav()?;
     let goal = soles(to);
-    if nav.locate(goal, GOAL_COLUMN_M, GOAL_COLUMN_M).is_some() {
+    if nav
+        .locate_profile(goal, GOAL_COLUMN_M, GOAL_COLUMN_M, profile)
+        .is_some()
+    {
         return None;
     }
-    let island = nav.island_at(soles(from), FLOOR_BELOW_M, FLOOR_ABOVE_M);
+    let island = nav.island_at_profile(soles(from), FLOOR_BELOW_M, FLOOR_ABOVE_M, profile);
     let window = (FLOOR_BELOW_M, FLOOR_ABOVE_M);
-    let [x, y, z] = nav.nearest_point(goal, window, SAFE_SPOT_M, island)?;
+    let [x, y, z] = nav.nearest_point_profile(goal, window, SAFE_SPOT_M, island, profile)?;
     Some(math::scale([x, y, z], 1.0 / UNIT)).map(|[x, y, z]| [x, y, z - motion::SOLE_Z])
 }
 
@@ -703,32 +798,31 @@ pub fn safe_spot(level: &Level, from: Vec3, to: Vec3) -> Option<Vec3> {
 const SAFE_SPOT_M: f32 = rules::walking::searches::SAFE_SPOT_M;
 
 /// Where a character standing at `from` (its origin, units) off the
-/// navigation mesh (on a ledge a blow or a jump put it on) steps back to:
-/// the origin over the nearest face's middle within `BACK_ON_M`, none when
-/// it is on the mesh.
+/// navigation mesh steps back to (`JaBox`).
 pub fn back_on(level: &Level, from: Vec3) -> Option<Vec3> {
-    if on_mesh(level, from) {
+    back_on_profile(level, from, collision::nav::NavProfile::JaBox)
+}
+
+fn back_on_profile(level: &Level, from: Vec3, profile: collision::nav::NavProfile) -> Option<Vec3> {
+    if level
+        .nav()
+        .is_none_or(|nav| face_under_profile(nav, soles(from), profile).is_some())
+    {
         return None;
     }
     let nav = level.nav()?;
-    let [x, y, z] = nav.nearest(soles(from), BACK_ON_M, BACK_ON_M, BACK_ON_M)?;
+    let [x, y, z] = nav.nearest_profile(soles(from), BACK_ON_M, BACK_ON_M, BACK_ON_M, profile)?;
     Some(math::scale([x, y, z], 1.0 / UNIT)).map(|[x, y, z]| [x, y, z - motion::SOLE_Z])
 }
 
 /// Where a character standing at `from` (its origin, units) on an island
 /// of the navigation mesh its `goal` (an origin, units) is not on steps
-/// down to: the origin over the middle of the face of the goal's island,
-/// within `BACK_ON_M` of it, nearest the goal, as one lifted onto a raised
-/// piece of floor no way leads from (a bed's top its steps let a body up
-/// onto) steps off on the goal's side; none when both stand on one island,
-/// or either is off the mesh. A face it can walk straight over to
-/// (`Level::passes`) comes first: in Dantooine's Enclave sublevel the
-/// Exile, up on the ledge round the dung pit, made for the floor beyond the
-/// ledge's wall, the face nearest the goal, while the pit lay open beside.
+/// down to (`JaBox`).
 pub fn down_to(level: &Level, from: Vec3, goal: Vec3) -> Option<Vec3> {
     let nav = level.nav()?;
     let (here, there) = (soles(from), soles(goal));
-    let island = |point: Vec3| face_under(nav, point).map(|face| nav.faces[face as usize].island);
+    let island =
+        |point: Vec3| face_under(nav, point).map(|face| nav.faces[face as usize].ja_island);
     let goal_island = island(there)?;
     if island(here)? == goal_island {
         return None;
@@ -736,7 +830,7 @@ pub fn down_to(level: &Level, from: Vec3, goal: Vec3) -> Option<Vec3> {
     let origin = |[x, y, z]: Vec3| [x / UNIT, y / UNIT, z / UNIT - motion::SOLE_Z];
     nav.faces
         .iter()
-        .filter(|face| face.island == goal_island && !face.covered)
+        .filter(|face| !face.steep && face.ja_island == goal_island && !face.covered)
         .filter(|face| collision::nav::flat_length(face.centre, here) <= BACK_ON_M)
         .map(|face| {
             let spot = origin(face.centre);
@@ -852,7 +946,10 @@ pub fn why_none(level: &Level, from: Vec3, to: Vec3) -> String {
         },
         (_, None) => "the goal is off the mesh".into(),
         (Some(a), Some(b)) => {
-            let (a, b) = (nav.faces[a as usize].island, nav.faces[b as usize].island);
+            let (a, b) = (
+                nav.faces[a as usize].ja_island,
+                nav.faces[b as usize].ja_island,
+            );
             if a == b {
                 format!("island {a}: every way shut")
             } else {
@@ -870,18 +967,39 @@ pub fn why_none(level: &Level, from: Vec3, to: Vec3) -> String {
 /// corner, beyond the corner (a route from beside a corner may turn back
 /// round it first). One it only stands beside, short of the way on, is
 /// still to be gone round.
-fn next_corner(corners: &[Vec3], at: Vec3, skip: bool, fresh: bool) -> Option<Vec3> {
+#[allow(clippy::too_many_arguments)]
+fn next_corner_profile(
+    level: &Level,
+    corners: &[Vec3],
+    at: Vec3,
+    skip: bool,
+    fresh: bool,
+    state: &dyn Fn(u32) -> ObjectState,
+    walled: &dyn Fn(u32) -> bool,
+    profile: collision::nav::NavProfile,
+) -> Option<Vec3> {
     let near = if skip {
         rules::walking::route::SKIP_PASSES * PASS
     } else {
         REACHED
     };
-    // A new walk (`fresh`, its clock not yet started, so planned as
-    // stalled) never passes over its goal: it made for nothing and gave up
-    // a scripted step of a metre or so at once (Dantooine's ancient droid
-    // scene, the player's). A chase planned anew as its quarry moves still
-    // passes over a goal it stands beside.
     let last = corners.len().saturating_sub(1);
+    let can_advance_to = |next: Vec3, corner: Vec3| -> bool {
+        if profile == collision::nav::NavProfile::JaBox
+            || math::flat_distance(corner, at) <= 0.04 / UNIT
+        {
+            return true;
+        }
+        level.nav().is_none_or(|nav| {
+            nav.keeps_to_through_profile(
+                soles(at),
+                soles(next),
+                &|idx| is_door(level, idx) || passable(level, idx, state(idx)),
+                walled,
+                profile,
+            )
+        })
+    };
     let done = |index: usize| {
         let corner = corners[index];
         let near = if fresh && index == last {
@@ -890,14 +1008,18 @@ fn next_corner(corners: &[Vec3], at: Vec3, skip: bool, fresh: bool) -> Option<Ve
             near
         };
         if math::flat_distance(corner, at) <= near {
-            return true;
+            return corners
+                .get(index + 1)
+                .is_none_or(|&next| can_advance_to(next, corner));
         }
         corners.get(index + 1).is_some_and(|next| {
             let way = math::sub(*next, corner);
             let from = math::sub(at, corner);
             let length = way[0] * way[0] + way[1] * way[1];
             let t = (way[0] * from[0] + way[1] * from[1]) / length.max(f32::EPSILON);
-            t > 0.0 && math::flat_distance(from, math::scale(way, t.min(1.0))) <= near
+            t > 0.0
+                && math::flat_distance(from, math::scale(way, t.min(1.0))) <= near
+                && can_advance_to(*next, corner)
         })
     };
     (0..corners.len())
@@ -1153,13 +1275,49 @@ impl Walker {
         now_ms: u64,
         ways: &dyn Ways,
     ) -> Command {
-        self.command_round(
+        self.command_profile(
+            level,
+            player,
+            now_ms,
+            ways,
+            collision::nav::NavProfile::JaBox,
+        )
+    }
+
+    /// [`Walker::command`] on [`collision::nav::NavProfile::Walkmesh`].
+    pub fn command_walkmesh(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        now_ms: u64,
+        ways: &dyn Ways,
+    ) -> Command {
+        self.command_profile(
+            level,
+            player,
+            now_ms,
+            ways,
+            collision::nav::NavProfile::Walkmesh,
+        )
+    }
+
+    /// [`Walker::command`] parameterized by [`collision::nav::NavProfile`].
+    pub fn command_profile(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        now_ms: u64,
+        ways: &dyn Ways,
+        profile: collision::nav::NavProfile,
+    ) -> Command {
+        self.command_round_profile(
             level,
             player,
             now_ms,
             &|index| ways.door(index),
             &|face| ways.walls(face),
             (true, ways.waits_at_shut()),
+            profile,
         )
     }
 
@@ -1197,6 +1355,28 @@ impl Walker {
         walled: &dyn Fn(u32) -> bool,
         (waits, through_shut): (bool, bool),
     ) -> Command {
+        self.command_round_profile(
+            level,
+            player,
+            now_ms,
+            state,
+            walled,
+            (waits, through_shut),
+            collision::nav::NavProfile::JaBox,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn command_round_profile(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        now_ms: u64,
+        state: &dyn Fn(u32) -> ObjectState,
+        walled: &dyn Fn(u32) -> bool,
+        (waits, through_shut): (bool, bool),
+        profile: collision::nav::NavProfile,
+    ) -> Command {
         let idle = mind::looking(player, player.view[0], player.view[1]);
         if self.arrived(player) || self.arrived_beside {
             self.waypoint = None;
@@ -1205,26 +1385,25 @@ impl Walker {
         let flat = |corner: Vec3| math::flat_distance(corner, player.origin);
         let stalled = now_ms >= self.since_ms + STALL_MS;
         let reached = self.turns_at(player.origin);
-        // A corner of its way reached is headway; the spot beside a body it
-        // rounds is not (Freyyr, boxed in by the party, went round the player
-        // and back into Jolee and round again, never stuck, his scene's walk
-        // never given up).
         if reached && !self.rounding {
             self.stalls = 0;
         }
         if stalled && self.waypoint.is_some() {
-            // At most 127: the top bit of its byte in a snapshot is `rounding`.
             self.stalls = self.stalls.saturating_add(1).min(127);
             if self.stalls % 2 == 1 {
                 self.aside_until_ms = now_ms + SIDESTEP_MS;
             }
         }
-        // No way found: it stands out KOTOR's pathfinding wait, then looks
-        // again, its walk kept (`pathfind_wait_ms`), so a door a scene opens
-        // a moment later is walked through (a_903kreia's d_entrance).
         let waiting = self.waypoint.is_none() && now_ms < self.since_ms;
         if !waiting && (self.waypoint.is_none() || reached || stalled) {
-            self.plan(level, player.origin, (state, through_shut), walled, stalled);
+            self.plan_profile(
+                level,
+                player.origin,
+                (state, through_shut),
+                walled,
+                stalled,
+                profile,
+            );
             self.since_ms = match self.waypoint {
                 None if waits => now_ms + pathfind_wait_ms(now_ms, self.goal),
                 _ => now_ms,
@@ -1245,42 +1424,44 @@ impl Walker {
         command
     }
 
-    /// The corner to make for next from `at` (`route_round` through the
-    /// objects `state` says, off the faces `walled` names; with `skip`, past
-    /// one it stands beside, `next_corner`), or back onto the mesh; its
-    /// headway counted afresh. With `through_shut` and no way through the
-    /// doors as they stand, the way through the doors that will not open
-    /// for it, as if open (`ThroughShut`).
-    fn plan(
+    fn plan_profile(
         &mut self,
         level: &Level,
         at: Vec3,
         (state, through_shut): (&dyn Fn(u32) -> ObjectState, bool),
         walled: &dyn Fn(u32) -> bool,
         skip: bool,
+        profile: collision::nav::NavProfile,
     ) {
         self.rounding = false;
-        // Off the mesh where the mesh lies under it (a floor the bake left
-        // out, beside a wall): the way is planned from there, as from where
-        // it stands; stepping back on to its own spot plans it nowhere, and
-        // the walk turned on the spot step after step (Taris's Twi'lek put
-        // against the South Apartments' wall by the raid).
-        let back = back_on(level, at);
+        let back = back_on_profile(level, at, profile);
         let under = back.filter(|on| math::flat_distance(*on, at) <= REACHED);
         let route = |state: &dyn Fn(u32) -> ObjectState| {
-            route_round(level, at, self.goal, state, walled)
-                .or_else(|| route_round(level, under?, self.goal, state, walled))
+            route_round_profile(level, at, self.goal, state, walled, profile)
+                .or_else(|| route_round_profile(level, under?, self.goal, state, walled, profile))
         };
-        // A door that will not open, as if open one way (`ObjectState::state`).
         let opened = |index: u32| match state(index) {
             shut if !passable(level, index, shut) && is_door(level, index) => {
                 ObjectState { state: 1, ..shut }
             }
             stands => stands,
         };
+        let used_opened = route(state).is_none() && through_shut;
+        let active_state: &dyn Fn(u32) -> ObjectState = if used_opened { &opened } else { state };
         self.waypoint = route(state)
             .or_else(|| route(&opened).filter(|_| through_shut))
-            .and_then(|corners| next_corner(&corners, at, skip, self.since_ms == 0))
+            .and_then(|corners| {
+                next_corner_profile(
+                    level,
+                    &corners,
+                    at,
+                    skip,
+                    self.since_ms == 0,
+                    active_state,
+                    walled,
+                    profile,
+                )
+            })
             .or(back.filter(|_| under.is_none()));
         self.best = f32::MAX;
     }
@@ -1543,11 +1724,19 @@ fn beside_kotor(
                 .filter_map(|p| match level.nav() {
                     None => Some(p),
                     Some(nav) => {
-                        nav.locate(soles(p), 0.5, 0.5)?;
-                        if !nav.keeps_to_through(soles(at), soles(p), &can_pass, &face_walled) {
+                        let profile = collision::nav::NavProfile::Walkmesh;
+                        nav.locate_profile(soles(p), 0.5, 0.5, profile)?;
+                        if !nav.keeps_to_through_profile(
+                            soles(at),
+                            soles(p),
+                            &can_pass,
+                            &face_walled,
+                            profile,
+                        ) {
                             return None;
                         }
-                        let floor = nav.height(soles(p), FLOOR_BELOW_M, FLOOR_ABOVE_M)?;
+                        let floor =
+                            nav.height_profile(soles(p), FLOOR_BELOW_M, FLOOR_ABOVE_M, profile)?;
                         Some([p[0], p[1], floor / UNIT + LIFT - motion::SOLE_Z])
                     }
                 })
@@ -1715,7 +1904,8 @@ pub fn heads_through(
     let across = |p: Vec3| side(p) != side(origin);
     let corner = walker.waypoint.unwrap_or(walker.goal);
     let in_doorway = level.nav().is_some_and(|nav| {
-        face_under(nav, soles(corner)).and_then(|face| nav.faces[face as usize].entity)
+        face_under_profile(nav, soles(corner), collision::nav::NavProfile::Walkmesh)
+            .and_then(|face| nav.faces[face as usize].entity)
             == Some(door)
     });
     across(corner) || in_doorway && across(walker.goal)
@@ -1847,12 +2037,13 @@ pub fn kotor_step(
     // Doorway floor faces remain step-walkable so `near_doors` below meets the
     // closed door panel (`#501`), while `.wok` edges, `.pwk` placeables, and
     // `MadeWalls` clamp cleanly onto the walkmesh.
-    let (stepped_soles, slid) = nav.clamp_step(
+    let (stepped_soles, slid) = nav.clamp_step_profile(
         soles(at),
         soles([x, y, at[2]]),
         (FLOOR_BELOW_M, FLOOR_ABOVE_M),
         &|index| is_door(level, index) || passable(level, index, ways.door(index)),
         &|face| ways.walls(face),
+        collision::nav::NavProfile::Walkmesh,
     )?;
     let origin = [
         stepped_soles[0] / UNIT,
@@ -1948,12 +2139,13 @@ pub fn kotor_step(
         if !route.rounding {
             route.stalls = 0;
         }
-        route.plan(
+        route.plan_profile(
             level,
             origin,
             (&|index| ways.door(index), ways.waits_at_shut()),
             &|face| ways.walls(face),
             false,
+            collision::nav::NavProfile::Walkmesh,
         );
     }
     let seconds = msec as f32 / 1000.0;

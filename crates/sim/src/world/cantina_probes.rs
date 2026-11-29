@@ -131,7 +131,11 @@ fn build_cantina_mesh(table_indices: [u32; 4]) -> (BoxWorld, NavMesh) {
             tris.push([a, c, d]);
         }
     }
-    let mut nav = NavMesh::build(&tris, crate::walk::CLEARANCE * UNIT);
+    let mut nav = NavMesh::build_with_walk_radius(
+        &tris,
+        crate::walk::CLEARANCE * UNIT,
+        rules::walking::walkmesh::RADIUS_M,
+    );
     // Tag the four .pwk table footprints on `nav.faces` (`footprints::cut` style).
     let tables: [([f32; 2], [f32; 2], u32); 4] = [
         ([-1.2, 1.2], [-4.2, -2.9], table_indices[0]),
@@ -147,6 +151,7 @@ fn build_cantina_mesh(table_indices: [u32; 4]) -> (BoxWorld, NavMesh) {
             }
         }
     }
+    nav.compute_clearance(&|idx| table_indices.contains(&idx));
     // Build matching collision floor + boundary/table solids (the .wok cutout
     // at [-4.0..-2.6, 1.9..3.5] is an open sunken cutout with no tall wall).
     let world = BoxWorld::floor(20.0, 0.0, 1.0)
@@ -329,22 +334,24 @@ impl Cantina {
     }
 }
 
-/// Probe 1 (PR 3): Blocker in the between-table pinch -> walker reroutes down
-/// the center aisle after first contact.
+/// Probe 1 (PR 3): Blocker in the between-table pinch -> walker enters the
+/// pinch (detour around `table_inner_s` is `> 3.0 m` longer from the pinch
+/// mouth), bumps the blocker, and reroutes down the center aisle after first
+/// contact.
 fn probe_1_pinch_reroute() -> Result<String, String> {
     let mut patrons = DEFAULT_PATRONS;
     patrons[0] = ("patron_0", [0.0, -2.4]);
     let mut c = Cantina::build(
         "k1",
         [-5.2, 0.0],
-        &[("mover", [-2.4, -2.4], factions::NEUTRAL)],
+        &[("mover", [-1.3, -2.4], factions::NEUTRAL)],
         &patrons,
     )?;
     let mover = c.id("mover")?;
     c.queue(
         mover,
         ScriptAction::Move {
-            to: Target::Point([2.4, -2.4, 0.0], 0.0),
+            to: Target::Point([1.3, -2.4, 0.0], 0.0),
             run: true,
             range: 0.2,
             force_ms: None,
@@ -373,14 +380,15 @@ fn probe_1_pinch_reroute() -> Result<String, String> {
         }
     }
     let passed = !walked_through_table
-        && finished.is_some_and(|m| m.ended == Ended::Arrived && m.pass_ticks == 0)
+        && finished.is_some_and(|m| m.ended == Ended::Arrived && m.pass_ticks == 0 && m.bumps >= 1)
         && max_y > -1.1;
     expected_fail(
         passed,
         "PR 3",
         format!(
-            "finished={:?} max_y={max_y:.2} walked_through_table={walked_through_table}",
-            finished.map(|m| m.ended)
+            "finished={:?} bumps={:?} max_y={max_y:.2} walked_through_table={walked_through_table}",
+            finished.map(|m| m.ended),
+            finished.map(|m| m.bumps),
         ),
     )
 }
@@ -752,8 +760,8 @@ fn probe_9b_walk_to_keeps_avoid() -> Result<String, String> {
         "k1",
         [-5.2, 0.0],
         &[
-            ("chaser", [-2.4, -2.4], factions::NEUTRAL),
-            ("quarry", [2.0, -2.4], factions::NEUTRAL),
+            ("chaser", [-1.3, -2.4], factions::NEUTRAL),
+            ("quarry", [1.2, -2.4], factions::NEUTRAL),
         ],
         &patrons,
     )?;
@@ -762,7 +770,7 @@ fn probe_9b_walk_to_keeps_avoid() -> Result<String, String> {
     c.queue(
         quarry,
         ScriptAction::Move {
-            to: Target::Point([4.2, -2.4, 0.0], 0.0),
+            to: Target::Point([3.6, -2.4, 0.0], 0.0),
             run: false,
             range: 0.2,
             force_ms: None,
@@ -965,7 +973,104 @@ fn probe_12_head_on_corridor() -> Result<String, String> {
     )
 }
 
-/// Runs all 12 synthetic cantina navigation probes (14 sub-checks).
+/// Probe 13 (PR 2): Walkmesh profile prefers the 2.4 m center aisle over the
+/// unobstructed 0.8 m gap between two `.pwk` table footprints when the detour
+/// is `<= 3.0 m` longer, keeps every leg on `.wok`, and traverses steep `.wok`
+/// ramps that `JaBox` skips.
+fn probe_13_walkmesh_aisle_and_steep() -> Result<String, String> {
+    // From (-2.0, 1.55) to (2.0, 1.55) behind `tables[2]` (`[-1.2..1.2, 1.2..1.9]`):
+    // squeezing north through the 0.8 m gap (`y in [1.9, 2.7]`) is ~4.6 m;
+    // detouring south via the 2.4 m center aisle (`y < 1.1`) is ~6.2 m
+    // (+1.6 m <= 3.0 m longer).
+    let mut c = Cantina::build(
+        "k1",
+        [-5.2, 0.0],
+        &[("mover", [-2.0, 1.55], factions::NEUTRAL)],
+        &DEFAULT_PATRONS,
+    )?;
+    let mover = c.id("mover")?;
+    c.queue(
+        mover,
+        ScriptAction::Move {
+            to: Target::Point([2.0, 1.55, 0.0], 0.0),
+            run: true,
+            range: 0.2,
+            force_ms: None,
+        },
+    );
+    let mut min_y = 10.0f32;
+    let mut entered_pinch = false;
+    let mut finished = None;
+    for _ in 0..120 {
+        c.step_ticks(1);
+        let [px, py, _] = c.pos_m(mover);
+        min_y = min_y.min(py);
+        if (-0.9..=0.9).contains(&px) && (1.92..=2.68).contains(&py) {
+            entered_pinch = true;
+        }
+        if let Some(m) = c
+            .world
+            .script_report()
+            .moves
+            .iter()
+            .find(|m| m.who.0 == mover.0)
+            .copied()
+        {
+            finished = Some(m);
+            break;
+        }
+    }
+
+    // Also verify steep .wok ramp traversal: 50-degree ramp (`rise = 1.2 m` over
+    // `1.0 m` run, `normal_z = 0.64 < 0.7`) connects two flat platforms.
+    let ramp_tris: [[[f32; 3]; 3]; 6] = [
+        [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 2.0, 0.0]],
+        [[0.0, 0.0, 0.0], [2.0, 2.0, 0.0], [0.0, 2.0, 0.0]],
+        [[2.0, 0.0, 0.0], [3.0, 0.0, 1.2], [3.0, 2.0, 1.2]],
+        [[2.0, 0.0, 0.0], [3.0, 2.0, 1.2], [2.0, 2.0, 0.0]],
+        [[3.0, 0.0, 1.2], [5.0, 0.0, 1.2], [5.0, 2.0, 1.2]],
+        [[3.0, 0.0, 1.2], [5.0, 2.0, 1.2], [3.0, 2.0, 1.2]],
+    ];
+    let ramp_mesh = NavMesh::build_with_walk_radius(
+        &ramp_tris,
+        crate::walk::CLEARANCE * UNIT,
+        rules::walking::walkmesh::RADIUS_M,
+    );
+    let ja_ramp = ramp_mesh.route([0.5, 1.0, 0.0], [4.5, 1.0, 1.2], false, &|_| true);
+    let walk_ramp = ramp_mesh.route_round_profile(
+        [0.5, 1.0, 0.0],
+        [4.5, 1.0, 1.2],
+        false,
+        &|_| true,
+        &|_| false,
+        collision::nav::NavProfile::Walkmesh,
+        crate::walk::walkmesh_costs(),
+    );
+    let walk_keeps = walk_ramp.as_ref().is_some_and(|corners| {
+        let mut at = [0.5, 1.0, 0.0];
+        corners.iter().all(|&c_pt| {
+            let ok = ramp_mesh.keeps_to_profile(at, c_pt, collision::nav::NavProfile::Walkmesh);
+            at = c_pt;
+            ok
+        })
+    });
+
+    let passed = !entered_pinch
+        && min_y < 1.1
+        && finished.is_some_and(|m| m.ended == Ended::Arrived && m.fallback_ticks == 0)
+        && ja_ramp.is_none()
+        && walk_keeps;
+    check(
+        passed,
+        format!(
+            "ended={:?} min_y={min_y:.2} entered_pinch={entered_pinch} ja_ramp_none={} walk_keeps={walk_keeps}",
+            finished.map(|m| m.ended),
+            ja_ramp.is_none()
+        ),
+    )
+}
+
+/// Runs all synthetic cantina navigation probes (15 sub-checks).
 pub fn probes() -> Checks {
     vec![
         ("cantina_1_pinch_reroute", probe_1_pinch_reroute()),
@@ -1018,5 +1123,9 @@ pub fn probes() -> Checks {
             probe_11_smooth_bystander_yield(),
         ),
         ("cantina_12_head_on_corridor", probe_12_head_on_corridor()),
+        (
+            "cantina_13_walkmesh_aisle_and_steep",
+            probe_13_walkmesh_aisle_and_steep(),
+        ),
     ]
 }

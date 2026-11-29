@@ -1308,7 +1308,7 @@ pub(super) fn move_actors(
                     .0
                     .mind
                     .walker
-                    .map_or_else(|| walk::on_floor(&level.0, goal.point), |w| w.goal);
+                    .map_or_else(|| walk::on_floor_walkmesh(&level.0, goal.point), |w| w.goal);
                 let doors = |index: u32| match object_state(index) {
                     state if party && held => walk::opening_none(state),
                     state => state,
@@ -1320,17 +1320,17 @@ pub(super) fn move_actors(
                 let waits =
                     crate::script::actions::waits_at_doors(scripts.state.actions.get(&id.0.0));
                 let ways = walk::ThroughShut(&walled, waits);
-                let route_mm =
-                    walk::without_replans(|| walk::route_ways(&level.0, before, goal_point, &ways))
-                        .map_or_else(
-                            || {
-                                (f64::from(math::flat_distance(before, goal_point) * UNIT) * 1000.0)
-                                    .round()
-                                    .clamp(0.0, f64::from(u32::MAX))
-                                    as u32
-                            },
-                            |corners| walk::polyline_mm(before, &corners),
-                        );
+                let route_mm = walk::without_replans(|| {
+                    walk::route_ways_walkmesh(&level.0, before, goal_point, &ways)
+                })
+                .map_or_else(
+                    || {
+                        (f64::from(math::flat_distance(before, goal_point) * UNIT) * 1000.0)
+                            .round()
+                            .clamp(0.0, f64::from(u32::MAX)) as u32
+                    },
+                    |corners| walk::polyline_mm(before, &corners),
+                );
                 let multiplier = crate::combat::effects::kotor_multiplier(
                     &fighting.0,
                     run_speed / motion::BASE_SPEED,

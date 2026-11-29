@@ -238,7 +238,7 @@ pub struct Bakes {
 /// Bump when what an area's bake holds changes (with the builders' own
 /// hash, `collision_odyssey::BUILDER`, and the collision formats). It names
 /// the bakes' folder too, so `kjk store gc` drops the older ones.
-const AREA_FORMAT: &str = "area-v6";
+const AREA_FORMAT: &str = "area-v7";
 
 /// The bytes a game's area bakes may take, the least recently used going
 /// past it: every rulebook edition and data change bakes a whole new set
@@ -815,9 +815,18 @@ fn build_area(
     );
     progress(PLAN_COLLISION);
     let walkable = built.nav_faces();
-    let mut nav = collision::nav::NavMesh::build(&walkable, sim::walk::CLEARANCE * collision::UNIT);
+    let mut nav = collision::nav::NavMesh::build_with_walk_radius(
+        &walkable,
+        sim::walk::CLEARANCE * collision::UNIT,
+        rules::walking::walkmesh::RADIUS_M,
+    );
     progress(PLAN_NAV);
     nav.mark(&built.level);
+    nav.compute_clearance(&|idx| {
+        area.instances
+            .get(idx as usize)
+            .is_some_and(|inst| inst.kind == asset_odyssey::module::Kind::Placeable)
+    });
     Ok(Area {
         collision: Arc::new(built.level),
         nav: Arc::new(nav),

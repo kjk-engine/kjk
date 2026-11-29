@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `e9949c5b02c05492`.
+Edition `69f45c1608dff41d`.
 
 ## Contents
 
@@ -279,6 +279,7 @@ Edition `e9949c5b02c05492`.
   - [Walking in Conversations](#walking-walker)
   - [Getting Unstuck](#walking-jam)
   - [Finding the Floor](#walking-searches)
+  - [Scripted Walkmesh Paths](#walking-walkmesh)
 - [Targeting](#targeting)
   - [Selecting a Target](#targeting-pick)
   - [Target Size](#targeting-volumes)
@@ -11434,6 +11435,31 @@ Sometimes a character does not fit at a corner of its path, for example at a pil
 A straight walk is checked for floor every 0.61 meters.
 
 <sub>Source: JA: a Jedi NPC's path checks. Code: `sim::walk::straight`.</sub>
+
+### <a id="walking-walkmesh"></a>Scripted Walkmesh Paths
+
+A character walking a script's path plans its route on the walkmesh itself,
+keeping 0.35 meters off boundary walls and
+preferring open aisles at least twice 900 mm
+wide over narrow gaps between walls or placeable furniture.
+
+<a id="walking-walkmesh-radius-m"></a>**Walkmesh Corner Clearance** = **0.35 m** · `walking.walkmesh.radius_m`
+
+At each corner of a scripted walkmesh path, the center of the character stays 0.35 meters off boundary walls.
+
+<sub>Source: ours. Code: `collision::nav::NavMesh::build_with_walk_radius`.</sub>
+
+<a id="walking-walkmesh-preferred-clear-mm"></a>**Preferred Aisle Clearance** = **900 mm** · `walking.walkmesh.preferred_clear_mm`
+
+A scripted path pays no narrow-gap penalty where the walkmesh stays at least 900 mm clear of boundary walls and placeable footprints.
+
+<sub>Source: ours. Code: `collision::nav::NavMesh::route_round_profile`.</sub>
+
+<a id="walking-walkmesh-narrow-max-pct"></a>**Narrow Gap Cost** = **200%** · `walking.walkmesh.narrow_max_pct`
+
+At zero clearance from a boundary wall or placeable footprint, a scripted walkmesh step costs 200 percent more than in an open aisle.
+
+<sub>Source: ours. Code: `collision::nav::NavMesh::route_round_profile`.</sub>
 
 ## <a id="targeting"></a>Targeting
 
