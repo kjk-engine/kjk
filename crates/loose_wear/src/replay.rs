@@ -573,7 +573,7 @@ pub fn replay_with(
     }
     let mut body = None;
     let mut csv = String::from(
-        "ms,through,sunk,crossings,bare,jolt_before,against_through,against_sunk,against_crossings\n",
+        "ms,through,sunk,crossings,bare,jolt_before,skinned_crossings,against_through,against_sunk,against_crossings\n",
     );
     let (mut ours, mut theirs) = (Totals::default(), Totals::default());
     let (mut stepped, mut solving) = (0usize, 0.0f64);
@@ -805,11 +805,12 @@ pub fn replay_with(
         });
         let _ = writeln!(
             csv,
-            "{ms:.2},{},{},{},{pixels},{:.0},{other}",
+            "{ms:.2},{},{},{},{pixels},{:.0},{},{other}",
             mine.through,
             mine.sunk,
             mine.crossings,
-            previous_ms.and_then(|at| jolts.of(at)).unwrap_or(0.0)
+            previous_ms.and_then(|at| jolts.of(at)).unwrap_or(0.0),
+            topology.crossings(&animated_at)
         );
     }
     if let Some(path) = options.frames {

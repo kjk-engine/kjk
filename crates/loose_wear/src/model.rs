@@ -430,8 +430,7 @@ fn skirt(ir: &ModelIr, found: &finder::Rig, skeleton: &Skeleton, body: &Body) ->
     })
 }
 
-/// The shins of `ir`, and with the switch `bare_thighs` its thighs, that
-/// no mesh draws but its legs skirt: fewer than `bare_least` (1 by default)
+/// The shins and thighs of `ir` that no mesh draws but its legs skirt: fewer than `bare_least` (1 by default)
 /// vertices of `sheets` outside a legs skirt carry one by half or more,
 /// and no mesh hangs on one. Nihilus's robe is the only thing on his legs,
 /// while a KOTOR 1 Jedi robe has boot-and-shin pieces under its skirt. A
@@ -442,10 +441,8 @@ fn bare_legs(ir: &ModelIr, sheets: &[Sheet]) -> Vec<usize> {
         .iter()
         .filter_map(|name| ir.nodes[ir.node_index(name)?].parent)
         .collect();
-    let mut legs = shins.clone();
-    if loose::switches::on("bare_thighs") {
-        legs.extend(shins.iter().filter_map(|&shin| ir.nodes[shin].parent));
-    }
+    let thighs = shins.iter().filter_map(|&shin| ir.nodes[shin].parent);
+    let legs: Vec<usize> = shins.iter().copied().chain(thighs).collect();
     legs.into_iter()
         .filter(|&leg| {
             let least = loose::switches::value_or("bare_least", 1.0) as usize;
