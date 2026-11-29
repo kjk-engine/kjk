@@ -74,6 +74,13 @@ const LEVER_LEAST: f32 = 0.06;
 /// with no such give the hilt would tremble there.
 const CONTACT_GIVE: f32 = 0.0005;
 
+/// A hilt swung farther than this (degrees) from its resting pose is not
+/// pushed farther from it by the body. A kick can leave the hilt on the
+/// wrong side of the leg. The leg would then keep pushing it away from
+/// its resting place, and it would stay there, nearly level. Left alone
+/// by the leg, it swings back through the leg to its resting side.
+const TRAPPED_FROM: f32 = 15.0;
+
 /// How many times a step pushes the hilt out of the body.
 const CONTACT_PASSES: usize = 2;
 
@@ -305,6 +312,11 @@ impl Swing {
             let Some(way) = square_to(near.normal, self.along).try_normalize() else {
                 continue;
             };
+            let home = square_to(rest.along - self.along, self.along);
+            let off = self.along.angle_between(rest.along).to_degrees();
+            if off > TRAPPED_FROM && way.dot(home) < 0.0 {
+                continue;
+            }
             // How far below the loop the hilt touches.
             let below = (near.t * shape.length - shape.d_above).max(LEVER_LEAST);
             self.along = (self.along + way * ((need - near.distance) / below))
