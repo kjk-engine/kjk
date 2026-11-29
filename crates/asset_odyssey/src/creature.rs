@@ -71,11 +71,13 @@ pub struct CreatureLook {
     /// The model of what it wears on its head (`item_model`), hung on its
     /// head model's `gogglehook` (as reone hangs a mask).
     pub headgear: Option<String>,
-    /// Weapon models for `rhand` and `lhand` (`weapon_model`), and whether each
-    /// equipped item is a lightsaber (`baseitems.2da` `itemtype`).
+    /// Weapon models for `rhand` and `lhand` (`weapon_model`).
     pub right_weapon: Option<String>,
     pub left_weapon: Option<String>,
-    pub weapon_sabers: [bool; 2],
+    /// Whether the item drawn in each of the two hands is a lightsaber
+    /// (`lightsaber`), `None` when that cannot be told or the hand holds no
+    /// model.
+    pub weapon_sabers: [Option<bool>; 2],
     /// Its sound set: its `soundset.2da` row (the UTC's `SoundSetFile`).
     pub sound_set: Option<u16>,
     /// The sound its sound set's death line plays (`sound_set_line`).
@@ -316,14 +318,14 @@ pub fn resolve_with(
     ) {
         look.left_weapon = None;
     }
-    look.weapon_sabers = [
-        look.right_weapon.is_some()
-            && equipped(RIGHT_WEAPON_ID)
-                .is_some_and(|template| is_lightsaber(source, &template, tables)),
-        look.left_weapon.is_some()
-            && equipped(LEFT_WEAPON_ID)
-                .is_some_and(|template| is_lightsaber(source, &template, tables)),
+    let slots = [
+        (RIGHT_WEAPON_ID, look.right_weapon.is_some()),
+        (LEFT_WEAPON_ID, look.left_weapon.is_some()),
     ];
+    look.weapon_sabers = slots.map(|(slot, drawn)| {
+        let item = equipped(slot).filter(|_| drawn)?;
+        lightsaber(source, &item, tables)
+    });
     look.hologram = utc.root.int("Hologram").is_some_and(|value| value != 0);
     look.sound_set = utc
         .root
@@ -1124,7 +1126,7 @@ fn resolve_row(
         headgear: None,
         right_weapon: None,
         left_weapon: None,
-        weapon_sabers: [false; 2],
+        weapon_sabers: [None; 2],
         sound_set: None,
         death_sound: None,
         envmap: EnvMap::of_cell(appearances.resref(row, "envmap")),
@@ -1180,25 +1182,16 @@ pub fn item_model_with(source: &dyn Source, template: &str, tables: &mut Tables)
     item_model_in(source, &base_items, template)
 }
 
-/// Whether item `template` has a lightsaber `itemtype` (`39..=41`) in
-/// `baseitems.2da`.
-pub fn is_lightsaber(source: &dyn Source, template: &str, tables: &mut Tables) -> bool {
-    let Some(base_items) = tables.get(source, "baseitems") else {
-        return false;
-    };
-    let Some(uti) = gff(source, template, ResType::UTI) else {
-        return false;
-    };
-    let Some(base) = uti
-        .root
-        .int("BaseItem")
-        .and_then(|value| usize::try_from(value).ok())
-    else {
-        return false;
-    };
-    base_items
-        .int(base, "itemtype")
-        .is_some_and(|item_type| crate::item::item_type::LIGHTSABER.contains(&item_type))
+/// Whether item `template` is a lightsaber: its base item's `itemtype` in
+/// `baseitems.2da` is a lightsaber's (`item::item_type::LIGHTSABER`).
+/// `None` when that cannot be told, because the table, the item's UTI, its
+/// `BaseItem` or the row's `itemtype` cannot be read.
+pub fn lightsaber(source: &dyn Source, template: &str, tables: &mut Tables) -> Option<bool> {
+    let base_items = tables.get(source, "baseitems")?;
+    let uti = gff(source, template, ResType::UTI)?;
+    let base = usize::try_from(uti.root.int("BaseItem")?).ok()?;
+    let item_type = base_items.int(base, "itemtype")?;
+    Some(crate::item::item_type::LIGHTSABER.contains(&item_type))
 }
 
 /// How an item template is drawn lying on the floor: its model

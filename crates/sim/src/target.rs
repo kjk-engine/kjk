@@ -245,7 +245,7 @@ pub fn candidates(level: &Level, snapshot: &Snapshot, me: Option<SimId>) -> Vec<
         .iter()
         .filter(|entity| {
             Some(entity.id) != me
-                && !entity.fighter.is_some_and(|f| f.look.hidden)
+                && !entity.fighter.is_some_and(|f| f.hidden)
                 && !entity.object.is_some_and(|o| o.hidden)
         })
         .filter_map(|entity| {

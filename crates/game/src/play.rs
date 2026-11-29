@@ -333,7 +333,9 @@ pub struct Redressed {
 pub struct SeatModels {
     pub models: Vec<Placed>,
     pub weapons: [Option<usize>; 2],
-    pub weapon_sabers: [bool; 2],
+    /// Whether each weapon is a lightsaber, `None` when that is not known
+    /// (`weapons::arm`).
+    pub weapon_sabers: [Option<bool>; 2],
 }
 
 /// A module's scene (or none, for the course) with a body for each seat
@@ -478,16 +480,20 @@ pub fn compose(
     (scene, bodies)
 }
 
+/// A seat placed by `place_seats`: its body's model index, its weapons'
+/// (right, left), and whether each weapon is a lightsaber (`weapons::arm`).
+type Seated = (usize, [Option<usize>; 2], [Option<bool>; 2]);
+
 /// The seats' models put after `models`, one seat after another (at least
 /// one): each as it was dressed again (`dressed`), else as the run loaded
 /// it (`loaded`, seat by seat), its head, headgear and weapons hooked to
-/// its own body. Each seat's body's index, and its weapons' (right, left).
+/// its own body. Each seat comes back as a `Seated`.
 fn place_seats(
     models: &mut Vec<Placed>,
     loaded: &[SeatModels],
     dressed: &Redressed,
     seats: u8,
-) -> Vec<(usize, [Option<usize>; 2], [bool; 2])> {
+) -> Vec<Seated> {
     (0..seats.max(1))
         .map(|seat| {
             let first = models.len();
@@ -496,7 +502,7 @@ fn place_seats(
                 .get(&seat)
                 .or_else(|| loaded.get(usize::from(seat) % loaded.len().max(1)));
             let Some(own) = own else {
-                return (first, [None, None], [false, false]);
+                return (first, [None, None], [None, None]);
             };
             models.extend(own.models.iter().cloned().map(|mut placed| {
                 if let Some((on, _)) = &mut placed.hook {
@@ -554,7 +560,7 @@ pub fn seat_probes() -> sim::probe::Checks {
         SeatModels {
             models,
             weapons,
-            weapon_sabers: [false; 2],
+            weapon_sabers: [None; 2],
         }
     };
     let loaded = [seat(true), seat(true)];
@@ -887,8 +893,7 @@ pub fn load_for(
     )?;
     let (mut textures, mut missing) = (BTreeMap::new(), Vec::new());
     let (mut seat_models, mut body_rigs) = (Vec::new(), Vec::new());
-    let kit = sim::combat::saber::Kit::of(&options.sheet);
-    let weapon_sabers = [0, 1].map(|slot| kit.blade(slot as u8).is_some_and(|b| b.saber));
+    let weapon_sabers = crate::weapons::sheet_lightsabers(&options.sheet);
     for wear in &wears {
         let ja = wear.body.eq_ignore_ascii_case("ja");
         let (mut body_models, found, lost, body_rig): Body = if ja {

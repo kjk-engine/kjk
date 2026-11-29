@@ -2991,7 +2991,7 @@ impl Cast {
             let has = snapshot.own(seat).filter(|entity| !snapshot.away(entity));
             // A disguised seat is drawn in the disguise's body.
             let own = has.is_some_and(|entity| {
-                !self.disguised(entity.id) && !entity.fighter.is_some_and(|f| f.look.hidden)
+                !self.disguised(entity.id) && !entity.fighter.is_some_and(|f| f.hidden)
             });
             shown += u8::from(own);
             show(visibility, *root, own);
@@ -3047,7 +3047,7 @@ impl Cast {
                 show(
                     visibility,
                     body.root,
-                    !entity.fighter.is_some_and(|f| f.look.hidden),
+                    !entity.fighter.is_some_and(|f| f.hidden),
                 );
                 let left = std::mem::replace(&mut member.body, body);
                 if wanted.is_some() && member.own.is_none() {
@@ -4188,7 +4188,7 @@ impl Cast {
             {
                 dying.push(one);
             }
-            let body_hidden = at.fighter.is_some_and(|f| f.look.hidden);
+            let body_hidden = at.fighter.is_some_and(|f| f.hidden);
             show(props.visibility, member.body.root, !body_hidden);
             if let (Some(fighter), Some(wielded)) = (&at.fighter, self.holdings.wielded_mut(id)) {
                 let moment = weapons::Moment {

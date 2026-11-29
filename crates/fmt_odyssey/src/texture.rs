@@ -173,20 +173,32 @@ impl Texture {
         Texture::parse_tpc_with_txi(bytes, None)
     }
 
-    /// A TPC with an optional loose `.txi` override: tries BioWare's
-    /// sequential per-frame mip-chain layout, then a 2D sprite-sheet grid,
-    /// then a single flat image.
+    /// A TPC, with the loose `.txi` beside it if there is one. A flip-book
+    /// is read in the games' own layout first, each frame after the other
+    /// with its own mip chain. A TPC that holds its frames as one sheet
+    /// instead (`tpc_sheet`) is read as a grid, and one whose frames fit
+    /// neither layout is read as the one image it holds. The texture's
+    /// `txi` stays the one stored in the TPC: the loose one only lays out
+    /// the frames, and `texture_txi` picks the TXI it is drawn by.
     pub fn parse_tpc_with_txi(
         bytes: &[u8],
-        external_txi: Option<&[u8]>,
+        loose_txi: Option<&[u8]>,
     ) -> Result<Texture, FormatError> {
-        let external = external_txi.map(Txi::parse);
-        Texture::tpc(bytes, true, external.as_ref())
-            .or_else(|_| Texture::tpc_sheet(bytes, external.as_ref()))
-            .or_else(|_| Texture::tpc(bytes, false, external.as_ref()))
+        let loose = loose_txi.map(Txi::parse);
+        Texture::tpc(bytes, true, loose.as_ref())
+            .or_else(|_| Texture::tpc_sheet(bytes, loose.as_ref()))
+            .or_else(|_| Texture::tpc(bytes, false, loose.as_ref()))
     }
 
-    fn tpc(bytes: &[u8], flip_book: bool, external: Option<&Txi>) -> Result<Texture, FormatError> {
+    /// The grid of frames a TPC's flip-book holds, and whether the loose TXI
+    /// named it. The TPC's own TXI names the frames when it has them. A
+    /// loose TXI names them only for a TPC whose own TXI has none.
+    fn tpc_frames(own: &Txi, loose: Option<&Txi>) -> Option<((u32, u32), bool)> {
+        (own.cycle_frames().map(|frames| (frames, false)))
+            .or_else(|| loose?.cycle_frames().map(|frames| (frames, true)))
+    }
+
+    fn tpc(bytes: &[u8], flip_book: bool, loose: Option<&Txi>) -> Result<Texture, FormatError> {
         if bytes.len() < TPC_HEADER {
             return Err(FormatError::Truncated {
                 format: TPC,
@@ -238,18 +250,17 @@ impl Texture {
         };
         let pixel_bytes = chain(width, height, compressed.then_some(first_size)) * layer_count;
         let txi_at = (TPC_HEADER + pixel_bytes).min(bytes.len());
-        let txi = external
-            .cloned()
-            .unwrap_or_else(|| Txi::parse(&bytes[txi_at..]));
+        let txi = Txi::parse(&bytes[txi_at..]);
 
         let mut first = compressed.then_some(first_size);
         // A flip-book stores each frame as its own full mip chain, and the
         // declared size covers all of them (measured on the games' files;
-        // the header's mip count does not describe the frames). Modded 2D
-        // sprite-sheet TPCs (single full-sheet image or loose TXI) fall
-        // through to `tpc_sheet`.
+        // the header's mip count does not describe the frames). Every
+        // flip-book TPC both games ship is compressed, counts one mip level
+        // in its header, and declares more than one full image's bytes.
         let mut frame_budget = None;
-        if let Some((x, y)) = txi.cycle_frames().filter(|_| flip_book) {
+        if let Some(((x, y), named_loose)) = Texture::tpc_frames(&txi, loose).filter(|_| flip_book)
+        {
             let (x, y) = (x as usize, y as usize);
             if x > width || y > height {
                 return Err(unsupported(
@@ -257,13 +268,21 @@ impl Texture {
                     format!("flip-book of {x}x{y} frames in a {width}x{height} image"),
                 ));
             }
-            let single_sheet = (compressed && first_size == format.size(width, height))
-                || (!compressed
-                    && (external.is_some()
-                        || mips == 1
-                        || bytes.len() >= TPC_HEADER + chain(width, height, None)));
-            if single_sheet && width.is_multiple_of(x) && height.is_multiple_of(y) {
-                return Err(unsupported(TPC, "2D sprite sheet flip-book".into()));
+            // The bytes of a sheet and of the games' layout can come out the
+            // same, so a flip-book is read in the games' layout unless the
+            // file shows it is a sheet. A loose TXI that names frames the
+            // TPC's own TXI lacks shows it: such a TPC was made from a sheet
+            // and its TXI was left beside it. A compressed TPC whose first
+            // image is one full image and whose header counts more mip
+            // levels holds the sheet's own mip chain, which no flip-book of
+            // the games' layout has.
+            let sheet = named_loose
+                || (compressed
+                    && mips > 1
+                    && first_size == format.size(width, height)
+                    && bytes.len() >= TPC_HEADER + pixel_bytes);
+            if sheet && width.is_multiple_of(x) && height.is_multiple_of(y) {
+                return Err(unsupported(TPC, "flip-book stored as one sheet".into()));
             }
             layer_count = x * y;
             width /= x;
@@ -343,15 +362,15 @@ impl Texture {
         })
     }
 
-    /// Reads a modded 2D sprite-sheet TPC (`width` x `height`) and slices it
-    /// row-major into `columns` x `rows` frames according to its TXI
-    /// `proceduretype cycle`.
-    fn tpc_sheet(bytes: &[u8], external: Option<&Txi>) -> Result<Texture, FormatError> {
-        let mut sheet = Texture::tpc(bytes, false, external)?;
+    /// Reads a TPC that holds its flip-book's frames as one sheet (a mod's)
+    /// and cuts the sheet into the `columns` x `rows` frames that
+    /// `tpc_frames` names, left to right from the band stored first.
+    fn tpc_sheet(bytes: &[u8], loose: Option<&Txi>) -> Result<Texture, FormatError> {
+        let mut sheet = Texture::tpc(bytes, false, loose)?;
         if sheet.cube {
             return Err(unsupported(TPC, "cube flip-book sheet".into()));
         }
-        let Some((cols, rows)) = sheet.txi.cycle_frames() else {
+        let Some(((cols, rows), _)) = Texture::tpc_frames(&sheet.txi, loose) else {
             return Err(unsupported(TPC, "not a flip-book sheet".into()));
         };
         let (cols, rows) = (cols as usize, rows as usize);

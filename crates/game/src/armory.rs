@@ -293,13 +293,11 @@ impl Armory {
                 Some(models.len() - 1)
             });
             let mut blades = Vec::new();
-            let kit = sim::combat::saber::Kit::of(&sheet);
-            let is_saber = [0, 1].map(|slot| kit.blade(slot as u8).is_some_and(|b| b.saber));
             let arms = weapons::arm(
                 &mut models,
                 &mut blades,
                 slots,
-                is_saber,
+                weapons::sheet_lightsabers(&sheet),
                 &sabers,
                 &mut Vec::new(),
             );

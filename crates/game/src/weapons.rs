@@ -1173,18 +1173,21 @@ const SHORT_PLANES_BELOW: f32 = 37.0;
 /// Readies one character's weapon models (`slots`, by model index) to be
 /// held: a lightsaber hilt loses its planes and gets a live JA blade for
 /// each (see the module documentation), pushed onto `blades`.
+/// `lightsabers` says whether each slot's item is a lightsaber, `None` when
+/// that is not known. Only an item known not to be one (a vibroblade whose
+/// model carries saber nodes for its slash effect) gets a swing trail in
+/// place of a lit blade. A model with saber nodes whose item is not known
+/// is armed as a lightsaber.
 pub fn arm(
     models: &mut [Placed],
     blades: &mut Vec<BladeSpec>,
     slots: [Option<usize>; 2],
-    is_saber: [bool; 2],
+    lightsabers: [Option<bool>; 2],
     sabers: &Sabers,
     notes: &mut Vec<String>,
 ) -> Arms {
-    let mut index = 0;
-    slots.map(|model| {
-        let saber = is_saber[index];
-        index += 1;
+    [0, 1].map(|hand| {
+        let (model, lightsaber) = (slots[hand], lightsabers[hand]);
         let placed = models.get_mut(model?)?;
         let mut held = Held {
             model: model?,
@@ -1199,7 +1202,7 @@ pub fn arm(
         if let Some((hilt, specs)) = kotor_blades(placed.ir.clone()) {
             let (specs, sides): (Vec<BladeSpec>, Vec<BladeSpec>) =
                 specs.into_iter().partition(|spec| spec.follows.is_none());
-            if !saber {
+            if lightsaber == Some(false) {
                 // Non-lightsaber melee weapons (e.g. HQ Vibro Weapons + Effects)
                 // carry `FLAG_SABER` slash-effect meshes rather than a lit beam.
                 // Strip the static slash planes and emit a swing-trail-only blade.
@@ -1311,6 +1314,18 @@ pub fn arm(
         }
         held.lay = back_lay(&placed.ir, held.gun.as_ref());
         Some(held)
+    })
+}
+
+/// Whether each of `sheet`'s two hands holds a lightsaber, for `arm`. A
+/// hand that holds a melee weapon or a blaster holds none. For a hand that
+/// holds nothing, bare fists or a stun baton, it is not known (`None`).
+pub fn sheet_lightsabers(sheet: &Sheet) -> [Option<bool>; 2] {
+    let kit = Kit::of(sheet);
+    [0, 1].map(|hand| match kit.held(hand) {
+        sim::combat::saber::Held::Blade(blade) => Some(blade.saber),
+        sim::combat::saber::Held::Blaster(_) => Some(false),
+        _ => None,
     })
 }
 
@@ -2090,7 +2105,7 @@ impl Wielded {
         let fighter = at.fighter;
         let out = usize::from(fighter.hand.min(1));
         self.out = out;
-        let hidden = fighter.look.hidden;
+        let hidden = fighter.hidden;
         let saber = &fighter.saber;
         // The slot in the right hand, and whose blades a throw takes.
         let right = if self.hold.dual { 0 } else { out };
@@ -2481,6 +2496,12 @@ fn shipped_decal_core() -> Result<String, String> {
     )
 }
 
+/// A vibroblade whose model carries saber nodes for its slash effect, as
+/// HQ Vibro Weapons + Effects ships them. Armed as an item known not to be
+/// a lightsaber, it loses its slash planes and swings a trail alone. Armed
+/// as a lightsaber, or as an item that could not be told, its saber nodes
+/// make a lit blade, as every model with saber nodes did before items were
+/// told apart.
 #[cfg(feature = "probes")]
 fn vibroweapon_slash_is_trail_only() -> Result<String, String> {
     let mut root = probe_node("w_vbroswd_probe", [0.0; 3], None);
@@ -2516,26 +2537,41 @@ fn vibroweapon_slash_is_trail_only() -> Result<String, String> {
         staff: saber,
         hilts: BTreeMap::new(),
     };
-    let mut models = vec![Placed::at(ir, [0.0; 3])];
-    let mut blades = Vec::new();
-    let [held, _] = arm(
-        &mut models,
-        &mut blades,
-        [Some(0), None],
-        [false, false],
-        &sabers,
-        &mut Vec::new(),
-    );
-    let held = held.ok_or("not armed")?;
-    let meshes_kept = models[0].ir.meshes.len();
-    let trail_only = blades.len() == 1
-        && blades[0].trail_only
-        && blades[0].meshes.is_empty()
-        && blades[0].reach == 0.0
-        && held.blades == vec![0];
+    // Whether the model armed as `lightsaber` swings a trail alone: the
+    // slash planes gone, one trail-only blade with no meshes of its own.
+    let trail_only = |lightsaber: Option<bool>| -> Result<bool, String> {
+        let mut models = vec![Placed::at(ir.clone(), [0.0; 3])];
+        let mut blades = Vec::new();
+        let [held, _] = arm(
+            &mut models,
+            &mut blades,
+            [Some(0), None],
+            [lightsaber, None],
+            &sabers,
+            &mut Vec::new(),
+        );
+        let held = held.ok_or("not armed")?;
+        let trail = models[0].ir.meshes.len() == 1
+            && blades.len() == 1
+            && blades[0].trail_only
+            && blades[0].meshes.is_empty()
+            && blades[0].reach == 0.0
+            && held.blades == vec![0];
+        let lit = !blades.is_empty() && blades.iter().all(|blade| !blade.trail_only);
+        match (trail, lit) {
+            (true, false) => Ok(true),
+            (false, true) => Ok(false),
+            _ => Err(format!(
+                "armed as {lightsaber:?}: neither, blades {blades:?}"
+            )),
+        }
+    };
+    let seen =
+        [Some(false), None, Some(true)].map(|lightsaber| (lightsaber, trail_only(lightsaber)));
     sim::probe::check(
-        meshes_kept == 1 && trail_only,
-        format!("meshes_kept {meshes_kept}, blades {blades:?}"),
+        seen.iter()
+            .all(|(lightsaber, trail)| *trail == Ok(*lightsaber == Some(false))),
+        format!("trail only, armed as not a lightsaber, not known and a lightsaber: {seen:?}"),
     )
 }
 
@@ -2651,7 +2687,7 @@ fn crossguard_blades() -> Result<String, String> {
         &mut models,
         &mut blades,
         [Some(0), None],
-        [true, false],
+        [Some(true), None],
         &sabers,
         &mut Vec::new(),
     );
@@ -2916,7 +2952,7 @@ fn crystal_blades_in(
                     &mut models,
                     &mut blades,
                     [Some(0), None],
-                    [true, false],
+                    [Some(true), None],
                     &sabers,
                     &mut Vec::new(),
                 );
@@ -2998,7 +3034,7 @@ fn short_saber_blades() -> Result<String, String> {
                     &mut models,
                     &mut blades,
                     [Some(0), None],
-                    [true, false],
+                    [Some(true), None],
                     &sabers,
                     &mut Vec::new(),
                 );

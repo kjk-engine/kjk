@@ -2952,79 +2952,190 @@ fn tga_layouts_read() {
     }
 }
 
-/// Animated TXI flip-book textures (`proceduretype cycle`): supports UTF-8 BOMs,
-/// comment lines, omitted `fps` (default 1.0), 2D sprite-sheet TPCs (both
-/// uncompressed and DXT1/DXT5), and loose `.txi` files paired with `.tpc` sheets.
+/// Flip-book textures (`proceduretype cycle`). A TXI may start with a UTF-8
+/// byte order mark, hold comment lines and leave out `fps`, which then
+/// plays one frame a second. A flip-book TPC whose own TXI names its frames
+/// is read in the games' own layout, each frame stored after the other.
+/// Every flip-book TPC both games ship is laid out that way (all are DXT,
+/// each counts one mip level in its header), and a sheet's bytes can come
+/// out the same, so such a TPC is read that way even when it might be a
+/// sheet. A TPC that shows it holds one sheet of its frames is cut into a
+/// grid, left to right from the band stored first, as a TGA's sheet is. A
+/// TPC shows it with a loose TXI that names frames its own TXI lacks
+/// (uncompressed or DXT), or as a DXT TPC that stores the sheet's own mip
+/// chain. The resolver reads the loose TXI from the TPC's own layer or a
+/// layer above it, never from one below, whose TXI was shipped for the
+/// texture the TPC replaces. The texture keeps the TXI stored in it.
+/// No installs (the games' flip-books were surveyed on 2026-11-29).
 #[test]
 fn tpc_flipbook_sheets_and_txi_cycle() {
     use asset_odyssey::texture::{TextureFacts, TextureIr};
+    use fmt_odyssey::ResType;
     use fmt_odyssey::texture::{PixelFormat, Texture};
     use fmt_odyssey::txi::Txi;
+    use vfs::resolver::Rank;
 
-    // BOM, comments, and omitted `fps`.
     let txi = Txi::parse(b"\xef\xbb\xbf# comment\n// slash\nproceduretype cycle\nnumx 2\nnumy 2\n");
     assert_eq!(txi.cycle(), Some((2, 2, 1.0)));
     assert_eq!(txi.cycle_frames(), Some((2, 2)));
     assert_eq!(TextureFacts::from_txi(&txi, false).cycle, Some((4, 1.0)));
 
-    // Build an uncompressed RGBA8 4x2 TPC (2x2 grid of 2x1 frames, 1 mip).
-    let mut header = [0u8; 128];
-    header[8..10].copy_from_slice(&4u16.to_le_bytes());
-    header[10..12].copy_from_slice(&2u16.to_le_bytes());
-    header[12] = 4; // RGBA8
-    header[13] = 1; // 1 mip
-    let mut tpc = header.to_vec();
-    for texel in 0..8u8 {
-        tpc.extend_from_slice(&[texel, texel, texel, 255]);
+    const CYCLE: &str = "proceduretype cycle\nnumx 2\nnumy 2\nfps 8\n";
+    // A TPC of `side` × `side` texels: its header (`encoding` 4 is RGBA
+    // uncompressed, DXT5 compressed), its stored `levels`, then `txi`.
+    let tpc = |side: u16, compressed: bool, levels: &[Vec<u8>], txi: &str| {
+        let mut tpc = vec![0u8; 128];
+        if compressed {
+            tpc[0..4].copy_from_slice(&(levels[0].len() as u32).to_le_bytes());
+        }
+        tpc[8..10].copy_from_slice(&side.to_le_bytes());
+        tpc[10..12].copy_from_slice(&side.to_le_bytes());
+        tpc[12] = 4;
+        tpc[13] = levels.len() as u8;
+        tpc.extend(levels.concat());
+        tpc.extend(txi.as_bytes());
+        tpc
+    };
+    // Texel or block `n` of a level holds the value `n` in its first byte.
+    let rgba = |count: u8| (0..count).flat_map(|n| [n, n, n, 255]).collect::<Vec<u8>>();
+    let blocks = |count: u8| (0..count).flat_map(|n| [n; 16]).collect::<Vec<u8>>();
+    // Each frame's first level, by the first byte of each texel or block.
+    let frames = |texture: &Texture| -> Vec<Vec<u8>> {
+        let step = if texture.format == PixelFormat::Rgba8 {
+            4
+        } else {
+            16
+        };
+        (texture.layers.iter())
+            .map(|chain| chain[0].data.iter().step_by(step).copied().collect())
+            .collect()
+    };
+    // A 4×4 image of 2×2 frames, or a 16×16 DXT image of 8×8 frames (two
+    // by two blocks): stored one after the other, or cut from one sheet.
+    let in_order = vec![
+        vec![0, 1, 2, 3],
+        vec![4, 5, 6, 7],
+        vec![8, 9, 10, 11],
+        vec![12, 13, 14, 15],
+    ];
+    let grid = vec![
+        vec![0, 1, 4, 5],
+        vec![2, 3, 6, 7],
+        vec![8, 9, 12, 13],
+        vec![10, 11, 14, 15],
+    ];
+    let dxt_mips = [blocks(16), blocks(4)];
+    let cases = [
+        (
+            "its own TXI",
+            4,
+            false,
+            vec![rgba(16)],
+            CYCLE,
+            None,
+            &in_order,
+        ),
+        (
+            "a loose TXI",
+            4,
+            false,
+            vec![rgba(16)],
+            "",
+            Some(CYCLE),
+            &grid,
+        ),
+        (
+            "its own TXI over a loose one",
+            4,
+            false,
+            vec![rgba(16)],
+            CYCLE,
+            Some("proceduretype cycle\nnumx 4\nnumy 1\n"),
+            &in_order,
+        ),
+        (
+            "DXT of one level",
+            16,
+            true,
+            vec![blocks(16)],
+            CYCLE,
+            None,
+            &in_order,
+        ),
+        (
+            "DXT with the sheet's mips",
+            16,
+            true,
+            dxt_mips.to_vec(),
+            CYCLE,
+            None,
+            &grid,
+        ),
+        (
+            "DXT with a loose TXI",
+            16,
+            true,
+            vec![blocks(16)],
+            "",
+            Some(CYCLE),
+            &grid,
+        ),
+    ];
+    for (what, side, compressed, levels, own, loose, expected) in cases {
+        let bytes = tpc(side, compressed, &levels, own);
+        let texture = Texture::parse_tpc_with_txi(&bytes, loose.map(str::as_bytes))
+            .unwrap_or_else(|error| panic!("{what}: {error}"));
+        assert_eq!(&frames(&texture), expected, "{what}");
+        assert_eq!(
+            texture.txi,
+            Txi::parse(own.as_bytes()),
+            "{what}: the TXI stored in it"
+        );
     }
-    let mut with_embedded = tpc.clone();
-    with_embedded.extend_from_slice(b"proceduretype cycle\nnumx 2\nnumy 2\nfps 8\n");
-
-    let embedded = Texture::parse_tpc(&with_embedded).expect("embedded 2D sheet TPC");
-    assert_eq!(embedded.format, PixelFormat::Rgba8);
-    assert_eq!(embedded.layers.len(), 4);
-    let red_channels: Vec<Vec<u8>> = embedded
-        .layers
-        .iter()
-        .map(|chain| chain[0].data.iter().step_by(4).copied().collect())
-        .collect();
-    assert_eq!(red_channels, [[0, 1], [2, 3], [4, 5], [6, 7]]);
-    let ir = TextureIr::from_texture(&embedded, None).expect("embedded TextureIr");
+    let embedded = Texture::parse_tpc(&tpc(4, false, &[rgba(16)], CYCLE)).expect("it parses");
+    let ir = TextureIr::from_texture(&embedded, None).expect("it decodes");
     assert_eq!(ir.frame_mips.len(), 4);
     assert_eq!(ir.facts.cycle, Some((4, 8.0)));
 
-    // Loose `.txi` accompanying an untagged 2D sheet `.tpc` (no embedded TXI).
-    let loose = Texture::parse_tpc_with_txi(
-        &tpc,
-        Some(b"\xef\xbb\xbfproceduretype cycle\nnumx 2\nnumy 2\n"),
-    )
-    .expect("loose TXI + 2D sheet TPC");
-    assert_eq!(loose.layers.len(), 4);
-    assert_eq!(
-        TextureFacts::from_txi(&loose.txi, false).cycle,
-        Some((4, 1.0))
-    );
-
-    // DXT5 8x8 2D sprite sheet (2x2 grid of 4x4 blocks = 1 block per frame).
-    let mut dxt_header = [0u8; 128];
-    dxt_header[0..4].copy_from_slice(&64u32.to_le_bytes()); // 4 blocks * 16 bytes
-    dxt_header[8..10].copy_from_slice(&8u16.to_le_bytes());
-    dxt_header[10..12].copy_from_slice(&8u16.to_le_bytes());
-    dxt_header[12] = 4; // DXT5
-    dxt_header[13] = 1;
-    let mut dxt_tpc = dxt_header.to_vec();
-    for block in 0..4u8 {
-        dxt_tpc.extend_from_slice(&[block; 16]);
+    // The TPC in a layer of `rank`, its loose TXI in its own layer, in one
+    // above it, or in one below it.
+    let resources = |entries: &[(&str, ResType, &Vec<u8>)]| -> SyntheticResources {
+        (entries.iter())
+            .map(|&(name, restype, bytes)| ((name.to_string(), restype), bytes.clone()))
+            .collect()
+    };
+    let txi_bytes = CYCLE.as_bytes().to_vec();
+    let flat = tpc(4, false, &[rgba(16)], "");
+    let tpc_entry = ("fx", ResType::TPC, &flat);
+    let txi_entry = ("fx", ResType::TXI, &txi_bytes);
+    let layouts = [
+        (
+            "in the TPC's layer",
+            vec![(Rank::Directory, resources(&[tpc_entry, txi_entry]))],
+            4,
+        ),
+        (
+            "above the TPC",
+            vec![
+                (Rank::Key, resources(&[tpc_entry])),
+                (Rank::Directory, resources(&[txi_entry])),
+            ],
+            4,
+        ),
+        (
+            "below the TPC",
+            vec![
+                (Rank::Key, resources(&[txi_entry])),
+                (Rank::Directory, resources(&[tpc_entry])),
+            ],
+            1,
+        ),
+    ];
+    for (what, layers, expected) in layouts {
+        let resolver = synthetic_layered_resolver(vfs::Game::Kotor2, layers, Default::default());
+        let texture = resolver.texture("fx").expect("the TPC reads");
+        assert_eq!(texture.layers.len(), expected, "a loose TXI {what}");
     }
-    let dxt = Texture::parse_tpc_with_txi(
-        &dxt_tpc,
-        Some(b"proceduretype cycle\nnumx 2\nnumy 2\nfps 12\n"),
-    )
-    .expect("DXT5 2D sheet TPC");
-    assert_eq!(dxt.format, PixelFormat::Dxt5);
-    assert_eq!(dxt.layers.len(), 4);
-    let block_bytes: Vec<u8> = dxt.layers.iter().map(|chain| chain[0].data[0]).collect();
-    assert_eq!(block_bytes, [0, 1, 2, 3]);
 }
 
 /// A TGA's mip levels are made when it is loaded
@@ -5225,7 +5336,7 @@ fn steps_down_where_it_can_walk() {
 /// Shaddaa's refugee quad, its upper level's doors).
 #[test]
 fn doorway_legs_pass_the_jamb() {
-    probed("doorway", &sim::doorway_probes::probes(), 1);
+    probed("doorway", &sim::doorway_probes::probes(), 3);
 }
 
 /// The player and the companions are solid to each other, as every other
@@ -5441,7 +5552,7 @@ fn item_properties() {
 /// approval); the sim alone.
 #[test]
 fn switch_player_character() {
-    probed("switch", &sim::switch::probes(), 29);
+    probed("switch", &sim::switch::probes(), 30);
 }
 
 /// Encounters count the drivers (I31): `sim::scaling::probes`, and
@@ -7922,35 +8033,55 @@ fn synthetic_twoda(columns: &[&str], rows: &[Vec<&str>]) -> Vec<u8> {
     .write()
 }
 
+/// The resources of one in-memory layer, by name and type.
+type SyntheticResources = std::collections::BTreeMap<(String, fmt_odyssey::ResType), Vec<u8>>;
+
 /// Helper to build an in-memory `vfs::resolver::Resolver` for lent-table tests.
 fn synthetic_odyssey_resolver(
     game: vfs::Game,
-    resources: std::collections::BTreeMap<(String, fmt_odyssey::ResType), Vec<u8>>,
+    resources: SyntheticResources,
+    talk: vfs::resolver::TalkTable,
+) -> vfs::resolver::Resolver {
+    synthetic_layered_resolver(game, vec![(vfs::resolver::Rank::Key, resources)], talk)
+}
+
+/// An in-memory `vfs::resolver::Resolver` of `layers`, lowest first.
+fn synthetic_layered_resolver(
+    game: vfs::Game,
+    layers: Vec<(vfs::resolver::Rank, SyntheticResources)>,
     talk: vfs::resolver::TalkTable,
 ) -> vfs::resolver::Resolver {
     use std::sync::Arc;
-    use vfs::resolver::{Layer, Location, Rank, Resolver};
-    let mut map = std::collections::BTreeMap::new();
-    for ((name, restype), bytes) in resources {
-        let held: Arc<[u8]> = bytes.into();
-        let size = held.len() as u64;
-        map.insert(
-            (name.clone(), restype),
-            Location {
-                path: std::path::PathBuf::from(format!("synthetic/{name}.{}", restype.0)),
-                offset: 0,
-                size,
-                held: Some(held),
-            },
-        );
-    }
+    use vfs::resolver::{Layer, Location, Resolver};
+    let layer = |at: usize, rank, resources: SyntheticResources| {
+        let map = (resources.into_iter())
+            .map(|((name, restype), bytes)| {
+                let held: Arc<[u8]> = bytes.into();
+                let location = Location {
+                    path: std::path::PathBuf::from(format!("synthetic/{name}.{}", restype.0)),
+                    offset: 0,
+                    size: held.len() as u64,
+                    held: Some(held),
+                };
+                ((name, restype), location)
+            })
+            .collect();
+        let name = if at == 0 {
+            "synthetic".into()
+        } else {
+            format!("synthetic{at}")
+        };
+        Arc::new(Layer {
+            name,
+            rank,
+            resources: map,
+        })
+    };
     Resolver {
         game,
-        layers: vec![Arc::new(Layer {
-            name: "synthetic".into(),
-            rank: Rank::Key,
-            resources: map,
-        })],
+        layers: (layers.into_iter().enumerate())
+            .map(|(at, (rank, resources))| layer(at, rank, resources))
+            .collect(),
         streams: Vec::new(),
         problems: Vec::new(),
         talk,

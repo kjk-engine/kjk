@@ -509,6 +509,11 @@ pub struct Fighter {
     pub flourish_ready: u64,
     /// What scripts made of its body for good (`Look`).
     pub look: Look,
+    /// A script's `EnableRendering(oObject, FALSE)` hid it: it is not drawn
+    /// and nobody targets it. The flag belongs to the creature in its area,
+    /// as in both games. A creature carried into another module, or made
+    /// again from the party table, is drawn.
+    pub hidden: bool,
 }
 
 /// What scripts made of a body for good (I35): TSL's `ChangeObjectAppearance`
@@ -519,28 +524,18 @@ pub struct Fighter {
 pub struct Look {
     pub appearance: Option<u16>,
     pub head: Option<u8>,
-    pub hidden: bool,
 }
 
 impl Look {
     pub(crate) fn encode(&self, out: &mut Writer) {
         write_fixed(out, self.appearance.as_ref(), &0, |row, out| out.u16(*row));
         write_fixed(out, self.head.as_ref(), &0, |row, out| out.u8(*row));
-        out.u8(u8::from(self.hidden));
     }
 
-    pub(crate) fn decode(
-        input: &mut Reader,
-        hidden_since: crate::wire::Since,
-    ) -> Result<Look, DecodeError> {
+    pub(crate) fn decode(input: &mut Reader) -> Result<Look, DecodeError> {
         Ok(Look {
             appearance: read_fixed(input, &0, |input| input.u16(), "appearance flag")?,
             head: read_fixed(input, &0, |input| input.u8(), "head flag")?,
-            hidden: if input.since(hidden_since) {
-                input.u8()? != 0
-            } else {
-                false
-            },
         })
     }
 }
@@ -677,6 +672,7 @@ impl Fighter {
             fake_until: 0,
             flourish_ready: 0,
             look: Look::default(),
+            hidden: false,
         }
     }
 
@@ -900,6 +896,7 @@ impl Fighter {
         out.u8(self.fists.code());
         out.u8(self.grab_pick);
         out.u64(self.swung_at);
+        out.u8(u8::from(self.hidden));
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<Fighter, DecodeError> {
@@ -951,7 +948,7 @@ impl Fighter {
         let sheath = Sheath::decode(input)?;
         let fake_until = input.u64()?;
         let flourish_ready = input.u64()?;
-        let look = Look::decode(input, crate::since::snapshot::MOD_COMPAT_2026_11_28)?;
+        let look = Look::decode(input)?;
         // Older snapshots: never blasted.
         let blasted_ms = if input.since(crate::since::snapshot::REEL_NOTES) {
             input.u64()?
@@ -1003,6 +1000,17 @@ impl Fighter {
         } else {
             0
         };
+        // Older snapshots: drawn.
+        let at = input.at();
+        let hidden = if input.since(crate::since::snapshot::MOD_COMPAT_2026_11_28) {
+            match input.u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err(input.invalid("hidden", at)),
+            }
+        } else {
+            false
+        };
         Ok(Fighter {
             hp,
             fp,
@@ -1043,6 +1051,7 @@ impl Fighter {
             fake_until,
             flourish_ready,
             look,
+            hidden,
         })
     }
 }

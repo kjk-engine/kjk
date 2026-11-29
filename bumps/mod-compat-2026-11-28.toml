@@ -2,9 +2,9 @@
 sim = "bind VectorToAngle, apply EnableRendering visibility and targeting, prune wall-blocked navmesh doorway edges, implement PC heartbeats and AssuredDeflection/ForceJump effects, and improve lent K1 mod power/icon compatibility"
 
 [formats]
-snapshot = "keep creature (`Look::hidden`) and door/placeable (`ObjectState::hidden`) EnableRendering visibility state across snapshots"
-save = "keep EnableRendering creature visibility (`Look::hidden`) on kept companions and `Effect::ForceJump` active/pending script effects in saves"
+snapshot = "keep EnableRendering visibility across snapshots, a creature's on its fighter (`Fighter::hidden`) and a door's or placeable's on its object state (`ObjectState::hidden`)"
+save = "keep `Effect::ForceJump` active and pending script effects in saves"
 
 [migrations]
 snapshot = "old snapshots read hidden = false for all creatures and objects"
-save = "old saves read hidden = false on kept companion looks and have no pending ForceJump effects"
+save = "old saves have no pending ForceJump effects"

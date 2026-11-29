@@ -88,7 +88,7 @@ pub fn cloaks(
         .filter(|entity| {
             entity
                 .fighter
-                .is_some_and(|fighter| fighter.covert.stealth && !fighter.look.hidden)
+                .is_some_and(|fighter| fighter.covert.stealth && !fighter.hidden)
         })
         .map(|entity| entity.id)
         .collect();

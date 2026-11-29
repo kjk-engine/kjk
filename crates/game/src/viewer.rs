@@ -457,8 +457,9 @@ pub struct CreatureView {
     pub clips: CreatureClips,
     /// The models of the weapons in its right and left weapon slots.
     pub weapons: [Option<usize>; 2],
-    /// Whether each weapon slot holds a lightsaber (vs sword/vibroweapon/gun).
-    pub weapon_sabers: [bool; 2],
+    /// Whether each weapon slot holds a lightsaber, `None` when that is not
+    /// known (`weapons::arm`).
+    pub weapon_sabers: [Option<bool>; 2],
     /// Its sound set's death line, by its sound's name, and the clip.
     pub cry: Option<(String, audio::Clip)>,
     /// Its sound set (`soundset.2da` row), whose other lines are read
@@ -2763,11 +2764,8 @@ impl CreatureLoad {
         look.headgear = model(&kept.headgear);
         look.right_weapon = model(&kept.weapons[0]);
         look.left_weapon = model(&kept.weapons[1]);
-        look.weapon_sabers = [0, 1].map(|slot| {
-            kept.weapons[slot]
-                .as_deref()
-                .is_some_and(|item| creature::is_lightsaber(&source, item, tables))
-        });
+        look.weapon_sabers = (kept.weapons.each_ref())
+            .map(|item| creature::lightsaber(&source, item.as_deref()?, tables));
         let aligned = aligned_of(game, kept.good_evil);
         self.place_look(
             (resolver, game),

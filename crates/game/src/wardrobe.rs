@@ -39,7 +39,9 @@ pub struct Setup {
     pub dressed: Arc<Mutex<Redressed>>,
     /// The weapons every seat was composed holding.
     pub weapons: [Option<ModelIr>; 2],
-    pub weapon_sabers: [bool; 2],
+    /// Whether each of those weapons is a lightsaber, `None` when that is
+    /// not known (`weapons::arm`).
+    pub weapon_sabers: [Option<bool>; 2],
     /// The bodies were named (`--body`): kept as named, never dressed.
     pub named: bool,
 }

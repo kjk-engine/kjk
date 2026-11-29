@@ -22,7 +22,10 @@
 //! - bodies: `ChangeObjectAppearance` (and refused under a disguise),
 //!   `DuplicateHeadAppearance`, `PlayOverlayAnimation`;
 //! - `YavinHackDoorClose`, `SoundObjectSetPosition`,
-//!   `SoundObjectGetPitchVariance`, `DisplayDatapad`.
+//!   `SoundObjectGetPitchVariance`, `DisplayDatapad`;
+//! - `EnableRendering`: a creature or a placeable hidden from view and from
+//!   targeting, kept by a snapshot, hidden as it is made in the same run,
+//!   and left as it was by `ChangeObjectAppearance` in the same run.
 
 use fmt_odyssey::ncs::{Const, Ncs, Op};
 use script_ncs::probes::Asm;
@@ -41,6 +44,8 @@ use crate::{Level, StepReason};
 const MSEC: u32 = 8;
 
 const CATALOG: &str = r#"
+int OBJECT_TYPE_CREATURE = 1;
+int OBJECT_TYPE_PLACEABLE = 64;
 // 0
 void SetCustomToken(int nCustomTokenNumber, string sTokenValue);
 // 1
@@ -115,7 +120,20 @@ int GetGlobalNumber(string sIdentifier);
 float VectorToAngle(vector vVector);
 // 36
 void EnableRendering(object oObject, int bEnable = TRUE);
+// 37
+object CreateObject(int nObjectType, string sTemplate, location lLocation, int bUseAppearAnimation=FALSE);
+// 38
+location Location(vector vPosition, float fOrientation);
+// 39
+vector Vector(float x=0.0f, float y=0.0f, float z=0.0f);
 "#;
+
+/// The templates `probe_make_hidden` makes, with their `OBJECT_TYPE_*`
+/// numbers and where on the ground it makes them.
+const MADE: [(ObjectKind, i32, &str, [f32; 2]); 2] = [
+    (ObjectKind::Creature, 1, "made_body", [1.5, 1.5]),
+    (ObjectKind::Placeable, 64, "made_box", [1.5, -1.5]),
+];
 
 /// The talk-table lines and rows the probes use: Kreia's `ActionBarkString`
 /// (101PER's `k_kreia_ud`), TSL's `feedbacktext.2da` (Resisted, Immune,
@@ -233,18 +251,43 @@ fn library() -> crate::script::Library {
     let sound = || [int(0), text(SOUND), call(26, 2)];
     let talker = || [int(0), text(TALKER), call(26, 2)];
     let panel = || [int(0), text("panel"), call(26, 2)];
+    // `EnableRendering(who, on)`, `who` the ops that leave the object.
     let render = |who: &[Op], on: i32| {
         let mut ops = vec![int(on)];
         ops.extend(who.iter().cloned());
         ops.push(call(36, 2));
+        ops
+    };
+    // `CreateObject` of a template in `MADE`, which leaves the object made.
+    let make = |(_, kind, template, [x, y]): (ObjectKind, i32, &str, [f32; 2])| {
+        let [x, y, z] = crate::determinism::ground_point(x, y, 0.0);
+        let at = [float(z), float(y), float(x), call(39, 3), call(38, 2)];
+        let mut ops = vec![int(0), float(0.0)];
+        ops.extend(at);
+        ops.extend([text(template), int(kind), call(37, 4)]);
+        ops
+    };
+    // `EnableRendering(talker, on)`, then `ChangeObjectAppearance` on the
+    // talker in the same run.
+    let render_then_look = |on: i32| {
+        let mut ops = render(&talker(), on);
+        ops.push(int(KREIA_FINAL));
+        ops.extend(talker());
+        ops.push(call(21, 2));
         script(&ops)
     };
     let scripts: Vec<(&str, Ncs)> = vec![
         ("probe_numbers", numbers()),
-        ("probe_hide_talker", render(&talker(), 0)),
-        ("probe_show_talker", render(&talker(), 1)),
-        ("probe_hide_panel", render(&panel(), 0)),
-        ("probe_show_panel", render(&panel(), 1)),
+        ("probe_hide_talker", script(&render(&talker(), 0))),
+        ("probe_show_talker", script(&render(&talker(), 1))),
+        ("probe_hide_panel", script(&render(&panel(), 0))),
+        ("probe_show_panel", script(&render(&panel(), 1))),
+        (
+            "probe_make_hidden",
+            script(&MADE.map(|made| render(&make(made), 0)).concat()),
+        ),
+        ("probe_hide_then_look", render_then_look(0)),
+        ("probe_show_then_look", render_then_look(1)),
         (
             "probe_queue",
             script(&[
@@ -339,7 +382,21 @@ fn library() -> crate::script::Library {
     tutorials[usize::from(KREIA_HINT)] = true;
     let mut heads = vec![-1; 700];
     heads[1] = TALKER_HEAD;
+    let templates = |wanted: ObjectKind| {
+        (MADE.iter())
+            .filter(|(kind, ..)| *kind == wanted)
+            .map(|&(kind, _, template, _)| {
+                let data = ObjectData {
+                    kind,
+                    ..ObjectData::unknown(template, [0.0; 3], 0.0)
+                };
+                (template.to_string(), std::sync::Arc::new(data))
+            })
+            .collect()
+    };
     crate::probe::library(CATALOG, scripts)
+        .with_creatures(templates(ObjectKind::Creature))
+        .with_placeables(templates(ObjectKind::Placeable))
         .with_dialogues(dialogues, Default::default())
         .with_presentation(Presentation {
             tutorials,
@@ -514,6 +571,8 @@ pub fn probes() -> Checks {
         ("appearance_refused_disguised", disguised_check()),
         ("door_sound_datapad", objects_check()),
         ("enable_rendering", enable_rendering_check()),
+        ("enable_rendering_as_made", made_hidden_check()),
+        ("enable_rendering_then_appearance", render_then_look_check()),
         ("pc_heartbeat_applies_feat_bonus", pc_heartbeat_check()),
     ]
 }
@@ -911,76 +970,104 @@ fn objects_check() -> Result<String, String> {
     )
 }
 
-fn enable_rendering_check() -> Result<String, String> {
-    let (mut world, level) = world()?;
-    let (before, _) = step(&mut world);
-    let pc = player(&before).map(|e| e.id);
-    let panel_before = crate::target::candidates(&level, &before, pc)
-        .iter()
-        .any(|c| c.kind == ObjectKind::Placeable && c.index == PANEL);
-    let talker_before = crate::target::candidates(&level, &before, pc)
-        .iter()
-        .any(|c| c.kind == ObjectKind::Creature && c.index == TALKER_INDEX);
+/// The entity of the object of `kind` at placement `index` in `snapshot`.
+fn object_at(snapshot: &Snapshot, kind: ObjectKind, index: u32) -> Option<&crate::EntityState> {
+    (snapshot.entities.iter())
+        .find(|e| matches!(e.kind, crate::Kind::Object(of, at) if of == kind && at == index))
+}
 
+/// Whether a script hid the object of `kind` at placement `index`: a
+/// creature keeps the flag on its fighter, a door or a placeable on its
+/// object state. `None` when the object is not there.
+fn hidden_in(snapshot: &Snapshot, kind: ObjectKind, index: u32) -> Option<bool> {
+    let entity = object_at(snapshot, kind, index)?;
+    Some(match entity.fighter {
+        Some(fighter) => fighter.hidden,
+        None => entity.object.is_some_and(|object| object.hidden),
+    })
+}
+
+/// Whether the player can target the object of `kind` at placement `index`.
+fn targetable(level: &Level, snapshot: &Snapshot, kind: ObjectKind, index: u32) -> bool {
+    let pc = player(snapshot).map(|e| e.id);
+    (crate::target::candidates(level, snapshot, pc).iter())
+        .any(|candidate| candidate.kind == kind && candidate.index == index)
+}
+
+/// `EnableRendering` hides the talker and the panel from view and from
+/// targeting, a snapshot keeps that, and `EnableRendering(TRUE)` shows them
+/// again.
+fn enable_rendering_check() -> Result<String, String> {
+    const RENDERED: [(ObjectKind, u32); 2] = [
+        (ObjectKind::Creature, TALKER_INDEX),
+        (ObjectKind::Placeable, PANEL),
+    ];
+    let (mut world, level) = world()?;
+    let seen = |snapshot: &Snapshot| {
+        RENDERED.map(|(kind, index)| {
+            (
+                hidden_in(snapshot, kind, index),
+                targetable(&level, snapshot, kind, index),
+            )
+        })
+    };
+    let before = seen(&step(&mut world).0);
     run(&mut world, "probe_hide_talker");
     let (hidden, _) = run(&mut world, "probe_hide_panel");
     let gaps = world.script_report().gaps.clone();
-    let talker_hidden = talker_of(&hidden)
-        .and_then(|e| e.fighter)
-        .is_some_and(|f| f.look.hidden);
-    let panel_hidden = hidden
-        .entities
-        .iter()
-        .find(|e| matches!(e.kind, crate::Kind::Object(ObjectKind::Placeable, PANEL)))
-        .and_then(|e| e.object)
-        .is_some_and(|o| o.hidden);
-    let during = crate::target::candidates(&level, &hidden, pc);
-    let excluded = !during
-        .iter()
-        .any(|c| matches!(c.kind, ObjectKind::Placeable | ObjectKind::Creature));
-    let decoded = Snapshot::decode(&hidden.encode()).map_err(|error| error.to_string())?;
-    let kept = talker_of(&decoded)
-        .and_then(|e| e.fighter)
-        .is_some_and(|f| f.look.hidden)
-        && decoded
-            .entities
-            .iter()
-            .find(|e| matches!(e.kind, crate::Kind::Object(ObjectKind::Placeable, PANEL)))
-            .and_then(|e| e.object)
-            .is_some_and(|o| o.hidden);
-
+    let during = seen(&hidden);
+    let decoded = seen(&Snapshot::decode(&hidden.encode()).map_err(|error| error.to_string())?);
     run(&mut world, "probe_show_talker");
-    let (shown, _) = run(&mut world, "probe_show_panel");
-    let restored = !talker_of(&shown)
-        .and_then(|e| e.fighter)
-        .is_some_and(|f| f.look.hidden)
-        && shown
-            .entities
-            .iter()
-            .find(|e| matches!(e.kind, crate::Kind::Object(ObjectKind::Placeable, PANEL)))
-            .and_then(|e| e.object)
-            .is_some_and(|o| !o.hidden);
-    let panel_after = crate::target::candidates(&level, &shown, pc)
-        .iter()
-        .any(|c| c.kind == ObjectKind::Placeable && c.index == PANEL);
-    let talker_after = crate::target::candidates(&level, &shown, pc)
-        .iter()
-        .any(|c| c.kind == ObjectKind::Creature && c.index == TALKER_INDEX);
-
+    let after = seen(&run(&mut world, "probe_show_panel").0);
+    let (drawn, gone) = ([(Some(false), true); 2], [(Some(true), false); 2]);
     check(
-        panel_before
-            && talker_before
-            && talker_hidden
-            && panel_hidden
-            && excluded
-            && kept
-            && restored
-            && panel_after
-            && talker_after
+        before == drawn
+            && during == gone
+            && decoded == gone
+            && after == drawn
             && !gaps.contains_key("EnableRendering (off)"),
         format!(
-            "before ({panel_before}, {talker_before}), hidden ({talker_hidden}, {panel_hidden}), excluded {excluded}, kept {kept}, restored {restored}, after ({panel_after}, {talker_after}), gaps {gaps:?}"
+            "(hidden, targetable) of the talker and the panel: before {before:?}, hidden {during:?}, decoded {decoded:?}, shown {after:?}, gaps {gaps:?}"
         ),
+    )
+}
+
+/// A creature and a placeable that a script makes and hides in one run
+/// start hidden. Both are put in the world after the step's changes.
+fn made_hidden_check() -> Result<String, String> {
+    let (mut world, _) = world()?;
+    step(&mut world);
+    run(&mut world, "probe_make_hidden");
+    let (after, _) = step(&mut world);
+    let placed = [TALKER_INDEX, PANEL];
+    let made = MADE.map(|(kind, _, template, _)| {
+        let index = (after.entities.iter()).find_map(|entity| match entity.kind {
+            crate::Kind::Object(of, at) if of == kind && !placed.contains(&at) => Some(at),
+            _ => None,
+        });
+        (template, index.and_then(|at| hidden_in(&after, kind, at)))
+    });
+    check(
+        made.iter().all(|(_, hidden)| *hidden == Some(true)),
+        format!("hidden as made: {made:?}"),
+    )
+}
+
+/// `ChangeObjectAppearance` in the run that called `EnableRendering` on the
+/// same creature leaves the creature as `EnableRendering` left it.
+fn render_then_look_check() -> Result<String, String> {
+    let (mut world, _) = world()?;
+    step(&mut world);
+    let mut seen = Vec::new();
+    for script in ["probe_hide_then_look", "probe_show_then_look"] {
+        let (after, _) = run(&mut world, script);
+        let talker = object_at(&after, ObjectKind::Creature, TALKER_INDEX).and_then(|e| e.fighter);
+        seen.push(talker.map(|f| (f.hidden, f.look.appearance)));
+    }
+    let appearance = u16::try_from(KREIA_FINAL).ok();
+    check(
+        seen == [Some((true, appearance)), Some((false, appearance))],
+        format!("(hidden, appearance) after hiding, then after showing: {seen:?}"),
     )
 }
 

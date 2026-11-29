@@ -161,6 +161,7 @@ pub(in crate::world) fn apply(
                     state: crate::snapshot::ObjectState {
                         state: made.facts.state,
                         trap,
+                        hidden: script::made_hidden(&made, &scripts.changes),
                         ..crate::snapshot::ObjectState::default()
                     },
                     facts: Some(made.facts),
@@ -248,6 +249,7 @@ pub(in crate::world) fn apply(
         })
         .or(made.kept.map(|kept| kept.look))
         .unwrap_or(fighter.look);
+        fighter.hidden = script::made_hidden(&made, &scripts.changes);
         commands.spawn((
             Id(crate::SimId(made.id.0)),
             Object {
@@ -425,11 +427,15 @@ pub(in crate::world) fn apply(
                     fighting.0.acting = None;
                 }
             }
+            // A creature keeps the flag on its fighter, a door or a
+            // placeable on its object state.
             Change::Render { who, enabled } => {
-                for (_, mut fighting) in fighters.iter_mut().filter(|(id, _)| id.0.0 == who.0) {
-                    fighting.0.look.hidden = !enabled;
-                }
-                for (_, mut object) in objects.iter_mut().filter(|(id, _)| id.0.0 == who.0) {
+                if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                {
+                    fighting.0.hidden = !enabled;
+                } else if let Some((_, mut object)) =
+                    objects.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                {
                     object.state.hidden = !enabled;
                 }
             }
