@@ -461,17 +461,16 @@ JA's traces through KOTOR's levels, in the sim's space (KOTOR world, metres,
       over it keeps its whole wall, so no top that only a Force jump
       reaches is opened. Probes `edge_walls_island_jump` and, in tar_m04aa,
       `island arm in tar_m04aa` (`kjk collision probes k1 tar_m04aa`).
-    - Measured on 2026-11-29 with `kjk collision audit`, main against this
-      change, in the 17 modules where the rule lowers a wall (11 of K1's
-      117 modules and 6 of TSL's 82). The rule lowers the walls of 37
-      islands, 23 in K1 and 14 in TSL. Seven of the K1 islands are in
-      tar_m04aa. In all 17 modules the leaks, and the escapes by walking,
-      by a plain jump and by Force jumps of rank 1, 2 and 3, are the same
-      as on main. The escapes over the 17 modules total 0, 27, 204, 464 and
-      663 on main and on this change. The modules are K1 danm14ab,
-      danm14ad, danm16, korr_m36aa, korr_m38aa, tar_m02ac, tar_m04aa,
-      tar_m08aa, unk_m41aa, unk_m41ad and unk_m44aa, and TSL 201tel,
-      601dan, 603dan, 650dan, 701kor and 710kor.
+    - Measured on 2026-11-29 with `kjk collision audit`, against the
+      branch before the roof and drawn shape rules, in the 9 modules where
+      the rule lowers a wall (6 of K1's 117 modules and 3 of TSL's 82). The
+      rule lowers the walls of 19 islands, 13 in K1 and 6 in TSL. Six of the
+      K1 islands are in tar_m04aa. In all 9 modules the leaks, and the
+      escapes by walking, by a plain jump and by Force jumps of rank 1, 2
+      and 3, are the same as before. The escapes over the 9 modules total 0,
+      27, 192, 375 and 499. The modules are K1 danm14ab, danm14ad,
+      korr_m36aa, tar_m04aa, unk_m41ad and unk_m44aa, and TSL 201tel,
+      601dan and 603dan.
     - Why the audit counts a spot over a lowered island as inside
       (`collision::Island`). The audit calls a spot outside when no
       walkable face lies within 2.5 m under any part of the player's box.
