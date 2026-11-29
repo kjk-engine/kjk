@@ -507,7 +507,7 @@ fn back_down_matching(
                         let yaw = f32::from(k) * 360.0 / f32::from(EDGE_SPOTS);
                         let (way, _, _) = sim::math::angle_vectors([0.0, yaw, 0.0]);
                         let at = sim::math::mad(via, reach, way);
-                        drops_matching(level, via, at, &accept)
+                        drops_matching(level, via, at, accept)
                     })
                 })
                 .copied()
