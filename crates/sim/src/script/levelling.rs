@@ -72,7 +72,7 @@ impl super::engine::Engine<'_> {
             .view
             .facts(who)
             .map(|facts| facts.tag.to_ascii_lowercase())
-            .unwrap_or_default();
+            .unwrap_or_else(String::new);
         let npc = super::influence::npc_of(self.state, who, &tag);
         if let Some(choices) = classes.auto_for(&sheet, &career, class, banked, npc)
             && let Some((after, career, unspent)) =
@@ -119,7 +119,7 @@ impl Step<'_> {
                 .view
                 .facts(who)
                 .map(|facts| facts.tag.to_ascii_lowercase())
-                .unwrap_or_default();
+                .unwrap_or_else(String::new);
             let npc = super::influence::npc_of(self.state, who, &tag);
             let choices = classes.complete_for(&sheet, &career, &choices, npc);
             let banked = banked(self.state, who);
