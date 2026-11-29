@@ -105,8 +105,8 @@ fn under_a_seat() -> Level {
 
 /// A walkable floor with a seat drawn as a solid block standing on it,
 /// as a cantina's chairs are drawn. The block is in the level's collision
-/// alone, as a placeable's drawn shape is, and the floor under it is
-/// walkable.
+/// alone, as a placeable's drawn shape is, with the non-walkable faces such
+/// a shape has, and the floor under it is walkable.
 fn in_a_seat() -> Level {
     let floor = square(SEAT_FLOOR_HALF_M, 0.0);
     let mut builder = LevelBuilder::new();
@@ -121,7 +121,7 @@ fn in_a_seat() -> Level {
             middle[1] + SEAT_HALF_M,
             middle[2] + SEAT_HEIGHT_M,
         ],
-        Tag::level(Contents::SHAPE, 0),
+        Tag::level(Contents(Contents::SHAPE.0 | Contents::NONWALK.0), 0),
     );
     level_of("in_a_seat", builder, &floor)
 }

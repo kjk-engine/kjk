@@ -1194,9 +1194,13 @@ const JUMP_FLOOR_STEPS: f32 = 2.0;
 /// a table's top or a room's wall, and kjk's walls along the walkmesh's
 /// open edges and the creatures' bodies stand in for its edges and its
 /// creatures. The level drawn round the walkmesh (a chair's seat over the
-/// floor) is not in it.
+/// floor) is not in it, and neither are the placeables' drawn shapes.
 const WALKMESH_SOLID: Contents = Contents(
-    Contents::NONWALK.0 | Contents::WALK_CLIP.0 | Contents::PLAYER_CLIP.0 | Contents::BODY.0,
+    Contents::NONWALK.0
+        | Contents::WALK_CLIP.0
+        | Contents::PLAYER_CLIP.0
+        | Contents::BODY.0
+        | Contents::WITHOUT_SHAPE.0,
 );
 
 /// Where the safe-location search (`jump_place`) stands a body of personal

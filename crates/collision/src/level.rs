@@ -1107,7 +1107,11 @@ impl Level {
     }
 
     fn active(brush: &Brush, mask: Contents, exclude: Contents, states: &[u8]) -> bool {
-        if !brush.tag.contents.intersects(mask) || brush.tag.contents.intersects(exclude) {
+        if !brush.tag.contents.intersects(mask)
+            || brush.tag.contents.intersects(exclude)
+            || (mask.intersects(Contents::WITHOUT_SHAPE)
+                && brush.tag.contents.intersects(Contents::SHAPE))
+        {
             return false;
         }
         if brush.slot == u32::MAX {
