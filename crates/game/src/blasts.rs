@@ -26,13 +26,15 @@ use sim::{SimId, Snapshot};
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
 
 const UNIT: f32 = collision::UNIT;
-/// A push's or a pull's air near the caster (metres a second).
-const THROW_AIR: f32 = 12.0;
+/// A push's or a pull's air near the caster (metres a second). A push
+/// throws its foe at up to about 15 m/s, so the air must be faster than
+/// that near the foe to blow its robe ahead of it.
+const THROW_AIR: f32 = 20.0;
 /// The cone of Force Push's air, which hits one target in line of sight.
 const AIMED_FRONT_DEG: f32 = 20.0;
 /// A grenade's air at its burst (metres a second), and how far it reaches
 /// (metres).
-const BURST_AIR: f32 = 16.0;
+const BURST_AIR: f32 = 27.0;
 const BURST_REACH: f32 = 6.0;
 /// Force Whirlwind's air around the one it holds (metres a second), and
 /// how far from it the swirl reaches (metres).

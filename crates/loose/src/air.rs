@@ -52,11 +52,13 @@ const WAVES: [[Wave; 3]; 3] = [
 const WAVE_HEIGHT: f32 = 0.816_496_6;
 
 /// How fast a blast's front moves out from its centre (metres a second).
-/// Cloth farther away meets the blast later.
-const FRONT_SPEED: f32 = 25.0;
+/// Cloth farther away meets the blast later. The sim throws a pushed foe
+/// at the cast, so the front must reach it within a few frames, or the
+/// foe flies off with its robe before the air arrives.
+const FRONT_SPEED: f32 = 60.0;
 /// How long the air behind a blast's front takes to fall to a third
 /// (seconds).
-const BLAST_FADE: f32 = 0.15;
+const BLAST_FADE: f32 = 0.35;
 /// The air a swirl lifts, against its speed around.
 const SWIRL_LIFT: f32 = 0.4;
 /// The share of a blade's own speed that the air next to it takes.
