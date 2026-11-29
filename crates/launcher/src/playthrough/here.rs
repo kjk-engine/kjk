@@ -1741,8 +1741,8 @@ pub(super) fn companion_levels_due(
     state
         .party
         .available
-        .values()
-        .filter_map(|npc| {
+        .iter()
+        .filter_map(|(&number, npc)| {
             let id = npc.object?;
             let entity = snapshot.get(sim::SimId(id))?;
             let data = instances.of_entity(entity)?;
@@ -1760,7 +1760,12 @@ pub(super) fn companion_levels_due(
             };
             let &(class, _) = career.last()?;
             let banked = state.unspent.get(&id).copied().unwrap_or(0);
-            Some((id, library.classes().auto(&sheet, &career, class, banked)?))
+            Some((
+                id,
+                library
+                    .classes()
+                    .auto_for(&sheet, &career, class, banked, Some(number))?,
+            ))
         })
         .collect()
 }

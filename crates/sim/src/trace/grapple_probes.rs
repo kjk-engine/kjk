@@ -401,7 +401,12 @@ fn finisher_blows_full_damage() -> Result<String, String> {
         sneak: 0,
         aim: 0,
     };
-    let p = damage::chance(&grabber, &Weapon::UNARMED, &target);
+    let p = damage::chance(
+        &grabber,
+        &Weapon::UNARMED,
+        &target,
+        crate::combat::passive::Game::K1,
+    );
     let mut bad = Vec::new();
     for seed in 0..20 {
         let rng = SimRng::new(seed, 1);

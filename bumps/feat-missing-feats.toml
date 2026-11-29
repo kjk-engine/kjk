@@ -1,0 +1,10 @@
+sim = "KOTOR 1 lightsaber Dexterity, KOTOR 2 Flurry and prestige combat feats, probabilistic bolt deflection, companion feat columns and catch-up grants, Echani/Repulsor/Assassin/Shield Breaker feats, and companion activated abilities"
+
+[formats]
+snapshot = "a sheet carries its Jedi Weapon Master class level (`Sheet::weapon_master_level`), progress carries live companion party numbers (`Progress::companions`), a fighter tracks armed Shield Breaker (`Fighter::shield_breaker`), and the action bar holds Shield Breaker (`FeatLine::ShieldBreaker`)."
+save = "a kept companion sheet carries its Jedi Weapon Master class level (`Sheet::weapon_master_level`)."
+replay = "a feat attack action may name Shield Breaker (`FeatLine::ShieldBreaker`)."
+
+[migrations]
+snapshot = "old saves read `weapon_master_level = 0`, an empty companion map, and `shield_breaker = false` without Shield Breaker on the action bar"
+save = "old saves read `weapon_master_level = 0` and recompute it when the sheet is next built"

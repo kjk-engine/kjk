@@ -264,10 +264,10 @@ impl Taken {
 /// Targeting's (`passive::targeting`), less
 /// `rules::feats::weapon::NOT_PROFICIENT` without its proficiency (a
 /// template's weapon: a player cannot equip one).
-pub fn attack_bonus(sheet: &Sheet, weapon: &Weapon) -> i32 {
+pub fn attack_bonus(sheet: &Sheet, weapon: &Weapon, game: Game) -> i32 {
     let ability = if weapon.delivery.ranged() {
         sheet.modifier(Ability::Dexterity)
-    } else if passive::finesse(&sheet.feats, weapon) {
+    } else if passive::finesse(&sheet.feats, weapon, game) {
         sheet
             .modifier(Ability::Strength)
             .max(sheet.modifier(Ability::Dexterity))
@@ -282,6 +282,7 @@ pub fn attack_bonus(sheet: &Sheet, weapon: &Weapon) -> i32 {
     if weapon.focus.is_some_and(|feat| sheet.feats.has(feat)) {
         bonus += rules::feats::weapon::FOCUS;
     }
+    bonus += passive::superior_weapon_focus(&sheet.feats, weapon);
     bonus += passive::targeting(&sheet.feats, weapon);
     let proficient = weapon.proficiency.is_none_or(|feat| sheet.feats.has(feat))
         || sheet.feats.has(feats::PROFICIENCY_ALL);
@@ -326,11 +327,11 @@ fn stream_die(rng: &mut SimRng) -> impl FnMut(u8) -> i64 + '_ {
 /// (`attack_bonus`, its weapon's against the target's kind and its TSL Form's,
 /// `forms::to_hit`) and the target's defence against it (its own, its gear's
 /// against the attacker and the weapon's damage types).
-pub fn odds(attacker: &Sheet, weapon: &Weapon, target: &Sheet) -> (i32, i32) {
+pub fn odds(attacker: &Sheet, weapon: &Weapon, target: &Sheet, game: Game) -> (i32, i32) {
     let versus = weapon
         .versus
         .filter(|versus| versus.against.matches(target, 0));
-    let attack = attack_bonus(attacker, weapon)
+    let attack = attack_bonus(attacker, weapon, game)
         + versus.map_or(0, |versus| i32::from(versus.attack))
         + forms::to_hit(attacker, target);
     let defence = target.defence() + target.gear.defence_against(attacker, weapon.damage_types);
@@ -379,8 +380,11 @@ pub fn weapon_roll(weapon: &Weapon, attacker: Option<&Sheet>, die: Die<'_>) -> i
             roll += rules::feats::weapon::SPECIALIZATION;
         }
         roll += passive::precise_shot(&sheet.feats, weapon);
+        roll += passive::increase_damage(&sheet.feats, weapon);
         let unarmed = passive::unarmed_dice(&sheet.feats, weapon);
         roll += dice(unarmed, rules::feats::unarmed_specialist::DIE, die);
+        let echani = passive::echani_strike_dice(&sheet.feats, weapon);
+        roll += dice(echani, rules::feats::echani_strike::DIE, die);
     }
     roll.max(rules::combat::damage::LEAST_ROLL)
 }
@@ -392,10 +396,14 @@ pub fn weapon_roll(weapon: &Weapon, attacker: Option<&Sheet>, die: Die<'_>) -> i
 /// hands' feats do to its aim (`passive::hand_attack`).
 pub fn in_hand(sheet: &Sheet, hand: u8) -> Weapon {
     let mut weapon = forms::weapon(sheet, sheet.held(hand));
-    weapon.deflect = weapon
-        .deflect
-        .saturating_add(forms::deflection(sheet))
-        .saturating_add(crate::combat::force::deflection::bonus(sheet));
+    let deflect = forms::deflection(sheet)
+        .saturating_add(crate::combat::force::deflection::bonus(sheet))
+        .saturating_add(if matches!(weapon.delivery, Delivery::Saber(_)) {
+            passive::deflect_bonus(sheet)
+        } else {
+            0
+        });
+    weapon.deflect = weapon.deflect.saturating_add(deflect);
     let aim = passive::hand_attack(sheet, hand);
     weapon.attack_bonus = (i32::from(weapon.attack_bonus) + aim).clamp(-128, 127) as i8;
     weapon
@@ -414,7 +422,12 @@ pub fn damage_range(sheet: &Sheet, weapon: &Weapon) -> (i64, i64) {
             .flatten()
             .map(|extra| rolled(extra.roll, &mut *die).max(0))
             .sum();
-        weapon_roll(weapon, Some(sheet), die) + extras
+        let repulsor = dice(
+            passive::repulsor_strike_dice(&sheet.feats, weapon),
+            rules::feats::repulsor_strike::DIE,
+            die,
+        );
+        weapon_roll(weapon, Some(sheet), die) + extras + repulsor
     };
     (total(&mut |_| 1), total(&mut |sides| i64::from(sides)))
 }
@@ -479,13 +492,27 @@ pub fn weapon_damage(
     let own = row.map_or(0, |row| row as u8);
     // The other types' damage, each type's rolls added up before the
     // target's guards take it, as the executables total each type.
+    let repulsor = attacker
+        .map(|sheet| crate::combat::passive::repulsor_strike_dice(&sheet.feats, weapon))
+        .filter(|dice| *dice > 0)
+        .map(|dice| {
+            (
+                type_rows::ELECTRICAL,
+                Roll {
+                    dice,
+                    die: rules::feats::repulsor_strike::DIE,
+                    bonus: 0,
+                },
+            )
+        });
     let typed = weapon
         .extras
         .iter()
         .flatten()
         .filter(|extra| extra.damage_type != OWN_TYPE)
         .map(|extra| (extra.damage_type, extra.roll))
-        .chain(versus.map(|versus| (versus.damage_type, versus.damage)));
+        .chain(versus.map(|versus| (versus.damage_type, versus.damage)))
+        .chain(repulsor);
     let mut totals: Vec<(u8, i64)> = Vec::new();
     for (kind, extra) in typed {
         let kind = if kind == OWN_TYPE { own } else { kind };
@@ -511,8 +538,8 @@ pub fn margin(attack_bonus: i32, defence: i32) -> i64 {
 
 /// KOTOR's chance that `attacker`'s `weapon` hits `target`, in thousandths
 /// (`odds` through `margin`).
-pub fn chance(attacker: &Sheet, weapon: &Weapon, target: &Sheet) -> i64 {
-    let (attack, defence) = odds(attacker, weapon, target);
+pub fn chance(attacker: &Sheet, weapon: &Weapon, target: &Sheet, game: Game) -> i64 {
+    let (attack, defence) = odds(attacker, weapon, target, game);
     margin(attack, defence)
 }
 
@@ -554,7 +581,7 @@ fn weapon_attack(
     rng: &mut SimRng,
 ) -> Attack {
     let odds = attacker.map(|sheet| {
-        let (attack, defence) = odds(sheet, weapon, target);
+        let (attack, defence) = odds(sheet, weapon, target, game);
         (attack + aim, defence)
     });
     let p = match odds {
@@ -708,7 +735,10 @@ pub fn assess(
             let hurt = kind.map_or(i64::from(damage), |kind| {
                 target.guards.take(usize::from(kind), i64::from(damage))
             });
-            guarded = hurt == 0 && damage > 0;
+            let hurt = hurt - hurt.max(0) * passive::damage_reduction_percent(&target.feats) / 100;
+            // Zero-damage scripts (such as Evasion calling EffectDamage(0))
+            // deal 0 instead of clamping to LEAST.
+            guarded = hurt == 0;
             (hurt * 100, false)
         }
         Source::Death => (i64::from(DEATH_BLOW), false),
@@ -752,7 +782,10 @@ pub fn assess(
                 0
             };
             let points = i64::from(points) + i64::from(roll);
-            (points.saturating_mul(i64::from(target.max_hp)), pushes)
+            let sized = points.saturating_mul(i64::from(target.max_hp));
+            let sized =
+                sized - sized.max(0) * passive::damage_reduction_percent(&target.feats) / 100;
+            (sized, pushes)
         }
         Source::Weapon {
             weapon,

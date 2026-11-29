@@ -120,6 +120,55 @@ pub(crate) fn stealth_mode() -> Vec<(&'static str, Result<String, String>)> {
             format!("{told:?}"),
         ))
     });
+    run("stealth_without_unit", &|| {
+        let tsl_level = {
+            let ground = crate::determinism::proving_ground();
+            let mut data = (**ground.module().ok_or("no module")?).clone();
+            data.game = "tsl".into();
+            ground.with_module(data)
+        };
+        let with_feat = |stealth: u8, feat: u16| {
+            let mut sheet = sneak(stealth, false);
+            sheet.feats = sheet.feats.with(feat);
+            sheet
+        };
+        let mut k1_ok = world(with_feat(5, 97))?;
+        let (k1_told, k1_last) = steps(&mut k1_ok, 1, 5, press(buttons::STEALTH), 0);
+
+        let mut tsl_ok = world_on(tsl_level.clone(), with_feat(4, 201))?;
+        let (tsl_told, tsl_last) = steps(&mut tsl_ok, 1, 5, press(buttons::STEALTH), 0);
+
+        let mut tsl_cut = world_on(tsl_level.clone(), with_feat(5, 97))?;
+        let (cut_told, cut_last) = steps(&mut tsl_cut, 1, 3, press(buttons::STEALTH), 0);
+
+        let mut k1_no_rank = world(with_feat(0, 97))?;
+        let (k1_zero_told, k1_zero_last) = steps(&mut k1_no_rank, 1, 3, press(buttons::STEALTH), 0);
+
+        let mut tsl_no_rank = world_on(tsl_level, with_feat(0, 201))?;
+        let (tsl_zero_told, tsl_zero_last) =
+            steps(&mut tsl_no_rank, 1, 3, press(buttons::STEALTH), 0);
+
+        Ok((
+            on(&k1_last)
+                && refused(&k1_told, lines::STEALTH_ON)
+                && on(&tsl_last)
+                && refused(&tsl_told, lines::STEALTH_ON)
+                && !on(&cut_last)
+                && refused(&cut_told, lines::CANNOT_USE_SKILL)
+                && !on(&k1_zero_last)
+                && refused(&k1_zero_told, lines::CANNOT_USE_SKILL)
+                && !on(&tsl_zero_last)
+                && refused(&tsl_zero_told, lines::CANNOT_USE_SKILL),
+            format!(
+                "k1 {:?}, tsl {:?}, tsl row 97 {:?}, k1 rank 0 {:?}, tsl rank 0 {:?}",
+                on(&k1_last),
+                on(&tsl_last),
+                on(&cut_last),
+                on(&k1_zero_last),
+                on(&tsl_zero_last)
+            ),
+        ))
+    });
     run("stealth_not_in_combat", &|| {
         let mut world = world(sneak(2, true))?;
         set_combat(&mut world, 60_000);

@@ -340,6 +340,7 @@ fn with_rules<R>((mines, devices): (bool, &[u16]), run: impl FnOnce(&Rules) -> R
         .map(|(power, needs)| (power, [Some(needs), None])),
     );
     run(&Rules {
+        game: crate::combat::passive::Game::K1,
         hostile: &hostile,
         prerequisites: &prerequisites,
         library: None,
@@ -701,12 +702,17 @@ fn filled_in_the_world() -> Result<String, String> {
 /// the wheel lists Pull before Heal.
 fn no_library() -> Result<String, String> {
     let mut sheet = jedi();
-    let (bar, listed) = Rules::with(None, (false, &[]), |rules| {
-        let mut bar = sheet.bar;
-        bar.settle(&sheet, rules, 0);
-        sheet.bar = bar;
-        (*bar.slots(), wheel(&sheet, rules, 0, &|_| false))
-    });
+    let (bar, listed) = Rules::with(
+        crate::combat::passive::Game::K1,
+        None,
+        (false, &[]),
+        |rules| {
+            let mut bar = sheet.bar;
+            bar.settle(&sheet, rules, 0);
+            sheet.bar = bar;
+            (*bar.slots(), wheel(&sheet, rules, 0, &|_| false))
+        },
+    );
     let at = |row| {
         listed
             .iter()

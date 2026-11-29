@@ -428,7 +428,9 @@ pub(crate) fn bar_name(
     let Stock { chosen, mine, .. } = stock;
     let name = match content {
         Content::Power(force::PULL) => Some(PULL_NAME.to_vec()),
-        Content::Power(row) => table_name(ui, "spells", usize::from(row)),
+        Content::Power(row) => table_name(ui, "spells", usize::from(row)).or_else(|| {
+            force::companion_feat_of(row).and_then(|feat| table_name(ui, "feat", usize::from(feat)))
+        }),
         Content::Item(shelf) => chosen[shelf as usize]
             .as_ref()
             .and_then(|kind| item_name(ui, kind)),
@@ -505,12 +507,17 @@ pub(crate) fn bar_description(
     };
     let described = crate::character::described_row;
     let told = match content {
-        Content::Power(row) => Some(described(
-            assets,
-            "spells",
-            usize::from(force::data_row(row)),
-            "spelldesc",
-        )),
+        Content::Power(row) => {
+            let spell_row = usize::from(force::data_row(row));
+            let has_desc = assets.cell_text("spells", spell_row, "spelldesc").is_some();
+            Some(if has_desc {
+                described(assets, "spells", spell_row, "spelldesc")
+            } else if let Some(feat) = force::companion_feat_of(row) {
+                described(assets, "feat", usize::from(feat), "description")
+            } else {
+                described(assets, "spells", spell_row, "spelldesc")
+            })
+        }
         Content::Feat(line) => line
             .known(sheet)
             .or(line.rows().first().copied())
@@ -1031,7 +1038,7 @@ fn show(
     };
     // The power used last, among those its sheet knows.
     let library = swap.as_ref().and_then(|swap| swap.level.scripts().cloned());
-    let choices = force::choices(&sheet.powers, library.as_deref());
+    let choices = force::choices(&force::known_powers(&sheet), library.as_deref());
     let power = selected
         .map(|selected| selected.0)
         .filter(|row| choices.contains(row))

@@ -5074,7 +5074,7 @@ fn kotor2_powers_in_kotor1() {
 }
 
 /// KOTOR 2's feats in KOTOR 1 (`kjk::probes::kotor2_feats`, `kjk sim
-/// probes --only "kotor2 feats"`): the 39 rows KOTOR 1 gets with KOTOR 2's
+/// probes --only "kotor2 feats"`): the 38 rows KOTOR 1 gets with KOTOR 2's
 /// names, icons, picks and grants, the Class Skill feats by KOTOR 1's
 /// skills, KOTOR 1's own rows unchanged, a mod's row 125 with KOTOR 2's
 /// feats lent after it, missed grants caught up at the next level, and each new
@@ -5101,6 +5101,18 @@ fn kotor1_level_50() {
     println!("kotor1_level_50 skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
     probed("kotor1 level 50", &kjk::probes::kotor1_level_50(), 5);
+}
+
+/// Script-driven TSL feats (`kjk::probes::script_feats`, `kjk sim probes
+/// --only "script feats"`): Force Chain, Evasion, and Spirit run through
+/// KOTOR 2's own `k_sp1_generic` and `a_attonspirit` scripts. Needs
+/// `--features rig` and a KOTOR 2 install.
+#[test]
+fn script_feats() {
+    #[cfg(not(feature = "rig"))]
+    println!("script_feats skipped: run with --features rig (builds kjk's library)");
+    #[cfg(feature = "rig")]
+    probed("script feats", &kjk::probes::script_feats(), 3);
 }
 
 /// Rows by label (`kjk::probes::rows_by_label`, `kjk sim probes --only "rows

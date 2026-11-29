@@ -430,7 +430,11 @@ fn cuts(level: &Level, report: &mut Report) -> serde_json::Value {
         // Attack's damage in the strong style).
         let roll_of = |weapon: Option<Weapon>| {
             weapon.map_or(10, |weapon| {
-                i64::from(Kit::of(&sheet).swing(style, weapon).damage_bonus)
+                i64::from(
+                    Kit::of(&sheet)
+                        .swing(style, weapon, level.game())
+                        .damage_bonus,
+                )
             })
         };
         let roll = roll_of(sheet.weapons[0]);
@@ -689,14 +693,18 @@ fn feat_attacks(report: &mut Report) -> serde_json::Value {
         let kit = Kit {
             power: tier,
             critical: tier,
-            flurry: tier.min(2),
-            master_flurry: tier == 3,
+            flurry: tier,
             two_weapon: tier,
             ..Kit::default()
         };
         let shapes: Vec<(Style, (i32, i32, i32))> = STYLES
             .into_iter()
-            .map(|style| (style, shape(kit.swing(style, base))))
+            .map(|style| {
+                (
+                    style,
+                    shape(kit.swing(style, base, sim::combat::passive::Game::K1)),
+                )
+            })
             .collect();
         outln!(
             "  tier {tier}: {}",
@@ -816,7 +824,7 @@ fn feat_worth_under(
         let bab = (0..=60)
             .find(|bab| {
                 sheet.bab = *bab;
-                damage::chance(&sheet, &weapon, &target) == 750
+                damage::chance(&sheet, &weapon, &target, level.game()) == 750
             })
             .expect("a base attack bonus for 75% to hit");
         sheet.bab = bab;
@@ -946,7 +954,7 @@ fn blow_sizes(level: &Level, report: &mut Report) -> serde_json::Value {
         sheet.bab = (0..=60)
             .find(|bab| {
                 sheet.bab = *bab;
-                damage::chance(&sheet, &weapon, &target) == 750
+                damage::chance(&sheet, &weapon, &target, level.game()) == 750
             })
             .expect("a base attack bonus for 75% to hit");
         let mut bout = Bout::new(level, [sheet, target], 48.0, seed);
@@ -1052,7 +1060,7 @@ fn gun_worth(level: &Level, report: &mut Report) -> serde_json::Value {
         sheet.bab = (0..=60)
             .find(|bab| {
                 sheet.bab = *bab;
-                damage::chance(&sheet, &weapon, &target) >= 750
+                damage::chance(&sheet, &weapon, &target, level.game()) >= 750
             })
             .expect("a base attack bonus for 75% to hit");
         let mut bout = Bout::new(level, [sheet, target], 160.0, seed);

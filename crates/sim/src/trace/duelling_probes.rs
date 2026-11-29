@@ -521,13 +521,12 @@ fn speed_by_cause() -> Result<String, String> {
 fn flurry_speed_by_rank() -> Result<String, String> {
     use crate::combat::picks::Melee;
     use rules::saber_moves::styles::FLURRY_SPEED;
-    let kit = |flurry: u8, master: bool, line: Melee| Kit {
+    let kit = |flurry: u8, line: Melee| Kit {
         flurry,
-        master_flurry: master,
         picks: [line; 2],
         ..Kit::default()
     };
-    let ranks = [(1, false), (2, false), (2, true)];
+    let ranks = [1u8, 2, 3];
     let sped = [Move::S_TL2BR, Move::T1_TL_BR, Move::R_TL2BR];
     let mut wrong = Vec::new();
     let mut expect = |what: &str, kit: &Kit, style: Style, next: Move, want: f32| {
@@ -540,8 +539,8 @@ fn flurry_speed_by_rank() -> Result<String, String> {
             ));
         }
     };
-    for (rank, (flurry, master)) in ranks.into_iter().enumerate() {
-        let carrying = kit(flurry, master, Melee::Flurry);
+    for (rank, flurry) in ranks.into_iter().enumerate() {
+        let carrying = kit(flurry, Melee::Flurry);
         let want = f32::from(FLURRY_SPEED[rank]) / 1000.0;
         let what = format!("rank {rank}");
         for style in [Style::Dual, Style::Staff] {
@@ -556,14 +555,14 @@ fn flurry_speed_by_rank() -> Result<String, String> {
     }
     expect(
         "Power Attack",
-        &kit(2, true, Melee::Power),
+        &kit(3, Melee::Power),
         Style::Staff,
         Move::S_TL2BR,
         1.0,
     );
     expect(
         "no Flurry",
-        &kit(0, false, Melee::Flurry),
+        &kit(0, Melee::Flurry),
         Style::Staff,
         Move::S_TL2BR,
         1.0,
