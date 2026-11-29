@@ -413,13 +413,17 @@ fn double_blades_sharing_a_name() {
 /// only the double-bladed ones measure as staffs. A slim body, heavy
 /// armour, K1's Jedi robe and TSL's Jedi robe each get a belt loop on each
 /// hip, outside the capsules of the hips and the thigh in the rest pose.
+/// On those bodies, K1's single, short and double-bladed hilts hang at
+/// rest at least their own radius clear of the hips, the thigh and a
+/// staff's shin while the thigh swings from 30 degrees back to 60
+/// degrees forward, without a jump in the pose up to 90 degrees.
 /// Needs `--features rig` (proposed 2026-11-29, awaiting approval).
 #[test]
 fn hilt_stow() {
     #[cfg(not(feature = "rig"))]
     println!("hilt_stow skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
-    probed("hilt stow", &kjk_game::hilt_stow::probes(), 4);
+    probed("hilt stow", &kjk_game::hilt_stow::probes(), 5);
 }
 
 /// A walker at a dung heap (`sim::motion::prop_step_probes::heap_probes`).

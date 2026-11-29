@@ -19,12 +19,16 @@ pub fn probes() -> Checks {
         ("made-up hilt shapes", made_up_hilts()),
         ("hilt shapes in the games", game_hilts()),
         ("body rigs in the games", game_bodies()),
+        (
+            "resting pose on the games' bodies",
+            super::rest_probes::rest_poses(),
+        ),
     ]
 }
 
 /// The bodies the rigs are checked on: a slim one, heavy armour, K1's Jedi
 /// robe and TSL's Jedi robe.
-const BODIES: [(vfs::Game, &str); 4] = [
+pub(super) const BODIES: [(vfs::Game, &str); 4] = [
     (vfs::Game::Kotor1, "pfbbm"),
     (vfs::Game::Kotor2, "pmbmm"),
     (vfs::Game::Kotor1, "pmbim"),
@@ -325,6 +329,11 @@ fn sabers(hilts: BTreeMap<String, Arc<JaHilt>>) -> Sabers {
     }
 }
 
+/// The sabers `arm` draws with, with no JA hilt in KOTOR's place.
+pub(super) fn plain_sabers() -> Sabers {
+    sabers(BTreeMap::new())
+}
+
 /// The shape `arm` measures for hilt model `ir` drawn with `sabers`.
 fn armed_shape(ir: ModelIr, sabers: &Sabers) -> Option<HiltStowShape> {
     let mut models = vec![Placed::at(ir, [0.0; 3])];
@@ -376,7 +385,7 @@ fn game_hilts() -> Result<String, String> {
         return Ok(not_installed(vfs::Game::Kotor1));
     }
     let mut tally = Tally::default();
-    let plain = sabers(BTreeMap::new());
+    let plain = plain_sabers();
     for (game, resolver) in games {
         let Some(resolver) = resolver else {
             tally.notes.push(format!("{game}: not installed"));

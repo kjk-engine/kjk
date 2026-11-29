@@ -325,6 +325,7 @@ pub fn closest_between_tapered(from: Vec3, to: Vec3, capsule: &Tapered) -> Close
     }
 }
 
+pub mod hang;
 mod rig;
 pub use rig::HipRig;
 
@@ -333,3 +334,51 @@ pub use probes::probes;
 
 #[cfg(feature = "probes")]
 mod probes;
+#[cfg(feature = "probes")]
+mod rest_probes;
+
+/// Where a body hangs lightsaber hilts from its belt: its rig and the
+/// entities of the nodes the rig names (`HipRig`).
+#[derive(Clone, Copy, Debug)]
+pub struct HipMount {
+    pub rig: &'static HipRig,
+    pub pelvis: Entity,
+    pub thighs: [Entity; 2],
+    pub shins: [Entity; 2],
+}
+
+impl HipMount {
+    /// The mount of `rig` on a body whose nodes are `nodes` (by model node
+    /// index), if the body has them all.
+    pub fn of(rig: &'static HipRig, nodes: &[Entity]) -> Option<HipMount> {
+        let node = |index: usize| nodes.get(index).copied();
+        Some(HipMount {
+            rig,
+            pelvis: node(rig.pelvis)?,
+            thighs: [node(rig.thighs[0])?, node(rig.thighs[1])?],
+            shins: [node(rig.shins[0])?, node(rig.shins[1])?],
+        })
+    }
+
+    /// The body around a hilt of `shape` on `side`, as `transforms` pose it
+    /// now, with the world's down at `down` in the hip frame.
+    pub fn around(
+        &self,
+        shape: &HiltStowShape,
+        side: usize,
+        transforms: &Query<&mut Transform>,
+        down: Vec3,
+    ) -> Option<hang::Around> {
+        let thigh = *transforms.get(self.thighs[side]).ok()?;
+        let shin = *transforms.get(self.shins[side]).ok()?;
+        Some(hang::Around::of(self.rig, shape, side, (thigh, shin), down))
+    }
+
+    /// The world's down (`world_down`, Bevy's space) in the hip frame,
+    /// for a pelvis turned by `pelvis` in the world.
+    pub fn down(&self, pelvis: Quat, world_down: Vec3) -> Vec3 {
+        ((pelvis * self.rig.turn).inverse() * world_down)
+            .try_normalize()
+            .unwrap_or(Vec3::NEG_Z)
+    }
+}

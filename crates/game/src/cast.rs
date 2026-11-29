@@ -2739,6 +2739,23 @@ pub fn me(snapshot: &Snapshot, seat: Seat) -> Option<SimId> {
 }
 
 impl Cast {
+    /// Places every hilt hung from a belt loop at its resting pose, the
+    /// bodies posed as `transforms` have them now (`Wielded::hang_hilts`).
+    /// The scene's root (`scene_root`) says which way is down.
+    pub fn hang_hilts(
+        &mut self,
+        transforms: &mut Query<&mut Transform>,
+        globals: &Query<&GlobalTransform>,
+        scene_root: Option<Entity>,
+    ) {
+        // The scene's own down is its -Z, turned into Bevy's space.
+        let world_down = (scene_root.and_then(|root| globals.get(root).ok()))
+            .map_or(Vec3::NEG_Z, |root| root.rotation() * Vec3::NEG_Z);
+        for wielded in self.holdings.all_wielded_mut() {
+            wielded.hang_hilts(transforms, globals, world_down);
+        }
+    }
+
     pub fn new(
         rig: Rig,
         bodies: Bodies,
@@ -3547,6 +3564,9 @@ impl Cast {
             holsters: weapons::stow_nodes(ir, ja, Stow::Thigh).map(|at| at.filter(|_| carries)),
             backs: stowed(Stow::Back),
             staffs: stowed(Stow::Staff),
+            hip: crate::hilt_stow::HipRig::cached(ir)
+                .filter(|_| carries && !ja)
+                .and_then(|rig| crate::hilt_stow::HipMount::of(rig, &body.nodes)),
         }
     }
 

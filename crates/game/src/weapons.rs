@@ -92,7 +92,7 @@ use sim::combat::{Fighter, Sheath};
 use sim::skeleton::Hand;
 use vfs::resolver::Resolver;
 
-use crate::hilt_stow::HiltStowShape;
+use crate::hilt_stow::{HiltStowShape, HipMount};
 use crate::scene::LiveBlades;
 use crate::viewer::{self, BladeSpec, Placed, SaberColor};
 use crate::viewer_ja::{self, Files};
@@ -1419,12 +1419,19 @@ pub struct Hands {
     pub holsters: [Option<(usize, Transform)>; 2],
     pub backs: [Option<(Entity, Transform)>; 2],
     pub staffs: [Option<(Entity, Transform)>; 2],
+    /// Where a hilt on the belt hangs from its loop, on a body that
+    /// carries its weapons and has hips and legs (`hilt_stow`). Without
+    /// it a hilt is carried at its fixed place (`Stow::Hip`).
+    pub hip: Option<HipMount>,
 }
 
 /// Where a KOTOR body carries a weapon not in hand: a lightsaber clipped
 /// to the belt at the hip, a pistol in a holster on the thigh (right, left
 /// for the second hand's), a sword, vibroblade or long gun across the back
 /// (two cross), a double-bladed one across the middle of the back.
+/// A lightsaber on a body with hips and legs (`Hands::hip`) hangs from a
+/// belt loop at the hip instead of its fixed place, its pose worked out
+/// each frame (`hilt_stow`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Stow {
     Hip,
@@ -1697,6 +1704,9 @@ struct Wield {
     lay: [Transform; 2],
     /// A lightsaber hilt's shape (`Held::stow`).
     stow: Option<HiltStowShape>,
+    /// For a hilt carried on the belt, where it hangs from its loop
+    /// (`Hands::hip`).
+    hip: Option<HipMount>,
 }
 
 /// Where a weapon model hangs: the hand that holds it in a fight, where it
@@ -1940,6 +1950,9 @@ impl Wielded {
                 hung: Hung::Hand,
                 lay: armed.lay,
                 stow: armed.stow,
+                hip: hands
+                    .hip
+                    .filter(|_| stow == Some(Stow::Hip) && armed.stow.is_some() && belt.is_some()),
             })
         });
         Wielded {
@@ -2173,7 +2186,10 @@ impl Wielded {
                     Hung::Hand => None,
                 }
                 .unwrap_or((wield.hand, wield.local));
-                hang(props.commands, wield.root, to, Some(local));
+                // A hilt hung from its belt loop is placed each frame
+                // (`hang_hilts`).
+                let local = (hung != Hung::Belt || wield.hip.is_none()).then_some(local);
+                hang(props.commands, wield.root, to, local);
                 wield.hung = hung;
             }
             if shown {
@@ -2250,6 +2266,39 @@ impl Wielded {
             }
         }
         self.drawn = drawn;
+    }
+
+    /// Places each hilt hung from its belt loop at its resting pose
+    /// (`hilt_stow::hang::rest_pose`), the body posed as `transforms` have
+    /// it now. `globals` give the pelvis's turn in the world as last
+    /// drawn, and `world_down` the way down in the world.
+    pub fn hang_hilts(
+        &mut self,
+        transforms: &mut Query<&mut Transform>,
+        globals: &Query<&GlobalTransform>,
+        world_down: Vec3,
+    ) {
+        for (slot, wield) in self.slots.iter_mut().enumerate() {
+            let Some(wield) = wield else { continue };
+            let (Some(shape), Some(hip)) = (wield.stow, wield.hip) else {
+                continue;
+            };
+            if wield.hung != Hung::Belt || wield.away {
+                continue;
+            }
+            let side = usize::from(slot == 1);
+            let pelvis = globals
+                .get(hip.pelvis)
+                .map_or(Quat::IDENTITY, GlobalTransform::rotation);
+            let down = hip.down(pelvis, world_down);
+            let Some(around) = hip.around(&shape, side, transforms, down) else {
+                continue;
+            };
+            let pose = crate::hilt_stow::hang::rest_pose(&shape, hip.rig, side, &around);
+            if let Ok(mut transform) = transforms.get_mut(wield.root) {
+                *transform = pose.transform(&shape, hip.rig);
+            }
+        }
     }
 }
 

@@ -1,0 +1,242 @@
+//! The resting pose of a hilt on the belt, worked out each frame from the
+//! posed body with no state of its own (`rest_pose`).
+
+use bevy::prelude::*;
+
+use super::{HiltKind, HiltStowShape, HipRig, Tapered, closest_between_tapered};
+
+/// How long the belt loop is (metres): the hilt's collar hangs this far
+/// below the loop's place on the belt.
+pub const LOOP_LENGTH: f32 = 0.02;
+
+/// How much farther (metres) than its own radius the hilt's axis keeps
+/// from the hips, thighs and shins, so the metal never grazes the skin.
+pub const CONTACT_MARGIN: f32 = 0.003;
+
+/// The hilt is kept clear of the shin as well when this much of it
+/// (metres) hangs below the loop: a double-bladed hilt's.
+const SHIN_FROM_BELOW: f32 = 0.35;
+
+/// How far a hilt leans back from straight down and out from the leg at
+/// rest (degrees), by its kind and side (right, left). A single hilt on
+/// the left leans back a little more than on the right, so two hilts worn
+/// together do not hang as mirror images.
+fn lean(kind: HiltKind, side: usize) -> (f32, f32) {
+    match (kind, side) {
+        (HiltKind::Single | HiltKind::Crossguard, 0) => (10.0, 6.0),
+        (HiltKind::Single | HiltKind::Crossguard, _) => (11.5, 6.0),
+        (HiltKind::Short, _) => (8.0, 6.0),
+        (HiltKind::Double, _) => (25.0, 8.0),
+    }
+}
+
+/// How much of the way "down" turns from the pelvis's own down toward the
+/// world's down, while the pelvis tilts by less than `TILT_FADE.0`. From
+/// `TILT_FADE.0` to `TILT_FADE.1` degrees of tilt the share fades to 0, so
+/// a roll or a flip keeps the hilt along the body.
+const TILT_SHARE: f32 = 0.5;
+const TILT_FADE: (f32, f32) = (30.0, 60.0);
+
+/// How far (degrees) the hilt may be turned out from its lean to clear the
+/// legs, and the steps the search for the least turn takes.
+const CLEAR_MOST: f32 = 60.0;
+const CLEAR_STEP: f32 = 3.0;
+
+/// How many halvings refine the least turn that clears the legs.
+const CLEAR_HALVINGS: usize = 6;
+
+/// How softly (degrees) the lean gives way to the turn that clears the
+/// legs (`smooth_max`). The pose then turns without a kink in its speed
+/// on the frame a lifting thigh first meets the hilt.
+const SMOOTH_TURN: f32 = 2.0;
+
+/// The body around one hilt as posed this frame, in the hip frame
+/// (`HipRig`): the capsules the hilt is kept clear of, and the way down.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Around {
+    pub capsules: Vec<Tapered>,
+    pub down: Vec3,
+}
+
+impl Around {
+    /// The body around the hilt on `side`, with the thigh and the shin at
+    /// `thigh` and `shin` in the pelvis node's space and the world's down
+    /// at `gravity` in the hip frame (unit length). The shin is left out for
+    /// a hilt that does not reach it (`SHIN_FROM_BELOW`).
+    pub fn of(
+        rig: &HipRig,
+        shape: &HiltStowShape,
+        side: usize,
+        (thigh, shin): (Transform, Transform),
+        gravity: Vec3,
+    ) -> Around {
+        let to_hip = rig.turn.inverse();
+        let placed = |capsule: &Tapered, at: Transform| Tapered {
+            ends: capsule.ends.map(|end| to_hip * at.transform_point(end)),
+            radii: capsule.radii,
+        };
+        let mut capsules = vec![rig.hips, placed(&rig.thigh[side], thigh)];
+        if shape.below() > SHIN_FROM_BELOW {
+            capsules.push(placed(&rig.shin[side], thigh * shin));
+        }
+        Around {
+            capsules,
+            down: blended_down(gravity),
+        }
+    }
+}
+
+/// The way the hilt hangs from: the pelvis's own down turned toward the
+/// world's (`gravity`, in the hip frame) by `TILT_SHARE`, faded out as the
+/// pelvis tilts further (`TILT_FADE`).
+fn blended_down(gravity: Vec3) -> Vec3 {
+    let tilt = gravity.angle_between(Vec3::NEG_Z).to_degrees();
+    let fade = ((tilt - TILT_FADE.0) / (TILT_FADE.1 - TILT_FADE.0)).clamp(0.0, 1.0);
+    let fade = fade * fade * (3.0 - 2.0 * fade);
+    let share = TILT_SHARE * (1.0 - fade);
+    Vec3::NEG_Z
+        .lerp(gravity, share)
+        .try_normalize()
+        .unwrap_or(Vec3::NEG_Z)
+}
+
+/// Where a hilt hangs: its axis's point at the loop's height (`top`), the
+/// way along its axis from its upper end to its lower end (`along`, unit
+/// length), and the way out from the body square to it (`out`). All in
+/// the hip frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pose {
+    pub top: Vec3,
+    pub along: Vec3,
+    pub out: Vec3,
+}
+
+/// The ways forward and outward on `side`, square to `down`.
+pub fn frame(rig: &HipRig, side: usize, down: Vec3) -> (Vec3, Vec3) {
+    let square = |v: Vec3, to: Vec3| (v - to * v.dot(to)).try_normalize();
+    let forward = square(Vec3::Y, down).unwrap_or(Vec3::Y);
+    let outward = Vec3::X * rig.out[side];
+    let outward = square(outward - forward * outward.dot(forward), down).unwrap_or(outward);
+    (forward, outward)
+}
+
+impl Pose {
+    /// The hilt hung along `along` from its loop at `belt`, the loop
+    /// hanging `down` and tied at the collar's side facing the body.
+    pub fn hung(shape: &HiltStowShape, belt: Vec3, down: Vec3, along: Vec3, outward: Vec3) -> Pose {
+        let out = (outward - along * outward.dot(along))
+            .try_normalize()
+            .unwrap_or(outward);
+        Pose {
+            top: belt + down * LOOP_LENGTH + out * shape.collar_radius,
+            along,
+            out,
+        }
+    }
+
+    /// The hilt's axis from its upper end to its lower end.
+    pub fn ends(&self, shape: &HiltStowShape) -> (Vec3, Vec3) {
+        (
+            self.top - self.along * shape.d_above,
+            self.top + self.along * shape.below(),
+        )
+    }
+
+    /// How far the hilt's surface is from the nearest of `capsules`, less
+    /// `CONTACT_MARGIN` (metres): below 0 when it touches one.
+    pub fn clearance(&self, shape: &HiltStowShape, capsules: &[Tapered]) -> f32 {
+        let (from, to) = self.ends(shape);
+        capsules
+            .iter()
+            .map(|capsule| closest_between_tapered(from, to, capsule).distance)
+            .fold(f32::INFINITY, f32::min)
+            - shape.radius
+            - CONTACT_MARGIN
+    }
+
+    /// The hilt model's place in the pelvis node's space, its axis through
+    /// `top` and `along`, its side `roll` faces turned to the body.
+    pub fn transform(&self, shape: &HiltStowShape, rig: &HipRig) -> Transform {
+        let x = -self.out;
+        let z = self.along;
+        let y = z.cross(x);
+        let turn = Quat::from_mat3(&Mat3::from_cols(x, y, z)) * Quat::from_rotation_z(shape.roll);
+        let pivot = Vec3::new(shape.axis.x, shape.axis.y, shape.z_top + shape.d_above);
+        let at = self.top - turn * pivot;
+        Transform::from_translation(rig.turn * at).with_rotation((rig.turn * turn).normalize())
+    }
+}
+
+/// The larger of `a` and `b`, rounded off over about `k` where they meet
+/// so that it has no kink: it is never less than either.
+pub fn smooth_max(a: f32, b: f32, k: f32) -> f32 {
+    (a + b + ((a - b) * (a - b) + k * k).sqrt()) / 2.0
+}
+
+/// The hilt's resting pose on `side` of `rig`, with the body posed as
+/// `around` has it: leaning back and out as its kind does (`lean`), turned
+/// further out and back as little as keeps it clear of the hips, thigh
+/// and shin, by a smooth maximum of the two turns.
+pub fn rest_pose(shape: &HiltStowShape, rig: &HipRig, side: usize, around: &Around) -> Pose {
+    let down = around.down;
+    let (forward, outward) = frame(rig, side, down);
+    let (back, out) = lean(shape.kind, side);
+    // The lean as one turn away from down, toward a way between back and
+    // out.
+    let toward = (-forward * back.to_radians().tan() + outward * out.to_radians().tan())
+        .try_normalize()
+        .unwrap_or(-forward);
+    let lean = back.hypot(out);
+    let belt = rig.belt(side, shape.kind);
+    let at = |degrees: f32| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        Pose::hung(shape, belt, down, down * cos + toward * sin, outward)
+    };
+    let clear = |degrees: f32| at(degrees).clearance(shape, &around.capsules);
+    let steps = (CLEAR_MOST / CLEAR_STEP) as usize;
+    let tried: Vec<(f32, f32)> = (0..=steps)
+        .map(|step| {
+            let degrees = step as f32 * CLEAR_STEP;
+            (degrees, clear(degrees))
+        })
+        .collect();
+    // The turn between `touching` (the hilt touches the body) and `free`
+    // (it clears) where it starts to clear.
+    let edge = |(mut touching, mut free): (f32, f32)| {
+        for _ in 0..CLEAR_HALVINGS {
+            let middle = (touching + free) / 2.0;
+            if clear(middle) < 0.0 {
+                touching = middle;
+            } else {
+                free = middle;
+            }
+        }
+        free
+    };
+    // The least turn the body asks for. When the lean clears, it is the
+    // top of the touching turns below the lean, which a lifting thigh
+    // pushes up through the lean without a jump. When the lean touches,
+    // it is the first turn past the lean that clears, or the turn that
+    // comes nearest when none does.
+    let needed = if clear(lean) >= 0.0 {
+        tried
+            .iter()
+            .rposition(|&(degrees, gap)| degrees < lean && gap < 0.0)
+            .map_or(0.0, |last| {
+                let touching = tried[last].0;
+                edge((touching, (touching + CLEAR_STEP).min(lean)))
+            })
+    } else {
+        match tried
+            .iter()
+            .position(|&(degrees, gap)| degrees > lean && gap >= 0.0)
+        {
+            Some(first) => edge((tried[first - 1].0.max(lean), tried[first].0)),
+            None => tried
+                .iter()
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .map_or(lean, |&(degrees, _)| degrees),
+        }
+    };
+    at(smooth_max(lean, needed, SMOOTH_TURN))
+}
