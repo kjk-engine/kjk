@@ -547,12 +547,12 @@ impl<'a> Kotor<'a> {
                 .get(&node)
                 .into_iter()
                 .flatten()
-                .all(|&child| {
-                    match (rest[child].position - rest[node].position).try_normalize() {
+                .all(
+                    |&child| match (rest[child].position - rest[node].position).try_normalize() {
                         Some(dir) => (delta * dir).dot(dir) > 0.98,
                         None => true,
-                    }
-                });
+                    },
+                );
             if ok {
                 bind_rot[node] = q;
             }

@@ -453,12 +453,10 @@ pub(super) fn hurt(
                             if distance > stop {
                                 let span = distance - stop;
                                 let speed = force_jump::SPEED_MPS / collision::UNIT;
-                                let t = (span / speed)
-                                    .clamp(force_jump::MIN_S, force_jump::MAX_S);
+                                let t = (span / speed).clamp(force_jump::MIN_S, force_jump::MAX_S);
                                 let dz = dest_origin[2] - player.0.origin[2];
                                 let min_lift = force_jump::MIN_LIFT_MPS / collision::UNIT;
-                                let vz = (dz / t + 0.5 * crate::motion::GRAVITY * t)
-                                    .max(min_lift);
+                                let vz = (dz / t + 0.5 * crate::motion::GRAVITY * t).max(min_lift);
                                 player.0.velocity =
                                     [delta[0] * (span / t), delta[1] * (span / t), vz];
                                 player.0.ground = None;

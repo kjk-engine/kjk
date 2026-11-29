@@ -364,10 +364,15 @@ impl Texture {
         }
         let (fw0, fh0) = (width / cols, height / rows);
         let mut format = sheet.format;
-        let source_chain = std::mem::take(&mut sheet.layers).into_iter().next().unwrap_or_default();
+        let source_chain = std::mem::take(&mut sheet.layers)
+            .into_iter()
+            .next()
+            .unwrap_or_else(Vec::new);
         let mut layers = vec![Vec::new(); cols * rows];
         match format {
-            PixelFormat::Dxt1 | PixelFormat::Dxt5 if !fw0.is_multiple_of(4) || !fh0.is_multiple_of(4) => {
+            PixelFormat::Dxt1 | PixelFormat::Dxt5
+                if !fw0.is_multiple_of(4) || !fh0.is_multiple_of(4) =>
+            {
                 let top = source_chain
                     .first()
                     .ok_or_else(|| unsupported(TPC, "empty TPC".into()))?;
@@ -415,7 +420,13 @@ impl Texture {
                     if !mip.width.is_multiple_of(cols) || !mip.height.is_multiple_of(rows) {
                         break;
                     }
-                    slice_pixel_mip(&mip.data, (mip.width, mip.height), (cols, rows), bpp, &mut layers);
+                    slice_pixel_mip(
+                        &mip.data,
+                        (mip.width, mip.height),
+                        (cols, rows),
+                        bpp,
+                        &mut layers,
+                    );
                 }
             }
         }

@@ -575,7 +575,10 @@ pub fn probes() -> Checks {
         ("damage_taken", damage_taken()),
         ("scene_round_unheard", scene_round_unheard()),
         ("death_effect_not_damage", death_effect_not_damage()),
-        ("assured_deflection_and_force_jump", assured_deflection_and_force_jump()),
+        (
+            "assured_deflection_and_force_jump",
+            assured_deflection_and_force_jump(),
+        ),
     ]
 }
 
@@ -1523,9 +1526,10 @@ fn assured_deflection_and_force_jump() -> Result<String, String> {
 
     let (mut world, player, target, _) = world(soldier(&[]))?;
     script(&mut world, |state| {
-        state
-            .pending
-            .push(Pending::new("probe_assured_deflection", crate::script::MODULE));
+        state.pending.push(Pending::new(
+            "probe_assured_deflection",
+            crate::script::MODULE,
+        ));
     });
     let after_deflect = wait(&mut world, 200);
     let has_ad = fighter(&mut world, target)
@@ -1624,8 +1628,7 @@ fn assured_deflection_and_force_jump() -> Result<String, String> {
         .iter()
         .find(|e| e.id == target)
         .map_or(f32::MAX, |e| {
-            ((e.position[0] - pc_origin[0]).powi(2) + (e.position[1] - pc_origin[1]).powi(2))
-                .sqrt()
+            ((e.position[0] - pc_origin[0]).powi(2) + (e.position[1] - pc_origin[1]).powi(2)).sqrt()
         });
     let _ = at_launch;
     let gaps = world.script_report().gaps.clone();

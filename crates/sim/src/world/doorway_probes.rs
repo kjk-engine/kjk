@@ -149,12 +149,18 @@ fn false_doorway_pruned() -> Result<String, String> {
     let world_level = Arc::new(builder.build());
     let mut nav = collision::nav::NavMesh::build(&triangles, crate::walk::CLEARANCE * UNIT);
     nav.mark(&world_level);
-    let level = Level::new("false_doorway", world_level, Arc::new(AnimTable::stand_in()))
-        .with_nav(nav);
+    let level = Level::new(
+        "false_doorway",
+        world_level,
+        Arc::new(AnimTable::stand_in()),
+    )
+    .with_nav(nav);
     let from = origin_at([-2.0, 1.1]);
     let to = origin_at([2.0, 1.1]);
-    let corners = crate::walk::route(&level, from, to, &|_| crate::snapshot::ObjectState::default())
-        .ok_or("no route through open doorway")?;
+    let corners = crate::walk::route(&level, from, to, &|_| {
+        crate::snapshot::ObjectState::default()
+    })
+    .ok_or("no route through open doorway")?;
     let points: Vec<Vec3> = std::iter::once(from)
         .chain(corners.iter().copied())
         .collect();

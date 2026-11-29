@@ -3000,7 +3000,10 @@ fn tpc_flipbook_sheets_and_txi_cycle() {
     )
     .expect("loose TXI + 2D sheet TPC");
     assert_eq!(loose.layers.len(), 4);
-    assert_eq!(TextureFacts::from_txi(&loose.txi, false).cycle, Some((4, 1.0)));
+    assert_eq!(
+        TextureFacts::from_txi(&loose.txi, false).cycle,
+        Some((4, 1.0))
+    );
 
     // DXT5 8x8 2D sprite sheet (2x2 grid of 4x4 blocks = 1 block per frame).
     let mut dxt_header = [0u8; 128];
@@ -8105,12 +8108,30 @@ object GetFirstPC();
     let lent = k1.lend(&tsl).expect("k1.lend");
     let parsed = k1.two_da("effecticon").expect("effecticon");
     assert_eq!(parsed.cells.len(), 82);
-    assert_eq!(parsed.resref(76, "iconresref").as_deref(), Some("ip_mod_76"));
-    assert_eq!(parsed.resref(77, "iconresref").as_deref(), Some("ip_mod_77"));
-    assert_eq!(parsed.resref(78, "iconresref").as_deref(), Some("ip_mod_78"));
-    assert_eq!(parsed.resref(79, "iconresref").as_deref(), Some("ip_tsl_76"));
-    assert_eq!(parsed.resref(80, "iconresref").as_deref(), Some("ip_tsl_77"));
-    assert_eq!(parsed.resref(81, "iconresref").as_deref(), Some("ip_tsl_78"));
+    assert_eq!(
+        parsed.resref(76, "iconresref").as_deref(),
+        Some("ip_mod_76")
+    );
+    assert_eq!(
+        parsed.resref(77, "iconresref").as_deref(),
+        Some("ip_mod_77")
+    );
+    assert_eq!(
+        parsed.resref(78, "iconresref").as_deref(),
+        Some("ip_mod_78")
+    );
+    assert_eq!(
+        parsed.resref(79, "iconresref").as_deref(),
+        Some("ip_tsl_76")
+    );
+    assert_eq!(
+        parsed.resref(80, "iconresref").as_deref(),
+        Some("ip_tsl_77")
+    );
+    assert_eq!(
+        parsed.resref(81, "iconresref").as_deref(),
+        Some("ip_tsl_78")
+    );
 
     let icon_map = lent.icon_map();
     assert_eq!(icon_map.get(&76), Some(&79));
@@ -8152,7 +8173,7 @@ object GetFirstPC();
         .body(sim::Seat(0))
         .and_then(|e| e.fighter)
         .map(|f| f.effects.icons(snap.time_ms).collect())
-        .unwrap_or_default();
+        .unwrap_or_else(Vec::new);
     assert!(
         pc_icons.contains(&79) && !pc_icons.contains(&76),
         "lent script must remap icon 76 -> 79, got {pc_icons:?}"
@@ -8178,7 +8199,7 @@ object GetFirstPC();
                 .map(|l| l.amount)
                 .collect()
         })
-        .unwrap_or_default();
+        .unwrap_or_else(Vec::new);
     assert!(
         mod_icons.contains(&76),
         "K1 mod script must keep icon 76, got {mod_icons:?}"
@@ -8365,7 +8386,9 @@ fn lent_powers_deduplicate_master_force_barrier_by_display_name() {
         })
         .collect();
     assert!(
-        !labels.iter().any(|l| l == "FORCE_POWER_MASTER_FORCE_BARRIER"),
+        !labels
+            .iter()
+            .any(|l| l == "FORCE_POWER_MASTER_FORCE_BARRIER"),
         "duplicate Master Force Barrier should not be lent; got {labels:?}"
     );
     assert_eq!(labels, vec!["FORCE_POWER_BARRIER_FOLLOWUP"]);
@@ -8375,5 +8398,8 @@ fn lent_powers_deduplicate_master_force_barrier_by_display_name() {
         .1
         .get("prerequisites")
         .map(|b| String::from_utf8_lossy(b).into_owned());
-    assert_eq!(relinked.as_deref(), Some(k1_master_row.to_string().as_str()));
+    assert_eq!(
+        relinked.as_deref(),
+        Some(k1_master_row.to_string().as_str())
+    );
 }

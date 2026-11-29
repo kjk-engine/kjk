@@ -3600,19 +3600,11 @@ pub(crate) fn shipped_odyssey_material(
         (Some(facts), &[facts]),
     );
     let lighting = shipped_lighting(part, facts);
-    OdysseyMaterial::new(
-        Vec4::ONE,
-        image,
-        None,
-        None,
-        surface,
-        &lighting,
-        area,
-    )
-    .opaque_texture(!facts.alpha)
-    .culled(!facts.decal)
-    .glowing(shipped_glow(surface))
-    .unlit_unshadowed()
+    OdysseyMaterial::new(Vec4::ONE, image, None, None, surface, &lighting, area)
+        .opaque_texture(!facts.alpha)
+        .culled(!facts.decal)
+        .glowing(shipped_glow(surface))
+        .unlit_unshadowed()
 }
 
 /// How one mesh of a blade a mod ships is lit (`BladeSpec::meshes`), its

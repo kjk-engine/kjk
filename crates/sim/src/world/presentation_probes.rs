@@ -216,7 +216,12 @@ fn numbers() -> Ncs {
             Some(2),
         );
     }
-    token(&mut asm, 13, &[float(135.0), call(6, 1), call(35, 1)], Some(2));
+    token(
+        &mut asm,
+        13,
+        &[float(135.0), call(6, 1), call(35, 1)],
+        Some(2),
+    );
     asm.op(Op::Retn);
     asm.build()
 }
@@ -1029,7 +1034,10 @@ object GetObjectByTag(string sTag, int nNth=0);
         }),
         ..ObjectData::unknown(TALKER, at(3.0, 0.0), 0.0)
     }));
-    let lib = crate::probe::library(hb_catalog, vec![(crate::script::presentation::PC_HEARTBEAT, hb)]);
+    let lib = crate::probe::library(
+        hb_catalog,
+        vec![(crate::script::presentation::PC_HEARTBEAT, hb)],
+    );
     let level = ground.with_module(data).with_scripts(lib);
     let mut world = SimWorld::new(
         crate::WorldConfig {
@@ -1051,12 +1059,14 @@ object GetObjectByTag(string sTag, int nNth=0);
     let pc_ent = player(&snap).ok_or("no player")?;
     let talker_ent = talker_of(&snap).ok_or("no talker")?;
     let tok = tokens(&snap, 50..=50);
-    let pc_bonus = pc_ent
-        .fighter
-        .map_or(0, |f| f.effects.sum(crate::combat::effects::Modifies::Attack, snap.time_ms));
-    let talker_bonus = talker_ent
-        .fighter
-        .map_or(0, |f| f.effects.sum(crate::combat::effects::Modifies::Attack, snap.time_ms));
+    let pc_bonus = pc_ent.fighter.map_or(0, |f| {
+        f.effects
+            .sum(crate::combat::effects::Modifies::Attack, snap.time_ms)
+    });
+    let talker_bonus = talker_ent.fighter.map_or(0, |f| {
+        f.effects
+            .sum(crate::combat::effects::Modifies::Attack, snap.time_ms)
+    });
     let pc_queued = world
         .script_state()
         .actions

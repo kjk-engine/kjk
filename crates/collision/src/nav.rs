@@ -688,7 +688,12 @@ impl NavMesh {
             let d_b = reach_side(to, 1.0, pt);
             let start = [pt[0] - perp[0] * d_a, pt[1] - perp[1] * d_a, pt[2]];
             let end = [pt[0] + perp[0] * d_b, pt[1] + perp[1] * d_b, pt[2]];
-            level.level_passes((start, end), (&TORSO, true), crate::Contents::SOLID, &|_| false)
+            level.level_passes(
+                (start, end),
+                (&TORSO, true),
+                crate::Contents::SOLID,
+                &|_| false,
+            )
         })
     }
 

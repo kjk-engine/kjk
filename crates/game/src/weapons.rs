@@ -2498,7 +2498,8 @@ fn vibroweapon_slash_is_trail_only() -> Result<String, String> {
         indices: vec![0, 1, 2],
         ..probe_mesh("w_vbroswd_001", false)
     };
-    root.children.push(probe_node("blade_geo", [0.0; 3], Some(sword)));
+    root.children
+        .push(probe_node("blade_geo", [0.0; 3], Some(sword)));
     root.children.push(probe_node(
         "slash_fx",
         [0.0, 0.0, 0.1],

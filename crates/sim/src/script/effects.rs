@@ -220,7 +220,10 @@ pub enum Effect {
     Knockdown,
     /// `EffectForceJump`: makes the subject leap through the air toward
     /// `target` (`advanced` is carried from NWScript).
-    ForceJump { target: ObjectId, advanced: i32 },
+    ForceJump {
+        target: ObjectId,
+        advanced: i32,
+    },
     /// A kind the sim does not carry out yet: its routine's name.
     Other(String),
 }

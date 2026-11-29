@@ -559,10 +559,11 @@ impl Lent {
         let (mut spells, spell_numbers) = place(shared, spells);
         let (mut feats, feat_numbers) = place(feat_shared, feats);
         let (icons, icon_numbers) = place(icon_shared, icons);
-        let links = |table: Table, numbers: &BTreeMap<usize, u16>, aliases: BTreeMap<usize, usize>| {
-            let (k1, tsl) = (k1.two_da(table.name())?, tsl.two_da(table.name())?);
-            Some(Links::new(&k1, &tsl, numbers, aliases))
-        };
+        let links =
+            |table: Table, numbers: &BTreeMap<usize, u16>, aliases: BTreeMap<usize, usize>| {
+                let (k1, tsl) = (k1.two_da(table.name())?, tsl.two_da(table.name())?);
+                Some(Links::new(&k1, &tsl, numbers, aliases))
+            };
         let (spell_links, feat_links) = (
             links(Table::Spells, &spell_numbers, spell_aliases).filter(|_| !spells.is_empty()),
             links(Table::Feats, &feat_numbers, BTreeMap::new()).filter(|_| !feats.is_empty()),

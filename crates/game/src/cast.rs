@@ -7057,10 +7057,30 @@ pub fn ported_armor_ankle_bind_probe() {
     ];
     let rfoot = empty_node("rfoot_g", [0.0, 0.0, -0.4], q90, Vec::new());
     let lfoot = empty_node("lfoot_g", [0.0, 0.0, -0.4], q90, Vec::new());
-    let rshin = empty_node("rshin_g", [0.0, 0.0, -0.45], [1.0, 0.0, 0.0, 0.0], vec![rfoot]);
-    let lshin = empty_node("lshin_g", [0.0, 0.0, -0.45], [1.0, 0.0, 0.0, 0.0], vec![lfoot]);
-    let rthigh = empty_node("rthigh_g", [0.1, 0.0, -0.05], [1.0, 0.0, 0.0, 0.0], vec![rshin]);
-    let lthigh = empty_node("lthigh_g", [-0.1, 0.0, -0.05], [1.0, 0.0, 0.0, 0.0], vec![lshin]);
+    let rshin = empty_node(
+        "rshin_g",
+        [0.0, 0.0, -0.45],
+        [1.0, 0.0, 0.0, 0.0],
+        vec![rfoot],
+    );
+    let lshin = empty_node(
+        "lshin_g",
+        [0.0, 0.0, -0.45],
+        [1.0, 0.0, 0.0, 0.0],
+        vec![lfoot],
+    );
+    let rthigh = empty_node(
+        "rthigh_g",
+        [0.1, 0.0, -0.05],
+        [1.0, 0.0, 0.0, 0.0],
+        vec![rshin],
+    );
+    let lthigh = empty_node(
+        "lthigh_g",
+        [-0.1, 0.0, -0.05],
+        [1.0, 0.0, 0.0, 0.0],
+        vec![lshin],
+    );
     let pelvis = empty_node(
         "pelvis_g",
         [0.0, 0.0, 1.0],
@@ -7073,7 +7093,11 @@ pub fn ported_armor_ankle_bind_probe() {
         bone_map: vec![-1.0, -1.0, -1.0, -1.0, 0.0, -1.0, -1.0, 1.0],
         q_bones: vec![[1.0, 0.0, 0.0, 0.0]; 8],
         t_bones: vec![[0.0; 3]; 8],
-        weights: vec![[1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]],
+        weights: vec![
+            [1.0, 0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+        ],
         bones: vec![[0.0; 4]; 3],
     };
     let mesh = Mesh {

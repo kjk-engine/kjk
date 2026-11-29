@@ -767,7 +767,7 @@ impl Resolver {
         self.lent
             .as_ref()
             .map(|lent| lent.icon_map())
-            .unwrap_or_default()
+            .unwrap_or_else(BTreeMap::new)
     }
 
     /// Takes off the lent layers and the rows layer above them.
