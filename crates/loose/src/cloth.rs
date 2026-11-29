@@ -721,7 +721,6 @@ impl Pattern {
                 *sheets |= 1 << vertex.sheet.min(63);
             }
         }
-        let own_sheet = crate::switches::on("follow_own_sheet");
         let mut last_sheet = usize::MAX;
         for (index, (vertex, &particle)) in vertices.iter().zip(&welded).enumerate() {
             if vertex.sheet != last_sheet {
@@ -738,7 +737,7 @@ impl Pattern {
             } else if p == u32::MAX
                 && in_robe[index]
                 && !pinned[particle as usize]
-                && let (follower, distance) = match own_sheet && (0..triangles.len()).any(own) {
+                && let (follower, distance) = match (0..triangles.len()).any(own) {
                     true => follower(vertex.rest, &triangles, &rest_at, &rest_normals, own),
                     false => follower(vertex.rest, &triangles, &rest_at, &rest_normals, |_| true),
                 }
