@@ -7,7 +7,7 @@ use std::sync::Arc;
 use glam::{Quat, Vec3, Vec4};
 use ragdoll::closest_on_segment;
 
-use crate::air::Air;
+use crate::air::{Air, Gusts};
 use crate::body::{
     Capsule, Collision, INSIDE_MARGIN, Resting, SMALLEST, Touched, axis_share, closest_between,
     contacts, respond,
@@ -545,6 +545,11 @@ impl Solver {
         self.air.set_wind(wind);
     }
 
+    /// Where the body's gusts are at the start of the next step.
+    pub fn set_gusts(&mut self, gusts: Gusts) {
+        self.air.set_gusts(gusts);
+    }
+
     /// Steps the points by `seconds` of game time. `model` is the model's
     /// place in the world, and `locals` is each skeleton node's animated
     /// frame in its parent's frame. The floor is a height in the world.
@@ -751,10 +756,13 @@ impl Solver {
             let keep = (-self.shape.points[index].damping * h).exp();
             let mut velocity = (start - self.previous[index]) / self.h_was * keep + gravity * h;
             let felt_move = (felt.point(start) - start) * self.shape.points[index].inertia;
-            let wind = to_anchor * self.air.at(anchor_to.point(start));
-            let air = (delta.point(start) - start - felt_move) / h + wind;
-            self.airflow[index] = air.distance(velocity);
             let point = self.shape.points[index];
+            let wind = match point.aero > 0.0 {
+                true => self.air.at(anchor_to.point(start)),
+                false => self.air.wind(),
+            };
+            let air = (delta.point(start) - start - felt_move) / h + to_anchor * wind;
+            self.airflow[index] = air.distance(velocity);
             let chain = match point.parent {
                 Some(parent) => start - self.previous[parent],
                 None => Vec3::ZERO,

@@ -58,7 +58,7 @@ use bevy::prelude::*;
 use bevy::tasks::ComputeTaskPool;
 use console::{DumpDue, DumpFacts};
 use loose::{
-    Body, Cloth, Fabric, Frame, Link, Pattern, Place, Point, Rig, Settings, Sheet, Skeleton,
+    Body, Cloth, Fabric, Frame, Gusts, Link, Pattern, Place, Point, Rig, Settings, Sheet, Skeleton,
     Solver, Tress,
 };
 use vfs::resolver::Resolver;
@@ -1012,6 +1012,7 @@ pub(crate) struct Wearing {
     substeps: u32,
     reset: bool,
     wind: Vec3,
+    gusts: Gusts,
 }
 
 impl Wearing {
@@ -1031,6 +1032,7 @@ impl Wearing {
             substeps: 0,
             reset: false,
             wind: Vec3::ZERO,
+            gusts: Gusts::default(),
         }
     }
 
@@ -1091,7 +1093,9 @@ impl Wearing {
     /// per second, game space), eased in over `WIND_EASING`. The area's
     /// gusts change from one whole metre to the next, so a running body
     /// would otherwise meet a new gust about five times a second. With
-    /// `None`, as after a reset, the body meets `wind` at once.
+    /// `None`, as after a reset, the body meets `wind` at once. Every solver
+    /// of the body starts the step from the body's gusts, so they meet the
+    /// same gusts at the same point.
     pub(crate) fn blow(&mut self, wind: Vec3, seconds: Option<f32>) {
         let eased = match seconds {
             Some(seconds) => self
@@ -1100,6 +1104,16 @@ impl Wearing {
             None => wind,
         };
         self.set_wind(eased);
+        if let Some(solver) = &mut self.solver {
+            solver.set_gusts(self.gusts);
+        }
+        if let Some(cloth) = &mut self.cloth {
+            cloth.set_gusts(self.gusts);
+        }
+        if let Some(tress) = &mut self.tress {
+            tress.set_gusts(self.gusts);
+        }
+        self.gusts.advance(eased, seconds.unwrap_or(0.0).max(0.0));
     }
 
     /// Each of the body model's nodes' frames in its parent's after the last

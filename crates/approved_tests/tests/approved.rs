@@ -184,7 +184,8 @@ fn ragdoll_physics() {
 /// node that the bones undo, and a spin of the trunk inside a still
 /// skeleton. One more checks that a target can hang straight down, and
 /// one that a chain leans along a wind and hangs straight without one,
-/// and one that the wind's gusts keep it moving.
+/// one that the wind's gusts keep it moving, and one that they change
+/// smoothly while the wind turns.
 /// Another hangs a strip of hair on the strand solver through a spin and
 /// a flip. It
 /// prints what one body's solve costs on this machine and
@@ -206,7 +207,7 @@ fn loose_parts() {
         "cost: {} points and {} capsules, {:.1} ns per point per substep, {:.1} µs per body per frame at 60 frames a second",
         cost.points, cost.capsules, cost.per_point_substep_ns, cost.per_body_frame_us
     );
-    assert_eq!(probes.len(), 26);
+    assert_eq!(probes.len(), 27);
     assert!(
         probes.iter().all(|probe| probe.pass),
         "loose part probes failed"

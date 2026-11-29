@@ -946,8 +946,7 @@ fn leans_in_wind() -> Probe {
     }
 }
 
-/// The gusts in a wind keep a hanging chain moving, where a steady push
-/// would leave it still once it leaned.
+/// The gusts in a wind keep a hanging chain moving.
 fn flutters_in_wind() -> Probe {
     let ((_, blown), (_, calm)) = (
         leaned(Vec3::new(2.0, 0.0, 0.0), 6.0),
@@ -958,6 +957,43 @@ fn flutters_in_wind() -> Probe {
         expect: "in a 2 m/s wind, the tip of a 0.8 m chain moves over at least 3 cm in the 6th second; without wind, less than 1 mm",
         measured: format!("{:.3} m in the wind, {:.4} m without", blown, calm),
         pass: blown >= 0.03 && calm < 1e-3,
+    }
+}
+
+/// The largest change of the air at one point from one frame to the next
+/// (metres a second), between 2 and 5 minutes of gusts in a 2 m/s wind that
+/// turns `turn` degrees each frame.
+fn gust_steps(turn: f32) -> f32 {
+    use crate::air::Air;
+    let mut air = Air::default();
+    let point = Vec3::new(0.3, -0.2, 1.0);
+    let mut was = None;
+    let mut worst = 0.0f32;
+    for frame in 0..(300.0 / FRAME) as usize {
+        let way = (frame as f32 * turn).to_radians();
+        air.set_wind(Vec3::new(way.cos(), way.sin(), 0.0) * 2.0);
+        air.tick(FRAME);
+        let now = air.at(point);
+        if frame as f32 * FRAME > 120.0
+            && let Some(was) = was
+        {
+            worst = worst.max(now.distance(was));
+        }
+        was = Some(now);
+    }
+    worst
+}
+
+/// The gusts change as smoothly in a turning wind as in a steady one, even
+/// after minutes. The field must move by the wind it has met, not by
+/// today's wind times all the time gone by.
+fn gusts_turn_smoothly() -> Probe {
+    let (steady, turning) = (gust_steps(0.0), gust_steps(0.5));
+    Probe {
+        name: "the gusts change smoothly while the wind turns".into(),
+        expect: "between 2 and 5 minutes in, the air at a point changes from one frame to the next by at most 1.2 times as much in a wind turning half a degree each frame as in a steady wind",
+        measured: format!("at most {turning:.3} m/s turning, {steady:.3} m/s steady"),
+        pass: turning <= 1.2 * steady,
     }
 }
 
@@ -1234,6 +1270,7 @@ pub fn all() -> Vec<Probe> {
     probes.push(hung_straight());
     probes.push(leans_in_wind());
     probes.push(flutters_in_wind());
+    probes.push(gusts_turn_smoothly());
     probes.push(tress_swings());
     probes.push(skirt_apart(
         "skirt chains keep apart while a leg kicks through",
@@ -1270,7 +1307,8 @@ pub struct Cost {
 
 /// Times a body of four trees like the probes' tree (32 points, about
 /// twice the 15 of a KOTOR 2 robe) through a flip with the three capsules
-/// of the probes, over `frames` frames of 1/60 s.
+/// of the probes, in a wind of 2.2 m/s with its gusts, over `frames` frames
+/// of 1/60 s.
 pub fn cost(frames: usize) -> Cost {
     let one = tree();
     let mut garment = Garment {
@@ -1313,6 +1351,7 @@ pub fn cost(frames: usize) -> Cost {
     let body = figure();
     let capsules = body.parts.len();
     let mut solver = solver(&garment, Some(body));
+    solver.set_wind(Vec3::new(2.0, 1.0, 0.0));
     let mut locals = Vec::new();
     let mut substeps = 0u64;
     let started = Instant::now();

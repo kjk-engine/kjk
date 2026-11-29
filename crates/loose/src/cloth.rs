@@ -61,7 +61,7 @@ use std::sync::Arc;
 use glam::{Mat4, Quat, Vec3};
 use ragdoll::closest_on_segment;
 
-use crate::air::Air;
+use crate::air::{Air, Gusts};
 use crate::body::{
     Body, Capsule, Collision, Contact, INSIDE_MARGIN, Resting, SMALLEST, Touched, axis_share,
     closest_between, contacts, respond,
@@ -1261,6 +1261,11 @@ impl Cloth {
     /// second, +Z up). The air drag meets this air instead of still air.
     pub fn set_wind(&mut self, wind: Vec3) {
         self.air.set_wind(wind);
+    }
+
+    /// Where the body's gusts are at the start of the next step.
+    pub fn set_gusts(&mut self, gusts: Gusts) {
+        self.air.set_gusts(gusts);
     }
 
     pub fn set_rate(&mut self, rate: f32) {
