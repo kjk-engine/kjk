@@ -338,6 +338,10 @@ pub struct Pattern {
     /// Each sheet's first entry in `drawn`, and its drawn vertices in
     /// order.
     drawn_of: Vec<(usize, Vec<u32>)>,
+    /// The farthest a follower lies from its place on the sheet (metres).
+    deepest: f32,
+    /// The sheet that each triangle belongs to.
+    outer_sheet: Vec<usize>,
 }
 
 /// One bone of a sheet's skin: its node and its inverse bind. A bone can
@@ -799,6 +803,12 @@ impl Pattern {
                 clip_skin: vertex.clip_skin,
             });
         }
+        let deepest = (drawn.iter())
+            .filter_map(|drawn| match drawn.drawing {
+                Drawing::Follower(follower) => Some(follower.offset.length()),
+                _ => None,
+            })
+            .fold(0.0, f32::max);
         Ok(Pattern {
             anchor: skeleton.anchor,
             parents: skeleton.parents.clone(),
@@ -824,6 +834,8 @@ impl Pattern {
             faces,
             drawn,
             drawn_of,
+            deepest,
+            outer_sheet,
         })
     }
 
@@ -852,6 +864,22 @@ impl Pattern {
         (self.drawn.iter())
             .filter(|drawn| matches!(drawn.drawing, Drawing::Follower(_)))
             .count()
+    }
+
+    /// How the cloth draws each vertex of sheet `sheet`, in the order of
+    /// `drawn_of`: 'P' as a particle, 'F' following the sheet, 'S' by its
+    /// skin. It is a measuring aid.
+    pub fn drawn_kinds(&self, sheet: usize) -> Vec<char> {
+        let Some((first, list)) = self.drawn_of.get(sheet) else {
+            return Vec::new();
+        };
+        (self.drawn[*first..first + list.len()].iter())
+            .map(|drawn| match drawn.drawing {
+                Drawing::Particle(_) => 'P',
+                Drawing::Follower(_) => 'F',
+                Drawing::Skinned(..) => 'S',
+            })
+            .collect()
     }
 
     /// The vertices of sheet `sheet` that the cloth draws, in the order of
@@ -1662,6 +1690,10 @@ impl Cloth {
         self.limit();
         self.separate();
         self.collide(floor, false);
+        if crate::switches::on("separate_after") {
+            self.separate();
+            self.collide(floor, false);
+        }
         self.respond_contacts(delta, felt);
         self.h_was = h;
     }
@@ -2137,6 +2169,11 @@ impl Cloth {
         let pattern = &self.pattern;
         normals_of(&pattern.triangles, &self.targets, &mut self.surface);
         normals_of(&pattern.triangles, &self.positions, &mut self.normals);
+        let squeeze = crate::switches::on("squeeze");
+        if squeeze {
+            self.grid
+                .fill(&pattern.triangles, &self.positions, pattern.deepest);
+        }
         self.drawn.clear();
         let anchor = self.anchor_world;
         for (index, drawn) in pattern.drawn.iter().enumerate() {
@@ -2160,6 +2197,10 @@ impl Cloth {
                     };
                     let (at, now) = place(&self.positions, &self.normals);
                     let (_, was) = place(&self.targets, &self.surface);
+                    let at = match squeeze {
+                        true => squeezed(pattern, (&self.positions, &self.grid), follower, at),
+                        false => at,
+                    };
                     (at, was, now)
                 }
                 Drawing::Skinned(thighs, nearest) => {
@@ -2628,6 +2669,50 @@ fn nearest_to_segment([p, q]: [Vec3; 2], at: [Vec3; 3]) -> ([f32; 3], Vec3) {
 }
 
 /// Whether the segment `p`..`q` passes through the triangle `a`, `b`, `c`.
+/// The place `at` of a drawn vertex that follows `follower`, moved back
+/// toward its place on the sheet so that it stays on the near side of
+/// every other garment's triangle between them, by half of `SQUEEZE_ROOM`.
+/// A cape's inner side lies up to 6 cm under its outer side, more than
+/// the cloth keeps two layers apart, so a cape lying on the skirt drew its
+/// inner side through the skirt. Cloth that lies on another is pressed
+/// thin there.
+fn squeezed(
+    pattern: &Pattern,
+    (positions, grid): (&[Vec3], &Grid),
+    follower: Follower,
+    at: Vec3,
+) -> Vec3 {
+    let corners = pattern.triangles[follower.triangle as usize];
+    let [a, b, c] = corners.map(|k| positions[k as usize]);
+    let on = a * follower.shares[0] + b * follower.shares[1] + c * follower.shares[2];
+    let own = pattern.outer_sheet[follower.triangle as usize];
+    let length = on.distance(at);
+    if length < 1e-6 {
+        return at;
+    }
+    let mut share = 1.0f32;
+    for t in grid.near(at).chain(grid.near(on)) {
+        if pattern.outer_sheet[t] == own {
+            continue;
+        }
+        let [a, b, c] = pattern.triangles[t].map(|k| positions[k as usize]);
+        let normal = (b - a).cross(c - a);
+        let (dp, dq) = ((on - a).dot(normal), (at - a).dot(normal));
+        if dp * dq > 0.0 || dp == dq {
+            continue;
+        }
+        let f = dp / (dp - dq);
+        if inside(on + (at - on) * f, a, b, c).is_some() {
+            share = share.min((f - SQUEEZE_ROOM / 2.0 / length).max(0.0));
+        }
+    }
+    on + (at - on) * share
+}
+
+/// The thinnest that `squeezed` presses a garment's drawn sides together
+/// against another garment (metres).
+const SQUEEZE_ROOM: f32 = 0.004;
+
 fn crosses(p: Vec3, q: Vec3, a: Vec3, b: Vec3, c: Vec3) -> bool {
     let normal = (b - a).cross(c - a);
     let (dp, dq) = ((p - a).dot(normal), (q - a).dot(normal));

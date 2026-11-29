@@ -666,7 +666,7 @@ pub fn replay_with(
     }
     let mut body = None;
     let mut csv = String::from(
-        "ms,through,sunk,crossings,bare,jolt_before,skinned_crossings,stretched,turned,against_through,against_sunk,against_crossings,thigh\n",
+        "ms,through,sunk,crossings,bare,jolt_before,skinned_crossings,stretched,turned,against_through,against_sunk,against_crossings,thigh,sheet\n",
     );
     let (mut ours, mut theirs) = (Totals::default(), Totals::default());
     let (mut stepped, mut solving) = (0usize, 0.0f64);
@@ -897,9 +897,62 @@ pub fn replay_with(
             writeln!(file, "{line}").map_err(|why| format!("the dump: {why}"))?;
         }
         let mine = count(&solved_at);
+        // `KJK_CROSS_PAIRS="13.2-14.2"` prints, for each frame in that span
+        // of game time (seconds), the robe's crossings by the meshes of the
+        // edge and the triangle and how the cloth draws their vertices: P a
+        // particle, F a follower, S by its skin, - not by the cloth.
+        if let Ok(span) = std::env::var("KJK_CROSS_PAIRS")
+            && let Some((from, to)) = span.split_once('-')
+            && (from.parse::<f64>().unwrap_or(0.0)..=to.parse::<f64>().unwrap_or(0.0))
+                .contains(&(ms / 1000.0))
+        {
+            let mut kinds: Vec<Vec<char>> = ir
+                .meshes
+                .iter()
+                .map(|m| vec!['-'; m.positions.len()])
+                .collect();
+            if let (Some(sheet), Some(_)) = (model.sheet(), &wearing.cloth) {
+                for (index, &mesh) in sheet.meshes.iter().enumerate() {
+                    for (&v, kind) in sheet
+                        .pattern
+                        .drawn_of(index)
+                        .iter()
+                        .zip(sheet.pattern.drawn_kinds(index))
+                    {
+                        kinds[mesh][v as usize] = kind;
+                    }
+                }
+            }
+            for (label, at) in [("ours", &solved_at), ("skin", &animated_at)] {
+                let mut pairs: BTreeMap<(String, String), usize> = BTreeMap::new();
+                for (e, t) in topology.crossing(at) {
+                    if topology.at_rest.contains(&(e, t)) {
+                        continue;
+                    }
+                    let name = |mesh: usize| ir.nodes[ir.meshes[mesh].node].name.clone();
+                    let edge = topology.edges[e].1;
+                    let (tm, tv) = topology.triangles[t];
+                    let kind = |m: usize, v: usize| kinds[m][v];
+                    let mut ek = [kind(edge[0].0, edge[0].1), kind(edge[1].0, edge[1].1)];
+                    ek.sort();
+                    let mut tk = tv.map(|v| kind(tm, v));
+                    tk.sort();
+                    let what = format!(
+                        "{}:{}{}/{}:{}",
+                        name(edge[0].0),
+                        ek[0],
+                        ek[1],
+                        name(tm),
+                        tk.iter().collect::<String>()
+                    );
+                    *pairs.entry((what, String::new())).or_default() += 1;
+                }
+                eprintln!("pairs {label} {:.2} {pairs:?}", ms / 1000.0);
+            }
+        }
         ours.add(mine);
-        if let Some(cloth) = &wearing.cloth {
-            let crossings = cloth.crossings();
+        let sheet_now = wearing.cloth.as_ref().map(|cloth| cloth.crossings());
+        if let Some(crossings) = sheet_now {
             sheet_tangled += usize::from(crossings >= CROSSED_FROM);
             sheet_crossings += crossings;
         }
@@ -947,7 +1000,7 @@ pub fn replay_with(
         });
         let _ = writeln!(
             csv,
-            "{ms:.2},{},{},{},{pixels},{:.0},{},{torn},{turned},{other},{}",
+            "{ms:.2},{},{},{},{pixels},{:.0},{},{torn},{turned},{other},{},{}",
             mine.through,
             mine.sunk,
             mine.crossings,
@@ -956,7 +1009,8 @@ pub fn replay_with(
                 Some(_) => topology.crossings(&animated_at),
                 None => 0,
             },
-            u8::from(thigh_now)
+            u8::from(thigh_now),
+            sheet_now.unwrap_or(0)
         );
     }
     if let Some(path) = options.frames {
