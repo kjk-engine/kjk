@@ -332,7 +332,7 @@ impl Swing {
 
 /// Where the belt loop of `at`'s hilt is in the world (Bevy's space).
 fn belt_in_world(at: &Moment) -> Vec3 {
-    at.pelvis.0 + at.pelvis.1 * at.rig.belt(at.side, at.shape.kind)
+    at.pelvis.0 + at.pelvis.1 * super::fit::of(at.rig, at.shape, at.side).belt
 }
 
 /// The cone a hilt may swing in about its resting axis: the axis, the ways

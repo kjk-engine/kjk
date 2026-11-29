@@ -3566,8 +3566,11 @@ impl Cast {
             holsters: weapons::stow_nodes(ir, ja, Stow::Thigh).map(|at| at.filter(|_| carries)),
             backs: stowed(Stow::Back),
             staffs: stowed(Stow::Staff),
-            hip: crate::hilt_stow::HipRig::cached(ir)
-                .filter(|_| carries && !ja)
+            // Measured only for a body that carries its weapons: the
+            // measurement reads the body's whole skin.
+            hip: (carries && !ja)
+                .then(|| crate::hilt_stow::HipRig::cached(ir))
+                .flatten()
                 .and_then(|rig| crate::hilt_stow::HipMount::of(rig, &body.nodes)),
         }
     }

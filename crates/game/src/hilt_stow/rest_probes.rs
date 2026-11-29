@@ -28,6 +28,13 @@ const CLEAR_UP_TO: i32 = 60;
 /// the hilt turns by up to about 8 degrees for each degree of swing.
 const MOST_TURN_PER_DEGREE: f32 = 10.0;
 
+/// A fitted hilt stands at most this far (metres) off the body's skin, as
+/// a mean along its length, and a double-bladed hilt at most this far. A
+/// staff is straight and reaches the knee, and the thigh narrows away from
+/// it: on the slim body its mean is 4.9 cm.
+const FITS_WITHIN: f32 = 0.03;
+const STAFF_FITS_WITHIN: f32 = 0.06;
+
 /// The hilt's shape as `arm` measures it for K1's model `name`.
 pub(super) fn shape_of(
     resolver: &vfs::resolver::Resolver,
@@ -121,12 +128,33 @@ pub(super) fn rest_poses() -> Result<String, String> {
                     pose.along.angle_between(Vec3::NEG_Z).to_degrees()
                 });
                 let label = format!("{body} {name} side {side}");
+                let fit = super::fit::of(&rig, shape, side);
+                let moved = (fit.belt.x - rig.belt(side, shape.kind).x) * rig.out[side];
+                let fitted = fit.gap.map_or("no fit".to_owned(), |gap| {
+                    format!(
+                        "loop {:.1} cm further out, leaning {:.0}° back and {:.0}° out, {:.1} cm off the skin, capsules {:.1}, {:.1} and {:.1} cm narrower, {}",
+                        moved * 100.0,
+                        fit.lean.0,
+                        fit.lean.1,
+                        gap * 100.0,
+                        fit.narrower[0] * 100.0,
+                        fit.narrower[1] * 100.0,
+                        fit.narrower[2] * 100.0,
+                        if fit.clears_arm { "clear of the arm" } else { "inside the arm at rest" }
+                    )
+                });
                 lines.push(format!(
-                    "{label}: leans {lean:.1}° standing, {turned:.1}° at a {CLEAR_UP_TO}° lift, nearest {:.1} cm at a {}° lift, largest turn {jump:.2}° a degree at a {jump_at}° lift",
+                    "{label}: fitted {fitted}; leans {lean:.1}° standing, {turned:.1}° at a {CLEAR_UP_TO}° lift, nearest {:.1} cm at a {}° lift, largest turn {jump:.2}° a degree at a {jump_at}° lift",
                     worst.0 * 100.0,
                     worst.1
                 ));
-                if worst.0 < -CONTACT_MARGIN || jump > MOST_TURN_PER_DEGREE {
+                let within = if shape.kind == super::HiltKind::Double {
+                    STAFF_FITS_WITHIN
+                } else {
+                    FITS_WITHIN
+                };
+                let lies_off = fit.gap.is_none_or(|gap| gap > within);
+                if lies_off || worst.0 < -CONTACT_MARGIN || jump > MOST_TURN_PER_DEGREE {
                     wrong.push(label);
                 }
             }

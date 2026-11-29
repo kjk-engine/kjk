@@ -343,8 +343,10 @@ pub fn closest_between_tapered(from: Vec3, to: Vec3, capsule: &Tapered) -> Close
     }
 }
 
+pub mod fit;
 pub mod hang;
 mod rig;
+mod skin;
 pub mod swing;
 pub use rig::HipRig;
 

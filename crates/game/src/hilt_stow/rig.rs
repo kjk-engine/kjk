@@ -8,6 +8,7 @@ use asset_odyssey::hooks;
 use asset_odyssey::model::ModelIr;
 use bevy::prelude::*;
 
+use super::skin::{BodySkin, Surface};
 use super::{HiltKind, Tapered, percentile};
 
 /// The right and the left thigh's node.
@@ -63,6 +64,12 @@ const SKIRT_BELOW_HIPS: f32 = 0.05;
 /// is given.
 const LIMB_RADIUS: (f32, f32) = (0.04, 0.22);
 
+/// The skin kept for fitting a hilt reaches from this far (metres) below
+/// the pelvis to this far above it, and this far across the floor from it:
+/// the body's own skin, and its arms', which hang further out.
+const SKIN_BAND: (f32, f32) = (0.9, 0.3);
+const SKIN_REACH: (f32, f32) = (0.3, 0.6);
+
 /// Where a body's belt is and the capsules its hips, thighs and shins are
 /// fitted with, measured once from its model in the rest pose. Distances
 /// are in metres, in the hip frame: the pelvis node's space turned so that
@@ -91,6 +98,14 @@ pub struct HipRig {
     /// Each shin's capsule, from the knee to the ankle, in its shin node's
     /// space.
     pub shin: [Tapered; 2],
+    /// Each side's thigh and shin capsule in the rest pose, in the hip
+    /// frame.
+    pub rest_legs: [[Tapered; 2]; 2],
+    /// The body's skin about the hips in the rest pose, in the hip frame:
+    /// all but its arms (`cloth`), and its arms alone (`arms`). A hilt's
+    /// belt loop and resting lean are fitted to them (`fit`).
+    pub(crate) cloth: Surface,
+    pub(crate) arms: Surface,
 }
 
 /// The rigs measured so far, by body model name and vertex count (K1 and
@@ -259,7 +274,31 @@ impl HipRig {
             };
             limb(side, (knees[side], ankles[side]), shins[side], &moves)
         });
+        let rest_legs = std::array::from_fn(|side| {
+            let straight = |(from, to): (Vec3, Vec3), radii: [f32; 2]| Tapered {
+                ends: [from, to],
+                radii,
+            };
+            [
+                straight((hips_at[side], knees[side]), thigh[side].radii),
+                straight((knees[side], ankles[side]), shin[side].radii),
+            ]
+        });
+        let worlds: Vec<asset_odyssey::model::Matrix> =
+            ir.nodes.iter().map(|node| node.world).collect();
+        let middle = pelvis_rest.translation;
+        let band = (middle.z - SKIN_BAND.0, middle.z + SKIN_BAND.1);
+        let about = |skin: BodySkin, reach: f32| {
+            skin.surface(&worlds)
+                .near(band, middle, reach)
+                .moved(-middle)
+        };
+        let cloth = about(BodySkin::new(ir), SKIN_REACH.0);
+        let arms = about(BodySkin::arms(ir), SKIN_REACH.1);
         Some(HipRig {
+            rest_legs,
+            cloth,
+            arms,
             pelvis,
             thighs,
             shins,

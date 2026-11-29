@@ -21,7 +21,7 @@ const SHIN_FROM_BELOW: f32 = 0.35;
 /// rest (degrees), by its kind and side (right, left). A single hilt on
 /// the left leans back a little more than on the right, so two hilts worn
 /// together do not hang as mirror images.
-fn lean(kind: HiltKind, side: usize) -> (f32, f32) {
+pub(super) fn lean(kind: HiltKind, side: usize) -> (f32, f32) {
     match (kind, side) {
         (HiltKind::Single | HiltKind::Crossguard, 0) => (10.0, 6.0),
         (HiltKind::Single | HiltKind::Crossguard, _) => (11.5, 6.0),
@@ -50,6 +50,31 @@ const CLEAR_HALVINGS: usize = 6;
 /// on the frame a lifting thigh first meets the hilt.
 const SMOOTH_TURN: f32 = 2.0;
 
+/// The smallest radius (metres) a capsule is narrowed to.
+const NARROWEST: f32 = 0.01;
+
+/// Whether a hilt of `shape` hangs low enough to be kept clear of the shin
+/// (`SHIN_FROM_BELOW`).
+pub(super) fn reaches_shin(shape: &HiltStowShape) -> bool {
+    shape.below() > SHIN_FROM_BELOW
+}
+
+/// The way a hilt leaning `back` and `out` degrees turns away from `down`
+/// on `side` (unit length, square to `down`), how far it turns (degrees),
+/// and the way outward.
+pub(super) fn leaning(
+    rig: &HipRig,
+    side: usize,
+    down: Vec3,
+    (back, out): (f32, f32),
+) -> (Vec3, f32, Vec3) {
+    let (forward, outward) = frame(rig, side, down);
+    let toward = (-forward * back.to_radians().tan() + outward * out.to_radians().tan())
+        .try_normalize()
+        .unwrap_or(-forward);
+    (toward, back.hypot(out), outward)
+}
+
 /// The body around one hilt as posed this frame, in the hip frame
 /// (`HipRig`): the capsules the hilt is kept clear of, and the way down.
 #[derive(Clone, Debug, PartialEq)]
@@ -75,9 +100,21 @@ impl Around {
             ends: capsule.ends.map(|end| to_hip * at.transform_point(end)),
             radii: capsule.radii,
         };
-        let mut capsules = vec![rig.hips, placed(&rig.thigh[side], thigh)];
-        if shape.below() > SHIN_FROM_BELOW {
-            capsules.push(placed(&rig.shin[side], thigh * shin));
+        // Each capsule is as much narrower as the hilt's fit to the skin
+        // asks (`Fit::narrower`), so the fitted resting pose clears it.
+        let fit = super::fit::of(rig, shape, side);
+        let narrowed = |capsule: Tapered, which: usize| Tapered {
+            radii: capsule
+                .radii
+                .map(|radius| (radius - fit.narrower[which]).max(NARROWEST)),
+            ..capsule
+        };
+        let mut capsules = vec![
+            narrowed(rig.hips, 0),
+            narrowed(placed(&rig.thigh[side], thigh), 1),
+        ];
+        if reaches_shin(shape) {
+            capsules.push(narrowed(placed(&rig.shin[side], thigh * shin), 2));
         }
         Around {
             capsules,
@@ -174,20 +211,16 @@ pub fn smooth_max(a: f32, b: f32, k: f32) -> f32 {
 }
 
 /// The hilt's resting pose on `side` of `rig`, with the body posed as
-/// `around` has it: leaning back and out as its kind does (`lean`), turned
+/// `around` has it: hung from its fitted belt loop, leaning back and out as
+/// fitted to the body's skin (`fit::of`), turned
 /// further out and back as little as keeps it clear of the hips, thigh
 /// and shin, by a smooth maximum of the two turns.
 pub fn rest_pose(shape: &HiltStowShape, rig: &HipRig, side: usize, around: &Around) -> Pose {
     let down = around.down;
-    let (forward, outward) = frame(rig, side, down);
-    let (back, out) = lean(shape.kind, side);
-    // The lean as one turn away from down, toward a way between back and
-    // out.
-    let toward = (-forward * back.to_radians().tan() + outward * out.to_radians().tan())
-        .try_normalize()
-        .unwrap_or(-forward);
-    let lean = back.hypot(out);
-    let belt = rig.belt(side, shape.kind);
+    // The belt loop and the lean at rest are fitted to the body's skin.
+    let fit = super::fit::of(rig, shape, side);
+    let (toward, lean, outward) = leaning(rig, side, down, fit.lean);
+    let belt = fit.belt;
     let at = |degrees: f32| {
         let (sin, cos) = degrees.to_radians().sin_cos();
         Pose::hung(shape, belt, down, down * cos + toward * sin, outward)

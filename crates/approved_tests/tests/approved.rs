@@ -413,6 +413,9 @@ fn double_blades_sharing_a_name() {
 /// only the double-bladed ones measure as staffs. A slim body, heavy
 /// armour, K1's Jedi robe and TSL's Jedi robe each get a belt loop on each
 /// hip, outside the capsules of the hips and the thigh in the rest pose.
+/// On those bodies, each hilt's belt loop and lean are fitted to the skin's
+/// triangles in the rest pose: a single or short hilt stands at most 3 cm
+/// off the skin as a mean along its length, and a staff at most 6 cm.
 /// On those bodies, K1's single, short and double-bladed hilts hang at
 /// rest at least their own radius clear of the hips, the thigh and a
 /// staff's shin while the thigh swings from 30 degrees back to 60

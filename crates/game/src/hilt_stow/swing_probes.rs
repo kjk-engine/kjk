@@ -362,7 +362,7 @@ fn rates_agree(body: &Body, shape: &HiltStowShape) -> Result<String, String> {
 /// A double-bladed hilt through the run: its upper end stays at most
 /// `STAFF_ABOVE_MOST` above its belt loop.
 fn staff_bounds(body: &Body, shape: &HiltStowShape) -> Result<String, String> {
-    let belt = body.rig.belt(0, shape.kind);
+    let belt = super::fit::of(body.rig, shape, 0).belt;
     let frames = swing(body, (shape, 0), (run, END, 60.0), false);
     let highest = (frames.iter())
         .map(|frame| frame.pose.ends(shape).0.z - belt.z)
