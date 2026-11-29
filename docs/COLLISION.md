@@ -473,7 +473,7 @@ JA's traces through KOTOR's levels, in the sim's space (KOTOR world, metres,
       tar_m08aa, unk_m41aa, unk_m41ad and unk_m44aa, and TSL 201tel,
       601dan, 603dan, 650dan, 701kor and 710kor.
     - Why the audit counts a spot over a lowered island as inside
-      (`collision::audit::Island`). The audit calls a spot outside when no
+      (`collision::Island`). The audit calls a spot outside when no
       walkable face lies within 2.5 m under any part of the player's box.
       That is true of the middle of an island, which the player can now
       reach. The island is a hole in the floor of the level, with walkable

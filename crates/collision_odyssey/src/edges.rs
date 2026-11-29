@@ -65,10 +65,9 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use collision::audit::Island;
 use collision::clip_file::ClipShape;
 use collision::player::{HALF_WIDTH, JUMP_HEIGHT, SOLE_Z, STAND_HEIGHT, STEP_HEIGHT};
-use collision::{CollisionWorld, Contents, Extents, Level, UNIT};
+use collision::{CollisionWorld, Contents, Extents, Island, Level, UNIT};
 
 use crate::Surfaces;
 
@@ -292,7 +291,6 @@ pub fn walls_and_islands(
     // The vertices of loops round holes in the floor: what stands in one
     // is furniture with floor all round, indoors or not.
     let holes = holes(&walkable, &outline, &shared, key);
-    // The rooms whose walkable faces touch each vertex.
     let mut vertex_rooms: HashMap<Vertex, HashSet<usize>> = HashMap::new();
     if let Some(furniture) = furniture {
         for (face, (corners, _)) in walkable.iter().copied().enumerate() {
@@ -652,8 +650,9 @@ fn holes(
 /// An island is a hole in the walkable floor that is filled with
 /// non-walkable walkmesh faces and nothing else. Over every point inside the
 /// loop, the topmost face of the walkmesh is non-walkable, and the rooms'
-/// solid is there, with the player's box not already inside it, no higher than a plain jump
-/// reaches ([`PLAIN_REACH`]) over the highest vertex of the loop. A single
+/// solid is there. That solid is no higher than a plain jump reaches
+/// ([`PLAIN_REACH`]) over the highest vertex of the loop, and has nothing
+/// solid over it within that reach. A single
 /// point that fails keeps all the loop's walls whole.
 ///
 /// A hole with nothing in it (a drop), furniture standing in a gap of the

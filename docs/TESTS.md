@@ -147,9 +147,9 @@ characters. It is not an approved test, and it runs only through `kjk sim probes
 floor drawn 2 cm, 10 cm and half a metre over the walkmesh were proposed the
 same day and await approval.
 The probe `edge_walls_island_jump` (issue 863) was proposed 2026-11-29 and
-awaits approval. It checks the walls round a low island in open ground: a
-hole in the walkable floor, filled with non-walkable faces and a bump 0.1 m
-high, with floor all round it and no roof. A walker lifted a step is stopped
+awaits approval. It checks the walls round a low island in open ground. The
+island is a hole in the walkable floor, filled with non-walkable faces and a
+bump 0.1 m high, with floor all round it and no roof. A walker lifted a step is stopped
 at the wall, a jump 1.2 m up crosses it, and a Force jump 3.7 m up is
 stopped. It also checks that the wall stays whole round a bump 1.6 m high, a
 bump on a strip at the floor's edge with no floor beyond it, and a hole with

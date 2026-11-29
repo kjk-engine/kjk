@@ -285,7 +285,7 @@ pub struct AreaCollision {
     pub stats: BuildStats,
     /// The islands whose edge walls were lowered (`edges::islands`). The
     /// audit counts a spot over one as inside the level.
-    pub islands: Vec<collision::audit::Island>,
+    pub islands: Vec<collision::Island>,
 }
 
 impl AreaCollision {

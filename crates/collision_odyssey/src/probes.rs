@@ -1392,7 +1392,7 @@ fn island_arm(probes: &mut Probes, level: &collision::Level, player: &Extents) {
     let flight = run(north + 3.7);
     probes.check(
         "island arm in tar_m04aa",
-        "a player lifted a step is stopped at the north wall of the island's arm, one at the height of a jump over the north grass crosses the arm, and one at a Force jump's height is stopped",
+        "a player lifted a step is stopped at the north wall of the island's arm. A player at the height of a jump over the north grass crosses the arm. A player at a Force jump's height is stopped.",
         Some(jump),
         walk.fraction < 0.6 && jump.fraction >= 1.0 && flight.fraction < 0.6,
     );

@@ -38,6 +38,7 @@ mod brush;
 mod brushes;
 pub mod clip_file;
 mod digester;
+mod island;
 mod level;
 pub mod libm;
 pub mod nav;
@@ -51,6 +52,7 @@ pub use bodies::{Bodies, Body, Masked};
 pub use boxes::{BoxWorld, Solid};
 pub use brushes::{Brush, BrushWorld};
 pub use digester::Digester;
+pub use island::Island;
 pub use level::{
     ALWAYS, BrushView, DropIndex, GONE, Level, LevelBuilder, LevelStats, Stated, TRIANGLE_DEPTH,
     Tag,
