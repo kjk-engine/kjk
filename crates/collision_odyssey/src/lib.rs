@@ -283,6 +283,9 @@ pub struct AreaCollision {
     pub triangles: Vec<SourceTriangle>,
     pub entities: Vec<EntityCollision>,
     pub stats: BuildStats,
+    /// The islands whose edge walls were lowered (`edges::islands`). The
+    /// audit counts a spot over one as inside the level.
+    pub islands: Vec<collision::audit::Island>,
 }
 
 impl AreaCollision {
@@ -641,6 +644,7 @@ pub fn build_area(
             .collect()
     });
 
+    let mut islands = Vec::new();
     let mut entities = Vec::new();
     let mut doorways = Vec::new();
     for (index, instance) in area.instances.iter().enumerate() {
@@ -871,8 +875,11 @@ pub fn build_area(
                     rooms,
                     placed,
                     indoors: &indoors,
+                    room: &walkable_rooms,
                 });
-        let edge_walls = edges::walls(&walkable, &walk_level, furniture, surfaces, walls);
+        let (edge_walls, lowered) =
+            edges::walls_and_islands(&walkable, &walk_level, furniture, surfaces, walls);
+        islands = lowered;
         // The walls round high tops look at what a body rests on: the
         // rooms, the doors and the placeables' shapes (the walls round
         // placeables' footprints are left out by their contents). An area
@@ -910,6 +917,7 @@ pub fn build_area(
         triangles,
         entities,
         stats,
+        islands,
     }
 }
 

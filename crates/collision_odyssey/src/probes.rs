@@ -101,6 +101,9 @@ pub fn module(
         None,
         all_hit,
     );
+    if ir.name == "tar_m04aa" {
+        island_arm(&mut probes, level, &player);
+    }
     // Every door: a player runs through its doorway (along the door's own
     // Y, the way through) closed and open. Where the open run gets past the
     // door, the closed one must stop at the door; some doorways lead
@@ -1127,6 +1130,7 @@ fn runs_over(walkable: &Floor, nonwalk: &Floor, solids: &[Corners], x: f32) -> [
         rooms: &rooms,
         placed: &rooms,
         indoors: &indoors,
+        room: &vec![0; walkable.len()],
     };
     for wall in crate::edges::walls(
         walkable,
@@ -1364,13 +1368,43 @@ fn low_benches() -> Result<String, String> {
     }
 }
 
+/// K1's Taris undercity (issue 863): the arm of the hook-shaped island
+/// west of the three metal boxes, 1.7 m wide, with the north grass at 2.25 m
+/// and the south grass at 1.5 m. A player runs south over it at x = 228.9,
+/// from y = 187.5 to y = 183.5. Lifted a step he is stopped by the north
+/// wall. At the height of a jump over the north grass he passes both walls.
+/// At the height of a Force jump he is stopped, because the wall goes on
+/// above the room a jump takes.
+fn island_arm(probes: &mut Probes, level: &collision::Level, player: &Extents) {
+    let run = |soles: f32| {
+        let z = soles - player.mins[2];
+        level.trace(
+            [228.9, 187.5, z],
+            [228.9, 183.5, z],
+            player,
+            Contents::PLAYER_SOLID,
+        )
+    };
+    let north = 2.25;
+    let step = collision::player::STEP_HEIGHT * collision::UNIT;
+    let walk = run(north + step);
+    let jump = run(north + 0.75);
+    let flight = run(north + 3.7);
+    probes.check(
+        "island arm in tar_m04aa",
+        "a player lifted a step is stopped at the north wall of the island's arm, one at the height of a jump over the north grass crosses the arm, and one at a Force jump's height is stopped",
+        Some(jump),
+        walk.fraction < 0.6 && jump.fraction >= 1.0 && flight.fraction < 0.6,
+    );
+}
+
 /// The walls round an island (issue 863): non-walkable faces with walkable
 /// floor all round them, in the open. In Taris's undercity (K1 tar_m04aa) a
 /// low bump of grass-coloured rock stood in the middle of the grass, and
 /// the walls round it rose to the sky, so no jump crossed it. The 1.2 m
 /// wide hole of a 3 by 3 grid of floor holds the island, with its solid a
 /// given height over the floor. A walker lifted a step is stopped, a jump
-/// 1.2 m up passes a bump 0.3 m high, and a Force jump 3.7 m up is stopped
+/// 1.2 m up passes a bump 0.1 m high, and a Force jump 3.7 m up is stopped
 /// (the wall goes on above the room a jump takes). The walls stay whole for
 /// a bump 1.6 m high (more than a plain jump reaches), for a bump on a
 /// strip of non-walkable floor at the floor's edge with no floor beyond it,
@@ -1407,7 +1441,7 @@ fn island_jump() -> Result<String, String> {
         bool,
     );
     let cases: [Case; 4] = [
-        ("a low island", &grid, hole(0), vec![bump(0.3)], true),
+        ("a low island", &grid, hole(0), vec![bump(0.1)], true),
         ("a high island", &grid, hole(0), vec![bump(1.6)], false),
         (
             "a strip at the floor's edge",

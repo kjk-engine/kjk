@@ -394,21 +394,24 @@ JA's traces through KOTOR's levels, in the sim's space (KOTOR world, metres,
     (`kjk collision audit tsl 202tel`). Probe `edge_walls_low_benches`.
   - Islands in the open (`edges::islands`, issue 863). In K1's Taris
     undercity (tar_m04aa), room m04aa_04r, a hook-shaped bump of
-    non-walkable rock stands in the grass at about (231, 182), 10 m long.
+    non-walkable rock stands in the grass around (231, 182), 10 m long.
     It rises from the west grass at 1.5 m to the east grass at 2.25 m.
     Walkable floor goes all round it. The undercity's dome is far above 10
     m, so none of its 13 rooms is indoors, no wall may end low, and every
     wall round the bump went to the sky. No jump crossed a bump that a
     plain jump clears. KOTOR's own walker cannot cross it either (its
     surface is non-walkable), but it walks round it, and it has no jump.
-    The wall of an island now ends a step and 0.2 m over the highest solid
-    beside it, which a plain jump from that solid crosses. All of these
-    must hold, and an island that fails any of them keeps every wall whole:
-    - The room is not indoors. Indoors the furniture rules above decide, as
+    The wall of an island now ends a step and 0.1 m over the highest rest
+    of the player's box on the floor side of the wall. A plain jump from the
+    floor crosses it. A walker is stopped. All of these must hold, and an
+    island that fails any of them keeps every wall whole:
+    - The room is not indoors. Indoors the furniture rules decide, as
       before.
     - The edge is on a loop of the floor's outline that goes round a hole
       (`edges::holes`). Such a loop is closed, has two outline edges at
-      every vertex, and has the floor on its left.. A loop at a seam between rooms is not counted.
+      every vertex, and has the floor on its left. A loop at a seam between
+      rooms is not counted.
+    - All the floor round the loop belongs to one room.
     - The hole is filled with non-walkable faces and nothing else. On a
       grid of 0.2 m over its inside, the topmost face of the walkmesh is
       non-walkable at every point, and the rooms', doors' and placeables'
@@ -417,15 +420,17 @@ JA's traces through KOTOR's levels, in the sim's space (KOTOR world, metres,
       or furniture standing in a gap of the walkmesh) is not an island. An
       island over 12 m across, or with a body-high solid or a roof over a
       point of it, is not either.
-    - At the stretch of wall, the highest rest of the player's box within
-      1 m either side of the wall's line is no higher than a plain jump
-      reaches over the edge. The solid beside the wall includes the
-      placeables: three metal boxes 2.4 m high stand against the
-      bump's west edge in tar_m04aa, so the wall there stays whole, and
-      the wall is lowered along the rest of the bump's edge.
-    The wall keeps its upper part from the lowered top and the room a jump
-    takes (`edges::SLOT`) to the sky, as with furniture, so a Force jump
-    from the island is stopped as it was from the floor. The walls at the
+    - At the stretch of wall, the player's box is rested at every 5 cm from
+      1 m before the edge up to the box centred on the edge, and along the
+      stretch's own length. The wall ends a step and 0.1 m over the highest
+      of those rests, and only when that is no more than a jump's rise
+      (0.81 m) over the edge. Solid beside the wall includes the placeables.
+      Three metal boxes 2.4 m high stand against the bump's west edge in
+      tar_m04aa, so the wall there stays whole. Where the island's slope
+      rises steeply from the floor, the wall stays whole too.
+    The wall keeps its upper part from the room a jump takes
+    (`edges::SLOT`) to the sky, as with furniture, so a Force jump from
+    the island is stopped as it was from the floor. The walls at the
     level's open edges, drops, cliffs, steps up to other floors and roofs
     are not islands' walls, and are not touched. The rule sits behind the
     same switch as the furniture rules. `walls whole` in a clip file, and
@@ -447,30 +452,37 @@ JA's traces through KOTOR's levels, in the sim's space (KOTOR world, metres,
       stunt_16, stunt_34 and stunt_35. Without the roof and the closed
       back, hole furniture leaked in 6 K1 and 3 TSL modules.
     - Why the island rule reopens none of these. It lowers a wall only
-      where walkable floor goes all round the island in the same loop, so
-      nothing off the walkmesh, no drop, no cliff and no other floor lies
-      behind the wall. A body that crosses it stands on the island, and the
-      only way on is back to floor of the same level. The room's own walls
-      and the roofs are not touched. The upper part stops Force jumps. An
-      island with any solid higher than a plain jump over it keeps its
-      whole wall, so no top that only a Force jump reaches is opened.
-      Probe `edge_walls_island_jump`.
-    - Measured on 2026-11-29 with `kjk collision audit` before and after.
-      The rule lowers the walls of 136 islands in 39 modules. These are 27
-      of K1's 117 modules and 12 of TSL's 82. No module has a leak, before
-      or after. No module has an escape on foot. The escapes by a plain
-      jump rise from 45 to 70 in total. The escapes by Force jumps of rank
-      1 to 3 rise from 306 to 331, from 655 to 680 and from 941 to 966.
-      The rises are in 11 modules: K1 kas_m23aa, korr_m39aa, manm26ab,
-      tar_m02aa, tar_m02ab, tar_m02ac, tar_m02ad, tar_m04aa and unk_m41aa,
-      and TSL 201tel and 650dan.
-      Every new escape is a spot on top of an island. The audit calls a
-      spot outside when no walkable face lies within 2.5 m under any part
-      of the player's box, which is true of the middle of an island. Each
-      new spot lies inside an island's outline, at most a box's width from
-      its edge. No escape that was there before is gone. In tar_m04aa a
-      Force jump from an island reaches only other spots on the same island,
-      at every rank.
+      where walkable floor of one room goes all round the island in the
+      same loop, so nothing off the walkmesh, no drop, no cliff and no
+      other floor lies behind the wall. A body that crosses it stands on
+      the island, and the only way on is back to floor of the same room.
+      The room's own walls and the roofs are not touched. The upper part
+      stops Force jumps. An island with any solid higher than a plain jump
+      over it keeps its whole wall, so no top that only a Force jump
+      reaches is opened. Probes `edge_walls_island_jump` and, in tar_m04aa,
+      `island arm in tar_m04aa` (`kjk collision probes k1 tar_m04aa`).
+    - Measured on 2026-11-29 with `kjk collision audit`, main against this
+      change, in the 17 modules where the rule lowers a wall (11 of K1's
+      117 modules and 6 of TSL's 82). The rule lowers the walls of 37
+      islands, 23 in K1 and 14 in TSL. Seven of the K1 islands are in
+      tar_m04aa. In all 17 modules the leaks, and the escapes by walking,
+      by a plain jump and by Force jumps of rank 1, 2 and 3, are the same
+      as on main. The escapes over the 17 modules total 0, 27, 204, 464 and
+      663 on main and on this change. The modules are K1 danm14ab,
+      danm14ad, danm16, korr_m36aa, korr_m38aa, tar_m02ac, tar_m04aa,
+      tar_m08aa, unk_m41aa, unk_m41ad and unk_m44aa, and TSL 201tel,
+      601dan, 603dan, 650dan, 701kor and 710kor.
+    - Why the audit counts a spot over a lowered island as inside
+      (`collision::audit::Island`). The audit calls a spot outside when no
+      walkable face lies within 2.5 m under any part of the player's box.
+      That is true of the middle of an island, which the player can now
+      reach. The island is a hole in the floor of the level, with walkable
+      floor of one room all round it, so it is inside the level whatever
+      its surface is. A spot counts as inside only when it lies over an
+      island whose walls the rule lowered, within a box's width of its
+      outline, no lower than a metre under its lowest corner and no
+      higher than a metre over its solid. Every other spot is judged as
+      before.
   - `walls whole` in a module's clip file keeps every wall whole there:
     the module's rooms are open somewhere above their furniture. Two
     modules have it. In Tatooine's tat_m17ac a plain jump from one piece

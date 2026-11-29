@@ -62,8 +62,10 @@
 //! crosses it. The room above is walled as over furniture. Every other wall
 //! of an open room reaches the sky.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
+use collision::audit::Island;
 use collision::clip_file::ClipShape;
 use collision::player::{HALF_WIDTH, JUMP_HEIGHT, SOLE_Z, STAND_HEIGHT, STEP_HEIGHT};
 use collision::{CollisionWorld, Contents, Extents, Level, UNIT};
@@ -199,6 +201,8 @@ pub struct Furniture<'a> {
     /// For each walkable face, whether its room is indoors
     /// ([`indoors`]): only an indoor room's walls end at furniture.
     pub indoors: &'a [bool],
+    /// For each walkable face, the number of its room.
+    pub room: &'a [usize],
 }
 
 /// Whether a room is indoors: `roofed` of its `floor` (areas of walkable
@@ -230,6 +234,17 @@ pub fn walls(
     surfaces: &Surfaces,
     options: &EdgeWalls,
 ) -> Vec<ClipShape> {
+    walls_and_islands(walkable, walkmesh, furniture, surfaces, options).0
+}
+
+/// [`walls`], and the islands whose walls it lowered ([`islands`]).
+pub fn walls_and_islands(
+    walkable: &[([[f32; 3]; 3], u32)],
+    walkmesh: &Level,
+    furniture: Option<Furniture>,
+    surfaces: &Surfaces,
+    options: &EdgeWalls,
+) -> (Vec<ClipShape>, Vec<Island>) {
     let key = |p: [f32; 3]| p.map(|v| (v / WELD).round() as i64);
     // A face with two corners on one vertex has no area: it is no floor,
     // and its doubled edge would read as one a neighbour continues (Taris
@@ -277,9 +292,29 @@ pub fn walls(
     // The vertices of loops round holes in the floor: what stands in one
     // is furniture with floor all round, indoors or not.
     let holes = holes(&walkable, &outline, &shared, key);
-    let island_of = furniture
-        .map(|furniture| islands(furniture.placed, walkmesh, surfaces, &outline, &holes))
-        .unwrap_or_else(HashMap::new);
+    // The rooms whose walkable faces touch each vertex.
+    let mut vertex_rooms: HashMap<Vertex, HashSet<usize>> = HashMap::new();
+    if let Some(furniture) = furniture {
+        for (face, (corners, _)) in walkable.iter().copied().enumerate() {
+            let room = furniture.room.get(kept[face]).copied().unwrap_or(0);
+            for corner in corners {
+                vertex_rooms.entry(key(*corner)).or_default().insert(room);
+            }
+        }
+    }
+    let (found_islands, island_of) = furniture
+        .map(|furniture| {
+            islands(
+                furniture.placed,
+                walkmesh,
+                surfaces,
+                &outline,
+                &holes,
+                &vertex_rooms,
+            )
+        })
+        .unwrap_or_else(|| (Vec::new(), HashMap::new()));
+    let lowered: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
     // Where the outline goes on from `vertex` past the edge from `came`:
     // the direction of its one other edge there, if it has exactly one.
     let next_edge = |vertex: [f32; 3], came: [f32; 3]| -> Option<[f32; 2]> {
@@ -463,7 +498,9 @@ pub fn walls(
                             .or_else(|| {
                                 island?;
                                 let solid = furniture?.placed;
-                                island_wall(solid, point(k), out_n, edge_at(k))
+                                let top = island_wall(solid, point(k), out_n, edge_at(k))?;
+                                lowered.borrow_mut().insert(island?);
+                                Some(top)
                             })
                     })
                     .collect();
@@ -531,7 +568,13 @@ pub fn walls(
             }
         }
     }
-    out
+    let mut lowered: Vec<usize> = lowered.into_inner().into_iter().collect();
+    lowered.sort_unstable();
+    let lowered = lowered
+        .into_iter()
+        .map(|island| found_islands[island].clone())
+        .collect();
+    (out, lowered)
 }
 
 /// The welded vertices of the outline's loops that go round a hole in the
@@ -615,16 +658,18 @@ fn holes(
 ///
 /// A hole with nothing in it (a drop), furniture standing in a gap of the
 /// walkmesh with no walkmesh face under it, a hole over [`ISLAND_SPAN`]
-/// across, and an island with a bridge or a roof close over it all fail.
+/// across, and an island with a bridge or a roof close over it all fail. So
+/// does a loop whose floor belongs to more than one room.
 fn islands(
     solid: &Level,
     walkmesh: &Level,
     surfaces: &Surfaces,
     outline: &Outline,
     holes: &HashSet<Vertex>,
-) -> HashMap<Vertex, usize> {
+    vertex_rooms: &HashMap<Vertex, HashSet<usize>>,
+) -> (Vec<Island>, HashMap<Vertex, usize>) {
     let mut seen: HashSet<Vertex> = HashSet::new();
-    let mut found = 0;
+    let mut found = Vec::new();
     let mut of_vertex = HashMap::new();
     let mut starts: Vec<&Vertex> = holes.iter().collect();
     starts.sort();
@@ -660,15 +705,28 @@ fn islands(
         if !closed {
             continue;
         }
-        if !is_island(solid, walkmesh, surfaces, &ring) {
+        let rooms: HashSet<usize> = vertices
+            .iter()
+            .filter_map(|vertex| vertex_rooms.get(vertex))
+            .flatten()
+            .copied()
+            .collect();
+        if rooms.len() != 1 {
             continue;
         }
+        let Some(top) = island_top(solid, walkmesh, surfaces, &ring) else {
+            continue;
+        };
         for vertex in vertices {
-            of_vertex.insert(vertex, found);
+            of_vertex.insert(vertex, found.len());
         }
-        found += 1;
+        found.push(Island {
+            ring: ring.iter().map(|p| [p[0], p[1]]).collect(),
+            low: ring.iter().map(|p| p[2]).fold(f32::INFINITY, f32::min),
+            top,
+        });
     }
-    of_vertex
+    (found, of_vertex)
 }
 
 /// The most corners of the outline's loop that are followed.
@@ -681,15 +739,24 @@ const ISLAND_GRID: f32 = 0.2;
 /// ends. A walker on a drawn lip at 45 degrees stands a few centimetres
 /// higher than a probe finds, and with only [`OVER_STEP`] over a step he
 /// stepped onto the wall's top and on to the island (K1 tar_m04aa).
-const ISLAND_LIP: f32 = 0.2;
-/// How far either side of a wall's line the solid decides how high the wall
+const ISLAND_LIP: f32 = 0.1;
+/// How far apart the points are at which the solid beside an island's wall
+/// is read, in metres. A drawn lip is a few centimetres wide.
+const ISLAND_STEP: f32 = 0.05;
+/// How far before an island's wall the solid decides how high the wall
 /// ends, in metres. The player's box is 0.76 m wide.
 const ISLAND_NEAR: f32 = 1.0;
 
-/// Whether the loop `ring` is an island ([`islands`]).
-fn is_island(solid: &Level, walkmesh: &Level, surfaces: &Surfaces, ring: &[[f32; 3]]) -> bool {
+/// The highest solid over the inside of the loop `ring`, if it is an island
+/// ([`islands`]).
+fn island_top(
+    solid: &Level,
+    walkmesh: &Level,
+    surfaces: &Surfaces,
+    ring: &[[f32; 3]],
+) -> Option<f32> {
     if ring.len() < 3 {
-        return false;
+        return None;
     }
     let spread = |i: usize| {
         ring.iter()
@@ -703,7 +770,7 @@ fn is_island(solid: &Level, walkmesh: &Level, surfaces: &Surfaces, ring: &[[f32;
         [spread(2).0, spread(2).1],
     );
     if x1 - x0 > ISLAND_SPAN || y1 - y0 > ISLAND_SPAN {
-        return false;
+        return None;
     }
     let inside = |x: f32, y: f32| {
         let mut inside = false;
@@ -716,7 +783,7 @@ fn is_island(solid: &Level, walkmesh: &Level, surfaces: &Surfaces, ring: &[[f32;
         inside
     };
     let (from, to) = (high + PLAIN_REACH + OVER_STEP, low - BELOW);
-    let mut counted = false;
+    let mut top: Option<f32> = None;
     let mut y = y0 + ISLAND_GRID * 0.5;
     while y < y1 {
         let mut x = x0 + ISLAND_GRID * 0.5;
@@ -727,19 +794,19 @@ fn is_island(solid: &Level, walkmesh: &Level, surfaces: &Surfaces, ring: &[[f32;
                 };
                 let floor = down(walkmesh);
                 if floor.fraction >= 1.0 || surfaces.walkable(u32::from(floor.surface.material)) {
-                    return false;
+                    return None;
                 }
                 let hit = down(solid);
                 if hit.start_solid || hit.fraction >= 1.0 {
-                    return false;
+                    return None;
                 }
-                counted = true;
+                top = Some(top.map_or(hit.end[2], |t| t.max(hit.end[2])));
             }
             x += ISLAND_GRID;
         }
         y += ISLAND_GRID;
     }
-    counted
+    top
 }
 
 /// Where the wall along an island's edge ends at the sample `p` of its
@@ -754,26 +821,35 @@ fn is_island(solid: &Level, walkmesh: &Level, surfaces: &Surfaces, ring: &[[f32;
 /// that the player's box does not fit.
 fn island_wall(solid: &Level, p: [f32; 2], across: [f32; 2], edge: f32) -> Option<f32> {
     let from = edge + PLAIN_REACH + OVER_STEP;
+    let at_edge = -(SET_BACK + THICKNESS * 0.5);
+    let along = [-across[1], across[0]];
     let mut near = edge;
     let mut out = -ISLAND_NEAR;
-    while out <= ISLAND_NEAR {
-        let q = [p[0] + across[0] * out, p[1] + across[1] * out];
-        let down = solid.trace(
-            [q[0], q[1], from],
-            [q[0], q[1], edge - BELOW],
-            &body(),
-            Contents::SOLID,
-        );
-        if down.start_solid {
-            return None;
+    while out < at_edge + ISLAND_STEP {
+        let mut beside = -PIECE * 0.5;
+        while beside <= PIECE * 0.5 {
+            let q = [
+                p[0] + across[0] * out.min(at_edge) + along[0] * beside,
+                p[1] + across[1] * out.min(at_edge) + along[1] * beside,
+            ];
+            let down = solid.trace(
+                [q[0], q[1], from],
+                [q[0], q[1], edge - BELOW],
+                &body(),
+                Contents::SOLID,
+            );
+            if down.start_solid {
+                return None;
+            }
+            if down.fraction < 1.0 {
+                near = near.max(down.end[2]);
+            }
+            beside += ISLAND_STEP * 2.0;
         }
-        if down.fraction < 1.0 {
-            near = near.max(down.end[2]);
-        }
-        out += ISLAND_GRID;
+        out += ISLAND_STEP;
     }
     let top = near + STEP_HEIGHT * UNIT + ISLAND_LIP;
-    (near - edge <= PLAIN_REACH).then_some(top)
+    (top - edge <= JUMP_HEIGHT * UNIT).then_some(top)
 }
 
 /// The tangent of half the turn from `into` to `next` (unit directions) at
