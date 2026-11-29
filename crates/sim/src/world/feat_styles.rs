@@ -22,6 +22,7 @@ use crate::combat::picks::Picks;
 /// The seats' melee feat attacks chosen for a single blade, plus toggling
 /// Shield Breaker for the acting body's next melee or unarmed strike. A seat
 /// chooses for the body it plays, in the hand that body fights with.
+#[allow(clippy::type_complexity)]
 pub(super) fn feat_styles(
     inputs: Res<Inputs>,
     scripts: Res<scripts::Scripts>,
