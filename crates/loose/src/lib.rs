@@ -33,6 +33,7 @@ mod cloth;
 #[cfg(feature = "probes")]
 pub mod probes;
 mod solver;
+pub mod switches;
 mod trace;
 mod tress;
 

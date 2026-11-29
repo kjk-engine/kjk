@@ -155,4 +155,3 @@ fn read_lines(bytes: &[u8]) -> Result<Vec<Step>, String> {
     }
     Ok(steps)
 }
-

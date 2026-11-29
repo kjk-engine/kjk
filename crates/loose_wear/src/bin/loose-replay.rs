@@ -4,7 +4,6 @@
 //! - `replay` replays one record, as `kjk loose-replay` does.
 //! - `counts` replays every record of a set and prints the count tables.
 //! - `convert` turns records of JSON lines into binary records.
-//! - `pictures` draws chosen frames of a replay into one picture.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -103,6 +102,14 @@ fn main() -> ExitCode {
     }
 }
 
+/// Says which switches of `KJK_LOOSE_SWITCH` the solvers never read.
+fn warn_unread() {
+    let unread = loose::switches::unread();
+    if !unread.is_empty() {
+        eprintln!("KJK_LOOSE_SWITCH: nothing read {unread:?}, or its value is not a number");
+    }
+}
+
 fn game_named(name: &str) -> Result<Game, String> {
     match name.to_ascii_lowercase().as_str() {
         "k1" => Ok(Game::Kotor1),
@@ -140,6 +147,7 @@ fn replay_one(
     };
     let report = loose_wear::replay::replay(&mut models, &options)?;
     println!("{}", report.text());
+    warn_unread();
     Ok(())
 }
 
@@ -225,6 +233,7 @@ fn counts(
         true => vec![(String::from("this run"), replay_set(&entries, jobs.max(1)))],
         false => run_variants(&set, variants, jobs, entries.len())?,
     };
+    warn_unread();
     if std::env::var_os(CHILD).is_some() {
         let reports: Vec<serde_json::Value> = (results[0].1.iter())
             .map(|result| match result {
@@ -243,15 +252,27 @@ fn counts(
     }
     if results.len() > 1 {
         println!("== totals");
-        for (variant, reports) in &results {
-            let ok = || reports.iter().flatten();
-            println!(
-                "{variant:<16} boots {:>5}  sunk {:>4}  cross {:>6}  thigh {:>5}",
-                ok().map(|r| r.ours.shows).sum::<usize>(),
-                ok().map(|r| r.ours.sunk_frames).sum::<usize>(),
-                ok().map(|r| r.ours.tangled_frames).sum::<usize>(),
-                ok().map(|r| r.thigh).sum::<usize>(),
-            );
+        let mut bodies: Vec<&str> = Vec::new();
+        for entry in &entries {
+            if !bodies.contains(&entry.body.as_str()) {
+                bodies.push(&entry.body);
+            }
+        }
+        for body in bodies {
+            for (variant, reports) in &results {
+                let ok = || {
+                    (entries.iter().zip(reports))
+                        .filter(|(entry, _)| entry.body == body)
+                        .filter_map(|(_, result)| result.as_ref().ok())
+                };
+                println!(
+                    "{body:<8} {variant:<16} boots {:>5}  sunk {:>4}  cross {:>6}  thigh {:>5}",
+                    ok().map(|r| r.ours.shows).sum::<usize>(),
+                    ok().map(|r| r.ours.sunk_frames).sum::<usize>(),
+                    ok().map(|r| r.ours.tangled_frames).sum::<usize>(),
+                    ok().map(|r| r.thigh).sum::<usize>(),
+                );
+            }
         }
     }
     println!(
