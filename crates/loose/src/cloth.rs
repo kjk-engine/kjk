@@ -632,6 +632,19 @@ impl Pattern {
                 rest: path * (1.0 + settings.tether_slack),
             });
         }
+        // A particle of a legs skirt that does not hang at all has a reach of
+        // 0, so the reach put it back on its skinned place after the edges and
+        // the bends had moved it. It took half of each of their corrections
+        // and the other particle never got the rest, so they fought every
+        // substep. Under the switch `held_pinned` it is pinned.
+        let held_pinned = crate::switches::on("held_pinned");
+        if held_pinned {
+            for (w, &hang) in weights.iter_mut().zip(&hangs) {
+                if hang == 0.0 {
+                    *w = 0.0;
+                }
+            }
+        }
         let mut posed = Vec::new();
         body.pose(|node| rest[node], &mut posed);
         let resting: Vec<Resting> = (0..particles)
@@ -670,7 +683,9 @@ impl Pattern {
             })
             .collect();
         let thigh = |capsule: usize| body.parts[capsule].leg && !body.lower_leg(capsule);
-        let thighs_at = |at: Vec3| {
+        // A particle pinned by `held_pinned` lies on any part of a leg, so it
+        // keeps out of the two leg capsules nearest to it at rest.
+        let thighs_at = |at: Vec3, any_leg: bool| {
             let resting = Resting {
                 thickness: fabric.thickness,
                 at,
@@ -679,16 +694,30 @@ impl Pattern {
             };
             let met = contacts(&[resting], body, &posed);
             let mut thighs: Thighs = [None; 2];
-            let found = met.contacts[0]
-                .iter()
-                .filter(|contact| thigh(contact.capsule));
+            let mut found: Vec<&Contact> = (met.contacts[0].iter())
+                .filter(|contact| match any_leg {
+                    true => body.parts[contact.capsule].leg,
+                    false => thigh(contact.capsule),
+                })
+                .collect();
+            if any_leg {
+                let gap = |contact: &&Contact| {
+                    let capsule = &posed[contact.capsule];
+                    at.distance(closest_on_segment(at, capsule.ends[0], capsule.ends[1]))
+                        - capsule.radius
+                };
+                found.sort_by(|a, b| gap(a).total_cmp(&gap(b)));
+            }
             for (slot, contact) in thighs.iter_mut().zip(found) {
                 *slot = Some(*contact);
             }
             thighs
         };
-        let pinned_thighs = (rest_at.iter().zip(&weights))
-            .map(|(&at, &w)| if w == 0.0 { thighs_at(at) } else { [None; 2] })
+        let pinned_thighs = (rest_at.iter().zip(&weights).zip(&hangs))
+            .map(|((&at, &w), &hang)| match w == 0.0 {
+                true => thighs_at(at, held_pinned && hang == 0.0),
+                false => [None; 2],
+            })
             .collect();
         let lines = lines_of(body);
         let faces = (triangles.iter())
@@ -751,7 +780,7 @@ impl Pattern {
                         let distance = |k: usize| vertex.rest.distance_squared(rest_at[k]);
                         distance(a).total_cmp(&distance(b))
                     });
-                Drawing::Skinned(thighs_at(vertex.rest), nearest.map(|k| k as u32))
+                Drawing::Skinned(thighs_at(vertex.rest, false), nearest.map(|k| k as u32))
             } else {
                 continue;
             };
@@ -1172,6 +1201,9 @@ pub struct Cloth {
     capsules_now: Vec<Capsule>,
     capsules_was: Vec<Capsule>,
     h_was: f32,
+    /// Under the switch `fixed_substep`, the time that the substeps so far
+    /// have not covered, which the next frame's first substep starts with.
+    carried: f32,
     uncollided: Vec<Vec3>,
     /// How each capsule has turned from its rest pose in the anchor's
     /// space during this substep, for the thighs' sides. `None` for a
@@ -1230,6 +1262,7 @@ impl Cloth {
             capsules_now: Vec::new(),
             capsules_was: Vec::new(),
             h_was: 1.0 / settings.rate,
+            carried: 0.0,
             uncollided: vec![Vec3::ZERO; count],
             turns: Vec::with_capacity(pattern.axes.len()),
             touched: vec![None; count],
@@ -1368,9 +1401,32 @@ impl Cloth {
             return ClothStep::default();
         }
         let most = self.settings.most.max(1);
-        let due = seconds * self.settings.rate - SUBSTEP_SLACK;
-        let substeps = (due.ceil() as u32).clamp(1, most);
-        let h = seconds.min(most as f32 / self.settings.rate) / substeps as f32;
+        // The switch `fixed_substep` keeps every substep the same length and
+        // carries the time left over to the next frame. With the frame's time
+        // shared evenly, a frame of 17.3 ms after ones of 16.7 ms took five
+        // shorter substeps instead of four. A cloth at rest sags under one
+        // pass of its constraints by an amount that follows the substep's
+        // length, so each such frame moved it, and it rang for 10 frames.
+        let fixed = crate::switches::on("fixed_substep");
+        let (substeps, h, first) = match fixed {
+            true => {
+                let h = 1.0 / self.settings.rate;
+                let due = self.carried + seconds;
+                let substeps = ((due / h + SUBSTEP_SLACK).floor() as u32).min(most);
+                let first = -self.carried;
+                self.carried = match substeps == most {
+                    true => 0.0,
+                    false => (due - substeps as f32 * h).max(0.0),
+                };
+                (substeps, h, first)
+            }
+            false => {
+                let due = seconds * self.settings.rate - SUBSTEP_SLACK;
+                let substeps = (due.ceil() as u32).clamp(1, most);
+                let h = seconds.min(most as f32 / self.settings.rate) / substeps as f32;
+                (substeps, h, 0.0)
+            }
+        };
         self.waist_slide = WAIST_SPEED * h * substeps as f32;
         let before = self
             .before
@@ -1378,7 +1434,10 @@ impl Cloth {
             .expect("a step after the first has the frame before");
         self.find_tangles();
         for k in 0..substeps {
-            let share = |k: u32| k as f32 / substeps as f32;
+            let share = |k: u32| match fixed {
+                true => ((first + k as f32 * h) / seconds).clamp(0.0, 1.0),
+                false => k as f32 / substeps as f32,
+            };
             self.substep(
                 &before,
                 (anchor, capsules, floor),
@@ -1426,6 +1485,7 @@ impl Cloth {
         self.capsules_now.clear();
         self.capsules_now.extend_from_slice(capsules);
         self.h_was = 1.0 / self.settings.rate;
+        self.carried = 0.0;
         self.remember(anchor, capsules);
     }
 
@@ -1560,12 +1620,19 @@ impl Cloth {
                 self.fabric.stretch * scale,
             );
         }
+        // The switch `fold_damping=β` damps the folds of a legs skirt, as
+        // XPBD damps a constraint (Macklin and others, "XPBD", 2016), with β
+        // in seconds. Its folds held between particles on the legs rang
+        // against the edges' hard limit.
+        let fold_damping = crate::switches::value_or("fold_damping", 0.0) * h;
+        let hangs = &self.pattern.hangs;
         for &hinge in &self.pattern.bends {
+            let on_legs = hinge.corners.iter().any(|&k| hangs[k as usize] < 1.0);
             keep_fold(
-                &mut self.positions,
+                (&mut self.positions, &self.previous),
                 weights,
                 hinge,
-                self.fabric.bend * scale,
+                (self.fabric.bend * scale, if on_legs { fold_damping } else { 0.0 }),
             );
         }
         let untangle = self.fabric.untangle * scale;
@@ -1682,13 +1749,26 @@ impl Cloth {
                 keep_distance(&mut self.positions, weights, tether, 0.0);
             }
         }
+        // A legs skirt's skinned places can lie inside a thigh, where the
+        // collision does not let the particle go. Under the switch
+        // `reach_clear` the reach is measured from the skinned place moved
+        // out of the particle's capsules, so the two do not fight.
+        let clear = crate::switches::on("reach_clear");
         for (index, &w) in weights.iter().enumerate() {
             if w == 0.0 {
                 continue;
             }
-            let target = self.targets_now[index];
-            let off = self.positions[index] - target;
             let hang = self.pattern.hangs[index];
+            let target = match clear && hang < 1.0 {
+                true => clear_of(
+                    self.targets_now[index],
+                    self.positions[index],
+                    (&self.pattern.collision.contacts[index], &self.pattern.sides[index]),
+                    (&self.capsules_now, &self.turns),
+                ),
+                false => self.targets_now[index],
+            };
+            let off = self.positions[index] - target;
             if hang < 1.0 {
                 let reach = self.pattern.paths[index] * hang / (1.0 - hang);
                 self.positions[index] = target + off.clamp_length_max(reach);
@@ -2510,7 +2590,12 @@ fn fold_of([a, b, c, d]: [Vec3; 4]) -> f32 {
 /// The XPBD constraint that keeps a hinge's fold at its rest angle, with
 /// `alpha` the compliance over the substep's time squared. A fold past a
 /// half turn is measured the short way round.
-fn keep_fold(positions: &mut [Vec3], weights: &[f32], hinge: Hinge, alpha: f32) {
+fn keep_fold(
+    (positions, previous): (&mut [Vec3], &[Vec3]),
+    weights: &[f32],
+    hinge: Hinge,
+    (alpha, damping): (f32, f32),
+) {
     let corners = hinge.corners.map(|k| k as usize);
     let w = corners.map(|k| weights[k]);
     if w.iter().sum::<f32>() == 0.0 {
@@ -2541,7 +2626,12 @@ fn keep_fold(positions: &mut [Vec3], weights: &[f32], hinge: Hinge, alpha: f32) 
         -other * length,
     ];
     let sum: f32 = (0..4).map(|k| w[k] * gradients[k].length_squared()).sum();
-    let lambda = -error / (sum + alpha / hinge.shape);
+    let alpha = alpha / hinge.shape;
+    let gamma = alpha * damping;
+    let moved: f32 = (0..4)
+        .map(|k| gradients[k].dot(positions[corners[k]] - previous[corners[k]]))
+        .sum();
+    let lambda = -(error + gamma * moved) / ((1.0 + gamma) * sum + alpha);
     for k in 0..4 {
         positions[corners[k]] += gradients[k] * (lambda * w[k]);
     }
