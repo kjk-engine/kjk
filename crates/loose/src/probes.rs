@@ -960,6 +960,50 @@ fn flutters_in_wind() -> Probe {
     }
 }
 
+/// How far a hanging chain's tip goes along +X at most (metres) in the
+/// second after a blast of `speed` (metres a second) from 2 m along −X.
+fn blasted(speed: f32) -> f32 {
+    let mut garment = chain(0.03);
+    for point in &mut garment.rig.points {
+        point.aero = 2.0;
+    }
+    let mut solver = solver(&garment, Some(figure()));
+    let mut locals = Vec::new();
+    let mut farthest = f32::NEG_INFINITY;
+    for frame in 0..=60 {
+        solver.set_puffs(&[crate::Puff::Blast {
+            centre: Vec3::new(-2.0, 0.0, 0.0),
+            way: Vec3::X,
+            front: 0.5,
+            speed,
+            reach: 6.0,
+            age: frame as f32 * FRAME,
+        }]);
+        garment.locals(upright(), Frame::IDENTITY, &mut locals);
+        solver.step(
+            if frame == 0 { 0.0 } else { FRAME },
+            Frame::IDENTITY,
+            &locals,
+            Some(0.0),
+        );
+        let points = solver.positions();
+        farthest = farthest.max((points[points.len() - 1] - points[0]).x);
+    }
+    farthest
+}
+
+/// A blast of air, such as a Force Push's, throws a hanging chain away from
+/// where it starts, and only while its air passes.
+fn blown_by_blast() -> Probe {
+    let (blown, calm) = (blasted(12.0), blasted(0.0));
+    Probe {
+        name: "a blast throws a chain away from it".into(),
+        expect: "a 12 m/s blast from 2 m away swings the tip of a 0.8 m chain at least 10 cm away from it within a second; without a blast, less than 1 mm",
+        measured: format!("{blown:.3} m with the blast, {calm:.4} m without"),
+        pass: blown >= 0.1 && calm.abs() < 1e-3,
+    }
+}
+
 /// The largest change of the air at one point from one frame to the next
 /// (metres a second), between 2 and 5 minutes of gusts in a 2 m/s wind that
 /// turns `turn` degrees each frame.
@@ -1271,6 +1315,7 @@ pub fn all() -> Vec<Probe> {
     probes.push(leans_in_wind());
     probes.push(flutters_in_wind());
     probes.push(gusts_turn_smoothly());
+    probes.push(blown_by_blast());
     probes.push(tress_swings());
     probes.push(skirt_apart(
         "skirt chains keep apart while a leg kicks through",

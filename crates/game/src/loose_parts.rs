@@ -58,12 +58,14 @@ use bevy::prelude::*;
 use bevy::tasks::ComputeTaskPool;
 use console::{DumpDue, DumpFacts};
 use loose::{
-    Body, Cloth, Fabric, Frame, Gusts, Link, Pattern, Place, Point, Rig, Settings, Sheet, Skeleton,
-    Solver, Tress,
+    Body, Cloth, Fabric, Frame, Gusts, Link, Pattern, Place, Point, Puff, Rig, Settings, Sheet,
+    Skeleton, Solver, Tress,
 };
 use vfs::resolver::Resolver;
 
+use crate::blasts::Blasts;
 use crate::loose_view::Loose;
+use crate::scene::DrawnBlades;
 use crate::wind::Wind;
 use ragdoll::Template;
 
@@ -1137,6 +1139,20 @@ impl Wearing {
         }
     }
 
+    /// The puffs of air near the body for the next steps (game space), as
+    /// `loose::Cloth::set_puffs`.
+    pub(crate) fn set_puffs(&mut self, puffs: &[Puff]) {
+        if let Some(solver) = &mut self.solver {
+            solver.set_puffs(puffs);
+        }
+        if let Some(cloth) = &mut self.cloth {
+            cloth.set_puffs(puffs);
+        }
+        if let Some(tress) = &mut self.tress {
+            tress.set_puffs(puffs);
+        }
+    }
+
     /// Steps both solvers on `self.locals`.
     fn solve(&mut self, seconds: Option<f32>, (model, floor, risen): (Frame, Option<f32>, f32)) {
         self.substeps = 0;
@@ -1270,6 +1286,8 @@ struct State {
     /// Whether the solvers stepped it this frame without going back to
     /// the target pose.
     moved: bool,
+    /// The puffs of air near the body this frame (`Blasts::near`).
+    puffs: Vec<Puff>,
 }
 
 impl State {
@@ -1283,6 +1301,7 @@ impl State {
             posed: None,
             stepped: false,
             moved: false,
+            puffs: Vec::new(),
         }
     }
 
@@ -1314,7 +1333,11 @@ impl State {
         &mut self,
         worn: &Worn,
         (frame, cut): (u64, bool),
-        (transforms, histories, wind): (&Query<&mut Transform>, &Histories, &Wind),
+        (transforms, histories, (wind, blasts)): (
+            &Query<&mut Transform>,
+            &Histories,
+            (&Wind, &Blasts),
+        ),
     ) {
         let Ok(placed) = transforms.get(worn.root) else {
             return;
@@ -1331,6 +1354,8 @@ impl State {
         let ground = (model, worn.floor, risen);
         self.wearing
             .blow(area_wind(wind, model.translation), seconds);
+        blasts.near(model.translation, worn.ms, &mut self.puffs);
+        self.wearing.set_puffs(&self.puffs);
         self.wearing
             .step(seconds, ground, &self.wearer.nodes, |node| {
                 let t = transforms.get(node).ok()?;
@@ -1568,13 +1593,13 @@ pub(crate) fn area_wind(wind: &Wind, at: Vec3) -> Vec3 {
 /// of them. A body back on its clips is forgotten, and a body on its clips
 /// gets no solver until its tier moves it. Its first step then starts
 /// from its target pose.
-fn solve(
+pub(crate) fn solve(
     mut debug_view: ResMut<DebugView>,
     mut solving: ResMut<Solving>,
     mut transforms: Query<&mut Transform>,
     mut level: ResMut<ClothPhysics>,
     (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
-    wind: Res<Wind>,
+    (wind, mut blasts, blades): (Res<Wind>, ResMut<Blasts>, Res<DrawnBlades>),
 ) {
     let started = Instant::now();
     let solving = &mut *solving;
@@ -1582,6 +1607,9 @@ fn solve(
     let (frame, cut) = (solving.frame, std::mem::take(&mut solving.cut));
     let worn = std::mem::take(&mut solving.worn);
     let seen = solving.seen.take();
+    if let Some(one) = worn.first() {
+        blasts.see_blades(&blades.0, one.ms);
+    }
     if let Some(one) = worn.first()
         && let Some(&(_, scheduled)) = (scheduled_levels().iter())
             .rev()
@@ -1636,7 +1664,7 @@ fn solve(
             }
         })
         .collect();
-    let world = (&transforms, &solving.histories, &*wind);
+    let world = (&transforms, &solving.histories, (&*wind, &*blasts));
     match ComputeTaskPool::try_get().filter(|_| jobs.len() >= crate::cast::PARALLEL_FROM) {
         Some(pool) => {
             let size = jobs.len().div_ceil(pool.thread_num() * 4).max(1);

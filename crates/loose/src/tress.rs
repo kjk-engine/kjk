@@ -468,6 +468,10 @@ impl Tress {
         self.solver.set_wind(wind);
     }
 
+    pub fn set_puffs(&mut self, puffs: &[crate::Puff]) {
+        self.solver.set_puffs(puffs);
+    }
+
     pub fn set_gusts(&mut self, gusts: crate::Gusts) {
         self.solver.set_gusts(gusts);
     }

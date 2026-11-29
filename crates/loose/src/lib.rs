@@ -36,7 +36,7 @@ mod solver;
 mod trace;
 mod tress;
 
-pub use air::Gusts;
+pub use air::{Gusts, Puff};
 pub use body::Body;
 pub use cloth::{Cloth, ClothStep, Fabric, Pattern, Sheet};
 pub use ragdoll::Frame;

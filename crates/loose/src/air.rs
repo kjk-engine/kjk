@@ -4,9 +4,14 @@
 //!
 //! The gusts are a field of sine waves carried along by the wind, as eddies
 //! drift with the air that holds them, and changing slowly as they go. They
-//! scale with the wind's speed, so still air has none.
+//! scale with the air's speed at each point, so still air has none.
+//!
+//! The game also gives short puffs of air near the body: the blast of a
+//! Force power or a grenade, the swirl of Force Whirlwind and the air a
+//! lightsaber's blade drags along ([`Puff`]).
 
 use glam::Vec3;
+use ragdoll::closest_on_segment;
 
 /// The gusts' typical speed against the wind's own (the root mean square of
 /// each level component).
@@ -46,6 +51,114 @@ const WAVES: [[Wave; 3]; 3] = [
 /// square of 1.
 const WAVE_HEIGHT: f32 = 0.816_496_6;
 
+/// How fast a blast's front moves out from its centre (metres a second).
+/// Cloth farther away meets the blast later.
+const FRONT_SPEED: f32 = 25.0;
+/// How long the air behind a blast's front takes to fall to a third
+/// (seconds).
+const BLAST_FADE: f32 = 0.15;
+/// The air a swirl lifts, against its speed around.
+const SWIRL_LIFT: f32 = 0.4;
+/// The share of a blade's own speed that the air next to it takes.
+const BLADE_DRAG: f32 = 0.25;
+
+/// A short movement of air near a body (world space, metres and metres a
+/// second).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Puff {
+    /// Air blown out from `centre`, or drawn in toward it when `speed` is
+    /// below 0, inside the cone of the ways whose dot with `way` is at
+    /// least `front` (−1 for every way). It is strongest at the centre and
+    /// fades to nothing at `reach`. Its front leaves the centre `age`
+    /// seconds before now.
+    Blast {
+        centre: Vec3,
+        way: Vec3,
+        front: f32,
+        speed: f32,
+        reach: f32,
+        age: f32,
+    },
+    /// Air turning around the upright line through `centre`, at `speed`
+    /// near it and rising, fading to nothing at `reach` from the line.
+    Swirl {
+        centre: Vec3,
+        speed: f32,
+        reach: f32,
+    },
+    /// The air dragged along by a blade from `ends[0]` to `ends[1]`, whose
+    /// ends move at `speeds`, within `reach` of it.
+    Blade {
+        ends: [Vec3; 2],
+        speeds: [Vec3; 2],
+        reach: f32,
+    },
+}
+
+impl Puff {
+    /// The puff's air at `point`.
+    fn at(&self, point: Vec3) -> Vec3 {
+        match *self {
+            Puff::Blast {
+                centre,
+                way,
+                front,
+                speed,
+                reach,
+                age,
+            } => {
+                let out = point - centre;
+                let distance = out.length();
+                let behind = age - distance / FRONT_SPEED;
+                let Some(out) = out.try_normalize() else {
+                    return Vec3::ZERO;
+                };
+                if distance >= reach || behind < 0.0 || out.dot(way) < front {
+                    return Vec3::ZERO;
+                }
+                out * (speed * fade(distance / reach) * (-behind / BLAST_FADE).exp())
+            }
+            Puff::Swirl {
+                centre,
+                speed,
+                reach,
+            } => {
+                let out = (point - centre).truncate();
+                let distance = out.length();
+                if distance >= reach {
+                    return Vec3::ZERO;
+                }
+                let around = Vec3::new(-out.y, out.x, 0.0).normalize_or_zero();
+                (around + Vec3::Z * SWIRL_LIFT) * (speed * fade(distance / reach))
+            }
+            Puff::Blade {
+                ends,
+                speeds,
+                reach,
+            } => {
+                let near = closest_on_segment(point, ends[0], ends[1]);
+                let distance = point.distance(near);
+                if distance >= reach {
+                    return Vec3::ZERO;
+                }
+                let length = ends[0].distance(ends[1]);
+                let share = if length > 0.0 {
+                    near.distance(ends[0]) / length
+                } else {
+                    0.0
+                };
+                speeds[0].lerp(speeds[1], share) * (BLADE_DRAG * fade(distance / reach))
+            }
+        }
+    }
+}
+
+/// 1 at 0, falling smoothly to 0 at 1.
+fn fade(x: f32) -> f32 {
+    let left = 1.0 - x * x;
+    left * left
+}
+
 /// Where the gusts' field is in its run. A body's solvers each step their
 /// own copy, and the game gives them all the body's at the start of each
 /// frame (`Cloth::set_gusts`), so that they meet the same gusts.
@@ -71,16 +184,22 @@ impl Gusts {
 }
 
 /// The air that a body's loose parts meet.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Air {
     /// The wind at the body (metres per second, world space).
     wind: Vec3,
+    puffs: Vec<Puff>,
     gusts: Gusts,
 }
 
 impl Air {
     pub(crate) fn set_wind(&mut self, wind: Vec3) {
         self.wind = wind;
+    }
+
+    pub(crate) fn set_puffs(&mut self, puffs: &[Puff]) {
+        self.puffs.clear();
+        self.puffs.extend_from_slice(puffs);
     }
 
     pub(crate) fn set_gusts(&mut self, gusts: Gusts) {
@@ -91,14 +210,16 @@ impl Air {
         self.gusts.advance(self.wind, seconds);
     }
 
-    /// The wind without the gusts, for a point that meets no air drag.
+    /// The wind without the puffs and the gusts, for a point that meets no
+    /// air drag.
     pub(crate) fn wind(&self) -> Vec3 {
         self.wind
     }
 
     /// The air's speed at `point` (metres a second, world space, +Z up).
     pub(crate) fn at(&self, point: Vec3) -> Vec3 {
-        let speed = self.wind.length();
+        let steady = self.wind + self.puffs.iter().map(|puff| puff.at(point)).sum::<Vec3>();
+        let speed = steady.length();
         if speed == 0.0 {
             return Vec3::ZERO;
         }
@@ -115,6 +236,6 @@ impl Air {
             component(&WAVES[1]),
             component(&WAVES[2]) * GUST_UP,
         );
-        self.wind + gust * (speed * GUST_SHARE)
+        steady + gust * (speed * GUST_SHARE)
     }
 }

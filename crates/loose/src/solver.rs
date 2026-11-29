@@ -7,7 +7,7 @@ use std::sync::Arc;
 use glam::{Quat, Vec3, Vec4};
 use ragdoll::closest_on_segment;
 
-use crate::air::{Air, Gusts};
+use crate::air::{Air, Gusts, Puff};
 use crate::body::{
     Capsule, Collision, INSIDE_MARGIN, Resting, SMALLEST, Touched, axis_share, closest_between,
     contacts, respond,
@@ -543,6 +543,12 @@ impl Solver {
     /// second, +Z up). The air drag meets this air instead of still air.
     pub fn set_wind(&mut self, wind: Vec3) {
         self.air.set_wind(wind);
+    }
+
+    /// The puffs of air near the body for the next steps, on top of the
+    /// wind.
+    pub fn set_puffs(&mut self, puffs: &[Puff]) {
+        self.air.set_puffs(puffs);
     }
 
     /// Where the body's gusts are at the start of the next step.
