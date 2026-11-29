@@ -205,17 +205,7 @@ pub type Rest = [(Option<usize>, Vec3, Quat)];
 
 /// `ir`'s rest pose.
 pub fn rest_of(ir: &ModelIr) -> Vec<(Option<usize>, Vec3, Quat)> {
-    ir.nodes
-        .iter()
-        .map(|n| {
-            let [x, y, z, w] = n.rotation;
-            (
-                n.parent,
-                Vec3::from_array(n.translation),
-                Quat::from_xyzw(x, y, z, w),
-            )
-        })
-        .collect()
+    loose_wear::skin::rest_of(ir)
 }
 
 /// A KOTOR body lined up with JA's skeleton, and its nodes' rest pose.

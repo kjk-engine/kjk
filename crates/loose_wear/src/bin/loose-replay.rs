@@ -58,9 +58,10 @@ enum Command {
         /// Write the counts here as JSON, to compare runs
         #[arg(long)]
         json: Option<PathBuf>,
-        /// A variant to run beside the others, as "name:VAR=value,VAR=value".
-        /// Each variant runs in its own process with those environment
-        /// variables. Without any, the one variant is the environment as it is
+        /// A variant to run beside the others, as "name:VAR=value VAR=value",
+        /// the variables parted by spaces. Each variant runs in its own
+        /// process with those environment variables. Without any, the one
+        /// variant is the environment as it is
         #[arg(long)]
         variant: Vec<String>,
         /// How many records replay at once, in all
@@ -103,6 +104,10 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_max_level(tracing::Level::WARN)
+        .init();
     let result = match Cli::parse().command {
         Command::Replay {
             game,
@@ -149,7 +154,7 @@ fn main() -> ExitCode {
 fn warn_unread() {
     let unread = loose::switches::unread();
     if !unread.is_empty() {
-        eprintln!("KJK_LOOSE_SWITCH: nothing read {unread:?}, or its value is not a number");
+        eprintln!("KJK_LOOSE_SWITCH: nothing read {unread:?}");
     }
 }
 
@@ -161,7 +166,10 @@ fn game_named(name: &str) -> Result<Game, String> {
     }
 }
 
-/// The installs, found from the environment and the Steam libraries.
+/// The installs, found from the environment and the Steam libraries. The
+/// folders chosen in kjk's setup and its `.env` file are not read, so an
+/// install found only through them must be named by its variable, such as
+/// `KJK_KOTOR2`.
 fn models(game: Game) -> Result<Models, String> {
     Models::open(&vfs::discover(|name| std::env::var(name).ok()), game)
 }
@@ -304,7 +312,9 @@ fn counts(
         true => vec![(String::from("this run"), replay_set(&entries, jobs.max(1)))],
         false => run_variants(&set, variants, jobs, entries.len())?,
     };
-    warn_unread();
+    if variants.is_empty() {
+        warn_unread();
+    }
     if std::env::var_os(CHILD).is_some() {
         let reports: Vec<serde_json::Value> = (results[0].1.iter())
             .map(|result| match result {
@@ -448,7 +458,7 @@ fn run_variants(
             .arg(share.to_string())
             .env(CHILD, "1")
             .stdout(std::process::Stdio::piped());
-        for var in vars.split(',').filter(|v| !v.is_empty()) {
+        for var in vars.split_whitespace() {
             let (key, value) = var
                 .split_once('=')
                 .ok_or(format!("{variant}: \"{var}\" is not VAR=value"))?;

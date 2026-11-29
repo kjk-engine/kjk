@@ -21,6 +21,9 @@ serde_json.workspace = true
 image.workspace = true
 clap.workspace = true
 tracing.workspace = true
+# The warnings of the model setup, such as a tuning name not understood,
+# printed by `loose-replay`.
+tracing-subscriber.workspace = true
 
 [[bin]]
 name = "loose-replay"

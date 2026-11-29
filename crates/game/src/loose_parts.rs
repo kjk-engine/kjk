@@ -493,9 +493,12 @@ impl State {
             root: frame(&model),
             locals: self.wearing.body_locals().iter().flat_map(frame).collect(),
         };
+        static FAILED: AtomicBool = AtomicBool::new(false);
         let mut file = file.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err(why) = loose_wear::record::write(&mut *file, &step) {
-            warn!("the robe record: {why}");
+        if let Err(why) = loose_wear::record::write(&mut *file, &step)
+            && !FAILED.swap(true, Ordering::Relaxed)
+        {
+            warn!("the robe record stops being written: {why}");
         }
     }
 

@@ -18,12 +18,15 @@ fn given() -> &'static [(String, f32, AtomicBool)] {
         (spec.split(','))
             .map(str::trim)
             .filter(|word| !word.is_empty())
-            .map(|word| {
+            .filter_map(|word| {
                 let (name, value) = match word.split_once('=') {
-                    Some((name, value)) => (name.trim(), value.trim().parse().unwrap_or(f32::NAN)),
-                    None => (word, 1.0),
+                    Some((name, value)) => (name.trim(), value.trim().parse().ok()),
+                    None => (word, Some(1.0)),
                 };
-                (name.to_string(), value, AtomicBool::new(false))
+                if value.is_none() {
+                    eprintln!("KJK_LOOSE_SWITCH: {word} is left out, its value is not a number");
+                }
+                Some((name.to_string(), value?, AtomicBool::new(false)))
             })
             .collect()
     })
@@ -46,11 +49,11 @@ pub fn value_or(name: &str, default: f32) -> f32 {
     switch(name).unwrap_or(default)
 }
 
-/// The switches given that nothing has asked for so far, or whose value is
-/// not a number. Most often a name is misspelt.
+/// The switches given that nothing has asked for so far. Most often a
+/// name is misspelt.
 pub fn unread() -> Vec<String> {
     (given().iter())
-        .filter(|(_, value, asked)| !asked.load(Ordering::Relaxed) || value.is_nan())
+        .filter(|(_, _, asked)| !asked.load(Ordering::Relaxed))
         .map(|(name, ..)| name.clone())
         .collect()
 }

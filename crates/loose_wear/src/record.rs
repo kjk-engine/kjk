@@ -82,44 +82,60 @@ pub fn read(path: &Path) -> Result<Vec<Step>, String> {
     }
 }
 
+/// The frames of a binary record. A last frame cut short, as when the game
+/// stopped in the middle of writing it, is left out.
 fn read_binary(mut bytes: &[u8]) -> Result<Vec<Step>, String> {
-    fn take<'a>(bytes: &mut &'a [u8], count: usize) -> Result<&'a [u8], String> {
-        let (taken, rest) = (bytes.split_at_checked(count)).ok_or("a frame is cut short")?;
-        *bytes = rest;
-        Ok(taken)
-    }
-    fn f32s(bytes: &mut &[u8], count: usize) -> Result<Vec<f32>, String> {
-        Ok((take(bytes, 4 * count)?.as_chunks::<4>().0.iter())
-            .map(|b| f32::from_le_bytes(*b))
-            .collect())
-    }
-    let some = |f: f32| (!f.is_nan()).then_some(f);
     let mut steps = Vec::new();
     while !bytes.is_empty() {
-        let length = u16::from_le_bytes(take(&mut bytes, 2)?.try_into().expect("2 bytes"));
-        let model = String::from_utf8_lossy(take(&mut bytes, usize::from(length))?).into_owned();
-        let body = u64::from_le_bytes(take(&mut bytes, 8)?.try_into().expect("8 bytes"));
-        let ms = f64::from_le_bytes(take(&mut bytes, 8)?.try_into().expect("8 bytes"));
-        let [dt, floor, risen] = f32s(&mut bytes, 3)?[..] else {
-            unreachable!("3 numbers");
-        };
-        let flags = take(&mut bytes, 1)?[0];
-        let floats = f32s(&mut bytes, 10)?;
-        let nodes = u32::from_le_bytes(take(&mut bytes, 4)?.try_into().expect("4 bytes"));
-        steps.push(Step {
-            model,
-            body: (body != u64::MAX).then_some(body),
-            ms,
-            dt: some(dt),
-            floor: some(floor),
-            risen,
-            wind: (flags & WIND != 0).then(|| [floats[0], floats[1], floats[2]]),
-            v2: flags & V2 != 0,
-            root: floats[3..10].try_into().expect("7 numbers"),
-            locals: f32s(&mut bytes, 7 * nodes as usize)?,
-        });
+        match read_frame(&mut bytes) {
+            Some(step) => steps.push(step),
+            None => {
+                tracing::warn!("the record's last frame is cut short and left out");
+                break;
+            }
+        }
     }
     Ok(steps)
+}
+
+/// The frame at the start of `bytes`, which then start after it, or `None`
+/// when it is cut short.
+fn read_frame(bytes: &mut &[u8]) -> Option<Step> {
+    fn take<'a>(bytes: &mut &'a [u8], count: usize) -> Option<&'a [u8]> {
+        let (taken, rest) = bytes.split_at_checked(count)?;
+        *bytes = rest;
+        Some(taken)
+    }
+    fn f32s(bytes: &mut &[u8], count: usize) -> Option<Vec<f32>> {
+        Some(
+            (take(bytes, 4 * count)?.as_chunks::<4>().0.iter())
+                .map(|b| f32::from_le_bytes(*b))
+                .collect(),
+        )
+    }
+    let some = |f: f32| (!f.is_nan()).then_some(f);
+    let length = u16::from_le_bytes(take(bytes, 2)?.try_into().ok()?);
+    let model = String::from_utf8_lossy(take(bytes, usize::from(length))?).into_owned();
+    let body = u64::from_le_bytes(take(bytes, 8)?.try_into().ok()?);
+    let ms = f64::from_le_bytes(take(bytes, 8)?.try_into().ok()?);
+    let [dt, floor, risen] = f32s(bytes, 3)?[..] else {
+        return None;
+    };
+    let flags = take(bytes, 1)?[0];
+    let floats = f32s(bytes, 10)?;
+    let nodes = u32::from_le_bytes(take(bytes, 4)?.try_into().ok()?);
+    Some(Step {
+        model,
+        body: (body != u64::MAX).then_some(body),
+        ms,
+        dt: some(dt),
+        floor: some(floor),
+        risen,
+        wind: (flags & WIND != 0).then(|| [floats[0], floats[1], floats[2]]),
+        v2: flags & V2 != 0,
+        root: floats[3..10].try_into().ok()?,
+        locals: f32s(bytes, 7 * nodes as usize)?,
+    })
 }
 
 fn read_lines(bytes: &[u8]) -> Result<Vec<Step>, String> {

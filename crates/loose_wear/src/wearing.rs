@@ -54,8 +54,9 @@ impl Wearing {
     /// to their target pose instead. `model` is the model's place in the
     /// world, `floor` the floor's height, and `risen` how far the body
     /// stepped up or down stairs since the last step (metres,
-    /// `loose::Cloth::rise`). `nodes` are the body's node
-    /// entities, and `local` reads one's animated transform.
+    /// `loose::Cloth::rise`). `nodes` are the body's nodes,
+    /// such as their entities in play, and `local` reads one's animated
+    /// frame. The turns (`turns`) name each node by its place in `nodes`.
     ///
     /// The clips still key the bones the solvers move. Nearly all of those
     /// keys only imitate physics, so the solvers read each moved bone at

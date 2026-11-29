@@ -125,13 +125,12 @@ const CROSSED_FROM: usize = 10;
 /// The capsules of the thighs, by their place in the body's list
 /// (`loose::Cloth::capsules`).
 const THIGHS: [usize; 2] = [8, 11];
-/// The pelvis's capsule.
 const PELVIS: usize = 0;
 /// The span of game time of the lift (milliseconds).
 const LIFT_FROM: f64 = 7900.0;
 const LIFT_TO: f64 = 9200.0;
-/// How near a tenth of a second a frame must be to give the lift
-/// (hundredths of a second).
+/// How near a tenth of a second a frame must be to give the lift (tenths
+/// of a second, so 9 milliseconds).
 const LIFT_NEAR: f64 = 0.09;
 /// The body is upside down when its up axis points down by this much.
 const UPSIDE_DOWN: f32 = -0.5;
@@ -301,7 +300,6 @@ pub struct Seen<'a> {
     /// The game time (milliseconds).
     pub ms: f64,
     pub ir: &'a ModelIr,
-    /// The pelvis's node.
     pub pelvis: usize,
     /// Each node's matrix in the world after the solvers.
     pub world: &'a [Mat4],
