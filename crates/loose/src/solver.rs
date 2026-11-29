@@ -531,6 +531,12 @@ impl Solver {
         }
     }
 
+    /// The longest frame a step solves (seconds). A longer frame's time
+    /// past it is dropped.
+    pub fn longest(&self) -> f32 {
+        self.settings.most.max(1) as f32 / self.settings.rate
+    }
+
     pub fn rate(&self) -> f32 {
         self.settings.rate
     }

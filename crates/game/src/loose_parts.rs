@@ -355,6 +355,10 @@ pub(crate) struct Worn {
     pub(crate) wearer: Wearer,
     /// The game time the body was posed at (ms).
     pub(crate) ms: f64,
+    /// The game time the other characters are posed at (ms). The main
+    /// character is posed ahead of them, at `ms`. The air of a blast is
+    /// timed by this one, so that it leaves the caster as the cast is drawn.
+    pub(crate) shared_ms: f64,
     /// The height of the floor last found under the body (metres).
     pub(crate) floor: Option<f32>,
     /// Whether the body is a player's own character.
@@ -448,7 +452,7 @@ impl State {
         let ground = (model, worn.floor, risen);
         self.wearing
             .blow(area_wind(wind, model.translation), seconds);
-        blasts.near(model.translation, worn.ms, &mut self.puffs);
+        blasts.near((worn.id, model.translation), worn.shared_ms, &mut self.puffs);
         self.wearing.set_puffs(&self.puffs);
         self.wearing
             .step(seconds, ground, &self.wearer.nodes, |node| {

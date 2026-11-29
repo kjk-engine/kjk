@@ -4066,6 +4066,7 @@ impl Cast {
                 self.ragdolls.rise(id);
             }
             let still = self.ragdolls.still(id);
+            let shared_ms = ms;
             let ms = match own {
                 Some(own) if own.id == id => own.ms,
                 _ => ms,
@@ -4130,6 +4131,7 @@ impl Cast {
                 at,
                 blasted,
                 ms,
+                shared_ms,
                 still,
                 falls,
                 armed,
@@ -4205,6 +4207,7 @@ impl Cast {
             at,
             blasted,
             ms,
+            shared_ms,
             still,
             falls,
             armed,
@@ -4224,6 +4227,7 @@ impl Cast {
                     root: member.body.root,
                     wearer: wearer.clone(),
                     ms,
+                    shared_ms,
                     floor: (member.floor.as_ref())
                         .and_then(|(_, floor)| floor.as_ref())
                         .map(|floor| floor.z),
@@ -4322,6 +4326,9 @@ struct Placing<'a> {
     at: Blended,
     blasted: Option<u64>,
     ms: f64,
+    /// The game time the other characters are posed at, where `ms` is the
+    /// main character's own (ms).
+    shared_ms: f64,
     still: bool,
     falls: bool,
     armed: bool,

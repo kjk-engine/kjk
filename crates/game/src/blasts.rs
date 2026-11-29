@@ -81,8 +81,8 @@ struct Blast {
 #[derive(Resource, Default)]
 pub(crate) struct Blasts {
     blasts: Vec<Blast>,
-    /// Where each character Force Whirlwind holds stands.
-    swirls: Vec<Vec3>,
+    /// Each character Force Whirlwind holds, and where it stands.
+    swirls: Vec<(SimId, Vec3)>,
     /// Each blade's air, from its last two drawn places.
     blades: Vec<Puff>,
     /// Each drawn blade's ends and the sim time they were drawn at.
@@ -103,9 +103,11 @@ impl Blasts {
         self.frame_ms = None;
     }
 
-    /// The puffs whose air may reach a body standing at `at` at the sim
-    /// time `ms`, into `out`.
-    pub(crate) fn near(&self, at: Vec3, ms: f64, out: &mut Vec<Puff>) {
+    /// The puffs whose air may reach the body of character `id` standing
+    /// at `at` at the sim time `ms`, into `out`. A swirl around that
+    /// character itself turns around `at`, where its body is drawn, not
+    /// where the newest snapshot has it.
+    pub(crate) fn near(&self, (id, at): (SimId, Vec3), ms: f64, out: &mut Vec<Puff>) {
         out.clear();
         for blast in &self.blasts {
             let age = ((ms - blast.from_ms as f64) / 1000.0) as f32;
@@ -124,10 +126,11 @@ impl Blasts {
         }
         out.extend(
             (self.swirls.iter())
+                .map(|&(held, centre)| if held == id { at } else { centre })
                 .filter(|centre| {
                     centre.truncate().distance(at.truncate()) < SWIRL_REACH + BODY_REACH
                 })
-                .map(|&centre| Puff::Swirl {
+                .map(|centre| Puff::Swirl {
                     centre,
                     speed: SWIRL_AIR,
                     reach: SWIRL_REACH,
@@ -203,7 +206,7 @@ fn fill(presented: Res<PresentedSnapshot>, swap: Res<SceneSwap>, mut blasts: Res
     blasts.swirls.extend(
         (current.entities.iter())
             .filter(|e| e.fighter.as_ref().is_some_and(|f| whirled(f, now)))
-            .map(|e| Vec3::from_array(e.position)),
+            .map(|e| (e.id, Vec3::from_array(e.position))),
     );
 }
 

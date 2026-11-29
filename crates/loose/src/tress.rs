@@ -476,6 +476,12 @@ impl Tress {
         self.solver.set_gusts(gusts);
     }
 
+    /// The longest frame a step solves (seconds). A longer frame's time
+    /// past it is dropped.
+    pub fn longest(&self) -> f32 {
+        self.solver.longest()
+    }
+
     pub fn rate(&self) -> f32 {
         self.solver.rate()
     }

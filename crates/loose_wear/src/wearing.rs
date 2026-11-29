@@ -112,7 +112,8 @@ impl Wearing {
     /// would otherwise meet a new gust about five times a second. With
     /// `None`, as after a reset, the body meets `wind` at once. Every solver
     /// of the body starts the step from the body's gusts, so they meet the
-    /// same gusts at the same point.
+    /// same gusts at the same point. After a hitch longer than the solvers'
+    /// longest step, the gusts move on only as far as the solvers did.
     pub fn blow(&mut self, wind: Vec3, seconds: Option<f32>) {
         let eased = match seconds {
             Some(seconds) => self
@@ -130,7 +131,12 @@ impl Wearing {
         if let Some(tress) = &mut self.tress {
             tress.set_gusts(self.gusts);
         }
-        self.gusts.advance(eased, seconds.unwrap_or(0.0).max(0.0));
+        let longest = (self.solver.as_ref().map(Solver::longest))
+            .or(self.cloth.as_ref().map(Cloth::longest))
+            .or(self.tress.as_ref().map(Tress::longest))
+            .unwrap_or(f32::MAX);
+        self.gusts
+            .advance(eased, seconds.unwrap_or(0.0).clamp(0.0, longest));
     }
 
     /// Each node's frame in its parent's after the last step: the body
