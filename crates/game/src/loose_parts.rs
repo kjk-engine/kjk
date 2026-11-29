@@ -1315,7 +1315,8 @@ impl State {
         self.last = Some((frame, worn.ms));
         let model = Frame::new(placed.translation, placed.rotation);
         let ground = (model, worn.floor, risen);
-        self.wearing.blow(wind.at(model.translation, 1.0), seconds);
+        self.wearing
+            .blow(area_wind(wind, model.translation), seconds);
         self.wearing
             .step(seconds, ground, &self.wearer.nodes, |node| {
                 let t = transforms.get(node).ok()?;
@@ -1523,6 +1524,24 @@ struct Totals {
 /// How long a body takes to meet most of a change in the area's wind
 /// (seconds, `Wearing::blow`).
 const WIND_EASING: f32 = 0.4;
+
+/// The area's wind on cloth, against the wind manager's own numbers. A
+/// `WindPower` of 1 gives 0.25 to 0.7 of them on Dantooine's open ground,
+/// which no robe shows. The games do not read them as metres a second
+/// either: their sway takes 20 times them (`dangly`).
+const CLOTH_WIND_GAIN: f32 = 5.0;
+
+/// The area's wind that a body at `at` (game space) meets (metres a
+/// second). `KJK_WIND_GAIN` replaces `CLOTH_WIND_GAIN`, a tuning aid.
+pub(crate) fn area_wind(wind: &Wind, at: Vec3) -> Vec3 {
+    static GAIN: OnceLock<f32> = OnceLock::new();
+    let gain = *GAIN.get_or_init(|| {
+        (std::env::var("KJK_WIND_GAIN").ok())
+            .and_then(|gain| gain.parse().ok())
+            .unwrap_or(CLOTH_WIND_GAIN)
+    });
+    wind.at(at, 1.0) * gain
+}
 
 /// Steps the solver of every body the cast posed this frame that its tier
 /// moves (`tier`), and turns its loose bones by the body's weight. Bodies

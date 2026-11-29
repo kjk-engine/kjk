@@ -103,7 +103,10 @@ fn solve(
         let model_frame = Frame::new(placed.translation, placed.rotation);
         let wearing = &mut simulated.wearing;
         if let Some(wind) = &wind {
-            wearing.blow(wind.at(placed.translation, 1.0), elapsed);
+            wearing.blow(
+                crate::loose_parts::area_wind(wind, placed.translation),
+                elapsed,
+            );
         }
         wearing.step(
             elapsed,
