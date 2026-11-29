@@ -75,7 +75,7 @@ use std::time::Instant;
 use asset_odyssey::anim::AnimationIr;
 use asset_odyssey::model::ModelIr;
 use glam::{Mat4, Quat, Vec3};
-use loose::Frame;
+use loose::{Frame, Puff};
 
 use crate::load::Models;
 use crate::model::Model;
@@ -249,7 +249,11 @@ impl Jolt {
         let mut sorted = jolts.to_vec();
         sorted.sort_by(f64::total_cmp);
         Jolt {
-            median: sorted.get(sorted.len() / 2).copied().unwrap_or(0.0),
+            median: match sorted.len() {
+                0 => 0.0,
+                n if n % 2 == 1 => sorted[n / 2],
+                n => (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0,
+            },
             above: JOLT_LINES.map(|line| jolts.iter().filter(|&&jolt| jolt > line).count()),
         }
     }
@@ -267,7 +271,8 @@ impl Jolt {
 }
 
 /// The last two frames of a robe's triangle centres against the pelvis,
-/// and each frame's jolt (`Jolt`).
+/// and each frame's jolt (`Jolt`). A reset forgets the frames, so that the
+/// robe's jump to its new place is not taken for a jolt.
 #[derive(Default)]
 struct Jolts {
     was: Vec<(f64, Vec<Vec3>)>,
@@ -315,7 +320,55 @@ impl Jolts {
     /// The jolt of the frame at game time `ms`, once the next frame has
     /// given it.
     fn of(&self, ms: f64) -> Option<f64> {
-        (self.at.iter().rposition(|&at| at == ms)).map(|k| self.jolts[k])
+        (self.at.last() == Some(&ms)).then(|| self.jolts[self.jolts.len() - 1])
+    }
+}
+
+/// A blast of air the replay adds to a record, a test aid, from
+/// `KJK_LOOSE_BLAST="seconds,distance,speed,reach,front"`: at that game
+/// time, from that far away along the world's +X axis from the body's root
+/// at that time, blowing toward it, as `loose::Puff::Blast`.
+struct TestBlast {
+    from_ms: f64,
+    distance: f32,
+    speed: f32,
+    reach: f32,
+    front: f32,
+    centre: Option<Vec3>,
+}
+
+impl TestBlast {
+    fn from_env() -> Option<TestBlast> {
+        let given: Vec<f32> = (std::env::var("KJK_LOOSE_BLAST").ok()?.split(','))
+            .filter_map(|word| word.trim().parse().ok())
+            .collect();
+        let [seconds, distance, speed, reach, front] = given[..] else {
+            return None;
+        };
+        Some(TestBlast {
+            from_ms: f64::from(seconds) * 1000.0,
+            distance,
+            speed,
+            reach,
+            front,
+            centre: None,
+        })
+    }
+
+    /// The blast at game time `ms`, for a body whose root is at `root`.
+    fn at(&mut self, ms: f64, root: Vec3) -> Option<Puff> {
+        if ms < self.from_ms {
+            return None;
+        }
+        let centre = *self.centre.get_or_insert(root + Vec3::X * self.distance);
+        Some(Puff::Blast {
+            centre,
+            way: -Vec3::X,
+            front: self.front,
+            speed: self.speed,
+            reach: self.reach,
+            age: ((ms - self.from_ms) / 1000.0) as f32,
+        })
     }
 }
 
@@ -514,6 +567,7 @@ pub fn replay_with(
     // The switch `still_air` replays a record without its puffs, to weigh
     // what the Force air and the blades do to the robe.
     let still_air = loose::switches::on("still_air");
+    let mut test_blast = TestBlast::from_env();
     if let Some(rate) = replay_rate() {
         wearing.set_rate(rate);
     }
@@ -562,12 +616,20 @@ pub fn replay_with(
         if let Some(wind) = step.wind {
             wearing.set_wind(Vec3::from_array(wind));
         }
-        match still_air {
-            true => wearing.set_puffs(&[]),
-            false => wearing.set_puffs(&step.puffs),
+        let mut puffs = match still_air {
+            true => Vec::new(),
+            false => step.puffs.clone(),
+        };
+        if let Some(blast) = &mut test_blast {
+            puffs.extend(blast.at(step.ms, Vec3::new(step.root[0], step.root[1], step.root[2])));
         }
+        wearing.set_puffs(&puffs);
         let animated = world_of(&parents, &locals, placed);
         let started = Instant::now();
+        if step.dt.is_none() {
+            jolts.was.clear();
+            their_jolts.was.clear();
+        }
         wearing.step_locals(step.dt, (placed, step.floor, step.risen), &mut locals);
         solving += started.elapsed().as_secs_f64();
         stepped += 1;
@@ -660,8 +722,6 @@ pub fn replay_with(
         let robe = topology.robe(&solved_at);
         if let Some(&([a, b], ..)) = capsules.get(PELVIS) {
             jolts.add(ms, &robe, (a + b) / 2.0);
-        }
-        if let Some(&([a, b], ..)) = capsules.get(PELVIS) {
             let middle = (f64::from(a.z) + f64::from(b.z)) / 2.0;
             let heights = || robe.iter().flatten().map(|p| f64::from(p.z));
             let corners = (robe.len() * 3) as f64;

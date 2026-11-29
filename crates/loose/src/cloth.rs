@@ -1552,8 +1552,10 @@ impl Cloth {
         let untangle = self.fabric.untangle * scale;
         let contacts = &self.pattern.collision.contacts;
         let total = crate::switches::on("untangle_total");
-        self.pulled.clear();
-        self.pulled.resize(weights.len(), Vec3::ZERO);
+        if total {
+            self.pulled.clear();
+            self.pulled.resize(weights.len(), Vec3::ZERO);
+        }
         for (group, turn) in self.crossings.iter().zip(&mut self.crossing_turns) {
             let goals = fitted(group, &self.positions, &self.targets_now, turn);
             for (&k, goal) in group.iter().zip(goals) {

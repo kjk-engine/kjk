@@ -357,10 +357,10 @@ fn skirt(ir: &ModelIr, found: &finder::Rig, skeleton: &Skeleton, body: &Body) ->
             })
         })
         .collect();
-    let bare = bare_shins(ir, &sheets);
+    let bare = bare_legs(ir, &sheets);
     if !bare.is_empty() {
         info!(
-            "{}: {} shins drawn by the legs skirt alone, which stays on them",
+            "{}: {} legs drawn by the legs skirt alone, which stays on them",
             ir.name,
             bare.len()
         );
@@ -430,32 +430,36 @@ fn skirt(ir: &ModelIr, found: &finder::Rig, skeleton: &Skeleton, body: &Body) ->
     })
 }
 
-/// The shins of `ir` that no mesh draws but its legs skirt: no vertex of
-/// `sheets` outside a legs skirt carries one by half or more, and no mesh
-/// hangs on one. Nihilus's robe is the only thing on his shins, while a
-/// KOTOR 1 Jedi robe has boot-and-shin pieces under its skirt. A skirt
-/// vertex loses the share of its hanging that a bare shin carries, so it
-/// stays on the shin as in the original model.
-fn bare_shins(ir: &ModelIr, sheets: &[Sheet]) -> Vec<usize> {
+/// The shins of `ir`, and with the switch `bare_thighs` its thighs, that
+/// no mesh draws but its legs skirt: fewer than `bare_least` (1 by default)
+/// vertices of `sheets` outside a legs skirt carry one by half or more,
+/// and no mesh hangs on one. Nihilus's robe is the only thing on his legs,
+/// while a KOTOR 1 Jedi robe has boot-and-shin pieces under its skirt. A
+/// skirt vertex loses the share of its hanging that a bare leg carries, so
+/// it stays on the leg as in the original model.
+fn bare_legs(ir: &ModelIr, sheets: &[Sheet]) -> Vec<usize> {
     let shins: Vec<usize> = ["lfoot_g", "rfoot_g"]
         .iter()
         .filter_map(|name| ir.nodes[ir.node_index(name)?].parent)
         .collect();
-    let thighs = (shins.iter())
-        .filter(|_| loose::switches::on("bare_thighs"))
-        .filter_map(|&shin| ir.nodes[shin].parent);
-    let legs: Vec<usize> = shins.iter().copied().chain(thighs).collect();
+    let mut legs = shins.clone();
+    if loose::switches::on("bare_thighs") {
+        legs.extend(shins.iter().filter_map(|&shin| ir.nodes[shin].parent));
+    }
     legs.into_iter()
-        .filter(|&shin| {
-            !ir.meshes.iter().any(|mesh| mesh.node == shin)
-                && !sheets.iter().any(|sheet| {
-                    (sheet.skin.iter().enumerate()).any(|(vertex, skin)| {
+        .filter(|&leg| {
+            let least = loose::switches::value_or("bare_least", 1.0) as usize;
+            let held = (sheets.iter())
+                .flat_map(|sheet| {
+                    (sheet.skin.iter().enumerate()).filter(|&(vertex, skin)| {
                         sheet.hangs.get(vertex).copied().flatten().is_none()
                             && skin.iter().any(|&(bone, weight)| {
-                                weight >= 0.5 && sheet.joints.get(usize::from(bone)) == Some(&shin)
+                                weight >= 0.5 && sheet.joints.get(usize::from(bone)) == Some(&leg)
                             })
                     })
                 })
+                .count();
+            !ir.meshes.iter().any(|mesh| mesh.node == leg) && held < least
         })
         .collect()
 }

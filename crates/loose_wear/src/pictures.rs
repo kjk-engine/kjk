@@ -21,7 +21,6 @@ const VIEW_HEIGHT: f32 = 2.6;
 const BACKGROUND: [u8; 3] = [236, 233, 226];
 const SKIN: [f32; 3] = [150.0, 150.0, 160.0];
 const ROBE: [f32; 3] = [170.0, 110.0, 60.0];
-/// The colour of the legs' lines in the game look (`Camera::game`).
 const LEGS: [u8; 3] = [230, 0, 200];
 /// The radius of a leg's line in the game look (metres).
 const LEG_RADIUS: f32 = 0.03;
@@ -134,10 +133,17 @@ fn draw(seen: &Seen, skinned: &[Vec<Vec3>], camera: Camera) -> RgbImage {
     if camera.game {
         for (a, b) in legs(seen) {
             let way = (b - a).normalize_or_zero();
-            let side = way.cross(toward).normalize_or_zero() * LEG_RADIUS;
-            let quad = [a - side, a + side, b + side, b - side].map(project);
-            fill(&mut out, &mut depth, [quad[0], quad[1], quad[2]], LEGS);
-            fill(&mut out, &mut depth, [quad[0], quad[2], quad[3]], LEGS);
+            let side = (way.cross(toward).try_normalize()).unwrap_or(across) * LEG_RADIUS;
+            let up = toward.cross(across) * LEG_RADIUS;
+            let caps = [a, b].map(|end| {
+                let r = across * LEG_RADIUS;
+                [end - r - up, end + r - up, end + r + up, end - r + up]
+            });
+            for quad in [[a - side, a + side, b + side, b - side], caps[0], caps[1]] {
+                let quad = quad.map(project);
+                fill(&mut out, &mut depth, [quad[0], quad[1], quad[2]], LEGS);
+                fill(&mut out, &mut depth, [quad[0], quad[2], quad[3]], LEGS);
+            }
         }
     }
     for (index, mesh) in seen.ir.meshes.iter().enumerate() {
