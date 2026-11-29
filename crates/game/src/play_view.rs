@@ -2133,6 +2133,7 @@ fn draw(
 
     let soles = cast::soles(at.origin);
     taken_shot.soles = soles;
+    let camera_soles = side_camera_on_foe(&view.history, ms, (view.me, at.origin)).unwrap_or(soles);
     if let (Some((file, traced)), Some(posed), Some(rig)) =
         (&mut view.trace, &posed, view.cast.player_rig())
     {
@@ -2287,7 +2288,7 @@ fn draw(
     let (shot, aimed) = place_camera(
         view,
         (photo, talk, first),
-        (soles, fov, shaken),
+        (camera_soles, fov, shaken),
         &mut transforms,
         &mut cameras,
     );
@@ -4547,6 +4548,31 @@ fn side_camera() -> Option<[f32; 5]> {
             .collect();
         given.try_into().ok()
     })
+}
+
+/// With `KJK_SIDE_CAM_FOE` set, the soles of the character nearest the
+/// watched one (`me` at `origin`), whom the side camera then follows
+/// instead. It is a recording aid, so that a foe's robe can be watched
+/// close while the main character casts at it.
+fn side_camera_on_foe(
+    history: &[Arc<Snapshot>],
+    ms: f64,
+    (me, origin): (Option<SimId>, [f32; 3]),
+) -> Option<Vec3> {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("KJK_SIDE_CAM_FOE").is_some()) {
+        return None;
+    }
+    let newest = history.last()?;
+    let apart = |at: [f32; 3]| {
+        let d: [f32; 3] = std::array::from_fn(|i| at[i] - origin[i]);
+        sim::math::dot(d, d)
+    };
+    let foe = (newest.entities.iter())
+        .filter(|e| e.fighter.is_some() && Some(e.id) != me)
+        .filter_map(|e| cast::blended(history, e.id, ms).filter(|b| b.alive))
+        .min_by(|a, b| apart(a.origin).total_cmp(&apart(b.origin)))?;
+    Some(cast::soles(foe.origin))
 }
 
 /// Where the camera stands, how it is turned and how wide it sees (degrees
