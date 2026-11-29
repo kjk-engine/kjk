@@ -494,6 +494,7 @@ fn legs_skirt(ir: &ModelIr, mesh: usize) -> Vec<Option<f32>> {
         .map(|(&node, bind)| world(node) * crate::skin::to_mat4(bind))
         .collect();
     let count = mesh.positions.len();
+    let hang_thigh = loose::switches::on("hang_thigh");
     let mut at = Vec::with_capacity(count);
     let mut far = Vec::with_capacity(count);
     let mut shares = Vec::with_capacity(count);
@@ -518,20 +519,30 @@ fn legs_skirt(ir: &ModelIr, mesh: usize) -> Vec<Option<f32>> {
             }
         }
         let p = placed.transform_point3(Vec3::from_array(*p));
-        let away = (legs.iter())
-            .flat_map(|leg| [(leg[0], leg[1]), (leg[1], leg[2])])
-            .map(|(a, b)| {
-                let (a, b) = (place(a), place(b));
-                p.distance(ragdoll::closest_on_segment(p, a, b))
-            })
-            .fold(f32::MAX, f32::min);
+        let away_from = |segments: &[(usize, usize)]| {
+            (legs.iter())
+                .flat_map(|leg| segments.iter().map(move |&(a, b)| (leg[a], leg[b])))
+                .map(|(a, b)| {
+                    let (a, b) = (place(a), place(b));
+                    p.distance(ragdoll::closest_on_segment(p, a, b))
+                })
+                .fold(f32::MAX, f32::min)
+        };
+        let away = away_from(&[(0, 1), (1, 2)]);
+        // With the switch `hang_thigh`, the share is measured from the
+        // thighs alone. The robe then drapes over a raised knee as v1's does,
+        // but it leaves the shins bare at rest and does not keep still.
+        let held_by = match hang_thigh {
+            true => away_from(&[(0, 1)]),
+            false => away,
+        };
         far.push(on_legs >= 0.5 && p.z < hips && away > SKIRT_AWAY);
         let ease = |t: f32| {
             let t = t.clamp(0.0, 1.0);
             t * t * (3.0 - 2.0 * t)
         };
         shares.push(
-            ease((away - HANG_NEAR) / (HANG_FAR - HANG_NEAR)) * ease((hips - p.z) / HANG_DROP),
+            ease((held_by - HANG_NEAR) / (HANG_FAR - HANG_NEAR)) * ease((hips - p.z) / HANG_DROP),
         );
         at.push(p);
     }
