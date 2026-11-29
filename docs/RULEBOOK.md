@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `d55051ac3b157d43`.
+Edition `463684c0f9353fc7`.
 
 ## Contents
 
@@ -377,8 +377,7 @@ kind of item: medpacs, stims, energy shields or grenades. Hold [Power wheel]
 to open the power wheel. The wheel lists what the character can use that is
 not on the bar and that the player has not hidden. An item kind on the bar
 stays on the wheel while the character carries any item of that kind. The
-player points at an entry and lets go of [Power wheel] to
-use it. The Action bar button on the
+player points at an entry and lets go of [Power wheel] to use it. The Action bar button on the
 Abilities page opens the action bar setup screen. On that screen the player
 puts Force powers, feat attacks, items, mines and stealth mode on the bar.
 [Stealth mode] acts at once.

@@ -1310,6 +1310,14 @@ pub(crate) fn jump_place(
     };
     let floored = |soles: [f32; 3]| -> Option<[f32; 3]> {
         let origin = origin_of([soles[0], soles[1], height(soles)?]);
+        // A placeable's drawn shape is not part of the walkmesh, so it is
+        // left out of the column's room. A creature placed in a cage stays
+        // under the cage's roof (Brotherhood of Shadow's `bos_tran`).
+        let room_at = |at: [f32; 3]| {
+            world
+                .trace_excluding(at, at, &box_extents, WALKMESH_SOLID, Contents::SHAPE)
+                .start_solid
+        };
         let (end, stands) = match nav {
             // The walkmesh's height is the floor, as the executables take
             // it. A chair or a desk drawn over it, and a slope steeper than
@@ -1352,8 +1360,7 @@ pub(crate) fn jump_place(
                         && up.plane.normal[2] >= motion::WALKABLE_NORMAL_Z
                 });
                 let at = lifted.map_or(on_mesh, |up| up.end);
-                let room = world.trace(at, at, &box_extents, WALKMESH_SOLID);
-                (at, drawn && !room.start_solid)
+                (at, drawn && !room_at(at))
             }
             None => {
                 let reach = motion::STEP_HEIGHT * JUMP_FLOOR_STEPS;
@@ -1365,13 +1372,12 @@ pub(crate) fn jump_place(
                     &soles_extents,
                     Contents::PLAYER_SOLID,
                 );
-                let room = world.trace(trace.end, trace.end, &box_extents, WALKMESH_SOLID);
                 (
                     trace.end,
                     !trace.start_solid
                         && trace.fraction < 1.0
                         && trace.plane.normal[2] >= motion::WALKABLE_NORMAL_Z
-                        && !room.start_solid,
+                        && !room_at(trace.end),
                 )
             }
         };
