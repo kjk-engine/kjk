@@ -1186,8 +1186,8 @@ pub const WALKER_HALF_WIDTH_M: f32 = 0.01;
 /// ambassadors walk lie 50 m under their floor, as West Central's arrival
 /// does, `ARRIVAL_SEARCH_M`).
 const JUMP_COLUMN_M: f32 = f32::INFINITY;
-/// How many steps above and below a place's walkmesh its floor is looked
-/// for (the collision's floor may lie off the walkmesh's height).
+/// How many steps above and below a place its floor is looked for in a
+/// level without a walkmesh.
 const JUMP_FLOOR_STEPS: f32 = 2.0;
 /// What a place's column must be clear of above its floor. The executables
 /// test the column against the walkmesh alone. Its non-walkable faces are
@@ -1236,7 +1236,7 @@ pub(crate) fn on_walkmesh(level: &Level, to: [f32; 3]) -> bool {
 /// way, each next wider by the jumper's personal space (`space`, metres),
 /// out to `reach` (`JUMP`'s for a jump), each ring's edge tried every `space`
 /// along it, its two rows across by x, then its two sides. Free is a body's
-/// height of room in a column 2 cm wide over a walkable floor, room on the
+/// height of room in a column 2 cm wide on the walkmesh's floor, room on the
 /// walkmesh alone (`WALKMESH_SOLID`), clear of the
 /// bodies `taken` (box origins and clearances, units); where the mark itself
 /// is on the walkmesh and `reach` walks back, a ring's place must also have
@@ -1261,13 +1261,8 @@ pub(crate) fn jump_place(
         mins: [-half_width, -half_width, motion::SOLE_Z * UNIT],
         maxs: [half_width, half_width, motion::STAND_HEIGHT * UNIT],
     };
-    // A level with a walkmesh stands a place on the walkmesh's height. The
-    // rest of the body is tested only against the walkmesh, as the
-    // executables test it: a chair or a desk drawn over walkable floor, or
-    // a slope steeper than a walker climbs, does not stop a place there
-    // (TSL's Ebon Hawk cockpits, issue 479; TSLRCM's seated characters,
-    // issues 824 and 808). A level without one has its floor looked for
-    // by the soles alone.
+    // A level without a walkmesh has its floor looked for by the soles
+    // alone.
     let soles_extents = Extents {
         mins: [-half_width, -half_width, motion::SOLE_Z * UNIT],
         maxs: [half_width, half_width, motion::SOLE_Z * UNIT],
@@ -1286,20 +1281,18 @@ pub(crate) fn jump_place(
     };
     let floored = |soles: [f32; 3]| -> Option<[f32; 3]> {
         let origin = origin_of([soles[0], soles[1], height(soles)?]);
-        let at = {
-            let [x, y, z] = math::scale(origin, UNIT);
-            [x, y, z + collision::CONTACT_GAP]
-        };
         let (end, stands) = match nav {
             // The walkmesh's height is the floor, as the executables take
-            // it: the level drawn round it (a cantina's chairs and
-            // stairs) and its slopes do not move a creature.
-            Some(_) => (
-                at,
-                !world
-                    .trace(at, at, &box_extents, WALKMESH_SOLID)
-                    .start_solid,
-            ),
+            // it. A chair or a desk drawn over it, and a slope steeper than
+            // a walker climbs, do not stop a place there (TSL's Ebon Hawk
+            // cockpits, issue 479, and TSLRCM's seated characters, issues
+            // 824 and 808).
+            Some(_) => {
+                let [x, y, z] = math::scale(origin, UNIT);
+                let at = [x, y, z + collision::CONTACT_GAP];
+                let room = world.trace(at, at, &box_extents, WALKMESH_SOLID);
+                (at, !room.start_solid)
+            }
             None => {
                 let reach = motion::STEP_HEIGHT * JUMP_FLOOR_STEPS;
                 let from = [origin[0], origin[1], origin[2] + motion::STEP_HEIGHT];

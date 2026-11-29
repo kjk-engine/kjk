@@ -56,6 +56,18 @@ fn square(half: f32, z: f32) -> [[Vec3; 3]; 2] {
     [[a, b, c], [a, c, d]]
 }
 
+/// A level named `name` whose collision is `builder`'s and whose walkmesh
+/// is the triangles `walkable`.
+fn level_of(name: &str, builder: LevelBuilder, walkable: &[[Vec3; 3]]) -> Level {
+    let nav = collision::nav::NavMesh::build(walkable, crate::walk::CLEARANCE * UNIT);
+    Level::new(
+        name,
+        Arc::new(builder.build()),
+        Arc::new(AnimTable::stand_in()),
+    )
+    .with_nav(nav)
+}
+
 /// A level named `name` whose collision is the squares `walkable` (in its
 /// walkmesh too) and `drawn` (in its collision alone).
 fn floors(name: &str, walkable: &[[Vec3; 3]], drawn: &[[Vec3; 3]]) -> Level {
@@ -66,13 +78,18 @@ fn floors(name: &str, walkable: &[[Vec3; 3]], drawn: &[[Vec3; 3]]) -> Level {
     for &triangle in drawn {
         builder.triangle(triangle, Tag::level(Contents::SOLID, 0));
     }
-    let nav = collision::nav::NavMesh::build(walkable, crate::walk::CLEARANCE * UNIT);
-    Level::new(
-        name,
-        Arc::new(builder.build()),
-        Arc::new(AnimTable::stand_in()),
-    )
-    .with_nav(nav)
+    level_of(name, builder, walkable)
+}
+
+/// Where a jump to `mark` (soles, metres) in `level` puts the jumper (a
+/// box origin, units).
+fn jump_from(level: &Level, mark: Vec3) -> Result<Vec3, String> {
+    let space = crate::world::strikes::humanoid_space(0.0);
+    level
+        .with(None, |world| {
+            crate::install::jump_place(level, world, mark, &[], (space, crate::install::JUMP))
+        })
+        .ok_or_else(|| "no place found".to_string())
 }
 
 /// A walkable floor with a seat drawn over its middle, as TSL's Ebon Hawk
@@ -106,13 +123,7 @@ fn in_a_seat() -> Level {
         ],
         Tag::level(Contents::SHAPE, 0),
     );
-    let nav = collision::nav::NavMesh::build(&floor, crate::walk::CLEARANCE * UNIT);
-    Level::new(
-        "in_a_seat",
-        Arc::new(builder.build()),
-        Arc::new(AnimTable::stand_in()),
-    )
-    .with_nav(nav)
+    level_of("in_a_seat", builder, &floor)
 }
 
 /// A place on the floor inside a drawn seat stays where it is, as a
@@ -122,12 +133,7 @@ fn in_a_seat() -> Level {
 fn place_inside_a_seat() -> Result<String, String> {
     let level = in_a_seat();
     let mark = ground_point(0.05, 0.1, 0.0);
-    let space = crate::world::strikes::humanoid_space(0.0);
-    let place = level
-        .with(None, |world| {
-            crate::install::jump_place(&level, world, mark, &[], (space, crate::install::JUMP))
-        })
-        .ok_or("no place found")?;
+    let place = jump_from(&level, mark)?;
     let soles = (place[2] + crate::motion::SOLE_Z) * UNIT;
     let (off, rise) = (flat_m(place, mark), soles - mark[2]);
     told(
@@ -136,19 +142,22 @@ fn place_inside_a_seat() -> Result<String, String> {
     )
 }
 
-/// The slope (height over distance) of `on_a_slope`'s floor: a surface
-/// normal 0.697 up, just under the steepest floor a walker climbs.
-const SLOPE: f32 = 1.03;
+/// The slope (height over distance) of `on_a_slope`'s floor: a floor whose
+/// normal points up by 0.01 less than the least a walker climbs.
+fn slope() -> f32 {
+    let up = crate::motion::WALKABLE_NORMAL_Z - 0.01;
+    (1.0 - up * up).sqrt() / up
+}
 
-/// The half width (metres) of `on_a_slope`'s floor: low enough that the
-/// whole slope rises less than a step, which the walkmesh keeps however
-/// steep it is.
+/// The half width (metres) of `on_a_slope`'s floor. The walkmesh build
+/// keeps a face steeper than a walker climbs only when it rises less than
+/// a step, so the floor is small enough for that.
 const SLOPE_HALF_M: f32 = 0.2;
 
-/// A walkable floor rising along its x axis at `SLOPE`.
+/// A walkable floor rising along its x axis at `slope()`.
 fn on_a_slope() -> Level {
     let half = SLOPE_HALF_M;
-    let corner = |x: f32, y: f32| ground_point(x * half, y * half, x * half * SLOPE);
+    let corner = |x: f32, y: f32| ground_point(x * half, y * half, x * half * slope());
     let [a, b, c, d] =
         [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| corner(x, y));
     floors("on_a_slope", &[[a, b, c], [a, c, d]], &[])
@@ -159,17 +168,10 @@ fn on_a_slope() -> Level {
 /// test no slope there (issue 808, TSLRCM's Nar Shaddaa cantina).
 fn place_on_a_slope() -> Result<String, String> {
     let level = on_a_slope();
-    let mark = ground_point(0.05, 0.05, 0.05 * SLOPE);
-    let space = crate::world::strikes::humanoid_space(0.0);
-    let place = level
-        .with(None, |world| {
-            crate::install::jump_place(&level, world, mark, &[], (space, crate::install::JUMP))
-        })
-        .ok_or("no place found")?;
-    told(
-        flat_m(place, mark) <= 0.001,
-        format!("{:.2} m from the mark", flat_m(place, mark)),
-    )
+    let mark = ground_point(0.05, 0.05, 0.05 * slope());
+    let place = jump_from(&level, mark)?;
+    let off = flat_m(place, mark);
+    told(off <= 0.001, format!("{off:.2} m from the mark"))
 }
 
 /// The half widths (metres) of `under_a_pad`'s ground and pad, and the
@@ -224,18 +226,7 @@ fn arrival_under_a_pad() -> Result<String, String> {
 fn jump_under_a_seat() -> Result<String, String> {
     let level = under_a_seat();
     let mark = ground_point(0.0, 0.0, 0.0);
-    let space = crate::world::strikes::humanoid_space(0.0);
-    let place = level
-        .with(None, |world| {
-            crate::install::jump_place(
-                &level,
-                world,
-                [mark[0], mark[1], mark[2] + 1.0],
-                &[],
-                (space, crate::install::JUMP),
-            )
-        })
-        .ok_or("no place found")?;
+    let place = jump_from(&level, [mark[0], mark[1], mark[2] + 1.0])?;
     let soles = (place[2] + crate::motion::SOLE_Z) * UNIT;
     let (off, rise) = (flat_m(place, mark), soles - mark[2]);
     told(
