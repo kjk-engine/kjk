@@ -868,7 +868,7 @@ impl Pattern {
 
     /// How the cloth draws each vertex of sheet `sheet`, in the order of
     /// `drawn_of`: 'P' as a particle, 'F' following the sheet, 'S' by its
-    /// skin. It is a measuring aid.
+    /// skin.
     pub fn drawn_kinds(&self, sheet: usize) -> Vec<char> {
         let Some((first, list)) = self.drawn_of.get(sheet) else {
             return Vec::new();
@@ -2287,8 +2287,7 @@ impl Cloth {
     }
 
     /// Each particle's share of its weight on the legs that hangs from the
-    /// anchor (`Sheet::hangs`), and whether `held_pinned` pinned it. It is
-    /// a measuring aid.
+    /// anchor (`Sheet::hangs`), and whether `held_pinned` pinned it.
     pub fn hangs(&self) -> impl Iterator<Item = (f32, bool)> + '_ {
         (self.pattern.hangs.iter().copied()).zip(self.pattern.held.iter().copied())
     }

@@ -986,13 +986,12 @@ pub fn replay_with(
         let torn = topology.stretched(&solved_at, &animated_at);
         stretched.0 += usize::from(torn > 0);
         stretched.1 += torn;
-        let pixels = crate::pictures::bare_legs(&frame);
+        let (pixels, theirs) = crate::pictures::bare_legs(&frame);
         bare.0 += usize::from(pixels >= BARE_FROM);
         bare.1 += pixels;
-        if let Some(theirs) = theirs_at {
-            let pixels = crate::pictures::bare_legs_of(&frame, theirs);
-            their_bare.0 += usize::from(pixels >= BARE_FROM);
-            their_bare.1 += pixels;
+        if let Some(theirs) = theirs {
+            their_bare.0 += usize::from(theirs >= BARE_FROM);
+            their_bare.1 += theirs;
         }
         seen(&frame);
         let other = other.map_or(",,".into(), |c| {

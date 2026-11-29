@@ -193,30 +193,30 @@ const MEASURE_SIZE: u32 = 128;
 
 /// The leg pixels of `seen` that its solved meshes leave bare and the
 /// clips' own skin covers, drawn as the game draws them from the four
-/// sides of the body, summed. Nihilus has no legs under his robe, so a
-/// leg that the robe leaves bare is a hole in him where the leg should be.
-pub fn bare_legs(seen: &Seen) -> usize {
-    bare_legs_of(seen, seen.solved)
-}
-
-/// The same as `bare_legs` for the meshes `meshes` instead of the solved
-/// ones, such as the other build's (`Seen::against`).
-pub fn bare_legs_of(seen: &Seen, meshes: &[Vec<Vec3>]) -> usize {
-    [0.0f32, 90.0, 180.0, 270.0]
-        .iter()
-        .map(|&yaw| {
-            let camera = Camera {
-                yaw,
-                size: MEASURE_SIZE,
-                game: true,
-            };
-            let solved = draw(seen, meshes, camera);
-            let animated = draw(seen, seen.animated, camera);
-            (solved.pixels().zip(animated.pixels()))
+/// sides of the body, summed, and the same for the other build's meshes
+/// when the frame has them. Nihilus has no legs under his robe, so a leg
+/// that the robe leaves bare is a hole in him where the leg should be.
+pub fn bare_legs(seen: &Seen) -> (usize, Option<usize>) {
+    let mut ours = 0;
+    let mut theirs = seen.against.map(|_| 0);
+    for yaw in [0.0f32, 90.0, 180.0, 270.0] {
+        let camera = Camera {
+            yaw,
+            size: MEASURE_SIZE,
+            game: true,
+        };
+        let animated = draw(seen, seen.animated, camera);
+        let bare = |meshes: &[Vec<Vec3>]| {
+            (draw(seen, meshes, camera).pixels().zip(animated.pixels()))
                 .filter(|(solved, animated)| solved.0 == LEGS && animated.0 != LEGS)
                 .count()
-        })
-        .sum()
+        };
+        ours += bare(seen.solved);
+        if let (Some(count), Some(against)) = (theirs.as_mut(), seen.against) {
+            *count += bare(against);
+        }
+    }
+    (ours, theirs)
 }
 
 /// Each leg's lines, from the hip to the knee and from the knee to the

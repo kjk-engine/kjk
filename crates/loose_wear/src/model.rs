@@ -529,9 +529,9 @@ fn legs_skirt(ir: &ModelIr, mesh: usize) -> Vec<Option<f32>> {
                 .fold(f32::MAX, f32::min)
         };
         let away = away_from(&[(0, 1), (1, 2)]);
-        // With the switch `hang_thigh`, the share is measured from the
-        // thighs alone. The robe then drapes over a raised knee as v1's does,
-        // but it leaves the shins bare at rest and does not keep still.
+        // The switch `hang_thigh` makes the robe drape over a raised knee as
+        // v1's does, but it leaves the shins bare at rest and does not keep
+        // still.
         let held_by = match hang_thigh {
             true => away_from(&[(0, 1)]),
             false => away,
