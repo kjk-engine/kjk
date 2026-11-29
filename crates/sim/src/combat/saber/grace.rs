@@ -53,6 +53,16 @@ pub struct Held {
 pub type Grace = [Option<Held>; HELD];
 
 impl Held {
+    /// This hit as a world at `tick` holds it. A save keeps the tick of the
+    /// session that made it. A hit stamped after `tick` is stamped at `tick`
+    /// instead, so it lands within its own wait.
+    pub fn restamped(self, tick: u64) -> Held {
+        Held {
+            tick: self.tick.min(tick),
+            ..self
+        }
+    }
+
     /// The tick it lands unless it is blocked first.
     pub fn until(&self) -> u64 {
         self.tick + u64::from(self.wait)

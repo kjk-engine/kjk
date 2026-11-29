@@ -277,5 +277,15 @@ pub(super) fn checks() -> sim::probe::Checks {
             .run(&[3, 100, 400], &[], &[]),
         &[false, false, false],
     );
+    // A game saved on the step a blow landed keeps that blow in the
+    // fighter's events, stamped with the loaded step itself (issue 864).
+    let mut loaded = Scene::new(party(12.0));
+    let on_load = loaded.at(100, &[(ME, FOE)], sound::AS_PLACED);
+    let next = loaded.at(101, &[(ME, FOE)], sound::AS_PLACED);
+    case(
+        "a blow stamped at the loaded step: none, the next step's: on",
+        vec![on_load, next],
+        &[false, true],
+    );
     cases
 }

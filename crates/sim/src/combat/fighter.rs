@@ -1166,5 +1166,41 @@ pub fn event_clock_probes() -> crate::probe::Checks {
         "an event stamped at the tick is kept",
         check(kept(&fighter) == [100, 10], format!("{:?}", kept(&fighter))),
     ));
+    let held_hit = |tick: u64| grace::Held {
+        by: SimId(2),
+        tick,
+        wait: 3,
+        hand: 0,
+        style: crate::combat::saber::Style::Fast,
+        share: 100,
+        cadence_ms: 100,
+        point: [0.0; 3],
+        direction: [0.0; 3],
+        swung: crate::combat::saber::Move::READY,
+    };
+    let mut fighter = Fighter::fresh(10, 10);
+    fighter.grace[0] = Some(held_hit(500));
+    fighter.grace[1] = Some(held_hit(90));
+    let until = |slot: usize| fighter.grace[slot].map(|held| held.restamped(100).until());
+    cases.push((
+        "a held blow stamped past the tick lands within its wait",
+        check(
+            until(0) == Some(103) && until(1) == Some(93),
+            format!("{:?}, {:?}", until(0), until(1)),
+        ),
+    ));
+    let bolt = |tick: u64| crate::combat::missiles::Held {
+        target: SimId(2),
+        tick,
+        wait: 3,
+    };
+    let (ahead, behind) = (bolt(500).restamped(100), bolt(90).restamped(100));
+    cases.push((
+        "a held bolt stamped past the tick ends within its wait",
+        check(
+            ahead.until() == 103 && behind.until() == 93,
+            format!("{}, {}", ahead.until(), behind.until()),
+        ),
+    ));
     cases
 }

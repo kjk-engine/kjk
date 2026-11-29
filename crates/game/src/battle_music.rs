@@ -90,7 +90,7 @@ pub struct Fight {
     pub on: bool,
     /// Each stirred seat body, and until when (ms).
     pub stirred: BTreeMap<u32, u64>,
-    /// The newest step whose blows were read.
+    /// The newest step whose blows were read, none before the first step.
     seen: Option<u64>,
     scripted: u8,
     talking: bool,
@@ -117,7 +117,9 @@ impl Fight {
                 _ => {}
             }
         }
-        let seen = self.seen.unwrap_or(moment.tick.saturating_sub(1));
+        // The first step read starts no fight by blows stamped at or before it: a
+        // loaded game keeps the blow of the step it was saved on.
+        let seen = self.seen.unwrap_or(moment.tick);
         self.seen = Some(seen.max(moment.tick));
         let body = |id: u32| moment.bodies.iter().find(|body| body.id == id);
         let new = moment
