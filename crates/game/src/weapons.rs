@@ -22,7 +22,9 @@
 //!   them. The players' characters carry theirs then (`Stow`), and once
 //!   their player holsters them (H) until they attack; everyone else holds
 //!   theirs in hand all the time, as reone hangs a creature's equipped
-//!   weapons in its hands (`Hands::carries`). They go while an animation
+//!   weapons in its hands (`Hands::carries`). A lightsaber carried at
+//!   the hip hangs from a belt loop and swings on it (`hilt_stow`,
+//!   `Wielded::hang_hilts`). They go while an animation
 //!   that hides equipped items plays (`acting::hides_items`) and as a
 //!   conversation hides them (`Hide`). They appear and go at once.
 //!   A character without a fighter keeps them out.

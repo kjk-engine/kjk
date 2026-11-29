@@ -422,7 +422,7 @@ fn double_blades_sharing_a_name() {
 /// of the body, settles below half a degree a second within 1.5 seconds
 /// of the stop and of being put on the belt, stays within 1 degree of rest
 /// at idle, and ends within 1.5 degrees of the same place at 30, 60, 144
-/// and 240 frames a second. A staff's upper end stays at most 8 cm above
+/// and 240 frames a second. A staff's upper end stays at most 16 cm above
 /// its loop, and a crossguard's side blades stay within 15 degrees of
 /// fore and aft.
 /// Needs `--features rig` (proposed 2026-11-29, awaiting approval).
