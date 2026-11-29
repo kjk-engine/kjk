@@ -67,6 +67,60 @@ impl WalkmeshCosts {
     };
 }
 
+/// A circular body-avoidance zone on [`NavProfile::Walkmesh`] (`centre` in
+/// metres, `radius` = `avoid.radius_m + body.space`, `body_space` = `body.space`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BlockerDisk {
+    pub centre: Vec3,
+    pub radius: f32,
+    pub body_space: f32,
+}
+
+struct SearchScratch {
+    generation: u32,
+    seen_gen: Vec<u32>,
+    mask_gen: Vec<u32>,
+    best: Vec<u64>,
+    came: Vec<u32>,
+    open: BinaryHeap<Reverse<(u64, u32)>>,
+}
+
+impl SearchScratch {
+    const fn new() -> Self {
+        Self {
+            generation: 0,
+            seen_gen: Vec::new(),
+            mask_gen: Vec::new(),
+            best: Vec::new(),
+            came: Vec::new(),
+            open: BinaryHeap::new(),
+        }
+    }
+
+    fn prepare(&mut self, len: usize) -> u32 {
+        if self.seen_gen.len() < len {
+            self.seen_gen.resize(len, 0);
+            self.mask_gen.resize(len, 0);
+            self.best.resize(len, u64::MAX);
+            self.came.resize(len, u32::MAX);
+        }
+        self.generation = self.generation.wrapping_add(1);
+        if self.generation == 0 {
+            self.seen_gen.fill(0);
+            self.mask_gen.fill(0);
+            self.generation = 1;
+        }
+        self.open.clear();
+        self.generation
+    }
+}
+
+thread_local! {
+    static SCRATCH: std::cell::RefCell<SearchScratch> = const {
+        std::cell::RefCell::new(SearchScratch::new())
+    };
+}
+
 /// Maximum wall/footprint clearance stored on [`Face::clearance_mm`] (mm).
 pub const MAX_CLEARANCE_MM: u16 = 5000;
 
@@ -1228,6 +1282,25 @@ impl NavMesh {
         profile: NavProfile,
         costs: WalkmeshCosts,
     ) -> Option<Vec<Vec3>> {
+        self.route_round_avoid(from, to, tight, passable, walled, profile, costs, 0, &[])
+    }
+
+    /// `route_round_profile` with optional entry-charged [`BlockerDisk`]
+    /// avoidance zones (`blocker_penalty_mm` charged once per entry from an
+    /// unmasked face into a masked face).
+    #[allow(clippy::too_many_arguments)]
+    pub fn route_round_avoid(
+        &self,
+        from: Vec3,
+        to: Vec3,
+        tight: bool,
+        passable: &dyn Fn(u32) -> bool,
+        walled: &dyn Fn(u32) -> bool,
+        profile: NavProfile,
+        costs: WalkmeshCosts,
+        blocker_penalty_mm: u32,
+        blockers: &[BlockerDisk],
+    ) -> Option<Vec<Vec3>> {
         let start = self.locate_profile(from, 1.0, 0.5, profile)?;
         let goal = self.locate_profile(to, 1.0, 0.5, profile)?;
         if self.faces[start as usize].profile_island(profile)
@@ -1235,7 +1308,16 @@ impl NavMesh {
         {
             return None;
         }
-        let faces = self.search_profile(start, goal, to, passable, walled, profile, costs)?;
+        let faces = self.search_profile(
+            (start, from),
+            (goal, to),
+            passable,
+            walled,
+            profile,
+            costs,
+            blocker_penalty_mm,
+            blockers,
+        )?;
         if tight {
             return Some(self.pull_profile(from, to, &faces, 0.0, profile));
         }
@@ -1738,74 +1820,158 @@ impl NavMesh {
     }
 
     /// A* from face to face (costs in whole millimetres between centres,
-    /// ties to the lower face number) over passable faces.
+    /// ties to the lower face number) over passable faces, reusing thread-local
+    /// scratch buffers without heap allocation per search.
     #[allow(clippy::too_many_arguments)]
     fn search_profile(
         &self,
-        start: u32,
-        goal: u32,
-        to: Vec3,
+        (start, from): (u32, Vec3),
+        (goal, to): (u32, Vec3),
         passable: &dyn Fn(u32) -> bool,
         walled: &dyn Fn(u32) -> bool,
         profile: NavProfile,
         costs: WalkmeshCosts,
+        blocker_penalty_mm: u32,
+        blockers: &[BlockerDisk],
     ) -> Option<Vec<u32>> {
         let millimetres = |metres: f32| (metres * 1000.0).round_ties_even() as u64;
-        let mut best = vec![u64::MAX; self.faces.len()];
-        let mut came = vec![u32::MAX; self.faces.len()];
-        let mut open = BinaryHeap::new();
-        best[start as usize] = 0;
-        open.push(Reverse((
-            millimetres(distance(self.faces[start as usize].centre, to)),
-            start,
-        )));
-        let pref = u64::from(costs.preferred_clear_mm);
-        let narrow_max = u64::from(costs.narrow_max_pct);
-        while let Some(Reverse((_, face))) = open.pop() {
-            if face == goal {
-                let mut faces = vec![goal];
-                while *faces.last().expect("not empty") != start {
-                    faces.push(came[*faces.last().expect("not empty") as usize]);
+        SCRATCH.with(|slot| {
+            let mut scratch = slot.borrow_mut();
+            let generation = scratch.prepare(self.faces.len());
+            let use_blockers =
+                profile == NavProfile::Walkmesh && blocker_penalty_mm > 0 && !blockers.is_empty();
+            if use_blockers {
+                for disk in blockers {
+                    let r = disk.radius;
+                    let close_start = flat_length(from, disk.centre) <= r;
+                    let to_disk = [disk.centre[0] - from[0], disk.centre[1] - from[1]];
+                    let (x0, y0) = cell(disk.centre[0] - r, disk.centre[1] - r);
+                    let (x1, y1) = cell(disk.centre[0] + r, disk.centre[1] + r);
+                    for cx in x0..=x1 {
+                        for cy in y0..=y1 {
+                            let Some(list) = self.grid.get(&(cx, cy)) else {
+                                continue;
+                            };
+                            for &f in list {
+                                if f == start || scratch.mask_gen[f as usize] == generation {
+                                    continue;
+                                }
+                                let face = &self.faces[f as usize];
+                                if (face.centre[2] - disk.centre[2]).abs() > 2.0 {
+                                    continue;
+                                }
+                                let dist = flat_length(face.nearest_to(disk.centre), disk.centre);
+                                if dist > r {
+                                    continue;
+                                }
+                                if close_start {
+                                    let rel = [face.centre[0] - from[0], face.centre[1] - from[1]];
+                                    if rel[0] * to_disk[0] + rel[1] * to_disk[1] <= 0.0 {
+                                        continue;
+                                    }
+                                }
+                                scratch.mask_gen[f as usize] = generation;
+                            }
+                        }
+                    }
                 }
-                faces.reverse();
-                return Some(faces);
             }
-            let here = &self.faces[face as usize];
-            let cost = best[face as usize];
-            for portal in &here.portals {
-                let next = portal.to as usize;
-                let there = &self.faces[next];
-                if profile == NavProfile::JaBox && there.steep {
-                    continue;
+            scratch.seen_gen[start as usize] = generation;
+            scratch.best[start as usize] = 0;
+            scratch.open.push(Reverse((
+                millimetres(distance(self.faces[start as usize].centre, to)),
+                start,
+            )));
+            let pref = u64::from(costs.preferred_clear_mm);
+            let narrow_max = u64::from(costs.narrow_max_pct);
+            let pen_mm = u64::from(blocker_penalty_mm);
+            while let Some(Reverse((_, face))) = scratch.open.pop() {
+                if face == goal {
+                    let mut faces = vec![goal];
+                    while *faces.last().expect("not empty") != start {
+                        faces.push(scratch.came[*faces.last().expect("not empty") as usize]);
+                    }
+                    faces.reverse();
+                    return Some(faces);
                 }
-                if portal.to != goal
-                    && ((profile == NavProfile::JaBox && there.covered)
-                        || there.entity.is_some_and(|entity| !passable(entity))
-                        || walled(portal.to))
-                {
-                    continue;
-                }
-                let base_mm = millimetres(distance(here.centre, there.centre)).max(1);
-                let step = if profile == NavProfile::Walkmesh && pref > 0 && narrow_max > 0 {
-                    let clear = u64::from(here.clearance_mm.min(there.clearance_mm));
-                    let narrow_pct = if clear >= pref {
-                        0
+                let here = &self.faces[face as usize];
+                let cost = scratch.best[face as usize];
+                let here_masked = use_blockers && scratch.mask_gen[face as usize] == generation;
+                for portal in &here.portals {
+                    let next = portal.to as usize;
+                    let there = &self.faces[next];
+                    if profile == NavProfile::JaBox && there.steep {
+                        continue;
+                    }
+                    if portal.to != goal
+                        && ((profile == NavProfile::JaBox && there.covered)
+                            || there.entity.is_some_and(|entity| !passable(entity))
+                            || walled(portal.to))
+                    {
+                        continue;
+                    }
+                    let base_mm = millimetres(distance(here.centre, there.centre)).max(1);
+                    let mut step = if profile == NavProfile::Walkmesh && pref > 0 && narrow_max > 0
+                    {
+                        let clear = u64::from(here.clearance_mm.min(there.clearance_mm));
+                        let narrow_pct = if clear >= pref {
+                            0
+                        } else {
+                            narrow_max * (pref - clear) / pref
+                        };
+                        base_mm * (100 + narrow_pct) / 100
                     } else {
-                        narrow_max * (pref - clear) / pref
+                        base_mm
                     };
-                    base_mm * (100 + narrow_pct) / 100
-                } else {
-                    base_mm
-                };
-                if cost + step < best[next] {
-                    best[next] = cost + step;
-                    came[next] = face;
-                    let guess = millimetres(distance(there.centre, to));
-                    open.push(Reverse((cost + step + guess, portal.to)));
+                    if use_blockers {
+                        let mut next_masked = scratch.mask_gen[next] == generation;
+                        if !here_masked && !next_masked && face == start {
+                            let p_mid = lerp(portal.a, portal.b, 0.5);
+                            let seg = [p_mid[0] - from[0], p_mid[1] - from[1]];
+                            let seg_len2 = seg[0] * seg[0] + seg[1] * seg[1];
+                            if seg_len2 > 1e-6 {
+                                for disk in blockers {
+                                    if (disk.centre[2] - from[2]).abs() > 2.0 {
+                                        continue;
+                                    }
+                                    let rel = [disk.centre[0] - from[0], disk.centre[1] - from[1]];
+                                    let proj = rel[0] * seg[0] + rel[1] * seg[1];
+                                    if proj <= 0.0 {
+                                        continue;
+                                    }
+                                    let t = (proj / seg_len2).min(1.0);
+                                    let closest =
+                                        [from[0] + seg[0] * t, from[1] + seg[1] * t, from[2]];
+                                    if flat_length(closest, disk.centre)
+                                        <= disk.body_space + self.walk_radius
+                                    {
+                                        scratch.mask_gen[next] = generation;
+                                        next_masked = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if !here_masked && next_masked {
+                            step = step.saturating_add(pen_mm);
+                        }
+                    }
+                    let prev_best = if scratch.seen_gen[next] == generation {
+                        scratch.best[next]
+                    } else {
+                        u64::MAX
+                    };
+                    if cost + step < prev_best {
+                        scratch.seen_gen[next] = generation;
+                        scratch.best[next] = cost + step;
+                        scratch.came[next] = face;
+                        let guess = millimetres(distance(there.centre, to));
+                        scratch.open.push(Reverse((cost + step + guess, portal.to)));
+                    }
                 }
             }
-        }
-        None
+            None
+        })
     }
 
     /// What shuts in the faces a walker at `from` reaches (`JaBox`).

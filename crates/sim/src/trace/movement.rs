@@ -489,6 +489,7 @@ impl Rig {
                     door: None,
                     pushed: None,
                     slid: false,
+                    pass_through: false,
                 };
                 let keys = self.keys(a.get(8..).unwrap_or(&[]))?;
                 self.step(&keys, Some(&stepped), trace)?;

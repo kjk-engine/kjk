@@ -505,15 +505,15 @@ pub(in crate::world) fn apply(
                     if fighter.acting.is_some_and(|acting| acting.ms == u32::MAX) {
                         fighter.acting = None;
                     }
-                    // A new move after a walk given up walks anew (its
-                    // stalls too); one sent again while its walk goes on
-                    // keeps its stalls, so a walk re-sent each step (a
-                    // fight's chase) still stalls, steps aside and plans
-                    // round what holds it.
+                    // Only a distinct new move (`anew: true`) resets the
+                    // walker; forced-move retries (`anew: false`) preserve
+                    // bump/blocker/stage state so normal and forced moves
+                    // share the same escalation.
                     if let Some(walker) = fighter.mind.walker.as_mut() {
-                        match anew && walker.stuck() {
-                            true => walker.begin_anew(),
-                            false => walker.count_bumps_afresh(),
+                        if anew {
+                            walker.begin_anew();
+                        } else if walker.stage == 0 {
+                            walker.count_bumps_afresh();
                         }
                     }
                 }

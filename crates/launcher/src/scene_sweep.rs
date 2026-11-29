@@ -732,11 +732,16 @@ fn record_step_traces(
         let overlaps_other = living.iter().any(|&(other_id, other_pos)| {
             other_id != entity.id.0 && (pos[0] - other_pos[0]).hypot(pos[1] - other_pos[1]) < 0.50
         });
+        let in_stage2 = entity
+            .fighter
+            .as_ref()
+            .and_then(|f| f.mind.walker)
+            .is_some_and(|w| w.stage == 2);
         let state = if step_m > 0.50 {
             PathState::Jumped
         } else if step_m > 0.01 && !active_mover && !commanded {
             PathState::Pushed
-        } else if step_m > 0.005 && active_mover && overlaps_other {
+        } else if in_stage2 || (step_m > 0.005 && active_mover && overlaps_other) {
             PathState::PassThrough
         } else if step_m > 0.005
             && (player.flags & sim::motion::motion_flags::CARRIED != 0)
