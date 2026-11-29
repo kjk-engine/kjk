@@ -411,6 +411,9 @@ pub fn replay_with(
         None => None,
     };
     let mut wearing = Wearing::new(&model);
+    // The switch `still_air` replays a record without its puffs, to weigh
+    // what the Force air and the blades do to the robe.
+    let still_air = loose::switches::on("still_air");
     if let Some(rate) = replay_rate() {
         wearing.set_rate(rate);
     }
@@ -457,6 +460,10 @@ pub fn replay_with(
         }
         if let Some(wind) = step.wind {
             wearing.set_wind(Vec3::from_array(wind));
+        }
+        match still_air {
+            true => wearing.set_puffs(&[]),
+            false => wearing.set_puffs(&step.puffs),
         }
         let animated = world_of(&parents, &locals, placed);
         let started = Instant::now();

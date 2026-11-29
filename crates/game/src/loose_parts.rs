@@ -492,6 +492,7 @@ impl State {
             v2: true,
             root: frame(&model),
             locals: self.wearing.body_locals().iter().flat_map(frame).collect(),
+            puffs: self.puffs.clone(),
         };
         static FAILED: AtomicBool = AtomicBool::new(false);
         let mut file = file.lock().unwrap_or_else(|e| e.into_inner());

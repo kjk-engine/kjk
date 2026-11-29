@@ -15,7 +15,10 @@
 //! - the wind (3 × f32, metres per second);
 //! - the model's place in the world (7 × f32, place then turn);
 //! - the number of nodes (u32), and each node's frame in its parent's
-//!   (7 × f32 each).
+//!   (7 × f32 each);
+//! - with the flag `PUFFS`, the number of puffs of air near the body (u16),
+//!   and each puff as its kind (u8: 0 a blast, 1 a swirl, 2 a blade) and
+//!   `PUFF_FLOATS` numbers (`puff_numbers`).
 //!
 //! The records made before this format are JSON lines with the same
 //! values, and read the same way.
@@ -23,11 +26,17 @@
 use std::io::Write;
 use std::path::Path;
 
+use glam::Vec3;
+use loose::Puff;
+
 /// The first bytes of a binary record.
 pub const MAGIC: &[u8; 8] = b"KJKLREC1";
 
 const WIND: u8 = 1;
 const V2: u8 = 2;
+const PUFFS: u8 = 4;
+/// The numbers each puff is written with, the most a kind needs.
+const PUFF_FLOATS: usize = 13;
 
 /// One step of one body.
 #[derive(Debug, Clone, PartialEq)]
@@ -47,6 +56,83 @@ pub struct Step {
     pub root: [f32; 7],
     /// Each node's frame in its parent's, 7 numbers each.
     pub locals: Vec<f32>,
+    /// The puffs of air near the body that the step met: the Force powers',
+    /// the grenades' and the blades' (`loose::Puff`).
+    pub puffs: Vec<Puff>,
+}
+
+/// A puff's kind and its numbers, as a record keeps them.
+fn puff_numbers(puff: &Puff) -> (u8, [f32; PUFF_FLOATS]) {
+    let mut numbers = [0.0; PUFF_FLOATS];
+    let (kind, values): (u8, Vec<f32>) = match *puff {
+        Puff::Blast {
+            centre,
+            way,
+            front,
+            speed,
+            reach,
+            age,
+        } => (
+            0,
+            [centre.to_array(), way.to_array()]
+                .concat()
+                .into_iter()
+                .chain([front, speed, reach, age])
+                .collect(),
+        ),
+        Puff::Swirl {
+            centre,
+            speed,
+            reach,
+        } => (
+            1,
+            centre
+                .to_array()
+                .into_iter()
+                .chain([speed, reach])
+                .collect(),
+        ),
+        Puff::Blade {
+            ends,
+            speeds,
+            reach,
+        } => (
+            2,
+            [ends[0], ends[1], speeds[0], speeds[1]]
+                .iter()
+                .flat_map(|v| v.to_array())
+                .chain([reach])
+                .collect(),
+        ),
+    };
+    numbers[..values.len()].copy_from_slice(&values);
+    (kind, numbers)
+}
+
+/// The puff of kind `kind` with `numbers` (`puff_numbers`).
+fn puff_of(kind: u8, n: &[f32]) -> Option<Puff> {
+    let v = |at: usize| Vec3::new(n[at], n[at + 1], n[at + 2]);
+    match kind {
+        0 => Some(Puff::Blast {
+            centre: v(0),
+            way: v(3),
+            front: n[6],
+            speed: n[7],
+            reach: n[8],
+            age: n[9],
+        }),
+        1 => Some(Puff::Swirl {
+            centre: v(0),
+            speed: n[3],
+            reach: n[4],
+        }),
+        2 => Some(Puff::Blade {
+            ends: [v(0), v(3)],
+            speeds: [v(6), v(9)],
+            reach: n[12],
+        }),
+        _ => None,
+    }
 }
 
 /// Writes `step` as one frame of a binary record.
@@ -61,7 +147,9 @@ pub fn write(out: &mut impl Write, step: &Step) -> std::io::Result<()> {
         bytes.extend(value.unwrap_or(f32::NAN).to_le_bytes());
     }
     bytes.extend(step.risen.to_le_bytes());
-    let flags = (u8::from(step.wind.is_some()) * WIND) | (u8::from(step.v2) * V2);
+    let flags = (u8::from(step.wind.is_some()) * WIND)
+        | (u8::from(step.v2) * V2)
+        | (u8::from(!step.puffs.is_empty()) * PUFFS);
     bytes.push(flags);
     let floats = (step.wind.unwrap_or([0.0; 3]).iter())
         .chain(&step.root)
@@ -70,6 +158,15 @@ pub fn write(out: &mut impl Write, step: &Step) -> std::io::Result<()> {
     bytes.extend(floats.iter().flat_map(|f| f.to_le_bytes()));
     bytes.extend(((step.locals.len() / 7) as u32).to_le_bytes());
     bytes.extend(step.locals.iter().flat_map(|f| f.to_le_bytes()));
+    if !step.puffs.is_empty() {
+        let count = step.puffs.len().min(usize::from(u16::MAX));
+        bytes.extend((count as u16).to_le_bytes());
+        for puff in &step.puffs[..count] {
+            let (kind, numbers) = puff_numbers(puff);
+            bytes.push(kind);
+            bytes.extend(numbers.iter().flat_map(|f| f.to_le_bytes()));
+        }
+    }
     out.write_all(&bytes)
 }
 
@@ -124,6 +221,15 @@ fn read_frame(bytes: &mut &[u8]) -> Option<Step> {
     let flags = take(bytes, 1)?[0];
     let floats = f32s(bytes, 10)?;
     let nodes = u32::from_le_bytes(take(bytes, 4)?.try_into().ok()?);
+    let locals = f32s(bytes, 7 * nodes as usize)?;
+    let mut puffs = Vec::new();
+    if flags & PUFFS != 0 {
+        let count = u16::from_le_bytes(take(bytes, 2)?.try_into().ok()?);
+        for _ in 0..count {
+            let kind = take(bytes, 1)?[0];
+            puffs.extend(puff_of(kind, &f32s(bytes, PUFF_FLOATS)?));
+        }
+    }
     Some(Step {
         model,
         body: (body != u64::MAX).then_some(body),
@@ -134,7 +240,8 @@ fn read_frame(bytes: &mut &[u8]) -> Option<Step> {
         wind: (flags & WIND != 0).then(|| [floats[0], floats[1], floats[2]]),
         v2: flags & V2 != 0,
         root: floats[3..10].try_into().ok()?,
-        locals: f32s(bytes, 7 * nodes as usize)?,
+        locals,
+        puffs,
     })
 }
 
@@ -167,6 +274,7 @@ fn read_lines(bytes: &[u8]) -> Result<Vec<Step>, String> {
                 .and_then(|r| r.try_into().ok())
                 .ok_or("a record line has no root")?,
             locals: numbers("locals"),
+            puffs: Vec::new(),
         });
     }
     Ok(steps)
