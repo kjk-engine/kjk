@@ -1476,6 +1476,10 @@ pub(crate) struct Solving {
     states: HashMap<Entity, State>,
     frame: u64,
     totals: Totals,
+    /// The character whose posed time timed the blades' moves last frame
+    /// (`Blasts::see_blades`). Another character's time can be ahead or
+    /// behind, so a change of it starts the blades' history over.
+    blade_clock: Option<sim::SimId>,
 }
 
 impl Solving {
@@ -1607,9 +1611,16 @@ pub(crate) fn solve(
     let (frame, cut) = (solving.frame, std::mem::take(&mut solving.cut));
     let worn = std::mem::take(&mut solving.worn);
     let seen = solving.seen.take();
-    if let Some(one) = worn.first() {
-        blasts.see_blades(&blades.0, one.ms);
+    let clock = worn.iter().find(|one| !one.player).or(worn.first());
+    match clock {
+        Some(one) if solving.blade_clock == Some(one.id) => blasts.see_blades(&blades.0, one.ms),
+        Some(one) => {
+            blasts.forget_blades();
+            blasts.see_blades(&blades.0, one.ms);
+        }
+        None => blasts.forget_blades(),
     }
+    solving.blade_clock = clock.map(|one| one.id);
     if let Some(one) = worn.first()
         && let Some(&(_, scheduled)) = (scheduled_levels().iter())
             .rev()

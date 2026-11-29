@@ -993,7 +993,7 @@ fn blasted(speed: f32) -> f32 {
 }
 
 /// A blast of air, such as a Force Push's, throws a hanging chain away from
-/// where it starts, and only while its air passes.
+/// where it starts.
 fn blown_by_blast() -> Probe {
     let (blown, calm) = (blasted(12.0), blasted(0.0));
     Probe {
@@ -1352,8 +1352,8 @@ pub struct Cost {
 
 /// Times a body of four trees like the probes' tree (32 points, about
 /// twice the 15 of a KOTOR 2 robe) through a flip with the three capsules
-/// of the probes, in a wind of 2.2 m/s with its gusts, over `frames` frames
-/// of 1/60 s.
+/// of the probes, with air drag on every point, in a wind of 2.2 m/s with
+/// its gusts and a blast from 2 m away, over `frames` frames of 1/60 s.
 pub fn cost(frames: usize) -> Cost {
     let one = tree();
     let mut garment = Garment {
@@ -1395,8 +1395,19 @@ pub fn cost(frames: usize) -> Cost {
     }
     let body = figure();
     let capsules = body.parts.len();
+    for point in &mut garment.rig.points {
+        point.aero = 2.0;
+    }
     let mut solver = solver(&garment, Some(body));
     solver.set_wind(Vec3::new(2.0, 1.0, 0.0));
+    solver.set_puffs(&[crate::Puff::Blast {
+        centre: Vec3::new(-2.0, 0.0, 0.0),
+        way: Vec3::X,
+        front: -1.0,
+        speed: 12.0,
+        reach: 6.0,
+        age: 0.05,
+    }]);
     let mut locals = Vec::new();
     let mut substeps = 0u64;
     let started = Instant::now();

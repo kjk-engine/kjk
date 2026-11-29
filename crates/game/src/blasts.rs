@@ -20,7 +20,7 @@ use loose::Puff;
 use sim::combat::Missile;
 use sim::combat::effects::state;
 use sim::combat::fighter::Fighter;
-use sim::combat::force::{ForceState, Power, ja, of_row};
+use sim::combat::force::{self, ForceState, Power, ja};
 use sim::{SimId, Snapshot};
 
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
@@ -94,6 +94,12 @@ pub(crate) struct Blasts {
 }
 
 impl Blasts {
+    pub(crate) fn forget_blades(&mut self) {
+        self.blades.clear();
+        self.blades_seen = (Vec::new(), None);
+        self.frame_ms = None;
+    }
+
     /// The puffs whose air may reach a body standing at `at` at the sim
     /// time `ms`, into `out`.
     pub(crate) fn near(&self, at: Vec3, ms: f64, out: &mut Vec<Puff>) {
@@ -135,7 +141,9 @@ impl Blasts {
 
     /// The blades as drawn in the frame before the one at sim time `ms`
     /// (`scene::DrawnBlades`, by blade): each blade's air from its move
-    /// since the frame before that.
+    /// since the frame before that. The caller forgets the blades
+    /// (`forget_blades`) after a frame it did not see them in, so that a
+    /// move over several frames is not taken for one frame's.
     pub(crate) fn see_blades(&mut self, drawn: &[Option<[Vec3; 2]>], ms: f64) {
         let drawn_ms = self.frame_ms.replace(ms);
         let (was, was_ms) = &self.blades_seen;
@@ -144,6 +152,7 @@ impl Blasts {
             return;
         };
         if now_ms <= was_ms {
+            self.blades.clear();
             return;
         }
         let seconds = ((now_ms - was_ms) / 1000.0) as f32;
@@ -182,6 +191,9 @@ fn fill(presented: Res<PresentedSnapshot>, swap: Res<SceneSwap>, mut blasts: Res
     let current = presented.0.current();
     let now = current.time_ms;
     blasts
+        .seen
+        .retain(|id, _| current.entities.iter().any(|e| e.id == *id));
+    blasts
         .blasts
         .retain(|blast| (now.saturating_sub(blast.from_ms) as f32) < BLAST_LIFE * 1000.0);
     blasts.swirls.clear();
@@ -210,9 +222,11 @@ fn throws(blasts: &mut Blasts, snapshot: &Snapshot) {
         let Some(pull) = was.and_then(|was| crate::power_fx::thrown(&was, &f.force)) else {
             continue;
         };
-        let level = of_row(f.last_command.force)
-            .filter(|&(power, _)| power == Power::Push)
-            .map_or(1, |(_, level)| level);
+        let ordered = snapshot.seat_of(entity).is_some() && !f.mind.steered;
+        let level = (entity.sheet.as_ref())
+            .and_then(|sheet| force::selected(&sheet.powers, f.last_command.force, ordered, None))
+            .filter(|&(power, ..)| matches!(power, Power::Push | Power::Pull))
+            .map_or(1, |(_, level, _)| level);
         let view = entity.player.map_or_else(
             || {
                 let [pitch, yaw, _] = f.last_command.angles;
