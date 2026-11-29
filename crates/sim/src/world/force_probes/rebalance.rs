@@ -1,0 +1,504 @@
+//! The probes of the Force rebalance's powers (`kjk sim probes --only "tsl
+//! force"`), in the placeholder arena with a module and scripts, no
+//! install. A Jedi faces one hostile foe standing straight ahead:
+//! - one use of Force Storm or Death Field whose script runs strikes once,
+//!   runs the script once and is charged once; a key held for 3.9 seconds
+//!   strikes twice and is charged twice, and with no script the power
+//!   stays held and is charged again each second (QUIRKS.md Q-0750);
+//! - a scripted Force Kill is charged its listed cost once, when the grip
+//!   takes hold, and nothing while its script's deferred damage waits
+//!   (Q-0751);
+//! - each power reaches a foe 1 metre inside its range and misses a foe 1
+//!   metre beyond it: 15 metres for Force Push, Force Wave, Force Lightning
+//!   and Stun, 10 metres for Force Whirlwind, Force Storm, Death Field and
+//!   Force Kill;
+//! - a weapon hit under Knight Speed deals 1.5 times the damage of the same
+//!   hit without it, and under Master Speed twice (Q-0752);
+//! - a hit on a Jedi whose Force Armor script runs deals full damage and
+//!   takes no Force points, and Jedi Academy's damage prevention still
+//!   applies where no script runs (Q-0753).
+
+use fmt_odyssey::ncs::{Const, Ncs, Op, Pair};
+use script_ncs::probes::Asm;
+use script_ncs::vm::ObjectId;
+
+use super::super::{Clock, Fighting, Hit, Hits, Id, Player, SimWorld};
+use crate::combat::force::{Power, ja};
+use crate::combat::sheet::{Rows, factions, flags};
+use crate::combat::spells::{
+    FORCE_POWER_DEATH_FIELD, FORCE_POWER_FORCE_ARMOR, FORCE_POWER_FORCE_PUSH,
+    FORCE_POWER_FORCE_STORM, FORCE_POWER_FORCE_WAVE, FORCE_POWER_FORCE_WHIRLWIND, FORCE_POWER_KILL,
+    FORCE_POWER_LIGHTNING, FORCE_POWER_STUN,
+};
+use crate::combat::{Fighter, Sheet};
+use crate::input::{Command, Seat, TickInput, buttons};
+use crate::module::{ObjectData, ObjectKind, Placement, Repute, Spot};
+use crate::probe::{Checks, check};
+use crate::script::effects::{Applied, Effect};
+use crate::script::{Talent, Talents};
+use crate::snapshot::SimId;
+use crate::{Level, StepReason, WorldConfig};
+
+const MSEC: u32 = 10;
+
+/// Every power here costs this (whole FP).
+const COST: i32 = 10;
+
+/// The Jedi's pool (whole FP).
+const POOL: u16 = 200;
+
+/// Where the Jedi arrives in the arena (metres), facing +X with room ahead.
+const ENTRY: [f32; 3] = [-17.0, -12.0, 0.0];
+
+/// How long the scripted grip's deferred code waits (seconds).
+const GRIP_DEFERS_S: f32 = 3.0;
+
+const CATALOG: &str = r#"
+// 0
+void SetCustomToken(int nCustomTokenNumber, string sTokenValue);
+// 1
+string IntToString(int nInteger);
+// 2
+object GetFirstObjectInShape();
+// 3
+int GetIsObjectValid(object oObject);
+// 4
+void SetLocalNumber(object oObject, int nIdx, int nValue);
+// 5
+int GetLocalNumber(object oObject, int nIdx);
+// 6
+void DelayCommand(float fSeconds, action aActionToDelay);
+"#;
+
+/// The custom tokens the impact script sets: how many times it ran, and
+/// whether its first one caught was a creature (1) or none (0).
+const RUNS: i32 = 1;
+const CAUGHT: i32 = 2;
+
+fn call(routine: u16, args: u8) -> Op {
+    Op::Action { routine, args }
+}
+
+fn int(value: i32) -> Op {
+    Op::Const(Const::Int(value))
+}
+
+/// Custom token `n` set to the int the ops in `value` leave.
+fn token(asm: &mut Asm, n: i32, value: &[Op]) {
+    for op in value {
+        asm.op(op.clone());
+    }
+    asm.op(call(1, 1)).op(int(n)).op(call(0, 2));
+}
+
+/// The impact script: counts its runs in the caster's local number 1 (token
+/// `RUNS`) and tells whether it caught anyone (token `CAUGHT`). With
+/// `defers`, it also leaves code to run `GRIP_DEFERS_S` later, as KOTOR's
+/// grip scripts defer their damage.
+fn impact(defers: bool) -> Ncs {
+    let me = Op::Const(Const::Object(0));
+    let mut asm = Asm::default();
+    asm.op(int(RUNS))
+        .op(me.clone())
+        .op(call(5, 2))
+        .op(int(1))
+        .op(Op::Add(Pair::IntInt))
+        .op(int(RUNS))
+        .op(me.clone())
+        .op(call(4, 3));
+    token(&mut asm, RUNS, &[int(RUNS), me, call(5, 2)]);
+    token(&mut asm, CAUGHT, &[call(2, 0), call(3, 1)]);
+    if defers {
+        asm.op(Op::StoreState { bp: 0, sp: 0 }).to(Op::Jmp, "delay");
+        token(&mut asm, 3, &[int(1)]);
+        asm.op(Op::Retn)
+            .label("delay")
+            .op(Op::Const(Const::Float(GRIP_DEFERS_S)))
+            .op(call(6, 2));
+    }
+    asm.op(Op::Retn);
+    asm.build()
+}
+
+/// The Jedi, its foe and the world they stand in.
+struct Run {
+    world: SimWorld,
+    jedi: SimId,
+    foe: SimId,
+}
+
+impl Run {
+    /// The arena with the Jedi knowing only `row` (its impact script
+    /// running when `scripted`) and a hostile soldier `ahead_m` metres
+    /// straight ahead of it.
+    fn new(row: u16, scripted: bool, ahead_m: f32) -> Result<Run, String> {
+        let ground = crate::determinism::proving_ground();
+        let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
+        data.entry = Spot {
+            position: ENTRY,
+            yaw: 0.0,
+        };
+        data.repute = Repute::at_war([factions::PLAYER, factions::HOSTILE_1]);
+        let size = usize::from(FORCE_POWER_STUN.max(FORCE_POWER_LIGHTNING)) + 1;
+        data.force_costs = vec![COST as u16; size];
+        let foe = Sheet {
+            faction: factions::HOSTILE_1,
+            max_fp: 100,
+            max_hp: 1000,
+            ..Sheet::dev_soldier()
+        };
+        let [x, y, z] = ENTRY;
+        data.placements = vec![Placement::Own(ObjectData {
+            sheet: Some(foe),
+            template: "foe".into(),
+            ..ObjectData::bare(ObjectKind::Creature, "foe", [x + 3.0, y + 3.0, z])
+        })];
+        let mut impacts = vec![String::new(); size];
+        let mut scripts = Vec::new();
+        if scripted {
+            impacts[usize::from(row)] = "probe_impact".into();
+            scripts.push(("probe_impact", impact(row == FORCE_POWER_KILL)));
+        }
+        let talents = Talents {
+            spells: vec![Talent::default(); size],
+            impacts,
+            ..Talents::default()
+        };
+        let library = crate::probe::library_with(CATALOG, scripts, talents);
+        let level = Level::arena().with_module(data).with_scripts(library);
+        let mut jedi = Sheet::dev_jedi();
+        jedi.powers = Rows::default().with(row);
+        jedi.max_fp = POOL;
+        jedi.flags |= flags::IMMORTAL;
+        let config = WorldConfig {
+            sheet: jedi,
+            ..WorldConfig::one_seat()
+        };
+        let mut world = SimWorld::new(config, level).map_err(|e| e.to_string())?;
+        let start = world.snapshot();
+        let jedi = start.body(Seat(0)).ok_or("no Jedi")?.id;
+        let foe = start
+            .entities
+            .iter()
+            .find(|entity| {
+                matches!(
+                    entity.kind,
+                    crate::snapshot::Kind::Object(ObjectKind::Creature, _)
+                )
+            })
+            .ok_or("no foe")?
+            .id;
+        let mut run = Run { world, jedi, foe };
+        run.alter(jedi, |f| f.fp = i32::from(POOL) * 100);
+        run.alter(foe, |f| {
+            f.fp = 100 * 100;
+            f.hp = 1000 * 100;
+        });
+        run.stand_ahead(ahead_m);
+        Ok(run)
+    }
+
+    /// The foe moved to `ahead_m` metres straight ahead of the Jedi's eye
+    /// line, on the same floor.
+    fn stand_ahead(&mut self, ahead_m: f32) {
+        let (jedi, foe) = (self.jedi, self.foe);
+        let mut bodies = self.world.world.query::<(&Id, &mut Player)>();
+        let Some(me) = bodies
+            .iter(&self.world.world)
+            .find(|(id, _)| id.0 == jedi)
+            .map(|(_, player)| player.0)
+        else {
+            return;
+        };
+        let forward = crate::math::angle_vectors([0.0, me.view[1], 0.0]).0;
+        let away = ahead_m / collision::UNIT;
+        for (id, mut player) in bodies.iter_mut(&mut self.world.world) {
+            if id.0 == foe {
+                player.0.origin = [
+                    me.origin[0] + forward[0] * away,
+                    me.origin[1] + forward[1] * away,
+                    me.origin[2],
+                ];
+            }
+        }
+    }
+
+    fn step(&mut self, command: Command) {
+        let mut input = TickInput::default();
+        input.insert(Seat(0), command);
+        let tick = self.world.tick() + 1;
+        crate::step(&mut self.world, tick, &input, MSEC, StepReason::Authority);
+    }
+
+    fn now(&self) -> u64 {
+        self.world.world.resource::<Clock>().time_ms
+    }
+
+    fn fighter(&mut self, who: SimId) -> Option<Fighter> {
+        let mut fighters = self.world.world.query::<(&Id, &Fighting)>();
+        fighters
+            .iter(&self.world.world)
+            .find(|(id, _)| id.0 == who)
+            .map(|(_, fighting)| fighting.0)
+    }
+
+    fn alter(&mut self, who: SimId, change: impl FnOnce(&mut Fighter)) {
+        let mut fighters = self.world.world.query::<(&Id, &mut Fighting)>();
+        for (id, mut fighting) in fighters.iter_mut(&mut self.world.world) {
+            if id.0 == who {
+                change(&mut fighting.0);
+                return;
+            }
+        }
+    }
+
+    /// Custom token `n` as a number, 0 while unset.
+    fn token(&mut self, n: i32) -> i32 {
+        self.world
+            .snapshot()
+            .talk
+            .tokens
+            .get(&n)
+            .and_then(|text| text.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// `command` given for `ms`, then `rest_ms` with the keys up: the Force
+    /// points the Jedi was charged (hundredths; regeneration not counted),
+    /// and whether a channel still ran after `ms`.
+    fn hold(&mut self, command: Command, ms: u64, rest_ms: u64) -> (i32, bool) {
+        let jedi = self.jedi;
+        let mut charged = 0;
+        let mut last = self.fighter(jedi).map_or(0, |f| f.fp);
+        let mut running = false;
+        let mut watch = |run: &mut Run, command: Command| {
+            run.step(command);
+            let fighter = run.fighter(jedi);
+            let fp = fighter.map_or(0, |f| f.fp);
+            charged += (last - fp).max(0);
+            last = fp;
+            fighter.is_some_and(|f| f.force.channel.is_some())
+        };
+        for _ in 0..ms / u64::from(MSEC) {
+            running = watch(self, command);
+        }
+        for _ in 0..rest_ms / u64::from(MSEC) {
+            watch(self, command.idle());
+        }
+        (charged, running)
+    }
+
+    /// The Jedi strikes the foe with its lightsaber, a hit that cannot
+    /// miss: the damage the foe took and the Force points it lost
+    /// (hundredths).
+    fn struck(&mut self) -> Result<(i32, i32), String> {
+        let (jedi, foe) = (self.jedi, self.foe);
+        let weapon = Sheet::dev_jedi().main_weapon();
+        let before = self.fighter(foe).ok_or("no foe")?;
+        self.world.world.resource_mut::<Hits>().0.push(Hit {
+            attacker: jedi,
+            target: foe,
+            source: crate::combat::damage::Source::Weapon {
+                weapon,
+                cadence_ms: 1000,
+                share: 1000,
+                area: false,
+                second: None,
+                sure: true,
+            },
+            point: None,
+            direction: None,
+        });
+        self.step(Command::default());
+        let after = self.fighter(foe).ok_or("no foe")?;
+        Ok((before.hp - after.hp, before.fp - after.fp))
+    }
+}
+
+/// The key that uses `row`: its own button for a held power, else the
+/// power button with the row selected.
+fn key(row: u16) -> Command {
+    let button = match crate::combat::force::of_row(row) {
+        Some((Power::Lightning, _)) => buttons::FORCE_LIGHTNING,
+        Some((Power::Drain, _)) => buttons::FORCE_DRAIN,
+        Some((Power::Grip, _)) => buttons::FORCE_GRIP,
+        _ => buttons::FORCE_POWER,
+    };
+    Command {
+        force: row,
+        buttons: button,
+        ..Command::default()
+    }
+}
+
+/// One use of each scripted area lightning and drain power, then the key
+/// held for 3.9 seconds, then the key held with no script.
+fn single_strikes() -> Result<String, String> {
+    let cost = COST * 100;
+    let mut seen = Vec::new();
+    let mut ok = true;
+    for row in [FORCE_POWER_FORCE_STORM, FORCE_POWER_DEATH_FIELD] {
+        let mut tap = Run::new(row, true, 5.0)?;
+        let (tap_paid, _) = tap.hold(key(row), 600, 500);
+        let tap_runs = tap.token(RUNS);
+        let mut held = Run::new(row, true, 5.0)?;
+        let (held_paid, _) = held.hold(key(row), 3900, 500);
+        let held_runs = held.token(RUNS);
+        let mut native = Run::new(row, false, 5.0)?;
+        let (native_paid, native_running) = native.hold(key(row), 2000, 0);
+        ok &= tap_runs == 1
+            && tap_paid == cost
+            && held_runs == 2
+            && held_paid == 2 * cost
+            && native_running
+            && native_paid > cost;
+        seen.push(format!(
+            "row {row}: a use runs the script {tap_runs} time(s) for {tap_paid}, \
+             3.9 s held {held_runs} time(s) for {held_paid}; with no script, \
+             still held after 2 s {native_running} for {native_paid}"
+        ));
+    }
+    check(ok, format!("{} (cost {cost})", seen.join("; ")))
+}
+
+/// A scripted Force Kill held for 4 seconds while its script's deferred
+/// code waits 3: charged once, and the grip lasted past its first run.
+fn grip_charged_once() -> Result<String, String> {
+    let cost = COST * 100;
+    let mut run = Run::new(FORCE_POWER_KILL, true, 5.0)?;
+    let started = run.now();
+    let mut gripped_until = started;
+    let jedi = run.jedi;
+    let mut paid = 0;
+    let mut last = run.fighter(jedi).map_or(0, |f| f.fp);
+    for _ in 0..4000 / MSEC {
+        run.step(key(FORCE_POWER_KILL));
+        let fighter = run.fighter(jedi).ok_or("no Jedi")?;
+        paid += (last - fighter.fp).max(0);
+        last = fighter.fp;
+        if fighter.force.channel.is_some() {
+            gripped_until = run.now();
+        }
+    }
+    let runs = run.token(RUNS);
+    let held_ms = gripped_until - started;
+    check(
+        runs == 1 && paid == cost && held_ms > 2 * ja::CHANNEL_MS,
+        format!("script ran {runs} time(s); the grip held {held_ms} ms; charged {paid} of {cost}"),
+    )
+}
+
+/// Each power at 1 metre inside and 1 metre beyond its reach: whether its
+/// script caught the foe.
+fn ranges() -> Result<String, String> {
+    const CASES: [(u16, f32); 8] = [
+        (FORCE_POWER_FORCE_PUSH, 15.0),
+        (FORCE_POWER_FORCE_WAVE, 15.0),
+        (FORCE_POWER_LIGHTNING, 15.0),
+        (FORCE_POWER_STUN, 15.0),
+        (FORCE_POWER_FORCE_WHIRLWIND, 10.0),
+        (FORCE_POWER_FORCE_STORM, 10.0),
+        (FORCE_POWER_DEATH_FIELD, 10.0),
+        (FORCE_POWER_KILL, 10.0),
+    ];
+    let mut seen = Vec::new();
+    let mut ok = true;
+    for (row, reach_m) in CASES {
+        let mut caught = [false; 2];
+        for (at, ahead_m) in [reach_m - 1.0, reach_m + 1.0].into_iter().enumerate() {
+            let mut run = Run::new(row, true, ahead_m)?;
+            run.hold(key(row), 100, 100);
+            caught[at] = run.token(CAUGHT) == 1;
+        }
+        ok &= caught == [true, false];
+        seen.push(format!(
+            "row {row} reaches {reach_m} m: {} m caught {}, {} m caught {}",
+            reach_m - 1.0,
+            caught[0],
+            reach_m + 1.0,
+            caught[1]
+        ));
+    }
+    check(ok, seen.join("; "))
+}
+
+/// The same sure weapon hit with no Speed, Knight Speed and Master Speed
+/// on the attacker (Jedi Academy's speed, no script).
+fn speed_damage() -> Result<String, String> {
+    let mut dealt = [0; 3];
+    for (level, damage) in dealt.iter_mut().enumerate() {
+        let mut run = Run::new(FORCE_POWER_FORCE_PUSH, false, 2.0)?;
+        let (now, jedi) = (run.now(), run.jedi);
+        if level > 0 {
+            run.alter(jedi, |f| {
+                f.force.speed_until = now + 60_000;
+                f.force.speed_level = level as u8 + 1;
+            });
+        }
+        run.step(Command::default());
+        *damage = run.struck()?.0;
+    }
+    let [none, knight, master] = dealt;
+    check(
+        none > 0 && knight == none * 3 / 2 && master == none * 2,
+        format!("damage with no Speed {none}, Knight Speed {knight}, Master Speed {master}"),
+    )
+}
+
+/// The same sure weapon hit on a foe with no protection, with Jedi
+/// Academy's Force Armor, and with Force Armor whose script applied its
+/// Defense bonus: the damage and the Force points each took.
+fn scripted_armour() -> Result<String, String> {
+    let mut seen = [(0, 0); 3];
+    for (case, taken) in seen.iter_mut().enumerate() {
+        let mut run = Run::new(FORCE_POWER_FORCE_PUSH, false, 2.0)?;
+        let (now, foe) = (run.now(), run.foe);
+        if case > 0 {
+            run.alter(foe, |f| {
+                f.force.protect_until = now + 60_000;
+                f.force.protect_level = 3;
+            });
+        }
+        if case == 2 {
+            let mut state = run.world.script_state().clone();
+            state.applied.push(Applied {
+                target: ObjectId(foe.0),
+                by: ObjectId(foe.0),
+                effect: Effect::Modifier {
+                    modifies: crate::combat::effects::Modifies::Defence,
+                    amount: 6,
+                    of: 0,
+                },
+                until: Some(now + 60_000),
+                spell: FORCE_POWER_FORCE_ARMOR,
+                id: 1,
+                at: None,
+                save: None,
+                laid: false,
+            });
+            run.world.set_script_state(state);
+        }
+        // Every case steps once before the hit, so the script's effect
+        // has taken hold and each hit draws the same rolls.
+        run.step(Command::default());
+        *taken = run.struck()?;
+    }
+    let [(bare, _), (native, native_fp), (scripted, scripted_fp)] = seen;
+    check(
+        bare > 0 && scripted == bare && scripted_fp == 0 && native < bare && native_fp > 0,
+        format!(
+            "damage unprotected {bare}; Jedi Academy's armour {native} for {native_fp} FP; \
+             scripted armour {scripted} for {scripted_fp} FP"
+        ),
+    )
+}
+
+pub fn probes() -> Checks {
+    vec![
+        ("lightning_and_drain_strike_once", single_strikes()),
+        ("scripted_grip_charged_once", grip_charged_once()),
+        ("power_ranges", ranges()),
+        ("speed_extra_attack_damage", speed_damage()),
+        ("scripted_force_armor", scripted_armour()),
+    ]
+}

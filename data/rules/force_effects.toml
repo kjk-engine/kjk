@@ -21,7 +21,13 @@ Grants +{force_effects.speed.defence[0]:bare} Defense (Burst of Speed) or
 Knight Speed adds {force_effects.speed.attacks[1]:bare} extra attack per
 round, and Master Speed adds {force_effects.speed.attacks[2]:bare}.
 """
-detail = "Each extra attack adds a full extra attack's damage to every weapon hit."
+detail = """
+Each extra attack adds {force_effects.speed.extra_attack_percent:bare}% of
+the normal damage to every weapon hit. A character under Knight Speed deals
+1.5 times the normal weapon damage, and a character under Master Speed
+deals twice the normal weapon damage. Extra attacks from KOTOR 2's
+lightsaber forms and from scripts add damage in the same way.
+"""
 applies = ["spell:FORCE_POWER_SPEED_BURST", "spell:FORCE_POWER_KNIGHT_SPEED", "spell:FORCE_POWER_SPEED_MASTERY"]
 
 [speed.defence]
@@ -47,9 +53,22 @@ summary = """
 Knight Speed adds {force_effects.speed.attacks[1]:bare} extra attack per
 round, and Master Speed adds {force_effects.speed.attacks[2]:bare}.
 """
-detail = "Each extra attack adds a full extra attack's damage to every weapon hit."
+detail = "Each extra attack adds {force_effects.speed.extra_attack_percent:bare}% of the normal damage to every weapon hit."
 source = "K1's descriptions (`spells.2da` `spelldesc`)"
 see = "sim::combat::effects::extra_attacks"
+
+[speed.extra_attack_percent]
+name = "Damage per Extra Attack"
+value = 50
+unit = "%"
+range = [0, 100]
+summary = """
+Each extra attack per round adds {force_effects.speed.extra_attack_percent:bare}%
+of the normal damage to every weapon hit. This applies to extra attacks
+from Force Speed, from KOTOR 2's lightsaber forms and from scripts.
+"""
+source = "ours (the Force rebalance; KOTOR's extra attack adds a whole attack)"
+see = "sim::combat::effects::extra_attack_damage"
 
 [protect]
 title = "Force Aura, Force Shield and Force Armor"

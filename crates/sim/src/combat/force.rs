@@ -433,6 +433,17 @@ pub fn scripted_reach(talent: crate::script::Talent) -> f32 {
     }
 }
 
+/// How far a push or pull of `level` reaches (units): Force Push and Force
+/// Pull the one aimed at within `ja::PUSH_PULL_AIMED`, Force Whirlwind and
+/// Force Wave everyone within their rank's `ja::PUSH_PULL_RANGE`.
+pub fn push_pull_reach(level: u8) -> f32 {
+    match level {
+        0 | 1 => ja::PUSH_PULL_AIMED,
+        2 => ja::PUSH_PULL_RANGE[0],
+        _ => ja::PUSH_PULL_RANGE[1],
+    }
+}
+
 /// What the power button casts with `selected` (`Command::force`): the
 /// power, its level and the row whose cost it pays. A player's choice
 /// (`exact`) casts the row chosen, as KOTOR's quickbar casts the power
@@ -1276,9 +1287,11 @@ pub fn regenerate(
 
 /// A channel's cost this step (C12, hundredths of an FP): nothing for its
 /// first run (`ja::CHANNEL_MS`: the cast paid it), then `cost` per second
-/// held.
-pub fn channel_cost(cost: i32, from: u64, now: u64, msec: u32) -> i32 {
-    if now < from + ja::CHANNEL_MS {
+/// held. A channel whose power's script runs (`scripted`) costs nothing
+/// past its start: a scripted lightning or drain strikes once a use, and a
+/// scripted grip is paid once, when it takes hold.
+pub fn channel_cost(cost: i32, from: u64, now: u64, msec: u32, scripted: bool) -> i32 {
+    if scripted || now < from + ja::CHANNEL_MS {
         0
     } else {
         (cost * i32::try_from(msec).unwrap_or(0) / 1000).max(1)
@@ -1331,7 +1344,6 @@ pub mod ja {
     pub const DELAY_MS: [u64; 2] = channel::DELAY_MS;
     pub const LINE_RANGE: f32 = channel::LINE_RANGE;
     pub const CONE_DOT: f32 = channel::CONE_DOT;
-    pub const IMPACT_EVERY_MS: u64 = channel::IMPACT_EVERY_MS;
     pub const LIGHTNING_RADIUS: f32 = lightning::RADIUS;
     pub const LIGHTNING_POINTS: i32 = lightning::POINTS;
     pub const LIGHTNING_EXTRA: u8 = lightning::EXTRA;
@@ -1359,7 +1371,8 @@ pub mod ja {
     pub const GRIPPING_SCALE: f32 = grip::GRIPPING_SCALE;
     pub const GRIPPED_SCALE: [f32; 2] = grip::GRIPPED_SCALE;
     pub const PUSH_PULL_AIMED: f32 = push::AIMED_REACH;
-    pub const PUSH_PULL_RANGE: f32 = push::AREA_REACH;
+    /// The area throws' reach: rank 2's (Force Whirlwind), rank 3's.
+    pub const PUSH_PULL_RANGE: [f32; 2] = push::AREA_REACH;
     pub const PUSH_PULL_FIELD: [f32; 2] = push::FIELD;
     pub const PUSH_PULL_FRONT: f32 = push::FRONT_DOT;
     pub const PUSH_PULL_STRENGTH: f32 = push::STRENGTH;

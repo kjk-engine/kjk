@@ -48,6 +48,8 @@ use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
 
 pub const SPEED_DEFENCE: [i8; 3] = rules::force_effects::speed::DEFENCE;
 pub const SPEED_ATTACKS: [i32; 3] = rules::force_effects::speed::ATTACKS;
+/// What each extra attack a round adds to a weapon hit (percent of it).
+pub const EXTRA_ATTACK_PERCENT: i32 = rules::force_effects::speed::EXTRA_ATTACK_PERCENT;
 pub const PROTECT_BONUS: [i8; 3] = rules::force_effects::protect::BONUS;
 pub const VALOR_BONUS: [u8; 3] = rules::force_effects::valor::BONUS;
 pub const VALOR_MS: u64 = rules::force_effects::valor::LENGTH_MS;
@@ -1389,7 +1391,8 @@ pub fn constitution_moved(was: &Sheet, now: &mut Sheet) {
 }
 
 /// The extra attacks a round speed gives a fighter at `now` (Knight 1,
-/// Master 2): a weapon hit's budget is multiplied by one more than these.
+/// Master 2): each adds `EXTRA_ATTACK_PERCENT` to a weapon hit's budget
+/// (`extra_attack_damage`).
 pub fn extra_attacks(force: &ForceState, effects: &Effects, now: u64) -> i32 {
     let speed = match running(force.speed_until, force.speed_level, now) {
         _ if effects.scripted(Power::Speed, now) => 0,
@@ -1397,6 +1400,15 @@ pub fn extra_attacks(force: &ForceState, effects: &Effects, now: u64) -> i32 {
         level => SPEED_ATTACKS[level - 1],
     };
     speed + effects.sum(Modifies::Attacks, now)
+}
+
+/// A weapon hit's `damage` (hundredths) with `extra` extra attacks a round
+/// (Speed's, TSL's Forms', scripts'): each adds `EXTRA_ATTACK_PERCENT` of
+/// it, so Knight Speed's one deals 1.5 times the hit and Master Speed's two
+/// twice (QUIRKS.md Q-0752; KOTOR's each add a whole attack).
+pub fn extra_attack_damage(damage: i32, extra: i32) -> i32 {
+    let percent = 100 + EXTRA_ATTACK_PERCENT * extra.max(0);
+    i32::try_from(i64::from(damage) * i64::from(percent) / 100).unwrap_or(i32::MAX)
 }
 
 /// The multiplier KOTOR's pace (out of a fight) moves `fighter` by, from

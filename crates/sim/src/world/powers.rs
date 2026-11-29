@@ -724,7 +724,8 @@ impl Cast<'_, '_> {
 
     /// Starts a held power if it can: known, its wait over, a free hand,
     /// the cost in the pool (C12: paid now for its first `ja::CHANNEL_MS`); a
-    /// grip also needs someone to latch onto.
+    /// grip also needs someone to latch onto. A scripted grip is paid only
+    /// here, when it takes hold (QUIRKS.md Q-0751).
     fn start(&mut self, at: usize, power: Power, row: u16, level: u8) -> bool {
         if !force::known_powers(&self.person(at).sheet).has(row) || self.barred(at, row) {
             return false;
@@ -794,7 +795,10 @@ impl Cast<'_, '_> {
     /// A channel's step: held on (every channel ends on release, JA's; a
     /// level-1 lightning or drain runs at most `ja::CHANNEL_MS`, above that
     /// on while held), paid for (C12), its ticks, or its end. A caster
-    /// knocked down lets go.
+    /// knocked down lets go. A lightning or drain whose script runs is one
+    /// use of `ja::CHANNEL_MS` at any level, paid once when it starts and
+    /// striking once (QUIRKS.md Q-0750); a key still held starts the next
+    /// use once its delay is over (`start`).
     fn run(&mut self, at: usize, mut channel: Channel, held: bool) {
         let row = force::row_at(
             &force::known_powers(&self.person(at).sheet),
@@ -802,10 +806,11 @@ impl Cast<'_, '_> {
             channel.level,
         );
         let cost = row.and_then(|row| self.cost(at, row)).unwrap_or(0);
-        if channel.power != Power::Grip && channel.level > 1 && held {
+        let scripted = self.scripted();
+        if channel.power != Power::Grip && channel.level > 1 && held && !scripted {
             channel.until = self.now + ja::CHANNEL_MS;
         }
-        let owed = force::channel_cost(cost, channel.from, self.now, self.msec);
+        let owed = force::channel_cost(cost, channel.from, self.now, self.msec, scripted);
         let mut going = self.now < channel.until
             && held
             && !self.fighters[at].saber.floored()
@@ -814,12 +819,9 @@ impl Cast<'_, '_> {
             going = self.squeeze(at, &mut channel);
         } else if going {
             while going && channel.next_tick <= self.now {
-                // A scripted impact every `ja::IMPACT_EVERY_MS` held (C12's
-                // cost's pace), the first at the start.
-                let impact = channel
-                    .next_tick
-                    .saturating_sub(channel.from)
-                    .is_multiple_of(ja::IMPACT_EVERY_MS);
+                // A scripted power's impact runs once a use, on its first
+                // tick.
+                let impact = channel.next_tick == channel.from;
                 match channel.power {
                     Power::Lightning => self.lightning(at, channel.level, impact),
                     _ => self.drain(at, channel.level, impact),
@@ -1006,7 +1008,7 @@ impl Cast<'_, '_> {
         let forward = self.person(at).forward();
         let caught = self.caught(at, level, ja::LIGHTNING_RADIUS);
         if self.scripted() {
-            // Its impact script's damage, every `ja::IMPACT_EVERY_MS` (`impact`).
+            // Its impact script's damage, once a use (`impact`).
             if impact && !caught.is_empty() {
                 let them: Vec<usize> = caught.iter().map(|(them, _)| *them).collect();
                 self.cast_at(at, Some(them[0]), &them);
@@ -1047,7 +1049,7 @@ impl Cast<'_, '_> {
         own.regen_at = own.regen_at.max(rested);
         let caught = self.caught(at, level, ja::DRAIN_RADIUS);
         if self.scripted() {
-            // Its impact script's work, every `ja::IMPACT_EVERY_MS` (`impact`).
+            // Its impact script's work, once a use (`impact`).
             let harmed: Vec<usize> = caught
                 .iter()
                 .map(|&(them, _)| them)
@@ -1369,8 +1371,12 @@ impl Cast<'_, '_> {
                 .collect()
         } else {
             let field = ja::PUSH_PULL_FIELD[usize::from(level >= 3)];
-            self.scene
-                .around(at, ja::PUSH_PULL_RANGE, Some(field), ja::PUSH_PULL_FRONT)
+            self.scene.around(
+                at,
+                force::push_pull_reach(level),
+                Some(field),
+                ja::PUSH_PULL_FRONT,
+            )
         };
         let scripted = !pull && self.scripted();
         let dc = self.power_dc(at);
@@ -1424,7 +1430,7 @@ impl Cast<'_, '_> {
         if scripted && !shoved.is_empty() {
             let caught: Vec<usize> = shoved.iter().map(|&(them, _)| them).collect();
             let target = if level < 3 {
-                self.throw_target(at, &caught)
+                self.throw_target(at, &caught, level)
             } else {
                 None
             };
@@ -1518,14 +1524,14 @@ impl Cast<'_, '_> {
         body.velocity = [direction[0] * speed, direction[1] * speed, rise];
     }
 
-    /// A scripted push's target below level 3: the one aimed at within
-    /// `ja::PUSH_PULL_RANGE` if it was shoved, else the shoved one nearest the
-    /// caster (the first of equals).
-    fn throw_target(&self, at: usize, shoved: &[usize]) -> Option<usize> {
+    /// A scripted push's target below level 3: the one aimed at within the
+    /// level's reach (`force::push_pull_reach`) if it was shoved, else the
+    /// shoved one nearest the caster (the first of equals).
+    fn throw_target(&self, at: usize, shoved: &[usize], level: u8) -> Option<usize> {
         let eye = self.person(at).eye();
         let caster = self.person(at).ps.origin;
         self.scene
-            .aimed(at, eye, ja::PUSH_PULL_RANGE)
+            .aimed(at, eye, force::push_pull_reach(level))
             .map(|(them, _)| them)
             .filter(|them| shoved.contains(them))
             .or_else(|| {

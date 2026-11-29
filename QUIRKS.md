@@ -2479,3 +2479,99 @@ Numbers are never reused. A quirk that turns out not to be one is marked
 - Ours:       `sim::world::powers::Cast::thrown_down`
 - Evidence:   `kjk sim probes --only no_second_wave_while_knocked_down`,
   `no_second_wave_while_whirled` and `no_second_wave_while_stunned`
+
+### Q-0750 — A scripted lightning or drain power strikes once per use
+
+- Reference:  JA (a held lightning or drain power runs as long as its key is
+  held); KOTOR (each power is one cast with one cost)
+- Behaviour:  In Jedi Academy, a lightning or drain power of rank 2 or 3
+  keeps going while the key is held, and its cost is charged again for
+  every second it continues. kjk used to run the power's KOTOR impact
+  script again every second the key was held and to charge the cost every
+  second.
+- Expected:   one use of Shock, Force Lightning, Force Storm, Drain Life,
+  Death Field or Drain Force would be one cast with one cost, as in KOTOR.
+- Status:     changed (the Force rebalance, owner's decision of
+  2026-11-29). Where the power's script runs, one use lasts 0.5 seconds,
+  runs the script once and costs the listed Force points once. A player
+  who keeps the key pressed uses the power again when its delay is over.
+  The delay is 3 seconds for Shock and Drain Life and 1.5 seconds for the
+  higher ranks, so a held Force Storm strikes once every 2 seconds. Where
+  no script runs, the power keeps Jedi Academy's held behaviour.
+- Ours:       `sim::world::powers::Cast::run`, `sim::combat::force::channel_cost`
+- Evidence:   `kjk sim probes --only "tsl force"`, the
+  `lightning_and_drain_strike_once` check.
+
+### Q-0751 — A scripted grip is charged once
+
+- Reference:  JA (a grip is charged again for every second it is held);
+  KOTOR (Wound, Choke, Kill and Force Crush are one cast with one cost)
+- Behaviour:  kjk charged a grip whose KOTOR script runs once when the grip
+  took hold, and then again every second while the script's deferred damage
+  was still waiting. A Choke that lasts 6 seconds therefore cost about six
+  times its listed Force points.
+- Expected:   the grip would cost its listed Force points once, as in KOTOR.
+- Status:     fixed (the Force rebalance, 2026-11-29). Where the power's
+  script runs, the Jedi is charged the listed cost once, when the grip
+  takes hold, and nothing while the grip lasts. Where no script runs, the
+  grip keeps Jedi Academy's charge per second.
+- Ours:       `sim::world::powers::Cast::start`, `sim::combat::force::channel_cost`
+- Evidence:   `kjk sim probes --only "tsl force"`, the
+  `scripted_grip_charged_once` check.
+
+### Q-0752 — An extra attack adds half a weapon hit
+
+- Reference:  KOTOR (an extra attack per round is a whole extra attack)
+- Behaviour:  kjk has no rounds, so it turns extra attacks into damage. Each
+  extra attack per round used to add the full damage of a hit to every
+  weapon hit. Master Speed, with 2 extra attacks, tripled weapon damage.
+- Expected:   KOTOR's extra attack is one more attack roll per round, which
+  can miss.
+- Status:     changed (the Force rebalance, owner's decision of
+  2026-11-29). Each extra attack adds 50% of the hit's damage. Knight Speed
+  multiplies weapon damage by 1.5 and Master Speed by 2. The same rule
+  applies to the extra attacks of TSL's lightsaber forms and of scripts.
+- Ours:       `sim::combat::effects::extra_attack_damage`, called from
+  `sim::world::harm`
+- Evidence:   `kjk sim probes --only "tsl force"`, the
+  `speed_extra_attack_damage` check.
+
+### Q-0753 — A scripted Force Armor prevents no damage
+
+- Reference:  KOTOR (Force Aura, Force Shield and Force Armor add +2, +4 and
+  +6 to Defense and saving throws); JA (the protection powers stop 40%, 60%
+  and 80% of incoming damage and charge Force points for it)
+- Behaviour:  kjk used to apply Jedi Academy's damage prevention on top of
+  the bonuses that the power's KOTOR script applied.
+- Expected:   the power would do what its KOTOR description says.
+- Status:     changed (the Force rebalance, owner's decision of
+  2026-11-29). Where the power's script applied its own bonuses, a hit
+  deals its full damage and takes no Force points. Jedi Academy's damage
+  prevention applies only where no script runs.
+- Ours:       `sim::world::harm` (the `force::protect` call)
+- Evidence:   `kjk sim probes --only "tsl force"`, the `scripted_force_armor`
+  check.
+
+### Q-0754 — Force powers reach 15 meters, cones and grips 10 meters
+
+- Reference:  JA (Force Push 13 meters, Force Whirlwind and Force Wave 26
+  meters, lightning and drain 52 meters in a line, Force Storm 7.6 meters,
+  Death Field 13 meters, grips 6.5 meters); kjk's stuns, fears, droid
+  powers, Slow, Force Suppression and Force Breach reached 26 meters
+- Behaviour:  The ranges came from Jedi Academy's multiplayer maps and
+  differed by a factor of eight between powers.
+- Expected:   KOTOR's fights take place in rooms, and a power is used on an
+  enemy the Jedi can see.
+- Status:     changed (the Force rebalance, owner's decision of
+  2026-11-29). Force Push, Force Pull, Force Wave, lightning and drain in a
+  line, stuns, fears, droid powers, Slow, Force Suppression, Force Breach
+  and TSL's aimed powers with a personal range reach 15 meters. Force
+  Whirlwind, Force Storm, Death Field, Wound, Choke, Kill and Force Crush
+  reach 10 meters. Heal, Valor and Affect Mind keep their ranges. The
+  enemy AI casts a push no farther away than the push reaches.
+- Ours:       `data/rules/force.toml` (`push.aimed_reach`, `push.area_reach`,
+  `channel.line_range`, `crowd.reach`, `lightning.radius`, `drain.radius`,
+  `grip.range`), `sim::combat::force::push_pull_reach`,
+  `sim::combat::ai::power_reach`
+- Evidence:   `kjk sim probes --only "tsl force"`, the `power_ranges`
+  check.

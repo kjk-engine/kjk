@@ -5091,11 +5091,14 @@ fn duel_rules() {
 
 /// TSL's Force rules (`kjk sim probes --only "tsl force"`): the Forms, a
 /// power's cost by alignment and the room's Force rating, Force point
-/// regeneration, and the powers each class is granted. The sim alone
-/// (proposed 2026-11-17, awaiting approval).
+/// regeneration, and the powers each class is granted. Five checks of the
+/// Force rebalance's powers join them: single lightning and drain strikes,
+/// one charge for a scripted grip, the ranges, Speed's damage and a scripted
+/// Force Armor. The sim alone (proposed 2026-11-17, awaiting approval; the
+/// rebalance's checks proposed 2026-11-29).
 #[test]
 fn tsl_force() {
-    probed("tsl force", &sim::force_probes::probes(), 19);
+    probed("tsl force", &sim::force_probes::probes(), 24);
 }
 
 /// Force Scream's ear covering (`kjk sim probes --only "force scream"`): a

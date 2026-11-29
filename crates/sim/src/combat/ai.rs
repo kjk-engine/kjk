@@ -443,7 +443,8 @@ pub fn no_scripted(_: u16) -> Option<Talent> {
 /// and the level-3 lightning within its cone. It casts the crowd-control
 /// rows within their aimed reach. It casts a push or a pull where the
 /// shove still moves the target, which is the power's strength times its
-/// level over the shove's fall-off per unit. It casts a power on itself or
+/// level over the shove's fall-off per unit, and never beyond the power's
+/// own reach (`force::push_pull_reach`). It casts a power on itself or
 /// its side at any distance. It casts a scripted power from a foe's menu
 /// within the row's range (`force::scripted_reach`).
 pub fn power_reach(row: u16, scripted: Scripted) -> f32 {
@@ -458,7 +459,9 @@ pub fn power_reach(row: u16, scripted: Scripted) -> f32 {
         Some((Power::Lightning, 3)) => STORM_REACH,
         Some((Power::Lightning | Power::Drain, _)) => CHANNEL_REACH,
         Some((Power::Push | Power::Pull, level)) => {
-            force::ja::PUSH_PULL_STRENGTH * f32::from(level) / force::ja::SHOVE_FALLOFF
+            let shoves =
+                force::ja::PUSH_PULL_STRENGTH * f32::from(level) / force::ja::SHOVE_FALLOFF;
+            shoves.min(force::push_pull_reach(level))
         }
         Some((power, _)) if force::on_own_side(power) => f32::MAX,
         _ => AIMED_REACH,

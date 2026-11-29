@@ -27,6 +27,8 @@ use fmt_odyssey::ncs::{Const, Ncs, Op};
 use script_ncs::probes::Asm;
 use script_ncs::vm::ObjectId;
 
+mod rebalance;
+
 use super::{Fighting, Id, PlayerSheet, SimWorld};
 use crate::combat::Sheet;
 use crate::combat::forms::{self, *};
@@ -1393,7 +1395,8 @@ fn party_regenerates() -> Result<String, String> {
 pub mod fixes;
 
 pub fn probes() -> Checks {
-    vec![
+    let mut checks = rebalance::probes();
+    checks.extend([
         ("form_numbers", form_numbers()),
         ("power_costs", costs()),
         ("room_ratings", rooms()),
@@ -1413,7 +1416,8 @@ pub fn probes() -> Checks {
         ("forfeit_on_power", forfeit_on_power()),
         ("talent_starts_a_round", talent_starts_a_round()),
         ("missed_feat_keeps_fighting", missed_feat_keeps_fighting()),
-    ]
+    ]);
+    checks
 }
 
 /// The player knowing only Choke (`KNOWN`, 10 FP) with `fp` (hundredths),
