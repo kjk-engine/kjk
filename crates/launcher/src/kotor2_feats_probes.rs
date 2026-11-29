@@ -42,7 +42,7 @@ fn class_skill_feats() -> Vec<(usize, u16)> {
         .collect()
 }
 
-const CASES: [(&str, Case); 18] = [
+const CASES: [(&str, Case); 19] = [
     ("rows", rows),
     ("names and icons", names),
     ("class picks and grants", class_lists),
@@ -61,6 +61,7 @@ const CASES: [(&str, Case); 18] = [
     ("evasion", evasion),
     ("regenerate force points", regenerate_force_points),
     ("regenerate vitality points", regenerate_vitality_points),
+    ("superior weapon focus", superior_weapon_focus),
 ];
 
 pub fn probes() -> Checks {
@@ -696,5 +697,26 @@ fn dual_strike_scene(_: &Data) -> Result<String, String> {
             "with an ally attacking: {teamed_without} hundredths without the feat, {teamed_with} with it; \
              alone: {alone_without} without, {alone_with} with"
         ),
+    )
+}
+
+/// The Disciple's KOTOR 2 template (`p_disciple`) has Superior Weapon Focus
+/// Lightsaber II (157) without rank I (156) and gains +2 to hit with a
+/// lightsaber over the same sheet without feat 157.
+fn superior_weapon_focus(data: &Data) -> Result<String, String> {
+    let disciple = session::creature_facts(&ResolverSource(&data.tsl), "p_disciple")
+        .and_then(|facts| facts.sheet)
+        .ok_or("no p_disciple sheet")?;
+    let rank_i = feats::SUPERIOR_WEAPON_FOCUS_LIGHTSABER[0];
+    let rank_ii = feats::SUPERIOR_WEAPON_FOCUS_LIGHTSABER[1];
+    let has_ii_alone = disciple.feats.has(rank_ii) && !disciple.feats.has(rank_i);
+    let mut without = disciple;
+    without.feats.remove(rank_ii);
+    let saber = weapon(Delivery::Saber(SaberShape::Single));
+    let bonus_with = damage::attack_bonus(&disciple, &saber);
+    let bonus_without = damage::attack_bonus(&without, &saber);
+    check(
+        has_ii_alone && bonus_with - bonus_without == 2,
+        format!("has II alone {has_ii_alone}, lightsaber bonus {bonus_without} → {bonus_with}"),
     )
 }

@@ -454,6 +454,7 @@ impl Party {
                     kept.sheet.encode(out);
                     kept.sheet.picks.encode(out);
                     kept.sheet.bar.encode(out);
+                    out.u8(kept.sheet.weapon_master_level);
                     out.u32(kept.hp as u32);
                     out.u32(kept.fp as u32);
                     out.u8(u8::from(kept.worn.is_some()));
@@ -529,6 +530,9 @@ impl Party {
                         }
                         if input.since(crate::since::save::FEAT_ACTION_BAR) {
                             sheet.bar = crate::combat::bar::Bar::decode(input)?;
+                        }
+                        if input.since(crate::since::save::FEAT_PRESTIGE_COMBAT_FEATS) {
+                            sheet.weapon_master_level = input.u8()?;
                         }
                         sheet
                     },

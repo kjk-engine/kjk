@@ -1,0 +1,9 @@
+sim = "Weapon Master and Sith Marauder combat feats and probabilistic deflection remainders"
+
+[formats]
+snapshot = "a sheet carries its Jedi Weapon Master class level (`Sheet::weapon_master_level`)."
+save = "a kept companion sheet carries its Jedi Weapon Master class level (`Sheet::weapon_master_level`)."
+
+[migrations]
+snapshot = "old saves read `weapon_master_level = 0` and recompute it when the sheet is next built"
+save = "old saves read `weapon_master_level = 0` and recompute it when the sheet is next built"

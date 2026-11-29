@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `d55051ac3b157d43`.
+Edition `85a5edb2cee6677f`.
 
 ## Contents
 
@@ -66,6 +66,10 @@ Edition `d55051ac3b157d43`.
   - [Unarmed Specialist](#feats-unarmed-specialist)
   - [Evasion](#feats-evasion)
   - [Class Skill Feats](#feats-class-skill)
+  - [Ignore Pain and Inner Strength](#feats-damage-reduction)
+  - [Increase Combat and Melee Damage](#feats-increase-damage)
+  - [Superior Weapon Focus Lightsaber](#feats-superior-focus)
+  - [Deflect](#feats-deflect)
 - [Items](#items)
   - [Using Items in Combat](#items-using)
   - [Medpacs](#items-medpacs)
@@ -2387,6 +2391,81 @@ cap.
 In KOTOR 1, a class can only pick a Class Skill feat for a skill that is
 not already a class skill.
 
+### <a id="feats-damage-reduction"></a>Ignore Pain and Inner Strength
+
+Reduces all weapon, grenade, Force power, and script damage suffered by
+5% (rank I),
+10% (rank II), or
+15% (rank III). Only your highest rank
+across both lines applies.
+
+<a id="feats-damage-reduction-percent"></a>**Prestige Damage Reduction** = **5% / 10% / 15%** (`5 / 10 / 15%`) · `feats.damage_reduction.percent`
+
+Rank I **5%** · Rank II **10%** · Rank III **15%**
+
+Reduces damage suffered by 5% (rank I), 10% (rank II), or 15% (rank III).
+
+<sub>Source: KOTOR 2's feat descriptions (Ignore Pain I to III and Inner Strength I to III). Code: `sim::combat::passive::damage_reduction_percent`.</sub>
+
+### <a id="feats-increase-damage"></a>Increase Combat and Melee Damage
+
+Increase Combat Damage adds +2 /
++4 /
++6 damage to every successful weapon
+attack (ranks I–III). Increase Melee Damage adds
++2 / +4
+/ +6 damage to melee, lightsaber, stun
+baton, and unarmed attacks (ranks I–III).
+
+<a id="feats-increase-damage-combat"></a>**Increase Combat Damage Bonus** = **2 points / 4 points / 6 points** (`2 / 4 / 6 points`) · `feats.increase_damage.combat`
+
+I **2 points** · II **4 points** · III **6 points**
+
+Adds +2 (I), +4 (II), or +6 (III) damage to all weapon attacks.
+
+<sub>Source: KOTOR 2's feat descriptions (Increase Combat Damage I to III). Code: `sim::combat::passive::increase_damage`.</sub>
+
+<a id="feats-increase-damage-melee"></a>**Increase Melee Damage Bonus** = **2 points / 4 points / 6 points** (`2 / 4 / 6 points`) · `feats.increase_damage.melee`
+
+I **2 points** · II **4 points** · III **6 points**
+
+Adds +2 (I), +4 (II), or +6 (III) damage to melee, lightsaber, stun baton, and unarmed attacks.
+
+<sub>Source: KOTOR 2's feat descriptions (Increase Melee Damage I to III). Code: `sim::combat::passive::increase_damage`.</sub>
+
+### <a id="feats-superior-focus"></a>Superior Weapon Focus Lightsaber
+
+Grants +1 (rank I),
++2 (rank II), or
++3 (rank III) to hit with lightsabers,
+stacking with Weapon Focus.
+
+<a id="feats-superior-focus-attack"></a>**Superior Weapon Focus Attack Bonus** = **1 points / 2 points / 3 points** (`1 / 2 / 3 points`) · `feats.superior_focus.attack`
+
+I **1 points** · II **2 points** · III **3 points**
+
+Adds +1 (I), +2 (II), or +3 (III) to hit with lightsabers.
+
+<sub>Source: KOTOR 2's feat descriptions (Superior Weapon Focus Lightsaber I to III). Code: `sim::combat::passive::superior_weapon_focus`.</sub>
+
+### <a id="feats-deflect"></a>Deflect
+
+Adds +1 to blaster bolt deflection when wielding a
+lit lightsaber, plus +1 more for every 2 Jedi
+Weapon Master levels after the first.
+
+<a id="feats-deflect-base"></a>**Deflect Base Bonus** = **1 points** · `feats.deflect.base`
+
+Starts at +1 deflection bonus at Jedi Weapon Master level 1.
+
+<sub>Source: KOTOR 2's feat description (Deflect). Code: `sim::combat::passive::deflect_bonus`.</sub>
+
+<a id="feats-deflect-levels-per-step"></a>**Deflect Levels per Step** = **2 levels** · `feats.deflect.levels_per_step`
+
+Adds +1 more deflection bonus for every 2 Jedi Weapon Master levels after the first.
+
+<sub>Source: KOTOR 2's feat description (Deflect). Code: `sim::combat::passive::deflect_bonus`.</sub>
+
 ## <a id="items"></a>Items
 
 This chapter covers medpacs, repair kits, stims and energy shields. It also
@@ -3821,9 +3900,11 @@ The game places small boxes one after another along each blade, from the hilt to
 
 <a id="sabers-bolts-deflect-per-level"></a>**Deflection Bonus** = **5 points** · `sabers.bolts.deflect_per_level`
 
-Every 5 points of deflection bonus on a lightsaber raises its bolt level by 1. A penalty lowers it.
+Every 5 points of deflection bonus on a lightsaber raises its bolt level by 1 (and a penalty lowers it); any remainder out of 5 points becomes a proportional chance to shift the bolt level by 1.
 
-<sub>Source: ours. Code: `sim::combat::saber::defence::bolt_level`.</sub>
+A positive remainder of r out of 5 points raises the bolt level by 1 for r / 5 points of bolts (for example, +2 raises it for 40% of bolts), and a negative remainder lowers it proportionally, drawn from the authority stream.
+
+<sub>Source: ours. Code: `sim::combat::saber::defence::bolt_level_roll`.</sub>
 
 <a id="sabers-bolts-cooldown-ms"></a>**Deflection Recovery** = **0.35 seconds** (`350 ms`) · `sabers.bolts.cooldown_ms`
 

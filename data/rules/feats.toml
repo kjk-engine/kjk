@@ -703,3 +703,110 @@ In KOTOR 1, a class can only pick a Class Skill feat for a skill that is
 not already a class skill.
 """
 applies = ["feat:CLASS_SKILL_AWARENESS", "feat:CLASS_SKILL_COMPUTER_USE", "feat:CLASS_SKILL_DEMOLITIONS", "feat:CLASS_SKILL_REPAIR", "feat:CLASS_SKILL_SECURITY", "feat:CLASS_SKILL_STEALTH", "feat:CLASS_SKILL_TREAT_INJURY"]
+
+[damage_reduction]
+title = "Ignore Pain and Inner Strength"
+summary = """
+Reduces all weapon, grenade, Force power, and script damage suffered by
+{feats.damage_reduction.percent[0]:bare}% (rank I),
+{feats.damage_reduction.percent[1]:bare}% (rank II), or
+{feats.damage_reduction.percent[2]:bare}% (rank III). Only your highest rank
+across both lines applies.
+"""
+applies = ["feat:IGNORE_PAIN_I", "feat:IGNORE_PAIN_II", "feat:IGNORE_PAIN_III", "feat:INNER_STRENGTH_I", "feat:INNER_STRENGTH_II", "feat:INNER_STRENGTH_III"]
+
+[damage_reduction.percent]
+name = "Prestige Damage Reduction"
+type = "i64"
+value = [5, 10, 15]
+labels = ["Rank I", "Rank II", "Rank III"]
+unit = "%"
+range = [0, 50]
+summary = "Reduces damage suffered by {feats.damage_reduction.percent[0]:bare}% (rank I), {feats.damage_reduction.percent[1]:bare}% (rank II), or {feats.damage_reduction.percent[2]:bare}% (rank III)."
+source = "KOTOR 2's feat descriptions (Ignore Pain I to III and Inner Strength I to III)"
+see = "sim::combat::passive::damage_reduction_percent"
+
+[increase_damage]
+title = "Increase Combat and Melee Damage"
+summary = """
+Increase Combat Damage adds +{feats.increase_damage.combat[0]:bare} /
++{feats.increase_damage.combat[1]:bare} /
++{feats.increase_damage.combat[2]:bare} damage to every successful weapon
+attack (ranks I–III). Increase Melee Damage adds
++{feats.increase_damage.melee[0]:bare} / +{feats.increase_damage.melee[1]:bare}
+/ +{feats.increase_damage.melee[2]:bare} damage to melee, lightsaber, stun
+baton, and unarmed attacks (ranks I–III).
+"""
+applies = ["feat:INCREASE_COMBAT_DAMAGE_I", "feat:INCREASE_COMBAT_DAMAGE_II", "feat:INCREASE_COMBAT_DAMAGE_III", "feat:INCREASE_MELEE_DAMAGE_I", "feat:INCREASE_MELEE_DAMAGE_II", "feat:INCREASE_MELEE_DAMAGE_III"]
+
+[increase_damage.combat]
+name = "Increase Combat Damage Bonus"
+type = "i64"
+value = [2, 4, 6]
+labels = ["I", "II", "III"]
+unit = "points"
+range = [0, 20]
+summary = "Adds +{feats.increase_damage.combat[0]:bare} (I), +{feats.increase_damage.combat[1]:bare} (II), or +{feats.increase_damage.combat[2]:bare} (III) damage to all weapon attacks."
+source = "KOTOR 2's feat descriptions (Increase Combat Damage I to III)"
+see = "sim::combat::passive::increase_damage"
+
+[increase_damage.melee]
+name = "Increase Melee Damage Bonus"
+type = "i64"
+value = [2, 4, 6]
+labels = ["I", "II", "III"]
+unit = "points"
+range = [0, 20]
+summary = "Adds +{feats.increase_damage.melee[0]:bare} (I), +{feats.increase_damage.melee[1]:bare} (II), or +{feats.increase_damage.melee[2]:bare} (III) damage to melee, lightsaber, stun baton, and unarmed attacks."
+source = "KOTOR 2's feat descriptions (Increase Melee Damage I to III)"
+see = "sim::combat::passive::increase_damage"
+
+[superior_focus]
+title = "Superior Weapon Focus Lightsaber"
+summary = """
+Grants +{feats.superior_focus.attack[0]:bare} (rank I),
++{feats.superior_focus.attack[1]:bare} (rank II), or
++{feats.superior_focus.attack[2]:bare} (rank III) to hit with lightsabers,
+stacking with Weapon Focus.
+"""
+applies = ["feat:SUPER_WEAPON_FOCUS_LIGHTSABER_I", "feat:SUPER_WEAPON_FOCUS_LIGHTSABER_II", "feat:SUPER_WEAPON_FOCUS_LIGHTSABER_III", "kind:lightsaber"]
+
+[superior_focus.attack]
+name = "Superior Weapon Focus Attack Bonus"
+type = "i32"
+value = [1, 2, 3]
+labels = ["I", "II", "III"]
+unit = "points"
+range = [0, 10]
+summary = "Adds +{feats.superior_focus.attack[0]:bare} (I), +{feats.superior_focus.attack[1]:bare} (II), or +{feats.superior_focus.attack[2]:bare} (III) to hit with lightsabers."
+source = "KOTOR 2's feat descriptions (Superior Weapon Focus Lightsaber I to III)"
+see = "sim::combat::passive::superior_weapon_focus"
+
+[deflect]
+title = "Deflect"
+summary = """
+Adds +{feats.deflect.base:bare} to blaster bolt deflection when wielding a
+lit lightsaber, plus +1 more for every {feats.deflect.levels_per_step:bare} Jedi
+Weapon Master levels after the first.
+"""
+applies = ["feat:DEFLECT", "kind:lightsaber"]
+
+[deflect.base]
+name = "Deflect Base Bonus"
+type = "i8"
+value = 1
+unit = "points"
+range = [0, 10]
+summary = "Starts at +{feats.deflect.base:bare} deflection bonus at Jedi Weapon Master level 1."
+source = "KOTOR 2's feat description (Deflect)"
+see = "sim::combat::passive::deflect_bonus"
+
+[deflect.levels_per_step]
+name = "Deflect Levels per Step"
+type = "u8"
+value = 2
+unit = "levels"
+range = [1, 10]
+summary = "Adds +1 more deflection bonus for every {feats.deflect.levels_per_step:bare} Jedi Weapon Master levels after the first."
+source = "KOTOR 2's feat description (Deflect)"
+see = "sim::combat::passive::deflect_bonus"

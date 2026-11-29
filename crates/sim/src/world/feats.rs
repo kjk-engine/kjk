@@ -559,6 +559,10 @@ fn rules() -> Checks {
         same_level_picks(),
         power_level_total(),
         ranks_apart_from_bonuses(),
+        prestige_damage_reduction(),
+        prestige_increase_damage(),
+        superior_weapon_focus_lightsaber(),
+        weapon_master_deflect(),
     ]
 }
 
@@ -1023,6 +1027,371 @@ fn levels() -> (&'static str, Result<String, String>) {
                 jedi.map(|sheet| sheet.max_fp),
                 CON + 1,
                 short.map(|sheet| sheet.level)
+            ),
+        ),
+    )
+}
+
+/// Ignore Pain I to III (150..=152) and Inner Strength I to III (169..=171):
+/// 5%, 10%, 15% off weapon, grenade, Force power, and script damage, taking the
+/// higher rank when both lines are held and leaving Source::Death unchanged.
+fn prestige_damage_reduction() -> (&'static str, Result<String, String>) {
+    let mut flat_blade = weapon(5, feats::PROFICIENCY_MELEE);
+    flat_blade.die = 1;
+    flat_blade.dice = 1;
+    flat_blade.damage_bonus = 99;
+    let assess = |known: &[u16], source: Source| {
+        let mut target = with(known, [None; 2]);
+        target.max_hp = 100;
+        target.saves = [-128; 3];
+        let blow = Blow {
+            attacker: None,
+            relation: Relation::Hostile,
+            source,
+            location: Location::Chest,
+            direction: None,
+            sneak: 0,
+            aim: 0,
+        };
+        damage::assess(
+            &blow,
+            None,
+            &target,
+            FriendlyFire::Off,
+            Game::Tsl,
+            &mut SimRng::new(1, 7),
+        )
+        .damage
+    };
+    let sets: [&[u16]; 8] = [
+        &[],
+        &feats::IGNORE_PAIN[..1],
+        &feats::IGNORE_PAIN[..2],
+        &feats::IGNORE_PAIN[..3],
+        &feats::INNER_STRENGTH[..1],
+        &feats::INNER_STRENGTH[..2],
+        &feats::INNER_STRENGTH[..3],
+        &[feats::IGNORE_PAIN[1], feats::INNER_STRENGTH[2]],
+    ];
+    let weapon_got: Vec<i32> = sets
+        .iter()
+        .map(|known| {
+            assess(
+                known,
+                Source::Weapon {
+                    weapon: flat_blade,
+                    cadence_ms: damage::WHOLE_CADENCE_MS,
+                    share: 1000,
+                    area: false,
+                    second: None,
+                    sure: true,
+                },
+            )
+        })
+        .collect();
+    let grenade_got: Vec<i32> = sets
+        .iter()
+        .map(|known| {
+            assess(
+                known,
+                Source::Blast {
+                    row: crate::combat::spells::ITEM_ABILITY_GRENADE_THERMAL_DETONATOR,
+                },
+            )
+        })
+        .collect();
+    let power_got: Vec<i32> = sets
+        .iter()
+        .map(|known| {
+            assess(
+                known,
+                Source::Power {
+                    points: 100,
+                    extra: 0,
+                    area: false,
+                    pushes: false,
+                    damage_type: None,
+                },
+            )
+        })
+        .collect();
+    let script_got: Vec<i32> = sets
+        .iter()
+        .map(|known| {
+            assess(
+                known,
+                Source::Script {
+                    damage: 100,
+                    damage_type: None,
+                    cast: false,
+                    shot: None,
+                    staged: false,
+                },
+            )
+        })
+        .collect();
+    let death_got: Vec<i32> = sets
+        .iter()
+        .map(|known| assess(known, Source::Death))
+        .collect();
+    let want_hundred = vec![10000, 9500, 9000, 8500, 9500, 9000, 8500, 8500];
+    let want_grenade = vec![6000, 5700, 5400, 5100, 5700, 5400, 5100, 5100];
+    let want_death = vec![damage::DEATH_BLOW; sets.len()];
+    let ok = weapon_got == want_hundred
+        && grenade_got == want_grenade
+        && power_got == want_hundred
+        && script_got == want_hundred
+        && death_got == want_death;
+    (
+        "prestige_damage_reduction",
+        check(
+            ok,
+            format!(
+                "weapon {weapon_got:?}, grenade {grenade_got:?}, power {power_got:?}, \
+                 script {script_got:?}, death {death_got:?}"
+            ),
+        ),
+    )
+}
+
+/// Increase Combat Damage I to III (153..=155, all weapons) and Increase Melee
+/// Damage I to III (172..=174, non-ranged weapons).
+fn prestige_increase_damage() -> (&'static str, Result<String, String>) {
+    use crate::combat::sheet::{Delivery, SaberShape};
+    let blaster = weapon(12, feats::PROFICIENCY_BLASTER);
+    let saber = Weapon {
+        delivery: Delivery::Saber(SaberShape::Single),
+        ..weapon(9, feats::PROFICIENCY_LIGHTSABER)
+    };
+    let blade = weapon(5, feats::PROFICIENCY_MELEE);
+    let baton = Weapon {
+        delivery: Delivery::Baton,
+        ..weapon(1, feats::PROFICIENCY_MELEE)
+    };
+    let unarmed = Weapon::UNARMED;
+    let extra = |known: &[u16], w: &Weapon| {
+        let base = damage::damage_range(&with(&[], [Some(*w), None]), w).0;
+        damage::damage_range(&with(known, [Some(*w), None]), w).0 - base
+    };
+    let combat: Vec<[i64; 2]> = [
+        &[][..],
+        &feats::INCREASE_COMBAT_DAMAGE[..1],
+        &feats::INCREASE_COMBAT_DAMAGE[..2],
+        &feats::INCREASE_COMBAT_DAMAGE[..3],
+    ]
+    .iter()
+    .map(|known| [extra(known, &blaster), extra(known, &saber)])
+    .collect();
+    let melee: Vec<[i64; 5]> = [
+        &[][..],
+        &feats::INCREASE_MELEE_DAMAGE[..1],
+        &feats::INCREASE_MELEE_DAMAGE[..2],
+        &feats::INCREASE_MELEE_DAMAGE[..3],
+    ]
+    .iter()
+    .map(|known| {
+        [
+            extra(known, &blaster),
+            extra(known, &saber),
+            extra(known, &blade),
+            extra(known, &baton),
+            extra(known, &unarmed),
+        ]
+    })
+    .collect();
+    let want_combat = vec![[0, 0], [2, 2], [4, 4], [6, 6]];
+    let want_melee = vec![
+        [0, 0, 0, 0, 0],
+        [0, 2, 2, 2, 2],
+        [0, 4, 4, 4, 4],
+        [0, 6, 6, 6, 6],
+    ];
+    (
+        "prestige_increase_damage",
+        check(
+            combat == want_combat && melee == want_melee,
+            format!(
+                "combat (blaster, saber) {combat:?}; melee (blaster, saber, blade, baton, fists) {melee:?}"
+            ),
+        ),
+    )
+}
+
+/// Superior Weapon Focus Lightsaber I to III (156..=158): +1, +2, +3 to hit
+/// with lightsabers by highest rank held (even rank II alone), stacking with
+/// Weapon Focus Lightsaber.
+fn superior_weapon_focus_lightsaber() -> (&'static str, Result<String, String>) {
+    use crate::combat::sheet::{Delivery, SaberShape};
+    let saber = Weapon {
+        delivery: Delivery::Saber(SaberShape::Single),
+        focus: Some(feats::WEAPON_FOCUS_LIGHTSABER),
+        ..weapon(9, feats::PROFICIENCY_LIGHTSABER)
+    };
+    let blade = weapon(5, feats::PROFICIENCY_MELEE);
+    let blaster = weapon(12, feats::PROFICIENCY_BLASTER);
+    let base_saber =
+        damage::attack_bonus(&with(&[feats::PROFICIENCY_LIGHTSABER], [None; 2]), &saber);
+    let hit = |known: &[u16], w: &Weapon| damage::attack_bonus(&with(known, [None; 2]), w);
+    let saber_diff: Vec<i32> = [
+        &[][..],
+        &[feats::SUPERIOR_WEAPON_FOCUS_LIGHTSABER[0]],
+        &[feats::SUPERIOR_WEAPON_FOCUS_LIGHTSABER[1]],
+        &feats::SUPERIOR_WEAPON_FOCUS_LIGHTSABER[..],
+        &[
+            feats::WEAPON_FOCUS_LIGHTSABER,
+            feats::SUPERIOR_WEAPON_FOCUS_LIGHTSABER[1],
+        ],
+    ]
+    .iter()
+    .map(|known| {
+        let mut all = vec![feats::PROFICIENCY_LIGHTSABER];
+        all.extend_from_slice(known);
+        hit(&all, &saber) - base_saber
+    })
+    .collect();
+    let other_diff = [
+        hit(
+            &[
+                feats::PROFICIENCY_MELEE,
+                feats::SUPERIOR_WEAPON_FOCUS_LIGHTSABER[2],
+            ],
+            &blade,
+        ) - hit(&[feats::PROFICIENCY_MELEE], &blade),
+        hit(
+            &[
+                feats::PROFICIENCY_BLASTER,
+                feats::SUPERIOR_WEAPON_FOCUS_LIGHTSABER[2],
+            ],
+            &blaster,
+        ) - hit(&[feats::PROFICIENCY_BLASTER], &blaster),
+    ];
+    (
+        "superior_weapon_focus_lightsaber",
+        check(
+            saber_diff == [0, 1, 2, 3, 3] && other_diff == [0, 0],
+            format!("saber diffs {saber_diff:?}, blade/blaster diffs {other_diff:?}"),
+        ),
+    )
+}
+
+/// Deflect (168): +1 + (weapon_master_level - 1) / 2 deflection bonus on a
+/// lightsaber, probabilistic bolt-level remainder roll against Precise Shot V,
+/// level progression updates, and old-snapshot compatibility.
+fn weapon_master_deflect() -> (&'static str, Result<String, String>) {
+    use crate::combat::saber::defence;
+    use crate::combat::sheet::{Delivery, SaberShape};
+    use crate::wire::{Reader, Versions, Writer};
+    let saber = Weapon {
+        delivery: Delivery::Saber(SaberShape::Single),
+        ..weapon(9, feats::PROFICIENCY_LIGHTSABER)
+    };
+    let blade = weapon(5, feats::PROFICIENCY_MELEE);
+    let bonus_for = |known: &[u16], level: u8, held: Option<Weapon>| {
+        let mut sheet = with(known, [held, None]);
+        sheet.weapon_master_level = level;
+        damage::in_hand(&sheet, 0).deflect
+    };
+    let levels = [1u8, 5, 9, 15];
+    let deflects: Vec<i8> = levels
+        .iter()
+        .map(|&lvl| bonus_for(&[feats::DEFLECT], lvl, Some(saber)))
+        .collect();
+    let no_feat = bonus_for(&[], 15, Some(saber));
+    let no_saber = [
+        bonus_for(&[feats::DEFLECT], 15, Some(blade)),
+        bonus_for(&[feats::DEFLECT], 15, None),
+    ];
+    let precise_v = passive::deflect_penalty(
+        &Rows::default().with(feats::PRECISE_SHOT[4]),
+        &weapon(12, feats::PROFICIENCY_BLASTER),
+    );
+    let mut rng = SimRng::new(42, 7);
+    let draws = 5000usize;
+    let mut share = |def: u8, bonus: i8, want: u8| -> usize {
+        (0..draws)
+            .filter(|_| defence::bolt_level_roll(def, bonus, &mut rng) == want)
+            .count()
+    };
+    let approx = |count: usize, pct: usize| {
+        let exp = draws * pct / 100;
+        count.abs_diff(exp) <= draws * 4 / 100
+    };
+    let roll_ok = approx(share(1, deflects[0], 2), 20)
+        && approx(share(1, deflects[1], 2), 60)
+        && share(1, deflects[2], 2) == draws
+        && approx(share(1, deflects[3], 3), 60)
+        && approx(share(1, deflects[3], 2), 40)
+        && approx(
+            share(2, passive::deflect_after(deflects[0], precise_v), 1),
+            20,
+        )
+        && approx(
+            share(2, passive::deflect_after(deflects[1], precise_v), 1),
+            60,
+        )
+        && share(2, passive::deflect_after(deflects[2], precise_v), 1) == draws
+        && approx(
+            share(2, passive::deflect_after(deflects[3], precise_v), 2),
+            60,
+        )
+        && approx(
+            share(2, passive::deflect_after(deflects[3], precise_v), 1),
+            40,
+        );
+
+    let mut list = vec![class(&[], &[]); usize::from(crate::levels::JEDI_WEAPON_MASTER) + 1];
+    list[3] = class(&[feats::TOUGHNESS[0]], &[]);
+    list[usize::from(crate::levels::JEDI_WEAPON_MASTER)] = class(&[], &[]);
+    let table = classes(list);
+    let jwm = crate::levels::JEDI_WEAPON_MASTER;
+    let start_career = vec![(3, 3), (jwm, 0)];
+    let taken_level = table
+        .taken(
+            &soldier(&[]),
+            &start_career,
+            &Choices {
+                class: jwm,
+                ability: Some(Ability::Strength as u8),
+                ..Choices::default()
+            },
+            0,
+        )
+        .map(|(sheet, ..)| sheet.weapon_master_level);
+    let grown = table.grown_to(&soldier(&[]), &vec![(3, 3)], &vec![(3, 3), (jwm, 5)]);
+
+    let mut snap_sheet = Sheet::dev_soldier();
+    snap_sheet.weapon_master_level = 9;
+    let old_versions = Versions {
+        snapshot: crate::since::snapshot::FEAT_PRESTIGE_COMBAT_FEATS.1 - 1,
+        ..Versions::THIS_BUILD
+    };
+    let mut old_out = Writer::default();
+    crate::snapshot::encode_sheet_as(&snap_sheet, &mut old_out, old_versions);
+    let old_read = crate::snapshot::decode_sheet(
+        &mut Reader::new("probe", &old_out.0).with_versions(old_versions),
+    )
+    .map(|sheet| sheet.weapon_master_level);
+    let mut now_out = Writer::default();
+    crate::snapshot::encode_sheet(&snap_sheet, &mut now_out);
+    let now_read = crate::snapshot::decode_sheet(&mut Reader::new("probe", &now_out.0))
+        .map(|sheet| sheet.weapon_master_level);
+
+    let ok = deflects == [1, 3, 5, 8]
+        && no_feat == 0
+        && no_saber == [0, 0]
+        && roll_ok
+        && taken_level == Ok(1)
+        && grown.weapon_master_level == 5
+        && old_read == Ok(0)
+        && now_read == Ok(9);
+    (
+        "weapon_master_deflect",
+        check(
+            ok,
+            format!(
+                "deflects {deflects:?}, no_feat {no_feat}, no_saber {no_saber:?}, roll_ok {roll_ok}, \
+                 taken {taken_level:?}, grown {}, old {old_read:?}, now {now_read:?}",
+                grown.weapon_master_level
             ),
         ),
     )

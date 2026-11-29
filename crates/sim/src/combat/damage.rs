@@ -282,6 +282,7 @@ pub fn attack_bonus(sheet: &Sheet, weapon: &Weapon) -> i32 {
     if weapon.focus.is_some_and(|feat| sheet.feats.has(feat)) {
         bonus += rules::feats::weapon::FOCUS;
     }
+    bonus += passive::superior_weapon_focus(&sheet.feats, weapon);
     bonus += passive::targeting(&sheet.feats, weapon);
     let proficient = weapon.proficiency.is_none_or(|feat| sheet.feats.has(feat))
         || sheet.feats.has(feats::PROFICIENCY_ALL);
@@ -379,6 +380,7 @@ pub fn weapon_roll(weapon: &Weapon, attacker: Option<&Sheet>, die: Die<'_>) -> i
             roll += rules::feats::weapon::SPECIALIZATION;
         }
         roll += passive::precise_shot(&sheet.feats, weapon);
+        roll += passive::increase_damage(&sheet.feats, weapon);
         let unarmed = passive::unarmed_dice(&sheet.feats, weapon);
         roll += dice(unarmed, rules::feats::unarmed_specialist::DIE, die);
     }
@@ -392,10 +394,14 @@ pub fn weapon_roll(weapon: &Weapon, attacker: Option<&Sheet>, die: Die<'_>) -> i
 /// hands' feats do to its aim (`passive::hand_attack`).
 pub fn in_hand(sheet: &Sheet, hand: u8) -> Weapon {
     let mut weapon = forms::weapon(sheet, sheet.held(hand));
-    weapon.deflect = weapon
-        .deflect
-        .saturating_add(forms::deflection(sheet))
-        .saturating_add(crate::combat::force::deflection::bonus(sheet));
+    let deflect = forms::deflection(sheet)
+        .saturating_add(crate::combat::force::deflection::bonus(sheet))
+        .saturating_add(if matches!(weapon.delivery, Delivery::Saber(_)) {
+            passive::deflect_bonus(sheet)
+        } else {
+            0
+        });
+    weapon.deflect = weapon.deflect.saturating_add(deflect);
     let aim = passive::hand_attack(sheet, hand);
     weapon.attack_bonus = (i32::from(weapon.attack_bonus) + aim).clamp(-128, 127) as i8;
     weapon
@@ -708,6 +714,7 @@ pub fn assess(
             let hurt = kind.map_or(i64::from(damage), |kind| {
                 target.guards.take(usize::from(kind), i64::from(damage))
             });
+            let hurt = hurt - hurt.max(0) * passive::damage_reduction_percent(&target.feats) / 100;
             guarded = hurt == 0 && damage > 0;
             (hurt * 100, false)
         }
@@ -752,7 +759,10 @@ pub fn assess(
                 0
             };
             let points = i64::from(points) + i64::from(roll);
-            (points.saturating_mul(i64::from(target.max_hp)), pushes)
+            let sized = points.saturating_mul(i64::from(target.max_hp));
+            let sized =
+                sized - sized.max(0) * passive::damage_reduction_percent(&target.feats) / 100;
+            (sized, pushes)
         }
         Source::Weapon {
             weapon,

@@ -227,6 +227,19 @@ pub mod deflection {
             0
         }
     }
+
+    /// Like `bolt_level`, rolling any remainder out of
+    /// `sabers::bolts::DEFLECT_PER_LEVEL` with `rng`.
+    pub fn bolt_level_roll(sheet: &Sheet, deflect: i8, rng: &mut crate::rng::SimRng) -> u8 {
+        let [deflection, redirection] = rules::force::deflection::LEVEL;
+        if sheet.powers.has(FORCE_POWER_FORCE_REDIRECTION) {
+            defence::bolt_level_roll(redirection, deflect, rng)
+        } else if sheet.powers.has(FORCE_POWER_FORCE_REPULSION) {
+            defence::bolt_level_roll(deflection, deflect, rng).min(deflection)
+        } else {
+            0
+        }
+    }
 }
 
 /// KOTOR's Force power DC for `caster` (the engine's `GetSpellSaveDC`;

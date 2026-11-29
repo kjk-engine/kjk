@@ -213,6 +213,18 @@ pub mod feats {
     /// Regenerate Force Points (`force::REGENERATE_FEAT`) and Regenerate
     /// Vitality Points.
     pub const REGENERATE_FORCE_POINTS: u16 = 143;
+    /// Sith Marauder Ignore Pain I to III (`rules::feats::damage_reduction`).
+    pub const IGNORE_PAIN: [u16; 3] = [150, 151, 152];
+    /// Sith Marauder Increase Combat Damage I to III.
+    pub const INCREASE_COMBAT_DAMAGE: [u16; 3] = [153, 154, 155];
+    /// Weapon Master and Sith Marauder Superior Weapon Focus: Lightsaber I to III.
+    pub const SUPERIOR_WEAPON_FOCUS_LIGHTSABER: [u16; 3] = [156, 157, 158];
+    /// Jedi Weapon Master Deflect.
+    pub const DEFLECT: u16 = 168;
+    /// Jedi Weapon Master Inner Strength I to III (`rules::feats::damage_reduction`).
+    pub const INNER_STRENGTH: [u16; 3] = [169, 170, 171];
+    /// Jedi Weapon Master Increase Melee Damage I to III.
+    pub const INCREASE_MELEE_DAMAGE: [u16; 3] = [172, 173, 174];
     pub const REGENERATE_VITALITY_POINTS: u16 = 196;
     /// Dual Strike, Improved and Master.
     pub const DUAL_STRIKE: [u16; 3] = [190, 191, 192];
@@ -821,6 +833,10 @@ pub struct Sheet {
     /// TSL's Form in use (`CurrentForm`, `combat::forms`): a `spells.2da`
     /// row, 0 for none.
     pub form: u16,
+    /// Class levels held in Jedi Weapon Master (`classes::2da` row
+    /// `levels::JEDI_WEAPON_MASTER`), used by `passive::deflect_bonus`.
+    /// Encoded beside the sheet in snapshots and saved party entries.
+    pub weapon_master_level: u8,
     /// The feat attacks its weapons carry (`combat::picks`), encoded beside
     /// the sheet.
     pub picks: crate::combat::picks::Picks,
@@ -1004,6 +1020,7 @@ impl Sheet {
             bonus_fp: 0,
             save_bonus: [0; 3],
             form: 0,
+            weapon_master_level: 0,
             picks: Default::default(),
             bar: Default::default(),
         }
@@ -1078,6 +1095,7 @@ impl Sheet {
             bonus_fp: 0,
             save_bonus: [0; 3],
             form: 0,
+            weapon_master_level: 0,
             picks: Default::default(),
             bar: Default::default(),
         }
@@ -1164,6 +1182,7 @@ impl Sheet {
             bonus_fp: 0,
             save_bonus: [0; 3],
             form: 0,
+            weapon_master_level: 0,
             picks: Default::default(),
             bar: Default::default(),
         }
@@ -1275,6 +1294,7 @@ impl Sheet {
             bonus_fp,
             save_bonus,
             form,
+            weapon_master_level: 0,
             picks: Default::default(),
             bar: Default::default(),
         })

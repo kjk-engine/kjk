@@ -223,6 +223,7 @@ crates/sim/src/combat/sheet.rs COMPUTER_USE  # skills.2da row
 crates/sim/src/combat/sheet.rs CONDITIONING  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs CRITICAL_STRIKE  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs DAMAGE_TYPES  # iprp_damagetype.2da's row count
+crates/sim/src/combat/sheet.rs DEFLECT  # feat.2da row (KOTOR 2 Deflect)
 crates/sim/src/combat/sheet.rs DEMOLITIONS  # skills.2da row
 crates/sim/src/combat/sheet.rs DOUBLE  # a bit flag
 crates/sim/src/combat/sheet.rs DROID  # a sheet flag bit; racialtypes.2da row
@@ -248,8 +249,12 @@ crates/sim/src/combat/sheet.rs FRIENDLY_2  # repute.2da row
 crates/sim/src/combat/sheet.rs HOSTILE_1  # repute.2da row
 crates/sim/src/combat/sheet.rs HOSTILE_2  # repute.2da row
 crates/sim/src/combat/sheet.rs HUMAN  # racialtypes.2da row
+crates/sim/src/combat/sheet.rs IGNORE_PAIN  # feat.2da rows (KOTOR 2 Ignore Pain)
 crates/sim/src/combat/sheet.rs IMMORTAL  # a bit flag
 crates/sim/src/combat/sheet.rs IMPROVED_TOUGHNESS  # feat.2da row(s)
+crates/sim/src/combat/sheet.rs INCREASE_COMBAT_DAMAGE  # feat.2da rows (KOTOR 2 Increase Combat Damage)
+crates/sim/src/combat/sheet.rs INCREASE_MELEE_DAMAGE  # feat.2da rows (KOTOR 2 Increase Melee Damage)
+crates/sim/src/combat/sheet.rs INNER_STRENGTH  # feat.2da rows (KOTOR 2 Inner Strength)
 crates/sim/src/combat/sheet.rs INSANE  # repute.2da row
 crates/sim/src/combat/sheet.rs ION  # a damageflags bit; iprp_damagetype.2da row
 crates/sim/src/combat/sheet.rs JEDI_DEFENSE  # feat.2da row(s)
@@ -294,6 +299,7 @@ crates/sim/src/combat/sheet.rs STEALTH  # skills.2da row
 crates/sim/src/combat/sheet.rs STEALTH_RUN  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
 crates/sim/src/combat/sheet.rs STEALTH_UNIT  # a bit flag
 crates/sim/src/combat/sheet.rs SUPERIOR_TWO_WEAPON  # feat.2da row(s): KOTOR 2's
+crates/sim/src/combat/sheet.rs SUPERIOR_WEAPON_FOCUS_LIGHTSABER  # feat.2da rows (KOTOR 2 Superior Weapon Focus Lightsaber)
 crates/sim/src/combat/sheet.rs TARGETING  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
 crates/sim/src/combat/sheet.rs TOUGHNESS  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs TREAT_INJURY  # skills.2da row
@@ -400,6 +406,7 @@ crates/sim/src/inventory/workshop.rs TREAT_INJURY  # skills.2da row
 crates/sim/src/inventory/workshop.rs UNMADE  # chemicalcreate.2da's group
 crates/sim/src/levels.rs BASE_FORMS  # spells.2da rows: TSL's executable's table of Forms by base class
 crates/sim/src/levels.rs CLASS_SKILL_FEATS  # feat.2da rows: TSL's executable's table of Class Skill feats by skill
+crates/sim/src/levels.rs JEDI_WEAPON_MASTER  # classes.2da row (KOTOR 2 Jedi Weapon Master)
 crates/sim/src/levels.rs PRESTIGE  # classes.2da rows: TSL's prestige classes
 crates/sim/src/levels.rs PRESTIGE_POWERS  # classes.2da and spells.2da rows: TSL's executable's table of prestige grants
 crates/sim/src/levels.rs SECOND_CLASSES  # classes.2da rows: the second classes the games' scripts add

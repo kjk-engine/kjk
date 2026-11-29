@@ -1963,7 +1963,7 @@ pub(super) fn could_turn(
         .filter(|_| saber_out(fighter, sheet))
     {
         Some(_) if rules.duel() => kit.jedi_defense > 0,
-        Some(blade) => defence::bolt_level(kit.defence(blade), held(sheet, fighter).deflect) > 0,
+        Some(blade) => defence::can_turn_bolt(kit.defence(blade), held(sheet, fighter).deflect),
         None => bare_level(fighter, sheet, 0) > 0,
     }
 }
@@ -2032,7 +2032,8 @@ fn bare_block(
     (now, tick): (u64, u64),
     rng: &mut SimRng,
 ) -> Option<BoltFate> {
-    let level = bare_level(fighter, sheet, penalty);
+    let deflect = passive::deflect_after(held(sheet, fighter).deflect, penalty);
+    let level = crate::combat::force::deflection::bolt_level_roll(sheet, deflect, rng);
     let now_level = defence::bolt_level_now(ps, fighter.last_command.forward < 0, level);
     let ready = !fighter.saber.floored()
         && fighter.last_command.buttons & buttons::ATTACK == 0
@@ -2128,8 +2129,6 @@ pub(super) fn bolt_block(
     let kit = Kit::of(sheet);
     let blade = kit.blade(fighter.hand)?;
     let deflect = passive::deflect_after(held(sheet, fighter).deflect, penalty);
-    let level = defence::bolt_level(kit.defence(blade), deflect);
-    let now_level = defence::bolt_level_now(ps, fighter.last_command.forward < 0, level);
     if rules.duel() {
         // The Advanced rules decide who turns a bolt (the Jedi Defense feat
         // and its arc, for a player and a creature alike), what it costs,
@@ -2148,10 +2147,14 @@ pub(super) fn bolt_block(
             rng,
         );
         if !player && fate.is_some() {
+            let level = defence::bolt_level_roll(kit.defence(blade), deflect, rng);
+            let now_level = defence::bolt_level_now(ps, fighter.last_command.forward < 0, level);
             fighter.saber.bolt_block_until = defence::cooldown(now_level, now);
         }
         return fate;
     }
+    let level = defence::bolt_level_roll(kit.defence(blade), deflect, rng);
+    let now_level = defence::bolt_level_now(ps, fighter.last_command.forward < 0, level);
     let guard = Guard {
         saber: &fighter.saber,
         ps,

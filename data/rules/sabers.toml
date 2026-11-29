@@ -879,9 +879,10 @@ name = "Deflection Bonus"
 value = 5
 unit = "points"
 range = [1, 50]
-summary = "Every {sabers.bolts.deflect_per_level} of deflection bonus on a lightsaber raises its bolt level by 1. A penalty lowers it."
+summary = "Every {sabers.bolts.deflect_per_level} of deflection bonus on a lightsaber raises its bolt level by 1 (and a penalty lowers it); any remainder out of {sabers.bolts.deflect_per_level} becomes a proportional chance to shift the bolt level by 1."
+detail = "A positive remainder of r out of {sabers.bolts.deflect_per_level} raises the bolt level by 1 for r / {sabers.bolts.deflect_per_level} of bolts (for example, +2 raises it for 40% of bolts), and a negative remainder lowers it proportionally, drawn from the authority stream."
 source = "ours"
-see = "sim::combat::saber::defence::bolt_level"
+see = "sim::combat::saber::defence::bolt_level_roll"
 applies = ["kind:lightsaber"]
 
 [bolts.cooldown_ms]

@@ -169,9 +169,12 @@ const BASE_FORMS: [[u16; 4]; 3] = [
     [258, 260, 265, 259],
 ];
 
+/// Jedi Weapon Master (`classes.2da` row).
+pub const JEDI_WEAPON_MASTER: u8 = 11;
+
 /// TSL's prestige classes (`classes.2da` rows): Jedi Weapon Master, Jedi
 /// Master, Jedi Watchman, Sith Marauder, Sith Lord and Sith Assassin.
-const PRESTIGE: [u8; 6] = [11, 12, 13, 14, 15, 16];
+const PRESTIGE: [u8; 6] = [JEDI_WEAPON_MASTER, 12, 13, 14, 15, 16];
 
 /// The second classes each first class may take (`classes.2da` rows,
 /// `Classes::second_classes`): the Jedi Guardian, Consular and Sentinel on
@@ -846,6 +849,10 @@ impl Classes {
         out.level = to
             .iter()
             .fold(0u8, |sum, (_, levels)| sum.saturating_add(*levels));
+        out.weapon_master_level = to
+            .iter()
+            .find(|(class, _)| *class == JEDI_WEAPON_MASTER)
+            .map_or(0, |(_, levels)| *levels);
         out
     }
 
@@ -926,6 +933,10 @@ impl Classes {
                 out.powers.insert(power);
             }
         }
+        out.weapon_master_level = swapped
+            .iter()
+            .find(|(class, _)| *class == JEDI_WEAPON_MASTER)
+            .map_or(0, |(_, levels)| *levels);
         Some((out, swapped))
     }
 
@@ -1080,6 +1091,9 @@ impl Classes {
         match career.iter_mut().find(|(c, _)| *c == choices.class) {
             Some((_, levels)) => *levels = offer.class_level,
             None => career.push((choices.class, 1)),
+        }
+        if choices.class == JEDI_WEAPON_MASTER {
+            grown.weapon_master_level = offer.class_level;
         }
         if self.granted_powers {
             for power in granted_powers(&career) {

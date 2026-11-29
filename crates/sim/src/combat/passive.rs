@@ -283,11 +283,70 @@ pub fn unlearn(sheet: &mut Sheet, feat: u16, levels: u8) {
     }
 }
 
+/// Ignore Pain I to III (`feats::IGNORE_PAIN`) and Inner Strength I to III
+/// (`feats::INNER_STRENGTH`): the higher percentage reduction across both
+/// lines (`rules::feats::damage_reduction::PERCENT`), 0 when neither is held.
+pub fn damage_reduction_percent(feats: &Feats) -> i64 {
+    let percents = &rules::feats::damage_reduction::PERCENT;
+    let pain = by_tier(feats, &feats::IGNORE_PAIN, percents, 0);
+    let inner = by_tier(feats, &feats::INNER_STRENGTH, percents, 0);
+    pain.max(inner)
+}
+
+/// Increase Combat Damage I to III (all weapon attacks) and Increase Melee
+/// Damage I to III (melee, lightsaber, stun baton, and unarmed attacks):
+/// flat points added to the hit's weapon damage roll (`damage::weapon_roll`).
+pub fn increase_damage(feats: &Feats, weapon: &Weapon) -> i64 {
+    let combat = by_tier(
+        feats,
+        &feats::INCREASE_COMBAT_DAMAGE,
+        &rules::feats::increase_damage::COMBAT,
+        0,
+    );
+    let melee = if weapon.delivery.ranged() {
+        0
+    } else {
+        by_tier(
+            feats,
+            &feats::INCREASE_MELEE_DAMAGE,
+            &rules::feats::increase_damage::MELEE,
+            0,
+        )
+    };
+    combat + melee
+}
+
+/// Superior Weapon Focus: Lightsaber I to III: +1, +2, +3 to hit with a
+/// lightsaber (`rules::feats::superior_focus::ATTACK`), by highest rank held.
+pub fn superior_weapon_focus(feats: &Feats, weapon: &Weapon) -> i32 {
+    if !matches!(weapon.delivery, Delivery::Saber(_)) {
+        return 0;
+    }
+    by_tier(
+        feats,
+        &feats::SUPERIOR_WEAPON_FOCUS_LIGHTSABER,
+        &rules::feats::superior_focus::ATTACK,
+        0,
+    )
+}
+
+/// Jedi Weapon Master Deflect (`feats::DEFLECT`): +1 deflection bonus at
+/// Weapon Master level 1, and +1 more every `LEVELS_PER_STEP` levels after.
+pub fn deflect_bonus(sheet: &Sheet) -> i8 {
+    if !sheet.feats.has(feats::DEFLECT) || sheet.weapon_master_level == 0 {
+        return 0;
+    }
+    let extra = (sheet.weapon_master_level - 1) / rules::feats::deflect::LEVELS_PER_STEP;
+    rules::feats::deflect::BASE.saturating_add(i8::try_from(extra).unwrap_or(i8::MAX))
+}
+
 /// Whole points of a KOTOR attack's `points` of damage type `row` its
 /// target's feats take off: Improved Toughness (K1: points off physical
-/// damage; TSL: a share of what is over a threshold) and Wookiee Toughness
-/// (points; TSL's II and III points and a share of the rest), as
-/// `rules::feats::toughness` gives them.
+/// damage; TSL: a share of what is over a threshold), Wookiee Toughness
+/// (points; TSL's II and III points and a share of the rest), and then
+/// Ignore Pain / Inner Strength's percentage (`damage_reduction_percent`) on
+/// the damage remaining, as `rules::feats::toughness` and
+/// `rules::feats::damage_reduction` give them.
 pub fn toughness(feats: &Feats, game: Game, row: Option<usize>, points: i64) -> i64 {
     let physical = row.is_some_and(|row| {
         [
@@ -312,5 +371,8 @@ pub fn toughness(feats: &Feats, game: Game, row: Option<usize>, points: i64) -> 
         2 => two + (points - two).max(0) / two_share,
         _ => three + (points - three).max(0) / three_share,
     };
-    (improved + wookiee).min(points.max(0))
+    let base = (improved + wookiee).min(points.max(0));
+    let left = (points - base).max(0);
+    let percent_off = left * damage_reduction_percent(feats) / 100;
+    (base + percent_off).min(points.max(0))
 }
