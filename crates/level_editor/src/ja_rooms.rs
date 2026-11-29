@@ -161,11 +161,11 @@ impl Rooms {
                         })
                         .collect(),
                 },
-                format!("Opened the rooms the project {project} keeps."),
+                format!("Loaded saved rooms for project \"{project}\"."),
             ),
             None => (
                 RoomCuts::default(),
-                "The level is one room. Click the view to place the points of a shape.".to_string(),
+                "Click in the viewport to place points for a room cut.".to_string(),
             ),
         };
         let mut rooms = Rooms {
@@ -292,7 +292,7 @@ impl Rooms {
                 .collect(),
         };
         if let Err(error) = kept.save(&self.folder) {
-            self.message = format!("The rooms were not saved. {error}");
+            self.message = format!("Failed to save rooms: {error}");
         }
     }
 
@@ -338,7 +338,7 @@ impl Rooms {
 
     fn place(&mut self, at: [f32; 3]) {
         if self.points.len() >= MOST_POINTS {
-            self.message = format!("A shape takes at most {MOST_POINTS} points.");
+            self.message = format!("Maximum {MOST_POINTS} points per shape.");
         } else {
             self.points.push(at);
             self.message = format!("{} points placed.", self.points.len());
@@ -351,7 +351,7 @@ impl Rooms {
     /// dragged.
     fn insert(&mut self, a: usize, b: usize, share: f32) -> Option<usize> {
         if self.points.len() >= MOST_POINTS {
-            self.message = format!("A shape takes at most {MOST_POINTS} points.");
+            self.message = format!("Maximum {MOST_POINTS} points per shape.");
             return None;
         }
         let (from, to) = (self.points[a], self.points[b]);
@@ -359,8 +359,7 @@ impl Rooms {
         self.points.push(std::array::from_fn(|axis| {
             from[axis] + (to[axis] - from[axis]) * share
         }));
-        self.message =
-            "Added a point on the shape's line. Drag it to change the shape.".to_string();
+        self.message = "Inserted point on edge. Drag to adjust.".to_string();
         Some(self.points.len() - 1)
     }
 
@@ -386,32 +385,30 @@ impl Rooms {
             .filter(|name| !name.is_empty());
         let shape = self.placed();
         if shape.solid().is_none() {
-            self.message = "The points have no inside yet. Place more points, or set how far \
-                            the shape reaches up."
-                .to_string();
+            self.message = "Volume is empty. Add more points or increase Extrude up.".to_string();
             return;
         }
         if room == Some(0) {
-            self.message = "The rest of the level takes no cut. Delete a room to give its \
-                            space back."
+            self.message = "Cannot add shapes to the default room. Delete a room to return \
+                            geometry to it."
                 .to_string();
             return;
         }
         if room.is_none() && self.rooms.names.len() >= Palette::ROOMS {
-            self.message = format!("A level takes at most {} rooms.", Palette::ROOMS);
+            self.message = format!("Maximum {} rooms per level.", Palette::ROOMS);
             return;
         }
         if let Some(name) = &name
             && self.rooms.names.contains(name)
         {
-            self.message = format!("Another room is named {name}.");
+            self.message = format!("A room named \"{name}\" already exists.");
             return;
         }
         self.change(|rooms| {
             let (room, said) = match room {
                 Some(room) => (
                     room,
-                    format!("Added the shape to {}.", rooms.rooms.names[room]),
+                    format!("Added shape to \"{}\".", rooms.rooms.names[room]),
                 ),
                 None => {
                     let name = name.unwrap_or_else(|| {
@@ -423,7 +420,7 @@ impl Rooms {
                     rooms.rooms.names.push(name.clone());
                     (
                         rooms.rooms.names.len() - 1,
-                        format!("Cut the new room {name}."),
+                        format!("Created room \"{name}\"."),
                     )
                 }
             };
@@ -450,7 +447,7 @@ impl Rooms {
         let room = self.rooms.cuts[cut].room;
         self.select(Some(room));
         self.message = format!(
-            "Adjusting a shape of {}. Drag its points, then apply.",
+            "Editing shape in \"{}\". Drag points, then click Apply.",
             self.rooms.names[room]
         );
     }
@@ -463,9 +460,7 @@ impl Rooms {
         };
         let shape = self.placed();
         if shape.solid().is_none() {
-            self.message = "The points have no inside. Place more points, or set how far the \
-                            shape reaches up."
-                .to_string();
+            self.message = "Volume is empty. Add more points or increase Extrude up.".to_string();
             return;
         }
         self.change(|rooms| {
@@ -481,7 +476,7 @@ impl Rooms {
     fn stop_adjusting(&mut self) {
         if self.adjusting.take().is_some() {
             self.points.clear();
-            self.message = "The shape was left as it was.".to_string();
+            self.message = "Edit cancelled.".to_string();
         }
     }
 
@@ -495,7 +490,10 @@ impl Rooms {
         self.adjusting = None;
         self.change(|rooms| {
             let removed = rooms.rooms.cuts.remove(cut);
-            format!("Took a shape out of {}.", rooms.rooms.names[removed.room])
+            format!(
+                "Removed shape from \"{}\".",
+                rooms.rooms.names[removed.room]
+            )
         });
     }
 
@@ -514,9 +512,9 @@ impl Rooms {
             let name = rooms.rooms.names[room].clone();
             if rooms.rooms.remove(room) {
                 rooms.selected = None;
-                format!("Deleted {name}. Its space went back to what it was cut from.")
+                format!("Deleted room \"{name}\".")
             } else {
-                "The rest of the level cannot be deleted.".to_string()
+                "Cannot delete the default room.".to_string()
             }
         });
     }
@@ -524,16 +522,16 @@ impl Rooms {
     fn name(&mut self, room: usize, name: &str) {
         let name = name.trim().to_string();
         if name.is_empty() {
-            self.message = "A room's name cannot be empty.".to_string();
+            self.message = "Room name cannot be empty.".to_string();
         } else if (self.rooms.names.iter().enumerate())
             .any(|(other, taken)| other != room && *taken == name)
         {
-            self.message = format!("Another room is named {name}.");
+            self.message = format!("A room named \"{name}\" already exists.");
         } else {
             let asked = self.rebuild;
             self.change(|rooms| {
                 rooms.rooms.names[room] = name.clone();
-                format!("Named the room {name}.")
+                format!("Renamed room to \"{name}\".")
             });
             // A name changes no triangle, only the room's colour. A rebuild
             // that a change before it asked for still stands: it was
@@ -550,11 +548,11 @@ impl Rooms {
                 self.adjusting = None;
                 self.points.clear();
                 // Said before the save, whose error takes its place.
-                self.message = "Took the last change back.".to_string();
+                self.message = "Undid last change.".to_string();
                 self.save();
                 self.rebuild = true;
             }
-            None => self.message = "There is no change to take back.".to_string(),
+            None => self.message = "Nothing to undo.".to_string(),
         }
         self.repaint = true;
     }
@@ -896,7 +894,7 @@ fn window(
             rooms.insert(a, b, share);
         } else {
             match level_under(&rooms.collision, (origin, direction)) {
-                None => rooms.message = "The click met nothing of the level.".to_string(),
+                None => rooms.message = "Click missed level geometry.".to_string(),
                 Some(met) if picking => {
                     // A little before the wall the click met, where the
                     // room is.
@@ -1082,24 +1080,23 @@ fn line_under(
 fn panel(ui: &mut egui::Ui, rooms: &mut Rooms) {
     ui.heading("Rooms");
     ui.label(format!(
-        "{}, in the project {}. {}.",
+        "{} — project {} ({})",
         rooms.level,
         rooms.project,
         match rooms.rooms.names.len() {
-            1 => "It is one room".to_string(),
-            count => format!("It has {count} rooms"),
+            1 => "1 room".to_string(),
+            count => format!("{count} rooms"),
         }
     ));
     ui.separator();
-    ui.label("A new shape");
+    ui.label("Cut volume");
     ui.label(format!(
-        "Click the view to place a point. {} of {MOST_POINTS} points are placed.",
+        "Click viewport to place points ({} / {MOST_POINTS}).",
         rooms.points.len()
     ));
-    ui.label("Drag a point to move it. A click on a line of the shape places a point there.")
+    ui.label("Drag points to move; click an edge to insert a point.")
         .on_hover_text(
-            "A dragged point stays at its own height. With Shift held it goes up and down. \
-         With Alt held it sticks to the level under the pointer.",
+            "Drag moves horizontally. Hold Shift to adjust height; hold Alt to snap to geometry.",
         );
     fn metres(value: &mut f32) -> egui::DragValue<'_> {
         egui::DragValue::new(value)
@@ -1108,35 +1105,35 @@ fn panel(ui: &mut egui::Ui, rooms: &mut Rooms) {
             .suffix(" m")
     }
     egui::Grid::new("reach").num_columns(2).show(ui, |ui| {
-        ui.label("Reach up")
-            .on_hover_text("How far the shape reaches above each point.");
+        ui.label("Extrude up")
+            .on_hover_text("Height extended above placed points.");
         ui.add(metres(&mut rooms.up));
         ui.end_row();
-        ui.label("Reach down")
-            .on_hover_text("How far the shape reaches below each point.");
+        ui.label("Extrude down")
+            .on_hover_text("Depth extended below placed points.");
         ui.add(metres(&mut rooms.down));
         ui.end_row();
         ui.label("Margin")
-            .on_hover_text("How far every face of the shape is moved out, so a wall the points were clicked on is inside.");
+            .on_hover_text("Outward padding on all faces so clicked walls are included.");
         ui.add(metres(&mut rooms.margin));
         ui.end_row();
     });
     let has_inside = rooms.shape.is_some();
     if !rooms.points.is_empty() && !has_inside {
-        ui.label("The points have no inside yet.");
+        ui.label("Add more points or height to form a volume.");
     }
     if rooms.adjusting.is_some() {
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add_enabled(has_inside, egui::Button::new("Apply to the shape"))
-                .on_hover_text("The room's shape becomes the one the points make now.")
+                .add_enabled(has_inside, egui::Button::new("Apply"))
+                .on_hover_text("Update this cut volume with the current points.")
                 .clicked()
             {
                 rooms.apply();
             }
             if ui
                 .button("Cancel")
-                .on_hover_text("The shape stays as it was.")
+                .on_hover_text("Discard changes to this volume.")
                 .clicked()
             {
                 rooms.stop_adjusting();
@@ -1146,8 +1143,8 @@ fn panel(ui: &mut egui::Ui, rooms: &mut Rooms) {
     ui.add_enabled_ui(rooms.adjusting.is_none(), |ui| {
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add_enabled(has_inside, egui::Button::new("Cut a new room"))
-                .on_hover_text("Everything inside the shape becomes a new room.")
+                .add_enabled(has_inside, egui::Button::new("Cut new room"))
+                .on_hover_text("Carve geometry inside this volume into a new room.")
                 .clicked()
             {
                 rooms.cut(None, None);
@@ -1156,9 +1153,9 @@ fn panel(ui: &mut egui::Ui, rooms: &mut Rooms) {
             if ui
                 .add_enabled(
                     has_inside && target.is_some(),
-                    egui::Button::new("Add to the selected room"),
+                    egui::Button::new("Add to room"),
                 )
-                .on_hover_text("Everything inside the shape joins the selected room.")
+                .on_hover_text("Add geometry inside this volume to the selected room.")
                 .clicked()
             {
                 rooms.cut(target, None);
@@ -1167,19 +1164,13 @@ fn panel(ui: &mut egui::Ui, rooms: &mut Rooms) {
     });
     ui.horizontal_wrapped(|ui| {
         if ui
-            .add_enabled(
-                !rooms.points.is_empty(),
-                egui::Button::new("Remove the last point"),
-            )
+            .add_enabled(!rooms.points.is_empty(), egui::Button::new("Undo point"))
             .clicked()
         {
             rooms.points.pop();
         }
         if ui
-            .add_enabled(
-                !rooms.points.is_empty(),
-                egui::Button::new("Clear the points"),
-            )
+            .add_enabled(!rooms.points.is_empty(), egui::Button::new("Clear points"))
             .clicked()
         {
             rooms.points.clear();
@@ -1189,8 +1180,8 @@ fn panel(ui: &mut egui::Ui, rooms: &mut Rooms) {
     ui.horizontal(|ui| {
         let target = rooms.selected.filter(|room| *room != 0);
         if ui
-            .add_enabled(target.is_some(), egui::Button::new("Delete the room"))
-            .on_hover_text("The room's space goes back to what it was cut from.")
+            .add_enabled(target.is_some(), egui::Button::new("Delete room"))
+            .on_hover_text("Delete this room and return its geometry to the previous room.")
             .clicked()
             && let Some(room) = target
         {
@@ -1225,15 +1216,15 @@ fn panel(ui: &mut egui::Ui, rooms: &mut Rooms) {
             ui.label(format!("Shape {}, {points} points", number + 1));
             let free = rooms.adjusting.is_none();
             if ui
-                .add_enabled(free, egui::Button::new("Adjust"))
-                .on_hover_text("Places the shape's points again, to drag them.")
+                .add_enabled(free, egui::Button::new("Edit"))
+                .on_hover_text("Load this shape's points back into the viewport for editing.")
                 .clicked()
             {
                 asked = Some((cut, true));
             }
             if ui
-                .add_enabled(free, egui::Button::new("Take out"))
-                .on_hover_text("What the shape held goes back to what it was cut from.")
+                .add_enabled(free, egui::Button::new("Remove"))
+                .on_hover_text("Remove this shape and return its geometry to the previous room.")
                 .clicked()
             {
                 asked = Some((cut, false));
@@ -1250,13 +1241,13 @@ fn panel(ui: &mut egui::Ui, rooms: &mut Rooms) {
     ui.horizontal(|ui| {
         ui.label("Show");
         let before = rooms.textured;
-        ui.selectable_value(&mut rooms.textured, false, "Rooms in colour");
+        ui.selectable_value(&mut rooms.textured, false, "Room colors");
         ui.selectable_value(&mut rooms.textured, true, "Textures");
         if rooms.textured != before {
             rooms.reshow = true;
         }
     });
-    ui.label("Ctrl and a click on the view selects the room there.");
+    ui.label("Ctrl+Click in viewport to select a room.");
     let mut clicked = None;
     egui::ScrollArea::vertical().show(ui, |ui| {
         for (index, name) in rooms.rooms.names.iter().enumerate() {

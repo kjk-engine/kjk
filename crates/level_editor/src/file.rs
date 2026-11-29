@@ -80,7 +80,7 @@ fn to_level(state: &EditorState, file: &mut FileState, module: &str) -> Result<(
     let module = module.to_ascii_lowercase();
     let project = &state.editor.project;
     if module == project.module {
-        return Err(format!("{module} is the level being edited"));
+        return Err(format!("{module} is already open."));
     }
     if !project
         .level_list()
@@ -88,7 +88,7 @@ fn to_level(state: &EditorState, file: &mut FileState, module: &str) -> Result<(
         .any(|(level, _)| *level == module)
         && state.setup.modules.binary_search(&module).is_err()
     {
-        return Err(format!("the install has no module {module}"));
+        return Err(format!("Module \"{module}\" not found in game install."));
     }
     want(state, file, Leave::Start(level_args(state, &module)));
     Ok(())
@@ -103,10 +103,12 @@ fn new_map_args(state: &EditorState, name: &str) -> Result<Vec<String>, String> 
     }
     let project = &state.editor.project;
     if project.level_list().iter().any(|(level, _)| level == name) {
-        return Err(format!("the project has a level named {name} already"));
+        return Err(format!("Project already has a level named \"{name}\"."));
     }
     if state.setup.modules.binary_search(&name.to_string()).is_ok() {
-        return Err(format!("the game has a module named {name} already"));
+        return Err(format!(
+            "Game install already has a module named \"{name}\"."
+        ));
     }
     let base = project
         .map
@@ -145,7 +147,7 @@ pub(crate) fn command(
             (named.iter().find(|found| found.game != ja))
                 .or(named.first())
                 .map(|found| want(state, file, Leave::Start(open_args(found))))
-                .ok_or(format!("there is no project named {name}"))
+                .ok_or(format!("Project \"{name}\" not found."))
         }
         ["file", "level", module] => to_level(state, file, module),
         ["file", "new", name] => {
@@ -173,7 +175,7 @@ fn answer_prompt(
     match answer {
         "save" => {
             crate::state::save(state)
-                .map_err(|why| format!("not saved, so the level stays open: {why}"))?;
+                .map_err(|why| format!("Save failed; level kept open: {why}"))?;
             file.leaving = Some(leave);
         }
         "discard" => file.leaving = Some(leave),
@@ -187,8 +189,8 @@ pub(crate) fn menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut Ui
     let file = &mut ui_state.file;
     ui.menu_button("File", |ui| {
         if ui
-            .button("Open level...")
-            .on_hover_text("Lists the projects and the levels to pick from")
+            .button("Open…")
+            .on_hover_text("Open the project and level picker.")
             .clicked()
         {
             want(state, file, Leave::Start(Vec::new()));
@@ -207,7 +209,7 @@ pub(crate) fn menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut Ui
             .collect();
         ui.menu_button("Open recent", |ui| {
             if others.is_empty() {
-                ui.label("No other project yet.");
+                ui.label("No recent projects");
             }
             for found in others {
                 if ui
@@ -224,14 +226,14 @@ pub(crate) fn menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut Ui
         {
             let levels = project.level_list();
             let editing = project.module.clone();
-            ui.menu_button("Levels of this project", |ui| {
+            ui.menu_button("Project levels", |ui| {
                 for (module, area) in levels {
                     let label = format!("{module}   ({area})");
                     if module == editing {
-                        ui.add_enabled(false, egui::Button::new(format!("{label}, edited now")));
+                        ui.add_enabled(false, egui::Button::new(format!("{label} (current)")));
                     } else if ui
                         .button(label)
-                        .on_hover_text("Opens the project on this level")
+                        .on_hover_text("Switch to this level.")
                         .clicked()
                     {
                         if let Err(why) = to_level(state, file, &module) {
@@ -241,11 +243,11 @@ pub(crate) fn menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut Ui
                     }
                 }
                 ui.separator();
-                ui.menu_button("Add a level", |ui| {
-                    ui.label("A level of the install, edited in this project beside the others:");
+                ui.menu_button("Add level", |ui| {
+                    ui.label("Add an existing game level to this project:");
                     ui.add(
                         egui::TextEdit::singleline(&mut file.level_filter)
-                            .hint_text("filter, e.g. danm14")
+                            .hint_text("Filter (e.g. danm14)")
                             .desired_width(180.0),
                     );
                     let needle = file.level_filter.to_ascii_lowercase();
@@ -277,7 +279,8 @@ pub(crate) fn menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut Ui
         if ui
             .button("New map...")
             .on_hover_text(
-                "A map of your own, added to this project. Its light, fog and sound are this level's.",
+                "Create a new map in this project, inheriting lighting, fog, and audio from this \
+                 level.",
             )
             .clicked()
         {
@@ -291,9 +294,10 @@ pub(crate) fn menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut Ui
             ui.close();
         }
         if ui
-            .button("Export as a mod")
+            .button("Export mod")
             .on_hover_text(
-                "Saves, then writes the project as a mod of the game to the exports folder in kjk's own folder: files to copy into the game's override folder, which KOTOR and kjk both read.",
+                "Save and export the project to kjk's exports folder (ready to copy into the \
+                 game's override folder).",
             )
             .clicked()
         {
@@ -302,8 +306,8 @@ pub(crate) fn menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut Ui
         }
         ui.separator();
         if ui
-            .button("Keys...")
-            .on_hover_text("Shows which keys do what, and changes them.")
+            .button("Keyboard shortcuts…")
+            .on_hover_text("View and customize editor keybindings.")
             .clicked()
         {
             ui_state.keys_window.open = true;
@@ -321,9 +325,9 @@ pub(crate) fn dialogs(ctx: &egui::Context, state: &mut EditorState, file: &mut F
     if file.asking.is_some() {
         let mut answer = None;
         egui::Modal::new(egui::Id::new("unsaved")).show(ctx, |ui| {
-            ui.heading("Save your changes?");
+            ui.heading("Save changes?");
             ui.label(format!(
-                "The project {} has changes that are not saved.",
+                "Project \"{}\" has unsaved changes.",
                 state.editor.project.name
             ));
             ui.add_space(8.0);
@@ -352,7 +356,10 @@ pub(crate) fn dialogs(ctx: &egui::Context, state: &mut EditorState, file: &mut F
     let mut make = None;
     egui::Modal::new(egui::Id::new("new map")).show(ctx, |ui| {
         ui.heading("New map");
-        ui.label("A map of your own, built from the game's rooms and added to this project as a further level. Its light, fog and sound start as this level's.");
+        ui.label(
+            "Create a new map from game rooms and add it to this project. Inherits lighting, \
+                  fog, and audio from this level.",
+        );
         ui.horizontal(|ui| {
             ui.label("Name");
             ui.add(
@@ -362,13 +369,13 @@ pub(crate) fn dialogs(ctx: &egui::Context, state: &mut EditorState, file: &mut F
             );
         });
         ui.label(
-            egui::RichText::new("lowercase letters, digits and _, up to 12")
+            egui::RichText::new("1–12 chars: a–z, 0–9, _")
                 .small()
                 .weak(),
         );
         ui.horizontal(|ui| {
             let ready = level_edit::map::name_problem(name).is_none();
-            if ui.add_enabled(ready, egui::Button::new("Make")).clicked() {
+            if ui.add_enabled(ready, egui::Button::new("Create")).clicked() {
                 make = Some(name.clone());
             }
             if ui.button("Cancel").clicked() {
@@ -438,9 +445,7 @@ pub(crate) fn leave(
             }) {
                 // The level stays open, and the window says why.
                 error!(target: "editor", "the editor did not start again: {why}");
-                state.say(format!(
-                    "the editor did not start again, so this level stays open: {why}"
-                ));
+                state.say(format!("Failed to relaunch editor; level kept open: {why}"));
                 return;
             }
         }

@@ -874,10 +874,9 @@ impl Editor {
 
     fn editable(target: Target) -> Result<(), String> {
         match target {
-            Target::Fitted(_) => Err(
-                "the game places this light at a fitting; copy it as a placed light to change it"
-                    .into(),
-            ),
+            Target::Fitted(_) => {
+                Err("Fitted lights are read-only; duplicate as a placed light to edit.".into())
+            }
             Target::Object(kind, _) if !EDITABLE.contains(&kind) => {
                 Err(format!("a {kind:?} cannot be changed in the editor"))
             }
@@ -894,7 +893,7 @@ impl Editor {
             Edit::Move(target, to) => {
                 Self::editable(target)?;
                 if target == Target::Sun {
-                    return Err("the sun is turned round the level, not moved".into());
+                    return Err("Adjust sun Azimuth and Elevation instead of moving it.".into());
                 }
                 if !to.iter().all(|value| value.is_finite()) {
                     return Err("a position must be finite".into());
@@ -920,7 +919,7 @@ impl Editor {
             Edit::Turn(target, degrees) => {
                 Self::editable(target)?;
                 if let Target::Object(Kind::Trigger | Kind::Encounter, _) = target {
-                    return Err("a trigger's or an encounter's outline does not turn".into());
+                    return Err("Trigger and encounter polygons cannot be rotated.".into());
                 }
                 if !degrees.is_finite() {
                     return Err("a facing must be finite".into());
@@ -1032,7 +1031,7 @@ impl Editor {
             Edit::Delete(target) => {
                 Self::editable(target)?;
                 if target == Target::Sun {
-                    return Err("the sun is not deleted: its details give the game's back".into());
+                    return Err("Use Remove sun / Reset to default sun in Details.".into());
                 }
                 let gone = match target {
                     Target::Object(kind, index) => git::remove(&mut self.project.git, kind, index),
@@ -1046,7 +1045,11 @@ impl Editor {
                         let rooms = rooms(map)?;
                         (at < rooms.len()).then(|| rooms.remove(at)).is_some()
                     }
-                    Target::Entry => return Err("a map's entry is moved, not deleted".into()),
+                    Target::Entry => {
+                        return Err("Player start cannot be deleted (move it \
+                                                 instead)."
+                            .into());
+                    }
                     Target::Light(at) => (at < kjk.lights.len())
                         .then(|| kjk.lights.remove(at))
                         .is_some(),
@@ -1792,7 +1795,7 @@ fn light_problem(light: &crate::lights::PlacedLight) -> Result<(), String> {
         return Err("a light's numbers must be finite".into());
     }
     if light.radius <= 0.0 {
-        return Err("a light must reach some way".into());
+        return Err("Light radius must be greater than 0.".into());
     }
     if light.colour.iter().any(|value| *value < 0.0) {
         return Err("a light's colour cannot be below 0".into());

@@ -141,7 +141,7 @@ pub fn tag_problem(tag: &str) -> Option<String> {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
     (!fits).then(|| {
         format!(
-            "{tag:?}: a quest's tag is 1 to {} letters, digits and _",
+            "Quest tag must be 1–{} chars (letters, digits, _).",
             crate::git::TAG_LEN
         )
     })
@@ -171,10 +171,10 @@ pub fn add_quest(jrl: &mut Gff, tag: &str, name: &str) -> Result<(), String> {
         return Err(problem);
     }
     if name.is_empty() {
-        return Err("a quest needs a name".into());
+        return Err("Quest title cannot be empty.".into());
     }
     if category_mut(jrl, tag).is_some() {
-        return Err(format!("the journal has a quest {tag} already"));
+        return Err(format!("Quest \"{tag}\" already exists."));
     }
     let categories = list(&mut jrl.root, "Categories");
     let id = categories.len() as u32;
@@ -198,7 +198,7 @@ pub fn add_quest(jrl: &mut Gff, tag: &str, name: &str) -> Result<(), String> {
 /// entries are kept in the order of their numbers.
 pub fn set_entry(jrl: &mut Gff, tag: &str, id: u32, text: &str, end: bool) -> Result<(), String> {
     if text.is_empty() {
-        return Err("a journal entry needs a text".into());
+        return Err("Journal entry text cannot be empty.".into());
     }
     let category =
         category_mut(jrl, tag).ok_or_else(|| format!("the journal has no quest {tag}"))?;

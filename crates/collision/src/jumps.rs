@@ -64,17 +64,17 @@ pub fn link_lands(
     let rise = to[2] - from[2];
     if drop && rise > STEP {
         return Err(format!(
-            "a drop goes down, and its landing is {rise:.2} m higher than where it leaves"
+            "Drop must go down (landing is {rise:.2} m higher than start)."
         ));
     }
     if !drop && rise > ledge {
         return Err(format!(
-            "the landing is {rise:.2} m higher, and a jump reaches {ledge:.2} m"
+            "Landing is {rise:.2} m higher (max jump height: {ledge:.2} m)."
         ));
     }
     if !drop && flat > distance {
         return Err(format!(
-            "the landing is {flat:.2} m away, and a jump carries {distance:.2} m"
+            "Landing is {flat:.2} m away (max jump distance: {distance:.2} m)."
         ));
     }
     let trace = |start: [f32; 3], end: [f32; 3]| world.trace(start, end, &player, mask);
@@ -82,11 +82,11 @@ pub fn link_lands(
     let lift = if drop { STEP } else { rise.max(0.0) + LIP };
     let up = trace(start, [start[0], start[1], start[2] + lift]);
     if up.start_solid {
-        return Err("the player does not fit where the link leaves".into());
+        return Err("Not enough clearance at start point.".into());
     }
     if up.fraction < 1.0 {
         return Err(format!(
-            "a ceiling {:.2} m over where the link leaves stops the jump",
+            "Ceiling too low at start ({:.2} m overhead).",
             up.end[2] - start[2]
         ));
     }
@@ -94,24 +94,24 @@ pub fn link_lands(
     let across = trace(up.end, over);
     if across.fraction < 1.0 {
         return Err(format!(
-            "something stands in the way {:.2} m along",
+            "Path blocked by obstacle {:.2} m along jump.",
             across.fraction * flat
         ));
     }
     let landing = origin(to);
     let down = trace(over, [over[0], over[1], landing[2] - 2.0]);
     if down.fraction >= 1.0 {
-        return Err("there is nothing to land on within 2 m under the link's end".into());
+        return Err("No solid surface within 2 m below landing point.".into());
     }
     if down.plane.normal[2] < WALK_NORMAL {
-        return Err("the landing is too steep to stand on".into());
+        return Err("Landing surface is too steep.".into());
     }
     let off = down.end[2] - landing[2];
     if off.abs() > LANDS_WITHIN {
         return Err(format!(
-            "it lands {:.2} m {} the link's end",
+            "Actual landing is {:.2} m {} target point.",
             off.abs(),
-            if off > 0.0 { "over" } else { "under" }
+            if off > 0.0 { "above" } else { "below" }
         ));
     }
     Ok(())

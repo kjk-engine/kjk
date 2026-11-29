@@ -769,9 +769,8 @@ fn finish(world: &mut World) {
 fn mod_gone(why: String) -> String {
     match vfs::resolver::ResolveError::missing_module(&why) {
         Some(level) => format!(
-            "This save was made in the level {level}, which is not in the game's folder. \
-             If a mod added that level, install the mod again to load this save. \
-             Otherwise the game's files are incomplete."
+            "Can't load save: level \"{level}\" is missing. If it came from a mod, reinstall that \
+             mod; otherwise, verify your game files."
         ),
         None => why,
     }

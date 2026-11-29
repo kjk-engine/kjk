@@ -52,15 +52,13 @@ pub fn template(name: &str, conditional: bool) -> String {
 /// 1 to 16 lowercase letters, digits and `_`.
 pub fn name_problem(name: &str) -> Option<String> {
     if name.is_empty() || name.len() > 16 {
-        return Some(format!("{name:?}: a script's name is 1 to 16 characters"));
+        return Some("Script name must be 1–16 characters.".to_string());
     }
     if !name
         .bytes()
         .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
     {
-        return Some(format!(
-            "{name:?}: a script's name is lowercase letters, digits and _"
-        ));
+        return Some("Script name may only contain lowercase letters, digits, and _.".to_string());
     }
     None
 }
@@ -251,7 +249,7 @@ impl Try {
             command.arg("--");
             command.args([&plan.game, &plan.module, &plan.script]);
             let result = crate::child::output(command)
-                .map_err(|error| format!("kjk try-script did not start: {error}"))
+                .map_err(|error| format!("Failed to start script runner: {error}"))
                 .map(|output| {
                     let mut lines: Vec<String> = String::from_utf8_lossy(&output.stdout)
                         .lines()
@@ -302,10 +300,10 @@ impl Try {
                 // The thread is gone and sent nothing: the try is over, so
                 // another can start.
                 Err(TryRecvError::Disconnected) => {
-                    Some(Err("the try's thread ended without a result".into()))
+                    Some(Err("Script runner exited unexpectedly.".into()))
                 }
             },
-            Err(_) => Some(Err("the try's thread failed".into())),
+            Err(_) => Some(Err("Script runner crashed.".into())),
         }
     }
 }

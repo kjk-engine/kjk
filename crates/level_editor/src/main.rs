@@ -52,16 +52,15 @@ struct Cli {
     game: Option<String>,
     /// The module, e.g. ebo_m12aa; for `ja`, a level such as t1_sour
     module: Option<String>,
-    /// The project's name: the module's when left out. A project that does
-    /// not exist is made from the module's area as the install has it
+    /// Project name (defaults to the module's name; the project is created if
+    /// missing)
     #[arg(long)]
     project: Option<String>,
-    /// Make a new map named MODULE, its area's light, fog and sound taken
-    /// from this module's area (docs/LEVEL-EDIT.md, "New maps")
+    /// Create a new map named MODULE, copying lighting, fog, and audio from
+    /// BASE (docs/LEVEL-EDIT.md, "New maps")
     #[arg(long, value_name = "BASE")]
     new_map: Option<String>,
-    /// The name the games show for a new map; its module's name when left
-    /// out
+    /// In-game display title for a new map (defaults to MODULE)
     #[arg(long)]
     title: Option<String>,
     /// Commands to run, e.g. 'edit select MetalBox; dump; quit'
@@ -130,7 +129,10 @@ fn main() -> ExitCode {
             });
         }
         _ => {
-            eprintln!("kjk-level-editor: give a game and a module, or neither to pick a level");
+            eprintln!(
+                "kjk-level-editor: specify both GAME and MODULE, or neither to open the \
+                       picker"
+            );
             return ExitCode::from(2);
         }
     };
@@ -169,7 +171,7 @@ fn main() -> ExitCode {
     let (state, scene) = match state::EditorState::new(setup) {
         Ok(drawn) => drawn,
         Err(error) => {
-            eprintln!("kjk-level-editor: the area does not draw: {error}");
+            eprintln!("kjk-level-editor: failed to render area: {error}");
             return ExitCode::FAILURE;
         }
     };

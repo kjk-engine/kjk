@@ -21,7 +21,7 @@ pub(crate) struct Choice {
     /// What the game calls it, such as "Energy Shield". Empty when it has
     /// no name of its own.
     pub(crate) name: String,
-    /// What kind of thing it is, such as "Belt" or "the project's own".
+    /// What kind of thing it is, such as "Belt" or "project".
     pub(crate) note: String,
 }
 
@@ -350,7 +350,7 @@ pub(crate) fn items(state: &EditorState) -> Vec<Choice> {
         .map(|(name, made)| Choice {
             value: name.clone(),
             name: level_edit::items::shown(&made.gff).0,
-            note: "the project's own".to_string(),
+            note: "project".to_string(),
         })
         .collect();
     all.extend(game_items(state).iter().cloned());
@@ -399,7 +399,7 @@ pub(crate) fn creatures(state: &EditorState) -> Vec<Choice> {
         .map(|(name, made)| Choice {
             value: name.clone(),
             name: creature_name(state, &made.gff),
-            note: "the project's own".to_string(),
+            note: "project".to_string(),
         })
         .collect();
     let own = all.len();
@@ -468,7 +468,7 @@ pub(crate) fn quests(state: &EditorState) -> Vec<Choice> {
                 value: tag,
                 name,
                 note: if mine {
-                    "the project's own".to_string()
+                    "project".to_string()
                 } else {
                     String::new()
                 },
@@ -490,7 +490,7 @@ pub(crate) fn scripts(state: &EditorState) -> Vec<Choice> {
         .map(|value| Choice {
             value,
             name: String::new(),
-            note: "the project's own".to_string(),
+            note: "project".to_string(),
         })
         .collect();
     all.extend(state.setup.scripts.iter().map(|value| Choice {
@@ -508,7 +508,7 @@ pub(crate) fn conversations(state: &EditorState) -> Vec<Choice> {
         .map(|value| Choice {
             value: value.clone(),
             name: String::new(),
-            note: "the project's own".to_string(),
+            note: "project".to_string(),
         })
         .collect();
     all.extend(game_conversations(state));

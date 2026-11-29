@@ -33,10 +33,10 @@ pub enum ItemChange {
 /// The numbers of an item the editor changes: the field, what the editor
 /// calls it, and its least and most.
 pub const NUMBERS: [(&str, &str, f64, f64); 4] = [
-    ("Cost", "Worth in credits", 0.0, 1_000_000.0),
-    ("StackSize", "How many in a stack", 1.0, 999.0),
-    ("Plot", "Cannot be sold or dropped", 0.0, 1.0),
-    ("Identified", "Known when found", 0.0, 1.0),
+    ("Cost", "Value (credits)", 0.0, 1_000_000.0),
+    ("StackSize", "Stack size", 1.0, 999.0),
+    ("Plot", "Plot item", 0.0, 1.0),
+    ("Identified", "Identified", 0.0, 1.0),
 ];
 
 fn set(item: &mut GffStruct, label: &str, value: GffValue) {
@@ -84,7 +84,7 @@ pub fn name_problem(name: &str) -> Option<String> {
         && name
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
-    (!fits).then(|| format!("{name:?}: an item's name is 1 to 16 lowercase letters, digits and _"))
+    (!fits).then(|| "Item ID must be 1–16 chars (a–z, 0–9, _).".to_string())
 }
 
 /// A new item named `name`, copied from the game's item `base`: it names

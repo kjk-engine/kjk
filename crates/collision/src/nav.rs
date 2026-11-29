@@ -1063,14 +1063,11 @@ impl NavMesh {
                 self.locate(*from, LINK_BELOW, LINK_ABOVE),
                 self.locate(*to, LINK_BELOW, LINK_ABOVE),
             ) else {
-                refused.push((at, "an end is over no walkable floor".to_string()));
+                refused.push((at, "Endpoint is not over walkable floor.".to_string()));
                 continue;
             };
             if self.faces[from_face as usize].island == self.faces[to_face as usize].island {
-                refused.push((
-                    at,
-                    "its ends are joined by floor already, so walkers walk there".to_string(),
-                ));
+                refused.push((at, "Endpoints are already connected on foot.".to_string()));
                 continue;
             }
             self.links.push(Link {

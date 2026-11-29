@@ -43,7 +43,7 @@ pub const ONCE_BOOLEAN: i32 = 90;
 pub const KINDS: &[Kind] = &[
     Kind {
         key: "once",
-        title: "Only the first time",
+        title: "Run once only",
         params: &[],
         code: |_| {
             format!(
@@ -54,13 +54,13 @@ pub const KINDS: &[Kind] = &[
     },
     Kind {
         key: "if_number",
-        title: "Only if a global number is",
+        title: "If global number equals",
         params: &[("global", Param::GlobalNumber), ("value", Param::Number)],
         code: |v| format!("if (GetGlobalNumber(\"{}\") != {}) return;", v[0], v[1]),
     },
     Kind {
         key: "if_boolean",
-        title: "Only if a global boolean is",
+        title: "If global boolean is",
         params: &[("global", Param::GlobalBoolean), ("value", Param::Truth)],
         code: |v| {
             format!(
@@ -72,8 +72,8 @@ pub const KINDS: &[Kind] = &[
     },
     Kind {
         key: "if_has_item",
-        title: "Only if the party carries an item",
-        params: &[("item's tag", Param::Tag)],
+        title: "If party has item",
+        params: &[("Item tag", Param::Tag)],
         code: |v| {
             format!(
                 "if (!GetIsObjectValid(GetItemPossessedBy(GetFirstPC(), \"{}\"))) return;",
@@ -83,7 +83,7 @@ pub const KINDS: &[Kind] = &[
     },
     Kind {
         key: "open_door",
-        title: "Open a door",
+        title: "Open door",
         params: &[("door", Param::Tag)],
         code: |v| {
             format!(
@@ -94,7 +94,7 @@ pub const KINDS: &[Kind] = &[
     },
     Kind {
         key: "close_door",
-        title: "Close a door",
+        title: "Close door",
         params: &[("door", Param::Tag)],
         code: |v| {
             format!(
@@ -105,22 +105,22 @@ pub const KINDS: &[Kind] = &[
     },
     Kind {
         key: "unlock",
-        title: "Unlock a door or container",
+        title: "Unlock object",
         params: &[("object", Param::Tag)],
         code: |v| format!("SetLocked(GetObjectByTag(\"{}\"), FALSE);", v[0]),
     },
     Kind {
         key: "lock",
-        title: "Lock a door or container",
+        title: "Lock object",
         params: &[("object", Param::Tag)],
         code: |v| format!("SetLocked(GetObjectByTag(\"{}\"), TRUE);", v[0]),
     },
     Kind {
         key: "talk",
-        title: "Start a conversation",
+        title: "Start conversation",
         params: &[
             ("conversation", Param::Resref),
-            ("speaker (empty: this object)", Param::Tag),
+            ("Speaker tag (empty = self)", Param::Tag),
         ],
         code: |v| {
             let speaker = if v[1].is_empty() {
@@ -136,52 +136,52 @@ pub const KINDS: &[Kind] = &[
     },
     Kind {
         key: "message",
-        title: "Tell the player",
+        title: "Show message",
         params: &[("message", Param::Text)],
         code: |v| format!("SendMessageToPC(GetFirstPC(), \"{}\");", v[0]),
     },
     Kind {
         key: "set_number",
-        title: "Set a global number",
+        title: "Set global number",
         params: &[("global", Param::GlobalNumber), ("value", Param::Number)],
         code: |v| format!("SetGlobalNumber(\"{}\", {});", v[0], v[1]),
     },
     Kind {
         key: "set_boolean",
-        title: "Set a global boolean",
+        title: "Set global boolean",
         params: &[("global", Param::GlobalBoolean), ("value", Param::Truth)],
         code: |v| format!("SetGlobalBoolean(\"{}\", {});", v[0], truth(&v[1])),
     },
     Kind {
         key: "give_item",
-        title: "Give the player an item",
+        title: "Give item",
         params: &[
             ("item template", Param::Resref),
-            ("how many", Param::Number),
+            ("Quantity", Param::Number),
         ],
         code: |v| format!("CreateItemOnObject(\"{}\", GetFirstPC(), {});", v[0], v[1]),
     },
     Kind {
         key: "give_credits",
-        title: "Give the player credits",
+        title: "Give credits",
         params: &[("credits", Param::Number)],
         code: |v| format!("GiveGoldToCreature(GetFirstPC(), {});", v[0]),
     },
     Kind {
         key: "give_xp",
-        title: "Give the player experience",
+        title: "Give XP",
         params: &[("experience", Param::Number)],
         code: |v| format!("GiveXPToCreature(GetFirstPC(), {});", v[0]),
     },
     Kind {
         key: "journal",
-        title: "Add a journal entry",
+        title: "Add journal entry",
         params: &[("quest tag", Param::Tag), ("entry", Param::Number)],
         code: |v| format!("AddJournalQuestEntry(\"{}\", {});", v[0], v[1]),
     },
     Kind {
         key: "hostile",
-        title: "Turn a creature hostile",
+        title: "Make creature hostile",
         params: &[("creature", Param::Tag)],
         code: |v| {
             format!(
@@ -192,16 +192,16 @@ pub const KINDS: &[Kind] = &[
     },
     Kind {
         key: "destroy",
-        title: "Remove an object",
+        title: "Destroy object",
         params: &[("object", Param::Tag)],
         code: |v| format!("DestroyObject(GetObjectByTag(\"{}\"));", v[0]),
     },
     Kind {
         key: "travel",
-        title: "Take the party to a module",
+        title: "Load module",
         params: &[
             ("module", Param::Resref),
-            ("arrive at (tag, empty: its entry)", Param::Tag),
+            ("Entry tag (empty = default)", Param::Tag),
         ],
         code: |v| format!("StartNewModule(\"{}\", \"{}\");", v[0], v[1]),
     },
@@ -346,9 +346,9 @@ pub fn problems(blocks: &[Block]) -> Vec<String> {
             let value = block.values.get(n).map_or("", |value| value.trim());
             let empty_ok = matches!(param, Param::Tag) && label.contains("empty");
             if value.is_empty() && !empty_ok {
-                found.push(format!("{}: the {label} is not given", kind.title));
+                found.push(format!("{}: missing {label}", kind.title));
             } else if matches!(param, Param::Number) && value.parse::<i32>().is_err() {
-                found.push(format!("{}: {value:?} is not a whole number", kind.title));
+                found.push(format!("{}: {value:?} must be an integer", kind.title));
             }
         }
     }

@@ -109,8 +109,9 @@ pub struct EditSetup {
 }
 
 /// Why the audit and the bake are not there with a player's build of kjk.
-pub(crate) const NO_TOOLS: &str = "the kjk beside the editor is a player's build, without the \
-     audit and the bake: they come with kjk built from source (docs/BUILD.md)";
+pub(crate) const NO_TOOLS: &str = "Unavailable: adjacent kjk binary lacks editor tools \
+                                   (bake/audit). Use the level editor package or build from \
+                                   source.";
 
 /// A room of the install that a new map can place: its model, where its
 /// own area's layout places it, and that area.
@@ -608,14 +609,15 @@ impl EditorState {
         let scene = draw(&mut state)?;
         if !state.setup.program.is_file() {
             state.say(format!(
-                "kjk was not found at {}: Play, Walk and trying a script or a conversation need it there",
+                "kjk executable not found at {} (required for Play, Walk, and script/conversation \
+                 tests).",
                 state.setup.program.display()
             ));
         }
         if let Some(folder) = &state.recovery {
             let what = state.recovery_said(folder).to_string();
             state.say(format!(
-                "work that was not saved was found, {what}: Recover takes it, Discard removes it"
+                "Autosave found ({what}). Choose Recover or Discard."
             ));
         }
         let mut key_problems = Vec::new();
@@ -671,14 +673,14 @@ impl EditorState {
         }
         if !lost.is_empty() {
             self.say(format!(
-                "characters that the games' code page does not have were written as ?: {}",
+                "Unsupported characters replaced with '?' (Windows-1252): {}",
                 lost.join(", ")
             ));
         }
         if written > 0 {
             self.project_scripts = crate::script_edit::project_scripts(&folder);
             let scripts = if written == 1 { "script" } else { "scripts" };
-            self.say(format!("wrote {written} {scripts}"));
+            self.say(format!("Saved {written} {scripts}."));
         }
         Ok(())
     }
@@ -1126,7 +1128,7 @@ impl EditorState {
                     self.collision = Some((changes, built));
                 }
                 Err(why) => {
-                    self.say(format!("the collision does not build: {why}"));
+                    self.say(format!("Collision build failed: {why}"));
                     return None;
                 }
             }
@@ -1471,7 +1473,7 @@ fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
         let models = scene.lamps.get(at).and_then(|(model, _)| *model);
         if models.is_none() {
             state.say(format!(
-                "lamp {at} ({}) is not drawn: its model does not read",
+                "Lamp {at} ({}) hidden: failed to load model.",
                 lamp.label()
             ));
         }
@@ -1554,7 +1556,7 @@ fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
             Err(why) => {
                 state.bake_from = None;
                 state.bake_renew = false;
-                state.say(format!("the bake did not start: {why}"));
+                state.say(format!("Failed to start bake: {why}"));
             }
         }
     }
@@ -1761,19 +1763,19 @@ pub(crate) fn redraw(
                 state.bake = Some(bake);
                 state.light_view = kjk_game::fitted_lights::Mode::Baked;
                 state.say(format!(
-                    "bake {} done in {seconds} s: {}",
+                    "Bake \"{}\" finished in {seconds} s ({}).",
                     job.label, job.status
                 ));
                 if std::mem::take(&mut state.bake_renew)
                     && let Err(why) = keep_shown_bake(&mut state)
                 {
-                    state.say(format!("the new bake was not kept: {why}"));
+                    state.say(format!("Failed to save bake to project: {why}"));
                 }
             }
             Err(why) => {
                 state.bake_renew = false;
                 state.say(format!(
-                    "bake {} failed after {seconds} s: {why}",
+                    "Bake \"{}\" failed after {seconds} s: {why}",
                     job.label
                 ));
             }
@@ -1811,7 +1813,7 @@ pub(crate) fn redraw(
                 let how = if outcome.ok {
                     "ran"
                 } else {
-                    "did not run cleanly"
+                    "finished with errors"
                 };
                 state.say(format!("{} {how}", outcome.script));
                 state.tried = Some(outcome);
@@ -1875,7 +1877,7 @@ pub(crate) fn redraw(
             commands.insert_resource(SceneContent(Box::new(scene)));
         }
         Err(why) => {
-            state.say(format!("the area does not draw: {why}"));
+            state.say(format!("Failed to render area: {why}"));
             state.built = state.editor.changes();
             state.draw_failed = Some(wanted);
             // The bake that waited for this drawing goes with it.
@@ -2163,7 +2165,7 @@ pub(crate) fn snap_door(
     joining: bool,
 ) -> Result<Option<[f32; 3]>, String> {
     if !matches!(target, Target::Object(Kind::Door, _)) {
-        return Err("only a door stands in a doorway".into());
+        return Err("Only doors can snap to doorways.".into());
     }
     let (at, _) = (state.editor.placement(target)).ok_or("the door has no place")?;
     let distance = |hook: &[f32; 3]| {
@@ -2240,7 +2242,7 @@ pub(crate) fn align_selected(
         state.apply(edit);
     }
     state.say(format!(
-        "lined up with what stands near: now at {:.2} {:.2}",
+        "Aligned to nearby object ({:.2}, {:.2}).",
         to[0], to[1]
     ));
     Ok(true)
@@ -2367,11 +2369,11 @@ fn forget_bake(state: &EditorState) {
 /// Keeps the bake the view shows in the project (`bake keep`).
 fn keep_shown_bake(state: &mut EditorState) -> Result<(), String> {
     let shown = (state.bake.clone())
-        .ok_or("the view shows no bake to keep: bake first, or pick one in the Lighting menu")?;
+        .ok_or("No bake previewed. Run a bake or choose one in Lighting first.")?;
     let project = &state.editor.project;
     let kept = level_edit::lighting::bake_folder(&project.folder, &project.module);
     if shown == kept {
-        return Err("the bake shown is the one the project keeps already".into());
+        return Err("Active bake is already saved in this project.".into());
     }
     let count = level_edit::lighting::keep_bake(&project.folder, &project.module, &shown)?;
     forget_bake(state);
@@ -2380,7 +2382,7 @@ fn keep_shown_bake(state: &mut EditorState) -> Result<(), String> {
     state.setup.bakes.insert(0, kept.clone());
     state.bake = Some(kept.clone());
     state.say(format!(
-        "kept the bake's {count} lightmaps in the project, at {}; play with the project is lit with it",
+        "Saved {count} baked lightmaps to {}.",
         kept.display()
     ));
     Ok(())
@@ -2554,7 +2556,7 @@ fn drop_to_floor(state: &mut EditorState) -> Result<(), String> {
         return Err("nothing is selected".into());
     }
     let mut edits = Vec::new();
-    let (mut standing, mut floorless) = (0, 0);
+    let mut floorless = 0;
     for target in selection {
         if matches!(target, Target::Sun | Target::Fitted(_) | Target::Room(_)) {
             continue;
@@ -2576,7 +2578,7 @@ fn drop_to_floor(state: &mut EditorState) -> Result<(), String> {
             Some(floor) if (floor + lift - at[2]).abs() > 1e-3 => {
                 edits.push(Edit::Move(target, [at[0], at[1], floor + lift]));
             }
-            Some(_) => standing += 1,
+            Some(_) => {}
             None => floorless += 1,
         }
     }
@@ -2585,17 +2587,15 @@ fn drop_to_floor(state: &mut EditorState) -> Result<(), String> {
     if edits.is_empty() {
         if floorless > 0 {
             return Err(format!(
-                "{floorless} of the things selected have no walkable floor under them, and nothing moved"
+                "No walkable floor beneath {floorless} of the selected objects."
             ));
         }
-        state.say(format!(
-            "nothing moved: the {standing} things selected stand on their floor already"
-        ));
+        state.say("Selection is already on the floor.".to_string());
         return Ok(());
     }
     if floorless > 0 {
         state.say(format!(
-            "{floorless} of the things selected have no walkable floor under them and stayed"
+            "Dropped selection ({floorless} skipped — no floor beneath)."
         ));
     }
     state.apply_many(edits);
@@ -2958,7 +2958,8 @@ pub(crate) fn add_object(
                     state.script_round = state.script_round.wrapping_add(1);
                 }
                 state.say(format!(
-                    "{template} is copied from the level {}, with {items} items, {conversations} conversations, {creatures} creatures and {scripts} scripts it names",
+                    "Imported \"{template}\" from {} ({items} items, {conversations} \
+                     conversations, {creatures} creatures, {scripts} scripts).",
                     import.module
                 ));
             }
@@ -2976,7 +2977,7 @@ pub(crate) fn add_object(
         && let Ok(Some(at)) = snap_door(state, added, DOOR_REACH, true)
     {
         state.say(format!(
-            "the door stands in the doorway at {:.2} {:.2} {:.2}",
+            "Snapped door to doorway ({:.2}, {:.2}, {:.2}).",
             at[0], at[1], at[2]
         ));
     }
@@ -3214,7 +3215,7 @@ fn command_words(
             }
             if state.setup.light_data.is_none() {
                 return Err(
-                    "kjk's light data was not found: publishing needs kjk built from source, or KJK_LIGHT_DATA set to a data/lights folder"
+                    "Light data folder not found (requires source checkout or KJK_LIGHT_DATA)."
                         .into(),
                 );
             }
@@ -3242,17 +3243,15 @@ fn command_words(
                 0 => String::new(),
                 1 => ". It was built on 1 file of another mod, which a player must install first"
                     .to_string(),
-                count => format!(
-                    ". It was built on {count} files of other mods, which a player must install first"
-                ),
+                count => format!(" Requires {count} files from other mods."),
             };
             let left = match exported.left {
                 0 => String::new(),
                 1 => ". 1 other file in that folder was left as it is".to_string(),
-                count => format!(". {count} other files in that folder were left as they are"),
+                count => format!(" Left {count} unrelated files untouched."),
             };
             let said = format!(
-                "exported {} as a mod to {}: {} files the games read and {} that only kjk reads{built_on}{left}",
+                "Exported mod \"{}\" to {} ({} game files, {} kjk-only files).{built_on}{left}",
                 project.name,
                 to.display(),
                 exported.game_files,
@@ -3380,7 +3379,7 @@ fn command_words(
         // The selected thing lined up with a thing near it (`align_selected`).
         ["align"] => {
             if !align_selected(state, ALIGN_REACH * 4.0, false)? {
-                return Err("nothing stands near enough to line up with".into());
+                return Err("No nearby object to align with.".into());
             }
         }
         // How far two things or places are apart. Each is named as `select`
@@ -3604,11 +3603,11 @@ fn command_words(
         }
         ["seam"] => {
             let Target::Room(at) = selected(state)? else {
-                return Err("only a room meets another's seam".into());
+                return Err("Only rooms can snap to seams.".into());
             };
             if !snap_to_seam(state, at, false) {
                 return Err(format!(
-                    "no other room's edge is within {} m of this room's",
+                    "No adjacent room edge within {} m.",
                     level_edit::map::SEAM_REACH
                 ));
             }
@@ -3836,7 +3835,7 @@ fn command_words(
                     state.light_view = kjk_game::fitted_lights::Mode::Off;
                 }
             }
-            state.say("took the project's bake of this level out; play with the project is lit as the game stores it");
+            state.say("Removed saved bake from project.");
         }
         ["bake", "compare"] => {
             let [newest, before, ..] = state.setup.bakes.as_slice() else {
@@ -4263,7 +4262,7 @@ fn command_words(
                 Change::Field(level_edit::fields::FieldChange::Like(Box::new(other.root))),
             );
             state.say(format!(
-                "the selected creature fights like {name}: level {level}, {hit_points} hit points"
+                "Copied combat stats from \"{name}\" (level {level}, {hit_points} HP)."
             ));
         }
         [
@@ -4387,7 +4386,7 @@ fn finish_audit(state: &mut EditorState, output: &std::process::Output, seconds:
         return;
     }
     state.say(format!(
-        "audit, {seconds} s: at the highest reach a body escapes the level in {escapes} regions and reaches {perches} perches off the walkmesh"
+        "Audit finished ({seconds} s): {escapes} escape regions, {perches} off-walkmesh perches."
     ));
 }
 
@@ -4456,7 +4455,7 @@ fn start_bake(
 /// name.
 pub(crate) fn selected_kind(state: &EditorState) -> Result<level_edit::kinds::KindEdit, String> {
     let Target::Fitted(at) = selected(state)? else {
-        return Err("only a light the game places at a fitting has a kind".into());
+        return Err("Only fitted lights have a fitting type.".into());
     };
     let (_, texture) = state
         .editor
@@ -4464,7 +4463,7 @@ pub(crate) fn selected_kind(state: &EditorState) -> Result<level_edit::kinds::Ki
         .get(at)
         .ok_or("the light is gone")?;
     if texture == "hidden lamp" {
-        return Err("a room's hidden lamp has no kind".into());
+        return Err("Hidden room lamps have no fitting type.".into());
     }
     let placeable = state
         .editor
@@ -4624,8 +4623,7 @@ pub(crate) fn view_spot(
     let ray = view_centre(cameras)
         .and_then(|centre| ray_at(cameras, centre))
         .ok_or("the view has no camera")?;
-    let at =
-        ground(state, ray).ok_or("the view's centre does not meet the level: look at a floor")?;
+    let at = ground(state, ray).ok_or("Camera center is not pointing at a floor.")?;
     // The ray is in the game's space already (`ray_at`). It was turned
     // there a second time, which put the camera's tilt where its sideways
     // part belongs: a camera that looked a little down faced 0 or 180.
@@ -4860,7 +4858,7 @@ pub(crate) fn copy_text(state: &mut EditorState) -> Result<String, String> {
     }
     if clip.is_empty() {
         return Err(
-            "nothing selected is copied: only objects, props, boxes, lamps and lights are".into(),
+            "Selection cannot be copied (only objects, props, boxes, lamps, and lights).".into(),
         );
     }
     let count = clip.entries.len()
@@ -4869,7 +4867,7 @@ pub(crate) fn copy_text(state: &mut EditorState) -> Result<String, String> {
         + clip.kjk.lamps.len()
         + clip.kjk.lights.len();
     state.say(format!(
-        "copied {count} things and the {} templates they use",
+        "Copied {count} objects ({} templates).",
         clip.templates.len()
     ));
     Ok(clip.write())
@@ -4925,7 +4923,7 @@ pub(crate) fn paste(
         at,
         taken,
     });
-    state.say(format!("pasted {count} things"));
+    state.say(format!("Pasted {count} objects."));
     Ok(())
 }
 
@@ -6432,7 +6430,7 @@ fn compile_scripts(state: &mut EditorState) {
         return;
     }
     let Some(catalog) = state.setup.catalog.clone() else {
-        state.say("the project's scripts were not compiled: the install has no nwscript.nss");
+        state.say("Compile failed: nwscript.nss not found in game install.");
         return;
     };
     let resolver = state.setup.resolver.clone();
@@ -6443,12 +6441,12 @@ fn compile_scripts(state: &mut EditorState) {
     let good = compiled.iter().filter(|each| each.outcome.is_ok()).count();
     for each in compiled {
         if let Err(why) = each.outcome {
-            state.say(format!("{} did not compile: {why}", each.name));
+            state.say(format!("Compile error in {}: {why}", each.name));
             state.script_errors.insert(each.name, why);
         }
     }
     if good > 0 {
-        state.say(format!("compiled {good} of the project's scripts"));
+        state.say(format!("Compiled {good} project scripts."));
     }
 }
 
@@ -6541,14 +6539,14 @@ fn save_timed(state: &mut EditorState) -> Result<(), String> {
         crate::recover::clear(state);
     }
     state.say(format!(
-        "saved {} files to {}",
+        "Saved {} files to {}.",
         written.len(),
         state.editor.project.folder.display()
     ));
     compile_scripts(state);
     rules.map_err(|why| {
         format!(
-            "the project's own files were saved, but its lighting rules were not, so the project still counts as not saved: {why}"
+            "Saved project files, but failed to save lighting rules (project still counts as unsaved): {why}"
         )
     })
 }
@@ -6616,8 +6614,7 @@ fn publish_lights(state: &mut EditorState) -> Result<(), String> {
     }
     if state.setup.light_data.is_none() {
         return Err(
-            "kjk's light data was not found: publishing needs kjk built from source, or KJK_LIGHT_DATA set to a data/lights folder"
-                .into(),
+            "Light data folder not found (requires source checkout or KJK_LIGHT_DATA).".into(),
         );
     }
     // An installed level's lights placed by hand go to the light data's
@@ -6636,7 +6633,7 @@ fn publish_lights(state: &mut EditorState) -> Result<(), String> {
                 level_edit::lights::write_placed(&text, &project.game, &project.module, lights)?;
             std::fs::write(&path, new).map_err(|error| format!("{}: {error}", path.display()))?;
             let message = format!(
-                "saved {} lights placed by hand to {}",
+                "Published {} placed lights to {}.",
                 lights.len(),
                 path.display()
             );
@@ -6656,7 +6653,7 @@ fn publish_lights(state: &mut EditorState) -> Result<(), String> {
         if had != *lamps {
             let new = level_edit::lamps::write_lamps(&text, &project.game, &project.module, lamps)?;
             std::fs::write(&path, new).map_err(|error| format!("{}: {error}", path.display()))?;
-            let message = format!("saved {} lamps to {}", lamps.len(), path.display());
+            let message = format!("Published {} lamps to {}.", lamps.len(), path.display());
             state.say(message);
         }
     }
@@ -6698,7 +6695,7 @@ fn publish_rules(state: &mut EditorState) -> Result<(), String> {
                 .insert((kind.texture.clone(), kind.placeable), kind.clone());
         }
         let message = format!(
-            "published {} kinds of fitting to {} and {}",
+            "Published {} fitting types to {} and {}.",
             changed.len(),
             kinds_path.display(),
             fittings_path.display()
@@ -6737,7 +6734,10 @@ fn publish_rules(state: &mut EditorState) -> Result<(), String> {
             state.bake_entry = level_edit::levels::bake_entry(&text, &module);
         }
         state.levels_original = state.editor.project.levels.clone();
-        state.say(format!("published the rooms' levels to {}", path.display()));
+        state.say(format!(
+            "Published room brightness targets to {}.",
+            path.display()
+        ));
     }
     Ok(())
 }
@@ -7274,7 +7274,7 @@ fn listen_command(state: &mut EditorState, words: &[&str]) -> Result<(), String>
             let said = match (state.listening.shown(), state.listening.file()) {
                 (Some(what), Some(file)) => format!("Playing {}: {file}", what.to_lowercase()),
                 (Some(what), None) => {
-                    format!("Playing {}, between two sounds", what.to_lowercase())
+                    format!("Playing {} (between clips)", what.to_lowercase())
                 }
                 _ => "Nothing is playing".to_string(),
             };

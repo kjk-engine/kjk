@@ -130,8 +130,8 @@ This package is separate from kjk's own package. It holds three things:
     player's package does not have: detail-bake, collision audit,
     try-script and try-conversation.
   - data/lights, the light rules that a bake reads.
-Keep the three together. Unpack the package into a folder of its own, not
-into the folder of kjk's own package.
+Keep all three in the same folder. Extract this package into its own folder
+(separate from the main kjk player install).
 
 Starting
 --------
@@ -142,13 +142,12 @@ macOS:    the apps are not signed by a known developer, so macOS refuses
           they are in:
               xattr -dr com.apple.quarantine \"kjk Level Editor.app\" kjk.app
 
-Started with nothing, the editor lists your projects and the levels of
-your games to pick from. It finds your games as kjk does, and it uses the
-settings kjk keeps.
+Launching without arguments opens the project and level picker. The editor
+finds your games as kjk does, and it uses the settings kjk keeps.
 
 Where things are kept
 ---------------------
-Projects are kept in the projects folder of kjk's own folder:
+Projects are stored in:
   Windows  %APPDATA%\\kjk\\projects
   macOS    ~/Library/Application Support/kjk/projects
   Linux    ~/.config/kjk/projects

@@ -237,9 +237,9 @@ pub(crate) fn describe(folder: &Path) -> String {
             seconds => format!("{} days ago", seconds / 86_400),
         });
     match (level.trim(), age) {
-        ("", Some(age)) => format!("written {age}"),
-        (level, Some(age)) => format!("of the level {level}, written {age}"),
-        (level, None) => format!("of the level {level}"),
+        ("", Some(age)) => format!("saved {age}"),
+        (level, Some(age)) => format!("level {level}, saved {age}"),
+        (level, None) => format!("level {level}"),
     }
 }
 
@@ -326,7 +326,7 @@ pub(crate) fn take(state: &mut EditorState) -> Result<(), String> {
     }
     state.recovery = None;
     state.say(format!(
-        "took the recovery copy, with {scripts} scripts that were being written; undo gives the saved level back"
+        "Recovered unsaved changes ({scripts} draft scripts). Press Undo to revert."
     ));
     Ok(())
 }
@@ -338,6 +338,6 @@ pub(crate) fn discard(state: &mut EditorState) -> Result<(), String> {
         .take()
         .ok_or("there is no recovery copy to discard")?;
     std::fs::remove_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
-    state.say("discarded the recovery copy");
+    state.say("Discarded recovery copy.");
     Ok(())
 }

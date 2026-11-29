@@ -9793,12 +9793,16 @@ fn level_edit_nav_links() {
     let walled = world
         .clone()
         .with(Solid::level([5.5, -3.0, 0.0], [5.7, 3.0, 3.0]));
-    assert!(refused(&walled, ([4.5, 0.0, 0.0], [7.0, 0.0, 1.0]), false).contains("in the way"));
-    assert!(refused(&world, ([4.5, 0.0, 0.0], [7.0, 0.0, 1.0]), true).contains("goes down"));
     assert!(
-        refused(&world, ([9.5, 0.0, 1.0], [25.0, 0.0, 0.0]), true).contains("nothing to land on")
+        refused(&walled, ([4.5, 0.0, 0.0], [7.0, 0.0, 1.0]), false).contains("blocked by obstacle")
     );
-    assert!(refused(&world, ([-4.0, 0.0, 0.0], [4.0, 0.0, 0.0]), false).contains("carries"));
+    assert!(refused(&world, ([4.5, 0.0, 0.0], [7.0, 0.0, 1.0]), true).contains("must go down"));
+    assert!(
+        refused(&world, ([9.5, 0.0, 1.0], [25.0, 0.0, 0.0]), true).contains("No solid surface")
+    );
+    assert!(
+        refused(&world, ([-4.0, 0.0, 0.0], [4.0, 0.0, 0.0]), false).contains("max jump distance")
+    );
 
     // A project's area file keeps its links.
     let mut area = KjkArea::default();
@@ -12760,7 +12764,7 @@ fn level_edit_mod_export() {
     std::fs::write(&another, b"another map").unwrap();
     assert!(told(
         &[("kje_yard.mod".into(), another)],
-        "are not the ones it brought"
+        "were overwritten"
     ));
     assert_eq!(
         std::fs::read_to_string(other.join("keep.txt"))
@@ -12974,7 +12978,7 @@ fn skill_checks_of_conversations() {
     assert!(made.contains("GetNumStackedItems(oItem) < 2"));
     assert_eq!(
         check.described(),
-        "Needs a Computer Use of 6, and 2 computer spikes, which are spent."
+        "Requires Computer Use 6 and consumes 2 computer spikes."
     );
 
     let paid = payment(&check, "kjk_hoth_turrets");
@@ -13001,7 +13005,7 @@ fn skill_checks_of_conversations() {
     assert!(condition(&repair).contains("\"K_REPAIR_PART\""));
     assert_eq!(
         repair.described(),
-        "Needs a Repair of 10, and 1 repair part, which is spent."
+        "Requires Repair 10 and consumes 1 repair part."
     );
     assert!(
         condition(&Check {
@@ -13019,7 +13023,7 @@ fn skill_checks_of_conversations() {
     let said = condition(&persuade);
     assert!(said.contains("SKILL_PERSUADE"));
     assert!(!said.contains("GetItemPossessedBy"));
-    assert_eq!(persuade.described(), "Needs a Persuade of 12.");
+    assert_eq!(persuade.described(), "Requires Persuade 12.");
     assert!(skill("persuade").is_some_and(|skill| skill.item.is_none()));
 
     assert_eq!(fresh_name(false, |name| name == "kjc_1"), "kjc_2");

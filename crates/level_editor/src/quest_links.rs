@@ -111,20 +111,20 @@ fn runners(state: &EditorState) -> BTreeMap<String, BTreeSet<String>> {
         for label in level_edit::settings::AREA_SCRIPTS {
             if let Some(script) = are.as_ref().and_then(|are| are.root.resref(label)) {
                 let by = match other {
-                    None => format!("the level's {label} event"),
-                    Some(module) => format!("the {label} event of the level {module}"),
+                    None => format!("level {label}"),
+                    Some(module) => format!("level {module} {label}"),
                 };
                 add(&script, by);
             }
         }
         for (label, script) in map.iter().flat_map(|map| &map.module_scripts) {
             let by = match other {
-                None => format!("the module's {label} event"),
-                Some(module) => format!("the {label} event of the module {module}"),
+                None => format!("module {label}"),
+                Some(module) => format!("module {module} {label}"),
             };
             add(script, by);
         }
-        let place = other.map_or_else(String::new, |module| format!(" in the level {module}"));
+        let place = other.map_or_else(String::new, |module| format!(" in level {module}"));
         for entry in level_edit::git::entries(git) {
             let Some(gff) = state.behaviour_source_in(git, entry.kind, &entry) else {
                 continue;
@@ -132,10 +132,7 @@ fn runners(state: &EditorState) -> BTreeMap<String, BTreeSet<String>> {
             let what = state::kind_name(entry.kind);
             let tag = state.tag_of(&entry);
             for run in level_edit::links::of_events(&gff) {
-                add(
-                    &run.script,
-                    format!("the {} event of the {what} {tag}{place}", run.at),
-                );
+                add(&run.script, format!("{what} {tag} ({}){place}", run.at));
             }
         }
     }
@@ -232,22 +229,12 @@ pub(crate) fn listed(things: &[String], most: usize) -> String {
     }
 }
 
-/// A sentence that says what runs a script: "The level's OnEnter event
-/// runs it." `them` is for logic blocks, which are many.
-pub(crate) fn runs_sentence(runs: &[String], them: bool) -> String {
-    let object = if them { "them" } else { "it" };
+/// A sentence that says what runs a script: "Triggered by level OnEnter."
+pub(crate) fn runs_sentence(runs: &[String]) -> String {
     if runs.is_empty() {
-        return format!("Nothing runs {object} yet, so the entry is never added.");
+        return "Not assigned to any event yet.".to_string();
     }
-    let who = listed(runs, 3);
-    let verb = if runs.len() == 1 { "runs" } else { "run" };
-    let mut who = who.chars();
-    let first = who.next().map(|c| c.to_ascii_uppercase());
-    format!(
-        "{}{} {verb} {object}.",
-        first.into_iter().collect::<String>(),
-        who.as_str()
-    )
+    format!("Triggered by {}.", listed(runs, 3))
 }
 
 /// The sentences that say what adds one entry, for the quest window and
@@ -258,18 +245,12 @@ pub(crate) fn sentences(adder: &Adder) -> String {
             name,
             blocks: false,
             runs,
-        } => format!(
-            "The script {name} adds this entry. {}",
-            runs_sentence(runs, false)
-        ),
+        } => format!("Script {name}. {}", runs_sentence(runs)),
         Adder::Script {
             name,
             blocks: true,
             runs,
-        } => format!(
-            "The logic blocks of the script {name} add this entry. {}",
-            runs_sentence(runs, true)
-        ),
+        } => format!("Logic blocks ({name}). {}", runs_sentence(runs)),
         Adder::Line {
             conversation,
             side,
@@ -282,9 +263,7 @@ pub(crate) fn sentences(adder: &Adder) -> String {
             };
             let short: String = text.chars().take(80).collect();
             let cut = if text.chars().count() > 80 { "..." } else { "" };
-            format!(
-                "{what} {index} of the conversation {conversation} adds this entry when it is spoken. It reads: \"{short}{cut}\""
-            )
+            format!("Conversation {conversation} ({what} {index}): \"{short}{cut}\"")
         }
     }
 }

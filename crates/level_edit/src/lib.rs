@@ -231,7 +231,7 @@ pub fn quoted(text: &str) -> String {
 pub fn folder_of(name: &str, var: impl Fn(&str) -> Option<String>) -> Result<PathBuf, String> {
     if !valid_name(name) {
         return Err(format!(
-            "{name:?} cannot name a project: use 1 to 64 letters, digits, - and _"
+            "Invalid project name {name:?}: use 1–64 letters, digits, hyphens, or underscores."
         ));
     }
     projects_folder(var)

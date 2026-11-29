@@ -524,13 +524,10 @@ pub fn needs_notes(
         }
         for (what, paths) in [
             (
-                "These files of that mod are missing, so install that mod first",
+                "Missing required files — install the dependency first",
                 missing,
             ),
-            (
-                "These files of that mod differ from the ones it was built on, so that mod is installed in another version",
-                other,
-            ),
+            ("Version mismatch on required files", other),
         ] {
             if paths.is_empty() {
                 continue;
@@ -541,7 +538,8 @@ pub fn needs_notes(
                 more => format!(" and {more} more"),
             };
             notes.push(format!(
-                "the mod {} {} was built on another mod, such as a community patch or a restored content mod. {what}: {}{more}",
+                "Mod {} {} depends on another mod (e.g., a community patch or TSLRCM). {what}: \
+                 {}{more}",
                 manifest.name,
                 manifest.version,
                 shown.join(", ")
@@ -576,10 +574,7 @@ fn own_files_notes(mods: &[Manifest], prefix: &str, files: &[(String, PathBuf)])
         }
         for (what, paths) in [
             ("are missing", missing),
-            (
-                "are not the ones it brought (another mod, or a later change, replaced them)",
-                replaced,
-            ),
+            ("were overwritten by another mod or edit", replaced),
         ] {
             if paths.is_empty() {
                 continue;
@@ -590,7 +585,7 @@ fn own_files_notes(mods: &[Manifest], prefix: &str, files: &[(String, PathBuf)])
                 more => format!(" and {more} more"),
             };
             notes.push(format!(
-                "the mod {} {} has files that {what}: {}{more}",
+                "Mod {} {} has files that {what}: {}{more}",
                 manifest.name,
                 manifest.version,
                 shown.join(", ")
@@ -638,7 +633,8 @@ fn clashes(found: &Found, files: &[(String, PathBuf)]) -> Vec<String> {
             more => format!(" and {more} more"),
         };
         notes.push(format!(
-            "the mods {first} and {second} both bring {}{more}: the game reads the copy that was installed last, so one of the two mods is not whole",
+            "Mod conflict between {first} and {second} on {}{more}: only the last-installed copy \
+             will load.",
             shown.join(", ")
         ));
     }
@@ -660,7 +656,7 @@ fn clashes(found: &Found, files: &[(String, PathBuf)]) -> Vec<String> {
     for journal in &found.journals {
         for tag in crate::journal::merge(&mut merged, journal) {
             notes.push(format!(
-                "two mods bring a quest tagged {tag}: the first one read is kept"
+                "Quest conflict on tag \"{tag}\": defined by two mods; keeping the first loaded."
             ));
         }
     }
@@ -1005,41 +1001,41 @@ pub fn export(
         _ => "Knights of the Old Republic",
     };
     let readme = format!(
-        "{name}, a mod for Star Wars: {game}\n\
-         Made with kjk's level editor.\n\
+        "{name} (v{version}) — Mod for Star Wars: {game}\n\
+         Created with the kjk Level Editor.\n\
          \n\
-         To install it, copy the folders beside this file into the game's own\n\
-         folder, so that the files of override here go into the game's override\n\
-         folder{modules}.\n\
-         \n\
-         It needs the game. It holds changed copies of some of the game's own\n\
+         Installation\n\
+         Copy the folders next to this file into your game install folder:\n\
+         - override/ -> <game>/override/\n\
+         {modules}\n\
+         Requires the game. Contains modified copies of some of the game's own\n\
          files, as mods of this game do.\n\
          \n\
-         The original game reads {game_files} of its files. The other {kjk_files} are for kjk\n\
-         alone, and the original game ignores them: the files named kjk-area,\n\
-         kjk-lighting, kjk-journal and kjk-mod, and the folders kjk-bake and\n\
-         kjk-ja. They hold what only kjk plays: collision boxes, Jedi Academy\n\
-         props, lights, lamps, baked light and the mod's quests. kjk reads them\n\
-         when it plays without --project. The original game does not show the\n\
-         mod's quests in its journal.{ja}\n\
-         \n\
-         This is version {version}. To remove the mod, delete the files that\n\
-         {manifest} in the override folder lists, then that file.\n",
+         Compatibility\n\
+         - Files that work in both the original game and kjk: {game_files}.\n\
+         - kjk-only files, ignored by the original game: {kjk_files}. They hold\n\
+         \x20 collision boxes, Jedi Academy props, custom lights and lamps, baked\n\
+         \x20 lightmaps, and mod quests (kjk-area-*, kjk-lighting-*, kjk-journal-*,\n\
+         \x20 kjk-mod-*, kjk-bake/, kjk-ja/). kjk loads these automatically\n\
+         \x20 without --project.\n\
+         - The original game does not show the mod's quests in its journal.\n\
+         {ja}\n\
+         Uninstall\n\
+         Delete the files listed in override/{manifest}, then delete\n\
+         {manifest}.\n",
         version = project.version,
         manifest = manifest_file(&project.name),
         name = project.name,
         modules = if (project.level_list().iter()).any(|(module, _)| project.is_map(module)) {
-            ", and the files of modules into its modules folder"
+            "- modules/  -> <game>/modules/\n"
         } else {
             ""
         },
         game_files = exported.game_files,
         kjk_files = exported.kjk_files,
         ja = if overrides.join(JA_FOLDER).is_dir() {
-            "\n\nA new map of the mod has rooms of Jedi Academy's levels. The mod holds\n\
-             none of Jedi Academy's files: kjk builds those rooms from your own\n\
-             copy of Jedi Academy, which must be installed. The original game\n\
-             cannot play that map."
+            "- Custom maps that use Jedi Academy rooms require your own Jedi Academy\n\
+             \x20 install and only play in kjk. No Jedi Academy files are included.\n"
         } else {
             ""
         },

@@ -18,23 +18,23 @@ pub(crate) struct Choice {
 pub(crate) const CHOICES: [Choice; 4] = [
     Choice {
         value: None,
-        name: "Options",
-        hint: "Play is lit as the game's options say",
+        name: "Game default",
+        hint: "Use your current kjk graphics settings.",
     },
     Choice {
         value: Some("classic"),
         name: "Classic",
-        hint: "Play is lit as the original games were lit",
+        hint: "Use original game lighting only (ignores project bakes and lights).",
     },
     Choice {
         value: Some("enhanced"),
         name: "Enhanced",
-        hint: "Play is lit with kjk's own lighting, which a project's bake and its fitted lights are made for",
+        hint: "Use kjk enhanced lighting (required for project lights and bakes).",
     },
     Choice {
         value: Some("baked"),
         name: "Enhanced Lightmaps",
-        hint: "Play is lit with kjk's own lighting and the lighting download's baked lightmaps, where the download is installed",
+        hint: "Use kjk enhanced lighting plus installed lightmap bakes.",
     },
 ];
 

@@ -118,13 +118,13 @@ impl Room {
 /// What is wrong with a module's name for a new map, if anything.
 pub fn name_problem(name: &str) -> Option<String> {
     if name.is_empty() || name.len() > NAME_LEN {
-        return Some(format!("a map's name has 1 to {NAME_LEN} characters"));
+        return Some(format!("must be 1–{NAME_LEN} characters"));
     }
     if !name
         .bytes()
         .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
     {
-        return Some("a map's name has lowercase letters, digits and underscores only".into());
+        return Some("use only lowercase letters, digits, and underscores".into());
     }
     None
 }

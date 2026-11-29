@@ -55,14 +55,14 @@ pub fn of_conversation(name: &str, dlg: &Dlg) -> Vec<Run> {
     fn add(runs: &mut Vec<Run>, name: &str, place: &str, script: &str) {
         if !script.is_empty() {
             runs.push(Run {
-                at: format!("the conversation {name}, {place}"),
+                at: format!("conversation {name} ({place})"),
                 script: script.to_ascii_lowercase(),
             });
         }
     }
     fn conditions(runs: &mut Vec<Run>, name: &str, links: &[TalkLink], side: &str) {
         for link in links {
-            let place = format!("the condition of {side} {}", link.index);
+            let place = format!("{side} {} condition", link.index);
             for call in [&link.active, &link.active2] {
                 add(runs, name, &place, &call.script);
             }
@@ -81,8 +81,8 @@ pub fn of_conversation(name: &str, dlg: &Dlg) -> Vec<Run> {
             conditions(&mut runs, name, &node.links, other);
         }
     }
-    add(&mut runs, name, "when it ends", &dlg.on_end);
-    add(&mut runs, name, "when it is cut short", &dlg.on_abort);
+    add(&mut runs, name, "OnEnd", &dlg.on_end);
+    add(&mut runs, name, "OnAbort", &dlg.on_abort);
     runs.sort();
     runs.dedup();
     runs

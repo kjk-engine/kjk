@@ -88,70 +88,70 @@ pub(crate) const ACTIONS: &[About] = &[
     About {
         action: Action::SelectTool,
         name: "select_tool",
-        does: "The Select tool",
+        does: "Select tool",
         place: Place::View,
         defaults: &["Q"],
     },
     About {
         action: Action::MoveTool,
         name: "move_tool",
-        does: "The Move tool",
+        does: "Move tool",
         place: Place::View,
         defaults: &["W"],
     },
     About {
         action: Action::RotateTool,
         name: "rotate_tool",
-        does: "The Rotate tool",
+        does: "Rotate tool",
         place: Place::View,
         defaults: &["E"],
     },
     About {
         action: Action::ScaleTool,
         name: "scale_tool",
-        does: "The Scale tool",
+        does: "Scale tool",
         place: Place::View,
         defaults: &["R"],
     },
     About {
         action: Action::Frame,
         name: "frame",
-        does: "Move the camera to the selection",
+        does: "Frame selection",
         place: Place::View,
         defaults: &["F"],
     },
     About {
         action: Action::Delete,
         name: "delete",
-        does: "Delete everything selected",
+        does: "Delete selection",
         place: Place::View,
         defaults: &["Delete"],
     },
     About {
         action: Action::Duplicate,
         name: "duplicate",
-        does: "Copy everything selected, in the same place",
+        does: "Duplicate selection",
         place: Place::View,
         defaults: &["Ctrl+D"],
     },
     About {
         action: Action::DropToFloor,
         name: "drop_to_floor",
-        does: "Put everything selected on the walkable floor under it",
+        does: "Drop selection to floor",
         place: Place::View,
         defaults: &["End"],
     },
     About {
         action: Action::SelectAll,
         name: "select_all",
-        does: "Select everything in the level",
+        does: "Select all",
         place: Place::View,
         defaults: &["Ctrl+A"],
     },
     About {
         action: Action::SelectNone,
         name: "select_none",
-        does: "Select nothing",
+        does: "Clear selection",
         place: Place::View,
         defaults: &["Escape"],
     },
@@ -172,77 +172,77 @@ pub(crate) const ACTIONS: &[About] = &[
     About {
         action: Action::Save,
         name: "save",
-        does: "Save the project",
+        does: "Save project",
         place: Place::View,
         defaults: &["Ctrl+S"],
     },
     About {
         action: Action::Copy,
         name: "copy",
-        does: "Copy the selection to the clipboard",
+        does: "Copy selection",
         place: Place::View,
         defaults: &["Ctrl+C"],
     },
     About {
         action: Action::CopyForAgent,
         name: "copy_for_agent",
-        does: "Copy the selection, or the level, as text for an agent",
+        does: "Copy context for agent",
         place: Place::View,
         defaults: &["Ctrl+Shift+C"],
     },
     About {
         action: Action::PlacePicked,
         name: "place_picked",
-        does: "Place the asset picked in the picker where the view looks",
+        does: "Place selected asset",
         place: Place::View,
         defaults: &["Enter"],
     },
     About {
         action: Action::ShowCollision,
         name: "show_collision",
-        does: "Show or hide the collision",
+        does: "Toggle collision overlay",
         place: Place::View,
         defaults: &["Alt+C", "F2"],
     },
     About {
         action: Action::ShowNav,
         name: "show_nav",
-        does: "Show or hide the navigation mesh",
+        does: "Toggle navmesh overlay",
         place: Place::View,
         defaults: &["P", "F3"],
     },
     About {
         action: Action::ShowLights,
         name: "show_lights",
-        does: "Show or hide the lights",
+        does: "Toggle light markers",
         place: Place::View,
         defaults: &["F4"],
     },
     About {
         action: Action::Play,
         name: "play",
-        does: "Save, then play the project in kjk",
+        does: "Save & play",
         place: Place::View,
         defaults: &["Alt+P", "F5"],
     },
     About {
         action: Action::PlayHere,
         name: "play_here",
-        does: "Save, then play from where the view looks",
+        does: "Save & play here",
         place: Place::View,
         defaults: &["Shift+F5"],
     },
     About {
         action: Action::Walk,
         name: "walk",
-        does: "Save, then walk the level in walk mode",
+        does: "Save & walk mode",
         place: Place::View,
         defaults: &["F7"],
     },
     About {
         action: Action::Audit,
         name: "audit",
-        does: "Save, then run the containment audit",
+        does: "Save & run audit",
         place: Place::View,
         defaults: &["F6"],
     },
@@ -291,21 +291,21 @@ pub(crate) const ACTIONS: &[About] = &[
     About {
         action: Action::FlyFaster,
         name: "fly_faster",
-        does: "Fly faster while held",
+        does: "Boost fly speed (hold)",
         place: Place::Flying,
         defaults: &["Shift"],
     },
     About {
         action: Action::TalkNext,
         name: "conversation_next",
-        does: "Add the next line under the one being written, and write it",
+        does: "Add child line / reply",
         place: Place::Conversation,
         defaults: &["Ctrl+Enter"],
     },
     About {
         action: Action::TalkBeside,
         name: "conversation_beside",
-        does: "Add another line beside the one being written, such as another reply, and write it",
+        does: "Add sibling line / reply",
         place: Place::Conversation,
         defaults: &["Ctrl+Shift+Enter"],
     },
@@ -687,7 +687,7 @@ impl Keymap {
         };
         for (name, item) in table.iter() {
             let Some(about) = ACTIONS.iter().find(|about| about.name == name) else {
-                problems.push(format!("the keys file names no action {name:?}"));
+                problems.push(format!("Unknown action {name:?} in keybindings."));
                 continue;
             };
             let texts: Option<Vec<&str>> = match item.as_value() {
@@ -806,7 +806,7 @@ impl Keys {
             ..Keys::standard()
         };
         // What was done about it first: the fault's own text has lines.
-        let left = "the keys file does not read, so the default keys are used and the file is left as it is";
+        let left = "Failed to read keybindings; using defaults and leaving the file unchanged";
         match keys.file.as_ref().map(std::fs::read_to_string) {
             Some(Ok(text)) => match Keymap::read(&text) {
                 Ok((map, problems)) => {
@@ -858,7 +858,7 @@ impl Keys {
             let beside = file.with_extension("unread.toml");
             std::fs::copy(file, &beside).map_err(|why| {
                 format!(
-                    "the keys file did not read, and it could not be kept as {}: {why}",
+                    "Failed to read keybindings, and could not keep a copy as {}: {why}",
                     beside.display()
                 )
             })?;
@@ -887,7 +887,7 @@ impl Keys {
         // not read now (a text editor is still writing it) is tried again
         // at the next look. The time was noted first, so one failed read
         // was the last.
-        let stays = "the keys file does not read, so the keys stay as they were";
+        let stays = "Failed to read keybindings; keeping current keys";
         let text = match self.file.as_ref().map(std::fs::read_to_string) {
             Some(Ok(text)) => text,
             Some(Err(error)) => {
@@ -908,7 +908,7 @@ impl Keys {
                 for problem in problems {
                     say(problem);
                 }
-                say("read the keys file again".into());
+                say("Reloaded keybindings.".into());
                 true
             }
             // A fault in how the file is written: the keys the editor has
@@ -967,15 +967,12 @@ pub(crate) fn window(
         window.catching = None;
     }
     let mut open = true;
-    egui::Window::new("Keys")
+    egui::Window::new("Keyboard shortcuts")
         .open(&mut open)
         .default_width(640.0)
         .default_height(560.0)
         .show(ctx, |ui| {
-            ui.label(
-                "Click a key to change it, then press the new key or combination. The keys are \
-                 kept in this file, which can also be edited by hand:",
-            );
+            ui.label("Click a binding and press a new key to rebind. Saved in:");
             if let Some(file) = &state.keys.file {
                 ui.label(
                     egui::RichText::new(file.display().to_string())
@@ -985,13 +982,13 @@ pub(crate) fn window(
             }
             ui.horizontal(|ui| {
                 if ui
-                    .button("Unreal Engine 5 defaults")
-                    .on_hover_text("Gives every action its default keys again.")
+                    .button("Reset to UE5 defaults")
+                    .on_hover_text("Restore default Unreal Engine 5 keybindings.")
                     .clicked()
                 {
                     command = Some("keys reset".into());
                 }
-                if window.catching.is_some() && ui.button("Stop waiting for a key").clicked() {
+                if window.catching.is_some() && ui.button("Cancel rebind").clicked() {
                     window.catching = None;
                 }
             });
@@ -1007,9 +1004,9 @@ pub(crate) fn window(
                                 place = Some(about.place);
                                 ui.label(
                                     egui::RichText::new(match about.place {
-                                        Place::View => "In the level's view",
-                                        Place::Flying => "Flying, with the right mouse button held",
-                                        Place::Conversation => "Writing a line of a conversation",
+                                        Place::View => "Viewport",
+                                        Place::Flying => "Fly camera (hold RMB)",
+                                        Place::Conversation => "Conversation editor",
                                     })
                                     .strong(),
                                 );
@@ -1022,7 +1019,7 @@ pub(crate) fn window(
                                 for (at, chord) in chords.iter().enumerate() {
                                     let waiting = window.catching == Some((about.action, Some(at)));
                                     let mut text = egui::RichText::new(if waiting {
-                                        "press a key".to_string()
+                                        "Press a key…".to_string()
                                     } else {
                                         chord.shown()
                                     });
@@ -1034,7 +1031,7 @@ pub(crate) fn window(
                                     let mut button = ui.selectable_label(waiting, text);
                                     if let Some((_, other)) = clash {
                                         button = button.on_hover_text(format!(
-                                            "{} has this key too.",
+                                            "Conflicts with: {}",
                                             about_text(*other)
                                         ));
                                     }
@@ -1043,7 +1040,7 @@ pub(crate) fn window(
                                     }
                                     if ui
                                         .small_button("x")
-                                        .on_hover_text("Takes this key away.")
+                                        .on_hover_text("Remove binding")
                                         .clicked()
                                     {
                                         let mut rest = chords.clone();
@@ -1055,9 +1052,9 @@ pub(crate) fn window(
                                 if ui
                                     .selectable_label(
                                         waiting,
-                                        if waiting { "press a key" } else { "+" },
+                                        if waiting { "Press a key…" } else { "+" },
                                     )
-                                    .on_hover_text("Adds one more key for this action.")
+                                    .on_hover_text("Add alternate binding")
                                     .clicked()
                                 {
                                     window.catching = Some((about.action, None));
@@ -1148,7 +1145,7 @@ pub(crate) fn command(state: &mut crate::state::EditorState, words: &[&str]) -> 
             "keys saved to {saved}. The file that was there did not read, and is kept as {}",
             kept.display()
         ),
-        None => format!("keys saved to {saved}"),
+        None => format!("Saved keybindings to {saved}."),
     });
     Ok(())
 }

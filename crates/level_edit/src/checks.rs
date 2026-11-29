@@ -115,22 +115,22 @@ pub struct Check {
 }
 
 impl Check {
-    /// What the check asks, as a sentence: "Needs a Computer Use of 6, and
-    /// 2 computer spikes, which are spent."
+    /// What the check asks, as a sentence: "Requires Computer Use 6 and
+    /// consumes 2 computer spikes."
     pub fn described(&self) -> String {
         let Some(skill) = skill(&self.skill) else {
             return format!("{:?} is not a skill a check knows.", self.skill);
         };
         match (skill.item, self.cost) {
             (Some((_, one, _)), 1) => format!(
-                "Needs a {} of {}, and 1 {one}, which is spent.",
+                "Requires {} {} and consumes 1 {one}.",
                 skill.title, self.score
             ),
             (Some((_, _, many)), cost) if cost > 1 => format!(
-                "Needs a {} of {}, and {cost} {many}, which are spent.",
+                "Requires {} {} and consumes {cost} {many}.",
                 skill.title, self.score
             ),
-            _ => format!("Needs a {} of {}.", skill.title, self.score),
+            _ => format!("Requires {} {}.", skill.title, self.score),
         }
     }
 

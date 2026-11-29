@@ -114,7 +114,7 @@ impl BakeJob {
         BakeJob {
             label,
             started: std::time::Instant::now(),
-            status: "starting".into(),
+            status: "Starting…".into(),
             steps: Mutex::new(steps),
         }
     }
@@ -124,7 +124,7 @@ impl BakeJob {
     pub fn poll(&mut self) -> Option<Result<PathBuf, String>> {
         use std::sync::mpsc::TryRecvError;
         let Ok(steps) = self.steps.lock() else {
-            return Some(Err("the bake's thread failed".into()));
+            return Some(Err("Bake thread crashed.".into()));
         };
         loop {
             match steps.try_recv() {
@@ -134,7 +134,7 @@ impl BakeJob {
                 // The thread is gone and sent no end: the bake is over, so
                 // another can start.
                 Err(TryRecvError::Disconnected) => {
-                    return Some(Err("the bake's thread ended without a result".into()));
+                    return Some(Err("Bake exited unexpectedly.".into()));
                 }
             }
         }
@@ -194,7 +194,7 @@ fn detail_bake(
     // The module last, after the options' end (`child::project_arg`).
     bake.arg("--").arg(&plan.module);
     let output = crate::child::output(bake)
-        .map_err(|error| format!("kjk detail-bake did not start: {error}"))?;
+        .map_err(|error| format!("Failed to start detail-bake: {error}"))?;
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
@@ -236,10 +236,7 @@ fn run(plan: &Plan, send: &Sender<Step>) -> Result<PathBuf, String> {
             );
             std::fs::write(&levels_path, text)
                 .map_err(|error| format!("{}: {error}", levels_path.display()))?;
-            say(format!(
-                "baking, {} rooms held to the project's levels",
-                levels.len()
-            ));
+            say(format!("Baking ({} custom room targets)…", levels.len()));
         }
         (Some(file), _) => {
             // Each level of the file times the entry's `scale`, as
@@ -267,10 +264,10 @@ fn run(plan: &Plan, send: &Sender<Step>) -> Result<PathBuf, String> {
             }
             std::fs::write(&levels_path, scaled)
                 .map_err(|error| format!("{}: {error}", levels_path.display()))?;
-            say(format!("baking, held to {file}"));
+            say(format!("Baking (targets from {file})…"));
         }
         (None, Some(share)) => {
-            say("measuring each room (the first of two bakes)".into());
+            say("Pass 1/2: measuring room brightness…".into());
             let first = bakes.join(format!("{label}-first"));
             let log = detail_bake(
                 plan,
@@ -287,7 +284,7 @@ fn run(plan: &Plan, send: &Sender<Step>) -> Result<PathBuf, String> {
             );
             if levels.is_empty() {
                 return Err(format!(
-                    "the first bake gave no {} room levels",
+                    "Pass 1 returned no {} room brightness values.",
                     plan.entry.of
                 ));
             }
@@ -305,14 +302,11 @@ fn run(plan: &Plan, send: &Sender<Step>) -> Result<PathBuf, String> {
             );
             std::fs::write(&levels_path, text)
                 .map_err(|error| format!("{}: {error}", levels_path.display()))?;
-            say(format!(
-                "baking, {} rooms held to their levels",
-                levels.len()
-            ));
+            say(format!("Pass 2/2: baking ({} rooms)…", levels.len()));
         }
         (None, None) => {
             return Err(format!(
-                "data/lights/bake.toml gives {} no level",
+                "No bake brightness target configured for {} in bake.toml.",
                 plan.module
             ));
         }
@@ -337,7 +331,7 @@ fn run(plan: &Plan, send: &Sender<Step>) -> Result<PathBuf, String> {
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .find(|path| path.join("b").is_dir())
-        .ok_or_else(|| format!("{} holds no baked set b", out.display()))?;
+        .ok_or_else(|| format!("Bake output missing set b in {}.", out.display()))?;
     let set = area.join("b");
     // A level whose entry asks for dark surfaces with no lightmap gets
     // `unlit.txt` in its set, as `bake.sh` writes it.

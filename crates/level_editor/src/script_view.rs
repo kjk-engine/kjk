@@ -43,10 +43,10 @@ pub fn catalog(resolver: &Resolver) -> Option<Catalog> {
 }
 
 /// The layer name the viewer gives the project's folder.
-const PROJECT: &str = "the project";
+pub(crate) const PROJECT: &str = "project";
 
 /// How the viewer names a source read back from a compiled script.
-pub const DECOMPILED: &str = "kjk's decompiler, from the compiled script in";
+pub const DECOMPILED: &str = "decompiled from";
 
 /// The source of the compiled script `ncs`, read back by kjk's decompiler
 /// (`script_ncs::decompile`) and proven by compiling to the same bytes,
@@ -59,9 +59,8 @@ pub fn decompiled(
     let read = script_ncs::decompile::decompile_checked(name, ncs, catalog)
         .map_err(|error| error.to_string())?;
     Ok(format!(
-        "// {name}, read back by kjk's decompiler from its compiled form. A compiled\n\
-         // script keeps no names or comments, so its functions, variables and\n\
-         // constants are named here by their type and order.\n\n{}",
+        "// Decompiled from {name}.ncs. Compiled scripts omit original names and\n\
+         // comments, so identifiers are generated from types and order.\n\n{}",
         text(&read.source)
     ))
 }
@@ -126,7 +125,7 @@ pub fn read(
                 let from = view.compiled_from.clone().unwrap_or_else(String::new);
                 view.source = Some((text, format!("{DECOMPILED} {from}")));
             }
-            Err(why) => view.problem = Some(format!("it is not read back into source: {why}")),
+            Err(why) => view.problem = Some(format!("Decompile failed: {why}")),
         }
     }
     let mut order: Vec<u16> = Vec::new();

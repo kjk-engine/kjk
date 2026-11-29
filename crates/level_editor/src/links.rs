@@ -227,14 +227,9 @@ const NAMED_BY: egui::Color32 = egui::Color32::from_rgb(255, 170, 80);
 pub(crate) fn section(ui: &mut egui::Ui, state: &mut EditorState, (kind, index): (Kind, usize)) {
     let table = table(state);
     let ways = [
+        ("References:", table.names(kind, index), NAMES, true),
         (
-            "This object's scripts name:",
-            table.names(kind, index),
-            NAMES,
-            true,
-        ),
-        (
-            "Other objects' scripts name this object:",
+            "Referenced by:",
             table.named_by(kind, index),
             NAMED_BY,
             false,
@@ -246,11 +241,8 @@ pub(crate) fn section(ui: &mut egui::Ui, state: &mut EditorState, (kind, index):
     ui.separator();
     ui.label(egui::RichText::new("Linked objects").strong());
     ui.label(
-        egui::RichText::new(
-            "A script finds an object by its tag. These links are read from the compiled scripts. \
-             The view joins this object to each linked object with a line.",
-        )
-        .small(),
+        egui::RichText::new("Tag references found in compiled scripts (shown as viewport lines).")
+            .small(),
     );
     for (heading, links, colour, outward) in ways {
         if links.is_empty() {
@@ -266,7 +258,7 @@ pub(crate) fn section(ui: &mut egui::Ui, state: &mut EditorState, (kind, index):
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .link(format!("{tag} ({word} {index})"))
-                    .on_hover_text("Selects this object.")
+                    .on_hover_text("Select object")
                     .clicked()
                 {
                     state

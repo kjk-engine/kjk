@@ -72,11 +72,8 @@ impl Listening {
         let preview = kjk_game::ambience::preview(resolver, heard);
         if preview.files.is_empty() {
             return Err(match preview.not_read.is_empty() {
-                true => "has no sound to play".to_string(),
-                false => format!(
-                    "has no sound file that reads: {}",
-                    preview.not_read.join(", ")
-                ),
+                true => "has no audio clips".to_string(),
+                false => format!("unreadable audio files: {}", preview.not_read.join(", ")),
             });
         }
         let not_read = preview.not_read.clone();

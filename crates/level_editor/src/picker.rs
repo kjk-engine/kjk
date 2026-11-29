@@ -266,9 +266,8 @@ fn open(
     base: Option<&str>,
 ) {
     if base.is_some() && game == Game::JediAcademy {
-        picker.message = Some(
-            "A new map starts from a level of KOTOR 1 or KOTOR 2. Pick one of those.".to_string(),
-        );
+        picker.message =
+            Some("Select a KOTOR 1 or KOTOR 2 level as the base for a new map.".to_string());
         return;
     }
     if base.is_some()
@@ -291,7 +290,7 @@ fn open(
         && found.game != game.key()
     {
         picker.message = Some(format!(
-            "The project {project} edits {} {}. Give this one another name.",
+            "Project \"{project}\" already uses {} {}. Choose another name.",
             found.game, found.module
         ));
         return;
@@ -316,7 +315,7 @@ fn open(
         Ok(_) => {
             exit.write(AppExit::Success);
         }
-        Err(why) => picker.message = Some(format!("The editor did not start: {why}")),
+        Err(why) => picker.message = Some(format!("Failed to launch editor: {why}")),
     }
 }
 
@@ -401,7 +400,7 @@ fn window(
         .show(&mut root, |ui| {
             ui.heading("Projects");
             if picker.projects.is_empty() {
-                ui.label("No project yet. Pick a level on the right to make one.");
+                ui.label("No projects yet. Select a level on the right to create one.");
             }
             egui::ScrollArea::vertical().show(ui, |ui| {
                 for project in &picker.projects {
@@ -460,7 +459,7 @@ fn window(
                     ui.label(format!("{} {module}", game_label(*game)));
                 }
                 None => {
-                    ui.label("Pick a level.");
+                    ui.label("No level selected");
                 }
             }
             ui.separator();
@@ -478,7 +477,7 @@ fn window(
             }
         });
         ui.horizontal(|ui| {
-            ui.label("New map named");
+            ui.label("New map");
             ui.add(
                 egui::TextEdit::singleline(&mut picker.new_map)
                     .hint_text("my_map")
@@ -488,27 +487,27 @@ fn window(
                 (picker.picked.as_ref()).is_some_and(|(game, _)| *game != Game::JediAcademy);
             let problem = level_edit::map::name_problem(&picker.new_map);
             let ready = kotor && problem.is_none();
-            // Why Make cannot be pressed yet, said beside it.
+            // Why Create cannot be pressed yet, said beside it.
             let why = if !kotor {
                 Some(
-                    "Pick a KOTOR level first. The new map takes its light, fog and sound."
+                    "Select a KOTOR 1 or 2 level first (used for initial lighting, fog, and audio)."
                         .to_string(),
                 )
             } else if picker.new_map.is_empty() {
                 None
             } else {
-                problem.map(|problem| format!("This name does not work, because {problem}."))
+                problem.map(|problem| format!("Invalid name: {problem}."))
             };
             let make = ui
-                .add_enabled(ready, egui::Button::new("Make"))
+                .add_enabled(ready, egui::Button::new("Create"))
                 .on_hover_text(
-                    "Makes a map of your own, built from the game's rooms. Its light, \
-                     fog and sound start as the picked level's.",
+                    "Create a new map from game rooms, inheriting lighting, fog, and audio from \
+                     the selected level.",
                 )
-                .on_disabled_hover_text(why.clone().unwrap_or_else(|| {
-                    "Name the map first. A name has lowercase letters, digits and _, up to 12."
-                        .into()
-                }));
+                .on_disabled_hover_text(
+                    why.clone()
+                        .unwrap_or_else(|| "Enter a map name (1–12 chars: a–z, 0–9, _).".into()),
+                );
             if let Some(why) = &why {
                 ui.label(
                     egui::RichText::new(why)
@@ -523,7 +522,7 @@ fn window(
                 making = Some((game, module, name));
             }
             ui.label(
-                egui::RichText::new("lowercase letters, digits and _, up to 12")
+                egui::RichText::new("1–12 chars: a–z, 0–9, _")
                     .small()
                     .weak(),
             );
@@ -543,7 +542,7 @@ fn window(
             );
         });
         let Some((game, modules)) = picker.games.get(picker.tab) else {
-            ui.label("Neither KOTOR 1, KOTOR 2 nor Jedi Academy is installed.");
+            ui.label("No supported games found (KOTOR 1, KOTOR 2, or Jedi Academy).");
             return;
         };
         let game = *game;

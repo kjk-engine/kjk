@@ -46,7 +46,7 @@ A search box filters the modules by name or by module. A click on a
 project opens it. A click on a module picks it, and the project's name below
 starts as the module's; Open (or a double-click on the module) opens it.
 The names are read on a thread of their own and fill in within a few
-seconds. Under them, "New map named" makes a new map (below) whose light,
+seconds. Under them, "New map" makes a new map (below) whose light,
 fog and sound start as the picked level's. A project is opened once in a process, before any install is read,
 so the picker starts the editor again as a program of its own on what was
 picked, and closes.
@@ -98,7 +98,7 @@ kjk's global options, so it may stand before or after the verb.
 
 A project can also make a map of its own: a new module, built from the
 games' rooms. `kjk-level-editor GAME NAME --new-map BASE` makes one, or
-the picker's "New map named" row does. `--title` gives the name the game
+the picker's "New map" row does. `--title` gives the name the game
 shows; the module's name is used when it is left out. The name has
 lowercase letters, digits and underscores, 12 at most, and no module of
 the install may have it.
@@ -128,7 +128,7 @@ and so are its music and ambient sound (its GIT's area properties).
   (`chitin.key`), as KOTOR 1's are, and a TSL new map of Peragus's rooms
   plays (checked on 2026-11-21).
 - **Seams.** Two rooms are walked across where an edge of one's floor lies
-  on an edge of the other's (`docs/NAV.md`, room seams). "Meet a seam"
+  on an edge of the other's (`docs/NAV.md`, room seams). "Snap to seam"
   moves the selected room by the shortest way, 1.5 m at most, that puts an
   edge of its floor on an edge of the same length of another room's. With
   snapping on, a room placed or let go after a drag meets the nearest seam
@@ -169,9 +169,9 @@ light at every lamp the level art shows, from the rule data of
 `data/lights/`. The editor shows them live and edits the lights placed by
 hand.
 
-- **The Lighting menu** picks how the view lights the rooms: **Game** (the
-  stored lightmaps), **Fitted live** (half the stored light and the fitted
-  lights, as `KJK_FITTED_LIGHTS=on` plays), **Lamps only** (none of the
+- **The Lighting menu** picks how the view lights the rooms: **Original** (the
+  stored lightmaps), **Live lights** (half the stored light and the fitted
+  lights, as `KJK_FITTED_LIGHTS=on` plays), **Lights only** (none of the
   stored light, so each light's pool shows on its own) and **Baked** (a
   bake of `kjk detail-bake`, picked from the bakes `tools/light-kinds`
   made of the area). The scene is drawn again in the mode picked.
@@ -184,7 +184,7 @@ hand.
   hand and the game's own by where they come from: the glowing texture of
   their fitting, or `hidden lamp` for a room's hidden lamp.
 - **A fitted light** is the game's and is not changed. Its details say
-  where it comes from, its colour, reach, cone and strip. "Copy as a
+  where it comes from, its colour, reach, cone and strip. "Duplicate as
   placed light" makes an editable copy of it.
 - **A light placed by hand** is placed from the asset picker's Lights tab
   (a lamp that shines all ways, a spot straight down, a panel that shines
@@ -197,7 +197,7 @@ hand.
   placeables): whether it is a lamp, its form, strength, reach, colour
   and cone, and a reason. A change lights every lamp of the kind at once,
   in every level of the game, with undo. A room's hidden lamp has no kind.
-- **Room levels** (in the Lighting menu) is a window of the area's rooms
+- **Room brightness** (in the Lighting menu) is a window of the area's rooms
   with each room's level from its stored lightmaps, `Stored` (their mean)
   and `Lit` (the mean with each texel counted by its own level), about as
   `kjk detail-bake` measures them, and the level the bake aims the room at
@@ -255,7 +255,7 @@ and saves both, as an editor built from source does.
 
 ### Publishing to kjk's light data
 
-**Publish to kjk's light data** (in the Lighting menu, `edit publish`)
+**Publish to data/lights** (in the Lighting menu, `edit publish`)
 is for whoever maintains kjk's own lighting of the games. It writes
 everything of the project's own lighting to the light data, where the
 next build of kjk takes it for every player, and then saves the project
@@ -371,7 +371,7 @@ Y, then turned by its yaw about Z.
 
 ### Bakes
 
-**Bake now** (in the Lighting menu, `edit bake`) bakes the area's
+**Bake lighting** (in the Lighting menu, `edit bake`) bakes the area's
 lightmaps from its fitted lights as the editor has them, so lights can be
 added, kinds and levels changed, and the area baked again until it looks
 right. It does what `tools/light-kinds/bake.sh` does, with the editor's
@@ -394,14 +394,14 @@ Hawk's two passes about 13. The bake lands where the scripts put theirs,
 `target/light-kinds/game/bake-<module>/bake/<label>` in the kjk checkout
 (the label is the date and time, ending in `ed`), with its dump, levels
 and logs beside it. When it is done, the view shows it (Baked) and the
-Lighting menu lists it first. **Compare with the bake before** (`edit bake
+Lighting menu lists it first. **Toggle previous bake** (`edit bake
 compare`) shows the newest bake and the one before it in turn. Walk takes
 the bake shown.
 
 ### The project's bake
 
 A bake from the editor is a trial: it lands in the kjk checkout, and the
-next bake stands beside it. **Keep the bake shown in the project** (in the
+next bake stands beside it. **Save active bake to project** (in the
 Lighting menu, `edit bake keep`) makes the bake the Baked view shows the
 project's own. It copies the bake's lightmaps into the project's folder,
 as `kjk-bake/<module>/<lightmap>.png`, in place of the bake kept before.
@@ -431,7 +431,7 @@ what it was made from: the level's lights and lamps placed by hand, its
 sun, the kinds of fitting and room levels the project changed, and a new
 map's rooms. Once any of these differs from the kept bake's note, the
 Lighting menu says **The project's bake is older than the level's
-lights**. **Bake again and keep** (`edit bake renew`) saves, bakes the
+lights**. **Re-bake & save** (`edit bake renew`) saves, bakes the
 level as it is now, and keeps the new bake in place of the old one. A
 bake kept before this version has no note and is never marked.
 
@@ -455,7 +455,7 @@ bake kept before this version has no note and is never marked.
 - **The editor offers it first.** The Baked view of a level whose project
   keeps a bake shows that bake when the editor opens.
 
-**Take the project's bake out** (`edit bake drop`) removes it. The level
+**Remove project bake** (`edit bake drop`) removes it. The level
 is then lit as the game stores it in play. `bake_kept` in the agent
 link's `live.json` is the kept bake's folder, or null.
 
@@ -522,7 +522,7 @@ one of two kinds:
   and falls to where it lands.
 
 With the Nav switch on, the details panel lists the project's links under
-**Links between floors**. **Add a jump** and **Add a drop** each take two
+**Nav links**. **Add jump** and **Add drop** each take two
 clicks on the floor in the view: where characters leave, then where they
 land. Each link is drawn in the view as an arc from a ring where
 characters leave to a dot where they land.
@@ -534,7 +534,7 @@ across, then down. It must reach no higher than a plain jump reaches,
 rises a step over the edge's lip, goes across, then falls. Both must meet
 nothing on the way and land on floor a character can stand on, within
 0.5 m of the link's end. A link that passes is drawn green and marked
-"crossed". One that fails is drawn red and marked "not crossed", with the
+"Valid". One that fails is drawn red and marked "Blocked", with the
 reason under it. The mesh also leaves out a link with an end over no
 floor, and a link whose ends are on one island already. The Navigation
 facts then say how many of the faces not reached on foot the links lead
@@ -606,8 +606,8 @@ Its details show where it stands, seen from the level's middle:
 
 The Rotate tool turns it round the level's middle, its height kept. It is
 not moved, copied or deleted. A change makes it the project's sun, which
-play uses in place of the game's. **Use the game's sun** gives the game's
-back. A level with no sun can be given one with **Add a sun**, which
+play uses in place of the game's. **Reset to default sun** gives the game's
+back. A level with no sun can be given one with **Add sun**, which
 starts 500 m over the level's middle. The project keeps it in
 `kjk-area.toml` as a `[sun]` table: `at` (where it stands, metres),
 `colour`, `multiplier` and `radius`.
@@ -617,7 +617,7 @@ shadows. The rooms keep the light stored in their lightmaps, so the
 ground and the walls do not change with it until the area is baked again
 (`kjk detail-bake`).
 
-**Bake now** bakes with the project's sun when the module's entry in
+**Bake lighting** bakes with the project's sun when the module's entry in
 `bake.toml` sets none, which is so for every new map. The bake takes the
 way to the sun from the middle of the level's floors. A surface that
 faces the sun takes the light the sun gives a character there: its
@@ -741,9 +741,9 @@ are the project's, shared by all its levels. Play applies every level's
 changes wherever that level is loaded: its objects, its props, its boxes
 in the collision, and its boxes' changes to the navigation mesh.
 
-The editor edits one level at a time. **File > Levels of this project**
+The editor edits one level at a time. **File > Project levels**
 lists the project's levels. A click on one first asks whether to save the
-changes not saved yet, then opens the project on that level. **Add a level** lists the
+changes not saved yet, then opens the project on that level. **Add level** lists the
 install's modules, with a filter. A click on one adds it to the project,
 made from the install's area, and opens it. A level whose doors and
 triggers the project had already changed (`others`, in "Doors and the
@@ -760,7 +760,7 @@ maps that lead to each other, and a level of the game with the way in.
   home level's map file is `kjk-map.toml`. A further map's is
   `kjk-map-<area>.toml`. Each map's module is written to
   `modules/<module>.mod` in the project's folder.
-- **Add a level** adds a level of the game to a project of new maps, as it
+- **Add level** adds a level of the game to a project of new maps, as it
   does to any project. The way in is then placed in that level itself,
   with the level in view: a door or a trigger whose link names the new
   map.
@@ -875,7 +875,7 @@ changed there.
   typed in, the install's compiled scripts that match are listed under the
   section, to click. A name the install has no compiled script of is shown
   in orange; it is kept, for a script that comes later.
-- "Can be used" and "Holds items" set the placeable's `Useable` and
+- "Usable" and "Container" set the placeable's `Useable` and
   `HasInventory`.
 - An item is added by its template's name (`.uti`), with matches listed as
   for scripts, and removed with its Remove button.
@@ -920,7 +920,7 @@ viewer at the bottom of the details panel, which has three tabs.
   compiles back to the script's own bytes. A compiled script keeps no
   names or comments, so its functions, variables and constants are named
   by their type and order (`sub1`, `nLocal1`), and a comment at its top
-  says so. **Edit a copy in the project** works on it as on any source.
+  says so. **Edit copy in project** works on it as on any source.
 - **Summary** reads the compiled script (`.ncs`). It lists the engine
   routines the script calls, each with its prototype from the game's
   `nwscript.nss` and how many times it is called, and the strings the
@@ -970,7 +970,7 @@ the editor.
   `main`, run on an event, and **New condition** a `StartingConditional`,
   which answers `TRUE` to show a conversation's line. A new script starts
   from a few lines that tell the player it ran.
-- A script of the install opens read only, with **Edit a copy in the
+- A script of the install opens read only, with **Edit copy in
   project**. The copy is the project's from then on, and once saved it
   runs in the place of the install's script of that name.
 - The Source tab of a script being written is an editor: coloured as the
@@ -994,9 +994,9 @@ the editor.
   out. A try takes a few seconds, most of them the module's install. A
   script that does not fit the games' code page is written with `?` in
   place of each character it lacks, and the editor says how many.
-- **Give to** lists the selected object's events. One clicked gives it the
+- **Assign to** lists the selected object's events. One clicked gives it the
   script, as typing its name into the event's field does.
-- **Window** opens the viewer in a window of its own over the view, with
+- **Undock** opens the viewer in a window of its own over the view, with
   room to write, and **Dock** puts it back under the details.
 - While writing, the routine or constant the cursor stands in is looked
   up under the text: its prototype, and what `nwscript.nss` says of it
@@ -1112,7 +1112,7 @@ module's entry. It writes the entry's `LinkedToModule`, `LinkedTo` and
 for a way out: a door when it is used, a trigger when the party walks into
 it. A trigger needs no transition template for kjk.
 
-**Ways in from other levels**, shown when nothing is selected, lead a door
+**Entrances from other levels**, shown when nothing is selected, lead a door
 or a trigger of another module's entry area here: pick the level, the door
 or waypoint of this level to arrive at, and Lead here on one of its doors
 or triggers. The project keeps a copy of that area's object list with the
@@ -1155,7 +1155,7 @@ A creature's fields:
   arms, implant, belt, and a creature's own claws, bite and hide). An item
   is typed by its template's name, and the install's items that match are
   listed to click. An empty field leaves the slot empty.
-- **Items it carries**, added and removed as a placeable's are. **Drops**
+- **Inventory**, added and removed as a placeable's are. **Droppable**
   makes an item drop when the creature dies.
 
 A store's fields:
@@ -1164,7 +1164,7 @@ A store's fields:
 - **Prices**: what it charges for an item and what it pays, each as a
   share of the item's value (100 is the value), and whether it sells,
   buys, or both;
-- **Items it sells**, added and removed as a placeable's are. **Never runs
+- **Store stock**, added and removed as a placeable's are. **Never runs
   out** keeps an item in stock however many are bought.
 
 An encounter's fields:
@@ -1174,9 +1174,9 @@ An encounter's fields:
   fewest creatures it spawns, whether only the player's party sets it
   off, whether it resets and after how many seconds, how many times it
   spawns again, and its faction. An encounter resets only when both
-  **Resets** and **Can spawn again** are on.
+  **Resets** and **Repeatable** are on.
 - **Creatures it spawns**: each creature's template, the challenge it
-  counts for, and **Once** for a creature it spawns once at most. A
+  counts for, and **Unique** for a creature it spawns once at most. A
   creature added takes its template's challenge rating.
 - **Spawn points**: the places its creatures appear, and the way each
   faces. With none, they appear where the party walks in. Each point is
@@ -1306,19 +1306,19 @@ For example, a robe that only a dark side character wears, and that adds
     edit item property kje_shroud add 43 3 0
     edit item property kje_shroud add 0 4 3
 
-**The window.** The **Items and quests** button of the top bar opens a
+**The window.** The **Items & quests** button of the top bar opens a
 window that lists the project's own items and its own quests. An item's
 name, description, worth and properties are changed there, and a
 property is added with pickers that list the game's tables by name. A
 quest's entries are changed and added there too. Every change in the
 window is one of the commands of this section.
 
-A new item is made at the foot of the window. Its **Copy of** field
+A new item is made at the foot of the window. Its **Base item** field
 finds the game's item to copy by its name or its file name, as the other
 search fields do ("Search-and-pick fields", below). Once the item is
-picked, the **Name** field is filled with a free name, `p_` and the base
+picked, the **Template ID** field is filled with a free name, `p_` and the base
 item's file name, which can be changed. The window says what is still
-missing before **New item** can be pressed: an item to copy, a name, or a
+missing before **Create item** can be pressed: an item to copy, a name, or a
 name that no other item has. Each of the project's items then has a
 **Give it to** button. It gives the item to the creature, the store or
 the placeable selected in the level (`edit item give`).
@@ -1389,13 +1389,13 @@ A selected trigger or encounter shows its outline over the view, its
 corners as rings. A corner dragged moves along the floor under the
 pointer. The details panel's **Outline** lists the corners, each set by
 its numbers or removed (three are the fewest), adds a corner halfway along
-the longest side, and **Draw a new outline**: each click on the floor is
+the longest side, and **Redraw outline**: each click on the floor is
 the next corner, in order round it, and Enter or Done ends it (Escape
 leaves the outline as it was).
 
 ## This level's settings
 
-With nothing selected, **This level** sets the area's own settings:
+With nothing selected, **Level settings** sets the area's own settings:
 
 - its music by day, by night and in battle (`ambientmusic.2da` rows), and
   its ambient sound by day and by night (`ambientsound.2da`) with their
@@ -1421,7 +1421,7 @@ The editor plays sound for its user to hear before they play the level.
 One sound plays at a time, and playing another stops the first.
 
 - **Music and ambient sound.** Each music and ambient sound setting of
-  **This level** has a **Play** button beside it. The music plays through
+  **Level settings** has a **Play** button beside it. The music plays through
   once, at the level the game plays music at. The ambient sound loops at
   the volume the level sets for it. Choosing another row, or another
   volume, while one plays plays the new one. **Stop** stops it.
@@ -1452,7 +1452,7 @@ levels takes a few seconds to gather.
 
 ### Weather
 
-kjk plays TSL's weather: rain, snow and lightning. **This level** sets it
+kjk plays TSL's weather: rain, snow and lightning. **Level settings** sets it
 for the area:
 
 - **Indoors.** An area marked as indoors has no weather at all. The mark
@@ -1491,7 +1491,7 @@ A placed effect plays again and again where it stands, as Jedi Academy's
   up, 0 along its facing, and -90 straight down. Jedi Academy's ambient
   effects are made to point up, so a new one starts at 90. The Rotate tool
   turns its facing.
-- **Plays every**, the seconds between two plays, from 0.05 to 60. A new
+- **Interval**, the seconds between two plays, from 0.05 to 60. A new
   one plays every 0.2 seconds, as Jedi Academy's `fx_runner` does when its
   map sets no other pace.
 
@@ -1517,7 +1517,7 @@ here` does the same for walk mode.
 ## Play's lighting
 
 The list beside **Play here** chooses the Lighting that Play, Play here
-and walk mode start kjk with. **Options** lights play as the game's options
+and walk mode start kjk with. **Game default** lights play as the game's options
 say. **Classic** lights it as the original games were lit. **Enhanced** lights
 it with kjk's own lighting, which a project's bake and its fitted lights are
 made for. **Enhanced Lightmaps** adds the lighting download's baked
@@ -1541,16 +1541,16 @@ was.
 - **Conversations** in the toolbar lists the project's conversations and
   opens one. **New** makes a conversation with no lines. **Open the
   game's** opens the game's conversation of the name typed, to be read,
-  and **Copy the game's** copies it into the project.
+  and **Copy to project** copies it into the project.
 - An object's **Conversation** in its behaviour (a creature, a placeable
   or a door) names the conversation it speaks. **Open** opens it: the
-  project's to be changed, or the game's to be read. **Edit a copy**
+  project's to be changed, or the game's to be read. **Edit copy**
   copies the game's into the project, and **New** makes one for the
   object and gives it to it.
 
 A conversation of the game opens to be read, and reading it does not
 change the project. Its window shows the tree and each line as it does
-for the project's own, but its fields cannot be changed. **Edit a copy**
+for the project's own, but its fields cannot be changed. **Edit copy**
 at the top of the window copies it into the project, and the window then
 changes the copy. **Try** works on the game's conversation too.
 
@@ -1585,13 +1585,13 @@ A line clicked in the tree is changed on the right:
   once, so its text can be typed without a click.
 - for a line the other side says, its speaker (an object's tag; empty
   for the conversation's owner) and its listener (empty for the player);
-- the script it runs as it shows, and **Write it** opens that script in
+- the script it runs as it shows, and **Edit** opens that script in
   the script window;
 - its condition: the script that decides whether the line is said, or
-  the reply offered, where it is reached from here. **Write it** opens it,
+  the reply offered, where it is reached from here. **Edit** opens it,
   or makes a new `StartingConditional` that answers `TRUE`;
 - the journal entry it adds: a quest's tag and the entry's number;
-- **Add a reply** under a line, or **Add a line** under a reply; **Go on
+- **Add reply** under a line, or **Add line** under a reply; **Go on
   at** links it to a line or reply shown elsewhere; **Up** and **Down**
   move it among its siblings (the order replies are offered in); **Remove
   this link**; and **Delete**, which takes it out with every link to it.
@@ -1621,7 +1621,7 @@ The editor writes the check as scripts of the project, as it writes
 logic blocks. The check itself is the link's condition, `kjc_N`. A check
 that costs items also gives the line or reply a script, `kjp_N`, that
 spends the items and then runs the script the line or reply ran before.
-The **Runs** field still shows and changes that script, and a note under
+The **Action script** field still shows and changes that script, and a note under
 it says what is spent first. Changing the check rewrites the same
 scripts. Setting the skill to None takes the check away, gives the link
 no condition, and gives the line or reply back its own script. A check
@@ -1651,7 +1651,7 @@ menu's name field lists the game's conversations, to find one to copy.
 
 Typing in the window changes the project at each key, but the level is
 not drawn again for it, so the typing does not stall. The same holds for
-the Items and quests window. A creature's marker still shows, a moment
+the Items & quests window. A creature's marker still shows, a moment
 after the typing stops, whether its conversation updates the journal.
 
 The window also sets the scripts run when the conversation ends and when
@@ -1684,7 +1684,7 @@ way (`tools/level-editor/tomb-replay/commands.txt`).
 
 An agent, such as Claude, can help with a level in two ways.
 
-**Copy** in the toolbar (Ctrl+Shift+C) copies the selected object as
+**Copy context** in the toolbar (Ctrl+Shift+C) copies the selected object as
 text, to paste to an agent. The text names the project and the level, the
 object's kind, and the command that selects it again (`edit select
 MetalBox`). It holds everything the details panel knows of the object:
@@ -1737,7 +1737,7 @@ user's own folder can send the editor commands. The editor saves only on
   It also names the project and says when it has changes that are not
   saved.
 - **The File menu** opens another level without starting the editor by
-  hand. "Open level..." shows the picker, "Open recent" lists the other
+  hand. "Open…" shows the picker, "Open recent" lists the other
   projects, newest first, and "New map..." asks a name and makes a new map
   whose light, fog and sound are this level's (a new map's own base, for a
   new map). It also saves and quits. A project is opened once in a
@@ -1884,7 +1884,7 @@ opens the Keys window. It lists every action with its keys. A key's
 button, clicked, waits for the next key or combination pressed, and that
 takes its place. The `+` button adds one more key to an action, and the
 `x` button takes a key away. A key that another action of the same place
-also has is shown in orange. **Unreal Engine 5 defaults** gives every
+also has is shown in orange. **Reset to UE5 defaults** gives every
 action its default keys again.
 
 The keys are kept in a file, `editor-keys.toml` in kjk's own folder
@@ -2190,7 +2190,7 @@ top of the view for five seconds, as well as among the messages.
 
 ## Sharing a level
 
-A project is shared as a mod of the game. **Export as a mod** (in the File
+A project is shared as a mod of the game. **Export mod** (in the File
 menu, `edit export`) saves the project and writes it to a folder, as
 files to copy into the game's own folder. A player needs the game to use
 it, as for any mod of KOTOR.
@@ -2371,8 +2371,8 @@ lists the rooms, each with the triangles drawn in it.
 2. The points make a shape, drawn in the view in yellow as they are
    placed. The shape is the smallest solid without a dent that holds every
    point.
-3. **Cut a new room** gives everything inside the shape to a new room.
-   **Add to the selected room** gives it to the room selected in the list.
+3. **Cut new room** gives everything inside the shape to a new room.
+   **Add to room** gives it to the room selected in the list.
 
 A shape has no dent, so a room with a bend is made of two shapes: cut the
 first, then add the second to it.
@@ -2404,9 +2404,9 @@ other line, but it takes no new point.
 a floor lie in one plane and have no inside, and a hall under an open sky
 has no ceiling to click. So the shape also reaches from each point.
 
-- **Reach up** is how far the shape reaches above each point. It starts
+- **Extrude up** is how far the shape reaches above each point. It starts
   at 8 metres.
-- **Reach down** is how far it reaches below each point. It starts at 1
+- **Extrude down** is how far it reaches below each point. It starts at 1
   metre.
 - **Margin** moves every face of the shape out. It starts at 10
   centimetres, so that a wall the points were clicked on is inside.
@@ -2425,9 +2425,9 @@ be cut out of the middle of a large one.
 
 **The other buttons.**
 
-- **Remove the last point** and **Clear the points** change the shape
+- **Undo point** and **Clear points** change the shape
   being placed.
-- **Delete the room** takes the selected room out. Its space goes back to
+- **Delete room** takes the selected room out. Its space goes back to
   what it was cut from.
 - The **Name** field names the selected room. Enter sets the name.
 - **Undo** takes the last change back.
@@ -2437,15 +2437,15 @@ be cut out of the middle of a large one.
 **Adjusting a room after it is cut.** The selected room lists its shapes,
 in the order they were made, each with two buttons.
 
-- **Adjust** places the shape's points again, with its reach, to be
+- **Edit** places the shape's points again, with its reach, to be
   dragged and added to as before it was cut. The room keeps its old shape
-  until **Apply to the shape** gives it the new one. **Cancel** leaves the
+  until **Apply** gives it the new one. **Cancel** leaves the
   shape as it was. While a shape is adjusted, no new room can be cut.
-- **Take out** removes the shape. What it held goes back to what it was
+- **Remove** removes the shape. What it held goes back to what it was
   cut from. The room stays, with its other shapes.
 
 **Seeing the level's textures.** The **Show** switch under the list picks
-how the level is drawn. **Rooms in colour** colours everything by its room,
+how the level is drawn. **Room colors** colours everything by its room,
 as above. **Textures** draws the level as the game draws it, with its
 textures, its own light, its sky and its doors. Every room's shapes are
 then drawn as outlines in the room's colour, the selected room's stronger.
@@ -2544,14 +2544,14 @@ from one into the other. t1_sour's hangar and the rest of the level so
 placed give the same navigation mesh as the whole level: 482 pieces, and
 the hangar's piece is the largest. A Jedi Academy room also meets a
 KOTOR room where an edge of one's floor lies on an edge of the other's,
-which "Meet a seam" finds. A Jedi Academy room's floor has many short
-edges, so "Meet a seam" can find an edge nearer than the one meant. In a
+which "Snap to seam" finds. A Jedi Academy room's floor has many short
+edges, so "Snap to seam" can find an edge nearer than the one meant. In a
 test, the hangar moved 67 centimetres off its home place met a seam 44
 centimetres from home. Rooms of one level are therefore best placed at
 their home places.
 
 **A Jedi Academy sky.** A new map can show one of Jedi Academy's sky
-boxes round it. **Sky** in the details panel's "This level" lists every
+boxes round it. **Sky** in the details panel's "Level settings" lists every
 sky box whose six pictures Jedi Academy's archives hold, and **none**.
 The base game has 17 such boxes. Some boxes that Jedi Academy's shaders
 name have no pictures, such as `textures/skies/hoth`, and are not
@@ -2570,7 +2570,7 @@ snow and sea.
   `ja_skies`.
 - An exported mod carries the box's name in `kjk-ja/<map>/rooms.toml`.
 
-**Sharing the map.** **Export as a mod** takes the map's Jedi Academy
+**Sharing the map.** **Export mod** takes the map's Jedi Academy
 rooms and sky with it, as their places, their cuts and the sky's name,
 and none of Jedi Academy's files ("Sharing a level", "A map with Jedi
 Academy rooms").
