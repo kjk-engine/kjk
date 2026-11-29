@@ -181,14 +181,10 @@ pub fn bolt_level_roll(defence: u8, deflect: i8, rng: &mut SimRng) -> u8 {
     let whole = i32::from(deflect) / step;
     let rem = i32::from(deflect) % step;
     let mut level = i32::from(defence) + whole;
-    if rem > 0 && level < 3 {
-        if rng.below(step as u32) < rem as u32 {
-            level += 1;
-        }
-    } else if rem < 0 && level > 0 {
-        if rng.below(step as u32) < (-rem) as u32 {
-            level -= 1;
-        }
+    if rem > 0 && level < 3 && rng.below(step as u32) < rem as u32 {
+        level += 1;
+    } else if rem < 0 && level > 0 && rng.below(step as u32) < (-rem) as u32 {
+        level -= 1;
     }
     level.clamp(0, 3) as u8
 }
