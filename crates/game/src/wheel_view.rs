@@ -573,6 +573,13 @@ impl Due {
     }
 }
 
+/// Whether the character carries any item of the kind `shelf`. The wheel
+/// keeps an item kind on the list while this is true, even when the kind
+/// is on the bar.
+fn carries(kinds: &[Vec<Kind>; Shelf::ALL.len()], shelf: Shelf) -> bool {
+    !kinds[shelf as usize].is_empty()
+}
+
 /// What the wheel offers the character now: the list, the items of each
 /// kind, and which of them the character uses now.
 struct Listed {
@@ -596,11 +603,7 @@ impl Listed {
             let pending = picking.and_then(|picking| picking.pending(shelf));
             crate::pick_view::chosen(&kinds, sheet, fighter, shelf, pending, snapshot.time_ms)
         });
-        // An item kind on the bar stays on the wheel while the character
-        // carries two or more different items of it, so its arc still
-        // reaches them.
-        let several = |shelf: Shelf| kinds[shelf as usize].len() >= 2;
-        let list = bar::wheel(sheet, rules, fighter.hand, &several);
+        let list = bar::wheel(sheet, rules, fighter.hand, &|shelf| carries(&kinds, shelf));
         Listed {
             groups: list
                 .iter()

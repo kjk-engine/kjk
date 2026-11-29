@@ -29,8 +29,9 @@
 //!   medpacs, grenades, stims, energy shields, mines, stealth mode and the
 //!   feat attacks that fit the weapon in hand, in that order. It leaves out
 //!   the powers the player hid and the lower tiers the player did not
-//!   choose to show. It leaves out what is on the bar too, except an item
-//!   kind of which the character carries two or more different items.
+//!   choose to show. It leaves out the powers and feat attacks that are on
+//!   the bar too. An item kind stays on the wheel while the character
+//!   carries any item of it, even when it is on the bar.
 
 use std::collections::BTreeMap;
 
@@ -286,21 +287,20 @@ pub fn assignable(sheet: &Sheet, rules: &Rules) -> Vec<Content> {
 
 /// The wheel's entries (see the module documentation), by their group
 /// (`Rules::group`). Within a group they keep the game's order. An item
-/// kind on the bar stays on the wheel when `several` says the character
-/// carries two or more different items of that kind, so the wheel's arc
-/// still reaches the items the bar's slot does not use now. The caller
-/// counts them, since the items the character can pick from are in the
+/// kind stays on the wheel, even when it is on the bar, when `carried`
+/// says the character carries any item of that kind. The caller counts
+/// them, since the items the character can pick from are in the
 /// party's goods, not in the sheet.
 pub fn wheel(
     sheet: &Sheet,
     rules: &Rules,
     hand: u8,
-    several: &dyn Fn(Shelf) -> bool,
+    carried: &dyn Fn(Shelf) -> bool,
 ) -> Vec<Content> {
     let bar = &sheet.bar;
     let feats = FeatLine::known_by(sheet).filter(|line| line.fits(sheet, hand));
     let kept = |content: &Content| match content {
-        Content::Item(shelf) if several(*shelf) => true,
+        Content::Item(shelf) if carried(*shelf) => true,
         _ => bar.slot_of(*content).is_none(),
     };
     let mut listed: Vec<Content> = powers(sheet, rules)

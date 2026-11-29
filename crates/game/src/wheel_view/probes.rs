@@ -23,6 +23,10 @@ pub fn probes() -> Checks {
             "an item kind with several items stays",
             several_items_stay(),
         ),
+        (
+            "an item kind stays while any of it is carried",
+            carried_item_stays(),
+        ),
         ("a mine is laid at a run", sim::traps::lay_while_running()),
         ("a mine stops the run", mine_stops_run()),
         ("picks are queued in order", picks_queued()),
@@ -128,6 +132,42 @@ fn several_items_stay() -> Result<String, String> {
             let medpacs = listed.contains(&Content::Item(Shelf::Medpac));
             (grenades != *want || medpacs)
                 .then(|| format!("several grenades {several}: listed {listed:?}"))
+        })
+        .collect();
+    check(
+        wrong.is_empty(),
+        format!("{} cases, wrong {wrong:?}", cases.len()),
+    )
+}
+
+/// The dev soldier with medpacs on its bar, as in the report where the
+/// wheel hid the medpacs. The medpacs stay on the wheel when the character
+/// carries one medpac item, and when it carries two and uses up one of them.
+/// They are off the wheel when it carries none.
+fn carried_item_stays() -> Result<String, String> {
+    let mut sheet = sim::combat::Sheet::dev_soldier();
+    sheet.bar.put(1, Content::Item(Shelf::Medpac));
+    let medpac = |row, left| Kind {
+        row,
+        left,
+        template: None,
+    };
+    let cases = [
+        ("no medpac", vec![], false),
+        ("one medpac item", vec![medpac(1, 3)], true),
+        ("two medpac items", vec![medpac(1, 1), medpac(2, 3)], true),
+        ("the first of two used up", vec![medpac(2, 3)], true),
+    ];
+    let wrong: Vec<String> = cases
+        .iter()
+        .filter_map(|(name, items, want)| {
+            let mut kinds: [Vec<Kind>; Shelf::ALL.len()] = Default::default();
+            kinds[Shelf::Medpac as usize] = items.clone();
+            let listed = Rules::with(None, (false, &[]), |rules| {
+                bar::wheel(&sheet, rules, 0, &|shelf| carries(&kinds, shelf))
+            });
+            let medpacs = listed.contains(&Content::Item(Shelf::Medpac));
+            (medpacs != *want).then(|| format!("{name}: listed {listed:?}"))
         })
         .collect();
     check(
