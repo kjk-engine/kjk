@@ -117,7 +117,10 @@ fn solve(
                 Some(Frame::new(t.translation, t.rotation))
             },
         );
-        for &(entity, solved) in wearing.turns() {
+        for &(node, solved) in wearing.turns() {
+            let Some(&entity) = model.nodes.get(node) else {
+                continue;
+            };
             if let Ok(mut transform) = transforms.get_mut(entity) {
                 transform.rotation = solved.rotation;
                 transform.translation = solved.translation;

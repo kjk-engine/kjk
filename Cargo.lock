@@ -3070,6 +3070,7 @@ dependencies = [
  "image",
  "libc",
  "loose",
+ "loose_wear",
  "movie",
  "net",
  "ragdoll",
@@ -3898,6 +3899,7 @@ dependencies = [
  "fmt_odyssey",
  "game",
  "image",
+ "loose_wear",
  "movie",
  "net",
  "original_hook",
@@ -4018,6 +4020,23 @@ version = "0.0.0"
 dependencies = [
  "glam 0.32.1",
  "ragdoll",
+]
+
+[[package]]
+name = "loose_wear"
+version = "0.0.0"
+dependencies = [
+ "asset_ja",
+ "asset_odyssey",
+ "clap",
+ "fmt_odyssey",
+ "glam 0.32.1",
+ "image",
+ "loose",
+ "ragdoll",
+ "serde_json",
+ "tracing",
+ "vfs",
 ]
 
 [[package]]

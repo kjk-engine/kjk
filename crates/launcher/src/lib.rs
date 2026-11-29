@@ -1023,8 +1023,7 @@ pub fn run() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let options = kjk_game::loose_replay::Options {
-                game,
+            let options = loose_wear::replay::Options {
                 body: &body,
                 record: &record,
                 frames: frames.as_deref(),
@@ -1032,9 +1031,11 @@ pub fn run() -> ExitCode {
                 export: export.as_deref(),
                 against: against.as_deref(),
             };
-            match kjk_game::loose_replay::replay(&discover(), &options) {
+            let replayed = loose_wear::load::Models::open(&discover(), game)
+                .and_then(|mut models| loose_wear::replay::replay(&mut models, &options));
+            match replayed {
                 Ok(report) => {
-                    println!("{report}");
+                    println!("{}", report.text());
                     ExitCode::SUCCESS
                 }
                 Err(error) => {

@@ -259,62 +259,6 @@ fn parts_at(template: &Template, root: Frame, pose: &[Frame]) -> Vec<Frame> {
         .collect()
 }
 
-/// A body model's skeleton in its rest pose, and its mesh, each vertex
-/// with the node that moves it most (a skin's) or carries it (a rigid
-/// mesh's).
-fn skeleton(ir: &ModelIr, rest: &Rest) -> (Vec<ragdoll::Node>, Vec<ragdoll::Vertex>) {
-    let rest = model_space(rest, |_, _, rest| rest);
-    let nodes = ir
-        .nodes
-        .iter()
-        .zip(&rest)
-        .map(|(node, &rest)| ragdoll::Node {
-            name: node.name.clone(),
-            parent: node.parent,
-            rest,
-        })
-        .collect();
-    let mut mesh = Vec::new();
-    for part in &ir.meshes {
-        let Some(&place) = rest.get(part.node) else {
-            continue;
-        };
-        let at = |position: &[f32; 3]| place.point(Vec3::from_array(*position));
-        match &part.skin {
-            Some(bones) => {
-                for ((position, joints), weights) in part
-                    .positions
-                    .iter()
-                    .zip(&bones.vertex_joints)
-                    .zip(&bones.vertex_weights)
-                {
-                    let bone = |slot: usize| {
-                        bones
-                            .joints
-                            .get(usize::from(joints[slot]))
-                            .map(|&node| (node, weights[slot]))
-                    };
-                    let most = (0..4).max_by(|&a, &b| weights[a].total_cmp(&weights[b]));
-                    if let Some((node, _)) = most.and_then(bone) {
-                        let unmoved = (node, 0.0);
-                        mesh.push(ragdoll::Vertex {
-                            at: at(position),
-                            node,
-                            bones: [0, 1, 2, 3].map(|slot| bone(slot).unwrap_or(unmoved)),
-                        });
-                    }
-                }
-            }
-            None => mesh.extend(
-                part.positions
-                    .iter()
-                    .map(|p| ragdoll::Vertex::rigid(at(p), part.node)),
-            ),
-        }
-    }
-    (nodes, mesh)
-}
-
 /// Where the level's faces are taken in around a falling body. `pelvis`
 /// is the pelvis's place when they were taken in (world, metres). `reach`
 /// is how far to each side of it they were taken in (metres).
@@ -379,19 +323,7 @@ pub(crate) fn fitted(
     rest: &Rest,
     fit: impl FnOnce(&ragdoll::Skeleton) -> Result<Template, String>,
 ) -> Result<Template, String> {
-    let (nodes, mesh) = skeleton(ir, rest);
-    // The pose is worked out parents first.
-    if nodes
-        .iter()
-        .enumerate()
-        .any(|(i, n)| n.parent.is_some_and(|p| p >= i))
-    {
-        return Err("a node comes before its parent".into());
-    }
-    fit(&ragdoll::Skeleton {
-        nodes: &nodes,
-        skin: &mesh,
-    })
+    loose_wear::skin::fitted(ir, rest, fit)
 }
 
 /// Body model `ir`'s nodes and the vertices of its skin, in its rest pose
