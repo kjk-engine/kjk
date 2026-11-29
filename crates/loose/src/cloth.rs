@@ -61,6 +61,7 @@ use std::sync::Arc;
 use glam::{Mat4, Quat, Vec3};
 use ragdoll::closest_on_segment;
 
+use crate::air::Air;
 use crate::body::{
     Body, Capsule, Collision, Contact, INSIDE_MARGIN, Resting, SMALLEST, Touched, axis_share,
     closest_between, contacts, respond,
@@ -1186,8 +1187,7 @@ pub struct Cloth {
     /// last stepped frame's time (`WAIST_SPEED`). It has no bound after a
     /// reset.
     waist_slide: f32,
-    /// The wind's speed through the world (metres per second, +Z up).
-    wind: Vec3,
+    air: Air,
     /// Scratch for the drawn normals: the skinned surface's and the
     /// cloth's.
     surface: Vec<Vec3>,
@@ -1227,7 +1227,7 @@ impl Cloth {
             drawn_ways: vec![[None; 2]; pattern.drawn.len()],
             drawn_offsets: vec![Vec3::ZERO; pattern.drawn.len()],
             waist_slide: f32::INFINITY,
-            wind: Vec3::ZERO,
+            air: Air::default(),
             pattern,
         }
     }
@@ -1260,7 +1260,7 @@ impl Cloth {
     /// The wind blowing through the world for the next steps (metres per
     /// second, +Z up). The air drag meets this air instead of still air.
     pub fn set_wind(&mut self, wind: Vec3) {
-        self.wind = wind;
+        self.air.set_wind(wind);
     }
 
     pub fn set_rate(&mut self, rate: f32) {
@@ -1458,7 +1458,8 @@ impl Cloth {
             );
         normals_of(&self.pattern.triangles, &self.positions, &mut self.normals);
         let gravity = anchor_to.rotation.inverse() * self.settings.gravity;
-        let wind = anchor_to.rotation.inverse() * self.wind;
+        self.air.tick(h);
+        let to_anchor = anchor_to.rotation.inverse();
         let keep = (-self.fabric.damping * h).exp();
         let weights = &self.pattern.weights;
         for (index, &w) in weights.iter().enumerate() {
@@ -1484,6 +1485,7 @@ impl Cloth {
                 // the anchor's movement it feels (`Fabric::inertia`), so the
                 // air moves only by the rest of that movement.
                 let felt_move = (felt.point(start) - start) * inertia;
+                let wind = to_anchor * self.air.at(anchor_to.point(start));
                 let air = (delta.point(start) - start - felt_move) / h + wind;
                 velocity = match self.normals[index].try_normalize() {
                     Some(face) => aerodynamic(

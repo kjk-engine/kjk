@@ -27,6 +27,7 @@
 //! changes what the points feel, because the pelvis turns the same way in
 //! the world either way.
 
+mod air;
 mod body;
 mod cloth;
 #[cfg(feature = "probes")]

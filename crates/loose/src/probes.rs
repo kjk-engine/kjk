@@ -897,8 +897,9 @@ fn hung_straight() -> Probe {
 }
 
 /// How far a hanging chain's tip leans along the wind (metres), on average
-/// over the last second of `seconds` in a wind of `wind` (metres a second).
-fn leaned(wind: Vec3, seconds: f32) -> f32 {
+/// over the last second of `seconds` in a wind of `wind` (metres a second),
+/// and how far apart the tip's places in that second are at most.
+fn leaned(wind: Vec3, seconds: f32) -> (f32, f32) {
     let mut garment = chain(0.03);
     for point in &mut garment.rig.points {
         point.aero = 2.0;
@@ -907,8 +908,7 @@ fn leaned(wind: Vec3, seconds: f32) -> f32 {
     solver.set_wind(wind);
     let mut locals = Vec::new();
     let frames = (seconds / FRAME).round() as usize;
-    let mut sum = 0.0;
-    let mut counted = 0;
+    let mut tips = Vec::new();
     for frame in 0..=frames {
         garment.locals(upright(), Frame::IDENTITY, &mut locals);
         solver.step(
@@ -919,24 +919,45 @@ fn leaned(wind: Vec3, seconds: f32) -> f32 {
         );
         if frame as f32 * FRAME >= seconds - 1.0 {
             let points = solver.positions();
-            let lean = points[points.len() - 1] - points[0];
-            sum += lean.dot(wind.normalize_or_zero());
-            counted += 1;
+            tips.push(points[points.len() - 1] - points[0]);
         }
     }
-    sum / counted as f32
+    let lean = tips
+        .iter()
+        .map(|tip| tip.dot(wind.normalize_or_zero()))
+        .sum::<f32>()
+        / tips.len() as f32;
+    let spread = (tips.iter())
+        .flat_map(|a| tips.iter().map(move |b| a.distance(*b)))
+        .fold(0.0, f32::max);
+    (lean, spread)
 }
 
 /// A chain with air drag leans along a steady wind of 2 m/s across the
 /// body, and hangs straight without one.
 fn leans_in_wind() -> Probe {
     let across = Vec3::new(2.0, 0.0, 0.0);
-    let (blown, calm) = (leaned(across, 4.0), leaned(Vec3::ZERO, 4.0));
+    let ((blown, _), (calm, _)) = (leaned(across, 4.0), leaned(Vec3::ZERO, 4.0));
     Probe {
         name: "a chain leans along the wind".into(),
         expect: "in a 2 m/s wind across the body, the tip of a 0.8 m chain leans at least 5 cm downwind; without wind, less than 1 mm",
         measured: format!("{:.3} m in the wind, {:.4} m without", blown, calm.abs()),
         pass: blown >= 0.05 && calm.abs() < 1e-3,
+    }
+}
+
+/// The gusts in a wind keep a hanging chain moving, where a steady push
+/// would leave it still once it leaned.
+fn flutters_in_wind() -> Probe {
+    let ((_, blown), (_, calm)) = (
+        leaned(Vec3::new(2.0, 0.0, 0.0), 6.0),
+        leaned(Vec3::ZERO, 6.0),
+    );
+    Probe {
+        name: "a chain flutters in the wind".into(),
+        expect: "in a 2 m/s wind, the tip of a 0.8 m chain moves over at least 3 cm in the 6th second; without wind, less than 1 mm",
+        measured: format!("{:.3} m in the wind, {:.4} m without", blown, calm),
+        pass: blown >= 0.03 && calm < 1e-3,
     }
 }
 
@@ -1212,6 +1233,7 @@ pub fn all() -> Vec<Probe> {
     probes.push(spin_felt_by_inertia());
     probes.push(hung_straight());
     probes.push(leans_in_wind());
+    probes.push(flutters_in_wind());
     probes.push(tress_swings());
     probes.push(skirt_apart(
         "skirt chains keep apart while a leg kicks through",

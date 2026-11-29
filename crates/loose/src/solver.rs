@@ -7,6 +7,7 @@ use std::sync::Arc;
 use glam::{Quat, Vec3, Vec4};
 use ragdoll::closest_on_segment;
 
+use crate::air::Air;
 use crate::body::{
     Capsule, Collision, INSIDE_MARGIN, Resting, SMALLEST, Touched, axis_share, closest_between,
     contacts, respond,
@@ -214,8 +215,7 @@ pub struct Solver {
     record: Record,
     trace: Vec<String>,
     anchor_world: Frame,
-    /// The wind's speed through the world (metres per second, +Z up).
-    wind: Vec3,
+    air: Air,
 }
 
 /// Each node's frame in model space, from each node's frame in its parent's.
@@ -462,7 +462,7 @@ impl Solver {
             record: Record::default(),
             trace: Vec::new(),
             anchor_world: Frame::IDENTITY,
-            wind: Vec3::ZERO,
+            air: Air::default(),
         })
     }
 
@@ -542,7 +542,7 @@ impl Solver {
     /// The wind blowing through the world for the next steps (metres per
     /// second, +Z up). The air drag meets this air instead of still air.
     pub fn set_wind(&mut self, wind: Vec3) {
-        self.wind = wind;
+        self.air.set_wind(wind);
     }
 
     /// Steps the points by `seconds` of game time. `model` is the model's
@@ -739,7 +739,8 @@ impl Solver {
                 }));
         }
         let gravity = anchor_to.rotation.inverse() * self.settings.gravity;
-        let wind = anchor_to.rotation.inverse() * self.wind;
+        self.air.tick(h);
+        let to_anchor = anchor_to.rotation.inverse();
         for index in 0..self.shape.points.len() {
             let start = self.positions[index];
             if self.shape.points[index].weight == 0.0 {
@@ -750,6 +751,7 @@ impl Solver {
             let keep = (-self.shape.points[index].damping * h).exp();
             let mut velocity = (start - self.previous[index]) / self.h_was * keep + gravity * h;
             let felt_move = (felt.point(start) - start) * self.shape.points[index].inertia;
+            let wind = to_anchor * self.air.at(anchor_to.point(start));
             let air = (delta.point(start) - start - felt_move) / h + wind;
             self.airflow[index] = air.distance(velocity);
             let point = self.shape.points[index];
