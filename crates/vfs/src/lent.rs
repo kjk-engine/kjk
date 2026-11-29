@@ -309,14 +309,11 @@ impl Links {
     }
 }
 
-/// The columns of a lent `spells.2da` row whose cells hold rows of the
-
 /// How many rows unmodded KOTOR 1 has in `effecticon.2da` (0..75). Rows past
 /// this in KOTOR 2 belong to KOTOR 2's lent scripts.
 const K1_EFFECT_ICONS: usize = 76;
 
-/// `spells.2da` and `feat.2da` row columns of a lent row that name another
-/// table's rows.
+/// The columns of a lent `spells.2da` row whose cells hold rows of the
 /// table named with them, several joined by `_`.
 const SPELL_LINKS: [(&str, Table); 1] = [("prerequisites", Table::Spells)];
 /// The columns of a lent `feat.2da` row whose cells hold rows.
