@@ -228,6 +228,97 @@ impl Totals {
 /// of leg.
 const BARE_FROM: usize = 15;
 
+/// The jolts the counts tell apart (m/s²): a frame whose robe shakes more
+/// than these counts as a jolt.
+const JOLT_LINES: [f64; 2] = [200.0, 400.0];
+
+/// How much a drawn robe shakes over a record. Each frame, each robe
+/// triangle's centre is taken against the middle of the pelvis's capsule,
+/// and its acceleration from three frames in a row. The frame's jolt is
+/// the 90th percentile of those accelerations.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Jolt {
+    /// The median of the frames' jolts (m/s²).
+    pub median: f64,
+    /// The frames with a jolt above each of `JOLT_LINES`.
+    pub above: [usize; 2],
+}
+
+impl Jolt {
+    fn of(jolts: &[f64]) -> Jolt {
+        let mut sorted = jolts.to_vec();
+        sorted.sort_by(f64::total_cmp);
+        Jolt {
+            median: sorted.get(sorted.len() / 2).copied().unwrap_or(0.0),
+            above: JOLT_LINES.map(|line| jolts.iter().filter(|&&jolt| jolt > line).count()),
+        }
+    }
+
+    fn text(&self) -> String {
+        format!(
+            "median {:.0} m/s², {} frames above {}, {} above {}",
+            self.median, self.above[0], JOLT_LINES[0], self.above[1], JOLT_LINES[1]
+        )
+    }
+
+    fn json(&self) -> serde_json::Value {
+        serde_json::json!({ "median": self.median, "above": self.above })
+    }
+}
+
+/// The last two frames of a robe's triangle centres against the pelvis,
+/// and each frame's jolt (`Jolt`).
+#[derive(Default)]
+struct Jolts {
+    was: Vec<(f64, Vec<Vec3>)>,
+    jolts: Vec<f64>,
+    /// The game time of the frame each jolt is the jolt of.
+    at: Vec<f64>,
+}
+
+impl Jolts {
+    /// The frame at game time `ms` (milliseconds) with the robe triangles
+    /// `robe`, against the pelvis's middle `pelvis`.
+    fn add(&mut self, ms: f64, robe: &[[Vec3; 3]], pelvis: Vec3) {
+        let centres: Vec<Vec3> = (robe.iter())
+            .map(|t| (t[0] + t[1] + t[2]) / 3.0 - pelvis)
+            .collect();
+        if let [(t0, c0), (t1, c1)] = &self.was[..]
+            && c0.len() == centres.len()
+            && c1.len() == centres.len()
+        {
+            let (h0, h1) = ((t1 - t0) / 1000.0, (ms - t1) / 1000.0);
+            if h0 > 1e-4 && h1 > 1e-4 {
+                let mut accelerations: Vec<f64> = (c0.iter().zip(c1).zip(&centres))
+                    .map(|((&a, &b), &c)| {
+                        let (a, b, c) = (a.as_dvec3(), b.as_dvec3(), c.as_dvec3());
+                        (2.0 * ((c - b) / h1 - (b - a) / h0) / (h0 + h1)).length()
+                    })
+                    .collect();
+                if !accelerations.is_empty() {
+                    accelerations.sort_by(f64::total_cmp);
+                    let rank = 0.9 * (accelerations.len() - 1) as f64;
+                    let (low, share) = (rank.floor() as usize, rank.fract());
+                    let high = (low + 1).min(accelerations.len() - 1);
+                    self.jolts
+                        .push(accelerations[low] * (1.0 - share) + accelerations[high] * share);
+                    self.at.push(*t1);
+                }
+            }
+        }
+        if self.was.len() == 2 {
+            self.was.remove(0);
+        }
+        self.was.push((ms, centres));
+    }
+
+    /// The jolt of the frame at game time `ms`, once the next frame has
+    /// given it.
+    fn of(&self, ms: f64) -> Option<f64> {
+        (self.at.iter().rposition(|&at| at == ms)).map(|k| self.jolts[k])
+    }
+}
+
 /// What a replay found on one record.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Report {
@@ -247,6 +338,9 @@ pub struct Report {
     /// bare where the clips' own skin covers them, and those pixels in all
     /// (`pictures::bare_legs`).
     pub bare: (usize, usize),
+    /// How much the drawn robe shakes, this build's and the other build's
+    /// (`Jolts`).
+    pub jolts: (Jolt, Option<Jolt>),
     /// How far the robe hangs below the pelvis on average while the body
     /// is upside down (metres), when it ever is.
     pub fall: Option<f64>,
@@ -279,6 +373,10 @@ impl Report {
             "\n{} frames with a thigh through the sheet; {} frames with {BARE_FROM} or more leg pixels left bare, {} in all",
             self.thigh, self.bare.0, self.bare.1
         );
+        let _ = write!(report, "\njolts: {}", self.jolts.0.text());
+        if let Some(theirs) = &self.jolts.1 {
+            let _ = write!(report, "; against: {}", theirs.text());
+        }
         if let Some(fall) = self.fall {
             let _ = write!(
                 report,
@@ -297,6 +395,8 @@ impl Report {
             "step_us": self.step_us,
             "thigh": self.thigh,
             "bare": { "frames": self.bare.0, "pixels": self.bare.1 },
+            "jolts": self.jolts.0.json(),
+            "against_jolts": self.jolts.1.as_ref().map(Jolt::json),
             "fall": self.fall,
             "lift": (self.lift.iter())
                 .map(|&(at, mean, lowest)| serde_json::json!({ "s": at, "mean": mean, "lowest": lowest }))
@@ -419,13 +519,14 @@ pub fn replay_with(
     }
     let mut body = None;
     let mut csv = String::from(
-        "ms,through,sunk,crossings,bare,against_through,against_sunk,against_crossings\n",
+        "ms,through,sunk,crossings,bare,jolt_before,against_through,against_sunk,against_crossings\n",
     );
     let (mut ours, mut theirs) = (Totals::default(), Totals::default());
     let (mut stepped, mut solving) = (0usize, 0.0f64);
     let (mut sheet_tangled, mut sheet_crossings) = (0usize, 0usize);
     let (mut thigh, mut falls, mut lift) = (0usize, Vec::new(), Vec::new());
     let mut bare = (0usize, 0usize);
+    let (mut jolts, mut their_jolts) = (Jolts::default(), Jolts::default());
     let mut locals = Vec::new();
     let mut last_ms = None;
     let (mut moving, mut heading) = (None, Vec3::ZERO);
@@ -480,6 +581,7 @@ pub fn replay_with(
             let share = (((ms - then) / 1000.0) as f32 / SMOOTHING).min(1.0);
             heading = heading.lerp(velocity, share);
         }
+        let previous_ms = last_ms;
         if last_ms.replace(ms) == Some(ms) {
             continue;
         }
@@ -557,6 +659,9 @@ pub fn replay_with(
         thigh += usize::from(thigh_through(&points, sheet, &capsules));
         let robe = topology.robe(&solved_at);
         if let Some(&([a, b], ..)) = capsules.get(PELVIS) {
+            jolts.add(ms, &robe, (a + b) / 2.0);
+        }
+        if let Some(&([a, b], ..)) = capsules.get(PELVIS) {
             let middle = (f64::from(a.z) + f64::from(b.z)) / 2.0;
             let heights = || robe.iter().flatten().map(|p| f64::from(p.z));
             let corners = (robe.len() * 3) as f64;
@@ -615,6 +720,9 @@ pub fn replay_with(
             None => None,
         };
         let other = theirs_at.map(count);
+        if let (Some(theirs), Some(&([a, b], ..))) = (theirs_at, capsules.get(PELVIS)) {
+            their_jolts.add(ms, &topology.robe(theirs), (a + b) / 2.0);
+        }
         if let Some(other) = other {
             theirs.add(other);
         }
@@ -637,8 +745,11 @@ pub fn replay_with(
         });
         let _ = writeln!(
             csv,
-            "{ms:.2},{},{},{},{pixels},{other}",
-            mine.through, mine.sunk, mine.crossings
+            "{ms:.2},{},{},{},{pixels},{:.0},{other}",
+            mine.through,
+            mine.sunk,
+            mine.crossings,
+            previous_ms.and_then(|at| jolts.of(at)).unwrap_or(0.0)
         );
     }
     if let Some(path) = options.frames {
@@ -652,6 +763,10 @@ pub fn replay_with(
         step_us: solving * 1e6 / stepped.max(1) as f64,
         thigh,
         bare,
+        jolts: (
+            Jolt::of(&jolts.jolts),
+            options.against.map(|_| Jolt::of(&their_jolts.jolts)),
+        ),
         fall: (!falls.is_empty()).then(|| falls.iter().sum::<f64>() / falls.len() as f64),
         lift,
     })

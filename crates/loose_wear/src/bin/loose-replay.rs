@@ -13,7 +13,7 @@ use std::time::Instant;
 use clap::{Parser, Subcommand};
 use loose_wear::load::Models;
 use loose_wear::pictures::{Camera, Sheet};
-use loose_wear::replay::{Options, Report, Totals, Worn};
+use loose_wear::replay::{Jolt, Options, Report, Totals, Worn};
 use vfs::Game;
 
 #[derive(Parser)]
@@ -494,6 +494,15 @@ fn run_variants(
     Ok(results)
 }
 
+/// A jolt read back from `Jolt::json`.
+fn jolt_of(value: &serde_json::Value) -> Jolt {
+    let above = |k: usize| value["above"][k].as_u64().unwrap_or(0) as usize;
+    Jolt {
+        median: value["median"].as_f64().unwrap_or(0.0),
+        above: [above(0), above(1)],
+    }
+}
+
 /// A report read back from `Report::json`.
 fn report_of(value: &serde_json::Value) -> Result<Report, String> {
     if let Some(why) = value["error"].as_str() {
@@ -521,6 +530,10 @@ fn report_of(value: &serde_json::Value) -> Result<Report, String> {
         bare: (
             count(&value["bare"], "frames"),
             count(&value["bare"], "pixels"),
+        ),
+        jolts: (
+            jolt_of(&value["jolts"]),
+            (!value["against_jolts"].is_null()).then(|| jolt_of(&value["against_jolts"])),
         ),
         fall: value["fall"].as_f64(),
         lift: (value["lift"].as_array().into_iter().flatten())
