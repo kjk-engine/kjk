@@ -39,6 +39,40 @@ const SEAM_RISE: f32 = 0.3;
 /// The lookup grid's cell (metres).
 const CELL: f32 = 2.0;
 
+/// Which movement domain a navigation query serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NavProfile {
+    /// Player target-walks, companions out of scenes, and combat AI: skips
+    /// steep `.wok` faces, blocks room-render `covered` faces, and uses box-
+    /// inflated `(a_round, b_round)` portal corners (bit-identical to baseline).
+    #[default]
+    JaBox,
+    /// Scripted moves (`script_walk`) and walkers in a held conversation:
+    /// traverses steep `.wok` faces, ignores `covered`, uses circular
+    /// `(a_walk, b_walk)` corners, and penalizes narrow wall/footprint gaps.
+    Walkmesh,
+}
+
+/// Optional narrow-gap distance cost parameters for [`NavProfile::Walkmesh`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WalkmeshCosts {
+    pub preferred_clear_mm: u32,
+    pub narrow_max_pct: u32,
+}
+
+impl WalkmeshCosts {
+    pub const NONE: WalkmeshCosts = WalkmeshCosts {
+        preferred_clear_mm: 0,
+        narrow_max_pct: 0,
+    };
+}
+
+/// Maximum wall/footprint clearance stored on [`Face::clearance_mm`] (mm).
+pub const MAX_CLEARANCE_MM: u16 = 5000;
+
+/// Default circular corner inset for [`NavProfile::Walkmesh`] (metres).
+pub const DEFAULT_WALK_RADIUS_M: f32 = 0.35;
+
 /// A face's way into a neighbour: which, and the stretch of edge between
 /// them (its two ends, as the face's winding meets them), with where a
 /// body turns round each end (stepped off the walls there, if the end is
@@ -50,6 +84,8 @@ pub struct Portal {
     pub b: Vec3,
     pub a_round: Vec3,
     pub b_round: Vec3,
+    pub a_walk: Vec3,
+    pub b_walk: Vec3,
 }
 
 /// One walkable face.
@@ -58,14 +94,22 @@ pub struct Face {
     pub corners: [Vec3; 3],
     pub centre: Vec3,
     pub portals: Vec<Portal>,
-    /// Its island: faces reach each other only within one.
+    /// Connected component across all faces (`Walkmesh`).
     pub island: u32,
+    /// Connected component across `!steep` faces (`JaBox`; `u32::MAX` if `steep`).
+    pub ja_island: u32,
     /// The door or placeable standing on it, if any (`mark`).
     pub entity: Option<u32>,
     /// Furniture over it, the level's own (`mark`): a table's top, a
     /// console, a prop drawn without a walkmesh. A body cannot stand there,
     /// so routes go round it.
     pub covered: bool,
+    /// Steeper than `WALKABLE_NORMAL_Z` and taller than `STEP_RISE`: skipped
+    /// by `JaBox`, traversed by `Walkmesh`.
+    pub steep: bool,
+    /// Smallest 2D distance (mm, capped at `5000`) to a `.wok` boundary edge
+    /// or `.pwk` placeable footprint edge.
+    pub clearance_mm: u16,
 }
 
 /// move_body's step (18 units, metres): a steep face no taller is stepped over.
@@ -118,10 +162,13 @@ pub struct NavMesh {
     pub shared: usize,
     pub seams: usize,
     pub islands: usize,
-    /// Walkable faces left out as steeper than move_body walks.
+    pub ja_islands: usize,
+    /// Walkable faces steeper than move_body walks (kept with `face.steep = true`).
     pub steep: usize,
-    /// The body's half-width it was baked for (metres).
+    /// The body's half-width it was baked for (`JaBox`, metres).
     pub radius: f32,
+    /// Circular corner inset for `Walkmesh` (metres).
+    pub walk_radius: f32,
 }
 
 fn cross_z(a: Vec3, b: Vec3) -> f32 {
@@ -182,16 +229,62 @@ fn cell(x: f32, y: f32) -> (i32, i32) {
     ((x / CELL).floor() as i32, (y / CELL).floor() as i32)
 }
 
+impl Portal {
+    fn rounded(&self, profile: NavProfile) -> (Vec3, Vec3) {
+        match profile {
+            NavProfile::JaBox => (self.a_round, self.b_round),
+            NavProfile::Walkmesh => (self.a_walk, self.b_walk),
+        }
+    }
+}
+
+impl Face {
+    fn profile_island(&self, profile: NavProfile) -> u32 {
+        match profile {
+            NavProfile::JaBox => self.ja_island,
+            NavProfile::Walkmesh => self.island,
+        }
+    }
+}
+
 impl NavMesh {
     /// Bakes the mesh from walkable triangles (world space, metres) for
-    /// bodies `radius` metres wide either side.
+    /// bodies `radius` metres wide either side (`JaBox`), using
+    /// [`DEFAULT_WALK_RADIUS_M`] for [`NavProfile::Walkmesh`].
     pub fn build(triangles: &[[Vec3; 3]], radius: f32) -> NavMesh {
+        Self::build_with_walk_radius(triangles, radius, DEFAULT_WALK_RADIUS_M)
+    }
+
+    /// Bakes the mesh with `radius` (`JaBox` box half-width, metres) and
+    /// `walk_radius` (`Walkmesh` circular corner inset, metres).
+    pub fn build_with_walk_radius(
+        triangles: &[[Vec3; 3]],
+        radius: f32,
+        walk_radius: f32,
+    ) -> NavMesh {
+        Self::build_inner(triangles, radius, walk_radius, true)
+    }
+
+    /// Reference bake dropping `steep` faces identically to baseline `JaBox`,
+    /// used by `kjk collision nav` to verify bit-identical `JaBox` routes.
+    pub fn build_ja_only(triangles: &[[Vec3; 3]], radius: f32) -> NavMesh {
+        Self::build_inner(triangles, radius, DEFAULT_WALK_RADIUS_M, false)
+    }
+
+    fn build_inner(
+        triangles: &[[Vec3; 3]],
+        radius: f32,
+        walk_radius: f32,
+        keep_steep: bool,
+    ) -> NavMesh {
         // Welded vertices, faces wound counter-clockwise seen from above,
-        // without the flat and the repeated.
+        // without the flat and the repeated. `!steep` faces keep exact `0..n_ja`
+        // indices so `JaBox` routing and tie-breaking remain bit-identical.
         let mut vertices: BTreeMap<[i32; 3], u32> = BTreeMap::new();
         let mut points: Vec<Vec3> = Vec::new();
         let mut seen = BTreeMap::new();
-        let mut faces: Vec<[u32; 3]> = Vec::new();
+        let mut ja_faces: Vec<[u32; 3]> = Vec::new();
+        let mut steep_faces: Vec<[u32; 3]> = Vec::new();
         let mut steep = 0;
         for triangle in triangles {
             let mut ids = triangle.map(|p| {
@@ -220,9 +313,12 @@ impl NavMesh {
             // off.
             let rise = [a[2], b[2], c[2]].iter().fold(f32::MIN, |m, z| m.max(*z))
                 - [a[2], b[2], c[2]].iter().fold(f32::MAX, |m, z| m.min(*z));
-            if turn.abs() < WALKABLE_NORMAL_Z * length && rise > STEP_RISE {
+            let is_steep = turn.abs() < WALKABLE_NORMAL_Z * length && rise > STEP_RISE;
+            if is_steep {
                 steep += 1;
-                continue;
+                if !keep_steep {
+                    continue;
+                }
             }
             if turn < 0.0 {
                 ids.swap(1, 2);
@@ -230,51 +326,65 @@ impl NavMesh {
             let mut sorted = ids;
             sorted.sort_unstable();
             if seen.insert(sorted, ()).is_none() {
-                faces.push(ids);
+                if is_steep {
+                    steep_faces.push(ids);
+                } else {
+                    ja_faces.push(ids);
+                }
             }
         }
+        let n_ja = ja_faces.len();
+        let make_face = |ids: &[u32; 3], is_steep: bool| {
+            let corners = ids.map(|id| points[id as usize]);
+            let centre = std::array::from_fn(|axis| {
+                (corners[0][axis] + corners[1][axis] + corners[2][axis]) / 3.0
+            });
+            Face {
+                corners,
+                centre,
+                portals: Vec::new(),
+                island: 0,
+                ja_island: u32::MAX,
+                entity: None,
+                covered: false,
+                steep: is_steep,
+                clearance_mm: MAX_CLEARANCE_MM,
+            }
+        };
+        let mut all_faces: Vec<[u32; 3]> = Vec::with_capacity(n_ja + steep_faces.len());
+        all_faces.extend_from_slice(&ja_faces);
+        all_faces.extend_from_slice(&steep_faces);
         let mut mesh = NavMesh {
-            faces: faces
+            faces: ja_faces
                 .iter()
-                .map(|ids| {
-                    let corners = ids.map(|id| points[id as usize]);
-                    let centre = std::array::from_fn(|axis| {
-                        (corners[0][axis] + corners[1][axis] + corners[2][axis]) / 3.0
-                    });
-                    Face {
-                        corners,
-                        centre,
-                        portals: Vec::new(),
-                        island: 0,
-                        entity: None,
-                        covered: false,
-                    }
-                })
+                .map(|ids| make_face(ids, false))
+                .chain(steep_faces.iter().map(|ids| make_face(ids, true)))
                 .collect(),
             grid: BTreeMap::new(),
             shared: 0,
             seams: 0,
             islands: 0,
+            ja_islands: 0,
             steep,
             radius,
+            walk_radius,
         };
-        // Shared edges: every pair of faces on one edge, each edge kept as
-        // its face winds it.
-        let mut edges: BTreeMap<(u32, u32), Vec<Edge>> = BTreeMap::new();
-        for (face, ids) in faces.iter().enumerate() {
+        // Pass 1: `!steep` shared edges, seams, and `ja_walls` in exact baseline order.
+        let mut ja_edges: BTreeMap<(u32, u32), Vec<Edge>> = BTreeMap::new();
+        for (face, ids) in ja_faces.iter().enumerate() {
             for side in 0..3 {
                 let (a, b) = (ids[side], ids[(side + 1) % 3]);
-                edges.entry((a.min(b), a.max(b))).or_default().push((
+                ja_edges.entry((a.min(b), a.max(b))).or_default().push((
                     face as u32,
                     points[a as usize],
                     points[b as usize],
                 ));
             }
         }
-        let mut boundary = Vec::new();
-        for sharing in edges.values() {
+        let mut ja_boundary = Vec::new();
+        for sharing in ja_edges.values() {
             if let [only] = sharing.as_slice() {
-                boundary.push(*only);
+                ja_boundary.push(*only);
                 continue;
             }
             for (at, &(one, a, b)) in sharing.iter().enumerate() {
@@ -284,12 +394,49 @@ impl NavMesh {
                 }
             }
         }
-        let stitched = mesh.stitch(&boundary);
-        mesh.seams = stitched.iter().filter(|seamed| **seamed).count();
-        let walls = unjoined(&boundary, &stitched);
+        let ja_stitched = mesh.stitch(&ja_boundary);
+        let ja_walls = unjoined(&ja_boundary, &ja_stitched);
+
+        // Pass 2: add portals involving `steep` faces (`>= n_ja`) and compute `walk_walls`.
+        let mut all_edges: BTreeMap<(u32, u32), Vec<Edge>> = BTreeMap::new();
+        for (face, ids) in all_faces.iter().enumerate() {
+            for side in 0..3 {
+                let (a, b) = (ids[side], ids[(side + 1) % 3]);
+                all_edges.entry((a.min(b), a.max(b))).or_default().push((
+                    face as u32,
+                    points[a as usize],
+                    points[b as usize],
+                ));
+            }
+        }
+        let mut walk_boundary = Vec::new();
+        for sharing in all_edges.values() {
+            if let [only] = sharing.as_slice() {
+                walk_boundary.push(*only);
+                continue;
+            }
+            for (at, &(one, a, b)) in sharing.iter().enumerate() {
+                for &(other, ..) in &sharing[at + 1..] {
+                    if one as usize >= n_ja || other as usize >= n_ja {
+                        mesh.link(one, other, a, b);
+                        mesh.shared += 1;
+                    }
+                }
+            }
+        }
+        let (walk_stitched, walk_joins) = seams(&walk_boundary);
+        for (face, theirs, from, to) in walk_joins {
+            if !mesh.has_portal_stretch(face, theirs, from, to) {
+                mesh.link(face, theirs, from, to);
+            }
+        }
+        mesh.seams = walk_stitched.iter().filter(|seamed| **seamed).count();
+
         mesh.index();
-        mesh.step_off(&walls);
+        mesh.step_off_ja(&ja_walls);
+        mesh.ja_islands = mesh.label_ja();
         mesh.islands = mesh.label();
+        mesh.compute_clearance(&|_| false);
         mesh
     }
 
@@ -302,6 +449,8 @@ impl NavMesh {
             b,
             a_round: a,
             b_round: b,
+            a_walk: a,
+            b_walk: b,
         });
         self.faces[other as usize].portals.push(Portal {
             to: one,
@@ -309,23 +458,30 @@ impl NavMesh {
             b: a,
             a_round: b,
             b_round: a,
+            a_walk: b,
+            b_walk: a,
         });
     }
 
-    /// Where a body turns round each portal end: one on the mesh's edge (on
-    /// walls: edges no face shares) stepped along the sum of the walls'
-    /// inward normals, far enough to clear each wall by the body's reach;
-    /// one inside the mesh but nearer a wall than that (a floor's vertex
-    /// beside a wall's corner) stepped straight away from the nearest wall
-    /// until it clears it. The farthest of `ROUND_SHARES` shares of that
-    /// which stays on the mesh (a gap between two props), not at all if
-    /// none does. The body is a box `radius` wide either side along
-    /// the axes, as JA's is (and `mark`'s): across a wall that runs aslant
-    /// it reaches further than across one along an axis (√2 as far at
-    /// 45°), and a disc's clearance let a route along Manaan's slanted
-    /// corridor walls graze them.
-    fn step_off(&mut self, walls: &[Edge]) {
-        let reach = |n: Vec3| self.radius * (n[0].abs() + n[1].abs());
+    fn has_portal_stretch(&self, one: u32, other: u32, a: Vec3, b: Vec3) -> bool {
+        self.faces[one as usize]
+            .portals
+            .iter()
+            .any(|p| p.to == other && flat_length(p.a, a) <= WELD && flat_length(p.b, b) <= WELD)
+    }
+
+    /// Computes stepped portal corners for a profile (`JaBox` uses axis-aligned
+    /// box reach `radius * (|nx| + |ny|)`; `Walkmesh` uses circular `walk_radius`).
+    fn compute_rounds(
+        &self,
+        walls: &[Edge],
+        profile: NavProfile,
+        is_placeable: &dyn Fn(u32) -> bool,
+    ) -> Vec<Vec<(Vec3, Vec3)>> {
+        let reach = |n: Vec3| match profile {
+            NavProfile::JaBox => self.radius * (n[0].abs() + n[1].abs()),
+            NavProfile::Walkmesh => self.walk_radius,
+        };
         let mut normals: BTreeMap<[i32; 3], Vec<Vec3>> = BTreeMap::new();
         for &(_, a, b) in walls {
             let d = sub(b, a);
@@ -357,9 +513,10 @@ impl NavMesh {
                 Some((at, [way[0] * step, way[1] * step, 0.0]))
             })
             .collect();
-        // The walls by grid cell, for the nearest to a point (within the
-        // body's farthest reach, its corner's).
-        let farthest = self.radius * std::f32::consts::SQRT_2;
+        let farthest = match profile {
+            NavProfile::JaBox => self.radius * std::f32::consts::SQRT_2,
+            NavProfile::Walkmesh => self.walk_radius,
+        };
         let mut near: BTreeMap<(i32, i32), Vec<usize>> = BTreeMap::new();
         for (at, &(_, a, b)) in walls.iter().enumerate() {
             let (low, high) = (
@@ -372,8 +529,6 @@ impl NavMesh {
                 }
             }
         }
-        // How far `p` stands off the nearest wall within the body's reach
-        // and a step in height, and the step away from it that clears it.
         let off_wall = |p: Vec3| -> Option<(f32, Vec3)> {
             near.get(&cell(p[0], p[1]))?
                 .iter()
@@ -408,11 +563,17 @@ impl NavMesh {
                 .rev()
                 .map(|share| share as f32 / ROUND_SHARES as f32)
                 .map(|share| [p[0] + out[0] * share, p[1] + out[1] * share, p[2]])
-                .find(|q| self.locate(*q, 0.5, 0.5).is_some())
+                .find(|q| {
+                    self.locate_profile(*q, 0.5, 0.5, profile).is_some_and(|f| {
+                        profile == NavProfile::JaBox
+                            || self.faces[f as usize]
+                                .entity
+                                .is_none_or(|e| !is_placeable(e))
+                    })
+                })
                 .unwrap_or(p)
         };
-        let rounds: Vec<Vec<(Vec3, Vec3)>> = self
-            .faces
+        self.faces
             .iter()
             .map(|face| {
                 face.portals
@@ -420,10 +581,23 @@ impl NavMesh {
                     .map(|portal| (round(portal.a), round(portal.b)))
                     .collect()
             })
-            .collect();
+            .collect()
+    }
+
+    fn step_off_ja(&mut self, walls: &[Edge]) {
+        let rounds = self.compute_rounds(walls, NavProfile::JaBox, &|_| false);
         for (face, rounds) in self.faces.iter_mut().zip(rounds) {
             for (portal, (a, b)) in face.portals.iter_mut().zip(rounds) {
                 (portal.a_round, portal.b_round) = (a, b);
+            }
+        }
+    }
+
+    fn step_off_walk(&mut self, walls: &[Edge], is_placeable: &dyn Fn(u32) -> bool) {
+        let rounds = self.compute_rounds(walls, NavProfile::Walkmesh, is_placeable);
+        for (face, rounds) in self.faces.iter_mut().zip(rounds) {
+            for (portal, (a, b)) in face.portals.iter_mut().zip(rounds) {
+                (portal.a_walk, portal.b_walk) = (a, b);
             }
         }
     }
@@ -439,12 +613,13 @@ impl NavMesh {
     }
 
     /// The walls `build` stepped the portals' ends off: the edges no other
-    /// face shares, less those a seam joins to another room's floor. A
-    /// face's corners are its welded vertices, so the edges are found again
-    /// by their corners' keys.
-    fn baked_walls(&self) -> Vec<Edge> {
+    /// face shares, less those a seam joins to another room's floor.
+    fn baked_walls_filtered(&self, ja_only: bool) -> Vec<Edge> {
         let mut edges: BTreeMap<([i32; 3], [i32; 3]), Vec<Edge>> = BTreeMap::new();
         for (at, face) in self.faces.iter().enumerate() {
+            if ja_only && face.steep {
+                continue;
+            }
             for side in 0..3 {
                 let (a, b) = (face.corners[side], face.corners[(side + 1) % 3]);
                 let (one, other) = (key(a), key(b));
@@ -479,23 +654,8 @@ impl NavMesh {
     }
 
     /// Tags each face a body standing on it would be inside an entity of
-    /// `level` in its state 0 (a door closed, a placeable in place): the
-    /// face's centre and the points a third of the way from it to each
-    /// corner, a body `radius` wide either side, from a step over the face
-    /// to a head's height; or whose points are mostly (three of the four)
-    /// over an entity's footprint (its non-walkable faces flat on the
-    /// floor, which walk-clip walls ring: a placeable's), where KOTOR's
-    /// walker may not stand. Not a face a footprint merely reaches into: a
-    /// street's floor face beside a junked swoop had shut the street. How
-    /// many faces were tagged. A placeable's drawn shape
-    /// (`Contents::SHAPE`) counts for neither. A face is its placeable's
-    /// when its points are mostly (three of the four) under the shape's
-    /// non-walkable parts, from a hand over the floor to a body's height
-    /// ([`UNDER_SHAPE`]): a swoop bike's shape on
-    /// Tatooine's Anchorhead stands out past its footprint, and the K1
-    /// chain's walk to the exit stalled against it. Counted as a body's
-    /// width round each point, the chairs round Javyyar's cantina tables
-    /// on Taris shut the cantina's floor between them.
+    /// `level` in its state 0 (a door closed, a placeable in place) or under
+    /// room furniture (`covered`).
     pub fn mark(&mut self, level: &crate::Level) -> usize {
         const SHAPE: crate::Contents = crate::Contents::SHAPE;
         let extents = crate::Extents {
@@ -506,9 +666,6 @@ impl NavMesh {
             mins: [-SLIVER / 2.0, -SLIVER / 2.0, 0.5],
             maxs: [SLIVER / 2.0, SLIVER / 2.0, 1.6],
         };
-        // The farthest any box that an entity is asked about reaches from a
-        // point: sideways, down and up. The search for entities near a face
-        // is grown by these, so a change to a box changes the search too.
         let boxes = [&extents, &FOOTPRINT, &UNDER_SHAPE];
         let across = (boxes.iter())
             .flat_map(|b| [b.mins[0], b.mins[1], b.maxs[0], b.maxs[1]])
@@ -522,10 +679,6 @@ impl NavMesh {
                 lerp(face.centre, face.corners[1], 1.0 / 3.0),
                 lerp(face.centre, face.corners[2], 1.0 / 3.0),
             ];
-            // Only the entities with a brush near the face's points can
-            // overlap a box at one of them. Asking each entity of the
-            // level in turn made a level of 1,000 placeables take minutes
-            // to load. The entities are asked lowest first, as before.
             let (mut low, mut high) = ([f32::MAX; 3], [f32::MIN; 3]);
             for point in &points {
                 for axis in 0..3 {
@@ -575,17 +728,6 @@ impl NavMesh {
                         .count()
                         >= 3
             });
-            // Most of it (three of the four points; over a face wider than
-            // `WIDE`, three quarters of its area, `Face::spread`), below a
-            // body's height and above a step, inside the level's solid:
-            // furniture (a non-walkable walkmesh face's, or drawn geometry
-            // no walkmesh face covers, which KOTOR's walker passes through
-            // and a body here does not). Not a face a wall's edge merely
-            // grazes at its middle (the Sith academy's hall: one such shut a
-            // wing in), nor a wide floor face furniture stands on a corner
-            // of: Nar Shaddaa's swoop gallery (301NAR) is one 15 m triangle
-            // between its east and west, whose four points fell three on
-            // the bar's pazaak table, and the way to C9-T9's cage was shut.
             let samples = if face.longest() > WIDE {
                 face.spread()
             } else {
@@ -597,19 +739,12 @@ impl NavMesh {
                 .count();
             face.covered = face.entity.is_none() && under * 4 >= samples.len() * 3;
         }
-        // A sliver, narrower than the column the points are looked over
-        // with, has no floor of its own: its points lie on its edges, and
-        // the column over them meets whatever wall stands along one, as a
-        // corridor's wall beside a 6 mm sliver joining its two rooms'
-        // floors (TSL's Peragus mining tunnels, the hallway past the
-        // damaged droid). A body only crosses it, between the faces it
-        // joins, so where two of them are open it is open too.
         let slivers: Vec<bool> = self.faces.iter().map(Face::sliver).collect();
         let open: Vec<bool> = self
             .faces
             .iter()
             .zip(&slivers)
-            .map(|(face, sliver)| !sliver && !face.covered)
+            .map(|(face, sliver)| !face.steep && !sliver && !face.covered)
             .collect();
         for (face, sliver) in self.faces.iter_mut().zip(&slivers) {
             if *sliver && face.covered {
@@ -622,37 +757,176 @@ impl NavMesh {
             }
         }
         let mut blocked = std::collections::BTreeSet::new();
+        let mut ja_blocked = false;
         for (a, face) in self.faces.iter().enumerate() {
             for portal in &face.portals {
                 let b = portal.to as usize;
                 if a < b && !self.portal_open(level, a, portal) {
                     blocked.insert((a, b));
+                    if !face.steep && !self.faces[b].steep {
+                        ja_blocked = true;
+                    }
                 }
             }
         }
-        // A portal pruned is a wall on each of its faces from then on, beside
-        // the walls the bake found. The portals' ends are stepped off them
-        // again: `step_off` works from each portal's own ends, so running it
-        // a second time leaves nothing of the first run.
         if !blocked.is_empty() {
-            let mut walls = self.baked_walls();
+            let steep_flags: Vec<bool> = self.faces.iter().map(|f| f.steep).collect();
+            let mut ja_walls = if ja_blocked {
+                self.baked_walls_filtered(true)
+            } else {
+                Vec::new()
+            };
             for (a, face) in self.faces.iter_mut().enumerate() {
                 face.portals.retain(|portal| {
                     let b = portal.to as usize;
                     let open = !blocked.contains(&(a.min(b), a.max(b)));
-                    if !open {
-                        walls.push((a as u32, portal.a, portal.b));
+                    if !open && ja_blocked && !steep_flags[a] && !steep_flags[b] {
+                        ja_walls.push((a as u32, portal.a, portal.b));
                     }
                     open
                 });
             }
-            self.step_off(&walls);
+            if ja_blocked {
+                self.step_off_ja(&ja_walls);
+                self.ja_islands = self.label_ja();
+            }
             self.islands = self.label();
         }
+        self.compute_clearance(&|_| false);
         self.faces
             .iter()
-            .filter(|face| face.entity.is_some() || face.covered)
+            .filter(|face| !face.steep && (face.entity.is_some() || face.covered))
             .count()
+    }
+
+    /// Computes [`Face::clearance_mm`] (smallest 2D distance in mm, capped at
+    /// [`MAX_CLEARANCE_MM`], sampled at `face.centre` and open-portal edge
+    /// midpoints) to `.wok` boundary wall segments and `.pwk` `Placeable`
+    /// footprint outline edges (`is_placeable`), and steps `(a_walk, b_walk)`
+    /// portal corners off those same walls by `walk_radius`. Door faces are
+    /// excluded because doors open.
+    pub fn compute_clearance(&mut self, is_placeable: &dyn Fn(u32) -> bool) {
+        let mut wall_segs: Vec<Edge> = Vec::new();
+        for (face_idx, face) in self.faces.iter().enumerate() {
+            let own_pl = face.entity.filter(|&e| is_placeable(e));
+            for side in 0..3 {
+                let (a, b) = (face.corners[side], face.corners[(side + 1) % 3]);
+                let len = flat_length(a, b);
+                if len < 1e-4 {
+                    continue;
+                }
+                let ab = sub(b, a);
+                let mut covered_spans: Vec<(f32, f32)> = Vec::new();
+                for p in &face.portals {
+                    let ap_a = sub(p.a, a);
+                    let ap_b = sub(p.b, a);
+                    let off_a = cross_z(ab, ap_a).abs() / len;
+                    let off_b = cross_z(ab, ap_b).abs() / len;
+                    if off_a <= SEAM_OFF && off_b <= SEAM_OFF {
+                        let ta = ((ab[0] * ap_a[0] + ab[1] * ap_a[1]) / len).clamp(0.0, len);
+                        let tb = ((ab[0] * ap_b[0] + ab[1] * ap_b[1]) / len).clamp(0.0, len);
+                        if (tb - ta).abs() > 1e-4 {
+                            covered_spans.push((ta.min(tb), ta.max(tb)));
+                        }
+                        let other_pl = self.faces[p.to as usize]
+                            .entity
+                            .filter(|&e| is_placeable(e));
+                        if own_pl.is_none() && other_pl.is_some() {
+                            wall_segs.push((face_idx as u32, p.a, p.b));
+                        }
+                    }
+                }
+                if own_pl.is_some() {
+                    continue;
+                }
+                covered_spans.sort_by(|x, y| x.0.total_cmp(&y.0));
+                let mut cursor = 0.0f32;
+                for (lo, hi) in covered_spans {
+                    if lo > cursor + 1e-3 {
+                        wall_segs.push((
+                            face_idx as u32,
+                            lerp(a, b, cursor / len),
+                            lerp(a, b, lo / len),
+                        ));
+                    }
+                    cursor = cursor.max(hi);
+                }
+                if len > cursor + 1e-3 {
+                    wall_segs.push((face_idx as u32, lerp(a, b, cursor / len), b));
+                }
+            }
+        }
+        self.step_off_walk(&wall_segs, is_placeable);
+
+        let max_m = f32::from(MAX_CLEARANCE_MM) / 1000.0;
+        let mut wall_grid: BTreeMap<(i32, i32), Vec<usize>> = BTreeMap::new();
+        for (idx, &(_, a, b)) in wall_segs.iter().enumerate() {
+            let low = cell(a[0].min(b[0]), a[1].min(b[1]));
+            let high = cell(a[0].max(b[0]), a[1].max(b[1]));
+            for x in low.0..=high.0 {
+                for y in low.1..=high.1 {
+                    wall_grid.entry((x, y)).or_default().push(idx);
+                }
+            }
+        }
+
+        let dist_to_walls_mm = |p: Vec3| -> u16 {
+            let mut best = max_m;
+            let low = cell(p[0] - max_m, p[1] - max_m);
+            let high = cell(p[0] + max_m, p[1] + max_m);
+            for cx in low.0..=high.0 {
+                for cy in low.1..=high.1 {
+                    let Some(list) = wall_grid.get(&(cx, cy)) else {
+                        continue;
+                    };
+                    for &idx in list {
+                        let (_, a, b) = wall_segs[idx];
+                        let d = sub(b, a);
+                        let len_sq = d[0] * d[0] + d[1] * d[1];
+                        let t = if len_sq < 1e-12 {
+                            0.0
+                        } else {
+                            (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / len_sq).clamp(0.0, 1.0)
+                        };
+                        let q = lerp(a, b, t);
+                        if (p[2] - q[2]).abs() > 2.0 {
+                            continue;
+                        }
+                        let gap = flat_length(p, q);
+                        if gap < best {
+                            best = gap;
+                        }
+                    }
+                }
+            }
+            (best * 1000.0)
+                .round_ties_even()
+                .clamp(0.0, f32::from(MAX_CLEARANCE_MM)) as u16
+        };
+
+        let clearances: Vec<u16> = self
+            .faces
+            .iter()
+            .map(|face| {
+                let own_pl = face.entity.filter(|&e| is_placeable(e));
+                if own_pl.is_some() {
+                    return 0;
+                }
+                let mut best = dist_to_walls_mm(face.centre);
+                for p in &face.portals {
+                    let other_pl = self.faces[p.to as usize]
+                        .entity
+                        .filter(|&e| is_placeable(e));
+                    if other_pl.is_none() {
+                        best = best.min(dist_to_walls_mm(lerp(p.a, p.b, 0.5)));
+                    }
+                }
+                best
+            })
+            .collect();
+        for (face, c) in self.faces.iter_mut().zip(clearances) {
+            face.clearance_mm = c;
+        }
     }
 
     /// Whether any sample across `portal` on face `from` passes world-only
@@ -697,7 +971,7 @@ impl NavMesh {
         })
     }
 
-    /// Numbers the islands; how many.
+    /// Numbers the all-face islands (`Walkmesh`); how many.
     fn label(&mut self) -> usize {
         let mut island = vec![u32::MAX; self.faces.len()];
         let mut count = 0;
@@ -724,12 +998,49 @@ impl NavMesh {
         count as usize
     }
 
-    /// The face under `point` (metres): the one whose extent holds it in x
-    /// and y and whose surface there is nearest in height, within `below`
-    /// under it and `above` over it.
+    /// Numbers the `!steep` islands (`JaBox`); how many.
+    fn label_ja(&mut self) -> usize {
+        let mut island = vec![u32::MAX; self.faces.len()];
+        let mut count = 0;
+        for start in 0..self.faces.len() {
+            if self.faces[start].steep || island[start] != u32::MAX {
+                continue;
+            }
+            let mut stack = vec![start];
+            island[start] = count;
+            while let Some(face) = stack.pop() {
+                for portal in &self.faces[face].portals {
+                    let to = portal.to as usize;
+                    if !self.faces[to].steep && island[to] == u32::MAX {
+                        island[to] = count;
+                        stack.push(to);
+                    }
+                }
+            }
+            count += 1;
+        }
+        for (face, island) in self.faces.iter_mut().zip(island) {
+            face.ja_island = island;
+        }
+        count as usize
+    }
+
+    /// The face under `point` (metres) for [`NavProfile::JaBox`].
     pub fn locate(&self, point: Vec3, below: f32, above: f32) -> Option<u32> {
+        self.locate_profile(point, below, above, NavProfile::JaBox)
+    }
+
+    /// The face under `point` (metres) for `profile`.
+    pub fn locate_profile(
+        &self,
+        point: Vec3,
+        below: f32,
+        above: f32,
+        profile: NavProfile,
+    ) -> Option<u32> {
         let near = self.grid.get(&cell(point[0], point[1]))?;
         near.iter()
+            .filter(|&&face| profile == NavProfile::Walkmesh || !self.faces[face as usize].steep)
             .filter_map(|&face| {
                 let z = self.faces[face as usize].height_at(point)?;
                 let rise = z - point[2];
@@ -739,14 +1050,26 @@ impl NavMesh {
             .map(|(_, face)| face)
     }
 
-    /// The middle of the face nearest `point` (metres, seen from above)
-    /// within `reach` of it and from `below` under it to `above` over it,
-    /// not under furniture: where one standing off the mesh (on a ledge a
-    /// blow put it on) steps back to.
+    /// The middle of the face nearest `point` (`JaBox`).
     pub fn nearest(&self, point: Vec3, below: f32, above: f32, reach: f32) -> Option<Vec3> {
+        self.nearest_profile(point, below, above, reach, NavProfile::JaBox)
+    }
+
+    /// The middle of the face nearest `point` for `profile`.
+    pub fn nearest_profile(
+        &self,
+        point: Vec3,
+        below: f32,
+        above: f32,
+        reach: f32,
+        profile: NavProfile,
+    ) -> Option<Vec3> {
         self.faces
             .iter()
-            .filter(|face| !face.covered)
+            .filter(|face| match profile {
+                NavProfile::JaBox => !face.steep && !face.covered,
+                NavProfile::Walkmesh => true,
+            })
             .filter(|face| {
                 let rise = face.centre[2] - point[2];
                 rise <= above && -rise <= below
@@ -757,18 +1080,25 @@ impl NavMesh {
             .map(|(_, centre)| centre)
     }
 
-    /// The point of the mesh nearest `point` (metres, in space) within
-    /// `reach` of it seen from above, on a face not under furniture, of
-    /// `island` when one is given, whose height there is from `below` under
-    /// `point` to `above` over it. The nearer of two alike is the face of
-    /// the lower number. Only the faces of the grid's cells within `reach`
-    /// are looked at.
+    /// The point of the mesh nearest `point` (`JaBox`).
     pub fn nearest_point(
         &self,
         point: Vec3,
         (below, above): (f32, f32),
         reach: f32,
         island: Option<u32>,
+    ) -> Option<Vec3> {
+        self.nearest_point_profile(point, (below, above), reach, island, NavProfile::JaBox)
+    }
+
+    /// The point of the mesh nearest `point` for `profile`.
+    pub fn nearest_point_profile(
+        &self,
+        point: Vec3,
+        (below, above): (f32, f32),
+        reach: f32,
+        island: Option<u32>,
+        profile: NavProfile,
     ) -> Option<Vec3> {
         let (low, high) = (
             cell(point[0] - reach, point[1] - reach),
@@ -782,7 +1112,13 @@ impl NavMesh {
             .collect();
         near.into_iter()
             .map(|index| &self.faces[index as usize])
-            .filter(|face| !face.covered && island.is_none_or(|island| face.island == island))
+            .filter(|face| {
+                let open = match profile {
+                    NavProfile::JaBox => !face.steep && !face.covered,
+                    NavProfile::Walkmesh => true,
+                };
+                open && island.is_none_or(|island| face.profile_island(profile) == island)
+            })
             .filter_map(|face| {
                 let spot = face.nearest_to(point);
                 let rise = spot[2] - point[2];
@@ -793,19 +1129,36 @@ impl NavMesh {
             .map(|(_, spot)| spot)
     }
 
-    /// The island of the face under `point` (`locate`), if any.
+    /// The `JaBox` island of the face under `point` (`locate`), if any.
     pub fn island_at(&self, point: Vec3, below: f32, above: f32) -> Option<u32> {
-        self.locate(point, below, above)
-            .map(|face| self.faces[face as usize].island)
+        self.island_at_profile(point, below, above, NavProfile::JaBox)
     }
 
-    /// The middle of the face nearest `point` (metres) in space, not under
-    /// furniture: where an arrival far off the mesh stands, on the storey
-    /// nearest it rather than a roof over or under it.
+    /// The `profile` island of the face under `point`, if any.
+    pub fn island_at_profile(
+        &self,
+        point: Vec3,
+        below: f32,
+        above: f32,
+        profile: NavProfile,
+    ) -> Option<u32> {
+        self.locate_profile(point, below, above, profile)
+            .map(|face| self.faces[face as usize].profile_island(profile))
+    }
+
+    /// The middle of the face nearest `point` (metres) in space (`JaBox`).
     pub fn closest(&self, point: Vec3) -> Option<Vec3> {
+        self.closest_profile(point, NavProfile::JaBox)
+    }
+
+    /// The middle of the face nearest `point` (metres) in space for `profile`.
+    pub fn closest_profile(&self, point: Vec3, profile: NavProfile) -> Option<Vec3> {
         self.faces
             .iter()
-            .filter(|face| !face.covered)
+            .filter(|face| match profile {
+                NavProfile::JaBox => !face.steep && !face.covered,
+                NavProfile::Walkmesh => true,
+            })
             .map(|face| {
                 let [dx, dy, dz] = std::array::from_fn(|i| face.centre[i] - point[i]);
                 (dx * dx + dy * dy + dz * dz, face.centre)
@@ -814,17 +1167,24 @@ impl NavMesh {
             .map(|(_, centre)| centre)
     }
 
-    /// The mesh's height under `point` (`locate`'s face there).
+    /// The mesh's height under `point` (`locate`'s face there, `JaBox`).
     pub fn height(&self, point: Vec3, below: f32, above: f32) -> Option<f32> {
-        let face = self.locate(point, below, above)?;
+        self.height_profile(point, below, above, NavProfile::JaBox)
+    }
+
+    /// The mesh's height under `point` for `profile`.
+    pub fn height_profile(
+        &self,
+        point: Vec3,
+        below: f32,
+        above: f32,
+        profile: NavProfile,
+    ) -> Option<f32> {
+        let face = self.locate_profile(point, below, above, profile)?;
         self.faces[face as usize].height_at(point)
     }
 
-    /// A route from `from` to `to` (metres, each over a face: `locate`)
-    /// for a body of the mesh's radius, or pulled against the bare edges
-    /// (`tight`), over faces with no entity or one `passable` lets by: the
-    /// corners to walk through, the goal last. `None` when they are on
-    /// different islands, off the mesh, or no way leads there.
+    /// A route from `from` to `to` (`JaBox`).
     pub fn route(
         &self,
         from: Vec3,
@@ -836,7 +1196,7 @@ impl NavMesh {
     }
 
     /// `route`, keeping off the faces `walled` names (by number) but the
-    /// goal's.
+    /// goal's (`JaBox`).
     pub fn route_round(
         &self,
         from: Vec3,
@@ -845,39 +1205,63 @@ impl NavMesh {
         passable: &dyn Fn(u32) -> bool,
         walled: &dyn Fn(u32) -> bool,
     ) -> Option<Vec<Vec3>> {
-        let start = self.locate(from, 1.0, 0.5)?;
-        let goal = self.locate(to, 1.0, 0.5)?;
-        if self.faces[start as usize].island != self.faces[goal as usize].island {
-            return None;
-        }
-        let faces = self.search(start, goal, to, passable, walled)?;
-        if tight {
-            return Some(self.pull(from, to, &faces, 0.0));
-        }
-        Some(self.pull_along(from, (start, to), &faces))
+        self.route_round_profile(
+            from,
+            to,
+            tight,
+            passable,
+            walled,
+            NavProfile::JaBox,
+            WalkmeshCosts::NONE,
+        )
     }
 
-    /// The corners from `from` (over face `start`) to `to` over the
-    /// corridor of `faces` (from `search`) whose every leg keeps to the
-    /// mesh, crossing from face to face by portals (`crosses`): a leg over a
-    /// hole, or from a platform to the floor under it across the
-    /// walkmesh's edge (Malak's run to a captive Jedi on the Star Forge,
-    /// stopped by the walk-clip wall there), is no way. The corners are
-    /// rounded less, by quarters, down to the bare ends' line; where even
-    /// that leaves the mesh, the corners before the leg that leaves are
-    /// kept, the way goes on to the middle of the farthest portal along the
-    /// corridor, out of a face that leg crossed, that a straight leg
-    /// reaches, and is pulled on from there.
-    fn pull_along(&self, from: Vec3, (start, to): (u32, Vec3), faces: &[u32]) -> Vec<Vec3> {
+    /// `route_round` parameterized by [`NavProfile`] and [`WalkmeshCosts`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn route_round_profile(
+        &self,
+        from: Vec3,
+        to: Vec3,
+        tight: bool,
+        passable: &dyn Fn(u32) -> bool,
+        walled: &dyn Fn(u32) -> bool,
+        profile: NavProfile,
+        costs: WalkmeshCosts,
+    ) -> Option<Vec<Vec3>> {
+        let start = self.locate_profile(from, 1.0, 0.5, profile)?;
+        let goal = self.locate_profile(to, 1.0, 0.5, profile)?;
+        if self.faces[start as usize].profile_island(profile)
+            != self.faces[goal as usize].profile_island(profile)
+        {
+            return None;
+        }
+        let faces = self.search_profile(start, goal, to, passable, walled, profile, costs)?;
+        if tight {
+            return Some(self.pull_profile(from, to, &faces, 0.0, profile));
+        }
+        Some(self.pull_along_profile(from, (start, to), &faces, profile))
+    }
+
+    fn pull_along_profile(
+        &self,
+        from: Vec3,
+        (start, to): (u32, Vec3),
+        faces: &[u32],
+        profile: NavProfile,
+    ) -> Vec<Vec3> {
         let mut corners = Vec::new();
         let (mut apex, mut over, mut first) = (from, start, 0);
-        // At most one split a face of the corridor.
-        for _ in 0..faces.len() {
+        let limit = match profile {
+            NavProfile::JaBox => faces.len(),
+            NavProfile::Walkmesh => faces.len().saturating_mul(2).saturating_add(2),
+        };
+        for _ in 0..limit {
             let rest = &faces[first..];
             let mut tight = None;
             for share in (0..=PULL_SHARES).rev() {
-                let pulled = self.pull(apex, to, rest, share as f32 / PULL_SHARES as f32);
-                match self.keeps(over, apex, &pulled) {
+                let pulled =
+                    self.pull_profile(apex, to, rest, share as f32 / PULL_SHARES as f32, profile);
+                match self.keeps_profile(over, apex, &pulled, profile) {
                     Ok(()) => {
                         corners.extend(pulled);
                         return corners;
@@ -887,64 +1271,160 @@ impl NavMesh {
                 }
             }
             let (tight, (kept, from_face)) = tight.expect("share 0 tried");
-            // The leaving leg's start, and the corridor's faces it crossed.
             let leg_from = if kept == 0 { apex } else { tight[kept - 1] };
-            let crossed = self.crossed(from_face, leg_from, tight[kept]);
+            let crossed = self.crossed_profile(from_face, leg_from, tight[kept], profile);
             let reached: Vec<usize> = crossed
                 .iter()
                 .filter_map(|face| rest.iter().position(|f| f == face))
                 .collect();
             let nearest = reached.iter().copied().min().unwrap_or(0);
             let farthest = reached.iter().copied().max().unwrap_or(0);
-            // The farthest portal along the corridor out of a face it
-            // crossed whose middle a straight leg from its start reaches.
-            let split = (nearest..=farthest).rev().find_map(|at| {
-                let at = first + at;
-                let next = *faces.get(at + 1)?;
-                let portal = self.faces[faces[at] as usize]
-                    .portals
-                    .iter()
-                    .find(|portal| portal.to == next)?;
-                let middle = lerp(portal.a_round, portal.b_round, 0.5);
-                self.cross(from_face, leg_from, middle).ok()?;
-                Some((at, middle))
-            });
-            let Some((at, middle)) = split else {
-                corners.extend(tight);
-                return corners;
-            };
-            corners.extend_from_slice(&tight[..kept]);
-            corners.push(middle);
-            (apex, over, first) = (middle, faces[at + 1], at + 1);
+            let try_portal =
+                |rel_at: usize, src_face: u32, src_pt: Vec3, allow_same_first: bool| {
+                    let at = first + rel_at;
+                    let next = *faces.get(at + 1)?;
+                    let portal = self.faces[faces[at] as usize]
+                        .portals
+                        .iter()
+                        .find(|portal| portal.to == next)?;
+                    let (a_r, b_r) = portal.rounded(profile);
+                    let rounded_mid = lerp(a_r, b_r, 0.5);
+                    if profile == NavProfile::JaBox {
+                        self.cross_profile(src_face, src_pt, rounded_mid, profile)
+                            .ok()?;
+                        return Some((at + 1, next, rounded_mid));
+                    }
+                    let portal_mid = lerp(portal.a, portal.b, 0.5);
+                    let ab = sub(portal.b, portal.a);
+                    let ab_len = (ab[0] * ab[0] + ab[1] * ab[1]).sqrt().max(1e-5);
+                    let step_across = [
+                        portal_mid[0] + (ab[1] / ab_len) * (2.0 * ON_PORTAL),
+                        portal_mid[1] - (ab[0] / ab_len) * (2.0 * ON_PORTAL),
+                        portal_mid[2],
+                    ];
+                    let their_in = self.faces[next as usize]
+                        .portals
+                        .iter()
+                        .find(|p| p.to == faces[at])
+                        .map(|tp| {
+                            lerp(
+                                lerp(tp.a, tp.b, 0.5),
+                                self.faces[next as usize].centre,
+                                0.05,
+                            )
+                        })
+                        .unwrap_or(step_across);
+                    let next_centre = self.faces[next as usize].centre;
+                    for cand in [rounded_mid, step_across, their_in, portal_mid, next_centre] {
+                        if let Ok(end_face) = self.cross_profile(src_face, src_pt, cand, profile) {
+                            if end_face == next {
+                                return Some((at + 1, end_face, cand));
+                            }
+                            if end_face == faces[at] && (at > first || allow_same_first) {
+                                return Some((at, end_face, cand));
+                            }
+                        }
+                    }
+                    None
+                };
+            let split = (nearest..=farthest)
+                .rev()
+                .find_map(|rel| try_portal(rel, from_face, leg_from, kept > 0))
+                .or_else(|| {
+                    (profile == NavProfile::Walkmesh).then(|| {
+                        (0..rest.len().saturating_sub(1))
+                            .rev()
+                            .find_map(|rel| try_portal(rel, from_face, leg_from, kept > 0))
+                    })?
+                });
+            if let Some((next_first, next_over, middle)) = split {
+                corners.extend_from_slice(&tight[..kept]);
+                corners.push(middle);
+                (apex, over, first) = (middle, next_over, next_first);
+                continue;
+            }
+            if profile == NavProfile::Walkmesh {
+                if let Some((next_first, next_over, middle)) = try_portal(0, over, apex, false) {
+                    corners.push(middle);
+                    (apex, over, first) = (middle, next_over, next_first);
+                    continue;
+                }
+                if let Some(&next) = faces.get(first + 1)
+                    && let Some(portal) = self.faces[over as usize]
+                        .portals
+                        .iter()
+                        .find(|p| p.to == next)
+                {
+                    let portal_mid = lerp(portal.a, portal.b, 0.5);
+                    let in_here = lerp(portal_mid, self.faces[over as usize].centre, 0.05);
+                    let their_in = self.faces[next as usize]
+                        .portals
+                        .iter()
+                        .find(|p| p.to == over)
+                        .map(|tp| {
+                            lerp(
+                                lerp(tp.a, tp.b, 0.5),
+                                self.faces[next as usize].centre,
+                                0.05,
+                            )
+                        })
+                        .unwrap_or(self.faces[next as usize].centre);
+                    if let Ok(mid_face) = self.cross_profile(over, apex, in_here, profile)
+                        && let Ok(end_face) =
+                            self.cross_profile(mid_face, in_here, their_in, profile)
+                        && end_face == next
+                    {
+                        corners.push(in_here);
+                        corners.push(their_in);
+                        (apex, over, first) = (their_in, next, first + 1);
+                        continue;
+                    }
+                }
+            }
+            corners.extend(tight);
+            return corners;
         }
-        corners.extend(self.pull(apex, to, &faces[first..], 0.0));
+        corners.extend(self.pull_profile(apex, to, &faces[first..], 0.0, profile));
         corners
     }
 
-    /// Whether the legs from `from` (over face `face`) through `corners`
-    /// keep to the mesh (`cross`); else how many corners come before the
-    /// first leg that leaves it, and the face that leg starts over.
-    fn keeps(&self, mut face: u32, from: Vec3, corners: &[Vec3]) -> Result<(), (usize, u32)> {
+    fn keeps_profile(
+        &self,
+        mut face: u32,
+        from: Vec3,
+        corners: &[Vec3],
+        profile: NavProfile,
+    ) -> Result<(), (usize, u32)> {
         let mut last = from;
         for (kept, &corner) in corners.iter().enumerate() {
             let start = face;
-            face = self.cross(face, last, corner).map_err(|_| (kept, start))?;
+            face = self
+                .cross_profile(face, last, corner, profile)
+                .map_err(|_| (kept, start))?;
             last = corner;
         }
         Ok(())
     }
 
-    /// Whether a straight leg from `from` to `to` (metres, `from` over a
-    /// face: `route`'s `locate`) keeps to the mesh as a route's legs do
-    /// (`cross`): over no hole, no edge without a portal, no floor a body
-    /// would step off or up from.
-    pub fn keeps_to(&self, from: Vec3, to: Vec3) -> bool {
-        self.locate(from, 1.0, 0.5)
-            .is_some_and(|face| self.cross(face, from, to).is_ok())
+    /// Whether every leg of `corners` from `from` keeps to the mesh (`keeps`).
+    pub fn keeps_route_profile(&self, from: Vec3, corners: &[Vec3], profile: NavProfile) -> bool {
+        self.locate_profile(from, 1.0, 0.5, profile)
+            .is_some_and(|start| self.keeps_profile(start, from, corners, profile).is_ok())
     }
 
-    /// `keeps_to`, also refusing faces that are `covered`, `walled`, or carry
-    /// an entity `passable` shuts out.
+    /// Whether a straight leg from `from` to `to` keeps to the mesh (`JaBox`).
+    pub fn keeps_to(&self, from: Vec3, to: Vec3) -> bool {
+        self.keeps_to_profile(from, to, NavProfile::JaBox)
+    }
+
+    /// Whether a straight leg from `from` to `to` keeps to the mesh for `profile`.
+    pub fn keeps_to_profile(&self, from: Vec3, to: Vec3, profile: NavProfile) -> bool {
+        self.locate_profile(from, 1.0, 0.5, profile)
+            .is_some_and(|face| self.cross_profile(face, from, to, profile).is_ok())
+    }
+
+    /// `keeps_to` (`JaBox`), also refusing faces that are `covered`, `walled`,
+    /// or carry an entity `passable` shuts out.
     pub fn keeps_to_through(
         &self,
         from: Vec3,
@@ -952,24 +1432,39 @@ impl NavMesh {
         passable: &dyn Fn(u32) -> bool,
         walled: &dyn Fn(u32) -> bool,
     ) -> bool {
-        let Some(start) = self.locate(from, 1.0, 0.5) else {
+        self.keeps_to_through_profile(from, to, passable, walled, NavProfile::JaBox)
+    }
+
+    /// `keeps_to_through` for `profile` (`Walkmesh` ignores `covered` and
+    /// allows `steep` faces).
+    pub fn keeps_to_through_profile(
+        &self,
+        from: Vec3,
+        to: Vec3,
+        passable: &dyn Fn(u32) -> bool,
+        walled: &dyn Fn(u32) -> bool,
+        profile: NavProfile,
+    ) -> bool {
+        let Some(start) = self.locate_profile(from, 1.0, 0.5, profile) else {
             return false;
         };
         let allowed = |f: u32| {
             let face = &self.faces[f as usize];
-            !face.covered && face.entity.is_none_or(passable) && !walled(f)
+            let profile_ok = match profile {
+                NavProfile::JaBox => !face.steep && !face.covered,
+                NavProfile::Walkmesh => true,
+            };
+            profile_ok && face.entity.is_none_or(passable) && !walled(f)
         };
         match self.walk_segment(start, from, to, &allowed) {
-            SegmentWalk::Reached(end_face, _) => allowed(end_face),
+            SegmentWalk::Reached(end_face, end_z) => {
+                allowed(end_face) && (-LEG_BELOW..=LEG_ABOVE).contains(&(end_z - to[2]))
+            }
             SegmentWalk::Blocked { .. } => false,
         }
     }
 
-    /// Steps from `from` toward `to` (metres, soles) face-by-face across
-    /// passable, un-`walled` portals. Returns `None` only when `from` itself
-    /// has no walkmesh floor within `(below, above)`. When the step hits a
-    /// non-portal or blocked edge, stops `1 cm` inside that face and slides
-    /// the remaining displacement tangentially along the edge (`slid = true`).
+    /// Steps from `from` toward `to` (`JaBox`).
     pub fn clamp_step(
         &self,
         from: Vec3,
@@ -978,14 +1473,43 @@ impl NavMesh {
         passable: &dyn Fn(u32) -> bool,
         walled: &dyn Fn(u32) -> bool,
     ) -> Option<(Vec3, bool)> {
-        let start = self.locate(from, below, above)?;
+        self.clamp_step_profile(
+            from,
+            to,
+            (below, above),
+            passable,
+            walled,
+            NavProfile::JaBox,
+        )
+    }
+
+    /// Steps from `from` toward `to` (metres, soles) face-by-face across
+    /// passable, un-`walled` portals for `profile`. Returns `None` only when
+    /// `from` itself has no walkmesh floor within `(below, above)`. When the
+    /// step hits a non-portal or blocked edge, stops `1 cm` inside that face
+    /// and slides the remaining displacement tangentially along the edge
+    /// (`slid = true`).
+    pub fn clamp_step_profile(
+        &self,
+        from: Vec3,
+        to: Vec3,
+        (below, above): (f32, f32),
+        passable: &dyn Fn(u32) -> bool,
+        walled: &dyn Fn(u32) -> bool,
+        profile: NavProfile,
+    ) -> Option<(Vec3, bool)> {
+        let start = self.locate_profile(from, below, above, profile)?;
         let start_z = self.faces[start as usize].height_at(from)?;
         if flat_length(from, to) <= 1e-5 {
             return Some(([from[0], from[1], start_z], false));
         }
         let allowed = |f: u32| {
             let face = &self.faces[f as usize];
-            !face.covered && face.entity.is_none_or(passable) && !walled(f)
+            let profile_ok = match profile {
+                NavProfile::JaBox => !face.steep && !face.covered,
+                NavProfile::Walkmesh => true,
+            };
+            profile_ok && face.entity.is_none_or(passable) && !walled(f)
         };
         let p = [from[0], from[1], start_z];
         let q = [to[0], to[1], start_z];
@@ -1033,10 +1557,7 @@ impl NavMesh {
         for _ in 0..self.faces.len() {
             let here = &self.faces[face as usize];
             let ref_z = here.height_at(lerp(p, q, at_t.max(0.0))).unwrap_or(p[2]);
-            if let Some(floor) = here
-                .height_at(q)
-                .filter(|floor| (-LEG_BELOW..=LEG_ABOVE).contains(&(floor - ref_z)))
-            {
+            if let Some(floor) = here.height_at(q) {
                 return SegmentWalk::Reached(face, floor);
             }
             let mut hit: Option<(usize, f32)> = None;
@@ -1088,29 +1609,32 @@ impl NavMesh {
         }
     }
 
-    /// The faces the leg from `p` (over `face`) toward `q` crosses before
-    /// it ends or leaves the mesh (`cross`), in order.
-    fn crossed(&self, face: u32, p: Vec3, q: Vec3) -> Vec<u32> {
+    fn crossed_profile(&self, face: u32, p: Vec3, q: Vec3, profile: NavProfile) -> Vec<u32> {
         let mut faces = Vec::new();
-        let _ = self.walk(face, p, q, &mut |face| faces.push(face));
+        let _ = self.walk_profile(face, p, q, profile, &mut |face| faces.push(face));
         faces
     }
 
-    /// The face the leg from `p` (over `face`) to `q` ends over, seen from
-    /// above, walking it from face to face across the edges it leaves each
-    /// by: each such edge must be a portal to the next face; `Err` with
-    /// the face where it leaves the mesh (an edge with no portal there).
-    fn cross(&self, face: u32, p: Vec3, q: Vec3) -> Result<u32, u32> {
-        self.walk(face, p, q, &mut |_| {})
+    fn cross_profile(&self, face: u32, p: Vec3, q: Vec3, profile: NavProfile) -> Result<u32, u32> {
+        self.walk_profile(face, p, q, profile, &mut |_| {})
     }
 
-    /// `cross`, telling `each` every face it walks over. Through a corner
-    /// many faces share, a face once met there is not gone back to.
-    fn walk(&self, mut face: u32, p: Vec3, q: Vec3, each: &mut dyn FnMut(u32)) -> Result<u32, u32> {
+    fn walk_profile(
+        &self,
+        mut face: u32,
+        p: Vec3,
+        q: Vec3,
+        profile: NavProfile,
+        each: &mut dyn FnMut(u32),
+    ) -> Result<u32, u32> {
+        let limit = match profile {
+            NavProfile::JaBox => self.faces.iter().take_while(|f| !f.steep).count(),
+            NavProfile::Walkmesh => self.faces.len(),
+        };
         let (mut at, mut met) = (-1.0, Vec::new());
-        for _ in 0..self.faces.len() {
+        for _ in 0..limit {
             each(face);
-            let Some((next, t)) = self.exit(face, p, q, &met)? else {
+            let Some((next, t)) = self.exit_profile(face, p, q, &met, profile)? else {
                 return Ok(face);
             };
             if t > at + f32::EPSILON {
@@ -1122,27 +1646,21 @@ impl NavMesh {
         Err(face)
     }
 
-    /// The leg from `p` to `q` through face `face`: `Ok(None)` when it ends
-    /// over it, `Ok(Some(next))` when it leaves it by a portal into `next`
-    /// with the floor there as high as a body standing on it is found
-    /// (`route`'s `locate`: within a metre under the leg, half a metre
-    /// over; a straight leg from a platform down a ramp and up again is no
-    /// way), `Err(face)` when it leaves it otherwise: by an edge with no
-    /// portal there, or into a face that does not reach the crossing (two
-    /// rooms' floors a gap apart, the walk-clip walls along each room's
-    /// edges standing in it).
-    fn exit(&self, face: u32, p: Vec3, q: Vec3, met: &[u32]) -> Result<Option<(u32, f32)>, u32> {
+    fn exit_profile(
+        &self,
+        face: u32,
+        p: Vec3,
+        q: Vec3,
+        met: &[u32],
+        profile: NavProfile,
+    ) -> Result<Option<(u32, f32)>, u32> {
         let here = &self.faces[face as usize];
-        // It ends over the face: inside it seen from above, at its height
-        // (a face's floor under a platform the leg ends on is not it).
         if here
             .height_at(q)
             .is_some_and(|floor| (-LEG_BELOW..=LEG_ABOVE).contains(&(floor - q[2])))
         {
             return Ok(None);
         }
-        // Where along the leg it goes out over the face's edges (the line
-        // clipped to the triangle): the nearest of those it moves out over.
         let mut out: Option<f32> = None;
         for i in 0..3 {
             let (a, b) = (here.corners[i], here.corners[(i + 1) % 3]);
@@ -1163,21 +1681,31 @@ impl NavMesh {
             q,
             (t + ON_PORTAL / flat_length(p, q).max(ON_PORTAL)).min(1.0),
         );
-        let next = self.through(face, (at, beyond), met).ok_or(face)?;
+        let next = self
+            .through_profile(face, (at, beyond), met, profile)
+            .ok_or(face)?;
         let floor = self.faces[next as usize].height_at(at).ok_or(face)?;
-        let rise = floor - at[2];
+        let ref_z = match profile {
+            NavProfile::JaBox => at[2],
+            NavProfile::Walkmesh => here.height_at(at).unwrap_or(at[2]),
+        };
+        let rise = floor - ref_z;
         if rise > LEG_ABOVE || -rise > LEG_BELOW {
             return Err(face);
         }
         Ok(Some((next, t)))
     }
 
-    /// The face a leg leaving face `face` at `at` goes on over (`beyond`, a
-    /// hair further): a neighbour by a portal through `at`, or, at a corner
-    /// many faces share, one round that corner reached by such portals; not
-    /// one of those it `met` there already.
-    fn through(&self, face: u32, (at, beyond): (Vec3, Vec3), met: &[u32]) -> Option<u32> {
-        self.through_allowed(face, (at, beyond), met, &|_| true)
+    fn through_profile(
+        &self,
+        face: u32,
+        (at, beyond): (Vec3, Vec3),
+        met: &[u32],
+        profile: NavProfile,
+    ) -> Option<u32> {
+        self.through_allowed(face, (at, beyond), met, &|f| {
+            profile == NavProfile::Walkmesh || !self.faces[f as usize].steep
+        })
     }
 
     fn through_allowed(
@@ -1210,17 +1738,17 @@ impl NavMesh {
     }
 
     /// A* from face to face (costs in whole millimetres between centres,
-    /// ties to the lower face number) over passable faces (the start's and
-    /// the goal's always: one stands in a doorway, or is walked up to in
-    /// one, as a guard by an exit), none `walled`: the faces crossed, in
-    /// order.
-    fn search(
+    /// ties to the lower face number) over passable faces.
+    #[allow(clippy::too_many_arguments)]
+    fn search_profile(
         &self,
         start: u32,
         goal: u32,
         to: Vec3,
         passable: &dyn Fn(u32) -> bool,
         walled: &dyn Fn(u32) -> bool,
+        profile: NavProfile,
+        costs: WalkmeshCosts,
     ) -> Option<Vec<u32>> {
         let millimetres = |metres: f32| (metres * 1000.0).round_ties_even() as u64;
         let mut best = vec![u64::MAX; self.faces.len()];
@@ -1231,6 +1759,8 @@ impl NavMesh {
             millimetres(distance(self.faces[start as usize].centre, to)),
             start,
         )));
+        let pref = u64::from(costs.preferred_clear_mm);
+        let narrow_max = u64::from(costs.narrow_max_pct);
         while let Some(Reverse((_, face))) = open.pop() {
             if face == goal {
                 let mut faces = vec![goal];
@@ -1245,18 +1775,32 @@ impl NavMesh {
             for portal in &here.portals {
                 let next = portal.to as usize;
                 let there = &self.faces[next];
+                if profile == NavProfile::JaBox && there.steep {
+                    continue;
+                }
                 if portal.to != goal
-                    && (there.covered
+                    && ((profile == NavProfile::JaBox && there.covered)
                         || there.entity.is_some_and(|entity| !passable(entity))
                         || walled(portal.to))
                 {
                     continue;
                 }
-                let step = millimetres(distance(here.centre, self.faces[next].centre)).max(1);
+                let base_mm = millimetres(distance(here.centre, there.centre)).max(1);
+                let step = if profile == NavProfile::Walkmesh && pref > 0 && narrow_max > 0 {
+                    let clear = u64::from(here.clearance_mm.min(there.clearance_mm));
+                    let narrow_pct = if clear >= pref {
+                        0
+                    } else {
+                        narrow_max * (pref - clear) / pref
+                    };
+                    base_mm * (100 + narrow_pct) / 100
+                } else {
+                    base_mm
+                };
                 if cost + step < best[next] {
                     best[next] = cost + step;
                     came[next] = face;
-                    let guess = millimetres(distance(self.faces[next].centre, to));
+                    let guess = millimetres(distance(there.centre, to));
                     open.push(Reverse((cost + step + guess, portal.to)));
                 }
             }
@@ -1264,10 +1808,7 @@ impl NavMesh {
         None
     }
 
-    /// What shuts in the faces a walker at `from` reaches (`search`'s rule):
-    /// each face next to them it may not cross, with its centre and what
-    /// stands there (`Some` entity, or `None` for the level's furniture), in
-    /// face order. Empty when off the mesh.
+    /// What shuts in the faces a walker at `from` reaches (`JaBox`).
     pub fn frontier(&self, from: Vec3, passable: &dyn Fn(u32) -> bool) -> Vec<(Vec3, Option<u32>)> {
         let Some(start) = self.locate(from, 1.0, 0.5) else {
             return Vec::new();
@@ -1280,6 +1821,9 @@ impl NavMesh {
         while let Some(face) = stack.pop() {
             for portal in &self.faces[face as usize].portals {
                 let next = &self.faces[portal.to as usize];
+                if next.steep {
+                    continue;
+                }
                 if blocked(next) {
                     shut.insert(portal.to, (next.centre, next.entity));
                 } else if !seen[portal.to as usize] {
@@ -1291,13 +1835,18 @@ impl NavMesh {
         shut.into_values().collect()
     }
 
-    /// The funnel over the portals between `faces`, seen from above,
-    /// turning round the portals' ends where a body turns (`round` of the
-    /// way from the bare ends, 0, to the rounded, 1): the corners of the
-    /// tight line from `from` to `to`.
-    fn pull(&self, from: Vec3, to: Vec3, faces: &[u32], round: f32) -> Vec<Vec3> {
-        // Each portal as (left, right) walking forward, and its ends as
-        // (bare, stepped), left and right.
+    fn pull_profile(
+        &self,
+        from: Vec3,
+        to: Vec3,
+        faces: &[u32],
+        round: f32,
+        profile: NavProfile,
+    ) -> Vec<Vec3> {
+        let profile_radius = match profile {
+            NavProfile::JaBox => self.radius,
+            NavProfile::Walkmesh => self.walk_radius,
+        };
         let mut gates = Vec::with_capacity(faces.len());
         let mut ends = Vec::with_capacity(faces.len());
         for pair in faces.windows(2) {
@@ -1306,16 +1855,8 @@ impl NavMesh {
                 .iter()
                 .find(|portal| portal.to == pair[1])
                 .expect("a route crosses portals");
-            // The face winds counter-clockwise, so walking out through
-            // `a`–`b`, `b` is on the left. Ends on the walls step off them;
-            // where that steps them past each other (a passage narrower
-            // than a body, or a short edge both of whose ends step the same
-            // way off one wall) it is passed between the stepped ends, off
-            // the walls as they are.
-            let (left, right) = (
-                lerp(portal.b, portal.b_round, round),
-                lerp(portal.a, portal.a_round, round),
-            );
+            let (a_r, b_r) = portal.rounded(profile);
+            let (left, right) = (lerp(portal.b, b_r, round), lerp(portal.a, a_r, round));
             let across = sub(portal.b, portal.a);
             let spread = sub(left, right);
             let gate = if spread[0] * across[0] + spread[1] * across[1] > 1e-4 {
@@ -1325,38 +1866,16 @@ impl NavMesh {
                 (middle, middle)
             };
             gates.push(gate);
-            ends.push(((portal.b, portal.b_round), (portal.a, portal.a_round)));
+            ends.push(((portal.b, b_r), (portal.a, a_r)));
         }
         gates.push((to, to));
         let mut corners = Vec::new();
         let (mut apex, mut left, mut right) = (from, from, from);
         let (mut left_at, mut right_at) = (0usize, 0usize);
-        // A side the funnel leaves open since the apex: a gate's end it
-        // dropped (below), which bounds nothing until another gate's end
-        // on that side does.
         let (mut left_open, mut right_open) = (false, false);
         let mut at = 0;
         while at < gates.len() {
             let (next_left, next_right) = gates[at];
-            // At every apex (the start, and each corner the funnel turns
-            // at), a gate next on from it that it stands past already (on
-            // the stepped gate's far side as it is walked, and between its
-            // stepped ends seen across it) while within a body's width of the
-            // bare portal drops its ends at an inside corner of the floor
-            // (`inside_corner`), which a way bends round little if at all:
-            // stepped off the walls there, such an end can lie past a walker
-            // standing that near the portal, and taken as the funnel's side it
-            // turned the way back round it. So too both ends of a gate whose
-            // corners the apex stands beside neither of (farther from each
-            // than it is stepped off its walls): between two blocks' corners
-            // the stepped gate lies aslant the bare portal, and a walker on
-            // the portal, past the stepped gate, was sent back round one
-            // stepped end and then the other (TSL's Peragus hangar bay,
-            // 106PER: the start room's way to the lower door zig-zagged, and
-            // the walk turned back and forth between two ways). Beside one
-            // block's corner (in a doorway), an end at an outside corner
-            // still bounds its side, and a gate collapsed to its middle is
-            // never passed over, even with the middle behind the apex.
             let (drop_left, drop_right) = ends
                 .get(at)
                 .filter(|((left_bare, _), (right_bare, _))| {
@@ -1364,7 +1883,7 @@ impl NavMesh {
                         && right == apex
                         && next_left != next_right
                         && past(apex, (next_left, next_right))
-                        && off_stretch(apex, (*left_bare, *right_bare)) < self.radius
+                        && off_stretch(apex, (*left_bare, *right_bare)) < profile_radius
                 })
                 .map_or((false, false), |&(left_end, right_end)| {
                     let beside = |(bare, stepped): (Vec3, Vec3)| {
@@ -1372,8 +1891,8 @@ impl NavMesh {
                     };
                     let neither = !beside(left_end) && !beside(right_end);
                     (
-                        neither || self.inside_corner(left_end),
-                        neither || self.inside_corner(right_end),
+                        neither || self.inside_corner_profile(left_end, profile),
+                        neither || self.inside_corner_profile(right_end, profile),
                     )
                 });
             if drop_left && drop_right {
@@ -1382,8 +1901,6 @@ impl NavMesh {
             }
             left_open |= drop_left;
             right_open |= drop_right;
-            // The right side narrows (the new right is left of it) unless
-            // it would cross the left: then the left is a corner.
             if !drop_right && cross_z(sub(right, apex), sub(next_right, apex)) >= 0.0 {
                 if apex == right
                     || left_open
@@ -1400,7 +1917,6 @@ impl NavMesh {
                     continue;
                 }
             }
-            // The left side likewise.
             if !drop_left && cross_z(sub(left, apex), sub(next_left, apex)) <= 0.0 {
                 if apex == left
                     || right_open
@@ -1422,18 +1938,11 @@ impl NavMesh {
         if corners.last() != Some(&to) {
             corners.push(to);
         }
-        // A gate's end on the apex adds the same corner twice.
         corners.dedup();
         corners
     }
 
-    /// Whether a portal's end (`bare`, and where a body turns round it,
-    /// `stepped`) is an inside corner of the floor, one a way bends round
-    /// little if at all: an end stepped off the walls, round which the floor
-    /// a hair away lies within `INSIDE_OFF` looks of a straight angle (the
-    /// looks off it `INSIDE_OFF` in a row at least). Not an end inside the
-    /// mesh, nor one not stepped.
-    fn inside_corner(&self, (bare, stepped): (Vec3, Vec3)) -> bool {
+    fn inside_corner_profile(&self, (bare, stepped): (Vec3, Vec3), profile: NavProfile) -> bool {
         if flat_length(stepped, bare) < INSIDE_REACH {
             return false;
         }
@@ -1446,10 +1955,10 @@ impl NavMesh {
                     bare[1] + sin * INSIDE_REACH,
                     bare[2],
                 ];
-                self.locate(near, INSIDE_FLOOR, INSIDE_FLOOR).is_none()
+                self.locate_profile(near, INSIDE_FLOOR, INSIDE_FLOOR, profile)
+                    .is_none()
             })
             .collect();
-        // The longest run of looks off the floor, round the end.
         let (mut run, mut longest) = (0, 0);
         for &out in off.iter().chain(off.iter()) {
             run = if out { run + 1 } else { 0 };
@@ -1471,12 +1980,22 @@ impl NavMesh {
             }
             out.vec3(face.centre);
             out.u32(face.island);
+            out.u32(face.ja_island);
             out.u32(face.entity.unwrap_or(u32::MAX));
-            out.u32(u32::from(face.covered));
+            let flags = u32::from(face.covered) | (u32::from(face.steep) << 1);
+            out.u32(flags);
+            out.u32(u32::from(face.clearance_mm));
             out.len(face.portals.len());
             for portal in &face.portals {
                 out.u32(portal.to);
-                for point in [portal.a, portal.b, portal.a_round, portal.b_round] {
+                for point in [
+                    portal.a,
+                    portal.b,
+                    portal.a_round,
+                    portal.b_round,
+                    portal.a_walk,
+                    portal.b_walk,
+                ] {
                     out.vec3(point);
                 }
             }
@@ -1490,28 +2009,40 @@ impl NavMesh {
                 out.u32(*face);
             }
         }
-        for count in [self.shared, self.seams, self.islands, self.steep] {
+        for count in [
+            self.shared,
+            self.seams,
+            self.islands,
+            self.ja_islands,
+            self.steep,
+        ] {
             out.len(count);
         }
         out.f32(self.radius);
+        out.f32(self.walk_radius);
         out.0
     }
 
     /// Bump when `encode`'s bytes change.
-    const FORMAT: u32 = 2;
+    const FORMAT: u32 = 3;
 
     /// A mesh `encode` wrote.
     pub fn decode(bytes: &[u8]) -> Result<NavMesh, crate::pack::Bad> {
         let mut input = crate::pack::In(bytes);
         input.magic(b"KJKN", NavMesh::FORMAT)?;
-        let mut faces = Vec::with_capacity(input.len(52)?);
+        let mut faces = Vec::with_capacity(input.len(72)?);
         for _ in 0..faces.capacity() {
             let corners = [input.vec3()?, input.vec3()?, input.vec3()?];
             let centre = input.vec3()?;
             let island = input.u32()?;
+            let ja_island = input.u32()?;
             let entity = Some(input.u32()?).filter(|entity| *entity != u32::MAX);
-            let covered = input.u32()? != 0;
-            let portals = (0..input.len(52)?)
+            let flags = input.u32()?;
+            let covered = flags & 1 != 0;
+            let steep = flags & 2 != 0;
+            let clearance_mm = u16::try_from(input.u32()?)
+                .map_err(|_| crate::pack::Bad("face clearance past u16"))?;
+            let portals = (0..input.len(76)?)
                 .map(|_| {
                     Ok(Portal {
                         to: input.u32()?,
@@ -1519,6 +2050,8 @@ impl NavMesh {
                         b: input.vec3()?,
                         a_round: input.vec3()?,
                         b_round: input.vec3()?,
+                        a_walk: input.vec3()?,
+                        b_walk: input.vec3()?,
                     })
                 })
                 .collect::<Result<_, crate::pack::Bad>>()?;
@@ -1527,8 +2060,11 @@ impl NavMesh {
                 centre,
                 portals,
                 island,
+                ja_island,
                 entity,
                 covered,
+                steep,
+                clearance_mm,
             });
         }
         let mut grid = BTreeMap::new();
@@ -1540,8 +2076,10 @@ impl NavMesh {
             grid.insert(cell, list);
         }
         let mut count = || input.u32().map(|count| count as usize);
-        let (shared, seams, islands, steep) = (count()?, count()?, count()?, count()?);
+        let (shared, seams, islands, ja_islands, steep) =
+            (count()?, count()?, count()?, count()?, count()?);
         let radius = input.f32()?;
+        let walk_radius = input.f32()?;
         input.finish()?;
         let len = faces.len() as u32;
         let inside = |face: &u32| *face < len;
@@ -1558,8 +2096,10 @@ impl NavMesh {
             shared,
             seams,
             islands,
+            ja_islands,
             steep,
             radius,
+            walk_radius,
         })
     }
 
@@ -1567,7 +2107,7 @@ impl NavMesh {
     /// digest route the same.
     pub fn digest(&self) -> [u8; 32] {
         let mut hasher = blake3::Hasher::new();
-        hasher.update(b"KJKN");
+        hasher.update(b"KJKN3");
         let floats = |hasher: &mut blake3::Hasher, values: &[f32]| {
             for value in values {
                 hasher.update(&value.to_bits().to_le_bytes());
@@ -1578,10 +2118,19 @@ impl NavMesh {
                 floats(&mut hasher, corner);
             }
             hasher.update(&face.entity.unwrap_or(u32::MAX).to_le_bytes());
+            hasher.update(&[u8::from(face.steep)]);
+            hasher.update(&face.clearance_mm.to_le_bytes());
             hasher.update(&(face.portals.len() as u32).to_le_bytes());
             for portal in &face.portals {
                 hasher.update(&portal.to.to_le_bytes());
-                for point in [portal.a, portal.b, portal.a_round, portal.b_round] {
+                for point in [
+                    portal.a,
+                    portal.b,
+                    portal.a_round,
+                    portal.b_round,
+                    portal.a_walk,
+                    portal.b_walk,
+                ] {
                     floats(&mut hasher, &point);
                 }
             }

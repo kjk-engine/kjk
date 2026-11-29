@@ -1042,8 +1042,8 @@ pub(super) fn scripts(
                 .unwrap_or(crate::snapshot::ObjectState::GONE)
         };
         let from = from.map(|v| v / collision::UNIT);
-        let to = crate::walk::on_floor(level, script::standing(to));
-        crate::walk::leads(level, from, to, &state)
+        let to = crate::walk::on_floor_walkmesh(level, script::standing(to));
+        crate::walk::leads_walkmesh(level, from, to, &state)
     };
     // The collision's states are one per door, whatever order the doors
     // are read in, so the scripts' sight and perception share one list.
@@ -1068,9 +1068,10 @@ pub(super) fn scripts(
     // stands (`script::standing`).
     let spot = |from: Vec3, to: Vec3| {
         let from = from.map(|v| v / collision::UNIT);
-        crate::walk::safe_spot(level, from, script::standing(to)).map_or(to, |[x, y, z]| {
-            math::scale([x, y, z + crate::motion::SOLE_Z], collision::UNIT)
-        })
+        crate::walk::safe_spot_walkmesh(level, from, script::standing(to))
+            .map_or(to, |[x, y, z]| {
+                math::scale([x, y, z + crate::motion::SOLE_Z], collision::UNIT)
+            })
     };
     // A straight walk is also blocked by a shut door across it, as the
     // executables' direct line test meets the door's walkmesh.

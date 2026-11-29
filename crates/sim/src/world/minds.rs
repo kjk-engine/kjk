@@ -1520,13 +1520,13 @@ fn scripted_walk(
     now: u64,
     state: &dyn crate::walk::Ways,
 ) -> Command {
-    let point = crate::walk::on_floor(level, goal.point);
+    let point = crate::walk::on_floor_walkmesh(level, goal.point);
     let short = math::flat_distance(point, ps.origin) > goal.range.max(tasks::SCRIPT_SPOT_M / UNIT);
     let walker = mind.walk_to(point, SCRIPT_GOAL_MOVED);
     let mut command = if short && walker.arrived(ps) {
         crate::walk::toward(ps, point)
     } else {
-        walker.command(level, ps, now, state)
+        walker.command_walkmesh(level, ps, now, state)
     };
     // A script's move without its run flag walks, as in KOTOR
     // (`ActionMoveToObject(.., FALSE)`, `ActionRandomWalk`).
@@ -1792,8 +1792,13 @@ fn engage(
     // lately or not: a route's walker would carry it into its target.
     let standing = scene && apart <= mind::STRIKE;
     if apart > ai::ROUTE_BEYOND || (!seen_lately && !standing) {
+        let profile = if held {
+            collision::nav::NavProfile::Walkmesh
+        } else {
+            collision::nav::NavProfile::JaBox
+        };
         mind.walk_to(stand_at.unwrap_or(target.ps.origin), replan_for(stand_at))
-            .command(level, ps, now, doors)
+            .command_profile(level, ps, now, doors, profile)
     } else {
         mind.walker = None;
         let at = mind::look_at(&target.ps, close);

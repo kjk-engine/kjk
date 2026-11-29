@@ -429,3 +429,41 @@ range = [1.0, 128.0]
 summary = "A straight walk is checked for floor every {walking.searches.straight_step:m}."
 source = "JA: a Jedi NPC's path checks"
 see = "sim::walk::straight"
+
+[walkmesh]
+title = "Scripted Walkmesh Paths"
+summary = """
+A character walking a script's path plans its route on the walkmesh itself,
+keeping {walking.walkmesh.radius_m:bare} meters off boundary walls and
+preferring open aisles at least twice {walking.walkmesh.preferred_clear_mm}
+wide over narrow gaps between walls or placeable furniture.
+"""
+
+[walkmesh.radius_m]
+name = "Walkmesh Corner Clearance"
+value = 0.35
+unit = "m"
+range = [0.1, 1.0]
+summary = "At each corner of a scripted walkmesh path, the center of the character stays {walking.walkmesh.radius_m:bare} meters off boundary walls."
+source = "ours"
+see = "collision::nav::NavMesh::build_with_walk_radius"
+
+[walkmesh.preferred_clear_mm]
+name = "Preferred Aisle Clearance"
+type = "u32"
+value = 900
+unit = "mm"
+range = [0, 3000]
+summary = "A scripted path pays no narrow-gap penalty where the walkmesh stays at least {walking.walkmesh.preferred_clear_mm} clear of boundary walls and placeable footprints."
+source = "ours"
+see = "collision::nav::NavMesh::route_round_profile"
+
+[walkmesh.narrow_max_pct]
+name = "Narrow Gap Cost"
+type = "u32"
+value = 200
+unit = "%"
+range = [0, 1000]
+summary = "At zero clearance from a boundary wall or placeable footprint, a scripted walkmesh step costs {walking.walkmesh.narrow_max_pct:bare} percent more than in an open aisle."
+source = "ours"
+see = "collision::nav::NavMesh::route_round_profile"
