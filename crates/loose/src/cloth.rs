@@ -338,10 +338,6 @@ pub struct Pattern {
     /// Each sheet's first entry in `drawn`, and its drawn vertices in
     /// order.
     drawn_of: Vec<(usize, Vec<u32>)>,
-    /// The farthest a follower lies from its place on the sheet (metres).
-    deepest: f32,
-    /// The sheet that each triangle belongs to.
-    outer_sheet: Vec<usize>,
 }
 
 /// One bone of a sheet's skin: its node and its inverse bind. A bone can
@@ -803,12 +799,6 @@ impl Pattern {
                 clip_skin: vertex.clip_skin,
             });
         }
-        let deepest = (drawn.iter())
-            .filter_map(|drawn| match drawn.drawing {
-                Drawing::Follower(follower) => Some(follower.offset.length()),
-                _ => None,
-            })
-            .fold(0.0, f32::max);
         Ok(Pattern {
             anchor: skeleton.anchor,
             parents: skeleton.parents.clone(),
@@ -834,8 +824,6 @@ impl Pattern {
             faces,
             drawn,
             drawn_of,
-            deepest,
-            outer_sheet,
         })
     }
 
@@ -868,7 +856,7 @@ impl Pattern {
 
     /// How the cloth draws each vertex of sheet `sheet`, in the order of
     /// `drawn_of`: 'P' as a particle, 'F' following the sheet, 'S' by its
-    /// skin.
+    /// skin. It is a measuring aid.
     pub fn drawn_kinds(&self, sheet: usize) -> Vec<char> {
         let Some((first, list)) = self.drawn_of.get(sheet) else {
             return Vec::new();
@@ -1284,8 +1272,6 @@ pub struct Cloth {
     drawn: Vec<(Vec3, Vec3)>,
 }
 
-pub static PHASE_PROBE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 impl Cloth {
     pub fn new(pattern: Arc<Pattern>, fabric: Fabric, settings: Settings) -> Cloth {
         let count = pattern.places.len();
@@ -1688,58 +1674,10 @@ impl Cloth {
             self.previous[index] = start;
             self.positions[index] = start + velocity * h;
         }
-        let probe = PHASE_PROBE.load(std::sync::atomic::Ordering::Relaxed);
-        let mut was = if probe { self.crossing_set() } else { Vec::new() };
-        let mut tally = |cloth: &Cloth, phase: &str| {
-            if !probe {
-                return;
-            }
-            let now = cloth.crossing_set();
-            let sheet_of = cloth.particle_sheets();
-            let key = |&(e, t): &(u32, u32)| {
-                let edge = cloth.pattern.edges[e as usize];
-                format!("{}{}", sheet_of[edge.a as usize], cloth.pattern.outer_sheet[t as usize])
-            };
-            let mut born: std::collections::BTreeMap<String, usize> = Default::default();
-            let mut healed: std::collections::BTreeMap<String, usize> = Default::default();
-            for c in now.iter().filter(|c| was.binary_search(c).is_err()) {
-                *born.entry(key(c)).or_default() += 1;
-            }
-            for c in was.iter().filter(|c| now.binary_search(c).is_err()) {
-                *healed.entry(key(c)).or_default() += 1;
-            }
-            eprintln!("phase {phase} n={} born={born:?} healed={healed:?}", now.len());
-            let ids: Vec<String> = (now.iter())
-                .map(|c| format!("{}:{}:{}", key(c), c.0, c.1))
-                .collect();
-            eprintln!("set {}", ids.join(" "));
-            was = now;
-        };
         self.constrain(h);
-        tally(self, "constrain");
         self.limit();
-        tally(self, "limit");
-        self.separate(false);
-        tally(self, "separate");
+        self.separate();
         self.collide(floor, false);
-        tally(self, "collide");
-        if crate::switches::on("separate_after") {
-            self.separate(false);
-            self.collide(floor, false);
-        }
-        let layer = crate::switches::value_or("layer_after", 0.0);
-        if layer > 0.0 {
-            let before_layer = self.positions.clone();
-            for _ in 0..crate::switches::value_or("layer_passes", 1.0) as usize {
-                self.separate(true);
-            }
-            if layer >= 2.0 {
-                for (k, was) in before_layer.iter().enumerate() {
-                    self.previous[k] += self.positions[k] - *was;
-                }
-            }
-            tally(self, "layer");
-        }
         self.respond_contacts(delta, felt);
         self.h_was = h;
     }
@@ -1921,11 +1859,7 @@ impl Cloth {
     /// Each free particle kept `Fabric::fold` from the sheet's triangles
     /// that it is not a corner of, on the side it was on when the substep
     /// started.
-    fn separate(&mut self, body_holds: bool) {
-        let sheet_of = match body_holds && crate::switches::on("layer_other") {
-            true => self.particle_sheets(),
-            false => Vec::new(),
-        };
+    fn separate(&mut self) {
         let Cloth {
             pattern,
             fabric,
@@ -1933,24 +1867,18 @@ impl Cloth {
             previous,
             grid,
             tangled,
-            touched,
             ..
         } = self;
-        let triangles = &pattern.triangles;
-        let weight = |k: usize| match body_holds && touched[k].is_some() {
-            true => 0.0,
-            false => pattern.weights[k],
-        };
+        let (triangles, weights) = (&pattern.triangles, &pattern.weights);
         grid.fill(triangles, positions, fabric.fold);
-        for index in 0..pattern.weights.len() {
-            let w = weight(index);
-            if pattern.weights[index] == 0.0 {
+        for index in 0..weights.len() {
+            let w = weights[index];
+            if w == 0.0 {
                 continue;
             }
             for t in grid.near(positions[index]) {
                 let corners = triangles[t];
-                if (!sheet_of.is_empty() && sheet_of[index] == pattern.outer_sheet[t])
-                    || corners.contains(&(index as u32))
+                if corners.contains(&(index as u32))
                     || (tangled[index] && corners.iter().any(|&k| tangled[k as usize]))
                 {
                     continue;
@@ -1975,7 +1903,7 @@ impl Cloth {
                 if gap >= 0.0 {
                     continue;
                 }
-                let corner_weights = [weight(a), weight(b), weight(c)];
+                let corner_weights = [weights[a], weights[b], weights[c]];
                 let sum = w
                     + (0..3)
                         .map(|k| shares[k] * shares[k] * corner_weights[k])
@@ -1994,7 +1922,7 @@ impl Cloth {
                 let relative = positions[index] - previous[index] - surface_moved;
                 let sliding = relative - way * relative.dot(way);
                 let length = sliding.length();
-                if length > 1e-9 && w > 0.0 {
+                if length > 1e-9 {
                     let brake = (fabric.self_friction * (-gap)).min(length) / length;
                     positions[index] -= sliding * brake;
                 }
@@ -2225,12 +2153,6 @@ impl Cloth {
         let pattern = &self.pattern;
         normals_of(&pattern.triangles, &self.targets, &mut self.surface);
         normals_of(&pattern.triangles, &self.positions, &mut self.normals);
-        let squeeze = crate::switches::on("squeeze");
-        let thin = crate::switches::switch("thin_inner");
-        if squeeze {
-            self.grid
-                .fill(&pattern.triangles, &self.positions, pattern.deepest);
-        }
         self.drawn.clear();
         let anchor = self.anchor_world;
         for (index, drawn) in pattern.drawn.iter().enumerate() {
@@ -2250,18 +2172,10 @@ impl Cloth {
                             + b * follower.shares[1]
                             + c * follower.shares[2];
                         let frame = follower_frame(corners, follower.shares, at, normals);
-                        let offset = match thin {
-                            Some(most) => follower.offset.clamp_length_max(most),
-                            None => follower.offset,
-                        };
-                        (on + frame * offset, frame * Vec3::Z)
+                        (on + frame * follower.offset, frame * Vec3::Z)
                     };
                     let (at, now) = place(&self.positions, &self.normals);
                     let (_, was) = place(&self.targets, &self.surface);
-                    let at = match squeeze {
-                        true => squeezed(pattern, (&self.positions, &self.grid), follower, at),
-                        false => at,
-                    };
                     (at, was, now)
                 }
                 Drawing::Skinned(thighs, nearest) => {
@@ -2348,7 +2262,8 @@ impl Cloth {
     }
 
     /// Each particle's share of its weight on the legs that hangs from the
-    /// anchor (`Sheet::hangs`), and whether `held_pinned` pinned it.
+    /// anchor (`Sheet::hangs`), and whether `held_pinned` pinned it. It is
+    /// a measuring aid.
     pub fn hangs(&self) -> impl Iterator<Item = (f32, bool)> + '_ {
         (self.pattern.hangs.iter().copied()).zip(self.pattern.held.iter().copied())
     }
@@ -2391,38 +2306,6 @@ impl Cloth {
             }
         }
         count
-    }
-
-    fn crossing_set(&self) -> Vec<(u32, u32)> {
-        let (positions, triangles) = (&self.positions, &self.pattern.triangles);
-        let mut set = Vec::new();
-        for (e, edge) in self.pattern.edges.iter().enumerate() {
-            let (p, q) = (positions[edge.a as usize], positions[edge.b as usize]);
-            for (t, corners) in triangles.iter().enumerate() {
-                if corners.contains(&edge.a) || corners.contains(&edge.b) {
-                    continue;
-                }
-                let [a, b, c] = corners.map(|k| positions[k as usize]);
-                let (low, high) = (a.min(b).min(c), a.max(b).max(c));
-                if p.max(q).cmplt(low).any() || p.min(q).cmpgt(high).any() {
-                    continue;
-                }
-                if crosses(p, q, a, b, c) {
-                    set.push((e as u32, t as u32));
-                }
-            }
-        }
-        set
-    }
-
-    fn particle_sheets(&self) -> Vec<usize> {
-        let mut sheets = vec![9; self.positions.len()];
-        for (t, corners) in self.pattern.triangles.iter().enumerate() {
-            for &k in corners {
-                sheets[k as usize] = self.pattern.outer_sheet[t];
-            }
-        }
-        sheets
     }
 
     /// Marks each particle of an edge that passes through a triangle of the
@@ -2761,50 +2644,6 @@ fn nearest_to_segment([p, q]: [Vec3; 2], at: [Vec3; 3]) -> ([f32; 3], Vec3) {
 }
 
 /// Whether the segment `p`..`q` passes through the triangle `a`, `b`, `c`.
-/// The place `at` of a drawn vertex that follows `follower`, moved back
-/// toward its place on the sheet so that it stays on the near side of
-/// every other garment's triangle between them, by half of `SQUEEZE_ROOM`.
-/// A cape's inner side lies up to 6 cm under its outer side, more than
-/// the cloth keeps two layers apart, so a cape lying on the skirt drew its
-/// inner side through the skirt. Cloth that lies on another is pressed
-/// thin there.
-fn squeezed(
-    pattern: &Pattern,
-    (positions, grid): (&[Vec3], &Grid),
-    follower: Follower,
-    at: Vec3,
-) -> Vec3 {
-    let corners = pattern.triangles[follower.triangle as usize];
-    let [a, b, c] = corners.map(|k| positions[k as usize]);
-    let on = a * follower.shares[0] + b * follower.shares[1] + c * follower.shares[2];
-    let own = pattern.outer_sheet[follower.triangle as usize];
-    let length = on.distance(at);
-    if length < 1e-6 {
-        return at;
-    }
-    let mut share = 1.0f32;
-    for t in grid.near(at).chain(grid.near(on)) {
-        if pattern.outer_sheet[t] == own {
-            continue;
-        }
-        let [a, b, c] = pattern.triangles[t].map(|k| positions[k as usize]);
-        let normal = (b - a).cross(c - a);
-        let (dp, dq) = ((on - a).dot(normal), (at - a).dot(normal));
-        if dp * dq > 0.0 || dp == dq {
-            continue;
-        }
-        let f = dp / (dp - dq);
-        if inside(on + (at - on) * f, a, b, c).is_some() {
-            share = share.min((f - SQUEEZE_ROOM / 2.0 / length).max(0.0));
-        }
-    }
-    on + (at - on) * share
-}
-
-/// The thinnest that `squeezed` presses a garment's drawn sides together
-/// against another garment (metres).
-const SQUEEZE_ROOM: f32 = 0.004;
-
 fn crosses(p: Vec3, q: Vec3, a: Vec3, b: Vec3, c: Vec3) -> bool {
     let normal = (b - a).cross(c - a);
     let (dp, dq) = ((p - a).dot(normal), (q - a).dot(normal));
