@@ -1636,11 +1636,16 @@ pub(super) fn bake_lights(
                         }
                     }
                     fill_of_map[map] = 0.5 * (low + high);
+                    let n = group.len() as f32;
+                    let at = group.iter().map(|&i| points[i].at).sum::<Vec3>() / n;
+                    let facing = group.iter().map(|&i| points[i].normal).sum::<Vec3>().normalize_or_zero();
                     outln!(
-                        "    {} takes a fill of {:.4} of its own, under the room's {fill:.4}: its level is {:.4} of {target:.4}",
+                        "    {} takes a fill of {:.4} of its own, under the room's {fill:.4}: its level is {:.4} of {target:.4}; its {} texels lie around {:.2} {:.2} {:.2}, facing {:.2} {:.2} {:.2}",
                         maps[map].name,
                         fill_of_map[map],
-                        mean_of(fill_of_map[map])
+                        mean_of(fill_of_map[map]),
+                        group.len(),
+                        at.x, at.y, at.z, facing.x, facing.y, facing.z
                     );
                 }
             }
