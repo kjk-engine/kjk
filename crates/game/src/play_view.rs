@@ -142,12 +142,10 @@ pub struct PlayViewSetup {
 pub struct PlayViewPlugin;
 
 /// JA's third-person camera (units, degrees). It keeps the aim point it
-/// chases and the place where the camera is shown (`shown`). Without the
-/// quirks, the place already includes the shoulder, and the chase starts
-/// from it next frame. The shoulder (`side`) eases toward the distance the
-/// options ask for. The `location` is the same place without the shoulder,
-/// and the camera looks from the shown place along the line from `location`
-/// to the aim point.
+/// chases and the place it chases (`location`). The camera is shown at that
+/// place moved over the shoulder (`shown`), which eases toward the distance
+/// the options ask for (`side`). The camera looks from the shown place along
+/// the line from `location` to the aim point.
 #[derive(Default, Clone, Copy)]
 struct ThirdPerson {
     target: [f32; 3],
@@ -163,6 +161,9 @@ struct ThirdPerson {
     /// How far above the aim point's height the place may stand this frame
     /// (units). It follows the ceiling over the camera (`ceiling_rise`).
     rise: f32,
+    /// Whether a ceiling held the rise under what the framing asked for
+    /// last frame.
+    held: bool,
     /// What the last search for the ceiling found (`ceiling_rise`) and
     /// where it was made.
     searched: Option<CeilingSearch>,
@@ -997,9 +998,9 @@ fn search_ceiling(
 /// (`CEILING_RINGS`) that a wall does not shut off. A ceiling far from a
 /// spot counts for less (`CEILING_SLOPE`). The rise follows what it finds
 /// at `RISE_DOWN` and `RISE_UP`, so the camera does not ride the ceiling's
-/// unevenness. Only a camera that already stands as high as the framing
-/// asks takes a higher limit at once, so it does not lag a change of pitch.
-/// One held down by a ceiling goes back up at `RISE_UP`.
+/// unevenness. A camera that no ceiling held down last frame takes a higher
+/// limit at once, so it does not lag a change of pitch. One that a ceiling
+/// held down goes back up at `RISE_UP`.
 fn ceiling_rise(
     camera: &mut ThirdPerson,
     (base, place, without_shoulder): ([f32; 3], [f32; 3], [f32; 3]),
@@ -1036,11 +1037,12 @@ fn ceiling_rise(
         allowed
     } else if allowed < camera.rise {
         allowed.max(camera.rise - RISE_DOWN * seconds)
-    } else if camera.rise >= wanted && allowed >= wanted {
+    } else if !camera.held && allowed >= wanted {
         allowed
     } else {
         allowed.min(camera.rise + RISE_UP * seconds)
     };
+    camera.held = camera.rise < wanted;
     camera.rise
 }
 
@@ -2452,6 +2454,10 @@ pub fn shoulder_probes() -> sim::probe::Checks {
         ),
         ("shoulder_camera_beside_a_wall", shoulder_beside_wall()),
         (
+            "shoulder_camera_pitch_in_the_open",
+            shoulder_pitch_in_the_open(),
+        ),
+        (
             "shoulder_ceiling_search_ignores_walls_behind",
             ceiling_search_ignores_walls_and_slopes_behind(),
         ),
@@ -2713,6 +2719,43 @@ fn shoulder_beside_wall() -> Result<String, String> {
         off < 0.5,
         format!(
             "beside the wall the camera stands {first:.1} units behind the player on the first frame, {at_60:.1} after 3 s at 60 Hz and {at_120:.1} at 120 Hz (at most 0.5 off)"
+        ),
+    )
+}
+
+/// With no ceiling anywhere, the player looks level for a second and then
+/// down 60° in a single frame. The camera's rise reaches the height the
+/// new pitch asks for on that frame, so it does not lag the pitch.
+#[cfg(feature = "probes")]
+fn shoulder_pitch_in_the_open() -> Result<String, String> {
+    let (mut at, _) = arena_body()?;
+    let level = ceiling_level(None);
+    let trace = |from, to| stop_short((&level, None), from, to);
+    let damps = crate::camera_tune::Tracking::Tight.damps();
+    at.origin = [0.0; 3];
+    at.view = [0.0; 3];
+    let mut camera = ThirdPerson::default();
+    let mut frame = |at: &cast::Blended| {
+        follow_camera(
+            &mut camera,
+            (at, &SHOULDER_FRAMING, damps, [0.0; 2]),
+            SHOULDER_FRAMING.shoulder,
+            false,
+            SHOULDER_FRAME_MS,
+            &trace,
+        );
+        (camera.rise, camera.held)
+    };
+    for _ in 0..(1000.0 / SHOULDER_FRAME_MS) as u32 {
+        frame(&at);
+    }
+    at.view = [60.0, 0.0, 0.0];
+    let (rise, held) = frame(&at);
+    let wanted = SHOULDER_FRAMING.range * 60f32.to_radians().sin();
+    sim::probe::check(
+        rise >= wanted - 0.01 && !held,
+        format!(
+            "a frame after the pitch goes to 60° the camera may rise {rise:.1} units, and the framing asks for {wanted:.1}"
         ),
     )
 }
