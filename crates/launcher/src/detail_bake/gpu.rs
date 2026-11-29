@@ -1592,7 +1592,8 @@ pub(super) fn bake_lights(
         // the stored lightmap shows light. A lightmap of the room that shows
         // less than `B_MAP_SHORT` of that share of its own stored level takes
         // more of its stored light, until it shows the room's share or the
-        // most fill.
+        // most fill. The share is at most 1, so that no lightmap is lifted
+        // past the stored light of the game's own.
         let mut fill_of_map: Vec<f32> =
             even.iter().map(|even| even.map_or(0.0, |(fill, _)| fill)).collect();
         if options.fill_stored && !options.no_even {
@@ -1624,7 +1625,7 @@ pub(super) fn bake_lights(
                     continue;
                 }
                 let room_fill = even_of_room.get(&room.name).map_or(0.0, |(fill, _)| *fill);
-                let share = mean_of(&lit, room_fill) / stored_mean(&lit);
+                let share = (mean_of(&lit, room_fill) / stored_mean(&lit)).min(1.0);
                 for (map, group) in by_map {
                     let target = share * stored_mean(&group);
                     if mean_of(&group, room_fill) >= B_MAP_SHORT * target {
