@@ -78,6 +78,8 @@ K1 loads `forceadjust.2da`, as TSL already does. A Jedi is charged as little as 
 
 ### 4. Maximum Force points
 
+**Correction of 2026-11-29: this rule is not built, because the game already does it.** The Force points a character can spend come from `Sheet::force_points`. That function already adds the Wisdom modifier for every level, and in KOTOR 1 the Charisma modifier too. The level 20 character of the Malak benchmark has 88 points from Force dice and 328 Force points in play. The text below counted only the Force dice, so its figure of 80 to 160 points was wrong. No save migration is needed.
+
 When a Jedi gains a level in a Jedi class, their maximum Force points rise by the class's Force die plus their Wisdom modifier plus their Charisma modifier, as in KOTOR. Today only the Force die is added.
 
 This is required and not optional. KOTOR's flat costs were written for KOTOR's pools. With today's pools of about 80 to 160 points, a level 20 Jedi could use Force Wave only 5 to 8 times. With this rule a Consular with 18 Wisdom and 14 Charisma reaches about 200 points.

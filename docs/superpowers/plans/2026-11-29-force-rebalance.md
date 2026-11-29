@@ -80,7 +80,7 @@ These changes must merge together. Slower regeneration without the larger pool, 
 | Pause after a power | `ForceState` in `force.rs`, `Cast::pay` in `powers.rs` | Add `cast_pause_until`. Every power that is charged sets it to `now + 1000`. `pausing` returns true until then. |
 | Toggled powers no longer stop regeneration | `ForceState::pausing` | Remove `speed_until`, `protect_until`, `absorb_until`, `trick_until`, `rage_until` and `sight_until`. Keep the channel check. |
 | Alignment costs in K1 | `fill` in `crates/session/src/sheets.rs` (near line 248) | Call `force_rules(tables)` for K1 as well. K1 has no room ratings, so that list stays empty. |
-| Larger pools | `crates/sim/src/levels.rs` (near line 815) | A Jedi level adds the Force die plus the Wisdom modifier plus the Charisma modifier, and at least 1. |
+| Larger pools | Not built | `Sheet::force_points` already adds the Wisdom modifier for every level, and the Charisma modifier in KOTOR 1. The design counted only the Force dice. There is no save migration. |
 | Pools in existing saves | The save migration | Add the missing points for the Jedi levels a party member already has. Use the modifiers the character has at load time. |
 | Cap for lightsaber specials | `crates/sim/src/combat/specials.rs` (line 221) and `crates/sim/src/motion/saber.rs` | For a character with Force points, count the pool as at most 40 when working out the charge. Add the number to `saber_moves.toml`. |
 
