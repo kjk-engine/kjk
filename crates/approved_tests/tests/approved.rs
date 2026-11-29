@@ -402,6 +402,24 @@ fn double_blades_sharing_a_name() {
     probed("saber blades", &kjk_game::weapons::blade_probes(), 6);
 }
 
+/// How a holstered lightsaber hangs from its belt loop
+/// (`kjk_game::hilt_stow::probes`, also `kjk sim probes --only hilt_stow`).
+/// The nearest a segment comes to a tapered capsule is within 1 mm of a
+/// brute-force search's. Made-up hilts measure as their boxes are: a single
+/// hilt 25 cm long is tied 2.5 cm below its upper end and turned so its
+/// thinner side faces the body, and a crossguard's side blades are turned
+/// fore and aft. With K1, TSL or JA installed, every lightsaber hilt of the
+/// games is measured from its own mesh, none takes the fallback shape, and
+/// only the double-bladed ones measure as staffs. Needs `--features rig`
+/// (proposed 2026-11-29, awaiting approval).
+#[test]
+fn hilt_stow() {
+    #[cfg(not(feature = "rig"))]
+    println!("hilt_stow skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed("hilt stow", &kjk_game::hilt_stow::probes(), 3);
+}
+
 /// A walker at a dung heap (`sim::motion::prop_step_probes::heap_probes`).
 /// From the ground, the heap's non-walkable flank is an upright wall,
 /// though it rises gently with no step. A walker run straight at it stops

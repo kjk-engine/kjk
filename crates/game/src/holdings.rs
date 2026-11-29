@@ -244,6 +244,7 @@ impl Bench {
             gun: None,
             power: None,
             lay: [Transform::IDENTITY; 2],
+            stow: None,
         }
     }
 

@@ -92,6 +92,7 @@ use sim::combat::{Fighter, Sheath};
 use sim::skeleton::Hand;
 use vfs::resolver::Resolver;
 
+use crate::hilt_stow::HiltStowShape;
 use crate::scene::LiveBlades;
 use crate::viewer::{self, BladeSpec, Placed, SaberColor};
 use crate::viewer_ja::{self, Files};
@@ -121,6 +122,9 @@ pub struct Held {
     /// How the model lies when carried on the back, on the right side and
     /// on the left (`back_lay`).
     pub lay: [Transform; 2],
+    /// A lightsaber hilt's shape, for hanging it from the belt
+    /// (`hilt_stow`).
+    pub stow: Option<HiltStowShape>,
 }
 
 /// Where a blade leaves its hilt and which way it runs, in the hilt's space
@@ -146,6 +150,8 @@ pub struct Armed {
     /// How the model lies when carried on the back, on the right side and
     /// on the left (`back_lay`).
     pub lay: [Transform; 2],
+    /// A lightsaber hilt's shape (`Held::stow`).
+    pub stow: Option<HiltStowShape>,
 }
 
 impl Held {
@@ -172,6 +178,7 @@ impl Held {
             gun: self.gun.clone(),
             power: self.power.as_ref().map(|clips| clips.bind(nodes)),
             lay: self.lay,
+            stow: self.stow,
         }
     }
 }
@@ -674,7 +681,7 @@ pub struct JaHilt {
 
 impl JaHilt {
     /// `sab`'s hilt, turned to KOTOR's way.
-    fn load(files: &Files, sab: &str) -> Result<JaHilt, String> {
+    pub(crate) fn load(files: &Files, sab: &str) -> Result<JaHilt, String> {
         let (mut ir, blades, _) = viewer_ja::hilt(files, sab)?;
         let first = blades.first().ok_or(format!("saber {sab}: no blade"))?;
         let turn = Quat::from_rotation_arc(Vec3::from_array(first.dir).normalize(), Vec3::Z);
@@ -1156,7 +1163,7 @@ fn apply(w: &Matrix, p: [f32; 3], point: f32) -> [f32; 3] {
 
 /// `mesh` (one of `ir`'s) with its vertices and normals where its node puts
 /// them in the model's space.
-fn in_model(ir: &ModelIr, mesh: &MeshIr) -> MeshIr {
+pub(crate) fn in_model(ir: &ModelIr, mesh: &MeshIr) -> MeshIr {
     let w = &ir.nodes[mesh.node].world;
     MeshIr {
         positions: mesh.positions.iter().map(|&p| apply(w, p, 1.0)).collect(),
@@ -1198,6 +1205,7 @@ pub fn arm(
             gun: GunShape::of(&placed.ir),
             power: PowerClips::of(&placed.ir),
             lay: [Transform::IDENTITY; 2],
+            stow: None,
         };
         if let Some((hilt, specs)) = kotor_blades(placed.ir.clone()) {
             let (specs, sides): (Vec<BladeSpec>, Vec<BladeSpec>) =
@@ -1232,6 +1240,10 @@ pub fn arm(
                 Some(ja) => (ja.model(&hilt), ja.blades(&specs), Vec::new()),
                 None => (hilt, specs, sides),
             };
+            // A short lightsaber's single blade has shorter planes.
+            let short = matches!(specs.as_slice(), [one] if one.length < SHORT_PLANES_BELOW);
+            let all: Vec<BladeSpec> = specs.iter().chain(&sides).cloned().collect();
+            held.stow = Some(HiltStowShape::of(&hilt, &all, short));
             placed.ir = hilt;
             // A lightsaber's power is its JA blade, lit as the sim lights it.
             held.power = None;
@@ -1683,6 +1695,8 @@ struct Wield {
     /// How it lies when carried on the back, on the right side and on the
     /// left (`back_lay`).
     lay: [Transform; 2],
+    /// A lightsaber hilt's shape (`Held::stow`).
+    stow: Option<HiltStowShape>,
 }
 
 /// Where a weapon model hangs: the hand that holds it in a fight, where it
@@ -1925,6 +1939,7 @@ impl Wielded {
                 rest,
                 hung: Hung::Hand,
                 lay: armed.lay,
+                stow: armed.stow,
             })
         });
         Wielded {
@@ -1991,6 +2006,7 @@ impl Wielded {
                 gun: wield.gun,
                 power: wield.power,
                 lay: wield.lay,
+                stow: wield.stow,
             })
         });
         let [right_kept, left_kept] = self.unhung;
