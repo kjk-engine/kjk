@@ -163,6 +163,9 @@ struct ThirdPerson {
     /// How far above the aim point's height the place may stand this frame
     /// (units). It follows the ceiling over the camera (`ceiling_rise`).
     rise: f32,
+    /// What the last search for the ceiling found (`ceiling_rise`) and
+    /// where it was made.
+    searched: Option<CeilingSearch>,
 }
 
 impl ThirdPerson {
@@ -208,10 +211,24 @@ const CEILING_INSIDE: f32 = 0.01;
 /// A point round the camera stops this far (units) short of a wall, so the
 /// look up does not graze it.
 const CEILING_OFF_WALL: f32 = 6.0;
+/// The search for the ceiling is made again once the aim point or the
+/// place has moved this far (units), or the reach has changed by this much.
+const CEILING_RESEARCH: f32 = 10.0;
 /// How fast (units a second) the camera's rise comes down under a lower
 /// ceiling and goes back up from under a higher one.
 const RISE_DOWN: f32 = 24.0;
 const RISE_UP: f32 = 28.0;
+
+/// The ceiling `ceiling_rise` found where the camera stood: the aim point,
+/// the place and how far up it looked, and how far over the aim point the
+/// place may stand there.
+#[derive(Clone, Copy)]
+struct CeilingSearch {
+    base: [f32; 3],
+    place: [f32; 3],
+    reach: f32,
+    allowed: f32,
+}
 
 /// Where the crosshair looks this frame (the third-person camera's ray,
 /// metres), none while a conversation or a fixed camera has the view
@@ -923,23 +940,15 @@ fn ease_side(camera: &mut ThirdPerson, shoulder: f32, frame_ms: f32) {
     };
 }
 
-/// How far over `base` (units) the camera's place may stand this frame.
-/// Where there is no ceiling nearby, it may rise as high as the framing
-/// asks. Where there is one, it may rise to `CEILING_MARGIN` under it. The
-/// ceiling is looked for over the place, over where it stands without the
-/// shoulder and over the base, and over the points round each of them
-/// (`CEILING_RINGS`) that a wall does not shut off. A ceiling far from a
-/// spot counts for less (`CEILING_SLOPE`). The rise follows what it finds
-/// at `RISE_DOWN` and `RISE_UP`, so the camera does not ride the ceiling's
-/// unevenness.
-fn ceiling_rise(
-    camera: &mut ThirdPerson,
+/// The search of `ceiling_rise`: how far over `base` the place may stand
+/// under the ceiling found over the spots and round them, at most `reach`.
+/// Round the spot without the shoulder it looks only over the spot itself,
+/// since the rings round the place cover the ground beside it.
+fn search_ceiling(
     (base, place, without_shoulder): ([f32; 3], [f32; 3], [f32; 3]),
-    frame_ms: f32,
+    reach: f32,
     trace: &dyn Fn([f32; 3], [f32; 3]) -> [f32; 3],
 ) -> f32 {
-    let wanted = (place[2] - base[2]).max(0.0);
-    let reach = wanted + CEILING_REACH;
     let mut allowed = reach;
     let mut look_up = |from: [f32; 3], away: f32| {
         let hit = trace(from, [from[0], from[1], base[2] + reach]);
@@ -948,10 +957,10 @@ fn ceiling_rise(
             allowed = allowed.min(limit);
         }
     };
-    for spot in [place, without_shoulder, base] {
+    for (spot, rings) in [(place, true), (without_shoulder, false), (base, true)] {
         let start = [spot[0], spot[1], base[2]];
         look_up(start, 0.0);
-        for radius in CEILING_RINGS {
+        for radius in CEILING_RINGS.into_iter().filter(|_| rings) {
             for point in 0..8 {
                 let turn = std::f32::consts::FRAC_PI_4 * point as f32;
                 let on_ring = [
@@ -975,7 +984,49 @@ fn ceiling_rise(
             }
         }
     }
-    let allowed = allowed.max(0.0);
+    allowed.max(0.0)
+}
+
+/// How far over `base` (units) the camera's place may stand this frame.
+/// Where there is no ceiling nearby, it may rise as high as the framing
+/// asks. Where there is one, it may rise to `CEILING_MARGIN` under it. The
+/// ceiling is looked for over the place, over where it stands without the
+/// shoulder and over the base, and over the points round each of them
+/// (`CEILING_RINGS`) that a wall does not shut off. A ceiling far from a
+/// spot counts for less (`CEILING_SLOPE`). The rise follows what it finds
+/// at `RISE_DOWN` and `RISE_UP`, so the camera does not ride the ceiling's
+/// unevenness.
+fn ceiling_rise(
+    camera: &mut ThirdPerson,
+    (base, place, without_shoulder): ([f32; 3], [f32; 3], [f32; 3]),
+    frame_ms: f32,
+    trace: &dyn Fn([f32; 3], [f32; 3]) -> [f32; 3],
+) -> f32 {
+    let wanted = (place[2] - base[2]).max(0.0);
+    let reach = wanted + CEILING_REACH;
+    let moved = |a: [f32; 3], b: [f32; 3]| {
+        let apart: [f32; 3] = std::array::from_fn(|i| a[i] - b[i]);
+        sim::math::length(apart)
+    };
+    let allowed = match camera.searched {
+        Some(found)
+            if moved(found.base, base) < CEILING_RESEARCH
+                && moved(found.place, place) < CEILING_RESEARCH
+                && (found.reach - reach).abs() < CEILING_RESEARCH =>
+        {
+            found.allowed
+        }
+        _ => {
+            let allowed = search_ceiling((base, place, without_shoulder), reach, trace);
+            camera.searched = Some(CeilingSearch {
+                base,
+                place,
+                reach,
+                allowed,
+            });
+            allowed
+        }
+    };
     let seconds = frame_ms.max(0.0) / 1000.0;
     camera.rise = if !camera.started || frame_ms <= 0.0 {
         allowed
