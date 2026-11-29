@@ -75,6 +75,8 @@ struct Blast {
     speed: f32,
     reach: f32,
     from_ms: u64,
+    /// The character that cast it, none for a grenade.
+    caster: Option<SimId>,
 }
 
 /// The air near the characters this frame.
@@ -104,13 +106,22 @@ impl Blasts {
     }
 
     /// The puffs whose air may reach the body of character `id` standing
-    /// at `at` at the sim time `ms`, into `out`. A swirl around that
-    /// character itself turns around `at`, where its body is drawn, not
-    /// where the newest snapshot has it.
-    pub(crate) fn near(&self, (id, at): (SimId, Vec3), ms: f64, out: &mut Vec<Puff>) {
+    /// at `at`, into `out`. `ms` is the sim time the body is drawn at, and
+    /// `shared_ms` the one the other characters are drawn at. A blast is
+    /// timed by its caster's clock: the body's own for a blast it cast, the
+    /// shared one otherwise. A swirl around that character itself turns
+    /// around `at`, where its body is drawn, not where the newest snapshot
+    /// has it.
+    pub(crate) fn near(
+        &self,
+        (id, at): (SimId, Vec3),
+        (ms, shared_ms): (f64, f64),
+        out: &mut Vec<Puff>,
+    ) {
         out.clear();
         for blast in &self.blasts {
-            let age = ((ms - blast.from_ms as f64) / 1000.0) as f32;
+            let clock = if blast.caster == Some(id) { ms } else { shared_ms };
+            let age = ((clock - blast.from_ms as f64) / 1000.0) as f32;
             if (0.0..BLAST_LIFE).contains(&age)
                 && blast.centre.distance(at) < blast.reach + BODY_REACH
             {
@@ -262,6 +273,7 @@ fn throws(blasts: &mut Blasts, snapshot: &Snapshot) {
             speed: if pull { -THROW_AIR } else { THROW_AIR },
             reach: reach * UNIT,
             from_ms: snapshot.time_ms,
+            caster: Some(entity.id),
         });
     }
 }
@@ -283,6 +295,7 @@ fn bursts(blasts: &mut Blasts, snapshot: &Snapshot) {
             speed: BURST_AIR,
             reach: BURST_REACH,
             from_ms: snapshot.time_ms,
+            caster: None,
         });
     }
     blasts.lobs = flying;
