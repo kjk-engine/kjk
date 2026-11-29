@@ -4550,10 +4550,11 @@ fn side_camera() -> Option<[f32; 5]> {
     })
 }
 
-/// With `KJK_SIDE_CAM_FOE` set, the soles of the character nearest the
-/// watched one (`me` at `origin`), whom the side camera then follows
-/// instead. It is a recording aid, so that a foe's robe can be watched
-/// close while the main character casts at it.
+/// With `KJK_SIDE_CAM_FOE` set, the soles of the living character nearest
+/// the watched one (`me` at `origin`), a foe or a party member, whom the
+/// fixed cameras (side, arc and flank) then follow instead. It is a
+/// recording aid, so that a foe's robe can be watched close while the main
+/// character casts at it.
 fn side_camera_on_foe(
     history: &[Arc<Snapshot>],
     ms: f64,

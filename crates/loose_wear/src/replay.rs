@@ -435,7 +435,7 @@ impl Report {
         );
         let _ = write!(
             report,
-            "\n{} frames with robe edges stretched {STRETCHED} times or more, {} in all",
+            "\n{} frames with robe edges stretched more than {STRETCHED} times, {} in all",
             self.stretched.0, self.stretched.1
         );
         let _ = write!(report, "\njolts: {}", self.jolts.0.text());
@@ -460,8 +460,8 @@ impl Report {
             "step_us": self.step_us,
             "thigh": self.thigh,
             "bare": { "frames": self.bare.0, "pixels": self.bare.1 },
-            "jolts": self.jolts.0.json(),
             "stretched": { "frames": self.stretched.0, "edges": self.stretched.1 },
+            "jolts": self.jolts.0.json(),
             "against_jolts": self.jolts.1.as_ref().map(Jolt::json),
             "fall": self.fall,
             "lift": (self.lift.iter())
@@ -827,7 +827,10 @@ pub fn replay_with(
             mine.sunk,
             mine.crossings,
             previous_ms.and_then(|at| jolts.of(at)).unwrap_or(0.0),
-            topology.crossings(&animated_at)
+            match options.frames {
+                Some(_) => topology.crossings(&animated_at),
+                None => 0,
+            }
         );
     }
     if let Some(path) = options.frames {
@@ -1026,9 +1029,10 @@ impl Topology {
     }
 
     /// How many of the robe's edges `at` stretches to more than
-    /// `STRETCHED` times their length in `against`. The inner side of a
-    /// garment drawn from another garment's triangles is torn off its outer
-    /// side when the two part, and its edges between the sides stretch so.
+    /// `STRETCHED` times their length in `against`, or past 2 cm for an edge
+    /// shorter than 1 cm. A garment's inner side drawn away from its outer
+    /// side stretches the edges between them so. An edge between two meshes
+    /// is measured on one copy of each welded end only.
     fn stretched(&self, at: &[Vec<Vec3>], against: &[Vec<Vec3>]) -> usize {
         (self.edges.iter())
             .filter(|(_, [(ma, va), (mb, vb)])| {

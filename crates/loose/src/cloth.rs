@@ -540,7 +540,7 @@ impl Pattern {
         let mut pinned_outer = Vec::new();
         let mut robe = Vec::new();
         let mut first_vertex = 0;
-        for sheet in sheets {
+        for (sheet_index, sheet) in sheets.iter().enumerate() {
             for corners in &sheet.triangles {
                 let index = corners.map(|v| first_vertex + v as usize);
                 let particles = index.map(|v| welded[v]);
@@ -558,18 +558,21 @@ impl Pattern {
                 if (b - a).cross(c - a).dot(away) <= 0.0 {
                     continue;
                 }
-                facing.push(particles);
+                facing.push((particles, sheet_index));
             }
             first_vertex += sheet.positions.len();
         }
-        let stranded = pin_unheld_pieces(&facing, &mut pinned);
+        let faces_only: Vec<[u32; 3]> = facing.iter().map(|&(particles, _)| particles).collect();
+        let stranded = pin_unheld_pieces(&faces_only, &mut pinned);
         let mut pinned_faces = Vec::new();
-        for particles in facing {
+        let mut outer_sheet = Vec::new();
+        for (particles, sheet_index) in facing {
             if particles.iter().all(|&p| pinned[p as usize]) {
                 pinned_outer.push(particles.map(|p| at[p as usize]));
                 pinned_faces.push(particles);
             } else {
                 outer.push(particles);
+                outer_sheet.push(sheet_index);
             }
         }
         if outer.is_empty() {
@@ -715,11 +718,9 @@ impl Pattern {
         for vertex in robe.iter().flatten() {
             in_robe[*vertex] = true;
         }
-        let mut sheets_of = vec![0u64; particles];
-        for (vertex, &particle) in vertices.iter().zip(&welded) {
-            if let Some(sheets) = sheets_of.get_mut(number[particle as usize] as usize) {
-                *sheets |= 1 << vertex.sheet.min(63);
-            }
+        let mut has_outer = vec![false; sheets.len()];
+        for &sheet_index in &outer_sheet {
+            has_outer[sheet_index] = true;
         }
         let mut last_sheet = usize::MAX;
         for (index, (vertex, &particle)) in vertices.iter().zip(&welded).enumerate() {
@@ -728,16 +729,13 @@ impl Pattern {
                 drawn_of[vertex.sheet].0 = drawn.len();
             }
             let p = number[particle as usize];
-            let own = |t: usize| {
-                (triangles[t].iter())
-                    .any(|&k| sheets_of[k as usize] & (1 << vertex.sheet.min(63)) != 0)
-            };
+            let own = |t: usize| outer_sheet[t] == vertex.sheet;
             let drawing = if p != u32::MAX && (weights[p as usize] > 0.0 || in_robe[index]) {
                 Drawing::Particle(p)
             } else if p == u32::MAX
                 && in_robe[index]
                 && !pinned[particle as usize]
-                && let (follower, distance) = match (0..triangles.len()).any(own) {
+                && let (follower, distance) = match has_outer[vertex.sheet] {
                     true => follower(vertex.rest, &triangles, &rest_at, &rest_normals, own),
                     false => follower(vertex.rest, &triangles, &rest_at, &rest_normals, |_| true),
                 }

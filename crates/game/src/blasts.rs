@@ -27,8 +27,9 @@ use crate::sim_host::{PresentedSnapshot, SceneSwap};
 
 const UNIT: f32 = collision::UNIT;
 /// A push's or a pull's air near the caster (metres a second). A push
-/// throws its foe at up to about 15 m/s, so the air must be faster than
-/// that near the foe to blow its robe ahead of it.
+/// throws its foe at up to about 15 m/s, and the air fades with distance
+/// (`loose::Puff`), so at the 2 to 5 m where a foe usually stands it
+/// still meets 14 to 19 m/s.
 const THROW_AIR: f32 = 20.0;
 /// The cone of Force Push's air, which hits one target in line of sight.
 const AIMED_FRONT_DEG: f32 = 20.0;

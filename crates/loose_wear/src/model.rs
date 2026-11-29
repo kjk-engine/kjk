@@ -430,9 +430,9 @@ fn skirt(ir: &ModelIr, found: &finder::Rig, skeleton: &Skeleton, body: &Body) ->
     })
 }
 
-/// The shins and thighs of `ir` that no mesh draws but its legs skirt: fewer than `bare_least` (1 by default)
-/// vertices of `sheets` outside a legs skirt carry one by half or more,
-/// and no mesh hangs on one. Nihilus's robe is the only thing on his legs,
+/// The shins and thighs of `ir` that no mesh draws but its legs skirt:
+/// fewer than `bare_least` (1 by default) vertices of `sheets` outside a
+/// legs skirt carry one by half or more, and no mesh hangs on one. Nihilus's robe is the only thing on his legs,
 /// while a KOTOR 1 Jedi robe has boot-and-shin pieces under its skirt. A
 /// skirt vertex loses the share of its hanging that a bare leg carries, so
 /// it stays on the leg as in the original model.
