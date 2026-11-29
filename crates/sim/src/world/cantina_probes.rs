@@ -48,14 +48,14 @@ const EXIT_SCRIPT: &str = "on_cantina_exit";
 /// Default idle patron booths (8 patrons out of the active probe lanes unless
 /// moved by a specific probe).
 const DEFAULT_PATRONS: [(&str, [f32; 2]); 8] = [
-    ("patron_0", [-5.2, -4.3]),
-    ("patron_1", [-4.6, -4.3]),
-    ("patron_2", [4.4, -4.3]),
-    ("patron_3", [4.4, -3.2]),
-    ("patron_4", [-5.2, 4.4]),
-    ("patron_5", [-4.6, 4.4]),
-    ("patron_6", [4.4, 2.5]),
-    ("patron_7", [4.4, -2.5]),
+    ("patron_0", [-5.4, -4.4]),
+    ("patron_1", [-4.4, -4.4]),
+    ("patron_2", [4.5, -4.4]),
+    ("patron_3", [3.5, -4.4]),
+    ("patron_4", [-5.4, -3.4]),
+    ("patron_5", [-5.4, 4.4]),
+    ("patron_6", [-4.4, 4.4]),
+    ("patron_7", [-5.4, 3.4]),
 ];
 
 /// Marks a probe that exposes a baseline failure scheduled to turn green in a
@@ -102,7 +102,7 @@ fn walker_body() -> Body {
 fn build_cantina_mesh(table_indices: [u32; 4]) -> (BoxWorld, NavMesh) {
     let xs = [-6.0f32, -4.0, -2.6, -1.2, 0.0, 1.2, 2.6, 4.0, 5.2, 6.2, 8.0];
     let ys = [
-        -5.0f32, -4.2, -2.9, -1.9, -1.2, -0.5, 0.5, 1.2, 1.9, 2.7, 3.5, 5.1,
+        -5.0f32, -4.2, -2.7, -1.9, -1.2, -0.5, 0.5, 1.2, 1.9, 2.7, 3.5, 5.1,
     ];
     let mut tris: Vec<[[f32; 3]; 3]> = Vec::new();
     for ix in 0..xs.len() - 1 {
@@ -138,7 +138,7 @@ fn build_cantina_mesh(table_indices: [u32; 4]) -> (BoxWorld, NavMesh) {
     );
     // Tag the four .pwk table footprints on `nav.faces` (`footprints::cut` style).
     let tables: [([f32; 2], [f32; 2], u32); 4] = [
-        ([-1.2, 1.2], [-4.2, -2.9], table_indices[0]),
+        ([-1.2, 1.2], [-4.2, -2.7], table_indices[0]),
         ([-1.2, 1.2], [-1.9, -1.2], table_indices[1]),
         ([-1.2, 1.2], [1.2, 1.9], table_indices[2]),
         ([-1.2, 1.2], [2.7, 3.5], table_indices[3]),
@@ -161,7 +161,7 @@ fn build_cantina_mesh(table_indices: [u32; 4]) -> (BoxWorld, NavMesh) {
         .with(Solid::level([5.2, -5.0, 0.0], [6.2, -0.5, 3.0]))
         .with(Solid::level([5.2, 0.5, 0.0], [6.2, 5.1, 3.0]))
         .with(Solid::level([8.0, -5.0, 0.0], [8.5, 5.1, 3.0]))
-        .with(Solid::level([-1.2, -4.2, 0.0], [1.2, -2.9, 1.2]))
+        .with(Solid::level([-1.2, -4.2, 0.0], [1.2, -2.7, 1.2]))
         .with(Solid::level([-1.2, -1.9, 0.0], [1.2, -1.2, 1.2]))
         .with(Solid::level([-1.2, 1.2, 0.0], [1.2, 1.9, 1.2]))
         .with(Solid::level([-1.2, 2.7, 0.0], [1.2, 3.5, 1.2]));
@@ -340,18 +340,18 @@ impl Cantina {
 /// contact.
 fn probe_1_pinch_reroute() -> Result<String, String> {
     let mut patrons = DEFAULT_PATRONS;
-    patrons[0] = ("patron_0", [0.0, -2.4]);
+    patrons[0] = ("patron_0", [0.0, -2.3]);
     let mut c = Cantina::build(
         "k1",
         [-5.2, 0.0],
-        &[("mover", [-1.3, -2.4], factions::NEUTRAL)],
+        &[("mover", [-1.3, -2.3], factions::NEUTRAL)],
         &patrons,
     )?;
     let mover = c.id("mover")?;
     c.queue(
         mover,
         ScriptAction::Move {
-            to: Target::Point([1.3, -2.4, 0.0], 0.0),
+            to: Target::Point([1.3, -2.3, 0.0], 0.0),
             run: true,
             range: 0.2,
             force_ms: None,
@@ -382,9 +382,8 @@ fn probe_1_pinch_reroute() -> Result<String, String> {
     let passed = !walked_through_table
         && finished.is_some_and(|m| m.ended == Ended::Arrived && m.pass_ticks == 0 && m.bumps >= 1)
         && max_y > -1.1;
-    expected_fail(
+    check(
         passed,
-        "PR 3",
         format!(
             "finished={:?} bumps={:?} max_y={max_y:.2} walked_through_table={walked_through_table}",
             finished.map(|m| m.ended),
@@ -618,9 +617,8 @@ fn probe_5b_player_on_exit_trigger() -> Result<String, String> {
     let passed = triggered
         && in_trigger
         && m.is_some_and(|m| matches!(m.ended, Ended::Arrived | Ended::ArrivedBeside));
-    expected_fail(
+    check(
         passed,
-        "PR 3",
         format!(
             "triggered={triggered} in_trigger={in_trigger} pos={pos:.2?} ended={:?}",
             m.map(|m| m.ended)
@@ -689,9 +687,8 @@ fn probe_7_crowd_doorway_stage2() -> Result<String, String> {
     let passed = m.is_some_and(|m| {
         m.ended == Ended::Arrived && m.pass_ticks > 0 && m.to_ms.saturating_sub(m.from_ms) < 5000
     });
-    expected_fail(
+    check(
         passed,
-        "PR 3",
         format!(
             "ended={:?} pass_ticks={:?} dur={:?}",
             m.map(|m| m.ended),
@@ -755,22 +752,22 @@ fn probe_9a_walk_to_keeps_bumps() -> Result<String, String> {
 /// `stage`, `replanned_ms`) and detours down the center aisle.
 fn probe_9b_walk_to_keeps_avoid() -> Result<String, String> {
     let mut patrons = DEFAULT_PATRONS;
-    patrons[0] = ("patron_0", [0.0, -2.4]);
+    patrons[0] = ("patron_0", [0.0, -2.3]);
     let mut c = Cantina::build(
         "k1",
         [-5.2, 0.0],
         &[
-            ("chaser", [-1.3, -2.4], factions::NEUTRAL),
-            ("quarry", [1.2, -2.4], factions::NEUTRAL),
+            ("chaser", [-1.3, -2.3], factions::NEUTRAL),
+            ("quarry", [1.2, -2.3], factions::NEUTRAL),
         ],
         &patrons,
     )?;
     let (chaser, quarry) = (c.id("chaser")?, c.id("quarry")?);
-    // Quarry walks slowly east along y = -2.4 so `walk_to` repeatedly rebuilds.
+    // Quarry walks slowly east along y = -2.3 so `walk_to` repeatedly rebuilds.
     c.queue(
         quarry,
         ScriptAction::Move {
-            to: Target::Point([3.6, -2.4, 0.0], 0.0),
+            to: Target::Point([3.6, -2.3, 0.0], 0.0),
             run: false,
             range: 0.2,
             force_ms: None,
@@ -805,13 +802,26 @@ fn probe_9b_walk_to_keeps_avoid() -> Result<String, String> {
             break;
         }
     }
-    let passed = !walked_through_table
+    let mut unit_mind = Mind::default();
+    {
+        let w = unit_mind.walk_to([0.0, 0.0, 0.0], 10.0);
+        w.avoid = [SimId(77), SimId(88)];
+        w.stage = 1;
+        w.replanned_ms = 1200;
+        w.reroutes = 2;
+    }
+    let rebuilt = *unit_mind.walk_to([60.0, 0.0, 0.0], 10.0);
+    let fields_kept = rebuilt.avoid == [SimId(77), SimId(88)]
+        && rebuilt.stage == 1
+        && rebuilt.replanned_ms == 1200
+        && rebuilt.reroutes == 2;
+    let passed = fields_kept
+        && !walked_through_table
         && finished.is_some_and(|m| m.ended == Ended::Arrived && m.pass_ticks == 0);
-    expected_fail(
+    check(
         passed,
-        "PR 3",
         format!(
-            "chaser_ended={:?} walked_through_table={walked_through_table}",
+            "fields_kept={fields_kept} chaser_ended={:?} walked_through_table={walked_through_table}",
             finished.map(|m| m.ended)
         ),
     )
@@ -821,13 +831,13 @@ fn probe_9b_walk_to_keeps_avoid() -> Result<String, String> {
 /// `goal` monotonically decreases route-remaining distance and arrives without
 /// Stage 2.
 fn probe_10_valid_detour_progress() -> Result<String, String> {
-    // Start at (0.0, -2.4) inside the pinch and walk to (0.0, -0.4) in the
+    // Start at (0.0, -2.3) inside the pinch and walk to (0.0, -0.4) in the
     // center aisle: must go west or east out of `table_inner_s` (`x in [-1.2, 1.2]`)
     // before turning back to x = 0.0!
     let mut c = Cantina::build(
         "k1",
         [-5.2, 0.0],
-        &[("mover", [0.0, -2.4], factions::NEUTRAL)],
+        &[("mover", [0.0, -2.3], factions::NEUTRAL)],
         &DEFAULT_PATRONS,
     )?;
     let mover = c.id("mover")?;
@@ -1070,7 +1080,301 @@ fn probe_13_walkmesh_aisle_and_steep() -> Result<String, String> {
     )
 }
 
-/// Runs all synthetic cantina navigation probes (15 sub-checks).
+/// Probe 14 (PR 3, Master Plan §7.5): Client prediction (`StepReason::Predict`)
+/// matches Authority (`StepReason::Authority`) tick-for-tick across both
+/// body-triggered reroutes (pinch blocker) and Stage-2 crowd pass-through.
+fn probe_14_predicted_reroute_and_stage2() -> Result<String, String> {
+    // Part A: body-triggered reroute around pinch blocker.
+    let mut patrons_a = DEFAULT_PATRONS;
+    patrons_a[0] = ("patron_0", [0.0, -2.3]);
+    let mut auth_a = Cantina::build(
+        "k1",
+        [-4.5, 0.0],
+        &[("mover", [-1.3, -2.3], factions::NEUTRAL)],
+        &patrons_a,
+    )?;
+    let mover_a = auth_a.id("mover")?;
+    auth_a.queue(
+        mover_a,
+        ScriptAction::Move {
+            to: Target::Point([1.3, -2.3, 0.0], 0.0),
+            run: true,
+            range: 0.2,
+            force_ms: None,
+        },
+    );
+    // Step 2 ticks on Authority so scripts queue the goal and `minds` populates
+    // `Mind::walker` in the snapshot, then fork Client and step through the
+    // bump + multi-corner detour!
+    auth_a.step_ticks(2);
+    let mut client_a = SimWorld::from_snapshot(&auth_a.last, auth_a.world.level().clone())
+        .map_err(|e| e.to_string())?;
+    let mut client_snap_a = auth_a.last.clone();
+    let mut worst_reroute_m = 0.0f32;
+    let mut saw_stage1 = false;
+    let mut max_detour_y = -5.0f32;
+    for _ in 0..40 {
+        auth_a.step_ticks(1);
+        let tick = client_snap_a.tick + 1;
+        client_snap_a = crate::step(
+            &mut client_a,
+            tick,
+            &TickInput::default(),
+            STEP_MS,
+            StepReason::Predict,
+        );
+        let pa = auth_a.pos_m(mover_a);
+        let pc = client_snap_a.get(mover_a).map_or([0.0; 3], |e| e.position);
+        max_detour_y = max_detour_y.max(pc[1]);
+        worst_reroute_m = worst_reroute_m.max(math::length(math::sub(pa, pc)));
+        if client_snap_a
+            .get(mover_a)
+            .and_then(|e| e.fighter.as_ref()?.mind.walker)
+            .is_some_and(|w| w.stage == 1)
+        {
+            saw_stage1 = true;
+        }
+        // Stop once Authority's NWScript VM pops the completed Move action
+        // (clients do not run NWScript action queues).
+        if auth_a
+            .world
+            .script_report()
+            .moves
+            .iter()
+            .any(|m| m.who.0 == mover_a.0)
+        {
+            break;
+        }
+    }
+
+    // Part B: Stage-2 pass-through & crowd re-entry across 3-deep doorway crowd.
+    let mut patrons_b = DEFAULT_PATRONS;
+    patrons_b[0] = ("patron_0", [5.3, 0.0]);
+    patrons_b[1] = ("patron_1", [6.0, 0.0]);
+    patrons_b[2] = ("patron_2", [6.7, 0.0]);
+    let mut auth_b = Cantina::build(
+        "k1",
+        [4.1, 1.2],
+        &[("mover", [4.1, 0.0], factions::NEUTRAL)],
+        &patrons_b,
+    )?;
+    let mover_b = auth_b.id("mover")?;
+    auth_b.queue(
+        mover_b,
+        ScriptAction::Move {
+            to: Target::Point([7.6, 0.0, 0.0], 0.0),
+            run: true,
+            range: 0.2,
+            force_ms: Some(15_000),
+        },
+    );
+    // Step 45 ticks (2250 ms) on Authority, then fork Client right before Stage 2
+    // triggers (~2600 ms) and predict across Stage-2 entry + crowd traversal!
+    auth_b.step_ticks(45);
+    let mut client_b = SimWorld::from_snapshot(&auth_b.last, auth_b.world.level().clone())
+        .map_err(|e| e.to_string())?;
+    let mut client_snap_b = auth_b.last.clone();
+    let mut worst_stage2_m = 0.0f32;
+    let mut saw_stage2 = false;
+    for _ in 0..15 {
+        auth_b.step_ticks(1);
+        let tick = client_snap_b.tick + 1;
+        client_snap_b = crate::step(
+            &mut client_b,
+            tick,
+            &TickInput::default(),
+            STEP_MS,
+            StepReason::Predict,
+        );
+        let pa = auth_b.pos_m(mover_b);
+        let pc = client_snap_b.get(mover_b).map_or([0.0; 3], |e| e.position);
+        worst_stage2_m = worst_stage2_m.max(math::length(math::sub(pa, pc)));
+        if client_snap_b
+            .get(mover_b)
+            .and_then(|e| e.fighter.as_ref()?.mind.walker)
+            .is_some_and(|w| w.stage == 2)
+        {
+            saw_stage2 = true;
+        }
+    }
+
+    let passed = saw_stage1
+        && max_detour_y > -1.0
+        && saw_stage2
+        && worst_reroute_m < 0.001
+        && worst_stage2_m < 0.001;
+    check(
+        passed,
+        format!(
+            "saw_stage1={saw_stage1} max_detour_y={max_detour_y:.2} worst_reroute_m={worst_reroute_m:.5} saw_stage2={saw_stage2} worst_stage2_m={worst_stage2_m:.5}"
+        ),
+    )
+}
+
+/// Probe 15 (PR 3, Master Plan §7.5): 10-simulated-minute cantina soak
+/// (20 random walkers + 4 looping scripted walkers) asserting zero 10 s
+/// scripted stalls, zero >3 s non-Stage-2 overlaps on scripted walkers, and
+/// `NavMesh` searches/tick within budget.
+fn probe_15_crowd_soak_10m() -> Result<String, String> {
+    let mut npcs: Vec<(&str, [f32; 2], u8)> = vec![
+        ("loop_0", [-4.5, -0.5], factions::NEUTRAL),
+        ("loop_1", [4.0, 0.5], factions::NEUTRAL),
+        ("loop_2", [-4.0, -3.5], factions::NEUTRAL),
+        ("loop_3", [3.5, 4.2], factions::NEUTRAL),
+    ];
+    let wander_tags = [
+        ("w00", [-4.8, -2.5]),
+        ("w01", [-3.5, -3.5]),
+        ("w02", [-2.2, -3.5]),
+        ("w03", [-0.8, -3.5]),
+        ("w04", [0.8, -3.5]),
+        ("w05", [2.2, -3.5]),
+        ("w06", [3.5, -3.5]),
+        ("w07", [-3.8, -0.8]),
+        ("w08", [-2.5, 0.0]),
+        ("w09", [-1.0, 0.6]),
+        ("w10", [0.5, -0.6]),
+        ("w11", [2.0, 0.4]),
+        ("w12", [3.2, -0.6]),
+        ("w13", [-1.5, 4.2]),
+        ("w14", [0.0, 4.2]),
+        ("w15", [1.5, 4.2]),
+        ("w16", [2.8, 3.0]),
+        ("w17", [-2.0, 2.5]),
+        ("w18", [0.0, 2.5]),
+        ("w19", [2.0, 2.5]),
+    ];
+    for &(tag, pos) in &wander_tags {
+        npcs.push((tag, pos, factions::NEUTRAL));
+    }
+    let mut c = Cantina::build("k1", [-5.4, 0.0], &npcs, &DEFAULT_PATRONS)?;
+    let loop_ids = [
+        c.id("loop_0")?,
+        c.id("loop_1")?,
+        c.id("loop_2")?,
+        c.id("loop_3")?,
+    ];
+    let loop_waypoints: [[[f32; 2]; 2]; 4] = [
+        [[-4.5, -0.5], [4.0, -0.5]],
+        [[4.0, 0.5], [-4.5, 0.5]],
+        [[-4.0, -3.5], [3.6, -3.5]],
+        [[-2.0, 4.2], [3.5, 4.2]],
+    ];
+    let mut leg_idx = [1usize; 4];
+    for &(tag, _) in &wander_tags {
+        let wid = c.id(tag)?;
+        c.queue(
+            wid,
+            ScriptAction::RandomWalk {
+                from: None,
+                to: None,
+            },
+        );
+    }
+    for (i, &lid) in loop_ids.iter().enumerate() {
+        let tgt = loop_waypoints[i][leg_idx[i]];
+        c.queue(
+            lid,
+            ScriptAction::Move {
+                to: Target::Point([tgt[0], tgt[1], 0.0], 0.0),
+                run: true,
+                range: 0.25,
+                force_ms: None,
+            },
+        );
+    }
+
+    let total_ticks = (600_000 / STEP_MS) as usize; // 12,000 ticks = 10 simulated minutes
+    let mut stall_ticks = [0u32; 4];
+    let mut overlap_ticks = [0u32; 4];
+    let mut prev_pos = loop_ids.map(|id| c.pos_m(id));
+    let mut max_stall_ms = 0u32;
+    let mut max_non_stage2_overlap_ms = 0u32;
+    let mut total_searches = 0u64;
+    let mut max_tick_searches = 0u16;
+    let mut completed_laps = 0u32;
+
+    for _ in 0..total_ticks {
+        crate::walk::reset_replans();
+        c.step_ticks(1);
+        let searches = crate::walk::take_replans();
+        total_searches += u64::from(searches);
+        max_tick_searches = max_tick_searches.max(searches);
+
+        let all_living: Vec<(SimId, [f32; 3])> = c
+            .last
+            .entities
+            .iter()
+            .filter(|e| e.fighter.as_ref().is_some_and(|f| f.alive()))
+            .map(|e| (e.id, e.position))
+            .collect();
+
+        for i in 0..4 {
+            let lid = loop_ids[i];
+            let now_p = c.pos_m(lid);
+            let moved_m = math::flat_distance(prev_pos[i], now_p);
+            prev_pos[i] = now_p;
+
+            // Re-queue next leg whenever the previous leg finished.
+            let has_queue = c
+                .world
+                .script_state()
+                .actions
+                .get(&lid.0)
+                .is_some_and(|q| !q.is_empty());
+            if !has_queue {
+                completed_laps += 1;
+                leg_idx[i] ^= 1;
+                let tgt = loop_waypoints[i][leg_idx[i]];
+                c.queue(
+                    lid,
+                    ScriptAction::Move {
+                        to: Target::Point([tgt[0], tgt[1], 0.0], 0.0),
+                        run: true,
+                        range: 0.25,
+                        force_ms: None,
+                    },
+                );
+                stall_ticks[i] = 0;
+            } else if moved_m < 0.005 {
+                stall_ticks[i] += 1;
+                max_stall_ms = max_stall_ms.max(stall_ticks[i] * STEP_MS);
+            } else {
+                stall_ticks[i] = 0;
+            }
+
+            let in_stage2 = c
+                .last
+                .get(lid)
+                .and_then(|e| e.fighter.as_ref()?.mind.walker)
+                .is_some_and(|w| w.stage == 2);
+            let overlapping = all_living
+                .iter()
+                .any(|&(oid, op)| oid != lid && math::flat_distance(now_p, op) < 0.45);
+            if overlapping && !in_stage2 {
+                overlap_ticks[i] += 1;
+                max_non_stage2_overlap_ms =
+                    max_non_stage2_overlap_ms.max(overlap_ticks[i] * STEP_MS);
+            } else {
+                overlap_ticks[i] = 0;
+            }
+        }
+    }
+
+    let mean_searches_per_tick = total_searches as f64 / total_ticks as f64;
+    let passed = completed_laps >= 40
+        && max_stall_ms < 10_000
+        && max_non_stage2_overlap_ms <= 3_000
+        && mean_searches_per_tick <= 4.0;
+    check(
+        passed,
+        format!(
+            "laps={completed_laps} max_stall_ms={max_stall_ms} max_overlap_ms={max_non_stage2_overlap_ms} mean_searches/tick={mean_searches_per_tick:.2} max_tick_searches={max_tick_searches}"
+        ),
+    )
+}
+
+/// Runs all synthetic cantina navigation probes (17 sub-checks).
 pub fn probes() -> Checks {
     vec![
         ("cantina_1_pinch_reroute", probe_1_pinch_reroute()),
@@ -1127,5 +1431,10 @@ pub fn probes() -> Checks {
             "cantina_13_walkmesh_aisle_and_steep",
             probe_13_walkmesh_aisle_and_steep(),
         ),
+        (
+            "cantina_14_predicted_reroute_and_stage2",
+            probe_14_predicted_reroute_and_stage2(),
+        ),
+        ("cantina_15_crowd_soak_10m", probe_15_crowd_soak_10m()),
     ]
 }

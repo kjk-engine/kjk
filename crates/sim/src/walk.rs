@@ -99,6 +99,13 @@ pub(crate) fn without_replans<R>(f: impl FnOnce() -> R) -> R {
     out
 }
 
+/// Flat distance (mm) between two points (origins, units).
+fn flat_distance_mm(a: Vec3, b: Vec3) -> u32 {
+    (f64::from(math::flat_distance(a, b) * UNIT) * 1000.0)
+        .round()
+        .clamp(0.0, f64::from(u32::MAX)) as u32
+}
+
 /// Flat polyline length (mm) from `from` through `corners` (origins, units).
 pub fn polyline_mm(from: Vec3, corners: &[Vec3]) -> u32 {
     let mut at = from;
@@ -223,6 +230,22 @@ pub fn route_round_profile(
     walled: &dyn Fn(u32) -> bool,
     profile: collision::nav::NavProfile,
 ) -> Option<Vec<Vec3>> {
+    route_round_avoid(level, from, to, state, walled, profile, 0, &[])
+}
+
+/// `route_round_profile` with optional entry-charged [`collision::nav::BlockerDisk`]
+/// avoidance zones (`blocker_penalty_mm`).
+#[allow(clippy::too_many_arguments)]
+pub fn route_round_avoid(
+    level: &Level,
+    from: Vec3,
+    to: Vec3,
+    state: &dyn Fn(u32) -> ObjectState,
+    walled: &dyn Fn(u32) -> bool,
+    profile: collision::nav::NavProfile,
+    blocker_penalty_mm: u32,
+    blockers: &[collision::nav::BlockerDisk],
+) -> Option<Vec<Vec3>> {
     let nav = level.nav()?;
     let start = soles(from);
     let shut = face_under_profile(nav, start, profile)
@@ -241,7 +264,7 @@ pub fn route_round_profile(
     };
     let corners = starts.into_iter().find_map(|start| {
         note_replan();
-        nav.route_round_profile(
+        nav.route_round_avoid(
             start,
             soles(to),
             false,
@@ -249,6 +272,8 @@ pub fn route_round_profile(
             walled,
             profile,
             costs,
+            blocker_penalty_mm,
+            blockers,
         )
     })?;
     let last = corners.len().saturating_sub(1);
@@ -968,7 +993,7 @@ pub fn why_none(level: &Level, from: Vec3, to: Vec3) -> String {
 /// round it first). One it only stands beside, short of the way on, is
 /// still to be gone round.
 #[allow(clippy::too_many_arguments)]
-fn next_corner_profile(
+fn next_corner_index_profile(
     level: &Level,
     corners: &[Vec3],
     at: Vec3,
@@ -977,7 +1002,7 @@ fn next_corner_profile(
     state: &dyn Fn(u32) -> ObjectState,
     walled: &dyn Fn(u32) -> bool,
     profile: collision::nav::NavProfile,
-) -> Option<Vec3> {
+) -> Option<usize> {
     let near = if skip {
         rules::walking::route::SKIP_PASSES * PASS
     } else {
@@ -1022,9 +1047,7 @@ fn next_corner_profile(
                 && can_advance_to(*next, corner)
         })
     };
-    (0..corners.len())
-        .find(|&index| !done(index))
-        .map(|index| corners[index])
+    (0..corners.len()).find(|&index| !done(index))
 }
 
 /// The command that runs `player` at `corner`, looking level at it.
@@ -1173,6 +1196,24 @@ pub struct Walker {
     /// Stopped beside an unpushable body on a non-trigger goal (or inside a
     /// trigger goal's outline) within `walking.walker.arrive_beside_m`.
     pub arrived_beside: bool,
+    /// Last two blocking bodies remembered across replans (`SimId(0)` = empty).
+    pub avoid: [SimId; 2],
+    /// Smallest `(flat_distance_mm(origin, waypoint) + route_left_mm)` achieved.
+    pub left_best_mm: u32,
+    /// Sim ms when `left_best_mm` last improved by `>= HEADWAY`.
+    pub progress_ms: u64,
+    /// Remaining polyline length from `waypoint` to `goal` (mm).
+    pub route_left_mm: u32,
+    /// `left_best_mm` recorded when entering `stage == 2`.
+    pub stage2_start_mm: u32,
+    /// Count of baseline resets from newly avoided blockers.
+    pub reroutes: u8,
+    /// `0` = normal, `1` = rerouted, `2` = non-hostile pass-through.
+    pub stage: u8,
+    /// Sim ms of last body-triggered replan.
+    pub replanned_ms: u64,
+    /// Sim ms when the walker last returned from `stage == 2` to `stage == 0`.
+    pub stage2_left_ms: u64,
 }
 
 impl Walker {
@@ -1188,6 +1229,15 @@ impl Walker {
             bumps: 0,
             bumped: None,
             arrived_beside: false,
+            avoid: [SimId(0); 2],
+            left_best_mm: u32::MAX,
+            progress_ms: 0,
+            route_left_mm: 0,
+            stage2_start_mm: 0,
+            reroutes: 0,
+            stage: 0,
+            replanned_ms: 0,
+            stage2_left_ms: 0,
         }
     }
 
@@ -1208,14 +1258,17 @@ impl Walker {
     /// Whether the walk can come no nearer its goal: it stalled again and
     /// again, or KOTOR's walker gave it up (`kotor_step`).
     pub fn stuck(&self) -> bool {
-        self.stalls >= STUCK_STALLS || self.bumps >= STUCK_STALLS
+        self.stage == 0 && (self.stalls >= STUCK_STALLS || self.bumps >= STUCK_STALLS)
     }
 
     /// Whether KOTOR's walker gave up specifically on bumping into a body in
     /// the way (not on static geometry, an unpushable body on the goal, a
     /// locked door, or zero speed).
     pub fn bumped_stuck(&self) -> bool {
-        self.bumps >= STUCK_STALLS && self.bumped.is_some() && self.stalls < STUCK_STALLS
+        self.stage == 0
+            && self.bumps >= STUCK_STALLS
+            && self.bumped.is_some()
+            && self.stalls < STUCK_STALLS
     }
 
     /// A new move on the walk: its bumps counted afresh, a walk given up on
@@ -1234,12 +1287,31 @@ impl Walker {
         self.count_bumps_afresh();
         self.stalls = 0;
         self.rounding = false;
+        self.avoid = [SimId(0); 2];
+        self.left_best_mm = u32::MAX;
+        self.progress_ms = 0;
+        self.route_left_mm = 0;
+        self.stage2_start_mm = 0;
+        self.reroutes = 0;
+        self.stage = 0;
+        self.replanned_ms = 0;
+        self.stage2_left_ms = 0;
     }
 
     /// Given up, as KOTOR's walker gives up a walk.
     pub fn give_up(&mut self) {
+        self.stage = 0;
         self.bumps = STUCK_STALLS;
         self.bumped = None;
+        self.arrived_beside = false;
+    }
+
+    /// Stopped on bumping into a body that may not be passed through (e.g. a
+    /// hostile target or combat blocker), keeping `self.bumped` so
+    /// [`Walker::bumped_stuck`] still recognizes bodies that `will_clear`.
+    fn stop_on_bump(&mut self) {
+        self.stage = 0;
+        self.bumps = STUCK_STALLS;
         self.arrived_beside = false;
     }
 
@@ -1263,6 +1335,9 @@ impl Walker {
     /// stalling.
     pub fn pause_stall(&mut self, now_ms: u64) {
         self.since_ms = now_ms;
+        if self.progress_ms > 0 {
+            self.progress_ms = now_ms;
+        }
     }
 
     /// This step's command for `player` at sim time `now_ms`, planning
@@ -1292,12 +1367,55 @@ impl Walker {
         now_ms: u64,
         ways: &dyn Ways,
     ) -> Command {
-        self.command_profile(
+        self.command_walkmesh_avoid(level, player, now_ms, ways, SimId(0), &[])
+    }
+
+    /// [`Walker::command_walkmesh`] preserving blocker avoidance disks when a
+    /// moving target rebuilds `Walker` (`Mind::walk_to`).
+    pub fn command_walkmesh_avoid(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        now_ms: u64,
+        ways: &dyn Ways,
+        me: SimId,
+        avoid_bodies: &[AvoidBody],
+    ) -> Command {
+        let mut blockers = Vec::new();
+        if self.stage == 1 && self.avoid != [SimId(0); 2] {
+            let (_, unentered_at) = trigger_goal_state(level, ways, player.origin, self.goal);
+            let avoid_r = rules::walking::avoid::RADIUS_M;
+            for b in avoid_bodies {
+                if b.who == me {
+                    continue;
+                }
+                let in_avoid = b.who != SimId(0) && self.avoid.contains(&b.who);
+                let still_blocker = b.still_unpushable
+                    && (unentered_at || math::flat_distance(b.at, self.goal) >= PASS);
+                if in_avoid || still_blocker {
+                    blockers.push(collision::nav::BlockerDisk {
+                        centre: soles(b.at),
+                        radius: avoid_r + b.space,
+                        body_space: b.space,
+                    });
+                }
+            }
+        }
+        let penalty = if blockers.is_empty() {
+            0
+        } else {
+            rules::walking::avoid::BLOCKER_PENALTY_MM
+        };
+        self.command_round_avoid(
             level,
             player,
             now_ms,
-            ways,
+            &|index| ways.door(index),
+            &|face| ways.walls(face),
+            (true, ways.waits_at_shut()),
             collision::nav::NavProfile::Walkmesh,
+            penalty,
+            &blockers,
         )
     }
 
@@ -1377,13 +1495,40 @@ impl Walker {
         (waits, through_shut): (bool, bool),
         profile: collision::nav::NavProfile,
     ) -> Command {
+        self.command_round_avoid(
+            level,
+            player,
+            now_ms,
+            state,
+            walled,
+            (waits, through_shut),
+            profile,
+            0,
+            &[],
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn command_round_avoid(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        now_ms: u64,
+        state: &dyn Fn(u32) -> ObjectState,
+        walled: &dyn Fn(u32) -> bool,
+        (waits, through_shut): (bool, bool),
+        profile: collision::nav::NavProfile,
+        blocker_penalty_mm: u32,
+        blockers: &[collision::nav::BlockerDisk],
+    ) -> Command {
         let idle = mind::looking(player, player.view[0], player.view[1]);
         if self.arrived(player) || self.arrived_beside {
             self.waypoint = None;
             return idle;
         }
         let flat = |corner: Vec3| math::flat_distance(corner, player.origin);
-        let stalled = now_ms >= self.since_ms + STALL_MS;
+        let kotor_escalating = profile == collision::nav::NavProfile::Walkmesh && self.stage >= 1;
+        let stalled = !kotor_escalating && now_ms >= self.since_ms + STALL_MS;
         let reached = self.turns_at(player.origin);
         if reached && !self.rounding {
             self.stalls = 0;
@@ -1395,14 +1540,16 @@ impl Walker {
             }
         }
         let waiting = self.waypoint.is_none() && now_ms < self.since_ms;
-        if !waiting && (self.waypoint.is_none() || reached || stalled) {
-            self.plan_profile(
+        if !waiting && (self.waypoint.is_none() || (!kotor_escalating && (reached || stalled))) {
+            let _ = self.plan_avoid(
                 level,
                 player.origin,
                 (state, through_shut),
                 walled,
                 stalled,
                 profile,
+                blocker_penalty_mm,
+                blockers,
             );
             self.since_ms = match self.waypoint {
                 None if waits => now_ms + pathfind_wait_ms(now_ms, self.goal),
@@ -1418,13 +1565,14 @@ impl Walker {
             self.since_ms = now_ms;
         }
         let mut command = toward(player, corner);
-        if now_ms < self.aside_until_ms {
+        if !kotor_escalating && now_ms < self.aside_until_ms {
             command.right = if self.stalls % 4 == 1 { 127 } else { -127 };
         }
         command
     }
 
-    fn plan_profile(
+    #[allow(clippy::too_many_arguments)]
+    fn plan_avoid(
         &mut self,
         level: &Level,
         at: Vec3,
@@ -1432,13 +1580,35 @@ impl Walker {
         walled: &dyn Fn(u32) -> bool,
         skip: bool,
         profile: collision::nav::NavProfile,
-    ) {
+        blocker_penalty_mm: u32,
+        blockers: &[collision::nav::BlockerDisk],
+    ) -> bool {
         self.rounding = false;
         let back = back_on_profile(level, at, profile);
         let under = back.filter(|on| math::flat_distance(*on, at) <= REACHED);
         let route = |state: &dyn Fn(u32) -> ObjectState| {
-            route_round_profile(level, at, self.goal, state, walled, profile)
-                .or_else(|| route_round_profile(level, under?, self.goal, state, walled, profile))
+            route_round_avoid(
+                level,
+                at,
+                self.goal,
+                state,
+                walled,
+                profile,
+                blocker_penalty_mm,
+                blockers,
+            )
+            .or_else(|| {
+                route_round_avoid(
+                    level,
+                    under?,
+                    self.goal,
+                    state,
+                    walled,
+                    profile,
+                    blocker_penalty_mm,
+                    blockers,
+                )
+            })
         };
         let opened = |index: u32| match state(index) {
             shut if !passable(level, index, shut) && is_door(level, index) => {
@@ -1446,24 +1616,31 @@ impl Walker {
             }
             stands => stands,
         };
-        let used_opened = route(state).is_none() && through_shut;
+        let primary = route(state);
+        let used_opened = primary.is_none() && through_shut;
         let active_state: &dyn Fn(u32) -> ObjectState = if used_opened { &opened } else { state };
-        self.waypoint = route(state)
-            .or_else(|| route(&opened).filter(|_| through_shut))
-            .and_then(|corners| {
-                next_corner_profile(
-                    level,
-                    &corners,
-                    at,
-                    skip,
-                    self.since_ms == 0,
-                    active_state,
-                    walled,
-                    profile,
-                )
-            })
-            .or(back.filter(|_| under.is_none()));
+        let chosen = primary.or_else(|| route(&opened).filter(|_| through_shut));
+        let has_route = if let Some(corners) = chosen
+            && let Some(idx) = next_corner_index_profile(
+                level,
+                &corners,
+                at,
+                skip,
+                self.since_ms == 0,
+                active_state,
+                walled,
+                profile,
+            ) {
+            self.waypoint = Some(corners[idx]);
+            self.route_left_mm = polyline_mm(corners[idx], &corners[idx + 1..]);
+            true
+        } else {
+            self.waypoint = back.filter(|_| under.is_none());
+            self.route_left_mm = 0;
+            false
+        };
         self.best = f32::MAX;
+        has_route
     }
 
     /// After a stall, a body standing in the way to the corner (`bodies`:
@@ -1786,6 +1963,8 @@ pub struct Met {
     pub space: f32,
     pub push: Option<f32>,
     pub walks: bool,
+    pub hostile: bool,
+    pub still: bool,
 }
 
 /// How far past the two bodies' personal spaces (metres) KOTOR puts a
@@ -1875,6 +2054,7 @@ pub struct Stepped {
     pub door: Option<u32>,
     pub pushed: Option<(SimId, Vec3)>,
     pub slid: bool,
+    pub pass_through: bool,
 }
 
 /// Whether the walk `walker` of a body standing at `origin` (units) goes
@@ -1974,6 +2154,48 @@ fn trigger_goal_state(level: &Level, ways: &dyn Ways, at: Vec3, goal: Vec3) -> (
     (has_goal_trigger, any_unentered)
 }
 
+/// Body candidate passed to [`Walker::command_walkmesh_avoid`] so rebuilt
+/// walkers on moving targets see the same blocker mask as [`kotor_step_at`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AvoidBody {
+    pub who: SimId,
+    pub at: Vec3,
+    pub space: f32,
+    pub still_unpushable: bool,
+}
+
+/// Escalation context passed to [`kotor_step_at`] by authority and client
+/// prediction (`move_actors`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct KotorStepCtx {
+    pub now_ms: u64,
+    pub allow_reroute: bool,
+    pub allow_stage2: bool,
+}
+
+fn build_blocker_disks(
+    route: &Walker,
+    bodies: &[Met],
+    unentered_at: bool,
+) -> Vec<collision::nav::BlockerDisk> {
+    let avoid_r = rules::walking::avoid::RADIUS_M;
+    bodies
+        .iter()
+        .filter(|b| {
+            let in_avoid = b.who != SimId(0) && route.avoid.contains(&b.who);
+            let still_blocker = b.still
+                && b.push.is_none()
+                && (unentered_at || math::flat_distance(b.at, route.goal) >= PASS);
+            in_avoid || still_blocker
+        })
+        .map(|b| collision::nav::BlockerDisk {
+            centre: soles(b.at),
+            radius: avoid_r + b.space,
+            body_space: b.space,
+        })
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn kotor_step(
     level: &Level,
@@ -1986,8 +2208,44 @@ pub fn kotor_step(
     bodies: &[Met],
     ways: &dyn Ways,
 ) -> Option<Stepped> {
+    kotor_step_at(
+        level,
+        player,
+        route,
+        speed_mps,
+        msec,
+        run,
+        space,
+        bodies,
+        ways,
+        KotorStepCtx::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn kotor_step_at(
+    level: &Level,
+    player: &MotionState,
+    route: &mut Walker,
+    speed_mps: f32,
+    msec: u32,
+    run: bool,
+    space: f32,
+    bodies: &[Met],
+    ways: &dyn Ways,
+    ctx: KotorStepCtx,
+) -> Option<Stepped> {
+    let headway_mm = (f64::from(rules::walking::route::HEADWAY * UNIT) * 1000.0).round() as u32;
+    let pass_mm = (f64::from(PASS * UNIT) * 1000.0).round() as u32;
     let at = player.origin;
-    let stand = |bumped: Option<SimId>, door: Option<u32>| Stepped {
+    let nav = level.nav()?;
+    nav.locate_profile(
+        soles(at),
+        FLOOR_BELOW_M,
+        FLOOR_ABOVE_M,
+        collision::nav::NavProfile::Walkmesh,
+    )?;
+    let stand = |bumped: Option<SimId>, door: Option<u32>, pass_through: bool| Stepped {
         origin: at,
         velocity: [0.0; 3],
         yaw: player.view[1],
@@ -1996,14 +2254,18 @@ pub fn kotor_step(
         door,
         pushed: None,
         slid: false,
+        pass_through,
     };
     if route.arrived_beside {
-        return Some(stand(None, None));
+        return Some(stand(None, None, false));
     }
     let arrive_beside_units = rules::walking::walker::ARRIVE_BESIDE_M / UNIT;
+    let goal_pt = route.goal;
+    let occupies_goal =
+        |met: &Met| math::flat_distance(met.at, goal_pt) < (space + met.space) / UNIT;
     let unpushable_on_goal = bodies
         .iter()
-        .any(|met| met.push.is_none() && math::flat_distance(met.at, route.goal) < PASS);
+        .any(|met| met.push.is_none() && occupies_goal(met));
     let (has_goal_trigger, unentered_at) = trigger_goal_state(level, ways, at, route.goal);
     if has_goal_trigger
         && !unentered_at
@@ -2012,13 +2274,55 @@ pub fn kotor_step(
     {
         route.arrived_beside = true;
         route.waypoint = None;
-        return Some(stand(None, None));
+        route.stage = 0;
+        return Some(stand(None, None, false));
+    }
+    if (ctx.allow_reroute || ctx.allow_stage2)
+        && !route.rounding
+        && let Some(wp) = route.waypoint
+    {
+        let cur_left = flat_distance_mm(at, wp).saturating_add(route.route_left_mm);
+        if route.left_best_mm == u32::MAX {
+            route.left_best_mm = cur_left;
+            if route.progress_ms == 0 {
+                route.progress_ms = ctx.now_ms;
+            }
+            if route.stage == 2 && route.stage2_start_mm == u32::MAX {
+                route.stage2_start_mm = cur_left;
+            }
+        }
+    }
+    // Stage-2 stall escalation: after `pass_through_stall_ms` without route
+    // progress, replan on the clean static walkmesh; if a static route exists,
+    // enter non-hostile pass-through (`stage = 2`).
+    if ctx.allow_stage2
+        && route.stage < 2
+        && route.progress_ms > 0
+        && ctx.now_ms >= route.progress_ms + rules::walking::escalation::PASS_THROUGH_STALL_MS
+        && speed_mps > 0.0
+    {
+        let has_static = route.plan_avoid(
+            level,
+            at,
+            (&|index| ways.door(index), ways.waits_at_shut()),
+            &|face| ways.walls(face),
+            false,
+            collision::nav::NavProfile::Walkmesh,
+            0,
+            &[],
+        );
+        if has_static && let Some(wp) = route.waypoint {
+            let cur_left = flat_distance_mm(at, wp).saturating_add(route.route_left_mm);
+            route.left_best_mm = cur_left;
+            route.stage2_start_mm = cur_left;
+            route.stage = 2;
+        }
     }
     let arrived = route.arrived(player);
     // No way found (`Walker::command_round` looks again after KOTOR's
     // pathfinding wait): it stands, its walk kept.
     if route.waypoint.is_none() && !arrived {
-        return Some(stand(None, None));
+        return Some(stand(None, None, route.stage == 2));
     }
     let target = match route.waypoint {
         Some(corner) if !arrived => corner,
@@ -2027,13 +2331,12 @@ pub fn kotor_step(
     let way = [target[0] - at[0], target[1] - at[1]];
     let far = math::flat_length([way[0], way[1], 0.0]);
     if route.stuck() || speed_mps <= 0.0 || far <= f32::EPSILON {
-        return Some(stand(None, None));
+        return Some(stand(None, None, route.stage == 2));
     }
     let dir = [way[0] / far, way[1] / far];
     let reach = speed_mps / UNIT * msec as f32 / 1000.0;
     let advance = reach.min(far);
     let (x, y) = (at[0] + dir[0] * advance, at[1] + dir[1] * advance);
-    let nav = level.nav()?;
     // Doorway floor faces remain step-walkable so `near_doors` below meets the
     // closed door panel (`#501`), while `.wok` edges, `.pwk` placeables, and
     // `MadeWalls` clamp cleanly onto the walkmesh.
@@ -2050,48 +2353,166 @@ pub fn kotor_step(
         stepped_soles[1] / UNIT,
         stepped_soles[2] / UNIT + LIFT - motion::SOLE_Z,
     ];
+    let passes_kotor = |met: &Met| {
+        occupies_goal(met)
+            || (route.rounding && route.bumped.is_some_and(|(was, _)| was == met.who))
+    };
     let blocking = bodies
         .iter()
         .filter(|met| {
+            if route.stage == 2 && !met.hostile {
+                return false;
+            }
             let touch = (space + met.space) / UNIT;
             let near = math::flat_distance(origin, met.at);
-            near < touch && near < math::flat_distance(at, met.at) && !route.passes(met)
+            near < touch && near < math::flat_distance(at, met.at) && !passes_kotor(met)
         })
         .min_by(|a, b| math::flat_distance(at, a.at).total_cmp(&math::flat_distance(at, b.at)));
-    // A body standing on the goal (whom it follows or fights, or one on the
-    // place it walks to) it is not walked into: one it may push it puts
-    // aside, any other finishes beside it (`arrived_beside`) when within
-    // `arrive_beside_m` of a non-trigger goal (or inside a trigger goal's
-    // outline), else gives up short.
     let on_goal = || {
         bodies.iter().find(|met| {
+            if route.stage == 2 && !met.hostile && unentered_at {
+                return false;
+            }
             let touch = (space + met.space) / UNIT;
             let near = math::flat_distance(origin, met.at);
-            near < touch
-                && near < math::flat_distance(at, met.at)
-                && math::flat_distance(met.at, route.goal) < PASS
+            near < touch && near < math::flat_distance(at, met.at) && occupies_goal(met)
         })
     };
-    let pushed = match blocking {
-        Some(met) => match route.meet(level, player, space, met, bodies, ways) {
-            Some(spot) => Some((met.who, spot)),
-            None => return Some(stand(Some(met.who), None)),
-        },
-        None => match on_goal() {
-            Some(met) if met.push.is_some() => {
-                match route.meet(level, player, space, met, bodies, ways) {
-                    Some(spot) => Some((met.who, spot)),
-                    None => return Some(stand(Some(met.who), None)),
+    let handle_bump = |route: &mut Walker, met: &Met| -> Option<Option<(SimId, Vec3)>> {
+        let toward = route.heading();
+        let pushed = met.push.and_then(|theirs| {
+            let rest: Vec<Vec3> = bodies
+                .iter()
+                .filter(|other| other.who != met.who)
+                .map(|other| other.at)
+                .chain(std::iter::once(player.origin))
+                .collect();
+            pushed_aside(level, player.origin, toward, met.at, space + theirs, &rest)
+        });
+        if let Some(spot) = pushed {
+            return Some(Some((met.who, spot)));
+        }
+        // Crowd re-entry: bumping another unpushable non-hostile body within
+        // `reenter_ms` of leaving Stage 2 re-enters Stage 2 immediately.
+        let non_goal_or_unentered = unentered_at || !occupies_goal(met);
+        if ctx.allow_stage2
+            && !met.hostile
+            && non_goal_or_unentered
+            && route.stage2_left_ms > 0
+            && ctx.now_ms <= route.stage2_left_ms + rules::walking::escalation::REENTER_MS
+        {
+            let has_static = route.plan_avoid(
+                level,
+                at,
+                (&|index| ways.door(index), ways.waits_at_shut()),
+                &|face| ways.walls(face),
+                false,
+                collision::nav::NavProfile::Walkmesh,
+                0,
+                &[],
+            );
+            if has_static && let Some(wp) = route.waypoint {
+                let cur_left = flat_distance_mm(at, wp).saturating_add(route.route_left_mm);
+                route.left_best_mm = cur_left;
+                route.stage2_start_mm = cur_left;
+                route.stage = 2;
+                return Some(None);
+            }
+        }
+        let spot = [at[0], at[1]];
+        let again = !met.walks
+            && route.bumped.is_some_and(|(was, there)| {
+                was == met.who
+                    && math::flat_length([there[0] - spot[0], there[1] - spot[1], 0.0]) <= REACHED
+            });
+        route.bumps = route.bumps.saturating_add(1).min(STUCK_STALLS);
+        route.bumped = Some((met.who, spot));
+        let corner = route
+            .waypoint
+            .filter(|_| !route.rounding)
+            .unwrap_or(route.goal);
+        let side = (!again && route.bumps < STUCK_STALLS && !route.avoid.contains(&met.who))
+            .then(|| beside_kotor(level, at, corner, space, met, bodies, ways))
+            .flatten();
+        if let Some(side) = side {
+            route.round(side);
+            return None;
+        }
+        if !ctx.allow_reroute {
+            route.bumps = STUCK_STALLS;
+            return None;
+        }
+        let added_new = if met.who != SimId(0) && !route.avoid.contains(&met.who) {
+            route.avoid = [met.who, route.avoid[0]];
+            true
+        } else {
+            false
+        };
+        let can_replan = (route.stage == 0 && route.replanned_ms == 0)
+            || ctx.now_ms >= route.replanned_ms + rules::walking::avoid::REPLAN_GAP_MS;
+        let can_hold_for_stage2 = ctx.allow_stage2 && !met.hostile;
+        if can_replan {
+            if route.stage == 0 {
+                route.stage = 1;
+            }
+            route.replanned_ms = ctx.now_ms;
+            let blockers = build_blocker_disks(route, bodies, unentered_at);
+            let has_route = route.plan_avoid(
+                level,
+                at,
+                (&|index| ways.door(index), ways.waits_at_shut()),
+                &|face| ways.walls(face),
+                false,
+                collision::nav::NavProfile::Walkmesh,
+                rules::walking::avoid::BLOCKER_PENALTY_MM,
+                &blockers,
+            );
+            match route.waypoint.filter(|_| has_route) {
+                None => {
+                    route.give_up();
+                }
+                Some(new_wp) => {
+                    if added_new && route.reroutes < rules::walking::avoid::REROUTE_LIMIT {
+                        route.reroutes += 1;
+                        route.left_best_mm =
+                            flat_distance_mm(at, new_wp).saturating_add(route.route_left_mm);
+                    }
+                    if !can_hold_for_stage2 {
+                        let new_dir = [new_wp[0] - at[0], new_wp[1] - at[1]];
+                        let to_met = [met.at[0] - at[0], met.at[1] - at[1]];
+                        let heads_into_met = new_dir[0] * to_met[0] + new_dir[1] * to_met[1] > 0.0;
+                        if heads_into_met && (again || route.bumps >= STUCK_STALLS) {
+                            route.stop_on_bump();
+                        }
+                    }
                 }
             }
+        } else if route.stage == 0 && can_hold_for_stage2 {
+            route.stage = 1;
+        } else if !can_hold_for_stage2 && (again || route.bumps >= STUCK_STALLS) {
+            route.stop_on_bump();
+        }
+        None
+    };
+    let pushed = match blocking {
+        Some(met) => match handle_bump(route, met) {
+            Some(pushed) => pushed,
+            None => return Some(stand(Some(met.who), None, route.stage == 2)),
+        },
+        None => match on_goal() {
+            Some(met) if met.push.is_some() || unentered_at => match handle_bump(route, met) {
+                Some(pushed) => pushed,
+                None => return Some(stand(Some(met.who), None, route.stage == 2)),
+            },
             Some(met) => {
                 if !unentered_at && math::flat_distance(at, route.goal) <= arrive_beside_units {
                     route.arrived_beside = true;
                     route.waypoint = None;
-                    return Some(stand(None, None));
+                    route.stage = 0;
+                    return Some(stand(None, None, false));
                 }
                 route.give_up();
-                return Some(stand(Some(met.who), None));
+                return Some(stand(Some(met.who), None, false));
             }
             None => None,
         },
@@ -2109,19 +2530,23 @@ pub fn kotor_step(
     let shut = (at_origin.iter().copied())
         .find(|&index| ways.door(index).state == 0 && !touches(at, index));
     if let Some(door) = shut {
-        // One it may not open (locked, scenery, or the held party's: `state`
-        // shuts it, `opening_none`) is no way: the walk is given up, but
-        // for a walk that waits at such a door (`ThroughShut`), which stands
-        // before it, its stalls not counted, until it opens.
         if !passable(level, door, ways.door(door)) {
             if ways.waits_at_shut() {
                 route.stalls = 0;
+                if route.progress_ms > 0 {
+                    route.progress_ms = ctx.now_ms;
+                }
             } else {
                 route.give_up();
             }
+        } else if route.progress_ms > 0 {
+            // Waiting for an openable door to finish opening does not count
+            // toward Stage-2 body pass-through.
+            route.progress_ms = ctx.now_ms;
         }
-        return Some(stand(None, shut));
+        return Some(stand(None, shut, false));
     }
+    let in_stage2 = route.stage == 2;
     let entered_occupied_trigger = has_goal_trigger
         && unpushable_on_goal
         && math::flat_distance(origin, route.goal) <= arrive_beside_units
@@ -2129,24 +2554,68 @@ pub fn kotor_step(
     if entered_occupied_trigger {
         route.arrived_beside = true;
         route.waypoint = None;
+        route.stage = 0;
     }
-    // Arrived: it stands on the goal, still. At a corner short of it, the
-    // walk plans on from there at once, as `Walker::command` would next step
-    // (a corner reached is headway), so a client predicting it, which runs
-    // no minds, goes on round the route as the authority does.
     let arrived = entered_occupied_trigger || (!slid && advance >= far && target == route.goal);
+    if arrived {
+        route.stage = 0;
+    }
+    if (ctx.allow_reroute || ctx.allow_stage2)
+        && !route.rounding
+        && let Some(wp) = route.waypoint
+    {
+        let left_mm = flat_distance_mm(origin, wp).saturating_add(route.route_left_mm);
+        if route.left_best_mm == u32::MAX {
+            route.left_best_mm = left_mm;
+            if route.progress_ms == 0 {
+                route.progress_ms = ctx.now_ms;
+            }
+            if route.stage == 2 && route.stage2_start_mm == u32::MAX {
+                route.stage2_start_mm = left_mm;
+            }
+        } else if left_mm.saturating_add(headway_mm) <= route.left_best_mm {
+            route.left_best_mm = left_mm;
+            route.progress_ms = ctx.now_ms;
+        }
+    }
     if !entered_occupied_trigger && route.turns_at(origin) {
         if !route.rounding {
             route.stalls = 0;
         }
-        route.plan_profile(
+        let blockers = if route.stage == 1 && ctx.allow_reroute {
+            build_blocker_disks(route, bodies, unentered_at)
+        } else {
+            Vec::new()
+        };
+        let penalty = if blockers.is_empty() {
+            0
+        } else {
+            rules::walking::avoid::BLOCKER_PENALTY_MM
+        };
+        let _ = route.plan_avoid(
             level,
             origin,
             (&|index| ways.door(index), ways.waits_at_shut()),
             &|face| ways.walls(face),
             false,
             collision::nav::NavProfile::Walkmesh,
+            penalty,
+            &blockers,
         );
+    }
+    if route.stage == 2 {
+        let overlaps_any = bodies
+            .iter()
+            .any(|met| math::flat_distance(origin, met.at) < (space + met.space) / UNIT);
+        if !overlaps_any && route.left_best_mm.saturating_add(pass_mm) <= route.stage2_start_mm {
+            route.stage = 0;
+            route.bumps = 0;
+            route.bumped = None;
+            route.stalls = 0;
+            route.stage2_left_ms = ctx.now_ms;
+            route.since_ms = ctx.now_ms;
+            route.best = f32::MAX;
+        }
     }
     let seconds = msec as f32 / 1000.0;
     let moved_xy = [origin[0] - at[0], origin[1] - at[1]];
@@ -2172,6 +2641,7 @@ pub fn kotor_step(
         door: None,
         pushed,
         slid,
+        pass_through: in_stage2,
     })
 }
 
@@ -2271,6 +2741,15 @@ impl Walker {
         bumps: 0,
         bumped: None,
         arrived_beside: false,
+        avoid: [SimId(0); 2],
+        left_best_mm: u32::MAX,
+        progress_ms: 0,
+        route_left_mm: 0,
+        stage2_start_mm: 0,
+        reroutes: 0,
+        stage: 0,
+        replanned_ms: 0,
+        stage2_left_ms: 0,
     };
 
     pub(crate) fn encode(&self, out: &mut Writer) {
@@ -2299,6 +2778,16 @@ impl Walker {
                 out.f32(at[1]);
             },
         );
+        out.u32(self.avoid[0].0);
+        out.u32(self.avoid[1].0);
+        out.u32(self.left_best_mm);
+        out.u64(self.progress_ms);
+        out.u32(self.route_left_mm);
+        out.u32(self.stage2_start_mm);
+        out.u8(self.reroutes);
+        out.u8(self.stage);
+        out.u64(self.replanned_ms);
+        out.u64(self.stage2_left_ms);
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<Walker, DecodeError> {
@@ -2318,6 +2807,44 @@ impl Walker {
             |input| Ok((SimId(input.u32()?), [input.f32()?, input.f32()?])),
             "bumped flag",
         )?;
+        let (
+            avoid,
+            left_best_mm,
+            progress_ms,
+            route_left_mm,
+            stage2_start_mm,
+            reroutes,
+            stage,
+            replanned_ms,
+            stage2_left_ms,
+        ) = if input.since(crate::since::snapshot::NAV_PR3_REROUTE_PASSTHROUGH) {
+            let avoid = [SimId(input.u32()?), SimId(input.u32()?)];
+            let left_best_mm = input.u32()?;
+            let progress_ms = input.u64()?;
+            let route_left_mm = input.u32()?;
+            let stage2_start_mm = input.u32()?;
+            let reroutes = input.u8()?;
+            let at = input.at();
+            let stage = input.u8()?;
+            if stage > 2 {
+                return Err(input.invalid("walker stage", at));
+            }
+            let replanned_ms = input.u64()?;
+            let stage2_left_ms = input.u64()?;
+            (
+                avoid,
+                left_best_mm,
+                progress_ms,
+                route_left_mm,
+                stage2_start_mm,
+                reroutes,
+                stage,
+                replanned_ms,
+                stage2_left_ms,
+            )
+        } else {
+            ([SimId(0); 2], u32::MAX, 0, 0, 0, 0, 0, 0, 0)
+        };
         Ok(Walker {
             goal,
             waypoint,
@@ -2329,6 +2856,15 @@ impl Walker {
             bumps: bumps & 127,
             bumped,
             arrived_beside: bumps & 128 != 0,
+            avoid,
+            left_best_mm,
+            progress_ms,
+            route_left_mm,
+            stage2_start_mm,
+            reroutes,
+            stage,
+            replanned_ms,
+            stage2_left_ms,
         })
     }
 }

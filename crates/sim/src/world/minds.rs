@@ -242,20 +242,40 @@ pub(super) fn think(
     // (`world::move_actors`), carried by the snapshot to the clients, which
     // run no scripts.
     let state = &scripts.state;
-    for (id, avatar, object, .., mut fighting) in &mut actors {
+    for (id, avatar, object, _, _, mut fighting) in &mut actors {
         let steered = avatar.is_some() && object.is_some() && steers(id.0);
         let who = id.0.0;
         let moving = state.goals.contains_key(&who);
+        let actions = state.actions.get(&who);
         let queued = moving
             || state.intents.contains_key(&who)
-            || state
-                .actions
-                .get(&who)
-                .is_some_and(|queue| !queue.is_empty());
+            || actions.is_some_and(|queue| !queue.is_empty());
+        let wandering = actions
+            .and_then(|queue| queue.first())
+            .is_some_and(|front| {
+                matches!(
+                    front.action,
+                    crate::script::actions::Action::RandomWalk { .. }
+                )
+            });
+        let waits_at_shut = crate::script::actions::waits_at_doors(actions);
         let mind = &fighting.0.mind;
-        if (mind.steered, mind.queued, mind.moving) != (steered, queued, moving) {
+        if (
+            mind.steered,
+            mind.queued,
+            mind.moving,
+            mind.wandering,
+            mind.waits_at_shut,
+        ) != (steered, queued, moving, wandering, waits_at_shut)
+        {
             let mind = &mut fighting.0.mind;
-            (mind.steered, mind.queued, mind.moving) = (steered, queued, moving);
+            (
+                mind.steered,
+                mind.queued,
+                mind.moving,
+                mind.wandering,
+                mind.waits_at_shut,
+            ) = (steered, queued, moving, wandering, waits_at_shut);
         }
     }
     item_talents.0.clear();
@@ -267,6 +287,46 @@ pub(super) fn think(
         return;
     };
     let now = clock.time_ms;
+    let walkers_push = super::movement::pushes_aside(&module);
+    let mut avoid_raw: Vec<(SimId, Vec3, f32, bool, Option<crate::module::Side>)> = actors
+        .iter()
+        .filter(|(.., fighting)| fighting.0.alive())
+        .map(|(id, avatar, object, sheet, player, fighting)| {
+            let fighter = &fighting.0;
+            let still = fighter.mind.walker.is_none() && player.0.velocity == [0.0; 3];
+            let idle = avatar.is_none()
+                && object.is_some()
+                && !super::in_party(avatar, fighter)
+                && fighter.mind.walker.is_none()
+                && fighter.mind.task == Task::Idle
+                && !fighter.acting.is_some_and(|a| a.playing(now))
+                && fighter.combat_until <= now
+                && !fighter.mind.queued
+                && talking
+                    .0
+                    .holding(script_ncs::vm::ObjectId(id.0.0))
+                    .is_none()
+                && !object
+                    .and_then(|o| o.facts.as_ref()?.body)
+                    .is_some_and(|b| b.immobile());
+            let idle_side = idle.then(|| {
+                let s = sheet_of(sheet, object);
+                crate::module::Side {
+                    id: id.0.0,
+                    faction: faction_of(fighter, &s),
+                    party: super::in_party(avatar, fighter),
+                }
+            });
+            (
+                id.0,
+                player.0.origin,
+                super::movement::personal_space(object),
+                still,
+                idle_side,
+            )
+        })
+        .collect();
+    avoid_raw.sort_by_key(|(id, ..)| *id);
     let states = door_states(&level.0, &objects);
     let doors: BTreeMap<u32, ObjectState> = objects
         .iter()
@@ -418,7 +478,25 @@ pub(super) fn think(
         }
         let waits = crate::script::actions::waits_at_doors(scripts.state.actions.get(&id.0.0));
         let ways = crate::walk::ThroughShut(&party_ways, waits);
-        let command = scripted_walk(mind, &level.0, &player.0, goal, now, &ways);
+        let player_avoid: Vec<crate::walk::AvoidBody> = avoid_raw
+            .iter()
+            .map(|&(who, at, space, still, _)| crate::walk::AvoidBody {
+                who,
+                at,
+                space,
+                still_unpushable: still,
+            })
+            .collect();
+        let command = scripted_walk(
+            mind,
+            &level.0,
+            &player.0,
+            goal,
+            now,
+            &ways,
+            id.0,
+            &player_avoid,
+        );
         fighting.0.last_command = command;
         driven.0.push(id.0);
     }
@@ -851,6 +929,25 @@ pub(super) fn think(
                 let waits =
                     crate::script::actions::waits_at_doors(scripts.state.actions.get(&id.0.0));
                 let ways = crate::walk::ThroughShut(opening, waits);
+                let leader =
+                    avatar.is_some_and(|a| a.0 == super::LEADER_SEAT) || lent == Some(id.0);
+                let pusher = walkers_push && !leader && (avatar.is_none() || object.is_some());
+                let mind_avoid: Vec<crate::walk::AvoidBody> = avoid_raw
+                    .iter()
+                    .map(|&(who, at, space, still, idle_side)| {
+                        let pushable_body = pusher
+                            && idle_side.is_some_and(|their| {
+                                crate::module::relation(None, me_side, their)
+                                    != super::Relation::Hostile
+                            });
+                        crate::walk::AvoidBody {
+                            who,
+                            at,
+                            space,
+                            still_unpushable: still && !pushable_body,
+                        }
+                    })
+                    .collect();
                 #[cfg(feature = "probes")]
                 let tracks_move =
                     super::scripts::MoveMeter::active_move(&scripts.state, id.0.0).is_some();
@@ -858,7 +955,7 @@ pub(super) fn think(
                 if tracks_move {
                     crate::walk::reset_replans();
                 }
-                let out = scripted_walk(mind, &level.0, ps, goal, now, &ways);
+                let out = scripted_walk(mind, &level.0, ps, goal, now, &ways, id.0, &mind_avoid);
                 #[cfg(feature = "probes")]
                 if tracks_move {
                     move_meter.add_replans(id.0.0, crate::walk::take_replans());
@@ -1512,6 +1609,7 @@ fn immobilized(fighter: &super::Fighter, ps: &MotionState, now: u64) -> bool {
         || ps.flags & crate::motion::motion_flags::KNOCKBACK_HOLD != 0
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scripted_walk(
     mind: &mut Mind,
     level: &super::Level,
@@ -1519,6 +1617,8 @@ fn scripted_walk(
     goal: &crate::script::actions::Goal,
     now: u64,
     state: &dyn crate::walk::Ways,
+    me: SimId,
+    avoid_bodies: &[crate::walk::AvoidBody],
 ) -> Command {
     let point = crate::walk::on_floor_walkmesh(level, goal.point);
     let short = math::flat_distance(point, ps.origin) > goal.range.max(tasks::SCRIPT_SPOT_M / UNIT);
@@ -1526,7 +1626,7 @@ fn scripted_walk(
     let mut command = if short && walker.arrived(ps) {
         crate::walk::toward(ps, point)
     } else {
-        walker.command_walkmesh(level, ps, now, state)
+        walker.command_walkmesh_avoid(level, ps, now, state, me, avoid_bodies)
     };
     // A script's move without its run flag walks, as in KOTOR
     // (`ActionMoveToObject(.., FALSE)`, `ActionRandomWalk`).

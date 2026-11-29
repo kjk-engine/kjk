@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `5f1d59982bda76b8`.
+Edition `4acaa1b0aafd8ec9`.
 
 ## Contents
 
@@ -269,6 +269,8 @@ Edition `5f1d59982bda76b8`.
   - [Getting Unstuck](#walking-jam)
   - [Finding the Floor](#walking-searches)
   - [Scripted Walkmesh Paths](#walking-walkmesh)
+  - [Avoiding Blocking Bodies](#walking-avoid)
+  - [Crowd Pass-Through](#walking-escalation)
 - [Targeting](#targeting)
   - [Selecting a Target](#targeting-pick)
   - [Target Size](#targeting-volumes)
@@ -11219,6 +11221,62 @@ A scripted path pays no narrow-gap penalty where the walkmesh stays at least 900
 At zero clearance from a boundary wall or placeable footprint, a scripted walkmesh step costs 200 percent more than in an open aisle.
 
 <sub>Source: ours. Code: `collision::nav::NavMesh::route_round_profile`.</sub>
+
+### <a id="walking-avoid"></a>Avoiding Blocking Bodies
+
+When a scripted walker bumps into a character it cannot push or step beside,
+it remembers up to two blocking characters and replans with a one-time
+15000 mm entry cost across faces within
+0.55 meters plus personal space of those blockers
+and any still, unpushable bystanders. Body-triggered replans wait at least
+0.4 seconds apart and reset the route-progress baseline
+at most 3 times per move.
+
+<a id="walking-avoid-radius-m"></a>**Blocker Avoidance Margin** = **0.55 m** · `walking.avoid.radius_m`
+
+A scripted replan marks walkmesh faces within 0.55 meters plus personal space of an avoided or still unpushable character.
+
+<sub>Source: ours. Code: `sim::walk::kotor_step`.</sub>
+
+<a id="walking-avoid-blocker-penalty-mm"></a>**Blocker Entry Penalty** = **15000 mm** · `walking.avoid.blocker_penalty_mm`
+
+Stepping from an unmasked walkmesh face into a blocker's avoidance mask adds a one-time 15000 mm cost.
+
+<sub>Source: ours. Code: `collision::nav::NavMesh::route_round_avoid`.</sub>
+
+<a id="walking-avoid-replan-gap-ms"></a>**Body Replan Cooldown** = **0.4 seconds** (`400 ms`) · `walking.avoid.replan_gap_ms`
+
+A walker waits at least 0.4 seconds between body-triggered route replans.
+
+<sub>Source: ours. Code: `sim::walk::kotor_step`.</sub>
+
+<a id="walking-avoid-reroute-limit"></a>**Maximum Detour Resets** = **3** · `walking.avoid.reroute_limit`
+
+Newly avoided blockers may reset a walker's route-remaining baseline at most 3 times on one move.
+
+<sub>Source: ours. Code: `sim::walk::kotor_step`.</sub>
+
+### <a id="walking-escalation"></a>Crowd Pass-Through
+
+When a scripted non-combat walker has a valid static walkmesh route (and is
+not wandering at random) yet makes no route progress for
+2.5 seconds, it enters non-hostile
+pass-through until it clears all overlapping characters and advances past the
+bottleneck. If it bumps another unpushable non-hostile character within
+2 seconds of leaving pass-through, it re-enters
+pass-through at once.
+
+<a id="walking-escalation-pass-through-stall-ms"></a>**Pass-Through Stall Time** = **2.5 seconds** (`2500 ms`) · `walking.escalation.pass_through_stall_ms`
+
+A scripted non-combat walker with a valid static walkmesh route enters non-hostile pass-through after 2.5 seconds without route progress.
+
+<sub>Source: ours. Code: `sim::walk::kotor_step`.</sub>
+
+<a id="walking-escalation-reenter-ms"></a>**Crowd Re-Entry Window** = **2 seconds** (`2000 ms`) · `walking.escalation.reenter_ms`
+
+After leaving pass-through, bumping another non-hostile blocker within 2 seconds re-enters pass-through immediately.
+
+<sub>Source: ours. Code: `sim::walk::kotor_step`.</sub>
 
 ## <a id="targeting"></a>Targeting
 

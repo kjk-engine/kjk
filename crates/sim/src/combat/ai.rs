@@ -101,6 +101,11 @@ pub struct Mind {
     /// A script's move is under way for it (`script::actions::Goal`), as
     /// the authority's scripts left it: it walks at KOTOR's pace.
     pub moving: bool,
+    /// Its front queued action is `ActionRandomWalk`, so a stalled walk picks
+    /// a new wander destination rather than entering pass-through.
+    pub wandering: bool,
+    /// Its front queued move waits before locked doors (`ActionMoveToObject`).
+    pub waits_at_shut: bool,
     /// Where it is walking to, if anywhere.
     pub walker: Option<Walker>,
     /// Where it last saw its target, and when (sim ms).
@@ -133,18 +138,26 @@ impl Mind {
 
     /// Walks to `goal`: a new walk if it had none or the goal moved more
     /// than `moved` units (seen from above) from the one it had. When a
-    /// walk is rebuilt because its moving target shifted, its bump memory
-    /// (`bumps` and `bumped`) carries over.
+    /// walk is rebuilt because its moving target shifted, its bump and
+    /// blocker memory carries over while resetting the route-progress
+    /// baseline for the new goal without counting against `reroutes`.
     pub fn walk_to(&mut self, goal: Vec3, moved: f32) -> &mut Walker {
-        let carry = self.walker.and_then(|walker| {
+        let carry = self.walker.filter(|walker| {
             let d = [walker.goal[0] - goal[0], walker.goal[1] - goal[1]];
-            (d[0] * d[0] + d[1] * d[1] > moved * moved).then_some((walker.bumps, walker.bumped))
+            d[0] * d[0] + d[1] * d[1] > moved * moved
         });
         if self.walker.is_none() || carry.is_some() {
             let mut next = Walker::new(goal);
-            if let Some((bumps, bumped)) = carry {
-                next.bumps = bumps;
-                next.bumped = bumped;
+            if let Some(prev) = carry {
+                next.bumps = prev.bumps;
+                next.bumped = prev.bumped;
+                next.avoid = prev.avoid;
+                next.progress_ms = prev.progress_ms;
+                next.stage2_start_mm = if prev.stage == 2 { u32::MAX } else { 0 };
+                next.reroutes = prev.reroutes;
+                next.stage = prev.stage;
+                next.replanned_ms = prev.replanned_ms;
+                next.stage2_left_ms = prev.stage2_left_ms;
             }
             self.walker = Some(next);
         }
@@ -156,8 +169,12 @@ impl Mind {
         for seat in [self.leader, self.driver] {
             write_fixed(out, seat.as_ref(), &Seat(0), |seat, out| out.u8(seat.0));
         }
-        // Its flags in one byte: steered, queued, moving.
-        out.u8(u8::from(self.steered) | u8::from(self.queued) << 1 | u8::from(self.moving) << 2);
+        // Its flags in one byte: steered, queued, moving, wandering, waits_at_shut.
+        out.u8(u8::from(self.steered)
+            | u8::from(self.queued) << 1
+            | u8::from(self.moving) << 2
+            | u8::from(self.wandering) << 3
+            | u8::from(self.waits_at_shut) << 4);
         write_fixed(out, self.walker.as_ref(), &Walker::BLANK, Walker::encode);
         write_fixed(
             out,
@@ -191,10 +208,21 @@ impl Mind {
         let (leader, driver) = (seat(input, "leader flag")?, seat(input, "driver flag")?);
         let at = input.at();
         let flags = input.u8()?;
-        if flags > 7 {
+        let max_flags = if input.since(crate::since::snapshot::NAV_PR3_REROUTE_PASSTHROUGH) {
+            31
+        } else {
+            7
+        };
+        if flags > max_flags {
             return Err(input.invalid("mind flags", at));
         }
-        let (steered, queued, moving) = (flags & 1 != 0, flags & 2 != 0, flags & 4 != 0);
+        let (steered, queued, moving, wandering, waits_at_shut) = (
+            flags & 1 != 0,
+            flags & 2 != 0,
+            flags & 4 != 0,
+            flags & 8 != 0,
+            flags & 16 != 0,
+        );
         Ok(Mind {
             task,
             leader,
@@ -202,6 +230,8 @@ impl Mind {
             steered,
             queued,
             moving,
+            wandering,
+            waits_at_shut,
             walker: read_fixed(input, &Walker::BLANK, Walker::decode, "walker flag")?,
             last_seen: read_fixed(
                 input,

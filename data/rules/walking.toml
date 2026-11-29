@@ -467,3 +467,85 @@ range = [0, 1000]
 summary = "At zero clearance from a boundary wall or placeable footprint, a scripted walkmesh step costs {walking.walkmesh.narrow_max_pct:bare} percent more than in an open aisle."
 source = "ours"
 see = "collision::nav::NavMesh::route_round_profile"
+
+[avoid]
+title = "Avoiding Blocking Bodies"
+summary = """
+When a scripted walker bumps into a character it cannot push or step beside,
+it remembers up to two blocking characters and replans with a one-time
+{walking.avoid.blocker_penalty_mm} entry cost across faces within
+{walking.avoid.radius_m:bare} meters plus personal space of those blockers
+and any still, unpushable bystanders. Body-triggered replans wait at least
+{walking.avoid.replan_gap_ms:s} apart and reset the route-progress baseline
+at most {walking.avoid.reroute_limit:bare} times per move.
+"""
+
+[avoid.radius_m]
+name = "Blocker Avoidance Margin"
+value = 0.55
+unit = "m"
+range = [0.0, 3.0]
+summary = "A scripted replan marks walkmesh faces within {walking.avoid.radius_m:bare} meters plus personal space of an avoided or still unpushable character."
+source = "ours"
+see = "sim::walk::kotor_step"
+
+[avoid.blocker_penalty_mm]
+name = "Blocker Entry Penalty"
+type = "u32"
+value = 15000
+unit = "mm"
+range = [0, 50000]
+summary = "Stepping from an unmasked walkmesh face into a blocker's avoidance mask adds a one-time {walking.avoid.blocker_penalty_mm} cost."
+source = "ours"
+see = "collision::nav::NavMesh::route_round_avoid"
+
+[avoid.replan_gap_ms]
+name = "Body Replan Cooldown"
+type = "u64"
+value = 400
+unit = "ms"
+range = [0, 5000]
+summary = "A walker waits at least {walking.avoid.replan_gap_ms:s} between body-triggered route replans."
+source = "ours"
+see = "sim::walk::kotor_step"
+
+[avoid.reroute_limit]
+name = "Maximum Detour Resets"
+type = "u8"
+value = 3
+range = [0, 20]
+summary = "Newly avoided blockers may reset a walker's route-remaining baseline at most {walking.avoid.reroute_limit:bare} times on one move."
+source = "ours"
+see = "sim::walk::kotor_step"
+
+[escalation]
+title = "Crowd Pass-Through"
+summary = """
+When a scripted non-combat walker has a valid static walkmesh route (and is
+not wandering at random) yet makes no route progress for
+{walking.escalation.pass_through_stall_ms:s}, it enters non-hostile
+pass-through until it clears all overlapping characters and advances past the
+bottleneck. If it bumps another unpushable non-hostile character within
+{walking.escalation.reenter_ms:s} of leaving pass-through, it re-enters
+pass-through at once.
+"""
+
+[escalation.pass_through_stall_ms]
+name = "Pass-Through Stall Time"
+type = "u64"
+value = 2500
+unit = "ms"
+range = [500, 30000]
+summary = "A scripted non-combat walker with a valid static walkmesh route enters non-hostile pass-through after {walking.escalation.pass_through_stall_ms:s} without route progress."
+source = "ours"
+see = "sim::walk::kotor_step"
+
+[escalation.reenter_ms]
+name = "Crowd Re-Entry Window"
+type = "u64"
+value = 2000
+unit = "ms"
+range = [0, 10000]
+summary = "After leaving pass-through, bumping another non-hostile blocker within {walking.escalation.reenter_ms:s} re-enters pass-through immediately."
+source = "ours"
+see = "sim::walk::kotor_step"
