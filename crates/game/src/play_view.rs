@@ -1048,12 +1048,13 @@ fn ceiling_rise(
 /// after the last. The camera keeps an aim point a little above the eye
 /// and a place backed off behind it along the view; each chases where it
 /// should be, closing a share of the distance every 50 ms, the place the
-/// more stiffly the steeper the view and the faster it turns. The place
-/// includes the shoulder, which eases toward `shoulder` (units, left below
-/// 0) over `frame_ms`. A single trace therefore keeps the whole camera out
-/// of the level, and the chase starts from the place that was shown. The
-/// camera's `location` is that place without the shoulder, which the view
-/// looks along. A low ceiling also limits how high the place may rise
+/// more stiffly the steeper the view and the faster it turns. The chase
+/// works on the place without the shoulder, from the camera's `location`,
+/// which the view looks along. The shown place is that place moved over the
+/// shoulder, which eases toward `shoulder` (units, left below 0) over
+/// `frame_ms`. It is traced from the aim point on its own and does not feed
+/// back into the chase, so a wall beside the camera does not shorten the
+/// camera's distance behind the player more each frame. A low ceiling also limits how high the place may rise
 /// (`ceiling_rise`), so the camera does not ride along an uneven ceiling.
 /// `trace` stops a move of the camera's box short of the level. With
 /// `quirks` the shoulder is added after the chase and traced on its own
@@ -1089,8 +1090,8 @@ fn follow_camera(
         free[2] = backed_from[2] + (free[2] - backed_from[2]).min(rise);
     }
     let side = if quirks { 0.0 } else { camera.side };
-    let place: [f32; 3] = std::array::from_fn(|i| free[i] + side * right[i]);
-    let aside = |spot: [f32; 3]| std::array::from_fn(|i| spot[i] + side * right[i]);
+    let aside = |spot: [f32; 3]| -> [f32; 3] { std::array::from_fn(|i| spot[i] + side * right[i]) };
+    let place = aside(free);
     let (aim_damp, place_damp) = damps;
     // From an aim point out to a place: straight, as JA traces it; or
     // level first and then up or down, so a ceiling stops the rise but not
@@ -2445,9 +2446,15 @@ pub fn shoulder_probes() -> sim::probe::Checks {
     vec![
         ("shoulder_camera_under_ceiling", shoulder_under_ceiling()),
         ("shoulder_camera_in_the_open", shoulder_in_the_open()),
-        ("shoulder_camera_leaving_a_ceiling", shoulder_leaving_ceiling()),
+        (
+            "shoulder_camera_leaving_a_ceiling",
+            shoulder_leaving_ceiling(),
+        ),
         ("shoulder_camera_beside_a_wall", shoulder_beside_wall()),
-        ("shoulder_ceiling_search_is_not_fooled", ceiling_search_origins()),
+        (
+            "shoulder_ceiling_search_ignores_walls_behind",
+            ceiling_search_ignores_walls_and_slopes_behind(),
+        ),
     ]
 }
 
@@ -2480,6 +2487,19 @@ const CEILING_START: f32 = -3.0;
 #[cfg(feature = "probes")]
 const CEILING_PATCH: f32 = 1.5;
 
+/// A level of the probes made of `world`, with the stand-in animations.
+#[cfg(feature = "probes")]
+fn probe_level(
+    name: &str,
+    world: impl collision::CollisionWorld + Send + Sync + 'static,
+) -> sim::Level {
+    sim::Level::new(
+        name,
+        std::sync::Arc::new(world),
+        std::sync::Arc::new(sim::motion::AnimTable::stand_in()),
+    )
+}
+
 /// A level with a floor and a ceiling made of patches 1.5 m long along x,
 /// alternately `high` and `low` (metres) over the floor, wide enough that
 /// the ceiling over the camera depends on x alone. With no ceiling it is
@@ -2498,11 +2518,7 @@ fn ceiling_level(ceiling: Option<(f32, f32)>) -> sim::Level {
             ));
         }
     }
-    sim::Level::new(
-        "ceiling",
-        std::sync::Arc::new(world),
-        std::sync::Arc::new(sim::motion::AnimTable::stand_in()),
-    )
+    probe_level("ceiling", world)
 }
 
 /// The height of the walking player's aim point (units).
@@ -2606,15 +2622,9 @@ fn shoulder_in_the_open() -> Result<String, String> {
 #[cfg(feature = "probes")]
 fn ceiling_edge_level(low: f32) -> sim::Level {
     use collision::{BoxWorld, Solid};
-    let world = BoxWorld::floor(60.0, 0.0, 1.0).with(Solid::level(
-        [-60.0, -30.0, low],
-        [3.0, 30.0, low + 1.0],
-    ));
-    sim::Level::new(
-        "ceiling edge",
-        std::sync::Arc::new(world),
-        std::sync::Arc::new(sim::motion::AnimTable::stand_in()),
-    )
+    let world = BoxWorld::floor(60.0, 0.0, 1.0)
+        .with(Solid::level([-60.0, -30.0, low], [3.0, 30.0, low + 1.0]));
+    probe_level("ceiling edge", world)
 }
 
 /// The player walks out from under a ceiling 30 units over the aim point
@@ -2657,17 +2667,11 @@ fn behind_beside_wall(frame_ms: f32, seconds: f32) -> Result<(f32, f32), String>
         } else {
             (near - 0.01, near)
         };
-        if right[0].abs() > right[1].abs() {
-            Solid::level([low, -30.0, 0.0], [high, 30.0, 10.0])
-        } else {
-            Solid::level([-30.0, low, 0.0], [30.0, high, 10.0])
-        }
+        Solid::level([-30.0, low, 0.0], [30.0, high, 10.0])
     };
-    let along = if right[0].abs() > right[1].abs() { right[0] } else { right[1] };
-    let level = sim::Level::new(
+    let level = probe_level(
         "side wall",
-        std::sync::Arc::new(BoxWorld::floor(60.0, 0.0, 1.0).with(wall(along.signum()))),
-        std::sync::Arc::new(sim::motion::AnimTable::stand_in()),
+        BoxWorld::floor(60.0, 0.0, 1.0).with(wall(right[1].signum())),
     );
     let trace = |from, to| stop_short((&level, None), from, to);
     let damps = crate::camera_tune::Tracking::Ja.damps();
@@ -2713,28 +2717,23 @@ fn shoulder_beside_wall() -> Result<String, String> {
     )
 }
 
-/// The ceiling `search_ceiling` finds from the player's aim point 73 units
-/// ahead of where the camera would stand, in a level with no ceiling over
-/// the player: a wall behind the player with a low ceiling in the room
-/// beyond it, and a slope rising behind the player. Both are thin shells,
-/// as the level's collision is, so the point they put the search on the far
-/// side of is open air. Neither may read as a ceiling.
+/// The ceiling `search_ceiling` finds from the player's aim point, in a
+/// level with no ceiling over the player. The camera would stand one range
+/// behind the player. In the first level a wall stands behind the player,
+/// with a low ceiling in the room beyond it. In the second a slope rises
+/// behind the player. Both are thin shells, as the level's collision is.
+/// The ideal place lies beyond the wall and under the slope, where the
+/// search would read the room's ceiling or the underside of the slope.
+/// Neither may count as a ceiling over the player.
 #[cfg(feature = "probes")]
-fn ceiling_search_origins() -> Result<String, String> {
-    use collision::{Brush, BrushWorld, BoxWorld, Solid};
+fn ceiling_search_ignores_walls_and_slopes_behind() -> Result<String, String> {
+    use collision::{BoxWorld, Brush, BrushWorld, Solid};
     let aim = shoulder_aim()?;
     let base = [0.0, 0.0, aim];
     let place = [-SHOULDER_FRAMING.range, 0.0, aim];
     let reach = SHOULDER_FRAMING.range + 40.0;
     // A look up that reaches the end finds no ceiling but still takes the margin off.
     let open = reach - CEILING_MARGIN;
-    let level = |world: std::sync::Arc<dyn collision::CollisionWorld + Send + Sync>| {
-        sim::Level::new(
-            "search",
-            world,
-            std::sync::Arc::new(sim::motion::AnimTable::stand_in()),
-        )
-    };
     let wall_world = BoxWorld::floor(60.0, 0.0, 1.0)
         .with(Solid::level([-1.2, -30.0, 0.0], [-1.19, 30.0, 10.0]))
         .with(Solid::level(
@@ -2749,13 +2748,12 @@ fn ceiling_search_origins() -> Result<String, String> {
         dist: -plane.dist + 0.02,
     });
     let ramp_world = BrushWorld::new().with(slab);
-    let found = |world: std::sync::Arc<dyn collision::CollisionWorld + Send + Sync>| {
-        let level = level(world);
+    let found = |level: sim::Level| {
         let trace = |from, to| stop_short((&level, None), from, to);
         search_ceiling((base, place, place), reach, &trace)
     };
-    let behind_wall = found(std::sync::Arc::new(wall_world));
-    let ramp_foot = found(std::sync::Arc::new(ramp_world));
+    let behind_wall = found(probe_level("wall behind", wall_world));
+    let ramp_foot = found(probe_level("slope behind", ramp_world));
     sim::probe::check(
         behind_wall >= open - 0.01 && ramp_foot >= open - 0.01,
         format!(
