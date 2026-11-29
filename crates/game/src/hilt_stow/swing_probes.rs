@@ -203,6 +203,7 @@ fn swing(
                 around: &around,
                 rest,
                 pelvis: (place, Quat::IDENTITY),
+                pelvis_ms: f64::from(t) * 1000.0,
                 gravity: Vec3::NEG_Z,
                 ms: f64::from(t) * 1000.0,
             };

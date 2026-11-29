@@ -2317,6 +2317,7 @@ impl Wielded {
                 around: &around,
                 rest,
                 pelvis,
+                pelvis_ms: wield.swing.as_ref().map_or(ms, Swing::ms),
                 gravity,
                 ms,
             };
