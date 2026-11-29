@@ -943,7 +943,9 @@ fn ease_side(camera: &mut ThirdPerson, shoulder: f32, frame_ms: f32) {
 /// The search of `ceiling_rise`: how far over `base` the place may stand
 /// under the ceiling found over the spots and round them, at most `reach`.
 /// Round the spot without the shoulder it looks only over the spot itself,
-/// since the rings round the place cover the ground beside it.
+/// since the rings round the place cover the ground beside it. Each spot is
+/// reached by a level trace from `base`, so a wall or a slope between them
+/// stops the search on the player's side of it.
 fn search_ceiling(
     (base, place, without_shoulder): ([f32; 3], [f32; 3], [f32; 3]),
     reach: f32,
@@ -958,7 +960,7 @@ fn search_ceiling(
         }
     };
     for (spot, rings) in [(place, true), (without_shoulder, false), (base, true)] {
-        let start = [spot[0], spot[1], base[2]];
+        let start = trace(base, [spot[0], spot[1], base[2]]);
         look_up(start, 0.0);
         for radius in CEILING_RINGS.into_iter().filter(|_| rings) {
             for point in 0..8 {
@@ -995,7 +997,9 @@ fn search_ceiling(
 /// (`CEILING_RINGS`) that a wall does not shut off. A ceiling far from a
 /// spot counts for less (`CEILING_SLOPE`). The rise follows what it finds
 /// at `RISE_DOWN` and `RISE_UP`, so the camera does not ride the ceiling's
-/// unevenness.
+/// unevenness. Only a camera that already stands as high as the framing
+/// asks takes a higher limit at once, so it does not lag a change of pitch.
+/// One held down by a ceiling goes back up at `RISE_UP`.
 fn ceiling_rise(
     camera: &mut ThirdPerson,
     (base, place, without_shoulder): ([f32; 3], [f32; 3], [f32; 3]),
@@ -1032,7 +1036,7 @@ fn ceiling_rise(
         allowed
     } else if allowed < camera.rise {
         allowed.max(camera.rise - RISE_DOWN * seconds)
-    } else if allowed >= wanted {
+    } else if camera.rise >= wanted && allowed >= wanted {
         allowed
     } else {
         allowed.min(camera.rise + RISE_UP * seconds)
@@ -1086,7 +1090,7 @@ fn follow_camera(
     }
     let side = if quirks { 0.0 } else { camera.side };
     let place: [f32; 3] = std::array::from_fn(|i| free[i] + side * right[i]);
-    let beside = |shown: [f32; 3]| std::array::from_fn(|i| shown[i] - side * right[i]);
+    let aside = |spot: [f32; 3]| std::array::from_fn(|i| spot[i] + side * right[i]);
     let (aim_damp, place_damp) = damps;
     // From an aim point out to a place: straight, as JA traces it; or
     // level first and then up or down, so a ceiling stops the rise but not
@@ -1152,22 +1156,17 @@ fn follow_camera(
     if stiffness > 0.0 {
         damp += (1.0 - damp) * stiffness;
     }
-    let from = if quirks {
+    let chased = if damp >= 1.0 {
+        free
+    } else {
+        chase(free, camera.location, (1.0 - damp).powf(intervals))
+    };
+    let wanted = straighten(chased, free);
+    camera.location = put(camera.target, wanted);
+    camera.shown = if quirks {
         camera.location
     } else {
-        camera.shown
-    };
-    let chased = if damp >= 1.0 {
-        place
-    } else {
-        chase(place, from, (1.0 - damp).powf(intervals))
-    };
-    let wanted = straighten(chased, place);
-    camera.shown = put(camera.target, wanted);
-    camera.location = if quirks {
-        camera.shown
-    } else {
-        put(camera.target, beside(wanted))
+        put(camera.target, aside(wanted))
     };
     if quirks {
         camera.shown = shoulder_aside(camera, trace);
@@ -2446,6 +2445,9 @@ pub fn shoulder_probes() -> sim::probe::Checks {
     vec![
         ("shoulder_camera_under_ceiling", shoulder_under_ceiling()),
         ("shoulder_camera_in_the_open", shoulder_in_the_open()),
+        ("shoulder_camera_leaving_a_ceiling", shoulder_leaving_ceiling()),
+        ("shoulder_camera_beside_a_wall", shoulder_beside_wall()),
+        ("shoulder_ceiling_search_is_not_fooled", ceiling_search_origins()),
     ]
 }
 
@@ -2596,6 +2598,169 @@ fn shoulder_in_the_open() -> Result<String, String> {
     sim::probe::check(
         worst < 0.01,
         format!("the camera stands {wanted:.2} units up, at most {worst:.3} off"),
+    )
+}
+
+/// A level with a floor and one low ceiling, `low` metres over the floor,
+/// that ends 3 m along x: past it the room is open.
+#[cfg(feature = "probes")]
+fn ceiling_edge_level(low: f32) -> sim::Level {
+    use collision::{BoxWorld, Solid};
+    let world = BoxWorld::floor(60.0, 0.0, 1.0).with(Solid::level(
+        [-60.0, -30.0, low],
+        [3.0, 30.0, low + 1.0],
+    ));
+    sim::Level::new(
+        "ceiling edge",
+        std::sync::Arc::new(world),
+        std::sync::Arc::new(sim::motion::AnimTable::stand_in()),
+    )
+}
+
+/// The player walks out from under a ceiling 30 units over the aim point
+/// into an open room. The camera has to come up the way it comes up after
+/// any low ceiling: the largest frame moves the shown camera at most
+/// `SHOULDER_JUMP_MOST` units up, and it takes at least five frames to
+/// reach the height the framing asks for.
+#[cfg(feature = "probes")]
+fn shoulder_leaving_ceiling() -> Result<String, String> {
+    let aim = shoulder_aim()?;
+    let shown = shoulder_walk(&ceiling_edge_level((aim + 30.0) * UNIT))?;
+    let climbs: Vec<f32> = shown.windows(2).map(|w| w[1][2] - w[0][2]).collect();
+    let most = climbs.iter().copied().fold(0.0, f32::max);
+    let moving = climbs.iter().filter(|&&climb| climb > 0.05).count();
+    sim::probe::check(
+        most <= SHOULDER_JUMP_MOST && moving >= 5,
+        format!(
+            "leaving the ceiling, the largest frame moves the camera {most:.2} units up (at most {SHOULDER_JUMP_MOST}) and it climbs over {moving} frames (at least 5)"
+        ),
+    )
+}
+
+/// The shown camera's distance behind the player (units) after `seconds`
+/// of standing 10 units from a wall on the camera's side, with the view
+/// level and the camera on the "Ja" tracking, one frame every `frame_ms`.
+/// The first number is the distance on the very first frame, which does
+/// not chase anything.
+#[cfg(feature = "probes")]
+fn behind_beside_wall(frame_ms: f32, seconds: f32) -> Result<(f32, f32), String> {
+    use collision::{BoxWorld, Solid};
+    let (mut at, _) = arena_body()?;
+    at.origin = [0.0; 3];
+    at.view = [0.0; 3];
+    let (ahead, right, _) = sim::math::angle_vectors(at.view);
+    let apart = 10.0 * UNIT;
+    let wall = |sign: f32| {
+        let near = apart * sign;
+        let (low, high) = if sign > 0.0 {
+            (near, near + 0.01)
+        } else {
+            (near - 0.01, near)
+        };
+        if right[0].abs() > right[1].abs() {
+            Solid::level([low, -30.0, 0.0], [high, 30.0, 10.0])
+        } else {
+            Solid::level([-30.0, low, 0.0], [30.0, high, 10.0])
+        }
+    };
+    let along = if right[0].abs() > right[1].abs() { right[0] } else { right[1] };
+    let level = sim::Level::new(
+        "side wall",
+        std::sync::Arc::new(BoxWorld::floor(60.0, 0.0, 1.0).with(wall(along.signum()))),
+        std::sync::Arc::new(sim::motion::AnimTable::stand_in()),
+    );
+    let trace = |from, to| stop_short((&level, None), from, to);
+    let damps = crate::camera_tune::Tracking::Ja.damps();
+    let mut camera = ThirdPerson {
+        side: SHOULDER_FRAMING.shoulder,
+        ..ThirdPerson::default()
+    };
+    let behind = |camera: &ThirdPerson| {
+        let from_player: [f32; 3] = std::array::from_fn(|i| at.origin[i] / UNIT - camera.shown[i]);
+        (0..2).map(|i| from_player[i] * ahead[i]).sum::<f32>()
+    };
+    let mut first = 0.0;
+    for step in 0..(seconds * 1000.0 / frame_ms) as u32 {
+        follow_camera(
+            &mut camera,
+            (&at, &SHOULDER_FRAMING, damps, [0.0; 2]),
+            SHOULDER_FRAMING.shoulder,
+            false,
+            frame_ms,
+            &trace,
+        );
+        if step == 0 {
+            first = behind(&camera);
+        }
+    }
+    Ok((first, behind(&camera)))
+}
+
+/// Standing 10 units from a wall on the shoulder's side, the camera backs
+/// off as far as the wall lets it and stays there. After three seconds it
+/// stands as far behind the player as on the first frame, at 60 Hz and at
+/// 120 Hz.
+#[cfg(feature = "probes")]
+fn shoulder_beside_wall() -> Result<String, String> {
+    let (first, at_60) = behind_beside_wall(1000.0 / 60.0, 3.0)?;
+    let (_, at_120) = behind_beside_wall(1000.0 / 120.0, 3.0)?;
+    let off = (at_60 - first).abs().max((at_120 - first).abs());
+    sim::probe::check(
+        off < 0.5,
+        format!(
+            "beside the wall the camera stands {first:.1} units behind the player on the first frame, {at_60:.1} after 3 s at 60 Hz and {at_120:.1} at 120 Hz (at most 0.5 off)"
+        ),
+    )
+}
+
+/// The ceiling `search_ceiling` finds from the player's aim point 73 units
+/// ahead of where the camera would stand, in a level with no ceiling over
+/// the player: a wall behind the player with a low ceiling in the room
+/// beyond it, and a slope rising behind the player. Both are thin shells,
+/// as the level's collision is, so the point they put the search on the far
+/// side of is open air. Neither may read as a ceiling.
+#[cfg(feature = "probes")]
+fn ceiling_search_origins() -> Result<String, String> {
+    use collision::{Brush, BrushWorld, BoxWorld, Solid};
+    let aim = shoulder_aim()?;
+    let base = [0.0, 0.0, aim];
+    let place = [-SHOULDER_FRAMING.range, 0.0, aim];
+    let reach = SHOULDER_FRAMING.range + 40.0;
+    // A look up that reaches the end finds no ceiling but still takes the margin off.
+    let open = reach - CEILING_MARGIN;
+    let level = |world: std::sync::Arc<dyn collision::CollisionWorld + Send + Sync>| {
+        sim::Level::new(
+            "search",
+            world,
+            std::sync::Arc::new(sim::motion::AnimTable::stand_in()),
+        )
+    };
+    let wall_world = BoxWorld::floor(60.0, 0.0, 1.0)
+        .with(Solid::level([-1.2, -30.0, 0.0], [-1.19, 30.0, 10.0]))
+        .with(Solid::level(
+            [-30.0, -30.0, (aim + 30.0) * UNIT],
+            [-1.2, 30.0, (aim + 31.0) * UNIT],
+        ));
+    // A slab 2 cm thick rising along -x from the floor to 4 m high.
+    let mut slab = Brush::ramp([-2.5, -30.0, 0.0], [-0.5, 30.0, 4.0], 0, true);
+    let plane = slab.planes.last().copied().ok_or("the ramp has no slope")?;
+    slab.planes.push(collision::Plane {
+        normal: plane.normal.map(|n| -n),
+        dist: -plane.dist + 0.02,
+    });
+    let ramp_world = BrushWorld::new().with(slab);
+    let found = |world: std::sync::Arc<dyn collision::CollisionWorld + Send + Sync>| {
+        let level = level(world);
+        let trace = |from, to| stop_short((&level, None), from, to);
+        search_ceiling((base, place, place), reach, &trace)
+    };
+    let behind_wall = found(std::sync::Arc::new(wall_world));
+    let ramp_foot = found(std::sync::Arc::new(ramp_world));
+    sim::probe::check(
+        behind_wall >= open - 0.01 && ramp_foot >= open - 0.01,
+        format!(
+            "with a wall behind the player the camera may rise {behind_wall:.1} units and with a slope behind {ramp_foot:.1} (both {open:.1} with no ceiling)"
+        ),
     )
 }
 
