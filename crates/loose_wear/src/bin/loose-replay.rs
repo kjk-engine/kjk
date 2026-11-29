@@ -93,6 +93,10 @@ enum Command {
         /// The side of each square, in pixels
         #[arg(long, default_value_t = 320)]
         size: u32,
+        /// Draw as the game does, with back faces culled and the legs'
+        /// lines in magenta, and add a row of the clips' own skin
+        #[arg(long)]
+        look: bool,
     },
     /// Turn records of JSON lines into binary records
     Convert {
@@ -134,11 +138,16 @@ fn main() -> ExitCode {
             against,
             yaw,
             size,
+            look,
         } => pictures(
             (&game, &body, &record),
             at,
             (&out, against.as_deref()),
-            Camera { yaw, size },
+            Camera {
+                yaw,
+                size,
+                game: look,
+            },
         ),
     };
     match result {
@@ -347,11 +356,12 @@ fn counts(
                         .filter_map(|(_, result)| result.as_ref().ok())
                 };
                 println!(
-                    "{body:<8} {variant:<16} boots {:>5}  sunk {:>4}  cross {:>6}  thigh {:>5}",
+                    "{body:<8} {variant:<16} boots {:>5}  sunk {:>4}  cross {:>6}  thigh {:>5}  bare {:>5}",
                     ok().map(|r| r.ours.shows).sum::<usize>(),
                     ok().map(|r| r.ours.sunk_frames).sum::<usize>(),
                     ok().map(|r| r.ours.tangled_frames).sum::<usize>(),
                     ok().map(|r| r.thigh).sum::<usize>(),
+                    ok().map(|r| r.bare.0).sum::<usize>(),
                 );
             }
         }
@@ -508,6 +518,10 @@ fn report_of(value: &serde_json::Value) -> Result<Report, String> {
         sheet: (!sheet.is_null()).then(|| (count(sheet, "crossed"), count(sheet, "crossings"))),
         step_us: value["step_us"].as_f64().unwrap_or(0.0),
         thigh: count(value, "thigh"),
+        bare: (
+            count(&value["bare"], "frames"),
+            count(&value["bare"], "pixels"),
+        ),
         fall: value["fall"].as_f64(),
         lift: (value["lift"].as_array().into_iter().flatten())
             .map(|l| {
@@ -535,18 +549,19 @@ fn print_tables(entries: &[Entry], reports: &[Result<Report, String>]) {
             .iter()
             .any(|(_, r)| r.as_ref().is_ok_and(|r| r.fall.is_some()));
         println!(
-            "{:<10} {:>6} {:>5} {:>6} {:>6}{} | {:>6} {:>5} {:>6}",
+            "{:<10} {:>6} {:>5} {:>6} {:>6} {:>5}{} | {:>6} {:>5} {:>6}",
             body,
             "boots",
             "sunk",
             "cross",
             "thigh",
+            "bare",
             if falls { "   fall" } else { "" },
             "v1boot",
             "v1snk",
             "v1crs"
         );
-        let mut total = [0usize; 7];
+        let mut total = [0usize; 8];
         for (entry, result) in &rows {
             let report = match result {
                 Ok(report) => report,
@@ -564,6 +579,7 @@ fn print_tables(entries: &[Entry], reports: &[Result<Report, String>]) {
                 theirs.shows,
                 theirs.sunk_frames,
                 theirs.tangled_frames,
+                report.bare.0,
             ];
             for (sum, value) in total.iter_mut().zip(row) {
                 *sum += value;
@@ -586,17 +602,18 @@ fn print_tables(entries: &[Entry], reports: &[Result<Report, String>]) {
                 None => String::new(),
             };
             println!(
-                "{:<10} {:>6} {:>5} {:>6} {:>6}{fall} | {:>6} {:>5} {:>6}{worse}",
-                entry.name, row[0], row[1], row[2], row[3], row[4], row[5], row[6]
+                "{:<10} {:>6} {:>5} {:>6} {:>6} {:>5}{fall} | {:>6} {:>5} {:>6}{worse}",
+                entry.name, row[0], row[1], row[2], row[3], row[7], row[4], row[5], row[6]
             );
         }
         println!(
-            "{:<10} {:>6} {:>5} {:>6} {:>6}{} | {:>6} {:>5} {:>6}",
+            "{:<10} {:>6} {:>5} {:>6} {:>6} {:>5}{} | {:>6} {:>5} {:>6}",
             "TOTAL",
             total[0],
             total[1],
             total[2],
             total[3],
+            total[7],
             if falls { "       " } else { "" },
             total[4],
             total[5],

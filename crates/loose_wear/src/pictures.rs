@@ -21,6 +21,10 @@ const VIEW_HEIGHT: f32 = 2.6;
 const BACKGROUND: [u8; 3] = [236, 233, 226];
 const SKIN: [f32; 3] = [150.0, 150.0, 160.0];
 const ROBE: [f32; 3] = [170.0, 110.0, 60.0];
+/// The colour of the legs' lines in the game look (`Camera::game`).
+const LEGS: [u8; 3] = [230, 0, 200];
+/// The radius of a leg's line in the game look (metres).
+const LEG_RADIUS: f32 = 0.03;
 /// The share of a triangle's colour that its lighting does not change.
 const AMBIENT: f32 = 0.35;
 
@@ -32,6 +36,10 @@ pub struct Camera {
     pub yaw: f32,
     /// The side of one square (pixels).
     pub size: u32,
+    /// Draw as the game does: the back faces culled, and the legs' lines
+    /// in `LEGS` under the meshes, so that a leg that nothing covers shows.
+    /// A last row then draws the clips' own skin the same way.
+    pub game: bool,
 }
 
 /// One frame drawn: its game time and its squares, one for each row.
@@ -71,6 +79,9 @@ impl Sheet {
         let mut rows = vec![draw(seen, seen.solved, self.camera)];
         if let Some(against) = seen.against {
             rows.push(draw(seen, against, self.camera));
+        }
+        if self.camera.game {
+            rows.push(draw(seen, seen.animated, self.camera));
         }
         self.shots.push(Shot { ms: seen.ms, rows });
     }
@@ -120,6 +131,15 @@ fn draw(seen: &Seen, skinned: &[Vec<Vec3>], camera: Camera) -> RgbImage {
             -d.dot(toward),
         )
     };
+    if camera.game {
+        for (a, b) in legs(seen) {
+            let way = (b - a).normalize_or_zero();
+            let side = way.cross(toward).normalize_or_zero() * LEG_RADIUS;
+            let quad = [a - side, a + side, b + side, b - side].map(project);
+            fill(&mut out, &mut depth, [quad[0], quad[1], quad[2]], LEGS);
+            fill(&mut out, &mut depth, [quad[0], quad[2], quad[3]], LEGS);
+        }
+    }
     for (index, mesh) in seen.ir.meshes.iter().enumerate() {
         if mesh.referenced {
             continue;
@@ -145,6 +165,9 @@ fn draw(seen: &Seen, skinned: &[Vec<Vec3>], camera: Camera) -> RgbImage {
                 .iter()
                 .any(|&v| loose.get(v).is_some_and(|&share| share >= 0.5));
             let normal = (pb - pa).cross(pc - pa).normalize_or_zero();
+            if camera.game && normal.dot(toward) < 0.0 {
+                continue;
+            }
             let light = AMBIENT + (1.0 - AMBIENT) * normal.dot(toward).abs();
             let colour = (if robe { ROBE } else { SKIN }).map(|c| (c * light).min(255.0) as u8);
             fill(
@@ -156,6 +179,48 @@ fn draw(seen: &Seen, skinned: &[Vec<Vec3>], camera: Camera) -> RgbImage {
         }
     }
     out
+}
+
+/// The side of a square of the bare legs measure (`bare_legs`), in
+/// pixels, each about 2 cm.
+const MEASURE_SIZE: u32 = 128;
+
+/// The leg pixels of `seen` that its solved meshes leave bare and the
+/// clips' own skin covers, drawn as the game draws them from the four
+/// sides of the body, summed. Nihilus has no legs under his robe, so a
+/// leg that the robe leaves bare is a hole in him where the leg should be.
+pub fn bare_legs(seen: &Seen) -> usize {
+    [0.0f32, 90.0, 180.0, 270.0]
+        .iter()
+        .map(|&yaw| {
+            let camera = Camera {
+                yaw,
+                size: MEASURE_SIZE,
+                game: true,
+            };
+            let solved = draw(seen, seen.solved, camera);
+            let animated = draw(seen, seen.animated, camera);
+            (solved.pixels().zip(animated.pixels()))
+                .filter(|(solved, animated)| solved.0 == LEGS && animated.0 != LEGS)
+                .count()
+        })
+        .sum()
+}
+
+/// Each leg's lines, from the hip to the knee and from the knee to the
+/// ankle, where the nodes of `seen` are.
+fn legs(seen: &Seen) -> Vec<(Vec3, Vec3)> {
+    let at = |node: usize| seen.world[node].w_axis.truncate();
+    let parent = |node: usize| seen.ir.nodes[node].parent;
+    (["lfoot_g", "rfoot_g"].iter())
+        .filter_map(|name| {
+            let foot = seen.ir.node_index(name)?;
+            let shin = parent(foot)?;
+            let thigh = parent(shin)?;
+            Some([(at(thigh), at(shin)), (at(shin), at(foot))])
+        })
+        .flatten()
+        .collect()
 }
 
 /// One triangle filled where it is nearer than what is drawn.

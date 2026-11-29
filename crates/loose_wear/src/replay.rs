@@ -223,6 +223,11 @@ impl Totals {
     }
 }
 
+/// The leg pixels left bare in a frame, of the four sides together, from
+/// which `Report::bare` counts the frame: about 60 cm², a hand's width
+/// of leg.
+const BARE_FROM: usize = 15;
+
 /// What a replay found on one record.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Report {
@@ -238,6 +243,10 @@ pub struct Report {
     pub step_us: f64,
     /// Frames with a thigh's axis through the cloth sheet.
     pub thigh: usize,
+    /// Frames with `BARE_FROM` or more leg pixels that the robe leaves
+    /// bare where the clips' own skin covers them, and those pixels in all
+    /// (`pictures::bare_legs`).
+    pub bare: (usize, usize),
     /// How far the robe hangs below the pelvis on average while the body
     /// is upside down (metres), when it ever is.
     pub fall: Option<f64>,
@@ -267,8 +276,8 @@ impl Report {
         }
         let _ = write!(
             report,
-            "\n{} frames with a thigh through the sheet",
-            self.thigh
+            "\n{} frames with a thigh through the sheet; {} frames with {BARE_FROM} or more leg pixels left bare, {} in all",
+            self.thigh, self.bare.0, self.bare.1
         );
         if let Some(fall) = self.fall {
             let _ = write!(
@@ -287,6 +296,7 @@ impl Report {
             "sheet": self.sheet.map(|(frames, crossings)| serde_json::json!({ "crossed": frames, "crossings": crossings })),
             "step_us": self.step_us,
             "thigh": self.thigh,
+            "bare": { "frames": self.bare.0, "pixels": self.bare.1 },
             "fall": self.fall,
             "lift": (self.lift.iter())
                 .map(|&(at, mean, lowest)| serde_json::json!({ "s": at, "mean": mean, "lowest": lowest }))
@@ -405,12 +415,14 @@ pub fn replay_with(
         wearing.set_rate(rate);
     }
     let mut body = None;
-    let mut csv =
-        String::from("ms,through,sunk,crossings,against_through,against_sunk,against_crossings\n");
+    let mut csv = String::from(
+        "ms,through,sunk,crossings,bare,against_through,against_sunk,against_crossings\n",
+    );
     let (mut ours, mut theirs) = (Totals::default(), Totals::default());
     let (mut stepped, mut solving) = (0usize, 0.0f64);
     let (mut sheet_tangled, mut sheet_crossings) = (0usize, 0usize);
     let (mut thigh, mut falls, mut lift) = (0usize, Vec::new(), Vec::new());
+    let mut bare = (0usize, 0usize);
     let mut locals = Vec::new();
     let mut last_ms = None;
     let (mut moving, mut heading) = (None, Vec3::ZERO);
@@ -599,7 +611,7 @@ pub fn replay_with(
         if let Some(other) = other {
             theirs.add(other);
         }
-        seen(&Seen {
+        let frame = Seen {
             ms,
             ir,
             pelvis,
@@ -608,13 +620,17 @@ pub fn replay_with(
             solved: &solved_at,
             animated: &animated_at,
             against: theirs_at,
-        });
+        };
+        let pixels = crate::pictures::bare_legs(&frame);
+        bare.0 += usize::from(pixels >= BARE_FROM);
+        bare.1 += pixels;
+        seen(&frame);
         let other = other.map_or(",,".into(), |c| {
             format!("{},{},{}", c.through, c.sunk, c.crossings)
         });
         let _ = writeln!(
             csv,
-            "{ms:.2},{},{},{},{other}",
+            "{ms:.2},{},{},{},{pixels},{other}",
             mine.through, mine.sunk, mine.crossings
         );
     }
@@ -628,6 +644,7 @@ pub fn replay_with(
         sheet: (wearing.cloth.as_ref()).map(|_| (sheet_tangled, sheet_crossings)),
         step_us: solving * 1e6 / stepped.max(1) as f64,
         thigh,
+        bare,
         fall: (!falls.is_empty()).then(|| falls.iter().sum::<f64>() / falls.len() as f64),
         lift,
     })
