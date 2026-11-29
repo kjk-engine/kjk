@@ -50,7 +50,7 @@ fn filled_in() -> Result<String, String> {
         "template=bug.md",
         "&title=Sword%20shows%20as%20a%20pistol%20%26%20more&",
         "%2A%2Akjk%20version%3A%2A%2A%200.1.0%20%28abc%29",
-        "-%20%5Bx%5D%20Report%20zip%20attached",
+        "-%20%5B%20%5D%20I%20dragged%20and%20dropped%20the%20report%20zip",
     ];
     let long = issue_url(&"é".repeat(9000), "v", &me);
     let empty = issue_url("", "v", &me);
@@ -234,11 +234,23 @@ fn cap() -> Result<String, String> {
 }
 
 fn keep(root: &Path) -> Result<String, String> {
+    std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
+    let notes = root.join("kjk-report-notes.zip");
+    std::fs::write(&notes, b"notes").map_err(|error| error.to_string())?;
     for n in 0..23 {
-        save(root, format!("report {n}").as_bytes()).map_err(|error| error.to_string())?;
+        let report = format!("report {n}");
+        let path = save(root, report.as_bytes()).map_err(|error| error.to_string())?;
+        if !path.is_absolute()
+            || std::fs::read(path).map_err(|error| error.to_string())? != report.as_bytes()
+        {
+            return Err(format!("the report just saved did not contain {report}"));
+        }
     }
     let count = std::fs::read_dir(root).map_or(0, |entries| entries.count());
-    check(count == KEPT, format!("{count} kept"))
+    check(
+        count == KEPT + 1 && notes.is_file(),
+        format!("{count} files including notes"),
+    )
 }
 
 /// A run's log over `LOG_KEPT` goes in as its last whole lines.
