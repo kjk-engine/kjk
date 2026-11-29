@@ -980,9 +980,11 @@ pub(crate) fn anew(
     entities
 }
 
-/// Placement `index` (`object`) as the module puts it, as entity `id`: a
-/// creature stands up where the GIT puts it facing its way unless placed at 0 HP
-/// without `MIN_ONE_HP` or `IMMORTAL`, in which case it spawns lying dead.
+/// Placement `index` (`object`) as the module puts it, as entity `id`. A
+/// creature is placed where the GIT puts it, facing the GIT's way, as hurt
+/// as its template has it (`Fighter::hurt_as`). A creature that starts
+/// alive stands. A creature that starts dead lies dead there, with no fall
+/// played.
 fn placed(id: SimId, index: u32, object: &ObjectData) -> EntityState {
     let (player, fighter) = if object.kind == ObjectKind::Creature {
         let sheet = object.sheet.unwrap_or_else(Sheet::commoner);
@@ -1236,9 +1238,12 @@ pub(crate) fn on_walkmesh(level: &Level, to: [f32; 3]) -> bool {
 /// bodies `taken` (box origins and clearances, units); where the mark itself
 /// is on the walkmesh and `reach` walks back, a ring's place must also have
 /// a straight walk on the walkmesh to it, so no jump lands beyond a wall.
-/// A `reach` of the whole body (`ARENA`) also needs room in the level for
-/// the body's standing box there. When no place is free, there is no jump,
-/// and the jumper stays where it is.
+/// A placeable's drawn shape takes no room from the column, because the
+/// shape is not part of the walkmesh. The floor under the soles is still
+/// the top of a drawn shape where that top is in reach. A `reach` of the
+/// whole body (`ARENA`, `PARTY`) also needs room in the level for the
+/// body's standing box there, drawn shapes included. When no place is
+/// free, there is no jump, and the jumper stays where it is.
 pub(crate) fn jump_place(
     level: &Level,
     world: &dyn CollisionWorld,
@@ -1278,13 +1283,19 @@ pub(crate) fn jump_place(
         let reach = motion::STEP_HEIGHT * JUMP_FLOOR_STEPS;
         let from = [origin[0], origin[1], origin[2] + motion::STEP_HEIGHT];
         let below = [origin[0], origin[1], origin[2] - reach];
-        let trace = world.trace_excluding(
+        // The soles stand on a placeable's drawn shape where its top is
+        // within the trace's reach, as a body walking onto it would. Under
+        // the shape, the body's own moves would meet the shape on every
+        // side (`Contents::PLAYER_SOLID`).
+        let trace = world.trace(
             math::scale(from, UNIT),
             math::scale(below, UNIT),
             &soles_extents,
             Contents::PLAYER_SOLID,
-            Contents::SHAPE,
         );
+        // A placeable's drawn shape is not part of the walkmesh, so it is
+        // left out of the column's room. A creature placed in a cage stays
+        // under the cage's roof (Brotherhood of Shadow's `bos_tran`).
         let room = world.trace_excluding(
             trace.end,
             trace.end,

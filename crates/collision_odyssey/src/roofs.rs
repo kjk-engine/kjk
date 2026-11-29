@@ -268,11 +268,22 @@ pub fn walls(
         ((bounds[1][1] - origin[1]) / cell).ceil() as usize,
     ];
     let corner = |i: usize, j: usize| [origin[0] + i as f32 * cell, origin[1] + j as f32 * cell];
-    // Only columns overlapped by solid geometry high enough to be a perch
-    // (`brush.max[2] > walk_min_z + PERCH`) and low enough to be reached
-    // (`brush.min[2] <= bounds[1][2] + REACH + player.maxs[2]`) can hold a top.
-    let min_top_z = walkmesh.bounds().map_or(bounds[0][2], |(lo, _)| lo[2]) + PERCH;
-    let max_top_z = bounds[1][2] + REACH + player.maxs[2];
+    // A column can hold a top only where a brush that a box rests on
+    // overlaps it. Columns that no such brush overlaps are not looked at,
+    // so a level of kilometres of empty sky is quick to build. The heights
+    // below bound what `top` can meet, over every walkmesh face, walkable
+    // or not, because `top`'s floor is the highest face of either kind.
+    // A top is more than `PERCH` over a walkmesh face, so a brush that
+    // ends lower than `PERCH` over the lowest face holds none. The trace
+    // stops a little above the surface it meets, so the bound is `PAST`
+    // lower again. The trace starts at most `REACH` over the highest face,
+    // and the box reaches `player.maxs[2]` over its start, so a brush that
+    // begins higher than that is never met.
+    let (mesh_low, mesh_high) = walkmesh
+        .bounds()
+        .map_or((bounds[0][2], bounds[1][2]), |(lo, hi)| (lo[2], hi[2]));
+    let min_top_z = mesh_low + PERCH - PAST;
+    let max_top_z = mesh_high + REACH + player.maxs[2];
     let range = |lo: f32, hi: f32, o: f32, count: usize| -> Option<(usize, usize)> {
         if count == 0 {
             return None;

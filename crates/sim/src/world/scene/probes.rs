@@ -7687,25 +7687,24 @@ fn saved_mid_walk() -> Found {
 /// Where `probe_jump_mark` jumps the walker (m).
 const JUMP_MARK: [f32; 2] = [-3.0, 2.0];
 
-/// `JumpToLocation` clears queued actions, including an active
-/// `ActionForceMoveToLocation` whose timeout would otherwise fire after the
-/// jump and snap the body to the abandoned destination (BoS `vision3`
-/// Bastila duplicate on the bridge).
+/// A script jumps the walker with `JumpToLocation` while the walker is on
+/// a forced move (`ActionForceMoveToLocation`). The jump ends the forced
+/// move. Without that, the move's timeout would fire after the jump and
+/// put the walker back at the place the move was heading for. Brotherhood
+/// of Shadow's `vision3` jumps creatures that are still on forced moves.
+/// A wait queued behind the forced move stays in the queue, because the
+/// jump goes to the top of the queue and keeps the other actions.
 fn jump_clears_forced_move() -> Found {
     let (mut ground, walker) = walking_ground(WALK_FROM, true)?;
-    walked(
-        &mut ground,
-        walker,
-        move_to(WALK_TO, false, Some(1000)),
-        160,
-    );
+    ground.queue(walker, move_to(WALK_TO, false, Some(1000)));
+    walked(&mut ground, walker, Queue::Wait { ms: 60_000 }, 160);
     ground.run_script("probe_jump_mark", WALKER)?;
     let queued_after_jump = ground.queued(walker);
     ground.idle(1500);
     let off = between(ground.at(walker), floor_at(JUMP_MARK));
     let queued_later = ground.queued(walker);
     check(
-        queued_after_jump == 0 && queued_later == 0 && off <= 0.1,
+        queued_after_jump == 1 && queued_later == 1 && off <= 0.1,
         format!(
             "off={off:.3} m, queued_after_jump={queued_after_jump}, queued_later={queued_later}"
         ),

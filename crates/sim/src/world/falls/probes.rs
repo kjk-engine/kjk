@@ -1171,9 +1171,11 @@ fn resurrect_percent() -> Result<String, String> {
     ))
 }
 
-/// Creatures placed with `CurrentHitPoints <= 0` and without `MIN_ONE_HP`
-/// spawn lying dead (`Life::Dead`, `0` HP, `DEAD` motion flag, `BOTH_DEATH1`)
-/// and report dead to `GetIsDead`, while `MIN_ONE_HP` clamps them to 1 HP.
+/// Two creatures are placed whose templates have 0 current hit points. The
+/// first has no flag that keeps it alive. It starts dead with 0 hit points,
+/// lies with the `DEAD` motion flag in the first death animation, and
+/// `GetIsDead` says it is dead. The second has `MIN_ONE_HP`, and it starts
+/// alive with 1 hit point.
 fn placed_at_zero_hp_spawns_dead() -> Result<String, String> {
     use crate::combat::sheet::flags;
     use crate::module::Global;

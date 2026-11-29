@@ -57,8 +57,8 @@ pub trait Source {
     }
 
     /// Whether a door made from its template takes its `Tag` from its GIT
-    /// entry (true in KOTOR 2; false in KOTOR 1, which keeps the template's
-    /// tag).
+    /// entry. This is true in KOTOR 2. It is false in KOTOR 1, where the
+    /// door keeps its template's tag. False is the default.
     fn door_tag_from_git(&self) -> bool {
         false
     }
@@ -235,11 +235,15 @@ pub struct Instance {
     pub kind: Kind,
     pub template: String,
     pub tag: Vec<u8>,
-    /// A trigger's tag as its GIT entry writes it, when that is not empty
-    /// and differs from its template's. The games name the trigger by its
-    /// template's tag and never read this one. kjk's playthrough routes
-    /// name the transition triggers by it (KOTOR 2's `To_601` and
-    /// `TO_906MALa`, whose templates are all `AreaTransition`).
+    /// A trigger's or a KOTOR 1 door's tag as its GIT entry writes it, when
+    /// that is not empty and differs from its template's. The games name
+    /// the trigger by its template's tag and never read this one. kjk's
+    /// playthrough routes name the transition triggers by it (KOTOR 2's
+    /// `To_601` and `TO_906MALa`, whose templates are all `AreaTransition`).
+    /// KOTOR 1's own scripts find some doors by this tag. Kashyyyk's
+    /// `k_pkas22ab_enter` looks for `kas22_towndoor`, and the door's template
+    /// is tagged `KashyyykDoor3`. So scripts find a door by this tag as
+    /// well as by its template's (`sim::module::ObjectData::placed_tag`).
     pub placed_tag: Vec<u8>,
     pub position: [f32; 3],
     /// Facing as an angle about Z, in radians: `Bearing`, or the angle of
@@ -732,9 +736,13 @@ const PLACED_FIELDS: [&str; 21] = [
 ];
 
 /// A GIT entry as the executables read it when they place it in a new
-/// area. A waypoint is read whole from its entry. A door made from its
-/// template keeps its template's `Tag` in KOTOR 1 and reads the entry's `Tag`
-/// in KOTOR 2 (`door_tag_from_git`), taking only `PLACED_FIELDS` otherwise.
+/// area. A waypoint is read whole from its entry. A door is read whole
+/// from its entry in KOTOR 2. A door made from its template in KOTOR 1 is
+/// read from its entry without the entry's `Tag`, so the door keeps its
+/// template's tag (`Source::door_tag_from_git`). Mission to Sleheyron's
+/// `slem49` writes an empty `Tag` into each door's entry, and its scripts
+/// find the doors by their templates' tags.
+///
 /// Any other kind is made from its template, and the entry adds only
 /// `PLACED_FIELDS`. A mod's GIT that writes more fields into such an entry
 /// (an empty `Tag`, an empty `Conversation`) changes nothing in the original
@@ -746,14 +754,17 @@ fn as_placed(
     template_found: bool,
     door_tag_from_git: bool,
 ) -> std::borrow::Cow<'_, GffStruct> {
-    if kind == Kind::Waypoint || !template_found {
+    if kind == Kind::Waypoint || !template_found || (kind == Kind::Door && door_tag_from_git) {
         return std::borrow::Cow::Borrowed(item);
     }
     let kept = |field: &&fmt_odyssey::gff::GffField| {
-        (kind == Kind::Door && door_tag_from_git && field.label == b"Tag")
-            || PLACED_FIELDS
+        if kind == Kind::Door {
+            field.label != b"Tag"
+        } else {
+            PLACED_FIELDS
                 .iter()
                 .any(|label| field.label == label.as_bytes())
+        }
     };
     std::borrow::Cow::Owned(GffStruct {
         id: item.id,

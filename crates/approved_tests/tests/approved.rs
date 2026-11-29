@@ -2402,10 +2402,14 @@ fn git_entry_keeps_template_fields() {
     );
 }
 
-/// A door made from its template keeps its template's `Tag` in KOTOR 1
-/// (even when its GIT entry carries an empty or stale `Tag`, preserving any
-/// non-empty stale GIT `Tag` in `placed_tag`), and reads its GIT entry's
-/// `Tag` in KOTOR 2 when present. No installs (awaiting approval).
+/// A door made from its template keeps its template's `Tag` in KOTOR 1. It
+/// does so when its GIT entry writes an empty `Tag`, as Mission to
+/// Sleheyron's `slem49` does, and when the entry writes another tag. A
+/// different tag in the entry is kept as the door's `placed_tag`, and the
+/// sim's scripts find the door by that tag as well. A door reads its GIT
+/// entry's `Tag` in KOTOR 2. In both games the door reads the rest of its
+/// GIT entry, such as `Locked` and `Conversation`, over its template. No
+/// installs (awaiting approval).
 #[test]
 fn door_template_tag_follows_game_rule() {
     use asset_odyssey::made::{Files, blank_module, gff, node, resref};
@@ -2427,8 +2431,13 @@ fn door_template_tag_follows_game_rule() {
     }
 
     let text = |value: &str| GffValue::String(value.as_bytes().to_vec());
+    // Each door's entry locks it and gives it a conversation of its own.
     let door = |template: &str, tag: Option<&str>| {
-        let mut fields = vec![("TemplateResRef", resref(template))];
+        let mut fields = vec![
+            ("TemplateResRef", resref(template)),
+            ("Locked", GffValue::Byte(1)),
+            ("Conversation", resref("git_talk")),
+        ];
         if let Some(tag) = tag {
             fields.push(("Tag", text(tag)));
         }
@@ -2459,7 +2468,9 @@ fn door_template_tag_follows_game_rule() {
             .insert(format!("{tpl}.utd"), gff(b"UTD ", vec![("Tag", text(tag))]));
     }
 
-    let tags = |from_git: bool| -> Vec<(String, String)> {
+    // Each door's tag, its placed tag, whether it is locked, and its
+    // conversation.
+    let doors = |from_git: bool| -> Vec<(String, String, bool, String)> {
         ModuleIr::build("blank", &GameFiles(&files, from_git))
             .expect("builds")
             .areas[0]
@@ -2470,25 +2481,35 @@ fn door_template_tag_follows_game_rule() {
                 (
                     String::from_utf8_lossy(&instance.tag).into_owned(),
                     String::from_utf8_lossy(&instance.placed_tag).into_owned(),
+                    instance.locked,
+                    instance.conversation.clone(),
                 )
             })
             .collect()
     };
+    let read_as = |tag: &str, placed: &str| {
+        (
+            tag.to_string(),
+            placed.to_string(),
+            true,
+            "git_talk".to_string(),
+        )
+    };
 
     assert_eq!(
-        tags(false),
+        doors(false),
         [
-            ("VaultDoor".into(), String::new()),
-            ("Elevator".into(), "git_tag".into()),
-            ("BareDoor".into(), String::new()),
+            read_as("VaultDoor", ""),
+            read_as("Elevator", "git_tag"),
+            read_as("BareDoor", ""),
         ]
     );
     assert_eq!(
-        tags(true),
+        doors(true),
         [
-            (String::new(), String::new()),
-            ("git_tag".into(), String::new()),
-            ("BareDoor".into(), String::new()),
+            read_as("", ""),
+            read_as("git_tag", ""),
+            read_as("BareDoor", "")
         ]
     );
 }

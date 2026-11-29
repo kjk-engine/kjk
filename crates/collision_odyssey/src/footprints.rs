@@ -330,6 +330,9 @@ pub fn cut(floor: &[[[f32; 3]; 3]], footprints: &[[[f32; 3]; 3]]) -> Vec<[[f32; 
             out.push(*face);
             continue;
         }
+        // The pieces no footprint has covered yet are cut by each next
+        // footprint. A piece that a footprint covers is kept aside, so
+        // the later footprints do not cut it again.
         let mut open: Vec<Vec<[f32; 2]>> = vec![face.iter().map(|p| [p[0], p[1]]).collect()];
         let mut covered: Vec<Vec<[f32; 2]>> = Vec::new();
         for print in over {
@@ -360,20 +363,25 @@ pub fn cut(floor: &[[[f32; 3]; 3]], footprints: &[[[f32; 3]; 3]]) -> Vec<[[f32; 
 /// A convex 2D polygon on the floor plane.
 type Polygon = Vec<[f32; 2]>;
 
-/// A convex piece split by a triangle: its outside parts (convex, none
-/// overlapping), and the covered part inside if their overlap is at least
-/// `SLIVER`. Disjoint pieces are returned untouched without slicing.
+/// A convex piece of floor split by a footprint's triangle. The first part
+/// of the result is the pieces outside the triangle. They are convex, and
+/// none overlaps another. The second part is the piece inside the
+/// triangle. A piece that the triangle covers less than `SLIVER` of comes
+/// back whole as the one outside piece, with no inside piece. So does a
+/// piece whose bounds do not meet the triangle's, and it is not cut at all.
 fn split(piece: Polygon, triangle: &[[f32; 2]; 3]) -> (Vec<Polygon>, Option<Polygon>) {
-    let (mut pmin, mut pmax) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
-    for p in &piece {
-        pmin = [pmin[0].min(p[0]), pmin[1].min(p[1])];
-        pmax = [pmax[0].max(p[0]), pmax[1].max(p[1])];
-    }
-    let (mut tmin, mut tmax) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
-    for p in triangle {
-        tmin = [tmin[0].min(p[0]), tmin[1].min(p[1])];
-        tmax = [tmax[0].max(p[0]), tmax[1].max(p[1])];
-    }
+    let extent = |points: &[[f32; 2]]| {
+        points.iter().fold(
+            ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]),
+            |(lo, hi), p| {
+                (
+                    [lo[0].min(p[0]), lo[1].min(p[1])],
+                    [hi[0].max(p[0]), hi[1].max(p[1])],
+                )
+            },
+        )
+    };
+    let ((pmin, pmax), (tmin, tmax)) = (extent(&piece[..]), extent(&triangle[..]));
     if pmax[0] <= tmin[0] || pmin[0] >= tmax[0] || pmax[1] <= tmin[1] || pmin[1] >= tmax[1] {
         return (vec![piece], None);
     }

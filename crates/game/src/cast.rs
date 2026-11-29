@@ -898,7 +898,11 @@ pub struct Figure {
     adopted: [Option<sim::combat::saber::blades::Shown>; 2],
     /// The last step's angles: the legs' yaw, the spine's and neck's turns.
     pub turned: Option<angles::Pose>,
-    /// When it died (sim ms; negative when already dead before `DEATH_PLAYS_MS`).
+    /// When it died, in sim milliseconds. A body already dead when the view
+    /// first sees it is taken to have died `DEATH_PLAYS_MS` before that. The
+    /// time is signed, because it can be before the sim's clock started. A
+    /// creature that a module places dead is first seen at the module's
+    /// start.
     died: Option<i64>,
     /// Whether its snapshots have been followed yet. A body not yet followed
     /// when it is found dead died before the view first saw it.

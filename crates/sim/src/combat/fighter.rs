@@ -689,10 +689,17 @@ impl Fighter {
         }
     }
 
-    /// Short of full by what a template's current hit points are under its
-    /// most (`module::ObjectData::hit_points`: a creature placed or made
-    /// hurt), or dead on spawn when at 0 or below without `MIN_ONE_HP` or
-    /// `IMMORTAL`.
+    /// The fighter as hurt as its template has it. `hit_points` is the
+    /// template's current and most hit points
+    /// (`module::ObjectData::hit_points`). The fighter starts short of full
+    /// by as much as the current hit points are under the most, with at
+    /// least 1 hit point left. A template whose current hit points are 0 or
+    /// less makes the fighter start dead, with 0 hit points. A template
+    /// whose sheet keeps it at 1 hit point or makes it immortal
+    /// (`flags::MIN_ONE_HP`, `flags::IMMORTAL`) starts alive instead. No
+    /// template of either game's own data has 0 current hit points. The mods
+    /// that write 0 use it for corpses laid out as scenery (Mission to
+    /// Sleheyron's `dead_cz1`, `dead_bowman` and `deadgamor`).
     pub fn hurt_as(mut self, hit_points: Option<(i32, i32)>, sheet_flags: u8) -> Fighter {
         if let Some((now, most)) = hit_points {
             if now <= 0 && sheet_flags & (flags::MIN_ONE_HP | flags::IMMORTAL) == 0 {

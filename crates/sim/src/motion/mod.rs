@@ -235,7 +235,9 @@ impl MotionState {
         }
     }
 
-    /// A body lying dead at `origin`, facing `yaw` degrees.
+    /// A body lying dead at `origin`, facing `yaw` degrees. Its legs and
+    /// torso hold the first death animation. The view draws a body that is
+    /// dead when it is first seen at the animation's end, lying down.
     pub fn dead(origin: Vec3, yaw: f32) -> MotionState {
         let mut motion = MotionState::standing(origin, yaw);
         motion.flags |= motion_flags::DEAD;
