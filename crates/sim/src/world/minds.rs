@@ -293,11 +293,15 @@ pub(super) fn think(
         .filter(|(.., fighting)| fighting.0.alive())
         .map(|(id, avatar, object, sheet, player, fighting)| {
             let fighter = &fighting.0;
-            let still = fighter.mind.walker.is_none() && player.0.velocity == [0.0; 3];
+            let active_yield = fighter.mind.yield_step.filter(|ys| now < ys.until_ms);
+            let still = fighter.mind.walker.is_none()
+                && active_yield.is_none()
+                && player.0.velocity == [0.0; 3];
             let idle = avatar.is_none()
                 && object.is_some()
                 && !super::in_party(avatar, fighter)
                 && fighter.mind.walker.is_none()
+                && active_yield.is_none()
                 && fighter.mind.task == Task::Idle
                 && !fighter.acting.is_some_and(|a| a.playing(now))
                 && fighter.combat_until <= now

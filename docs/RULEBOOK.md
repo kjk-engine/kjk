@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `4acaa1b0aafd8ec9`.
+Edition `c037731b663eee5f`.
 
 ## Contents
 
@@ -271,6 +271,8 @@ Edition `4acaa1b0aafd8ec9`.
   - [Scripted Walkmesh Paths](#walking-walkmesh)
   - [Avoiding Blocking Bodies](#walking-avoid)
   - [Crowd Pass-Through](#walking-escalation)
+  - [Stepping Aside](#walking-yield)
+  - [Corner Blending](#walking-steering)
 - [Targeting](#targeting)
   - [Selecting a Target](#targeting-pick)
   - [Target Size](#targeting-volumes)
@@ -11275,6 +11277,36 @@ A scripted non-combat walker with a valid static walkmesh route enters non-hosti
 <a id="walking-escalation-reenter-ms"></a>**Crowd Re-Entry Window** = **2 seconds** (`2000 ms`) · `walking.escalation.reenter_ms`
 
 After leaving pass-through, bumping another non-hostile blocker within 2 seconds re-enters pass-through immediately.
+
+<sub>Source: ours. Code: `sim::walk::kotor_step`.</sub>
+
+### <a id="walking-yield"></a>Stepping Aside
+
+When a scripted walker pushes an idle non-hostile bystander out of its way,
+the bystander steps onto the clear spot at 1.5 m/s for up to
+0.75 seconds while the walker passes without stopping.
+
+<a id="walking-yield-speed-m-s"></a>**Bystander Step-Aside Speed** = **1.5 m/s** · `walking.yield.speed_m_s`
+
+An idle bystander pushed aside by a walker steps toward its clear spot at 1.5 m/s.
+
+<sub>Source: ours. Code: `sim::world::move_actors`.</sub>
+
+<a id="walking-yield-duration-ms"></a>**Bystander Step-Aside Duration** = **0.75 seconds** (`750 ms`) · `walking.yield.duration_ms`
+
+A pushed bystander steps toward its clear spot for at most 0.75 seconds, and the walker ignores contact with that bystander meanwhile.
+
+<sub>Source: ours. Code: `sim::world::move_actors`.</sub>
+
+### <a id="walking-steering"></a>Corner Blending
+
+As a scripted walker approaches an intermediate corner of its walkmesh route,
+it steers smoothly onto the outgoing leg within 0.45
+meters whenever the blended chord stays clear on the walkmesh.
+
+<a id="walking-steering-corner-blend-m"></a>**Corner Blend Distance** = **0.45 m** · `walking.steering.corner_blend_m`
+
+Within 0.45 meters of an intermediate route corner, a scripted walker aims 0.45 meters along the next leg when the chord keeps to passable walkmesh floor.
 
 <sub>Source: ours. Code: `sim::walk::kotor_step`.</sub>
 

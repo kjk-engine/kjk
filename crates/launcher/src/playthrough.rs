@@ -2079,21 +2079,29 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                 // (`goal_taken`: a wounded soldier following
                                 // the party into the citadel's TSF station
                                 // doorway held the Exile 0.9 m off for good).
-                                let near = choice.zip(data.as_ref()).map_or(d <= NEAR_M, |(choice, data)| {
-                                    sim::target::Walk::near(
-                                        &player,
-                                        sim::target::Spot::plain(at, choice, data.kind),
-                                    )
-                                        || (arrived || goal_held) && d <= sim::target::reach(choice, data.kind)
-                                        // Held off by a placeable's drawn shape
-                                        // where the sim's own check lets the use
-                                        // through (`uses::body_point`: the Ebon
-                                        // Hawk's hyperdrive, whose model stands
-                                        // 3 m out past its walkmesh).
-                                        || data.kind == ObjectKind::Placeable
-                                            && stalled
-                                            && verb.is_some_and(|verb| world.may_use(&player, index, verb))
-                                });
+                                let near = if matches!(goal, Goal::Bash(_)) && !ranged(&me) {
+                                    d <= melee_m().0
+                                        || (arrived || goal_held)
+                                            && choice.zip(data.as_ref()).is_some_and(|(c, data)| {
+                                                d <= sim::target::reach(c, data.kind)
+                                            })
+                                } else {
+                                    choice.zip(data.as_ref()).map_or(d <= NEAR_M, |(choice, data)| {
+                                        sim::target::Walk::near(
+                                            &player,
+                                            sim::target::Spot::plain(at, choice, data.kind),
+                                        )
+                                            || (arrived || goal_held) && d <= sim::target::reach(choice, data.kind)
+                                            // Held off by a placeable's drawn shape
+                                            // where the sim's own check lets the use
+                                            // through (`uses::body_point`: the Ebon
+                                            // Hawk's hyperdrive, whose model stands
+                                            // 3 m out past its walkmesh).
+                                            || data.kind == ObjectKind::Placeable
+                                                && stalled
+                                                && verb.is_some_and(|verb| world.may_use(&player, index, verb))
+                                    })
+                                };
                                 let alive = |e: &sim::EntityState| e.fighter.is_some_and(|f| f.alive());
                                 // In its fight, or in a scene of its
                                 // scripts (moves queued, code deferred).

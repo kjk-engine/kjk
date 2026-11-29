@@ -33,6 +33,7 @@ use crate::combat::{grenades, items};
 use crate::input::{Seat, buttons};
 use crate::math::Vec3;
 use crate::script::{Menu, Talent};
+use crate::snapshot::SimId;
 use crate::walk::Walker;
 use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
 use rules::minds::powers;
@@ -80,6 +81,22 @@ pub enum Task {
 
 const TASKS: [Task; 4] = [Task::Idle, Task::Engage, Task::Chase, Task::Follow];
 
+/// Smooth step-aside target for an idle bystander nudged out of a walker's way.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct YieldStep {
+    pub to: Vec3,
+    pub by: SimId,
+    pub until_ms: u64,
+}
+
+impl YieldStep {
+    pub(crate) const BLANK: YieldStep = YieldStep {
+        to: [0.0; 3],
+        by: SimId(0),
+        until_ms: 0,
+    };
+}
+
 /// A mind's state (see the module documentation).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Mind {
@@ -108,6 +125,8 @@ pub struct Mind {
     pub waits_at_shut: bool,
     /// Where it is walking to, if anywhere.
     pub walker: Option<Walker>,
+    /// Active step-aside glide when a walker nudges this idle bystander aside.
+    pub yield_step: Option<YieldStep>,
     /// Where it last saw its target, and when (sim ms).
     pub last_seen: Option<(Vec3, u64)>,
     /// No new power before this (sim ms).
@@ -142,6 +161,7 @@ impl Mind {
     /// blocker memory carries over while resetting the route-progress
     /// baseline for the new goal without counting against `reroutes`.
     pub fn walk_to(&mut self, goal: Vec3, moved: f32) -> &mut Walker {
+        self.yield_step = None;
         let carry = self.walker.filter(|walker| {
             let d = [walker.goal[0] - goal[0], walker.goal[1] - goal[1]];
             d[0] * d[0] + d[1] * d[1] > moved * moved
@@ -194,6 +214,18 @@ impl Mind {
         out.u64(self.aware_at);
         self.pace.encode(out);
         self.troop.encode(out);
+        write_fixed(
+            out,
+            self.yield_step.as_ref(),
+            &YieldStep::BLANK,
+            |ys, out| {
+                for value in ys.to {
+                    out.f32(value);
+                }
+                out.u32(ys.by.0);
+                out.u64(ys.until_ms);
+            },
+        );
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<Mind, DecodeError> {
@@ -246,6 +278,22 @@ impl Mind {
             aware_at: input.u64()?,
             pace: Pace::decode(input)?,
             troop: Troop::decode(input)?,
+            yield_step: if input.since(crate::since::snapshot::NAV_PR4_VISUAL_POLISH) {
+                read_fixed(
+                    input,
+                    &YieldStep::BLANK,
+                    |input| {
+                        Ok(YieldStep {
+                            to: [input.f32()?, input.f32()?, input.f32()?],
+                            by: SimId(input.u32()?),
+                            until_ms: input.u64()?,
+                        })
+                    },
+                    "yield step flag",
+                )?
+            } else {
+                None
+            },
         })
     }
 }
