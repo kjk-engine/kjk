@@ -2946,7 +2946,11 @@ impl CreatureLoad {
                 acted,
                 strides,
                 creature: creature_type,
-                loose: crate::loose_parts::worn((loaded, &mut self.loose), resolver, &body)?,
+                loose: crate::loose_parts::worn(
+                    (loaded, &mut self.loose),
+                    resolver,
+                    (&body, look.head.as_deref()),
+                )?,
                 ..CreatureClips::default()
             }
         } else {

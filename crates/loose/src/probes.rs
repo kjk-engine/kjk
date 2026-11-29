@@ -940,6 +940,101 @@ fn leans_in_wind() -> Probe {
     }
 }
 
+/// A strip of hair 32 cm long and 6 cm wide behind the trunk, held by its
+/// top row, through `motion` for `seconds`. It gives the farthest its
+/// bottom row went from rest (metres), the farthest the top row moved, the
+/// deepest a strand point went inside the trunk, and whether every vertex
+/// stayed finite.
+fn tress_run(motion: Motion, seconds: f32) -> (f32, f32, f32, bool) {
+    use crate::{Hair, Lock, Tress, Tresses};
+    let rows = 9;
+    let mut positions = Vec::new();
+    let mut freedom = Vec::new();
+    for row in 0..rows {
+        for x in [-0.03, 0.03] {
+            positions.push(Vec3::new(x, -0.16, 0.4 - 0.04 * row as f32));
+            freedom.push(if row == 0 { 0.0 } else { 1.0 });
+        }
+    }
+    let triangles = (0..rows as u32 - 1)
+        .flat_map(|row| {
+            let (a, b) = (2 * row, 2 * row + 2);
+            [[a, a + 1, b], [a + 1, b + 1, b]]
+        })
+        .collect();
+    let lock = Lock {
+        node: TRUNK,
+        normals: vec![Vec3::NEG_Y; positions.len()],
+        positions: positions.clone(),
+        triangles,
+        freedom,
+    };
+    let skeleton = Skeleton {
+        parents: vec![None, Some(ROOT), Some(ROOT)],
+        rest: vec![Frame::IDENTITY, upright(), Frame::IDENTITY],
+        anchor: ROOT,
+    };
+    let tresses = Tresses::new(
+        &[lock],
+        &skeleton,
+        Some(figure()),
+        Hair::default(),
+        Settings::default(),
+    )
+    .expect("the probe's lock is sound")
+    .expect("the probe's lock swings");
+    let mut tress = Tress::new(std::sync::Arc::new(tresses));
+    let mut run = Run::new();
+    let (mut swung, mut held) = (0.0f32, 0.0f32);
+    let mut finite = true;
+    let frames = (seconds / FRAME).round() as usize;
+    for frame in 0..=frames {
+        let (root, trunk) = motion(frame as f32 * FRAME);
+        let locals = [Frame::IDENTITY, trunk, Frame::IDENTITY];
+        tress.step(
+            if frame == 0 { 0.0 } else { FRAME },
+            root,
+            &locals,
+            Some(0.0),
+        );
+        check(tress.solver(), &mut run);
+        let drawn = &tress.drawn()[0];
+        for (k, ((at, _), rest)) in drawn.iter().zip(&positions).enumerate() {
+            finite &= at.is_finite();
+            match k / 2 {
+                0 => held = held.max(at.distance(*rest)),
+                row if row == rows - 1 => swung = swung.max(at.distance(*rest)),
+                _ => {}
+            }
+        }
+    }
+    (swung, held, run.inside, finite && run.finite)
+}
+
+/// Hair on the strand solver swings in a spin and a flip, keeps its held
+/// row in place, and stays out of the trunk.
+fn tress_swings() -> Probe {
+    let (spun, spun_held, spun_inside, spun_finite) = tress_run(spin, 2.5);
+    let (flipped, flipped_held, flipped_inside, flipped_finite) = tress_run(flip, 2.0);
+    Probe {
+        name: "hair swings on its strand".into(),
+        expect: "the bottom of a 32 cm strip of hair swings at least 2 cm from rest in a spin and 5 cm in a flip, its held top row does not move, no strand point ends a frame 2 mm inside the trunk, and every vertex stays finite",
+        measured: format!(
+            "spin: swung {spun:.3} m, top {spun_held:.4} m, inside {:.1} mm, finite {spun_finite}; flip: swung {flipped:.3} m, top {flipped_held:.4} m, inside {:.1} mm, finite {flipped_finite}",
+            spun_inside * 1000.0,
+            flipped_inside * 1000.0
+        ),
+        pass: spun >= 0.02
+            && flipped >= 0.05
+            && spun_held < 1e-4
+            && flipped_held < 1e-4
+            && spun_inside < 0.002
+            && flipped_inside < 0.002
+            && spun_finite
+            && flipped_finite,
+    }
+}
+
 /// The least share of their distance at rest that two points of different
 /// chains of the probes' skirt keep.
 const APART_KEPT: f32 = 0.35;
@@ -1117,6 +1212,7 @@ pub fn all() -> Vec<Probe> {
     probes.push(spin_felt_by_inertia());
     probes.push(hung_straight());
     probes.push(leans_in_wind());
+    probes.push(tress_swings());
     probes.push(skirt_apart(
         "skirt chains keep apart while a leg kicks through",
         |_| (Frame::IDENTITY, upright()),

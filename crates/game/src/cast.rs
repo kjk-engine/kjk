@@ -3404,6 +3404,10 @@ impl Cast {
             models,
             commands,
         );
+        let hung_nodes = crate::face::hung_head(&scene.models, model).and_then(|head| {
+            let (head_root, head_nodes) = models.get(head)?.as_ref()?;
+            Some((*head_root, head_nodes.clone()))
+        });
         let hung = crate::face::hung_head(&scene.models, model).and_then(|head| {
             let (head_root, head_nodes) = models.get(head)?.as_ref()?;
             let placed = scene.models.get(head)?;
@@ -3423,9 +3427,18 @@ impl Cast {
             Look::Retargeted { rig, .. } => rig.loose.clone(),
             _ => None,
         }
-        .map(|model| crate::loose_parts::Wearer {
-            model,
-            nodes: nodes.as_slice().into(),
+        .map(|model| {
+            let mut listed = nodes.clone();
+            if model.hair_on_head()
+                && let Some((head_root, head_nodes)) = hung_nodes
+            {
+                listed.push(head_root);
+                listed.extend(head_nodes);
+            }
+            crate::loose_parts::Wearer {
+                model,
+                nodes: listed.into(),
+            }
         });
         if let Look::Retargeted { gait: bound, .. } = &mut look {
             *bound = gait.map(|clips| crate::gait::Gait::bound(placed, &clips, &nodes));

@@ -185,7 +185,7 @@ pub fn replay(discovery: &vfs::Discovery, options: &Options) -> Result<String, S
         .ok_or(format!("{}.mdl: not found", options.body))?;
     let chain = crate::viewer::chain_clips(&mut cache, &resolver, &ir)?;
     let clips: Vec<&AnimationIr> = chain.iter().collect();
-    let model = Model::new(&ir, &clips).ok_or(format!("{}: no robe solver", ir.name))?;
+    let model = Model::new(&ir, None, &clips).ok_or(format!("{}: no robe solver", ir.name))?;
     let rest = crate::cast::rest_of(&ir);
     let parents: Vec<Option<usize>> = rest.iter().map(|(parent, ..)| *parent).collect();
     let leg_nodes: Vec<[usize; 3]> = (model.feet.iter())

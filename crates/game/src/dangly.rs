@@ -379,6 +379,9 @@ pub struct Dangly {
     mesh: AssetId<Mesh>,
     first: u32,
     shown: Vec<Vec3>,
+    /// Whether the robe and cape solver draws the mesh instead
+    /// (`loose_parts::comb`). The sway then leaves it alone.
+    solved: bool,
 }
 
 impl Dangly {
@@ -398,7 +401,32 @@ impl Dangly {
             mesh,
             first,
             shown,
+            solved: false,
         }
+    }
+
+    /// The first of its slots in the sway list, and its number of vertices.
+    pub(crate) fn slots(&self) -> (u32, usize) {
+        (self.first, self.rest.len())
+    }
+
+    /// Whether the mesh shows the vertex buffer that its slots are for.
+    pub(crate) fn shown_in(&self, mesh: AssetId<Mesh>) -> bool {
+        mesh == self.mesh
+    }
+
+    /// The robe and cape solver draws the mesh from now on.
+    pub(crate) fn hold(&mut self) {
+        self.solved = true;
+    }
+
+    /// The sway draws the mesh again, from its rest.
+    pub(crate) fn release(&mut self) {
+        self.solved = false;
+        self.at.clone_from(&self.rest);
+        self.velocity.fill(Vec3::ZERO);
+        self.last = None;
+        self.moving = true;
     }
 
     /// One frame of `dt` seconds (held within `DT_MIN`..`DT_MAX`) with the
@@ -511,7 +539,7 @@ fn sway(
     let mut vertices = 0;
     if dt <= 0.0 || !swaying() {
         for (mut dangly, _, mesh) in &mut danglies {
-            if mesh.id() == dangly.mesh && std::mem::take(&mut dangly.moving) {
+            if mesh.id() == dangly.mesh && !dangly.solved && std::mem::take(&mut dangly.moving) {
                 slots.write(dangly.first, dangly.shown.iter().map(|&at| (at, at)));
             }
         }
@@ -519,7 +547,7 @@ fn sway(
         let dt = dt.clamp(DT_MIN, DT_MAX);
         let to_game = game_to_bevy().inverse();
         for (mut dangly, global, mesh) in &mut danglies {
-            if mesh.id() != dangly.mesh {
+            if mesh.id() != dangly.mesh || dangly.solved {
                 continue;
             }
             let (scale, turn, place) = global.to_scale_rotation_translation();

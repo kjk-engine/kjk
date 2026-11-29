@@ -58,7 +58,8 @@ use bevy::prelude::*;
 use bevy::tasks::ComputeTaskPool;
 use console::{DumpDue, DumpFacts};
 use loose::{
-    Body, Cloth, Fabric, Frame, Link, Pattern, Place, Point, Rig, Settings, Sheet, Skeleton, Solver,
+    Body, Cloth, Fabric, Frame, Link, Pattern, Place, Point, Rig, Settings, Sheet, Skeleton,
+    Solver, Tress,
 };
 use vfs::resolver::Resolver;
 
@@ -66,6 +67,7 @@ use crate::loose_view::Loose;
 use crate::wind::Wind;
 use ragdoll::Template;
 
+mod comb;
 mod drape;
 pub mod replay;
 
@@ -379,6 +381,11 @@ pub(crate) struct Model {
     hoods: Vec<(usize, Frame)>,
     /// The node of each foot.
     feet: Vec<usize>,
+    /// Its hair and other danglymeshes on the strand solver.
+    hair: Option<comb::Hairdo>,
+    /// The body model's number of nodes. A hairdo's skeleton has the head
+    /// model's after them.
+    nodes: usize,
 }
 
 /// A body model's garments as a cloth sheet: its pattern, made once per model, and
@@ -397,11 +404,16 @@ pub(crate) struct Skirt {
 
 impl Model {
     /// The solvers for `ir`'s garments and hoods, or `None` when it has
-    /// none. `clips` are the clips that play on the model. They set how far
-    /// each point may stray (`asset_ja::loose::physics`). The points feel
-    /// the pelvis's movement through the world only in part, and the rest
-    /// of the body's in full.
-    pub(crate) fn new(ir: &ModelIr, clips: &[&AnimationIr]) -> Option<Model> {
+    /// none. `head` is the head model hung at its `headhook`, whose
+    /// danglymeshes join the body's (`comb`). `clips` are the clips that
+    /// play on the model. They set how far each point may stray
+    /// (`asset_ja::loose::physics`). The points feel the pelvis's movement
+    /// through the world only in part, and the rest of the body's in full.
+    pub(crate) fn new(
+        ir: &ModelIr,
+        head: Option<&ModelIr>,
+        clips: &[&AnimationIr],
+    ) -> Option<Model> {
         let found = finder::rig(ir, clips);
         let worn = |kinds: &[Kind]| -> Vec<usize> {
             (found.trees.iter())
@@ -409,7 +421,10 @@ impl Model {
                 .flat_map(bones_of)
                 .collect()
         };
-        if worn(&SHEET_KINDS).is_empty() && worn(&SIMULATED).is_empty() && !has_legs_skirt(&ir.name)
+        if worn(&SHEET_KINDS).is_empty()
+            && worn(&SIMULATED).is_empty()
+            && !has_legs_skirt(&ir.name)
+            && !comb::has_locks(ir, head)
         {
             return None;
         }
@@ -450,6 +465,7 @@ impl Model {
             trace: traced().is_some(),
             ..Settings::default()
         };
+        let hair = comb::hairdo((ir, head), &skeleton, body.as_ref(), settings);
         let sheet = (body.as_ref()).and_then(|body| skirt(ir, &found, &skeleton, body));
         let kinds: &[Kind] = match sheet {
             Some(_) => &BESIDE_SHEET,
@@ -470,7 +486,7 @@ impl Model {
         {
             info!("loose trace {}:\n{}", ir.name, solver.describe());
         }
-        if solver.is_none() && sheet.is_none() {
+        if solver.is_none() && sheet.is_none() && hair.is_none() {
             return None;
         }
         let at_rest = |node: usize| (node, Frame::new(rest[node].1, rest[node].2));
@@ -487,6 +503,8 @@ impl Model {
             bones,
             hoods,
             feet,
+            hair,
+            nodes: ir.nodes.len(),
         })
     }
 
@@ -496,6 +514,14 @@ impl Model {
 
     pub(crate) fn sheet(&self) -> Option<&Skirt> {
         self.sheet.as_ref()
+    }
+
+    /// Whether the model's hair is on its head model's nodes, which a body
+    /// that wears it lists after its own (`Wearer::nodes`).
+    pub(crate) fn hair_on_head(&self) -> bool {
+        self.hair
+            .as_ref()
+            .is_some_and(|hair| !hair.head_rest.is_empty())
     }
 }
 
@@ -895,18 +921,26 @@ pub(crate) type Wearables = BTreeMap<String, Option<Arc<Model>>>;
 pub(crate) fn worn(
     (cache, made): (&mut BTreeMap<String, Option<ModelIr>>, &mut Wearables),
     resolver: &Resolver,
-    ir: &ModelIr,
+    (ir, head): (&ModelIr, Option<&str>),
 ) -> Result<Option<Arc<Model>>, String> {
     if !running() {
         return Ok(None);
     }
-    let name = ir.name.to_ascii_lowercase();
+    let head = head.filter(|head| !head.eq_ignore_ascii_case("none"));
+    let name = match head {
+        Some(head) => format!("{} {}", ir.name, head).to_ascii_lowercase(),
+        None => ir.name.to_ascii_lowercase(),
+    };
     if let Some(model) = made.get(&name) {
         return Ok(model.clone());
     }
+    let head = match head {
+        Some(head) => crate::viewer::cached(cache, resolver, head)?,
+        None => None,
+    };
     let chain = crate::viewer::chain_clips(cache, resolver, ir)?;
     let clips: Vec<&AnimationIr> = chain.iter().collect();
-    let model = Model::new(ir, &clips).map(Arc::new);
+    let model = Model::new(ir, head.as_ref(), &clips).map(Arc::new);
     made.insert(name, model.clone());
     Ok(model)
 }
@@ -932,7 +966,9 @@ pub(crate) fn viewed(
 }
 
 /// A body that wears a model the solver moves: the model's solver and the
-/// body's node entities, by node.
+/// body's node entities, by node. When the model's hair is on its head
+/// (`Model::hair_on_head`), the head model's root entity and its node
+/// entities follow the body's.
 #[derive(Clone)]
 pub(crate) struct Wearer {
     pub(crate) model: Arc<Model>,
@@ -960,6 +996,13 @@ pub(crate) struct Worn {
 pub(crate) struct Wearing {
     pub(crate) solver: Option<Solver>,
     pub(crate) cloth: Option<Cloth>,
+    pub(crate) tress: Option<Tress>,
+    /// The body model's number of nodes, which its solvers read. The
+    /// tress also reads the head's after them.
+    nodes: usize,
+    /// The rest frames of the head model's root and nodes, for a body
+    /// listed without them.
+    head_rest: Vec<Frame>,
     bones: Vec<(usize, Frame)>,
     hoods: Vec<(usize, Frame)>,
     locals: Vec<Frame>,
@@ -977,6 +1020,9 @@ impl Wearing {
             solver: model.solver.clone(),
             cloth: (model.sheet.as_ref())
                 .map(|sheet| Cloth::new(sheet.pattern.clone(), fabric(), Settings::default())),
+            tress: (model.hair.as_ref()).map(|hair| Tress::new(hair.tresses.clone())),
+            nodes: model.nodes,
+            head_rest: (model.hair.as_ref()).map_or(Vec::new(), |hair| hair.head_rest.clone()),
             bones: model.bones.clone(),
             hoods: model.hoods.clone(),
             locals: Vec::new(),
@@ -1011,6 +1057,9 @@ impl Wearing {
                 .iter()
                 .map(|&node| local(node).unwrap_or(Frame::IDENTITY)),
         );
+        let listed = self.locals.len().saturating_sub(self.nodes);
+        self.locals.truncate(self.nodes + self.head_rest.len());
+        (self.locals).extend(self.head_rest.iter().skip(listed).copied());
         self.clip.clone_from(&self.locals);
         at_rest(&self.bones, &mut self.locals);
         let turned = (self.hoods.iter())
@@ -1061,6 +1110,9 @@ impl Wearing {
         if let Some(cloth) = &mut self.cloth {
             cloth.set_wind(wind);
         }
+        if let Some(tress) = &mut self.tress {
+            tress.set_wind(wind);
+        }
     }
 
     /// Steps both solvers on `self.locals`.
@@ -1072,7 +1124,8 @@ impl Wearing {
                 solver.reset();
             }
             solver.rise(risen);
-            let step = solver.step(seconds.unwrap_or(0.0), model, &self.locals, floor);
+            let body = &self.locals[..self.nodes.min(self.locals.len())];
+            let step = solver.step(seconds.unwrap_or(0.0), model, body, floor);
             self.substeps = step.substeps;
             self.reset = step.reset;
             for &(node, turn) in step.turns {
@@ -1086,9 +1139,19 @@ impl Wearing {
                 cloth.reset();
             }
             cloth.rise(risen);
-            let step = cloth.step(seconds.unwrap_or(0.0), model, &self.locals, floor);
+            let body = &self.locals[..self.nodes.min(self.locals.len())];
+            let step = cloth.step(seconds.unwrap_or(0.0), model, body, floor);
             self.substeps = self.substeps.max(step.substeps);
             self.reset |= step.reset;
+        }
+        if let Some(tress) = &mut self.tress {
+            if seconds.is_none() {
+                tress.reset();
+            }
+            tress.rise(risen);
+            let (substeps, reset) = tress.step(seconds.unwrap_or(0.0), model, &self.locals, floor);
+            self.substeps = self.substeps.max(substeps);
+            self.reset |= reset;
         }
     }
 
@@ -1110,7 +1173,7 @@ impl Wearing {
     /// to the cloth, for a body that blends between them.
     pub(crate) fn blend_drawn(&mut self, model: Frame, weight: f32) {
         if let Some(cloth) = &mut self.cloth {
-            cloth.blend_drawn(model, &self.clip, weight);
+            cloth.blend_drawn(model, &self.clip[..self.nodes.min(self.clip.len())], weight);
         }
     }
 
@@ -1123,6 +1186,7 @@ impl Wearing {
 
     pub(crate) fn points(&self) -> usize {
         self.solver.as_ref().map_or(0, Solver::len)
+            + self.tress.as_ref().map_or(0, Tress::len)
             + self
                 .cloth
                 .as_ref()
@@ -1140,6 +1204,7 @@ impl Wearing {
     pub(crate) fn rate(&self) -> f32 {
         (self.solver.as_ref().map(Solver::rate))
             .or(self.cloth.as_ref().map(Cloth::rate))
+            .or(self.tress.as_ref().map(Tress::rate))
             .unwrap_or(FULL_RATE)
     }
 
@@ -1149,6 +1214,9 @@ impl Wearing {
         }
         if let Some(cloth) = &mut self.cloth {
             cloth.set_rate(rate);
+        }
+        if let Some(tress) = &mut self.tress {
+            tress.set_rate(rate);
         }
     }
 }
@@ -1403,6 +1471,25 @@ impl Solving {
         })
     }
 
+    fn hairdos(
+        &self,
+    ) -> impl Iterator<Item = (Entity, &comb::Hairdo, &[Entity], &Tress, (bool, bool))> {
+        self.states.iter().filter_map(|(&root, state)| {
+            let hairdo = state.wearer.model.hair.as_ref()?;
+            let tress = state.wearing.tress.as_ref()?;
+            let flags = (state.stepped, state.moved);
+            Some((root, hairdo, &*state.wearer.nodes, tress, flags))
+        })
+    }
+
+    /// The hairdo and the node entities of body `root`, when it has locks
+    /// that the solvers keep.
+    fn hairdo_of(&self, root: Entity) -> Option<(&comb::Hairdo, &[Entity])> {
+        let state = self.states.get(&root)?;
+        state.wearing.tress.as_ref()?;
+        Some((state.wearer.model.hair.as_ref()?, &*state.wearer.nodes))
+    }
+
     /// The skirt and the node entities of body `root`, when it has a cloth
     /// sheet that the solvers keep.
     fn sheet_of(&self, root: Entity) -> Option<(&Skirt, &[Entity])> {
@@ -1591,10 +1678,11 @@ impl Plugin for LoosePartsPlugin {
         app.init_resource::<Solving>()
             .init_resource::<DebugView>()
             .init_resource::<drape::Draping>()
+            .init_resource::<comb::Combing>()
             .init_resource::<ClothPhysics>()
             .add_systems(
                 PostUpdate,
-                (crate::loose_view::debug_overlay, drape::drape)
+                (crate::loose_view::debug_overlay, drape::drape, comb::comb)
                     .after(bevy::transform::TransformSystems::Propagate),
             )
             .configure_sets(
