@@ -9065,7 +9065,13 @@ fn level_edit_file_names() {
         Ok(Some("levels/danm13.txt"))
     );
     assert_eq!(bake_entry("", "danm13").levels_file(), Ok(None));
-    for wrong in ["../../notes.txt", "/etc/passwd", "c:\\notes.txt"] {
+    // A drive leads out of the folder on Windows alone. On Linux and macOS
+    // `c:\notes.txt` is one plain file name.
+    let mut outside = vec!["../../notes.txt", "/etc/passwd"];
+    if cfg!(windows) {
+        outside.push("c:\\notes.txt");
+    }
+    for wrong in outside {
         let why = named(wrong).levels_file().unwrap_err();
         assert!(why.contains("not a file inside the light data"), "{why}");
     }
