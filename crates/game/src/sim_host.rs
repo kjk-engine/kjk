@@ -145,7 +145,7 @@ impl Default for StepPolicy {
     fn default() -> Self {
         Self {
             batch: true,
-            async_queue: false,
+            async_queue: true,
         }
     }
 }
@@ -153,7 +153,7 @@ impl Default for StepPolicy {
 impl StepPolicy {
     pub fn from_env() -> Self {
         let batch = env_switch("KJK_STEP_BATCH", true);
-        let async_queue = batch && env_switch("KJK_STEP_ASYNC", false);
+        let async_queue = batch && env_switch("KJK_STEP_ASYNC", true);
         Self { batch, async_queue }
     }
 }
