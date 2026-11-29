@@ -396,7 +396,8 @@ pub struct BuildOptions {
     /// is its walkmesh and the walls alone.
     pub placeable_shapes: bool,
     /// Whether the tops of tall structures over the walkmesh get walls
-    /// round them ([`roofs`]), with the edge walls.
+    /// round them ([`roofs`]), with the edge walls. An area that plays a
+    /// minigame gets none, whatever this says (`build_area`).
     pub roof_walls: bool,
 }
 
@@ -867,8 +868,11 @@ pub fn build_area(
         let edge_walls = edges::walls(&walkable, &walk_level, furniture, surfaces, walls);
         // The walls round high tops look at what a body rests on: the
         // rooms, the doors and the placeables' shapes (the walls round
-        // placeables' footprints are left out by their contents).
-        let roof_walls = if options.roof_walls {
+        // placeables' footprints are left out by their contents). An area
+        // that plays a minigame (a swoop race, a turret) gets none. Nobody
+        // walks in such an area, and its walkmesh can span kilometres, as
+        // the turret area `m12ab`'s does.
+        let roof_walls = if options.roof_walls && area.minigame.is_none() {
             roofs::walls(&walkable, &walk_level, &builder.clone().build(), surfaces)
         } else {
             Vec::new()

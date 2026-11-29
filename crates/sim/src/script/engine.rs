@@ -5007,6 +5007,7 @@ impl Engine<'_> {
                     self.place(args, 0)
                 };
                 if let Some((to, yaw)) = place {
+                    self.state.end_forced_move(caller);
                     self.out.changes.push(Change::Jump {
                         who: caller,
                         to,

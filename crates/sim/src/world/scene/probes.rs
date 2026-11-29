@@ -237,6 +237,7 @@ const PROBES: &[Probe] = &[
     ("alternating_walk_stalls", alternating_walk_stalls),
     ("predicted_matches", predicted_matches),
     ("saved_mid_walk", saved_mid_walk),
+    ("jump_clears_forced_move", jump_clears_forced_move),
 ];
 
 /// A step's length (ms).
@@ -362,6 +363,8 @@ void SetLocked(object oTarget, int bLocked);
 effect EffectVisualEffect(int nVisualEffectId, int nMissEffect=FALSE);
 // 39
 effect EffectLinkEffects(effect eChildEffect, effect eParentEffect);
+// 40
+void JumpToLocation(location lDestination);
 "#;
 
 /// K1's `visualeffects.2da` row of `VFX_DUR_HOLD`, the stasis field's look
@@ -788,6 +791,18 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
                 "probe_sleep_twice",
                 program(&[sleep.clone(), sleep].concat()),
             ),
+            ("probe_jump_mark", {
+                let [x, y, z] = floor_at(JUMP_MARK);
+                program(&[
+                    Op::Const(Const::Float(0.0)),
+                    Op::Const(Const::Float(z)),
+                    Op::Const(Const::Float(y)),
+                    Op::Const(Const::Float(x)),
+                    call(18, 3),
+                    call(19, 2),
+                    call(40, 1),
+                ])
+            }),
         ],
     )
     .with_dialogues(dialogues, voices)
@@ -7665,6 +7680,33 @@ fn saved_mid_walk() -> Found {
         format!(
             "ended at step {saved:?} and {load:?}, {:.5} m apart",
             between(there, here)
+        ),
+    )
+}
+
+/// Where `probe_jump_mark` jumps the walker (m).
+const JUMP_MARK: [f32; 2] = [-3.0, 2.0];
+
+/// A script jumps the walker with `JumpToLocation` while the walker is on
+/// a forced move (`ActionForceMoveToLocation`). The jump ends the forced
+/// move. Without that, the move's timeout would fire after the jump and
+/// put the walker back at the place the move was heading for. Brotherhood
+/// of Shadow's `vision3` jumps creatures that are still on forced moves.
+/// A wait queued behind the forced move stays in the queue, because the
+/// jump goes to the top of the queue and keeps the other actions.
+fn jump_clears_forced_move() -> Found {
+    let (mut ground, walker) = walking_ground(WALK_FROM, true)?;
+    ground.queue(walker, move_to(WALK_TO, false, Some(1000)));
+    walked(&mut ground, walker, Queue::Wait { ms: 60_000 }, 160);
+    ground.run_script("probe_jump_mark", WALKER)?;
+    let queued_after_jump = ground.queued(walker);
+    ground.idle(1500);
+    let off = between(ground.at(walker), floor_at(JUMP_MARK));
+    let queued_later = ground.queued(walker);
+    check(
+        queued_after_jump == 1 && queued_later == 1 && off <= 0.1,
+        format!(
+            "off={off:.3} m, queued_after_jump={queued_after_jump}, queued_later={queued_later}"
         ),
     )
 }

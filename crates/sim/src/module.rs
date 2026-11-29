@@ -241,9 +241,12 @@ pub struct ObjectData {
     /// otherwise. `GetTag` answers with it for a trigger only, whose tag
     /// the games keep as written; the rest load theirs lowercase.
     pub cased_tag: String,
-    /// A trigger's tag as its GIT entry writes it, lowercase, when the
-    /// template's tag that names it differs; empty otherwise. Scripts never
-    /// see it. The playthrough routes name transition triggers by it.
+    /// A trigger's or a KOTOR 1 door's tag as its GIT entry writes it,
+    /// lowercase, when the template's tag that names it differs. It is
+    /// empty otherwise. Scripts never see a trigger's. The playthrough
+    /// routes name transition triggers by it. Scripts find a door by it as
+    /// well as by `tag` (`script::tagged`), because KOTOR 1's own scripts
+    /// look for some doors by the tag in their GIT entries.
     pub placed_tag: String,
     pub template: String,
     /// Game space, metres.

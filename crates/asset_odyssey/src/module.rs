@@ -56,6 +56,13 @@ pub trait Source {
         false
     }
 
+    /// Whether a door made from its template takes its `Tag` from its GIT
+    /// entry. This is true in KOTOR 2. It is false in KOTOR 1, where the
+    /// door keeps its template's tag. False is the default.
+    fn door_tag_from_git(&self) -> bool {
+        false
+    }
+
     /// Canonical-to-install `effecticon.2da` row remapping for lent scripts
     /// when a KOTOR 1 mod occupies row 76+. Empty when unshifted.
     fn lent_icon_map(&self) -> std::collections::BTreeMap<u16, u16> {
@@ -234,11 +241,15 @@ pub struct Instance {
     pub kind: Kind,
     pub template: String,
     pub tag: Vec<u8>,
-    /// A trigger's tag as its GIT entry writes it, when that is not empty
-    /// and differs from its template's. The games name the trigger by its
-    /// template's tag and never read this one. kjk's playthrough routes
-    /// name the transition triggers by it (KOTOR 2's `To_601` and
-    /// `TO_906MALa`, whose templates are all `AreaTransition`).
+    /// A trigger's or a KOTOR 1 door's tag as its GIT entry writes it, when
+    /// that is not empty and differs from its template's. The games name
+    /// the trigger by its template's tag and never read this one. kjk's
+    /// playthrough routes name the transition triggers by it (KOTOR 2's
+    /// `To_601` and `TO_906MALa`, whose templates are all `AreaTransition`).
+    /// KOTOR 1's own scripts find some doors by this tag. Kashyyyk's
+    /// `k_pkas22ab_enter` looks for `kas22_towndoor`, and the door's template
+    /// is tagged `KashyyykDoor3`. So scripts find a door by this tag as
+    /// well as by its template's (`sim::module::ObjectData::placed_tag`).
     pub placed_tag: Vec<u8>,
     pub position: [f32; 3],
     /// Facing as an angle about Z, in radians: `Bearing`, or the angle of
@@ -731,27 +742,35 @@ const PLACED_FIELDS: [&str; 21] = [
 ];
 
 /// A GIT entry as the executables read it when they place it in a new
-/// area. A door or a waypoint is read whole from its entry. Any other kind
-/// is made from its template, and the entry adds only `PLACED_FIELDS`. A
-/// mod's GIT that writes more fields into such an entry (an empty `Tag`, an
-/// empty `Conversation`) changes nothing in the original game, and here
-/// neither. An entry whose template is missing is read whole, because no
-/// template is there to make it from. A trigger's own `Tag` is not read
-/// either, so scripts find it by its template's (Echoes of the
-/// Republic's Sleheyron cutscene looks for `sleycut2`, the tag of the
-/// template of the trigger its GIT entry calls `sleycut1`).
+/// area. A waypoint is read whole from its entry. A door is read whole
+/// from its entry in KOTOR 2. A door made from its template in KOTOR 1 is
+/// read from its entry without the entry's `Tag`, so the door keeps its
+/// template's tag (`Source::door_tag_from_git`). Mission to Sleheyron's
+/// `slem49` writes an empty `Tag` into each door's entry, and its scripts
+/// find the doors by their templates' tags.
+///
+/// Any other kind is made from its template, and the entry adds only
+/// `PLACED_FIELDS`. A mod's GIT that writes more fields into such an entry
+/// (an empty `Tag`, an empty `Conversation`) changes nothing in the original
+/// game, and here neither. An entry whose template is missing is read whole,
+/// because no template is there to make it from.
 fn as_placed(
     kind: Kind,
     item: &GffStruct,
     template_found: bool,
+    door_tag_from_git: bool,
 ) -> std::borrow::Cow<'_, GffStruct> {
-    if matches!(kind, Kind::Door | Kind::Waypoint) || !template_found {
+    if kind == Kind::Waypoint || !template_found || (kind == Kind::Door && door_tag_from_git) {
         return std::borrow::Cow::Borrowed(item);
     }
     let kept = |field: &&fmt_odyssey::gff::GffField| {
-        PLACED_FIELDS
-            .iter()
-            .any(|label| field.label == label.as_bytes())
+        if kind == Kind::Door {
+            field.label != b"Tag"
+        } else {
+            PLACED_FIELDS
+                .iter()
+                .any(|label| field.label == label.as_bytes())
+        }
     };
     std::borrow::Cow::Owned(GffStruct {
         id: item.id,
@@ -1035,6 +1054,7 @@ impl ModuleIr {
             .collect();
 
         let appearances = Appearances::read(source);
+        let door_tag_from_git = source.door_tag_from_git();
         let mut instances = Vec::new();
         for kind in Kind::ALL {
             let (label, extension) = kind.list_and_type();
@@ -1045,7 +1065,7 @@ impl ModuleIr {
                     continue;
                 }
                 let own_tag = item.bytes("Tag").unwrap_or(&[]).to_vec();
-                let item = &*as_placed(kind, item, template_found);
+                let item = &*as_placed(kind, item, template_found, door_tag_from_git);
                 let mut instance = instance(kind, item);
                 instance.template_found = template_found;
                 if !instance.template_found {
@@ -1062,7 +1082,7 @@ impl ModuleIr {
                     if item.get("Tag").is_none() {
                         instance.tag = root.bytes("Tag").unwrap_or(&[]).to_vec();
                     }
-                    if kind == Kind::Trigger
+                    if matches!(kind, Kind::Trigger | Kind::Door)
                         && !own_tag.is_empty()
                         && !own_tag.eq_ignore_ascii_case(&instance.tag)
                     {

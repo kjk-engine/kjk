@@ -692,6 +692,37 @@ impl State {
         }
     }
 
+    /// Ends the forced move that `who` is carrying out when a script jumps
+    /// it (`JumpToLocation`, `JumpToObject`). The move is dropped only when
+    /// it is at the front of the queue and has started. Without this, the
+    /// move's timeout would later jump the body back to the place the move
+    /// was heading for. Brotherhood of Shadow's `vision3` jumps creatures
+    /// that are still on a forced move. The rest of the queue stays,
+    /// because KOTOR's `nwscript.nss` says that both routines add the jump
+    /// to the top of the action queue. A forced move queued but not yet
+    /// started also stays, and it starts after the jump from the new place.
+    pub fn end_forced_move(&mut self, who: ObjectId) {
+        let Some(queue) = self.actions.get_mut(&who.0) else {
+            return;
+        };
+        let forced_under_way = queue.first().is_some_and(|front| {
+            front.started_ms.is_some()
+                && matches!(
+                    front.action,
+                    Action::Move {
+                        force_ms: Some(_),
+                        ..
+                    }
+                )
+        });
+        if forced_under_way {
+            queue.remove(0);
+        }
+        if queue.is_empty() {
+            self.actions.remove(&who.0);
+        }
+    }
+
     /// A location value for `at` (metres) facing `yaw`: the same handle
     /// for the same place.
     pub(super) fn location(&mut self, at: [f32; 3], yaw: f32) -> Handle {

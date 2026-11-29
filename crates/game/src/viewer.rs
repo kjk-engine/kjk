@@ -2099,6 +2099,10 @@ impl Source for ResolverSource<'_> {
         vfs::lent::lent_script(self.0, resref)
     }
 
+    fn door_tag_from_git(&self) -> bool {
+        self.0.game == vfs::Game::Kotor2
+    }
+
     fn lent_icon_map(&self) -> BTreeMap<u16, u16> {
         self.0.lent_icon_map()
     }
@@ -2149,6 +2153,10 @@ impl Source for OwnItems<'_> {
 
     fn lent_script(&self, resref: &str) -> bool {
         self.scene.lent_script(resref)
+    }
+
+    fn door_tag_from_git(&self) -> bool {
+        self.scene.door_tag_from_git()
     }
 
     fn talk(&self) -> Option<std::sync::Arc<fmt_odyssey::tlk::Tlk>> {
