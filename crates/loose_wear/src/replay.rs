@@ -376,6 +376,77 @@ impl TestBlast {
     }
 }
 
+/// A body counts as still in a frame when its pelvis and head moved less
+/// than this since the frame before (metres).
+const STILL: f32 = 0.001;
+/// A particle's move in a frame shorter than this is not counted as a turn
+/// back by `Rest` (metres).
+const REVERSAL_LEAST: f32 = 0.0005;
+
+/// How much the cloth moves while the body stands still: the still frames,
+/// the turns back of particles in them (a particle's move against the
+/// pelvis that reverses the frame before's), and their moves in all.
+#[derive(Default)]
+struct Rest {
+    was: Option<(Vec3, Vec3, Vec<Vec3>, Vec<Vec3>)>,
+    frames: usize,
+    seconds: f64,
+    reversals: usize,
+    moved: f64,
+    particles: usize,
+}
+
+impl Rest {
+    /// The frame `seconds` after the last, with the pelvis and head at
+    /// `pelvis` and `head` and the cloth's particles at `points`. The
+    /// frame's turns back.
+    fn add(&mut self, seconds: f64, (pelvis, head): (Vec3, Vec3), points: &[Vec3]) -> usize {
+        let local: Vec<Vec3> = points.iter().map(|&p| p - pelvis).collect();
+        let mut turned = 0;
+        let (was_pelvis, was_head, last, moves) = match self.was.take() {
+            Some(was) => was,
+            None => {
+                self.was = Some((pelvis, head, local, Vec::new()));
+                return 0;
+            }
+        };
+        let now: Vec<Vec3> = match last.len() == local.len() {
+            true => local.iter().zip(&last).map(|(a, b)| *a - *b).collect(),
+            false => Vec::new(),
+        };
+        let still = pelvis.distance(was_pelvis) < STILL && head.distance(was_head) < STILL;
+        if still && !now.is_empty() && seconds > 0.0 {
+            self.frames += 1;
+            self.seconds += seconds;
+            self.particles = now.len();
+            self.moved += now.iter().map(|d| f64::from(d.length())).sum::<f64>();
+            if moves.len() == now.len() {
+                turned = (now.iter().zip(&moves))
+                    .filter(|(a, b)| {
+                        a.length() > REVERSAL_LEAST
+                            && b.length() > REVERSAL_LEAST
+                            && a.dot(**b) < 0.0
+                    })
+                    .count();
+                self.reversals += turned;
+            }
+        }
+        self.was = Some((pelvis, head, local, if still { now } else { Vec::new() }));
+        turned
+    }
+
+    fn text(&self) -> String {
+        let per = |n: f64| n / (self.particles.max(1) as f64 * self.seconds.max(1e-9));
+        format!(
+            "at rest: {} still frames ({:.1} s), {:.2} turns back a particle a second, {:.1} mm/s mean move",
+            self.frames,
+            self.seconds,
+            per(self.reversals as f64),
+            per(self.moved) * 1000.0
+        )
+    }
+}
+
 /// What a replay found on one record.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Report {
@@ -401,6 +472,8 @@ pub struct Report {
     /// Frames with a drawn robe edge stretched more than `STRETCHED` times
     /// its length in the clips' own skin, and those edges in all.
     pub stretched: (usize, usize),
+    /// How much the cloth moves while the body stands still (`Rest`).
+    pub rest: String,
     /// How far the robe hangs below the pelvis on average while the body
     /// is upside down (metres), when it ever is.
     pub fall: Option<f64>,
@@ -438,6 +511,7 @@ impl Report {
             "\n{} frames with robe edges stretched more than {STRETCHED} times, {} in all",
             self.stretched.0, self.stretched.1
         );
+        let _ = write!(report, "\n{}", self.rest);
         let _ = write!(report, "\njolts: {}", self.jolts.0.text());
         if let Some(theirs) = &self.jolts.1 {
             let _ = write!(report, "; against: {}", theirs.text());
@@ -586,7 +660,7 @@ pub fn replay_with(
     }
     let mut body = None;
     let mut csv = String::from(
-        "ms,through,sunk,crossings,bare,jolt_before,skinned_crossings,stretched,against_through,against_sunk,against_crossings\n",
+        "ms,through,sunk,crossings,bare,jolt_before,skinned_crossings,stretched,turned,against_through,against_sunk,against_crossings\n",
     );
     let (mut ours, mut theirs) = (Totals::default(), Totals::default());
     let (mut stepped, mut solving) = (0usize, 0.0f64);
@@ -594,6 +668,8 @@ pub fn replay_with(
     let (mut thigh, mut falls, mut lift) = (0usize, Vec::new(), Vec::new());
     let mut bare = (0usize, 0usize);
     let mut stretched = (0usize, 0usize);
+    let mut rest = Rest::default();
+    let mut rest_ms: Option<f64> = None;
     let (mut jolts, mut their_jolts) = (Jolts::default(), Jolts::default());
     let mut locals = Vec::new();
     let mut last_ms = None;
@@ -728,6 +804,9 @@ pub fn replay_with(
             }
             (None, None) => Vec::new(),
         };
+        let head_at = world[head].w_axis.truncate();
+        let since = rest_ms.replace(ms).map_or(0.0, |was| (ms - was) / 1000.0);
+        let turned = rest.add(since, (pelvis_at, head_at), &points);
         let sheet: &[[u32; 3]] = wearing
             .cloth
             .as_ref()
@@ -822,7 +901,7 @@ pub fn replay_with(
         });
         let _ = writeln!(
             csv,
-            "{ms:.2},{},{},{},{pixels},{:.0},{},{torn},{other}",
+            "{ms:.2},{},{},{},{pixels},{:.0},{},{torn},{turned},{other}",
             mine.through,
             mine.sunk,
             mine.crossings,
@@ -845,6 +924,7 @@ pub fn replay_with(
         thigh,
         bare,
         stretched,
+        rest: rest.text(),
         jolts: (
             Jolt::of(&jolts.jolts),
             options.against.map(|_| Jolt::of(&their_jolts.jolts)),

@@ -531,6 +531,7 @@ fn report_of(value: &serde_json::Value) -> Result<Report, String> {
             count(&value["bare"], "frames"),
             count(&value["bare"], "pixels"),
         ),
+        rest: String::new(),
         stretched: (
             count(&value["stretched"], "frames"),
             count(&value["stretched"], "edges"),
