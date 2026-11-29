@@ -316,6 +316,10 @@ pub struct Pattern {
     stranded: usize,
     /// How far each pinned particle keeps from the thighs.
     pinned_thighs: Vec<Thighs>,
+    /// The particles that `held_pinned` pinned. The collision still pushes
+    /// them out of the body after they are placed, so a foot that rises
+    /// into the hem pushes it out.
+    held: Vec<bool>,
     edges: Vec<Pair>,
     bends: Vec<Hinge>,
     tethers: Vec<Pair>,
@@ -636,8 +640,8 @@ impl Pattern {
         // 0, so the reach put it back on its skinned place after the edges and
         // the bends had moved it. It took half of each of their corrections
         // and the other particle never got the rest, so they fought every
-        // substep. Under the switch `held_pinned` it is pinned.
-        let held_pinned = crate::switches::on("held_pinned");
+        // substep. It is pinned, unless the switch `held_pinned=0` is given.
+        let held_pinned = crate::switches::value_or("held_pinned", 1.0) != 0.0;
         let mut held = vec![false; particles];
         if held_pinned {
             for ((w, &hang), held) in weights.iter_mut().zip(&hangs).zip(&mut held) {
@@ -654,7 +658,7 @@ impl Pattern {
                 thickness: fabric.thickness,
                 at: rest_at[particle],
                 parent_at: None,
-                pinned: weights[particle] == 0.0,
+                pinned: weights[particle] == 0.0 && !held[particle],
             })
             .collect();
         let collision = contacts(&resting, body, &posed);
@@ -811,6 +815,7 @@ impl Pattern {
             paths: along,
             hangs,
             pinned_thighs,
+            held,
             edges,
             bends,
             tethers,
@@ -1203,7 +1208,7 @@ pub struct Cloth {
     capsules_now: Vec<Capsule>,
     capsules_was: Vec<Capsule>,
     h_was: f32,
-    /// Under the switch `fixed_substep`, the time from the last substep's
+    /// With fixed substeps (`fixed_substep`), the time from the last substep's
     /// end to the last frame's end. `before` then holds the body at the
     /// last substep's end, and the next frame's substeps start there.
     carried: f32,
@@ -1220,7 +1225,7 @@ pub struct Cloth {
     /// itself, found at the start of the frame (`find_tangles`).
     tangled: Vec<bool>,
     /// Each particle's pull out of crossings so far in this substep, which
-    /// the switch `untangle_total` holds to its untangle speed.
+    /// is held to its untangle speed (`untangle_total=0` holds each pull).
     pulled: Vec<Vec3>,
     /// Each crossing found at the start of the frame: the edge's two ends
     /// and the corners of the triangle it passes through.
@@ -1266,6 +1271,7 @@ impl Cloth {
             capsules_was: Vec::new(),
             h_was: 1.0 / settings.rate,
             carried: 0.0,
+
             uncollided: vec![Vec3::ZERO; count],
             turns: Vec::with_capacity(pattern.axes.len()),
             touched: vec![None; count],
@@ -1404,12 +1410,12 @@ impl Cloth {
             return ClothStep::default();
         }
         let most = self.settings.most.max(1);
-        // The switch `fixed_substep` keeps every substep the same length,
+        // Every substep keeps the same length, unless `fixed_substep=0`,
         // because a resting cloth's sag under one pass of its constraints
         // follows the substep's length. The time left over is carried to the
         // next frame. When the substeps reach `most`, the frame's time is
         // shared evenly as without the switch.
-        let fixed = crate::switches::on("fixed_substep");
+        let fixed = crate::switches::value_or("fixed_substep", 1.0) != 0.0;
         let (substeps, h, span) = match fixed {
             true => {
                 let h = 1.0 / self.settings.rate;
@@ -1463,7 +1469,26 @@ impl Cloth {
             };
         }
         match span {
-            Some(due) => self.remember_part(anchor, capsules, (substeps as f32 * h / due).min(1.0)),
+            Some(due) => {
+                // The last substep can end up to one substep before the
+                // frame, where the body is drawn. The particles that
+                // `held_pinned` pinned lie on the legs, so they are drawn on
+                // the legs at the frame's end, out of the body.
+                for (index, &held) in self.pattern.held.iter().enumerate() {
+                    if held {
+                        self.positions[index] = self.targets[index] + self.pinned_offsets[index];
+                    }
+                }
+                self.targets_now.clone_from(&self.targets);
+                self.capsules_now.clear();
+                self.capsules_now.extend_from_slice(capsules);
+                let floor = floor.map(|height| {
+                    let up = anchor.rotation.inverse() * Vec3::Z;
+                    (up, height - anchor.translation.z)
+                });
+                self.collide(floor, true);
+                self.remember_part(anchor, capsules, (substeps as f32 * h / due).min(1.0))
+            }
             None => self.remember(anchor, capsules),
         }
         ClothStep {
@@ -1633,7 +1658,7 @@ impl Cloth {
         self.constrain(h);
         self.limit();
         self.separate();
-        self.collide(floor);
+        self.collide(floor, false);
         self.respond_contacts(delta, felt);
         self.h_was = h;
     }
@@ -1650,11 +1675,11 @@ impl Cloth {
                 self.fabric.stretch * scale,
             );
         }
-        // The switch `fold_damping=β` damps the folds of a legs skirt, as
+        // The folds of a legs skirt are damped (`fold_damping`, 0.3), as
         // XPBD damps a constraint (Macklin and others, "XPBD", 2016), with β
         // its damping coefficient. Its folds held between particles on the
         // legs rang against the edges' hard limit.
-        let fold_damping = crate::switches::value_or("fold_damping", 0.0) * h;
+        let fold_damping = crate::switches::value_or("fold_damping", 0.3) * h;
         let hangs = &self.pattern.hangs;
         for &hinge in &self.pattern.bends {
             let on_legs = hinge.corners.iter().any(|&k| hangs[k as usize] < 1.0);
@@ -1667,7 +1692,7 @@ impl Cloth {
         }
         let untangle = self.fabric.untangle * scale;
         let contacts = &self.pattern.collision.contacts;
-        let total = crate::switches::on("untangle_total");
+        let total = crate::switches::value_or("untangle_total", 1.0) != 0.0;
         if total {
             self.pulled.clear();
             self.pulled.resize(weights.len(), Vec3::ZERO);
@@ -1780,10 +1805,10 @@ impl Cloth {
             }
         }
         // A legs skirt's skinned places can lie inside a thigh, where the
-        // collision does not let the particle go. Under the switch
-        // `reach_clear` the reach is measured from the skinned place moved
-        // out of the particle's capsules, so the two do not fight.
-        let clear = crate::switches::on("reach_clear");
+        // collision does not let the particle go. The reach is measured from
+        // the skinned place moved out of the particle's capsules, so the two
+        // do not fight (`reach_clear=0` measures from the skinned place).
+        let clear = crate::switches::value_or("reach_clear", 1.0) != 0.0;
         for (index, &w) in weights.iter().enumerate() {
             if w == 0.0 {
                 continue;
@@ -1888,14 +1913,18 @@ impl Cloth {
     /// place lies lower, the floor drops to that place, by one stair at
     /// most. Otherwise the floor and the particle's hold near its leg
     /// (`limit`) pushed it back and forth each substep.
-    fn collide(&mut self, floor: Option<(Vec3, f32)>) {
+    /// With `held_only`, only the particles that `held_pinned` pinned, and
+    /// not the triangles.
+    fn collide(&mut self, floor: Option<(Vec3, f32)>, held_only: bool) {
         self.uncollided.clone_from(&self.positions);
         self.touched.fill(None);
-        self.keep_off_lines();
+        if !held_only {
+            self.keep_off_lines();
+        }
         let weights = &self.pattern.weights;
         let collision = &self.pattern.collision;
         for (index, &w) in weights.iter().enumerate() {
-            if w == 0.0 {
+            if (w == 0.0 || held_only) && !self.pattern.held[index] {
                 continue;
             }
             let target = self.targets_now[index];
