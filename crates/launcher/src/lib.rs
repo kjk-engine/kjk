@@ -90,6 +90,7 @@ probes!(
     merchant_verbs,
     motion,
     move_verbs,
+    nav_scorecard,
     nav_verbs,
     net_bandwidth_verb,
     net_codec_verb,

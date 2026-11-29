@@ -156,6 +156,50 @@ pub fn nav(
         &by_size[..by_size.len().min(8)]
     );
     outln!("  {tagged} faces under a door or placeable (every route below passes them)");
+    let mut wok_boundary_edges = 0usize;
+    let mut wok_boundary_m = 0.0f64;
+    let mut pwk_footprint_edges = 0usize;
+    let mut pwk_footprint_m = 0.0f64;
+    let is_placeable = |idx: u32| {
+        loaded
+            .area()
+            .instances
+            .get(idx as usize)
+            .is_some_and(|inst| inst.kind == asset_odyssey::module::Kind::Placeable)
+    };
+    for face in &mesh.faces {
+        let own_placeable = face.entity.filter(|&e| is_placeable(e));
+        for k in 0..3 {
+            let (a, b) = (face.corners[k], face.corners[(k + 1) % 3]);
+            let len_m = f64::from(collision::nav::flat_length(a, b));
+            let portal = face.portals.iter().find(|p| {
+                (collision::nav::flat_length(p.a, a) < 0.02 && collision::nav::flat_length(p.b, b) < 0.02)
+                    || (collision::nav::flat_length(p.a, b) < 0.02 && collision::nav::flat_length(p.b, a) < 0.02)
+            });
+            match portal {
+                None if own_placeable.is_none() => {
+                    wok_boundary_edges += 1;
+                    wok_boundary_m += len_m;
+                }
+                Some(p) => {
+                    let other_placeable = mesh.faces[p.to as usize]
+                        .entity
+                        .filter(|&e| is_placeable(e));
+                    if own_placeable.is_none() && other_placeable.is_some() {
+                        pwk_footprint_edges += 1;
+                        pwk_footprint_m += len_m;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let total_wall_m = (wok_boundary_m + pwk_footprint_m).max(1e-6);
+    outln!(
+        "  clearance walls: .wok boundary {wok_boundary_edges} edges ({wok_boundary_m:.1} m, {:.1}%), .pwk placeable footprints {pwk_footprint_edges} edges ({pwk_footprint_m:.1} m, {:.1}%)",
+        100.0 * wok_boundary_m / total_wall_m,
+        100.0 * pwk_footprint_m / total_wall_m,
+    );
     // Where each smaller island lies (a piece of floor no way leads to or
     // from: what stands there cannot be walked up to).
     for (island, size) in sizes.iter().enumerate() {

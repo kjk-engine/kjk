@@ -110,6 +110,8 @@ pub use world::arrival_probes;
 pub use world::bloom_shot_probes;
 #[cfg(feature = "probes")]
 pub use world::bulk_probes;
+#[cfg(feature = "probes")]
+pub use world::cantina_probes;
 pub use world::charting;
 pub use world::cheats;
 #[cfg(feature = "probes")]

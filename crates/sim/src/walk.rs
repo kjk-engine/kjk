@@ -46,6 +46,54 @@ fn face_under(nav: &collision::nav::NavMesh, point: Vec3) -> Option<u32> {
 const FLOOR_BELOW_M: f32 = rules::walking::searches::FLOOR_BELOW_M;
 const FLOOR_ABOVE_M: f32 = rules::walking::searches::FLOOR_ABOVE_M;
 
+#[cfg(feature = "probes")]
+std::thread_local! {
+    static REPLAN_COUNT: std::cell::Cell<u16> = const { std::cell::Cell::new(0) };
+    static COUNTING_REPLANS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+#[cfg(feature = "probes")]
+fn note_replan() {
+    if COUNTING_REPLANS.with(std::cell::Cell::get) {
+        REPLAN_COUNT.with(|count| count.set(count.get().saturating_add(1)));
+    }
+}
+
+#[cfg(not(feature = "probes"))]
+fn note_replan() {}
+
+/// Clears the thread's `NavMesh` search counter before stepping a mover.
+#[cfg(feature = "probes")]
+pub(crate) fn reset_replans() {
+    REPLAN_COUNT.with(|count| count.set(0));
+}
+
+/// Reads and clears the `NavMesh` searches executed since `reset_replans`.
+#[cfg(feature = "probes")]
+pub(crate) fn take_replans() -> u16 {
+    REPLAN_COUNT.with(|count| count.replace(0))
+}
+
+/// Runs `f` without counting its `NavMesh` searches as walker replans.
+#[cfg(feature = "probes")]
+pub(crate) fn without_replans<R>(f: impl FnOnce() -> R) -> R {
+    let was = COUNTING_REPLANS.with(|flag| flag.replace(false));
+    let out = f();
+    COUNTING_REPLANS.with(|flag| flag.set(was));
+    out
+}
+
+/// Flat polyline length (mm) from `from` through `corners` (origins, units).
+pub fn polyline_mm(from: Vec3, corners: &[Vec3]) -> u32 {
+    let mut at = from;
+    let mut total_m = 0.0f64;
+    for &corner in corners {
+        total_m += f64::from(math::flat_distance(at, corner) * UNIT);
+        at = corner;
+    }
+    (total_m * 1000.0).round().clamp(0.0, f64::from(u32::MAX)) as u32
+}
+
 /// A standing character's soles (metres) from its origin (units).
 fn soles(origin: Vec3) -> Vec3 {
     let [x, y, z] = origin;
@@ -142,6 +190,7 @@ pub fn route_round(
     let mut starts = shut.map_or_else(Vec::new, |door| outside(nav, start, door));
     starts.push(start);
     let corners = starts.into_iter().find_map(|start| {
+        note_replan();
         nav.route_round(
             start,
             soles(to),

@@ -177,6 +177,50 @@ pub(crate) struct Rounds(pub Vec<script::effects::Strike>);
 #[derive(Resource, Default)]
 pub(crate) struct StatesEnded(pub Vec<SimId>);
 
+/// Live per-move telemetry for scripted `Action::Move` actions under way
+/// (`Report::active_moves`). Empty and zero-cost without `probes`.
+#[derive(Resource, Default)]
+pub(crate) struct MoveMeter {
+    #[cfg(feature = "probes")]
+    pub active: BTreeMap<u32, script::MoveStats>,
+}
+
+impl MoveMeter {
+    #[cfg(feature = "probes")]
+    pub(crate) fn active_move(state: &State, who: u32) -> Option<bool> {
+        match state.actions.get(&who)?.first()?.action {
+            script::actions::Action::Move { run, .. } => Some(run),
+            _ => None,
+        }
+    }
+
+    #[cfg(feature = "probes")]
+    pub(crate) fn swap_into(&mut self, report: &mut Report) {
+        std::mem::swap(&mut self.active, &mut report.active_moves);
+    }
+
+    #[cfg(not(feature = "probes"))]
+    pub(crate) fn swap_into(&mut self, _report: &mut Report) {}
+
+    #[cfg(feature = "probes")]
+    pub(crate) fn finish(&mut self, report: &mut Report, state: &State) {
+        std::mem::swap(&mut self.active, &mut report.active_moves);
+        self.active
+            .retain(|who, _| Self::active_move(state, *who).is_some());
+    }
+
+    #[cfg(not(feature = "probes"))]
+    pub(crate) fn finish(&mut self, _report: &mut Report, _state: &State) {}
+
+    #[cfg(feature = "probes")]
+    pub(crate) fn add_replans(&mut self, who: u32, replans: u16) {
+        if replans > 0 {
+            let stats = self.active.entry(who).or_default();
+            stats.replans = stats.replans.saturating_add(replans);
+        }
+    }
+}
+
 /// The items used this step, by user and `spells.2da` row: each taken
 /// from its holder's goods in the scripts' step (`item_uses::spend`).
 /// Authority only.
@@ -463,10 +507,11 @@ pub(super) fn scripts(
         Res<super::Personas>,
         ResMut<super::Tabled>,
     ),
-    (spells, held, mut states_ended, struck): (
+    (spells, held, mut states_ended, mut move_meter, struck): (
         Res<SpellsAt>,
         Res<super::scene::Held>,
         ResMut<StatesEnded>,
+        ResMut<MoveMeter>,
         Res<super::minigame::Struck>,
     ),
     (casts, presses, begun, ordered, let_go, mut shot): (
@@ -1666,6 +1711,7 @@ pub(super) fn scripts(
         || !talk.barks.is_empty()
         || !state.levelling.is_empty();
     if busy {
+        move_meter.swap_into(&mut scripts.report);
         script::run_due(
             library,
             state,
@@ -1675,6 +1721,7 @@ pub(super) fn scripts(
             &mut scripts.report,
             &mut out,
         );
+        move_meter.finish(&mut scripts.report, &scripts.state);
         door_speaks(&view, &mut scripts.state, &out.changes, &doors);
         super::traps::forget(&mut scripts.state, &out.changes);
         scripts.state.goals = out.goals;
@@ -1713,6 +1760,8 @@ pub(super) fn scripts(
         scripts.notices.extend(out.notices);
         float(&mut progressed.0, out.feedback, now);
         scripts.state.goals.clear();
+        move_meter.swap_into(&mut scripts.report);
+        move_meter.finish(&mut scripts.report, &scripts.state);
     }
     // A co-op race leaves once its runs have finished, or the first long
     // enough ago (M10).
