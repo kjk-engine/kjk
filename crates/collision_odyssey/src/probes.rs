@@ -318,6 +318,7 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
 pub fn awaiting_approval() -> Vec<(&'static str, Result<String, String>)> {
     vec![
         ("edge_walls_island_jump", island_jump()),
+        ("edge_walls_island_refusals", island_refusals()),
         ("roof_walls_high_tops", high_tops()),
         ("roof_walls_catwalk", catwalk()),
         ("roof_walls_slope_merge", slope_merge()),
@@ -1108,6 +1109,22 @@ fn edge_runs(walkable: &Floor, solids: &[Corners], x: f32) -> [f32; 3] {
 
 /// [`edge_runs`] with `nonwalk` faces (material 0) in the walkmesh too.
 fn runs_over(walkable: &Floor, nonwalk: &Floor, solids: &[Corners], x: f32) -> [f32; 3] {
+    runs_over_with(walkable, nonwalk, x, |rooms| {
+        for (low, high) in solids {
+            rooms.aabb(*low, *high, collision::Tag::level(Contents::SOLID, 0));
+        }
+    })
+    .0
+}
+
+/// [`runs_over`] with the solid added by `fill`, and the number of
+/// islands whose walls the rule lowered.
+fn runs_over_with(
+    walkable: &Floor,
+    nonwalk: &Floor,
+    x: f32,
+    fill: impl FnOnce(&mut collision::LevelBuilder),
+) -> ([f32; 3], usize) {
     use collision::{LevelBuilder, Tag};
     let mut floor = LevelBuilder::new();
     let mut rooms = LevelBuilder::new();
@@ -1116,9 +1133,7 @@ fn runs_over(walkable: &Floor, nonwalk: &Floor, solids: &[Corners], x: f32) -> [
         floor.triangle(*corners, tag);
         rooms.triangle(*corners, tag);
     }
-    for (low, high) in solids {
-        rooms.aabb(*low, *high, Tag::level(Contents::SOLID, 0));
-    }
+    fill(&mut rooms);
     let (floor, rooms) = (floor.build(), rooms.build());
     let options = crate::EdgeWalls { height: 10.0 };
     let mut level = LevelBuilder::new();
@@ -1132,13 +1147,14 @@ fn runs_over(walkable: &Floor, nonwalk: &Floor, solids: &[Corners], x: f32) -> [
         indoors: &indoors,
         room: &vec![0; walkable.len()],
     };
-    for wall in crate::edges::walls(
+    let (walls, islands) = crate::edges::walls_and_islands(
         walkable,
         &floor,
         Some(furniture),
         &test_surfaces(),
         &options,
-    ) {
+    );
+    for wall in walls {
         wall.add_to(&mut level, Tag::level(Contents::WALK_CLIP, 0));
     }
     let level = level.build();
@@ -1149,7 +1165,7 @@ fn runs_over(walkable: &Floor, nonwalk: &Floor, solids: &[Corners], x: f32) -> [
         hit.fraction * 1.6
     };
     let step = collision::player::STEP_HEIGHT * collision::UNIT;
-    [run(step), run(1.2), run(3.7)]
+    ([run(step), run(1.2), run(3.7)], islands.len())
 }
 
 /// A clip file's `leave` box (`crate::left_out`) leaves out a walkmesh face
@@ -1465,6 +1481,119 @@ fn island_jump() -> Result<String, String> {
     }
     if wrong.is_empty() {
         Ok("a jump crosses a low island in the open, and a walk and a Force jump are stopped. A high island, a strip at the floor's edge and a pit keep their whole wall.".into())
+    } else {
+        Err(wrong.join("; "))
+    }
+}
+
+/// What keeps an island's wall whole (issue 863), in the setting of
+/// [`island_jump`]: the hole holds non-walkable floor, and each case adds
+/// solid to it. A drawn shape (contents `SHAPE`) 1.6 m high on the island, a
+/// hollow pillar 2.5 m high (its faces are thin shells, with air
+/// inside). In each case the wall stays whole, and no island is lowered. A
+/// low bump drawn as a shape is the one case that lowers it. A roof 4 m
+/// over a low bump is no island ([`crate::edges::island_top`]).
+fn island_refusals() -> Result<String, String> {
+    use collision::Tag;
+    let mut grid = Vec::new();
+    for i in 0..3 {
+        for j in 0..3 {
+            if (i, j) != (1, 1) {
+                let low = [1.0 + i as f32 * 1.2, -1.0 + j as f32 * 1.2 - 0.2];
+                grid.extend(rect(low, [low[0] + 1.2, low[1] + 1.2]));
+            }
+        }
+    }
+    let hole: Vec<([[f32; 3]; 3], u32)> = rect([2.2, 0.0], [3.4, 1.2])
+        .into_iter()
+        .map(|(corners, _)| (corners, 0))
+        .collect();
+    type Fill = fn(&mut collision::LevelBuilder);
+    let cases: [(&str, Fill, bool); 3] = [
+        (
+            "a drawn shape 1.6 m high",
+            |rooms| {
+                rooms.aabb(
+                    [2.2, 0.0, -0.1],
+                    [3.4, 1.2, 1.6],
+                    Tag::level(Contents::SHAPE | Contents::NONWALK, 0),
+                );
+            },
+            false,
+        ),
+        (
+            "a hollow pillar 2.5 m high",
+            |rooms| {
+                for (corners, _) in cuboid([2.55, 0.55, -0.1], [3.15, 1.15, 2.5]) {
+                    rooms.triangle(corners, Tag::level(Contents::SOLID, 0));
+                }
+            },
+            false,
+        ),
+        (
+            "a low bump drawn as a shape",
+            |rooms| {
+                rooms.aabb(
+                    [2.2, 0.0, -0.1],
+                    [3.4, 1.2, 0.1],
+                    Tag::level(Contents::SHAPE | Contents::NONWALK, 0),
+                );
+            },
+            true,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, fill, open) in cases {
+        let (runs, lowered) = runs_over_with(&grid, &hole, 2.8, fill);
+        let [walk, jump, flight] = runs;
+        let right = (jump > 1.59) == open && (lowered == 1) == open && walk < 1.02 && flight < 1.02;
+        if !right {
+            wrong.push(format!(
+                "{name}: a walk got {walk:.2} m, a jump {jump:.2} m, a Force jump {flight:.2} m, {lowered} islands lowered"
+            ));
+        }
+    }
+    // A roof 4 m over a low bump, read by `island_top` alone: the indoor
+    // rule for furniture lowers the wall under a roof whatever the island
+    // rule says, so the walls do not show it.
+    let island_top = |roof: bool| {
+        use collision::LevelBuilder;
+        let mut walkmesh = LevelBuilder::new();
+        let mut solid = LevelBuilder::new();
+        for (corners, material) in &hole {
+            let tag = Tag::level(Contents::SOLID, *material as u16);
+            walkmesh.triangle(*corners, tag);
+            solid.triangle(*corners, tag);
+        }
+        solid.aabb(
+            [2.2, 0.0, -0.1],
+            [3.4, 1.2, 0.1],
+            Tag::level(Contents::SOLID, 0),
+        );
+        if roof {
+            solid.aabb(
+                [2.2, 0.0, 4.0],
+                [3.4, 1.2, 4.1],
+                Tag::level(Contents::SOLID, 0),
+            );
+        }
+        let ring = [
+            [2.2, 0.0, 0.0],
+            [3.4, 0.0, 0.0],
+            [3.4, 1.2, 0.0],
+            [2.2, 1.2, 0.0],
+        ];
+        crate::edges::island_top(&solid.build(), &walkmesh.build(), &test_surfaces(), &ring)
+    };
+    if island_top(false).is_none() || island_top(true).is_some() {
+        wrong.push(format!(
+            "a roof 4 m over a low bump: the island's top is {:?} without the roof and {:?} with it",
+            island_top(false),
+            island_top(true)
+        ));
+    }
+    if wrong.is_empty() {
+        Ok("a drawn shape and a hollow pillar taller than a jump keep the wall whole and lower no island, and a roof over the island refuses it. A low bump drawn as a shape lowers it.".into())
     } else {
         Err(wrong.join("; "))
     }

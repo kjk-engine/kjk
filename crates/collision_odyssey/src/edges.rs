@@ -496,9 +496,7 @@ pub fn walls_and_islands(
                             .or_else(|| {
                                 island?;
                                 let solid = furniture?.placed;
-                                let top = island_wall(solid, point(k), out_n, edge_at(k))?;
-                                lowered.borrow_mut().insert(island?);
-                                Some(top)
+                                island_wall(solid, point(k), out_n, edge_at(k))
                             })
                     })
                     .collect();
@@ -515,6 +513,9 @@ pub fn walls_and_islands(
                                 (None, Some(top)) => stands(one, top).then_some(top)?,
                                 (None, None) => return None,
                             };
+                            if island.is_some() {
+                                return None;
+                            }
                             gap_top(rooms?, point(k), out_n, edge_at(k), top)
                         })
                     })
@@ -554,6 +555,9 @@ pub fn walls_and_islands(
                         .iter()
                         .copied()
                         .fold(f32::INFINITY, f32::min);
+                    if let Some(island) = island.filter(|_| top < whole) {
+                        lowered.borrow_mut().insert(island);
+                    }
                     if top + SLOT < whole {
                         out.push(ClipShape::Wall {
                             from: point(first),
@@ -748,7 +752,7 @@ const ISLAND_NEAR: f32 = 1.0;
 
 /// The highest solid over the inside of the loop `ring`, if it is an island
 /// ([`islands`]).
-fn island_top(
+pub(crate) fn island_top(
     solid: &Level,
     walkmesh: &Level,
     surfaces: &Surfaces,
@@ -781,7 +785,8 @@ fn island_top(
         }
         inside
     };
-    let (from, to) = (high + PLAIN_REACH + OVER_STEP, low - BELOW);
+    let (from, to) = (high + ROOF, low - BELOW);
+    let reach = high + PLAIN_REACH;
     let mut top: Option<f32> = None;
     let mut y = y0 + ISLAND_GRID * 0.5;
     while y < y1 {
@@ -795,8 +800,13 @@ fn island_top(
                 if floor.fraction >= 1.0 || surfaces.walkable(u32::from(floor.surface.material)) {
                     return None;
                 }
-                let hit = down(solid);
-                if hit.start_solid || hit.fraction >= 1.0 {
+                let hit = solid.trace(
+                    [x, y, from],
+                    [x, y, to],
+                    &Extents::POINT,
+                    Contents::SOLID | Contents::SHAPE,
+                );
+                if hit.start_solid || hit.fraction >= 1.0 || hit.end[2] > reach {
                     return None;
                 }
                 top = Some(top.map_or(hit.end[2], |t| t.max(hit.end[2])));
@@ -835,7 +845,7 @@ fn island_wall(solid: &Level, p: [f32; 2], across: [f32; 2], edge: f32) -> Optio
                 [q[0], q[1], from],
                 [q[0], q[1], edge - BELOW],
                 &body(),
-                Contents::SOLID,
+                Contents::SOLID | Contents::SHAPE,
             );
             if down.start_solid {
                 return None;
