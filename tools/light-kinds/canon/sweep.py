@@ -10,7 +10,7 @@ brightness it shows is under `--under` times the mean brightness of the
 game's own lightmap of the same name (default 0.6). With an `<after.txt>` the
 output says how many lightmaps were listed before and after, which left the
 list, and how many lightmaps got brighter than they were, and by how much.
-Exit code 1 when a lightmap is listed after the change.
+Exit code 1 when a lightmap is listed (after the change, with two files).
 """
 
 import sys
@@ -38,7 +38,7 @@ def main(argv):
     if not after:
         for ratio, name, module, texels in listed:
             print(f"  {name} ({module}) {ratio:.3f}, {texels} texels")
-        return 0
+        return 1 if listed else 0
     common = [name for name in after if name in before]
     now = sorted((after[n][3], n, after[n][0], after[n][4]) for n in common if after[n][3] < under and after[n][4] > 0)
     was = [item for item in listed if item[1] in after]
