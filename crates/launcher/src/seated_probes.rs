@@ -1,15 +1,24 @@
-//! `kjk sim probes "seated characters in the games"`: the creatures a
-//! module's own lists place, where this machine has the installs (each check
-//! passes, saying so, where it has not). A creature the level places at a
-//! chair stays where the level put it: the executables set a creature's
-//! height from the walkmesh on every update and push no body out of drawn
-//! geometry. TSLRCM's Iziz cantina (`503ond`, issue 824) and Nar Shaddaa's
-//! pazaak den (`306nar`, issue 808) seat 8 characters so, and each is stepped
-//! 120 ticks with nobody giving a command. The party's arrival at a creature's
-//! spot of `301nar` and `101per` stands on it (it stood 1 to 4 m off where the
-//! walkmesh's height put the body inside a floor drawn a little over it).
-//! `KJK_SEATED_LIST` names `game:module` pairs (or `game:all`) to print every
-//! creature's drift for, the census of the fix.
+//! `kjk sim probes "seated characters in the games"`: the creatures that a
+//! module's own lists place, stepped with nobody giving a command.
+//!
+//! A creature that the level places at a chair has to stay where the level
+//! put it. The executables set a creature's height from the walkmesh on every
+//! update, and they push no body out of drawn geometry. TSLRCM's Iziz cantina
+//! (`503ond`, issue 824) and Nar Shaddaa's pazaak den (`306nar`, issue 808)
+//! each place four seated characters. Each module is stepped for 120 ticks.
+//!
+//! The probes also check the party's arrival at the spot of six creatures in
+//! `301nar` and `101per`. Each of these spots has a floor drawn a little over
+//! the walkmesh, and the party's arrival has to stand on the spot itself.
+//!
+//! A check that needs a game install passes and says it did not check when
+//! the install is missing. The checks on TSLRCM's modules also need the Steam
+//! Workshop item (`KJK_WORKSHOP=on`), and pass the same way without it.
+//!
+//! `KJK_SEATED_LIST` names `game:module` pairs, or `game:all` for every module
+//! of a game. A census check then lists every creature of those modules that
+//! stands off its place, with how far the first tick and the whole run moved
+//! it.
 
 use std::collections::BTreeSet;
 
@@ -17,7 +26,6 @@ use sim::module::ObjectKind;
 use sim::probe::Checks;
 use sim::{Kind, Snapshot, StepReason, TickInput, TickRate, step};
 
-/// How many ticks the world is stepped.
 const TICKS: u64 = 120;
 /// How far (metres) a creature may be from its place and still stand there.
 const STAYS_M: f32 = 0.05;
@@ -78,7 +86,7 @@ fn creatures(level: &sim::Level, snapshot: &Snapshot) -> Rows {
 
 /// `module` of `game` installed for one seat and stepped `TICKS` with no
 /// input; `None` where this machine lacks the install.
-fn drifts(game: &str, module: &str) -> Option<Result<Vec<Drift>, String>> {
+fn drifts(game: &str, module: &str) -> Option<Result<(sim::Level, Vec<Drift>), String>> {
     crate::scenes::installer(&crate::discover(), game).ok()?;
     let mut world = match crate::scenes::installed(&crate::discover(), game, module, None, &[], &[])
     {
@@ -99,7 +107,7 @@ fn drifts(game: &str, module: &str) -> Option<Result<Vec<Drift>, String>> {
     }
     let last = creatures(&level, &last);
     let origin = |rows: &Rows, id: u32| rows.iter().find(|row| row.0 == id).map(|row| row.3);
-    Some(Ok(placed
+    let drifts = placed
         .iter()
         .filter_map(|(id, tag, listed, placed)| {
             Some(Drift {
@@ -110,23 +118,28 @@ fn drifts(game: &str, module: &str) -> Option<Result<Vec<Drift>, String>> {
                 last: origin(&last, *id)?,
             })
         })
-        .collect()))
+        .collect();
+    Some(Ok((level, drifts)))
 }
 
 /// Whether the creatures of `module` standing at `seats` (tag and place
 /// across the floor, metres) stay where the level put them.
 fn sitters_stay(game: &str, module: &str, seats: &[(&str, f32, f32)]) -> Result<String, String> {
-    let rows = match drifts(game, module) {
+    let (_, rows) = match drifts(game, module) {
         None => return Ok(format!("no {game} install: not checked")),
         Some(rows) => rows?,
     };
+    let seated = |(tag, x, y): &(&str, f32, f32)| {
+        rows.iter()
+            .find(|row| row.tag.eq_ignore_ascii_case(tag) && row.at(*x, *y))
+    };
+    if seats.iter().all(|seat| seated(seat).is_none()) {
+        return Ok(format!("no seated characters in {module}: not checked"));
+    }
     let mut told = Vec::new();
     let mut moved = Vec::new();
     for (tag, x, y) in seats {
-        let Some(row) = rows
-            .iter()
-            .find(|row| row.tag.eq_ignore_ascii_case(tag) && row.at(*x, *y))
-        else {
+        let Some(row) = seated(&(*tag, *x, *y)) else {
             return Err(format!("no {tag} at {x}, {y} in {module}"));
         };
         let line = format!(
@@ -135,7 +148,7 @@ fn sitters_stay(game: &str, module: &str, seats: &[(&str, f32, f32)]) -> Result<
             row.first_m(),
             row.last_m()
         );
-        if row.placed_m() > STAYS_M || row.last_m() > STAYS_M {
+        if row.placed_m() > STAYS_M || row.first_m() > STAYS_M || row.last_m() > STAYS_M {
             moved.push(line.clone());
         }
         told.push(line);
@@ -244,14 +257,11 @@ fn census(game: &str, modules: Option<Vec<String>>) -> Result<String, String> {
         if !seen.insert(module.clone()) {
             continue;
         }
-        let rows = match drifts(game, module) {
+        let (level, rows) = match drifts(game, module) {
             None => return Ok(format!("no {game} install: not checked")),
             Some(Err(_)) => continue,
-            Some(Ok(rows)) => rows,
+            Some(Ok(found)) => found,
         };
-        let level = crate::scenes::installed(&discovery, game, module, None, &[], &[])
-            .ok()
-            .map(|world| world.level().clone());
         for row in &rows {
             total += 1;
             let (a, b, c) = (
@@ -259,9 +269,7 @@ fn census(game: &str, modules: Option<Vec<String>>) -> Result<String, String> {
                 row.first_m() > STAYS_M,
                 row.last_m() > STAYS_M,
             );
-            let sent = level
-                .as_ref()
-                .is_some_and(|level| party_off(level, row.listed));
+            let sent = party_off(&level, row.listed);
             placed += usize::from(a);
             first += usize::from(b);
             last += usize::from(c);
@@ -294,7 +302,7 @@ fn party_off(level: &sim::Level, spot: [f32; 3]) -> bool {
     if nav.height(spot, f32::INFINITY, f32::INFINITY).is_none() {
         return false;
     }
-    sim::probe_place(level, spot, true).is_none_or(|at| {
+    sim::probe_party_place(level, spot).is_none_or(|at| {
         flat(
             [at[0] * collision::UNIT, at[1] * collision::UNIT, 0.0],
             spot,
@@ -319,12 +327,18 @@ pub fn probes() -> Checks {
         ),
     ];
     if let Ok(list) = std::env::var("KJK_SEATED_LIST") {
-        for pair in list.split(',') {
-            let (game, module) = pair.split_once(':').unwrap_or(("tsl", pair));
-            let modules = (module != "all").then(|| vec![module.to_string()]);
-            let name: &'static str = format!("census {pair}").leak();
-            checks.push((name, census(game, modules)));
-        }
+        let told: Result<Vec<String>, String> = list
+            .split(',')
+            .map(|pair| {
+                let (game, module) = pair.split_once(':').unwrap_or(("tsl", pair));
+                let modules = (module != "all").then(|| vec![module.to_string()]);
+                census(game, modules)
+            })
+            .collect();
+        checks.push((
+            "census of the modules in KJK_SEATED_LIST",
+            told.map(|told| told.join("\n")),
+        ));
     }
     checks
 }

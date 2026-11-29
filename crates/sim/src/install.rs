@@ -1246,14 +1246,13 @@ pub(crate) fn on_walkmesh(level: &Level, to: [f32; 3]) -> bool {
         .is_none_or(|nav| nav.height(to, JUMP_COLUMN_M, JUMP_COLUMN_M).is_some())
 }
 
-/// Where the safe-location search puts a body at `to` (soles, metres): the
-/// party's arrival (`party`) or a jump's. A box origin, units.
+/// Where the party's arrival at `to` (soles, metres) stands: a box origin,
+/// units.
 #[cfg(feature = "probes")]
-pub fn probe_place(level: &Level, to: [f32; 3], party: bool) -> Option<[f32; 3]> {
+pub fn probe_party_place(level: &Level, to: [f32; 3]) -> Option<[f32; 3]> {
     let space = crate::world::strikes::humanoid_space(0.0);
-    let reach = if party { PARTY } else { JUMP };
     level.with(None, |world| {
-        jump_place(level, world, to, &[], (space, reach))
+        jump_place(level, world, to, &[], (space, PARTY))
     })
 }
 

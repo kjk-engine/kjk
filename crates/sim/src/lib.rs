@@ -82,7 +82,7 @@ mod world;
 
 pub use input::{Command, Seat, TickInput, buttons, holds};
 #[cfg(feature = "probes")]
-pub use install::probe_place;
+pub use install::probe_party_place;
 pub use install::{Announcement, InstallError, Mismatch, Restamp, WALKER_HALF_WIDTH_M, counts};
 pub use instance::Instances;
 pub use rate::{Accumulator, MAX_CATCH_UP, TICK_HZ, TickRate};
