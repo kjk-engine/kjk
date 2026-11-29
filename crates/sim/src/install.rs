@@ -1186,8 +1186,8 @@ pub const WALKER_HALF_WIDTH_M: f32 = 0.01;
 /// ambassadors walk lie 50 m under their floor, as West Central's arrival
 /// does, `ARRIVAL_SEARCH_M`).
 const JUMP_COLUMN_M: f32 = f32::INFINITY;
-/// How many steps above and below a place its floor is looked for in a
-/// level without a walkmesh.
+/// How many steps below a place its floor is looked for (and a step above
+/// it).
 const JUMP_FLOOR_STEPS: f32 = 2.0;
 /// What a place's column must be clear of above its floor. The executables
 /// test the column against the walkmesh alone. Its non-walkable faces are
@@ -1202,6 +1202,21 @@ const WALKMESH_SOLID: Contents = Contents(
         | Contents::BODY.0
         | Contents::WITHOUT_SHAPE.0,
 );
+
+/// Whether a walker's column (`WALKER_HALF_WIDTH_M` across, from its soles
+/// to `top` units over its box origin) at `at` (the box origin, metres) has
+/// room on the walkmesh alone (`WALKMESH_SOLID`).
+pub(crate) fn walker_has_room(world: &dyn CollisionWorld, at: [f32; 3], top: f32) -> bool {
+    let column = Extents {
+        mins: [
+            -WALKER_HALF_WIDTH_M,
+            -WALKER_HALF_WIDTH_M,
+            motion::SOLE_Z * UNIT,
+        ],
+        maxs: [WALKER_HALF_WIDTH_M, WALKER_HALF_WIDTH_M, top * UNIT],
+    };
+    !world.trace(at, at, &column, WALKMESH_SOLID).start_solid
+}
 
 /// Where the safe-location search (`jump_place`) stands a body of personal
 /// space `space` (metres) put at `to` (soles, metres), clear of the bodies
@@ -1229,6 +1244,17 @@ pub(crate) fn on_walkmesh(level: &Level, to: [f32; 3]) -> bool {
     level
         .nav()
         .is_none_or(|nav| nav.height(to, JUMP_COLUMN_M, JUMP_COLUMN_M).is_some())
+}
+
+/// Where the safe-location search puts a body at `to` (soles, metres): the
+/// party's arrival (`party`) or a jump's. A box origin, units.
+#[cfg(feature = "probes")]
+pub fn probe_place(level: &Level, to: [f32; 3], party: bool) -> Option<[f32; 3]> {
+    let space = crate::world::strikes::humanoid_space(0.0);
+    let reach = if party { PARTY } else { JUMP };
+    level.with(None, |world| {
+        jump_place(level, world, to, &[], (space, reach))
+    })
 }
 
 /// Where a script's jump to `to` (soles, metres) puts its jumper (a box
@@ -1293,9 +1319,42 @@ pub(crate) fn jump_place(
             // 824 and 808).
             Some(_) => {
                 let [x, y, z] = math::scale(origin, UNIT);
-                let at = [x, y, z + collision::CONTACT_GAP];
+                let on_mesh = [x, y, z + collision::CONTACT_GAP];
+                // The level drawn round the walkmesh, without the
+                // placeables' shapes: some of it must lie within two steps
+                // under the walkmesh's height or a step over it, as no body
+                // stands under a floor drawn over the walkmesh or over
+                // nothing (K1's swoop track draws its floor half a metre
+                // above its walkmesh). It may start inside what is drawn, a
+                // chair the walkmesh runs through.
+                let step = motion::STEP_HEIGHT * UNIT;
+                let near = world.trace(
+                    [x, y, z + step],
+                    [x, y, z - step * JUMP_FLOOR_STEPS],
+                    &soles_extents,
+                    Contents::PLAYER_SOLID | Contents::WITHOUT_SHAPE,
+                );
+                let drawn = near.start_solid || near.fraction < 1.0;
+                // A body that moves by its box (the party's, the arena's)
+                // needs its whole box in the level, shapes included, so it
+                // stands on the floor of what is drawn where one lies a
+                // little over the walkmesh.
+                let up = whole_body.then(|| {
+                    world.trace(
+                        [x, y, z + step],
+                        [x, y, z - step * JUMP_FLOOR_STEPS],
+                        &soles_extents,
+                        Contents::PLAYER_SOLID,
+                    )
+                });
+                let lifted = up.filter(|up| {
+                    !up.start_solid
+                        && up.fraction < 1.0
+                        && up.plane.normal[2] >= motion::WALKABLE_NORMAL_Z
+                });
+                let at = lifted.map_or(on_mesh, |up| up.end);
                 let room = world.trace(at, at, &box_extents, WALKMESH_SOLID);
-                (at, !room.start_solid)
+                (at, drawn && !room.start_solid)
             }
             None => {
                 let reach = motion::STEP_HEIGHT * JUMP_FLOOR_STEPS;
