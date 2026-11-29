@@ -23,10 +23,6 @@ use fmt_odyssey::gui::{Border, Control, Rect, align};
 /// Each has its "b" sheet from 1280 pixels of window width.
 pub const FONT: &str = crate::paint::NUMBER_FONT;
 const TITLE_FONT: &str = "dialogfont16x16";
-/// KOTOR 2's rounded rim, and how wide its art is.
-const CORNER: &str = "uibit_brdr_16wc";
-const EDGE: &str = "uibit_brdr_16we";
-const RIM: i32 = 16;
 /// The room left of, right of and above the console (window pixels), and
 /// the room inside its rim.
 const MARGIN: f32 = 16.0;
@@ -142,11 +138,8 @@ fn framed(painter: &mut Painter, rect: [f32; 4], fill: [f32; 4], out: &mut DrawL
     ));
     let base = painter.palette.base;
     let border = Border {
-        corner: CORNER.into(),
-        edge: EDGE.into(),
-        dimension: RIM,
         color: Some(base),
-        ..Border::default()
+        ..crate::tokens::border::RIM.border()
     };
     painter.border(&border, rect, rgba(base), out);
 }

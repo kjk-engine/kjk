@@ -20,7 +20,7 @@
 use fmt_odyssey::gui::Control;
 
 use crate::intent::{GameAction, Intent};
-use crate::paint::{ControlState, ListView, Row};
+use crate::paint::{ControlState, ListView, Look, Row};
 use crate::screen::{ListMode, Screen, ScreenId};
 use crate::screens::tab::{enabled, skin_line, text};
 use crate::strings;
@@ -267,7 +267,10 @@ impl Screen for Container {
                             text: row.name.clone(),
                             icon: row.icon.clone(),
                             count: Some(row.count),
-                            dimmed: row.pending,
+                            look: Look {
+                                dimmed: row.pending,
+                                ..Look::default()
+                            },
                             ..Row::default()
                         })
                         .collect(),

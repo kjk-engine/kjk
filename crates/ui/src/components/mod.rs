@@ -1,0 +1,109 @@
+//! kjk's components: kinds of control written once here, which any layout
+//! file places with `component = "NAME"` and sets up with an `options`
+//! table, with no code in the screen that shows one
+//! (docs/UI-COMPONENTS.md). A component starts as a control like any other,
+//! from a `part` or a `kind`, so it keeps KOTOR's frame, font and sounds.
+//! The component draws what KOTOR has no control for over that frame.
+
+use fmt_odyssey::gui::{Component as Placed, Control};
+use toml_edit::Item;
+
+use crate::draw::DrawList;
+use crate::layout_files::Tokens;
+use crate::paint::{ControlState, Painter};
+
+mod swatch;
+
+/// A kind of control that kjk adds to KOTOR's.
+pub trait Component: Sync {
+    /// The name a layout file gives it, as `component = "swatch"`.
+    fn name(&self) -> &'static str;
+
+    /// Each option, with what it sets and how a layout file's value of it
+    /// reads.
+    fn options(&self) -> &'static [Opt];
+
+    /// Each number it reads from the screen by name
+    /// (`ControlState::value_named`), with what it sets, for the docs.
+    fn values(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
+
+    /// The option `key` as a layout file writes it, written down as the
+    /// control keeps it (`Placed::option`) by its entry in `options`, or
+    /// why it is refused.
+    fn read(&self, key: &str, value: &Item, tokens: &Tokens) -> Result<String, String> {
+        match self.options().iter().find(|option| option.name == key) {
+            Some(option) => (option.read)(value, tokens),
+            None => {
+                let options: Vec<&str> = self.options().iter().map(|option| option.name).collect();
+                Err(format!(
+                    "unknown option `{key}`; the options of a {} are {}",
+                    self.name(),
+                    options.join(", ")
+                ))
+            }
+        }
+    }
+
+    /// What it draws over the control's frame and under its words, from
+    /// its options and from what the screen's `state` gives this frame.
+    fn paint(
+        &self,
+        control: &Control,
+        placed: &Placed,
+        state: &ControlState,
+        painter: &mut Painter,
+        out: &mut DrawList,
+    );
+}
+
+/// An option of a component: its name in a layout file, what it sets, and
+/// how its value reads into the text the control keeps.
+pub struct Opt {
+    pub name: &'static str,
+    pub sets: &'static str,
+    pub read: fn(&Item, &Tokens) -> Result<String, String>,
+}
+
+/// Every component, by name.
+pub const ALL: [&dyn Component; 1] = [&swatch::Swatch];
+
+pub fn named(name: &str) -> Option<&'static dyn Component> {
+    ALL.into_iter().find(|component| component.name() == name)
+}
+
+/// The names of all the components, for errors.
+pub fn names() -> String {
+    ALL.map(|component| component.name()).join(", ")
+}
+
+/// Draws the component `control` is, if it is one.
+pub(crate) fn paint(
+    control: &Control,
+    state: &ControlState,
+    painter: &mut Painter,
+    out: &mut DrawList,
+) {
+    let Some(placed) = control.component.as_deref() else {
+        return;
+    };
+    if let Some(component) = named(&placed.name) {
+        component.paint(control, placed, state, painter, out);
+    }
+}
+
+/// A colour as an option holds it: three numbers from 0 to 1.
+pub(crate) fn colour_text([r, g, b]: [f32; 3]) -> String {
+    format!("{r} {g} {b}")
+}
+
+pub(crate) fn colour_of(text: &str) -> Option<[f32; 3]> {
+    let numbers: Vec<f32> = (text.split_whitespace())
+        .filter_map(|n| n.parse().ok())
+        .collect();
+    match numbers[..] {
+        [r, g, b] => Some([r, g, b]),
+        _ => None,
+    }
+}

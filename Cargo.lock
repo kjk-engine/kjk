@@ -2125,6 +2125,7 @@ name = "console"
 version = "0.0.0"
 dependencies = [
  "bevy",
+ "image",
  "libc",
  "movie",
  "serde_json",
@@ -6594,6 +6595,8 @@ dependencies = [
  "fmt_odyssey",
  "rules",
  "serde",
+ "serde_json",
+ "toml_edit",
  "vfs",
 ]
 

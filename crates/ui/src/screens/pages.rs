@@ -9,7 +9,7 @@ use fmt_odyssey::gui::{Control, Gui};
 
 use crate::draw::{DrawList, Quad};
 use crate::intent::{GameAction, GuiSound, Intent};
-use crate::paint::{ControlState, ListView, Painter, Row, bonus_colour, rect_of};
+use crate::paint::{ControlState, ListView, Look, Painter, Row, bonus_colour, rect_of};
 use crate::screen::ListMode;
 use crate::screens::copy_beside;
 use crate::screens::filter::{self, Filter};
@@ -60,7 +60,10 @@ fn described_refused(entry: Option<&Entry>, lead: &[u8], refused: Option<&[u8]>)
             0,
             Row {
                 text: line,
-                refused: true,
+                look: Look {
+                    refused: true,
+                    ..Look::default()
+                },
                 ..Row::default()
             },
         );
@@ -440,7 +443,10 @@ impl Page for Equip {
         // A locked slot's button in red, as TSL's equip screen draws it.
         if let Some((.., slot)) = SLOTS.iter().find(|(_, button, ..)| *button == tag) {
             return ControlState {
-                refused: locked(me.locked, *slot),
+                look: Look {
+                    refused: locked(me.locked, *slot),
+                    ..Look::default()
+                },
                 ..ControlState::default()
             };
         }
@@ -485,7 +491,7 @@ impl Page for Equip {
                     list.fit = true;
                     list.pick = true;
                     for (row, red) in list.rows.iter_mut().zip(red) {
-                        row.refused = red;
+                        row.look.refused = red;
                     }
                 }
                 state
@@ -935,7 +941,10 @@ impl Page for Character {
             },
             STANCE => match &me.stance_setting {
                 Some(_) => ControlState {
-                    greyed: !Character::stances_on(vm),
+                    look: Look {
+                        greyed: !Character::stances_on(vm),
+                        ..Look::default()
+                    },
                     ..text(Character::stance(&me))
                 },
                 None => hidden(),
@@ -1257,4 +1266,14 @@ impl Page for Messages {
     fn first_focus(&self) -> Option<&str> {
         Some("LB_MESSAGES")
     }
+}
+
+/// The character page's member and the stance sets offered.
+pub fn character_stand_in(
+    source: &mut dyn crate::catalogue::Source,
+    vm: &mut crate::vm::ViewModel,
+) -> Result<(), String> {
+    vm.character = Some(source.member());
+    vm.stances = source.stances();
+    Ok(())
 }

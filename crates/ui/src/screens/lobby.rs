@@ -40,7 +40,7 @@ use fmt_odyssey::gui::{Border, Control, Gui, Rect};
 
 use crate::draw::{DrawList, Quad};
 use crate::intent::{Intent, LobbyIntent, LobbyPick};
-use crate::paint::{ControlState, Painter, rect_of};
+use crate::paint::{ControlState, Look, Painter, rect_of};
 use crate::screen::{Screen, ScreenId};
 use crate::screens::companion_places;
 use crate::screens::tab::{hidden, image, text};
@@ -424,7 +424,10 @@ impl Lobby {
     /// A setting's row: its value's name, greyed for a guest.
     fn setting(lobby: &LobbyView, words: String) -> ControlState {
         ControlState {
-            greyed: !lobby.host,
+            look: Look {
+                greyed: !lobby.host,
+                ..Look::default()
+            },
             ..text(words)
         }
     }
@@ -735,4 +738,14 @@ impl Screen for Lobby {
         }
         out.quads
     }
+}
+
+/// The host's view of a lobby the game makes, where the host plays the main
+/// character.
+pub fn stand_in(
+    source: &mut dyn crate::catalogue::Source,
+    vm: &mut crate::vm::ViewModel,
+) -> Result<(), String> {
+    vm.lobby = Some(source.lobby(&crate::catalogue::Lobby::Host)?);
+    Ok(())
 }

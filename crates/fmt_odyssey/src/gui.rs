@@ -145,6 +145,47 @@ pub struct Control {
     /// (current, maximum): a progress bar's or scroll bar's values.
     pub value: Option<(i32, i32)>,
     pub children: Vec<Control>,
+    /// The kjk component the control is drawn as, which only kjk's own
+    /// layout files give (`ui::components`).
+    pub component: Option<Box<Component>>,
+    /// The rest of what only kjk's own layout files give.
+    pub own: Own,
+}
+
+/// What kjk's own layout files give a control besides KOTOR's fields
+/// (docs/UI-LAYOUTS.md).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Own {
+    /// How many times its font's own size the control's words are drawn.
+    pub text_size: Option<f32>,
+    /// The controls whose focus lights this one, by tag.
+    pub lit_by: Vec<String>,
+    /// Their focus draws this control chosen (`selected`), not focused.
+    pub lit_as_chosen: bool,
+    /// The words an edit box shows while it is empty, and their colour.
+    pub hint: Option<Vec<u8>>,
+    pub hint_color: Option<[f32; 3]>,
+    /// The pad button the control shows while a pad plays, by its name in
+    /// the settings (`LeftTrigger`). The control is hidden otherwise.
+    pub prompt: Option<String>,
+    /// Whether a focused control's words pulse. `None` keeps KOTOR's rule.
+    pub pulse: Option<bool>,
+}
+
+/// A kjk component by its name, with the options a layout file gives it,
+/// each as the component wrote it down when the file was read.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Component {
+    pub name: String,
+    pub options: Vec<(String, String)>,
+}
+
+impl Component {
+    pub fn option(&self, key: &str) -> Option<&str> {
+        (self.options.iter())
+            .find(|(known, _)| known == key)
+            .map(|(_, value)| value.as_str())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -350,6 +391,8 @@ fn control(record: &GffStruct, unread: &mut Vec<String>) -> Result<Control, Form
         },
         children,
         tag,
+        component: None,
+        own: Own::default(),
     };
     for label in ["Obj_Locked", "Obj_Parent", "DRAWMODE", "VISIBLEVALUE"] {
         fields.get(label);

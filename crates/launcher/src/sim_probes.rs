@@ -43,6 +43,7 @@ const GROUPS: &[Group] = &[
     ("light probes", kjk_game::light_probes::probes::probes),
     ("particle light", kjk_game::particle_light::probes),
     ("ui material", kjk_game::ui_material::probes),
+    ("catalogue commands", kjk_game::catalogue_view::command_probes),
     ("cut-out surfaces", kjk_game::material::cutout_probes),
     ("texture sort key", kjk_game::material::sort_key_probes),
     ("room objects", kjk_game::material::room_object_probes),

@@ -13,7 +13,7 @@ use fmt_odyssey::gui::Control;
 use crate::draw::Textures;
 use crate::input::Key;
 use crate::intent::Intent;
-use crate::paint::{ControlState, ListView, ROW_MINUS, Row};
+use crate::paint::{ControlState, ListView, Look, ROW_MINUS, Row};
 use crate::screen::{ListMode, Screen, ScreenId};
 use crate::screens::pages::description;
 use crate::skin::Source;
@@ -86,7 +86,10 @@ impl Screen for DebugCharacter {
                     rows: (page.rows.iter())
                         .map(|row| Row {
                             text: [row.name.as_slice(), b": ", &row.value].concat(),
-                            unmarked: true,
+                            look: Look {
+                                unmarked: true,
+                                ..Look::default()
+                            },
                             arrows: !row.fixed,
                             ..Row::default()
                         })

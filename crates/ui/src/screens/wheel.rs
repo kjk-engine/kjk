@@ -30,7 +30,7 @@
 use fmt_odyssey::gui::{Control, Gui, align};
 
 use crate::draw::DrawList;
-use crate::paint::{ControlState, Painter, intersect, rect_of};
+use crate::paint::{ControlState, Look, Painter, intersect, rect_of};
 use crate::screens::hud::{BADGE_TALL, dot_at, label, ringed};
 use crate::vm::{WheelEntry, WheelView};
 
@@ -260,7 +260,10 @@ pub(crate) fn stacked(
 ) {
     let behind = usize::from(kinds).saturating_sub(1).min(STACKED);
     let state = ControlState {
-        dimmed: dim,
+        look: Look {
+            dimmed: dim,
+            ..Look::default()
+        },
         ..ControlState::default()
     };
     let [x, y, w, h] = rect;
@@ -349,7 +352,10 @@ impl Slot<'_> {
         let frame = ControlState {
             focused,
             selected: entry.lit,
-            dimmed: entry.dim,
+            look: Look {
+                dimmed: entry.dim,
+                ..Look::default()
+            },
             ..ControlState::default()
         };
         painter.control(&placed(self.frame, [x, y, side, side]), &frame, out);
@@ -361,7 +367,10 @@ impl Slot<'_> {
         let icon = ControlState {
             fill: Some(entry.icon.clone()),
             text: Some(Vec::new()),
-            dimmed: entry.dim,
+            look: Look {
+                dimmed: entry.dim,
+                ..Look::default()
+            },
             ..ControlState::default()
         };
         painter.control(&placed(self.icon, rect), &icon, out);

@@ -73,3 +73,12 @@ impl Screen for Lost {
         self.asked.fit_drawn(gui, textures, source);
     }
 }
+
+/// A game played alone, whose main character is its host.
+pub fn stand_in(
+    _: &mut dyn crate::catalogue::Source,
+    vm: &mut crate::vm::ViewModel,
+) -> Result<(), String> {
+    vm.lost = Some(crate::vm::LostView { host: true });
+    Ok(())
+}

@@ -129,6 +129,12 @@ debug = "line-tables-only"
 opt-level = 3
 debug = false
 
+# The screens' CPU pictures (`kjk gui story`, the probes) spend their time
+# in `ui`'s rasteriser: a story took 6.9 s at opt-level 0 and 1.8 s at 1, and
+# a rebuild after a change to `ui` takes no longer (2026-11-28, docs/BUILD.md).
+[profile.dev.package.ui]
+opt-level = 1
+
 # Our crates rebuild incrementally in release too (cargo never does so for
 # dependencies): a one-line change in `sim` took 137 s to a new `kjk`, the
 # launcher crate alone 123 s, and takes 12 s so; the sim runs no slower and
