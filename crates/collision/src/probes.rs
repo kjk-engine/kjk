@@ -642,44 +642,62 @@ pub fn synthetic() -> Probes {
     probes
 }
 
+/// How long [`audit_scout_panic`] waits for its audit to end.
+const AUDIT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// The containment audit of a floor 4 m square, its one scout made to
 /// panic on the first entry of the flood's queue it claims
-/// ([`crate::audit::Config::scouts_panic`]): the audit ends with an error
-/// naming that entry, where it once waited on it for ever (MODS-151).
-/// Both panics, the scout's and the audit's, are printed as they happen.
+/// ([`crate::audit::Config::scouts_panic`]): the audit ends within
+/// [`AUDIT_DEADLINE`] with an error naming that entry, where it once
+/// waited on it for ever (MODS-151). It runs on a thread of its own, so
+/// that an audit which hangs fails the probe at the deadline; that thread
+/// is left to spin until the process ends. Both panics, the scout's and
+/// the audit's, are printed as they happen.
 fn audit_scout_panic(probes: &mut Probes) {
-    let mut builder = LevelBuilder::new();
-    let tag = Tag::level(Contents::SOLID, 10);
-    builder.triangle([[-2.0, -2.0, 0.0], [2.0, -2.0, 0.0], [2.0, 2.0, 0.0]], tag);
-    builder.triangle([[-2.0, -2.0, 0.0], [2.0, 2.0, 0.0], [-2.0, 2.0, 0.0]], tag);
-    let floor = builder.build();
-    let input = crate::audit::Input {
-        world: &floor,
-        walkmesh: &floor,
-        bounds: ([-2.0, -2.0, 0.0], [2.0, 2.0, 0.0]),
-        accepts: &[],
-        starts: &[[0.0, 0.0, 0.0]],
-    };
-    let config = crate::audit::Config {
-        margin: 1.0,
-        threads: 2,
-        scouts_panic: true,
-        ..crate::audit::Config::default()
-    };
-    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        crate::audit::run(&input, &config)
-    }));
-    let error = match &ended {
-        Ok(_) => "none".to_string(),
-        Err(panic) => panic
-            .downcast_ref::<String>()
-            .cloned()
-            .unwrap_or_else(|| "one that is not a message".to_string()),
-    };
+    let (sender, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut builder = LevelBuilder::new();
+        let tag = Tag::level(Contents::SOLID, 10);
+        builder.triangle([[-2.0, -2.0, 0.0], [2.0, -2.0, 0.0], [2.0, 2.0, 0.0]], tag);
+        builder.triangle([[-2.0, -2.0, 0.0], [2.0, 2.0, 0.0], [-2.0, 2.0, 0.0]], tag);
+        let floor = builder.build();
+        let input = crate::audit::Input {
+            world: &floor,
+            walkmesh: &floor,
+            bounds: ([-2.0, -2.0, 0.0], [2.0, 2.0, 0.0]),
+            accepts: &[],
+            starts: &[[0.0, 0.0, 0.0]],
+        };
+        let config = crate::audit::Config {
+            margin: 1.0,
+            threads: 2,
+            scouts_panic: true,
+            ..crate::audit::Config::default()
+        };
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::audit::run(&input, &config)
+        }));
+        let error = match &ended {
+            Ok(_) => "none".to_string(),
+            Err(panic) => panic
+                .downcast_ref::<String>()
+                .cloned()
+                .unwrap_or_else(|| "one that is not a message".to_string()),
+        };
+        // The probe has stopped listening when the deadline passed first.
+        let _ = sender.send(error);
+    });
+    let error = ended.recv_timeout(AUDIT_DEADLINE).unwrap_or_else(|_| {
+        format!(
+            "none within {} s, the audit still running",
+            AUDIT_DEADLINE.as_secs()
+        )
+    });
     probes.check(
         "audit scout panic",
         &format!(
-            "an audit whose scout panics ends with an error naming the queue entry it claimed (the error: {error})"
+            "an audit whose scout panics ends within {} s with an error naming the queue entry it claimed (the error: {error})",
+            AUDIT_DEADLINE.as_secs()
         ),
         None,
         error.starts_with("a scout panicked tracing queue entry 0:"),
