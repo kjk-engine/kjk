@@ -1536,9 +1536,14 @@ const CLOTH_WIND_GAIN: f32 = 5.0;
 pub(crate) fn area_wind(wind: &Wind, at: Vec3) -> Vec3 {
     static GAIN: OnceLock<f32> = OnceLock::new();
     let gain = *GAIN.get_or_init(|| {
-        (std::env::var("KJK_WIND_GAIN").ok())
-            .and_then(|gain| gain.parse().ok())
-            .unwrap_or(CLOTH_WIND_GAIN)
+        let set = std::env::var("KJK_WIND_GAIN").ok();
+        let gain = (set.as_deref())
+            .and_then(|gain| gain.parse::<f32>().ok())
+            .filter(|gain| gain.is_finite() && *gain >= 0.0);
+        if set.is_some() && gain.is_none() {
+            warn!("KJK_WIND_GAIN must be a finite number of 0 or more");
+        }
+        gain.unwrap_or(CLOTH_WIND_GAIN)
     });
     wind.at(at, 1.0) * gain
 }
