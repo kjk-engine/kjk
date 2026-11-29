@@ -3066,6 +3066,7 @@ dependencies = [
  "fmt_ja",
  "fmt_odyssey",
  "image",
+ "libc",
  "movie",
  "net",
  "ragdoll",

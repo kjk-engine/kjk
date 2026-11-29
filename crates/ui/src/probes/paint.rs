@@ -333,6 +333,9 @@ pub(super) fn all() -> Vec<Check> {
     list.kind = Kind::ListBox;
     list.padding = 5;
     list.proto = Some(Box::new(button("PROTOITEM", [0, 0, 200, 50], b"")));
+    let mut inset_list = button("LB_INSET", [0, 20, 200, 360], b"");
+    inset_list.kind = Kind::ListBox;
+    inset_list.proto = Some(Box::new(button("PROTOITEM", [0, 40, 200, 24], b"")));
     vec![
         check("border_nine_slice", {
             let quads = &nine.quads;
@@ -449,7 +452,15 @@ pub(super) fn all() -> Vec<Check> {
         }),
         check("list_rows_fit", {
             let rows = rows_that_fit(&list, None);
-            expect(&format!("5 rows of 50 + 5 in 294, not {rows}"), rows == 5).map(|()| "5".into())
+            let inset_rows = rows_that_fit(&inset_list, None);
+            expect(&format!("5 rows of 50 + 5 in 294, not {rows}"), rows == 5)
+                .and_then(|()| {
+                    expect(
+                        &format!("13 rows of 24 in 360 with 20px inset, not {inset_rows}"),
+                        inset_rows == 13,
+                    )
+                })
+                .map(|()| "5; inset 13".into())
         }),
     ]
 }

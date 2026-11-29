@@ -16,8 +16,9 @@
 //! fact and a bug report keeps.
 //!
 //! The overlay (`Overlay`, drawn by `ui::screens::console`) opens and
-//! closes with the console's key (`settings::Action::Console`) once the
-//! Console option is on. While it is open it takes every key, the mouse
+//! closes with the console's key (`settings::Action::Console`) whenever it
+//! is bound (or with `` ` `` when running with `--cmds` or
+//! `KJK_CONSOLE=1`). While it is open it takes every key, the mouse
 //! wheel and the mouse buttons, so no key acts in the game and the
 //! character stands still. The screens count it as open (`UiOpen`), so the
 //! cursor is free and the host counts the player as busy. It is not a
@@ -27,10 +28,10 @@
 //!
 //! The host's game also keeps the simulation's cheat rule
 //! (`sim::cheats::Rule`) as the player chose it (`send_rule`). A game played
-//! alone with a command script, or with the Console option on, plays under
-//! the rule Host only. Any other game played alone plays under the rule
-//! Off. A hosted game plays under the lobby's Cheats row (the setting
-//! `game.cheats`, Host only until the host changes it).
+//! alone with a command script, `KJK_CONSOLE=1`, or `Action::Console` bound
+//! plays under the rule Host only. Any other game played alone plays under
+//! the rule Off. A hosted game plays under the lobby's Cheats row (the
+//! setting `game.cheats`, Host only until the host changes it).
 //!
 //! The overlay opens at the main menu and in the co-op lobby too. There the
 //! table's `warp`, `sandbox`, `load`, `host` and `join` start a game through
@@ -144,25 +145,32 @@ impl ConsoleLog {
 #[derive(Resource, Default, Debug, Clone, Copy)]
 pub struct Scripted(pub bool);
 
-/// The settings key of the console's switch (the Console option).
-pub(crate) const CONSOLE: &str = ui::screens::options::CONSOLE;
-
 /// How many frames the host waits for its rule to show in the snapshots
 /// before it sends the rule again.
 const RULE_RESEND_FRAMES: u32 = 120;
 
-/// Whether the console may be used in this run: the Console option is on,
+/// Whether `KJK_CONSOLE=1` enables the console from the environment.
+fn env_console() -> bool {
+    std::env::var_os("KJK_CONSOLE").is_some_and(|value| value == "1")
+}
+
+/// Whether the console may be used in this run: `Action::Console` is bound,
 /// `KJK_CONSOLE` is 1, or the run has a command script.
-fn enabled(scripted: bool, settings: Option<&crate::settings::Settings>) -> bool {
+fn enabled(scripted: bool, map: Option<&crate::settings::KeyMap>) -> bool {
     scripted
-        || settings.is_some_and(|settings| settings.on(CONSOLE))
-        || std::env::var_os("KJK_CONSOLE").is_some_and(|value| value == "1")
+        || env_console()
+        || map.is_some_and(|map| map.binding(crate::settings::Action::Console).is_some())
 }
 
 /// The cheat rule a game plays under, `alone` or hosted (see the module
 /// documentation).
-fn wanted_rule(scripted: bool, settings: Option<&crate::settings::Settings>, alone: bool) -> Rule {
-    match (alone, enabled(scripted, settings)) {
+fn wanted_rule(
+    scripted: bool,
+    settings: Option<&crate::settings::Settings>,
+    map: Option<&crate::settings::KeyMap>,
+    alone: bool,
+) -> Rule {
+    match (alone, enabled(scripted, map)) {
         (false, _) => coop_rule(settings),
         (true, true) => Rule::Host,
         (true, false) => Rule::Off,
@@ -247,6 +255,7 @@ type Seated<'w> = (
 fn send_rule(
     scripted: Res<Scripted>,
     settings: Option<Res<crate::settings::Settings>>,
+    map: Option<Res<crate::settings::KeyMap>>,
     (presented, own, here): Seated,
     mut outgoing: Option<ResMut<crate::loot::Outgoing>>,
     mut mark: ResMut<WarpMark>,
@@ -260,7 +269,7 @@ fn send_rule(
     if own.0 != sim::Seat(0) {
         return;
     }
-    let wanted = wanted_rule(scripted.0, settings.as_deref(), here.alone);
+    let wanted = wanted_rule(scripted.0, settings.as_deref(), map.as_deref(), here.alone);
     if presented.0.current().cheats.rule == wanted {
         *waiting = 0;
         // The rule is in force, so the warp's mark is carried out.
@@ -414,6 +423,8 @@ pub struct Overlay {
     shift: bool,
     alt: bool,
     super_key: bool,
+    key_cursor: bevy::ecs::message::MessageCursor<KeyboardInput>,
+    wheel_cursor: bevy::ecs::message::MessageCursor<MouseWheel>,
 }
 
 impl Default for Overlay {
@@ -440,6 +451,8 @@ impl Default for Overlay {
             shift: false,
             alt: false,
             super_key: false,
+            key_cursor: bevy::ecs::message::MessageCursor::default(),
+            wheel_cursor: bevy::ecs::message::MessageCursor::default(),
         }
     }
 }
@@ -801,15 +814,15 @@ type Inputs<'w> = (
     ResMut<'w, Messages<KeyboardInput>>,
     Option<ResMut<'w, ButtonInput<KeyCode>>>,
     Option<ResMut<'w, ButtonInput<MouseButton>>>,
-    Option<Res<'w, Messages<MouseWheel>>>,
+    Option<ResMut<'w, Messages<MouseWheel>>>,
 );
 
 /// What decides whether the console may open now.
 type Allowed<'w> = (
     Res<'w, Scripted>,
-    Option<Res<'w, crate::settings::Settings>>,
     Option<Res<'w, crate::settings::KeyMap>>,
     Option<Res<'w, crate::movie_view::Showing>>,
+    Option<Res<'w, crate::ui_view::Ui>>,
 );
 
 /// Runs after Bevy reads the frame's input and before play does. The
@@ -818,8 +831,8 @@ type Allowed<'w> = (
 /// taken from the frame, so nothing later sees it: not the screens under
 /// the console, not play.
 fn capture(
-    (mut keyboard, mut keys, buttons, wheel): Inputs,
-    (scripted, settings, map, showing): Allowed,
+    (mut keyboard, mut keys, mut buttons, mut wheel): Inputs,
+    (scripted, map, showing, ui): Allowed,
     (mut overlay, mut log, mut lines): (
         ResMut<Overlay>,
         ResMut<ConsoleLog>,
@@ -832,27 +845,52 @@ fn capture(
 ) {
     overlay.clock += time.delta_secs();
     let movie = showing.is_some_and(|showing| showing.0);
-    let allowed = !movie && enabled(scripted.0, settings.as_deref());
-    if !allowed {
+    let binding = map
+        .as_ref()
+        .and_then(|map| map.binding(crate::settings::Action::Console));
+    let fallback = (scripted.0 || env_console()).then_some(crate::settings::Binding::from(
+        crate::settings::Input::Key(KeyCode::Backquote),
+    ));
+    let toggle = binding.or(fallback);
+    let rebinding = !overlay.open
+        && ui
+            .as_ref()
+            .is_some_and(|ui| ui.stack.top().is_some_and(|id| id.0 == "key_entry"));
+    if movie || toggle.is_none() {
+        overlay.key_cursor.clear(&keyboard);
+        if let Some(wheel) = wheel.as_deref() {
+            overlay.wheel_cursor.clear(wheel);
+        }
         overlay.set_open(false);
         return;
     }
-    let toggle = map
-        .as_ref()
-        .and_then(|map| map.binding(crate::settings::Action::Console));
+    if rebinding {
+        overlay.key_cursor.clear(&keyboard);
+        if let Some(wheel) = wheel.as_deref() {
+            overlay.wheel_cursor.clear(wheel);
+        }
+        return;
+    }
     if !overlay.open
         && let Some(keys) = keys.as_deref()
     {
-        overlay.ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
-        overlay.shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-        overlay.alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
-        overlay.super_key = keys.any_pressed([KeyCode::SuperLeft, KeyCode::SuperRight]);
+        let held = |pair: [KeyCode; 2]| {
+            pair.into_iter()
+                .any(|k| keys.pressed(k) && !keys.just_pressed(k))
+        };
+        overlay.ctrl = held([KeyCode::ControlLeft, KeyCode::ControlRight]);
+        overlay.shift = held([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+        overlay.alt = held([KeyCode::AltLeft, KeyCode::AltRight]);
+        overlay.super_key = held([KeyCode::SuperLeft, KeyCode::SuperRight]);
     }
-    let events: Vec<KeyboardInput> = keyboard.iter_current_update_messages().cloned().collect();
+    let events: Vec<KeyboardInput> = overlay.key_cursor.read(&keyboard).cloned().collect();
     let was_open = overlay.open;
     let mut taken = false;
+    let mut mouse_toggled = false;
     for event in &events {
         let down = event.state == ButtonState::Pressed;
+        let before_mods =
+            crate::settings::Mods::from_flags(overlay.ctrl, overlay.shift, overlay.alt);
         match event.key_code {
             KeyCode::ControlLeft | KeyCode::ControlRight => overlay.ctrl = down,
             KeyCode::ShiftLeft | KeyCode::ShiftRight => overlay.shift = down,
@@ -863,10 +901,9 @@ fn capture(
         if !down {
             continue;
         }
-        let held_mods = crate::settings::Mods::from_flags(overlay.ctrl, overlay.shift, overlay.alt);
         let console_key = toggle.is_some_and(|binding| {
             binding.input == crate::settings::Input::Key(event.key_code)
-                && binding.mods == held_mods
+                && binding.mods == before_mods
         }) && !event.repeat;
         if !overlay.open {
             if console_key {
@@ -901,16 +938,40 @@ fn capture(
             );
         }
     }
+    if let Some(binding) = toggle
+        && let crate::settings::Input::Mouse(btn) = binding.input
+        && binding.mods
+            == crate::settings::Mods::from_flags(overlay.ctrl, overlay.shift, overlay.alt)
+        && let Some(buttons) = buttons.as_deref_mut()
+        && buttons.just_pressed(btn)
+    {
+        if !overlay.open {
+            overlay.set_open(true);
+            overlay.read_history(history_file());
+        } else {
+            overlay.set_open(false);
+        }
+        taken = true;
+        mouse_toggled = true;
+        swallowed.button(btn, buttons);
+        buttons.reset(btn);
+    }
     if !(overlay.open || was_open) {
+        if let Some(wheel) = wheel.as_deref() {
+            overlay.wheel_cursor.clear(wheel);
+        }
         return;
     }
     // The wheel scrolls the log, the pointer chooses among Tab's choices.
     if overlay.open {
-        let notches: f32 = wheel.as_ref().map_or(0.0, |wheel| {
-            wheel
-                .iter_current_update_messages()
+        let notches: f32 = wheel.as_deref_mut().map_or(0.0, |wheel| {
+            let sum: f32 = overlay
+                .wheel_cursor
+                .read(wheel)
                 .map(|wheel| wheel.y.signum())
-                .sum()
+                .sum();
+            wheel.clear();
+            sum
         });
         let log_len = log.0.len();
         let by = notches.abs() as usize * NOTCH;
@@ -923,9 +984,12 @@ fn capture(
             .next()
             .and_then(Window::cursor_position)
             .map(|at| [at.x, at.y]);
-        overlay.clicked = buttons
-            .as_ref()
-            .is_some_and(|buttons| buttons.just_pressed(MouseButton::Left));
+        overlay.clicked = !mouse_toggled
+            && buttons
+                .as_deref()
+                .is_some_and(|buttons| buttons.just_pressed(MouseButton::Left));
+    } else if let Some(wheel) = wheel.as_deref() {
+        overlay.wheel_cursor.clear(wheel);
     }
     if taken {
         keyboard.clear();

@@ -25,6 +25,17 @@ use vfs::{DirIndex, Discovery, Game};
 /// another module is entered.
 const MODULE_ART: [&str; 2] = ["load_", "lbl_map"];
 
+/// The "Damage" heading of a weapon's base damage in both games' talk
+/// tables, "Physical" for `baseitems.2da`'s `damageflags` bits 0 to 2
+/// (Bludgeoning, Piercing, Slashing), and the first strref before the
+/// remaining damage types (Universal at `38553`, Acid/Unstoppable at
+/// `38554`, ..., Energy at `38562`, matching `iprp_damagetype.2da` rows
+/// 3 to 12).
+const DAMAGE: u32 = 31385;
+const DAMAGE_PHYSICAL: u32 = 38552;
+const DAMAGE_TYPE_BASE: u32 = 38550;
+const PHYSICAL_DAMAGE_BITS: u32 = 0b111;
+const KNOWN_DAMAGE_BITS: u32 = 13;
 /// The heading of a weapon's critical threat in its description, "Critical
 /// Threat" in both games' talk tables.
 const CRITICAL_THREAT: u32 = 38571;
@@ -480,21 +491,42 @@ impl GuiAssets {
         font
     }
 
+    fn read_font_sheet(&self, source: Source, file: &str) -> Option<(Loaded, Font)> {
+        let (loaded, txi) = self.decode(source, file, true)?;
+        let font = Font::from_txi(file, &txi, loaded.pixels.width, loaded.pixels.height).ok()?;
+        Some((loaded, font))
+    }
+
     fn read_font(
         &mut self,
         source: Source,
         name: &str,
         suffix: Option<char>,
     ) -> Option<LoadedFont> {
-        let resolver = self.resolver_of(source);
-        let file = font_file(name, suffix, |file| {
-            resolver
+        let exists = |file: &str| {
+            self.resolver_of(source)
                 .find_any(file, &[ResType::TPC, ResType::TGA])
                 .is_some()
-        });
-        let (id, txi) = self.load(source, &file, true)?;
-        let (width, height) = self.size(id);
-        let font = Font::from_txi(&file, &txi, width, height).ok()?;
+        };
+        let file = font_file(name, suffix, exists);
+        let (mut loaded, mut font) = self.read_font_sheet(source, &file)?;
+        // TSL's unsuffixed `dialogfont10x10` (256 × 128) has no `"a"` sheet
+        // and draws the same placeholder box for every byte 0x80..=0xFF. When
+        // Small Fonts or a narrow window picks such a sheet, fall back to its
+        // `"b"` sheet so Russian and Western names keep their letters.
+        if name != CONSOLE_FONT && !has_upper_glyphs(&font, &loaded.pixels) {
+            let large = format!("{name}b");
+            if file != large
+                && exists(&large)
+                && let Some((fallback_loaded, fallback_font)) = self.read_font_sheet(source, &large)
+                && has_upper_glyphs(&fallback_font, &fallback_loaded.pixels)
+            {
+                loaded = fallback_loaded;
+                font = fallback_font;
+            }
+        }
+        self.loaded.push(Some(loaded));
+        let id = TextureId(self.loaded.len() as u32);
         Some((id, Arc::new(font)))
     }
 
@@ -1117,7 +1149,8 @@ impl GuiAssets {
         }
     }
 
-    /// An item's stats, a line each: a weapon's damage and an armour's
+    /// An item's stats, a line each: a weapon's damage (with its base
+    /// damage type from `baseitems.2da`'s `damageflags`) and an armour's
     /// defence (base item `base`'s `numdice`/`dietoroll`, `baseac`), then
     /// each of `properties` as the games' tables name it: its
     /// `itempropdef.2da` name, its subtype's, its cost's and its
@@ -1142,9 +1175,7 @@ impl GuiAssets {
                 && dice > 0
                 && sides > 0
             {
-                lines.push(always(
-                    format!("Damage: {}-{}", dice, dice * sides).into_bytes(),
-                ));
+                lines.push(always(self.weapon_damage_line(row, dice, sides)));
             }
             if let Some(ac) = int(self, "baseac").filter(|ac| *ac > 0) {
                 lines.push(always(format!("Defense: +{ac}").into_bytes()));
@@ -1201,6 +1232,34 @@ impl GuiAssets {
             });
         }
         lines
+    }
+
+    /// A weapon's base damage stat line as both games write it:
+    /// `"Damage: "` (localized), each base damage type from
+    /// `baseitems.2da`'s `damageflags` followed by `", "` (physical bits
+    /// 0 to 2 as "Physical", bits 3 to 12 by strrefs `38553` to `38562`,
+    /// any higher mod bits via `iprp_damagetype.2da`), then `"{min}-{max}"`.
+    fn weapon_damage_line(&mut self, base_row: usize, dice: i64, sides: i64) -> Vec<u8> {
+        let flags = self
+            .table("baseitems")
+            .and_then(|table| table.int(base_row, "damageflags"))
+            .and_then(|flags| u32::try_from(flags).ok())
+            .unwrap_or(0);
+        let mut extras: [Option<Vec<u8>>; (u32::BITS - KNOWN_DAMAGE_BITS) as usize] =
+            Default::default();
+        if flags >> KNOWN_DAMAGE_BITS != 0 {
+            for (bit, slot) in (KNOWN_DAMAGE_BITS..u32::BITS).zip(extras.iter_mut()) {
+                if flags & (1u32 << bit) != 0 {
+                    *slot = self.named_row("iprp_damagetype", bit as usize);
+                }
+            }
+        }
+        let strref = |id| self.text(Source::Campaign, id);
+        format_weapon_damage(flags, dice, sides, strref, |bit| {
+            extras
+                .get_mut(bit - KNOWN_DAMAGE_BITS as usize)
+                .and_then(Option::take)
+        })
     }
 
     /// The critical threat of a weapon of base item `base`: its
@@ -1308,23 +1367,25 @@ impl GuiAssets {
     }
 
     /// `name` read from `source`; a font's sheet is a shape (`Pixels`).
-    fn load(&mut self, source: Source, name: &str, font: bool) -> Option<(TextureId, Txi)> {
+    fn decode(&self, source: Source, name: &str, font: bool) -> Option<(Loaded, Txi)> {
         // A pad's buttons and the headgear eye are drawn here, not read
         // (`icons`).
         let drawn = crate::icons::pad_icon(name)
             .or_else(|| crate::icons::eye_icon(name))
             .or_else(|| crate::icons::key_icon(name));
         if let Some((width, height, rgba)) = drawn {
-            self.loaded.push(Some(Loaded {
-                pixels: Pixels {
-                    width,
-                    height,
-                    shape: false,
-                    rgba,
+            return Some((
+                Loaded {
+                    pixels: Pixels {
+                        width,
+                        height,
+                        shape: false,
+                        rgba,
+                    },
+                    additive: false,
                 },
-                additive: false,
-            }));
-            return Some((TextureId(self.loaded.len() as u32), Txi::default()));
+                Txi::default(),
+            ));
         }
         let (texture, txi, modded) = self.read(source, name)?;
         let mut rgba = texture.rgba(0, 0)?;
@@ -1337,17 +1398,68 @@ impl GuiAssets {
             .get("blending")
             .and_then(|values| values.first())
             .is_some_and(|mode| mode.eq_ignore_ascii_case("additive"));
-        self.loaded.push(Some(Loaded {
-            pixels: Pixels {
-                width: texture.width() as u32,
-                height: texture.height() as u32,
-                shape: font || crate::raster::is_shape(&rgba),
-                rgba,
+        Some((
+            Loaded {
+                pixels: Pixels {
+                    width: texture.width() as u32,
+                    height: texture.height() as u32,
+                    shape: font || crate::raster::is_shape(&rgba),
+                    rgba,
+                },
+                additive,
             },
-            additive,
-        }));
+            txi,
+        ))
+    }
+
+    /// `name` read from `source`; a font's sheet is a shape (`Pixels`).
+    fn load(&mut self, source: Source, name: &str, font: bool) -> Option<(TextureId, Txi)> {
+        let (loaded, txi) = self.decode(source, name, font)?;
+        self.loaded.push(Some(loaded));
         Some((TextureId(self.loaded.len() as u32), txi))
     }
+}
+
+/// Whether `font`'s upper-byte glyphs (`0xC0..=0xFF`, used for Cyrillic and
+/// Western accented letters) hold distinct shapes rather than a repeated
+/// missing-glyph placeholder box.
+fn has_upper_glyphs(font: &Font, pixels: &Pixels) -> bool {
+    if font.glyphs.len() <= 0xC0 || pixels.width == 0 || pixels.height == 0 {
+        return false;
+    }
+    let alpha_shaped = pixels.rgba.as_chunks::<4>().0.iter().any(|p| p[3] < 240);
+    let (w, h) = (pixels.width as usize, pixels.height as usize);
+    let mut seen = std::collections::BTreeSet::new();
+    for glyph in &font.glyphs[0xC0..font.glyphs.len().min(256)] {
+        let x0 = ((glyph.uv[0].min(glyph.uv[2]) * w as f32).round() as isize).clamp(0, w as isize)
+            as usize;
+        let x1 = ((glyph.uv[0].max(glyph.uv[2]) * w as f32).round() as isize).clamp(0, w as isize)
+            as usize;
+        let y0 = ((glyph.uv[1].min(glyph.uv[3]) * h as f32).round() as isize).clamp(0, h as isize)
+            as usize;
+        let y1 = ((glyph.uv[1].max(glyph.uv[3]) * h as f32).round() as isize).clamp(0, h as isize)
+            as usize;
+        if x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        let mut bits = Vec::with_capacity((x1 - x0) * (y1 - y0));
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let p = &pixels.rgba[(y * w + x) * 4..];
+                let lit = if alpha_shaped {
+                    p[3] > 128
+                } else {
+                    p[0].max(p[1]).max(p[2]) > 128
+                };
+                bits.push(u8::from(lit));
+            }
+        }
+        seen.insert((x1 - x0, y1 - y0, bits));
+        if seen.len() >= 16 {
+            return true;
+        }
+    }
+    false
 }
 
 /// What screens draw from: textures, fonts, text, and layouts by name.
@@ -1485,4 +1597,43 @@ fn read_layout(resolver: &Resolver, name: &str) -> Result<Gui, String> {
 fn parse_layout(name: &str, location: &Location) -> Result<Gui, String> {
     let bytes = location.read().map_err(|error| error.to_string())?;
     Gui::parse(&bytes).map_err(|error| format!("{name}.gui: {error}"))
+}
+
+/// Formats a weapon's base damage line (`"Damage: Energy, 2-16"`) from
+/// the localized `"Damage"` heading, `baseitems.2da`'s `damageflags` bits,
+/// `dice` and `sides`, and lookups for campaign strrefs and custom
+/// `iprp_damagetype.2da` rows (`bit >= 13`).
+pub(crate) fn format_weapon_damage(
+    flags: u32,
+    dice: i64,
+    sides: i64,
+    mut strref: impl FnMut(u32) -> Option<Vec<u8>>,
+    mut extra_type: impl FnMut(usize) -> Option<Vec<u8>>,
+) -> Vec<u8> {
+    let mut line = strref(DAMAGE)
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| b"Damage".to_vec());
+    line.extend_from_slice(b": ");
+    if flags & PHYSICAL_DAMAGE_BITS != 0
+        && let Some(name) = strref(DAMAGE_PHYSICAL).filter(|name| !name.is_empty())
+    {
+        line.extend(name);
+        line.extend_from_slice(b", ");
+    }
+    for bit in 3..u32::BITS {
+        if flags & (1u32 << bit) == 0 {
+            continue;
+        }
+        let name = if bit < KNOWN_DAMAGE_BITS {
+            strref(DAMAGE_TYPE_BASE + bit)
+        } else {
+            extra_type(bit as usize)
+        };
+        if let Some(name) = name.filter(|name| !name.is_empty()) {
+            line.extend(name);
+            line.extend_from_slice(b", ");
+        }
+    }
+    line.extend(format!("{}-{}", dice, dice * sides).into_bytes());
+    line
 }

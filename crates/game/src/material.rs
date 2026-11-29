@@ -1522,6 +1522,18 @@ impl OdysseyMaterial {
         self
     }
 
+    /// Unlit and immune to shadow maps, dynamic casters, probe dimming, and
+    /// lamp shading (for self-luminous 3D lightsaber cores).
+    pub fn unlit_unshadowed(mut self) -> OdysseyMaterial {
+        self.params.flags |= UNLIT;
+        self.params.flags &= !(SHADOWED | PROBED | EVEN_LIGHT);
+        self
+    }
+
+    pub fn is_unlit_unshadowed(&self) -> bool {
+        self.params.flags & UNLIT != 0 && self.params.flags & (SHADOWED | PROBED | EVEN_LIGHT) == 0
+    }
+
     /// Whether its texture's alpha is its coverage: a surface cut out by
     /// its alpha (leaves, a grate, hair), whose alpha is not an env map's
     /// mask and whose texture has alpha at all. Its shadow tile is cut by

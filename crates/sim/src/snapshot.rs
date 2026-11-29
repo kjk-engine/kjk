@@ -521,6 +521,8 @@ pub struct ObjectState {
     /// A trap's state the views need (`trap::DISABLED`,
     /// `trap::PARTY_SEES`); 0 for the rest.
     pub trap: u8,
+    /// Hidden by `EnableRendering(oObject, FALSE)`: not drawn or targeted.
+    pub hidden: bool,
 }
 
 /// `ObjectState::trap`'s bits.
@@ -555,6 +557,7 @@ impl ObjectState {
         lock: 0,
         damage: 0,
         trap: 0,
+        hidden: false,
     };
 
     /// Whether the door or placeable is locked: as it was last locked or
@@ -3556,6 +3559,7 @@ fn encode_entity_hot(entity: &EntityState, out: &mut Writer) {
             out.u8(object.lock);
             out.u16(object.damage);
             out.u8(object.trap);
+            out.u8(u8::from(object.hidden));
         }
         None => out.u8(0),
     }
@@ -3706,6 +3710,11 @@ fn decode_entity(
                     bits if bits & !trap::ALL == 0 => bits,
                     _ => return Err(input.invalid("trap", at)),
                 }
+            },
+            hidden: if input.since(crate::since::snapshot::MOD_COMPAT_2026_11_28) {
+                input.u8()? != 0
+            } else {
+                false
             },
         }),
         _ => return Err(input.invalid("object flag", at)),

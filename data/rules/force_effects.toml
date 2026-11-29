@@ -428,3 +428,55 @@ range = [1, 65536]
 summary = "If a script sets a damage shield's damage type above {force_effects.damage_shield.last_type:bare}, or below 0, the shield deals universal damage."
 source = "TSL's executable (`EffectDamageShield`: the type against its poison damage flag)"
 see = "sim::script::engine::Engine::call"
+
+[force_jump]
+title = "Force Jump Effect"
+summary = """
+Makes a creature leap toward its target along a ballistic arc, stopping
+{force_effects.force_jump.stop_m:bare} m short of it.
+"""
+
+[force_jump.stop_m]
+name = "Landing Clearance"
+value = 1.2
+unit = "m"
+range = [0.2, 5.0]
+summary = "Minimum horizontal distance ({force_effects.force_jump.stop_m:bare} m) kept in front of the destination object when a scripted `EffectForceJump` pulls a character toward it."
+source = "Original gameplay tuning for High-Level Force Powers Force Pull"
+see = "sim::world::harm"
+
+[force_jump.speed_mps]
+name = "Leap Speed"
+value = 18.0
+unit = "m/s"
+range = [2.0, 60.0]
+summary = "Horizontal travel speed ({force_effects.force_jump.speed_mps:bare} m/s) used to size the ballistic arc of `EffectForceJump`."
+source = "Original gameplay tuning for High-Level Force Powers Force Pull"
+see = "sim::world::harm"
+
+[force_jump.min_s]
+name = "Minimum Flight Time"
+value = 0.25
+unit = "s"
+range = [0.05, 2.0]
+summary = "Shortest arc duration ({force_effects.force_jump.min_s:bare} s) used by `EffectForceJump`."
+source = "Original gameplay tuning"
+see = "sim::world::harm"
+
+[force_jump.max_s]
+name = "Maximum Flight Time"
+value = 0.85
+unit = "s"
+range = [0.1, 3.0]
+summary = "Longest arc duration ({force_effects.force_jump.max_s:bare} s) used by `EffectForceJump`."
+source = "Original gameplay tuning"
+see = "sim::world::harm"
+
+[force_jump.min_lift_mps]
+name = "Minimum Upward Lift"
+value = 4.5
+unit = "m/s"
+range = [0.5, 20.0]
+summary = "Minimum vertical launch velocity ({force_effects.force_jump.min_lift_mps:bare} m/s) applied by `EffectForceJump` so pulled targets lift clear of the floor."
+source = "Original gameplay tuning"
+see = "sim::world::harm"

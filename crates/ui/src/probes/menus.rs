@@ -1389,6 +1389,7 @@ pub(super) fn key_rebinding() -> Vec<Check> {
             row("use", "Use", "KeyE", &[]),
         ],
         pad_keys: vec![
+            row("modifier", "Chord modifier", "LeftTrigger", &[]),
             row("report", "Report a bug", "", &[]),
             row("jump", "Jump", "South", &[]),
             row("crouch", "Crouch", "East", &["leave_talk"]),
@@ -1401,6 +1402,8 @@ pub(super) fn key_rebinding() -> Vec<Check> {
             ("West", "X"),
             ("North", "Y"),
             ("LeftTrigger", "LB"),
+            ("LeftTrigger2", "LT"),
+            ("Start", "Menu"),
         ]
         .map(|(button, name)| (button.to_string(), name.to_string()))
         .to_vec(),
@@ -1410,6 +1413,14 @@ pub(super) fn key_rebinding() -> Vec<Check> {
     let pad = |button: &str| UiInput {
         raw: vec![format!("{}{button}", crate::screens::key_mapping::PAD_RAW)],
         keys: vec![Key::Activate],
+        ..keys(&[])
+    };
+    let released = |button: &str| UiInput {
+        raw: vec![format!(
+            "{}{}{button}",
+            crate::screens::key_mapping::RELEASED_RAW,
+            crate::screens::key_mapping::PAD_RAW
+        )],
         ..keys(&[])
     };
     let on = |stack: &Stack, screen: &str| stack.top().map(|id| id.0) == Some(screen);
@@ -1433,8 +1444,12 @@ pub(super) fn key_rebinding() -> Vec<Check> {
                 .collect()
         })
         .unwrap_or_else(Vec::new);
-    // The tab's button keeps the focus; a row is chosen on the list.
+    // The tab's button keeps the focus; row 0 is the chord modifier.
     press(&mut page, &mut assets, &vm, "LST_EventList");
+    let mod_set = page.step(&mut assets, &vm, &pad("LeftTrigger2")).intents;
+    let mod_closed = on(&page, "options_keymap");
+    // Step down to Jump (row 1).
+    page.step(&mut assets, &vm, &keys(&[Key::Down, Key::Activate]));
     let chorded = page.step(&mut assets, &vm, &pad("LB+South")).intents;
     let chord_closed = on(&page, "options_keymap");
     page.step(&mut assets, &vm, &keys(&[Key::Activate]));
@@ -1447,6 +1462,24 @@ pub(super) fn key_rebinding() -> Vec<Check> {
     let swapped = page.step(&mut assets, &vm, &pad("West")).intents;
     page.step(&mut assets, &vm, &keys(&[Key::Down, Key::Activate]));
     let shared = page.step(&mut assets, &vm, &pad("North")).intents;
+    // The modifier (LB here) waits. Holding it and pressing A binds LB+A
+    // across two frames. Holding it and pressing Menu binds LB+Menu instead
+    // of cancelling. Letting it go alone binds LB alone. Any other button,
+    // LT among them, binds alone as soon as it is pressed.
+    page.step(&mut assets, &vm, &keys(&[Key::Activate]));
+    let lb_wait = page.step(&mut assets, &vm, &pad("LeftTrigger")).intents;
+    let lb_chord = page.step(&mut assets, &vm, &pad("South")).intents;
+    let lb_chord_closed = on(&page, "options_keymap");
+    page.step(&mut assets, &vm, &keys(&[Key::Activate]));
+    page.step(&mut assets, &vm, &pad("LeftTrigger"));
+    let lb_alone = page
+        .step(&mut assets, &vm, &released("LeftTrigger"))
+        .intents;
+    page.step(&mut assets, &vm, &keys(&[Key::Activate]));
+    page.step(&mut assets, &vm, &pad("LeftTrigger"));
+    let lb_start = page.step(&mut assets, &vm, &pad("Start")).intents;
+    page.step(&mut assets, &vm, &keys(&[Key::Activate]));
+    let lt_alone = page.step(&mut assets, &vm, &pad("LeftTrigger2")).intents;
     page.step(&mut assets, &vm, &keys(&[Key::Activate]));
     let cancelled = page.step(&mut assets, &vm, &pad("Start")).intents;
     let cancel_closed = on(&page, "options_keymap");
@@ -1455,11 +1488,13 @@ pub(super) fn key_rebinding() -> Vec<Check> {
     press(&mut page, &mut assets, &vm, "LST_EventList");
     let ignored = page.step(&mut assets, &vm, &pad("South")).intents;
     let still_open = on(&page, "key_entry");
+    let shown_lt_chord = crate::screens::key_mapping::chord_name("LeftTrigger2+South", &vm);
     let setting = |key: &str, value: &str| Intent::Setting(key.into(), value.into());
     vec![check("key_rebinding", {
         expect(
             &format!("the pad's tab as its own buttons, the unbound last: {rows:?}"),
             rows == [
+                ("Chord modifier".into(), Some("kjkpad_xbox_lefttrigger".into())),
                 ("Jump".into(), Some("kjkpad_xbox_south".into())),
                 ("Crouch".into(), Some("kjkpad_xbox_east".into())),
                 ("Use".into(), Some("kjkpad_xbox_west".into())),
@@ -1467,6 +1502,12 @@ pub(super) fn key_rebinding() -> Vec<Check> {
                 ("Report a bug".into(), Some("-".into())),
             ],
         )
+        .and_then(|()| {
+            expect(
+                &format!("modifier changed to LT: {mod_set:?} {mod_closed}"),
+                mod_set == vec![setting("pad.modifier", "LeftTrigger2")] && mod_closed,
+            )
+        })
         .and_then(|()| {
             expect(
                 &format!("an LB chord taken: {chorded:?} {chord_closed}"),
@@ -1496,6 +1537,20 @@ pub(super) fn key_rebinding() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
+                &format!(
+                    "LB chord, LB alone, LB+Menu, LT at once, name: wait {lb_wait:?}, chord {lb_chord:?} {lb_chord_closed}, alone {lb_alone:?}, start {lb_start:?}, LT {lt_alone:?}, shown {shown_lt_chord:?}"
+                ),
+                lb_wait.is_empty()
+                    && lb_chord == vec![setting("pad.crouch", "LB+South")]
+                    && lb_chord_closed
+                    && lb_alone == vec![setting("pad.crouch", "LeftTrigger")]
+                    && lb_start == vec![setting("pad.crouch", "LB+Start")]
+                    && lt_alone == vec![setting("pad.crouch", "LeftTrigger2")]
+                    && shown_lt_chord == "LT+A",
+            )
+        })
+        .and_then(|()| {
+            expect(
                 &format!("Menu cancels: {cancelled:?} {cancel_closed}"),
                 cancelled.is_empty() && cancel_closed,
             )
@@ -1513,7 +1568,7 @@ pub(super) fn key_rebinding() -> Vec<Check> {
             )
         })
         .map(|()| {
-            "pad tab, chord, named clash, swap, shared, cancel, default, devices apart".into()
+            "pad tab, modifier, LB/LT chords, named clash, swap, shared, cancel, default, devices apart".into()
         })
     })]
 }
@@ -1931,7 +1986,9 @@ pub(super) fn options() -> Vec<Check> {
                 .any(|quad| quad.texture != crate::draw::TextureId::WHITE)
         });
     let mut gameplay = opened("options_gameplay", &mut assets, &vm);
-    let console = press(&mut gameplay, &mut assets, &vm, "CB_LEVELUP");
+    let greyed = gameplay
+        .state_of("CB_LEVELUP", &vm)
+        .is_some_and(|state| state.disabled);
     let inverted = press(&mut gameplay, &mut assets, &vm, "CB_INVERTCAM");
     // The gameplay page opens the controller's page from its difficulty
     // button and the sabers' from its reverse box.
@@ -1966,12 +2023,7 @@ pub(super) fn options() -> Vec<Check> {
             slid == vec![Intent::Setting("mouse.sensitivity".into(), "0.55".into())],
         )
         .and_then(|()| expect("the slider's thumb drawn", thumb_drawn))
-        .and_then(|()| {
-            expect(
-                &format!("the level-up box turns the console on: {console:?}"),
-                console == vec![Intent::Setting(crate::screens::options::CONSOLE.into(), "true".into())],
-            )
-        })
+        .and_then(|()| expect("the level-up box stays greyed", greyed))
         .and_then(|()| {
             expect(
                 &format!("the camera inverted: {inverted:?}"),

@@ -202,7 +202,20 @@ the world sooner (a save, a dump, the session's end) waits for the thread
 - A dump's `sim` fact counts the ticks stepped
   each way: `ticks_on_main_thread` and `ticks_on_step_thread`.
 
-With `KJK_STEP_ASYNC=1` (while `KJK_STEP_BATCH` is not `off`), the main thread keeps the `SimWorld` checked into `game::sim_worker`, queues up to `MAX_CATCH_UP` (8) ticks, drains completed ticks without blocking, and interpolates between neighbouring landed ticks along a monotonic `ViewClock` delayed by one smoothed frame plus one tick rather than waiting in `Authority::settle`. Co-op hosts use the same async queue: the step thread pulls live guest commands right before each tick, publishes each finished snapshot directly into the shared server, and wakes `net_thread` immediately rather than holding the batch until the host's next frame settles. When leaving async queue mode (breaks, menus, holds, transitions, saves, or shutdown), it checks the world back out, processes any late or unstepped ticks in order so replays stay bit-exact, and slews smoothly up to settled time. Dumps then also report `step_async`, `wait_ms_total`, `wait_ms_max`, `wait_frames`, `frames_without_new_tick_while_due`, `view_held_frames`, `max_queue_depth`, `cap_hits`, `picture_age_ms_mean`, `picture_age_ms_max`, and `step_busy_share`, and `KJK_PERF=1` emits `sim.step` counters and `sim.wait` spans.
+With `KJK_STEP_ASYNC=1` while `KJK_STEP_BATCH` is not off, the main thread keeps the `SimWorld` checked into `game::sim_worker` instead of waiting in `Authority::settle`. It queues up to `MAX_CATCH_UP` (8) ticks, drains completed ticks without blocking, and interpolates between neighbouring landed ticks along a monotonic `ViewClock`. That presentation clock trails issued simulation time by one smoothed frame plus one tick without extrapolating past the newest landed tick.
+
+When the step thread runs slower than real time across multiple frames, the queue cap tightens to the measured landing rate plus one tick to limit latency. Under saturation, `ViewClock` advances at the measured landing rate behind the newest landed tick so frame motion stays smooth.
+
+Co-op hosts use the same queue. The step thread pulls live guest commands right before each tick, delivers screen, sound, and explosion notices ahead of the snapshot, publishes the finished snapshot directly into the shared server, and wakes `net_thread` immediately.
+
+When leaving async queue mode for breaks, menus, holds, transitions, saves, or shutdown, the host checks the world back out, ingests remaining ticks in order so replays stay bit-exact, and slews smoothly up to settled time. Dumps and traces report additional counters in this mode.
+
+- `step_async` records whether the async queue is enabled.
+- `wait_ms_total`, `wait_ms_max`, and `wait_frames` measure blocking waits on the step thread.
+- `frames_without_new_tick_while_due`, `view_held_frames`, `max_queue_depth`, and `cap_hits` track queue saturation and presentation holds.
+- `picture_age_ms_mean` and `picture_age_ms_max` report presentation lag behind issued simulation time.
+- `step_busy_share` measures the step thread's active wall-time share.
+- `KJK_PERF=1` emits `sim.step` counters and `sim.wait` trace spans.
 
 ## Commands
 ```bash
