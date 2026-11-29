@@ -35,7 +35,6 @@
 //! `inputs-<tick>.kjkr`): a reload does not replay.
 
 use std::borrow::Cow;
-use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -58,8 +57,12 @@ use crate::pad::Actions;
 use crate::play::BodyScene;
 use crate::scene::{Headless, SceneContent};
 use crate::settings::{Action, MouseFeel};
-use crate::sim_worker::{Order, Prepare, Stepper, WorldSlot};
+use crate::sim_worker::{HostLink, Order, OrderInput, Prepare, Stepper, WorldSlot};
 use crate::solo::Solo;
+#[cfg(feature = "probes")]
+pub use crate::view_clock::probes as view_clock_probes;
+pub use crate::view_clock::view_ms;
+use crate::view_clock::{FrameIn, ViewClock};
 use net::session::LevelRequest;
 use rules::duel::slow_motion;
 use sim::combat::saber::SaberRules;
@@ -121,6 +124,40 @@ pub struct Lifecycle {
     pub first: Option<Announcement>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct StepPolicy {
+    pub batch: bool,
+    pub async_queue: bool,
+}
+
+fn env_switch(name: &str, default: bool) -> bool {
+    match std::env::var(name) {
+        Ok(value) => match value.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "on" => true,
+            "0" | "false" | "off" => false,
+            _ => default,
+        },
+        Err(_) => default,
+    }
+}
+
+impl Default for StepPolicy {
+    fn default() -> Self {
+        Self {
+            batch: true,
+            async_queue: false,
+        }
+    }
+}
+
+impl StepPolicy {
+    pub fn from_env() -> Self {
+        let batch = env_switch("KJK_STEP_BATCH", true);
+        let async_queue = batch && env_switch("KJK_STEP_ASYNC", false);
+        Self { batch, async_queue }
+    }
+}
+
 /// What `kjk sim view` and `kjk play` run.
 pub struct SimSetup {
     pub setup: Setup,
@@ -141,6 +178,7 @@ pub struct SimSetup {
     /// The camera's seat in a world run here (`OwnSeat`): seat 0, or
     /// another player's in a recording watched (`kjk play --seat`).
     pub seat: Seat,
+    pub step_policy: StepPolicy,
 }
 
 /// The network role of a run (`kjk play`, `kjk host`, `kjk join`).
@@ -296,14 +334,6 @@ fn forget_world_tick(authority: Option<Res<Authority>>, mut world_tick: ResMut<W
     if authority.is_none() && world_tick.0.is_some() {
         world_tick.0 = None;
     }
-}
-
-/// The moment the views show (ms): between the last two snapshots, by the
-/// blend.
-pub fn view_ms(presented: &Presented) -> f64 {
-    let (previous, current) = (presented.previous(), presented.current());
-    previous.time_ms as f64
-        + (current.time_ms as f64 - previous.time_ms as f64) * f64::from(presented.alpha())
 }
 
 /// How long the host's world has waited for movies and breaks (ms): real
@@ -771,12 +801,10 @@ struct Authority {
     /// stepped on the step thread.
     stepped_here: u64,
     stepped_beside: u64,
-    /// Level and dialogue transcript cached off the step thread so per-frame
-    /// main-thread reads never need `authority.world` at home.
-    level: Level,
-    talk: Vec<sim::script::dialogue::Line>,
-    step_gen: u64,
     reset_checked: bool,
+    step_policy: StepPolicy,
+    saturated_frames: u32,
+    landed_per_frame_ema: f64,
     metrics: StepMetrics,
     lifecycle: Option<Lifecycle>,
     job: Option<Job>,
@@ -814,161 +842,43 @@ struct Authority {
     /// for the whole session.
     show_replies: Option<bool>,
     slowed: Slowed,
-    history: VecDeque<Arc<Snapshot>>,
     view_clock: ViewClock,
 }
 
-const VIEW_HISTORY_MAX: usize = 32;
-const VIEW_EMA_MIN_MS: f64 = 4.0;
-const VIEW_EMA_MAX_MS: f64 = 33.3;
-const VIEW_EMA_ALPHA: f64 = 0.1;
-const VIEW_SLEW_SLOW: f64 = 0.15;
-const VIEW_SLEW_FAST: f64 = 0.35;
-const VIEW_SNAP_BEHIND_MS: f64 = 64.0;
-
-/// Monotonic presentation clock for `KJK_STEP_ASYNC`: trails issued sim time
-/// by one smoothed frame plus one tick so the view interpolates smoothly
-/// between landed ticks without extrapolating past `authority.last`.
-struct ViewClock {
-    render_ms: f64,
-    frame_ema_ms: f64,
-    was_async: bool,
+#[derive(Default)]
+struct Stat {
+    sum: f64,
+    max: f64,
+    samples: u64,
 }
 
-impl ViewClock {
-    fn new(start_ms: f64) -> Self {
-        Self {
-            render_ms: start_ms,
-            frame_ema_ms: 8.0,
-            was_async: false,
-        }
+impl Stat {
+    fn record(&mut self, value: f64) {
+        self.sum += value;
+        self.max = self.max.max(value);
+        self.samples += 1;
     }
 
-    fn reset(&mut self, start_ms: f64) {
-        self.render_ms = start_ms;
-        self.frame_ema_ms = 8.0;
-        self.was_async = false;
-    }
-
-    fn seed(&mut self, current_view_ms: f64, dt_ms: f64) {
-        self.render_ms = self.render_ms.max(current_view_ms);
-        if dt_ms > 0.0 {
-            self.frame_ema_ms = dt_ms.clamp(VIEW_EMA_MIN_MS, VIEW_EMA_MAX_MS);
-        }
-        self.was_async = true;
-    }
-
-    fn advance_async(
-        &mut self,
-        dt_ms: f64,
-        scale: f32,
-        tick_ms: f64,
-        issued_ms: f64,
-        newest_landed_ms: f64,
-        paused: bool,
-    ) -> bool {
-        if dt_ms > 0.0 {
-            let clamped = dt_ms.clamp(VIEW_EMA_MIN_MS, VIEW_EMA_MAX_MS);
-            self.frame_ema_ms += (clamped - self.frame_ema_ms) * VIEW_EMA_ALPHA;
-        }
-        if paused || dt_ms <= 0.0 || scale <= 0.0 {
-            return false;
-        }
-        let scaled_dt_ms = dt_ms * f64::from(scale);
-        let target_lag_ms = self.frame_ema_ms + tick_ms;
-        let ideal_ms = (issued_ms - target_lag_ms).max(self.render_ms);
-        let base_ms = self.render_ms + scaled_dt_ms;
-        let err = ideal_ms - base_ms;
-        let next_ms = if err > VIEW_SNAP_BEHIND_MS {
-            ideal_ms
+    fn mean(&self) -> f64 {
+        if self.samples > 0 {
+            self.sum / self.samples as f64
         } else {
-            base_ms
-                + err.clamp(
-                    -VIEW_SLEW_SLOW * scaled_dt_ms,
-                    VIEW_SLEW_FAST * scaled_dt_ms,
-                )
-        };
-        let held = next_ms > newest_landed_ms;
-        self.render_ms = next_ms.clamp(self.render_ms, newest_landed_ms);
-        held
-    }
-
-    fn advance_catchup(&mut self, dt_ms: f64, settled_ms: f64) -> bool {
-        if self.render_ms + 1e-3 >= settled_ms {
-            self.render_ms = self.render_ms.max(settled_ms);
-            self.was_async = false;
-            return false;
+            0.0
         }
-        if settled_ms - self.render_ms > VIEW_SNAP_BEHIND_MS {
-            self.render_ms = settled_ms;
-            self.was_async = false;
-            return false;
-        }
-        let step = dt_ms.max(0.0) * (1.0 + VIEW_SLEW_FAST);
-        self.render_ms = (self.render_ms + step).min(settled_ms);
-        if self.render_ms + 1e-3 >= settled_ms {
-            self.render_ms = settled_ms;
-            self.was_async = false;
-            false
-        } else {
-            true
-        }
-    }
-
-    fn bracket(history: &VecDeque<Arc<Snapshot>>, render_ms: f64) -> Option<Presented> {
-        let len = history.len();
-        if len == 0 {
-            return None;
-        }
-        if len == 1 {
-            return Some(Presented::shared(history[0].clone()));
-        }
-        let hi = history.partition_point(|s| (s.time_ms as f64) <= render_ms);
-        if hi == 0 {
-            return Some(Presented::shared(history[0].clone()));
-        }
-        if hi >= len {
-            return Some(Presented::between(
-                history[len - 2].clone(),
-                history[len - 1].clone(),
-                1.0,
-            ));
-        }
-        let prev = &history[hi - 1];
-        let curr = &history[hi];
-        let from = prev.time_ms as f64;
-        let to = curr.time_ms as f64;
-        if (render_ms - from).abs() <= 1e-9 {
-            return Some(if hi >= 2 {
-                Presented::between(history[hi - 2].clone(), prev.clone(), 1.0)
-            } else {
-                Presented::shared(prev.clone())
-            });
-        }
-        let alpha = if to > from {
-            ((render_ms - from) / (to - from)).clamp(0.0, 1.0) as f32
-        } else {
-            1.0
-        };
-        Some(Presented::between(prev.clone(), curr.clone(), alpha))
     }
 }
 
-/// Measurements for async queue health (`KJK_STEP_ASYNC`), emitted in `facts.json`
-/// (`DumpFacts`) and Perfetto traces (`KJK_PERF=1`).
+/// Async queue metrics reported in `facts.json` and Perfetto traces.
 #[derive(Default)]
 struct StepMetrics {
     frame_wait_ms: f64,
-    wait_ms_total: f64,
-    wait_ms_max: f64,
-    wait_frames: u64,
+    wait: Stat,
     frames_without_new_tick_while_due: u64,
     view_held_frames: u64,
     max_queue_depth: usize,
     cap_hits: u64,
-    picture_age_ms_sum: f64,
-    picture_age_ms_max: f64,
-    picture_age_samples: u64,
+    dropped_ms_total: u64,
+    picture_age: Stat,
     step_busy_us_total: u64,
     first_step_at: Option<Instant>,
     last_step_at: Option<Instant>,
@@ -978,15 +888,11 @@ impl StepMetrics {
     fn record_wait(&mut self, elapsed: Duration) {
         let ms = elapsed.as_secs_f64() * 1000.0;
         self.frame_wait_ms += ms;
-        self.wait_ms_total += ms;
-        self.wait_ms_max = self.wait_ms_max.max(ms);
-        self.wait_frames += 1;
+        self.wait.record(ms);
     }
 
     fn record_picture_age(&mut self, age_ms: f64) {
-        self.picture_age_ms_sum += age_ms;
-        self.picture_age_ms_max = self.picture_age_ms_max.max(age_ms);
-        self.picture_age_samples += 1;
+        self.picture_age.record(age_ms);
     }
 
     fn step_busy_share(&self) -> f64 {
@@ -1173,6 +1079,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             lifecycle,
             net,
             seat,
+            step_policy,
         } = setup;
         let player = matches!(driver, Driver::Player(_));
         if player {
@@ -1276,8 +1183,6 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
         });
         let solo = Solo::new(world.level(), request, rate, &last, listen, &folder)
             .map_err(|error| format!("the session: {error}"))?;
-        let cached_level = world.level().clone();
-        let cached_talk = world.script_report().talk.clone();
         let mut states = States::default();
         states.0.insert("world".into(), true);
         states.0.insert("loading".into(), false);
@@ -1301,8 +1206,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
         app.init_resource::<SelectedPower>();
         app.init_resource::<Loading>();
         crate::report::game_started(app);
-        let start_ms = last.time_ms as f64;
-        let history = VecDeque::from([last.clone()]);
+        let view_clock = ViewClock::new(last.clone());
         app.insert_resource(Authority {
             seat,
             world: WorldSlot::new(world),
@@ -1323,10 +1227,10 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             most: 0,
             stepped_here: 0,
             stepped_beside: 0,
-            level: cached_level,
-            talk: cached_talk,
-            step_gen: 1,
             reset_checked: false,
+            step_policy,
+            saturated_frames: 0,
+            landed_per_frame_ema: 1.0,
             metrics: StepMetrics::default(),
             lifecycle,
             job: None,
@@ -1341,8 +1245,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             damage_taken,
             show_replies,
             slowed: Slowed::default(),
-            history,
-            view_clock: ViewClock::new(start_ms),
+            view_clock,
         });
     }
     Ok(())
@@ -1824,7 +1727,7 @@ struct Landed {
     for_net: Option<crate::sim_worker::ForNet>,
     stepped_at: net::NetTime,
     step_us: u64,
-    published: bool,
+    published_epoch: Option<u16>,
 }
 
 impl Authority {
@@ -1864,29 +1767,16 @@ impl Authority {
     }
 
     fn is_checked_in(&self) -> bool {
-        self.stepper
-            .as_ref()
-            .is_some_and(crate::sim_worker::Stepper::is_checked_in)
+        self.stepper.as_ref().is_some_and(Stepper::is_checked_in)
     }
 
     fn in_flight(&self) -> usize {
-        self.stepper
-            .as_ref()
-            .map_or(0, crate::sim_worker::Stepper::in_flight)
+        self.stepper.as_ref().map_or(0, Stepper::in_flight)
     }
 
-    fn push_history(&mut self, snapshot: Arc<Snapshot>) {
-        if self
-            .history
-            .back()
-            .is_some_and(|back| back.tick >= snapshot.tick)
-        {
-            return;
-        }
-        self.history.push_back(snapshot);
-        while self.history.len() > VIEW_HISTORY_MAX {
-            self.history.pop_front();
-        }
+    fn reset_clock(&mut self, tick: u64) {
+        self.metrics.dropped_ms_total += self.clock.dropped().as_millis() as u64;
+        self.clock = Accumulator::new(self.setup.rate, tick);
     }
 
     fn record_stepped(&mut self, stepped: Vec<crate::sim_worker::Stepped>) {
@@ -1905,9 +1795,6 @@ impl Authority {
             if let Some(flight) = &mut self.flight {
                 flight.tick(stepped.msec, &stepped.input, &stepped.snapshot);
             }
-            if !stepped.talk.is_empty() {
-                self.talk.extend(stepped.talk);
-            }
             let snapshot = stepped.snapshot;
             self.last = snapshot.clone();
             self.landed.push(Landed {
@@ -1917,85 +1804,111 @@ impl Authority {
                 for_net: stepped.for_net,
                 stepped_at: stepped.stepped_at,
                 step_us: stepped.step_us,
-                published: stepped.published,
+                published_epoch: stepped.published_epoch,
             });
         }
     }
 
-    fn finish_drained(
-        &mut self,
-        drained: crate::sim_worker::Drained,
-        drain_remaining_on_end: bool,
-    ) {
+    fn finish_drained(&mut self, drained: crate::sim_worker::Drained) {
         self.record_stepped(drained.stepped);
-        let mut unstepped = drained.unstepped;
         if drained.ended {
-            if drain_remaining_on_end && let Some(stepper) = self.stepper.as_mut() {
-                unstepped.extend(stepper.drain_cut());
-            }
-            self.step_gen += 1;
             self.cut = true;
-            self.clock = Accumulator::new(self.setup.rate, self.last.tick);
+            self.reset_clock(self.last.tick);
         }
-        if !unstepped.is_empty() {
+        if !drained.unstepped.is_empty() {
             self.cut = true;
-            self.solo.unstepped(unstepped);
+            self.solo.unstepped(drained.unstepped);
         }
     }
 
-    /// Collects completed async ticks without blocking. If any tick ended on a
-    /// break or transition, drains remaining queued orders of that generation
-    /// immediately so `unstepped` is recovered in FIFO order and `clock` resets.
     fn poll_stepped(&mut self) {
-        let Some(stepper) = self.stepper.as_mut() else {
-            return;
-        };
-        let drained = stepper.try_drain();
-        self.finish_drained(drained, true);
+        let drained = Stepper::poll(&mut self.world, &mut self.stepper);
+        self.finish_drained(drained);
     }
 
-    /// Blocks until at least one in-flight tick completes (or the cut settles),
-    /// recording wait time and incrementing `cap_hits`.
     fn wait_for_room(&mut self) {
-        let Some(stepper) = self.stepper.as_mut() else {
-            return;
-        };
-        if stepper.in_flight() == 0 {
+        if self.in_flight() == 0 {
             return;
         }
         let _span = bevy::log::info_span!("sim.wait").entered();
         let started = Instant::now();
-        let drained = stepper.wait_one();
+        let drained = Stepper::wait_one(&mut self.world, &mut self.stepper);
         self.metrics.record_wait(started.elapsed());
         self.metrics.cap_hits += 1;
-        self.finish_drained(drained, true);
+        self.finish_drained(drained);
     }
 
-    /// The world home, if it was being stepped: each of its ticks
-    /// recorded, in order, and the newest made the last. The rest is kept
-    /// for `advance` (`landed`). The actions of the ticks the step thread
-    /// did not step wait for the next tick again (`Solo::unstepped`).
     fn settle(&mut self) {
-        if self.is_checked_in() {
-            let _span = bevy::log::info_span!("sim.wait").entered();
-            let started = Instant::now();
-            let drained = Stepper::check_out(&mut self.world, &mut self.stepper);
-            self.metrics.record_wait(started.elapsed());
-            self.finish_drained(drained, false);
+        if self.world.home() {
             return;
         }
-        if !self.world.home() {
-            let _span = bevy::log::info_span!("sim.wait").entered();
-            let started = Instant::now();
-            let away = Stepper::land(&mut self.world, &mut self.stepper);
-            self.metrics.record_wait(started.elapsed());
-            if let Some(away) = away {
-                self.record_stepped(away.stepped);
-                if !away.unstepped.is_empty() {
-                    self.cut = true;
-                    self.solo.unstepped(away.unstepped);
-                }
-            }
+        let _span = bevy::log::info_span!("sim.wait").entered();
+        let started = Instant::now();
+        let drained = Stepper::home(&mut self.world, &mut self.stepper);
+        self.metrics.record_wait(started.elapsed());
+        self.finish_drained(drained);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn come_home(
+        &mut self,
+        presented: &mut PresentedSnapshot,
+        authority_snapshot: &mut AuthoritySnapshot,
+        world_tick: &mut WorldTick,
+        ui: &mut Option<ResMut<crate::ui_view::Ui>>,
+        loading: &mut Loading,
+        states: &mut States,
+        stepped: &mut usize,
+        frame_step_us: &mut u64,
+        held_up: &mut bool,
+    ) {
+        self.settle();
+        let settled = ingest_landed(
+            self,
+            presented,
+            authority_snapshot,
+            world_tick,
+            ui,
+            loading,
+            states,
+        );
+        *stepped += settled.stepped;
+        *frame_step_us += settled.step_us;
+        *held_up |= settled.held_up;
+    }
+
+    fn submit_orders(&mut self, orders: Vec<Order>, queued: bool) {
+        if orders.is_empty() {
+            return;
+        }
+        self.metrics.first_step_at.get_or_insert_with(Instant::now);
+        let installs = self.lifecycle.is_some();
+        let reset_checked = std::mem::take(&mut self.reset_checked);
+        let paused_by = self.last.paused_by;
+        let host = self.solo.hosting().then(|| HostLink {
+            hosted: self.solo.shared_hosted(),
+            waker: queued.then(|| self.solo.net_waker()).flatten(),
+        });
+        if queued {
+            Stepper::submit_queued(
+                &mut self.world,
+                &mut self.stepper,
+                orders,
+                installs,
+                reset_checked,
+                paused_by,
+                host,
+            );
+        } else {
+            Stepper::submit_batched(
+                &mut self.world,
+                &mut self.stepper,
+                orders,
+                installs,
+                reset_checked,
+                paused_by,
+                host,
+            );
         }
     }
 
@@ -2019,7 +1932,7 @@ impl Authority {
         ask: Option<HintAsk>,
         loading: &mut Loading,
     ) -> bool {
-        if self.lifecycle.is_none() {
+        if self.lifecycle.is_none() || self.job.is_some() {
             return false;
         }
         let key = (request.module.clone(), request.arrival.clone());
@@ -2385,174 +2298,6 @@ pub fn autosave_probes() -> sim::probe::Checks {
     ]
 }
 
-/// `ViewClock` interpolation probes (`kjk sim probes --only "view clock"`).
-#[cfg(feature = "probes")]
-pub fn view_clock_probes() -> sim::probe::Checks {
-    use sim::action::Action;
-
-    // Step one Arena world to build realistic snapshots, including paused ticks.
-    let mut world = SimWorld::new(sim::WorldConfig::one_seat(), Level::arena()).expect("arena");
-    let mut snaps = vec![Arc::new(world.snapshot())];
-    for tick in 1..=25u64 {
-        let mut input = TickInput::default();
-        if tick == 10 {
-            input.act(Seat(0), Action::Break);
-        } else if tick == 13 {
-            input.act(Seat(0), Action::Resume);
-        }
-        let s = step(&mut world, tick, &input, 8, StepReason::Authority);
-        snaps.push(Arc::new(s));
-    }
-
-    // 1. monotonic_under_slow_ticks_and_bursts: irregular/burst delivery produces monotonic,
-    // fractional intermediate frames without jumping backwards or snapping alpha to 1.0.
-    let mut vc1 = ViewClock::new(0.0);
-    vc1.seed(0.0, 4.0);
-    let mut h1: VecDeque<Arc<Snapshot>> = VecDeque::from([snaps[0].clone()]);
-    let mut landed_idx = 0usize;
-    let mut prev_ms = 0.0f64;
-    let mut mono_ok = true;
-    let mut fractional_count = 0usize;
-    for frame in 1..=30usize {
-        // Land bursts every 3 frames so some frames see 0 landed ticks and others see 2-3.
-        if frame % 3 == 0 && landed_idx + 2 <= 9 {
-            for _ in 0..2 {
-                landed_idx += 1;
-                h1.push_back(snaps[landed_idx].clone());
-            }
-        }
-        let issued_ms = (frame as f64) * 2.5;
-        let newest_ms = snaps[landed_idx].time_ms as f64;
-        vc1.advance_async(4.0, 1.0, 8.0, issued_ms, newest_ms, false);
-        let p = ViewClock::bracket(&h1, vc1.render_ms).expect("bracketed");
-        let ms = view_ms(&p);
-        if ms + 1e-6 < prev_ms || ms > newest_ms + 1e-6 {
-            mono_ok = false;
-        }
-        if p.alpha() > 0.0 && p.alpha() < 1.0 {
-            fractional_count += 1;
-        }
-        prev_ms = ms;
-    }
-    let mono_pass = mono_ok && fractional_count > 0 && prev_ms > 0.0;
-
-    // 2. never_extrapolates_and_counts_holds: advancing while no ticks arrive holds at newest_ms.
-    let mut vc2 = ViewClock::new(0.0);
-    vc2.seed(0.0, 8.0);
-    let h2: VecDeque<Arc<Snapshot>> = VecDeque::from([snaps[0].clone(), snaps[1].clone()]);
-    let newest_ms = snaps[1].time_ms as f64;
-    let mut held_hits = 0usize;
-    let mut extra_ok = true;
-    for frame in 1..=10 {
-        let held = vc2.advance_async(8.0, 1.0, 8.0, (frame as f64) * 12.0, newest_ms, false);
-        if held {
-            held_hits += 1;
-        }
-        let p = ViewClock::bracket(&h2, vc2.render_ms).expect("bracketed");
-        if vc2.render_ms > newest_ms + 1e-9 || view_ms(&p) > newest_ms + 1e-9 {
-            extra_ok = false;
-        }
-    }
-    let extra_pass = extra_ok && held_hits > 0;
-
-    // 3. equal_time_ms_paused_ticks_no_nan: paused ticks share time_ms; alpha must never NaN.
-    let paused_hist: VecDeque<Arc<Snapshot>> = snaps[8..=15].iter().cloned().collect();
-    let paused_ms = snaps[10].time_ms as f64;
-    let resume_ms = snaps[14].time_ms as f64;
-    let mid_before = (snaps[9].time_ms as f64 + paused_ms) * 0.5;
-    let mid_after = (paused_ms + resume_ms) * 0.5;
-    let mut eq_ok = true;
-    for probe_ms in [mid_before, paused_ms, mid_after, resume_ms] {
-        let p = ViewClock::bracket(&paused_hist, probe_ms).expect("paused bracket");
-        let a = p.alpha();
-        let vm = view_ms(&p);
-        if a.is_nan() || !(0.0..=1.0).contains(&a) || vm.is_nan() {
-            eq_ok = false;
-        }
-    }
-    let at_paused = ViewClock::bracket(&paused_hist, paused_ms).expect("at paused");
-    let eq_pass = eq_ok && (view_ms(&at_paused) - paused_ms).abs() < 1e-6;
-
-    // 4. slow_motion_and_pause_invariance: paused frames never advance; 0.25x scales step rate.
-    let mut vc_pause = ViewClock::new(16.0);
-    vc_pause.seed(16.0, 8.0);
-    let paused_held = vc_pause.advance_async(16.0, 1.0, 8.0, 64.0, 56.0, true);
-    let mut vc_full = ViewClock::new(16.0);
-    vc_full.seed(16.0, 8.0);
-    vc_full.advance_async(8.0, 1.0, 8.0, 64.0, 56.0, false);
-    let mut vc_slow = ViewClock::new(16.0);
-    vc_slow.seed(16.0, 8.0);
-    vc_slow.advance_async(8.0, 0.25, 8.0, 64.0, 56.0, false);
-    let slow_pass = !paused_held
-        && (vc_pause.render_ms - 16.0).abs() < 1e-9
-        && vc_slow.render_ms > 16.0
-        && vc_full.render_ms - 16.0 > (vc_slow.render_ms - 16.0) * 3.0;
-
-    // 5. leave_and_reenter_queue_mode_continuity: catchup is monotonic and seed never rewinds.
-    let mut vc5 = ViewClock::new(40.0);
-    vc5.seed(40.0, 8.0);
-    let mut steps = Vec::new();
-    for _ in 0..10 {
-        let still = vc5.advance_catchup(8.0, 64.0);
-        steps.push(vc5.render_ms);
-        if !still {
-            break;
-        }
-    }
-    let catchup_mono = steps.windows(2).all(|w| w[1] >= w[0]) && !vc5.was_async;
-    let reached = (vc5.render_ms - 64.0).abs() < 1e-6 && steps.len() >= 2;
-    vc5.seed(48.0, 8.0);
-    let no_rewind = vc5.render_ms >= 64.0 && vc5.was_async;
-    let leave_reenter_pass = catchup_mono && reached && no_rewind;
-
-    vec![
-        (
-            "monotonic_under_slow_ticks_and_bursts",
-            sim::probe::check(
-                mono_pass,
-                format!("mono_ok {mono_ok}, fractional {fractional_count}, end {prev_ms}"),
-            ),
-        ),
-        (
-            "never_extrapolates_and_counts_holds",
-            sim::probe::check(
-                extra_pass,
-                format!(
-                    "extra_ok {extra_ok}, held_hits {held_hits}, render_ms {}",
-                    vc2.render_ms
-                ),
-            ),
-        ),
-        (
-            "equal_time_ms_paused_ticks_no_nan",
-            sim::probe::check(
-                eq_pass,
-                format!("eq_ok {eq_ok}, paused_view_ms {}", view_ms(&at_paused)),
-            ),
-        ),
-        (
-            "slow_motion_and_pause_invariance",
-            sim::probe::check(
-                slow_pass,
-                format!(
-                    "pause {}, slow {}, full {}",
-                    vc_pause.render_ms, vc_slow.render_ms, vc_full.render_ms
-                ),
-            ),
-        ),
-        (
-            "leave_and_reenter_queue_mode_continuity",
-            sim::probe::check(
-                leave_reenter_pass,
-                format!(
-                    "mono {catchup_mono}, reached {reached}, no_rewind {no_rewind}, end {}",
-                    vc5.render_ms
-                ),
-            ),
-        ),
-    ]
-}
-
 /// The autosave owed after each module entered (KOTOR's rule, not after a
 /// save loaded) and when a script asks for one, once a second until
 /// nothing refuses it: a player's game, solo or hosting (the host's world
@@ -2708,28 +2453,7 @@ fn send_copies(solo: &mut Solo, host: String, id: &str, meta: &saves::Meta, worl
     }
 }
 
-/// Whether a frame may hand all its ticks to the step thread
-/// (`sim_worker`). The view then shows the world a frame later (docs/SIM.md,
-/// "The step thread").
-fn batches() -> bool {
-    static WANTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *WANTED.get_or_init(|| std::env::var("KJK_STEP_BATCH").as_deref() != Ok("off"))
-}
-
-/// Whether single-player batched runs keep `SimWorld` checked into the step
-/// thread across frames so rendering never waits on stepping (`KJK_STEP_ASYNC`).
-fn step_async() -> bool {
-    static WANTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *WANTED.get_or_init(|| {
-        batches()
-            && std::env::var("KJK_STEP_ASYNC")
-                .is_ok_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "on"))
-    })
-}
-
-/// The screens that keep the world going while they are open: pazaak, whose
-/// game is played on the world's ticks, and a computer, whose conversation
-/// goes on with them. The loading screen is no menu.
+/// Screens that allow stepping to continue while open (`loading` is not a menu).
 const LIVE_SCREENS: [&str; 5] = [
     "pazaak_game",
     "pazaak_setup",
@@ -2738,8 +2462,6 @@ const LIVE_SCREENS: [&str; 5] = [
     "loading",
 ];
 
-/// Whether `stack` has a menu open that the world waits for in single
-/// player: any screen but the `LIVE_SCREENS`.
 fn holds_world(stack: &ui::screen::Stack) -> bool {
     stack
         .screens()
@@ -2750,6 +2472,13 @@ struct Ingested {
     stepped: usize,
     step_us: u64,
     held_up: bool,
+}
+
+#[derive(Clone, Copy)]
+enum StepMode {
+    Main,
+    Batched,
+    Queued,
 }
 
 fn ingest_landed(
@@ -2774,44 +2503,47 @@ fn ingest_landed(
                 continue;
             }
             match notice {
-                sim::notice::Notice::Show(screen) => authority.solo.screen(seat, screen),
-                sim::notice::Notice::Sound(sound) => authority.solo.sound(seat, sound),
+                sim::notice::Notice::Show(screen) => authority.solo.record_screen(seat, screen),
+                sim::notice::Notice::Sound(sound) => authority.solo.record_sound(seat, sound),
                 sim::notice::Notice::Explosion(explosion) => {
-                    authority.solo.explosion(seat, explosion)
+                    authority.solo.record_explosion(seat, explosion)
                 }
                 notice => {
                     let text = crate::loot::words(&notice, ui.as_deref_mut());
-                    authority.solo.notice(seat, &text);
+                    authority.solo.record_notice(seat, &text);
                 }
             }
         }
-        if landed.published {
-            authority.solo.published_stepped(
-                &landed.snapshot,
-                landed.for_net.as_ref().and_then(|for_net| for_net.hash),
-            );
-        } else {
-            match landed.for_net.as_ref() {
-                Some(for_net) => authority.solo.stepped_hashed_at(
-                    &landed.input,
+        if authority.job.is_none() {
+            match landed.published_epoch {
+                Some(epoch) => authority.solo.record_published_stepped(
                     &landed.snapshot,
-                    for_net.hash,
-                    for_net.split.clone(),
-                    landed.stepped_at,
+                    landed.for_net.as_ref().and_then(|for_net| for_net.hash),
+                    epoch,
                 ),
-                None => {
-                    authority
-                        .solo
-                        .stepped_at(&landed.input, &landed.snapshot, landed.stepped_at)
-                }
+                None => match landed.for_net.as_ref() {
+                    Some(for_net) => authority.solo.record_stepped_hashed_at(
+                        &landed.input,
+                        &landed.snapshot,
+                        for_net.hash,
+                        for_net.split.clone(),
+                        landed.stepped_at,
+                    ),
+                    None => authority.solo.record_stepped_at(
+                        &landed.input,
+                        &landed.snapshot,
+                        landed.stepped_at,
+                    ),
+                },
             }
         }
         stepped += 1;
         let transition = landed.snapshot.transition.clone();
         authority.forget_declined(transition.as_ref());
-        authority.push_history(landed.snapshot.clone());
+        authority.view_clock.push(landed.snapshot.clone());
         presented.1.push(landed.snapshot);
-        if let Some(transition) = transition
+        if authority.job.is_none()
+            && let Some(transition) = transition
             && let Some(lifecycle) = &authority.lifecycle
         {
             let request = lifecycle.installer.request_from(
@@ -2827,12 +2559,13 @@ fn ingest_landed(
         }
     }
     if any_landed {
+        authority.solo.flush();
         world_tick.0 = (!authority.solo.hosting()).then_some(authority.last.tick);
         authority_snapshot.0 = authority.last.clone();
         held_up |= authority.last.paused_by.is_some();
     }
     if held_up {
-        authority.clock = Accumulator::new(authority.setup.rate, authority.last.tick);
+        authority.reset_clock(authority.last.tick);
     }
     Ingested {
         stepped,
@@ -2886,7 +2619,6 @@ fn advance(
     let authority = &mut *authority;
     authority.metrics.frame_wait_ms = 0.0;
     let rate = authority.setup.rate;
-    // 1. Poll finished async ticks without blocking, or settle if blocking.
     if authority.is_checked_in() {
         authority.poll_stepped();
     } else {
@@ -2909,7 +2641,6 @@ fn advance(
         presented.1.clear();
     }
     let fresh = presented.1.len();
-    // 2. Ingest landed ticks first so transitions, pauses, and notices apply in order.
     let initial_ingest = ingest_landed(
         authority,
         &mut presented,
@@ -2923,6 +2654,27 @@ fn advance(
     let mut stepped = initial_ingest.stepped;
     let mut frame_step_us = initial_ingest.step_us;
     let mut held_up = initial_ingest.held_up;
+    if authority.is_checked_in() && authority.in_flight() > 0 {
+        authority.saturated_frames = authority.saturated_frames.saturating_add(1);
+        authority.landed_per_frame_ema +=
+            (initial_ingest.stepped as f64 - authority.landed_per_frame_ema) * 0.2;
+    } else {
+        authority.saturated_frames = 0;
+    }
+    let saturated = authority.saturated_frames >= 3;
+    if (request.pending.is_some() || reload.0.is_some()) && !authority.world.home() {
+        authority.come_home(
+            &mut presented,
+            &mut authority_snapshot,
+            &mut world_tick,
+            &mut ui,
+            &mut loading,
+            &mut states,
+            &mut stepped,
+            &mut frame_step_us,
+            &mut held_up,
+        );
+    }
     // A `module` command's install.
     if let Some((module, arrival)) = request.pending.take() {
         match &authority.lifecycle {
@@ -3112,16 +2864,14 @@ fn advance(
                     hash: announcement.after.to_string(),
                 });
                 let after = Arc::new(after);
-                authority.level = authority.world.level().clone();
-                authority.talk = authority.world.script_report().talk.clone();
                 authority.reset_checked = true;
                 authority_snapshot.0 = after.clone();
-                authority.history.clear();
-                authority.history.push_back(after.clone());
-                authority.view_clock.reset(after.time_ms as f64);
+                authority.view_clock.reset(after.clone());
+                authority.saturated_frames = 0;
+                authority.landed_per_frame_ema = 1.0;
                 presented.0 = Presented::shared(after.clone());
                 presented.1 = vec![after.clone()];
-                authority.clock = Accumulator::new(rate, after.tick);
+                authority.reset_clock(after.tick);
                 authority.last = after;
                 authority.generation += 1;
                 let mut body = None;
@@ -3216,12 +2966,11 @@ fn advance(
         std::mem::take(&mut replay.step) && replaying
     });
     let photo_up = photo.is_some_and(crate::photo_mode::PhotoMode::holds_world) && !one_tick;
-    // 3-4. Evaluate queue-mode eligibility; if leaving queue mode, settle and
-    // ingest any late ticks before recomputing `waiting` and calling `hold`.
     let held_ms = held.0.map(|seconds| f64::from(seconds) * 1000.0);
+    let policy = authority.step_policy;
     let beside = matches!(authority.source, Source::Live { .. }) && held_ms.is_none();
-    let batched = beside
-        && batches()
+    let can_batch = beside
+        && policy.batch
         && match &authority.driver {
             Driver::Player(None) => true,
             Driver::Player(Some(_)) => authority.aim.is_none(),
@@ -3232,58 +2981,60 @@ fn advance(
     let held_at = held_tick.0.filter(|_| !authority.solo.hosting());
     let mut waiting = movie_up || on_break || summary_up || menu_up || unseen || photo_up;
     let installing_or_held_up = installing || held_up || authority.job.is_some();
-    let eligible_for_async = step_async()
-        && batched
+    let eligible_for_async = policy.async_queue
+        && can_batch
         && held_at.is_none()
         && !waiting
         && !installing_or_held_up
         && !one_tick;
     if !eligible_for_async && authority.is_checked_in() {
-        authority.settle();
-        let settled = ingest_landed(
-            authority,
+        authority.come_home(
             &mut presented,
             &mut authority_snapshot,
             &mut world_tick,
             &mut ui,
             &mut loading,
             &mut states,
+            &mut stepped,
+            &mut frame_step_us,
+            &mut held_up,
         );
-        stepped += settled.stepped;
-        frame_step_us += settled.step_us;
-        held_up |= settled.held_up;
         on_break = live && authority.last.paused_by.is_some() && !authority.solo.resume_waiting();
         waiting = movie_up || on_break || summary_up || menu_up || unseen || photo_up;
     }
     let installing = authority.job.is_some();
     authority.solo.hold(waiting);
     frozen.0 = waiting;
-    // 5-7. Pump session; if still not playing while checked in, settle cleanly.
     authority.solo.pump();
     let playing = authority.solo.playing();
     if !playing && authority.is_checked_in() {
-        authority.settle();
-        let settled = ingest_landed(
-            authority,
+        authority.come_home(
             &mut presented,
             &mut authority_snapshot,
             &mut world_tick,
             &mut ui,
             &mut loading,
             &mut states,
+            &mut stepped,
+            &mut frame_step_us,
+            &mut held_up,
         );
-        stepped += settled.stepped;
-        frame_step_us += settled.step_us;
-        held_up |= settled.held_up;
     }
-    let mut use_async = step_async()
-        && batched
+    let mut step_mode = if policy.async_queue
+        && can_batch
         && held_at.is_none()
         && !waiting
         && !installing
         && playing
         && !one_tick
-        && !held_up;
+        && !held_up
+    {
+        StepMode::Queued
+    } else if beside {
+        StepMode::Batched
+    } else {
+        StepMode::Main
+    };
 
     waited.frame(waiting, held_ms, time.delta_secs_f64() * 1000.0);
     let held_target = held_ms.map(|ms| (ms - waited.ms).max(0.0) as u64);
@@ -3299,7 +3050,8 @@ fn advance(
             .min(wheel)
             .min(photo)
     };
-    if use_async && authority.in_flight() >= sim::MAX_CATCH_UP as usize {
+    if matches!(step_mode, StepMode::Queued) && authority.in_flight() >= sim::MAX_CATCH_UP as usize
+    {
         authority.wait_for_room();
         let roomed = ingest_landed(
             authority,
@@ -3314,32 +3066,39 @@ fn advance(
         frame_step_us += roomed.step_us;
         held_up |= roomed.held_up;
         if held_up || authority.job.is_some() || authority.last.paused_by.is_some() {
-            authority.settle();
-            let settled = ingest_landed(
-                authority,
+            authority.come_home(
                 &mut presented,
                 &mut authority_snapshot,
                 &mut world_tick,
                 &mut ui,
                 &mut loading,
                 &mut states,
+                &mut stepped,
+                &mut frame_step_us,
+                &mut held_up,
             );
-            stepped += settled.stepped;
-            frame_step_us += settled.step_us;
-            held_up |= settled.held_up;
-            use_async = false;
+            step_mode = if beside {
+                StepMode::Batched
+            } else {
+                StepMode::Main
+            };
         }
     }
     let due: Vec<(u64, u32)> = if installing || !playing || waiting || held_up {
         if !playing || waiting || held_up {
-            authority.clock = Accumulator::new(rate, authority.last.tick);
+            authority.reset_clock(authority.last.tick);
         }
         Vec::new()
-    } else if use_async {
-        let room = sim::MAX_CATCH_UP.saturating_sub(authority.in_flight() as u32);
+    } else if matches!(step_mode, StepMode::Queued) {
+        let queue_cap = if saturated {
+            (authority.landed_per_frame_ema.ceil() as u32 + 1).clamp(2, sim::MAX_CATCH_UP)
+        } else {
+            sim::MAX_CATCH_UP
+        };
+        let room = queue_cap.saturating_sub(authority.in_flight() as u32);
         authority
             .clock
-            .advance_capped(time.delta().mul_f32(scale), room)
+            .advance_budget(time.delta().mul_f32(scale), room, queue_cap)
     } else {
         let due = match held_target {
             Some(target) => {
@@ -3349,19 +3108,19 @@ fn advance(
                     tick += 1;
                     due.push((tick, rate.msec(tick)));
                 }
-                authority.clock = Accumulator::new(rate, tick);
+                authority.reset_clock(tick);
                 due
             }
             None if one_tick => {
                 let tick = authority.last.tick + 1;
-                authority.clock = Accumulator::new(rate, tick);
+                authority.reset_clock(tick);
                 vec![(tick, rate.msec(tick))]
             }
             None => authority.clock.advance(time.delta().mul_f32(scale)),
         };
         match held_at {
             Some(at) if due.last().is_some_and(|(tick, _)| *tick > at) => {
-                authority.clock = Accumulator::new(rate, at.max(authority.last.tick));
+                authority.reset_clock(at.max(authority.last.tick));
                 due.into_iter().filter(|(tick, _)| *tick <= at).collect()
             }
             _ => due,
@@ -3410,7 +3169,8 @@ fn advance(
     let mut orders = Vec::new();
     let due_len = due.len();
     let last_due = due.last().map(|(tick, _)| *tick);
-    let module = authority.level.name().to_owned();
+    let module = authority.world.level().name().to_owned();
+    let queued = matches!(step_mode, StepMode::Queued);
     for (tick, msec) in due {
         let start_ms = rate.time_ms(tick - 1);
         // The player's command for the tick, made on its client: the
@@ -3443,7 +3203,7 @@ fn advance(
                     Some(tag) => {
                         // A minigame's bot (`race`, `turrets`; the probes'),
                         // else a creature.
-                        let level = &authority.level;
+                        let level = authority.world.level();
                         #[cfg(feature = "probes")]
                         let steered = crate::minigame_bot::drive(
                             tag,
@@ -3469,7 +3229,7 @@ fn advance(
                 })
             }
             (Source::Live { .. }, Driver::Player(None), Some(actions)) => {
-                let (last, level) = (&authority.last, &authority.level);
+                let (last, level) = (&authority.last, authority.world.level());
                 Some(player_command(
                     actions,
                     authority.look,
@@ -3518,57 +3278,21 @@ fn advance(
         let hosting = authority.solo.hosting();
         let snapshot = match &mut authority.source {
             Source::Live { recorder } => {
-                if beside && batched && hosting {
-                    let prepare = Prepare {
-                        hash: crate::solo::net_audit_enabled(),
-                        split: false,
-                        check: false,
-                    };
-                    let paused_by = authority.last.paused_by;
+                if hosting && can_batch {
                     orders.push(Order {
                         tick,
-                        input: TickInput::default(),
+                        input: OrderInput::Live,
                         msec,
-                        prepare,
-                        live: Some(crate::sim_worker::LiveInput {
-                            hosted: authority.solo.shared_hosted(),
-                            paused_by,
-                            publish: use_async.then(|| authority.solo.net_waker()).flatten(),
-                        }),
+                        prepare: Prepare {
+                            hash: crate::solo::net_audit_enabled(),
+                            split: false,
+                            check: false,
+                        },
                     });
                     if last_due != Some(tick) {
                         continue;
                     }
-                    authority
-                        .metrics
-                        .first_step_at
-                        .get_or_insert_with(Instant::now);
-                    if use_async {
-                        if !authority.is_checked_in() {
-                            Stepper::check_in(
-                                &mut authority.world,
-                                &mut authority.stepper,
-                                authority.lifecycle.is_some(),
-                                authority.step_gen,
-                                std::mem::take(&mut authority.reset_checked),
-                                paused_by,
-                            );
-                        }
-                        let batch = std::mem::take(&mut orders);
-                        if !batch.is_empty()
-                            && let Some(stepper) = authority.stepper.as_mut()
-                        {
-                            stepper.push_orders(authority.step_gen, batch);
-                        }
-                    } else {
-                        Stepper::send(
-                            &mut authority.world,
-                            &mut authority.stepper,
-                            std::mem::take(&mut orders),
-                            authority.lifecycle.is_some(),
-                            std::mem::take(&mut authority.reset_checked),
-                        );
-                    }
+                    authority.submit_orders(std::mem::take(&mut orders), queued);
                     break;
                 }
                 // What the server has (the player's), and the pilot for the
@@ -3581,75 +3305,22 @@ fn advance(
                         input.insert(seat, *command);
                     }
                 }
-                if use_async {
+                if queued || (beside && (can_batch || last_due == Some(tick))) {
                     let prepare = Prepare {
-                        hash: false,
-                        split: false,
-                        check: authority.solo.checks_on(tick),
+                        hash: !queued && hosting && crate::solo::net_audit_enabled(),
+                        split: !queued && hosting && authority.solo.sends_on(tick),
+                        check: (queued || !hosting) && authority.solo.checks_on(tick),
                     };
                     orders.push(Order {
                         tick,
-                        input,
+                        input: OrderInput::Fixed(input),
                         msec,
                         prepare,
-                        live: None,
                     });
                     if last_due != Some(tick) {
                         continue;
                     }
-                    if !authority.is_checked_in() {
-                        Stepper::check_in(
-                            &mut authority.world,
-                            &mut authority.stepper,
-                            authority.lifecycle.is_some(),
-                            authority.step_gen,
-                            std::mem::take(&mut authority.reset_checked),
-                            authority.last.paused_by,
-                        );
-                    }
-                    let batch = std::mem::take(&mut orders);
-                    if !batch.is_empty() {
-                        authority
-                            .metrics
-                            .first_step_at
-                            .get_or_insert_with(Instant::now);
-                        if let Some(stepper) = authority.stepper.as_mut() {
-                            stepper.push_orders(authority.step_gen, batch);
-                        }
-                    }
-                    break;
-                }
-                if beside && (batched || last_due == Some(tick)) {
-                    // A host's tick is hashed on the step thread (when
-                    // auditing), and split there when a frame can be made
-                    // of it. A solo host's tick that its own client checks
-                    // is split on a thread of its own.
-                    let prepare = Prepare {
-                        hash: hosting && crate::solo::net_audit_enabled(),
-                        split: hosting && authority.solo.sends_on(tick),
-                        check: !hosting && authority.solo.checks_on(tick),
-                    };
-                    orders.push(Order {
-                        tick,
-                        input,
-                        msec,
-                        prepare,
-                        live: None,
-                    });
-                    if last_due != Some(tick) {
-                        continue;
-                    }
-                    authority
-                        .metrics
-                        .first_step_at
-                        .get_or_insert_with(Instant::now);
-                    Stepper::send(
-                        &mut authority.world,
-                        &mut authority.stepper,
-                        std::mem::take(&mut orders),
-                        authority.lifecycle.is_some(),
-                        std::mem::take(&mut authority.reset_checked),
-                    );
+                    authority.submit_orders(std::mem::take(&mut orders), queued);
                     break;
                 }
                 let snapshot = step(
@@ -3681,12 +3352,6 @@ fn advance(
                             authority.solo.notice(seat, &text);
                         }
                     }
-                }
-                let report_talk = &authority.world.script_report().talk;
-                if report_talk.len() > authority.talk.len() {
-                    authority
-                        .talk
-                        .extend_from_slice(&report_talk[authority.talk.len()..]);
                 }
                 (input, snapshot)
             }
@@ -3736,7 +3401,7 @@ fn advance(
         authority.forget_declined(transition.as_ref());
         let snapshot = Arc::new(snapshot);
         authority.solo.stepped(&input, &snapshot);
-        authority.push_history(snapshot.clone());
+        authority.view_clock.push(snapshot.clone());
         presented.1.push(snapshot.clone());
         // A replay's jump (`anim` far ahead) steps its ticks in one frame:
         // the view reads the last of them, and each holds about 100 KB.
@@ -3747,7 +3412,7 @@ fn advance(
         authority.last = snapshot;
         // A replay's install after this tick: the world waits for it.
         if authority.replay_install(tick, &mut loading) {
-            authority.clock = Accumulator::new(rate, tick);
+            authority.reset_clock(tick);
             states.0.insert("loading".into(), true);
             states.0.insert("world".into(), false);
             break;
@@ -3763,7 +3428,7 @@ fn advance(
                 Some(&transition.tag),
             );
             if authority.start(request, false, None, None, &mut loading) {
-                authority.clock = Accumulator::new(rate, tick);
+                authority.reset_clock(tick);
                 states.0.insert("loading".into(), true);
                 states.0.insert("world".into(), false);
                 break;
@@ -3771,7 +3436,7 @@ fn advance(
         }
         // A break called this tick: the world waits from here.
         if authority.last.paused_by.is_some() && matches!(authority.source, Source::Live { .. }) {
-            authority.clock = Accumulator::new(rate, tick);
+            authority.reset_clock(tick);
             break;
         }
     }
@@ -3795,10 +3460,14 @@ fn advance(
     let queue_depth = authority.in_flight();
     let tick_ms = 1000.0 / f64::from(rate.hz());
     let dt_ms = time.delta_secs_f64() * 1000.0;
-    let issued_ms = authority.last.time_ms as f64
-        + (queue_depth as f64 + f64::from(authority.clock.alpha())) * tick_ms;
-    // The views blend the frame's last two snapshots in sync/blocking mode,
-    // or interpolate between neighbouring snapshots along ViewClock in async mode.
+    let issued_tick = authority
+        .stepper
+        .as_ref()
+        .and_then(Stepper::issued_tick)
+        .unwrap_or(authority.last.tick)
+        .max(authority.last.tick);
+    let issued_ms = rate.time_ms(issued_tick) as f64
+        + f64::from(authority.clock.alpha().clamp(0.0, 1.0)) * tick_ms;
     let (previous, newest) = match &presented.1[fresh..] {
         [] => (None, None),
         [only] => (None, Some(only.clone())),
@@ -3824,70 +3493,43 @@ fn advance(
                 }
             }
             None if authority.job.is_some() => 1.0,
-            // The newest tick shown was the clock's at the frame before: the
-            // view is that frame's time, a tick behind, so it moves evenly
-            // however many ticks each frame hands over.
-            None if batched && presented.current().tick == authority.before.0 => authority.before.1,
+            // Match the previous frame's clock when the newest tick is from that frame.
+            None if can_batch && presented.current().tick == authority.before.0 => {
+                authority.before.1
+            }
             None => authority.clock.alpha(),
         };
         presented.set_alpha(alpha);
     };
-    if use_async && held_ms.is_none() && authority.job.is_none() {
-        if !authority.view_clock.was_async {
-            authority.view_clock.seed(view_ms(&presented.0), dt_ms);
-        }
-        if authority.view_clock.advance_async(
-            dt_ms,
-            scale,
-            tick_ms,
-            issued_ms,
-            authority.last.time_ms as f64,
-            waiting || installing || !playing,
-        ) {
-            authority.metrics.view_held_frames += 1;
-        }
-        if let Some(bracketed) =
-            ViewClock::bracket(&authority.history, authority.view_clock.render_ms)
-        {
-            presented.0 = bracketed;
-        }
-    } else if authority.view_clock.was_async {
-        if held_ms.is_some() || authority.job.is_some() {
-            authority.view_clock.render_ms = authority
-                .view_clock
-                .render_ms
-                .max(authority.last.time_ms as f64);
-            authority.view_clock.was_async = false;
-            apply_sync_presentation(&mut presented.0);
-        } else if authority
-            .view_clock
-            .advance_catchup(dt_ms, authority.last.time_ms as f64)
-        {
-            if let Some(bracketed) =
-                ViewClock::bracket(&authority.history, authority.view_clock.render_ms)
-            {
-                presented.0 = bracketed;
-            }
-        } else if let Some(bracketed) =
-            ViewClock::bracket(&authority.history, authority.last.time_ms as f64)
-        {
-            presented.0 = bracketed;
-        } else {
-            apply_sync_presentation(&mut presented.0);
-        }
-    } else {
-        apply_sync_presentation(&mut presented.0);
+    let frame_view = authority.view_clock.present(&FrameIn {
+        dt_ms,
+        scale,
+        tick_ms,
+        issued_ms,
+        newest_landed: &authority.last,
+        queued,
+        saturated,
+        paused: waiting || installing || !playing,
+        snap_to_sync: held_ms.is_some() || authority.job.is_some(),
+        current_view_ms: view_ms(&presented.0),
+    });
+    if frame_view.held {
+        authority.metrics.view_held_frames += 1;
+    }
+    match frame_view.presented {
+        Some(bracketed) => presented.0 = bracketed,
+        None => apply_sync_presentation(&mut presented.0),
     }
     authority.before = (authority.clock.tick(), authority.clock.alpha());
 
     authority.metrics.max_queue_depth = authority.metrics.max_queue_depth.max(queue_depth);
-    if use_async && (queue_depth > 0 || due_len > 0) && !any_landed_initial {
+    if queued && (queue_depth > 0 || due_len > 0) && !any_landed_initial {
         authority.metrics.frames_without_new_tick_while_due += 1;
     }
     let shown_ms = view_ms(&presented.0);
     let newest_age_ms = (issued_ms - authority.last.time_ms as f64).max(0.0);
     let picture_age_ms = (issued_ms - shown_ms).max(0.0);
-    if use_async {
+    if queued {
         authority.metrics.record_picture_age(picture_age_ms);
     }
     if crate::perf::enabled() {
@@ -3942,17 +3584,14 @@ fn advance(
     };
     let last = &authority.last;
     let census = last.census();
-    let picture_age_ms_mean = if authority.metrics.picture_age_samples > 0 {
-        authority.metrics.picture_age_ms_sum / authority.metrics.picture_age_samples as f64
-    } else {
-        0.0
-    };
     let step_busy_share = authority.metrics.step_busy_share();
+    let dropped_ms =
+        authority.metrics.dropped_ms_total + authority.clock.dropped().as_millis() as u64;
     facts.0.insert(
         "sim".into(),
         serde_json::json!({
             "source": source,
-            "step_async": step_async(),
+            "step_async": authority.step_policy.async_queue,
             "hz": authority.setup.rate.hz(),
             "tick": last.tick,
             "time_ms": last.time_ms,
@@ -3966,18 +3605,16 @@ fn advance(
             "frames_without_new_tick_while_due": authority.metrics.frames_without_new_tick_while_due,
             "view_held_frames": authority.metrics.view_held_frames,
             "most_ticks_in_a_frame": authority.most,
-            // Ticks the main thread stepped itself, and ticks the step
-            // thread stepped (`sim_worker`).
             "ticks_on_main_thread": authority.stepped_here,
             "ticks_on_step_thread": authority.stepped_beside,
-            "dropped_ms": authority.clock.dropped().as_millis() as u64,
-            "wait_ms_total": authority.metrics.wait_ms_total,
-            "wait_ms_max": authority.metrics.wait_ms_max,
-            "wait_frames": authority.metrics.wait_frames,
+            "dropped_ms": dropped_ms,
+            "wait_ms_total": authority.metrics.wait.sum,
+            "wait_ms_max": authority.metrics.wait.max,
+            "wait_frames": authority.metrics.wait.samples,
             "max_queue_depth": authority.metrics.max_queue_depth,
             "cap_hits": authority.metrics.cap_hits,
-            "picture_age_ms_mean": picture_age_ms_mean,
-            "picture_age_ms_max": authority.metrics.picture_age_ms_max,
+            "picture_age_ms_mean": authority.metrics.picture_age.mean(),
+            "picture_age_ms_max": authority.metrics.picture_age.max,
             "step_busy_share": step_busy_share,
             "replay_matched": replay,
         }),
@@ -4033,14 +3670,14 @@ fn write_transcript(
     let Some(authority) = authority else {
         return;
     };
-    let talk = &authority.talk;
+    let talk = authority.world.talk();
     if talk.len() < *written {
         *written = 0;
     }
     if talk.len() <= *written {
         return;
     }
-    let level = &authority.level;
+    let level = authority.world.level();
     let (Some(library), Some(lifecycle)) = (level.scripts(), &authority.lifecycle) else {
         *written = talk.len();
         return;

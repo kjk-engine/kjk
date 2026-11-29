@@ -10,6 +10,7 @@ use fmt_odyssey::gui::{Control, Gui};
 use crate::draw::{DrawList, Quad};
 use crate::intent::{GameAction, GuiSound, Intent};
 use crate::paint::{ControlState, ListView, Painter, Row, bonus_colour, rect_of};
+use crate::screen::ListMode;
 use crate::screens::copy_beside;
 use crate::screens::filter::{self, Filter};
 use crate::screens::tab::{Page, disabled, enabled, hidden, image, rows, signed, skin_line, text};
@@ -562,9 +563,15 @@ impl Page for Equip {
         }
     }
 
-    /// As in both games, the row the pointer or the cursor comes to is the
-    /// chosen one: only it is lit (as the inventory's, `Inventory`).
-    fn pointed(&mut self, list: &str, index: usize, _: &ViewModel) {
+    fn list_mode(&self, list: &str) -> ListMode {
+        if list == "LB_ITEMS" && self.slot.is_some() {
+            ListMode::Select
+        } else {
+            ListMode::Scroll
+        }
+    }
+
+    fn select(&mut self, list: &str, index: usize, _: &ViewModel) {
         if list == "LB_ITEMS" {
             self.pointed = index;
             if self.slot.is_some() {
@@ -692,6 +699,7 @@ pub struct Inventory {
     wanted: Option<u32>,
     /// The list's cursor was put on the wanted item (`cursor_to`).
     placed: bool,
+    anew: bool,
 }
 
 impl Default for Inventory {
@@ -702,6 +710,7 @@ impl Default for Inventory {
             pointed: 0,
             wanted: None,
             placed: false,
+            anew: false,
         }
     }
 }
@@ -772,6 +781,7 @@ impl Page for Inventory {
             self.selected = None;
             self.wanted = None;
             self.pointed = 0;
+            self.anew = true;
         } else if tag == "BTN_USEITEM" {
             let me = character(vm);
             if let Some(item) = self.usable(vm, &me) {
@@ -780,12 +790,16 @@ impl Page for Inventory {
         }
     }
 
+    fn lists_anew(&mut self) -> bool {
+        std::mem::take(&mut self.anew)
+    }
+
     fn row(&mut self, _: &str, index: usize, _: &ViewModel) {
         self.selected = Some(index);
         self.wanted = None;
     }
 
-    fn pointed(&mut self, list: &str, index: usize, _: &ViewModel) {
+    fn select(&mut self, list: &str, index: usize, _: &ViewModel) {
         if list == "LB_ITEMS" {
             self.pointed = index;
             self.selected = Some(index);
@@ -1021,6 +1035,7 @@ enum Kind {
 pub struct Abilities {
     kind: Kind,
     selected: Option<usize>,
+    anew: bool,
 }
 
 impl Abilities {
@@ -1111,15 +1126,19 @@ impl Page for Abilities {
         if kind != self.kind {
             self.kind = kind;
             self.selected = None;
+            self.anew = true;
         }
     }
 
-    fn row(&mut self, list: &str, index: usize, vm: &ViewModel) {
-        self.pointed(list, index, vm);
+    fn lists_anew(&mut self) -> bool {
+        std::mem::take(&mut self.anew)
     }
 
-    /// The row the pointer or the cursor comes to is chosen, as in KOTOR 2.
-    fn pointed(&mut self, list: &str, index: usize, _: &ViewModel) {
+    fn row(&mut self, list: &str, index: usize, vm: &ViewModel) {
+        self.select(list, index, vm);
+    }
+
+    fn select(&mut self, list: &str, index: usize, _: &ViewModel) {
         if list == "LB_ABILITY" {
             self.selected = Some(index);
         }
@@ -1229,6 +1248,10 @@ impl Page for Messages {
         if let Some((_, _, log)) = LOGS.iter().find(|(button, ..)| *button == tag) {
             self.log = *log;
         }
+    }
+
+    fn list_mode(&self, _list: &str) -> ListMode {
+        ListMode::Scroll
     }
 
     fn first_focus(&self) -> Option<&str> {

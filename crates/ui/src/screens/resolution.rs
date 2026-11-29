@@ -84,6 +84,12 @@ impl Screen for Resolution {
         }
     }
 
+    fn select(&mut self, _: &str, index: usize, vm: &ViewModel) {
+        if index < vm.displays.len() {
+            self.chosen = Some(index);
+        }
+    }
+
     fn first_focus(&self) -> Option<&str> {
         Some("LB_RESOLUTIONS")
     }

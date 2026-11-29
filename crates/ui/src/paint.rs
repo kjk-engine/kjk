@@ -41,6 +41,18 @@ use crate::skin::{self, Source};
 
 /// The space between a KOTOR 2 row's icon square and its name.
 const ROW_GAP: i32 = 4;
+/// Soft beveled highlight overlay alpha and border/text blend toward
+/// highlight for hovered unselected rows of click-to-select lists.
+const HOVER_GLOW_ALPHA: f32 = 0.35;
+const HOVER_MIX: f32 = 0.35;
+
+fn mix(from: [f32; 3], to: [f32; 3], share: f32) -> [f32; 3] {
+    [
+        from[0] + (to[0] - from[0]) * share,
+        from[1] + (to[1] - from[1]) * share,
+        from[2] + (to[2] - from[2]) * share,
+    ]
+}
 /// The font both games draw numbers over the world and on squares with.
 pub const NUMBER_FONT: &str = "fnt_d16x16";
 /// The opacity a dimmed list row (`Row::dimmed`) or a dimmed control
@@ -283,6 +295,7 @@ pub struct ControlState {
     pub disabled: bool,
     pub focused: bool,
     pub selected: bool,
+    pub hovered: bool,
     /// In place of the layout's text.
     pub text: Option<Vec<u8>>,
     /// In turn in place of `text` where it wraps past the control's box:
@@ -428,16 +441,28 @@ pub fn proto_height(proto: &Control, view: Option<&ListView>) -> i32 {
     }
 }
 
-/// How many prototype rows a list box shows.
+/// How many prototype rows fit inside a list box's inset room so the last
+/// visible row is not clipped below the list.
 pub fn rows_that_fit(list: &Control, view: Option<&ListView>) -> usize {
     let Some(proto) = &list.proto else {
         return 0;
     };
-    let step = proto_height(proto, view) + list.padding;
+    let height = proto_height(proto, view);
+    let step = height + list.padding;
     if step <= 0 {
         return 0;
     }
-    (list.extent.height / step).max(0) as usize
+    let inset = (proto.extent.top - list.extent.top).max(0);
+    let symmetric = list.extent.height - 2 * inset;
+    let room = if symmetric >= height {
+        symmetric
+    } else {
+        list.extent.top + list.extent.height - proto.extent.top
+    };
+    if room < height {
+        return 0;
+    }
+    ((room + list.padding) / step).max(0) as usize
 }
 
 impl<'a> Painter<'a> {
@@ -847,6 +872,11 @@ impl<'a> Painter<'a> {
             Some(tint) => self.tint(tint),
             None => self.color(base),
         };
+        let color = if state.hovered {
+            mix(color, self.palette.hilight, HOVER_MIX)
+        } else {
+            color
+        };
         rgba(color, 1.0)
     }
 
@@ -884,17 +914,26 @@ impl<'a> Painter<'a> {
                 .or(control.border.as_ref())
         };
         let alpha = if state.pulsing { self.pulsing } else { 1.0 };
+        let can_hover = !state.disabled
+            && !state.greyed
+            && !state.refused
+            && !state.focused
+            && !state.selected
+            && state.hovered;
         // The quads drawn at that alpha start here, when any is.
         let mut pulses = state.pulsing.then_some(out.quads.len());
         let marked = !(control.kind == Kind::CheckBox && state.unmarked);
         if let Some(border) = border.filter(|_| marked) {
-            let tint = if state.disabled || state.greyed {
+            let mut tint = if state.disabled || state.greyed {
                 self.palette.disabled
             } else if state.refused {
                 self.color(Some(RED))
             } else {
                 state.tint.unwrap_or_else(|| self.color(border.color))
             };
+            if can_hover && !state.disabled && !state.greyed && !state.refused {
+                tint = mix(tint, self.palette.hilight, HOVER_MIX);
+            }
             let mut border = border.clone();
             let (rect, tint) = match &control.text {
                 // KOTOR 2's mark is white art in its row's words' colour.
@@ -911,6 +950,19 @@ impl<'a> Painter<'a> {
             self.frame(&border, state.fill.as_deref(), rect, tint, out);
         } else if let Some(fill) = &state.fill {
             self.image(Source::Campaign, fill, rect, rgba([1.0; 3], alpha), out);
+        }
+        if can_hover
+            && !matches!(control.kind, Kind::ListBox | Kind::CheckBox)
+            && let Some(hilight) = textured(&control.hilight)
+        {
+            let mut glow = hilight.clone();
+            if !glow.edge.is_empty() || !glow.corner.is_empty() {
+                glow.fill.clear();
+            }
+            let color = hilight
+                .color
+                .map_or(self.palette.hilight, |color| self.color(Some(color)));
+            self.border(&glow, rect, rgba(color, HOVER_GLOW_ALPHA * alpha), out);
         }
         if let Some(first) = pulses.take().filter(|first| out.quads.len() > *first) {
             self.pulses.push(first..out.quads.len());
@@ -1111,14 +1163,21 @@ impl<'a> Painter<'a> {
                 height
             };
             top += placed.extent.height + list.padding;
-            // KOTOR 2 lights one row at most: the selected one, while its
-            // list has the focus (the cursor, which hover and keys move and
-            // the screen's selection follows); without the focus the row
-            // stays chosen but is drawn plain.
+            let is_focused = view.focused == Some(index);
+            let is_selected = proto.kind != Kind::CheckBox && view.selected == Some(index);
+            let is_hovered = row.cells.is_empty()
+                && !is_focused
+                && !is_selected
+                && view.hover.is_some_and(|(hovered, _)| hovered == index);
             let row_state = ControlState {
-                focused: view.focused == Some(index),
+                focused: is_focused,
                 disabled: state.disabled,
-                selected: row.checked,
+                selected: if proto.kind == Kind::CheckBox {
+                    row.checked
+                } else {
+                    row.checked || is_selected
+                },
+                hovered: is_hovered,
                 greyed: row.greyed,
                 unmarked: row.unmarked,
                 text: row.told.is_none().then(|| row.text.clone()),
@@ -1244,7 +1303,12 @@ impl<'a> Painter<'a> {
             lit.or(proto.border.as_ref())
                 .map_or(self.palette.hilight, |border| self.color(border.color))
         } else {
-            self.color(proto.border.as_ref().and_then(|border| border.color))
+            let base = self.color(proto.border.as_ref().and_then(|border| border.color));
+            if state.hovered && !state.disabled && !state.greyed {
+                mix(base, self.palette.hilight, HOVER_MIX)
+            } else {
+                base
+            }
         };
         if let Some(frame) = &row.frame {
             self.image(Source::Campaign, frame, [l, t, h, h], rgba(tint, 1.0), out);

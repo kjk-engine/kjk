@@ -17,7 +17,7 @@ use fmt_odyssey::gui::Control;
 
 use crate::intent::{Fitting, GameAction, GuiSound, Intent};
 use crate::paint::ControlState;
-use crate::screen::{Screen, ScreenId};
+use crate::screen::{ListMode, Screen, ScreenId};
 use crate::screens::pages::description;
 use crate::screens::tab::{disabled, enabled, hidden, image, rows};
 use crate::vm::{Entry, SceneView, UpgradeItem, UpgradeKind, UpgradePart, ViewModel};
@@ -88,6 +88,7 @@ pub struct UpgradeSelect {
     selected: Option<u32>,
     /// The listed item's id the pointer or the keys are on.
     pointed: Option<u32>,
+    anew: bool,
 }
 
 impl UpgradeSelect {
@@ -173,10 +174,12 @@ impl Screen for UpgradeSelect {
             self.kind = Some(*kind);
             self.selected = None;
             self.pointed = None;
+            self.anew = true;
         } else if tag == "BTN_ALL" {
             self.kind = None;
             self.selected = None;
             self.pointed = None;
+            self.anew = true;
         } else if let ("BTN_UPGRADEITEMS", Some(item)) = (tag, self.chosen(vm)) {
             out.push(Intent::OpenFor("upgrade", item.id.to_string()));
         } else if tag == "BTN_CREATEITEMS" && vm.workbench.is_some() {
@@ -184,13 +187,15 @@ impl Screen for UpgradeSelect {
         }
     }
 
-    fn row(&mut self, list: &str, index: usize, vm: &ViewModel, _: &mut Vec<Intent>) {
-        self.pointed(list, index, vm);
+    fn lists_anew(&mut self) -> bool {
+        std::mem::take(&mut self.anew)
     }
 
-    /// The row the pointer or the cursor comes to is chosen, as in KOTOR 2,
-    /// and the description tells of it.
-    fn pointed(&mut self, list: &str, index: usize, vm: &ViewModel) {
+    fn row(&mut self, list: &str, index: usize, vm: &ViewModel, _: &mut Vec<Intent>) {
+        self.select(list, index, vm);
+    }
+
+    fn select(&mut self, list: &str, index: usize, vm: &ViewModel) {
         if list == ITEMS {
             let id = self.listed(vm).get(index).map(|item| item.id);
             self.selected = id;
@@ -607,7 +612,15 @@ impl Screen for Upgrade {
         }
     }
 
-    fn pointed(&mut self, list: &str, index: usize, _: &ViewModel) {
+    fn list_mode(&self, list: &str) -> ListMode {
+        if list == FITTING {
+            ListMode::Instant
+        } else {
+            ListMode::Select
+        }
+    }
+
+    fn select(&mut self, list: &str, index: usize, _: &ViewModel) {
         if list == FITTING && self.slot.is_some() {
             self.pointed = Some(index);
         }

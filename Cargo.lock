@@ -3275,6 +3275,7 @@ dependencies = [
  "fmt_odyssey",
  "image",
  "level_edit",
+ "libc",
  "movie",
  "net",
  "ragdoll",

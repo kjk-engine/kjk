@@ -62,6 +62,7 @@ pub struct Store {
     filter: Filter,
     /// The row chosen in the list shown.
     chosen: Option<usize>,
+    anew: bool,
 }
 
 impl Default for Store {
@@ -70,6 +71,7 @@ impl Default for Store {
             selling: false,
             filter: Filter::new(filter::STORE),
             chosen: None,
+            anew: false,
         }
     }
 }
@@ -199,6 +201,7 @@ impl Screen for Store {
     fn press(&mut self, tag: &str, vm: &ViewModel, out: &mut Vec<Intent>) {
         if self.filter.press(tag) {
             self.chosen = None;
+            self.anew = true;
             return;
         }
         match tag {
@@ -211,6 +214,7 @@ impl Screen for Store {
                 {
                     self.selling = !self.selling;
                     self.chosen = None;
+                    self.anew = true;
                 }
             }
             "BTN_Cancel" => Store::leave(vm, out),
@@ -218,12 +222,15 @@ impl Screen for Store {
         }
     }
 
-    fn row(&mut self, list: &str, index: usize, vm: &ViewModel, _: &mut Vec<Intent>) {
-        self.pointed(list, index, vm);
+    fn lists_anew(&mut self) -> bool {
+        std::mem::take(&mut self.anew)
     }
 
-    /// The row the pointer or the cursor comes to is chosen, as in KOTOR 2.
-    fn pointed(&mut self, list: &str, index: usize, _: &ViewModel) {
+    fn row(&mut self, list: &str, index: usize, vm: &ViewModel, _: &mut Vec<Intent>) {
+        self.select(list, index, vm);
+    }
+
+    fn select(&mut self, list: &str, index: usize, _: &ViewModel) {
         if list == self.list() {
             self.chosen = Some(index);
         }

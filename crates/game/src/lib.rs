@@ -228,6 +228,7 @@ mod ui_view;
 pub mod upscale;
 mod use_view;
 pub mod video_effect;
+pub mod view_clock;
 mod view_rng;
 pub mod viewer;
 pub mod viewer_ja;
