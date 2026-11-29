@@ -255,14 +255,17 @@ pub(crate) fn solve_in_viewer(loose: Option<&Loose>) {
 
 /// The animated skeleton that each solved body's solver read, a measuring
 /// aid: `KJK_LOOSE_RECORD` (the file). Each step of each body writes one
-/// JSON line (`State::write_record`), and `replay` steps the solver again
-/// on them without the game, the same way every time.
+/// frame of a binary record (`loose_wear::record`, `State::write_record`),
+/// and `loose-replay` steps the solvers again on them without the game, the
+/// same way every time.
 fn recorded() -> Option<&'static Mutex<std::fs::File>> {
     static RECORDED: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
     RECORDED
         .get_or_init(|| {
+            use std::io::Write;
             let path = std::env::var("KJK_LOOSE_RECORD").ok()?;
             (std::fs::File::create(&path))
+                .and_then(|mut file| file.write_all(loose_wear::record::MAGIC).map(|()| file))
                 .inspect_err(|why| warn!("the robe record {path} does not open: {why}"))
                 .ok()
                 .map(Mutex::new)
@@ -461,38 +464,39 @@ impl State {
         }
     }
 
-    /// The step's line of the record (`recorded`): the body's model, its
-    /// root entity, the game time, the seconds stepped (`null` for a reset),
+    /// The step's frame of the record (`recorded`): the body's model, its
+    /// root entity, the game time, the seconds stepped (none for a reset),
     /// the model's place, the floor, the wind, and each node's frame in its
-    /// parent's after the step, seven numbers each (place, then turn). The bones the
-    /// solvers move are there as they drew them, and the clip's own keys for
-    /// them are not written. A replay therefore holds a hood at rest where
-    /// its clip pulls it up or down.
+    /// parent's after the step. The bones the solvers move are there as
+    /// they drew them, and the clip's own keys for them are not written. A
+    /// replay therefore holds a hood at rest where its clip pulls it up or
+    /// down.
     fn write_record(
         &self,
         file: &Mutex<std::fs::File>,
         worn: &Worn,
         (seconds, model, risen): (Option<f32>, Frame, f32),
     ) {
-        use std::io::Write;
         let frame = |f: &Frame| {
             let (t, q) = (f.translation, f.rotation);
             [t.x, t.y, t.z, q.x, q.y, q.z, q.w]
         };
-        let line = serde_json::json!({
-            "model": self.wearer.model.name,
-            "body": worn.root.to_bits(),
-            "ms": worn.ms,
-            "dt": seconds,
-            "root": frame(&model),
-            "floor": worn.floor,
-            "risen": risen,
-            "wind": self.wearing.wind().to_array(),
-            "v2": true,
-            "locals": self.wearing.body_locals().iter().flat_map(frame).collect::<Vec<f32>>(),
-        });
+        let step = loose_wear::record::Step {
+            model: self.wearer.model.name.clone(),
+            body: Some(worn.root.to_bits()),
+            ms: worn.ms,
+            dt: seconds,
+            floor: worn.floor,
+            risen,
+            wind: Some(self.wearing.wind().to_array()),
+            v2: true,
+            root: frame(&model),
+            locals: self.wearing.body_locals().iter().flat_map(frame).collect(),
+        };
         let mut file = file.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = writeln!(file, "{line}");
+        if let Err(why) = loose_wear::record::write(&mut *file, &step) {
+            warn!("the robe record: {why}");
+        }
     }
 
     /// The frame's line of the trace, and the lines of its substeps when

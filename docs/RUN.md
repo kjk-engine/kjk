@@ -22,7 +22,7 @@ KJK_DANGLY=off kjk …                  # no danglymesh sways: hair, flaps and h
 KJK_LOOSE=off kjk …                   # no robe and cape solver: robe skirts and capes play their clips' keys as before, to weigh the solver's cost in a bench (`game::loose_parts`)
 KJK_LOOSE_TUNE=damping=12,cape.bend=5e-4 kjk …  # the robes' and capes' default values changed for the run, for tuning: reach, max_distance, stretch, bend, drive, damping, inertia, radius, hang and link, for robes and capes, or for one kind with robe. or cape. before the name (`asset_ja::loose::physics::tune`)
 KJK_LOOSE_TRACE=t.jsonl kjk play …    # the robe and cape solver writes one JSON line per body per frame, and one per substep from KJK_LOOSE_TRACE_FROM to KJK_LOOSE_TRACE_TO seconds of game time; the log lists each model's points (`game::loose_parts`)
-KJK_LOOSE_RECORD=r.jsonl kjk play …   # the robe and cape solver writes the animated skeleton it reads, one JSON line per body per frame, for `kjk loose-replay` (`game::loose_parts`)
+KJK_LOOSE_RECORD=r.rec kjk play …     # the robe and cape solver writes the animated skeleton it reads, one binary frame per body per frame, for `loose-replay` (`loose_wear::record`)
 KJK_LOOSE_OVERLAY=1 kjk play …        # draws the robe solver's capsules, points, bones and targets over a body in play; KJK_LOOSE_GHOST=0.5 fades that body (`game::loose_view`)
 KJK_CLOTH_AT=3:off,5:high kjk play …  # the Cloth Physics level changes at those seconds of game time, to record a robe blending between its clips and the solver (`game::loose_parts`)
 KJK_SIDE_CAM=90,3.2,1,8,40 kjk play --camera side …  # places the side camera: yaw around the player from the side, distance, height, pitch and field of view, here behind the player
@@ -60,8 +60,10 @@ kjk view k1 c_bantha --headless --cmds 'screenshot; quit'   # a model
 kjk view k1 n_darthmalak --clip cut013w --clip-from m44aa_c02_char02 --bones --ghost 0.55 --slow 0.4   # one clip of a model in a loop, with its loose bones drawn (docs/RAGDOLLS.md, "Seeing the loose parts")
 kjk rig a --game tsl --body pmbim --head pmha01 --moves acrobatics --capsules --marks --bones --ghost 0.4   # the 14 ragdoll capsules over a robed body doing acrobatics
 kjk rig a --game tsl --body pmbim --head pmha01 --moves acrobatics --sim   # the robe moved by the robe and cape solver (docs/RAGDOLLS.md)
-kjk loose-replay tsl pmbim r.jsonl --frames f.csv   # the robe solver stepped again on a KJK_LOOSE_RECORD record, the same way every time, with a count of the boot vertices through the robe's back in each frame and the solver's time per step (`game::loose_parts::replay`)
-KJK_LOOSE_RATE=120 kjk loose-replay tsl pmbim r.jsonl   # the same, with the solver at 120 substeps a second instead of 240, to test a lower rate against passing through the body (`game::loose_parts::replay`)
+kjk loose-replay tsl pmbim r.rec --frames f.csv   # the robe solver stepped again on a KJK_LOOSE_RECORD record, the same way every time, with its counts in each frame and the solver's time per step (`loose_wear::replay`)
+KJK_LOOSE_RATE=120 kjk loose-replay tsl pmbim r.rec   # the same, with the solver at 120 substeps a second instead of 240, to test a lower rate against passing through the body (`loose_wear::replay`)
+cargo run --release -p loose_wear --bin loose-replay -- counts set.txt   # the same replay without the game, on every record of a set at once, with the count tables (`loose_wear`)
+cargo run --release -p loose_wear --bin loose-replay -- convert r.jsonl r.rec   # an older record of JSON lines turned into a binary record
 ```
 
 `KJK_HOME` names kjk's folder for its settings, saves and logs. When the
