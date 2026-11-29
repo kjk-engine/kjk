@@ -19,6 +19,8 @@ macro_rules! outln {
     }};
 }
 
+pub(crate) use sim::pending;
+
 pub mod acting;
 mod aim_fx;
 mod aim_pose;

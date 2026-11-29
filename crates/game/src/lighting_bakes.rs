@@ -264,6 +264,7 @@ impl Area {
         Fingerprint {
             area: self.area.clone(),
             format,
+            baker: (format == bake_fingerprint::FORMAT).then_some(bake_fingerprint::BAKER),
             rooms: self.rooms.clone(),
             placeables: self.placeables.clone(),
             exact: self.exact.clone(),

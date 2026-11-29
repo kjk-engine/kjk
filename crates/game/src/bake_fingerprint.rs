@@ -80,7 +80,14 @@ pub const FILE: &str = "fingerprint.txt";
 /// lightmaps, and name the stored texel the game reads that fill from
 /// (`stored_fill`). They carry this number in a `format` line too, so that
 /// a set without `fingerprint.txt` is checked as well.
-pub const FORMAT: u32 = 2;
+/// Format 3 (29 November 2026): linear HDR `.klm` lightmaps, `.dir.png`
+/// dominant directional maps, `probes-hybrid.txt` indirect probes, and
+/// `baker` version line in `fingerprint.txt`.
+pub const FORMAT: u32 = 2 + crate::pending::BAKE;
+
+/// The baker's maths version (`BAKER`). Raised when the baker's output changes
+/// without changing the file format, so older bakes become stale.
+pub const BAKER: u32 = 1;
 
 /// The version of the exact lines (`Exact`), written in their `exact` line.
 /// A set whose exact lines are of another version is judged by `rooms` and
@@ -94,6 +101,8 @@ pub struct Fingerprint {
     /// The area's name (its ARE), in lower case.
     pub area: String,
     pub format: u32,
+    /// Baker maths version (`BAKER`), when present (`Format >= 3`).
+    pub baker: Option<u32>,
     pub rooms: String,
     pub placeables: String,
     /// The exact lines. `None` for a set stamped by kjk v0.21.0 or earlier,
@@ -102,11 +111,12 @@ pub struct Fingerprint {
 }
 
 impl Fingerprint {
-    /// Whether `other` has the same area, format, `rooms` and `placeables`,
-    /// whatever exact lines either has.
+    /// Whether `other` has the same area, format, `baker`, `rooms` and
+    /// `placeables`, whatever exact lines either has.
     pub fn same_digests(&self, other: &Fingerprint) -> bool {
         (self.area == other.area)
             && (self.format == other.format)
+            && (self.baker == other.baker)
             && (self.rooms == other.rooms)
             && (self.placeables == other.placeables)
     }
@@ -289,6 +299,7 @@ pub fn of_area(resolver: &Resolver, area: &AreaIr) -> Fingerprint {
     Fingerprint {
         area: area.resref.to_ascii_lowercase(),
         format: FORMAT,
+        baker: Some(BAKER),
         rooms: rooms(resolver, area, &models),
         placeables: placeables(resolver, &lit, &lit_models),
         exact: None,
@@ -752,6 +763,7 @@ pub fn current(resolver: &Resolver, area: &AreaIr) -> Current {
     let print = Fingerprint {
         area: area.resref.to_ascii_lowercase(),
         format: FORMAT,
+        baker: Some(BAKER),
         rooms: rooms(resolver, area, &models),
         placeables: placeables(resolver, &lit, &lit_models),
         exact: None,
@@ -832,6 +844,8 @@ pub fn stamp(current: &Current, pngs: &BTreeSet<String>) -> (Fingerprint, Vec<St
 pub fn verdict(stamp: &Fingerprint, current: &Fingerprint) -> Verdict {
     if stamp.format != current.format {
         Verdict::Refused(format_differs(stamp.format, current.format))
+    } else if stamp.baker != current.baker {
+        Verdict::Refused(baker_differs(stamp.baker, current.baker))
     } else if stamp.rooms != current.rooms {
         Verdict::Refused(
             "the area's rooms or stored lightmaps in the game's files are not the ones the bake was made from"
@@ -847,6 +861,16 @@ pub fn verdict(stamp: &Fingerprint, current: &Fingerprint) -> Verdict {
 /// Why a bake of format `stamped` is refused by a game that reads `reads`.
 fn format_differs(stamped: u32, reads: u32) -> String {
     format!("the bake's format is {stamped}, and this game reads format {reads}")
+}
+
+/// Why a bake of baker version `stamped` is refused by a game running `reads`.
+fn baker_differs(stamped: Option<u32>, reads: Option<u32>) -> String {
+    let show = |v: Option<u32>| v.map_or_else(|| "none".to_string(), |v| v.to_string());
+    format!(
+        "the bake's baker version is {}, and this game reads baker {}",
+        show(stamped),
+        show(reads)
+    )
 }
 
 /// What the game may take from a bake with exact lines, lightmap by
@@ -929,6 +953,9 @@ pub fn fit(stamp: &Fingerprint, current: &Current) -> Option<Result<Fit, String>
     let exact = stamp.exact.as_ref()?;
     if stamp.format != current.print.format {
         return Some(Err(format_differs(stamp.format, current.print.format)));
+    }
+    if stamp.baker != current.print.baker {
+        return Some(Err(baker_differs(stamp.baker, current.print.baker)));
     }
     let mut fit = Fit {
         backdrops: exact.backdrops.clone(),
@@ -1117,6 +1144,9 @@ pub fn text(print: &Fingerprint) -> String {
     );
     let _ = writeln!(text, "area {}", print.area);
     let _ = writeln!(text, "format {}", print.format);
+    if let Some(baker) = print.baker {
+        let _ = writeln!(text, "baker {baker}");
+    }
     let _ = writeln!(text, "rooms {}", print.rooms);
     let _ = writeln!(text, "placeables {}", print.placeables);
     if let Some(exact) = &print.exact {
@@ -1154,7 +1184,8 @@ pub fn read(folder: &Path) -> Option<Result<Fingerprint, String>> {
 /// The fingerprint in the text of a `FILE`. Exact lines of another version
 /// than `EXACT` are left out, and so are exact lines that do not read.
 pub fn parse(text: &str) -> Option<Fingerprint> {
-    let (mut area, mut format, mut rooms, mut placeables) = (None, None, None, None);
+    let (mut area, mut format, mut baker, mut rooms, mut placeables) =
+        (None, None, None, None, None);
     let (mut version, mut exact, mut broken) = (None, Exact::default(), false);
     for line in text.lines().map(str::trim) {
         if line.starts_with('#') {
@@ -1167,6 +1198,7 @@ pub fn parse(text: &str) -> Option<Fingerprint> {
         match key {
             "area" => area = Some(value.to_ascii_lowercase()),
             "format" => format = value.parse().ok(),
+            "baker" => baker = value.parse().ok(),
             "rooms" => rooms = Some(value),
             "placeables" => placeables = Some(value),
             "exact" => version = value.parse::<u32>().ok(),
@@ -1179,6 +1211,7 @@ pub fn parse(text: &str) -> Option<Fingerprint> {
     Some(Fingerprint {
         area: area?,
         format: format?,
+        baker,
         rooms: rooms?,
         placeables: placeables?,
         exact: (version == Some(EXACT) && !broken).then_some(exact),

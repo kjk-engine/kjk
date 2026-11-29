@@ -9,7 +9,7 @@ use asset_odyssey::model::{MeshIr, ModelIr, NodeIr, matrix};
 use asset_odyssey::module::RoomIr;
 
 use super::{
-    Current, EXACT, FORMAT, Facing, Fingerprint, Placed, RoomModels, Verdict, bits, fit,
+    BAKER, Current, EXACT, FORMAT, Facing, Fingerprint, Placed, RoomModels, Verdict, bits, fit,
     lightmap_approx_digests, lightmap_digests, model_approx_digest, parse, stamp, text, verdict,
 };
 use crate::probe_kit::{Checks, check};
@@ -51,6 +51,7 @@ fn plain(area: &str, rooms: &str, placeables: &str) -> Fingerprint {
     Fingerprint {
         area: area.into(),
         format: FORMAT,
+        baker: Some(BAKER),
         rooms: rooms.into(),
         placeables: placeables.into(),
         exact: None,
@@ -64,15 +65,25 @@ fn the_text_reads_back() -> Result<String, String> {
         "0123456789abcdef0123456789abcdef",
         "fedcba9876543210fedcba9876543210",
     );
-    let read = parse(&text(&print));
+    let written = text(&print);
+    let read = parse(&written);
     check(
         read.as_ref() == Some(&print),
         format!("{print:?} read back as {read:?}"),
-    )
+    )?;
+    let old = read_as_v0_21(&written);
+    let want = Some((
+        print.area.clone(),
+        print.format,
+        print.rooms.clone(),
+        print.placeables.clone(),
+    ));
+    check(old == want, format!("v0.21 reader saw {old:?}"))
 }
 
 /// The same fingerprint gives the whole bake. Other placeables give its
-/// lightmaps alone. Other rooms, or another format, refuse it.
+/// lightmaps alone. Other rooms, another format, or another baker version
+/// refuse it.
 fn a_verdict_follows_the_parts() -> Result<String, String> {
     let stamp = plain("a", "r", "p");
     let same = verdict(&stamp, &stamp);
@@ -96,13 +107,32 @@ fn a_verdict_follows_the_parts() -> Result<String, String> {
         format!("other rooms give {rebuilt:?}"),
     )?;
     let older = Fingerprint {
+        format: FORMAT.saturating_sub(1),
+        baker: None,
+        ..stamp.clone()
+    };
+    let older_refused = verdict(&older, &stamp);
+    check(
+        matches!(older_refused, Verdict::Refused(_)),
+        format!("older format gives {older_refused:?}"),
+    )?;
+    let newer = Fingerprint {
         format: FORMAT + 1,
         ..stamp.clone()
     };
-    let older = verdict(&stamp, &older);
+    let newer_refused = verdict(&newer, &stamp);
     check(
-        matches!(older, Verdict::Refused(_)),
-        format!("another format gives {older:?}"),
+        matches!(newer_refused, Verdict::Refused(_)),
+        format!("another format gives {newer_refused:?}"),
+    )?;
+    let other_baker = Fingerprint {
+        baker: Some(BAKER + 1),
+        ..stamp.clone()
+    };
+    let baker_refused = verdict(&other_baker, &stamp);
+    check(
+        matches!(baker_refused, Verdict::Refused(_)),
+        format!("another baker version gives {baker_refused:?}"),
     )
 }
 
@@ -499,12 +529,27 @@ fn each_lightmap_falls_back_by_itself() -> Result<String, String> {
             "an area with no matching lightmap is baked: {judged_none:?}"
         ));
     }
+    let older_v2 = Fingerprint {
+        format: FORMAT.saturating_sub(1),
+        baker: None,
+        ..stamped.clone()
+    };
+    if !matches!(fit(&older_v2, &baked), Some(Err(_))) {
+        wrong.push("an older format is not refused".into());
+    }
     let older = Fingerprint {
         format: FORMAT + 1,
         ..stamped.clone()
     };
     if !matches!(fit(&older, &baked), Some(Err(_))) {
         wrong.push("another format is not refused".into());
+    }
+    let other_baker = Fingerprint {
+        baker: Some(BAKER + 1),
+        ..stamped.clone()
+    };
+    if !matches!(fit(&other_baker, &baked), Some(Err(_))) {
+        wrong.push("another baker version is not refused".into());
     }
     if fit(&plain("101per", "rooms", "placeables"), &baked).is_some() {
         wrong.push("a stamp with no exact lines is judged by them".into());

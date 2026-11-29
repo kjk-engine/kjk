@@ -42,7 +42,7 @@ pub mod notice;
 pub mod pack;
 pub mod pazaak;
 /// The bumps pending on the branch, per format (`build.rs`).
-mod pending {
+pub mod pending {
     include!(concat!(env!("OUT_DIR"), "/pending.rs"));
 }
 pub mod flight;

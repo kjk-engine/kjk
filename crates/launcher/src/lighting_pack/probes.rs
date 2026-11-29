@@ -51,6 +51,7 @@ fn set(
         let print = bake_fingerprint::Fingerprint {
             area: area.to_string(),
             format,
+            baker: (format == bake_fingerprint::FORMAT).then_some(bake_fingerprint::BAKER),
             rooms: "1".repeat(64),
             placeables: "2".repeat(64),
             exact: None,

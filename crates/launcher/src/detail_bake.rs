@@ -256,7 +256,14 @@ fn print_or_stamp(discovery: &Discovery, module: &str, game: Option<&str>, stamp
     let prints: Vec<kjk_game::bake_fingerprint::Current> =
         (built.areas.iter()).map(|area| kjk_game::bake_fingerprint::current(&resolver, area)).collect();
     for kjk_game::bake_fingerprint::Current { print, .. } in &prints {
-        outln!("area {} format {} rooms {} placeables {}", print.area, print.format, print.rooms, print.placeables);
+        outln!(
+            "area {} format {} baker {} rooms {} placeables {}",
+            print.area,
+            print.format,
+            print.baker.unwrap_or(0),
+            print.rooms,
+            print.placeables
+        );
     }
     let Some(set) = stamp else {
         return Ok(());
