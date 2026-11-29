@@ -1165,6 +1165,9 @@ pub struct Cloth {
     /// Whether each particle is part of a crossing of the sheet through
     /// itself, found at the start of the frame (`find_tangles`).
     tangled: Vec<bool>,
+    /// Each particle's pull out of crossings so far in this substep, which
+    /// the switch `untangle_total` holds to its untangle speed.
+    pulled: Vec<Vec3>,
     /// Each crossing found at the start of the frame: the edge's two ends
     /// and the corners of the triangle it passes through.
     crossings: Vec<[u32; 5]>,
@@ -1214,6 +1217,7 @@ impl Cloth {
             normals: vec![Vec3::ZERO; count],
             grid: Grid::default(),
             tangled: vec![false; count],
+            pulled: Vec::new(),
             crossings: Vec::new(),
             crossing_turns: Vec::new(),
             frames: Vec::new(),
@@ -1468,7 +1472,12 @@ impl Cloth {
                 }),
             );
         normals_of(&self.pattern.triangles, &self.positions, &mut self.normals);
-        let gravity = anchor_to.rotation.inverse() * self.settings.gravity;
+        // The switch `nudge` changes gravity by millionths, which no one can
+        // see. A replay is chaotic, so its counts under a few nudges show how
+        // much a change that does nothing moves them.
+        let gravity = anchor_to.rotation.inverse()
+            * self.settings.gravity
+            * (1.0 + 1e-6 * crate::switches::value_or("nudge", 0.0));
         self.air.tick(h);
         let to_anchor = anchor_to.rotation.inverse();
         let keep = (-self.fabric.damping * h).exp();
@@ -1542,6 +1551,9 @@ impl Cloth {
         }
         let untangle = self.fabric.untangle * scale;
         let contacts = &self.pattern.collision.contacts;
+        let total = crate::switches::on("untangle_total");
+        self.pulled.clear();
+        self.pulled.resize(weights.len(), Vec3::ZERO);
         for (group, turn) in self.crossings.iter().zip(&mut self.crossing_turns) {
             let goals = fitted(group, &self.positions, &self.targets_now, turn);
             for (&k, goal) in group.iter().zip(goals) {
@@ -1558,7 +1570,15 @@ impl Cloth {
                     (&self.capsules_now, &self.turns),
                 );
                 let most = self.pattern.untangle_speeds[k] * h;
-                self.positions[k] -= ((at - goal) * (w / (w + untangle))).clamp_length_max(most);
+                let pull = ((at - goal) * (w / (w + untangle))).clamp_length_max(most);
+                match total {
+                    true => {
+                        let sum = (self.pulled[k] - pull).clamp_length_max(most);
+                        self.positions[k] += sum - self.pulled[k];
+                        self.pulled[k] = sum;
+                    }
+                    false => self.positions[k] -= pull,
+                }
             }
         }
         for (index, &w) in weights.iter().enumerate() {
@@ -1788,7 +1808,7 @@ impl Cloth {
                         && let Some(side) = turned(*side, self.turns.get(contact.capsule))
                         && on_far_half(at, side, capsule)
                     {
-                        at = out_toward(at, mirrored(at, side, capsule), capsule, contact.radius);
+                        at = out_toward(at, side, capsule, contact.radius);
                     }
                     if at != was {
                         self.touched[index] = Touched::capsule(contact.capsule, capsule, at);
@@ -2299,24 +2319,6 @@ fn out_toward(at: Vec3, way: Vec3, capsule: &Capsule, radius: f32) -> Vec3 {
         _ => way,
     };
     on_axis + way * radius
-}
-
-/// The way out of `capsule` for `at`, which lies on the axis's far half
-/// from `side`: its way from the axis mirrored across the line between
-/// the halves. A particle just past that line goes out just before it, and
-/// one straight across the axis goes out on `side`. Sent out on `side`
-/// itself, a particle that slid a quarter of the way around a thigh jumped
-/// through it, about 20 cm in one substep, and its edges pulled it back.
-fn mirrored(at: Vec3, side: Vec3, capsule: &Capsule) -> Vec3 {
-    let [a, b] = capsule.ends;
-    let side = match (b - a).try_normalize() {
-        Some(axis) => (side - axis * side.dot(axis)).normalize_or(side),
-        None => side,
-    };
-    let out = at - closest_on_segment(at, a, b);
-    (out - side * (2.0 * out.dot(side)))
-        .try_normalize()
-        .unwrap_or(side)
 }
 
 /// `target` moved out of each of the capsules `contacts` that it lies in:
