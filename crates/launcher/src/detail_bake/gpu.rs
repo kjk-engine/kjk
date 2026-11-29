@@ -1699,15 +1699,21 @@ pub(super) fn bake_lights(
         // 2.45 and 1.98 today.
         let nearest = nearest_texels(&maps, &points, &counted, &probe_at, &probe_maps);
         let probe_pattern = places_pattern(&pattern, &nearest, options.fill_stored);
+        // The lightmap whose fill a probe or a vertex takes: the one of the
+        // texel nearest it, so that a place on lightmap 2 of a room does not
+        // take the fill of lightmap 0. A place with no texel near keeps the
+        // room's first lightmap.
+        let fill_maps: Vec<Option<usize>> = (0..probe_range.1)
+            .map(|j| nearest[j].map(|i| points[i].map).or(probe_maps[j]))
+            .collect();
         // Each probe's light as its room shows it: the sun and the sky, the
         // lamps at the room's scale, and the room's even light. The linear
         // light before the curve is kept for the live sun
         // (`write_probes_sun`).
         let probe_linear: Vec<Vec3> = (0..probe_range.1)
             .map(|j| {
-                let (fill, scale) = probe_maps[j].map_or((0.0, 1.0), |map| {
-                    (fill_of_map[map], even[map].map_or(rooms.scale[map], |(_, scale)| scale))
-                });
+                let fill = fill_maps[j].map_or(0.0, |map| fill_of_map[map]);
+                let scale = probe_maps[j].map_or(1.0, |map| even[map].map_or(rooms.scale[map], |(_, scale)| scale));
                 probe_sky[j] + probe_lamps[j] * scale + probe_pattern[j] * fill
             })
             .collect();
@@ -1735,8 +1741,9 @@ pub(super) fn bake_lights(
                     }
                     let n = group.len() as f32;
                     let sum = |f: &dyn Fn(usize) -> Vec3| group.iter().map(|&k| f(6 * probes.len() + k)).sum::<Vec3>() / n;
-                    let (fill_scale, room) = (probe_maps[6 * probes.len() + group[0]]).map_or(((0.0, 1.0), String::new()), |map| {
-                        ((fill_of_map[map], even[map].map_or(rooms.scale[map], |(_, scale)| scale)), room_name(&maps[map]))
+                    let first = 6 * probes.len() + group[0];
+                    let (fill_scale, room) = (probe_maps[first]).map_or(((0.0, 1.0), String::new()), |map| {
+                        ((fill_maps[first].map_or(0.0, |fill_map| fill_of_map[fill_map]), even[map].map_or(rooms.scale[map], |(_, scale)| scale)), room_name(&maps[map]))
                     });
                     outln!(
                         "    vertices {} ({}), room {room}, fill {:.4}, scale {:.3}: direct {}, bounce {}, sky {}, fill part {}, linear {}, after the curve {}",
@@ -1794,14 +1801,14 @@ pub(super) fn bake_lights(
         // hold it to the floor as it holds the room's texels.
         let probe_stored: Vec<Option<usize>> = (0..probe_range.1)
             .map(|j| {
-                let map = probe_maps[j]?;
+                let map = fill_maps[j]?;
                 let filled = fills.contains_key(&maps[map].name);
                 nearest[j].filter(|_| filled || options.floor.is_some())
             })
             .collect();
         let probe_linear: Vec<Vec3> = (0..probe_range.1)
             .map(|j| {
-                let in_files = probe_maps[j].is_some_and(|map| fills.contains_key(&maps[map].name));
+                let in_files = fill_maps[j].is_some_and(|map| fills.contains_key(&maps[map].name));
                 if in_files && probe_stored[j].is_some() {
                     let scale = probe_maps[j].map_or(1.0, |map| even[map].map_or(rooms.scale[map], |(_, scale)| scale));
                     probe_sky[j] + probe_lamps[j] * scale
