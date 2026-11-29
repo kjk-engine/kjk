@@ -888,7 +888,7 @@ pub(super) fn think(
             veteran: pace::veteran(companion, me.level),
             restrained: attacks_only || world_held,
             older: fighter.fp,
-            pool: kit_now.pool,
+            pool: kit_now.charged_pool(),
             side_cost: crate::combat::saber::duel::standing::special_cost(
                 i32::from(rules::saber_moves::costs::SIDE),
                 cap,

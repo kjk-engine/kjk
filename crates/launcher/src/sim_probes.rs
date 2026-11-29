@@ -19,6 +19,7 @@ const GROUPS: &[Group] = &[
     ("encounter count", session::encounters::probes),
     ("speeds", speeds),
     ("creature_blades", creature_blades),
+    ("k1 force costs", k1_force_costs),
     ("scene", sim::scene_probes::all),
     ("cantina", sim::cantina_probes::probes),
     ("dialog camera", crate::play_view::shot_probes),
@@ -125,6 +126,7 @@ const GROUPS: &[Group] = &[
     ("tsl party", sim::tsl_probes::party_probes),
     ("mod routines", sim::routine_probes::probes),
     ("regeneration", sim::regen_probes::probes),
+    ("force points", sim::force_points_probes::probes),
     ("min1hp damaged", sim::held_probes::probes),
     ("duel rules", sim::trace::duel_probes::probes),
     ("grab", sim::combat::grab::grab_probes),
@@ -287,6 +289,12 @@ fn hologram_templates() -> sim::probe::Checks {
 /// (`session::blade_probes`), on the installs this machine has.
 fn creature_blades() -> sim::probe::Checks {
     on_installs(session::blade_probes)
+}
+
+/// K1's alignment costs (`session::force_cost_probes`), on K1's data where
+/// this machine has the install.
+fn k1_force_costs() -> sim::probe::Checks {
+    on_installs(|k1, _| session::force_cost_probes(k1))
 }
 
 type Installed<'a> = Option<&'a dyn asset_odyssey::module::Source>;

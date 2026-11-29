@@ -545,8 +545,15 @@ impl Cast<'_, '_> {
 
     /// Pays `cost` from `at`'s pool if it holds what it takes from it (TSL's
     /// Force Body: a share, and as much from its health; `effects::pay`).
+    /// A power that cost something stops `at`'s regeneration for
+    /// `force::CAST_PAUSE_MS`.
     fn pay(&mut self, at: usize, cost: i32) -> bool {
-        effects::pay(&mut self.fighters[at], cost, self.now)
+        let fighter = &mut self.fighters[at];
+        let paid = effects::pay(fighter, cost, self.now);
+        if paid && cost > 0 {
+            fighter.force.cast_pause_until = self.now + force::CAST_PAUSE_MS;
+        }
+        paid
     }
 
     /// Whether the power `at` uses now (`row`) has an impact script that
@@ -2167,8 +2174,17 @@ impl Cast<'_, '_> {
                     || fighter.saber.in_special()
                     || (fighter.saber.flying() && !duel)
                     || duel_held;
-                let held = (&sheet.feats, pool);
-                force::regenerate(&mut fighter.force, &mut fighter.fp, held, paused, now);
+                // In a KOTOR 1 fight a character with Force points regains
+                // a flat rate a second (`force::combat_rate`). Stamina, and
+                // stages that run no scripts, keep the 20-second refill.
+                let (force, fp) = (&mut fighter.force, &mut fighter.fp);
+                if sheet.max_fp > 0 && self.library.is_some() && fighter.combat_until > now {
+                    let percent = fighter.effects.sum(Modifies::FpRegen, now);
+                    let rate = force::combat_rate(&sheet, percent);
+                    force::regenerate_fighting(force, fp, (pool, rate), paused, self.msec);
+                } else {
+                    force::regenerate(force, fp, (&sheet.feats, pool), paused, now);
+                }
             }
         }
         // Temporary Force points past the pool go when their effect ends;

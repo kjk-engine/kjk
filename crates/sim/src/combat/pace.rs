@@ -1006,8 +1006,9 @@ pub struct Sight {
     /// holds the world. It starts no escape, and a special move only as a
     /// Boss under the Advanced rules.
     pub restrained: bool,
-    /// Its older bar now (hundredths) and the bar's size (whole points), which
-    /// pay for its special moves under the Jedi Academy rules.
+    /// Its older bar now (hundredths) and the bar's size as its special
+    /// moves are charged from it under the Jedi Academy rules (whole points;
+    /// `Kit::charged_pool`).
     pub older: i32,
     pub pool: u16,
     /// What its cartwheel costs under the Advanced rules (Stamina).

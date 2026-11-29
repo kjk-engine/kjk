@@ -176,7 +176,9 @@ fn kata_uses_stamina() -> Result<String, String> {
 }
 
 /// Under Jedi Academy's rules the same kata uses up the older bar, a
-/// percentage of the pool, and no Stamina.
+/// percentage of the pool (a Force pool counted as at most
+/// `saber_moves.costs.force_pool_cap` points, `Kit::charged_pool`), and no
+/// Stamina.
 fn kata_uses_force_under_ja() -> Result<String, String> {
     let mut right = true;
     let mut said = Vec::new();
@@ -186,7 +188,8 @@ fn kata_uses_force_under_ja() -> Result<String, String> {
     ] {
         let mut sheet = Sheet::commoner();
         sheet.max_fp = kind.1;
-        let want = i32::from(sheet.pool()) * i32::from(rules::saber_moves::costs::KATA);
+        let pool = crate::combat::saber::Kit::of(&sheet).charged_pool();
+        let want = i32::from(pool) * i32::from(rules::saber_moves::costs::KATA);
         let spent = kata("ja", kind)?;
         right &= spent.older_used() == want && spent.stamina_used() == 0;
         said.push(format!(

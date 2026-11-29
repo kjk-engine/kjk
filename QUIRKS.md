@@ -2575,3 +2575,92 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   `sim::combat::ai::power_reach`
 - Evidence:   `kjk sim probes --only "tsl force"`, the `power_ranges`
   check.
+
+### Q-0740 — KOTOR 1's Force points regenerate at a flat rate in combat
+
+- Reference:  K1 (kjk's own regeneration, after Jedi Academy's 20-second
+  refill for a full pool)
+- Behaviour:  Before this change, a character's Force points in K1 refilled
+  from empty in 20 seconds whatever the size of the pool, in combat and out
+  of it. A level 20 Jedi with 200 Force points regained 10 points per
+  second in the middle of a fight.
+- Expected:   a Jedi would run short of Force points in a long fight, as in
+  KOTOR, where Force points barely return during combat.
+- Status:     changed (the Force rebalance design of 2026-11-29, waiting for
+  the owner's approval). Out of combat, the pool still refills in 20
+  seconds. In combat, a character with Force points regains 1 point per
+  second plus 0.5 points per second for each point of its Wisdom modifier,
+  and never less than 1 point per second. Effects that raise Force point
+  regeneration add their percentage to this rate. Enemies follow the same
+  rule. A character without the Force refills its Stamina in 20 seconds,
+  in combat and out of it, as before. Stages that run no game scripts keep
+  the 20-second refill in combat too. TSL keeps its own regeneration.
+- Ours:       `sim::combat::force::combat_rate`,
+  `sim::combat::force::regenerate_fighting`, the regeneration step in
+  `sim::world::powers`; `force.pool.combat_rate` and
+  `force.pool.wisdom_rate` in `data/rules/force.toml`
+- Evidence:   `kjk sim probes --only "force points"`: the checks
+  `padawan_in_combat`, `master_in_combat`, `low_wisdom_in_combat`,
+  `refills_out_of_combat` and `stamina_unchanged`.
+
+### Q-0741 — Force points stop regenerating for 1 second after a power
+
+- Reference:  Jedi Academy (its powers stop regeneration while they run)
+- Behaviour:  Before this change, Force points did not regenerate while
+  Force Speed, Force Armor, Force Immunity, Affect Mind, Fury or Force
+  Sight was running, nor during a Force Jump.
+- Expected:   a toggled power would leave regeneration running, as in TSL,
+  where toggled powers never stop it.
+- Status:     changed (the Force rebalance design of 2026-11-29, waiting for
+  the owner's approval). Toggled powers and a Force Jump no longer stop
+  regeneration. Instead, every Force power that costs Force points stops
+  regeneration for 1 second after it is paid for. A thrown lightsaber
+  counts as such a power. Lightning and a grip still stop regeneration
+  while they run, and a drain power still pauses it with each strike. A
+  power that is kept going by holding its key pays again every second, so
+  its 1-second pause lasts until 1 second after the key is let go.
+- Ours:       `ForceState::cast_pause_until` and `ForceState::pausing` in
+  `sim::combat::force`, `Cast::pay` in `sim::world::powers`;
+  `force.pool.cast_pause_ms` in `data/rules/force.toml`
+- Evidence:   `kjk sim probes --only "force points"`: the checks
+  `pause_after_power` and `toggles_regenerate`.
+
+### Q-0742 — A party member's alignment changes power costs in KOTOR 1
+
+- Reference:  K1 (`forceadjust.2da`, which K1 ships as TSL does)
+- Behaviour:  kjk read `forceadjust.2da` only in TSL. In K1 every power
+  cost the amount in its description, whatever the character's alignment.
+  Whether K1's own executable adjusts costs by the table is not mapped.
+- Expected:   a light side Jedi would pay more for a dark side power and
+  less for a light side power, and the reverse for a dark side Jedi, as in
+  TSL.
+- Status:     changed (the Force rebalance design of 2026-11-29, waiting for
+  the owner's approval). K1 now loads the table and each power's side from
+  `spells.2da`. A party member pays from 75% to 175% of the listed cost by
+  alignment. Each point of Charisma modifier lowers a cost above the listed
+  one by 5 percentage points, never below the listed cost. Characters
+  outside the party pay the listed cost. K1 has no room Force ratings.
+- Ours:       `fill` and `force_rules` in `session::sheets`,
+  `ForceRules::cost` in `sim::module`
+- Evidence:   `kjk sim probes --only "k1 force costs"` on a machine with
+  the K1 install.
+
+### Q-0743 — A Jedi's lightsaber specials are charged as if the pool were at most 40 points
+
+- Reference:  Jedi Academy (a special costs a percentage of the Force pool)
+- Behaviour:  Under Jedi Academy's rules a kata costs half of the
+  character's maximum Force points. A Jedi with 200 Force points paid 100
+  of them for one kata.
+- Expected:   a special would cost a Jedi about what it costs in Jedi
+  Academy, where pools are about 100 points.
+- Status:     changed (the Force rebalance design of 2026-11-29, waiting for
+  the owner's approval). For a character with Force points, a pool larger
+  than 40 points counts as 40 when the cost of a lightsaber special is
+  worked out. A kata then costs at most 20 Force points, a forward or back
+  special 10, and a side special 4. A character without the Force is
+  charged from the whole Stamina bar as before. Feat attacks already cost a
+  Force user nothing.
+- Ours:       `Kit::charged_pool` in `sim::combat::saber`;
+  `saber_moves.costs.force_pool_cap` in `data/rules/saber_moves.toml`
+- Evidence:   `kjk sim probes --only "force points"`: the check
+  `kata_cost`.

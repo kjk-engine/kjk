@@ -604,9 +604,16 @@ a power's script runs, a lightning or drain use is half a second, paid
 once and striking once, and a grip is paid once when it takes hold
 (Q-0750, Q-0751). Force Push, Force Pull, Force Wave, lightning and drain
 in a line and the crowd control reach 15 m; Force Whirlwind, Force Storm,
-Death Field and the grips reach 10 m (Q-0754). The pool
-refills in 20 s, paused while a power runs; in TSL its own rule
-replaces that for Force points (below), stamina keeping that refill. JA's shapes and physics: push/pull at 256 × level less 0.7 a unit
+Death Field and the grips reach 10 m (Q-0754). Out of combat
+the pool refills in 20 s. In a K1 fight a character with Force points
+regains 1 FP a second plus 0.5 for each point of its Wisdom modifier, at
+least 1, plus the percentage of its regeneration effects
+(`force::combat_rate`, Q-0740); stamina and stages without scripts keep
+the 20 s refill. Every power that costs FP stops regeneration for 1 s
+after it is paid (`ForceState::cast_pause_until`, Q-0741), and so do a
+running lightning or grip, a saber special and a flying saber; toggled
+powers and a Force Jump do not. In TSL its own rule replaces all of
+that for Force points (below), stamina keeping the 20 s refill. JA's shapes and physics: push/pull at 256 × level less 0.7 a unit
 (counters, absorb); grip's squeeze, lift, carry and crush; lightning's
 50 ms strikes from the eye (JA's from the origin, Q-0032) and forked
 bolts (Q-0015); drain takes FP and heals; speed scales movement (`force.speed.scale`);
@@ -824,8 +831,9 @@ Where TSL's rules meet our fight, TSL's win (the owner's call,
   outside every room 0, QUIRKS.md Q-0248) a twentieth off for the light (60 or more) or on for the dark (under 50);
   at least 1; × 1.2 under Force Potency or Mastery. The cast pays it,
   `GetHasSpell` and the minds ask it, `GetSpellForcePointCost` reads it
-  (under Force Body the share its Force points pay). K1 keeps the rows' own costs
-  (its executable loads `forceadjust.2da` too [verify whether it uses it]).
+  (under Force Body the share its Force points pay). K1 adjusts a party
+  member's costs by the same table and Charisma rule, with no room ratings
+  (Q-0742; whether its executable does is not mapped).
 - **Force point regeneration** (`HandleFPRegeneration`): only the party's
   Force users regenerate (its other creatures never do), a rate of
   `regeneration.2da`'s out-of-combat base (1.0), or in a real fight (fake
@@ -867,7 +875,10 @@ of its levels, a template's `ForcePoints`) + the Wisdom modifier a level,
 in K1 the Charisma modifier a level too, + TSL's bonus, at least its
 level (Darth Malak's template holds 35 and his most is 175; his script
 drains a captive Jedi once his FP fall to 50 or his HP to 100). Both
-refill alike (20 s). The bar pays the saber specials
+refill alike out of combat (20 s); in a K1 fight Force points come back
+at their own rate (above). A saber special costs its percentage of the
+bar, a Force pool counted as at most 40 points (`Kit::charged_pool`,
+Q-0743). The bar pays the saber specials
 and the blaster feat specials, 15% each (one a 3 s round
 sustained). With a blaster in hand, [Feat attack] fires the special chosen
 for that type of gun (`combat::picks`: the next-feat key, a creature's

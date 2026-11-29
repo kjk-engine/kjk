@@ -21,21 +21,35 @@ the target's maximum vitality points or Force points.
 [pool]
 title = "Force Points"
 summary = """
-In KOTOR 1, a character's Force points regenerate 1 point at a time. An
-empty pool refills completely in {force.pool.refill_ms:s}, whatever its
-size. Force points do not regenerate while the character has a power
-active. In KOTOR 2, the party regenerates Force points by KOTOR 2's own
-rule, described at the end of this chapter.
+In KOTOR 1, a character regenerates Force points at two rates. Out of
+combat, the points return 1 at a time, and an empty pool refills completely
+in {force.pool.refill_ms:s}, whatever its size. In combat, the character
+regenerates {force.pool.combat_rate:fp} per second, plus
+{force.pool.wisdom_rate:fp} per second for each point of the character's
+Wisdom modifier. A character never regenerates less than
+{force.pool.combat_rate:fp} per second in combat. Items and effects that
+raise Force point regeneration add their percentage to the rate in combat.
+Enemies follow the same rules. After a character uses a Force power that
+costs Force points, the character's Force points do not regenerate for
+{force.pool.cast_pause_ms:s}. In KOTOR 2, the party regenerates Force
+points by KOTOR 2's own rule, described at the end of this chapter.
 """
 detail = """
-Force points also stop regenerating while the character makes a Force Jump,
-makes a lightsaber special attack or has a thrown lightsaber in the air. A
-drain power does not stop regeneration in this way. Each drain strike
-pauses it instead, as described under Drain Life. After a pause, the next
-point returns one full regeneration interval later. A power that the
-character keeps going by keeping its key pressed costs its Force points
-once for the first {force.channel.run_ms:s}. After that, it costs the same
-amount again for every second it continues.
+A character counts as in combat for {combat.timing.combat_ms:s} after the
+character's last attack and after the last attack against the character.
+A Force Jump
+and a toggled power, such as Force Speed or Force Armor, do not stop
+regeneration. Force points stop regenerating while the character uses
+lightning or a grip power, makes a lightsaber special attack or has a
+thrown lightsaber in the air. A drain power does not stop regeneration in
+this way. Each drain strike pauses it instead, as described under Drain
+Life. Out of combat, the next point returns one full regeneration interval
+after a pause ends. A power that the character keeps going by keeping its
+key pressed costs its Force points once for the first
+{force.channel.run_ms:s}. After that, it costs the same amount again for
+every second it continues. A character without the Force has a Stamina bar
+instead of Force points. Stamina always refills in
+{force.pool.refill_ms:s}, in combat and out of it.
 """
 applies = ["kind:force"]
 
@@ -48,6 +62,39 @@ range = [1000, 120_000]
 summary = "An empty pool of Force points refills in {force.pool.refill_ms:s}, whatever its size. The points return 1 at a time."
 source = "ours, after JA's 20 s for a full pool"
 see = "sim::combat::force::regen_every"
+applies = ["kind:force"]
+
+[pool.combat_rate]
+name = "Force Point Regeneration in Combat"
+type = "i32"
+value = 100
+unit = "hundredths FP"
+range = [0, 2000]
+summary = "In KOTOR 1, a character with Force points regenerates {force.pool.combat_rate:fp} per second in combat, plus the bonus for Wisdom. A character never regenerates less than this in combat."
+source = "ours (Force rebalance, rule 1)"
+see = "sim::combat::force::combat_rate"
+applies = ["kind:force"]
+
+[pool.wisdom_rate]
+name = "Wisdom Bonus to Regeneration"
+type = "i32"
+value = 50
+unit = "hundredths FP"
+range = [0, 1000]
+summary = "In KOTOR 1, a character in combat regenerates {force.pool.wisdom_rate:fp} more per second for each point of the character's Wisdom modifier. A character with 18 Wisdom has a modifier of +4 and regenerates 3 Force points per second in combat."
+source = "ours (Force rebalance, rule 1)"
+see = "sim::combat::force::combat_rate"
+applies = ["kind:force"]
+
+[pool.cast_pause_ms]
+name = "Pause After a Power"
+type = "u64"
+value = 1000
+unit = "ms"
+range = [0, 10_000]
+summary = "After a character uses a Force power that costs Force points, the character's Force points do not regenerate for {force.pool.cast_pause_ms:s}. A Force Jump does not count as a power for this rule."
+source = "ours (Force rebalance, rule 2: the length of the hand gesture)"
+see = "sim::combat::force::ForceState::pausing"
 applies = ["kind:force"]
 
 [casting]
