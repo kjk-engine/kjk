@@ -1788,7 +1788,7 @@ impl Cloth {
                         && let Some(side) = turned(*side, self.turns.get(contact.capsule))
                         && on_far_half(at, side, capsule)
                     {
-                        at = out_toward(at, side, capsule, contact.radius);
+                        at = out_toward(at, mirrored(at, side, capsule), capsule, contact.radius);
                     }
                     if at != was {
                         self.touched[index] = Touched::capsule(contact.capsule, capsule, at);
@@ -2299,6 +2299,24 @@ fn out_toward(at: Vec3, way: Vec3, capsule: &Capsule, radius: f32) -> Vec3 {
         _ => way,
     };
     on_axis + way * radius
+}
+
+/// The way out of `capsule` for `at`, which lies on the axis's far half
+/// from `side`: its way from the axis mirrored across the line between
+/// the halves. A particle just past that line goes out just before it, and
+/// one straight across the axis goes out on `side`. Sent out on `side`
+/// itself, a particle that slid a quarter of the way around a thigh jumped
+/// through it, about 20 cm in one substep, and its edges pulled it back.
+fn mirrored(at: Vec3, side: Vec3, capsule: &Capsule) -> Vec3 {
+    let [a, b] = capsule.ends;
+    let side = match (b - a).try_normalize() {
+        Some(axis) => (side - axis * side.dot(axis)).normalize_or(side),
+        None => side,
+    };
+    let out = at - closest_on_segment(at, a, b);
+    (out - side * (2.0 * out.dot(side)))
+        .try_normalize()
+        .unwrap_or(side)
 }
 
 /// `target` moved out of each of the capsules `contacts` that it lies in:
