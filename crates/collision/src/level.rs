@@ -1166,8 +1166,7 @@ impl Level {
         end: [f32; 3],
         swept: Swept,
         reach: ([f32; 3], [f32; 3]),
-        mask: Contents,
-        exclude: Contents,
+        (mask, exclude): (Contents, Contents),
         states: &[u8],
     ) -> Trace {
         let path = Path::new(start, end, reach);
@@ -1735,7 +1734,7 @@ impl CollisionWorld for Stated<'_> {
         let shape = (bounds_of(extents), BOX);
         self.remember((start, end), shape, mask, exclude, traces, || {
             self.level
-                .sweep_with(start, end, swept, reach, mask, exclude, self.states)
+                .sweep_with(start, end, swept, reach, (mask, exclude), self.states)
         })
     }
 
@@ -1751,8 +1750,7 @@ impl CollisionWorld for Stated<'_> {
                         end,
                         Swept::upright(extents),
                         reach,
-                        mask,
-                        Contents::NONE,
+                        (mask, Contents::NONE),
                         self.states,
                     )
                 })
@@ -1836,7 +1834,7 @@ impl Level {
         let r = capsule.radius;
         let h = capsule.half_height;
         let reach = ([-r, -r, -h], [r, r, h]);
-        let mut trace = self.sweep_with(from, to, swept, reach, mask, Contents::NONE, states);
+        let mut trace = self.sweep_with(from, to, swept, reach, (mask, Contents::NONE), states);
         trace.end = if trace.all_solid {
             start
         } else if trace.fraction < 1.0 {

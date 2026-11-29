@@ -357,13 +357,13 @@ pub fn cut(floor: &[[[f32; 3]; 3]], footprints: &[[[f32; 3]; 3]]) -> Vec<[[f32; 
     out
 }
 
+/// A convex 2D polygon on the floor plane.
+type Polygon = Vec<[f32; 2]>;
+
 /// A convex piece split by a triangle: its outside parts (convex, none
 /// overlapping), and the covered part inside if their overlap is at least
 /// `SLIVER`. Disjoint pieces are returned untouched without slicing.
-fn split(
-    piece: Vec<[f32; 2]>,
-    triangle: &[[f32; 2]; 3],
-) -> (Vec<Vec<[f32; 2]>>, Option<Vec<[f32; 2]>>) {
+fn split(piece: Polygon, triangle: &[[f32; 2]; 3]) -> (Vec<Polygon>, Option<Polygon>) {
     let (mut pmin, mut pmax) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
     for p in &piece {
         pmin = [pmin[0].min(p[0]), pmin[1].min(p[1])];

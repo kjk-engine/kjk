@@ -88,8 +88,7 @@ impl Bodies<'_> {
         start: [f32; 3],
         end: [f32; 3],
         extents: &Extents,
-        mask: Contents,
-        exclude: Contents,
+        (mask, exclude): (Contents, Contents),
         round: bool,
     ) -> Trace {
         if trace.all_solid {
@@ -173,7 +172,7 @@ impl Bodies<'_> {
 impl CollisionWorld for Bodies<'_> {
     fn trace(&self, start: [f32; 3], end: [f32; 3], extents: &Extents, mask: Contents) -> Trace {
         let trace = self.world.trace(start, end, extents, mask);
-        self.bodies_after(trace, start, end, extents, mask, Contents::NONE, false)
+        self.bodies_after(trace, start, end, extents, (mask, Contents::NONE), false)
     }
 
     fn trace_excluding(
@@ -187,7 +186,7 @@ impl CollisionWorld for Bodies<'_> {
         let trace = self
             .world
             .trace_excluding(start, end, extents, mask, exclude);
-        self.bodies_after(trace, start, end, extents, mask, exclude, false)
+        self.bodies_after(trace, start, end, extents, (mask, exclude), false)
     }
 
     fn sweep(&self, start: [f32; 3], end: [f32; 3], shape: &Shape, mask: Contents) -> Trace {
@@ -195,7 +194,7 @@ impl CollisionWorld for Bodies<'_> {
             Shape::Box(extents) => self.trace(start, end, extents, mask),
             Shape::Upright(extents) => {
                 let trace = self.world.sweep(start, end, shape, mask);
-                self.bodies_after(trace, start, end, extents, mask, Contents::NONE, true)
+                self.bodies_after(trace, start, end, extents, (mask, Contents::NONE), true)
             }
             Shape::Capsule(capsule) => self.trace(start, end, &capsule.bounds(), mask),
         }
@@ -214,8 +213,7 @@ impl CollisionWorld for Bodies<'_> {
                     at,
                     at,
                     extents,
-                    mask,
-                    Contents::NONE,
+                    (mask, Contents::NONE),
                     round,
                 )
                 .all_solid
