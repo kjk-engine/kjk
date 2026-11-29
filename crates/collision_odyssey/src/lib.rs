@@ -861,10 +861,17 @@ pub fn build_area(
 
     if let Some(walls) = &options.edge_walls {
         let tag = Tag::level(Contents::WALK_CLIP, 0);
-        let furniture = rooms.as_ref().map(|rooms| edges::Furniture {
-            rooms,
-            indoors: &indoors,
-        });
+        let roofs_wanted = options.roof_walls && area.minigame.is_none();
+        let placed = (rooms.is_some() || roofs_wanted).then(|| builder.clone().build());
+        let furniture =
+            rooms
+                .as_ref()
+                .zip(placed.as_ref())
+                .map(|(rooms, placed)| edges::Furniture {
+                    rooms,
+                    placed,
+                    indoors: &indoors,
+                });
         let edge_walls = edges::walls(&walkable, &walk_level, furniture, surfaces, walls);
         // The walls round high tops look at what a body rests on: the
         // rooms, the doors and the placeables' shapes (the walls round
@@ -872,8 +879,8 @@ pub fn build_area(
         // that plays a minigame (a swoop race, a turret) gets none. Nobody
         // walks in such an area, and its walkmesh can span kilometres, as
         // the turret area `m12ab`'s does.
-        let roof_walls = if options.roof_walls && area.minigame.is_none() {
-            roofs::walls(&walkable, &walk_level, &builder.clone().build(), surfaces)
+        let roof_walls = if let Some(placed) = placed.as_ref().filter(|_| roofs_wanted) {
+            roofs::walls(&walkable, &walk_level, placed, surfaces)
         } else {
             Vec::new()
         };

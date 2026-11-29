@@ -52,6 +52,15 @@
 //! room that is not indoors too. A top a plain jump reaches is also found
 //! across a low strip before it, and counts as closed behind when solid
 //! runs on under the way back with no drop (a console along a wall).
+//!
+//! Islands in the open ([`islands`]) get lower walls too. An island is a hole
+//! of the walkable floor that is filled with non-walkable faces and nothing
+//! else, and no solid over it stands higher than a plain jump reaches. Its
+//! walls end a step over the solid beside them ([`island_wall`]), as
+//! furniture's do. The rule holds in rooms that are not indoors, because
+//! indoors the furniture rules decide. A jump from the solid beside the wall
+//! crosses it. The room above is walled as over furniture. Every other wall
+//! of an open room reaches the sky.
 
 use std::collections::{HashMap, HashSet};
 
@@ -185,6 +194,8 @@ pub struct EdgeWalls {
 pub struct Furniture<'a> {
     /// The rooms' solid: their drawn triangles and walkmesh faces.
     pub rooms: &'a Level,
+    /// The rooms' solid with the doors' and the placeables' shapes.
+    pub placed: &'a Level,
     /// For each walkable face, whether its room is indoors
     /// ([`indoors`]): only an indoor room's walls end at furniture.
     pub indoors: &'a [bool],
@@ -266,6 +277,9 @@ pub fn walls(
     // The vertices of loops round holes in the floor: what stands in one
     // is furniture with floor all round, indoors or not.
     let holes = holes(&walkable, &outline, &shared, key);
+    let island_of = furniture
+        .map(|furniture| islands(furniture.placed, walkmesh, surfaces, &outline, &holes))
+        .unwrap_or_else(HashMap::new);
     // Where the outline goes on from `vertex` past the edge from `came`:
     // the direction of its one other edge there, if it has exactly one.
     let next_edge = |vertex: [f32; 3], came: [f32; 3]| -> Option<[f32; 2]> {
@@ -320,6 +334,10 @@ pub fn walls(
             let rooms = furniture
                 .filter(|_| indoors || (holes.contains(&ka) && holes.contains(&kb)))
                 .map(|furniture| furniture.rooms);
+            let island = match (island_of.get(&ka), island_of.get(&kb)) {
+                (Some(&one), Some(&two)) if one == two && !indoors => Some(one),
+                _ => None,
+            };
             let along = [b[0] - a[0], b[1] - a[1]];
             let length = (along[0] * along[0] + along[1] * along[1]).sqrt();
             if length < 0.01 {
@@ -442,6 +460,11 @@ pub fn walls(
                         let rooms = rooms?;
                         furniture_top(rooms, &floor_under, point(k), out_n, edge_at(k))
                             .or_else(|| low_top(rooms, &floor_under, point(k), out_n, edge_at(k)))
+                            .or_else(|| {
+                                island?;
+                                let solid = furniture?.placed;
+                                island_wall(solid, point(k), out_n, edge_at(k))
+                            })
                     })
                     .collect();
                 let stands = |k: usize, top: f32| {
@@ -580,6 +603,179 @@ fn holes(
         .collect()
 }
 
+/// The vertices of the islands among the holes' loops, each with its
+/// island's number.
+///
+/// An island is a hole in the walkable floor that is filled with
+/// non-walkable walkmesh faces and nothing else. Over every point inside the
+/// loop, the topmost face of the walkmesh is non-walkable, and the rooms'
+/// solid is there, with the player's box not already inside it, no higher than a plain jump
+/// reaches ([`PLAIN_REACH`]) over the highest vertex of the loop. A single
+/// point that fails keeps all the loop's walls whole.
+///
+/// A hole with nothing in it (a drop), furniture standing in a gap of the
+/// walkmesh with no walkmesh face under it, a hole over [`ISLAND_SPAN`]
+/// across, and an island with a bridge or a roof close over it all fail.
+fn islands(
+    solid: &Level,
+    walkmesh: &Level,
+    surfaces: &Surfaces,
+    outline: &Outline,
+    holes: &HashSet<Vertex>,
+) -> HashMap<Vertex, usize> {
+    let mut seen: HashSet<Vertex> = HashSet::new();
+    let mut found = 0;
+    let mut of_vertex = HashMap::new();
+    let mut starts: Vec<&Vertex> = holes.iter().collect();
+    starts.sort();
+    for &start in starts {
+        if seen.contains(&start) {
+            continue;
+        }
+        // The loop's corners in order, from the start's first edge round to
+        // the start itself.
+        let Some(&(first, first_point)) = outline.get(&start).and_then(|edges| edges.first())
+        else {
+            continue;
+        };
+        let (mut came, mut at, mut at_point) = (start, first, first_point);
+        let mut vertices = Vec::new();
+        let mut ring = Vec::new();
+        let closed = loop {
+            vertices.push(at);
+            ring.push(at_point);
+            if at == start {
+                break true;
+            }
+            let next = outline
+                .get(&at)
+                .and_then(|edges| edges.iter().find(|(far, _)| *far != came))
+                .copied();
+            let Some((next, next_point)) = next.filter(|_| vertices.len() < LOOP_LIMIT) else {
+                break false;
+            };
+            (came, at, at_point) = (at, next, next_point);
+        };
+        seen.extend(vertices.iter().copied());
+        if !closed {
+            continue;
+        }
+        if !is_island(solid, walkmesh, surfaces, &ring) {
+            continue;
+        }
+        for vertex in vertices {
+            of_vertex.insert(vertex, found);
+        }
+        found += 1;
+    }
+    of_vertex
+}
+
+/// The most corners of the outline's loop that are followed.
+const LOOP_LIMIT: usize = 4096;
+/// How wide an island may be, in either direction, metres.
+const ISLAND_SPAN: f32 = 12.0;
+/// How far apart the points are at which an island's solid is read.
+const ISLAND_GRID: f32 = 0.2;
+/// How much higher than a step over the solid beside it an island's wall
+/// ends. A walker on a drawn lip at 45 degrees stands a few centimetres
+/// higher than a probe finds, and with only [`OVER_STEP`] over a step he
+/// stepped onto the wall's top and on to the island (K1 tar_m04aa).
+const ISLAND_LIP: f32 = 0.2;
+/// How far either side of a wall's line the solid decides how high the wall
+/// ends, in metres. The player's box is 0.76 m wide.
+const ISLAND_NEAR: f32 = 1.0;
+
+/// Whether the loop `ring` is an island ([`islands`]).
+fn is_island(solid: &Level, walkmesh: &Level, surfaces: &Surfaces, ring: &[[f32; 3]]) -> bool {
+    if ring.len() < 3 {
+        return false;
+    }
+    let spread = |i: usize| {
+        ring.iter()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), p| {
+                (low.min(p[i]), high.max(p[i]))
+            })
+    };
+    let ([x0, x1], [y0, y1], [low, high]) = (
+        [spread(0).0, spread(0).1],
+        [spread(1).0, spread(1).1],
+        [spread(2).0, spread(2).1],
+    );
+    if x1 - x0 > ISLAND_SPAN || y1 - y0 > ISLAND_SPAN {
+        return false;
+    }
+    let inside = |x: f32, y: f32| {
+        let mut inside = false;
+        for k in 0..ring.len() {
+            let (p, q) = (ring[k], ring[(k + 1) % ring.len()]);
+            if (p[1] > y) != (q[1] > y) && x < p[0] + (y - p[1]) / (q[1] - p[1]) * (q[0] - p[0]) {
+                inside = !inside;
+            }
+        }
+        inside
+    };
+    let (from, to) = (high + PLAIN_REACH + OVER_STEP, low - BELOW);
+    let mut counted = false;
+    let mut y = y0 + ISLAND_GRID * 0.5;
+    while y < y1 {
+        let mut x = x0 + ISLAND_GRID * 0.5;
+        while x < x1 {
+            if inside(x, y) {
+                let down = |level: &Level| {
+                    level.trace([x, y, from], [x, y, to], &Extents::POINT, Contents::SOLID)
+                };
+                let floor = down(walkmesh);
+                if floor.fraction >= 1.0 || surfaces.walkable(u32::from(floor.surface.material)) {
+                    return false;
+                }
+                let hit = down(solid);
+                if hit.start_solid || hit.fraction >= 1.0 {
+                    return false;
+                }
+                counted = true;
+            }
+            x += ISLAND_GRID;
+        }
+        y += ISLAND_GRID;
+    }
+    counted
+}
+
+/// Where the wall along an island's edge ends at the sample `p` of its
+/// line (`across` points away from the floor). The wall ends [`ISLAND_LIP`]
+/// over a step over the highest solid within [`ISLAND_NEAR`] of `p` on
+/// either side of the line, read with the player's box, which rests on the
+/// highest of what it stands on. A walker who comes to the wall standing on
+/// a bump of the floor, or on the island's slope, is then still stopped.
+/// A plain jump from the solid beside the wall crosses it. A wall with solid
+/// beside it that stands more than a plain jump reaches over `edge`
+/// ([`PLAIN_REACH`]) stays whole, as does one with solid so high beside it
+/// that the player's box does not fit.
+fn island_wall(solid: &Level, p: [f32; 2], across: [f32; 2], edge: f32) -> Option<f32> {
+    let from = edge + PLAIN_REACH + OVER_STEP;
+    let mut near = edge;
+    let mut out = -ISLAND_NEAR;
+    while out <= ISLAND_NEAR {
+        let q = [p[0] + across[0] * out, p[1] + across[1] * out];
+        let down = solid.trace(
+            [q[0], q[1], from],
+            [q[0], q[1], edge - BELOW],
+            &body(),
+            Contents::SOLID,
+        );
+        if down.start_solid {
+            return None;
+        }
+        if down.fraction < 1.0 {
+            near = near.max(down.end[2]);
+        }
+        out += ISLAND_GRID;
+    }
+    let top = near + STEP_HEIGHT * UNIT + ISLAND_LIP;
+    (near - edge <= PLAIN_REACH).then_some(top)
+}
+
 /// The tangent of half the turn from `into` to `next` (unit directions) at
 /// an outline's corner, at most 1 (a right angle's). A turn straight back
 /// (a sliver face's corners in a line turn the outline back on itself)
@@ -622,6 +818,15 @@ pub(crate) fn floor_above(
         z = hit.end[2] + 0.02;
     }
     high
+}
+
+/// The player's box, its origin at its foot.
+fn body() -> Extents {
+    let half = HALF_WIDTH * UNIT;
+    Extents {
+        mins: [-half, -half, 0.0],
+        maxs: [half, half, (STAND_HEIGHT - SOLE_Z) * UNIT],
+    }
 }
 
 /// The furniture probe: a column as wide as a wall is thick and as tall as

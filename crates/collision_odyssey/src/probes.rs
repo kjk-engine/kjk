@@ -314,6 +314,7 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
 /// probes` runs them.
 pub fn awaiting_approval() -> Vec<(&'static str, Result<String, String>)> {
     vec![
+        ("edge_walls_island_jump", island_jump()),
         ("roof_walls_high_tops", high_tops()),
         ("roof_walls_catwalk", catwalk()),
         ("roof_walls_slope_merge", slope_merge()),
@@ -1099,10 +1100,15 @@ fn rect(low: [f32; 2], high: [f32; 2]) -> Vec<([[f32; 3]; 3], u32)> {
 /// player's box gets from y = -1 to y = 0.6 at `x`, lifted a step, with
 /// its soles 1.2 m up (a jump), and 3.7 m up (a Force jump).
 fn edge_runs(walkable: &Floor, solids: &[Corners], x: f32) -> [f32; 3] {
+    runs_over(walkable, &[], solids, x)
+}
+
+/// [`edge_runs`] with `nonwalk` faces (material 0) in the walkmesh too.
+fn runs_over(walkable: &Floor, nonwalk: &Floor, solids: &[Corners], x: f32) -> [f32; 3] {
     use collision::{LevelBuilder, Tag};
     let mut floor = LevelBuilder::new();
     let mut rooms = LevelBuilder::new();
-    for (corners, material) in walkable {
+    for (corners, material) in walkable.iter().chain(nonwalk) {
         let tag = Tag::level(Contents::SOLID, *material as u16);
         floor.triangle(*corners, tag);
         rooms.triangle(*corners, tag);
@@ -1119,6 +1125,7 @@ fn edge_runs(walkable: &Floor, solids: &[Corners], x: f32) -> [f32; 3] {
         .collect();
     let furniture = crate::edges::Furniture {
         rooms: &rooms,
+        placed: &rooms,
         indoors: &indoors,
     };
     for wall in crate::edges::walls(
@@ -1352,6 +1359,78 @@ fn low_benches() -> Result<String, String> {
     }
     if wrong.is_empty() {
         Ok("a jump crosses low benches between two floors; under the sky, before a wall, over a drop and on a bare strip, the wall stops a walk and a jump".into())
+    } else {
+        Err(wrong.join("; "))
+    }
+}
+
+/// The walls round an island (issue 863): non-walkable faces with walkable
+/// floor all round them, in the open. In Taris's undercity (K1 tar_m04aa) a
+/// low bump of grass-coloured rock stood in the middle of the grass, and
+/// the walls round it rose to the sky, so no jump crossed it. The 1.2 m
+/// wide hole of a 3 by 3 grid of floor holds the island, with its solid a
+/// given height over the floor. A walker lifted a step is stopped, a jump
+/// 1.2 m up passes a bump 0.3 m high, and a Force jump 3.7 m up is stopped
+/// (the wall goes on above the room a jump takes). The walls stay whole for
+/// a bump 1.6 m high (more than a plain jump reaches), for a bump on a
+/// strip of non-walkable floor at the floor's edge with no floor beyond it,
+/// and for a hole with no walkmesh face in it (a pit).
+fn island_jump() -> Result<String, String> {
+    let stopped = |run: f32| (run - 1.0).abs() < 0.02;
+    let passed = |run: f32| run > 1.59;
+    let mut grid = Vec::new();
+    for i in 0..3 {
+        for j in 0..3 {
+            if (i, j) != (1, 1) {
+                let low = [1.0 + i as f32 * 1.2, -1.0 + j as f32 * 1.2 - 0.2];
+                grid.extend(rect(low, [low[0] + 1.2, low[1] + 1.2]));
+            }
+        }
+    }
+    let hole = |material: u32| -> Vec<([[f32; 3]; 3], u32)> {
+        rect([2.2, 0.0], [3.4, 1.2])
+            .into_iter()
+            .map(|(corners, _)| (corners, material))
+            .collect()
+    };
+    let bump = |height: f32| ([2.2, 0.0, -0.1], [3.4, 1.2, height]);
+    let edge = rect([0.0, -4.0], [4.0, 0.0]);
+    let strip: Vec<([[f32; 3]; 3], u32)> = rect([0.0, 0.0], [4.0, 1.2])
+        .into_iter()
+        .map(|(corners, _)| (corners, 0))
+        .collect();
+    type Case<'a> = (
+        &'a str,
+        &'a Floor,
+        Vec<([[f32; 3]; 3], u32)>,
+        Vec<Corners>,
+        bool,
+    );
+    let cases: [Case; 4] = [
+        ("a low island", &grid, hole(0), vec![bump(0.3)], true),
+        ("a high island", &grid, hole(0), vec![bump(1.6)], false),
+        (
+            "a strip at the floor's edge",
+            &edge,
+            strip,
+            vec![([0.0, 0.0, -0.1], [4.0, 1.2, 0.3])],
+            false,
+        ),
+        ("a pit", &grid, Vec::new(), vec![], false),
+    ];
+    let mut wrong = Vec::new();
+    for (name, floor, nonwalk, solids, open) in cases {
+        let [walk, jump, flight] = runs_over(floor, &nonwalk, &solids, 2.8);
+        let right =
+            stopped(walk) && stopped(flight) && (passed(jump) == open) && (open || stopped(jump));
+        if !right {
+            wrong.push(format!(
+                "{name}: a walk got {walk:.2} m, a jump {jump:.2} m, a Force jump {flight:.2} m"
+            ));
+        }
+    }
+    if wrong.is_empty() {
+        Ok("a jump crosses a low island in the open, and a walk and a Force jump are stopped. A high island, a strip at the floor's edge and a pit keep their whole wall.".into())
     } else {
         Err(wrong.join("; "))
     }

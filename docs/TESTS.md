@@ -146,6 +146,22 @@ characters. It is not an approved test, and it runs only through `kjk sim probes
 "seated characters in the games"`. The probes of the group "arrivals" for a
 floor drawn 2 cm, 10 cm and half a metre over the walkmesh were proposed the
 same day and await approval.
+The probe `edge_walls_island_jump` (issue 863) was proposed 2026-11-29 and
+awaits approval. It checks the walls round a low island in open ground: a
+hole in the walkable floor, filled with non-walkable faces and a bump 0.3 m
+high, with floor all round it and no roof. A walker lifted a step is stopped
+at the wall, a jump 1.2 m up crosses it, and a Force jump 3.7 m up is
+stopped. It also checks that the wall stays whole round a bump 1.6 m high, a
+bump on a strip at the floor's edge with no floor beyond it, and a hole with
+no face in it. It fails on upstream/main, where the wall round the low island
+stops the jump. It is not an approved test, and it runs only through
+`kjk collision probes`. A second probe is proposed with it, and is not yet
+written, because it needs the game's files: a jump over the island in K1's
+tar_m04aa at (231, 182) lands on the grass beyond it, and a wall at a real
+open edge of the level still stands to the sky. The checks it would make are
+`kjk collision trace k1 tar_m04aa 227.5,178,2.9 236.5,178,2.9` (stopped at
+x = 232.27 on main, and at 233.63 with a box 3.6 m up after the fix) and the
+same trace at y = 185.5.
 The probe `story_restores_item_fields` of the group "save story" (issue 701)
 was proposed 2026-11-24 and awaits approval. It checks that a story restore
 keeps stacks that differ in upgrades or charges apart, keeps the plot,
