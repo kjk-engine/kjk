@@ -708,7 +708,9 @@ pub fn assess(
             let hurt = kind.map_or(i64::from(damage), |kind| {
                 target.guards.take(usize::from(kind), i64::from(damage))
             });
-            guarded = hurt == 0 && damage > 0;
+            // Zero-damage scripts (such as Evasion calling EffectDamage(0))
+            // deal 0 instead of clamping to LEAST.
+            guarded = hurt == 0;
             (hurt * 100, false)
         }
         Source::Death => (i64::from(DEATH_BLOW), false),

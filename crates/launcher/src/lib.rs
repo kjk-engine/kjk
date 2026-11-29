@@ -117,6 +117,7 @@ probes!(
     scene_log,
     scene_sweep,
     scenes,
+    script_feat_probes,
     script_verbs,
     security_verbs,
     sim_probes,

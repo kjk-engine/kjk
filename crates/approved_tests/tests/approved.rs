@@ -5068,6 +5068,18 @@ fn kotor1_level_50() {
     probed("kotor1 level 50", &kjk::probes::kotor1_level_50(), 5);
 }
 
+/// Script-driven TSL feats (`kjk::probes::script_feats`, `kjk sim probes
+/// --only "script feats"`): Force Chain, Evasion, and Spirit run through
+/// KOTOR 2's own `k_sp1_generic` and `a_attonspirit` scripts. Needs
+/// `--features rig` and a KOTOR 2 install.
+#[test]
+fn script_feats() {
+    #[cfg(not(feature = "rig"))]
+    println!("script_feats skipped: run with --features rig (builds kjk's library)");
+    #[cfg(feature = "rig")]
+    probed("script feats", &kjk::probes::script_feats(), 3);
+}
+
 /// Rows by label (`kjk::probes::rows_by_label`, `kjk sim probes --only "rows
 /// by label"`): in the sim, a mod's script and a lent script each get their
 /// own row numbers from the routines, a sheet keeps canonical numbers and
