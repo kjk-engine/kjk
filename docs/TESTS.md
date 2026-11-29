@@ -123,6 +123,19 @@ and awaits approval. It checks that a mesh under a room model's node named
 after the model with an "a" added counts as an object, and that a mesh beside
 that node does not. It is not an approved test, and it runs only through
 `kjk sim probes --only "room objects"`.
+The probe group "seated characters in the games" (issues 824 and 808) was
+proposed 2026-11-29 and awaits approval. It steps TSLRCM's Iziz cantina
+(`503ond`) and Nar Shaddaa's pazaak den (`306nar`) for 120 ticks with nobody
+giving a command, and checks that the four seated gang members and the four
+seated pazaak players are where the level placed them after every step. It
+also checks that the party's arrival stands on the spot of six creatures in
+`101per` (Atton among them) and `301nar`, where a floor is drawn a little
+over the walkmesh. With no KOTOR 2 install, or without the Steam Workshop
+item on (`KJK_WORKSHOP=on`), each check passes and says it did not check. It
+is not an approved test, and it runs only through `kjk sim probes --only
+"seated characters in the games"`. The probes of the group "arrivals" for a
+floor drawn 2 cm, 10 cm and half a metre over the walkmesh were proposed the
+same day and await approval.
 The probe `story_restores_item_fields` of the group "save story" (issue 701)
 was proposed 2026-11-24 and awaits approval. It checks that a story restore
 keeps stacks that differ in upgrades or charges apart, keeps the plot,
