@@ -123,8 +123,9 @@ impl Contents {
     /// walker meets the placeable's walkmesh (`ROUTED_SOLID`). The player
     /// moving by their own keys meets the shape and not these walls.
     pub const FOOTPRINT_CLIP: Contents = Contents(1 << 6);
-    /// Held by a mask, never by a brush: the mask leaves out every brush
-    /// that holds `SHAPE`, whatever else the brush holds. A placeable's
+    /// Held by a mask, never by a brush: a `Level`'s traces, sweeps and
+    /// fits with the mask leave out every brush that holds `SHAPE`,
+    /// whatever else the brush holds. A placeable's
     /// drawn shape has non-walkable faces (`SHAPE` with `NONWALK`) that a
     /// mask with `NONWALK` would otherwise meet, though the executables
     /// know no such face (`sim::install::WALKMESH_SOLID`).

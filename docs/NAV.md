@@ -183,8 +183,10 @@ marks stand 0.81 m apart). The room is looked for on the walkmesh alone,
 as the executables look for it. Its non-walkable faces, the walls along
 its open edges and the bodies stop a place. A chair or a desk drawn over
 the walkmesh's floor does not (Atton in the Ebon Hawk's pilot chair,
-#479). Of the level drawn round the walkmesh, only the floor under the
-column's soles counts. The place is the mark itself when it is free, else the first
+#479), and neither does a placeable's drawn shape, nor a slope steeper
+than a walker climbs (TSLRCM's seated characters, #824 and #808). The
+floor is the walkmesh's height. Only a level with no walkmesh has its
+floor looked for in the level drawn round it. The place is the mark itself when it is free, else the first
 free place of square rings about it, 1 m out each way and each next ring
 wider by the jumper's personal space, out to 20 m, each ring's edge tried
 every personal space along it (its rows across by x, then its sides), a
