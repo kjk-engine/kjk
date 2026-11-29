@@ -158,6 +158,7 @@ pub(super) fn fire(
                 target: script_ncs::vm::ObjectId(id.0.0),
                 at: player.0.origin.map(|axis| axis * UNIT),
                 caught: Vec::new(),
+                rolled: Vec::new(),
             });
         }
         // A squad stim heals its user's side nearby (the party, or its

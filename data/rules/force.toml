@@ -338,6 +338,29 @@ source = "JA: countering a throw"
 see = "sim::world::powers::Cast::countered"
 applies = ["spell:FORCE_POWER_FORCE_PUSH", "spell:FORCE_POWER_FORCE_WHIRLWIND", "spell:FORCE_POWER_FORCE_WAVE"]
 
+[push.saved_strength]
+name = "Saved Throw"
+value = 0.5
+unit = "×"
+range = [0, 1]
+summary = """
+Before Force Push, Force Whirlwind, Force Wave or Force Pull throws a
+target, the target may resist the Force. A target that resists is not
+thrown, not knocked down and not harmed. Otherwise the target makes a
+Reflex save against the Jedi's power DC. A target that succeeds is thrown at
+{force.push.saved_strength:bare} times the normal speed and is not knocked
+down.
+"""
+detail = """
+The rolls are the ones KOTOR's scripts use for Force powers. Force
+Resistance comes from Force Resistance, Force Immunity and items. Where the
+power's script runs, the script gets the result of the same two rolls for
+this target, so the target never rolls twice against one throw.
+"""
+source = "the owner's decision, 2026-11-29"
+see = "sim::world::powers::Cast::push_pull"
+applies = ["spell:FORCE_POWER_FORCE_PUSH", "spell:FORCE_POWER_FORCE_WHIRLWIND", "spell:FORCE_POWER_FORCE_WAVE"]
+
 [push.knockdown_ms]
 name = "Throw Knockdown"
 type = "u64"
@@ -857,21 +880,41 @@ applies = ["spell:FORCE_POWER_RESIST_FORCE", "spell:FORCE_POWER_FORCE_IMMUNITY"]
 
 [absorb.throw_gain]
 name = "Force Regained from Throws"
-value = 6
-unit = "points"
-range = [0, 50]
-summary = "Restores {force.absorb.throw_gain:bare}% of your max Force when hit by a push or pull (doubled with Force Immunity)."
-source = "JA"
+value = 50
+unit = "%"
+range = [0, 200]
+summary = """
+A character under Force Resistance or Force Immunity who is caught by a
+Force Push, Force Whirlwind, Force Wave or Force Pull gains
+{force.absorb.throw_gain} of the Force points the caster paid for it.
+"""
+detail = """
+Jedi Academy gave a percentage of the absorbing character's own maximum
+Force points, doubled under Force Immunity. That made a large pool gain far
+more than the throw cost the caster.
+"""
+source = "the owner's decision, 2026-11-29"
 see = "sim::world::powers::Cast::push_pull"
 applies = ["spell:FORCE_POWER_RESIST_FORCE", "spell:FORCE_POWER_FORCE_IMMUNITY"]
 
 [absorb.tick_gain]
 name = "Force Regained from Strikes"
-value = 1
-unit = "points"
-range = [0, 20]
-summary = "Restores {force.absorb.tick_gain:bare}% of your max Force on each lightning or drain tick."
-source = "JA"
+value = 50
+unit = "%"
+range = [0, 200]
+summary = """
+A character under Force Resistance or Force Immunity who is struck by
+lightning or drain gains {force.absorb.tick_gain} of the Force points the
+caster pays to hold the power for each strike.
+"""
+detail = """
+A held lightning or drain power strikes once every
+{force.channel.tick_ms:s}. The cast pays the power's whole cost for its
+first {force.channel.run_ms:s}, so each strike in that time is worth that
+share of the cost. Each strike after that is worth what the caster pays for
+{force.channel.tick_ms:s} held, at the power's cost per second.
+"""
+source = "the owner's decision, 2026-11-29"
 see = "sim::world::powers::Cast::lightning"
 applies = ["spell:FORCE_POWER_RESIST_FORCE", "spell:FORCE_POWER_FORCE_IMMUNITY"]
 
@@ -1396,6 +1439,7 @@ active. The character then flips in the direction of the movement key
 pressed. From rank 2, a character who presses no movement key leaps in the
 direction he or she is already moving. Force points do not regenerate
 during a Force Jump, and the character spends Force points while rising.
+A short hop that stays below the height of a normal jump costs nothing.
 """
 detail = """
 The Force Jump stays active until the character lands or falls below the
@@ -1469,16 +1513,39 @@ applies = ["feat:FORCE_JUMP", "feat:FORCE_JUMP_ADVANCED", "feat:FORCE_JUMP_MASTE
 
 [jump.cost_points]
 name = "Jump Cost"
-value = [20, 16, 12, 8, 6, 4]
-unit = "points"
+value = [350, 280, 210, 140, 105, 70]
+unit = "hundredths FP"
 labels = ["fastest", "faster", "fast", "slow", "slower", "slowest"]
-range = [0, 100]
+range = [0, 2000]
 summary = """
-Each time, a Force Jump spends {force.jump.cost_points:bare}% of the
-character's maximum Force points, from the fastest rise to the slowest.
-The amount is divided by the character's Force Jump rank.
+Each time it charges, a Force Jump costs {force.jump.cost_points[0]:fp} to
+{force.jump.cost_points[5]:fp} Force points, from the fastest rise to the
+slowest. The cost is divided by the Jump Cost Divisor of the character's
+Force Jump rank. A full jump costs about 7 Force points at rank 1, 5 at
+rank 2 and 3 at rank 3, whatever the size of the character's pool.
 """
-source = "JA"
+detail = """
+Jedi Academy charged these amounts as a share of the pool, which is
+always 100 points there. kjk charged them as a share of the character's
+maximum Force points, so a large pool paid far more for the same jump.
+"""
+source = "the owner's decision, 2026-11-29"
+see = "sim::motion::force_jump"
+applies = ["feat:FORCE_JUMP", "feat:FORCE_JUMP_ADVANCED", "feat:FORCE_JUMP_MASTERY"]
+
+[jump.cost_divisor]
+name = "Jump Cost Divisor"
+type = "i32"
+value = [1, 2, 5]
+labels = ["rank 1", "rank 2", "rank 3"]
+range = [1, 20]
+summary = """
+A Force Jump's cost is divided by {force.jump.cost_divisor[0]:bare} at
+rank 1, {force.jump.cost_divisor[1]:bare} at rank 2 and
+{force.jump.cost_divisor[2]:bare} at rank 3. A rank 3 jump rises twice as
+high as a rank 2 jump and charges for longer, so its divisor is larger.
+"""
+source = "the owner's decision, 2026-11-29"
 see = "sim::motion::force_jump"
 applies = ["feat:FORCE_JUMP", "feat:FORCE_JUMP_ADVANCED", "feat:FORCE_JUMP_MASTERY"]
 

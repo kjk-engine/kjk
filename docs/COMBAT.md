@@ -609,6 +609,26 @@ Force Sight) breaks tricks on its user; mind trick confuses creatures and
 hides the caster from players; crowd control holds a target that fails
 its save (Fortitude, the fear chain Will).
 
+**Throws, heals and absorbing (`Cast::push_pull`, `Cast::heal`,
+`Cast::feed`).** Before Force Push, Force Whirlwind, Force Wave or Force
+Pull throws a target, the target rolls against its Force Resistance and
+then makes a Reflex save against the caster's power DC, on the authority.
+A target that resists is not thrown, not knocked down, and is left out of
+the impact script. A target that saves is thrown at
+`force.push.saved_strength` times the speed and is not knocked down. The
+impact script's own `ResistForce`, `ReflexSave` and
+`GetReflexAdjustedDamage` on a target the throw rolled for answer with the
+throw's rolls (`script::Cast::rolled`, Q-0734), so no target rolls twice.
+A target that is still knocked down, held by Force Whirlwind, or held by a
+state that one of these powers' scripts applied is skipped by the next
+throw, which the caster still pays for (Q-0735). Force Pull costs what
+Force Push costs (Q-0732). Cure, Heal and Master Heal need a free hand and
+hold it out for the cast (Q-0731). A character under Force Resistance or
+Force Immunity gains half of what the caster paid for a throw, or for one
+strike of lightning or drain (`force.absorb`, Q-0733). A full Force Jump
+costs about 7, 5 and 3 Force points at ranks 1, 2 and 3, whatever the
+size of the pool (`force.jump.cost_points`, Q-0730).
+
 **Holds (C11, `ForceState::hold`).** A stun, paralysis, fear, sleep, droid
 stun or Force Whirlwind holds its target for the duration that its script,
 power, grenade or weapon property gives. No hold lasts longer than the
@@ -751,7 +771,7 @@ carry its spell row (`GetEffectSpellId`, `GetHasSpellEffect`, dispel).
   target's most HP; Shock, Lightning, Storm level d6 (at most 10 dice, half
   on a Will save; Storm also drains as many FP); Drain Life and Death Field
   level d4 (at most 10); Disable and Destroy Droid level and level d6;
-  Push and Wave knock down 2 s / 6 s (Reflex: none); Whirlwind
+  Push and Wave stun 2 s / 6 s (after `ResistForce` and a Reflex save); Whirlwind
   ⅓ level a second for 9 s; Stun 9 s, Stasis 12 s, Droid Stun 12 s, Fear
   6 s (a hold is capped at 3 s, and the visuals and icon linked to a hold end
   with it; a permanent link keeps its look); Cure 5 and Heal 10 + level + WIS + CHA to

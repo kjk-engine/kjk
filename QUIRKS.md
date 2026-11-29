@@ -2363,3 +2363,119 @@ Numbers are never reused. A quirk that turns out not to be one is marked
 - Evidence:   `cantina_4_two_walkers_one_mark`,
   `cantina_5a_player_on_nontrigger_mark`, and
   `cantina_6_forced_move_occupied_mark` in `kjk sim probes --only cantina`.
+
+### Q-0730 — Force Jump costs a share of the Jedi's whole pool
+
+- Reference:  JA (Jedi Academy's Force jump, whose pool is always 100
+  points)
+- Behaviour:  While a Force jump rises, Jedi Academy takes a number of its
+  Force points every 0.2 or 0.3 seconds, more the faster the jumper rises,
+  divided by the jump's rank. Every Jedi Academy pool holds 100 points, so
+  these numbers are a percentage of the pool. kjk charged them as a
+  percentage of the Jedi's maximum Force points, so one full jump took 28% to
+  40% of any pool. A Jedi with 200 Force points paid about 80 points for one
+  jump, four times what Force Wave costs.
+- Expected:   a jump would cost the same small number of Force points
+  whatever the size of the pool.
+- Status:     fixed (the Force rebalance design, 2026-11-29). Each payment
+  is a flat number of hundredths of a Force point, divided by 1 at rank 1,
+  2 at rank 2 and 5 at rank 3 (`[jump.cost_divisor]`). A rank 3 jump rises
+  twice as high as a rank 2 jump, so dividing by the rank alone would make
+  it cost more than a rank 2 jump. A full held jump costs 7 Force points at
+  rank 1, 4.9 at rank 2 and 3.4 at rank 3. A short hop that never rises past a normal jump's height is
+  still free.
+- Ours:       `sim::motion::force_jump`, `[jump.cost_points]` and
+  `[jump.cost_divisor]` in `data/rules/force.toml`
+- Evidence:   `kjk sim probes --only flat_jump_cost`
+
+### Q-0731 — Heal needs no free hand and shows no gesture
+
+- Reference:  kjk's own stand-in for KOTOR's Cure, Heal and Master Heal
+  (Jedi Academy's team heal)
+- Behaviour:  The heal powers went off the moment the key was pressed, with
+  no hand held out. A player could use Heal in the middle of a lightsaber
+  swing, and again on the next frame.
+- Expected:   KOTOR plays a cast for every Force power, Heal included.
+- Status:     fixed (the Force rebalance design, 2026-11-29). Cure, Heal and
+  Master Heal need a free hand, as every other KOTOR power does, and the
+  Jedi holds the hand out for the cast time (`[casting.hand_ms]`). No
+  delay is added after the cast.
+- Ours:       `sim::world::powers::Cast::heal`
+- Evidence:   `kjk sim probes --only heal_needs_a_hand`
+
+### Q-0732 — Force Pull costs the Jedi's best push power
+
+- Reference:  kjk's own Force Pull (JA's pull; KOTOR has no pull row)
+- Behaviour:  Force Pull has no `spells.2da` row. It is cast at the rank of
+  the best push power the Jedi knows, and it was charged that power's
+  cost. A Jedi who knew Force Wave paid 20 Force points for a pull.
+- Expected:   Force Pull uses Force Push's row for its icon and its text, so
+  it would cost what Force Push costs.
+- Status:     fixed (the Force rebalance design, 2026-11-29). Force Pull
+  costs what Force Push costs, 10 Force points in both games. It is still
+  thrown at the rank of the best push the Jedi knows.
+- Ours:       `sim::combat::force::selected`
+- Evidence:   `kjk sim probes --only pull_costs_push`
+
+### Q-0733 — Absorbing a power gives a share of the absorber's own pool
+
+- Reference:  JA (Force Absorb)
+- Behaviour:  A Jedi Academy character under Force Absorb regains 6 Force
+  points when it is pushed or pulled, twice that at the second rank, and 1
+  point for each strike of lightning or drain. Every Jedi Academy pool
+  holds 100 points. kjk gave those numbers as a percentage of the
+  absorbing Jedi's maximum Force points, so a Jedi with a large pool
+  gained far more than the power had cost its caster.
+- Expected:   the gain would depend on the power absorbed, not on the
+  absorber's pool.
+- Status:     fixed (the Force rebalance design, 2026-11-29). A character
+  under Force Resistance or Force Immunity gains half of the Force points
+  the caster paid for a throw, and half of what the caster pays for each
+  strike of a held lightning or drain power.
+- Ours:       `sim::world::powers::Cast::feed`, `[absorb.throw_gain]` and
+  `[absorb.tick_gain]` in `data/rules/force.toml`
+- Evidence:   `kjk sim probes --only absorb_gains_half_the_cost`
+
+### Q-0734 — A Force throw always throws its target
+
+- Reference:  JA (the throw), K1 and TSL (`k_sp1_generic`'s Force Push,
+  Force Whirlwind and Force Wave)
+- Behaviour:  kjk throws with Jedi Academy's delivery and lets KOTOR's
+  impact script decide the rest. The script rolls Force Resistance and a
+  Reflex save before it stuns and harms its target. The delivery rolled
+  nothing, so a target that resisted or saved was still thrown across the
+  room, and Force Wave knocked it down at close range.
+- Expected:   KOTOR's own rolls would decide whether the target is thrown.
+- Status:     fixed (the Force rebalance design, 2026-11-29). Before Force
+  Push, Force Whirlwind, Force Wave or Force Pull throws a target, the
+  target rolls against Force Resistance. A target that resists is not
+  thrown, not knocked down, and is left out of the impact script. Otherwise
+  the target rolls a Reflex save against the Jedi's power DC. A target that
+  saves is thrown at half the speed and is not knocked down. The impact
+  script's own `ResistForce`, `ReflexSave` and `GetReflexAdjustedDamage`
+  on that target answer with the same rolls, so no target rolls twice
+  against one throw. Without a script, Force Whirlwind's stun uses the same
+  rolls.
+- Ours:       `sim::world::powers::Cast::push_pull`, `sim::script::Cast::rolled`,
+  `ResistForce` and `ReflexSave` in `sim::script::engine`
+- Evidence:   `kjk sim probes --only throw_allows_a_save` and
+  `kjk sim probes --only script_shares_the_rolls`
+
+### Q-0735 — A second throw strikes a target that is still down
+
+- Reference:  kjk's delivery of KOTOR's throws
+- Behaviour:  KOTOR's Force Wave stuns its target for 6 seconds and deals
+  one and a half times the caster's level in damage. Force Push and Force
+  Wave can be used again after 1.1 seconds. Each new Force Wave on enemies
+  who were still stunned by the last one dealt its damage again.
+- Expected:   a throw would not strike a target that the last throw still
+  holds down.
+- Status:     fixed (the Force rebalance design, 2026-11-29). A target that
+  is knocked down, held by Force Whirlwind, or held by a state that the
+  script of Force Push, Force Whirlwind or Force Wave applied is not thrown
+  by another of these powers. It is left out of the impact script, so it
+  takes no damage. The Jedi still pays for the power. Force Repulsion has
+  no throw of its own in kjk, so it is not one of these powers.
+- Ours:       `sim::world::powers::Cast::thrown_down`
+- Evidence:   `kjk sim probes --only no_second_wave_while_knocked_down`,
+  `no_second_wave_while_whirled` and `no_second_wave_while_stunned`

@@ -1390,6 +1390,8 @@ fn party_regenerates() -> Result<String, String> {
     )
 }
 
+pub mod fixes;
+
 pub fn probes() -> Checks {
     vec![
         ("form_numbers", form_numbers()),

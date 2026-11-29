@@ -180,6 +180,7 @@ pub(super) fn fly(
                                 .into_iter()
                                 .map(|(id, _)| script_ncs::vm::ObjectId(id.0))
                                 .collect(),
+                            rolled: Vec::new(),
                         });
                         blast(&level.0, states, &bashed, bolt, at, &mut hits.0);
                     }

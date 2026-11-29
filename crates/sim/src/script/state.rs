@@ -1634,6 +1634,7 @@ fn decode_cast(input: &mut Reader) -> Result<Option<Cast>, DecodeError> {
         target,
         at,
         caught,
+        rolled: Vec::new(),
     }))
 }
 

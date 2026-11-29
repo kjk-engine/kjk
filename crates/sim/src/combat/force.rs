@@ -439,6 +439,9 @@ pub fn scripted_reach(talent: crate::script::Talent) -> f32 {
 /// picked from it (Force Push though Force Wave is known); a creature's
 /// casts the best row of its chain. A known row JA has no shape for is
 /// `Power::Scripted` where `library` offers it (`Library::offered`).
+/// Pull is cast at the level of the best push the character knows, but it
+/// costs what Force Push costs (`data_row`), whichever push that is
+/// (QUIRKS.md Q-0732).
 pub fn selected(
     powers: &Powers,
     selected: u16,
@@ -446,7 +449,7 @@ pub fn selected(
     library: Option<&crate::script::Library>,
 ) -> Option<(Power, u8, u16)> {
     if selected == PULL {
-        return best(powers, Power::Pull).map(|(row, level)| (Power::Pull, level, row));
+        return best(powers, Power::Pull).map(|(_, level)| (Power::Pull, level, data_row(PULL)));
     }
     let row = selected;
     if !powers.has(row) {
@@ -1370,6 +1373,7 @@ pub mod ja {
     pub const KNOCKDOWN_MS: u64 = push::KNOCKDOWN_MS;
     pub const KNOCKDOWN_REACH: f32 = push::KNOCKDOWN_REACH;
     pub const COUNTERED: [f32; 3] = push::COUNTERED;
+    pub const SAVED_STRENGTH: f32 = push::SAVED_STRENGTH;
     pub const WHIRLWIND_DIVISOR: u16 = rules::force::push::whirlwind::LEVEL_DIVISOR;
     pub const WHIRLWIND_LEAST: u16 = rules::force::push::whirlwind::LEAST_DAMAGE;
     pub const ABSORB_THROW: i32 = absorb::THROW_GAIN;

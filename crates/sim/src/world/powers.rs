@@ -594,6 +594,7 @@ impl Cast<'_, '_> {
             target: target.map_or(script_ncs::vm::ObjectId::INVALID, id),
             at: scale(where_at, collision::UNIT),
             caught: caught.iter().map(|&them| id(them)).collect(),
+            rolled: Vec::new(),
         });
     }
 
@@ -1020,7 +1021,7 @@ impl Cast<'_, '_> {
                 _ => (ja::LIGHTNING_POINTS, 0),
             };
             if absorb > 0 {
-                self.feed(them, ja::ABSORB_TICK);
+                self.feed(them, self.tick_cost(at), ja::ABSORB_TICK);
             }
             if points > 0 {
                 // KOTOR's lightning is electrical: energy shields take it.
@@ -1065,7 +1066,7 @@ impl Cast<'_, '_> {
             self.reached(at, them, true);
             let absorb = self.fighters[them].force.absorbing(self.now);
             let amount = if absorb > 0 {
-                self.feed(them, ja::ABSORB_TICK);
+                self.feed(them, self.tick_cost(at), ja::ABSORB_TICK);
                 i32::from(level.saturating_sub(absorb))
             } else {
                 ja::DRAIN[usize::from(level.clamp(1, 3) - 1)]
@@ -1085,17 +1086,41 @@ impl Cast<'_, '_> {
         }
     }
 
-    /// An absorber gains `count` JA points of its pool (authority only: it
-    /// changes another's pool): a throw's `ja::ABSORB_THROW` per absorb
-    /// level, a lightning or drain tick's `ja::ABSORB_TICK` (JA's cost ÷ 3,
-    /// at least 1).
-    fn feed(&mut self, at: usize, count: i32) {
+    /// An absorber gains `percent` of `cost`, the hundredths of a Force
+    /// point the caster of the power it absorbed paid for it, up to its own
+    /// maximum (authority only: it changes another's pool). A throw passes
+    /// its whole cost and `ja::ABSORB_THROW`; a lightning or drain tick
+    /// passes what the caster pays for one tick's time held and
+    /// `ja::ABSORB_TICK` (`tick_cost`). The gain no longer depends on the
+    /// absorber's own pool (QUIRKS.md Q-0733).
+    fn feed(&mut self, at: usize, cost: i32, percent: i32) {
         if !self.authority {
             return;
         }
         let max_fp = self.person(at).sheet.force_points();
         let fighter = &mut self.fighters[at];
-        fighter.fp = (fighter.fp + points(count, max_fp)).min(i32::from(max_fp) * 100);
+        fighter.fp = (fighter.fp + cost * percent / 100).min(i32::from(max_fp) * 100);
+    }
+
+    /// What `at` pays (hundredths of a Force point) for one `ja::TICK_MS`
+    /// tick of the channel it runs now (`row`). The cast pays the whole cost
+    /// for the first `ja::CHANNEL_MS`, so a tick then is that share of it.
+    /// Held on past that, the channel costs the whole cost a second
+    /// (`force::channel_cost`).
+    fn tick_cost(&self, at: usize) -> i32 {
+        let cost = i64::from(self.cost(at, self.row).unwrap_or(0));
+        let from = self.fighters[at]
+            .force
+            .channel
+            .map_or(0, |channel| channel.from);
+        let paid_for = if self.now < from + ja::CHANNEL_MS {
+            ja::CHANNEL_MS.max(1)
+        } else {
+            1000
+        };
+        let share =
+            cost * i64::try_from(ja::TICK_MS).unwrap_or(0) / i64::try_from(paid_for).unwrap_or(1);
+        i32::try_from(share).unwrap_or(0)
     }
 
     /// The power button pressed with `power` selected.
@@ -1310,10 +1335,14 @@ impl Cast<'_, '_> {
     }
 
     /// Push or pull (I23 4.6.2, 4.6.3) at `level`, costing `cost`: the
-    /// caster's hand and wait, then everyone caught in turn, each
-    /// countering what it can, the push breaking a grip on the caster,
-    /// knocking down, whirling (push 2) and shoving; a scripted push hands
-    /// whom it shoved to its impact script.
+    /// caster's hand and wait, then everyone caught in turn but those still
+    /// down from a throw (`thrown_down`). Each one's absorb gains from the
+    /// cost, it rolls KOTOR's Force Resistance (resisting, it is left
+    /// alone) and Reflex save (saving, it is thrown at
+    /// `ja::SAVED_STRENGTH` and stays up), counters what it can, and the
+    /// push breaks a grip on the caster, knocks down, whirls (push 2) and
+    /// shoves. A scripted push hands whom it shoved, and their rolls, to its
+    /// impact script.
     fn push_pull(&mut self, at: usize, power: Power, level: u8, cost: i32) {
         if self.fighters[at].force.push_pull_ready > self.now
             || !self.free_hand(at, true)
@@ -1344,47 +1373,95 @@ impl Cast<'_, '_> {
                 .around(at, ja::PUSH_PULL_RANGE, Some(field), ja::PUSH_PULL_FRONT)
         };
         let scripted = !pull && self.scripted();
+        let dc = self.power_dc(at);
         let mut shoved = Vec::new();
         for them in caught {
             if self.scene.side(at, them)
                 || self.spared(at, them)
                 || !self.fighters[them].alive()
-                || self.fighters[them].saber.floored()
+                // One still down or held by a throw is not thrown again,
+                // and its script never sees it (QUIRKS.md Q-0735).
+                || self.thrown_down(them)
                 // A grapple finisher holds its pair where it put them
                 // (`world::grapples`).
                 || self.fighters[them].grapple.is_some()
             {
                 continue;
             }
-            shoved.push(them);
             self.reached(at, them, true);
             let absorb = self.fighters[them].force.absorbing(self.now);
             if absorb > 0 {
-                self.feed(them, ja::ABSORB_THROW * i32::from(absorb));
+                self.feed(them, cost, ja::ABSORB_THROW);
             }
+            // KOTOR's checks before the throw (QUIRKS.md Q-0734), rolled on
+            // the authority alone: one that resists the Force is left
+            // alone, one that makes its Reflex save is thrown at
+            // `ja::SAVED_STRENGTH` and stays on its feet.
+            let resisted = self.authority && self.resists(at, them);
+            if resisted {
+                continue;
+            }
+            let saved = self.authority && self.saves(them, 1, dc);
+            shoved.push((them, saved));
             let effective = level.saturating_sub(absorb);
             if effective == 0 {
                 continue;
             }
             let share = self.countered(them, power, effective, gesture, hand);
             self.break_grip(at, them, effective);
-            self.knock(at, them, power, effective);
-            if !pull && level == 2 && share > 0.0 && !scripted {
-                self.whirlwind(at, them);
+            if !saved {
+                self.knock(at, them, power, effective);
+                if !pull && level == 2 && share > 0.0 && !scripted {
+                    self.whirlwind(at, them, dc);
+                }
             }
-            let strength = (ja::PUSH_PULL_STRENGTH * f32::from(effective)) * share;
+            let saving = if saved { ja::SAVED_STRENGTH } else { 1.0 };
+            let strength = (ja::PUSH_PULL_STRENGTH * f32::from(effective)) * share * saving;
             if strength > 0.0 {
                 self.shove(at, them, strength, pull);
             }
         }
         if scripted && !shoved.is_empty() {
+            let caught: Vec<usize> = shoved.iter().map(|&(them, _)| them).collect();
             let target = if level < 3 {
-                self.throw_target(at, &shoved)
+                self.throw_target(at, &caught)
             } else {
                 None
             };
-            self.cast_at(at, target, &shoved);
+            self.cast_at(at, target, &caught);
+            // The impact script's own `ResistForce` and `ReflexSave` on these
+            // answer as the throw's rolls did: no target rolls twice.
+            if let Some(cast) = self.casts.last_mut().filter(|_| self.authority) {
+                let id = |them: usize| script_ncs::vm::ObjectId(self.scene.people[them].id.0);
+                cast.rolled = shoved
+                    .iter()
+                    .map(|&(them, saved)| (id(them), saved))
+                    .collect();
+            }
         }
+    }
+
+    /// Whether `them` is still down or held by a throw: knocked down (by a
+    /// throw's own knockdown or its script's), held by Force Whirlwind's
+    /// delivery, or held by a state that the script of Force Push, Force
+    /// Whirlwind or Force Wave applied (`Lasting::spell`).
+    fn thrown_down(&self, them: usize) -> bool {
+        use crate::combat::spells::{
+            FORCE_POWER_FORCE_PUSH, FORCE_POWER_FORCE_WAVE, FORCE_POWER_FORCE_WHIRLWIND,
+        };
+        const THROWS: [u16; 3] = [
+            FORCE_POWER_FORCE_PUSH,
+            FORCE_POWER_FORCE_WHIRLWIND,
+            FORCE_POWER_FORCE_WAVE,
+        ];
+        let fighter = &self.fighters[them];
+        let now = self.now;
+        fighter.saber.floored()
+            || (fighter.force.stunned_until > now && fighter.force.hold == Hold::Whirlwind)
+            || fighter
+                .effects
+                .running(now)
+                .any(|l| l.modifies == Modifies::State && THROWS.contains(&l.spell))
     }
 
     /// A gripped caster's throw at its gripper of no higher a grip level
@@ -1505,8 +1582,13 @@ impl Cast<'_, '_> {
     /// KOTOR's Cure and Heal as JA's team heal (a stand-in):
     /// everyone on the caster's side within `ja::HEAL_RANGE` by level who is
     /// hurt, the caster too, gains `ja::HEAL` JA points by how many are
-    /// healed; paid only if someone is hurt.
+    /// healed; paid only if someone is hurt. The caster needs a free hand
+    /// and holds it out for `ja::TRICK_HAND_MS`, as for every other KOTOR
+    /// power (QUIRKS.md Q-0731).
     fn heal(&mut self, at: usize, level: u8, cost: i32) {
+        if !self.free_hand(at, false) {
+            return;
+        }
         let reach = ja::HEAL_RANGE[usize::from(level.clamp(1, 3) - 1)];
         let origin = self.person(at).ps.origin;
         let hurt: Vec<usize> = (0..self.fighters.len())
@@ -1516,7 +1598,11 @@ impl Cast<'_, '_> {
             })
             .filter(|&them| math::length(math::sub(self.person(them).ps.origin, origin)) <= reach)
             .collect();
-        if hurt.is_empty() || !self.pay(at, cost) || !self.authority {
+        if hurt.is_empty() || !self.pay(at, cost) {
+            return;
+        }
+        self.fighters[at].force.hand = Some((Gesture::Push, self.now + ja::TRICK_HAND_MS));
+        if !self.authority {
             return;
         }
         if self.scripted() {
@@ -1864,11 +1950,12 @@ impl Cast<'_, '_> {
         }
     }
 
-    /// Whirlwind (push's second level) on one it caught: resisting the
-    /// Force (`resists`) or a Reflex save against the caster's DC spares
-    /// it, else held (C11) and the caster's level ÷ `ja::WHIRLWIND_DIVISOR`
-    /// in damage, at least `ja::WHIRLWIND_LEAST` (authority only).
-    fn whirlwind(&mut self, at: usize, them: usize) {
+    /// Whirlwind (push's second level) on one it caught that neither
+    /// resisted the Force nor made its Reflex save against the caster's DC
+    /// `dc` (`push_pull` rolled both, once for the throw and this): held
+    /// (C11) and the caster's level ÷ `ja::WHIRLWIND_DIVISOR` in damage, at
+    /// least `ja::WHIRLWIND_LEAST` (authority only).
+    fn whirlwind(&mut self, at: usize, them: usize, dc: i32) {
         // Only a hostile that is no plot creature (C17: neutrals and plot
         // creatures take nothing from the party's powers).
         let plot = self.person(them).sheet.flags & flags::PLOT != 0;
@@ -1877,10 +1964,6 @@ impl Cast<'_, '_> {
             || !self.scene.hostile(at, them)
             || self.fighters[them].force.immune_until > self.now
         {
-            return;
-        }
-        let dc = self.power_dc(at);
-        if self.resists(at, them) || self.saves(them, 1, dc) {
             return;
         }
         let kind = force::HoldKind::Combat(Some(force::HoldSave { index: 1, dc }));
