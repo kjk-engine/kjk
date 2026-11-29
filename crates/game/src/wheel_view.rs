@@ -3,8 +3,9 @@
 //! everything the character can use that is not on the action bar
 //! (`sim::combat::bar::wheel`), on a ring round the middle of the screen
 //! (`ui::screens::wheel`). An item kind on the bar stays on the wheel while
-//! the character carries two or more different items of that kind, and its
-//! entry shows a stack of frames behind it.
+//! the character carries any item of that kind. An item kind of which the
+//! character carries two or more different items shows a stack of frames
+//! behind its entry.
 //!
 //! The mouse and the right stick move a pointer from the wheel's centre
 //! instead of turning the camera. The entry the pointer points at is
@@ -573,9 +574,8 @@ impl Due {
     }
 }
 
-/// Whether the character carries any item of the kind `shelf`. The wheel
-/// keeps an item kind on the list while this is true, even when the kind
-/// is on the bar.
+/// The wheel keeps an item kind on the list while this is true, even when
+/// the kind is on the bar.
 fn carries(kinds: &[Vec<Kind>; Shelf::ALL.len()], shelf: Shelf) -> bool {
     !kinds[shelf as usize].is_empty()
 }

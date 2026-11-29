@@ -20,10 +20,6 @@ pub fn probes() -> Checks {
         ("the highlight holds near its edge", highlight_holds()),
         ("grenades are readied from the wheel", grenades_readied()),
         (
-            "an item kind with several items stays",
-            several_items_stay(),
-        ),
-        (
             "an item kind stays while any of it is carried",
             carried_item_stays(),
         ),
@@ -104,34 +100,6 @@ fn grenades_readied() -> Result<String, String> {
             let (sent, held) = due.step(SEEN, 0.01);
             let right = sent == *want && held.buttons == 0 && due.done() == *done;
             (!right).then(|| format!("{name}: sent {sent:?}, held {held:?}, done {}", due.done()))
-        })
-        .collect();
-    check(
-        wrong.is_empty(),
-        format!("{} cases, wrong {wrong:?}", cases.len()),
-    )
-}
-
-/// The dev soldier with grenades and medpacs on its bar. The grenades stay
-/// on the wheel while it carries two or more different grenades, and are
-/// left off when it carries one. The medpacs, of which it carries one
-/// kind, are left off both times.
-fn several_items_stay() -> Result<String, String> {
-    let mut sheet = sim::combat::Sheet::dev_soldier();
-    sheet.bar.put(0, Content::Item(Shelf::Grenade));
-    sheet.bar.put(1, Content::Item(Shelf::Medpac));
-    let cases = [(true, true), (false, false)];
-    let wrong: Vec<String> = cases
-        .iter()
-        .filter_map(|(several, want)| {
-            let listed = Rules::with(None, (false, &[]), |rules| {
-                let several = |shelf| *several && shelf == Shelf::Grenade;
-                bar::wheel(&sheet, rules, 0, &several)
-            });
-            let grenades = listed.contains(&Content::Item(Shelf::Grenade));
-            let medpacs = listed.contains(&Content::Item(Shelf::Medpac));
-            (grenades != *want || medpacs)
-                .then(|| format!("several grenades {several}: listed {listed:?}"))
         })
         .collect();
     check(
