@@ -549,3 +549,47 @@ range = [0, 10000]
 summary = "After leaving pass-through, bumping another non-hostile blocker within {walking.escalation.reenter_ms:s} re-enters pass-through immediately."
 source = "ours"
 see = "sim::walk::kotor_step"
+
+[yield]
+title = "Stepping Aside"
+summary = """
+When a scripted walker pushes an idle non-hostile bystander out of its way,
+the bystander steps onto the clear spot at {walking.yield.speed_m_s} for up to
+{walking.yield.duration_ms:s} while the walker passes without stopping.
+"""
+
+[yield.speed_m_s]
+name = "Bystander Step-Aside Speed"
+value = 1.5
+unit = "m/s"
+range = [0.2, 6.0]
+summary = "An idle bystander pushed aside by a walker steps toward its clear spot at {walking.yield.speed_m_s}."
+source = "ours"
+see = "sim::world::move_actors"
+
+[yield.duration_ms]
+name = "Bystander Step-Aside Duration"
+type = "u64"
+value = 750
+unit = "ms"
+range = [50, 2000]
+summary = "A pushed bystander steps toward its clear spot for at most {walking.yield.duration_ms:s}, and the walker ignores contact with that bystander meanwhile."
+source = "ours"
+see = "sim::world::move_actors"
+
+[steering]
+title = "Corner Blending"
+summary = """
+As a scripted walker approaches an intermediate corner of its walkmesh route,
+it steers smoothly onto the outgoing leg within {walking.steering.corner_blend_m:bare}
+meters whenever the blended chord stays clear on the walkmesh.
+"""
+
+[steering.corner_blend_m]
+name = "Corner Blend Distance"
+value = 0.45
+unit = "m"
+range = [0.0, 2.0]
+summary = "Within {walking.steering.corner_blend_m:bare} meters of an intermediate route corner, a scripted walker aims {walking.steering.corner_blend_m:bare} meters along the next leg when the chord keeps to passable walkmesh floor."
+source = "ours"
+see = "sim::walk::kotor_step"

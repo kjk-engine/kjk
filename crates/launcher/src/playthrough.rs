@@ -2604,6 +2604,12 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                     data.as_ref().map_or(d <= NEAR_M, |data| {
                                         data.use_distance(me.position) <= sim::containers::REACH - 0.15
                                     })
+                                } else if matches!(goal, Goal::Bash(_)) && !ranged(&me) {
+                                    d <= melee_m().0
+                                        || (arrived || goal_held)
+                                            && choice.zip(data.as_ref()).is_some_and(|(c, data)| {
+                                                d <= sim::target::reach(c, data.kind)
+                                            })
                                 } else {
                                     choice.zip(data.as_ref()).map_or(d <= NEAR_M, |(choice, data)| {
                                         sim::target::Walk::near(

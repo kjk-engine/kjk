@@ -737,9 +737,13 @@ fn record_step_traces(
             .as_ref()
             .and_then(|f| f.mind.walker)
             .is_some_and(|w| w.stage == 2);
+        let yielding = entity
+            .fighter
+            .as_ref()
+            .is_some_and(|f| f.mind.yield_step.is_some());
         let state = if step_m > 0.50 {
             PathState::Jumped
-        } else if step_m > 0.01 && !active_mover && !commanded {
+        } else if step_m > 0.01 && (yielding || (!active_mover && !commanded)) {
             PathState::Pushed
         } else if in_stage2 || (step_m > 0.005 && active_mover && overlaps_other) {
             PathState::PassThrough

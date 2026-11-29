@@ -1008,8 +1008,10 @@ impl Checker<'_> {
             events.push(Event::new(now, "cut", String::new(), what, None, eye));
         }
         self.watch.eye = eye;
+        let report = world.script_report();
         let line_frame_zero =
             talk.as_ref().is_some_and(|t| now <= t.shown_ms + u64::from(step.msec));
+        let screen_faded = snapshot.fade.is_some();
         for entity in snapshot.entities.iter().filter(|e| e.is_actor()) {
             let alive = entity.fighter.as_ref().is_some_and(|f| f.alive());
             if !alive {
@@ -1018,7 +1020,18 @@ impl Checker<'_> {
             }
             let here = entity.position;
             let was = self.watch.frame_places.insert(entity.id.0, here);
-            if let (Some(was), true, false, false) = (was, talk.is_some(), cut, line_frame_zero) {
+            let scripted_jump = report
+                .jumps
+                .iter()
+                .any(|j| j.who.0 == entity.id.0 && j.ms == now);
+            if let (Some(was), true, false, false, false, false) = (
+                was,
+                talk.is_some(),
+                cut,
+                line_frame_zero,
+                screen_faded,
+                scripted_jump,
+            ) {
                 let jump_m = Vec3::from_array(here).distance(Vec3::from_array(was));
                 if jump_m > 0.5 {
                     let chest_was = [was[0], was[1], was[2] + 1.0];
@@ -1039,7 +1052,6 @@ impl Checker<'_> {
                 }
             }
         }
-        let report = world.script_report();
         // Who a script of this conversation directs.
         let began = self.watch.running.last().map_or(u64::MAX, |span| span.0);
         let directed = |who: u32| report.directed.iter().any(|(id, ms)| id.0 == who && *ms >= began);

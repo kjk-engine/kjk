@@ -58,18 +58,6 @@ const DEFAULT_PATRONS: [(&str, [f32; 2]); 8] = [
     ("patron_7", [-5.4, 3.4]),
 ];
 
-/// Marks a probe that exposes a baseline failure scheduled to turn green in a
-/// later PR (`PR 1`, `PR 3`, `PR 4`).
-fn expected_fail(passed: bool, target_pr: &'static str, detail: String) -> Result<String, String> {
-    if !passed {
-        Ok(format!("expected-fail until {target_pr}: {detail}"))
-    } else {
-        Err(format!(
-            "unexpectedly passed before {target_pr} (flip to check!): {detail}"
-        ))
-    }
-}
-
 fn exit_enter_ncs() -> Ncs {
     let mut asm = script_ncs::probes::Asm::default();
     asm.op(Op::Const(Const::Int(1)));
@@ -915,16 +903,17 @@ fn probe_11_smooth_bystander_yield() -> Result<String, String> {
         }
     }
     // At 1.5 m/s over 50 ms ticks, max step is 0.075 m (instant snap is > 0.6 m).
-    let passed = finished.is_some_and(|m| m.ended == Ended::Arrived && m.pushes > 0)
+    let passed = finished
+        .is_some_and(|m| m.ended == Ended::Arrived && m.pushes > 0 && m.stand_ticks == 0)
         && max_by_step_m > 0.01
         && max_by_step_m <= 0.12
         && !mid_stand;
-    expected_fail(
+    check(
         passed,
-        "PR 4",
         format!(
-            "ended={:?} max_by_step_m={max_by_step_m:.3} mid_stand={mid_stand}",
-            finished.map(|m| m.ended)
+            "ended={:?} stand_ticks={:?} max_by_step_m={max_by_step_m:.3} mid_stand={mid_stand}",
+            finished.map(|m| m.ended),
+            finished.map(|m| m.stand_ticks),
         ),
     )
 }
@@ -1374,7 +1363,107 @@ fn probe_15_crowd_soak_10m() -> Result<String, String> {
     )
 }
 
-/// Runs all synthetic cantina navigation probes (17 sub-checks).
+/// Probe 16 (PR 4, Master Plan §4.6 & §7.5): Client prediction
+/// (`StepReason::Predict`) matches Authority (`StepReason::Authority`)
+/// tick-for-tick for both mover and yielding bystander across `Mind::yield_step`,
+/// and same-tick bump deflection + corner blending produce zero `stand_ticks`.
+fn probe_16_predicted_yield_and_deflect() -> Result<String, String> {
+    let mut patrons = DEFAULT_PATRONS;
+    patrons[0] = ("patron_0", [0.0, 0.0]);
+    let mut auth = Cantina::build(
+        "tsl",
+        [-1.0, -1.5],
+        &[("mover", [-2.5, 0.0], factions::NEUTRAL)],
+        &patrons,
+    )?;
+    let mover = auth.id("mover")?;
+    let bystander = auth.id("patron_0")?;
+    auth.queue(
+        mover,
+        ScriptAction::Move {
+            to: Target::Point([2.5, 0.0, 0.0], 0.0),
+            run: true,
+            range: 0.2,
+            force_ms: None,
+        },
+    );
+    // Step 2 ticks on Authority so `Mind::walker` is populated in the snapshot,
+    // then fork Client and step across the push + full bystander yield glide!
+    auth.step_ticks(2);
+    let mut client = SimWorld::from_snapshot(&auth.last, auth.world.level().clone())
+        .map_err(|e| e.to_string())?;
+    let mut client_snap = auth.last.clone();
+    let mut worst_mover_m = 0.0f32;
+    let mut worst_bystander_m = 0.0f32;
+    let mut saw_yield = false;
+    for _ in 0..30 {
+        auth.step_ticks(1);
+        let tick = client_snap.tick + 1;
+        client_snap = crate::step(
+            &mut client,
+            tick,
+            &TickInput::default(),
+            STEP_MS,
+            StepReason::Predict,
+        );
+        let ma = auth.pos_m(mover);
+        let mc = client_snap.get(mover).map_or([0.0; 3], |e| e.position);
+        let ba = auth.pos_m(bystander);
+        let bc = client_snap.get(bystander).map_or([0.0; 3], |e| e.position);
+        worst_mover_m = worst_mover_m.max(math::length(math::sub(ma, mc)));
+        worst_bystander_m = worst_bystander_m.max(math::length(math::sub(ba, bc)));
+        if client_snap
+            .get(bystander)
+            .and_then(|e| e.fighter.as_ref()?.mind.yield_step)
+            .is_some()
+        {
+            saw_yield = true;
+        }
+        if auth
+            .world
+            .script_report()
+            .moves
+            .iter()
+            .any(|m| m.who.0 == mover.0)
+        {
+            break;
+        }
+    }
+
+    // Same-tick deflection on bump + multi-corner detour: zero `stand_ticks`.
+    let mut patrons_d = DEFAULT_PATRONS;
+    patrons_d[0] = ("patron_0", [0.0, -2.3]);
+    let mut deflect = Cantina::build(
+        "k1",
+        [-5.2, 0.0],
+        &[("mover", [-1.3, -2.3], factions::NEUTRAL)],
+        &patrons_d,
+    )?;
+    let mover_d = deflect.id("mover")?;
+    deflect.queue(
+        mover_d,
+        ScriptAction::Move {
+            to: Target::Point([1.3, -2.3, 0.0], 0.0),
+            run: true,
+            range: 0.2,
+            force_ms: None,
+        },
+    );
+    let m_d = deflect.step_until_moved(mover_d, 8000);
+    let passed = saw_yield
+        && worst_mover_m < 0.001
+        && worst_bystander_m < 0.001
+        && m_d.is_some_and(|m| m.ended == Ended::Arrived && m.bumps > 0 && m.stand_ticks == 0);
+    check(
+        passed,
+        format!(
+            "saw_yield={saw_yield} worst_mover_m={worst_mover_m:.5} worst_bystander_m={worst_bystander_m:.5} deflect_stand_ticks={:?}",
+            m_d.map(|m| m.stand_ticks)
+        ),
+    )
+}
+
+/// Runs all synthetic cantina navigation probes (18 sub-checks).
 pub fn probes() -> Checks {
     vec![
         ("cantina_1_pinch_reroute", probe_1_pinch_reroute()),
@@ -1436,5 +1525,9 @@ pub fn probes() -> Checks {
             probe_14_predicted_reroute_and_stage2(),
         ),
         ("cantina_15_crowd_soak_10m", probe_15_crowd_soak_10m()),
+        (
+            "cantina_16_predicted_yield_and_deflect",
+            probe_16_predicted_yield_and_deflect(),
+        ),
     ]
 }

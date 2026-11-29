@@ -1,0 +1,7 @@
+sim = "scripted walkers step onto deflected headings on the same tick, blend intermediate corners, and ease pushed bystanders aside smoothly"
+
+[formats]
+snapshot = "a walker keeps its lookahead next corner (`Walker`), and a mind keeps its smooth bystander yield step (`Mind`)."
+
+[migrations]
+snapshot = "old saves read no lookahead next corner on walkers and no active bystander yield step on minds"
