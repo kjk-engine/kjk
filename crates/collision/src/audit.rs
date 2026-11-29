@@ -142,6 +142,10 @@ pub struct Config {
     /// would make more, the columns are the smallest multiple of `cell`
     /// wide that fits.
     pub columns: u64,
+    /// A probe's fault (`probes::synthetic`), off in every audit: each
+    /// scout panics on the entry it claims, and the flood claims none
+    /// itself, so it waits on a scout that panicked.
+    pub scouts_panic: bool,
 }
 
 /// How far a spot may sit from a walkable face, up or down and across,
@@ -173,6 +177,7 @@ impl Default for Config {
             mask: Contents::PLAYER_SOLID,
             threads: 0,
             columns: 1 << 22,
+            scouts_panic: false,
         }
     }
 }
@@ -900,17 +905,42 @@ struct Job {
 }
 
 /// A slot of the window: empty, an entry posted, claimed (a scout or the
-/// flood makes its moves), or traced.
+/// flood makes its moves), traced, or failed (its scout panicked).
 const EMPTY: u8 = 0;
 const POSTED: u8 = 1;
 const CLAIMED: u8 = 2;
 const TRACED: u8 = 3;
+const FAILED: u8 = 4;
 
 #[derive(Default)]
 struct Slot {
     state: AtomicU8,
     job: Mutex<Job>,
     traced: Mutex<Vec<Traced>>,
+}
+
+/// A scout's claim on a slot, which leaves the slot `end` when it is
+/// dropped: failed until the scout has traced the entry, so a scout that
+/// panics leaves it failed, never claimed with the flood waiting on it.
+struct Claim<'a> {
+    state: &'a AtomicU8,
+    end: u8,
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        self.state.store(self.end, Ordering::Release);
+    }
+}
+
+/// Ends the scouts when it is dropped, whether the flood is done or the
+/// audit panics: the scope waits for its scouts before it ends.
+struct Over<'a>(&'a Lookahead);
+
+impl Drop for Over<'_> {
+    fn drop(&mut self) {
+        self.0.finish();
+    }
 }
 
 /// The flood's queue, traced ahead of it by scout threads: the next
@@ -931,10 +961,12 @@ struct Lookahead {
     /// Scouts asleep for want of entries, and their bell.
     asleep: AtomicUsize,
     bell: (Mutex<()>, Condvar),
+    /// [`Config::scouts_panic`].
+    scouts_panic: bool,
 }
 
 impl Lookahead {
-    fn new(columns: u32) -> Lookahead {
+    fn new(columns: u32, scouts_panic: bool) -> Lookahead {
         Lookahead {
             slots: (0..WINDOW).map(|_| Slot::default()).collect(),
             posted: AtomicU64::new(0),
@@ -945,6 +977,7 @@ impl Lookahead {
             over: AtomicBool::new(false),
             asleep: AtomicUsize::new(0),
             bell: (Mutex::new(()), Condvar::new()),
+            scouts_panic,
         }
     }
 
@@ -979,19 +1012,32 @@ impl Lookahead {
 
     /// Entry `number`'s traces: a scout's, waited for if one is at work
     /// on it; none when the flood claims it (and makes its moves itself).
+    /// Panics, naming the entry, when its scout panicked.
     fn take(&self, number: u64) -> Vec<Traced> {
         let slot = self.slot(number);
-        if slot
-            .state
-            .compare_exchange(POSTED, CLAIMED, Ordering::Acquire, Ordering::Relaxed)
-            .is_ok()
+        if !self.scouts_panic
+            && slot
+                .state
+                .compare_exchange(POSTED, CLAIMED, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
         {
             slot.state.store(EMPTY, Ordering::Release);
             self.next.fetch_max(number + 1, Ordering::Relaxed);
             return Vec::new();
         }
         let mut spins = 0u32;
-        while slot.state.load(Ordering::Acquire) != TRACED {
+        loop {
+            match slot.state.load(Ordering::Acquire) {
+                TRACED => break,
+                FAILED => {
+                    let job = *slot.job.lock().expect("no scout panics holding it");
+                    panic!(
+                        "a scout panicked tracing queue entry {number}: the moves of level {} from {:?}, column {}",
+                        job.level, job.origin, job.column
+                    );
+                }
+                _ => {}
+            }
             spins += 1;
             if spins < 64 {
                 std::hint::spin_loop();
@@ -1050,6 +1096,13 @@ impl Lookahead {
             {
                 continue;
             }
+            let mut claim = Claim {
+                state: &slot.state,
+                end: FAILED,
+            };
+            if self.scouts_panic {
+                panic!("a scout panics, as Config::scouts_panic asks");
+            }
             let job = *slot.job.lock().expect("no scout panics holding it");
             let mut scout = Scout {
                 grid,
@@ -1059,7 +1112,7 @@ impl Lookahead {
             let from = (job.origin, job.column);
             spot_moves(&mut scout, from, job.fresh, job.level, &mut Vec::new());
             *slot.traced.lock().expect("no scout panics holding it") = scout.traced;
-            slot.state.store(TRACED, Ordering::Release);
+            claim.end = TRACED;
         }
     }
 }
@@ -1326,8 +1379,9 @@ pub fn run(input: &Input, config: &Config) -> Report {
         audit.reach(index, 0, index, order);
         order += 1;
     }
-    let lookahead = Lookahead::new(nx * ny);
+    let lookahead = Lookahead::new(nx * ny, config.scouts_panic);
     std::thread::scope(|scope| {
+        let _over = Over(&lookahead);
         for _ in 1..threads {
             scope.spawn(|| lookahead.scout(&grid));
         }
@@ -1353,7 +1407,6 @@ pub fn run(input: &Input, config: &Config) -> Report {
             }
             flood.drain();
         }
-        lookahead.finish();
     });
 
     // Each level's regions; the report lists those a level adds or grows.

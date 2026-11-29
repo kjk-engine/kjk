@@ -638,7 +638,52 @@ pub fn synthetic() -> Probes {
 
     fits_differential(&mut probes);
     remembered_answers(&mut probes);
+    audit_scout_panic(&mut probes);
     probes
+}
+
+/// The containment audit of a floor 4 m square, its one scout made to
+/// panic on the first entry of the flood's queue it claims
+/// ([`crate::audit::Config::scouts_panic`]): the audit ends with an error
+/// naming that entry, where it once waited on it for ever (MODS-151).
+/// Both panics, the scout's and the audit's, are printed as they happen.
+fn audit_scout_panic(probes: &mut Probes) {
+    let mut builder = LevelBuilder::new();
+    let tag = Tag::level(Contents::SOLID, 10);
+    builder.triangle([[-2.0, -2.0, 0.0], [2.0, -2.0, 0.0], [2.0, 2.0, 0.0]], tag);
+    builder.triangle([[-2.0, -2.0, 0.0], [2.0, 2.0, 0.0], [-2.0, 2.0, 0.0]], tag);
+    let floor = builder.build();
+    let input = crate::audit::Input {
+        world: &floor,
+        walkmesh: &floor,
+        bounds: ([-2.0, -2.0, 0.0], [2.0, 2.0, 0.0]),
+        accepts: &[],
+        starts: &[[0.0, 0.0, 0.0]],
+    };
+    let config = crate::audit::Config {
+        margin: 1.0,
+        threads: 2,
+        scouts_panic: true,
+        ..crate::audit::Config::default()
+    };
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::audit::run(&input, &config)
+    }));
+    let error = match &ended {
+        Ok(_) => "none".to_string(),
+        Err(panic) => panic
+            .downcast_ref::<String>()
+            .cloned()
+            .unwrap_or_else(|| "one that is not a message".to_string()),
+    };
+    probes.check(
+        "audit scout panic",
+        &format!(
+            "an audit whose scout panics ends with an error naming the queue entry it claimed (the error: {error})"
+        ),
+        None,
+        error.starts_with("a scout panicked tracing queue entry 0:"),
+    );
 }
 
 fn fits_differential(probes: &mut Probes) {

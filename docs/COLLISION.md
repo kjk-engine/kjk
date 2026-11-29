@@ -562,7 +562,9 @@ player reaches it on foot.
 Cost: about a second for a room-sized module, half a minute at most (on
 12 cores). Threads scan the columns and make the flood's moves ahead of
 it; the flood takes their traces in its own order, so the report is the
-same on any number of threads. A grid of more than 4 194 304 columns
+same on any number of threads. A thread that panics while it makes the
+flood's moves ahead ends the audit with an error naming the entry of the
+flood's queue it was on. A grid of more than 4 194 304 columns
 (`Config::columns`) gets the smallest multiple of the cell that fits:
 TSL 421dxn is audited at 3.5 m, K1 m12ab at 2 m, TSL 510ond, 231tel and
 501ond and K1 manm26mg at 1 m (`facts.json` names the cell).
