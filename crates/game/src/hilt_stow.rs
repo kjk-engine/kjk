@@ -297,8 +297,10 @@ impl Tapered {
 }
 
 /// How many golden-section steps `closest_between_tapered` takes. Each one
-/// narrows the search by 38%, so 40 narrow it to under a millionth.
-const SEARCH_STEPS: usize = 40;
+/// narrows the search by 38%, so 18 narrow it to under a five-thousandth
+/// of the segment: 0.1 mm of a 60 cm hilt. With 40 steps a hilt took
+/// about twice as long a frame.
+const SEARCH_STEPS: usize = 18;
 
 /// The point of segment `from`–`to` nearest the surface of `capsule`. The
 /// distance to a convex shape changes along a straight line with a single

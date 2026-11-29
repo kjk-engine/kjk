@@ -194,12 +194,7 @@ pub fn rest_pose(shape: &HiltStowShape, rig: &HipRig, side: usize, around: &Arou
     };
     let clear = |degrees: f32| at(degrees).clearance(shape, &around.capsules);
     let steps = (CLEAR_MOST / CLEAR_STEP) as usize;
-    let tried: Vec<(f32, f32)> = (0..=steps)
-        .map(|step| {
-            let degrees = step as f32 * CLEAR_STEP;
-            (degrees, clear(degrees))
-        })
-        .collect();
+    let turn = |step: usize| step as f32 * CLEAR_STEP;
     // The turn between `touching` (the hilt touches the body) and `free`
     // (it clears) where it starts to clear.
     let edge = |(mut touching, mut free): (f32, f32)| {
@@ -217,25 +212,44 @@ pub fn rest_pose(shape: &HiltStowShape, rig: &HipRig, side: usize, around: &Arou
     // top of the touching turns below the lean, which a lifting thigh
     // pushes up through the lean without a jump. When the lean touches,
     // it is the first turn past the lean that clears, or the turn that
-    // comes nearest when none does.
+    // comes nearest when none does. Only the turns on the lean's side
+    // that matters are tried, most often the three or four below it.
     let needed = if clear(lean) >= 0.0 {
-        tried
-            .iter()
-            .rposition(|&(degrees, gap)| degrees < lean && gap < 0.0)
-            .map_or(0.0, |last| {
-                let touching = tried[last].0;
+        (0..=steps)
+            .rev()
+            .map(turn)
+            .filter(|&degrees| degrees < lean)
+            .find(|&degrees| clear(degrees) < 0.0)
+            .map_or(0.0, |touching| {
                 edge((touching, (touching + CLEAR_STEP).min(lean)))
             })
     } else {
-        match tried
-            .iter()
-            .position(|&(degrees, gap)| degrees > lean && gap >= 0.0)
-        {
-            Some(first) => edge((tried[first - 1].0.max(lean), tried[first].0)),
-            None => tried
-                .iter()
+        let past: Vec<(f32, f32)> = (0..=steps)
+            .map(turn)
+            .filter(|&degrees| degrees > lean)
+            .scan(false, |cleared, degrees| {
+                (!std::mem::replace(cleared, false)).then(|| {
+                    let gap = clear(degrees);
+                    *cleared = gap >= 0.0;
+                    (degrees, gap)
+                })
+            })
+            .collect();
+        match past.last() {
+            Some(&(free, gap)) if gap >= 0.0 => {
+                let touching = past
+                    .len()
+                    .checked_sub(2)
+                    .map_or(lean, |before| past[before].0);
+                edge((touching.max(lean), free))
+            }
+            _ => (0..=steps)
+                .map(turn)
+                .filter(|&degrees| degrees <= lean)
+                .map(|degrees| (degrees, clear(degrees)))
+                .chain(past.iter().copied())
                 .max_by(|a, b| a.1.total_cmp(&b.1))
-                .map_or(lean, |&(degrees, _)| degrees),
+                .map_or(lean, |(degrees, _)| degrees),
         }
     };
     at(smooth_max(lean, needed, SMOOTH_TURN))
