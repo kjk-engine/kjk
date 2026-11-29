@@ -92,6 +92,75 @@ fn jump_from(level: &Level, mark: Vec3) -> Result<Vec3, String> {
         .ok_or_else(|| "no place found".to_string())
 }
 
+/// `jump_from`, for the party's arrival (`install::PARTY`).
+fn party_from(level: &Level, mark: Vec3) -> Result<Vec3, String> {
+    let space = crate::world::strikes::humanoid_space(0.0);
+    level
+        .with(None, |world| {
+            crate::install::jump_place(level, world, mark, &[], (space, crate::install::PARTY))
+        })
+        .ok_or_else(|| "no place found".to_string())
+}
+
+/// The half width (metres) of the floors `drawn_over`'s walkmesh and drawn
+/// floor are.
+const DRAWN_HALF_M: f32 = 2.0;
+
+/// A walkmesh floor with a second floor drawn `over` metres above it, in the
+/// level's collision alone (K1's swoop track draws its floor half a metre
+/// above its walkmesh).
+fn drawn_over(over: f32) -> Level {
+    floors(
+        "drawn_over",
+        &square(DRAWN_HALF_M, 0.0),
+        &square(DRAWN_HALF_M, over),
+    )
+}
+
+/// The party's arrival on a walkmesh with a floor drawn a little over it
+/// stands on the drawn floor, with its whole body in the level: the place
+/// stays at the mark's x and y, its soles on the floor drawn `over` metres
+/// up (101per's Atton, and five more creatures' spots in 101per and 301nar).
+fn party_over_a_drawn_floor(over: f32) -> Result<String, String> {
+    let level = drawn_over(over);
+    let mark = ground_point(0.0, 0.0, 0.0);
+    let place = party_from(&level, mark)?;
+    let soles = (place[2] + crate::motion::SOLE_Z) * UNIT;
+    let (off, rise) = (flat_m(place, mark), soles - mark[2]);
+    told(
+        off <= 0.05 && (rise - over).abs() <= 0.02,
+        format!(
+            "{off:.2} m from the mark, soles {rise:.2} m over the walkmesh, the floor {over:.2} m"
+        ),
+    )
+}
+
+/// A walkmesh whose only floor in the level's collision is drawn half a
+/// metre over it, as K1's swoop track draws it.
+fn swoop_track() -> Level {
+    let mut builder = LevelBuilder::new();
+    for triangle in square(DRAWN_HALF_M, 0.5) {
+        builder.triangle(triangle, Tag::level(Contents::SOLID, 0));
+    }
+    level_of("swoop_track", builder, &square(DRAWN_HALF_M, 0.0))
+}
+
+/// A jump to a walkmesh with a floor drawn half a metre over it, and none
+/// under it, finds no place: no body stands under the floor drawn over the
+/// walkmesh, as a body that moves by the level's collision would walk
+/// beneath it.
+fn jump_under_a_drawn_floor() -> Result<String, String> {
+    let level = swoop_track();
+    let mark = ground_point(0.0, 0.0, 0.0);
+    match jump_from(&level, mark) {
+        Err(_) => Ok("no place under the drawn floor".into()),
+        Ok(place) => Err(format!(
+            "placed at {:.2} m over the walkmesh, under the floor",
+            (place[2] + crate::motion::SOLE_Z) * UNIT - mark[2]
+        )),
+    }
+}
+
 /// A walkable floor with a seat drawn over its middle, as TSL's Ebon Hawk
 /// cockpits draw the pilot's chair over the walkmesh's floor. The seat is
 /// in the level's collision but not in its walkmesh.
@@ -486,6 +555,18 @@ pub fn probes() -> Checks {
         (
             "a creature placed under a drawn shape stays at its mark",
             arrival_under_drawn_shape(),
+        ),
+        (
+            "the party's arrival stands on a floor drawn 2 cm over the walkmesh",
+            party_over_a_drawn_floor(0.02),
+        ),
+        (
+            "the party's arrival stands on a floor drawn 10 cm over the walkmesh",
+            party_over_a_drawn_floor(0.1),
+        ),
+        (
+            "a jump under a floor drawn half a metre over the walkmesh finds no place",
+            jump_under_a_drawn_floor(),
         ),
     ]
 }

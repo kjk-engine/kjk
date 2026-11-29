@@ -119,6 +119,7 @@ probes!(
     scenes,
     script_verbs,
     security_verbs,
+    seated_probes,
     sim_probes,
     sim_verbs,
     skeleton_probe,
