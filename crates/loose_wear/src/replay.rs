@@ -301,8 +301,13 @@ pub struct Seen<'a> {
     /// The game time (milliseconds).
     pub ms: f64,
     pub ir: &'a ModelIr,
+    /// The pelvis's node.
+    pub pelvis: usize,
     /// Each node's matrix in the world after the solvers.
     pub world: &'a [Mat4],
+    /// The share of each vertex of each skinned mesh that the moved bones
+    /// carry. A mesh that is not skinned has an empty list.
+    pub loose: &'a [Vec<f32>],
     /// Each skinned mesh's vertices in the world, with the solved robe,
     /// one list for each mesh of `ir`. A mesh that is not skinned has an
     /// empty list.
@@ -366,6 +371,9 @@ pub fn replay_with(
     }
     let legs: Vec<usize> = leg_nodes.iter().flatten().copied().collect();
     let meshes = meshes(ir, (model.bones(), &model.feet), (&hangs, &legs));
+    let loose: Vec<Vec<f32>> = (meshes.iter())
+        .map(|mesh| mesh.as_ref().map_or(Vec::new(), |mesh| mesh.loose.clone()))
+        .collect();
     let rest_locals: Vec<Frame> = (rest.iter())
         .map(|&(_, translation, rotation)| Frame::new(translation, rotation))
         .collect();
@@ -596,7 +604,9 @@ pub fn replay_with(
         seen(&Seen {
             ms,
             ir,
+            pelvis,
             world: &world,
+            loose: &loose,
             solved: &solved_at,
             animated: &animated_at,
             against: theirs_at,

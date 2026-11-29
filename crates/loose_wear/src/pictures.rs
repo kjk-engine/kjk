@@ -1,0 +1,238 @@
+//! Quick pictures of a replay: chosen frames of the body and its robe from
+//! the side, drawn on the CPU without the game, so that a change to the
+//! solvers can be looked at before any recording.
+//!
+//! Each frame is drawn in its own square, looking at the pelvis from where
+//! the game's side camera stands (`KJK_SIDE_CAM`'s yaw), with an
+//! orthographic view `VIEW_HEIGHT` metres tall.
+//! The robe is drawn in `ROBE`, the rest of the body in `SKIN`, each
+//! triangle lit by its face's turn toward the viewer. The squares of one
+//! row are the frames in time order. The first row is this build, and a
+//! second row is the build that `Options::against` exported, when there is
+//! one. Each square shows its game time in its top left corner.
+
+use glam::{Mat4, Vec3};
+use image::{Rgb, RgbImage};
+
+use crate::replay::Seen;
+
+/// The height of the world in one square (metres).
+const VIEW_HEIGHT: f32 = 2.6;
+const BACKGROUND: [u8; 3] = [236, 233, 226];
+const SKIN: [f32; 3] = [150.0, 150.0, 160.0];
+const ROBE: [f32; 3] = [170.0, 110.0, 60.0];
+/// The share of a triangle's colour that its lighting does not change.
+const AMBIENT: f32 = 0.35;
+
+/// Where the pictures look from and how large they are.
+#[derive(Debug, Clone, Copy)]
+pub struct Camera {
+    /// Where the view looks from, as the yaw of `KJK_SIDE_CAM`: degrees
+    /// around the world's up axis from the world's +X axis.
+    pub yaw: f32,
+    /// The side of one square (pixels).
+    pub size: u32,
+}
+
+/// One frame drawn: its game time and its squares, one for each row.
+struct Shot {
+    ms: f64,
+    rows: Vec<RgbImage>,
+}
+
+/// The frames of a replay that the pictures show, collected while it runs
+/// (`take`).
+pub struct Sheet {
+    camera: Camera,
+    /// The game times wanted (milliseconds), in order.
+    wanted: Vec<f64>,
+    shots: Vec<Shot>,
+}
+
+impl Sheet {
+    pub fn new(camera: Camera, mut seconds: Vec<f64>) -> Sheet {
+        seconds.sort_by(f64::total_cmp);
+        Sheet {
+            camera,
+            wanted: seconds.into_iter().map(|s| s * 1000.0).collect(),
+            shots: Vec::new(),
+        }
+    }
+
+    /// Draws the frame `seen` when it is the first frame at or after the
+    /// next wanted game time.
+    pub fn take(&mut self, seen: &Seen) {
+        let Some(&next) = self.wanted.get(self.shots.len()) else {
+            return;
+        };
+        if seen.ms < next {
+            return;
+        }
+        let mut rows = vec![draw(seen, seen.solved, self.camera)];
+        if let Some(against) = seen.against {
+            rows.push(draw(seen, against, self.camera));
+        }
+        self.shots.push(Shot { ms: seen.ms, rows });
+    }
+
+    /// The game times of the frames drawn (seconds).
+    pub fn times(&self) -> Vec<f64> {
+        self.shots.iter().map(|shot| shot.ms / 1000.0).collect()
+    }
+
+    /// The squares in one picture, the frames left to right.
+    pub fn picture(&self) -> RgbImage {
+        let size = self.camera.size;
+        let rows = self.shots.iter().map(|s| s.rows.len()).max().unwrap_or(1) as u32;
+        let columns = self.shots.len().max(1) as u32;
+        let mut out = RgbImage::from_pixel(size * columns, size * rows, Rgb(BACKGROUND));
+        for (column, shot) in self.shots.iter().enumerate() {
+            for (row, square) in shot.rows.iter().enumerate() {
+                image::imageops::replace(
+                    &mut out,
+                    square,
+                    i64::from(column as u32 * size),
+                    i64::from(row as u32 * size),
+                );
+            }
+            write_time(&mut out, (column as u32 * size + 4, 4), shot.ms / 1000.0);
+        }
+        out
+    }
+}
+
+/// The body of `seen`, with its skinned meshes where `skinned` places them,
+/// drawn in one square.
+fn draw(seen: &Seen, skinned: &[Vec<Vec3>], camera: Camera) -> RgbImage {
+    let size = camera.size;
+    let mut out = RgbImage::from_pixel(size, size, Rgb(BACKGROUND));
+    let mut depth = vec![f32::INFINITY; (size * size) as usize];
+    let pelvis = seen.world[seen.pelvis].w_axis.truncate();
+    let turn = camera.yaw.to_radians();
+    let toward = Vec3::new(turn.cos(), turn.sin(), 0.0);
+    let across = Vec3::Z.cross(toward);
+    let scale = size as f32 / VIEW_HEIGHT;
+    let project = |p: Vec3| {
+        let d = p - pelvis;
+        (
+            size as f32 / 2.0 + d.dot(across) * scale,
+            size as f32 * 0.55 - d.z * scale,
+            -d.dot(toward),
+        )
+    };
+    for (index, mesh) in seen.ir.meshes.iter().enumerate() {
+        if mesh.referenced {
+            continue;
+        }
+        let placed: Vec<Vec3> = match skinned.get(index).filter(|at| !at.is_empty()) {
+            Some(at) => at.clone(),
+            None if mesh.skin.is_none() => {
+                let node: Mat4 = seen.world[mesh.node];
+                (mesh.positions.iter())
+                    .map(|&p| node.transform_point3(Vec3::from_array(p)))
+                    .collect()
+            }
+            None => continue,
+        };
+        let loose = seen.loose.get(index).map_or(&[][..], Vec::as_slice);
+        for t in mesh.indices.as_chunks::<3>().0 {
+            let [a, b, c] = t.map(|v| v as usize);
+            let (Some(&pa), Some(&pb), Some(&pc)) = (placed.get(a), placed.get(b), placed.get(c))
+            else {
+                continue;
+            };
+            let robe = [a, b, c]
+                .iter()
+                .any(|&v| loose.get(v).is_some_and(|&share| share >= 0.5));
+            let normal = (pb - pa).cross(pc - pa).normalize_or_zero();
+            let light = AMBIENT + (1.0 - AMBIENT) * normal.dot(toward).abs();
+            let colour = (if robe { ROBE } else { SKIN }).map(|c| (c * light).min(255.0) as u8);
+            fill(
+                &mut out,
+                &mut depth,
+                [project(pa), project(pb), project(pc)],
+                colour,
+            );
+        }
+    }
+    out
+}
+
+/// One triangle filled where it is nearer than what is drawn.
+fn fill(out: &mut RgbImage, depth: &mut [f32], t: [(f32, f32, f32); 3], colour: [u8; 3]) {
+    let (width, height) = (out.width() as i32, out.height() as i32);
+    let [(x0, y0, z0), (x1, y1, z1), (x2, y2, z2)] = t;
+    let area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+    if area.abs() < 1e-6 {
+        return;
+    }
+    let left = x0.min(x1).min(x2).floor().max(0.0) as i32;
+    let right = (x0.max(x1).max(x2).ceil() as i32).min(width - 1);
+    let top = y0.min(y1).min(y2).floor().max(0.0) as i32;
+    let bottom = (y0.max(y1).max(y2).ceil() as i32).min(height - 1);
+    for y in top..=bottom {
+        for x in left..=right {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let w0 = ((x1 - px) * (y2 - py) - (x2 - px) * (y1 - py)) / area;
+            let w1 = ((x2 - px) * (y0 - py) - (x0 - px) * (y2 - py)) / area;
+            let w2 = 1.0 - w0 - w1;
+            if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                continue;
+            }
+            let z = w0 * z0 + w1 * z1 + w2 * z2;
+            let slot = (y * width + x) as usize;
+            if z < depth[slot] {
+                depth[slot] = z;
+                out.put_pixel(x as u32, y as u32, Rgb(colour));
+            }
+        }
+    }
+}
+
+/// The digits 0 to 9 and a point, 3 pixels wide and 5 high, a row of bits
+/// each.
+const DIGITS: [[u8; 5]; 11] = [
+    [7, 5, 5, 5, 7],
+    [2, 6, 2, 2, 7],
+    [7, 1, 7, 4, 7],
+    [7, 1, 7, 1, 7],
+    [5, 5, 7, 1, 1],
+    [7, 4, 7, 1, 7],
+    [7, 4, 7, 5, 7],
+    [7, 1, 1, 1, 1],
+    [7, 5, 7, 5, 7],
+    [7, 5, 7, 1, 7],
+    [0, 0, 0, 0, 2],
+];
+
+/// The game time `seconds`, to a hundredth, written at `at` in pixels 3
+/// times the font's size.
+fn write_time(out: &mut RgbImage, at: (u32, u32), seconds: f64) {
+    const SCALE: u32 = 3;
+    let text = format!("{seconds:.2}");
+    for (k, ch) in text.chars().enumerate() {
+        let glyph = match ch {
+            '.' => DIGITS[10],
+            ch => match ch.to_digit(10) {
+                Some(d) => DIGITS[d as usize],
+                None => continue,
+            },
+        };
+        for (row, bits) in glyph.iter().enumerate() {
+            for column in 0..3u32 {
+                if bits >> (2 - column) & 1 == 0 {
+                    continue;
+                }
+                for dy in 0..SCALE {
+                    for dx in 0..SCALE {
+                        let x = at.0 + (k as u32 * 4 + column) * SCALE + dx;
+                        let y = at.1 + row as u32 * SCALE + dy;
+                        if x < out.width() && y < out.height() {
+                            out.put_pixel(x, y, Rgb([20, 20, 20]));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

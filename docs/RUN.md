@@ -63,6 +63,7 @@ kjk rig a --game tsl --body pmbim --head pmha01 --moves acrobatics --sim   # the
 kjk loose-replay tsl pmbim r.rec --frames f.csv   # the robe solver stepped again on a KJK_LOOSE_RECORD record, the same way every time, with its counts in each frame and the solver's time per step (`loose_wear::replay`)
 KJK_LOOSE_RATE=120 kjk loose-replay tsl pmbim r.rec   # the same, with the solver at 120 substeps a second instead of 240, to test a lower rate against passing through the body (`loose_wear::replay`)
 cargo run --release -p loose_wear --bin loose-replay -- counts set.txt   # the same replay without the game, on every record of a set at once, with the count tables (`loose_wear`)
+cargo run --release -p loose_wear --bin loose-replay -- pictures tsl pmbim r.rec --at 8.2,8.5,8.8 --out p.png   # chosen frames of the replay from the side, drawn without the game, with --against's build in a second row
 cargo run --release -p loose_wear --bin loose-replay -- convert r.jsonl r.rec   # an older record of JSON lines turned into a binary record
 ```
 

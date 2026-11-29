@@ -4,6 +4,7 @@
 //! - `replay` replays one record, as `kjk loose-replay` does.
 //! - `counts` replays every record of a set and prints the count tables.
 //! - `convert` turns records of JSON lines into binary records.
+//! - `pictures` draws chosen frames of a replay into one picture.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -11,6 +12,7 @@ use std::time::Instant;
 
 use clap::{Parser, Subcommand};
 use loose_wear::load::Models;
+use loose_wear::pictures::{Camera, Sheet};
 use loose_wear::replay::{Options, Report, Totals, Worn};
 use vfs::Game;
 
@@ -65,6 +67,32 @@ enum Command {
         #[arg(long, default_value_t = 4)]
         jobs: usize,
     },
+    /// Draw chosen frames of a replay from the side into one PNG
+    Pictures {
+        /// k1 or tsl
+        game: String,
+        /// The body model the record moved, e.g. pmbim
+        body: String,
+        /// The record
+        record: PathBuf,
+        /// The game times to draw, in seconds, e.g. 8.2,8.5,8.8
+        #[arg(long, value_delimiter = ',', required = true)]
+        at: Vec<f64>,
+        /// The PNG to write
+        #[arg(long)]
+        out: PathBuf,
+        /// Draw this export of another build in a second row
+        #[arg(long)]
+        against: Option<PathBuf>,
+        /// Where the view looks from, as KJK_SIDE_CAM's yaw: degrees around
+        /// the world's up axis from +X, where the game's default side camera
+        /// stands
+        #[arg(long, default_value_t = 0.0)]
+        yaw: f32,
+        /// The side of each square, in pixels
+        #[arg(long, default_value_t = 320)]
+        size: u32,
+    },
     /// Turn records of JSON lines into binary records
     Convert {
         /// The record of JSON lines
@@ -92,6 +120,21 @@ fn main() -> ExitCode {
             jobs,
         } => counts(set, json.as_deref(), &variant, jobs),
         Command::Convert { from, to } => convert(&from, &to),
+        Command::Pictures {
+            game,
+            body,
+            record,
+            at,
+            out,
+            against,
+            yaw,
+            size,
+        } => pictures(
+            (&game, &body, &record),
+            at,
+            (&out, against.as_deref()),
+            Camera { yaw, size },
+        ),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -148,6 +191,34 @@ fn replay_one(
     let report = loose_wear::replay::replay(&mut models, &options)?;
     println!("{}", report.text());
     warn_unread();
+    Ok(())
+}
+
+fn pictures(
+    (game, body, record): (&str, &str, &Path),
+    at: Vec<f64>,
+    (out, against): (&Path, Option<&Path>),
+    camera: Camera,
+) -> Result<(), String> {
+    let worn = Worn::read(&mut models(game_named(game)?)?, body)?;
+    let options = Options {
+        body,
+        record,
+        frames: None,
+        dump: None,
+        export: None,
+        against,
+    };
+    let mut sheet = Sheet::new(camera, at);
+    let report = loose_wear::replay::replay_with(&worn, &options, |seen| sheet.take(seen))?;
+    warn_unread();
+    sheet
+        .picture()
+        .save(out)
+        .map_err(|why| format!("{}: {why}", out.display()))?;
+    let times: Vec<String> = sheet.times().iter().map(|t| format!("{t:.2}")).collect();
+    println!("{}: frames at {} s", out.display(), times.join(", "));
+    println!("{}", report.text());
     Ok(())
 }
 

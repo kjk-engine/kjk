@@ -10,6 +10,7 @@
 pub mod hair;
 pub mod load;
 pub mod model;
+pub mod pictures;
 pub mod record;
 pub mod replay;
 pub mod skin;
