@@ -1284,6 +1284,8 @@ pub struct Cloth {
     drawn: Vec<(Vec3, Vec3)>,
 }
 
+pub static PHASE_PROBE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl Cloth {
     pub fn new(pattern: Arc<Pattern>, fabric: Fabric, settings: Settings) -> Cloth {
         let count = pattern.places.len();
@@ -1686,13 +1688,57 @@ impl Cloth {
             self.previous[index] = start;
             self.positions[index] = start + velocity * h;
         }
+        let probe = PHASE_PROBE.load(std::sync::atomic::Ordering::Relaxed);
+        let mut was = if probe { self.crossing_set() } else { Vec::new() };
+        let mut tally = |cloth: &Cloth, phase: &str| {
+            if !probe {
+                return;
+            }
+            let now = cloth.crossing_set();
+            let sheet_of = cloth.particle_sheets();
+            let key = |&(e, t): &(u32, u32)| {
+                let edge = cloth.pattern.edges[e as usize];
+                format!("{}{}", sheet_of[edge.a as usize], cloth.pattern.outer_sheet[t as usize])
+            };
+            let mut born: std::collections::BTreeMap<String, usize> = Default::default();
+            let mut healed: std::collections::BTreeMap<String, usize> = Default::default();
+            for c in now.iter().filter(|c| was.binary_search(c).is_err()) {
+                *born.entry(key(c)).or_default() += 1;
+            }
+            for c in was.iter().filter(|c| now.binary_search(c).is_err()) {
+                *healed.entry(key(c)).or_default() += 1;
+            }
+            eprintln!("phase {phase} n={} born={born:?} healed={healed:?}", now.len());
+            let ids: Vec<String> = (now.iter())
+                .map(|c| format!("{}:{}:{}", key(c), c.0, c.1))
+                .collect();
+            eprintln!("set {}", ids.join(" "));
+            was = now;
+        };
         self.constrain(h);
+        tally(self, "constrain");
         self.limit();
-        self.separate();
+        tally(self, "limit");
+        self.separate(false);
+        tally(self, "separate");
         self.collide(floor, false);
+        tally(self, "collide");
         if crate::switches::on("separate_after") {
-            self.separate();
+            self.separate(false);
             self.collide(floor, false);
+        }
+        let layer = crate::switches::value_or("layer_after", 0.0);
+        if layer > 0.0 {
+            let before_layer = self.positions.clone();
+            for _ in 0..crate::switches::value_or("layer_passes", 1.0) as usize {
+                self.separate(true);
+            }
+            if layer >= 2.0 {
+                for (k, was) in before_layer.iter().enumerate() {
+                    self.previous[k] += self.positions[k] - *was;
+                }
+            }
+            tally(self, "layer");
         }
         self.respond_contacts(delta, felt);
         self.h_was = h;
@@ -1875,7 +1921,11 @@ impl Cloth {
     /// Each free particle kept `Fabric::fold` from the sheet's triangles
     /// that it is not a corner of, on the side it was on when the substep
     /// started.
-    fn separate(&mut self) {
+    fn separate(&mut self, body_holds: bool) {
+        let sheet_of = match body_holds && crate::switches::on("layer_other") {
+            true => self.particle_sheets(),
+            false => Vec::new(),
+        };
         let Cloth {
             pattern,
             fabric,
@@ -1883,18 +1933,24 @@ impl Cloth {
             previous,
             grid,
             tangled,
+            touched,
             ..
         } = self;
-        let (triangles, weights) = (&pattern.triangles, &pattern.weights);
+        let triangles = &pattern.triangles;
+        let weight = |k: usize| match body_holds && touched[k].is_some() {
+            true => 0.0,
+            false => pattern.weights[k],
+        };
         grid.fill(triangles, positions, fabric.fold);
-        for index in 0..weights.len() {
-            let w = weights[index];
-            if w == 0.0 {
+        for index in 0..pattern.weights.len() {
+            let w = weight(index);
+            if pattern.weights[index] == 0.0 {
                 continue;
             }
             for t in grid.near(positions[index]) {
                 let corners = triangles[t];
-                if corners.contains(&(index as u32))
+                if (!sheet_of.is_empty() && sheet_of[index] == pattern.outer_sheet[t])
+                    || corners.contains(&(index as u32))
                     || (tangled[index] && corners.iter().any(|&k| tangled[k as usize]))
                 {
                     continue;
@@ -1919,7 +1975,7 @@ impl Cloth {
                 if gap >= 0.0 {
                     continue;
                 }
-                let corner_weights = [weights[a], weights[b], weights[c]];
+                let corner_weights = [weight(a), weight(b), weight(c)];
                 let sum = w
                     + (0..3)
                         .map(|k| shares[k] * shares[k] * corner_weights[k])
@@ -1938,7 +1994,7 @@ impl Cloth {
                 let relative = positions[index] - previous[index] - surface_moved;
                 let sliding = relative - way * relative.dot(way);
                 let length = sliding.length();
-                if length > 1e-9 {
+                if length > 1e-9 && w > 0.0 {
                     let brake = (fabric.self_friction * (-gap)).min(length) / length;
                     positions[index] -= sliding * brake;
                 }
@@ -2170,6 +2226,7 @@ impl Cloth {
         normals_of(&pattern.triangles, &self.targets, &mut self.surface);
         normals_of(&pattern.triangles, &self.positions, &mut self.normals);
         let squeeze = crate::switches::on("squeeze");
+        let thin = crate::switches::switch("thin_inner");
         if squeeze {
             self.grid
                 .fill(&pattern.triangles, &self.positions, pattern.deepest);
@@ -2193,7 +2250,11 @@ impl Cloth {
                             + b * follower.shares[1]
                             + c * follower.shares[2];
                         let frame = follower_frame(corners, follower.shares, at, normals);
-                        (on + frame * follower.offset, frame * Vec3::Z)
+                        let offset = match thin {
+                            Some(most) => follower.offset.clamp_length_max(most),
+                            None => follower.offset,
+                        };
+                        (on + frame * offset, frame * Vec3::Z)
                     };
                     let (at, now) = place(&self.positions, &self.normals);
                     let (_, was) = place(&self.targets, &self.surface);
@@ -2330,6 +2391,38 @@ impl Cloth {
             }
         }
         count
+    }
+
+    fn crossing_set(&self) -> Vec<(u32, u32)> {
+        let (positions, triangles) = (&self.positions, &self.pattern.triangles);
+        let mut set = Vec::new();
+        for (e, edge) in self.pattern.edges.iter().enumerate() {
+            let (p, q) = (positions[edge.a as usize], positions[edge.b as usize]);
+            for (t, corners) in triangles.iter().enumerate() {
+                if corners.contains(&edge.a) || corners.contains(&edge.b) {
+                    continue;
+                }
+                let [a, b, c] = corners.map(|k| positions[k as usize]);
+                let (low, high) = (a.min(b).min(c), a.max(b).max(c));
+                if p.max(q).cmplt(low).any() || p.min(q).cmpgt(high).any() {
+                    continue;
+                }
+                if crosses(p, q, a, b, c) {
+                    set.push((e as u32, t as u32));
+                }
+            }
+        }
+        set
+    }
+
+    fn particle_sheets(&self) -> Vec<usize> {
+        let mut sheets = vec![9; self.positions.len()];
+        for (t, corners) in self.pattern.triangles.iter().enumerate() {
+            for &k in corners {
+                sheets[k as usize] = self.pattern.outer_sheet[t];
+            }
+        }
+        sheets
     }
 
     /// Marks each particle of an edge that passes through a triangle of the

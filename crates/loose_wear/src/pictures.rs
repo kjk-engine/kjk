@@ -24,6 +24,15 @@ const ROBE: [f32; 3] = [170.0, 110.0, 60.0];
 const LEGS: [u8; 3] = [230, 0, 200];
 /// The radius of a leg's line in the game look (metres).
 const LEG_RADIUS: f32 = 0.03;
+const MESH_COLOURS: [[f32; 3]; 6] = [
+    [180.0, 110.0, 60.0],
+    [60.0, 140.0, 200.0],
+    [200.0, 70.0, 70.0],
+    [90.0, 170.0, 90.0],
+    [200.0, 180.0, 60.0],
+    [150.0, 90.0, 190.0],
+];
+
 /// The share of a triangle's colour that its lighting does not change.
 const AMBIENT: f32 = 0.35;
 
@@ -175,7 +184,14 @@ fn draw(seen: &Seen, skinned: &[Vec<Vec3>], camera: Camera) -> RgbImage {
                 continue;
             }
             let light = AMBIENT + (1.0 - AMBIENT) * normal.dot(toward).abs();
-            let colour = (if robe { ROBE } else { SKIN }).map(|c| (c * light).min(255.0) as u8);
+            // `KJK_PICTURE_MESHES=1` gives each robe mesh its own colour, to
+            // tell a cape from the skirt under it.
+            let base = match robe && std::env::var_os("KJK_PICTURE_MESHES").is_some() {
+                true => MESH_COLOURS[index % MESH_COLOURS.len()],
+                false if robe => ROBE,
+                false => SKIN,
+            };
+            let colour = base.map(|c| (c * light).min(255.0) as u8);
             fill(
                 &mut out,
                 &mut depth,

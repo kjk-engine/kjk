@@ -737,6 +737,22 @@ pub fn replay_with(
             jolts.was.clear();
             their_jolts.was.clear();
         }
+        if let Ok(span) = std::env::var("KJK_PHASE_CROSS")
+            && let Some((from, to)) = span.split_once('-')
+        {
+            let on = (from.parse::<f64>().unwrap_or(0.0)..=to.parse::<f64>().unwrap_or(0.0))
+                .contains(&(step.ms / 1000.0));
+            if on {
+                if let Some(sheet) = model.sheet() {
+                    let names: Vec<_> = (sheet.meshes.iter())
+                        .map(|&m| ir.nodes[ir.meshes[m].node].name.clone())
+                        .collect();
+                    eprintln!("sheets {names:?}");
+                }
+                eprintln!("frame {:.3}", step.ms / 1000.0);
+            }
+            loose::PHASE_PROBE.store(on, std::sync::atomic::Ordering::Relaxed);
+        }
         wearing.step_locals(step.dt, (placed, step.floor, step.risen), &mut locals);
         solving += started.elapsed().as_secs_f64();
         stepped += 1;
