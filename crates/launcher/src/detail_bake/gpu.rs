@@ -89,11 +89,12 @@ const B_MOST: f32 = 6.0;
 /// Where a room's lamps do not reach its level in `b`, an even light shows
 /// this share of the level.
 const B_FILL_SHARE: f32 = 0.4;
-/// A lightmap of a room that takes its fill from its stored light takes more
-/// of it when its mean level is under this share of the share of its own
-/// stored level that its room shows. A lightmap nearer than that is left as
-/// it is, because the lamps' light varies from one lightmap to the next by
-/// about that much.
+/// A room shows some share of its stored level, and a lightmap of the room
+/// that takes its fill from its stored light aims at that share of its own
+/// stored level. The lightmap takes more of its stored light only when its
+/// mean level is under this share of that aim. A lightmap nearer than that is
+/// left as it is, because the lamps' light varies from one lightmap to the
+/// next by about that much.
 const B_MAP_SHORT: f32 = 0.8;
 /// The least stored level of a texel that counts in a lightmap's share of its
 /// stored light.

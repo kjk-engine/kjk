@@ -20,7 +20,7 @@ use std::process::ExitCode;
 
 use bevy::math::Vec3;
 use fmt_odyssey::texture::texture_txi;
-use kjk_game::stored_fill::{GAIN, GAMMA, StoredTexels, level_of, linear_of};
+use kjk_game::stored_fill::{GAIN, StoredTexels, level_of, linear_of, with_fill_linear};
 use vfs::resolver::{Resolver, TextureQuality};
 use vfs::{DirIndex, Discovery, Game};
 
@@ -109,14 +109,7 @@ pub fn run(discovery: &Discovery, game: &str, module: &str, set: &Path) -> ExitC
                     f32::from(pixel[2]),
                 ) / 255.0
                     * GAIN;
-                let mut light = linear_of(level);
-                let added = stored_level.powf(GAMMA);
-                if let Some(fill) = fill {
-                    light += added * fill;
-                }
-                if let Some(floor) = floor {
-                    light = light.max(added * floor);
-                }
+                let light = with_fill_linear(linear_of(level), stored_level, fill, floor);
                 stored_sum += f64::from(luma(stored_level));
                 baked_sum += f64::from(luma(level_of(light)));
                 texels += 1;
