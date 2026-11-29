@@ -357,7 +357,7 @@ pub fn line(at: [f32; 3]) -> String {
             patch.texture,
             patch.ground,
         ),
-        None => "FLOORS   a row per ground (far: sand, near: water); K1 west, TSL east   F2 spawn   F4 god mode".to_string(),
+        None => "FLOORS   a row per ground (far: sand, near: water); K1 west, TSL east   F7 spawn   F4 god mode".to_string(),
     }
 }
 
