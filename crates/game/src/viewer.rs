@@ -297,6 +297,10 @@ pub struct LoadedScene {
     /// The area's light probes (`light_probes`), made as it loads. Empty
     /// outside a module, and for an area with no lightmapped room mesh.
     pub probes: Arc<crate::light_probes::AreaProbes>,
+    /// Whether the area loaded with the options' Enhanced Lightmaps
+    /// (`lighting_bakes::next_area` as it loaded). When the scene is drawn,
+    /// the game's lighting follows it (`settings::follow_area`).
+    pub lightmaps: bool,
     /// Whether the area is drawn under the baked trial
     /// (`fitted_lights::baked_area` as it loaded). Under the options' Enhanced
     /// Lightmaps this is only an area with a bake the game accepted.
@@ -857,7 +861,7 @@ fn baked_numbers(folder: &std::path::Path, file: &str) -> BTreeMap<String, f32> 
 /// loaded alongside a baked `.klm` or `.png` (`<name>.dir.png`).
 pub const DIR_LIGHTMAP_SUFFIX: &str = ".kjk_dir";
 
-/// One folder of `baked_folders`, read once.
+/// One folder of `bake_folders`, read once.
 #[derive(Debug)]
 struct BakeFolder {
     path: std::path::PathBuf,
@@ -887,10 +891,44 @@ struct BakeFolder {
     stamp: Option<Result<crate::bake_fingerprint::Fingerprint, String>>,
 }
 
-/// Every folder of `baked_folders`, in the list's order.
-static BAKE_FOLDERS: std::sync::LazyLock<Vec<BakeFolder>> = std::sync::LazyLock::new(|| {
+/// The installed download's area folders (`lighting_bakes::folders`), read
+/// the first time an area loads with Enhanced Lightmaps. A run that never
+/// uses them never reads them.
+static DOWNLOAD_FOLDERS: std::sync::LazyLock<Vec<BakeFolder>> = std::sync::LazyLock::new(|| {
+    let paths = crate::lighting_bakes::folders();
+    if !paths.is_empty() {
+        bevy::log::info!(
+            "the baked lightmaps of the lighting download: {} areas",
+            paths.len()
+        );
+    }
+    read_bake_folders(paths)
+});
+
+/// The folders that `KJK_DETAIL_BAKE` and `KJK_DETAIL_BAKES` name
+/// (`variable_folders`), read the first time an area loads.
+static VARIABLE_FOLDERS: std::sync::LazyLock<Vec<BakeFolder>> =
+    std::sync::LazyLock::new(|| read_bake_folders(variable_folders()));
+
+/// The folders of baked lightmaps for an area that loads with Enhanced
+/// Lightmaps when `lightmaps`, in the list's order. When `lightmaps` and
+/// `KJK_FITTED_LIGHTS` does not say otherwise (`fitted_lights::baked_anywhere`),
+/// the list starts with the installed download's area folders. The
+/// variables' folders come later in the list, so they win over the
+/// download's for an area both hold (`choose_bakes`).
+fn bake_folders(lightmaps: bool) -> impl Iterator<Item = &'static BakeFolder> {
+    let download = lightmaps && crate::fitted_lights::baked_anywhere(lightmaps);
+    (download
+        .then(|| DOWNLOAD_FOLDERS.iter())
+        .into_iter()
+        .flatten())
+    .chain(VARIABLE_FOLDERS.iter())
+}
+
+/// Each folder of `paths` read, in their order.
+fn read_bake_folders(paths: Vec<std::path::PathBuf>) -> Vec<BakeFolder> {
     let mut folders = Vec::new();
-    for path in baked_folders() {
+    for path in paths {
         let Ok(entries) = std::fs::read_dir(&path) else {
             warn!("no folder of baked lightmaps at {}", path.display());
             continue;
@@ -945,9 +983,9 @@ static BAKE_FOLDERS: std::sync::LazyLock<Vec<BakeFolder>> = std::sync::LazyLock:
         });
     }
     folders
-});
+}
 
-/// How much of a folder of `BAKE_FOLDERS` the game takes.
+/// How much of a folder of `bake_folders` the game takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FolderUse {
     /// The lightmaps, their fills, the probes and the placeables' light.
@@ -968,14 +1006,17 @@ struct Decision {
     fit: Option<Arc<crate::bake_fingerprint::Fit>>,
 }
 
-/// The decision for each folder with a fingerprint, by its number in
-/// `BAKE_FOLDERS` and the module in lower case, made when the module's
-/// area first loads (`choose_bakes`). The module is part of the key because
-/// some modules share an area's name, and their files can differ.
-static FOLDER_USES: std::sync::Mutex<BTreeMap<(usize, String), Decision>> =
+/// The decision for each folder with a fingerprint, made when the module's
+/// area first loads with or without Enhanced Lightmaps (`choose_bakes`).
+/// The key is whether the area loaded with Enhanced Lightmaps, the
+/// folder's number in `bake_folders` of that, and the module in lower case.
+/// The two lists hold different folders, so a folder may win in one and
+/// lose in the other. The module is part of the key because some modules
+/// share an area's name, and their files can differ.
+static FOLDER_USES: std::sync::Mutex<BTreeMap<(bool, usize, String), Decision>> =
     std::sync::Mutex::new(BTreeMap::new());
 
-/// A folder of `BAKE_FOLDERS` that the game takes something of for an area.
+/// A folder of `bake_folders` that the game takes something of for an area.
 #[derive(Debug, Clone)]
 struct Used<'a> {
     folder: &'a BakeFolder,
@@ -984,23 +1025,23 @@ struct Used<'a> {
     fit: Option<Arc<crate::bake_fingerprint::Fit>>,
 }
 
-/// The folders of `BAKE_FOLDERS` the game takes something of in module
-/// `module`, in the list's order, each with its use. A folder without a
-/// fingerprint is taken whole. One with a fingerprint is taken as
+/// The folders of `bake_folders(lightmaps)` the game takes something of in
+/// module `module`, in the list's order, each with its use. A folder
+/// without a fingerprint is taken whole. One with a fingerprint is taken as
 /// `choose_bakes` decided for this module, and not at all before the
 /// module's area has loaded.
-fn used_folders(module: &str) -> Vec<Used<'static>> {
+fn used_folders(module: &str, lightmaps: bool) -> Vec<Used<'static>> {
     let module = module.to_ascii_lowercase();
     let uses = FOLDER_USES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    (BAKE_FOLDERS.iter().enumerate())
+    (bake_folders(lightmaps).enumerate())
         .filter_map(|(index, folder)| {
             let (using, fit) = match &folder.stamp {
                 None => (FolderUse::Whole, None),
                 Some(Err(_)) => return None,
                 Some(Ok(_)) => {
-                    let decision = uses.get(&(index, module.clone()))?;
+                    let decision = uses.get(&(lightmaps, index, module.clone()))?;
                     (decision.using, decision.fit.clone())
                 }
             };
@@ -1072,11 +1113,19 @@ fn judge(
 ///   most, and of two that match as much, the later in the list. An
 ///   unpatched and a patched bake of one area can then ship side by side.
 ///
-/// The fingerprint is computed once for each module's area in a run.
-fn choose_bakes(resolver: &Resolver, area: &asset_odyssey::module::AreaIr, module: &str) {
+/// The area's folders are `bake_folders(lightmaps)`. The fingerprint is
+/// computed once for each module's area in a run, and once more if the
+/// area later loads with the other setting of `lightmaps`.
+fn choose_bakes(
+    resolver: &Resolver,
+    area: &asset_odyssey::module::AreaIr,
+    module: &str,
+    lightmaps: bool,
+) {
     use crate::bake_fingerprint::Verdict;
     let module = module.to_ascii_lowercase();
-    let stamped: Vec<(usize, &crate::bake_fingerprint::Fingerprint)> = (BAKE_FOLDERS.iter())
+    let folders: Vec<&BakeFolder> = bake_folders(lightmaps).collect();
+    let stamped: Vec<(usize, &crate::bake_fingerprint::Fingerprint)> = (folders.iter())
         .enumerate()
         .filter_map(|(index, folder)| match &folder.stamp {
             Some(Ok(stamp)) if stamp.area.eq_ignore_ascii_case(&area.resref) => {
@@ -1085,10 +1134,11 @@ fn choose_bakes(resolver: &Resolver, area: &asset_odyssey::module::AreaIr, modul
             _ => None,
         })
         .collect();
+    let key = |index: usize| (lightmaps, index, module.clone());
     let mut uses = FOLDER_USES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if (stamped.iter()).all(|(index, _)| uses.contains_key(&(*index, module.clone()))) {
+    if (stamped.iter()).all(|(index, _)| uses.contains_key(&key(*index))) {
         return;
     }
     let started = std::time::Instant::now();
@@ -1108,14 +1158,14 @@ fn choose_bakes(resolver: &Resolver, area: &asset_odyssey::module::AreaIr, modul
         .collect();
     let chosen = chosen_bake(&verdicts);
     for (index, Judged { verdict, fit }) in judged {
-        let path = BAKE_FOLDERS[index].path.display();
+        let path = folders[index].path.display();
         if let Some(fit) = fit.filter(|_| Some(index) == chosen) {
             report_fit(name, &path.to_string(), &fit);
             let decision = Decision {
                 using: FolderUse::Whole,
                 fit: Some(Arc::new(fit)),
             };
-            uses.insert((index, module.clone()), decision);
+            uses.insert(key(index), decision);
             continue;
         }
         let using = match (&verdict, Some(index) == chosen) {
@@ -1144,7 +1194,7 @@ fn choose_bakes(resolver: &Resolver, area: &asset_odyssey::module::AreaIr, modul
                 FolderUse::Nothing
             }
         };
-        uses.insert((index, module.clone()), Decision { using, fit: None });
+        uses.insert(key(index), Decision { using, fit: None });
     }
 }
 
@@ -1236,7 +1286,7 @@ fn dark_unlit(used: &[Used], area: &str, module: &str) -> bool {
 }
 
 /// Under the baked trial, the probes the bake wrote for the rooms of
-/// `rooms` (`probes.txt` in a set of `baked_folders`): each one's room, its
+/// `rooms` (`probes.txt` in a set of `bake_folders`): each one's room, its
 /// place (game space) and the light on its six sides. `None` when no set
 /// holds a probe of these rooms. A set baked before the bake wrote probes
 /// has no file, and the game makes its probes from the lightmaps.
@@ -1677,26 +1727,12 @@ fn baked_placeables(
     found
 }
 
-/// The folders of baked lightmaps. When the player chose the baked
-/// lightmaps in the options and `KJK_FITTED_LIGHTS` does not say otherwise,
-/// the list starts with the installed download's area folders
-/// (`lighting_bakes::folders`). `KJK_DETAIL_BAKE` names one area's
-/// folder. `KJK_DETAIL_BAKES` names a file with one folder a line, for a
-/// run that goes through many areas (`walk::step`). A line that starts
-/// with `#` is a comment. The variables' folders come later in the list,
-/// so they win over the download's for an area both hold (`choose_bakes`).
-fn baked_folders() -> Vec<std::path::PathBuf> {
-    let mut folders = if crate::lighting_bakes::chosen() && crate::fitted_lights::baked_anywhere() {
-        crate::lighting_bakes::folders()
-    } else {
-        Vec::new()
-    };
-    if !folders.is_empty() {
-        bevy::log::info!(
-            "the baked lightmaps of the lighting download: {} areas",
-            folders.len()
-        );
-    }
+/// The folders of baked lightmaps that developers' variables name.
+/// `KJK_DETAIL_BAKE` names one area's folder. `KJK_DETAIL_BAKES` names a
+/// file with one folder a line, for a run that goes through many areas
+/// (`walk::step`). A line that starts with `#` is a comment.
+fn variable_folders() -> Vec<std::path::PathBuf> {
+    let mut folders = Vec::new();
     folders.extend(
         std::env::var_os("KJK_DETAIL_BAKE")
             .filter(|folder| !folder.is_empty())
@@ -2503,14 +2539,18 @@ pub fn module_scene(
     let module = ir.name.as_str();
     let area = &ir.areas[area];
     let mut laps = crate::launch_times::Laps::new("kotor stage/scene");
+    // The options' Enhanced Lightmaps as the load begins. The whole load
+    // takes this one answer, and the area drawn until this one replaces it
+    // keeps its own (`lighting_bakes::Choice`).
+    let lightmaps = crate::lighting_bakes::next_area();
     // Which bake of this area, if any, was made from the files the game
     // reads, before its lightmaps load (`detail_baked`).
     crate::lighting_bakes::note_played(game);
-    choose_bakes(resolver, area, module);
-    let used = used_folders(module);
+    choose_bakes(resolver, area, module, lightmaps);
+    let used = used_folders(module, lightmaps);
     // Under Enhanced Lightmaps an area with no accepted bake is drawn as
     // under Enhanced (`fitted_lights::baked_area`).
-    let area_baked = crate::fitted_lights::baked_area(takes_bake(&used, &area.resref));
+    let area_baked = crate::fitted_lights::baked_area(lightmaps, takes_bake(&used, &area.resref));
     let dark = dark_unlit(&used, &area.resref, module);
     let walkable = walkable_surfaces(resolver);
     let mut models = Vec::new();
@@ -2747,6 +2787,7 @@ pub fn module_scene(
     missing.extend(creatures.missing_body_textures.iter().cloned());
     Ok(LoadedScene {
         probes: Arc::new(probes),
+        lightmaps,
         baked: area_baked,
         dark_unlit: dark,
         stored_lightmaps,

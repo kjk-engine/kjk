@@ -42,8 +42,10 @@ fn variable() -> Option<&'static str> {
         .as_deref()
 }
 
-/// Whether an area is drawn under the baked trial, where `has_bake` says
-/// whether it has a bake the game shows (`viewer::takes_bake`). The rooms
+/// Whether an area is drawn under the baked trial, where `lightmaps` says
+/// whether it loads with Enhanced Lightmaps (`lighting_bakes::next_area`)
+/// and `has_bake` whether it has a bake the game shows
+/// (`viewer::takes_bake`). The rooms
 /// then show a bake of the fitted lights in place of their live light. The
 /// rooms' lightmapped surfaces show the baked lightmap whole and take no
 /// fitted light. Doors, placeables and characters are lit as under `on`.
@@ -51,15 +53,14 @@ fn variable() -> Option<&'static str> {
 /// `KJK_FITTED_LIGHTS=baked` puts every area under it, with the baked
 /// lightmaps that `KJK_DETAIL_BAKE` names (`kjk detail-bake --lights`).
 /// Any other value of the variable puts no area under it. Without the
-/// variable, an area is under it when the player chose Enhanced Lightmaps
-/// in the options, a download of them is installed
-/// (`lighting_bakes::chosen`), and the area has a bake the game shows. Any
-/// other area, one the download lacks, one of the other game, or one whose
-/// files differ from the bake's, is drawn as under Enhanced.
-pub fn baked_area(has_bake: bool) -> bool {
+/// variable, an area is under it when it loads with Enhanced Lightmaps and
+/// has a bake the game shows. Any other area, one the download lacks, one
+/// of the other game, or one whose files differ from the bake's, is drawn
+/// as under Enhanced.
+pub fn baked_area(lightmaps: bool, has_bake: bool) -> bool {
     match variable() {
         Some(value) => value == "baked",
-        None => crate::lighting_bakes::chosen() && has_bake,
+        None => lightmaps && has_bake,
     }
 }
 
@@ -91,40 +92,42 @@ pub fn trial_of_variable() -> u32 {
     }
 }
 
-/// Whether any area of this run may show a bake: `KJK_FITTED_LIGHTS=baked`,
-/// or the options' Enhanced Lightmaps without the variable. The bakes'
-/// folders are read then (`viewer::baked_folders`).
-pub fn baked_anywhere() -> bool {
+/// Whether an area may show a bake: under `KJK_FITTED_LIGHTS=baked`, or,
+/// without the variable, when the area loads with Enhanced Lightmaps
+/// (`lightmaps`). The download's folders are read then
+/// (`viewer::bake_folders`).
+pub fn baked_anywhere(lightmaps: bool) -> bool {
     match variable() {
         Some(value) => value == "baked",
-        None => crate::lighting_bakes::chosen(),
+        None => lightmaps,
     }
 }
 
-/// Whether this run's shaders hold the fitted lights and the trials that
-/// use them (`odyssey.wgsl`'s `FITTED_LIGHTS`). They do when
-/// `KJK_FITTED_LIGHTS` is set to anything but `off`, when the player chose
-/// Enhanced Lightmaps and a download of them is installed
-/// (`baked_anywhere`), under `KJK_SHADOW_DEBUG=7` (the light kinds' trial),
-/// under `KJK_FOUND_LIGHTS` (whose lights may shine in a cone), and under
-/// `KJK_MODEL_LIGHT`. Otherwise the shaders leave that code out.
+/// Whether the shaders hold the fitted lights and the trials that use them
+/// (`odyssey.wgsl`'s `FITTED_LIGHTS`). They do for the whole run when
+/// `KJK_FITTED_LIGHTS` is set to anything but `off`, under
+/// `KJK_SHADOW_DEBUG=7` (the light kinds' trial), under `KJK_FOUND_LIGHTS`
+/// (whose lights may shine in a cone), and under `KJK_MODEL_LIGHT`. Without
+/// any of these, they do while the area drawn loaded with Enhanced
+/// Lightmaps (`lighting_bakes::chosen`). Otherwise the shaders leave that
+/// code out.
 ///
 /// Left in, that code cost GPU time under Classic and Enhanced lighting,
 /// although none of it ran there. Under Classic on an RTX 4070 Ti SUPER, the
 /// Harbinger's medbay took 1.80 ms of GPU time against 1.41 ms without it.
 /// The crowd brawl's particles took 0.71 ms against 0.14 ms. The calls to
 /// `fitted_lights` and the trials' code each cost about as much alone.
-/// The choice is made once, as kjk starts. A change of the Lighting option
-/// takes effect at the next start in any case.
+/// Each material asks this as it is prepared (`material::OdysseyKey`). When
+/// the answer changes, the game prepares every material again
+/// (`settings::follow_area`).
 pub fn in_shaders() -> bool {
-    static IN: OnceLock<bool> = OnceLock::new();
-    *IN.get_or_init(|| {
+    static ALWAYS: OnceLock<bool> = OnceLock::new();
+    *ALWAYS.get_or_init(|| {
         variable().is_some_and(|value| value != "off")
-            || baked_anywhere()
             || std::env::var("KJK_SHADOW_DEBUG").is_ok_and(|value| value == "7")
             || std::env::var_os("KJK_FOUND_LIGHTS").is_some()
             || crate::light_probes::term_mode() != 0
-    })
+    }) || baked_anywhere(crate::lighting_bakes::chosen())
 }
 
 /// The shaders' trial for area `baked` (`LoadedScene::baked`), when no

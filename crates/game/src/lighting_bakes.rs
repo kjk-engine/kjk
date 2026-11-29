@@ -40,8 +40,9 @@
 //!   `MANIFEST`. The store's gc never removes them (`store::KEPT`).
 //! - The game loads those folders when the options' Lighting is at Enhanced
 //!   Lightmaps (`chosen`), and it checks each area's fingerprint again when
-//!   the area loads (`viewer::choose_bakes`). A setting changed in the
-//!   options takes effect the next time kjk starts.
+//!   the area loads (`viewer::choose_bakes`). A change to or from Enhanced
+//!   Lightmaps applies when the player next starts or loads a game or
+//!   enters a new area (`Choice`).
 //!
 //! None of this needs the `probes` feature: the player's build has it.
 //! `kjk lighting pack`, which makes the zip and the manifest, is a
@@ -1512,7 +1513,7 @@ fn installed_games() -> &'static [Game] {
     })
 }
 
-/// The installed area folders the game loads (`viewer::baked_folders`).
+/// The installed area folders the game loads (`viewer::bake_folders`).
 pub fn folders() -> Vec<PathBuf> {
     if installed_games().is_empty() {
         return Vec::new();
@@ -1520,18 +1521,91 @@ pub fn folders() -> Vec<PathBuf> {
     Store::open().map_or_else(Vec::new, |store| folders_in(&store))
 }
 
-/// Whether the player chose the baked lightmaps (the options' Lighting at
-/// Enhanced Lightmaps) and a download is installed, as this run started. A
-/// change in the options takes effect the next time kjk starts, in both
-/// directions (`settings::Settings::lighting`, which asks this first as
-/// the settings load).
-pub fn chosen() -> bool {
-    static CHOSEN: OnceLock<bool> = OnceLock::new();
-    *CHOSEN.get_or_init(|| {
+/// Where the player's choice of Enhanced Lightmaps stands. An area holds
+/// the lightmaps it loaded with until the next area replaces it. Classic or
+/// plain Enhanced would show baked lightmaps at the wrong light, so a
+/// change to or from Enhanced Lightmaps waits for the next area to load.
+/// With no area drawn, as on the main menu, it applies at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Choice {
+    /// The options' Lighting is at Enhanced Lightmaps and a download is
+    /// installed. The next area to load takes this (`next_area`).
+    pub wanted: bool,
+    /// The area drawn now loaded under Enhanced Lightmaps. With no area
+    /// drawn, it is the same as `wanted` (`chosen`).
+    pub drawn: bool,
+}
+
+impl Choice {
+    /// The choice after the player sets the Lighting option. `picked` says
+    /// whether the option is now at Enhanced Lightmaps, `installed` whether
+    /// a download is installed, and `area_drawn` whether an area is drawn.
+    /// A drawn area keeps the lighting it loaded with.
+    pub fn picked(self, picked: bool, installed: bool, area_drawn: bool) -> Choice {
+        let wanted = picked && installed;
+        Choice {
+            wanted,
+            drawn: if area_drawn { self.drawn } else { wanted },
+        }
+    }
+
+    /// The choice once an area that loaded with Enhanced Lightmaps
+    /// (`lightmaps`) or without them is drawn.
+    pub fn shown(self, lightmaps: bool) -> Choice {
+        Choice {
+            drawn: lightmaps,
+            ..self
+        }
+    }
+}
+
+/// This run's `Choice`, read from the saved settings when first asked.
+static CHOICE: Mutex<Option<Choice>> = Mutex::new(None);
+
+/// Runs `change` on this run's `Choice` and returns what it returns.
+fn with_choice<T>(change: impl FnOnce(&mut Choice) -> T) -> T {
+    let mut choice = CHOICE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let choice = choice.get_or_insert_with(|| {
         let stored = crate::settings::stored();
-        stored.get("display.lighting").map(String::as_str) == Some(SETTING_VALUE)
-            && !installed_games().is_empty()
-    })
+        let picked = stored.get("display.lighting").map(String::as_str) == Some(SETTING_VALUE);
+        let wanted = picked && !installed_games().is_empty();
+        Choice {
+            wanted,
+            drawn: wanted,
+        }
+    });
+    change(choice)
+}
+
+/// Whether the area drawn now loaded with the baked lightmaps (the options'
+/// Lighting at Enhanced Lightmaps with a download installed). With no area
+/// drawn, whether the next area will (`Choice::drawn`). The options' later
+/// change shows in this only once the next area is drawn
+/// (`settings::Settings::lighting`).
+pub fn chosen() -> bool {
+    with_choice(|choice| choice.drawn)
+}
+
+/// Whether the next area to load takes the baked lightmaps
+/// (`Choice::wanted`). An area's load asks this once, as it begins
+/// (`viewer::module_scene`).
+pub fn next_area() -> bool {
+    with_choice(|choice| choice.wanted)
+}
+
+/// Notes that the player set the options' Lighting, to Enhanced Lightmaps
+/// when `picked`, while an area is drawn when `area_drawn`.
+pub fn note_picked(picked: bool, area_drawn: bool) {
+    let installed = !installed_games().is_empty();
+    with_choice(|choice| *choice = choice.picked(picked, installed, area_drawn));
+}
+
+/// Notes that an area loaded with the baked lightmaps (`lightmaps`) or
+/// without them is now drawn.
+pub fn note_shown(lightmaps: bool) {
+    with_choice(|choice| *choice = choice.shown(lightmaps));
 }
 
 /// The game whose area loaded last (`note_played`).

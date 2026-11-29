@@ -2604,6 +2604,9 @@ pub struct OdysseyKey {
     glowing: bool,
     water: bool,
     ocean_shore: bool,
+    /// The shaders hold the fitted lights (`fitted_lights::in_shaders`) as
+    /// the material is prepared.
+    fitted: bool,
 }
 
 impl From<&OdysseyMaterial> for OdysseyKey {
@@ -2628,6 +2631,7 @@ impl From<&OdysseyMaterial> for OdysseyKey {
             glowing: material.params.glow.x > 1.0,
             water: material.params.flags & WATER != 0,
             ocean_shore: material.params.flags & (OPAQUE_WATER | SHORE_WATER) != 0,
+            fitted: crate::fitted_lights::in_shaders(),
         }
     }
 }
@@ -2844,17 +2848,14 @@ impl Material for OdysseyMaterial {
             for target in fragment.targets.iter_mut().flatten() {
                 target.blend = key.blend;
             }
-            // The fitted lights and their trials, only in a run that may
-            // show them (`fitted_lights::in_shaders`). An emitter's
+            // The fitted lights and their trials, only while the area drawn
+            // may show them (`fitted_lights::in_shaders`). An emitter's
             // particles never take them. Every particle is unlit (`new`,
             // `punch_through`), and the trials change nothing on an unlit
             // surface that is not a room's. Their code still made the
             // particles cost more: under Enhanced Lightmaps the crowd
             // brawl's 930 particles took 0.75 ms of GPU time against 0.15 ms.
-            if (crate::fitted_lights::in_shaders()
-                || (crate::ray_structures::available() && jittered))
-                && !key.particles
-            {
+            if (key.fitted || (crate::ray_structures::available() && jittered)) && !key.particles {
                 fragment.shader_defs.push("FITTED_LIGHTS".into());
             }
             if key.glowing {

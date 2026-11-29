@@ -60,9 +60,9 @@ pub enum LightingMode {
     /// True linear HDR main pass, linear bloom, and filmic tonemapping.
     Enhanced,
     /// Enhanced, with kjk's baked lightmaps from the lighting download
-    /// (`lighting_bakes`). The bake itself is taken when kjk starts
-    /// (`lighting_bakes::chosen`), so a change to or from it takes effect at
-    /// the next start (`settings::Settings::lighting`).
+    /// (`lighting_bakes`). An area takes the bake as it loads, so a change
+    /// to or from it applies when the player next starts or loads a game or
+    /// enters a new area (`settings::Settings::lighting`).
     Baked,
 }
 

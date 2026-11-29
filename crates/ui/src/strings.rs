@@ -214,7 +214,7 @@ pub const LIGHTING_BAKED: &str = "Enhanced Lightmaps";
 /// download is installed for the game being played.
 pub const LIGHTING_BAKED_HELP: &str = "Classic uses the original game's lighting.\n\nEnhanced adds glow to lightsabers, blaster bolts and muzzle flashes.\n\nEnhanced Lightmaps adds kjk's new lightmaps, made from each room's own lamps, to Enhanced lighting. It needs the lighting download for this game.
 
-A change to or from Enhanced Lightmaps takes effect the next time kjk starts.";
+A change to or from Enhanced Lightmaps applies when you next start or load a game, or when you enter a new area.";
 pub const TONEMAP: &str = "Tonemapper";
 pub const TONEMAP_AGX: &str = "AgX";
 pub const TONEMAP_AGX_PUNCHY: &str = "AgX Punchy";

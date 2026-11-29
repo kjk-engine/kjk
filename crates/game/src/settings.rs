@@ -1535,10 +1535,7 @@ impl Settings {
         } else {
             ("high", "off", "false")
         };
-        let enhanced_lighting = if self.value("display.lighting")
-            == Some(crate::lighting_bakes::SETTING_VALUE)
-            || crate::lighting_bakes::chosen()
-        {
+        let enhanced_lighting = if self.lightmaps_picked() || crate::lighting_bakes::chosen() {
             crate::lighting_bakes::SETTING_VALUE
         } else {
             "enhanced"
@@ -2013,18 +2010,28 @@ impl Settings {
     }
 
     /// The original game's lighting, or kjk's own with glow (the options'
-    /// Lighting). A run that started with Enhanced Lightmaps and a download
-    /// installed (`lighting_bakes::chosen`) keeps Enhanced Lightmaps until
-    /// kjk starts again, whatever the options say now. Its areas hold the
-    /// baked lightmaps, which Classic or plain Enhanced would show at the
-    /// wrong light. A run that started without them shows a change to
-    /// Enhanced Lightmaps as plain Enhanced until the next start.
+    /// Lighting), for the area drawn now (`lighting_bakes::chosen`).
     pub fn lighting(&self) -> crate::rolloff::LightingMode {
-        if crate::lighting_bakes::chosen() {
+        self.lighting_for(crate::lighting_bakes::chosen())
+    }
+
+    /// The lighting for an area that loaded with Enhanced Lightmaps when
+    /// `lightmaps`. Such an area keeps Enhanced Lightmaps until the next
+    /// area replaces it, whatever the options say now. It holds the baked
+    /// lightmaps, which Classic or plain Enhanced would show at the wrong
+    /// light. An area that loaded without them shows a change to Enhanced
+    /// Lightmaps as plain Enhanced until the next area loads.
+    fn lighting_for(&self, lightmaps: bool) -> crate::rolloff::LightingMode {
+        if lightmaps {
             return crate::rolloff::LightingMode::Baked;
         }
         let value = self.values.get("display.lighting");
         crate::rolloff::LightingMode::named(value.map_or("classic", String::as_str))
+    }
+
+    /// Whether the options' Lighting is at Enhanced Lightmaps.
+    fn lightmaps_picked(&self) -> bool {
+        self.value("display.lighting") == Some(crate::lighting_bakes::SETTING_VALUE)
     }
 
     /// Whether particles are drawn at the frame's size or half of it (the
@@ -2552,7 +2559,7 @@ impl Plugin for SettingsPlugin {
             .insert_resource(settings.camera())
             .insert_resource(settings)
             .add_systems(Startup, show)
-            .add_systems(Update, apply.after(crate::ui_view::Stepped));
+            .add_systems(Update, (apply.after(crate::ui_view::Stepped), follow_area));
     }
 }
 
@@ -2582,7 +2589,7 @@ impl Settings {
 
 /// The screens' setting changes, applied, saved and shown back.
 fn apply(
-    mut intents: ResMut<UiIntents>,
+    (mut intents, scene): (ResMut<UiIntents>, Option<Res<crate::scene::SceneContent>>),
     mut settings: ResMut<Settings>,
     (mut keys, mut mouse): (ResMut<KeyMap>, ResMut<MouseFeel>),
     (mut pads, mut pad): (ResMut<crate::pad::PadMap>, ResMut<crate::pad::PadFeel>),
@@ -2621,6 +2628,7 @@ fn apply(
         display.set_if_neq(settings.display());
         shadows.set_if_neq(settings.shadows());
         duel.set_if_neq(settings.duel());
+        crate::lighting_bakes::note_picked(settings.lightmaps_picked(), scene.is_some());
         lighting.set_if_neq(settings.lighting());
         effects.set_if_neq(settings.effects());
         occlusion.set_if_neq(settings.ambient_occlusion());
@@ -2631,6 +2639,31 @@ fn apply(
             settings.shown(&mut ui);
         }
     }
+}
+
+/// When a new area is drawn, makes the game's lighting the lighting that
+/// the area loaded with (`LoadedScene::lightmaps`). If that changes whether
+/// the shaders hold the fitted lights (`fitted_lights::in_shaders`), every
+/// material is prepared again, so that each one takes the shaders that
+/// match.
+fn follow_area(
+    scene: Option<Res<crate::scene::SceneContent>>,
+    settings: Res<Settings>,
+    mut lighting: ResMut<crate::rolloff::LightingMode>,
+    materials: Option<ResMut<Assets<crate::material::OdysseyMaterial>>>,
+) {
+    let Some(scene) = scene.filter(|scene| scene.is_changed()) else {
+        return;
+    };
+    let fitted = crate::fitted_lights::in_shaders();
+    crate::lighting_bakes::note_shown(scene.0.lightmaps);
+    if crate::fitted_lights::in_shaders() != fitted
+        && let Some(mut materials) = materials
+    {
+        // Each material borrowed for change is prepared again.
+        for _ in materials.iter_mut() {}
+    }
+    lighting.set_if_neq(settings.lighting());
 }
 
 #[cfg(feature = "probes")]
@@ -2644,6 +2677,7 @@ pub fn binding_probes() -> sim::probe::Checks {
 pub fn file_probes() -> sim::probe::Checks {
     let mut checks = probes::file_checks();
     checks.push(("graphics presets and reset", graphics_preset_probe()));
+    checks.push(("lighting choice follows the areas", lighting_choice_probe()));
     checks
 }
 
@@ -2730,6 +2764,76 @@ fn graphics_preset_probe() -> Result<String, String> {
             "low={low_ok} ultra={ultra_ok} antialias={antialias_ok} custom_flip={custom_flip_ok} baked={baked_kept} custom_noop={custom_noop} reset={reset_ok}"
         ),
     )
+}
+
+/// A change to or from Enhanced Lightmaps on the main menu applies at
+/// once. During play, the area drawn keeps the lighting it loaded with, and
+/// the next area to load takes the change. Without a download installed,
+/// no area loads with the lightmaps. No game files are read.
+#[cfg(feature = "probes")]
+fn lighting_choice_probe() -> Result<String, String> {
+    use crate::lighting_bakes::{Choice, SETTING_VALUE};
+    use crate::rolloff::LightingMode::{Baked, Classic};
+    /// One step the player takes: the Lighting option set to a value with
+    /// or without an area drawn, or the next area loaded and drawn.
+    enum Step {
+        Set(&'static str, bool),
+        NextArea,
+    }
+    use Step::{NextArea, Set};
+    /// Each step, whether the area drawn has the lightmaps after it, and
+    /// the lighting after it.
+    type Steps = &'static [(Step, bool, crate::rolloff::LightingMode)];
+    // Each run is whether a download is installed, then its steps.
+    let runs: [(bool, Steps); 2] = [
+        (
+            true,
+            &[
+                (Set(SETTING_VALUE, false), true, Baked),
+                (NextArea, true, Baked),
+                (Set("classic", true), true, Baked),
+                (NextArea, false, Classic),
+                (Set(SETTING_VALUE, true), false, Baked),
+                (NextArea, true, Baked),
+                (Set("classic", true), true, Baked),
+                (Set(SETTING_VALUE, true), true, Baked),
+                (NextArea, true, Baked),
+            ],
+        ),
+        (
+            false,
+            &[
+                (Set(SETTING_VALUE, false), false, Baked),
+                (NextArea, false, Baked),
+                (Set("classic", false), false, Classic),
+            ],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (installed, steps) in runs {
+        let mut settings = Settings::defaults();
+        let mut choice = Choice {
+            wanted: false,
+            drawn: false,
+        };
+        for (number, (step, drawn, lighting)) in steps.iter().enumerate() {
+            choice = match step {
+                Set(value, area_drawn) => {
+                    settings.apply("display.lighting", value);
+                    choice.picked(settings.lightmaps_picked(), installed, *area_drawn)
+                }
+                NextArea => choice.shown(choice.wanted),
+            };
+            let now = settings.lighting_for(choice.drawn);
+            if choice.drawn != *drawn || now != *lighting {
+                wrong.push(format!(
+                    "installed {installed}, step {number}: lightmaps {} and {now:?}",
+                    choice.drawn
+                ));
+            }
+        }
+    }
+    sim::probe::check(wrong.is_empty(), format!("wrong steps: {wrong:?}"))
 }
 
 #[cfg(feature = "probes")]

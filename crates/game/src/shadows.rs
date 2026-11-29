@@ -752,17 +752,15 @@ fn tiles_wanted() -> (bool, bool) {
 /// the light kinds' trial instead: the rooms keep half of their baked
 /// light, so a light added by `KJK_FOUND_LIGHTS` shows how it shines. `8`
 /// is the fitted lights' trial with a bake of their light in the rooms'
-/// lightmaps (`fitted_lights::baked_area`). `None` under the options' Enhanced
-/// Lightmaps with no variable set: the area being drawn decides
-/// (`fitted_lights::trial_of_area`), 8 for an area with a bake the game
-/// shows and 0 for any other.
+/// lightmaps (`fitted_lights::baked_area`). `None` when neither variable is
+/// set: the area being drawn decides (`fitted_lights::trial_of_area`), 8
+/// for an area under the bake of Enhanced Lightmaps and 0 for any other.
 struct ShadowDebug(Option<u32>);
 
 impl Default for ShadowDebug {
     fn default() -> ShadowDebug {
         if std::env::var_os("KJK_SHADOW_DEBUG").is_none()
             && crate::fitted_lights::trial_of_area(false).is_some()
-            && crate::lighting_bakes::chosen()
         {
             return ShadowDebug(None);
         }

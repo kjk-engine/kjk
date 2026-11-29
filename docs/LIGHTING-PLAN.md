@@ -127,8 +127,9 @@ at 1920x1080 and MSAA 4. The machine was an RTX 4070 Ti SUPER with a Ryzen 7
    with the values Classic and Enhanced. A third value, Enhanced Lightmaps
    (`baked`), is Enhanced with the baked lightmaps of step 10 from the
    lighting download. The options offer it only when the download is
-   installed for the game (`crates/game/src/lighting_bakes.rs`), and it
-   takes effect the next time kjk starts.
+   installed for the game (`crates/game/src/lighting_bakes.rs`). A change
+   to or from it applies when the player next starts or loads a game or
+   enters a new area.
 5. **The upscaler is a slot.** It takes depth, motion vectors, jitter and HDR
    colour. DLSS is the first thing in it.
 6. **The HDR frame stays gamma-encoded.** Decided with the owner on
