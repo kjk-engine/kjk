@@ -899,7 +899,7 @@ pub(super) fn hurt(
                 stronger: who[by].0.modifier(crate::combat::sheet::Ability::Strength)
                     - target_sheet.modifier(crate::combat::sheet::Ability::Strength),
                 critical: assessed.outcome == crate::combat::Outcome::Critical,
-                chance: damage::chance(&who[by].0, &weapon, &defending),
+                chance: damage::chance(&who[by].0, &weapon, &defending, level.0.game()),
             };
             if super::sabers::strike_block(
                 (rules, played),

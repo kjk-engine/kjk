@@ -110,12 +110,9 @@ pub mod feats {
     pub const FLURRY: [u16; 2] = [11, 91];
     /// Master Flurry (`WHIRLWIND_ATTACK`), Flurry's third line.
     pub const MASTER_FLURRY: u16 = 53;
-    /// Flurry's three ranks, as the `successor` column of `feat.2da` chains
-    /// them in both games. The choice of a feat attack (`combat::picks`)
-    /// and a script's talent match a feat against all three ranks.
-    /// `FLURRY` keeps two ranks because the fast style's offence level
-    /// counts its ranks, and Master Flurry does not raise that level.
-    pub const FLURRY_RANKS: [u16; 3] = [FLURRY[0], FLURRY[1], MASTER_FLURRY];
+    pub const FLURRY_RANKS: [u16; 3] = [11, 91, 53];
+    /// Force Camouflage (KOTOR 1 row 97, cut in KOTOR 2).
+    pub const FORCE_CAMOUFLAGE: u16 = 97;
     pub const POWER_ATTACK: [u16; 3] = [28, 17, 83];
     pub const POWER_BLAST: [u16; 3] = [29, 18, 82];
     pub const RAPID_SHOT: [u16; 3] = [30, 92, 26];
@@ -219,6 +216,7 @@ pub mod feats {
     pub const FINESSE_LIGHTSABERS: u16 = 193;
     pub const FINESSE_MELEE_WEAPONS: u16 = 194;
     pub const STEALTH_RUN: u16 = 197;
+    pub const PERSONAL_CLOAKING_SHIELD: u16 = 201;
     pub const MENTOR: u16 = 202;
     /// Unarmed Specialist I to VIII.
     pub const UNARMED_SPECIALIST: [u16; 8] = [212, 213, 214, 215, 216, 217, 218, 219];

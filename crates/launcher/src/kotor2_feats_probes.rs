@@ -23,13 +23,13 @@ use crate::modules::ResolverSource;
 
 /// The rows KOTOR 2's `feat.2da` lends KOTOR 1: Evasion, Targeting I to
 /// VIII, Close Combat and Improved Close Combat, Regenerate Force Points,
-/// the seven Class Skill feats, the Dual Strike line, the two Finesse
-/// feats, Regenerate Vitality Points, Stealth Run, Unarmed Specialist I to
-/// VIII and Precise Shot I to V.
-const LENT: [u16; 39] = [
+/// the seven Class Skill feats, the Dual Strike line, Finesse: Melee
+/// Weapons, Regenerate Vitality Points, Stealth Run, Unarmed Specialist I
+/// to VIII and Precise Shot I to V. Finesse: Lightsabers (193) is not
+/// lent because KOTOR 1's lightsabers already use Dexterity if higher.
+const LENT: [u16; 38] = [
     125, 126, 127, 128, 129, 130, 131, 132, 133, 139, 140, 143, 183, 184, 185, 186, 187, 188, 189,
-    190, 191, 192, 193, 194, 196, 197, 212, 213, 214, 215, 216, 217, 218, 219, 240, 241, 242, 243,
-    244,
+    190, 191, 192, 194, 196, 197, 212, 213, 214, 215, 216, 217, 218, 219, 240, 241, 242, 243, 244,
 ];
 
 /// KOTOR 2's Class Skill feats by the KOTOR 1 skill each makes a class
@@ -214,9 +214,30 @@ fn chart(data: &Data) -> Result<String, String> {
         }
     }
     let targeting = [Some(feats::TARGETING[0]), Some(feats::TARGETING[1]), Some(feats::TARGETING[2])];
+    let tsl_classes = session::classes::classes(&ResolverSource(&data.tsl));
+    let tsl_table = data.tsl.two_da("classes").ok_or("no tsl classes.2da")?;
+    let sld_row = (0..tsl_table.cells.len())
+        .find(|&row| {
+            tsl_table
+                .text(row, "featstable")
+                .is_some_and(|code| code.eq_ignore_ascii_case("sld"))
+        })
+        .ok_or("no Sith Lord class in TSL")?;
+    let sld = tsl_classes.classes.get(sld_row).ok_or("missing sld class")?;
+    let sld_with = tsl_classes.chart(sld, &[12]);
+    let sld_without = tsl_classes.chart(sld, &[]);
+    let gear_head_row = [Some(12), Some(119), Some(120)];
     check(
-        missing.is_empty() && scout.contains(&targeting),
-        format!("missing: {missing:?}; the Scout's chains of lent feats: {scout:?}"),
+        missing.is_empty()
+            && scout.contains(&targeting)
+            && sld_with.contains(&gear_head_row)
+            && !sld_without.iter().any(|row| row[0] == Some(12)),
+        format!(
+            "missing: {missing:?}; the Scout's chains of lent feats: {scout:?}; \
+             Sith Lord Gear Head with 12 {}, without {}",
+            sld_with.contains(&gear_head_row),
+            sld_without.iter().any(|row| row[0] == Some(12))
+        ),
     )
 }
 
@@ -393,28 +414,52 @@ fn targeting(data: &Data) -> Result<String, String> {
         data,
         &feats::TARGETING,
         &widened(&rules::feats::targeting::ATTACK),
-        &|known| i64::from(damage::attack_bonus(&nimble(known), &weapon(BLASTER))),
+        &|known| i64::from(damage::attack_bonus(&nimble(known), &weapon(BLASTER), Game::K1)),
     )
 }
 
-/// Finesse: Lightsabers with a lightsaber and Finesse: Melee Weapons with a
-/// vibroblade hit by Dexterity's +4 instead of Strength's +0. Fists stay
-/// on Strength.
+/// In KOTOR 1, a lightsaber hits by Dexterity without a feat while a
+/// vibroblade uses Strength unless Finesse: Melee Weapons is known. In
+/// KOTOR 2, Finesse: Lightsabers applies to lightsabers and Finesse: Melee
+/// Weapons applies to vibroblades. Fists stay on Strength in both games.
 fn finesse(data: &Data) -> Result<String, String> {
-    let dex_over_str = i64::from(nimble(&Feats::default()).modifier(sim::combat::sheet::Ability::Dexterity));
-    let cases = [
-        (feats::FINESSE_LIGHTSABERS, Delivery::Saber(SaberShape::Single), dex_over_str),
-        (feats::FINESSE_MELEE_WEAPONS, Delivery::Melee, dex_over_str),
-        (feats::FINESSE_MELEE_WEAPONS, Delivery::Unarmed, 0),
+    let dex_over_str =
+        i64::from(nimble(&Feats::default()).modifier(sim::combat::sheet::Ability::Dexterity));
+    let k1_saber =
+        i64::from(damage::attack_bonus(&nimble(&Feats::default()), &weapon(Delivery::Saber(SaberShape::Single)), Game::K1));
+    let k1_vibro =
+        i64::from(damage::attack_bonus(&nimble(&Feats::default()), &weapon(Delivery::Melee), Game::K1));
+    let k1_auto = check(
+        k1_saber == k1_vibro + dex_over_str,
+        format!("K1 plain saber {k1_saber}, vibro {k1_vibro}"),
+    );
+
+    let tsl_feats = feat_table(&data.tsl)?;
+    let tsl_saber_label = tsl_feats
+        .text(usize::from(feats::FINESSE_LIGHTSABERS), "label")
+        .ok_or("no FINESSE_LIGHTSABERS label in TSL")?;
+    let tsl_plain =
+        i64::from(damage::attack_bonus(&nimble(&Feats::default()), &weapon(Delivery::Saber(SaberShape::Single)), Game::Tsl));
+    let tsl_feated = i64::from(damage::attack_bonus(
+        &nimble(&Feats::default().with(feats::FINESSE_LIGHTSABERS)),
+        &weapon(Delivery::Saber(SaberShape::Single)),
+        Game::Tsl,
+    ));
+    let tsl_saber = check(
+        tsl_saber_label == "FINESSE_LIGHTSABERS" && tsl_feated - tsl_plain == dex_over_str,
+        format!("{tsl_saber_label}: TSL {tsl_plain} without, {} more with", tsl_feated - tsl_plain),
+    );
+
+    let results = vec![
+        k1_auto,
+        tsl_saber,
+        tiers(data, &[feats::FINESSE_MELEE_WEAPONS], &[dex_over_str], &|known| {
+            i64::from(damage::attack_bonus(&nimble(known), &weapon(Delivery::Melee), Game::Tsl))
+        }),
+        tiers(data, &[feats::FINESSE_MELEE_WEAPONS], &[0], &|known| {
+            i64::from(damage::attack_bonus(&nimble(known), &weapon(Delivery::Unarmed), Game::K1))
+        }),
     ];
-    let results: Vec<Result<String, String>> = cases
-        .into_iter()
-        .map(|(feat, delivery, wanted)| {
-            tiers(data, &[feat], &[wanted], &|known| {
-                i64::from(damage::attack_bonus(&nimble(known), &weapon(delivery)))
-            })
-        })
-        .collect();
     joined(results)
 }
 

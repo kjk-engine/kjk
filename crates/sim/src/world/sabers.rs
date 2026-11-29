@@ -644,7 +644,11 @@ impl Step<'_> {
             .find(victim)
             .map_or(self.own_rules(at), |d| self.pair_rules(at, d));
         let man = &self.men[at];
-        let swung = |hand: u8| man.kit.swing(blow.style, in_hand(&man.sheet, &man.f, hand));
+        let game = self.level.game();
+        let swung = |hand: u8| {
+            man.kit
+                .swing(blow.style, in_hand(&man.sheet, &man.f, hand), game)
+        };
         // Both blades out under the duel modes: the second's own attack
         // (`damage::Second`), the pair's other hand, the staff's other end.
         let second = (blow.style.second_attack())
@@ -1055,11 +1059,14 @@ impl Step<'_> {
     /// `d` (`damage::chance`).
     fn misses(&mut self, a: usize, d: usize) -> bool {
         let (att, def) = (&self.men[a], &self.men[d]);
-        let weapon = att
-            .kit
-            .swing(att.style(), in_hand(&att.sheet, &att.f, att.f.hand));
+        let weapon = att.kit.swing(
+            att.style(),
+            in_hand(&att.sheet, &att.f, att.f.hand),
+            self.level.game(),
+        );
         let defending = crate::combat::forms::defending(&def.sheet, def.f.target == Some(att.id));
-        i64::from(self.rng.below(1000)) >= damage::chance(&att.sheet, &weapon, &defending)
+        i64::from(self.rng.below(1000))
+            >= damage::chance(&att.sheet, &weapon, &defending, self.level.game())
     }
 
     /// The defence level `d`'s block against a blade plays at. Under the

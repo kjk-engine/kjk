@@ -548,8 +548,10 @@ see = "sim::combat::damage::attack_bonus"
 title = "Finesse"
 summary = """
 Uses your Dexterity modifier instead of Strength to hit if it is higher
-(Strength still sets damage). Finesse: Lightsabers applies to lightsabers;
-Finesse: Melee Weapons applies to all other melee weapons (not unarmed).
+(Strength still sets damage). In KOTOR 1, lightsabers always do this
+without a feat; in KOTOR 2, Finesse: Lightsabers applies to lightsabers.
+In both games, Finesse: Melee Weapons applies to all other melee weapons
+(not unarmed).
 """
 applies = ["feat:FINESSE_LIGHTSABERS", "feat:FINESSE_MELEE_WEAPONS", "kind:melee", "kind:lightsaber"]
 

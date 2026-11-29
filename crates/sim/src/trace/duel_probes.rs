@@ -2521,7 +2521,13 @@ fn creature_parry_needs_no_miss_roll() -> Result<String, String> {
     // A made-up creature's sheet is a commoner's with its feats, so a
     // commoner stands for it here.
     let blocker = Sheet::commoner();
-    let chance = standing::block_chance(&attacker, &weapon, &blocker, &weapon);
+    let chance = standing::block_chance(
+        &attacker,
+        &weapon,
+        &blocker,
+        &weapon,
+        crate::combat::passive::Game::K1,
+    );
     let stopped = met
         .iter()
         .filter(|met| met.stopped && met.guard == Guard::Npc)

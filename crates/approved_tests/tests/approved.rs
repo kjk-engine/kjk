@@ -5039,7 +5039,7 @@ fn kotor2_powers_in_kotor1() {
 }
 
 /// KOTOR 2's feats in KOTOR 1 (`kjk::probes::kotor2_feats`, `kjk sim
-/// probes --only "kotor2 feats"`): the 39 rows KOTOR 1 gets with KOTOR 2's
+/// probes --only "kotor2 feats"`): the 38 rows KOTOR 1 gets with KOTOR 2's
 /// names, icons, picks and grants, the Class Skill feats by KOTOR 1's
 /// skills, KOTOR 1's own rows unchanged, a mod's row 125 with KOTOR 2's
 /// feats lent after it, missed grants caught up at the next level, and each new

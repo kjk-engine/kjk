@@ -87,12 +87,23 @@ pub fn targeting(feats: &Feats, weapon: &Weapon) -> i32 {
     )
 }
 
-/// Whether Finesse lets `sheet` hit with `weapon` by Dexterity where
-/// Strength would serve: Finesse: Lightsabers with a lightsaber, Finesse:
-/// Melee Weapons with any other melee weapon (fists are none).
-pub fn finesse(feats: &Feats, weapon: &Weapon) -> bool {
+/// Whether `feats` allows Stealth Mode without a stealth field generator in
+/// `game`: KOTOR 1's Force Camouflage (`97`) or KOTOR 2's Personal Cloaking
+/// Shield (`201`, since `97` is a cut row in KOTOR 2).
+pub fn stealth_without_unit(feats: &Feats, game: Game) -> bool {
+    match game {
+        Game::K1 => feats.has(feats::FORCE_CAMOUFLAGE),
+        Game::Tsl => feats.has(feats::PERSONAL_CLOAKING_SHIELD),
+    }
+}
+
+/// Whether Dexterity applies instead of Strength when hitting with `weapon`
+/// in `game`: in KOTOR 1 lightsabers always use Dexterity when higher; in
+/// KOTOR 2 they require Finesse: Lightsabers. Finesse: Melee Weapons applies
+/// to other melee weapons (not unarmed) in both games.
+pub fn finesse(feats: &Feats, weapon: &Weapon, game: Game) -> bool {
     match weapon.delivery {
-        Delivery::Saber(_) => feats.has(feats::FINESSE_LIGHTSABERS),
+        Delivery::Saber(_) => game == Game::K1 || feats.has(feats::FINESSE_LIGHTSABERS),
         Delivery::Melee | Delivery::Baton => feats.has(feats::FINESSE_MELEE_WEAPONS),
         Delivery::Unarmed | Delivery::Blaster(_) => false,
     }

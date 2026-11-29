@@ -434,7 +434,7 @@ fn rules() -> Checks {
             sheet.defence() - with(&[], hands).defence(),
         )
     };
-    let bonus = |sheet: &Sheet, weapon: &Weapon| damage::attack_bonus(sheet, weapon);
+    let bonus = |sheet: &Sheet, weapon: &Weapon| damage::attack_bonus(sheet, weapon, Game::K1);
     let plain = with(&[], [Some(blade), None]);
     let trained = with(&[feats::PROFICIENCY_MELEE], [Some(blade), None]);
     let all = with(&[feats::PROFICIENCY_ALL], [Some(blade), None]);
@@ -555,6 +555,9 @@ fn rules() -> Checks {
         levels(),
         most_force_points(),
         chart(),
+        fast_style_level(),
+        k1_lightsaber_dexterity(),
+        flurry_numbers_by_game(),
         power_chart(),
         same_level_picks(),
         power_level_total(),
@@ -754,9 +757,27 @@ fn chart() -> (&'static str, Result<String, String>) {
             },
         );
     }
-    let class = &classes.classes[0];
-    let made = classes.chart(class, &[28, 113]);
+    let base = &classes.classes[0];
+    let made = classes.chart(base, &[28, 113]);
     let expected = vec![[Some(11), Some(91), Some(53)], [Some(28), Some(17), None]];
+    // A prestige class that may pick Gear Head Adept (119) and Master (120)
+    // but not Gear Head (12) still shows [12, 119, 120] when 12 is known,
+    // and shows no row for it when 12 is unknown.
+    let mut prestige = classes.clone();
+    prestige.classes = vec![class(&[119, 120], &[])];
+    for (feat, needs) in [(119, [12, 0]), (120, [12, 119])] {
+        let needs = needs.map(|need| (need != 0).then_some(need));
+        prestige.needs.insert(
+            feat,
+            Needs {
+                feats: needs,
+                ..Needs::default()
+            },
+        );
+    }
+    let prestige_class = &prestige.classes[0];
+    let with_gear_head = prestige.chart(prestige_class, &[12, 113]);
+    let without_gear_head = prestige.chart(prestige_class, &[]);
     // A first level knows what the class grants at 1, its own chart's too.
     let known = classes
         .picks(&soldier(&[]), &Vec::new(), 0)
@@ -764,8 +785,110 @@ fn chart() -> (&'static str, Result<String, String>) {
     (
         "feat_chart",
         check(
-            made == expected && known == Some(vec![5, 28]),
-            format!("{made:?}, known {known:?}"),
+            made == expected
+                && with_gear_head == vec![[Some(12), Some(119), Some(120)]]
+                && without_gear_head.is_empty()
+                && known == Some(vec![5, 28]),
+            format!(
+                "{made:?}, prestige with 12 {with_gear_head:?}, without {without_gear_head:?}, known {known:?}"
+            ),
+        ),
+    )
+}
+
+/// Master Flurry raises the fast style's offence level to 3 (matching
+/// Master Power Attack on the strong style), even when learned alone.
+fn fast_style_level() -> (&'static str, Result<String, String>) {
+    use crate::combat::saber::{Blade, Kit, Style};
+    let saber = Weapon::plain(
+        9,
+        2,
+        16,
+        (2, 10),
+        damage_types::ENERGY,
+        [feats::PROFICIENCY_LIGHTSABER, u16::MAX, u16::MAX],
+    );
+    let level_with = |known: &[u16]| -> Option<u8> {
+        let sheet = with(known, [Some(saber), None]);
+        let kit = Kit::of(&sheet);
+        let blade = Blade::of(&saber, &sheet)?;
+        Some(kit.level(Style::Fast, blade))
+    };
+    let levels = [
+        level_with(&[]),
+        level_with(&[feats::FLURRY[0]]),
+        level_with(&feats::FLURRY),
+        level_with(&feats::FLURRY_RANKS),
+        level_with(&[feats::MASTER_FLURRY]),
+    ];
+    (
+        "fast_style_level",
+        check(
+            levels == [Some(0), Some(1), Some(2), Some(3), Some(3)],
+            format!("fast style levels (none, I, I..II, I..III, III): {levels:?}"),
+        ),
+    )
+}
+
+/// In KOTOR 1, a lightsaber always adds the higher of Dexterity and Strength
+/// to hit without a feat while a vibroblade uses Strength. In KOTOR 2,
+/// a lightsaber needs Finesse: Lightsabers for Dexterity.
+fn k1_lightsaber_dexterity() -> (&'static str, Result<String, String>) {
+    use crate::combat::Delivery;
+    use crate::combat::sheet::SaberShape;
+    let saber = Weapon {
+        delivery: Delivery::Saber(SaberShape::Single),
+        ..weapon(9, feats::PROFICIENCY_LIGHTSABER)
+    };
+    let vibro = Weapon {
+        delivery: Delivery::Melee,
+        ..weapon(5, feats::PROFICIENCY_MELEE)
+    };
+    let mut nimble = soldier(&[feats::PROFICIENCY_LIGHTSABER, feats::PROFICIENCY_MELEE]);
+    nimble.bab = 0;
+    nimble.abilities[Ability::Strength as usize] = 10;
+    nimble.abilities[Ability::Dexterity as usize] = 18;
+    let mut feated = nimble;
+    feated.feats = feated.feats.with(feats::FINESSE_LIGHTSABERS);
+    let got = [
+        damage::attack_bonus(&nimble, &saber, Game::K1),
+        damage::attack_bonus(&nimble, &vibro, Game::K1),
+        damage::attack_bonus(&nimble, &saber, Game::Tsl),
+        damage::attack_bonus(&feated, &saber, Game::Tsl),
+    ];
+    (
+        "k1_lightsaber_dexterity",
+        check(
+            got == [4, 0, 0, 4],
+            format!(
+                "DEX 18 STR 10 (K1 saber, K1 vibro, TSL saber plain, TSL saber feated): {got:?}"
+            ),
+        ),
+    )
+}
+
+/// Flurry's hit penalty and Defense penalty by rank (I, II, III) in each
+/// game: KOTOR 1 has (4, 2, 1) and (4, 2, 1), while KOTOR 2 has (4, 2, 0)
+/// and (2, 1, 0).
+fn flurry_numbers_by_game() -> (&'static str, Result<String, String>) {
+    use crate::combat::saber::{Kit, Style};
+    let base = weapon(5, feats::PROFICIENCY_MELEE);
+    let numbers = |game: Game, rank: usize| -> (i8, i8) {
+        let sheet = with(&feats::FLURRY_RANKS[..rank], [Some(base), None]);
+        let kit = Kit::of(&sheet);
+        let swung = kit.swing(Style::Fast, base, game);
+        (
+            base.attack_bonus - swung.attack_bonus,
+            kit.flurry_defence(Style::Fast, game),
+        )
+    };
+    let k1: Vec<(i8, i8)> = (1..=3).map(|rank| numbers(Game::K1, rank)).collect();
+    let tsl: Vec<(i8, i8)> = (1..=3).map(|rank| numbers(Game::Tsl, rank)).collect();
+    (
+        "flurry_numbers_by_game",
+        check(
+            k1 == [(4, 4), (2, 2), (1, 1)] && tsl == [(4, 2), (2, 1), (0, 0)],
+            format!("K1 (hit, def) {k1:?}, TSL {tsl:?}"),
         ),
     )
 }

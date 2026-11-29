@@ -1082,7 +1082,9 @@ pub(super) fn move_actors(
         // round after it, as KOTOR's Flurry does.
         let saber = &fighting.0.saber;
         if saber.current_move != move_before && saber.current_move.attack() {
-            let lowered = saber.style.map_or(0, |style| kit.flurry_defence(style));
+            let lowered = saber
+                .style
+                .map_or(0, |style| kit.flurry_defence(style, level.0.game()));
             if lowered > 0 {
                 fighting.0.shooting.lower_defence(lowered, clock.time_ms);
             }

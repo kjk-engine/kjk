@@ -120,10 +120,15 @@ fn several_items_stay() -> Result<String, String> {
     let wrong: Vec<String> = cases
         .iter()
         .filter_map(|(several, want)| {
-            let listed = Rules::with(None, (false, &[]), |rules| {
-                let several = |shelf| *several && shelf == Shelf::Grenade;
-                bar::wheel(&sheet, rules, 0, &several)
-            });
+            let listed = Rules::with(
+                sim::combat::passive::Game::K1,
+                None,
+                (false, &[]),
+                |rules| {
+                    let several = |shelf| *several && shelf == Shelf::Grenade;
+                    bar::wheel(&sheet, rules, 0, &several)
+                },
+            );
             let grenades = listed.contains(&Content::Item(Shelf::Grenade));
             let medpacs = listed.contains(&Content::Item(Shelf::Medpac));
             (grenades != *want || medpacs)

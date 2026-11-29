@@ -264,10 +264,10 @@ impl Taken {
 /// Targeting's (`passive::targeting`), less
 /// `rules::feats::weapon::NOT_PROFICIENT` without its proficiency (a
 /// template's weapon: a player cannot equip one).
-pub fn attack_bonus(sheet: &Sheet, weapon: &Weapon) -> i32 {
+pub fn attack_bonus(sheet: &Sheet, weapon: &Weapon, game: Game) -> i32 {
     let ability = if weapon.delivery.ranged() {
         sheet.modifier(Ability::Dexterity)
-    } else if passive::finesse(&sheet.feats, weapon) {
+    } else if passive::finesse(&sheet.feats, weapon, game) {
         sheet
             .modifier(Ability::Strength)
             .max(sheet.modifier(Ability::Dexterity))
@@ -326,11 +326,11 @@ fn stream_die(rng: &mut SimRng) -> impl FnMut(u8) -> i64 + '_ {
 /// (`attack_bonus`, its weapon's against the target's kind and its TSL Form's,
 /// `forms::to_hit`) and the target's defence against it (its own, its gear's
 /// against the attacker and the weapon's damage types).
-pub fn odds(attacker: &Sheet, weapon: &Weapon, target: &Sheet) -> (i32, i32) {
+pub fn odds(attacker: &Sheet, weapon: &Weapon, target: &Sheet, game: Game) -> (i32, i32) {
     let versus = weapon
         .versus
         .filter(|versus| versus.against.matches(target, 0));
-    let attack = attack_bonus(attacker, weapon)
+    let attack = attack_bonus(attacker, weapon, game)
         + versus.map_or(0, |versus| i32::from(versus.attack))
         + forms::to_hit(attacker, target);
     let defence = target.defence() + target.gear.defence_against(attacker, weapon.damage_types);
@@ -511,8 +511,8 @@ pub fn margin(attack_bonus: i32, defence: i32) -> i64 {
 
 /// KOTOR's chance that `attacker`'s `weapon` hits `target`, in thousandths
 /// (`odds` through `margin`).
-pub fn chance(attacker: &Sheet, weapon: &Weapon, target: &Sheet) -> i64 {
-    let (attack, defence) = odds(attacker, weapon, target);
+pub fn chance(attacker: &Sheet, weapon: &Weapon, target: &Sheet, game: Game) -> i64 {
+    let (attack, defence) = odds(attacker, weapon, target, game);
     margin(attack, defence)
 }
 
@@ -554,7 +554,7 @@ fn weapon_attack(
     rng: &mut SimRng,
 ) -> Attack {
     let odds = attacker.map(|sheet| {
-        let (attack, defence) = odds(sheet, weapon, target);
+        let (attack, defence) = odds(sheet, weapon, target, game);
         (attack + aim, defence)
     });
     let p = match odds {

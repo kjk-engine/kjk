@@ -159,20 +159,25 @@ pub(crate) fn with_bar_of<R>(
             .module()
             .is_some_and(|module| module.power_barred(row, sheet.gear.force_items))
     };
-    Some(Rules::with(library, (mines, &device_rows), |rules| {
-        let means = Means {
-            sheet,
-            fighter,
-            me: body.id,
-            cost: &cost,
-            barred: &barred,
-            choices: force::choices(&sheet.powers, library),
-            assignable: bar::assignable(&sheet, rules),
-            devices,
-            now_ms: snapshot.time_ms,
-        };
-        run(&means, rules)
-    }))
+    Some(Rules::with(
+        level.game(),
+        library,
+        (mines, &device_rows),
+        |rules| {
+            let means = Means {
+                sheet,
+                fighter,
+                me: body.id,
+                cost: &cost,
+                barred: &barred,
+                choices: force::choices(&sheet.powers, library),
+                assignable: bar::assignable(&sheet, rules),
+                devices,
+                now_ms: snapshot.time_ms,
+            };
+            run(&means, rules)
+        },
+    ))
 }
 
 /// Whether the character can use `content` now. A power must be one it can
@@ -952,19 +957,24 @@ pub mod probes {
         (cost, barred): (Cost<'_>, &dyn Fn(u16) -> bool),
         run: impl FnOnce(&Means) -> R,
     ) -> R {
-        Rules::with(None, (false, &[]), |rules| {
-            run(&Means {
-                sheet,
-                fighter,
-                me: SimId(ME),
-                cost,
-                barred,
-                choices: force::choices(&sheet.powers, None),
-                assignable: bar::assignable(&sheet, rules),
-                devices: Vec::new(),
-                now_ms: 0,
-            })
-        })
+        Rules::with(
+            sim::combat::passive::Game::K1,
+            None,
+            (false, &[]),
+            |rules| {
+                run(&Means {
+                    sheet,
+                    fighter,
+                    me: SimId(ME),
+                    cost,
+                    barred,
+                    choices: force::choices(&sheet.powers, None),
+                    assignable: bar::assignable(&sheet, rules),
+                    devices: Vec::new(),
+                    now_ms: 0,
+                })
+            },
+        )
     }
 
     /// Pull has no `spells.2da` row of its own and uses Push's. The HUD dims
@@ -1082,10 +1092,15 @@ pub mod probes {
             Content::Power(row) if listed => &[row],
             _ => &[],
         };
-        Rules::with(None, (false, &[]), |rules| {
-            let target = cast_target(rules, content, foe, ME);
-            slot_use(content, choices, usable, keys.0, keys.1, HAND, target)
-        })
+        Rules::with(
+            sim::combat::passive::Game::K1,
+            None,
+            (false, &[]),
+            |rules| {
+                let target = cast_target(rules, content, foe, ME);
+                slot_use(content, choices, usable, keys.0, keys.1, HAND, target)
+            },
+        )
     }
 
     fn slot_uses() -> Result<String, String> {

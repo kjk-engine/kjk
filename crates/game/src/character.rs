@@ -501,9 +501,10 @@ fn damage(sheet: &Sheet, hand: usize) -> String {
 /// counts the attack bonus of KOTOR 2's Form in use against an enemy who
 /// holds no lightsaber (`forms::to_hit`): Shii-Cho's, Shien's and Niman's,
 /// but not Makashi's, which counts only against a lightsaber.
-fn attack(sheet: &Sheet, hand: usize) -> Option<i32> {
+fn attack(sheet: &Sheet, hand: usize, game: sim::combat::passive::Game) -> Option<i32> {
     let form = sim::combat::forms::to_hit(sheet, &Sheet::commoner());
-    shown_weapon(sheet, hand).map(|weapon| sim::combat::damage::attack_bonus(sheet, &weapon) + form)
+    shown_weapon(sheet, hand)
+        .map(|weapon| sim::combat::damage::attack_bonus(sheet, &weapon, game) + form)
 }
 
 /// The slots the equip page previews an item in: the hands and the body.
@@ -516,7 +517,14 @@ const PREVIEWED: [u8; 3] = [
 /// `me`'s numbers on `sheet` were `item` put on in each previewed slot it
 /// may go in, as the sim dresses a sheet (`inventory::rewear`, each item's
 /// facts with its upgrades fitted).
-fn previews(sheet: &Sheet, goods: &Goods, me: u32, item: &Item, catalog: &Catalog) -> Vec<Preview> {
+fn previews(
+    sheet: &Sheet,
+    goods: &Goods,
+    me: u32,
+    item: &Item,
+    catalog: &Catalog,
+    game: sim::combat::passive::Game,
+) -> Vec<Preview> {
     let facts = |item: &Item| {
         goods
             .facts(catalog, &item.template)
@@ -546,7 +554,7 @@ fn previews(sheet: &Sheet, goods: &Goods, me: u32, item: &Item, catalog: &Catalo
             let dressed = sim::inventory::rewear(*sheet, &before, &after);
             Preview {
                 slot,
-                attack: [0, 1].map(|hand| attack(&dressed, hand)),
+                attack: [0, 1].map(|hand| attack(&dressed, hand, game)),
                 damage: [0, 1].map(|hand| damage(&dressed, hand)),
                 defence: dressed.defence(),
             }
@@ -569,6 +577,11 @@ fn view(
     // As scripts read them (`GetSkillRank`), the totals both games' skill
     // screens show.
     let tsl = wearer.is_some_and(|wearer| wearer.tsl);
+    let game = if tsl {
+        sim::combat::passive::Game::Tsl
+    } else {
+        sim::combat::passive::Game::K1
+    };
     let skill_totals: [i32; 8] =
         std::array::from_fn(|row| sim::stealth::rank(library, own, sheet, row, tsl));
     let weapon = |assets: &mut GuiAssets, hand: usize| {
@@ -629,7 +642,7 @@ fn view(
                 unfit: rules.is_some_and(|(facts, wearer)| !facts.fits(wearer.race)),
                 refused: rules.and_then(|(facts, wearer)| refusal(assets, facts, wearer)),
                 previews: catalog.map_or(Vec::new(), |catalog| {
-                    previews(sheet, goods, me, item, catalog)
+                    previews(sheet, goods, me, item, catalog, game)
                 }),
                 unpaired: mains.map(|main| {
                     !main
@@ -667,7 +680,7 @@ fn view(
         alignment: sheet.good_evil,
         weapons: [weapon(assets, 0), weapon(assets, 1)],
         damage: [0, 1].map(|hand| damage(sheet, hand)),
-        attack: [0, 1].map(|hand| attack(sheet, hand)),
+        attack: [0, 1].map(|hand| attack(sheet, hand, game)),
         skills,
         powers,
         feats,
@@ -1429,7 +1442,14 @@ pub fn probes() -> sim::probe::Checks {
         build: sim::combat::sheet::build::DOUBLE,
         ..blade
     };
-    let lines = |sheet: &Sheet| [0, 1].map(|hand| (attack(sheet, hand), damage(sheet, hand)));
+    let lines = |sheet: &Sheet| {
+        [0, 1].map(|hand| {
+            (
+                attack(sheet, hand, sim::combat::passive::Game::K1),
+                damage(sheet, hand),
+            )
+        })
+    };
     let blade_lines = lines(&with(Ability::Strength, 14, Some(blade)))[0].clone();
     let upgraded_lines = lines(&with(Ability::Strength, 14, Some(upgraded)))[0].clone();
     let pistol_lines = lines(&with(Ability::Dexterity, 16, Some(pistol)))[0].clone();

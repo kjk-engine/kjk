@@ -2437,7 +2437,7 @@ fn begin_round<'a>(
         salt += 1;
         die(salt, sides)
     };
-    let odds = damage::odds(sheet, &weapon, &defending);
+    let odds = damage::odds(sheet, &weapon, &defending, game);
     let roll = die(21, 20);
     // An assured hit (`EffectAssuredHit`) lands whatever the roll.
     let assured = sheet.flags & crate::combat::sheet::flags::ASSURED_HIT != 0;

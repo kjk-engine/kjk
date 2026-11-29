@@ -650,10 +650,17 @@ impl Classes {
         feats
             .iter()
             .filter(|&&feat| needs(feat)[0].is_none())
-            .filter(|&&feat| {
-                class.feats.contains(&feat) || (granted(feat) && known.contains(&feat))
+            .filter_map(|&first| {
+                let row = chain(first, &feats, needs, open);
+                let in_class = class.feats.contains(&first)
+                    || (granted(first) && known.contains(&first))
+                    || (known.contains(&first)
+                        && row[1..]
+                            .iter()
+                            .flatten()
+                            .any(|&later| class.feats.contains(&later) || granted(later)));
+                in_class.then_some(row)
             })
-            .map(|&first| chain(first, &feats, needs, open))
             .collect()
     }
 

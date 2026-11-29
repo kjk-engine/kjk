@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `d55051ac3b157d43`.
+Edition `84a668568d8b8b36`.
 
 ## Contents
 
@@ -2270,8 +2270,10 @@ Grants +1 to +8 to hit with ranged weapons (Targeting I–VIII).
 ### <a id="feats-finesse"></a>Finesse
 
 Uses your Dexterity modifier instead of Strength to hit if it is higher
-(Strength still sets damage). Finesse: Lightsabers applies to lightsabers;
-Finesse: Melee Weapons applies to all other melee weapons (not unarmed).
+(Strength still sets damage). In KOTOR 1, lightsabers always do this
+without a feat; in KOTOR 2, Finesse: Lightsabers applies to lightsabers.
+In both games, Finesse: Melee Weapons applies to all other melee weapons
+(not unarmed).
 
 ### <a id="feats-precise-shot"></a>Precise Shot
 
@@ -4073,9 +4075,19 @@ Flurry **4** · Improved **2** · Master **1**
 
 An attack that uses Flurry has a -4 penalty to hit with Flurry. The penalty is -2 with Improved Flurry and -1 with Master Flurry. Every attack in the fast style uses Flurry. Attacks in the dual or staff style use it when the player has chosen it.
 
-These are KOTOR's numbers. In KOTOR 2, Master Flurry has no penalty.
+These are KOTOR 1's numbers. In KOTOR 2, the penalties are -4, -2, and -0.
 
 <sub>Source: KOTOR's Flurry, Improved Flurry and Master Flurry descriptions. Code: `sim::combat::saber::Kit::swing`.</sub>
+
+<a id="saber-moves-styles-flurry-penalty-tsl"></a>**KOTOR 2 Flurry Penalty** = **4 / 2 / 0** · `saber_moves.styles.flurry_penalty_tsl`
+
+Flurry **4** · Improved **2** · Master **0**
+
+In KOTOR 2, an attack that uses Flurry has a -4 penalty to hit with Flurry, -2 with Improved Flurry, and 0 with Master Flurry.
+
+KOTOR 2 removes the hit penalty at Master Flurry. Every attack in the fast style uses Flurry, and attacks in the dual or staff style use it when the player has chosen it.
+
+<sub>Source: KOTOR 2's Flurry, Improved Flurry and Master Flurry descriptions. Code: `sim::combat::saber::Kit::swing`.</sub>
 
 <a id="saber-moves-styles-flurry-defence"></a>**Flurry Defense Penalty** = **4 / 2 / 1** · `saber_moves.styles.flurry_defence`
 
@@ -4083,9 +4095,19 @@ Flurry **4** · Improved **2** · Master **1**
 
 Each attack that uses Flurry lowers the attacker's Defense by 4 for the next 3 seconds. The penalty is 2 with Improved Flurry and 1 with Master Flurry.
 
-These are KOTOR's numbers. In KOTOR 2, the penalty is 2 with Flurry, 1 with Improved Flurry and none with Master Flurry. A lower Defense makes the attacker easier to hit, so enemies deal more damage to the attacker.
+These are KOTOR 1's numbers. In KOTOR 2, the Defense penalty is 2, 1, and 0. A lower Defense makes the attacker easier to hit, so enemies deal more damage to the attacker.
 
 <sub>Source: KOTOR's Flurry, Improved Flurry and Master Flurry descriptions. Code: `sim::combat::saber::Kit::flurry_defence`.</sub>
+
+<a id="saber-moves-styles-flurry-defence-tsl"></a>**KOTOR 2 Flurry Defense Penalty** = **2 / 1 / 0** · `saber_moves.styles.flurry_defence_tsl`
+
+Flurry **2** · Improved **1** · Master **0**
+
+In KOTOR 2, each attack that uses Flurry lowers the attacker's Defense by 2 for the next 3 seconds, 1 with Improved Flurry, and 0 with Master Flurry.
+
+KOTOR 2 halves the earlier Defense penalties and removes the penalty at Master Flurry.
+
+<sub>Source: KOTOR 2's Flurry, Improved Flurry and Master Flurry descriptions. Code: `sim::combat::saber::Kit::flurry_defence`.</sub>
 
 <a id="saber-moves-styles-flurry-speed"></a>**Flurry Attack Speed** = **140% / 140% / 140%** (`1400 / 1400 / 1400 ‰`) · `saber_moves.styles.flurry_speed`
 

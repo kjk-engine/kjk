@@ -139,6 +139,8 @@ pub struct Rules<'a> {
     /// The level's scripts. Without them, a power that only its impact
     /// script casts is not listed (`force::choices`).
     pub library: Option<&'a Library>,
+    /// The game whose rules feats follow (`passive::Game`).
+    pub game: crate::combat::passive::Game,
     /// Whether the party carries a mine kit.
     pub mines: bool,
     /// The `spells.2da` rows of the devices the party carries
@@ -156,6 +158,7 @@ impl Rules<'_> {
     /// `devices` say what the party carries (`Rules::mines`,
     /// `Rules::devices`).
     pub fn with<R>(
+        game: crate::combat::passive::Game,
         library: Option<&Library>,
         (mines, devices): (bool, &[u16]),
         run: impl FnOnce(&Rules) -> R,
@@ -165,6 +168,7 @@ impl Rules<'_> {
             None => force::of_row(row).is_some_and(|(power, _)| !force::on_own_side(power)),
         };
         run(&Rules {
+            game,
             hostile: &hostile,
             prerequisites: match library {
                 Some(library) => &library.classes().prerequisites,
@@ -263,7 +267,9 @@ fn others<'a>(sheet: &'a Sheet, rules: &Rules) -> impl Iterator<Item = Content> 
         .filter(|shelf| carries(sheet, *shelf))
         .map(Content::Item);
     let mines = rules.mines && sheet.skills[skills::DEMOLITIONS] > 0;
-    let stealth = sheet.skills[skills::STEALTH] > 0 && sheet.flags & flags::STEALTH_UNIT != 0;
+    let stealth = sheet.skills[skills::STEALTH] > 0
+        && (sheet.flags & flags::STEALTH_UNIT != 0
+            || crate::combat::passive::stealth_without_unit(&sheet.feats, rules.game));
     items
         .chain(mines.then_some(Content::Mine))
         .chain(stealth.then_some(Content::Stealth))

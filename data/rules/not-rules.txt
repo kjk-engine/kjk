@@ -232,11 +232,12 @@ crates/sim/src/combat/sheet.rs ELECTRICAL  # a damageflags bit; iprp_damagetype.
 crates/sim/src/combat/sheet.rs ENERGY  # a damageflags bit; iprp_damagetype.2da row
 crates/sim/src/combat/sheet.rs EVASION  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
 crates/sim/src/combat/sheet.rs EXTRAS  # a weapon's slots (a snapshot array's size)
-crates/sim/src/combat/sheet.rs FINESSE_LIGHTSABERS  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
+crates/sim/src/combat/sheet.rs FINESSE_LIGHTSABERS  # feat.2da row(s): KOTOR 2's
 crates/sim/src/combat/sheet.rs FINESSE_MELEE_WEAPONS  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
 crates/sim/src/combat/sheet.rs FIRE  # a damageflags bit; iprp_damagetype.2da row
 crates/sim/src/combat/sheet.rs FLURRY  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs FLURRY_RANKS  # feat.2da row(s)
+crates/sim/src/combat/sheet.rs FORCE_CAMOUFLAGE  # feat.2da row: KOTOR 1's
 crates/sim/src/combat/sheet.rs FORCE_FOCUS  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs FORCE_IMMUNITY_FEAR  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs FORCE_IMMUNITY_PARALYSIS  # feat.2da row(s)
@@ -263,6 +264,7 @@ crates/sim/src/combat/sheet.rs OLD_FEAT_WORDS  # the size of the feat set in old
 crates/sim/src/combat/sheet.rs OLD_POWER_WORDS  # the size of the power set in older snapshot formats
 crates/sim/src/combat/sheet.rs ONE_HANDED  # a bit flag
 crates/sim/src/combat/sheet.rs ON_HITS  # a weapon's slots (a snapshot array's size)
+crates/sim/src/combat/sheet.rs PERSONAL_CLOAKING_SHIELD  # feat.2da row: KOTOR 2's
 crates/sim/src/combat/sheet.rs PERSUADE  # skills.2da row
 crates/sim/src/combat/sheet.rs PIERCING  # a damageflags bit; iprp_damagetype.2da row
 crates/sim/src/combat/sheet.rs PLAYER  # repute.2da row

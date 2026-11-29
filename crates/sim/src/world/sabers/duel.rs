@@ -482,13 +482,17 @@ impl Step<'_> {
         use crate::combat::damage;
         use crate::world::firing::in_hand;
         let (att, def) = (&self.men[a], &self.men[d]);
+        let game = self.level.game();
         let weapon = att
             .kit
-            .swing(att.style(), in_hand(&att.sheet, &att.f, att.f.hand));
+            .swing(att.style(), in_hand(&att.sheet, &att.f, att.f.hand), game);
         let blocking = in_hand(&def.sheet, &def.f, def.f.hand);
-        let chance = duel::standing::block_chance(&att.sheet, &weapon, &def.sheet, &blocking);
+        let chance = duel::standing::block_chance(&att.sheet, &weapon, &def.sheet, &blocking, game);
         let defending = crate::combat::forms::defending(&def.sheet, def.f.target == Some(att.id));
-        let odds = damage::confirming(&att.sheet, damage::odds(&att.sheet, &weapon, &defending));
+        let odds = damage::confirming(
+            &att.sheet,
+            damage::odds(&att.sheet, &weapon, &defending, game),
+        );
         let die = rules::interaction::checks::DIE;
         let d20 = i64::from(self.rng.below(die)) + 1;
         let rng = &mut *self.rng;
