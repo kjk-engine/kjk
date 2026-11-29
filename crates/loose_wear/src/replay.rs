@@ -669,6 +669,16 @@ pub fn replay_with(
     let mut bare = (0usize, 0usize);
     let mut stretched = (0usize, 0usize);
     let mut rest = Rest::default();
+    let mut their_rest = Rest::default();
+    // `KJK_REST_WINDOWS="3.2-4.0,11.2-12.0"` measures the rest only in these
+    // spans of game time (seconds), a test aid.
+    let rest_windows: Vec<(f64, f64)> = (std::env::var("KJK_REST_WINDOWS").unwrap_or_default())
+        .split(',')
+        .filter_map(|span| {
+            let (from, to) = span.split_once('-')?;
+            Some((from.trim().parse().ok()?, to.trim().parse().ok()?))
+        })
+        .collect();
     let mut rest_ms: Option<f64> = None;
     let (mut jolts, mut their_jolts) = (Jolts::default(), Jolts::default());
     let mut locals = Vec::new();
@@ -806,7 +816,20 @@ pub fn replay_with(
         };
         let head_at = world[head].w_axis.truncate();
         let since = rest_ms.replace(ms).map_or(0.0, |was| (ms - was) / 1000.0);
-        let turned = rest.add(since, (pelvis_at, head_at), &points);
+        let in_window = rest_windows.is_empty()
+            || (rest_windows.iter()).any(|&(from, to)| (from..to).contains(&(ms / 1000.0)));
+        let centres = |at: &[Vec<Vec3>]| -> Vec<Vec3> {
+            (topology.robe(at).iter())
+                .map(|t| (t[0] + t[1] + t[2]) / 3.0)
+                .collect()
+        };
+        let turned = match in_window {
+            true => rest.add(since, (pelvis_at, head_at), &centres(&solved_at)),
+            false => {
+                rest.was = None;
+                0
+            }
+        };
         let sheet: &[[u32; 3]] = wearing
             .cloth
             .as_ref()
@@ -872,6 +895,12 @@ pub fn replay_with(
             Some(against) => against.at(ms),
             None => None,
         };
+        match (in_window, theirs_at) {
+            (true, Some(theirs)) => {
+                their_rest.add(since, (pelvis_at, head_at), &centres(theirs));
+            }
+            _ => their_rest.was = None,
+        }
         let other = theirs_at.map(count);
         if let (Some(theirs), Some(&([a, b], ..))) = (theirs_at, capsules.get(PELVIS)) {
             their_jolts.add(ms, &topology.robe(theirs), (a + b) / 2.0);
@@ -924,7 +953,10 @@ pub fn replay_with(
         thigh,
         bare,
         stretched,
-        rest: rest.text(),
+        rest: match options.against {
+            Some(_) => format!("{}; against: {}", rest.text(), their_rest.text()),
+            None => rest.text(),
+        },
         jolts: (
             Jolt::of(&jolts.jolts),
             options.against.map(|_| Jolt::of(&their_jolts.jolts)),
