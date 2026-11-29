@@ -138,6 +138,7 @@ const GROUPS: &[Group] = &[
     ("bloom", sim::combat::bloom_probes::probes),
     ("bloom shots", sim::bloom_shot_probes::probes),
     ("camera kick", crate::play_view::kick_probes),
+    ("shoulder camera", crate::play_view::shoulder_probes),
     ("firing motion", kjk_game::recoil::probes),
     ("bolt hits", kjk_game::bolt_hits::probes),
     ("bolt burns", kjk_game::body_marks::probes),
