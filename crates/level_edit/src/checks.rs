@@ -162,16 +162,22 @@ pub fn problem(check: &Check) -> Option<String> {
 
 /// What is wrong with `name` as the name of the script a line runs after a
 /// check's cost is spent, if anything is. A name is 1 to 16 characters,
-/// each a letter, a digit, `_`, `-` or `+`. The games' own scripts are
-/// named so: all but two of them with letters, digits and `_` alone, and
-/// KOTOR 1's `k_hmis_talk0+` and `k_hmis_talk6-8` with the other two.
+/// each a letter, a digit, `_`, `-`, `+` or `!`. The games' own scripts
+/// are named so (`resource_name`): all but 40 of them with letters, digits
+/// and `_` alone. Those 40 are KOTOR 1's. 33 of them have a `-` or a `+`,
+/// as `k_hmis_talk0+` and `k_hmis_talk6-8`, and 7 have a `!`, as
+/// `k_pkor_!knexcav`.
+///
+/// The rule refused `!` at first. A creature of another level that names
+/// one of those 7 scripts, as the `bartender` of `korr_m33aa`, could not
+/// be added then.
 ///
 /// The name is written into a header line, whose words a space parts, and
 /// into a string of the code, which a quote ends. With either in it, the
 /// editor no longer knew the script as a check's, or it did not compile.
 pub fn script_problem(name: &str) -> Option<String> {
     (!crate::resource_name(name)).then(|| {
-        format!("{name:?} is not a script's name: use 1 to 16 letters, digits, _, - and +")
+        format!("{name:?} is not a script's name: use 1 to 16 letters, digits, _, -, + and !")
     })
 }
 

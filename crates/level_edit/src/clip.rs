@@ -229,7 +229,7 @@ impl Clip {
                     .find(|name| !crate::resource_name(name))
                 {
                     return Err(format!(
-                        "a copied template is named {wrong:?}: a name is 1 to 16 letters, digits, _, - and +"
+                        "a copied template is named {wrong:?}: a name is 1 to 16 letters, digits, _, -, + and !"
                     ));
                 }
                 templates.push((name, Template { restype, from, gff }));

@@ -8584,8 +8584,8 @@ fn room_model_written() {
 /// plain name inside the light data, not a full path or one with `..`.
 ///
 /// A script's file is made from its name. The games' own names give a file
-/// in the folder, the two of KOTOR 1 with `+` and `-` among them. A name
-/// with a separator, a dot or a drive, an empty name and a name of 17
+/// in the folder, those of KOTOR 1 with `+`, `-` and `!` among them. A
+/// name with a separator, a dot or a drive, an empty name and a name of 17
 /// characters give none.
 ///
 /// A project with a template or a conversation whose name holds a
@@ -8774,11 +8774,17 @@ fn level_edit_file_names() {
     assert!(!root.join("deep").join("x.utp").exists());
     assert!(!root.join("deep").join("x.dlg").exists());
     // A script's file is made from its name (`level_edit::scripts::file`).
-    // The games' own names give a file in the folder, the two of KOTOR 1
-    // with `+` and `-` among them. A name with a separator, a dot or a
+    // The games' own names give a file in the folder, those of KOTOR 1
+    // with `+`, `-` and `!` among them. A name with a separator, a dot or a
     // drive, an empty name and a name of 17 characters give none.
     use level_edit::scripts::file as script_file;
-    for name in ["kje_hello", "k_hmis_talk0+", "k_hmis_talk6-8", "K_PDAN_13"] {
+    for name in [
+        "kje_hello",
+        "k_hmis_talk0+",
+        "k_hmis_talk6-8",
+        "k_pkor_!knexcav",
+        "K_PDAN_13",
+    ] {
         let made = script_file(&home, name, "nss");
         assert_eq!(made, Some(home.join(format!("{name}.nss"))), "{name}");
     }
@@ -9810,6 +9816,7 @@ fn level_edit_selection() {
     }
     assert!(Clip::read(&named("from", "\"\"")).is_ok());
     assert!(Clip::read(&named("from", "\"k_hmis_talk0+\"")).is_ok());
+    assert!(Clip::read(&named("from", "\"k_pkor_!knexcav\"")).is_ok());
     // A copy's new name is `kjeN_` and the name it was copied from, cut to
     // 16 bytes before a whole character. Cut inside a letter of two bytes,
     // the name stopped the program.
@@ -12840,12 +12847,18 @@ fn skill_checks_of_conversations() {
         assert!(checks::payment(&wrong, "").is_err(), "{wrong:?}");
     }
     // The script a line runs after the cost is spent is named as a script
-    // is. KOTOR 1's two scripts named with `+` and `-` are taken, and a
+    // is. KOTOR 1's scripts named with `+`, `-` and `!` are taken, and a
     // name read back is the one written. A space, a quote, a line break
     // and a name of 17 characters are refused. A name with a space used to
     // be written, and the editor then no longer read the script as a
     // check's.
-    for name in ["k_hmis_talk0+", "k_hmis_talk6-8", "K_Inc_Debug", "a"] {
+    for name in [
+        "k_hmis_talk0+",
+        "k_hmis_talk6-8",
+        "k_pkor_!knexcav",
+        "K_Inc_Debug",
+        "a",
+    ] {
         let made = payment(&check, name);
         assert_eq!(
             read_payment(&made),

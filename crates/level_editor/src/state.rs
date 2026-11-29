@@ -5265,7 +5265,7 @@ pub(crate) fn try_conversation(
     // A conversation is named as a script is.
     if level_edit::checks::script_problem(&name).is_some() {
         return Err(format!(
-            "{name:?} is not a conversation's name: use 1 to 16 letters, digits, _, - and +"
+            "{name:?} is not a conversation's name: use 1 to 16 letters, digits, _, -, + and !"
         ));
     }
     command(state, &["save"], cameras)?;

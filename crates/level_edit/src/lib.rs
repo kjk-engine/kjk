@@ -97,8 +97,15 @@ pub fn file_name_problem(name: &str) -> Option<String> {
 }
 
 /// Whether `name` can be the name of a game's resource: 1 to 16
-/// characters, each a letter, a digit, `_`, `-` or `+`. Every template,
-/// conversation and script of both games is named so.
+/// characters, each a letter, a digit, `_`, `-`, `+` or `!`. Every
+/// template, conversation and script of both games is named so. KOTOR 2's
+/// names and KOTOR 1's templates and conversations have letters, digits
+/// and `_` alone. 40 of KOTOR 1's scripts have one of the other three: 33
+/// a `-` or a `+`, as `k_hmis_talk6-8`, and 7 a `!`, as `k_pkor_!knexcav`.
+///
+/// None of the four is a separator, a space or a quote, so a name still
+/// names one file of a folder, one word of a line and the inside of a
+/// string.
 ///
 /// Text that is pasted may be anyone's. A name in it is checked with this
 /// before it names a template of the project (`clip::Clip::read`).
@@ -106,7 +113,7 @@ pub fn resource_name(name: &str) -> bool {
     (1..=16).contains(&name.len())
         && name
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+'))
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+' | '!'))
 }
 
 /// Whether `name` with an ending is one file of a folder: it is not empty
