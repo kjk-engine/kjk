@@ -123,7 +123,8 @@ impl BakeEntry {
     pub fn levels_file(&self) -> Result<Option<&str>, String> {
         match self.levels.as_deref() {
             Some(file) if !plain_file(file) => Err(format!(
-                "bake.toml names {file:?} as this level's levels file, which is not a file inside the light data"
+                "Invalid levels file {file:?} in bake.toml: it must be a file inside the light \
+                 data folder."
             )),
             file => Ok(file),
         }

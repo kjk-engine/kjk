@@ -8912,7 +8912,7 @@ fn level_edit_file_names() {
         std::fs::write(&file, text).unwrap();
         Project::open(&folder)
             .err()
-            .is_some_and(|why| why.contains("cannot name a file"))
+            .is_some_and(|why| why.contains("Invalid file name"))
     };
     let lines = [
         ("module = \"ebo_m12aa\"", "module = \"../x\""),
@@ -9073,7 +9073,7 @@ fn level_edit_file_names() {
     }
     for wrong in outside {
         let why = named(wrong).levels_file().unwrap_err();
-        assert!(why.contains("not a file inside the light data"), "{why}");
+        assert!(why.contains("inside the light data folder"), "{why}");
     }
     // A template or a conversation is written as a file of its name. One
     // whose name is not one file of the folder is not saved, and no file
@@ -9090,11 +9090,17 @@ fn level_edit_file_names() {
             },
         );
         let why = escaping.save("test").unwrap_err();
-        assert!(why.contains("cannot name a template"), "{name:?}: {why}");
+        assert!(
+            why.contains("Invalid template or conversation name"),
+            "{name:?}: {why}"
+        );
         let mut talking = Project::new(&deep, "k1", "ebo_m12aa", "m12aa", git::empty());
         talking.conversations.insert(name.to_string(), git::empty());
         let why = talking.save("test").unwrap_err();
-        assert!(why.contains("cannot name a template"), "{name:?}: {why}");
+        assert!(
+            why.contains("Invalid template or conversation name"),
+            "{name:?}: {why}"
+        );
     }
     assert!(!root.join("deep").join("x.utp").exists());
     assert!(!root.join("deep").join("x.dlg").exists());

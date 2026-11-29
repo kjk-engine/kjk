@@ -460,7 +460,8 @@ impl Chord {
                 "alt" => chord.alt = true,
                 _ => {
                     return Err(format!(
-                        "{text:?}: {modifier:?} is not Ctrl, Cmd, Shift or Alt"
+                        "Invalid key {text:?}: {modifier:?} is not a modifier (use Ctrl, Cmd, \
+                         Shift, or Alt)."
                     ));
                 }
             }
@@ -488,10 +489,10 @@ impl Chord {
         let shown = self.shown();
         match place {
             Place::Flying if self.ctrl || self.shift || self.alt => Some(format!(
-                "{shown}: a fly key is one key that is held down, without Ctrl, Shift or Alt before it"
+                "{shown}: a fly key must be a single held key without Ctrl, Shift, or Alt."
             )),
             Place::View | Place::Conversation if alone => Some(format!(
-                "{shown}: Shift, Ctrl or Alt alone is a fly key only"
+                "{shown}: Shift, Ctrl, or Alt alone can only be a fly key."
             )),
             _ => None,
         }
@@ -1142,7 +1143,7 @@ pub(crate) fn command(state: &mut crate::state::EditorState, words: &[&str]) -> 
         (state.keys.file.as_ref()).map_or_else(String::new, |file| file.display().to_string());
     state.say(match kept {
         Some(kept) => format!(
-            "keys saved to {saved}. The file that was there did not read, and is kept as {}",
+            "Saved keybindings to {saved}. The previous file could not be read and was kept as {}.",
             kept.display()
         ),
         None => format!("Saved keybindings to {saved}."),

@@ -176,9 +176,8 @@ pub fn problem(check: &Check) -> Option<String> {
 /// into a string of the code, which a quote ends. With either in it, the
 /// editor no longer knew the script as a check's, or it did not compile.
 pub fn script_problem(name: &str) -> Option<String> {
-    (!crate::resource_name(name)).then(|| {
-        format!("{name:?} is not a script's name: use 1 to 16 letters, digits, _, -, + and !")
-    })
+    (!crate::resource_name(name))
+        .then(|| format!("Invalid script name {name:?}: use 1–16 letters, digits, _, -, +, or !."))
 }
 
 /// The first line of a check's condition.

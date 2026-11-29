@@ -92,7 +92,10 @@ pub fn file_name_problem(name: &str) -> Option<String> {
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
     (!fits).then(|| {
-        format!("{name:?} cannot name a file: use 1 to 32 lowercase letters, digits, - and _")
+        format!(
+            "Invalid file name {name:?}: use 1–32 lowercase letters, digits, hyphens, or \
+                 underscores."
+        )
     })
 }
 
@@ -136,7 +139,7 @@ pub fn one_file(name: &str) -> bool {
 /// must be plain names: a `..` there is refused, since nothing says where
 /// it would lead once the folders before it exist.
 fn resolved(path: &std::path::Path) -> Result<PathBuf, String> {
-    let odd = || format!("{} names no place", path.display());
+    let odd = || format!("Invalid path: {}", path.display());
     let whole = std::path::absolute(path).map_err(|_| odd())?;
     let mut exists = whole.as_path();
     let mut new = Vec::new();
@@ -166,7 +169,10 @@ pub fn inside(path: &std::path::Path, roots: &[PathBuf]) -> Result<PathBuf, Stri
     if within {
         Ok(found)
     } else {
-        Err(format!("{} is outside the folders allowed", path.display()))
+        Err(format!(
+            "Path {} is outside the allowed folders.",
+            path.display()
+        ))
     }
 }
 

@@ -595,7 +595,12 @@ impl Project {
             .or_else(|| {
                 (self.templates.keys().chain(self.conversations.keys()))
                     .find(|name| !crate::one_file(name))
-                    .map(|name| format!("{name:?} cannot name a template or a conversation's file"))
+                    .map(|name| {
+                        format!(
+                            "Invalid template or conversation name {name:?}: it \
+                                         cannot be used as a file name."
+                        )
+                    })
             })
     }
 

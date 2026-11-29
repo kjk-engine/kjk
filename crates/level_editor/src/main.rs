@@ -106,7 +106,7 @@ fn main() -> ExitCode {
     // an unknown verb always was.
     for command in &commands {
         if let console::Command::Line(line) = command {
-            eprintln!("--cmds: {line:?}: the level editor does not know this command");
+            eprintln!("kjk-level-editor: unknown command in --cmds: {line:?}");
             return ExitCode::from(2);
         }
     }

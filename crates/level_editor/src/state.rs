@@ -1791,7 +1791,7 @@ pub(crate) fn redraw(
         let ended = (result.lock())
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
-        ended.or_else(|| gone.then(|| Err("the audit's thread ended without a result".into())))
+        ended.or_else(|| gone.then(|| Err("Audit exited unexpectedly.".into())))
     });
     if let Some(audited) = audited {
         let seconds =
@@ -1884,7 +1884,7 @@ pub(crate) fn redraw(
             if state.bake_request.take().is_some() {
                 state.bake_from = None;
                 state.bake_renew = false;
-                state.say("the bake did not start: the area does not draw");
+                state.say("Failed to start bake: area failed to render.");
             }
         }
     }
@@ -2444,13 +2444,14 @@ pub(crate) fn floor_map(state: &mut EditorState, cell: f32) -> Result<serde_json
         let ((x0, x1), (y0, y1)) = (span(0), span(1));
         if [x0, x1, y0, y1].iter().any(|step| step.abs() > FLOOR_REACH) {
             return Err(format!(
-                "a face of the floor lies too far out for places {cell} m apart: ask for places further apart"
+                "Floor extends too far for a {cell} m grid. Use a larger spacing."
             ));
         }
         tests += (x1 - x0 + 1.0).max(0.0) * (y1 - y0 + 1.0).max(0.0);
         if tests > FLOOR_TESTS {
             return Err(format!(
-                "the floor's faces span more than 20 million grid points {cell} m apart: ask for places further apart"
+                "Floor spans more than 20 million grid points at {cell} m spacing. Use a larger \
+                 spacing."
             ));
         }
         // Within `FLOOR_REACH`, so each is a whole `i32`.
@@ -2965,7 +2966,7 @@ pub(crate) fn add_object(
             }
             Err(why) => {
                 unwritten = Some(format!(
-                    "{template} is added, copied from the level {}, but its scripts were not written: {why}",
+                    "Imported \"{template}\" from {}, but failed to write its scripts: {why}",
                     import.module
                 ));
             }
@@ -3209,7 +3210,8 @@ fn command_words(
         ["publish"] => {
             if state.from_link {
                 return Err(
-                    "publish changes kjk's own light data for every player, and the agent link does not run it: the person publishes in the window"
+                    "Publish is not available through the agent link, because it changes kjk's \
+                     light data for all players. Publish from the editor window."
                         .into(),
                 );
             }
@@ -3338,7 +3340,7 @@ fn command_words(
             let path = link_path(state, &path.join(" "))?;
             std::fs::write(&path, copy_text(state)?)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
-            state.say(format!("copied to {}", path.display()));
+            state.say(format!("Copied to {}.", path.display()));
         }
         ["paste", "from", path @ ..] => {
             let path = link_path(state, &path.join(" "))?;
@@ -3496,7 +3498,7 @@ fn command_words(
                 return Err("select an effect first".into());
             };
             let effects = &state.editor.project.kjk.effects;
-            let mut effect = effects.get(at).cloned().ok_or("the effect is gone")?;
+            let mut effect = effects.get(at).cloned().ok_or("Effect no longer exists.")?;
             let value = |words: &[&str]| -> Result<f32, String> {
                 match words {
                     [word] => word
@@ -3546,7 +3548,7 @@ fn command_words(
                 return Err("select a lamp first".into());
             };
             let lamps = &state.editor.project.kjk.lamps;
-            let mut lamp = lamps.get(at).cloned().ok_or("the lamp is gone")?;
+            let mut lamp = lamps.get(at).cloned().ok_or("Lamp no longer exists.")?;
             match (*field, rest) {
                 ("kind", [on @ ("room" | "placeable")]) => lamp.on_placeable = *on == "placeable",
                 ("reason", words) => lamp.reason = words.join(" "),
@@ -3740,7 +3742,8 @@ fn command_words(
             // The list is made again with every drawing, and is empty
             // while the lights are not shown.
             let seen = state.editor.seen_lights.get(at).cloned();
-            let (mut light, source) = seen.ok_or("the light is gone: show the lights again")?;
+            let (mut light, source) = seen
+                .ok_or("Light is not available while lights are hidden. Show the lights again.")?;
             light.reason = format!("Copied from the fitted light of {source}.");
             state.apply(Edit::AddLight(light));
         }
@@ -3966,7 +3969,7 @@ fn command_words(
                 draft.text = text;
             }
             state.say(format!(
-                "{name} has the text of {}; a save writes and compiles it",
+                "Loaded text from {} into {name}. Save to write and compile it.",
                 path.display()
             ));
             state.pending_ui.push(vec!["view".into(), name]);
@@ -5267,7 +5270,7 @@ pub(crate) fn try_conversation(
     // A conversation is named as a script is.
     if level_edit::checks::script_problem(&name).is_some() {
         return Err(format!(
-            "{name:?} is not a conversation's name: use 1 to 16 letters, digits, _, -, + and !"
+            "Invalid conversation name {name:?}: use 1–16 letters, digits, _, -, +, or !."
         ));
     }
     command(state, &["save"], cameras)?;
@@ -6761,7 +6764,8 @@ fn link_path(state: &EditorState, path: &str) -> Result<PathBuf, String> {
     match level_edit::inside(std::path::Path::new(path), &roots) {
         Ok(_) => Ok(PathBuf::from(path)),
         Err(_) => Err(format!(
-            "{path} is outside kjk's folder and the project's folder: the agent link reads and writes files only there"
+            "Path {path} is outside kjk's folder and the project folder. The agent link can only \
+             read and write files there."
         )),
     }
 }

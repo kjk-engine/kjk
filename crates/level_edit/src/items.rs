@@ -76,7 +76,7 @@ fn own_text(text: &str) -> GffValue {
 pub fn name_problem(name: &str) -> Option<String> {
     if name == crate::journal::NAME {
         return Some(format!(
-            "{name:?} is the name of the games' journal, which holds the quests: use another name for the item"
+            "Item ID {name:?} is reserved for the game's journal. Choose another ID."
         ));
     }
     let fits = !name.is_empty()
