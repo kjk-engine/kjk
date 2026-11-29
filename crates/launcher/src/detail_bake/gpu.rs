@@ -90,10 +90,14 @@ const B_MOST: f32 = 6.0;
 /// this share of the level.
 const B_FILL_SHARE: f32 = 0.4;
 /// A lightmap of a room that takes its fill from its stored light takes more
-/// of it when its mean level is under this share of the level its room aims
-/// at for it. A lightmap nearer than that is left as it is, because the
-/// lamps' light varies from one lightmap to the next by about that much.
+/// of it when its mean level is under this share of the share of its own
+/// stored level that its room shows. A lightmap nearer than that is left as
+/// it is, because the lamps' light varies from one lightmap to the next by
+/// about that much.
 const B_MAP_SHORT: f32 = 0.8;
+/// The least stored level of a texel that counts in a lightmap's share of its
+/// stored light.
+const B_MAP_LIT: f32 = 0.02;
 
 const MODE_DIRECT_SOFT: u32 = 1;
 const MODE_BOUNCE_NEW: u32 = 3;
@@ -1584,9 +1588,11 @@ pub(super) fn bake_lights(
         // level, and a room whose mean reaches its level can still hold a
         // lightmap far under its own stored level: in `m02ab_02d` the road
         // of lightmaps 2 and 3 came out black beside the rest of the room.
-        // A lightmap whose mean level is under the share of its own stored
-        // level that its room aims at takes more of its stored light, until
-        // it reaches that share or the most fill.
+        // A room shows some share of its stored level, over the texels where
+        // the stored lightmap shows light. A lightmap of the room that shows
+        // less than `B_MAP_SHORT` of that share of its own stored level takes
+        // more of its stored light, until it shows the room's share or the
+        // most fill.
         let mut fill_of_map: Vec<f32> =
             even.iter().map(|even| even.map_or(0.0, |(fill, _)| fill)).collect();
         if options.fill_stored && !options.no_even {
@@ -1594,42 +1600,40 @@ pub(super) fn bake_lights(
                 if !pattern_mean.contains_key(&room.name) {
                     continue;
                 }
-                let texels = &texels_of_room[&room.name];
-                let stored_mean = |texels: &[usize]| {
-                    let weight = texels.iter().map(|&i| lit_weights[i]).sum::<f32>().max(1e-9);
-                    texels.iter().map(|&i| lit_weights[i] * luma(stored_at(&points[i]))).sum::<f32>()
-                        / weight
-                };
-                let room_stored = stored_mean(texels);
-                if room_stored < 1e-6 {
-                    continue;
-                }
+                let lit: Vec<usize> = (texels_of_room[&room.name].iter().copied())
+                    .filter(|&i| luma(stored_at(&points[i])) > B_MAP_LIT)
+                    .collect();
                 let mut by_map: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
-                for &i in texels {
+                for &i in &lit {
                     by_map.entry(points[i].map).or_default().push(i);
                 }
+                let mean_of = |group: &[usize], fill: f32| {
+                    group
+                        .iter()
+                        .map(|&i| {
+                            let scale = even[points[i].map].map_or(rooms.scale[points[i].map], |(_, scale)| scale);
+                            luma(eased_level(sun_light[i] + lamps_alone[i] * scale + pattern[i] * fill))
+                        })
+                        .sum::<f32>()
+                        / group.len() as f32
+                };
+                let stored_mean = |group: &[usize]| {
+                    group.iter().map(|&i| luma(stored_at(&points[i]))).sum::<f32>() / group.len() as f32
+                };
+                if lit.is_empty() {
+                    continue;
+                }
+                let room_fill = even_of_room.get(&room.name).map_or(0.0, |(fill, _)| *fill);
+                let share = mean_of(&lit, room_fill) / stored_mean(&lit);
                 for (map, group) in by_map {
-                    let (fill, scale) =
-                        even_of_room.get(&room.name).copied().unwrap_or((0.0, rooms.scale[map]));
-                    let target = room.target * stored_mean(&group) / room_stored;
-                    let weight = group.iter().map(|&i| lit_weights[i]).sum::<f32>().max(1e-9);
-                    let mean_of = |fill: f32| {
-                        group
-                            .iter()
-                            .map(|&i| {
-                                lit_weights[i]
-                                    * luma(eased_level(sun_light[i] + lamps_alone[i] * scale + pattern[i] * fill))
-                            })
-                            .sum::<f32>()
-                            / weight
-                    };
-                    if mean_of(fill) >= B_MAP_SHORT * target {
+                    let target = share * stored_mean(&group);
+                    if mean_of(&group, room_fill) >= B_MAP_SHORT * target {
                         continue;
                     }
-                    let (mut low, mut high) = (fill, fill_most);
+                    let (mut low, mut high) = (room_fill, fill_most);
                     for _ in 0..30 {
                         let middle = 0.5 * (low + high);
-                        if mean_of(middle) < target {
+                        if mean_of(&group, middle) < target {
                             low = middle;
                         } else {
                             high = middle;
@@ -1640,10 +1644,10 @@ pub(super) fn bake_lights(
                     let at = group.iter().map(|&i| points[i].at).sum::<Vec3>() / n;
                     let facing = group.iter().map(|&i| points[i].normal).sum::<Vec3>().normalize_or_zero();
                     outln!(
-                        "    {} takes a fill of {:.4} of its own, under the room's {fill:.4}: its level is {:.4} of {target:.4}; its {} texels lie around {:.2} {:.2} {:.2}, facing {:.2} {:.2} {:.2}",
+                        "    {} takes a fill of {:.4} of its own, under the room's {room_fill:.4}: its level is {:.4} of {target:.4}; its {} texels lie around {:.2} {:.2} {:.2}, facing {:.2} {:.2} {:.2}",
                         maps[map].name,
                         fill_of_map[map],
-                        mean_of(fill_of_map[map]),
+                        mean_of(&group, fill_of_map[map]),
                         group.len(),
                         at.x, at.y, at.z, facing.x, facing.y, facing.z
                     );
