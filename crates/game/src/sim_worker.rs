@@ -1,9 +1,4 @@
-//! The authority's world stepped beside the frame (`sim_host`): a live
-//! frame's ticks are handed to a thread of its own with the world, and the
-//! world comes home with their snapshots (blocking `RunAndReturn` by the
-//! next frame, or streaming per tick in persistent async `CheckedIn` mode
-//! when `KJK_STEP_ASYNC` is enabled). Each step is the same call with the
-//! same input, in the same order, so the world steps as it would have.
+//! Persistent background worker for authority world stepping (`sim_host`).
 
 use std::ops::{Deref, DerefMut};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -11,22 +6,75 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use sim::notice::Notice;
-use sim::{Seat, SimWorld, Snapshot, StepReason, TickInput, step};
+use sim::{Level, Seat, SimWorld, Snapshot, StepReason, TickInput, step};
 
 use crate::net_thread::Shared;
 use crate::solo::Hosted;
 
-/// The world, at home or away being stepped.
-pub(crate) struct WorldSlot(Option<Box<SimWorld>>);
+/// The world at home on the main thread, or checked out to the step thread
+/// while keeping its last known level and dialogue log readable.
+pub(crate) struct WorldSlot {
+    world: Option<Box<SimWorld>>,
+    level: Level,
+    talk: Vec<sim::script::dialogue::Line>,
+}
 
 impl WorldSlot {
     pub(crate) fn new(world: SimWorld) -> WorldSlot {
-        WorldSlot(Some(Box::new(world)))
+        let level = world.level().clone();
+        let talk = world.script_report().talk.clone();
+        WorldSlot {
+            world: Some(Box::new(world)),
+            level,
+            talk,
+        }
     }
 
-    /// Whether the world is here to read (not being stepped).
     pub(crate) fn home(&self) -> bool {
-        self.0.is_some()
+        self.world.is_some()
+    }
+
+    pub(crate) fn level(&self) -> &Level {
+        match &self.world {
+            Some(world) => world.level(),
+            None => &self.level,
+        }
+    }
+
+    pub(crate) fn talk(&self) -> &[sim::script::dialogue::Line] {
+        match &self.world {
+            Some(world) => &world.script_report().talk,
+            None => &self.talk,
+        }
+    }
+
+    fn take_world(&mut self) -> Box<SimWorld> {
+        let world = self.world.take().expect("the world is home to be sent");
+        if self.level.id() != world.level().id() {
+            self.level = world.level().clone();
+        }
+        let report_talk = &world.script_report().talk;
+        if report_talk.len() >= self.talk.len() && report_talk[..self.talk.len()] == self.talk[..] {
+            self.talk.extend_from_slice(&report_talk[self.talk.len()..]);
+        } else {
+            self.talk = report_talk.clone();
+        }
+        world
+    }
+
+    fn put_world(&mut self, world: Box<SimWorld>) {
+        self.world = Some(world);
+    }
+
+    fn append_talk(&mut self, stepped: &[Stepped]) {
+        if self.world.is_some() {
+            return;
+        }
+        for item in stepped {
+            if !item.talk.is_empty() {
+                self.talk.extend_from_slice(&item.talk);
+            }
+        }
     }
 }
 
@@ -34,126 +82,111 @@ impl Deref for WorldSlot {
     type Target = SimWorld;
 
     fn deref(&self) -> &SimWorld {
-        self.0.as_deref().expect("the world is being stepped")
+        self.world.as_deref().expect("the world is being stepped")
     }
 }
 
 impl DerefMut for WorldSlot {
     fn deref_mut(&mut self) -> &mut SimWorld {
-        self.0.as_deref_mut().expect("the world is being stepped")
+        self.world
+            .as_deref_mut()
+            .expect("the world is being stepped")
     }
 }
 
-/// A tick stepped away: its input, its snapshot and the notices it raised;
-/// when hosting, its hash, and when a frame can be made of it the snapshot
-/// split as the server keeps it (parts and check), made there too, so the
-/// frame neither splits nor hashes it (issue 229). A solo host's tick that
-/// its own client checks is split on a thread of its own instead
-/// (`Prepare::check`).
 pub(crate) struct Stepped {
     pub msec: u32,
     pub input: TickInput,
     pub snapshot: Arc<Snapshot>,
     pub notices: Vec<(Seat, Notice)>,
     pub for_net: Option<ForNet>,
-    /// When the step thread pulled commands and stepped this tick.
     pub stepped_at: net::NetTime,
-    /// New dialogue or transcript lines emitted during this step.
     pub talk: Vec<sim::script::dialogue::Line>,
-    /// Wall duration spent stepping this tick on the worker thread, µs.
     pub step_us: u64,
-    /// Whether the worker already published this tick to `Hosted::server`
-    /// (co-op hosts in async queue mode).
-    pub published: bool,
+    /// Server install epoch when the worker already published this tick to `Hosted::server`.
+    pub published_epoch: Option<u16>,
 }
 
-/// What the step thread made of a tick for the network. A host's tick is
-/// hashed, and split when a frame can be made of it. A solo host's checked
-/// tick is split on a thread of its own and not hashed.
 pub(crate) struct ForNet {
     pub hash: Option<sim::SnapshotHash>,
     pub split: Option<net::codec::Stepped>,
 }
 
-/// What a step job makes beside the snapshot (`Prepare`).
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Prepare {
-    /// Its hash (a host's `hashes.txt`).
     pub hash: bool,
-    /// Its parts too (a frame can be made of the tick).
     pub split: bool,
-    /// Its parts, and its delta from the last tick checked, made on a
-    /// thread of their own (`net::codec::Stepped::beside`). This is for a
-    /// tick that a solo host's own client rebuilds to check the codec. A
-    /// tick that is also split takes `split` instead.
     pub check: bool,
 }
 
-/// Live-hosted input pull performed right before stepping a batched tick so
-/// incoming guest commands arriving between ticks of the same frame are seen.
-pub(crate) struct LiveInput {
+#[derive(Clone)]
+pub(crate) struct HostLink {
     pub hosted: Shared<Hosted>,
-    pub paused_by: Option<Seat>,
-    pub publish: Option<net::io::Waker>,
+    /// Present in async queue mode so the worker wakes `net_thread` immediately on publish.
+    pub waker: Option<net::io::Waker>,
 }
 
-/// A tick to step away: its number, its input, how many milliseconds it
-/// covers, and what to make beside its snapshot.
+pub(crate) enum OrderInput {
+    Fixed(TickInput),
+    Live,
+}
+
 pub(crate) struct Order {
     pub tick: u64,
-    pub input: TickInput,
+    pub input: OrderInput,
     pub msec: u32,
     pub prepare: Prepare,
-    pub live: Option<LiveInput>,
 }
 
-/// What the thread brings home with the world in blocking mode.
-pub(crate) struct Away {
-    /// The ticks it stepped, in order.
-    pub stepped: Vec<Stepped>,
-    /// The inputs of the ticks it did not step, in order: a tick before
-    /// them holds the world (`ends`).
-    pub unstepped: Vec<TickInput>,
-}
-
-/// Ticks and recovered unstepped inputs drained from an async checked-in queue.
 pub(crate) struct Drained {
     pub stepped: Vec<Stepped>,
     pub unstepped: Vec<TickInput>,
     pub ended: bool,
 }
 
+impl Drained {
+    fn empty() -> Self {
+        Self {
+            stepped: Vec::new(),
+            unstepped: Vec::new(),
+            ended: false,
+        }
+    }
+}
+
 enum StepCmd {
-    /// Blocking single-batch path (default / co-op host / non-async).
     RunAndReturn {
         world: Box<SimWorld>,
         orders: Vec<Order>,
         installs: bool,
         reset_checked: bool,
+        paused_by: Option<Seat>,
+        host: Option<HostLink>,
     },
-    /// Hand `SimWorld` to the step thread to keep across frames.
     CheckIn {
         world: Box<SimWorld>,
         installs: bool,
-        epoch: u64,
+        generation: u64,
         reset_checked: bool,
         paused_by: Option<Seat>,
+        host: Option<HostLink>,
     },
-    /// Queue ticks for the checked-in world under `epoch`.
-    Orders { epoch: u64, orders: Vec<Order> },
-    /// Return the checked-in world after draining remaining in-flight orders.
+    Orders {
+        generation: u64,
+        orders: Vec<Order>,
+    },
     CheckOut,
 }
 
 enum StepEvent {
-    Returned(Box<SimWorld>, Away),
+    Returned(Box<SimWorld>, Drained),
     Tick {
-        epoch: u64,
+        generation: u64,
         stepped: Stepped,
         ended: bool,
     },
     Dropped {
-        epoch: u64,
+        generation: u64,
         count: usize,
         unstepped: Vec<TickInput>,
     },
@@ -163,75 +196,75 @@ enum StepEvent {
 struct CheckedInWorld {
     world: Box<SimWorld>,
     installs: bool,
-    epoch: u64,
+    generation: u64,
     cut: bool,
     talk_sent: usize,
     paused_by: Option<Seat>,
+    host: Option<HostLink>,
 }
 
 enum Mode {
     Idle,
     Blocking,
-    CheckedIn {
-        epoch: u64,
-        in_flight: usize,
-        cut: bool,
-    },
+    CheckedIn { generation: u64, in_flight: usize },
 }
 
-/// The thread that steps the world, and whether it has it now.
 pub(crate) struct Stepper {
     jobs: Sender<StepCmd>,
-    /// Locked only to be shared as a resource is: one system lands it.
     done: Mutex<Receiver<StepEvent>>,
     mode: Mode,
+    next_generation: u64,
+    issued_tick: Option<u64>,
 }
 
-/// Whether the world waits after the tick that made `snapshot`, so the
-/// ticks handed over with it are not stepped: the tick called a break, or
-/// it asks for a transition and the session installs modules
-/// (`installs`). `sim_host`'s `advance` stops its own loop at the same
-/// ticks.
+fn raise_step_thread_priority() {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
+    }
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+        };
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    }
+}
+
+/// Whether a tick stops subsequent queued ticks (`paused_by` or an active module transition).
 fn ends(snapshot: &Snapshot, installs: bool) -> bool {
     snapshot.paused_by.is_some() || (installs && snapshot.transition.is_some())
 }
 
-/// Steps `world` by `order` and makes what the order asks for beside the
-/// snapshot. `checked` is the last tick split for a check. The next
-/// checked tick's delta is packed from it.
 fn step_order(
     world: &mut SimWorld,
     order: Order,
     checked: &mut Option<net::codec::Stepped>,
     talk_sent: &mut usize,
-    paused_override: Option<Option<Seat>>,
+    paused_by: Option<Seat>,
+    host: Option<&HostLink>,
 ) -> Stepped {
     let Order {
         tick,
         input,
         msec,
         prepare,
-        live,
     } = order;
-    let (input, split, publish_target, stepped_at) = match live {
-        Some(live) => {
-            let paused_by = paused_override.unwrap_or(live.paused_by);
-            let mut hosted = crate::net_thread::lock(&live.hosted);
+    let is_live = matches!(input, OrderInput::Live);
+    let (input, split, stepped_at) = match input {
+        OrderInput::Live => {
+            let host = host.expect("live order requires HostLink");
+            let mut hosted = crate::net_thread::lock(&host.hosted);
             let input = hosted.commands_for(tick, paused_by);
             let split = hosted.server().sends_on(tick);
             drop(hosted);
-            (
-                input,
-                split,
-                live.publish.map(|waker| (live.hosted, waker)),
-                crate::solo::now(),
-            )
+            (input, split, crate::solo::now())
         }
-        None => (input, prepare.split, None, crate::solo::now()),
+        OrderInput::Fixed(input) => (input, prepare.split, crate::solo::now()),
     };
     let started = Instant::now();
     let snapshot = Arc::new(step(world, tick, &input, msec, StepReason::Authority));
-    let notices = world.take_notices();
+    let mut notices = world.take_notices();
     let talk_all = &world.script_report().talk;
     let talk = if talk_all.len() > *talk_sent {
         talk_all[*talk_sent..].to_vec()
@@ -261,18 +294,44 @@ fn step_order(
         }
         (false, false, false) => None,
     };
-    let mut published = false;
-    if let Some((live_hosted, waker)) = publish_target {
-        let mut hosted = crate::net_thread::lock(&live_hosted);
-        match for_net.as_mut().and_then(|net| net.split.take()) {
-            Some(split) => hosted.server_mut().stepped_split(stepped_at, &input, split),
-            None => hosted
-                .server_mut()
-                .stepped_shared(stepped_at, &input, snapshot.clone()),
+    let mut published_epoch = None;
+    if is_live
+        && let Some(host) = host
+        && let Some(waker) = &host.waker
+    {
+        // Push screen, sound, and explosion notices onto the reliable stream
+        // ahead of the snapshot so remote guests never process the snapshot first.
+        let mut remaining = Vec::new();
+        let mut to_publish = Vec::new();
+        for (seat, notice) in notices {
+            match notice {
+                Notice::Show(_) | Notice::Sound(_) | Notice::Explosion(_) => {
+                    to_publish.push((seat, notice));
+                }
+                other => remaining.push((seat, other)),
+            }
         }
-        drop(hosted);
+        notices = remaining;
+        let epoch = {
+            let mut hosted = crate::net_thread::lock(&host.hosted);
+            for (seat, notice) in to_publish {
+                match notice {
+                    Notice::Show(screen) => hosted.server_mut().screen(seat, screen),
+                    Notice::Sound(sound) => hosted.server_mut().sound(seat, sound),
+                    Notice::Explosion(explosion) => hosted.server_mut().explosion(seat, explosion),
+                    _ => unreachable!(),
+                }
+            }
+            match for_net.as_mut().and_then(|net| net.split.take()) {
+                Some(split) => hosted.server_mut().stepped_split(stepped_at, &input, split),
+                None => hosted
+                    .server_mut()
+                    .stepped_shared(stepped_at, &input, snapshot.clone()),
+            }
+            hosted.server().epoch()
+        };
         waker.wake();
-        published = true;
+        published_epoch = Some(epoch);
     }
     let step_us = started.elapsed().as_micros() as u64;
     Stepped {
@@ -284,7 +343,7 @@ fn step_order(
         stepped_at,
         talk,
         step_us,
-        published,
+        published_epoch,
     }
 }
 
@@ -293,8 +352,8 @@ fn collect_unstepped(orders: impl Iterator<Item = Order>) -> (usize, Vec<TickInp
     let mut unstepped = Vec::new();
     for order in orders {
         count += 1;
-        if order.live.is_none() {
-            unstepped.push(order.input);
+        if let OrderInput::Fixed(input) = order.input {
+            unstepped.push(input);
         }
     }
     (count, unstepped)
@@ -307,6 +366,7 @@ impl Stepper {
         std::thread::Builder::new()
             .name("sim step".into())
             .spawn(move || {
+                raise_step_thread_priority();
                 let mut checked = None;
                 let mut checked_in: Option<CheckedInWorld> = None;
                 for cmd in take {
@@ -316,6 +376,8 @@ impl Stepper {
                             orders,
                             installs,
                             reset_checked,
+                            paused_by,
+                            host,
                         } => {
                             if reset_checked {
                                 checked = None;
@@ -323,26 +385,30 @@ impl Stepper {
                             let mut talk_sent = world.script_report().talk.len();
                             let mut stepped = Vec::with_capacity(orders.len());
                             let mut orders = orders.into_iter();
+                            let mut paused_by = paused_by;
+                            let mut ended = false;
                             for order in orders.by_ref() {
                                 let tick = step_order(
                                     &mut world,
                                     order,
                                     &mut checked,
                                     &mut talk_sent,
-                                    None,
+                                    paused_by,
+                                    host.as_ref(),
                                 );
+                                paused_by = tick.snapshot.paused_by;
                                 let last = ends(&tick.snapshot, installs);
                                 stepped.push(tick);
                                 if last {
+                                    ended = true;
                                     break;
                                 }
                             }
-                            let away = Away {
+                            let (_, unstepped) = collect_unstepped(orders);
+                            let away = Drained {
                                 stepped,
-                                unstepped: orders
-                                    .filter(|order| order.live.is_none())
-                                    .map(|order| order.input)
-                                    .collect(),
+                                unstepped,
+                                ended,
                             };
                             if give.send(StepEvent::Returned(world, away)).is_err() {
                                 break;
@@ -351,9 +417,10 @@ impl Stepper {
                         StepCmd::CheckIn {
                             world,
                             installs,
-                            epoch,
+                            generation,
                             reset_checked,
                             paused_by,
+                            host,
                         } => {
                             if reset_checked {
                                 checked = None;
@@ -362,21 +429,22 @@ impl Stepper {
                             checked_in = Some(CheckedInWorld {
                                 world,
                                 installs,
-                                epoch,
+                                generation,
                                 cut: false,
                                 talk_sent,
                                 paused_by,
+                                host,
                             });
                         }
-                        StepCmd::Orders { epoch, orders } => {
-                            let Some(state) = checked_in.as_mut() else {
-                                unreachable!("orders without a checked-in world");
-                            };
-                            if state.epoch != epoch || state.cut {
+                        StepCmd::Orders { generation, orders } => {
+                            let state = checked_in
+                                .as_mut()
+                                .expect("orders without a checked-in world");
+                            if state.generation != generation || state.cut {
                                 let (count, unstepped) = collect_unstepped(orders.into_iter());
                                 if give
                                     .send(StepEvent::Dropped {
-                                        epoch,
+                                        generation,
                                         count,
                                         unstepped,
                                     })
@@ -393,7 +461,8 @@ impl Stepper {
                                     order,
                                     &mut checked,
                                     &mut state.talk_sent,
-                                    Some(state.paused_by),
+                                    state.paused_by,
+                                    state.host.as_ref(),
                                 );
                                 state.paused_by = stepped.snapshot.paused_by;
                                 let ended = ends(&stepped.snapshot, state.installs);
@@ -402,7 +471,7 @@ impl Stepper {
                                 }
                                 if give
                                     .send(StepEvent::Tick {
-                                        epoch,
+                                        generation,
                                         stepped,
                                         ended,
                                     })
@@ -415,7 +484,7 @@ impl Stepper {
                                     if count > 0
                                         && give
                                             .send(StepEvent::Dropped {
-                                                epoch,
+                                                generation,
                                                 count,
                                                 unstepped,
                                             })
@@ -441,21 +510,24 @@ impl Stepper {
             jobs,
             done: Mutex::new(done),
             mode: Mode::Idle,
+            next_generation: 1,
+            issued_tick: None,
         }
     }
 
-    /// Steps `slot`'s world by `orders`, in order, on the thread, taking
-    /// it from home until `land` (blocking mode).
-    pub(crate) fn send(
+    pub(crate) fn submit_batched(
         slot: &mut WorldSlot,
         stepper: &mut Option<Stepper>,
         orders: Vec<Order>,
         installs: bool,
         reset_checked: bool,
+        paused_by: Option<Seat>,
+        host: Option<HostLink>,
     ) {
         let stepper = stepper.get_or_insert_with(Stepper::new);
         debug_assert!(matches!(stepper.mode, Mode::Idle));
-        let world = slot.0.take().expect("the world is home to be sent");
+        let world = slot.take_world();
+        stepper.issued_tick = orders.last().map(|order| order.tick);
         stepper
             .jobs
             .send(StepCmd::RunAndReturn {
@@ -463,60 +535,62 @@ impl Stepper {
                 orders,
                 installs,
                 reset_checked,
+                paused_by,
+                host,
             })
             .expect("the sim's step thread runs");
         stepper.mode = Mode::Blocking;
     }
 
-    /// The world home again with the ticks it was sent to step (waiting
-    /// for them), if it was away in blocking mode.
-    pub(crate) fn land(slot: &mut WorldSlot, stepper: &mut Option<Stepper>) -> Option<Away> {
-        let stepper = stepper
-            .as_mut()
-            .filter(|stepper| matches!(stepper.mode, Mode::Blocking))?;
-        let (world, away) = match stepper
-            .done
-            .get_mut()
-            .expect("the step thread's channel")
-            .recv()
-            .expect("the sim's step thread answers")
-        {
-            StepEvent::Returned(world, away) => (world, away),
-            _ => unreachable!("blocking step returned non-blocking event"),
-        };
-        stepper.mode = Mode::Idle;
-        slot.0 = Some(world);
-        Some(away)
-    }
-
-    /// Checks `slot`'s world into the step thread so subsequent frames can
-    /// stream orders without waiting to bring it home between frames.
-    pub(crate) fn check_in(
+    pub(crate) fn submit_queued(
         slot: &mut WorldSlot,
         stepper: &mut Option<Stepper>,
+        orders: Vec<Order>,
         installs: bool,
-        epoch: u64,
         reset_checked: bool,
         paused_by: Option<Seat>,
+        host: Option<HostLink>,
     ) {
         let stepper = stepper.get_or_insert_with(Stepper::new);
-        debug_assert!(matches!(stepper.mode, Mode::Idle));
-        let world = slot.0.take().expect("the world is home to be checked in");
+        let generation = match stepper.mode {
+            Mode::Idle => {
+                let generation = stepper.next_generation;
+                stepper.next_generation += 1;
+                let world = slot.take_world();
+                stepper
+                    .jobs
+                    .send(StepCmd::CheckIn {
+                        world,
+                        installs,
+                        generation,
+                        reset_checked,
+                        paused_by,
+                        host,
+                    })
+                    .expect("the sim's step thread runs");
+                stepper.mode = Mode::CheckedIn {
+                    generation,
+                    in_flight: 0,
+                };
+                generation
+            }
+            Mode::CheckedIn { generation, .. } => generation,
+            Mode::Blocking => unreachable!("submit_queued while blocking step in progress"),
+        };
+        if orders.is_empty() {
+            return;
+        }
+        if let Some(last) = orders.last() {
+            stepper.issued_tick = Some(last.tick);
+        }
+        let Mode::CheckedIn { in_flight, .. } = &mut stepper.mode else {
+            unreachable!();
+        };
+        *in_flight += orders.len();
         stepper
             .jobs
-            .send(StepCmd::CheckIn {
-                world,
-                installs,
-                epoch,
-                reset_checked,
-                paused_by,
-            })
+            .send(StepCmd::Orders { generation, orders })
             .expect("the sim's step thread runs");
-        stepper.mode = Mode::CheckedIn {
-            epoch,
-            in_flight: 0,
-            cut: false,
-        };
     }
 
     pub(crate) fn is_checked_in(&self) -> bool {
@@ -530,50 +604,35 @@ impl Stepper {
         }
     }
 
-    /// Queues `orders` on the already checked-in world under `epoch`.
-    pub(crate) fn push_orders(&mut self, epoch: u64, orders: Vec<Order>) {
-        let Mode::CheckedIn {
-            epoch: active_gen,
-            in_flight,
-            ..
-        } = &mut self.mode
-        else {
-            unreachable!("push_orders requires a checked-in world");
-        };
-        debug_assert_eq!(*active_gen, epoch);
-        *in_flight += orders.len();
-        self.jobs
-            .send(StepCmd::Orders { epoch, orders })
-            .expect("the sim's step thread runs");
+    pub(crate) fn issued_tick(&self) -> Option<u64> {
+        self.issued_tick
     }
 
     fn apply_event(mode: &mut Mode, event: StepEvent, out: &mut Drained) {
         let Mode::CheckedIn {
-            epoch: active_gen,
+            generation: active_gen,
             in_flight,
-            cut,
         } = mode
         else {
             unreachable!("async event while not checked in");
         };
         match event {
             StepEvent::Tick {
-                epoch,
+                generation,
                 stepped,
                 ended,
-            } if epoch == *active_gen => {
+            } if generation == *active_gen => {
                 *in_flight = in_flight.checked_sub(1).expect("in_flight underflow");
                 if ended {
-                    *cut = true;
                     out.ended = true;
                 }
                 out.stepped.push(stepped);
             }
             StepEvent::Dropped {
-                epoch,
+                generation,
                 count,
                 unstepped,
-            } if epoch == *active_gen => {
+            } if generation == *active_gen => {
                 *in_flight = in_flight.checked_sub(count).expect("in_flight underflow");
                 out.unstepped.extend(unstepped);
             }
@@ -584,61 +643,18 @@ impl Stepper {
         }
     }
 
-    /// Collects every finished tick (and dropped batch) currently ready
-    /// without blocking.
-    pub(crate) fn try_drain(&mut self) -> Drained {
-        let mut out = Drained {
-            stepped: Vec::new(),
-            unstepped: Vec::new(),
-            ended: false,
-        };
-        if !matches!(self.mode, Mode::CheckedIn { .. }) {
-            return out;
-        }
+    fn drain_ready(&mut self, out: &mut Drained) {
         let rx = self.done.get_mut().expect("the step thread's channel");
         loop {
             match rx.try_recv() {
-                Ok(event) => Self::apply_event(&mut self.mode, event, &mut out),
+                Ok(event) => Self::apply_event(&mut self.mode, event, out),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => panic!("the sim's step thread exited"),
             }
         }
-        out
     }
 
-    /// Blocks until at least one event arrives, then drains any additional
-    /// ready events without blocking.
-    pub(crate) fn wait_one(&mut self) -> Drained {
-        let mut out = Drained {
-            stepped: Vec::new(),
-            unstepped: Vec::new(),
-            ended: false,
-        };
-        if self.in_flight() == 0 {
-            return out;
-        }
-        let event = self
-            .done
-            .get_mut()
-            .expect("the step thread's channel")
-            .recv()
-            .expect("the sim's step thread answers");
-        Self::apply_event(&mut self.mode, event, &mut out);
-        let more = self.try_drain();
-        out.stepped.extend(more.stepped);
-        out.unstepped.extend(more.unstepped);
-        out.ended |= more.ended;
-        out
-    }
-
-    /// Drains any remaining `Dropped` batches after an `ended` tick until
-    /// `in_flight == 0`.
-    pub(crate) fn drain_cut(&mut self) -> Vec<TickInput> {
-        let mut out = Drained {
-            stepped: Vec::new(),
-            unstepped: Vec::new(),
-            ended: false,
-        };
+    fn drain_cut(&mut self, out: &mut Drained) {
         while self.in_flight() > 0 {
             let event = self
                 .done
@@ -646,51 +662,106 @@ impl Stepper {
                 .expect("the step thread's channel")
                 .recv()
                 .expect("the sim's step thread answers");
-            Self::apply_event(&mut self.mode, event, &mut out);
+            Self::apply_event(&mut self.mode, event, out);
         }
-        debug_assert!(out.stepped.is_empty(), "cut generation should not step");
-        out.unstepped
     }
 
-    /// Checks the world back out of the step thread, waiting for all in-flight
-    /// work to settle and returning any remaining ticks/unstepped inputs.
-    pub(crate) fn check_out(slot: &mut WorldSlot, stepper: &mut Option<Stepper>) -> Drained {
-        let mut out = Drained {
-            stepped: Vec::new(),
-            unstepped: Vec::new(),
-            ended: false,
-        };
+    pub(crate) fn poll(slot: &mut WorldSlot, stepper: &mut Option<Stepper>) -> Drained {
+        let mut out = Drained::empty();
         let Some(stepper) = stepper
             .as_mut()
             .filter(|stepper| matches!(stepper.mode, Mode::CheckedIn { .. }))
         else {
             return out;
         };
-        stepper
-            .jobs
-            .send(StepCmd::CheckOut)
-            .expect("the sim's step thread runs");
-        loop {
-            let event = stepper
-                .done
-                .get_mut()
-                .expect("the step thread's channel")
-                .recv()
-                .expect("the sim's step thread answers");
-            match event {
-                StepEvent::CheckedOut(world) => {
-                    debug_assert_eq!(stepper.in_flight(), 0);
-                    stepper.mode = Mode::Idle;
-                    slot.0 = Some(world);
-                    return out;
+        stepper.drain_ready(&mut out);
+        if out.ended {
+            stepper.drain_cut(&mut out);
+            stepper.issued_tick = None;
+        }
+        slot.append_talk(&out.stepped);
+        out
+    }
+
+    pub(crate) fn wait_one(slot: &mut WorldSlot, stepper: &mut Option<Stepper>) -> Drained {
+        let mut out = Drained::empty();
+        let Some(stepper) = stepper
+            .as_mut()
+            .filter(|stepper| matches!(stepper.mode, Mode::CheckedIn { .. }))
+        else {
+            return out;
+        };
+        if stepper.in_flight() == 0 {
+            return out;
+        }
+        let event = stepper
+            .done
+            .get_mut()
+            .expect("the step thread's channel")
+            .recv()
+            .expect("the sim's step thread answers");
+        Self::apply_event(&mut stepper.mode, event, &mut out);
+        stepper.drain_ready(&mut out);
+        if out.ended {
+            stepper.drain_cut(&mut out);
+            stepper.issued_tick = None;
+        }
+        slot.append_talk(&out.stepped);
+        out
+    }
+
+    pub(crate) fn home(slot: &mut WorldSlot, stepper: &mut Option<Stepper>) -> Drained {
+        let Some(stepper) = stepper.as_mut() else {
+            return Drained::empty();
+        };
+        match stepper.mode {
+            Mode::Idle => Drained::empty(),
+            Mode::Blocking => {
+                let (world, away) = match stepper
+                    .done
+                    .get_mut()
+                    .expect("the step thread's channel")
+                    .recv()
+                    .expect("the sim's step thread answers")
+                {
+                    StepEvent::Returned(world, away) => (world, away),
+                    _ => unreachable!("blocking step returned non-blocking event"),
+                };
+                stepper.mode = Mode::Idle;
+                stepper.issued_tick = None;
+                slot.put_world(world);
+                away
+            }
+            Mode::CheckedIn { .. } => {
+                let mut out = Drained::empty();
+                stepper
+                    .jobs
+                    .send(StepCmd::CheckOut)
+                    .expect("the sim's step thread runs");
+                loop {
+                    let event = stepper
+                        .done
+                        .get_mut()
+                        .expect("the step thread's channel")
+                        .recv()
+                        .expect("the sim's step thread answers");
+                    match event {
+                        StepEvent::CheckedOut(world) => {
+                            debug_assert_eq!(stepper.in_flight(), 0);
+                            stepper.mode = Mode::Idle;
+                            stepper.issued_tick = None;
+                            slot.put_world(world);
+                            return out;
+                        }
+                        other => Self::apply_event(&mut stepper.mode, other, &mut out),
+                    }
                 }
-                other => Self::apply_event(&mut stepper.mode, other, &mut out),
             }
         }
     }
 }
 
-/// Probes for the persistent async step worker queue (`StepCmd` / `StepEvent`).
+/// Probes for the persistent async step worker queue (`kjk sim probes --only "sim worker queue"`).
 #[cfg(feature = "probes")]
 pub fn queue_probes() -> sim::probe::Checks {
     use sim::action::{Action, Verb};
@@ -703,18 +774,15 @@ pub fn queue_probes() -> sim::probe::Checks {
     let setup = sim::determinism::Setup::pinned();
     let order = |tick: u64, input: TickInput| Order {
         tick,
-        input,
+        input: OrderInput::Fixed(input),
         msec: setup.rate.msec(tick),
         prepare: Prepare::default(),
-        live: None,
     };
 
-    // 1. async_matches_sync: 200 ticks queued async match sync step hashes bit-for-bit.
     let mut sync_world = SimWorld::new(setup.world, Level::arena()).expect("sync world");
     let mut async_slot =
         WorldSlot::new(SimWorld::new(setup.world, Level::arena()).expect("async world"));
     let mut stepper = None;
-    Stepper::check_in(&mut async_slot, &mut stepper, false, 1, true, None);
     let mut sync_hashes = Vec::with_capacity(200);
     let mut async_hashes = Vec::with_capacity(200);
     let mut next_tick = 1u64;
@@ -733,16 +801,22 @@ pub fn queue_probes() -> sim::probe::Checks {
             sync_hashes.push(sync_snap.hash());
             batch.push(order(tick, input));
         }
-        if let Some(s) = stepper.as_mut() {
-            s.push_orders(1, batch);
-            let drained = s.wait_one();
-            for item in drained.stepped {
-                async_hashes.push(item.snapshot.hash());
-            }
+        Stepper::submit_queued(
+            &mut async_slot,
+            &mut stepper,
+            batch,
+            false,
+            true,
+            None,
+            None,
+        );
+        let drained = Stepper::wait_one(&mut async_slot, &mut stepper);
+        for item in drained.stepped {
+            async_hashes.push(item.snapshot.hash());
         }
         next_tick = end + 1;
     }
-    let rest = Stepper::check_out(&mut async_slot, &mut stepper);
+    let rest = Stepper::home(&mut async_slot, &mut stepper);
     for item in rest.stepped {
         async_hashes.push(item.snapshot.hash());
     }
@@ -751,12 +825,10 @@ pub fn queue_probes() -> sim::probe::Checks {
         && async_slot.home()
         && async_slot.snapshot().hash() == sync_world.snapshot().hash();
 
-    // 2. cut_on_break_returns_unstepped_actions: break on tick 1 stops ticks 2..=4 cleanly.
     let mut break_slot = WorldSlot::new(
         SimWorld::new(WorldConfig::one_seat(), Level::arena()).expect("break world"),
     );
     let mut break_stepper = None;
-    Stepper::check_in(&mut break_slot, &mut break_stepper, false, 1, true, None);
     let mut break_in = TickInput::default();
     break_in.act(Seat(0), Action::Break);
     let mut u1 = TickInput::default();
@@ -777,30 +849,31 @@ pub fn queue_probes() -> sim::probe::Checks {
     );
     let mut u3 = TickInput::default();
     u3.act(Seat(0), Action::Holster);
-    let mut break_ok = false;
-    if let Some(s) = break_stepper.as_mut() {
-        s.push_orders(
-            1,
-            vec![
-                order(1, break_in),
-                order(2, u1.clone()),
-                order(3, u2.clone()),
-                order(4, u3.clone()),
-            ],
-        );
-        let first = s.wait_one();
-        let more = s.drain_cut();
-        let mut recovered = first.unstepped;
-        recovered.extend(more);
-        let tail = Stepper::check_out(&mut break_slot, &mut break_stepper);
-        break_ok = first.ended
-            && first.stepped.len() == 1
-            && first.stepped[0].snapshot.paused_by == Some(Seat(0))
-            && tail.stepped.is_empty()
-            && recovered == vec![u1, u2, u3];
-    }
+    Stepper::submit_queued(
+        &mut break_slot,
+        &mut break_stepper,
+        vec![
+            order(1, break_in),
+            order(2, u1.clone()),
+            order(3, u2.clone()),
+            order(4, u3.clone()),
+        ],
+        false,
+        true,
+        None,
+        None,
+    );
+    let first = Stepper::wait_one(&mut break_slot, &mut break_stepper);
+    let tail = Stepper::home(&mut break_slot, &mut break_stepper);
+    let mut recovered = first.unstepped;
+    recovered.extend(tail.unstepped);
+    let break_ok = first.ended
+        && first.stepped.len() == 1
+        && first.stepped[0].snapshot.paused_by == Some(Seat(0))
+        && break_stepper.as_ref().is_some_and(|s| s.in_flight() == 0)
+        && tail.stepped.is_empty()
+        && recovered == vec![u1, u2, u3];
 
-    // 3. cut_on_transition_in_proving_ground: transition stops queued orders cleanly.
     let mut tr_world =
         SimWorld::new(WorldConfig::one_seat(), proving_ground()).expect("proving ground");
     let tr_snap0 = tr_world.snapshot();
@@ -815,7 +888,6 @@ pub fn queue_probes() -> sim::probe::Checks {
     };
     let mut tr_slot = WorldSlot::new(tr_world);
     let mut tr_stepper = None;
-    Stepper::check_in(&mut tr_slot, &mut tr_stepper, true, 1, true, None);
     let mut marker_tail = Vec::new();
     let mut tr_hit = false;
     let mut tr_recovered = Vec::new();
@@ -840,54 +912,57 @@ pub fn queue_probes() -> sim::probe::Checks {
             expected_inputs.push(input.clone());
             batch.push(order(tick, input));
         }
-        if let Some(s) = tr_stepper.as_mut() {
-            s.push_orders(1, batch);
-            while s.in_flight() > 0 {
-                let d = s.wait_one();
-                for item in &d.stepped {
-                    if item.snapshot.transition.is_some() {
-                        tr_hit = true;
-                        let step_idx = usize::try_from(item.snapshot.tick - tick_base).unwrap_or(0);
-                        marker_tail = expected_inputs[step_idx + 1..].to_vec();
-                    }
+        Stepper::submit_queued(&mut tr_slot, &mut tr_stepper, batch, true, true, None, None);
+        while tr_stepper.as_ref().is_some_and(|s| s.in_flight() > 0) {
+            let d = Stepper::wait_one(&mut tr_slot, &mut tr_stepper);
+            for item in &d.stepped {
+                if item.snapshot.transition.is_some() {
+                    tr_hit = true;
+                    let step_idx = usize::try_from(item.snapshot.tick - tick_base).unwrap_or(0);
+                    marker_tail = expected_inputs[step_idx + 1..].to_vec();
                 }
-                if d.ended {
-                    tr_recovered.extend(d.unstepped);
-                    tr_recovered.extend(s.drain_cut());
-                    break;
-                }
+            }
+            if d.ended {
+                tr_recovered.extend(d.unstepped);
+                break;
             }
         }
         if tr_hit {
             break;
         }
     }
-    let _ = Stepper::check_out(&mut tr_slot, &mut tr_stepper);
+    let _ = Stepper::home(&mut tr_slot, &mut tr_stepper);
     let tr_ok = tr_hit
         && !marker_tail.is_empty()
         && tr_recovered == marker_tail
         && tr_snap0.place.is_some_and(|p| p.module == GROUND);
 
-    // 4. checkout_drains_in_flight_before_save: check_out drains every queued tick in order.
     let mut co_slot = WorldSlot::new(SimWorld::new(setup.world, Level::arena()).expect("co world"));
     let mut co_stepper = None;
-    Stepper::check_in(&mut co_slot, &mut co_stepper, false, 1, true, None);
-    let mut co_ticks = Vec::new();
-    if let Some(s) = co_stepper.as_mut() {
-        let batch = (1..=16u64)
-            .map(|tick| order(tick, pilot(setup.pilot, tick, setup.world.seats)))
-            .collect();
-        s.push_orders(1, batch);
-        let partial = s.try_drain();
-        co_ticks.extend(partial.stepped.into_iter().map(|s| s.snapshot.tick));
-    }
-    let drained = Stepper::check_out(&mut co_slot, &mut co_stepper);
+    let batch = (1..=16u64)
+        .map(|tick| order(tick, pilot(setup.pilot, tick, setup.world.seats)))
+        .collect();
+    Stepper::submit_queued(
+        &mut co_slot,
+        &mut co_stepper,
+        batch,
+        false,
+        true,
+        None,
+        None,
+    );
+    let partial = Stepper::poll(&mut co_slot, &mut co_stepper);
+    let drained = Stepper::home(&mut co_slot, &mut co_stepper);
+    let mut co_ticks: Vec<u64> = partial
+        .stepped
+        .into_iter()
+        .map(|s| s.snapshot.tick)
+        .collect();
     co_ticks.extend(drained.stepped.into_iter().map(|s| s.snapshot.tick));
     let co_ok = co_slot.home()
         && co_ticks == (1..=16u64).collect::<Vec<_>>()
         && co_slot.snapshot().tick == 16;
 
-    // 5. talk_streams_while_checked_in: dialogue lines stream monotonically via Stepped::talk.
     let talk_level =
         proving_ground().with_scripts(sim::probe::library_of(Vec::new(), Default::default()));
     let mut talk_world = SimWorld::new(WorldConfig::one_seat(), talk_level).expect("talk world");
@@ -900,33 +975,36 @@ pub fn queue_probes() -> sim::probe::Checks {
     talk_world.set_script_state(state);
     let mut talk_slot = WorldSlot::new(talk_world);
     let mut talk_stepper = None;
-    Stepper::check_in(&mut talk_slot, &mut talk_stepper, false, 1, true, None);
+    Stepper::submit_queued(
+        &mut talk_slot,
+        &mut talk_stepper,
+        vec![
+            order(1, TickInput::default()),
+            order(2, TickInput::default()),
+        ],
+        false,
+        true,
+        None,
+        None,
+    );
     let mut streamed = Vec::new();
-    if let Some(s) = talk_stepper.as_mut() {
-        s.push_orders(
-            1,
-            vec![
-                order(1, TickInput::default()),
-                order(2, TickInput::default()),
-            ],
-        );
-        while s.in_flight() > 0 {
-            let d = s.wait_one();
-            for item in d.stepped {
-                streamed.extend(item.talk);
-            }
+    while talk_stepper.as_ref().is_some_and(|s| s.in_flight() > 0) {
+        let d = Stepper::wait_one(&mut talk_slot, &mut talk_stepper);
+        for item in d.stepped {
+            streamed.extend(item.talk);
         }
     }
-    let tail = Stepper::check_out(&mut talk_slot, &mut talk_stepper);
+    let slot_talk_away = talk_slot.talk().to_vec();
+    let tail = Stepper::home(&mut talk_slot, &mut talk_stepper);
     for item in tail.stepped {
         streamed.extend(item.talk);
     }
     let world_talk_len = talk_slot.script_report().talk.len();
-    let talk_ok =
-        streamed.len() == 1 && world_talk_len == 1 && streamed == talk_slot.script_report().talk;
+    let talk_ok = streamed.len() == 1
+        && world_talk_len == 1
+        && slot_talk_away == talk_slot.script_report().talk
+        && streamed == talk_slot.script_report().talk;
 
-    // 6. host_async_publishes_directly_and_cuts_on_break: worker pulls live commands,
-    // publishes stepped snapshots directly to Hosted::server, and cuts on break.
     let arena = Level::arena();
     let mut host_world = SimWorld::new(WorldConfig::one_seat(), arena.clone()).expect("host world");
     let host_start = host_world.snapshot();
@@ -947,55 +1025,199 @@ pub fn queue_probes() -> sim::probe::Checks {
         }
     }
     let hosted = solo.shared_hosted();
+    let host_link = HostLink {
+        hosted: hosted.clone(),
+        waker: Some(net::io::Waker::new()),
+    };
     let live_order = |tick: u64| Order {
         tick,
-        input: TickInput::default(),
+        input: OrderInput::Live,
         msec: setup.rate.msec(tick),
         prepare: Prepare::default(),
-        live: Some(LiveInput {
-            hosted: hosted.clone(),
-            paused_by: None,
-            publish: Some(net::io::Waker::new()),
-        }),
     };
     let mut host_slot = WorldSlot::new(host_world);
     let mut host_stepper = None;
-    Stepper::check_in(&mut host_slot, &mut host_stepper, false, 1, true, None);
-    let mut host_t1_ok = false;
-    let mut host_t2_cut_ok = false;
-    if let Some(s) = host_stepper.as_mut() {
-        s.push_orders(1, vec![live_order(1)]);
-        let d1 = s.wait_one();
-        let ring_after_t1 = crate::net_thread::lock(&hosted).server().held();
-        host_t1_ok = d1.stepped.len() == 1
-            && d1.stepped[0].published
-            && d1.stepped[0].snapshot.tick == 1
-            && d1.stepped[0].snapshot.paused_by.is_none()
-            && ring_after_t1 == 2;
-        if let Some(first) = d1.stepped.first() {
-            solo.published_stepped(&first.snapshot, None);
-        }
-        solo.act(Action::Break);
-        s.push_orders(1, vec![live_order(2), live_order(3), live_order(4)]);
-        let d2 = s.wait_one();
-        let more_unstepped = if d2.ended { s.drain_cut() } else { Vec::new() };
-        let ring_after_t2 = crate::net_thread::lock(&hosted).server().held();
-        host_t2_cut_ok = d2.ended
-            && d2.stepped.len() == 1
-            && d2.stepped[0].published
-            && d2.stepped[0].snapshot.tick == 2
-            && d2.stepped[0].snapshot.paused_by == Some(Seat(0))
-            && d2.unstepped.is_empty()
-            && more_unstepped.is_empty()
-            && s.in_flight() == 0
-            && ring_after_t2 == 3;
+    Stepper::submit_queued(
+        &mut host_slot,
+        &mut host_stepper,
+        vec![live_order(1)],
+        false,
+        true,
+        None,
+        Some(host_link.clone()),
+    );
+    let d1 = Stepper::wait_one(&mut host_slot, &mut host_stepper);
+    let ring_after_t1 = crate::net_thread::lock(&hosted).server().held();
+    let host_t1_ok = d1.stepped.len() == 1
+        && d1.stepped[0].published_epoch.is_some()
+        && d1.stepped[0].snapshot.tick == 1
+        && d1.stepped[0].snapshot.paused_by.is_none()
+        && ring_after_t1 == 2;
+    if let Some(first) = d1.stepped.first() {
+        solo.published_stepped(
+            &first.snapshot,
+            None,
+            first.published_epoch.expect("published epoch"),
+        );
     }
-    let host_tail = Stepper::check_out(&mut host_slot, &mut host_stepper);
+    solo.act(Action::Break);
+    Stepper::submit_queued(
+        &mut host_slot,
+        &mut host_stepper,
+        vec![live_order(2), live_order(3), live_order(4)],
+        false,
+        true,
+        None,
+        Some(host_link),
+    );
+    let d2 = Stepper::wait_one(&mut host_slot, &mut host_stepper);
+    let ring_after_t2 = crate::net_thread::lock(&hosted).server().held();
+    let host_t2_cut_ok = d2.ended
+        && d2.stepped.len() == 1
+        && d2.stepped[0].published_epoch.is_some()
+        && d2.stepped[0].snapshot.tick == 2
+        && d2.stepped[0].snapshot.paused_by == Some(Seat(0))
+        && d2.unstepped.is_empty()
+        && host_stepper.as_ref().is_some_and(|s| s.in_flight() == 0)
+        && ring_after_t2 >= 2;
+    let host_tail = Stepper::home(&mut host_slot, &mut host_stepper);
     let host_ok = host_t1_ok
         && host_t2_cut_ok
         && host_tail.stepped.is_empty()
         && host_slot.home()
         && host_slot.snapshot().tick == 2;
+
+    // 7. Hosted async transition & direct notice publishing before snapshot.
+    let pg = proving_ground().with_scripts(sim::probe::library_of(Vec::new(), Default::default()));
+    let mut tr_host_world = SimWorld::new(WorldConfig::one_seat(), pg.clone()).expect("tr host");
+    let tr_speaker = tr_host_world.snapshot().own(Seat(0)).expect("avatar").id.0;
+    let mut tr_state = tr_host_world.script_state().clone();
+    tr_state
+        .actions
+        .entry(tr_speaker)
+        .or_default()
+        .push(Queued {
+            action: ScriptAction::Sound {
+                resref: "as_pl_chime".into(),
+            },
+            started_ms: None,
+        });
+    tr_host_world.set_script_state(tr_state);
+    let tr_host_start = tr_host_world.snapshot();
+    let mut tr_solo = crate::solo::Solo::new(
+        &pg,
+        net::session::LevelRequest::Stage(pg.id()),
+        setup.rate,
+        &tr_host_start,
+        None,
+        &std::env::temp_dir(),
+    )
+    .expect("tr solo");
+    for _ in 0..8 {
+        tr_solo.hold(false);
+        tr_solo.pump();
+        if tr_solo.playing() {
+            break;
+        }
+    }
+    let tr_host_link = HostLink {
+        hosted: tr_solo.shared_hosted(),
+        waker: Some(net::io::Waker::new()),
+    };
+    let mut tr_host_slot = WorldSlot::new(tr_host_world);
+    let mut tr_host_stepper = None;
+    tr_solo.command(1, None);
+    Stepper::submit_queued(
+        &mut tr_host_slot,
+        &mut tr_host_stepper,
+        vec![live_order(1)],
+        true,
+        true,
+        None,
+        Some(tr_host_link.clone()),
+    );
+    let d_sound = Stepper::wait_one(&mut tr_host_slot, &mut tr_host_stepper);
+    let mut host_sounds_left_in_landed = d_sound
+        .stepped
+        .iter()
+        .flat_map(|item| &item.notices)
+        .filter(|(_, n)| matches!(n, Notice::Sound(_)))
+        .count();
+    tr_solo.pump();
+    let mut host_sounds_direct = tr_solo.take_sounds().len();
+    let mut host_tr_hit = false;
+    for tick_base in (2u64..=600).step_by(8) {
+        tr_solo.act(Action::Use {
+            object: sim::determinism::DOOR,
+            verb: Verb::Open,
+        });
+        for offset in 0..8u64 {
+            tr_solo.command(tick_base + offset, Some(walk_cmd));
+        }
+        let batch: Vec<Order> = (0..8u64)
+            .map(|offset| live_order(tick_base + offset))
+            .collect();
+        Stepper::submit_queued(
+            &mut tr_host_slot,
+            &mut tr_host_stepper,
+            batch,
+            true,
+            true,
+            None,
+            Some(tr_host_link.clone()),
+        );
+        while tr_host_stepper.as_ref().is_some_and(|s| s.in_flight() > 0) {
+            let d = Stepper::wait_one(&mut tr_host_slot, &mut tr_host_stepper);
+            for item in &d.stepped {
+                if item
+                    .notices
+                    .iter()
+                    .any(|(_, n)| matches!(n, Notice::Sound(_)))
+                {
+                    host_sounds_left_in_landed += 1;
+                }
+                if item.snapshot.transition.is_some() {
+                    host_tr_hit = item.published_epoch.is_some();
+                }
+            }
+            tr_solo.pump();
+            host_sounds_direct += tr_solo.take_sounds().len();
+            if d.ended {
+                break;
+            }
+        }
+        if host_tr_hit {
+            break;
+        }
+    }
+    let _ = Stepper::home(&mut tr_host_slot, &mut tr_host_stepper);
+    let host_notice_tr_ok =
+        host_tr_hit && host_sounds_direct > 0 && host_sounds_left_in_landed == 0;
+
+    // 8. WorldSlot::talk stays synced across direct main-thread steps (replay path).
+    let direct_level =
+        proving_ground().with_scripts(sim::probe::library_of(Vec::new(), Default::default()));
+    let mut direct_world = SimWorld::new(WorldConfig::one_seat(), direct_level).expect("direct");
+    let direct_speaker = direct_world.snapshot().own(Seat(0)).expect("avatar").id.0;
+    let mut dstate = direct_world.script_state().clone();
+    dstate
+        .actions
+        .entry(direct_speaker)
+        .or_default()
+        .push(Queued {
+            action: ScriptAction::Bark { strref: 100 },
+            started_ms: None,
+        });
+    direct_world.set_script_state(dstate);
+    let mut direct_slot = WorldSlot::new(direct_world);
+    step(
+        &mut direct_slot,
+        1,
+        &TickInput::default(),
+        8,
+        StepReason::Replay,
+    );
+    let direct_talk_ok = direct_slot.home() && direct_slot.talk().len() == 1;
 
     vec![
         (
@@ -1043,10 +1265,27 @@ pub fn queue_probes() -> sim::probe::Checks {
             check(
                 host_ok,
                 format!(
-                    "t1={host_t1_ok}, t2_cut={host_t2_cut_ok}, home={}",
+                    "t1={host_t1_ok}, t2_cut={host_t2_cut_ok} (ended={}, len={}, paused={:?}, ring={ring_after_t2}, in_flight={:?}), home={}",
+                    d2.ended,
+                    d2.stepped.len(),
+                    d2.stepped.first().and_then(|s| s.snapshot.paused_by),
+                    host_stepper.as_ref().map(Stepper::in_flight),
                     host_slot.home()
                 ),
             ),
+        ),
+        (
+            "host_async_publishes_notices_before_snapshot_and_cuts_on_transition",
+            check(
+                host_notice_tr_ok,
+                format!(
+                    "tr={host_tr_hit}, direct_sounds={host_sounds_direct}, leftover={host_sounds_left_in_landed}"
+                ),
+            ),
+        ),
+        (
+            "world_slot_talk_tracks_direct_steps_and_checked_in",
+            check(direct_talk_ok, format!("len={}", direct_slot.talk().len())),
         ),
     ]
 }

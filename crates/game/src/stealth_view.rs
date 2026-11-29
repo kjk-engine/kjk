@@ -85,7 +85,11 @@ pub fn cloaks(
         .current()
         .entities
         .iter()
-        .filter(|entity| entity.fighter.is_some_and(|fighter| fighter.covert.stealth))
+        .filter(|entity| {
+            entity
+                .fighter
+                .is_some_and(|fighter| fighter.covert.stealth && !fighter.hidden)
+        })
         .map(|entity| entity.id)
         .collect();
     let cloaks = &mut *cloaks;

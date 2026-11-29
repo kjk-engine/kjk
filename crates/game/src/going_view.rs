@@ -52,6 +52,8 @@ pub struct Fading {
     generation: u32,
     placed_seen: BTreeSet<u32>,
     placed_hidden: BTreeSet<u32>,
+    /// Doors and placeables hidden by `EnableRendering(..., FALSE)`.
+    script_hidden: BTreeSet<u32>,
     /// Whether every placeable the module places is in `placed_seen`.
     module_seen: bool,
     lying: Vec<Lying>,
@@ -183,6 +185,17 @@ pub fn fade(
         placed_root,
         &mut visibility,
     );
+    sync_script_hidden(
+        snapshot,
+        &swap.level,
+        &mut fading,
+        |index| {
+            made.as_ref()
+                .and_then(|made| made.prop_root(index))
+                .or_else(|| placed_root(index))
+        },
+        &mut visibility,
+    );
     // The dead fading in the world, then those departing, then those done
     // lying.
     let in_world = snapshot
@@ -259,6 +272,51 @@ fn hide_placed_gone(
         if let Some(mut shown) = placed_root(index).and_then(|root| visibility.get_mut(root).ok()) {
             *shown = Visibility::Hidden;
             fading.placed_hidden.insert(index);
+        }
+    }
+}
+
+/// Doors and placeables hidden or re-shown by `EnableRendering`.
+fn sync_script_hidden(
+    snapshot: &sim::Snapshot,
+    level: &sim::Level,
+    fading: &mut Fading,
+    object_root: impl Fn(u32) -> Option<Entity>,
+    visibility: &mut Query<&mut Visibility>,
+) {
+    if !same_module(snapshot, level) {
+        return;
+    }
+    let hidden_now: BTreeSet<u32> = snapshot
+        .all_drawn()
+        .filter(|entity| entity.object.is_some_and(|object| object.hidden))
+        .filter_map(|entity| match entity.kind {
+            sim::Kind::Object(ObjectKind::Placeable | ObjectKind::Door, index) => Some(index),
+            _ => None,
+        })
+        .collect();
+    for &index in &hidden_now {
+        if !fading.script_hidden.contains(&index)
+            && let Some(mut shown) =
+                object_root(index).and_then(|root| visibility.get_mut(root).ok())
+        {
+            *shown = Visibility::Hidden;
+            fading.script_hidden.insert(index);
+        }
+    }
+    let unhide: Vec<u32> = fading
+        .script_hidden
+        .difference(&hidden_now)
+        .copied()
+        .collect();
+    for index in unhide {
+        if fading.placed_hidden.contains(&index) {
+            fading.script_hidden.remove(&index);
+            continue;
+        }
+        if let Some(mut shown) = object_root(index).and_then(|root| visibility.get_mut(root).ok()) {
+            *shown = Visibility::Inherited;
+            fading.script_hidden.remove(&index);
         }
     }
 }

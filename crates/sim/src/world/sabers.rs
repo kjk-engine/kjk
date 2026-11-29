@@ -2089,7 +2089,36 @@ pub(super) fn bolt_block(
     if !bolt.blockable || !fighter.can_defend(now) {
         return None;
     }
-    if !saber_out(fighter, sheet) {
+    let lit_saber = saber_out(fighter, sheet);
+    if let Some(reflect) = fighter.effects.assured_deflection(now)
+        && (lit_saber || !on_blade)
+    {
+        let away = shooter.unwrap_or_else(|| math::sub(math::scale(at, 2.0), ps.origin));
+        let level = if reflect > 0 && shooter.is_some() {
+            3
+        } else {
+            2
+        };
+        let (fate, _) = defence::bolt(ps, level, at, away, rng, now);
+        fighter.saber.bolt_block_until = 0;
+        if lit_saber && (!on_blade || fighter.weapon_wait_ms <= 0) {
+            fighter.saber.blocked = defence::parry_for(ps, at, true);
+        }
+        fighter.record(Event {
+            sequence: 0,
+            tick,
+            by: Some(bolt.owner),
+            result: Outcome::Deflected,
+            location: Location::None,
+            damage: 0,
+            weapon: Some(bolt.weapon.delivery),
+            at: Some(Event::units(at)),
+            visual: None,
+            wild: false,
+        });
+        return Some(fate);
+    }
+    if !lit_saber {
         // Without a lit lightsaber, only on the body (a blade has no box).
         let shot = (shooter, penalty);
         return (!on_blade)

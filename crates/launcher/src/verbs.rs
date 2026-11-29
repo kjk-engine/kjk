@@ -2544,6 +2544,7 @@ fn sim(verb: SimVerb, size: (u32, u32)) -> ExitCode {
                     lifecycle,
                     net: sim_host::Net::Solo,
                     seat: sim::Seat(0),
+                    step_policy: sim_host::StepPolicy::from_env(),
                 })),
             )
         }
