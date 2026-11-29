@@ -1270,8 +1270,10 @@ pub fn probe_party_place(level: &Level, to: [f32; 3]) -> Option<[f32; 3]> {
 /// is on the walkmesh and `reach` walks back, a ring's place must also have
 /// a straight walk on the walkmesh to it, so no jump lands beyond a wall.
 /// A placeable's drawn shape takes no room from the column, because the
-/// shape is not part of the walkmesh. The floor under the soles is still
-/// the top of a drawn shape where that top is in reach. A `reach` of the
+/// shape is not part of the walkmesh. The floor under the soles is the
+/// top of a drawn shape that lies over the walkmesh's height within a step,
+/// unless the place is inside that shape (a seated character in its chair),
+/// where it stays at the walkmesh's height. A `reach` of the
 /// whole body (`ARENA`, `PARTY`) also needs room in the level for the
 /// body's standing box there, drawn shapes included. When no place is
 /// free, there is no jump, and the jumper stays where it is.
@@ -1345,8 +1347,16 @@ pub(crate) fn jump_place(
                 // A body that moves by its box (the party's, the arena's)
                 // needs its whole box in the level, shapes included, so it
                 // stands on the floor of what is drawn where one lies a
-                // little over the walkmesh.
-                let up = whole_body.then(|| {
+                // little over the walkmesh. Any other body stands on a drawn
+                // top that lies over its place too, unless its place is
+                // inside the drawn shape: a seated character's place is in
+                // the chair, and the executables keep it there.
+                let inside = || {
+                    world
+                        .trace(on_mesh, on_mesh, &soles_extents, Contents::SHAPE)
+                        .start_solid
+                };
+                let up = (whole_body || !inside()).then(|| {
                     world.trace(
                         [x, y, z + step],
                         [x, y, z - step * JUMP_FLOOR_STEPS],
