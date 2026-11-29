@@ -1054,7 +1054,9 @@ fn pin_hinged_pieces(facing: &[[u32; 3]], at: &[Vec3], pinned: &mut [bool]) -> u
             continue;
         }
         for &p in &members[r] {
-            let near = heights.iter().any(|&z| (at[p as usize].z - z).abs() <= HINGE_ROW);
+            let near = heights
+                .iter()
+                .any(|&z| (at[p as usize].z - z).abs() <= HINGE_ROW);
             if near && !pinned[p as usize] {
                 pinned[p as usize] = true;
                 count += 1;

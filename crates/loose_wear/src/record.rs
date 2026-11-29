@@ -187,7 +187,9 @@ pub fn write(out: &mut impl Write, step: &Step) -> std::io::Result<()> {
 /// that wears body model `body`, the one a replay follows, if any.
 pub fn head_of(path: &Path, body: &str) -> Result<Option<String>, String> {
     let steps = read(path)?;
-    let mut worn = steps.iter().filter(|step| step.model.eq_ignore_ascii_case(body));
+    let mut worn = steps
+        .iter()
+        .filter(|step| step.model.eq_ignore_ascii_case(body));
     let Some(first) = worn.next() else {
         return Ok(None);
     };

@@ -682,8 +682,8 @@ pub fn replay_with(
     let ir = &worn.ir;
     let steps = crate::record::read(options.record)?;
     let clips: Vec<&AnimationIr> = worn.clips.iter().collect();
-    let model = Model::new(ir, worn.head.as_ref(), &clips)
-        .ok_or(format!("{}: no robe solver", ir.name))?;
+    let model =
+        Model::new(ir, worn.head.as_ref(), &clips).ok_or(format!("{}: no robe solver", ir.name))?;
     let head_nodes = model.head_nodes().unwrap_or(0);
     let rest = rest_of(ir);
     let parents: Vec<Option<usize>> = rest.iter().map(|(parent, ..)| *parent).collect();
@@ -755,13 +755,14 @@ pub fn replay_with(
     let mut their_rest = Rest::default();
     // `KJK_REST_WINDOWS="3.2-4.0,11.2-12.0"` measures the rest only in these
     // spans of game time (seconds), a test aid.
-    let rest_windows: Vec<(f64, f64)> = (std::env::var("KJK_REST_WINDOWS").unwrap_or_default())
-        .split(',')
-        .filter_map(|span| {
-            let (from, to) = span.split_once('-')?;
-            Some((from.trim().parse().ok()?, to.trim().parse().ok()?))
-        })
-        .collect();
+    let rest_windows: Vec<(f64, f64)> = (std::env::var("KJK_REST_WINDOWS")
+        .unwrap_or(String::new()))
+    .split(',')
+    .filter_map(|span| {
+        let (from, to) = span.split_once('-')?;
+        Some((from.trim().parse().ok()?, to.trim().parse().ok()?))
+    })
+    .collect();
     let mut rest_ms: Option<f64> = None;
     let (mut jolts, mut their_jolts) = (Jolts::default(), Jolts::default());
     let mut locals = Vec::new();
@@ -1067,17 +1068,18 @@ pub fn replay_with(
         if let Some(tress) = &wearing.tress {
             let view = tress.solver().view();
             let world_at = |p: Vec3| view.anchor.point(p);
-            hair_links.extend(
-                (view.parents.iter().enumerate())
-                    .filter_map(|(k, parent)| Some([world_at(view.positions[(*parent)?]), world_at(view.positions[k])])),
-            );
+            hair_links.extend((view.parents.iter().enumerate()).filter_map(|(k, parent)| {
+                Some([
+                    world_at(view.positions[(*parent)?]),
+                    world_at(view.positions[k]),
+                ])
+            }));
             let sunk = hair_sunk(&view);
             hair_now = sunk;
             hair.sunk.0 += usize::from(sunk > 0);
             hair.sunk.1 += sunk;
-            let points: Vec<[Vec3; 3]> = (view.positions.iter())
-                .map(|&p| [world_at(p); 3])
-                .collect();
+            let points: Vec<[Vec3; 3]> =
+                (view.positions.iter()).map(|&p| [world_at(p); 3]).collect();
             hair_jolts.add(ms, &points, pelvis_at);
         }
         let frame = Seen {

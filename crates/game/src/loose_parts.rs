@@ -453,7 +453,11 @@ impl State {
         let ground = (model, worn.floor, risen);
         self.wearing
             .blow(area_wind(wind, model.translation), seconds);
-        blasts.near((worn.id, model.translation), (worn.ms, worn.shared_ms), &mut self.puffs);
+        blasts.near(
+            (worn.id, model.translation),
+            (worn.ms, worn.shared_ms),
+            &mut self.puffs,
+        );
         self.wearing.set_puffs(&self.puffs);
         self.wearing
             .step(seconds, ground, &self.wearer.nodes, |node| {

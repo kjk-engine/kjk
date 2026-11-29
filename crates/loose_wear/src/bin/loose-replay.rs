@@ -425,7 +425,11 @@ fn replay_set(entries: &[Entry], jobs: usize) -> Replayed {
                     let Some(entry) = entries.get(index) else {
                         break;
                     };
-                    let key = (entry.game, entry.body.to_ascii_lowercase(), heads[index].clone());
+                    let key = (
+                        entry.game,
+                        entry.body.to_ascii_lowercase(),
+                        heads[index].clone(),
+                    );
                     let worn = &bodies
                         .iter()
                         .find(|(k, _)| *k == key)

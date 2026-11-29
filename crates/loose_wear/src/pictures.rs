@@ -205,7 +205,8 @@ fn draw(seen: &Seen, skinned: &[Vec<Vec3>], camera: Camera) -> RgbImage {
     }
     for &[a, b] in seen.hair {
         let (a, b) = (project(a), project(b));
-        let steps = ((b.0 - a.0).abs().max((b.1 - a.1).abs()).ceil() as usize).clamp(1, 4 * size as usize);
+        let steps =
+            ((b.0 - a.0).abs().max((b.1 - a.1).abs()).ceil() as usize).clamp(1, 4 * size as usize);
         for k in 0..=steps {
             let t = k as f32 / steps as f32;
             let (x, y) = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);

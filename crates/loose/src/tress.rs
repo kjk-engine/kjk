@@ -385,7 +385,7 @@ struct Strand {
 /// The strand of `piece`, or `None` when it is shorter than `SHORTEST`.
 fn strand_of(lock: &Lock, piece: &Piece) -> Option<Strand> {
     let length = piece.along.iter().copied().fold(0.0, f32::max);
-    if !(length >= SHORTEST) || piece.freest <= 0.0 {
+    if length.is_nan() || length < SHORTEST || piece.freest <= 0.0 {
         return None;
     }
     let segments = ((length / SEGMENT).round() as usize).clamp(1, MOST_SEGMENTS);

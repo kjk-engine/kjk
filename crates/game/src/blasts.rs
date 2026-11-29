@@ -120,7 +120,11 @@ impl Blasts {
     ) {
         out.clear();
         for blast in &self.blasts {
-            let clock = if blast.caster == Some(id) { ms } else { shared_ms };
+            let clock = if blast.caster == Some(id) {
+                ms
+            } else {
+                shared_ms
+            };
             let age = ((clock - blast.from_ms as f64) / 1000.0) as f32;
             if (0.0..BLAST_LIFE).contains(&age)
                 && blast.centre.distance(at) < blast.reach + BODY_REACH
