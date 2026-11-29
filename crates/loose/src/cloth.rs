@@ -638,10 +638,12 @@ impl Pattern {
         // and the other particle never got the rest, so they fought every
         // substep. Under the switch `held_pinned` it is pinned.
         let held_pinned = crate::switches::on("held_pinned");
+        let mut held = vec![false; particles];
         if held_pinned {
-            for (w, &hang) in weights.iter_mut().zip(&hangs) {
-                if hang == 0.0 {
+            for ((w, &hang), held) in weights.iter_mut().zip(&hangs).zip(&mut held) {
+                if *w > 0.0 && hang == 0.0 {
                     *w = 0.0;
+                    *held = true;
                 }
             }
         }
@@ -713,9 +715,9 @@ impl Pattern {
             }
             thighs
         };
-        let pinned_thighs = (rest_at.iter().zip(&weights).zip(&hangs))
-            .map(|((&at, &w), &hang)| match w == 0.0 {
-                true => thighs_at(at, held_pinned && hang == 0.0),
+        let pinned_thighs = (rest_at.iter().zip(&weights).zip(&held))
+            .map(|((&at, &w), &held)| match w == 0.0 {
+                true => thighs_at(at, held),
                 false => [None; 2],
             })
             .collect();
@@ -1201,8 +1203,9 @@ pub struct Cloth {
     capsules_now: Vec<Capsule>,
     capsules_was: Vec<Capsule>,
     h_was: f32,
-    /// Under the switch `fixed_substep`, the time that the substeps so far
-    /// have not covered, which the next frame's first substep starts with.
+    /// Under the switch `fixed_substep`, the time from the last substep's
+    /// end to the last frame's end. `before` then holds the body at the
+    /// last substep's end, and the next frame's substeps start there.
     carried: f32,
     uncollided: Vec<Vec3>,
     /// How each capsule has turned from its rest pose in the anchor's
@@ -1401,30 +1404,33 @@ impl Cloth {
             return ClothStep::default();
         }
         let most = self.settings.most.max(1);
-        // The switch `fixed_substep` keeps every substep the same length and
-        // carries the time left over to the next frame. With the frame's time
-        // shared evenly, a frame of 17.3 ms after ones of 16.7 ms took five
-        // shorter substeps instead of four. A cloth at rest sags under one
-        // pass of its constraints by an amount that follows the substep's
-        // length, so each such frame moved it, and it rang for 10 frames.
+        // The switch `fixed_substep` keeps every substep the same length,
+        // because a resting cloth's sag under one pass of its constraints
+        // follows the substep's length. The time left over is carried to the
+        // next frame. When the substeps reach `most`, the frame's time is
+        // shared evenly as without the switch.
         let fixed = crate::switches::on("fixed_substep");
-        let (substeps, h, first) = match fixed {
+        let (substeps, h, span) = match fixed {
             true => {
                 let h = 1.0 / self.settings.rate;
                 let due = self.carried + seconds;
                 let substeps = ((due / h + SUBSTEP_SLACK).floor() as u32).min(most);
-                let first = -self.carried;
-                self.carried = match substeps == most {
-                    true => 0.0,
-                    false => (due - substeps as f32 * h).max(0.0),
-                };
-                (substeps, h, first)
+                match substeps == most {
+                    true => {
+                        self.carried = 0.0;
+                        (substeps, h, None)
+                    }
+                    false => {
+                        self.carried = (due - substeps as f32 * h).max(0.0);
+                        (substeps, h, Some(due))
+                    }
+                }
             }
             false => {
                 let due = seconds * self.settings.rate - SUBSTEP_SLACK;
                 let substeps = (due.ceil() as u32).clamp(1, most);
                 let h = seconds.min(most as f32 / self.settings.rate) / substeps as f32;
-                (substeps, h, 0.0)
+                (substeps, h, None)
             }
         };
         self.waist_slide = WAIST_SPEED * h * substeps as f32;
@@ -1434,9 +1440,9 @@ impl Cloth {
             .expect("a step after the first has the frame before");
         self.find_tangles();
         for k in 0..substeps {
-            let share = |k: u32| match fixed {
-                true => ((first + k as f32 * h) / seconds).clamp(0.0, 1.0),
-                false => k as f32 / substeps as f32,
+            let share = |k: u32| match span {
+                Some(due) => (k as f32 * h / due).min(1.0),
+                None => k as f32 / substeps as f32,
             };
             self.substep(
                 &before,
@@ -1456,7 +1462,10 @@ impl Cloth {
                 reset: true,
             };
         }
-        self.remember(anchor, capsules);
+        match span {
+            Some(due) => self.remember_part(anchor, capsules, (substeps as f32 * h / due).min(1.0)),
+            None => self.remember(anchor, capsules),
+        }
         ClothStep {
             substeps,
             reset: false,
@@ -1499,6 +1508,27 @@ impl Cloth {
         before.targets.clone_from(&self.targets);
         before.capsules.clear();
         before.capsules.extend_from_slice(capsules);
+    }
+
+    /// The body `share` of the way from the frame before to this frame,
+    /// kept as the frame before, where the last substep ended.
+    fn remember_part(&mut self, anchor: Frame, capsules: &[Capsule], share: f32) {
+        let Some(before) = self.before.as_mut() else {
+            return self.remember(anchor, capsules);
+        };
+        if before.capsules.len() != capsules.len() || before.targets.len() != self.targets.len() {
+            return self.remember(anchor, capsules);
+        }
+        before.anchor = blend(before.anchor, anchor, share);
+        for (was, now) in before.targets.iter_mut().zip(&self.targets) {
+            *was = was.lerp(*now, share);
+        }
+        for (was, now) in before.capsules.iter_mut().zip(capsules) {
+            *was = Capsule {
+                ends: [was.ends[0].lerp(now.ends[0], share), was.ends[1].lerp(now.ends[1], share)],
+                radius: was.radius + (now.radius - was.radius) * share,
+            };
+        }
     }
 
     fn substep(
@@ -1622,8 +1652,8 @@ impl Cloth {
         }
         // The switch `fold_damping=β` damps the folds of a legs skirt, as
         // XPBD damps a constraint (Macklin and others, "XPBD", 2016), with β
-        // in seconds. Its folds held between particles on the legs rang
-        // against the edges' hard limit.
+        // its damping coefficient. Its folds held between particles on the
+        // legs rang against the edges' hard limit.
         let fold_damping = crate::switches::value_or("fold_damping", 0.0) * h;
         let hangs = &self.pattern.hangs;
         for &hinge in &self.pattern.bends {
