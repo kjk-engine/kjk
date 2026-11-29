@@ -579,6 +579,17 @@ impl TurnedBack {
         count == ROUNDS_TO_WALL
     }
 
+    /// Whether `went_round` has already looped on a body at `at` past walling it
+    /// (`ROUNDS_TO_WALL * 2`): when no alternate route leads round (`goes_round`
+    /// false), letting `Walker::around` keep picking `beside` stalls at `1` and
+    /// ping-pongs forever (`roy_sold` in Onderon's Royal Palace).
+    pub(super) fn tired_of_rounding(&self, at: [f32; 3]) -> bool {
+        let same = |was: [f32; 3]| flat(was.map(|v| v * UNIT), at.map(|v| v * UNIT)) <= SAME_SPOT_M;
+        self.rounded
+            .iter()
+            .any(|(was, count)| *count >= ROUNDS_TO_WALL * 2 && same(*was))
+    }
+
     /// A walk wedged short of its corner, `at` (units) the floor on its line
     /// that its box gets no nearer: walled at once, as a body gone round
     /// twice is, so the way is planned past it. The navigation mesh runs on
@@ -638,11 +649,37 @@ impl TurnedBack {
             .chain(kept_off)
             .filter_map(|index| here.facts(*index))
             .map(|trigger| sim::walk::faces_under(here.level, &trigger));
+        let nav = here.level.nav();
         let bodies = self
             .rounded
             .iter()
             .filter(|(_, count)| *count >= ROUNDS_TO_WALL)
-            .map(|(at, _)| sim::walk::faces_under_body(here.level, *at));
+            .map(|(at, _)| {
+                let at_m = at.map(|v| v * UNIT);
+                let mut under = sim::walk::faces_under_body(here.level, *at);
+                // A giant room or door face whose vertex the body's ring merely
+                // grazes can lie metres away across the room (or on another door
+                // like Telos's `Door_BC`, shutting the alternate way round the
+                // barrels): only wall faces centered near the wedge itself.
+                if let Some(nav) = nav {
+                    for (i, wall) in under.iter_mut().enumerate() {
+                        if !*wall {
+                            continue;
+                        }
+                        let Some(face) = nav.faces.get(i) else {
+                            continue;
+                        };
+                        let far_door = face
+                            .entity
+                            .and_then(|e| here.facts(e))
+                            .is_some_and(|d| d.kind == ObjectKind::Door && flat(d.position, at_m) > 2.0);
+                        if flat(face.centre, at_m) > 3.0 || far_door {
+                            *wall = false;
+                        }
+                    }
+                }
+                under
+            });
         for under in triggers.chain(bodies) {
             walled.resize(under.len(), false);
             for (walled, under) in walled.iter_mut().zip(under) {

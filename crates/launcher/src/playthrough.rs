@@ -424,22 +424,93 @@ const EDGE_FALL_M: f32 = 8.0;
 /// and the walk there held the player against that wall, while the gap
 /// between the pipes it had risen through lay 1 m to its side.
 fn back_down(level: &sim::Level, player: &sim::motion::MotionState, spot: [f32; 3]) -> [f32; 3] {
+    back_down_matching(level, player, spot, |rest| sim::walk::on_mesh(level, rest))
+}
+
+/// Like `back_down`, accepting only landing spots matching `accept`.
+fn back_down_matching(
+    level: &sim::Level,
+    player: &sim::motion::MotionState,
+    spot: [f32; 3],
+    accept: impl Fn([f32; 3]) -> bool,
+) -> [f32; 3] {
     let from = player.origin;
     let ahead = step_off(player, spot);
-    if drops_onto_mesh(level, from, ahead) {
+    if drops_matching(level, from, ahead, &accept) {
         return ahead;
     }
     let near = |at: [f32; 3]| flat(at.map(|v| v * UNIT), spot.map(|v| v * UNIT));
-    (1..=EDGE_RINGS)
-        .find_map(|ring| {
+    if let Some(direct) = (1..=EDGE_RINGS).find_map(|ring| {
+        let reach = f32::from(ring) * EDGE_RING_M / UNIT;
+        (0..EDGE_SPOTS)
+            .map(|k| {
+                let yaw = f32::from(k) * 360.0 / f32::from(EDGE_SPOTS);
+                let (way, _, _) = sim::math::angle_vectors([0.0, yaw, 0.0]);
+                sim::math::mad(from, reach, way)
+            })
+            .filter(|&at| drops_matching(level, from, at, &accept))
+            .min_by(|a, b| near(*a).total_cmp(&near(*b)))
+    }) {
+        return direct;
+    }
+    // No single straight move steps straight off this ledge (a bed between walls
+    // or an alcove whose open side lies around a corner): walk first to a
+    // reachable perch on the same ledge that does have a straight drop onto
+    // `accept`, preferring one with an immediate edge (`ring` smallest).
+    let accept = &accept;
+    const TWO_HOP_SPOTS: u8 = 8;
+    let mut vias: Vec<[f32; 3]> = (1u8..=5u8)
+        .flat_map(|ring| {
             let reach = f32::from(ring) * EDGE_RING_M / UNIT;
-            (0..EDGE_SPOTS)
-                .map(|k| {
-                    let yaw = f32::from(k) * 360.0 / f32::from(EDGE_SPOTS);
-                    let (way, _, _) = sim::math::angle_vectors([0.0, yaw, 0.0]);
-                    sim::math::mad(from, reach, way)
+            (0..TWO_HOP_SPOTS).filter_map(move |k| {
+                let yaw = f32::from(k) * 360.0 / f32::from(TWO_HOP_SPOTS);
+                let (way, _, _) = sim::math::angle_vectors([0.0, yaw, 0.0]);
+                let at = sim::math::mad(from, reach, way);
+                let rest = [sim::motion::STEP_HEIGHT, 0.0].into_iter().find_map(|lift| {
+                    let over = [at[0], at[1], from[2] + lift];
+                    level
+                        .passes_lifted(from, over, lift)
+                        .then(|| level.falls_to(over, EDGE_FALL_M / UNIT))
+                        .flatten()
+                })?;
+                (!accept(rest) && (rest[2] - from[2]).abs() * UNIT <= 1.5).then_some(rest)
+            })
+        })
+        .collect();
+    if let Some(nav) = level.nav() {
+        let from_m = from.map(|v| v * UNIT);
+        let reach_m = f32::from(EDGE_RINGS) * EDGE_RING_M;
+        for face in &nav.faces {
+            if face.covered || collision::nav::flat_length(face.centre, from_m) > reach_m {
+                continue;
+            }
+            let rest = [
+                face.centre[0] / UNIT,
+                face.centre[1] / UNIT,
+                face.centre[2] / UNIT - sim::motion::SOLE_Z,
+            ];
+            if !accept(rest)
+                && [sim::motion::STEP_HEIGHT, 0.0]
+                    .into_iter()
+                    .any(|lift| level.passes_lifted(from, rest, lift))
+            {
+                vias.push(rest);
+            }
+        }
+    }
+    (1u8..=3u8)
+        .find_map(|exit_ring| {
+            let reach = f32::from(exit_ring) * EDGE_RING_M / UNIT;
+            vias.iter()
+                .filter(|&&via| {
+                    (0..EDGE_SPOTS).any(|k| {
+                        let yaw = f32::from(k) * 360.0 / f32::from(EDGE_SPOTS);
+                        let (way, _, _) = sim::math::angle_vectors([0.0, yaw, 0.0]);
+                        let at = sim::math::mad(via, reach, way);
+                        drops_matching(level, via, at, &accept)
+                    })
                 })
-                .filter(|&at| drops_onto_mesh(level, from, at))
+                .copied()
                 .min_by(|a, b| near(*a).total_cmp(&near(*b)))
         })
         .unwrap_or(ahead)
@@ -449,12 +520,21 @@ fn back_down(level: &sim::Level, player: &sim::motion::MotionState, spot: [f32; 
 /// over to above `to` at its own height, or lifted a step as it steps
 /// (`Level::passes`), and, let go there, falls onto the navigation mesh.
 fn drops_onto_mesh(level: &sim::Level, from: [f32; 3], to: [f32; 3]) -> bool {
+    drops_matching(level, from, to, |rest| sim::walk::on_mesh(level, rest))
+}
+
+fn drops_matching(
+    level: &sim::Level,
+    from: [f32; 3],
+    to: [f32; 3],
+    accept: impl Fn([f32; 3]) -> bool,
+) -> bool {
     [sim::motion::STEP_HEIGHT, 0.0].into_iter().any(|lift| {
         let over = [to[0], to[1], from[2] + lift];
         level.passes_lifted(from, over, lift)
             && level
                 .falls_to(over, EDGE_FALL_M / UNIT)
-                .is_some_and(|rest| sim::walk::on_mesh(level, rest))
+                .is_some_and(&accept)
     })
 }
 
@@ -1297,7 +1377,11 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                         .filter_map(|e| e.player.map(|ps| (e.id, ps.origin)))
                         .collect();
                     let rounded = walker.as_mut().and_then(|w| {
-                        let bodies: Vec<[f32; 3]> = blockers.iter().map(|(_, at)| *at).collect();
+                        let bodies: Vec<[f32; 3]> = blockers
+                            .iter()
+                            .filter(|(_, at)| !turned_back.tired_of_rounding(*at))
+                            .map(|(_, at)| *at)
+                            .collect();
                         w.around(&level, &player, &bodies)
                     });
                     let hostile = |body: [f32; 3]| {
@@ -1949,6 +2033,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                 // itself, not a use.
                                 let at = match goal {
                                     Goal::Bash(_) => at,
+                                    Goal::Put(..) => Here::use_point(me.position, at, data.as_deref()),
                                     _ => {
                                         let point = Here::use_point(me.position, at, data.as_deref());
                                         // A drawn shape standing out past it,
@@ -2079,21 +2164,27 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                 // (`goal_taken`: a wounded soldier following
                                 // the party into the citadel's TSF station
                                 // doorway held the Exile 0.9 m off for good).
-                                let near = choice.zip(data.as_ref()).map_or(d <= NEAR_M, |(choice, data)| {
-                                    sim::target::Walk::near(
-                                        &player,
-                                        sim::target::Spot::plain(at, choice, data.kind),
-                                    )
-                                        || (arrived || goal_held) && d <= sim::target::reach(choice, data.kind)
-                                        // Held off by a placeable's drawn shape
-                                        // where the sim's own check lets the use
-                                        // through (`uses::body_point`: the Ebon
-                                        // Hawk's hyperdrive, whose model stands
-                                        // 3 m out past its walkmesh).
-                                        || data.kind == ObjectKind::Placeable
-                                            && stalled
-                                            && verb.is_some_and(|verb| world.may_use(&player, index, verb))
-                                });
+                                let near = if matches!(goal, Goal::Put(..)) {
+                                    data.as_ref().map_or(d <= NEAR_M, |data| {
+                                        data.use_distance(me.position) <= sim::containers::REACH - 0.15
+                                    })
+                                } else {
+                                    choice.zip(data.as_ref()).map_or(d <= NEAR_M, |(choice, data)| {
+                                        sim::target::Walk::near(
+                                            &player,
+                                            sim::target::Spot::plain(at, choice, data.kind),
+                                        )
+                                            || (arrived || goal_held) && d <= sim::target::reach(choice, data.kind)
+                                            // Held off by a placeable's drawn shape
+                                            // where the sim's own check lets the use
+                                            // through (`uses::body_point`: the Ebon
+                                            // Hawk's hyperdrive, whose model stands
+                                            // 3 m out past its walkmesh).
+                                            || data.kind == ObjectKind::Placeable
+                                                && stalled
+                                                && verb.is_some_and(|verb| world.may_use(&player, index, verb))
+                                    })
+                                };
                                 let alive = |e: &sim::EntityState| e.fighter.is_some_and(|f| f.alive());
                                 // In its fight, or in a scene of its
                                 // scripts (moves queued, code deferred).
@@ -2257,34 +2348,45 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                     // Opened, the item put in, closed.
                                     Goal::Put(template, _) => {
                                         command = facing(&player, at);
-                                        let item = last
-                                            .goods
-                                            .carried(sim::inventory::PARTY)
-                                            .find(|(_, item)| {
-                                                item.is(template)
-                                            })
-                                            .map(|(id, _)| id);
-                                        match (taken, item) {
-                                            (false, Some(item)) => {
-                                                input.act(Seat(0), Action::Open(index));
-                                                input.act(
-                                                    Seat(0),
-                                                    Action::Put {
-                                                        container: index,
-                                                        item,
-                                                        count: None,
-                                                    },
-                                                );
-                                                taken = true;
-                                            }
-                                            (false, None) => {
-                                                held.push(format!(
-                                                    "put: the party carries no {template}"
-                                                ));
-                                            }
-                                            (true, _) => {
+                                        let carried = |id: u32| {
+                                            last.goods
+                                                .carried(sim::inventory::PARTY)
+                                                .any(|(held, _)| held == id)
+                                        };
+                                        if let Some(put_id) = looted {
+                                            if !carried(put_id) {
                                                 input.act(Seat(0), Action::Close(index));
                                                 met = true;
+                                            } else {
+                                                // Retry if a previous step's Put failed (e.g.
+                                                // OutOfReach on the tick movement ran).
+                                                looted = None;
+                                            }
+                                        }
+                                        if !met && looted.is_none() {
+                                            let item = last
+                                                .goods
+                                                .carried(sim::inventory::PARTY)
+                                                .find(|(_, item)| item.is(template))
+                                                .map(|(id, _)| id);
+                                            match item {
+                                                Some(item) => {
+                                                    input.act(Seat(0), Action::Open(index));
+                                                    input.act(
+                                                        Seat(0),
+                                                        Action::Put {
+                                                            container: index,
+                                                            item,
+                                                            count: None,
+                                                        },
+                                                    );
+                                                    looted = Some(item);
+                                                }
+                                                None => {
+                                                    held.push(format!(
+                                                        "put: the party carries no {template}"
+                                                    ));
+                                                }
                                             }
                                         }
                                     }
@@ -2978,11 +3080,12 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                             && flat(e.position, me.position) <= BODY_M
                             && ahead(e.position)
                     };
-                    let creature_in_way = last
+                    let blocker = last
                         .entities
                         .iter()
                         .filter(in_way)
-                        .any(|e| e.fighter.is_some_and(|f| f.alive()));
+                        .find(|e| e.fighter.is_some_and(|f| f.alive()));
+                    let creature_in_way = blocker.is_some();
                     // A walk stalled against a placeable's drawn shape
                     // (`shape_holds`) is held up by that placeable, however
                     // far its origin stands.
@@ -3012,12 +3115,21 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                         // Wedged against a placeable, at once (`walls_wedge`).
                         // A lost walk backing off at the same spot a second
                         // time has stepped back twice as well (`LostBackOffs`).
-                        let lost_backs = if w.stalls > LOST_STALLS && !body_in_way {
-                            lost_back_offs.backed_off(player.origin)
-                        } else {
-                            0
-                        };
-                        if walls_wedge(creature_in_way, placeable_in_way, steps_back.max(lost_backs))
+                        let lost_backs =
+                            if (w.stalls > LOST_STALLS && !body_in_way) || creature_in_way {
+                                lost_back_offs.backed_off(player.origin)
+                            } else {
+                                0
+                            };
+                        // A creature parked across a doorway (`roy_sold` in Onderon's
+                        // Royal Palace) never steps aside: after three back-offs at the
+                        // same spot (~15 s), wall where it stands so the way plans
+                        // round it.
+                        if let Some(body) = blocker.filter(|_| lost_backs >= 3) {
+                            if turned_back.wedged(body.position.map(|v| v / UNIT)) {
+                                turned_back.wall(&here);
+                            }
+                        } else if walls_wedge(creature_in_way, placeable_in_way, steps_back.max(lost_backs))
                             && let Some(aim) = w.waypoint
                         {
                             if turned_back.wedged(wedged_at(player.origin, aim)) {
@@ -3097,9 +3209,19 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                     // off by the nearest open edge (`back_down`).
                     let stranded = || walker.as_ref().is_none_or(|w| w.stalls > 2);
                     let lifted = || {
-                        walker
-                            .as_ref()
-                            .and_then(|w| sim::walk::down_to(&level, player.origin, w.goal))
+                        walker.as_ref().and_then(|w| {
+                            let spot = sim::walk::down_to(&level, player.origin, w.goal)?;
+                            let on_goal_island = |rest: [f32; 3]| {
+                                sim::walk::on_mesh(&level, rest)
+                                    && sim::walk::down_to(&level, rest, w.goal).is_none()
+                            };
+                            let found = if drops_matching(&level, player.origin, spot, on_goal_island) {
+                                spot
+                            } else {
+                                back_down_matching(&level, &player, spot, on_goal_island)
+                            };
+                            Some(found)
+                        })
                     };
                     if talking.is_none()
                         && !matches!(goal, Goal::Race | Goal::Turrets(_))
