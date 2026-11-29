@@ -150,6 +150,8 @@ pub struct Model {
     /// The body model's number of nodes. A hairdo's skeleton has the head
     /// model's after them.
     pub(crate) nodes: usize,
+    /// The head model's name, lowercase, when the hair is on its nodes.
+    pub head: Option<String>,
 }
 
 /// A body model's garments as a cloth sheet: its pattern, made once per model, and
@@ -263,6 +265,10 @@ impl Model {
             bones,
             hoods,
             feet,
+            head: (hair.as_ref())
+                .filter(|hair| !hair.head_rest.is_empty())
+                .and(head)
+                .map(|head| head.name.to_ascii_lowercase()),
             hair,
             nodes: ir.nodes.len(),
         })

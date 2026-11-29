@@ -24,6 +24,9 @@ const ROBE: [f32; 3] = [170.0, 110.0, 60.0];
 const LEGS: [u8; 3] = [230, 0, 200];
 /// The radius of a leg's line in the game look (metres).
 const LEG_RADIUS: f32 = 0.03;
+/// The colour of the hair's strands, drawn over the meshes.
+const HAIR: [u8; 3] = [30, 190, 230];
+
 const MESH_COLOURS: [[f32; 3]; 6] = [
     [180.0, 110.0, 60.0],
     [60.0, 140.0, 200.0],
@@ -198,6 +201,20 @@ fn draw(seen: &Seen, skinned: &[Vec<Vec3>], camera: Camera) -> RgbImage {
                 [project(pa), project(pb), project(pc)],
                 colour,
             );
+        }
+    }
+    for &[a, b] in seen.hair {
+        let (a, b) = (project(a), project(b));
+        let steps = ((b.0 - a.0).abs().max((b.1 - a.1).abs()).ceil() as usize).max(1);
+        for k in 0..=steps {
+            let t = k as f32 / steps as f32;
+            let (x, y) = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let (x, y) = (x as i64 + dx, y as i64 + dy);
+                if (0..size as i64).contains(&x) && (0..size as i64).contains(&y) {
+                    out.put_pixel(x as u32, y as u32, Rgb(HAIR));
+                }
+            }
         }
     }
     out

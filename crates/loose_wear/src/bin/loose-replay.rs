@@ -217,7 +217,8 @@ fn pictures(
     (out, against): (&Path, Option<&Path>),
     camera: Camera,
 ) -> Result<(), String> {
-    let worn = Worn::read(&mut models(game_named(game)?)?, body)?;
+    let head = loose_wear::record::head_of(record, body)?;
+    let worn = Worn::read(&mut models(game_named(game)?)?, body, head.as_deref())?;
     let options = Options {
         body,
         record,
@@ -258,6 +259,9 @@ fn convert(from: &Path, to: &Path) -> Result<(), String> {
 }
 
 /// One record of a set.
+/// A body of the set: its game, its model and the head its record holds.
+type BodyKey = (Game, String, Option<String>);
+
 struct Entry {
     name: String,
     game: Game,
@@ -395,13 +399,17 @@ fn counts(
 /// Every record of `entries` replayed, `jobs` at a time. Each body is read
 /// once.
 fn replay_set(entries: &[Entry], jobs: usize) -> Replayed {
-    let mut bodies: Vec<((Game, String), Result<Worn, String>)> = Vec::new();
-    for entry in entries {
-        let key = (entry.game, entry.body.to_ascii_lowercase());
+    let mut bodies: Vec<(BodyKey, Result<Worn, String>)> = Vec::new();
+    let heads: Vec<Option<String>> = (entries.iter())
+        .map(|entry| loose_wear::record::head_of(&entry.record, &entry.body).unwrap_or(None))
+        .collect();
+    for (entry, head) in entries.iter().zip(&heads) {
+        let key = (entry.game, entry.body.to_ascii_lowercase(), head.clone());
         if bodies.iter().any(|(k, _)| *k == key) {
             continue;
         }
-        let worn = models(entry.game).and_then(|mut models| Worn::read(&mut models, &entry.body));
+        let worn = models(entry.game)
+            .and_then(|mut models| Worn::read(&mut models, &entry.body, head.as_deref()));
         bodies.push((key, worn));
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -417,7 +425,7 @@ fn replay_set(entries: &[Entry], jobs: usize) -> Replayed {
                     let Some(entry) = entries.get(index) else {
                         break;
                     };
-                    let key = (entry.game, entry.body.to_ascii_lowercase());
+                    let key = (entry.game, entry.body.to_ascii_lowercase(), heads[index].clone());
                     let worn = &bodies
                         .iter()
                         .find(|(k, _)| *k == key)
@@ -553,6 +561,18 @@ fn report_of(value: &serde_json::Value) -> Result<Report, String> {
                 (number("s"), number("mean"), number("lowest"))
             })
             .collect(),
+        hair: (!value["hair"].is_null()).then(|| {
+            let hair = &value["hair"];
+            loose_wear::replay::HairCounts {
+                strands: count(hair, "strands"),
+                points: count(hair, "points"),
+                sunk: (
+                    count(&hair["sunk"], "frames"),
+                    count(&hair["sunk"], "points"),
+                ),
+                jolts: jolt_of(&hair["jolts"]),
+            }
+        }),
     })
 }
 
@@ -653,6 +673,22 @@ fn print_tables(entries: &[Entry], reports: &[Result<Report, String>]) {
                     .map(|(at, mean, lowest)| format!("{at:.1}:{mean:+.2}/{lowest:+.2}"))
                     .collect();
                 println!("lift {} {}", entry.name, shown.join(" "));
+            }
+        }
+        for (entry, result) in &rows {
+            if let Ok(Report {
+                hair: Some(hair), ..
+            }) = result
+            {
+                println!(
+                    "hair {} sunk {} frames, {} points; jolt median {:.0}, above {} {}",
+                    entry.name,
+                    hair.sunk.0,
+                    hair.sunk.1,
+                    hair.jolts.median,
+                    hair.jolts.above[0],
+                    hair.jolts.above[1]
+                );
             }
         }
         println!();

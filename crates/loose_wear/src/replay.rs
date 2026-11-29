@@ -483,6 +483,60 @@ pub struct Report {
     /// and how far the robe is above the pelvis on average and at its
     /// lowest (metres).
     pub lift: Vec<(f64, f64, f64)>,
+    /// The hair's counts, when the record holds a head with hair.
+    pub hair: Option<HairCounts>,
+}
+
+/// How deep a free point of hair may sink in the body past the depth of
+/// its skinned place before it counts (metres).
+const HAIR_SUNK: f32 = 0.01;
+
+/// The hair's counts over a replay.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HairCounts {
+    pub strands: usize,
+    pub points: usize,
+    /// Frames with a free point of hair sunk in the body more than
+    /// `HAIR_SUNK` deeper than its skinned place, and those points in all.
+    pub sunk: (usize, usize),
+    /// How much the hair shakes (`Jolts`, on its points).
+    pub jolts: Jolt,
+}
+
+impl HairCounts {
+    fn text(&self) -> String {
+        format!(
+            "hair: {} strands, {} points; {} frames with hair sunk in the body, {} points in all; jolts: {}",
+            self.strands,
+            self.points,
+            self.sunk.0,
+            self.sunk.1,
+            self.jolts.text()
+        )
+    }
+
+    fn json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "strands": self.strands,
+            "points": self.points,
+            "sunk": { "frames": self.sunk.0, "points": self.sunk.1 },
+            "jolts": self.jolts.json(),
+        })
+    }
+}
+
+/// How many free points of the strands in `view` sink in its capsules more
+/// than `HAIR_SUNK` deeper than their skinned places.
+fn hair_sunk(view: &loose::View) -> usize {
+    let depth = |p: Vec3| {
+        (view.capsules.iter())
+            .map(|&([a, b], radius, _)| radius - p.distance(ragdoll::closest_on_segment(p, a, b)))
+            .fold(0.0f32, f32::max)
+    };
+    (view.positions.iter().zip(&view.targets).zip(&view.parents))
+        .filter(|((_, _), parent)| parent.is_some())
+        .filter(|((at, target), _)| depth(**at) > depth(**target) + HAIR_SUNK)
+        .count()
 }
 
 impl Report {
@@ -527,6 +581,9 @@ impl Report {
                 "; upside down, the robe hangs {fall:+.2} m below the pelvis"
             );
         }
+        if let Some(hair) = &self.hair {
+            let _ = write!(report, "\n{}", hair.text());
+        }
         report
     }
 
@@ -547,6 +604,7 @@ impl Report {
             "lift": (self.lift.iter())
                 .map(|&(at, mean, lowest)| serde_json::json!({ "s": at, "mean": mean, "lowest": lowest }))
                 .collect::<Vec<_>>(),
+            "hair": self.hair.as_ref().map(HairCounts::json),
         })
     }
 }
@@ -571,6 +629,8 @@ pub struct Seen<'a> {
     /// The same of the build that `Options::against` exported, in the
     /// frames it has.
     pub against: Option<&'a [Vec<Vec3>]>,
+    /// The hair's strands in the world, each link as its two ends.
+    pub hair: &'a [[Vec3; 2]],
 }
 
 /// A body model and the clips of its supermodel chain, read once and
@@ -578,23 +638,38 @@ pub struct Seen<'a> {
 pub struct Worn {
     pub ir: ModelIr,
     pub clips: Vec<AnimationIr>,
+    /// The head model hung on the body, whose hair the record moves.
+    pub head: Option<ModelIr>,
 }
 
 impl Worn {
-    /// Body model `name` of `models`.
-    pub fn read(models: &mut Models, name: &str) -> Result<Worn, String> {
+    /// Body model `name` of `models`, with the head model `head` hung on it.
+    pub fn read(models: &mut Models, name: &str, head: Option<&str>) -> Result<Worn, String> {
         let ir = (models.get(name)?)
             .ok_or(format!("{name}.mdl: not found"))?
             .clone();
         let clips = models.chain_clips(&ir)?;
-        Ok(Worn { ir, clips })
+        let head = match head {
+            Some(head) => Some(
+                (models.get(head)?)
+                    .ok_or(format!("{head}.mdl: not found"))?
+                    .clone(),
+            ),
+            None => None,
+        };
+        Ok(Worn { ir, clips, head })
     }
 }
 
 /// Steps the solvers of `options.body` on the record and counts, in each
 /// frame, what goes wrong with the robe.
 pub fn replay(models: &mut Models, options: &Options) -> Result<Report, String> {
-    replay_with(&Worn::read(models, options.body)?, options, |_| {})
+    let head = crate::record::head_of(options.record, options.body)?;
+    replay_with(
+        &Worn::read(models, options.body, head.as_deref())?,
+        options,
+        |_| {},
+    )
 }
 
 /// `replay` on the body `worn`, with each frame shown to `seen` after its
@@ -608,7 +683,9 @@ pub fn replay_with(
     let ir = &worn.ir;
     let steps = crate::record::read(options.record)?;
     let clips: Vec<&AnimationIr> = worn.clips.iter().collect();
-    let model = Model::new(ir, None, &clips).ok_or(format!("{}: no robe solver", ir.name))?;
+    let model = Model::new(ir, worn.head.as_ref(), &clips)
+        .ok_or(format!("{}: no robe solver", ir.name))?;
+    let head_nodes = model.head_nodes().unwrap_or(0);
     let rest = rest_of(ir);
     let parents: Vec<Option<usize>> = rest.iter().map(|(parent, ..)| *parent).collect();
     let leg_nodes: Vec<[usize; 3]> = (model.feet.iter())
@@ -666,7 +743,7 @@ pub fn replay_with(
     }
     let mut body = None;
     let mut csv = String::from(
-        "ms,through,sunk,crossings,bare,jolt_before,skinned_crossings,stretched,turned,against_through,against_sunk,against_crossings,thigh,sheet\n",
+        "ms,through,sunk,crossings,bare,jolt_before,skinned_crossings,stretched,turned,against_through,against_sunk,against_crossings,thigh,sheet,hair_sunk\n",
     );
     let (mut ours, mut theirs) = (Totals::default(), Totals::default());
     let (mut stepped, mut solving) = (0usize, 0.0f64);
@@ -692,6 +769,9 @@ pub fn replay_with(
     let mut last_ms = None;
     let (mut moving, mut heading) = (None, Vec3::ZERO);
     let mut animated_at: Vec<Vec<Vec3>> = Vec::new();
+    let mut hair_links: Vec<[Vec3; 2]> = Vec::new();
+    let mut hair = HairCounts::default();
+    let mut hair_jolts = Jolts::default();
     let mut solved_at: Vec<Vec<Vec3>> = Vec::new();
     for step in &steps {
         if step.model != model.name {
@@ -712,7 +792,11 @@ pub fn replay_with(
         if locals.len() > parents.len() && !step.v2 {
             locals.truncate(parents.len());
         }
-        if locals.len() != parents.len() {
+        let worn_nodes = match step.head {
+            Some(_) => parents.len() + head_nodes,
+            None => parents.len(),
+        };
+        if locals.len() != worn_nodes {
             return Err(format!(
                 "the record has {} nodes and {} has {}",
                 locals.len(),
@@ -731,16 +815,17 @@ pub fn replay_with(
             puffs.extend(blast.at(step.ms, Vec3::new(step.root[0], step.root[1], step.root[2])));
         }
         wearing.set_puffs(&puffs);
-        let animated = world_of(&parents, &locals, placed);
+        let animated = world_of(&parents, &locals[..parents.len()], placed);
         let started = Instant::now();
         if step.dt.is_none() {
             jolts.was.clear();
             their_jolts.was.clear();
+            hair_jolts.was.clear();
         }
         wearing.step_locals(step.dt, (placed, step.floor, step.risen), &mut locals);
         solving += started.elapsed().as_secs_f64();
         stepped += 1;
-        let world = world_of(&parents, &locals, placed);
+        let world = world_of(&parents, &locals[..parents.len()], placed);
         let pelvis_at = world[pelvis].w_axis.truncate();
         let ms = step.ms;
         if let Some((at, then)) = moving.replace((pelvis_at, ms))
@@ -973,6 +1058,24 @@ pub fn replay_with(
         if let Some(other) = other {
             theirs.add(other);
         }
+        hair_links.clear();
+        let mut hair_now = 0;
+        if let Some(tress) = &wearing.tress {
+            let view = tress.solver().view();
+            let world_at = |p: Vec3| view.anchor.point(p);
+            hair_links.extend(
+                (view.parents.iter().enumerate())
+                    .filter_map(|(k, parent)| Some([world_at(view.positions[(*parent)?]), world_at(view.positions[k])])),
+            );
+            let sunk = hair_sunk(&view);
+            hair_now = sunk;
+            hair.sunk.0 += usize::from(sunk > 0);
+            hair.sunk.1 += sunk;
+            let points: Vec<[Vec3; 3]> = (view.positions.iter())
+                .map(|&p| [world_at(p); 3])
+                .collect();
+            hair_jolts.add(ms, &points, pelvis_at);
+        }
         let frame = Seen {
             ms,
             ir,
@@ -982,6 +1085,7 @@ pub fn replay_with(
             solved: &solved_at,
             animated: &animated_at,
             against: theirs_at,
+            hair: &hair_links,
         };
         let torn = topology.stretched(&solved_at, &animated_at);
         stretched.0 += usize::from(torn > 0);
@@ -999,7 +1103,7 @@ pub fn replay_with(
         });
         let _ = writeln!(
             csv,
-            "{ms:.2},{},{},{},{pixels},{:.0},{},{torn},{turned},{other},{},{}",
+            "{ms:.2},{},{},{},{pixels},{:.0},{},{torn},{turned},{other},{},{},{hair_now}",
             mine.through,
             mine.sunk,
             mine.crossings,
@@ -1035,6 +1139,12 @@ pub fn replay_with(
         ),
         fall: (!falls.is_empty()).then(|| falls.iter().sum::<f64>() / falls.len() as f64),
         lift,
+        hair: (wearing.tress.as_ref()).map(|tress| HairCounts {
+            strands: tress.shape().strands(),
+            points: tress.len(),
+            jolts: Jolt::of(&hair_jolts.jolts),
+            ..hair
+        }),
     })
 }
 

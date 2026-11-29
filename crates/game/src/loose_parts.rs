@@ -467,7 +467,8 @@ impl State {
     /// The step's frame of the record (`recorded`): the body's model, its
     /// root entity, the game time, the seconds stepped (none for a reset),
     /// the model's place, the floor, the wind, and each node's frame in its
-    /// parent's after the step. The bones the solvers move are there as
+    /// parent's after the step, with the head model's after the body's when
+    /// its hair is on them. The bones the solvers move are there as
     /// they drew them, and the clip's own keys for them are not written. A
     /// replay therefore holds a hood at rest where its clip pulls it up or
     /// down.
@@ -491,8 +492,12 @@ impl State {
             wind: Some(self.wearing.wind().to_array()),
             v2: true,
             root: frame(&model),
-            locals: self.wearing.body_locals().iter().flat_map(frame).collect(),
+            locals: match &self.wearer.model.head {
+                Some(_) => self.wearing.locals().iter().flat_map(frame).collect(),
+                None => self.wearing.body_locals().iter().flat_map(frame).collect(),
+            },
             puffs: self.puffs.clone(),
+            head: self.wearer.model.head.clone(),
         };
         static FAILED: AtomicBool = AtomicBool::new(false);
         let mut file = file.lock().unwrap_or_else(|e| e.into_inner());

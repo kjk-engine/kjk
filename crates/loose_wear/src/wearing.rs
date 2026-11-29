@@ -133,6 +133,13 @@ impl Wearing {
         self.gusts.advance(eased, seconds.unwrap_or(0.0).max(0.0));
     }
 
+    /// Each node's frame in its parent's after the last step: the body
+    /// model's, then the head model's root and nodes when its hair is on
+    /// them.
+    pub fn locals(&self) -> &[Frame] {
+        &self.locals
+    }
+
     /// Each of the body model's nodes' frames in its parent's after the last
     /// step, without the head's.
     pub fn body_locals(&self) -> &[Frame] {

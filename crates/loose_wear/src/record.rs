@@ -18,7 +18,10 @@
 //!   (7 × f32 each);
 //! - with the flag `PUFFS`, the number of puffs of air near the body (u16),
 //!   and each puff as its kind (u8: 0 a blast, 1 a swirl, 2 a blade) and
-//!   `PUFF_FLOATS` numbers (`puff_numbers`).
+//!   `PUFF_FLOATS` numbers (`puff_numbers`);
+//! - with the flag `HEAD`, the length of the head model's name (u16) and
+//!   the name. The nodes then hold the head model's root and nodes after
+//!   the body's, which its hair is made on.
 //!
 //! The records made before this format are JSON lines with the same
 //! values, and read the same way.
@@ -35,6 +38,7 @@ pub const MAGIC: &[u8; 8] = b"KJKLREC1";
 const WIND: u8 = 1;
 const V2: u8 = 2;
 const PUFFS: u8 = 4;
+const HEAD: u8 = 8;
 /// The numbers each puff is written with, the most a kind needs.
 const PUFF_FLOATS: usize = 13;
 
@@ -59,6 +63,9 @@ pub struct Step {
     /// The puffs of air near the body that the step met: the Force powers',
     /// the grenades' and the blades' (`loose::Puff`).
     pub puffs: Vec<Puff>,
+    /// The head model hung on the body, lowercase, when the record holds
+    /// its nodes after the body's.
+    pub head: Option<String>,
 }
 
 /// A puff's kind and its numbers, as a record keeps them.
@@ -149,7 +156,8 @@ pub fn write(out: &mut impl Write, step: &Step) -> std::io::Result<()> {
     bytes.extend(step.risen.to_le_bytes());
     let flags = (u8::from(step.wind.is_some()) * WIND)
         | (u8::from(step.v2) * V2)
-        | (u8::from(!step.puffs.is_empty()) * PUFFS);
+        | (u8::from(!step.puffs.is_empty()) * PUFFS)
+        | (u8::from(step.head.is_some()) * HEAD);
     bytes.push(flags);
     let floats = (step.wind.unwrap_or([0.0; 3]).iter())
         .chain(&step.root)
@@ -167,7 +175,20 @@ pub fn write(out: &mut impl Write, step: &Step) -> std::io::Result<()> {
             bytes.extend(numbers.iter().flat_map(|f| f.to_le_bytes()));
         }
     }
+    if let Some(head) = &step.head {
+        let name = head.as_bytes();
+        bytes.extend((name.len() as u16).to_le_bytes());
+        bytes.extend(name);
+    }
     out.write_all(&bytes)
+}
+
+/// The head model that the record at `path` holds for body model `body`,
+/// if any.
+pub fn head_of(path: &Path, body: &str) -> Result<Option<String>, String> {
+    Ok((read(path)?.into_iter())
+        .find(|step| step.model.eq_ignore_ascii_case(body) && step.head.is_some())
+        .and_then(|step| step.head))
 }
 
 /// Every step of the record at `path`, binary or JSON lines.
@@ -230,6 +251,11 @@ fn read_frame(bytes: &mut &[u8]) -> Option<Step> {
             puffs.extend(puff_of(kind, &f32s(bytes, PUFF_FLOATS)?));
         }
     }
+    let mut head = None;
+    if flags & HEAD != 0 {
+        let length = u16::from_le_bytes(take(bytes, 2)?.try_into().ok()?);
+        head = Some(String::from_utf8_lossy(take(bytes, usize::from(length))?).into_owned());
+    }
     Some(Step {
         model,
         body: (body != u64::MAX).then_some(body),
@@ -242,6 +268,7 @@ fn read_frame(bytes: &mut &[u8]) -> Option<Step> {
         root: floats[3..10].try_into().ok()?,
         locals,
         puffs,
+        head,
     })
 }
 
@@ -275,6 +302,7 @@ fn read_lines(bytes: &[u8]) -> Result<Vec<Step>, String> {
                 .ok_or("a record line has no root")?,
             locals: numbers("locals"),
             puffs: Vec::new(),
+            head: None,
         });
     }
     Ok(steps)
