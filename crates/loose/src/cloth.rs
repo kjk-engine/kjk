@@ -1479,8 +1479,7 @@ impl Cloth {
                     }
                 }
                 let targets = std::mem::replace(&mut self.targets_now, self.targets.clone());
-                let substep_capsules =
-                    std::mem::replace(&mut self.capsules_now, capsules.to_vec());
+                let substep_capsules = std::mem::replace(&mut self.capsules_now, capsules.to_vec());
                 let floor = floor.map(|height| {
                     let up = anchor.rotation.inverse() * Vec3::Z;
                     (up, height - anchor.translation.z)
@@ -1551,7 +1550,10 @@ impl Cloth {
         }
         for (was, now) in before.capsules.iter_mut().zip(capsules) {
             *was = Capsule {
-                ends: [was.ends[0].lerp(now.ends[0], share), was.ends[1].lerp(now.ends[1], share)],
+                ends: [
+                    was.ends[0].lerp(now.ends[0], share),
+                    was.ends[1].lerp(now.ends[1], share),
+                ],
                 radius: was.radius + (now.radius - was.radius) * share,
             };
         }
@@ -1688,7 +1690,10 @@ impl Cloth {
                 (&mut self.positions, &self.previous),
                 weights,
                 hinge,
-                (self.fabric.bend * scale, if on_legs { fold_damping } else { 0.0 }),
+                (
+                    self.fabric.bend * scale,
+                    if on_legs { fold_damping } else { 0.0 },
+                ),
             );
         }
         let untangle = self.fabric.untangle * scale;
@@ -1819,7 +1824,10 @@ impl Cloth {
                 true => clear_of(
                     self.targets_now[index],
                     self.positions[index],
-                    (&self.pattern.collision.contacts[index], &self.pattern.sides[index]),
+                    (
+                        &self.pattern.collision.contacts[index],
+                        &self.pattern.sides[index],
+                    ),
                     (&self.capsules_now, &self.turns),
                 ),
                 false => self.targets_now[index],
@@ -2235,6 +2243,13 @@ impl Cloth {
         (self.positions.iter())
             .zip(&self.pattern.weights)
             .map(move |(p, w)| (anchor.point(*p), *w > 0.0))
+    }
+
+    /// Each particle's share of its weight on the legs that hangs from the
+    /// anchor (`Sheet::hangs`), and whether `held_pinned` pinned it. It is
+    /// a measuring aid.
+    pub fn hangs(&self) -> impl Iterator<Item = (f32, bool)> + '_ {
+        (self.pattern.hangs.iter().copied()).zip(self.pattern.held.iter().copied())
     }
 
     /// Each particle's skinned place in the world after the last step.

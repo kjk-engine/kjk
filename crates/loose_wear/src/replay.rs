@@ -466,6 +466,8 @@ pub struct Report {
     /// bare where the clips' own skin covers them, and those pixels in all
     /// (`pictures::bare_legs`).
     pub bare: (usize, usize),
+    /// The same on the export of another build (`Options::against`).
+    pub against_bare: Option<(usize, usize)>,
     /// How much the drawn robe shakes, this build's and the other build's
     /// (`Jolts`).
     pub jolts: (Jolt, Option<Jolt>),
@@ -506,6 +508,9 @@ impl Report {
             "\n{} frames with a thigh through the sheet; {} frames with {BARE_FROM} or more leg pixels left bare, {} in all",
             self.thigh, self.bare.0, self.bare.1
         );
+        if let Some((frames, pixels)) = self.against_bare {
+            let _ = write!(report, "; against: {frames} frames, {pixels} in all");
+        }
         let _ = write!(
             report,
             "\n{} frames with robe edges stretched more than {STRETCHED} times, {} in all",
@@ -534,6 +539,7 @@ impl Report {
             "step_us": self.step_us,
             "thigh": self.thigh,
             "bare": { "frames": self.bare.0, "pixels": self.bare.1 },
+            "against_bare": self.against_bare.map(|(frames, pixels)| serde_json::json!({ "frames": frames, "pixels": pixels })),
             "stretched": { "frames": self.stretched.0, "edges": self.stretched.1 },
             "jolts": self.jolts.0.json(),
             "against_jolts": self.jolts.1.as_ref().map(Jolt::json),
@@ -660,13 +666,14 @@ pub fn replay_with(
     }
     let mut body = None;
     let mut csv = String::from(
-        "ms,through,sunk,crossings,bare,jolt_before,skinned_crossings,stretched,turned,against_through,against_sunk,against_crossings\n",
+        "ms,through,sunk,crossings,bare,jolt_before,skinned_crossings,stretched,turned,against_through,against_sunk,against_crossings,thigh\n",
     );
     let (mut ours, mut theirs) = (Totals::default(), Totals::default());
     let (mut stepped, mut solving) = (0usize, 0.0f64);
     let (mut sheet_tangled, mut sheet_crossings) = (0usize, 0usize);
     let (mut thigh, mut falls, mut lift) = (0usize, Vec::new(), Vec::new());
     let mut bare = (0usize, 0usize);
+    let mut their_bare = (0usize, 0usize);
     let mut stretched = (0usize, 0usize);
     let mut rest = Rest::default();
     let mut their_rest = Rest::default();
@@ -834,7 +841,8 @@ pub fn replay_with(
             .cloth
             .as_ref()
             .map_or(&[], |cloth| cloth.triangles());
-        thigh += usize::from(thigh_through(&points, sheet, &capsules));
+        let thigh_now = thigh_through(&points, sheet, &capsules);
+        thigh += usize::from(thigh_now);
         let robe = topology.robe(&solved_at);
         if let Some(&([a, b], ..)) = capsules.get(PELVIS) {
             jolts.add(ms, &robe, (a + b) / 2.0);
@@ -863,10 +871,14 @@ pub fn replay_with(
                 ),
                 None => Default::default(),
             };
+            let hangs: Vec<(f32, bool)> = (wearing.cloth.iter())
+                .flat_map(|cloth| cloth.hangs())
+                .collect();
             let line = serde_json::json!({
                 "ms": ms,
                 "free": free,
                 "skinned": skinned,
+                "hangs": hangs,
                 "back": back.to_array(),
                 "up": up.to_array(),
                 "boots": boots.iter().map(|(p, _)| p.to_array()).collect::<Vec<_>>(),
@@ -924,13 +936,18 @@ pub fn replay_with(
         let pixels = crate::pictures::bare_legs(&frame);
         bare.0 += usize::from(pixels >= BARE_FROM);
         bare.1 += pixels;
+        if let Some(theirs) = theirs_at {
+            let pixels = crate::pictures::bare_legs_of(&frame, theirs);
+            their_bare.0 += usize::from(pixels >= BARE_FROM);
+            their_bare.1 += pixels;
+        }
         seen(&frame);
         let other = other.map_or(",,".into(), |c| {
             format!("{},{},{}", c.through, c.sunk, c.crossings)
         });
         let _ = writeln!(
             csv,
-            "{ms:.2},{},{},{},{pixels},{:.0},{},{torn},{turned},{other}",
+            "{ms:.2},{},{},{},{pixels},{:.0},{},{torn},{turned},{other},{}",
             mine.through,
             mine.sunk,
             mine.crossings,
@@ -938,7 +955,8 @@ pub fn replay_with(
             match options.frames {
                 Some(_) => topology.crossings(&animated_at),
                 None => 0,
-            }
+            },
+            u8::from(thigh_now)
         );
     }
     if let Some(path) = options.frames {
@@ -952,6 +970,7 @@ pub fn replay_with(
         step_us: solving * 1e6 / stepped.max(1) as f64,
         thigh,
         bare,
+        against_bare: options.against.map(|_| their_bare),
         stretched,
         rest: match options.against {
             Some(_) => format!("{}; against: {}", rest.text(), their_rest.text()),

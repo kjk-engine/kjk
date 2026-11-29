@@ -196,6 +196,12 @@ const MEASURE_SIZE: u32 = 128;
 /// sides of the body, summed. Nihilus has no legs under his robe, so a
 /// leg that the robe leaves bare is a hole in him where the leg should be.
 pub fn bare_legs(seen: &Seen) -> usize {
+    bare_legs_of(seen, seen.solved)
+}
+
+/// The same as `bare_legs` for the meshes `meshes` instead of the solved
+/// ones, such as the other build's (`Seen::against`).
+pub fn bare_legs_of(seen: &Seen, meshes: &[Vec<Vec3>]) -> usize {
     [0.0f32, 90.0, 180.0, 270.0]
         .iter()
         .map(|&yaw| {
@@ -204,7 +210,7 @@ pub fn bare_legs(seen: &Seen) -> usize {
                 size: MEASURE_SIZE,
                 game: true,
             };
-            let solved = draw(seen, seen.solved, camera);
+            let solved = draw(seen, meshes, camera);
             let animated = draw(seen, seen.animated, camera);
             (solved.pixels().zip(animated.pixels()))
                 .filter(|(solved, animated)| solved.0 == LEGS && animated.0 != LEGS)
