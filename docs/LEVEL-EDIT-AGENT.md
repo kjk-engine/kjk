@@ -70,8 +70,8 @@ changed. It holds these fields:
   links are read from the compiled scripts, so send `script compile` or
   `save` after `script text` before reading them. A script that finds
   its objects without a tag shows no link.
-- `camera` is where the view stands in the game's space (`at`, in
-  metres), the way it looks (`yaw` and `pitch`, in degrees), and the
+- `camera` is where the viewport stands in the game's space (`at`, in
+  meters), the way it looks (`yaw` and `pitch`, in degrees), and the
   `camera` command that puts it back there.
 - `messages` are the editor's last messages, the newest last.
 - `answers` are the agent's last 200 commands, each with its answer and
@@ -91,10 +91,10 @@ changed. It holds these fields:
   that did not close left. `recover` takes it and `recover discard`
   removes it. Leave that choice to the person.
 - `lights_own` is true when the level's lights and lamps placed by hand
-  are the project's own, and false while they are the ones kjk's light
+  are the project's, and false while they are the ones kjk's light
   data holds. `kinds_own` names each kind of fitting the project
   changed, and `levels_own` is true when the level's room levels are the
-  project's own. A save keeps all of these in the project. `publish`
+  project's. A save keeps all of these in the project. `publish`
   writes them into kjk's own light data for every player. The link does
   not run `publish`: it answers with a refusal. The person publishes in
   the editor's window.
@@ -103,7 +103,7 @@ changed. It holds these fields:
 - `auditing` is true while a containment audit runs. `audit` holds the
   lines of the last audit's result.
 - `baking` holds a running bake's label and what it is doing now, and is
-  null otherwise. `bake_shown` is the folder of the bake the view shows,
+  null otherwise. `bake_shown` is the folder of the bake the viewport shows,
   `bake_kept` is the folder of the bake the project keeps for play
   (`bake keep` keeps the bake shown, `bake drop` takes it out),
   `bake_stale` is true when the kept bake was made before the level's
@@ -112,10 +112,10 @@ changed. It holds these fields:
   frame (`frame_ms`, smoothed over about a second), the longest frame of
   the last 120 (`frame_worst_ms`), the last building of the scene
   (`redraw_ms`) and the last save (`save_ms`),
-  and `light_view` is how the view lights the rooms (`Off`, `Live`,
+  and `light_view` is how the viewport lights the rooms (`Off`, `Live`,
   `LampsOnly` or `Baked`).
 
-The game's space has Z up. Positions are in metres. A facing is in degrees
+The game's space has Z up. Positions are in meters. A facing is in degrees
 from +X, turning left.
 
 ## Changing the level
@@ -135,7 +135,7 @@ A line is one of these.
 - One of the editor's own commands, listed below, with or without its
   `edit` in front. For example `select MetalBox`, `nudge 0 0.5 0`,
   `turn 90` or `script OnUsed kje_open_door`.
-- `camera X Y Z YAW PITCH` moves the view to that place, looking that way.
+- `camera X Y Z YAW PITCH` moves the viewport to that place, looking that way.
 - `list` writes `objects.json` into the link's folder. The file lists
   every object, prop, collision box, lamp and light placed by hand of the
   level, and a new map's rooms and entry. Each has its target, its name,
@@ -146,10 +146,10 @@ A line is one of these.
   editor's window as the person sees it, with its panels and markers. The
   editor deletes the old picture first and writes the new one after the
   next frame is drawn, so wait until the file is there again, then read
-  it. Send `camera` or `frame` in an earlier batch, so the view has
+  it. Send `camera` or `frame` in an earlier batch, so the viewport has
   moved before the picture is taken.
 - `ground X Y` answers how high the level's surfaces are at that place,
-  in metres, from the top down. Under a roof the first number is the
+  in meters, from the top down. Under a roof the first number is the
   roof and the next is the floor under it. The answer is `ok: 8.76` for
   one floor, or `ok: 14.20 8.76` for a roof over a floor. Use it to find
   the Z of a place before `add`, `move` or `box`.
@@ -158,7 +158,7 @@ A line is one of these.
   also finds. It answers `ok: 8.76` where one floor is. Prefer it to
   `ground` for the Z of a thing that stands on the floor. `drop` puts
   what is selected on that floor without a Z at all.
-- `frame` moves the view to look at the selection. Its answer is `nothing
+- `frame` moves the viewport to look at the selection. Its answer is `nothing
   is selected` when there is none.
 
 A `ui` command changes the window on the editor's next frame, so its answer
@@ -185,7 +185,7 @@ words, it says so among `messages`.
   20). Each place is `[X, Y, Z]`. The file also has the floor's least and
   most corner, and for a new map each room with the corners of its
   walkmesh's box, and the level's doorways: where its layout hangs a
-  door, and the way that door faces. A door added within 1.5 metres of a
+  door, and the way that door faces. A door added within 1.5 meters of a
   doorway stands in it. One `floormap` replaces the many `floor X Y` questions
   that finding a level's floor took. Send it a few seconds after adding
   rooms, once they are solid.
@@ -195,8 +195,8 @@ words, it says so among `messages`.
 - `conversation NAME show` writes `conversation.json`: the project's
   conversation as its lines and replies, each with its number, its text,
   its script, its journal entry and where it leads.
-- `shot view` writes `view.png` as `shot` does, but of the view alone. The
-  panels are left out for a few frames, so nothing covers the view's
+- `shot view` writes `view.png` as `shot` does, but of the viewport alone. The
+  panels are left out for a few frames, so nothing covers the viewport's
   edges.
 - `properties` writes `properties.json`: every kind of item property the
   game has. Each has its `row`, its `name`, the tables its subtype, its
@@ -281,7 +281,7 @@ taken out) and `OnDeath`. A door has `OnOpen`, `OnFailToOpen` (it was
 tried while locked) and `OnClick`. A creature has `ScriptDeath`,
 `ScriptSpawn` and `ScriptHeartbeat`. A trigger has `ScriptOnEnter`.
 `blocks EVENT add KIND VALUE ...` gives an event a logic block, so most
-behaviour needs no script. `catalog.json` lists every kind of block
+behavior needs no script. `catalog.json` lists every kind of block
 under `blocks`, with the values it takes in order. A refused kind is
 answered with the list of kinds.
 
@@ -300,7 +300,7 @@ Make the door locked, and open it by blocks for whoever carries the key:
 `Lockable` says whether the door can be locked again by hand, and may
 stay 0. A door added at a doorway's place from `floor.json` stands in it
 already, so `snap door` is not needed after it. A doorway's facing is the
-way the door's panel is hung, as the game's own doors are, not the way
+way the door's panel is hung, as the game's doors are, not the way
 one walks through it.
 
 **A quest.** `quest new`, `quest entry` and `quest end` make the quest
@@ -312,7 +312,7 @@ container, put on the container's `OnInvDisturbed`: `if_has_item ITEM`,
 `journal QUEST NUMBER` on the creature's `ScriptDeath`. An entry's
 number is a whole number. A quest moves on only to a higher
 number, so number the entries in the order they happen, such as 10, 20
-and 30. `level.json` lists the project's own quests with their entries
+and 30. `level.json` lists the project's quests with their entries
 under `project_quests`, and its items under `project_items`.
 
 Blocks on an event take the place of the script that event ran. An event
@@ -392,7 +392,7 @@ Find what the level holds before selecting anything, then read
 
     list
 
-Move the selected object half a metre along +Y, turn it to face +Y, and look
+Move the selected object half a meter along +Y, turn it to face +Y, and look
 at it:
 
     nudge 0 0.5 0
