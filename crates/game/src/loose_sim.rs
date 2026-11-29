@@ -55,7 +55,7 @@ fn start(
             .flat_map(|loose| &loose.chain)
             .collect();
         let Some(model) = Model::new(ir, &clips) else {
-            warn!("{}: --sim found no robe skirt or cape", ir.name);
+            warn!("{}: --sim found no garment or hood", ir.name);
             continue;
         };
         let wearing = Wearing::new(&model);

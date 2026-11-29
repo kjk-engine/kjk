@@ -66,9 +66,19 @@ mod drape;
 pub mod replay;
 
 /// The kinds of garment the strand solver moves on a model whose garments
-/// make no cloth sheet. Hoods, sleeves and armour keep playing their
-/// clips' keys until they are tuned for the solver.
-const SIMULATED: [Kind; 2] = [Kind::Cape, Kind::RobeSkirt];
+/// make no cloth sheet. Sleeves and armour keep playing their clips' keys
+/// until they are tuned for the solver.
+const SIMULATED: [Kind; 3] = [Kind::Cape, Kind::RobeSkirt, Kind::Hood];
+
+const BESIDE_SHEET: [Kind; 1] = [Kind::Hood];
+
+/// A hood's targets follow its clip's keys by how far the keys turn its
+/// bones from their rest frames (degrees): not at all up to `KEYS_FAKE`,
+/// wholly from `finder::FLOURISH_TURN`, and smoothly in between. The keys of
+/// every clip but the ones that pull a hood up or down turn it at most 33
+/// degrees, and only imitate physics. Those that pull it up or down turn it
+/// 139 to 156 degrees, and the hood blends into them as they start.
+const KEYS_FAKE: f32 = 33.0;
 
 /// The kinds of garment whose meshes are one cloth sheet (`loose::Cloth`).
 /// A KOTOR 2 robe's panels hang from the trunk as a cape's do, so the
@@ -352,7 +362,7 @@ fn solver_rig(found: &finder::Rig, kinds: &[Kind]) -> Rig {
 pub(crate) struct Model {
     /// The body model's name, lowercase.
     name: String,
-    /// The strands, when the model has a cape or a robe skirt that is not
+    /// The strands: the hoods, and the capes and robe skirts that are not
     /// a sheet.
     solver: Option<Solver>,
     sheet: Option<Skirt>,
@@ -360,6 +370,9 @@ pub(crate) struct Model {
     /// The strand solver turns its own. A sheet's bones stay at rest, so
     /// that the skin they carry outside the sheet meets it.
     bones: Vec<(usize, Frame)>,
+    /// The hood bones, and their rest frames, whose targets follow the
+    /// clips that pull a hood up or down (`KEYS_REAL`).
+    hoods: Vec<(usize, Frame)>,
     /// The node of each foot.
     feet: Vec<usize>,
 }
@@ -379,7 +392,7 @@ pub(crate) struct Skirt {
 }
 
 impl Model {
-    /// The solver for `ir`'s robe skirts and capes, or `None` when it has
+    /// The solvers for `ir`'s garments and hoods, or `None` when it has
     /// none. `clips` are the clips that play on the model. They set how far
     /// each point may stray (`asset_ja::loose::physics`). The points feel
     /// the pelvis's movement through the world only in part, and the rest
@@ -392,7 +405,8 @@ impl Model {
                 .flat_map(bones_of)
                 .collect()
         };
-        if worn(&SHEET_KINDS).is_empty() && !has_legs_skirt(&ir.name) {
+        if worn(&SHEET_KINDS).is_empty() && worn(&SIMULATED).is_empty() && !has_legs_skirt(&ir.name)
+        {
             return None;
         }
         let Some(pelvis) = ir.node_index(asset_odyssey::hooks::PELVIS) else {
@@ -434,7 +448,7 @@ impl Model {
         };
         let sheet = (body.as_ref()).and_then(|body| skirt(ir, &found, &skeleton, body));
         let kinds: &[Kind] = match sheet {
-            Some(_) => &[],
+            Some(_) => &BESIDE_SHEET,
             None => &SIMULATED,
         };
         let rig = solver_rig(&found, kinds);
@@ -456,16 +470,18 @@ impl Model {
             return None;
         }
         let at_rest = |node: usize| (node, Frame::new(rest[node].1, rest[node].2));
-        let bones = match sheet {
-            Some(_) => worn(&SHEET_KINDS),
-            None => worn(&SIMULATED),
-        };
+        let mut bones = worn(kinds);
+        if sheet.is_some() {
+            bones.extend(worn(&SHEET_KINDS));
+        }
         let bones = bones.into_iter().map(at_rest).collect();
+        let hoods = worn(&[Kind::Hood]).into_iter().map(at_rest).collect();
         Some(Model {
             name: ir.name.to_ascii_lowercase(),
             solver,
             sheet,
             bones,
+            hoods,
             feet,
         })
     }
@@ -868,7 +884,7 @@ pub(crate) struct DebugView {
 pub(crate) type Wearables = BTreeMap<String, Option<Arc<Model>>>;
 
 /// The solver of the body model `ir` in play, or `None` while the solver
-/// is off or when the model has no robe skirt or cape. It is made once per
+/// is off or when the model has no garment or hood. It is made once per
 /// model name and kept in `made`, from the clips of the model's supermodel
 /// chain (`cache` and `resolver` read it), so every body that wears the
 /// model gets the same values.
@@ -941,8 +957,7 @@ pub(crate) struct Wearing {
     pub(crate) solver: Option<Solver>,
     pub(crate) cloth: Option<Cloth>,
     bones: Vec<(usize, Frame)>,
-    /// The strand solver's new turns from the last step, by node.
-    solved: Vec<(usize, Quat)>,
+    hoods: Vec<(usize, Frame)>,
     locals: Vec<Frame>,
     /// Each node's frame as the clips pose it, before the solvers.
     clip: Vec<Frame>,
@@ -958,7 +973,7 @@ impl Wearing {
             cloth: (model.sheet.as_ref())
                 .map(|sheet| Cloth::new(sheet.pattern.clone(), fabric(), Settings::default())),
             bones: model.bones.clone(),
-            solved: Vec::new(),
+            hoods: model.hoods.clone(),
             locals: Vec::new(),
             clip: Vec::new(),
             turns: Vec::new(),
@@ -992,27 +1007,35 @@ impl Wearing {
         );
         self.clip.clone_from(&self.locals);
         at_rest(&self.bones, &mut self.locals);
+        let turned = (self.hoods.iter())
+            .filter_map(|&(node, rest)| {
+                Some(rest.rotation.angle_between(self.clip.get(node)?.rotation))
+            })
+            .fold(0.0, f32::max)
+            .to_degrees();
+        let t = ((turned - KEYS_FAKE) / (finder::FLOURISH_TURN - KEYS_FAKE)).clamp(0.0, 1.0);
+        let keyed = t * t * (3.0 - 2.0 * t);
+        for &(node, rest) in &self.hoods {
+            if let (Some(local), Some(clip)) = (self.locals.get_mut(node), self.clip.get(node)) {
+                *local = Frame::new(
+                    rest.translation.lerp(clip.translation, keyed),
+                    rest.rotation.slerp(clip.rotation, keyed),
+                );
+            }
+        }
         self.solve(seconds, (model, floor, risen));
         self.turns.clear();
-        let bones = &self.bones;
-        match self.cloth {
-            Some(_) => self
-                .turns
-                .extend((bones.iter()).filter_map(|&(node, rest)| Some((*nodes.get(node)?, rest)))),
-            None => self
-                .turns
-                .extend((self.solved.iter()).filter_map(|&(node, turn)| {
-                    let &(_, rest) = bones.iter().find(|&&(bone, _)| bone == node)?;
-                    Some((*nodes.get(node)?, Frame::new(rest.translation, turn)))
-                })),
-        }
+        let locals = &self.locals;
+        self.turns.extend(
+            (self.bones.iter())
+                .filter_map(|&(node, _)| Some((*nodes.get(node)?, *locals.get(node)?))),
+        );
     }
 
     /// Steps both solvers on `self.locals`.
     fn solve(&mut self, seconds: Option<f32>, (model, floor, risen): (Frame, Option<f32>, f32)) {
         self.substeps = 0;
         self.reset = false;
-        self.solved.clear();
         if let Some(solver) = &mut self.solver {
             if seconds.is_none() {
                 solver.reset();
@@ -1021,7 +1044,6 @@ impl Wearing {
             let step = solver.step(seconds.unwrap_or(0.0), model, &self.locals, floor);
             self.substeps = step.substeps;
             self.reset = step.reset;
-            self.solved.extend_from_slice(step.turns);
             for &(node, turn) in step.turns {
                 if let Some(local) = self.locals.get_mut(node) {
                     local.rotation = turn;
@@ -1061,10 +1083,9 @@ impl Wearing {
         }
     }
 
-    /// Each loose bone's entity and its new local frame: its rest
-    /// translation and its solved turn, or its rest frame when a sheet
-    /// carries it. A moved bone that the strand solver does not turn, such
-    /// as a hem's tip, keeps its clip's frame.
+    /// Each loose bone's entity and its new local frame: its solved turn, or
+    /// its target when the strand solver does not turn it, and its rest
+    /// frame when a sheet carries it.
     pub(crate) fn turns(&self) -> &[(Entity, Frame)] {
         &self.turns
     }
@@ -1205,8 +1226,9 @@ impl State {
     /// root entity, the game time, the seconds stepped (`null` for a reset),
     /// the model's place, the floor, and each node's frame in its parent's
     /// after the step, seven numbers each (place, then turn). The bones the
-    /// solver moves are there at rest, as the solver read them, and the
-    /// clip's own keys for them are not written.
+    /// solvers move are there as they drew them, and the clip's own keys for
+    /// them are not written. A replay therefore holds a hood at rest where
+    /// its clip pulls it up or down.
     fn write_record(
         &self,
         file: &Mutex<std::fs::File>,

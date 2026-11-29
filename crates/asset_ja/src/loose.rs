@@ -123,7 +123,7 @@ const AROUND_ANGLE: f32 = 150.0;
 /// rest pose (degrees). The clips that pull a hood up or down turn it 139
 /// to 156 degrees, and no other clip of either game turns a hood more than
 /// 33 degrees.
-const FLOURISH_TURN: f32 = 90.0;
+pub const FLOURISH_TURN: f32 = 90.0;
 
 /// The kind of garment a tree moves. Each kind has its own physics values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
