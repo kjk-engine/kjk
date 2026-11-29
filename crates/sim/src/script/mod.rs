@@ -4580,7 +4580,11 @@ impl Step<'_> {
         #[cfg(feature = "probes")]
         {
             let who = thing.id;
-            let stats = self.report.active_moves.remove(&who.0).unwrap_or_default();
+            let stats = self
+                .report
+                .active_moves
+                .remove(&who.0)
+                .unwrap_or_else(MoveStats::default);
             let walked_mm = (stats.walked_m * 1000.0)
                 .round()
                 .clamp(0.0, f64::from(u32::MAX)) as u32;

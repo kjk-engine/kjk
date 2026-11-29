@@ -650,7 +650,7 @@ pub fn build_scorecard(game: Game, positions: usize, reports: &[Value]) -> Value
         let moves: Vec<MoveRecord> = report
             .get("moves")
             .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default();
+            .unwrap_or_else(Vec::new);
         let directed_moves: Vec<MoveRecord> = moves
             .iter()
             .filter(|m| m.directed)
