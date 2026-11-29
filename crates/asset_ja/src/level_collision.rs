@@ -237,7 +237,7 @@ impl LevelCollision {
     /// the gap (`NavMesh::bridge`).
     pub fn nav(&self, radius: f32) -> collision::nav::NavMesh {
         let mut mesh = joined_nav(&self.floor, &self.level, radius);
-        mesh.mark(&self.level);
+        mark_joined(&mut mesh, &self.level);
         mesh
     }
 }
@@ -258,6 +258,13 @@ pub fn joined_nav(
     let mut mesh = collision::nav::NavMesh::build_stepped(floor, radius, step);
     mesh.bridge(level, BRIDGE, step);
     mesh
+}
+
+/// Marks what stands on the floor of a mesh that `joined_nav` made, with
+/// the step's height its floors were joined by (`NavMesh::mark_stepped`).
+/// How many faces it marked.
+pub fn mark_joined(mesh: &mut collision::nav::NavMesh, level: &collision::Level) -> usize {
+    mesh.mark_stepped(level, collision::player::STEP_HEIGHT * UNIT)
 }
 
 /// `bsp`'s collision and floor.

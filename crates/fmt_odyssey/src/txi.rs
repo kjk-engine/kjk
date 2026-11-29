@@ -15,11 +15,12 @@ const BLOCK_KEYWORDS: &[&str] = &["upperleftcoords", "lowerrightcoords"];
 
 impl Txi {
     pub fn parse(bytes: &[u8]) -> Txi {
-        let text = String::from_utf8_lossy(bytes);
+        let raw = String::from_utf8_lossy(bytes);
+        let text = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
         let mut lines = text
             .split(['\n', '\r', '\0'])
             .map(str::trim)
-            .filter(|line| !line.is_empty());
+            .filter(|line| !line.is_empty() && !line.starts_with('#') && !line.starts_with("//"));
         let mut txi = Txi::default();
         while let Some(line) = lines.next() {
             let mut words = line.split_whitespace();
@@ -57,16 +58,23 @@ impl Txi {
         self.get(keyword)?.first()?.parse().ok()
     }
 
-    /// Frames of a flip-book texture: `proceduretype cycle` with `numx`,
-    /// `numy` and `fps` all set.
-    pub fn cycle_frames(&self) -> Option<(u32, u32)> {
+    /// Flip-book grid and frame rate: `proceduretype cycle` with `numx > 0`,
+    /// `numy > 0`, more than one frame, and positive `fps` (defaulting to
+    /// `1.0` when `fps` is omitted).
+    pub fn cycle(&self) -> Option<(u32, u32, f32)> {
         let procedure = self.get("proceduretype")?.first()?;
         if !procedure.eq_ignore_ascii_case("cycle") {
             return None;
         }
         let x = self.number("numx")? as u32;
         let y = self.number("numy")? as u32;
-        let fps = self.number("fps")?;
-        (x > 0 && y > 0 && fps > 0.0).then_some((x, y))
+        let fps = self.number("fps").unwrap_or(1.0);
+        (x > 0 && y > 0 && x.saturating_mul(y) > 1 && fps > 0.0 && fps.is_finite())
+            .then_some((x, y, fps))
+    }
+
+    /// Frames of a flip-book texture (`proceduretype cycle`).
+    pub fn cycle_frames(&self) -> Option<(u32, u32)> {
+        self.cycle().map(|(x, y, _)| (x, y))
     }
 }

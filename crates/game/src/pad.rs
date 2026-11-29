@@ -1554,6 +1554,11 @@ pub(crate) fn sample(
     *actions = next;
 }
 
+/// Scale stick look with the camera's field of view as the gun rises or falls.
+pub(crate) fn aimed_turn(turn: Vec2, raised: f32) -> Vec2 {
+    turn * (1.0 + (crate::camera_tune::AIM_FOV - 1.0) * crate::aim_pose::eased(raised))
+}
+
 /// The pad's buttons as the key mapping names them (`South` as `A`,
 /// `Cross`), for the pad played with last (an Xbox pad's until one plays),
 /// and whether a pad is what plays (the key mapping opens on its tab).

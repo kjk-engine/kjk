@@ -7,7 +7,7 @@
 use script_ncs::vm::{ObjectId, Value};
 
 use super::actions::Action;
-use super::engine::{ANIMATION_MS, Bound, Engine, declared, float, int, object, text};
+use super::engine::{ANIMATION_MS, Bound, Engine, declared, float, int, object, text, vector};
 use super::state::{global, set_global};
 use super::{Change, State, key};
 use crate::module::{Global, ModuleData};
@@ -36,13 +36,19 @@ pub const SCREEN_CHANGED: &str = "k_pend_screenchg";
 /// has none.
 pub const RETURN_TO_SHIP: &str = "k_sup_gohawk";
 
+/// The script KOTOR runs on the player's own heartbeat (`k_hen_heartbt01`),
+/// with the character as `OBJECT_SELF`. Modded feat or stance systems that
+/// patch `k_hen_heartbt01` rely on it firing for the player too.
+pub const PC_HEARTBEAT: &str = "k_hen_heartbt01";
+
 /// The scripts the engine runs of its own accord, which a module's library
 /// gathers whoever names them.
-pub const ENGINE_SCRIPTS: [&str; 4] = [
+pub const ENGINE_SCRIPTS: [&str; 5] = [
     SCREEN_OPENED,
     SUMMARY_CLOSED,
     SCREEN_CHANGED,
     RETURN_TO_SHIP,
+    PC_HEARTBEAT,
 ];
 
 /// A combat round and a turn, in seconds, as both games' executables count
@@ -203,6 +209,16 @@ impl Engine<'_> {
             AngleToVector => {
                 let (sin, cos) = crate::math::sin_cos_deg(float(args, 0));
                 Value::Vector([cos, sin, 0.0])
+            }
+            // A horizontal vector's heading in degrees `[0, 360)`.
+            VectorToAngle => {
+                let [x, y, _] = vector(args, 0);
+                if x == 0.0 && y == 0.0 {
+                    Value::Float(0.0)
+                } else {
+                    let deg = crate::math::atan2_deg(y, x);
+                    Value::Float(if deg < 0.0 { deg + 360.0 } else { deg })
+                }
             }
             GetGameDifficulty => Value::Int(NORMAL),
             // Both games' movies hold the script until they end, so a script

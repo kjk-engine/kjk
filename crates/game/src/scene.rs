@@ -1940,24 +1940,7 @@ impl<'t> Spawner<'t> {
     ) -> Option<Handle<OdysseyMaterial>> {
         let (name, image) = self.textures.get_key_value(part.texture.as_deref()?)?;
         let facts = &self.irs.get(*name)?.facts;
-        let surface = material::surface(
-            (part.transparency_hint, false),
-            part.alpha,
-            (Some(facts), &[facts]),
-        );
-        let lighting = shipped_lighting(part, facts);
-        let made = OdysseyMaterial::new(
-            Vec4::ONE,
-            Some(image.clone()),
-            None,
-            None,
-            surface,
-            &lighting,
-            &self.area,
-        )
-        .opaque_texture(!facts.alpha)
-        .culled(!facts.decal)
-        .glowing(shipped_glow(surface));
+        let made = shipped_odyssey_material(Some(image.clone()), part, facts, &self.area);
         let material = stores.materials.add(made);
         if let Some((frames, fps)) = self.frames.get(*name) {
             self.flipbooks
@@ -1979,24 +1962,26 @@ impl<'t> Spawner<'t> {
     ) {
         let mut parts = Vec::new();
         let mut shipped = Vec::new();
-        for part in &spec.meshes {
-            let Some(material) = self.shipped_material(stores, part) else {
-                continue;
-            };
-            let mesh = stores.meshes.add(blade_mesh(Vec::new(), Vec::new()));
-            parts.push((mesh.clone(), material));
-            shipped.push(Shipped {
-                mesh,
-                positions: part
-                    .positions
-                    .iter()
-                    .copied()
-                    .map(Vec3::from_array)
-                    .collect(),
-                normals: part.normals.iter().copied().map(Vec3::from_array).collect(),
-                uvs: part.uv1.clone(),
-                indices: part.indices.clone(),
-            });
+        if !spec.trail_only {
+            for part in &spec.meshes {
+                let Some(material) = self.shipped_material(stores, part) else {
+                    continue;
+                };
+                let mesh = stores.meshes.add(blade_mesh(Vec::new(), Vec::new()));
+                parts.push((mesh.clone(), material));
+                shipped.push(Shipped {
+                    mesh,
+                    positions: part
+                        .positions
+                        .iter()
+                        .copied()
+                        .map(Vec3::from_array)
+                        .collect(),
+                    normals: part.normals.iter().copied().map(Vec3::from_array).collect(),
+                    uvs: part.uv1.clone(),
+                    indices: part.indices.clone(),
+                });
+            }
         }
         // A colour JA has no blade of: KOTOR's own texture's colour on
         // JA's blade (`BladeSpec::own`).
@@ -2046,7 +2031,7 @@ impl<'t> Spawner<'t> {
             .textures
             .contains_key(trail_core_name.as_str())
             .then(|| list(material(&trail_core_name, false, 1.0), true));
-        if shipped.is_empty() {
+        if !spec.trail_only && shipped.is_empty() {
             parts.push(glow.drawn());
             parts.push(core.drawn());
         }
@@ -2065,6 +2050,7 @@ impl<'t> Spawner<'t> {
                 Blade {
                     spec: index,
                     live: spec.live.then(Live::default),
+                    trail_only: spec.trail_only,
                     hilt,
                     origin,
                     dir,
@@ -3479,6 +3465,8 @@ struct Blade {
     spec: usize,
     /// For a live blade, its state.
     live: Option<Live>,
+    /// True for a non-lightsaber melee slash VFX (`BladeSpec::trail_only`).
+    trail_only: bool,
     hilt: Entity,
     /// In the hilt's space (metres).
     origin: Vec3,
@@ -3713,6 +3701,28 @@ fn see_through_pieces(positions: &[[f32; 3]], indices: &[u32]) -> Vec<Vec<u32>> 
         return vec![indices.to_vec()];
     }
     pieces.into_values().collect()
+}
+
+/// Builds the material for one mesh of a mod-shipped lightsaber blade
+/// (`BladeSpec::meshes`), kept unlit and unshadowed so directional lamp
+/// shading and shadows never darken a 3D inner beam.
+pub(crate) fn shipped_odyssey_material(
+    image: Option<Handle<Image>>,
+    part: &asset_odyssey::model::MeshIr,
+    facts: &asset_odyssey::texture::TextureFacts,
+    area: &crate::material::AreaLight,
+) -> OdysseyMaterial {
+    let surface = material::surface(
+        (part.transparency_hint, false),
+        part.alpha,
+        (Some(facts), &[facts]),
+    );
+    let lighting = shipped_lighting(part, facts);
+    OdysseyMaterial::new(Vec4::ONE, image, None, None, surface, &lighting, area)
+        .opaque_texture(!facts.alpha)
+        .culled(!facts.decal)
+        .glowing(shipped_glow(surface))
+        .unlit_unshadowed()
 }
 
 /// How one mesh of a blade a mod ships is lit (`BladeSpec::meshes`), its
@@ -3951,13 +3961,27 @@ fn draw_blades(
         let (current, trail) = match &mut blade.live {
             Some(live) => {
                 let wanted = lives.get(blade.spec);
-                let current = live.length(wanted.lit, seconds, blade.length);
+                let current = if blade.trail_only {
+                    0.0
+                } else {
+                    live.length(wanted.lit, seconds, blade.length)
+                };
+                let tip_len = if blade.trail_only {
+                    blade.length
+                } else {
+                    current + 3.0
+                };
+                let life_ms = if blade.trail_only || current >= 0.5 {
+                    wanted.trail_ms
+                } else {
+                    0.0
+                };
                 live.trail(crate::viewer::TrailKey {
                     time: seconds,
                     base: (to_game * origin).to_array(),
-                    // Three units past the blade's tip.
-                    tip: (to_game * (origin + dir * (current + 3.0) * unit)).to_array(),
-                    life_ms: if current >= 0.5 { wanted.trail_ms } else { 0.0 },
+                    // Three units past the blade's tip (or tip of a slash blade).
+                    tip: (to_game * (origin + dir * tip_len * unit)).to_array(),
+                    life_ms,
                 });
                 let keys = live.recent.make_contiguous();
                 let trail =
@@ -3996,7 +4020,7 @@ fn draw_blades(
             blade.trail_empty = empty;
         }
 
-        if current < 0.5 {
+        if blade.trail_only || current < 0.5 {
             if !blade.glow_empty {
                 for list in [&mut blade.glow, &mut blade.core] {
                     list.write(&Quads::EMPTY, stores.assets());

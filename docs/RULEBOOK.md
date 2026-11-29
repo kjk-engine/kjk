@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `e8c6aabd506db7e6`.
+Edition `799a06db31a70487`.
 
 ## Contents
 
@@ -161,6 +161,7 @@ Edition `e8c6aabd506db7e6`.
   - [Haste](#force-effects-haste)
   - [Knockdown](#force-effects-knockdown)
   - [Damage Shield](#force-effects-damage-shield)
+  - [Force Jump Effect](#force-effects-force-jump)
 - [Lightsaber Forms and Force Forms](#forms)
   - [Shii-Cho (Form I)](#forms-shii-cho)
   - [Makashi (Form II)](#forms-makashi)
@@ -6546,6 +6547,41 @@ If a script asks for a damage shield of more than 10000 points, or of less than 
 If a script sets a damage shield's damage type above 8192, or below 0, the shield deals universal damage.
 
 <sub>Source: TSL's executable (`EffectDamageShield`: the type against its poison damage flag). Code: `sim::script::engine::Engine::call`.</sub>
+
+### <a id="force-effects-force-jump"></a>Force Jump Effect
+
+Makes a creature leap toward its target along a ballistic arc, stopping
+1.2 m short of it.
+
+<a id="force-effects-force-jump-stop-m"></a>**Landing Clearance** = **1.2 m** · `force_effects.force_jump.stop_m`
+
+Minimum horizontal distance (1.2 m) kept in front of the destination object when a scripted `EffectForceJump` pulls a character toward it.
+
+<sub>Source: Original gameplay tuning for High-Level Force Powers Force Pull. Code: `sim::world::harm`.</sub>
+
+<a id="force-effects-force-jump-speed-mps"></a>**Leap Speed** = **18 m/s** · `force_effects.force_jump.speed_mps`
+
+Horizontal travel speed (18 m/s) used to size the ballistic arc of `EffectForceJump`.
+
+<sub>Source: Original gameplay tuning for High-Level Force Powers Force Pull. Code: `sim::world::harm`.</sub>
+
+<a id="force-effects-force-jump-min-s"></a>**Minimum Flight Time** = **0.25 s** · `force_effects.force_jump.min_s`
+
+Shortest arc duration (0.25 s) used by `EffectForceJump`.
+
+<sub>Source: Original gameplay tuning. Code: `sim::world::harm`.</sub>
+
+<a id="force-effects-force-jump-max-s"></a>**Maximum Flight Time** = **0.85 s** · `force_effects.force_jump.max_s`
+
+Longest arc duration (0.85 s) used by `EffectForceJump`.
+
+<sub>Source: Original gameplay tuning. Code: `sim::world::harm`.</sub>
+
+<a id="force-effects-force-jump-min-lift-mps"></a>**Minimum Upward Lift** = **4.5 m/s** · `force_effects.force_jump.min_lift_mps`
+
+Minimum vertical launch velocity (4.5 m/s) applied by `EffectForceJump` so pulled targets lift clear of the floor.
+
+<sub>Source: Original gameplay tuning. Code: `sim::world::harm`.</sub>
 
 ## <a id="forms"></a>Lightsaber Forms and Force Forms
 

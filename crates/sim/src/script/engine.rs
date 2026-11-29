@@ -110,7 +110,7 @@ bound! {
     EffectEntangle, EffectPoison,
     EffectSkillIncrease, EffectSkillDecrease, EffectAssuredHit, EffectForceResistanceIncrease,
     EffectStunned, EffectParalyze, EffectHorrified, EffectDroidStun, EffectChoke, EffectSleep,
-    EffectWhirlWind, EffectDisguise, EffectVisualEffect, EffectBeam, GetFirstEffect, GetNextEffect,
+    EffectWhirlWind, EffectDisguise, EffectVisualEffect, EffectBeam, EffectAssuredDeflection, EffectForceJump, GetFirstEffect, GetNextEffect,
     GetIsEffectValid, GetEffectType, GetEffectCreator, GetEffectSpellId, RemoveEffect, RemoveEffectByID,
     ClearAllEffects, GetHasSpellEffect, GetSpellId, GetSpellTargetObject,
     GetSpellTargetLocation, GetSpellSaveDC, GetCasterLevel, ResistForce, WillSave, FortitudeSave,
@@ -207,7 +207,7 @@ bound! {
     ModifyFortitudeSavingThrowBase, ModifyReflexSavingThrowBase, ModifyWillSavingThrowBase,
     GetSkillRankBase, GetRacialSubType, IsRunning, GetCombatActionsPending, SetFakeCombatState,
     CreatureFlourishWeapon, ForceHeartbeat, GetOwnerDemolitionsSkill, SpawnMine, DetonateMine,
-    RoundsToSeconds, HoursToSeconds, TurnsToSeconds, AngleToVector, GetGameDifficulty,
+    RoundsToSeconds, HoursToSeconds, TurnsToSeconds, AngleToVector, VectorToAngle, GetGameDifficulty,
     IsMoviePlaying, QueueMovie, PlayMovieQueue, SetInputClass, UnlockAllSongs, PauseGame,
     EnableRain, ShowDemoScreen, YavinHackDoorClose, SoundObjectGetPitchVariance,
     SoundObjectSetPosition, NoClicksFor, ActionBarkString, SetKeepStealthInDialog,
@@ -731,7 +731,7 @@ fn effect_type(modifies: Modifies, amount: i16) -> &'static str {
         // No `EFFECT_TYPE_…` names one in either game's nwscript.nss.
         Modifies::DamageShield => "EFFECT_TYPE_INVALIDEFFECT",
         // Nor does the executables' table (`GetEffectTypeScriptConstant`).
-        Modifies::BlasterDeflection => "EFFECT_TYPE_INVALIDEFFECT",
+        Modifies::BlasterDeflection | Modifies::AssuredDeflection => "EFFECT_TYPE_INVALIDEFFECT",
         Modifies::Skill if up => "EFFECT_TYPE_SKILL_INCREASE",
         Modifies::Skill => "EFFECT_TYPE_SKILL_DECREASE",
         Modifies::AssuredHit => "EFFECT_TYPE_ASSUREDHIT",
@@ -1379,6 +1379,7 @@ impl Engine<'_> {
                     | Effect::Poison { .. }
                     | Effect::Pushed { .. }
                     | Effect::Knockdown
+                    | Effect::ForceJump { .. }
             );
             let lasting = matches!(
                 leaf,
@@ -1843,9 +1844,10 @@ impl Engine<'_> {
     /// module's, an area's or a trigger's, another object's) still steers
     /// it.
     fn own_ai_on_driven(&self, who: ObjectId, action: &Action) -> bool {
-        let driven = self.view.thing(who).is_some_and(|thing| {
-            thing.kind.is_some() && thing.character.is_some_and(|c| c.driver.is_some())
-        });
+        let driven = self
+            .view
+            .thing(who)
+            .is_some_and(|thing| thing.character.is_some_and(|c| c.driver.is_some()));
         let fights = matches!(
             action,
             Action::Attack { .. }
@@ -2757,16 +2759,14 @@ impl Engine<'_> {
                     None => Value::Vector([0.0; 3]),
                 }
             }
-            // TSL's: an object drawn or not. Every object is drawn here, so
-            // turning it on changes nothing (`k_fab_fade_sp` does, for the
-            // creatures it fades in); turning it off is still a gap.
+            // TSL's: an object drawn or not (`EnableRendering`).
             EnableRendering => {
-                if int(args, 1) == 0 {
-                    *self
-                        .report
-                        .gaps
-                        .entry("EnableRendering (off)".into())
-                        .or_insert(0) += 1;
+                let who = object(args, 0);
+                if who != ObjectId::INVALID {
+                    self.out.changes.push(Change::Render {
+                        who,
+                        enabled: int(args, 1) != 0,
+                    });
                 }
                 Value::Int(0)
             }
@@ -3047,7 +3047,13 @@ impl Engine<'_> {
             // lasts as the effect does (`Modifies::Icon`, the HUD's arrows).
             SetEffectIcon => match self.effect_arg(args, 0) {
                 Some(effect) => {
-                    let row = int(args, 1).clamp(0, i32::from(i16::MAX)) as i16;
+                    let raw = int(args, 1);
+                    let mapped = if self.library.is_lent_script(self.script) {
+                        self.library.lent_icon(raw)
+                    } else {
+                        raw
+                    };
+                    let row = mapped.clamp(0, i32::from(i16::MAX)) as i16;
                     let icon = Effect::Modifier {
                         modifies: Modifies::Icon,
                         amount: row,
@@ -3855,6 +3861,7 @@ impl Engine<'_> {
                 )
             }
             EffectAssuredHit => self.modifier(Modifies::AssuredHit, 1, 0),
+            EffectAssuredDeflection => self.modifier(Modifies::AssuredDeflection, int(args, 0), 0),
             EffectForceResistanceIncrease => {
                 self.modifier(Modifies::ForceResistance, int(args, 0), 0)
             }
@@ -4308,6 +4315,10 @@ impl Engine<'_> {
                     .flatten();
                 self.effect_value(Effect::Pushed { from })
             }
+            EffectForceJump => self.effect_value(Effect::ForceJump {
+                target: object(args, 0),
+                advanced: int(args, 1),
+            }),
             // A deliberate deviation (I22 C10: JA delivers, KOTOR decides):
             // the shove and the thrown blade are JA's own delivery, so these
             // change nothing here. The fizzle's and the resist's own looks
@@ -5575,6 +5586,7 @@ impl Engine<'_> {
             | HoursToSeconds
             | TurnsToSeconds
             | AngleToVector
+            | VectorToAngle
             | GetGameDifficulty
             | IsMoviePlaying
             | QueueMovie

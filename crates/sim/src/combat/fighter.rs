@@ -509,6 +509,11 @@ pub struct Fighter {
     pub flourish_ready: u64,
     /// What scripts made of its body for good (`Look`).
     pub look: Look,
+    /// A script's `EnableRendering(oObject, FALSE)` hid it: it is not drawn
+    /// and nobody targets it. The flag belongs to the creature in its area,
+    /// as in both games. A creature carried into another module, or made
+    /// again from the party table, is drawn.
+    pub hidden: bool,
 }
 
 /// What scripts made of a body for good (I35): TSL's `ChangeObjectAppearance`
@@ -667,6 +672,7 @@ impl Fighter {
             fake_until: 0,
             flourish_ready: 0,
             look: Look::default(),
+            hidden: false,
         }
     }
 
@@ -890,6 +896,7 @@ impl Fighter {
         out.u8(self.fists.code());
         out.u8(self.grab_pick);
         out.u64(self.swung_at);
+        out.u8(u8::from(self.hidden));
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<Fighter, DecodeError> {
@@ -993,6 +1000,17 @@ impl Fighter {
         } else {
             0
         };
+        // Older snapshots: drawn.
+        let at = input.at();
+        let hidden = if input.since(crate::since::snapshot::MOD_COMPAT_2026_11_28) {
+            match input.u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err(input.invalid("hidden", at)),
+            }
+        } else {
+            false
+        };
         Ok(Fighter {
             hp,
             fp,
@@ -1033,6 +1051,7 @@ impl Fighter {
             fake_until,
             flourish_ready,
             look,
+            hidden,
         })
     }
 }

@@ -309,6 +309,15 @@ pub struct TalkTable {
 }
 
 impl TalkTable {
+    /// A talk table backed by `path` on disk.
+    pub fn at(path: PathBuf) -> TalkTable {
+        TalkTable {
+            path: Some(path),
+            read: Arc::default(),
+            lent: None,
+        }
+    }
+
     /// The file it is read from.
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
@@ -832,6 +841,15 @@ impl Resolver {
         Some(*hasher.finalize().as_bytes())
     }
 
+    /// Canonical-to-install `effecticon.2da` row remapping for lent KOTOR 2
+    /// scripts when a KOTOR 1 mod already occupies row 76+.
+    pub fn lent_icon_map(&self) -> BTreeMap<u16, u16> {
+        self.lent
+            .as_ref()
+            .map(|lent| lent.icon_map())
+            .unwrap_or_else(BTreeMap::new)
+    }
+
     /// Takes off the lent layers and the rows layer above them.
     fn unstack_lent(&mut self) {
         self.layers
@@ -1210,7 +1228,9 @@ impl Resolver {
 
     /// The texture the games would pick for a name, parsed: its TPC or its
     /// TGA, as `find_any` chooses between them. `None` when there is neither, the
-    /// reason when the one there does not read. A TGA's TXI is its loose
+    /// reason when the one there does not read. A TPC's frames are laid out
+    /// by its own TXI, else by a loose TXI from its layer or above it
+    /// (`txi_beside`). A TGA's TXI is its loose
     /// one, else the one in the TPC it replaces (`texture_txi`). A TGA whose
     /// TXI says `cube`
     /// holds a cube map's six faces, stacked. One whose TXI makes it a
@@ -1222,7 +1242,8 @@ impl Resolver {
         let bytes = found.location.read().map_err(|error| error.to_string());
         let parsed = bytes.and_then(|bytes| {
             let parsed = if restype == ResType::TPC {
-                Texture::parse_tpc(&bytes)
+                let loose = self.txi_beside(name, found.layer);
+                Texture::parse_tpc_with_txi(&bytes, loose.as_deref())
             } else {
                 let txi = texture_txi(None, |restype| self.read(name, restype));
                 let cube = (txi.as_ref())
@@ -1238,6 +1259,19 @@ impl Resolver {
             parsed.map_err(|error| error.to_string())
         });
         Some(parsed)
+    }
+
+    /// The loose TXI of `name` that may lay out the frames of a TPC found in
+    /// `layer`: one from that layer or from a layer above it. A TXI from a
+    /// layer below the TPC was shipped for the texture the TPC replaces,
+    /// such as a stock TGA of the same name, so its frames describe another
+    /// image. `Texture::parse_tpc_with_txi` says what the TXI changes.
+    fn txi_beside(&self, name: &str, layer: &Layer) -> Option<Vec<u8>> {
+        let at = |layer: &Layer| (self.layers.iter()).position(|own| std::ptr::eq(&**own, layer));
+        let txi = self.find(name, ResType::TXI)?;
+        (at(txi.layer) >= at(layer))
+            .then(|| txi.location.read().ok())
+            .flatten()
     }
 
     /// `read_texture`, `None` as well when it does not read.

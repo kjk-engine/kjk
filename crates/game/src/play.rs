@@ -333,6 +333,9 @@ pub struct Redressed {
 pub struct SeatModels {
     pub models: Vec<Placed>,
     pub weapons: [Option<usize>; 2],
+    /// Whether each weapon is a lightsaber, `None` when that is not known
+    /// (`weapons::arm`).
+    pub weapon_sabers: [Option<bool>; 2],
 }
 
 /// A module's scene (or none, for the course) with a body for each seat
@@ -416,6 +419,7 @@ pub fn compose(
             &mut models,
             &mut blades,
             view.weapons,
+            view.weapon_sabers,
             &body.sabers,
             &mut notes,
         );
@@ -423,8 +427,15 @@ pub fn compose(
     }
     let mut bodies = Vec::new();
     let seated = place_seats(&mut models, &body.models, &dressed, body.seats);
-    for (seat, (first, held)) in (0..).zip(seated) {
-        let held = weapons::arm(&mut models, &mut blades, held, &body.sabers, &mut notes);
+    for (seat, (first, held, seat_sabers)) in (0..).zip(seated) {
+        let held = weapons::arm(
+            &mut models,
+            &mut blades,
+            held,
+            seat_sabers,
+            &body.sabers,
+            &mut notes,
+        );
         arms.insert(Owner::Seat(seat), held);
         bodies.push(first);
     }
@@ -482,16 +493,20 @@ pub fn compose(
     (scene, bodies)
 }
 
+/// A seat placed by `place_seats`: its body's model index, its weapons'
+/// (right, left), and whether each weapon is a lightsaber (`weapons::arm`).
+type Seated = (usize, [Option<usize>; 2], [Option<bool>; 2]);
+
 /// The seats' models put after `models`, one seat after another (at least
 /// one): each as it was dressed again (`dressed`), else as the run loaded
 /// it (`loaded`, seat by seat), its head, headgear and weapons hooked to
-/// its own body. Each seat's body's index, and its weapons' (right, left).
+/// its own body. Each seat comes back as a `Seated`.
 fn place_seats(
     models: &mut Vec<Placed>,
     loaded: &[SeatModels],
     dressed: &Redressed,
     seats: u8,
-) -> Vec<(usize, [Option<usize>; 2])> {
+) -> Vec<Seated> {
     (0..seats.max(1))
         .map(|seat| {
             let first = models.len();
@@ -500,7 +515,7 @@ fn place_seats(
                 .get(&seat)
                 .or_else(|| loaded.get(usize::from(seat) % loaded.len().max(1)));
             let Some(own) = own else {
-                return (first, [None, None]);
+                return (first, [None, None], [None, None]);
             };
             models.extend(own.models.iter().cloned().map(|mut placed| {
                 if let Some((on, _)) = &mut placed.hook {
@@ -511,6 +526,7 @@ fn place_seats(
             (
                 first,
                 own.weapons.map(|slot| slot.map(|model| first + model)),
+                own.weapon_sabers,
             )
         })
         .collect()
@@ -554,7 +570,11 @@ pub fn seat_probes() -> sim::probe::Checks {
             });
         }
         let weapons = hang(&mut models, &guns, None);
-        SeatModels { models, weapons }
+        SeatModels {
+            models,
+            weapons,
+            weapon_sabers: [None; 2],
+        }
     };
     let loaded = [seat(true), seat(true)];
     let mut dressed = Redressed::default();
@@ -566,8 +586,8 @@ pub fn seat_probes() -> sim::probe::Checks {
             .and_then(|i| models.get(i))
             .map(|p| p.ir.name.as_str())
     };
-    let held: Vec<[Option<&str>; 2]> = seated.iter().map(|(_, held)| held.map(name)).collect();
-    let firsts: Vec<usize> = seated.iter().map(|(first, _)| *first).collect();
+    let held: Vec<[Option<&str>; 2]> = seated.iter().map(|(_, held, _)| held.map(name)).collect();
+    let firsts: Vec<usize> = seated.iter().map(|(first, _, _)| *first).collect();
     let bodies_named = firsts
         .iter()
         .all(|&first| name(Some(first)) == Some("body"));
@@ -904,6 +924,7 @@ pub fn load_for(
     )?;
     let (mut textures, mut missing) = (BTreeMap::new(), Vec::new());
     let (mut seat_models, mut body_rigs) = (Vec::new(), Vec::new());
+    let weapon_sabers = crate::weapons::sheet_lightsabers(&options.sheet);
     for wear in &wears {
         let ja = wear.body.eq_ignore_ascii_case("ja");
         let (mut body_models, found, lost, body_rig): Body = if ja {
@@ -931,6 +952,7 @@ pub fn load_for(
         seat_models.push(SeatModels {
             models: body_models,
             weapons: held,
+            weapon_sabers,
         });
         body_rigs.extend(body_rig);
     }
@@ -986,6 +1008,7 @@ pub fn load_for(
         resources: armory.resources.clone(),
         dressed: body.dressed.clone(),
         weapons: weapon_models,
+        weapon_sabers,
         named: !options.bodies.is_empty(),
     };
     let (scene, bodies) = compose(

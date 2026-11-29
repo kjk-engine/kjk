@@ -377,11 +377,14 @@ fn companions(before: &Snapshot, old: Option<&Level>) -> Vec<(EntityState, Strin
 
 /// A party member carried into a module: the downed arrive standing at 1
 /// HP (I30 P11; an arrival is out of combat), clear of every timed effect.
+/// One a script hid in the module left is drawn in the new one, because
+/// the games keep that flag on the object in its area.
 fn arrived(fighter: Option<Fighter>) -> Option<Fighter> {
     fighter.map(|mut fighter| {
         if fighter.downed() {
             fighter.rise(crate::falls::RISE_HP, 0);
         }
+        fighter.hidden = false;
         fighter
     })
 }

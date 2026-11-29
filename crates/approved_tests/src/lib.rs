@@ -99,6 +99,10 @@ impl Source for ResolverSource {
         vfs::lent::lent_script(&self.0, resref)
     }
 
+    fn lent_icon_map(&self) -> std::collections::BTreeMap<u16, u16> {
+        self.0.lent_icon_map()
+    }
+
     fn exists(&self, resref: &str, restype: ResType) -> bool {
         self.0.find(resref, restype).is_some()
     }

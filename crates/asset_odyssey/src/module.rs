@@ -55,6 +55,12 @@ pub trait Source {
         let _ = resref;
         false
     }
+
+    /// Canonical-to-install `effecticon.2da` row remapping for lent scripts
+    /// when a KOTOR 1 mod occupies row 76+. Empty when unshifted.
+    fn lent_icon_map(&self) -> std::collections::BTreeMap<u16, u16> {
+        std::collections::BTreeMap::new()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -840,15 +840,15 @@ first such call of each routine prints one warning on the standard error,
 naming the routine and the script that called it (`script::unbound`).
 
 What is left, read off each game's `nwscript.nss` and `sim::script::bound`,
-are mostly NWN's leftovers. K1's 131, grouped; TSL leaves the same 131 and
+are mostly NWN's leftovers. K1's 128, grouped; TSL leaves the same 128 and
 4 of its own:
 
 - Debug and logging (6): `PrintFloat`, `PrintInteger`, `PrintObject`, `PrintVector`, `WriteTimestampedLogEntry`, `ExportAllCharacters`.
 - NWN's clock and units (7): `SetTime`, `GetIsDay`, `GetIsNight`, `GetIsDawn`, `GetIsDusk`, `FeetToMeters`, `YardsToMeters`.
-- NWN's effects (8): `EffectForceJump`, `EffectAreaOfEffect`, `EffectAssuredDeflection`, `EffectHitPointChangeWhenDying`, `EffectDispelMagicAll`, `EffectDispelMagicBest`, `EffectTimeStop`, `EffectSpellLevelAbsorption`. A script gets an effect from each, and the effect does nothing.
+- NWN's effects (6): `EffectAreaOfEffect`, `EffectHitPointChangeWhenDying`, `EffectDispelMagicAll`, `EffectDispelMagicBest`, `EffectTimeStop`, `EffectSpellLevelAbsorption`. A script gets an effect from each, and the effect does nothing.
 - Combat (10): `GetGoingToBeAttackedBy`, `GetLastAttackType`, `GetLastAttackMode`, `GetIsWeaponEffective`, `GetWeaponRanged`, `GetItemACValue`, `GetMovementRate`, `GetDifficultyModifier`, `GetFirstAttacker`, `GetNextAttacker`.
 - Faction statistics (11): `GetFactionWeakestMember`, `GetFactionStrongestMember`, `GetFactionMostDamagedMember`, `GetFactionLeastDamagedMember`, `GetFactionGold`, `GetFactionAverageGoodEvilAlignment`, `GetFactionAverageLevel`, `GetFactionAverageXP`, `GetFactionMostFrequentClass`, `GetFactionWorstAC`, `GetFactionBestAC`.
-- Strings, maths and places (9): `TestStringAgainstPattern`, `GetMatchedSubstring`, `GetMatchedSubstringsCount`, `VectorToAngle`, `RandomName`, `GetDistanceBetweenLocations2D`, `GetNearestCreatureToLocation`, `GetNearestObjectToLocation`, `GetStartingLocation`.
+- Strings, maths and places (8): `TestStringAgainstPattern`, `GetMatchedSubstring`, `GetMatchedSubstringsCount`, `RandomName`, `GetDistanceBetweenLocations2D`, `GetNearestCreatureToLocation`, `GetNearestObjectToLocation`, `GetStartingLocation`.
 - Objects and items (14): `GetLastItemEquipped`, `GetTransitionTarget`, `SetAreaTransitionBMP`, `GetModuleItemAcquiredFrom`, `GetModuleItemLostBy`, `GetIsPlayableRacialType`, `GetLockKeyTag`, `EventActivateItem`, `GetItemActivatedTargetLocation`, `GetItemActivatedTarget`, `GetPlaceableIllumination`, `SetPlaceableIllumination`, `GetIsPlaceableObjectActionPossible`, `DoPlaceableObjectAction`.
 - NWN's players and associates (6): `GetLastAssociateCommand`, `SetAssociateListenPatterns`, `GetLastPlayerDying`, `GetLastRespawnButtonPresser`, `GetPCLevellingUp`, `SetFormation`.
 - Actions and conversations (6): `ActionSpeakStringByStrRef`, `ActionMoveAwayFromLocation`, `EventConversation`, `CutsceneMove`, `GetLastConversation`, `GetStrRefSoundDuration`.

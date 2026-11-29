@@ -1621,7 +1621,11 @@ fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
             } else {
                 collision::nav::NavMesh::build(&floor, radius)
             };
-            nav.mark(&built.collision.level);
+            if ja {
+                asset_ja::level_collision::mark_joined(&mut nav, &built.collision.level);
+            } else {
+                nav.mark(&built.collision.level);
+            }
             // The links between floors, as play adds them, each checked as
             // the containment audit moves a player: a plain jump, or a drop.
             let mut checks: Vec<Result<(), String>> = vec![Ok(()); wanted.len()];

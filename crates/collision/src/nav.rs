@@ -354,12 +354,7 @@ impl NavMesh {
         }
         let stitched = mesh.stitch(&boundary, seam_rise);
         mesh.seams = stitched.iter().filter(|seamed| **seamed).count();
-        let walls: Vec<Edge> = boundary
-            .iter()
-            .zip(&stitched)
-            .filter(|(_, seamed)| !**seamed)
-            .map(|(edge, _)| *edge)
-            .collect();
+        let walls = unjoined(&boundary, &stitched);
         mesh.index();
         mesh.step_off(&walls, seam_rise);
         mesh.islands = mesh.label();
@@ -504,40 +499,38 @@ impl NavMesh {
     /// Joins boundary edges that lie along each other (seams between
     /// rooms), over the stretch they share: which of them joined.
     fn stitch(&mut self, boundary: &[Edge], seam_rise: f32) -> Vec<bool> {
-        let mut cells: BTreeMap<(i32, i32), Vec<usize>> = BTreeMap::new();
-        for (at, (_, a, b)) in boundary.iter().enumerate() {
-            let (low, high) = (
-                cell(a[0].min(b[0]), a[1].min(b[1])),
-                cell(a[0].max(b[0]), a[1].max(b[1])),
-            );
-            for x in low.0..=high.0 {
-                for y in low.1..=high.1 {
-                    cells.entry((x, y)).or_default().push(at);
-                }
-            }
-        }
-        let mut pairs = BTreeMap::new();
-        for near in cells.values() {
-            for (i, &one) in near.iter().enumerate() {
-                for &other in &near[i + 1..] {
-                    pairs.insert((one.min(other), one.max(other)), ());
-                }
-            }
-        }
-        let mut stitched = vec![false; boundary.len()];
-        for (one, other) in pairs.into_keys() {
-            let (face, a, b) = boundary[one];
-            let (theirs, c, d) = boundary[other];
-            if face == theirs {
-                continue;
-            }
-            if let Some((from, to)) = overlap(a, b, c, d, seam_rise) {
-                self.link(face, theirs, from, to);
-                stitched[one] = true;
-                stitched[other] = true;
-            }
+        let (stitched, joins) = seams(boundary, seam_rise);
+        for (face, theirs, from, to) in joins {
+            self.link(face, theirs, from, to);
         }
         stitched
+    }
+
+    /// The walls `build` stepped the portals' ends off: the edges no other
+    /// face shares, less those a seam joins to another room's floor. A
+    /// face's corners are its welded vertices, so the edges are found again
+    /// by their corners' keys. `seam_rise` is the height the mesh was built
+    /// with (`build_stepped`), so the same seams are found.
+    fn baked_walls(&self, seam_rise: f32) -> Vec<Edge> {
+        let mut edges: BTreeMap<([i32; 3], [i32; 3]), Vec<Edge>> = BTreeMap::new();
+        for (at, face) in self.faces.iter().enumerate() {
+            for side in 0..3 {
+                let (a, b) = (face.corners[side], face.corners[(side + 1) % 3]);
+                let (one, other) = (key(a), key(b));
+                let edge = (at as u32, a, b);
+                edges
+                    .entry((one.min(other), one.max(other)))
+                    .or_default()
+                    .push(edge);
+            }
+        }
+        let boundary: Vec<Edge> = (edges.into_values())
+            .filter_map(|sharing| match sharing.as_slice() {
+                [only] => Some(*only),
+                _ => None,
+            })
+            .collect();
+        unjoined(&boundary, &seams(&boundary, seam_rise).0)
     }
 
     fn index(&mut self) {
@@ -573,6 +566,19 @@ impl NavMesh {
     /// width round each point, the chairs round Javyyar's cantina tables
     /// on Taris shut the cantina's floor between them.
     pub fn mark(&mut self, level: &crate::Level) -> usize {
+        self.mark_stepped(level, SEAM_RISE)
+    }
+
+    /// As `mark`, for a mesh that `build_stepped` made with `seam_rise`.
+    /// Where `mark` shuts a portal, it finds the mesh's walls again and
+    /// steps the portals' ends off them. The walls are the edges no seam
+    /// joins, so the seams must be found with the height the mesh was
+    /// built with. With `SEAM_RISE`, the steps of a Jedi Academy stair
+    /// would count as walls.
+    ///
+    /// The edges that `bridge` joined count as walls here, as they did
+    /// when the mesh was built.
+    pub fn mark_stepped(&mut self, level: &crate::Level, seam_rise: f32) -> usize {
         const SHAPE: crate::Contents = crate::Contents::SHAPE;
         let extents = crate::Extents {
             mins: [-self.radius, -self.radius, 0.45],
@@ -696,6 +702,34 @@ impl NavMesh {
                     .count();
                 face.covered = joined < 2;
             }
+        }
+        let mut blocked = std::collections::BTreeSet::new();
+        for (a, face) in self.faces.iter().enumerate() {
+            for portal in &face.portals {
+                let b = portal.to as usize;
+                if a < b && !self.portal_open(level, a, portal) {
+                    blocked.insert((a, b));
+                }
+            }
+        }
+        // A portal pruned is a wall on each of its faces from then on, beside
+        // the walls the bake found. The portals' ends are stepped off them
+        // again: `step_off` works from each portal's own ends, so running it
+        // a second time leaves nothing of the first run.
+        if !blocked.is_empty() {
+            let mut walls = self.baked_walls(seam_rise);
+            for (a, face) in self.faces.iter_mut().enumerate() {
+                face.portals.retain(|portal| {
+                    let b = portal.to as usize;
+                    let open = !blocked.contains(&(a.min(b), a.max(b)));
+                    if !open {
+                        walls.push((a as u32, portal.a, portal.b));
+                    }
+                    open
+                });
+            }
+            self.step_off(&walls, seam_rise);
+            self.islands = self.label();
         }
         self.faces
             .iter()
@@ -877,6 +911,48 @@ impl NavMesh {
             self.link(own, other, from, to);
         }
         count
+    }
+
+    /// Whether any sample across `portal` on face `from` passes world-only
+    /// `Contents::SOLID` geometry at torso height (`0.55..1.45` m, ignoring
+    /// door and placeable entities). Completely wall-blocked doorway edges
+    /// (such as Relighting TSL's 0.77 m false `101PERt.wok` edge beside the
+    /// Peragus brig door) return false so they are pruned before routing.
+    fn portal_open(&self, level: &crate::Level, from: usize, portal: &Portal) -> bool {
+        let to = portal.to as usize;
+        let d = sub(portal.b, portal.a);
+        let len_xy = (d[0] * d[0] + d[1] * d[1]).sqrt();
+        if len_xy < 1e-4 {
+            return true;
+        }
+        let mut perp = [-d[1] / len_xy, d[0] / len_xy];
+        let to_b = sub(self.faces[to].centre, self.faces[from].centre);
+        if to_b[0] * perp[0] + to_b[1] * perp[1] < 0.0 {
+            perp = [-perp[0], -perp[1]];
+        }
+        let reach_side = |face: usize, sign: f32, pt: Vec3| -> f32 {
+            let delta = sub(self.faces[face].centre, pt);
+            let proj = (delta[0] * perp[0] + delta[1] * perp[1]) * sign;
+            (proj * 0.5).clamp(0.06, 0.25)
+        };
+        const TORSO: crate::Extents = crate::Extents {
+            mins: [-0.10, -0.10, 0.55],
+            maxs: [0.10, 0.10, 1.45],
+        };
+        const SAMPLES: [f32; 5] = [0.15, 0.325, 0.5, 0.675, 0.85];
+        SAMPLES.iter().any(|&t| {
+            let pt = lerp(portal.a, portal.b, t);
+            let d_a = reach_side(from, -1.0, pt);
+            let d_b = reach_side(to, 1.0, pt);
+            let start = [pt[0] - perp[0] * d_a, pt[1] - perp[1] * d_a, pt[2]];
+            let end = [pt[0] + perp[0] * d_b, pt[1] + perp[1] * d_b, pt[2]];
+            level.level_passes(
+                (start, end),
+                (&TORSO, true),
+                crate::Contents::SOLID,
+                &|_| false,
+            )
+        })
     }
 
     /// Numbers the islands; how many.
@@ -1940,6 +2016,59 @@ fn stepped_over(level: &crate::Level, from: Vec3, to: Vec3, radius: f32, rise: f
     let end = [to[0] + x * 0.1, to[1] + y * 0.1, floor];
     let trace = level.trace(start, end, &body, crate::Contents::PLAYER_SOLID);
     trace.fraction >= 1.0 && !trace.start_solid
+}
+
+/// A seam's join: the two faces, and the ends of the stretch they share as
+/// the first face's edge runs.
+type Join = (u32, u32, Vec3, Vec3);
+
+/// The boundary edges that lie along each other (seams between rooms),
+/// over the stretch they share: which of `boundary` joined, and the joins.
+/// Two edges join when they are at most `seam_rise` apart in height.
+fn seams(boundary: &[Edge], seam_rise: f32) -> (Vec<bool>, Vec<Join>) {
+    let mut cells: BTreeMap<(i32, i32), Vec<usize>> = BTreeMap::new();
+    for (at, (_, a, b)) in boundary.iter().enumerate() {
+        let (low, high) = (
+            cell(a[0].min(b[0]), a[1].min(b[1])),
+            cell(a[0].max(b[0]), a[1].max(b[1])),
+        );
+        for x in low.0..=high.0 {
+            for y in low.1..=high.1 {
+                cells.entry((x, y)).or_default().push(at);
+            }
+        }
+    }
+    let mut pairs = BTreeMap::new();
+    for near in cells.values() {
+        for (i, &one) in near.iter().enumerate() {
+            for &other in &near[i + 1..] {
+                pairs.insert((one.min(other), one.max(other)), ());
+            }
+        }
+    }
+    let mut stitched = vec![false; boundary.len()];
+    let mut joins = Vec::new();
+    for (one, other) in pairs.into_keys() {
+        let (face, a, b) = boundary[one];
+        let (theirs, c, d) = boundary[other];
+        if face == theirs {
+            continue;
+        }
+        if let Some((from, to)) = overlap(a, b, c, d, seam_rise) {
+            joins.push((face, theirs, from, to));
+            stitched[one] = true;
+            stitched[other] = true;
+        }
+    }
+    (stitched, joins)
+}
+
+/// The edges of `boundary` that no seam joined (`stitched`): walls.
+fn unjoined(boundary: &[Edge], stitched: &[bool]) -> Vec<Edge> {
+    (boundary.iter().zip(stitched))
+        .filter(|(_, seamed)| !**seamed)
+        .map(|(edge, _)| *edge)
+        .collect()
 }
 
 /// The stretch two segments share when they lie along one line (within
