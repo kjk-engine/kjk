@@ -739,6 +739,10 @@ pub struct Library {
     /// lent to a KOTOR 1 install, by lowercase name. Every other script
     /// speaks install numbers.
     canonical_scripts: std::collections::BTreeSet<String>,
+    /// Canonical-to-install `effecticon.2da` row remapping for lent KOTOR 2
+    /// scripts when a KOTOR 1 mod already occupies row 76+. Empty unless
+    /// `effecticon.2da` was shifted.
+    lent_icons: BTreeMap<u16, u16>,
     /// The item templates scripts may make (I19), and `OBJECT_TYPE_ITEM`.
     items: Arc<crate::inventory::Catalog>,
     item_type: i32,
@@ -930,6 +934,7 @@ impl Library {
             presentation: Presentation::default(),
             rows: rules::rows::RowMaps::default(),
             canonical_scripts: std::collections::BTreeSet::new(),
+            lent_icons: BTreeMap::new(),
             items: Arc::default(),
             creatures: Arc::default(),
             placeables: Arc::default(),
@@ -1456,6 +1461,47 @@ impl Library {
     /// script but a lent one, where a map is not the identity.
     pub(crate) fn speaks_install(&self, name: &str) -> bool {
         !self.rows.is_identity() && !self.canonical_scripts.contains(&name.to_ascii_lowercase())
+    }
+
+    /// Canonical-to-install `effecticon.2da` row map applied to lent scripts
+    /// when a KOTOR 1 mod shifted KOTOR 2's lent icons past row 76.
+    pub fn with_lent_icons(
+        mut self,
+        icons: BTreeMap<u16, u16>,
+        canonical_scripts: std::collections::BTreeSet<String>,
+    ) -> Library {
+        if icons.is_empty() {
+            return self;
+        }
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&self.digest);
+        hasher.update(b"lent effect icons");
+        hasher.update(&(icons.len() as u32).to_le_bytes());
+        for (&from, &to) in &icons {
+            hasher.update(&from.to_le_bytes());
+            hasher.update(&to.to_le_bytes());
+        }
+        for name in &canonical_scripts {
+            hasher.update(name.as_bytes());
+            hasher.update(b"\n");
+        }
+        self.lent_icons = icons;
+        self.canonical_scripts.extend(canonical_scripts);
+        self.digest = *hasher.finalize().as_bytes();
+        self
+    }
+
+    /// Whether script `name` is one of KOTOR 2's lent impact scripts.
+    pub(crate) fn is_lent_script(&self, name: &str) -> bool {
+        self.canonical_scripts.contains(&name.to_ascii_lowercase())
+    }
+
+    /// Remaps canonical `effecticon.2da` row `row` to the install's shifted row.
+    pub(crate) fn lent_icon(&self, row: i32) -> i32 {
+        u16::try_from(row)
+            .ok()
+            .and_then(|key| self.lent_icons.get(&key).copied())
+            .map_or(row, i32::from)
     }
 
     /// The tables the presentation routines read.
@@ -2349,10 +2395,14 @@ impl View<'_> {
         let (holder, scripts): (_, &[(String, String)]) = match id {
             MODULE => (Holder::Module, &self.module.module_scripts),
             AREA => (Holder::Area, &self.module.area_scripts),
-            _ => {
-                let facts = self.facts(id)?;
-                (Holder::Object(facts.kind), &facts.scripts)
-            }
+            _ => match self.facts(id) {
+                Some(facts) => (Holder::Object(facts.kind), &facts.scripts),
+                None => {
+                    return (hook == Hook::Heartbeat
+                        && self.thing(id).is_some_and(|t| t.character.is_some()))
+                    .then(|| presentation::PC_HEARTBEAT.to_string());
+                }
+            },
         };
         hook.in_scripts(holder, scripts).map(str::to_string)
     }
@@ -2550,6 +2600,17 @@ pub(crate) fn made_sheet(made: &Made, changes: &[Change]) -> crate::combat::Shee
     })
 }
 
+/// Whether the object `made` starts hidden: the latest `EnableRendering` a
+/// script called on it in the step that made it hid it. The object is put in
+/// the world after the step's changes, so it would miss the change otherwise.
+pub(crate) fn made_hidden(made: &Made, changes: &[Change]) -> bool {
+    last_change(changes, |change| match *change {
+        Change::Render { who, enabled } if who == made.id => Some(!enabled),
+        _ => None,
+    })
+    .unwrap_or(false)
+}
+
 /// A faction set at run time (`None`: the sheet's) after a creature joins
 /// the party (`joins`) or leaves it. One joining takes the party's faction.
 /// One leaving keeps a faction a script gave it (Mission and Zaalbar
@@ -2587,6 +2648,8 @@ pub enum Change {
         to: [f32; 3],
         yaw: f32,
     },
+    /// Show or hide `who` (`EnableRendering`).
+    Render { who: ObjectId, enabled: bool },
     /// `by` opens or closes a door.
     Door {
         door: ObjectId,

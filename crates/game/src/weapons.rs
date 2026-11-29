@@ -1173,14 +1173,21 @@ const SHORT_PLANES_BELOW: f32 = 37.0;
 /// Readies one character's weapon models (`slots`, by model index) to be
 /// held: a lightsaber hilt loses its planes and gets a live JA blade for
 /// each (see the module documentation), pushed onto `blades`.
+/// `lightsabers` says whether each slot's item is a lightsaber, `None` when
+/// that is not known. Only an item known not to be one (a vibroblade whose
+/// model carries saber nodes for its slash effect) gets a swing trail in
+/// place of a lit blade. A model with saber nodes whose item is not known
+/// is armed as a lightsaber.
 pub fn arm(
     models: &mut [Placed],
     blades: &mut Vec<BladeSpec>,
     slots: [Option<usize>; 2],
+    lightsabers: [Option<bool>; 2],
     sabers: &Sabers,
     notes: &mut Vec<String>,
 ) -> Arms {
-    slots.map(|model| {
+    [0, 1].map(|hand| {
+        let (model, lightsaber) = (slots[hand], lightsabers[hand]);
         let placed = models.get_mut(model?)?;
         let mut held = Held {
             model: model?,
@@ -1195,6 +1202,30 @@ pub fn arm(
         if let Some((hilt, specs)) = kotor_blades(placed.ir.clone()) {
             let (specs, sides): (Vec<BladeSpec>, Vec<BladeSpec>) =
                 specs.into_iter().partition(|spec| spec.follows.is_none());
+            if lightsaber == Some(false) {
+                // Non-lightsaber melee weapons (e.g. HQ Vibro Weapons + Effects)
+                // carry `FLAG_SABER` slash-effect meshes rather than a lit beam.
+                // Strip the static slash planes and emit a swing-trail-only blade.
+                placed.ir = hilt;
+                for (n, spec) in specs.into_iter().enumerate() {
+                    held.blades.push(blades.len());
+                    held.follows.push(n);
+                    held.ends
+                        .push((Vec3::from_array(spec.origin), Vec3::from_array(spec.dir)));
+                    blades.push(BladeSpec {
+                        model: held.model,
+                        length: spec.length.max(10.0),
+                        radius: spec.radius,
+                        live: true,
+                        trail_only: true,
+                        meshes: Vec::new(),
+                        reach: 0.0,
+                        ..spec
+                    });
+                }
+                held.lay = back_lay(&placed.ir, held.gun.as_ref());
+                return Some(held);
+            }
             // A JA hilt the settings name in its place (`Sabers::hilts`),
             // its blades leaving it where JA's do; it has no side blades.
             let (hilt, specs, sides) = match sabers.hilt_for(&held.name, specs.len()) {
@@ -1283,6 +1314,18 @@ pub fn arm(
         }
         held.lay = back_lay(&placed.ir, held.gun.as_ref());
         Some(held)
+    })
+}
+
+/// Whether each of `sheet`'s two hands holds a lightsaber, for `arm`. A
+/// hand that holds a melee weapon or a blaster holds none. For a hand that
+/// holds nothing, bare fists or a stun baton, it is not known (`None`).
+pub fn sheet_lightsabers(sheet: &Sheet) -> [Option<bool>; 2] {
+    let kit = Kit::of(sheet);
+    [0, 1].map(|hand| match kit.held(hand) {
+        sim::combat::saber::Held::Blade(blade) => Some(blade.saber),
+        sim::combat::saber::Held::Blaster(_) => Some(false),
+        _ => None,
     })
 }
 
@@ -2062,10 +2105,15 @@ impl Wielded {
         let fighter = at.fighter;
         let out = usize::from(fighter.hand.min(1));
         self.out = out;
+        let hidden = fighter.hidden;
         let saber = &fighter.saber;
         // The slot in the right hand, and whose blades a throw takes.
         let right = if self.hold.dual { 0 } else { out };
-        let lit = blades::slots(&self.kit, saber, fighter.hand);
+        let lit = if hidden {
+            [None; 2]
+        } else {
+            blades::slots(&self.kit, saber, fighter.hand)
+        };
         let trail_ms = asset_ja::saber_trail_ms(at.torso);
         let mut drawn = Drawn::default();
         for (slot, wield) in self.slots.iter_mut().enumerate() {
@@ -2081,9 +2129,10 @@ impl Wielded {
                 (held, at.armed, lowering, wield.rest.is_some()),
                 at.hidden,
             );
-            let shown = placed == Place::Hand;
+            let shown = !hidden && placed == Place::Hand;
             // Not in hand, it is carried (`Stow`), a lightsaber unlit.
-            let belted = placed == Place::Carried
+            let belted = !hidden
+                && placed == Place::Carried
                 && at.alive
                 && saber.thrown.is_none()
                 && wield.belt.is_some();
@@ -2172,7 +2221,13 @@ impl Wielded {
                 if let Some(live) = props.lives.0.get_mut(spec) {
                     *live = crate::scene::LiveBlade {
                         lit: on,
-                        trail_ms: if flying { THROWN_TRAIL_MS } else { trail_ms },
+                        trail_ms: if hidden || !at.alive || !shown {
+                            0.0
+                        } else if flying {
+                            THROWN_TRAIL_MS
+                        } else {
+                            trail_ms
+                        },
                     };
                 }
                 drawn.lit += usize::from(on && main);
@@ -2318,6 +2373,14 @@ pub fn blade_probes() -> sim::probe::Checks {
         ("vanilla double blades renamed", renamed_double_blades()),
         ("a shipped blade's decal core glows", shipped_decal_core()),
         ("a crossguard's side blades", crossguard_blades()),
+        (
+            "vibroweapon slash mesh is trail-only",
+            vibroweapon_slash_is_trail_only(),
+        ),
+        (
+            "shipped 3D blade core is unlit and unshadowed",
+            shipped_blade_unlit_unshadowed(),
+        ),
     ]
 }
 
@@ -2433,6 +2496,137 @@ fn shipped_decal_core() -> Result<String, String> {
     )
 }
 
+/// A vibroblade whose model carries saber nodes for its slash effect, as
+/// HQ Vibro Weapons + Effects ships them. Armed as an item known not to be
+/// a lightsaber, it loses its slash planes and swings a trail alone. Armed
+/// as a lightsaber, or as an item that could not be told, its saber nodes
+/// make a lit blade, as every model with saber nodes did before items were
+/// told apart.
+#[cfg(feature = "probes")]
+fn vibroweapon_slash_is_trail_only() -> Result<String, String> {
+    let mut root = probe_node("w_vbroswd_probe", [0.0; 3], None);
+    let sword = fmt_odyssey::mdl::Mesh {
+        positions: vec![[0.0; 3], [0.02, 0.0, 0.0], [0.0, 0.0, 0.9]],
+        normals: vec![[0.0, -1.0, 0.0]; 3],
+        uv1: vec![[0.0; 2]; 3],
+        faces: vec![fmt_odyssey::mdl::Face {
+            normal: [0.0, -1.0, 0.0],
+            distance: 0.0,
+            material: 0,
+            adjacent: [u16::MAX; 3],
+            vertices: [0, 1, 2],
+        }],
+        indices: vec![0, 1, 2],
+        ..probe_mesh("w_vbroswd_001", false)
+    };
+    root.children
+        .push(probe_node("blade_geo", [0.0; 3], Some(sword)));
+    root.children.push(probe_node(
+        "slash_fx",
+        [0.0, 0.0, 0.1],
+        Some(probe_mesh("w_vbro_slash01", true)),
+    ));
+    let ir = ModelIr::from_model(&probe_model(root));
+    let saber = JaSaber {
+        lengths: vec![40.0],
+        radius: 3.0,
+        ends: vec![([0.0; 3], [0.0, 0.0, 1.0])],
+    };
+    let sabers = Sabers {
+        single: saber.clone(),
+        staff: saber,
+        hilts: BTreeMap::new(),
+    };
+    // Whether the model armed as `lightsaber` swings a trail alone: the
+    // slash planes gone, one trail-only blade with no meshes of its own.
+    let trail_only = |lightsaber: Option<bool>| -> Result<bool, String> {
+        let mut models = vec![Placed::at(ir.clone(), [0.0; 3])];
+        let mut blades = Vec::new();
+        let [held, _] = arm(
+            &mut models,
+            &mut blades,
+            [Some(0), None],
+            [lightsaber, None],
+            &sabers,
+            &mut Vec::new(),
+        );
+        let held = held.ok_or("not armed")?;
+        let trail = models[0].ir.meshes.len() == 1
+            && blades.len() == 1
+            && blades[0].trail_only
+            && blades[0].meshes.is_empty()
+            && blades[0].reach == 0.0
+            && held.blades == vec![0];
+        let lit = !blades.is_empty() && blades.iter().all(|blade| !blade.trail_only);
+        match (trail, lit) {
+            (true, false) => Ok(true),
+            (false, true) => Ok(false),
+            _ => Err(format!(
+                "armed as {lightsaber:?}: neither, blades {blades:?}"
+            )),
+        }
+    };
+    let seen =
+        [Some(false), None, Some(true)].map(|lightsaber| (lightsaber, trail_only(lightsaber)));
+    sim::probe::check(
+        seen.iter()
+            .all(|(lightsaber, trail)| *trail == Ok(*lightsaber == Some(false))),
+        format!("trail only, armed as not a lightsaber, not known and a lightsaber: {seen:?}"),
+    )
+}
+
+#[cfg(feature = "probes")]
+fn shipped_blade_unlit_unshadowed() -> Result<String, String> {
+    let mut root = probe_node("w_lghtsbr_slm", [0.0; 3], None);
+    let core = fmt_odyssey::mdl::Mesh {
+        positions: vec![[0.0; 3], [0.01, 0.0, 0.0], [0.0, 0.0, 0.8]],
+        normals: vec![[0.0, -1.0, 0.0]; 3],
+        uv1: vec![[0.0; 2]; 3],
+        faces: vec![fmt_odyssey::mdl::Face {
+            normal: [0.0, -1.0, 0.0],
+            distance: 0.0,
+            material: 0,
+            adjacent: [u16::MAX; 3],
+            vertices: [0, 1, 2],
+        }],
+        indices: vec![0, 1, 2],
+        ..probe_mesh("w_lsabcrprobe01", false)
+    };
+    root.children
+        .push(probe_node("blade", [0.0, 0.0, 0.1], Some(core)));
+    let ir = ModelIr::from_model(&probe_model(root));
+    let part = ir.meshes.first().ok_or("no core mesh")?;
+    let area = crate::material::AreaLight {
+        shadowed: true,
+        probed: true,
+        ..crate::material::AreaLight::ambient([0.2; 3])
+    };
+    let opaque = crate::scene::shipped_odyssey_material(
+        None,
+        part,
+        &asset_odyssey::texture::TextureFacts::default(),
+        &area,
+    );
+    let blended = crate::scene::shipped_odyssey_material(
+        None,
+        part,
+        &asset_odyssey::texture::TextureFacts {
+            decal: true,
+            alpha: true,
+            ..Default::default()
+        },
+        &area,
+    );
+    sim::probe::check(
+        opaque.is_unlit_unshadowed() && blended.is_unlit_unshadowed(),
+        format!(
+            "opaque {}, blended {}",
+            opaque.is_unlit_unshadowed(),
+            blended.is_unlit_unshadowed()
+        ),
+    )
+}
+
 /// A made-up crossguard hilt: a main saber node 0.1 above the grip with a
 /// blade box 1.0 long running up, and two side saber nodes 0.08 above the
 /// grip and 0.03 to either side, turned so their +Z runs along +Y and −Y,
@@ -2493,6 +2687,7 @@ fn crossguard_blades() -> Result<String, String> {
         &mut models,
         &mut blades,
         [Some(0), None],
+        [Some(true), None],
         &sabers,
         &mut Vec::new(),
     );
@@ -2757,6 +2952,7 @@ fn crystal_blades_in(
                     &mut models,
                     &mut blades,
                     [Some(0), None],
+                    [Some(true), None],
                     &sabers,
                     &mut Vec::new(),
                 );
@@ -2838,6 +3034,7 @@ fn short_saber_blades() -> Result<String, String> {
                     &mut models,
                     &mut blades,
                     [Some(0), None],
+                    [Some(true), None],
                     &sabers,
                     &mut Vec::new(),
                 );

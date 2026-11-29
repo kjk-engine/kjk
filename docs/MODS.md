@@ -47,18 +47,12 @@ name. For example, K2 Force Powers for K1 brings its own Master Heal and
 Force Scream, so KOTOR 2's are not added a second time. Each power then
 appears once at level-up, as the mod made it.
 
-K2 Force Powers for K1 names two of its rows Improved Force Barrier. The
-second of them is its Master Force Barrier. kjk cannot tell from the name
-that this row is Master Force Barrier, so KOTOR 2's own Master Force
-Barrier is added as well. A Jedi then sees Master Force Barrier twice at
-level-up.
-
 ## Mods we have tried
 
 - High-Level Force Powers 2.0 and 2.1 for KOTOR 2. All 22 of its powers
   can be learned at level-up and cast with the mod's own scripts. Its
-  clone, poison and Force shield work. Two effects do not work yet (see
-  below).
+  clone, poison, Force shield, Force Pull leap, and Omniscience blaster
+  deflection work.
 - Powers of the Triumvirate for KOTOR 2, installed on Windows with the
   mod's own installer. Its three powers can be learned at level 24 by the
   Sith prestige classes. Hunger makes an aura around the caster. Every 6
@@ -81,16 +75,6 @@ level-up.
   executable, so a mod or patch that edits it has no effect.
 - Two mods that replace the same script. The mod installed last wins, as
   in the original game, and the other mod's change is lost.
-- A few effects that kjk does not carry out yet. High-Level Force Powers'
-  Omniscience does not make every blaster bolt deflect. Its Force Pull
-  damages, knocks down and pulls the enemy, but the enemy does not leap
-  toward the caster.
-- A feat whose effect comes from a replaced creature script. Some feat
-  mods replace the script that runs on every creature about once a second.
-  That script checks for the mod's feat and applies the bonus. kjk runs
-  this script on companions and other creatures, but not on the character
-  the player controls. The feat is shown and saved, and the player's own
-  character does not get its bonus.
 - Scripts compiled by the Python package of HoloPatcher (version 1.5.3
   from PyPI) on a Mac or on Linux. That version compiles a mod's scripts
   with a compiler of its own, and the compiled scripts pass the values for
@@ -99,9 +83,6 @@ level-up.
   learned and shown. Install the mod on Windows instead, where the patcher
   uses the compiler that ships with the mod, and copy the patched game
   folder over.
-- A mod that adds effect icons to KOTOR 1 may take the numbers of KOTOR
-  2's effect icons. A KOTOR 2 power then shows the mod's icon in the list
-  of effects on a character, while the power itself works.
 
 ## Console commands from a mod
 

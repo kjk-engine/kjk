@@ -435,6 +435,36 @@ pub(super) fn hurt(
                         pushed(&mut player.0, &mut fighting.0, centre, now);
                     }
                 }
+                // `EffectForceJump`: lifts and launches the target along a
+                // ballistic arc so it lands just in front of `target` (or the
+                // caster). Runs even when knocked down (Force Pull links both).
+                ScriptEffect::ForceJump { target: dest, .. } => {
+                    use rules::force_effects::force_jump;
+                    let dest_origin = find(&actors, SimId(dest.0))
+                        .or_else(|| find(&actors, by))
+                        .map(|them| actors[them].4.0.origin);
+                    if let (Some(at), Some(dest_origin)) = (at, dest_origin) {
+                        let (.., player, fighting) = &mut actors[at];
+                        if fighting.0.alive() && fighting.0.grapple.is_none() {
+                            let mut delta = math::sub(dest_origin, player.0.origin);
+                            delta[2] = 0.0;
+                            let distance = math::normalize(&mut delta);
+                            let stop = force_jump::STOP_M / collision::UNIT;
+                            if distance > stop {
+                                let span = distance - stop;
+                                let speed = force_jump::SPEED_MPS / collision::UNIT;
+                                let t = (span / speed).clamp(force_jump::MIN_S, force_jump::MAX_S);
+                                let dz = dest_origin[2] - player.0.origin[2];
+                                let min_lift = force_jump::MIN_LIFT_MPS / collision::UNIT;
+                                let vz = (dz / t + 0.5 * crate::motion::GRAVITY * t).max(min_lift);
+                                player.0.velocity =
+                                    [delta[0] * (span / t), delta[1] * (span / t), vz];
+                                player.0.ground = None;
+                                fighting.0.blasted_ms = now;
+                            }
+                        }
+                    }
+                }
                 // Thrown down for the effect's time and a little more
                 // (`OnApplyKnockdown`), unless immune to knockdown.
                 ScriptEffect::Knockdown => {
