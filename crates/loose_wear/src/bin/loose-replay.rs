@@ -258,10 +258,10 @@ fn convert(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// One record of a set.
 /// A body of the set: its game, its model and the head its record holds.
 type BodyKey = (Game, String, Option<String>);
 
+/// One record of a set.
 struct Entry {
     name: String,
     game: Game,

@@ -491,7 +491,6 @@ pub struct Report {
 /// its skinned place before it counts (metres).
 const HAIR_SUNK: f32 = 0.01;
 
-/// The hair's counts over a replay.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct HairCounts {
     pub strands: usize,
@@ -792,16 +791,21 @@ pub fn replay_with(
         if locals.len() > parents.len() && !step.v2 {
             locals.truncate(parents.len());
         }
-        let worn_nodes = match step.head {
-            Some(_) => parents.len() + head_nodes,
-            None => parents.len(),
-        };
-        if locals.len() != worn_nodes {
+        if step.head != model.head && head_nodes > 0 {
             return Err(format!(
-                "the record has {} nodes and {} has {}",
+                "a step of the record wears the head {:?}, and the replay hung {:?}",
+                step.head, model.head
+            ));
+        }
+        if locals.len() > parents.len() && head_nodes == 0 {
+            locals.truncate(parents.len());
+        }
+        if locals.len() != parents.len() + head_nodes {
+            return Err(format!(
+                "the record has {} nodes and {} has {} with its head's",
                 locals.len(),
                 ir.name,
-                parents.len()
+                parents.len() + head_nodes
             ));
         }
         if let Some(wind) = step.wind {

@@ -183,12 +183,18 @@ pub fn write(out: &mut impl Write, step: &Step) -> std::io::Result<()> {
     out.write_all(&bytes)
 }
 
-/// The head model that the record at `path` holds for body model `body`,
-/// if any.
+/// The head model that the record at `path` holds for the first body
+/// that wears body model `body`, the one a replay follows, if any.
 pub fn head_of(path: &Path, body: &str) -> Result<Option<String>, String> {
-    Ok((read(path)?.into_iter())
-        .find(|step| step.model.eq_ignore_ascii_case(body) && step.head.is_some())
-        .and_then(|step| step.head))
+    let steps = read(path)?;
+    let mut worn = steps.iter().filter(|step| step.model.eq_ignore_ascii_case(body));
+    let Some(first) = worn.next() else {
+        return Ok(None);
+    };
+    Ok(std::iter::once(first)
+        .chain(worn)
+        .filter(|step| step.body == first.body)
+        .find_map(|step| step.head.clone()))
 }
 
 /// Every step of the record at `path`, binary or JSON lines.
