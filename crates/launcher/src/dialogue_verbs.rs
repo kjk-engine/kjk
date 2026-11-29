@@ -199,7 +199,7 @@ pub fn show(discovery: &Discovery, game: &str, module: &str, dialog: Option<&str
 /// How a headless run answers: the replies to take, by their place among
 /// those offered (from 1), in order; the first offered when the list runs
 /// out.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Run {
     pub seconds: u64,
     pub picks: Vec<u8>,
@@ -218,6 +218,10 @@ pub struct Run {
     /// How long (ms) the player reads the replies offered before it
     /// answers; 0 answers in the step they are offered.
     pub read_ms: u64,
+    /// Optional seeded party placements `(soles_m, yaw_deg)` (`--positions N`
+    /// in `dialogue check`): index 0 places seat 0, indices 1.. place
+    /// companions joined by `party`.
+    pub placed_party: Vec<([f32; 3], f32)>,
 }
 
 /// A run stepped (`play`): its world at the end, the level's library, each
@@ -275,12 +279,17 @@ pub(crate) fn play_watched(
         .module()
         .ok_or("a plan has its module")?
         .entry_for(run.arrive.as_deref());
+    let (mut spawn_pos, mut spawn_yaw) = (spot.position, spot.yaw);
+    if let Some(&(soles, yaw)) = run.placed_party.first() {
+        spawn_pos = soles;
+        spawn_yaw = yaw;
+    }
     let config = sim::WorldConfig {
         seed: 1,
         seats: 1,
         wanderers: 0,
-        spawn: spot.position,
-        yaw: spot.yaw,
+        spawn: spawn_pos,
+        yaw: spawn_yaw,
         sheet: with_skills(sim::combat::Sheet::dev_soldier(), &run.skills),
         guests: sim::Guests::Avatars,
     };
@@ -290,13 +299,41 @@ pub(crate) fn play_watched(
         .plan
         .commit(&mut world)
         .map_err(|e| e.to_string())?;
+    if let Some(&(soles, yaw)) = run.placed_party.first() {
+        let _ = crate::by_hand::place(
+            &mut world,
+            crate::by_hand::Spot {
+                soles,
+                facing: yaw,
+            },
+        );
+    }
     set_globals(&mut world, &run.globals);
     give_items(&mut world, &run.items)?;
+    let explicit_spot = run.placed_party.first().map(|&(soles, facing)| {
+        crate::by_hand::Spot { soles, facing }
+    });
+    let strip_walkup = |world: &mut sim::SimWorld| {
+        if explicit_spot.is_none() {
+            return;
+        }
+        let me = kjk_game::cast::me(&world.snapshot(), sim::Seat(0));
+        if let Some(me) = me {
+            let mut state = world.script_state().clone();
+            if let Some(q) = state.actions.get_mut(&me.0)
+                && q.len() > 1
+            {
+                q.truncate(1);
+            }
+            world.set_script_state(state);
+        }
+    };
     // A companion talked to (`--party`) is there once it joins; any other
     // is talked to first, as before.
     let talk_later = !run.party.is_empty();
     if let Some(talk) = run.talk.as_ref().filter(|_| !talk_later) {
-        talk_to(&mut world, talk, None)?;
+        talk_to(&mut world, talk, explicit_spot)?;
+        strip_walkup(&mut world);
     }
     if let Ok(resolver) = installer.base_resolver() {
         let made = run
@@ -310,8 +347,29 @@ pub(crate) fn play_watched(
         crate::persona::start(&mut world, resolver, 1, &[], made)?;
     }
     crate::by_hand::party(&mut world, &run.party, Some(installer))?;
+    if run.placed_party.len() > 1 {
+        let mut state = world.script_state().clone();
+        let comp_ids: Vec<u32> = state
+            .party
+            .available
+            .values()
+            .filter_map(|npc| npc.object)
+            .collect();
+        for (who, &(soles, facing)) in comp_ids.into_iter().zip(&run.placed_party[1..]) {
+            state.actions.entry(who).or_default().push(
+                sim::script::actions::Queued {
+                    action: sim::script::actions::Action::Jump {
+                        to: sim::script::actions::Target::Point(soles, facing),
+                    },
+                    started_ms: None,
+                },
+            );
+        }
+        world.set_script_state(state);
+    }
     if let Some(talk) = run.talk.as_ref().filter(|_| talk_later) {
-        talk_to(&mut world, talk, None)?;
+        talk_to(&mut world, talk, explicit_spot)?;
+        strip_walkup(&mut world);
     }
     let rate = sim::TickRate::default();
     let mut picks = run.picks.iter();

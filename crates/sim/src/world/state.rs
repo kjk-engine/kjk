@@ -586,6 +586,7 @@ fn populate_resources(
     world.insert_resource(scripts::WeaponSwaps::default());
     world.insert_resource(scripts::Rounds::default());
     world.insert_resource(scripts::StatesEnded::default());
+    world.insert_resource(scripts::MoveMeter::default());
     world.insert_resource(super::shut_in::DoorShut::default());
     world.insert_resource(Module {
         place: snapshot.place.clone(),

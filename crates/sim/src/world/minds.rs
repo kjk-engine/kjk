@@ -193,12 +193,13 @@ pub(super) fn think(
     clock: Res<Clock>,
     level: Res<Static>,
     scripts: Res<super::scripts::Scripts>,
-    (mut driven, mut item_talents, mut feat_talents, mut rounds, mut swaps): (
+    (mut driven, mut item_talents, mut feat_talents, mut rounds, mut swaps, mut move_meter): (
         ResMut<super::Driven>,
         ResMut<super::scripts::ItemTalents>,
         ResMut<super::scripts::FeatTalents>,
         ResMut<super::scripts::Rounds>,
         ResMut<super::scripts::WeaponSwaps>,
+        ResMut<super::scripts::MoveMeter>,
     ),
     (talking, world_held, made_walls, rules): (
         Res<super::Talking>,
@@ -260,6 +261,7 @@ pub(super) fn think(
         }
     }
     item_talents.0.clear();
+    let _ = &mut move_meter;
     feat_talents.0.clear();
     rounds.0.clear();
     swaps.0.clear();
@@ -856,7 +858,19 @@ pub(super) fn think(
                 let waits =
                     crate::script::actions::waits_at_doors(scripts.state.actions.get(&id.0.0));
                 let ways = crate::walk::ThroughShut(opening, waits);
-                scripted_walk(mind, &level.0, ps, goal, now, &ways)
+                #[cfg(feature = "probes")]
+                let tracks_move =
+                    super::scripts::MoveMeter::active_move(&scripts.state, id.0.0).is_some();
+                #[cfg(feature = "probes")]
+                if tracks_move {
+                    crate::walk::reset_replans();
+                }
+                let out = scripted_walk(mind, &level.0, ps, goal, now, &ways);
+                #[cfg(feature = "probes")]
+                if tracks_move {
+                    move_meter.add_replans(id.0.0, crate::walk::take_replans());
+                }
+                out
             }
             Task::Engage => {
                 let entry = target.expect("engaging a target");

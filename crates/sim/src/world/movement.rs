@@ -319,7 +319,11 @@ pub(super) fn move_actors(
     clock: Res<Clock>,
     (inputs, grenade_keys): (Res<Inputs>, Res<GrenadeHolsterKeys>),
     level: Res<Static>,
-    (mut bumped, mut sent): (ResMut<Bumped>, ResMut<TorsoSent>),
+    (mut bumped, mut sent, mut move_meter): (
+        ResMut<Bumped>,
+        ResMut<TorsoSent>,
+        ResMut<scripts::MoveMeter>,
+    ),
     (driven, scripts, held, talking, fight, made_faces, personas, rules): (
         Res<Driven>,
         Res<scripts::Scripts>,
@@ -542,6 +546,7 @@ pub(super) fn move_actors(
             .unwrap_or(crate::snapshot::ObjectState::GONE)
     };
     bumped.0.clear();
+    let _ = &mut move_meter;
     for (id, avatar, object, sheet, player, fighting) in actors.iter_mut() {
         let (id, avatar, object, sheet) = (*id, *avatar, *object, *sheet);
         let placed_object = object;
@@ -883,6 +888,14 @@ pub(super) fn move_actors(
                 })
             })
             .collect();
+        #[cfg(feature = "probes")]
+        let active_move = (!predicting)
+            .then(|| scripts::MoveMeter::active_move(&scripts.state, id.0.0))
+            .flatten();
+        #[cfg(feature = "probes")]
+        let mut step_replans = 0u16;
+        #[cfg(feature = "probes")]
+        let kotor_tried = kotor.is_some();
         let stepped = kotor.and_then(|rates| {
             let multiplier = crate::combat::effects::kotor_multiplier(
                 &fighting.0,
@@ -912,9 +925,18 @@ pub(super) fn move_actors(
             // open for it (`walk::ThroughShut`).
             let waits = crate::script::actions::waits_at_doors(scripts.state.actions.get(&id.0.0));
             let ways = walk::ThroughShut(&walled, waits);
-            walk::kotor_step(
+            #[cfg(feature = "probes")]
+            if active_move.is_some() {
+                walk::reset_replans();
+            }
+            let out = walk::kotor_step(
                 &level.0, &player.0, walker, speed, clock.msec, run, space, &mets, &ways,
-            )
+            );
+            #[cfg(feature = "probes")]
+            if active_move.is_some() {
+                step_replans = walk::take_replans();
+            }
+            out
         });
         // Alive, out of a fight and still: what may stand `tucked` below.
         let at_ease = fighting.0.alive()
@@ -1209,6 +1231,8 @@ pub(super) fn move_actors(
         let scripted_move = seat.is_none()
             && fighting.0.mind.moving
             && fighting.0.mind.task != crate::combat::ai::Task::Engage;
+        #[cfg(feature = "probes")]
+        let (mut fallback_bump, mut fallback_push) = (false, false);
         if let Some(stepped) = &stepped {
             pushes.extend(stepped.pushed);
         } else if routed
@@ -1225,10 +1249,19 @@ pub(super) fn move_actors(
                 .filter(|entity| *entity & BODY != 0)
                 .filter_map(|entity| mets.iter().find(|met| met.who.0 == entity & !BODY))
                 .find(|met| !walker.passes(met) && ahead(met.at));
-            if let Some(met) = met
-                && let Some(spot) = walker.meet(&level.0, &player.0, space, met, &mets)
-            {
-                pushes.push((met.who, spot));
+            if let Some(met) = met {
+                if let Some(spot) = walker.meet(&level.0, &player.0, space, met, &mets) {
+                    #[cfg(feature = "probes")]
+                    {
+                        fallback_push = true;
+                    }
+                    pushes.push((met.who, spot));
+                } else {
+                    #[cfg(feature = "probes")]
+                    {
+                        fallback_bump = true;
+                    }
+                }
             }
             // A script's move out of a fight on move_body (KOTOR's walker
             // found no floor ahead) whose step went nowhere against the level
@@ -1253,6 +1286,95 @@ pub(super) fn move_actors(
                     || !walk::way_clear(&level.0, &player.0, command.forward, command.right))
             {
                 walker.stalls = 1;
+            }
+        }
+        #[cfg(feature = "probes")]
+        if let Some(move_run) = active_move {
+            let stats = move_meter.active.entry(id.0.0).or_default();
+            if !stats.initialized
+                && let Some(goal) = scripts.state.goals.get(&id.0.0)
+            {
+                let goal_point = fighting
+                    .0
+                    .mind
+                    .walker
+                    .map_or_else(|| walk::on_floor(&level.0, goal.point), |w| w.goal);
+                let doors = |index: u32| match object_state(index) {
+                    state if party && held => walk::opening_none(state),
+                    state => state,
+                };
+                let walled = walk::Walled {
+                    doors: &doors,
+                    walled: &made_faces.0,
+                };
+                let waits =
+                    crate::script::actions::waits_at_doors(scripts.state.actions.get(&id.0.0));
+                let ways = walk::ThroughShut(&walled, waits);
+                let route_mm =
+                    walk::without_replans(|| walk::route_ways(&level.0, before, goal_point, &ways))
+                        .map_or_else(
+                            || {
+                                (f64::from(math::flat_distance(before, goal_point) * UNIT) * 1000.0)
+                                    .round()
+                                    .clamp(0.0, f64::from(u32::MAX))
+                                    as u32
+                            },
+                            |corners| walk::polyline_mm(before, &corners),
+                        );
+                let multiplier = crate::combat::effects::kotor_multiplier(
+                    &fighting.0,
+                    run_speed / motion::BASE_SPEED,
+                    clock.time_ms,
+                );
+                let cfg_speed = rates().map_or(0.0, |r| {
+                    walk::kotor_speed(r, multiplier, move_run && !(stealth_walk || walk_only))
+                });
+                stats.route_mm = route_mm;
+                stats.expected_ms = if cfg_speed > 0.0 {
+                    (f64::from(route_mm) / f64::from(cfg_speed))
+                        .round()
+                        .clamp(0.0, f64::from(u32::MAX)) as u32
+                } else {
+                    0
+                };
+                stats.initialized = true;
+            }
+            let step_dist = math::flat_distance(before, player.0.origin);
+            stats.walked_m += f64::from(step_dist * UNIT);
+            stats.replans = stats.replans.saturating_add(step_replans);
+            if stepped.as_ref().is_some_and(|s| s.bumped.is_some()) || fallback_bump {
+                stats.bumps = stats.bumps.saturating_add(1);
+            }
+            if stepped.as_ref().is_some_and(|s| s.pushed.is_some()) || fallback_push {
+                stats.pushes = stats.pushes.saturating_add(1);
+            }
+            let at_door = stepped.as_ref().is_some_and(|s| s.door.is_some());
+            let at_goal = scripts.state.goals.get(&id.0.0).is_some_and(|goal| {
+                let target = walk::on_floor(&level.0, goal.point);
+                let reach = goal.range.max(rules::scripts::moves::ARRIVAL_FLOOR / UNIT);
+                math::flat_distance(player.0.origin, target) <= reach
+            });
+            if at_door {
+                stats.door_ticks = stats.door_ticks.saturating_add(1);
+            } else if !at_goal && step_dist <= WALKED {
+                stats.stand_ticks = stats.stand_ticks.saturating_add(1);
+            }
+            if kotor_tried && stepped.is_none() && !floorless {
+                stats.fallback_ticks = stats.fallback_ticks.saturating_add(1);
+            }
+            let chest = crate::combat::mind::chest_of(
+                &player.0,
+                super::bulk_of(placed_object.and_then(|o| o.facts.as_deref())),
+            );
+            let radius = space.min(motion::HALF_WIDTH * UNIT);
+            let chest_box = Extents {
+                mins: [-radius, -radius, -0.1],
+                maxs: [radius, radius, 0.1],
+            };
+            if level.0.collision.level().is_some_and(|lvl| {
+                lvl.level_overlaps(scale(chest, UNIT), &chest_box, true, Contents::SOLID)
+            }) {
+                stats.solid_ticks = stats.solid_ticks.saturating_add(1);
             }
         }
         idle::check(
