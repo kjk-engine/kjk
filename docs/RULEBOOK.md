@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `ff95d6a533f52882`.
+Edition `e9949c5b02c05492`.
 
 ## Contents
 
@@ -11330,6 +11330,12 @@ first **0.2 meters** · second **0.41 meters** · third **0.61 meters** · fourt
 If the first spot is blocked, a pushed character is placed in the nearest free spot from 0.2 meters to 0.81 meters away, in one of eight directions.
 
 <sub>Source: ours. Code: `sim::walk::pushed_aside`.</sub>
+
+<a id="walking-walker-arrive-beside-m"></a>**Arriving Beside a Taken Spot** = **1.2 m** · `walking.walker.arrive_beside_m`
+
+A character sent to a spot where another character already stands stops beside that character when it comes within 1.2 meters of the spot.
+
+<sub>Source: ours. Code: `sim::walk::kotor_step`.</sub>
 
 ### <a id="walking-jam"></a>Getting Unstuck
 

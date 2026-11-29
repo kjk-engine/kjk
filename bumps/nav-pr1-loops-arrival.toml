@@ -1,0 +1,1 @@
+sim = "scripted walkers validate side points on the walkmesh, slide along walkmesh edges, test circular personal space, keep bump memory across goal shifts, and arrive beside occupied non-trigger marks"

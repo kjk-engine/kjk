@@ -1048,6 +1048,9 @@ pub struct Walker {
     /// walker stood (units, from above).
     pub bumps: u8,
     pub bumped: Option<(SimId, [f32; 2])>,
+    /// Stopped beside an unpushable body on a non-trigger goal (or inside a
+    /// trigger goal's outline) within `walking.walker.arrive_beside_m`.
+    pub arrived_beside: bool,
 }
 
 impl Walker {
@@ -1062,6 +1065,7 @@ impl Walker {
             rounding: false,
             bumps: 0,
             bumped: None,
+            arrived_beside: false,
         }
     }
 
@@ -1097,6 +1101,7 @@ impl Walker {
     pub fn count_bumps_afresh(&mut self) {
         self.bumps = 0;
         self.bumped = None;
+        self.arrived_beside = false;
     }
 
     /// A new move on the walk: a walk of its own, its bumps and stalls
@@ -1113,6 +1118,7 @@ impl Walker {
     pub fn give_up(&mut self) {
         self.bumps = STUCK_STALLS;
         self.bumped = None;
+        self.arrived_beside = false;
     }
 
     /// KOTOR's walker carried `player` on: it never steps aside, and its
@@ -1192,7 +1198,7 @@ impl Walker {
         (waits, through_shut): (bool, bool),
     ) -> Command {
         let idle = mind::looking(player, player.view[0], player.view[1]);
-        if self.arrived(player) {
+        if self.arrived(player) || self.arrived_beside {
             self.waypoint = None;
             return idle;
         }
@@ -1345,6 +1351,7 @@ impl Walker {
         space: f32,
         met: &Met,
         bodies: &[Met],
+        ways: &dyn Ways,
     ) -> Option<Vec3> {
         let toward = self.heading();
         let pushed = met.push.and_then(|theirs| {
@@ -1357,8 +1364,7 @@ impl Walker {
             pushed_aside(level, player.origin, toward, met.at, space + theirs, &rest)
         });
         if pushed.is_none() {
-            let all: Vec<Vec3> = bodies.iter().map(|other| other.at).collect();
-            self.bump(level, player, met.who, met.at, met.walks, &all);
+            self.bump(level, player, space, met, bodies, ways);
         }
         pushed
     }
@@ -1387,35 +1393,34 @@ impl Walker {
             || (self.rounding && self.bumped.is_some_and(|(was, _)| was == met.who))
     }
 
-    /// A bump into `body` standing at `at` (its origin) by KOTOR's walker
-    /// standing as `player`, the others standing at `bodies`: the walk goes
-    /// round it (`beside`), or gives up on its 6th bump, on meeting the
-    /// same body where it met it last unless that one `walks` on, or with no
-    /// side to go round by. It never waits for a body to clear (TSL's
-    /// `CSWSCreature::WalkUpdateLocationDistance`).
+    /// A bump into `met` by KOTOR's walker standing as `player`, the others
+    /// standing at `bodies`: the walk goes round it (`beside_kotor`), or gives
+    /// up on its 6th bump, on meeting the same body where it met it last
+    /// unless that one `walks` on, or with no side to go round by. It never
+    /// waits for a body to clear (TSL's `CSWSCreature::WalkUpdateLocationDistance`).
     fn bump(
         &mut self,
         level: &Level,
         player: &MotionState,
-        body: SimId,
-        at: Vec3,
-        walks: bool,
-        bodies: &[Vec3],
+        space: f32,
+        met: &Met,
+        bodies: &[Met],
+        ways: &dyn Ways,
     ) {
         let spot = [player.origin[0], player.origin[1]];
-        let again = !walks
+        let again = !met.walks
             && self.bumped.is_some_and(|(was, there)| {
-                was == body
+                was == met.who
                     && math::flat_length([there[0] - spot[0], there[1] - spot[1], 0.0]) <= REACHED
             });
         self.bumps = self.bumps.saturating_add(1).min(STUCK_STALLS);
-        self.bumped = Some((body, spot));
+        self.bumped = Some((met.who, spot));
         let corner = self
             .waypoint
             .filter(|_| !self.rounding)
             .unwrap_or(self.goal);
         let side = (!again && self.bumps < STUCK_STALLS)
-            .then(|| beside(level, player.origin, corner, at, bodies))
+            .then(|| beside_kotor(level, player.origin, corner, space, met, bodies, ways))
             .flatten();
         match side {
             Some(side) => self.round(side),
@@ -1469,6 +1474,9 @@ fn beside(level: &Level, at: Vec3, corner: Vec3, body: Vec3, bodies: &[Vec3]) ->
                 None => Some(p),
                 Some(nav) => {
                     nav.locate(soles(p), 0.5, 0.5)?;
+                    if !nav.keeps_to(soles(at), soles(p)) {
+                        return None;
+                    }
                     let floor = nav.height(soles(p), FLOOR_BELOW_M, FLOOR_ABOVE_M)?;
                     Some([p[0], p[1], floor / UNIT + LIFT - motion::SOLE_Z])
                 }
@@ -1480,6 +1488,84 @@ fn beside(level: &Level, at: Vec3, corner: Vec3, body: Vec3, bodies: &[Vec3]) ->
                     .then(flat_to(*a).total_cmp(&flat_to(*b)))
             })
     })
+}
+
+/// Validated side target for KOTOR's walkmesh walker (`kotor_step`): rejects
+/// any candidate whose straight leg from `at` crosses a `.wok` hole, a
+/// `.pwk` placeable footprint, a shut unopenable door, or a `MadeWalls` face
+/// (`NavMesh::keeps_to_through`). In narrow hallways where `SIDES` lie past the
+/// corridor walls, tries circular personal-space passing (`tight_pass`, and
+/// `half_pass` when `met.walks` is oncoming so both walkers take opposite
+/// lanes).
+fn beside_kotor(
+    level: &Level,
+    at: Vec3,
+    corner: Vec3,
+    space: f32,
+    met: &Met,
+    bodies: &[Met],
+    ways: &dyn Ways,
+) -> Option<Vec3> {
+    let body = met.at;
+    let way = [corner[0] - at[0], corner[1] - at[1]];
+    let way = if math::flat_length([way[0], way[1], 0.0]) < 1.0 {
+        [body[0] - at[0], body[1] - at[1]]
+    } else {
+        way
+    };
+    let length = math::flat_length([way[0], way[1], 0.0]).max(f32::EPSILON);
+    let across = [-way[1] / length, way[0] / length];
+    let flat_to = |p: Vec3| ((p[0] - corner[0]).powi(2) + (p[1] - corner[1]).powi(2)).sqrt();
+    let walled_to_corner = |p: Vec3| !straight(level, p, corner);
+    let tight_pass = (space + met.space + PUSH_MARGIN_M) / UNIT;
+    let mut offsets: Vec<(f32, bool, bool)> = vec![
+        (PASS * SIDES[0], true, false),
+        (PASS * SIDES[1], true, false),
+        (tight_pass, false, false),
+    ];
+    if met.walks {
+        offsets.push((0.55 * tight_pass, false, true));
+    }
+    let can_pass = |index: u32| passable(level, index, ways.door(index));
+    let face_walled = |face: u32| ways.walls(face);
+    offsets
+        .into_iter()
+        .find_map(|(offset, check_box, oncoming_lane)| {
+            [1.0f32, -1.0]
+                .map(|side| {
+                    [
+                        body[0] + across[0] * side * offset,
+                        body[1] + across[1] * side * offset,
+                        at[2],
+                    ]
+                })
+                .into_iter()
+                .filter_map(|p| match level.nav() {
+                    None => Some(p),
+                    Some(nav) => {
+                        nav.locate(soles(p), 0.5, 0.5)?;
+                        if !nav.keeps_to_through(soles(at), soles(p), &can_pass, &face_walled) {
+                            return None;
+                        }
+                        let floor = nav.height(soles(p), FLOOR_BELOW_M, FLOOR_ABOVE_M)?;
+                        Some([p[0], p[1], floor / UNIT + LIFT - motion::SOLE_Z])
+                    }
+                })
+                .filter(|p| {
+                    let clear_bodies = bodies.iter().all(|other| {
+                        if oncoming_lane && other.who == met.who {
+                            return true;
+                        }
+                        math::flat_distance(*p, other.at) >= (space + other.space) / UNIT
+                    });
+                    clear_bodies && (!check_box || level.fits_put_down(*p))
+                })
+                .min_by(|a, b| {
+                    walled_to_corner(*a)
+                        .cmp(&walled_to_corner(*b))
+                        .then(flat_to(*a).total_cmp(&flat_to(*b)))
+                })
+        })
 }
 
 /// How far (units) the navigation mesh's floor rises under the corners of a
@@ -1508,6 +1594,7 @@ pub(crate) fn floor_rise(level: &Level, at: Vec3) -> f32 {
 pub struct Met {
     pub who: SimId,
     pub at: Vec3,
+    pub space: f32,
     pub push: Option<f32>,
     pub walks: bool,
 }
@@ -1598,6 +1685,7 @@ pub struct Stepped {
     pub bumped: Option<SimId>,
     pub door: Option<u32>,
     pub pushed: Option<(SimId, Vec3)>,
+    pub slid: bool,
 }
 
 /// Whether the walk `walker` of a body standing at `origin` (units) goes
@@ -1665,6 +1753,37 @@ const LIFT: f32 = rules::walking::walker::LIFT;
 /// found none) stands until its walker looks again (KOTOR's pathfinding
 /// wait, `pathfind_wait_ms`). `None` where the mesh has no floor ahead (a face too steep for
 /// move_body is left out of it), and the caller steps it through move_body.
+/// Whether `goal` (origin, units) lies inside any active `OnEnter` / linked
+/// trigger of `level` (`has_goal_trigger`), and whether `at` (origin, units)
+/// has not yet entered all such triggers (`any_unentered`).
+fn trigger_goal_state(level: &Level, ways: &dyn Ways, at: Vec3, goal: Vec3) -> (bool, bool) {
+    let at_m = math::scale(at, UNIT);
+    let goal_m = math::scale(goal, UNIT);
+    let mut has_goal_trigger = false;
+    let mut any_unentered = false;
+    for (idx, obj) in level.placed().iter().enumerate() {
+        if obj.kind != ObjectKind::Trigger
+            || obj.geometry.is_empty()
+            || ways.door(idx as u32).state == collision::GONE
+        {
+            continue;
+        }
+        let fires_enter = obj.link.is_some()
+            || obj
+                .scripts
+                .iter()
+                .any(|(hook, script)| hook == "ScriptOnEnter" && !script.is_empty());
+        if !fires_enter || !level.in_trigger(obj, goal_m) {
+            continue;
+        }
+        has_goal_trigger = true;
+        if !level.in_trigger(obj, at_m) {
+            any_unentered = true;
+        }
+    }
+    (has_goal_trigger, any_unentered)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn kotor_step(
     level: &Level,
@@ -1686,7 +1805,25 @@ pub fn kotor_step(
         bumped,
         door,
         pushed: None,
+        slid: false,
     };
+    if route.arrived_beside {
+        return Some(stand(None, None));
+    }
+    let arrive_beside_units = rules::walking::walker::ARRIVE_BESIDE_M / UNIT;
+    let unpushable_on_goal = bodies
+        .iter()
+        .any(|met| met.push.is_none() && math::flat_distance(met.at, route.goal) < PASS);
+    let (has_goal_trigger, unentered_at) = trigger_goal_state(level, ways, at, route.goal);
+    if has_goal_trigger
+        && !unentered_at
+        && unpushable_on_goal
+        && math::flat_distance(at, route.goal) <= arrive_beside_units
+    {
+        route.arrived_beside = true;
+        route.waypoint = None;
+        return Some(stand(None, None));
+    }
     let arrived = route.arrived(player);
     // No way found (`Walker::command_round` looks again after KOTOR's
     // pathfinding wait): it stands, its walk kept.
@@ -1707,42 +1844,63 @@ pub fn kotor_step(
     let advance = reach.min(far);
     let (x, y) = (at[0] + dir[0] * advance, at[1] + dir[1] * advance);
     let nav = level.nav()?;
-    let height = nav.height(soles([x, y, at[2]]), FLOOR_BELOW_M, FLOOR_ABOVE_M)?;
-    let origin = [x, y, height / UNIT + LIFT - motion::SOLE_Z];
+    // Doorway floor faces remain step-walkable so `near_doors` below meets the
+    // closed door panel (`#501`), while `.wok` edges, `.pwk` placeables, and
+    // `MadeWalls` clamp cleanly onto the walkmesh.
+    let (stepped_soles, slid) = nav.clamp_step(
+        soles(at),
+        soles([x, y, at[2]]),
+        (FLOOR_BELOW_M, FLOOR_ABOVE_M),
+        &|index| is_door(level, index) || passable(level, index, ways.door(index)),
+        &|face| ways.walls(face),
+    )?;
+    let origin = [
+        stepped_soles[0] / UNIT,
+        stepped_soles[1] / UNIT,
+        stepped_soles[2] / UNIT + LIFT - motion::SOLE_Z,
+    ];
     let blocking = bodies
         .iter()
         .filter(|met| {
-            let near = box_apart(origin, met.at);
-            near < CONTACT && near < box_apart(at, met.at) && !route.passes(met)
+            let touch = (space + met.space) / UNIT;
+            let near = math::flat_distance(origin, met.at);
+            near < touch && near < math::flat_distance(at, met.at) && !route.passes(met)
         })
         .min_by(|a, b| math::flat_distance(at, a.at).total_cmp(&math::flat_distance(at, b.at)));
     // A body standing on the goal (whom it follows or fights, or one on the
     // place it walks to) it is not walked into: one it may push it puts
-    // aside, any other ends the walk touching it, as near as it comes, as
-    // KOTOR's mover gives up short of where it cannot reach.
+    // aside, any other finishes beside it (`arrived_beside`) when within
+    // `arrive_beside_m` of a non-trigger goal (or inside a trigger goal's
+    // outline), else gives up short.
     let on_goal = || {
         bodies.iter().find(|met| {
-            let near = box_apart(origin, met.at);
-            near < CONTACT
-                && near < box_apart(at, met.at)
+            let touch = (space + met.space) / UNIT;
+            let near = math::flat_distance(origin, met.at);
+            near < touch
+                && near < math::flat_distance(at, met.at)
                 && math::flat_distance(met.at, route.goal) < PASS
         })
     };
     let pushed = match blocking {
-        Some(met) => match route.meet(level, player, space, met, bodies) {
+        Some(met) => match route.meet(level, player, space, met, bodies, ways) {
             Some(spot) => Some((met.who, spot)),
             None => return Some(stand(Some(met.who), None)),
         },
         None => match on_goal() {
             Some(met) if met.push.is_some() => {
-                match route.meet(level, player, space, met, bodies) {
+                match route.meet(level, player, space, met, bodies, ways) {
                     Some(spot) => Some((met.who, spot)),
                     None => return Some(stand(Some(met.who), None)),
                 }
             }
-            Some(_) => {
+            Some(met) => {
+                if !unentered_at && math::flat_distance(at, route.goal) <= arrive_beside_units {
+                    route.arrived_beside = true;
+                    route.waypoint = None;
+                    return Some(stand(None, None));
+                }
                 route.give_up();
-                return Some(stand(None, None));
+                return Some(stand(Some(met.who), None));
             }
             None => None,
         },
@@ -1773,12 +1931,20 @@ pub fn kotor_step(
         }
         return Some(stand(None, shut));
     }
+    let entered_occupied_trigger = has_goal_trigger
+        && unpushable_on_goal
+        && math::flat_distance(origin, route.goal) <= arrive_beside_units
+        && !trigger_goal_state(level, ways, origin, route.goal).1;
+    if entered_occupied_trigger {
+        route.arrived_beside = true;
+        route.waypoint = None;
+    }
     // Arrived: it stands on the goal, still. At a corner short of it, the
     // walk plans on from there at once, as `Walker::command` would next step
     // (a corner reached is headway), so a client predicting it, which runs
     // no minds, goes on round the route as the authority does.
-    let arrived = advance >= far && target == route.goal;
-    if route.turns_at(origin) {
+    let arrived = entered_occupied_trigger || (!slid && advance >= far && target == route.goal);
+    if !entered_occupied_trigger && route.turns_at(origin) {
         if !route.rounding {
             route.stalls = 0;
         }
@@ -1791,6 +1957,12 @@ pub fn kotor_step(
         );
     }
     let seconds = msec as f32 / 1000.0;
+    let moved_xy = [origin[0] - at[0], origin[1] - at[1]];
+    let yaw = if slid && math::flat_length([moved_xy[0], moved_xy[1], 0.0]) > 1e-3 {
+        math::atan2_deg(moved_xy[1], moved_xy[0])
+    } else {
+        math::atan2_deg(dir[1], dir[0])
+    };
     Some(Stepped {
         origin,
         velocity: if arrived {
@@ -1798,7 +1970,7 @@ pub fn kotor_step(
         } else {
             math::scale(math::sub(origin, at), 1.0 / seconds)
         },
-        yaw: math::atan2_deg(dir[1], dir[0]),
+        yaw,
         legs: match (arrived, run) {
             (true, _) => Anim::BOTH_STAND1,
             (false, true) => Anim::BOTH_RUN1,
@@ -1807,6 +1979,7 @@ pub fn kotor_step(
         bumped: None,
         door: None,
         pushed,
+        slid,
     })
 }
 
@@ -1905,6 +2078,7 @@ impl Walker {
         rounding: false,
         bumps: 0,
         bumped: None,
+        arrived_beside: false,
     };
 
     pub(crate) fn encode(&self, out: &mut Writer) {
@@ -1921,7 +2095,8 @@ impl Walker {
         // Whether it is rounding a body in the stalls' top bit.
         out.u8(self.stalls.min(127) | u8::from(self.rounding) << 7);
         out.u64(self.aside_until_ms);
-        out.u8(self.bumps);
+        // Whether it arrived beside an occupied mark in the bumps' top bit.
+        out.u8(self.bumps.min(127) | u8::from(self.arrived_beside) << 7);
         write_fixed(
             out,
             self.bumped.as_ref(),
@@ -1959,8 +2134,9 @@ impl Walker {
             stalls: stalls & 127,
             aside_until_ms,
             rounding: stalls & 128 != 0,
-            bumps,
+            bumps: bumps & 127,
             bumped,
+            arrived_beside: bumps & 128 != 0,
         })
     }
 }
