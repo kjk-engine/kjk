@@ -496,7 +496,7 @@ fn sway(
     mut danglies: Query<(&mut Dangly, &GlobalTransform, &Mesh3d)>,
     (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
     (held, mut last_held): (Res<AnimationTime>, Local<Option<f32>>),
-    mut wind: ResMut<Wind>,
+    wind: Res<Wind>,
     mut totals: Local<SwayTotals>,
 ) {
     let started = Instant::now();
@@ -516,7 +516,6 @@ fn sway(
             }
         }
     } else {
-        wind.tick(dt);
         let dt = dt.clamp(DT_MIN, DT_MAX);
         let to_game = game_to_bevy().inverse();
         for (mut dangly, global, mesh) in &mut danglies {

@@ -1038,6 +1038,19 @@ impl Wearing {
         );
     }
 
+    /// The area's wind at the body after `seconds` more of game time (metres
+    /// per second, game space), eased in over `WIND_EASING`. The area's
+    /// gusts change from one whole metre to the next, so a running body
+    /// would otherwise meet a new gust about five times a second. With
+    /// `None`, as after a reset, the body meets `wind` at once.
+    pub(crate) fn blow(&mut self, wind: Vec3, seconds: Option<f32>) {
+        let eased = match seconds {
+            Some(seconds) => self.wind.lerp(wind, 1.0 - (-seconds / WIND_EASING).exp()),
+            None => wind,
+        };
+        self.set_wind(eased);
+    }
+
     /// The wind blowing through the world for the next steps (metres per
     /// second, game space), as `loose::Cloth::set_wind`.
     pub(crate) fn set_wind(&mut self, wind: Vec3) {
@@ -1226,7 +1239,7 @@ impl State {
         self.last = Some((frame, worn.ms));
         let model = Frame::new(placed.translation, placed.rotation);
         let ground = (model, worn.floor, risen);
-        self.wearing.set_wind(wind.at(model.translation, 1.0));
+        self.wearing.blow(wind.at(model.translation, 1.0), seconds);
         self.wearing
             .step(seconds, ground, &self.wearer.nodes, |node| {
                 let t = transforms.get(node).ok()?;
@@ -1411,6 +1424,10 @@ struct Totals {
     blending: u64,
     animated: u64,
 }
+
+/// How long a body takes to meet most of a change in the area's wind
+/// (seconds, `Wearing::blow`).
+const WIND_EASING: f32 = 0.4;
 
 /// Steps the solver of every body the cast posed this frame that its tier
 /// moves (`tier`), and turns its loose bones by the body's weight. Bodies

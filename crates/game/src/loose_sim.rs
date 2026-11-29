@@ -89,6 +89,7 @@ fn solve(
     mut bodies: Query<(&mut Simulated, &SceneModel, &Transform)>,
     mut transforms: Query<&mut Transform, Without<Simulated>>,
     mut facts: ResMut<DumpFacts>,
+    wind: Option<Res<crate::wind::Wind>>,
 ) {
     let seconds = animation_seconds(&time, &held) / slow.map_or(1.0, |slow| slow.0.max(0.01));
     for (mut simulated, model, placed) in &mut bodies {
@@ -101,6 +102,9 @@ fn solve(
         simulated.last = Some(seconds);
         let model_frame = Frame::new(placed.translation, placed.rotation);
         let wearing = &mut simulated.wearing;
+        if let Some(wind) = &wind {
+            wearing.blow(wind.at(placed.translation, 1.0), elapsed);
+        }
         wearing.step(
             elapsed,
             (model_frame, Some(placed.translation.z), 0.0),
