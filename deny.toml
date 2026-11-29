@@ -1,9 +1,25 @@
-# `cargo deny check licenses bans sources`: every crate kjk is built from
-# carries a licence on this list, and comes from crates.io. The same list is
+# CI runs `cargo deny check licenses bans sources` and `cargo deny check
+# advisories` (ci.yml). Every crate kjk is built from must carry a licence on
+# the list below and come from crates.io. The crates must also pass RustSec's
+# advisories as the `[advisories]` section sets out. The licence list is also
 # `about.toml`'s, which writes the binaries' THIRD-PARTY-LICENSES.html.
 
 [graph]
 all-features = true
+
+# A vulnerability always fails the check. An unmaintained crate fails it
+# wherever it sits in the dependency graph. An unsound crate fails it only
+# when one of our own crates depends on it directly, because the
+# dependencies of a dependency are that crate's to update. A yanked version
+# only gives a warning.
+[advisories]
+unmaintained = "all"
+unsound = "workspace"
+yanked = "warn"
+ignore = [
+    { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained but has no known flaw. Only steamworks uses it, and only the net crate uses steamworks." },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained. Only winit uses it, through sctk-adwaita and ab_glyph, to draw the window frame on Wayland." },
+]
 
 [licenses]
 confidence-threshold = 0.93

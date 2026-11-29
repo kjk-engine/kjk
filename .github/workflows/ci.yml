@@ -73,6 +73,14 @@ jobs:
         with:
           command: check licenses bans sources
 
+      # The check fetches RustSec's advisories on every run. A new advisory
+      # therefore fails the next run, even when the push changed no
+      # dependency. The rules are in deny.toml's [advisories] section.
+      - name: advisories
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories
+
       - name: fmt
         run: cargo fmt --all -- --check
 
