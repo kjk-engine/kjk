@@ -20,11 +20,16 @@ use fmt_odyssey::ncs::{Const, Op};
 
 use super::{Fighting, Id, SimWorld};
 use crate::action::Action;
+use crate::combat::bar::{Content, Rules};
 use crate::combat::damage::{self, Blow, FriendlyFire, Relation, Source};
+use crate::combat::effects::{Lasting, Modifies};
+use crate::combat::fighter::Fighter;
 use crate::combat::passive::{self, Game};
-use crate::combat::sheet::{Ability, Rows, Sheet, Weapon, damage_types, feats, skills, type_rows};
-use crate::combat::{Location, grenades};
-use crate::input::Seat;
+use crate::combat::sheet::{
+    Ability, Rows, Sheet, Weapon, damage_types, factions, feats, flags, skills, type_rows,
+};
+use crate::combat::{Location, ai, bar, force, grenades, spells};
+use crate::input::{Seat, buttons};
 use crate::inventory::{Catalog, ItemFacts, PARTY, slots};
 use crate::levels::{Career, Choices, Class, Classes, Needs, Refusal, SKILLS, Unpickable};
 use crate::module::{ObjectKind, Placement};
@@ -559,6 +564,8 @@ fn rules() -> Checks {
         same_level_picks(),
         power_level_total(),
         ranks_apart_from_bonuses(),
+        companion_abilities(),
+        dialogue_feats(),
     ]
 }
 
@@ -1026,4 +1033,259 @@ fn levels() -> (&'static str, Result<String, String>) {
             ),
         ),
     )
+}
+
+/// Companion activated abilities (Wookiee Rage I–III, Droid Trick, Scramble
+/// Droid): highest Wookiee Rage rank only, offensive grouping for droid
+/// abilities, AI usage like Fury, and droid-only target gating.
+fn companion_abilities() -> (&'static str, Result<String, String>) {
+    let h1 = soldier(&feats::WOOKIEE_RAGE[..1]);
+    let h11 = soldier(&feats::WOOKIEE_RAGE[..2]);
+    let h17 = soldier(&feats::WOOKIEE_RAGE);
+    let r1 = force::choices(&force::known_powers(&h1), None);
+    let r11 = force::choices(&force::known_powers(&h11), None);
+    let r17 = force::choices(&force::known_powers(&h17), None);
+    let wookiee_ranks_ok = r1 == vec![spells::WOOKIEE_RAGE_I]
+        && r11 == vec![spells::WOOKIEE_RAGE_II]
+        && r17 == vec![spells::WOOKIEE_RAGE_III];
+    let wheel_ok = Rules::with(None, (false, &[]), |rules| {
+        let on_bar = bar::assignable(&h11, rules)
+            .contains(&Content::Power(spells::WOOKIEE_RAGE_II))
+            && !bar::assignable(&h11, rules).contains(&Content::Power(spells::WOOKIEE_RAGE_I));
+        let on_wheel = bar::wheel(&h11, rules, 0, &|_| false)
+            .contains(&Content::Power(spells::WOOKIEE_RAGE_II))
+            && !bar::wheel(&h11, rules, 0, &|_| false)
+                .contains(&Content::Power(spells::WOOKIEE_RAGE_I));
+        on_bar && on_wheel
+    });
+
+    let healthy = Fighter::fresh(h11.max_hp, h11.max_fp);
+    let foe = ai::Foe {
+        distance: 2.0,
+        stunned: false,
+        deaf: false,
+        droid: false,
+        slowed: false,
+        buff: None,
+    };
+    let ai_picks = ai::choose_power(&h11, &healthy, foe, &|_| Some(0), 0.0, 1000)
+        == Some(ai::Cast::Press(spells::WOOKIEE_RAGE_II));
+    let mut furious = healthy;
+    furious.effects.lasting[0] = Some(Lasting {
+        modifies: Modifies::Fury,
+        amount: 1,
+        of: 0,
+        until: 20_000,
+        spell: spells::WOOKIEE_RAGE_II,
+        by: 0,
+        id: 1,
+        at: 0,
+        third: 0,
+    });
+    let ai_skips_active = ai::choose_power(&h11, &furious, foe, &|_| Some(0), 0.0, 1000).is_none();
+
+    let g10 = soldier(&[feats::DROID_TRICK]);
+    let g15 = soldier(&[feats::DROID_TRICK, feats::SCRAMBLE_DROID]);
+    let droid_choices_ok = force::choices(&force::known_powers(&g10), None)
+        == vec![spells::FORCE_POWER_DROID_CONFUSION]
+        && force::choices(&force::known_powers(&g15), None)
+            == vec![
+                spells::FORCE_POWER_DROID_TRICK,
+                spells::FORCE_POWER_DROID_CONFUSION,
+            ];
+    let hostile_ok = Rules::with(None, (false, &[]), |rules| {
+        rules.hostile(spells::FORCE_POWER_DROID_TRICK)
+            && rules.hostile(spells::FORCE_POWER_DROID_CONFUSION)
+    });
+
+    let cast_check = |target_flags: u8| -> Option<(bool, bool)> {
+        let ground = crate::determinism::proving_ground();
+        let module = ground.module()?;
+        let mut data = (**module).clone();
+        data.entry.yaw = 0.0;
+        data.force_costs = vec![0; 300];
+        data.repute = crate::module::Repute::at_war([factions::PLAYER, factions::HOSTILE_1]);
+        let target_sheet = Sheet {
+            faction: factions::HOSTILE_1,
+            flags: target_flags,
+            max_hp: 200,
+            weapons: [None; 2],
+            ..soldier(&[])
+        };
+        data.placements
+            .push(Placement::Own(crate::module::ObjectData {
+                sheet: Some(target_sheet),
+                classes: vec![(0, 6)],
+                template: "target".into(),
+                ..crate::module::ObjectData::bare(
+                    ObjectKind::Creature,
+                    "target",
+                    [
+                        data.entry.position[0] + 3.0,
+                        data.entry.position[1],
+                        data.entry.position[2],
+                    ],
+                )
+            }));
+        let level = ground.with_module(data);
+        let mut world = SimWorld::new(WorldConfig::one_seat(), level.clone()).ok()?;
+        let start = world.snapshot();
+        let instances = crate::Instances::in_snapshot(&level, &start);
+        let target_id = start
+            .entities
+            .iter()
+            .find(|e| instances.of_entity(e).is_some_and(|f| f.tag == "target"))
+            .map(|e| e.id)?;
+        let mut pc_id = None;
+        let mut q = world.world.query::<(
+            &Id,
+            Option<&crate::world::Avatar>,
+            &mut crate::world::PlayerSheet,
+        )>();
+        for (id, avatar, mut sheet) in q.iter_mut(&mut world.world) {
+            if avatar.is_some() {
+                pc_id = Some(id.0);
+                sheet.0.feats = sheet.0.feats.with(feats::DROID_TRICK);
+            }
+        }
+        let pc_id = pc_id?;
+        let mut input = TickInput::default();
+        input.insert(
+            Seat(0),
+            crate::Command {
+                buttons: buttons::FORCE_POWER,
+                force: spells::FORCE_POWER_DROID_CONFUSION,
+                ..crate::Command::default()
+            },
+        );
+        let snap = crate::step(&mut world, 1, &input, 8, StepReason::Authority);
+        let confused = snap
+            .get(target_id)
+            .and_then(|e| e.fighter)
+            .is_some_and(|f| f.force.confused_until > snap.time_ms);
+        let hand_out = snap
+            .get(pc_id)
+            .and_then(|e| e.fighter)
+            .is_some_and(|f| f.force.hand.is_some());
+        Some((confused, hand_out))
+    };
+    let organic = cast_check(0);
+    let droid = cast_check(flags::DROID);
+    let gating_ok = organic == Some((false, false)) && droid == Some((true, true));
+
+    (
+        "companion_abilities",
+        check(
+            wookiee_ranks_ok
+                && wheel_ok
+                && ai_picks
+                && ai_skips_active
+                && droid_choices_ok
+                && hostile_ok
+                && gating_ok,
+            format!(
+                "wookiee {wookiee_ranks_ok}, wheel {wheel_ok}, ai ({ai_picks}, {ai_skips_active}), \
+                 droid ({droid_choices_ok}, {hostile_ok}), gate ({organic:?}, {droid:?})"
+            ),
+        ),
+    )
+}
+
+/// Dialogue feats: `GetHasFeat` reads Droid Interface (182) and Implant
+/// Switching (203) in the script VM for companions with and without them.
+fn dialogue_feats() -> (&'static str, Result<String, String>) {
+    const SCRIPT_NAME: &str = "probe_talk_feats";
+    const TALK_CATALOG: &str = "// 0\n\
+        void SetCustomToken(int nCustomTokenNumber, string sTokenValue);\n\
+        // 1\n\
+        string IntToString(int nInteger);\n\
+        // 2\n\
+        int GetHasFeat(int nFeat, object oCreature);\n";
+    let mut asm = script_ncs::probes::Asm::default();
+    for (token, feat) in [(10, feats::DROID_INTERFACE), (11, feats::IMPLANT_SWITCHING)] {
+        asm.op(Op::Const(Const::Object(0)))
+            .op(Op::Const(Const::Int(i32::from(feat))))
+            .op(Op::Action {
+                routine: 2,
+                args: 2,
+            })
+            .op(Op::Action {
+                routine: 1,
+                args: 1,
+            })
+            .op(Op::Const(Const::Int(token)))
+            .op(Op::Action {
+                routine: 0,
+                args: 2,
+            });
+    }
+    asm.op(Op::Retn);
+    let library = crate::probe::library(TALK_CATALOG, [(SCRIPT_NAME, asm.build())]);
+
+    let run_probe = || -> Option<[(Option<String>, Option<String>); 3]> {
+        let ground = crate::determinism::proving_ground();
+        let mut data = (**ground.module()?).clone();
+        let base = data.entry.position;
+        for (idx, (tag, known)) in [
+            ("t3", [feats::DROID_INTERFACE].as_slice()),
+            ("mand", [feats::IMPLANT_SWITCHING].as_slice()),
+            ("plain", [].as_slice()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            data.placements
+                .push(Placement::Own(crate::module::ObjectData {
+                    sheet: Some(soldier(known)),
+                    classes: vec![(0, 3)],
+                    template: tag.into(),
+                    ..crate::module::ObjectData::bare(
+                        ObjectKind::Creature,
+                        tag,
+                        [base[0] + 1.5 + idx as f32, base[1], base[2]],
+                    )
+                }));
+        }
+        let level = ground.with_module(data).with_scripts(library);
+        let mut world = SimWorld::new(WorldConfig::one_seat(), level.clone()).ok()?;
+        let start = world.snapshot();
+        let instances = crate::Instances::in_snapshot(&level, &start);
+        let id_of = |tag: &str| {
+            start
+                .entities
+                .iter()
+                .find(|e| instances.of_entity(e).is_some_and(|f| f.tag == tag))
+                .map(|e| e.id.0)
+        };
+        let mut out = [const { (None, None) }; 3];
+        for (slot, tag) in ["t3", "mand", "plain"].into_iter().enumerate() {
+            let id = id_of(tag)?;
+            let mut state = world.script_state().clone();
+            state.pending.push(crate::script::Pending::new(
+                SCRIPT_NAME,
+                script_ncs::vm::ObjectId(id),
+            ));
+            world.set_script_state(state);
+            let snap = crate::step(
+                &mut world,
+                slot as u64 + 1,
+                &TickInput::default(),
+                8,
+                StepReason::Authority,
+            );
+            out[slot] = (
+                snap.talk.tokens.get(&10).cloned(),
+                snap.talk.tokens.get(&11).cloned(),
+            );
+        }
+        Some(out)
+    };
+    let res = run_probe();
+    let ok = res
+        == Some([
+            (Some("1".into()), Some("0".into())),
+            (Some("0".into()), Some("1".into())),
+            (Some("0".into()), Some("0".into())),
+        ]);
+    ("dialogue_feats", check(ok, format!("{res:?}")))
 }

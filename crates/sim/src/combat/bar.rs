@@ -38,6 +38,7 @@ use crate::combat::force;
 use crate::combat::items::Shelf;
 use crate::combat::picks;
 use crate::combat::sheet::{Rows, Sheet, feats, flags, skills};
+use crate::combat::spells;
 use crate::script::Library;
 use crate::wire::{DecodeError, Reader, Writer};
 
@@ -161,7 +162,13 @@ impl Rules<'_> {
         run: impl FnOnce(&Rules) -> R,
     ) -> R {
         let hostile = |row: u16| match library {
-            Some(library) => library.spell(row).hostile,
+            Some(library) => {
+                library.spell(row).hostile
+                    || matches!(
+                        row,
+                        spells::FORCE_POWER_DROID_TRICK | spells::FORCE_POWER_DROID_CONFUSION
+                    )
+            }
             None => force::of_row(row).is_some_and(|(power, _)| !force::on_own_side(power)),
         };
         run(&Rules {
@@ -240,16 +247,17 @@ fn carries(sheet: &Sheet, shelf: Shelf) -> bool {
 /// The powers `sheet` can put on the bar, in the order the power key
 /// cycles them (`force::choices`).
 fn powers(sheet: &Sheet, rules: &Rules) -> Vec<u16> {
-    force::choices(&sheet.powers, rules.library)
+    force::choices(&force::known_powers(sheet), rules.library)
 }
 
 /// A known power that is a prerequisite of another known power.
 pub fn lower_tier(sheet: &Sheet, rules: &Rules, row: u16) -> bool {
-    sheet.powers.has(row)
+    let known = force::known_powers(sheet);
+    known.has(row)
         && rules
             .prerequisites
             .iter()
-            .any(|(power, needs)| sheet.powers.has(*power) && needs.contains(&Some(row)))
+            .any(|(power, needs)| known.has(*power) && needs.contains(&Some(row)))
 }
 
 /// What `sheet` can use other than powers and feat attacks, in the wheel's
@@ -563,8 +571,9 @@ impl Bar {
     }
 
     fn first_fill(&mut self, sheet: &Sheet, rules: &Rules, hand: u8) {
+        let known = force::known_powers(sheet);
         let attacks = powers(sheet, rules).into_iter().filter(|row| {
-            sheet.powers.has(*row) && rules.hostile(*row) && !lower_tier(sheet, rules, *row)
+            known.has(*row) && rules.hostile(*row) && !lower_tier(sheet, rules, *row)
         });
         let feats = FeatLine::known_by(sheet).filter(|line| line.chosen_by(sheet, hand));
         let items = [Shelf::Grenade, Shelf::Medpac]
@@ -588,15 +597,17 @@ impl Bar {
 
     /// Whether `sheet` knows a power or a feat attack the fill has not seen.
     fn learned(&self, sheet: &Sheet) -> bool {
-        let mut powers = sheet.powers.0.iter().zip(self.seen.powers.0);
+        let known_powers = force::known_powers(sheet);
+        let mut powers = known_powers.0.iter().zip(self.seen.powers.0);
         powers.any(|(known, seen)| known & !seen != 0)
             || FeatLine::known_by(sheet).any(|line| !self.seen.has(Content::Feat(line)))
     }
 
     fn place_learned(&mut self, sheet: &Sheet, rules: &Rules) {
+        let known = force::known_powers(sheet);
         let new_powers: Vec<u16> = powers(sheet, rules)
             .into_iter()
-            .filter(|row| sheet.powers.has(*row) && !self.seen.has(Content::Power(*row)))
+            .filter(|row| known.has(*row) && !self.seen.has(Content::Power(*row)))
             .filter(|row| rules.hostile(*row))
             .collect();
         for row in new_powers {
@@ -632,7 +643,7 @@ impl Bar {
 
     /// Marks every power and feat attack `sheet` knows as seen by the fill.
     fn see(&mut self, sheet: &Sheet) {
-        for row in sheet.powers.rows() {
+        for row in force::known_powers(sheet).rows() {
             self.seen.insert(Content::Power(row));
         }
         for line in FeatLine::known_by(sheet) {

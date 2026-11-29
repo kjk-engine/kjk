@@ -166,7 +166,7 @@ pub(crate) fn with_bar_of<R>(
             me: body.id,
             cost: &cost,
             barred: &barred,
-            choices: force::choices(&sheet.powers, library),
+            choices: force::choices(&force::known_powers(&sheet), library),
             assignable: bar::assignable(&sheet, rules),
             devices,
             now_ms: snapshot.time_ms,

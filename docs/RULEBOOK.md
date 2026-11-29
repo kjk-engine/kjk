@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `d55051ac3b157d43`.
+Edition `cb1078e0be7989ad`.
 
 ## Contents
 
@@ -66,6 +66,9 @@ Edition `d55051ac3b157d43`.
   - [Unarmed Specialist](#feats-unarmed-specialist)
   - [Evasion](#feats-evasion)
   - [Class Skill Feats](#feats-class-skill)
+  - [Force Immunities and Mandalorian Courage](#feats-immunities)
+  - [Class Defense Feats](#feats-class-defence)
+  - [Armor, Implants, and Droid Upgrades](#feats-equipment-proficiency)
 - [Items](#items)
   - [Using Items in Combat](#items-using)
   - [Medpacs](#items-medpacs)
@@ -2386,6 +2389,25 @@ cap.
 
 In KOTOR 1, a class can only pick a Class Skill feat for a skill that is
 not already a class skill.
+
+### <a id="feats-immunities"></a>Force Immunities and Mandalorian Courage
+
+The Force Immunity feats protect against fear, stun, and paralysis from Force
+powers and item on-hit effects. Mandalorian Courage grants immunity to
+frightened and horrified fear states.
+
+### <a id="feats-class-defence"></a>Class Defense Feats
+
+Scoundrel's Luck, Jedi Sense, and the droid Logic Upgrades apply the
+character's class Defense bonus from `classes.2da` alongside Dexterity,
+armor, natural, and Dueling bonuses.
+
+### <a id="feats-equipment-proficiency"></a>Armor, Implants, and Droid Upgrades
+
+Armor Proficiency, Implant Level, Droid Upgrade, Blaster Integration, and
+Wrist Mounted Rockets feats satisfy item prerequisite checks when equipping
+gear. In KOTOR 2, implant equip tiers follow Constitution instead of the
+KOTOR 1 implant feats.
 
 ## <a id="items"></a>Items
 

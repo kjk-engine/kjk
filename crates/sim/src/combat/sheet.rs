@@ -219,9 +219,15 @@ pub mod feats {
     pub const FINESSE_LIGHTSABERS: u16 = 193;
     pub const FINESSE_MELEE_WEAPONS: u16 = 194;
     pub const STEALTH_RUN: u16 = 197;
+    pub const DROID_INTERFACE: u16 = 182;
     pub const MENTOR: u16 = 202;
+    pub const IMPLANT_SWITCHING: u16 = 203;
     /// Unarmed Specialist I to VIII.
     pub const UNARMED_SPECIALIST: [u16; 8] = [212, 213, 214, 215, 216, 217, 218, 219];
+    /// Wookiee Rage I to III (Rage, Fury, Frenzy).
+    pub const WOOKIEE_RAGE: [u16; 3] = [231, 232, 233];
+    pub const DROID_TRICK: u16 = 234;
+    pub const SCRAMBLE_DROID: u16 = 235;
     /// Precise Shot I to V (KOTOR 2's rows in use; its unused `XXX` rows
     /// of the same names are left alone).
     pub const PRECISE_SHOT: [u16; 5] = [240, 241, 242, 243, 244];

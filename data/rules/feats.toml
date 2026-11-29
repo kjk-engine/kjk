@@ -196,7 +196,7 @@ detail = """
 In KOTOR 1, Improved Toughness reduces only physical damage (bludgeoning,
 piercing, and slashing). Damage reduction never lowers a hit below 0.
 """
-applies = ["feat:TOUGHNESS", "feat:MASTER_TOUGHNESS", "feat:IMPROVED_TOUGHNESS", "feat:WOOKIE_ENDURANCE", "feat:WOOKIEE_TOUGHNESS_II", "feat:WOOKIEE_TOUGHNESS_III"]
+applies = ["feat:TOUGHNESS", "feat:MASTER_TOUGHNESS", "feat:IMPROVED_TOUGHNESS", "feat:WOOKIEE_TOUGHNESS", "feat:WOOKIE_ENDURANCE", "feat:WOOKIEE_TOUGHNESS_II", "feat:WOOKIEE_TOUGHNESS_III"]
 
 [toughness.wookiee_hp]
 name = "Wookiee Toughness Vitality"
@@ -703,3 +703,31 @@ In KOTOR 1, a class can only pick a Class Skill feat for a skill that is
 not already a class skill.
 """
 applies = ["feat:CLASS_SKILL_AWARENESS", "feat:CLASS_SKILL_COMPUTER_USE", "feat:CLASS_SKILL_DEMOLITIONS", "feat:CLASS_SKILL_REPAIR", "feat:CLASS_SKILL_SECURITY", "feat:CLASS_SKILL_STEALTH", "feat:CLASS_SKILL_TREAT_INJURY"]
+
+[immunities]
+title = "Force Immunities and Mandalorian Courage"
+summary = """
+The Force Immunity feats protect against fear, stun, and paralysis from Force
+powers and item on-hit effects. Mandalorian Courage grants immunity to
+frightened and horrified fear states.
+"""
+applies = ["feat:FORCE_IMMUNITY_FEAR", "feat:FORCE_IMMUNITY_STUN", "feat:FORCE_IMMUNITY_PARALYSIS", "feat:MANDALORIAN_COURAGE"]
+
+[class_defence]
+title = "Class Defense Feats"
+summary = """
+Scoundrel's Luck, Jedi Sense, and the droid Logic Upgrades apply the
+character's class Defense bonus from `classes.2da` alongside Dexterity,
+armor, natural, and Dueling bonuses.
+"""
+applies = ["feat:SCOUNDRELS_LUCK", "feat:IMPROVED_SCOUNDRELS_LUCK", "feat:MASTER_SCOUNDRELS_LUCK", "feat:JEDI_SENSE", "feat:KNIGHT_SENSE", "feat:MASTER_SENSE", "feat:LOGIC_UPGRADE_COMBAT", "feat:LOGIC_UPGRADE_TACTICIAN", "feat:LOGIC_UPGRADE_BATTLE_DROID"]
+
+[equipment_proficiency]
+title = "Armor, Implants, and Droid Upgrades"
+summary = """
+Armor Proficiency, Implant Level, Droid Upgrade, Blaster Integration, and
+Wrist Mounted Rockets feats satisfy item prerequisite checks when equipping
+gear. In KOTOR 2, implant equip tiers follow Constitution instead of the
+KOTOR 1 implant feats.
+"""
+applies = ["feat:ARMOUR_PROF_LIGHT", "feat:ARMOUR_PROF_MEDIUM", "feat:ARMOUR_PROF_HEAVY", "feat:IMPLANT_LEVEL_1", "feat:IMPLANT_LEVEL_2", "feat:IMPLANT_LEVEL_3", "feat:DROID_UPGRADE_1", "feat:DROID_UPGRADE_2", "feat:DROID_UPGRADE_3", "feat:BLASTER_INTEGRATION", "feat:WEAPON_PROF_WRIST_MOUNTED"]

@@ -578,7 +578,11 @@ pub(super) fn cast_cost(view: &View, thing: &Thing, row: u16) -> Option<i32> {
 /// (`effects::can_pay`), as `GetHasSpell` and the check a combat round
 /// makes before it casts have it (one it cannot pay for is not cast).
 pub(super) fn can_cast(view: &View, thing: &Thing, row: u16) -> bool {
-    let Some(c) = thing.character.as_ref().filter(|c| c.powers.has(row)) else {
+    let Some(c) = thing
+        .character
+        .as_ref()
+        .filter(|c| crate::combat::force::with_companion_feats(c.powers, &c.feats).has(row))
+    else {
         return false;
     };
     let hp = thing.hp.map_or(0, |(hp, _)| hp * HUNDREDTHS);

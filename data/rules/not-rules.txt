@@ -226,6 +226,8 @@ crates/sim/src/combat/sheet.rs DAMAGE_TYPES  # iprp_damagetype.2da's row count
 crates/sim/src/combat/sheet.rs DEMOLITIONS  # skills.2da row
 crates/sim/src/combat/sheet.rs DOUBLE  # a bit flag
 crates/sim/src/combat/sheet.rs DROID  # a sheet flag bit; racialtypes.2da row
+crates/sim/src/combat/sheet.rs DROID_INTERFACE  # feat.2da row
+crates/sim/src/combat/sheet.rs DROID_TRICK  # feat.2da row
 crates/sim/src/combat/sheet.rs DUAL_STRIKE  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
 crates/sim/src/combat/sheet.rs DUELING  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs ELECTRICAL  # a damageflags bit; iprp_damagetype.2da row
@@ -249,6 +251,7 @@ crates/sim/src/combat/sheet.rs HOSTILE_1  # repute.2da row
 crates/sim/src/combat/sheet.rs HOSTILE_2  # repute.2da row
 crates/sim/src/combat/sheet.rs HUMAN  # racialtypes.2da row
 crates/sim/src/combat/sheet.rs IMMORTAL  # a bit flag
+crates/sim/src/combat/sheet.rs IMPLANT_SWITCHING  # feat.2da row
 crates/sim/src/combat/sheet.rs IMPROVED_TOUGHNESS  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs INSANE  # repute.2da row
 crates/sim/src/combat/sheet.rs ION  # a damageflags bit; iprp_damagetype.2da row
@@ -283,6 +286,7 @@ crates/sim/src/combat/sheet.rs REGENERATE_FORCE_POINTS  # feat.2da row(s): KOTOR
 crates/sim/src/combat/sheet.rs REGENERATE_VITALITY_POINTS  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
 crates/sim/src/combat/sheet.rs REPAIR  # skills.2da row
 crates/sim/src/combat/sheet.rs ROWS  # a row set's size
+crates/sim/src/combat/sheet.rs SCRAMBLE_DROID  # feat.2da row
 crates/sim/src/combat/sheet.rs SECURITY  # skills.2da row
 crates/sim/src/combat/sheet.rs SHIELD_BREAKER  # feat.2da row
 crates/sim/src/combat/sheet.rs SLASHING  # a damageflags bit; iprp_damagetype.2da row
@@ -312,6 +316,7 @@ crates/sim/src/combat/sheet.rs WEAPON_SPEC_BLASTER_RIFLE  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs WEAPON_SPEC_HEAVY_WEAPONS  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs WEAPON_SPEC_LIGHTSABER  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs WEAPON_SPEC_MELEE  # feat.2da row(s)
+crates/sim/src/combat/sheet.rs WOOKIEE_RAGE  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs WOOKIEE_TOUGHNESS  # feat.2da row(s)
 crates/sim/src/combat/specials.rs FEAT_LINES  # table of feat.2da rows by line
 crates/sim/src/combat/specials.rs LINES  # table width: the blaster feat lines

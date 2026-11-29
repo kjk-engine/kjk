@@ -1208,7 +1208,7 @@ pub(super) fn think(
                 // through its item in the scripts' step, which ends its
                 // action (one item an action, as KOTOR's); not while a use
                 // runs or waits.
-                Use::Power(row) if !me.powers.has(row) => {
+                Use::Power(row) if !crate::combat::force::known_powers(&me).has(row) => {
                     if fighter.pack.using.is_none() && fighter.pack.queued.is_none() {
                         let on = intent.map_or(id.0, |intent| SimId(intent.target.0));
                         item_talents.0.push((id.0, row, on));
