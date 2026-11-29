@@ -1271,7 +1271,6 @@ impl Cloth {
             capsules_was: Vec::new(),
             h_was: 1.0 / settings.rate,
             carried: 0.0,
-
             uncollided: vec![Vec3::ZERO; count],
             turns: Vec::with_capacity(pattern.axes.len()),
             touched: vec![None; count],
@@ -1414,7 +1413,7 @@ impl Cloth {
         // because a resting cloth's sag under one pass of its constraints
         // follows the substep's length. The time left over is carried to the
         // next frame. When the substeps reach `most`, the frame's time is
-        // shared evenly as without the switch.
+        // shared evenly, as with `fixed_substep=0`.
         let fixed = crate::switches::value_or("fixed_substep", 1.0) != 0.0;
         let (substeps, h, span) = match fixed {
             true => {
@@ -1479,14 +1478,16 @@ impl Cloth {
                         self.positions[index] = self.targets[index] + self.pinned_offsets[index];
                     }
                 }
-                self.targets_now.clone_from(&self.targets);
-                self.capsules_now.clear();
-                self.capsules_now.extend_from_slice(capsules);
+                let targets = std::mem::replace(&mut self.targets_now, self.targets.clone());
+                let substep_capsules =
+                    std::mem::replace(&mut self.capsules_now, capsules.to_vec());
                 let floor = floor.map(|height| {
                     let up = anchor.rotation.inverse() * Vec3::Z;
                     (up, height - anchor.translation.z)
                 });
                 self.collide(floor, true);
+                self.targets_now = targets;
+                self.capsules_now = substep_capsules;
                 self.remember_part(anchor, capsules, (substeps as f32 * h / due).min(1.0))
             }
             None => self.remember(anchor, capsules),
