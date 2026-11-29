@@ -538,6 +538,7 @@ fn pass(
     state: Res<VolumetricState>,
     view_uniforms: Res<ViewUniforms>,
     frame: Res<FrameCount>,
+    compiled: Res<crate::warmup::Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
@@ -558,8 +559,8 @@ fn pass(
         Some(depth),
     ) = (
         pipeline,
-        cache.get_render_pipeline(id.march),
-        cache.get_render_pipeline(id.composite),
+        compiled.render(&cache, id.march),
+        compiled.render(&cache, id.composite),
         view_uniforms.uniforms.binding(),
         view_uniforms.uniforms.buffer(),
         &prepass.depth,

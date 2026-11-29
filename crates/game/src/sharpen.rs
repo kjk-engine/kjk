@@ -174,6 +174,7 @@ struct ViewSharpenCache {
 fn sharpen(
     view: ViewQuery<(&ExtractedView, &ViewTarget, &Sharpen, &PipelineId)>,
     pipeline: Option<Res<Pipeline>>,
+    compiled: Res<crate::warmup::Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
@@ -181,12 +182,12 @@ fn sharpen(
     mut ctx: RenderContext,
 ) {
     let (extracted, target, sharpen, id) = view.into_inner();
-    let (Some(pipeline), Some(render)) = (pipeline, cache.get_render_pipeline(id.0)) else {
-        return;
-    };
     if sharpen.strength <= 0.0 {
         return;
     }
+    let (Some(pipeline), Some(render)) = (pipeline, compiled.render(&cache, id.0)) else {
+        return;
+    };
     let post = target.post_process_write();
     let mut param_bytes = [0u8; 16];
     param_bytes[0..4].copy_from_slice(&sharpen.strength.to_le_bytes());

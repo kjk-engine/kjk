@@ -306,6 +306,7 @@ fn pass(
     >,
     frame: Res<ExposureFrame>,
     pipeline: Res<Pipeline>,
+    compiled: Res<crate::warmup::Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
@@ -316,7 +317,7 @@ fn pass(
     if !camera.hdr {
         return;
     }
-    let Some(meter_pipe) = cache.get_compute_pipeline(pipeline.meter_pipeline) else {
+    let Some(meter_pipe) = compiled.compute(&cache, pipeline.meter_pipeline) else {
         return;
     };
 
@@ -437,7 +438,7 @@ fn pass(
 
     let mut reactive_changed = false;
     if frame.reactive_mask {
-        if let Some(reactive_pipe) = cache.get_render_pipeline(pipeline.reactive_pipeline) {
+        if let Some(reactive_pipe) = compiled.render(&cache, pipeline.reactive_pipeline) {
             let needs_alloc = entry
                 .reactive_tex
                 .as_ref()

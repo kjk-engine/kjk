@@ -584,6 +584,7 @@ fn occlude(
         Option<&MainPassResolutionOverride>,
     )>,
     pipelines: Option<Res<Pipelines>>,
+    compiled: Res<crate::warmup::Compiled>,
     cache: Res<PipelineCache>,
     ran: Res<Ran>,
     mut ctx: RenderContext,
@@ -594,9 +595,9 @@ fn occlude(
     };
     let (Some(window), Some(depth), Some(occlusion), Some(denoise)) = (
         camera.physical_viewport_size,
-        cache.get_compute_pipeline(pipelines.depth),
-        cache.get_compute_pipeline(occlusion.0),
-        cache.get_compute_pipeline(pipelines.denoise),
+        compiled.compute(&cache, pipelines.depth),
+        compiled.compute(&cache, occlusion.0),
+        compiled.compute(&cache, pipelines.denoise),
     ) else {
         return;
     };

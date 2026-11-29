@@ -419,6 +419,7 @@ fn pass(
     gpu_images: Res<RenderAssets<GpuImage>>,
     shader_buffers: Res<RenderAssets<GpuShaderBuffer>>,
     (queries, structures, rt_gi): SsrRtRes<'_>,
+    compiled: Res<crate::warmup::Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
@@ -426,6 +427,22 @@ fn pass(
     mut ctx: RenderContext,
 ) {
     let (extracted, camera, target, view_offset, prepass, resolution, id) = view.into_inner();
+    let visual = crate::visual_settings::active(visual.as_deref());
+    let half_mode = visual.ssr_quality == crate::visual_settings::SsrQuality::Half;
+    let render = |id: Option<CachedRenderPipelineId>| id.and_then(|id| compiled.render(&cache, id));
+    // The pipelines are looked up first, so the loading screen waits for
+    // them whatever else this frame lacks.
+    let (full_render, half_trace_render, half_comp_render) = if half_mode {
+        let (Some(ht), Some(hc)) = (render(id.half_trace), render(id.half_composite)) else {
+            return;
+        };
+        (None, Some(ht), Some(hc))
+    } else {
+        let Some(fr) = render(id.full) else {
+            return;
+        };
+        (Some(fr), None, None)
+    };
     let (
         Some(pipeline),
         Some(view_binding),
@@ -450,23 +467,6 @@ fn pass(
     {
         return;
     }
-    let visual = crate::visual_settings::active(visual.as_deref());
-    let half_mode = visual.ssr_quality == crate::visual_settings::SsrQuality::Half;
-    let (full_render, half_trace_render, half_comp_render) = if half_mode {
-        let (Some(ht), Some(hc)) = (
-            id.half_trace.and_then(|pid| cache.get_render_pipeline(pid)),
-            id.half_composite
-                .and_then(|pid| cache.get_render_pipeline(pid)),
-        ) else {
-            return;
-        };
-        (None, Some(ht), Some(hc))
-    } else {
-        let Some(fr) = id.full.and_then(|pid| cache.get_render_pipeline(pid)) else {
-            return;
-        };
-        (Some(fr), None, None)
-    };
 
     let rt_refl_on =
         visual.rt_reflections && queries.as_deref().is_some_and(|q| q.traced && !q.held);

@@ -33,7 +33,6 @@ use bevy::core_pipeline::core_3d::{
 };
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
 use bevy::prelude::*;
-use bevy::render::RenderApp;
 use bevy::render::camera::ExtractedCamera;
 use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
@@ -51,6 +50,7 @@ use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery
 use bevy::render::sync_world::MainEntity;
 use bevy::render::texture::{CachedTexture, TextureCache};
 use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewDepthTexture, ViewTarget};
+use bevy::render::{RenderApp, RenderStartup};
 use bevy::shader::ShaderDefVal;
 
 const SHADER: Handle<Shader> = uuid_handle!("9d4e71a2-6c38-4b09-a2f5-8e1c4d7b3a91");
@@ -77,6 +77,7 @@ impl Plugin for LegacyBlendPlugin {
         render_app
             .init_resource::<Held>()
             .init_resource::<Variants>()
+            .add_systems(RenderStartup, queue_composite)
             .add_systems(
                 Core3d,
                 (
@@ -255,12 +256,22 @@ impl Variants {
         cache: &PipelineCache,
         fullscreen: &FullscreenShader,
         format: TextureFormat,
-    ) -> CompositePass {
+    ) -> &CompositePass {
         self.composites
             .entry(format)
             .or_insert_with(|| make_composite(cache, fullscreen, format))
-            .clone()
     }
+}
+
+/// Queues the composite into the linear frame while kjk starts. A camera
+/// with `LinearLegacyBlend` always draws into `Rgba16Float`, so a switch of
+/// the Lighting during play finds the composite compiled.
+fn queue_composite(
+    cache: Res<PipelineCache>,
+    fullscreen: Res<FullscreenShader>,
+    mut variants: ResMut<Variants>,
+) {
+    variants.composite(&cache, &fullscreen, TextureFormat::Rgba16Float);
 }
 
 fn make_composite(
@@ -348,6 +359,7 @@ fn hold_back(
     mut phases: ResMut<ViewSortedRenderPhases<Transparent3d>>,
     mut held: ResMut<Held>,
     mut variants: ResMut<Variants>,
+    compiled: Res<crate::warmup::Compiled>,
     cache: Res<PipelineCache>,
     fullscreen: Res<FullscreenShader>,
     mut textures: ResMut<TextureCache>,
@@ -362,6 +374,13 @@ fn hold_back(
     if extent.x == 0 || extent.y == 0 {
         return;
     }
+    // The composite is asked for whether or not legacy items are in view, so
+    // the loading screen waits for it while the scene is held and shows none.
+    // The items' two-target copies are not: they are made only for the items
+    // in view, so the scene must show before they can be asked for.
+    let format = target.main_texture_format();
+    let composite_id = variants.composite(&cache, &fullscreen, format).pipeline;
+    let composite_ready = compiled.render(&cache, composite_id).is_some();
 
     let held = &mut *held;
     held.is_legacy.clear();
@@ -388,10 +407,10 @@ fn hold_back(
     let Some(first) = first else {
         return;
     };
-    let composite = variants.composite(&cache, &fullscreen, target.main_texture_format());
-    if cache.get_render_pipeline(composite.pipeline).is_none() {
+    if !composite_ready {
         return;
     }
+    let composite = variants.composite(&cache, &fullscreen, format).clone();
 
     let size = Extent3d {
         width: extent.x,

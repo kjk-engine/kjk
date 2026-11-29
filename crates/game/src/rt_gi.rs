@@ -394,12 +394,18 @@ fn update_pass(
     res: Option<ResMut<RtGiResources>>,
     structures: Option<Res<RayStructures>>,
     shader_buffers: Res<RenderAssets<GpuShaderBuffer>>,
+    compiled: Res<crate::warmup::Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     mut ctx: RenderContext,
 ) {
     let Some(mut res) = res else { return };
+    // The marked camera asks for the pipeline even while the scene is held,
+    // so that the loading screen waits for it to compile.
+    let compute_pipeline = (state.active && queries.traced && view.is_some())
+        .then(|| compiled.compute(&cache, res.pipeline))
+        .flatten();
     if !state.active || !queries.traced || queries.held {
         if res.was_active {
             queue.write_buffer(&res.volume, 0, &[0u8; HEADER_BYTES as usize]);
@@ -408,11 +414,9 @@ fn update_pass(
         return;
     }
     // The Core3d schedule runs once per camera. The volume is updated only for the marked
-    // scene camera, while the reset above still runs for any camera once the volume turns off.
-    if view.is_none() {
-        return;
-    }
-    let Some(compute_pipeline) = cache.get_compute_pipeline(res.pipeline) else {
+    // scene camera, the only one the pipeline is looked up for, while the reset above still
+    // runs for any camera once the volume turns off.
+    let Some(compute_pipeline) = compute_pipeline else {
         return;
     };
     let (Some(structures), Some(lights_buf), Some(fitted_buf)) = (

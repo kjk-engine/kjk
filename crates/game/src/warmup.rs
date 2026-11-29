@@ -29,6 +29,14 @@
 //! facts as `late_pipelines`, which the bench reports too. This shows what
 //! the warm-up misses.
 //!
+//! The full-screen passes (the tonemapping, the reflections, the
+//! volumetrics, the ambient occlusion, the ray-traced lighting and the
+//! others) look up their pipelines through `Compiled::render` and
+//! `Compiled::compute`. A pass that finds its pipeline still compiling skips
+//! its work for that frame, and it is counted. While any pass is counted,
+//! the loading screen keeps the scene hidden (`Compiled::passes_ready`), so
+//! a new area never first shows without its tonemapping or its lighting.
+//!
 //! The other overlays, such as the conversation and the loading screen,
 //! draw on their own layers with their own cameras. They are not warmed,
 //! because they already draw from a session's first frame.
@@ -39,8 +47,8 @@
 //! (`prewarm`), through a camera made as the scene's will be: the scene's
 //! own warm-up then finds them compiled.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use bevy::asset::RenderAssetUsages;
@@ -55,8 +63,12 @@ use bevy::mesh::{
 };
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
-use bevy::render::render_resource::{CachedPipelineState, PipelineCache, PipelineDescriptor};
+use bevy::render::render_resource::{
+    CachedComputePipelineId, CachedPipelineState, CachedRenderPipelineId, ComputePipeline,
+    PipelineCache, PipelineDescriptor, RenderPipeline,
+};
 use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::shader::ShaderCacheError;
 
 use crate::glow_shell::GlowMaterial;
 use crate::grass::{GrassMaterial, GrassParams};
@@ -115,9 +127,90 @@ struct Counts {
     stage: AtomicU8,
     /// Pipelines compiled after a warm-up finished.
     late: AtomicU64,
+    /// How many times in this render frame a pass found a pipeline it draws
+    /// with still compiling.
+    asked: AtomicUsize,
+    /// Render frames in a row in which no pass found its pipeline still
+    /// compiling.
+    passes_ready: AtomicU64,
+    /// The pipelines (by their place in the cache) that a pass found had
+    /// failed to compile, so that each is logged once.
+    failed: Mutex<Vec<usize>>,
 }
 
 impl Compiled {
+    /// Whether every pipeline the passes draw with is compiled or has
+    /// failed: in the last two render frames no pass found one still
+    /// compiling. On macOS a pipeline is compiled the frame it is asked
+    /// for, so this is true at once there.
+    pub(crate) fn passes_ready(&self) -> bool {
+        self.0.passes_ready.load(Ordering::Relaxed) >= 2
+    }
+
+    /// A render world in which no pass waits for its pipeline, for probes.
+    #[cfg(feature = "probes")]
+    pub(crate) fn passes_compiled() -> Compiled {
+        let compiled = Compiled::default();
+        compiled.0.passes_ready.store(2, Ordering::Relaxed);
+        compiled
+    }
+
+    /// A render pipeline a pass draws with this frame, once it is compiled.
+    /// While it compiles the pass skips its work and the scene waits for
+    /// it (`passes_ready`).
+    pub(crate) fn render<'a>(
+        &self,
+        cache: &'a PipelineCache,
+        id: CachedRenderPipelineId,
+    ) -> Option<&'a RenderPipeline> {
+        self.ask(cache, id.id(), cache.get_render_pipeline_state(id));
+        cache.get_render_pipeline(id)
+    }
+
+    /// A compute pipeline a pass dispatches this frame, as `render`.
+    pub(crate) fn compute<'a>(
+        &self,
+        cache: &'a PipelineCache,
+        id: CachedComputePipelineId,
+    ) -> Option<&'a ComputePipeline> {
+        self.ask(cache, id.id(), cache.get_compute_pipeline_state(id));
+        cache.get_compute_pipeline(id)
+    }
+
+    /// Counts the pipeline at `n` in the cache when it is still compiling,
+    /// or waiting for its shader, which Bevy loads and tries again. A
+    /// pipeline that failed counts as finished, so it never holds the
+    /// loading screen up. It is logged once.
+    fn ask(&self, cache: &PipelineCache, n: usize, state: &CachedPipelineState) {
+        let err = match state {
+            CachedPipelineState::Ok(_) => return,
+            CachedPipelineState::Err(
+                ShaderCacheError::ShaderNotLoaded(_)
+                | ShaderCacheError::ShaderImportNotYetAvailable,
+            )
+            | CachedPipelineState::Queued
+            | CachedPipelineState::Creating(_) => {
+                self.0.asked.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+            CachedPipelineState::Err(err) => err,
+        };
+        let mut failed = self.0.failed.lock().unwrap_or_else(PoisonError::into_inner);
+        if failed.contains(&n) {
+            return;
+        }
+        failed.push(n);
+        let label = cache
+            .pipelines()
+            .nth(n)
+            .map_or_else(|| "(no label)".to_string(), label);
+        error!(
+            target: "pipelines",
+            label,
+            "a pass's pipeline failed to compile, and the pass is skipped: {err}"
+        );
+    }
+
     /// How many render frames the render world has drawn.
     pub(crate) fn frames(&self) -> u64 {
         self.0.frames.load(Ordering::Relaxed)
@@ -527,7 +620,8 @@ struct Stall {
 }
 
 /// Counts what the pipeline cache has compiled, for the main world, and
-/// logs a pipeline compiled after a warm-up. A frame is quiet when nothing
+/// logs a pipeline compiled after a warm-up. It also notes whether any pass
+/// found its pipeline still compiling this frame (`Compiled::passes_ready`). A frame is quiet when nothing
 /// was compiled and nothing waits but stuck pipelines: those still
 /// compiling after `STUCK_COMPILING` seconds with nothing compiled, or
 /// waiting for a shader after `STUCK_UNLOADED` seconds. A stuck pipeline
@@ -603,6 +697,12 @@ fn watch(
         counts.quiet.fetch_add(1, Ordering::Relaxed);
     } else {
         counts.quiet.store(0, Ordering::Relaxed);
+    }
+    // The passes have asked for this frame's pipelines by now.
+    if counts.asked.swap(0, Ordering::Relaxed) == 0 {
+        counts.passes_ready.fetch_add(1, Ordering::Relaxed);
+    } else {
+        counts.passes_ready.store(0, Ordering::Relaxed);
     }
 }
 

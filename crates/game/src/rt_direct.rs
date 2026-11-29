@@ -392,12 +392,21 @@ fn pass(
     shader_buffers: Res<RenderAssets<GpuShaderBuffer>>,
     view_uniforms: Res<ViewUniforms>,
     frame: Res<FrameCount>,
+    compiled: Res<crate::warmup::Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     mut ctx: RenderContext,
 ) {
     let Some(mut res) = res else { return };
+    // The marked camera asks for the pipelines even while the scene is
+    // held, so that the loading screen waits for them to compile.
+    let pipelines = (state.active && queries.traced && view.is_some()).then(|| {
+        (
+            compiled.compute(&cache, res.initial_pipeline),
+            compiled.compute(&cache, res.spatial_pipeline),
+        )
+    });
     if !state.active || !queries.traced || queries.held {
         if res.was_active {
             queue.write_buffer(&res.output, 0, &[0u8; HEADER_BYTES as usize]);
@@ -407,11 +416,11 @@ fn pass(
     }
     // The view is optional so that the header reset above still runs after the marker
     // leaves the scene camera. Only the marked camera traces.
-    let Some(view) = view else { return };
+    let (Some(view), Some((Some(init_pipe), Some(spat_pipe)))) = (view, pipelines) else {
+        return;
+    };
     let (camera, view_offset, prepass, resolution) = view.into_inner();
     let (
-        Some(init_pipe),
-        Some(spat_pipe),
         Some(structures),
         Some(fitted_buf),
         Some(view_binding),
@@ -420,8 +429,6 @@ fn pass(
         Some(normal),
         Some(motion),
     ) = (
-        cache.get_compute_pipeline(res.initial_pipeline),
-        cache.get_compute_pipeline(res.spatial_pipeline),
         structures.as_deref(),
         shader_buffers.get(crate::fitted_lights::grid_handle().id()),
         view_uniforms.uniforms.binding(),

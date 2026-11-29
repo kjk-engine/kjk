@@ -369,6 +369,9 @@ pub const LOAD: &str = "Load";
 pub const RESTORE: &str = "Restore";
 pub const DELETE: &str = "Delete";
 pub const NO_SAVES: &str = "No saved games";
+/// The loading screen's hint line while a new area waits for its shaders to
+/// compile for more than a second.
+pub const PREPARING_SHADERS: &str = "Preparing shaders. This takes longer the first time.";
 /// Why the host's answer to a join request waits: a ready check is up, the
 /// host is down, the party fights, or the host's own conversation is locked.
 pub const ANSWER_AFTER_READY: &str = "Answer after the ready check";

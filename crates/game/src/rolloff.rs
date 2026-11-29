@@ -31,8 +31,8 @@ use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer,
     BufferDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
     FilterMode, FragmentState, Operations, PipelineCache, RenderPassColorAttachment,
-    RenderPassDescriptor, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor,
-    ShaderStages, TextureFormat, TextureSampleType, TextureViewId,
+    RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, Sampler, SamplerBindingType,
+    SamplerDescriptor, ShaderStages, TextureFormat, TextureSampleType, TextureViewId,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::storage::ShaderBuffer;
@@ -48,6 +48,7 @@ use crate::material::{
 };
 use crate::prepasses::{DeclarePrepassNeeds, DepthCoverage, Need, PrepassNeeds};
 use crate::scene::AreaFogColor;
+use crate::warmup::Compiled;
 
 const SHADER: Handle<Shader> = uuid_handle!("b47d0e92-5a1c-4f38-8e6b-91c3d2a7f054");
 
@@ -402,6 +403,35 @@ fn sync_clear_color(
     }
 }
 
+/// One of the shader's full-screen pipelines: its label, its entry point,
+/// and whether it reads the tonemap's settings (`Pipeline::layout`) or only
+/// the frame (`Pipeline::decode_layout`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Transfer {
+    label: &'static str,
+    entry: &'static str,
+    tonemap: bool,
+}
+
+/// The tonemap from linear HDR into sRGB `[0, 1]`.
+const ROLL_OFF: Transfer = Transfer {
+    label: "roll_off",
+    entry: "fragment",
+    tonemap: true,
+};
+/// The gamma-encoded frame decoded to linear light.
+const DECODE: Transfer = Transfer {
+    label: "decode_linear",
+    entry: "decode_linear",
+    tonemap: false,
+};
+/// The linear frame encoded back to Classic's values after DLSS.
+const ENCODE_CLASSIC: Transfer = Transfer {
+    label: "encode_classic_srgb",
+    entry: "encode_classic_srgb",
+    tonemap: false,
+};
+
 /// The pass's bindings and cached pipelines for each target format.
 #[derive(Resource)]
 struct Pipeline {
@@ -409,9 +439,42 @@ struct Pipeline {
     decode_layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
     fullscreen: FullscreenShader,
-    ids: HashMap<TextureFormat, CachedRenderPipelineId>,
-    decode_ids: HashMap<TextureFormat, CachedRenderPipelineId>,
-    encode_classic_ids: HashMap<TextureFormat, CachedRenderPipelineId>,
+    ids: HashMap<(Transfer, TextureFormat), CachedRenderPipelineId>,
+}
+
+impl Pipeline {
+    /// The pipeline of `transfer` into `format`, queued the first time it
+    /// is asked for.
+    fn id(
+        &mut self,
+        cache: &PipelineCache,
+        transfer: Transfer,
+        format: TextureFormat,
+    ) -> CachedRenderPipelineId {
+        let layout = if transfer.tonemap {
+            &self.layout
+        } else {
+            &self.decode_layout
+        };
+        *self.ids.entry((transfer, format)).or_insert_with(|| {
+            cache.queue_render_pipeline(RenderPipelineDescriptor {
+                label: Some(transfer.label.into()),
+                layout: vec![layout.clone()],
+                vertex: self.fullscreen.to_vertex_state(),
+                fragment: Some(FragmentState {
+                    shader: SHADER,
+                    entry_point: Some(transfer.entry.into()),
+                    targets: vec![Some(ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: ColorWrites::ALL,
+                    })],
+                    ..default()
+                }),
+                ..default()
+            })
+        })
+    }
 }
 
 #[derive(Component)]
@@ -423,7 +486,12 @@ struct DecodePipelineId(CachedRenderPipelineId);
 #[derive(Component)]
 struct EncodeClassicPipelineId(CachedRenderPipelineId);
 
-fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<FullscreenShader>) {
+fn init(
+    mut commands: Commands,
+    device: Res<RenderDevice>,
+    fullscreen: Res<FullscreenShader>,
+    cache: Res<PipelineCache>,
+) {
     let layout = BindGroupLayoutDescriptor::new(
         "roll_off",
         &BindGroupLayoutEntries::sequential(
@@ -451,15 +519,21 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
         min_filter: FilterMode::Nearest,
         ..SamplerDescriptor::default()
     });
-    commands.insert_resource(Pipeline {
+    let mut pipeline = Pipeline {
         layout,
         decode_layout,
         sampler,
         fullscreen: fullscreen.clone(),
         ids: HashMap::new(),
-        decode_ids: HashMap::new(),
-        encode_classic_ids: HashMap::new(),
-    });
+    };
+    // Every pass here runs only on an HDR camera, whose frame is always
+    // `Rgba16Float`. Queued now, the pipelines compile while kjk starts, so
+    // a switch of the Lighting during play finds them ready and no frame
+    // reaches the screen without its tonemap.
+    for transfer in [ROLL_OFF, DECODE, ENCODE_CLASSIC] {
+        pipeline.id(&cache, transfer, TextureFormat::Rgba16Float);
+    }
+    commands.insert_resource(pipeline);
 }
 
 #[allow(clippy::type_complexity)]
@@ -474,74 +548,16 @@ fn prepare(
     >,
     encode_classic_views: Query<(Entity, &ExtractedView), With<ClassicDlssGuard>>,
 ) {
-    let pipeline = &mut *pipeline;
     for (entity, view) in &views {
-        let format = view.target_format;
-        let id = *pipeline.ids.entry(format).or_insert_with(|| {
-            cache.queue_render_pipeline(RenderPipelineDescriptor {
-                label: Some("roll_off".into()),
-                layout: vec![pipeline.layout.clone()],
-                vertex: pipeline.fullscreen.to_vertex_state(),
-                fragment: Some(FragmentState {
-                    shader: SHADER,
-                    entry_point: Some("fragment".into()),
-                    targets: vec![Some(ColorTargetState {
-                        format,
-                        blend: None,
-                        write_mask: ColorWrites::ALL,
-                    })],
-                    ..default()
-                }),
-                ..default()
-            })
-        });
+        let id = pipeline.id(&cache, ROLL_OFF, view.target_format);
         commands.entity(entity).insert(PipelineId(id));
     }
     for (entity, view) in &decode_views {
-        let format = view.target_format;
-        let id = *pipeline.decode_ids.entry(format).or_insert_with(|| {
-            cache.queue_render_pipeline(RenderPipelineDescriptor {
-                label: Some("decode_linear".into()),
-                layout: vec![pipeline.decode_layout.clone()],
-                vertex: pipeline.fullscreen.to_vertex_state(),
-                fragment: Some(FragmentState {
-                    shader: SHADER,
-                    entry_point: Some("decode_linear".into()),
-                    targets: vec![Some(ColorTargetState {
-                        format,
-                        blend: None,
-                        write_mask: ColorWrites::ALL,
-                    })],
-                    ..default()
-                }),
-                ..default()
-            })
-        });
+        let id = pipeline.id(&cache, DECODE, view.target_format);
         commands.entity(entity).insert(DecodePipelineId(id));
     }
     for (entity, view) in &encode_classic_views {
-        let format = view.target_format;
-        let id = *pipeline
-            .encode_classic_ids
-            .entry(format)
-            .or_insert_with(|| {
-                cache.queue_render_pipeline(RenderPipelineDescriptor {
-                    label: Some("encode_classic_srgb".into()),
-                    layout: vec![pipeline.decode_layout.clone()],
-                    vertex: pipeline.fullscreen.to_vertex_state(),
-                    fragment: Some(FragmentState {
-                        shader: SHADER,
-                        entry_point: Some("encode_classic_srgb".into()),
-                        targets: vec![Some(ColorTargetState {
-                            format,
-                            blend: None,
-                            write_mask: ColorWrites::ALL,
-                        })],
-                        ..default()
-                    }),
-                    ..default()
-                })
-            });
+        let id = pipeline.id(&cache, ENCODE_CLASSIC, view.target_format);
         commands.entity(entity).insert(EncodeClassicPipelineId(id));
     }
 }
@@ -552,7 +568,7 @@ fn run_fullscreen_transfer(
     extracted: &ExtractedView,
     camera: &ExtractedCamera,
     target: &ViewTarget,
-    pipeline_id: CachedRenderPipelineId,
+    render: &RenderPipeline,
     pipeline: &Pipeline,
     cache: &PipelineCache,
     device: &RenderDevice,
@@ -562,9 +578,6 @@ fn run_fullscreen_transfer(
     if !camera.hdr {
         return;
     }
-    let Some(render) = cache.get_render_pipeline(pipeline_id) else {
-        return;
-    };
     let post = target.post_process_write();
     let view_bgs = bind_groups
         .entry(extracted.retained_view_entity)
@@ -627,18 +640,22 @@ fn decode_pass(
         With<DecodeBeforeBloom>,
     >,
     pipeline: Res<Pipeline>,
+    compiled: Res<Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     mut bind_groups: Local<HashMap<RetainedViewEntity, Vec<(TextureViewId, BindGroup)>>>,
     mut ctx: RenderContext,
 ) {
     let (extracted, camera, target, id) = view.into_inner();
+    let Some(render) = compiled.render(&cache, id.0) else {
+        return;
+    };
     run_fullscreen_transfer(
         "decode_linear",
         extracted,
         camera,
         target,
-        id.0,
+        render,
         &pipeline,
         &cache,
         &device,
@@ -647,29 +664,52 @@ fn decode_pass(
     );
 }
 
+/// A Classic + DLSS camera's view, with both of the guard's pipelines.
+type ClassicDlssView = (
+    &'static ExtractedView,
+    &'static ExtractedCamera,
+    &'static ViewTarget,
+    &'static DecodePipelineId,
+    &'static EncodeClassicPipelineId,
+);
+
+/// The Classic + DLSS guard's decode and encode, only once both are
+/// compiled. A decode without its encode would leave the frame in linear
+/// light, and an encode without its decode would encode it twice.
+fn classic_dlss_pair<'a>(
+    compiled: &Compiled,
+    cache: &'a PipelineCache,
+    decode: &DecodePipelineId,
+    encode: &EncodeClassicPipelineId,
+) -> Option<(&'a RenderPipeline, &'a RenderPipeline)> {
+    match (
+        compiled.render(cache, decode.0),
+        compiled.render(cache, encode.0),
+    ) {
+        (Some(decode), Some(encode)) => Some((decode, encode)),
+        _ => None,
+    }
+}
+
 fn classic_dlss_decode(
-    view: ViewQuery<
-        (
-            &ExtractedView,
-            &ExtractedCamera,
-            &ViewTarget,
-            &DecodePipelineId,
-        ),
-        With<ClassicDlssGuard>,
-    >,
+    view: ViewQuery<ClassicDlssView, With<ClassicDlssGuard>>,
     pipeline: Res<Pipeline>,
+    compiled: Res<Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     mut bind_groups: Local<HashMap<RetainedViewEntity, Vec<(TextureViewId, BindGroup)>>>,
     mut ctx: RenderContext,
 ) {
-    let (extracted, camera, target, id) = view.into_inner();
+    let (extracted, camera, target, decode, encode) = view.into_inner();
+    let Some((render, _)) = classic_dlss_pair(&compiled, &cache, decode, encode) else {
+        return;
+    };
     run_fullscreen_transfer(
         "classic_dlss_decode",
         extracted,
         camera,
         target,
-        id.0,
+        render,
         &pipeline,
         &cache,
         &device,
@@ -679,28 +719,24 @@ fn classic_dlss_decode(
 }
 
 fn classic_dlss_encode(
-    view: ViewQuery<
-        (
-            &ExtractedView,
-            &ExtractedCamera,
-            &ViewTarget,
-            &EncodeClassicPipelineId,
-        ),
-        With<ClassicDlssGuard>,
-    >,
+    view: ViewQuery<ClassicDlssView, With<ClassicDlssGuard>>,
     pipeline: Res<Pipeline>,
+    compiled: Res<Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     mut bind_groups: Local<HashMap<RetainedViewEntity, Vec<(TextureViewId, BindGroup)>>>,
     mut ctx: RenderContext,
 ) {
-    let (extracted, camera, target, id) = view.into_inner();
+    let (extracted, camera, target, decode, encode) = view.into_inner();
+    let Some((_, render)) = classic_dlss_pair(&compiled, &cache, decode, encode) else {
+        return;
+    };
     run_fullscreen_transfer(
         "classic_dlss_encode",
         extracted,
         camera,
         target,
-        id.0,
+        render,
         &pipeline,
         &cache,
         &device,
@@ -719,6 +755,7 @@ fn pass(
     view: ViewQuery<(&ExtractedView, &ExtractedCamera, &ViewTarget, &PipelineId), With<RollOff>>,
     visual: Option<Res<crate::visual_settings::VisualSettings>>,
     pipeline: Res<Pipeline>,
+    compiled: Res<Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
@@ -730,7 +767,7 @@ fn pass(
     if !camera.hdr {
         return;
     }
-    let Some(render) = cache.get_render_pipeline(id.0) else {
+    let Some(render) = compiled.render(&cache, id.0) else {
         return;
     };
     let visual = crate::visual_settings::active(visual.as_deref());

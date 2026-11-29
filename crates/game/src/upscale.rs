@@ -311,7 +311,6 @@ fn prepare(
             }
         };
         let format = view.target_format;
-        let key = (format, camera.hdr, upscale.reset);
         let mut id_for = |(format, tonemap, reset): (TextureFormat, bool, bool)| {
             *pipeline
                 .ids
@@ -349,9 +348,12 @@ fn prepare(
                     })
                 })
         };
-        let id = id_for(key);
-        // The pipeline without the reset is needed the frame after a reset.
-        id_for((format, camera.hdr, false));
+        // Both pipelines are queued from the first frame. The one without
+        // the reset is used the frame after a reset. The one with it is used
+        // when the loading screen lets the scene show, so it is compiled
+        // while the scene is still held.
+        let [reset, kept] = [true, false].map(|reset| id_for((format, camera.hdr, reset)));
+        let id = if upscale.reset { reset } else { kept };
         commands.entity(entity).insert((history, PipelineId(id)));
     }
 }
@@ -376,6 +378,7 @@ fn resolve(
         &Upscale,
     )>,
     pipeline: Option<Res<Pipeline>>,
+    compiled: Res<crate::warmup::Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
@@ -388,7 +391,7 @@ fn resolve(
         return;
     };
     let (Some(render), Some(motion), Some(depth), Some(shown)) = (
-        cache.get_render_pipeline(id.0),
+        compiled.render(&cache, id.0),
         &prepass.motion_vectors,
         &prepass.depth,
         camera.physical_target_size,
