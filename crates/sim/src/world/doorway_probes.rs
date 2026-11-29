@@ -16,7 +16,13 @@ use crate::probe::{Checks, check};
 use crate::world::Level;
 
 pub fn probes() -> Checks {
-    vec![("doorway_legs_pass_the_jamb", legs_pass())]
+    vec![
+        ("doorway_legs_pass_the_jamb", legs_pass()),
+        (
+            "false_doorway_behind_wall_is_pruned",
+            false_doorway_pruned(),
+        ),
+    ]
 }
 
 /// A cell's side (metres) and the rooms' floor: from x to x, from y to y.
@@ -109,5 +115,57 @@ fn legs_pass() -> Result<String, String> {
             shown.join(" "),
             NORTH_JAMB_Y[0]
         ),
+    )
+}
+
+/// Two rooms joined by a real open doorway (south) and a shorter 0.77 m
+/// walkmesh seam completely behind a `Contents::SOLID` wall (north), as in
+/// Relighting TSL's replaced `101PERt.wok` beside the Peragus brig door.
+/// `NavMesh::mark` prunes the wall-blocked portal so routes take the open
+/// doorway without hitting the wall.
+fn false_doorway_pruned() -> Result<String, String> {
+    let room_a = cells([-4.0, -0.5], [-2.0, 2.0]);
+    let room_b = cells([0.5, 4.0], [-2.0, 2.0]);
+    let open_door = cells([-0.5, 0.5], [-1.5, -0.5]);
+    // 0.77 m seam behind a solid wall (north side: y in 0.73..1.50).
+    let false_door = vec![
+        [[-0.5, 0.73, 0.0], [0.5, 0.73, 0.0], [0.5, 1.50, 0.0]],
+        [[-0.5, 0.73, 0.0], [0.5, 1.50, 0.0], [-0.5, 1.50, 0.0]],
+    ];
+    let triangles: Vec<[Vec3; 3]> = room_a
+        .into_iter()
+        .chain(room_b)
+        .chain(open_door)
+        .chain(false_door)
+        .collect();
+    let mut builder = LevelBuilder::new();
+    let solid = Tag::level(Contents::SOLID, 1);
+    for &triangle in &triangles {
+        builder.triangle(triangle, solid);
+    }
+    // Dividing wall covering everything except the open south doorway (-1.5..-0.5).
+    builder.aabb([-0.5, -2.0, 0.0], [0.5, -1.5, WALL_HIGH], solid);
+    builder.aabb([-0.5, -0.5, 0.0], [0.5, 2.0, WALL_HIGH], solid);
+    let world_level = Arc::new(builder.build());
+    let mut nav = collision::nav::NavMesh::build(&triangles, crate::walk::CLEARANCE * UNIT);
+    nav.mark(&world_level);
+    let level = Level::new("false_doorway", world_level, Arc::new(AnimTable::stand_in()))
+        .with_nav(nav);
+    let from = origin_at([-2.0, 1.1]);
+    let to = origin_at([2.0, 1.1]);
+    let corners = crate::walk::route(&level, from, to, &|_| crate::snapshot::ObjectState::default())
+        .ok_or("no route through open doorway")?;
+    let points: Vec<Vec3> = std::iter::once(from)
+        .chain(corners.iter().copied())
+        .collect();
+    let blocked = points
+        .windows(2)
+        .filter(|leg| !level.leg_fits_level(leg[0], leg[1]))
+        .count();
+    let cross_y: Vec<f32> = corners.iter().map(|c| c[1] * UNIT).collect();
+    let through_open = cross_y.iter().any(|&y| y < -0.5);
+    check(
+        blocked == 0 && through_open,
+        format!("blocked legs {blocked}, corners y {cross_y:?}"),
     )
 }

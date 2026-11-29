@@ -170,10 +170,23 @@ impl Texture {
     /// A TPC; one whose TXI's flip-book frames do not fit its data (a mod's
     /// TXI written for another image) is read as the one image it holds.
     pub fn parse_tpc(bytes: &[u8]) -> Result<Texture, FormatError> {
-        Texture::tpc(bytes, true).or_else(|_| Texture::tpc(bytes, false))
+        Texture::parse_tpc_with_txi(bytes, None)
     }
 
-    fn tpc(bytes: &[u8], flip_book: bool) -> Result<Texture, FormatError> {
+    /// A TPC with an optional loose `.txi` override: tries BioWare's
+    /// sequential per-frame mip-chain layout, then a 2D sprite-sheet grid,
+    /// then a single flat image.
+    pub fn parse_tpc_with_txi(
+        bytes: &[u8],
+        external_txi: Option<&[u8]>,
+    ) -> Result<Texture, FormatError> {
+        let external = external_txi.map(Txi::parse);
+        Texture::tpc(bytes, true, external.as_ref())
+            .or_else(|_| Texture::tpc_sheet(bytes, external.as_ref()))
+            .or_else(|_| Texture::tpc(bytes, false, external.as_ref()))
+    }
+
+    fn tpc(bytes: &[u8], flip_book: bool, external: Option<&Txi>) -> Result<Texture, FormatError> {
         if bytes.len() < TPC_HEADER {
             return Err(FormatError::Truncated {
                 format: TPC,
@@ -225,12 +238,16 @@ impl Texture {
         };
         let pixel_bytes = chain(width, height, compressed.then_some(first_size)) * layer_count;
         let txi_at = (TPC_HEADER + pixel_bytes).min(bytes.len());
-        let txi = Txi::parse(&bytes[txi_at..]);
+        let txi = external
+            .cloned()
+            .unwrap_or_else(|| Txi::parse(&bytes[txi_at..]));
 
         let mut first = compressed.then_some(first_size);
         // A flip-book stores each frame as its own full mip chain, and the
         // declared size covers all of them (measured on the games' files;
-        // the header's mip count does not describe the frames).
+        // the header's mip count does not describe the frames). Modded 2D
+        // sprite-sheet TPCs (single full-sheet image or loose TXI) fall
+        // through to `tpc_sheet`.
         let mut frame_budget = None;
         if let Some((x, y)) = txi.cycle_frames().filter(|_| flip_book) {
             let (x, y) = (x as usize, y as usize);
@@ -239,6 +256,14 @@ impl Texture {
                     TPC,
                     format!("flip-book of {x}x{y} frames in a {width}x{height} image"),
                 ));
+            }
+            let single_sheet = (compressed && first_size == format.size(width, height))
+                || (!compressed
+                    && (external.is_some()
+                        || mips == 1
+                        || bytes.len() >= TPC_HEADER + chain(width, height, None)));
+            if single_sheet && width.is_multiple_of(x) && height.is_multiple_of(y) {
+                return Err(unsupported(TPC, "2D sprite sheet flip-book".into()));
             }
             layer_count = x * y;
             width /= x;
@@ -318,6 +343,90 @@ impl Texture {
         })
     }
 
+    /// Reads a modded 2D sprite-sheet TPC (`width` x `height`) and slices it
+    /// row-major into `columns` x `rows` frames according to its TXI
+    /// `proceduretype cycle`.
+    fn tpc_sheet(bytes: &[u8], external: Option<&Txi>) -> Result<Texture, FormatError> {
+        let mut sheet = Texture::tpc(bytes, false, external)?;
+        if sheet.cube {
+            return Err(unsupported(TPC, "cube flip-book sheet".into()));
+        }
+        let Some((cols, rows)) = sheet.txi.cycle_frames() else {
+            return Err(unsupported(TPC, "not a flip-book sheet".into()));
+        };
+        let (cols, rows) = (cols as usize, rows as usize);
+        let (width, height) = (sheet.width(), sheet.height());
+        if cols == 0 || rows == 0 || !width.is_multiple_of(cols) || !height.is_multiple_of(rows) {
+            return Err(unsupported(
+                TPC,
+                format!("flip-book of {cols}x{rows} frames in a {width}x{height} image"),
+            ));
+        }
+        let (fw0, fh0) = (width / cols, height / rows);
+        let mut format = sheet.format;
+        let source_chain = std::mem::take(&mut sheet.layers).into_iter().next().unwrap_or_default();
+        let mut layers = vec![Vec::new(); cols * rows];
+        match format {
+            PixelFormat::Dxt1 | PixelFormat::Dxt5 if !fw0.is_multiple_of(4) || !fh0.is_multiple_of(4) => {
+                let top = source_chain
+                    .first()
+                    .ok_or_else(|| unsupported(TPC, "empty TPC".into()))?;
+                let dxt5 = format == PixelFormat::Dxt5;
+                let mut rgba = dxt::decode(&top.data, top.width, top.height, dxt5)
+                    .ok_or_else(|| unsupported(TPC, "bad DXT sheet data".into()))?;
+                if !dxt5 {
+                    for px in rgba.as_chunks_mut::<4>().0 {
+                        px[3] = 255;
+                    }
+                }
+                format = PixelFormat::Rgba8;
+                slice_pixel_mip(&rgba, (top.width, top.height), (cols, rows), 4, &mut layers);
+            }
+            PixelFormat::Dxt1 | PixelFormat::Dxt5 => {
+                let block_bytes = if format == PixelFormat::Dxt1 { 8 } else { 16 };
+                for mip in &source_chain {
+                    if !mip.width.is_multiple_of(cols) || !mip.height.is_multiple_of(rows) {
+                        break;
+                    }
+                    let (fw, fh) = (mip.width / cols, mip.height / rows);
+                    if !fw.is_multiple_of(4) || !fh.is_multiple_of(4) {
+                        break;
+                    }
+                    let (bw, fbw, fbh) = (mip.width / 4, fw / 4, fh / 4);
+                    for (index, chain) in layers.iter_mut().enumerate() {
+                        let (col, band) = (index % cols, index / cols);
+                        let row_start = band * fbh;
+                        let mut data = Vec::with_capacity(fbw * fbh * block_bytes);
+                        for by in row_start..row_start + fbh {
+                            let start = (by * bw + col * fbw) * block_bytes;
+                            data.extend_from_slice(&mip.data[start..start + fbw * block_bytes]);
+                        }
+                        chain.push(Mip {
+                            width: fw,
+                            height: fh,
+                            data,
+                        });
+                    }
+                }
+            }
+            PixelFormat::Grey8 | PixelFormat::Rgb8 | PixelFormat::Rgba8 => {
+                let bpp = format.size(1, 1);
+                for mip in &source_chain {
+                    if !mip.width.is_multiple_of(cols) || !mip.height.is_multiple_of(rows) {
+                        break;
+                    }
+                    slice_pixel_mip(&mip.data, (mip.width, mip.height), (cols, rows), bpp, &mut layers);
+                }
+            }
+        }
+        if layers.first().is_none_or(Vec::is_empty) {
+            return Err(unsupported(TPC, "unsliceable flip-book sheet".into()));
+        }
+        sheet.format = format;
+        sheet.layers = layers;
+        Ok(sheet)
+    }
+
     pub fn parse_tga(bytes: &[u8]) -> Result<Texture, FormatError> {
         Texture::parse_tga_layers(bytes, 1)
     }
@@ -349,24 +458,10 @@ impl Texture {
             ));
         }
         let texel = sheet.format.size(1, 1);
-        let (frame_width, frame_height) = (width / columns, height / rows);
         let image = &sheet.layers[0][0].data;
-        let frame = |index: usize| {
-            let (column, band) = (index % columns, index / columns);
-            let first_row = band * frame_height;
-            let data = (first_row..first_row + frame_height)
-                .flat_map(|y| {
-                    let start = (y * width + column * frame_width) * texel;
-                    image[start..start + frame_width * texel].iter().copied()
-                })
-                .collect();
-            vec![Mip {
-                width: frame_width,
-                height: frame_height,
-                data,
-            }]
-        };
-        sheet.layers = (0..columns * rows).map(frame).collect();
+        let mut layers = vec![Vec::new(); columns * rows];
+        slice_pixel_mip(image, (width, height), (columns, rows), texel, &mut layers);
+        sheet.layers = layers;
         sheet.cube = false;
         Ok(sheet)
     }
@@ -577,5 +672,32 @@ impl PixelLayout {
                 entry.rgba(palette.get(at..at + entry.size())?)
             }
         })
+    }
+}
+
+/// Slices a single uncompressed pixel mip level of size `(width, height)` into
+/// `columns * rows` row-major frames (`bpp` bytes per texel).
+fn slice_pixel_mip(
+    image: &[u8],
+    (width, height): (usize, usize),
+    (columns, rows): (usize, usize),
+    bpp: usize,
+    layers: &mut [Vec<Mip>],
+) {
+    let (frame_width, frame_height) = (width / columns, height / rows);
+    for (index, chain) in layers.iter_mut().enumerate() {
+        let (column, band) = (index % columns, index / columns);
+        let first_row = band * frame_height;
+        let data = (first_row..first_row + frame_height)
+            .flat_map(|y| {
+                let start = (y * width + column * frame_width) * bpp;
+                image[start..start + frame_width * bpp].iter().copied()
+            })
+            .collect();
+        chain.push(Mip {
+            width: frame_width,
+            height: frame_height,
+            data,
+        });
     }
 }

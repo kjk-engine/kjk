@@ -307,6 +307,15 @@ pub struct TalkTable {
 }
 
 impl TalkTable {
+    /// A talk table backed by `path` on disk.
+    pub fn at(path: PathBuf) -> TalkTable {
+        TalkTable {
+            path: Some(path),
+            read: Arc::default(),
+            lent: None,
+        }
+    }
+
     /// The file it is read from.
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
@@ -752,6 +761,15 @@ impl Resolver {
         Some(*hasher.finalize().as_bytes())
     }
 
+    /// Canonical-to-install `effecticon.2da` row remapping for lent KOTOR 2
+    /// scripts when a KOTOR 1 mod already occupies row 76+.
+    pub fn lent_icon_map(&self) -> BTreeMap<u16, u16> {
+        self.lent
+            .as_ref()
+            .map(|lent| lent.icon_map())
+            .unwrap_or_default()
+    }
+
     /// Takes off the lent layers and the rows layer above them.
     fn unstack_lent(&mut self) {
         self.layers
@@ -1135,7 +1153,8 @@ impl Resolver {
         let bytes = found.location.read().map_err(|error| error.to_string());
         let parsed = bytes.and_then(|bytes| {
             let parsed = if restype == ResType::TPC {
-                Texture::parse_tpc(&bytes)
+                let external = self.read(name, ResType::TXI);
+                Texture::parse_tpc_with_txi(&bytes, external.as_deref())
             } else {
                 let txi = texture_txi(None, |restype| self.read(name, restype));
                 let cube = (txi.as_ref())

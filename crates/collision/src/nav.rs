@@ -629,10 +629,116 @@ impl NavMesh {
                 face.covered = joined < 2;
             }
         }
+        let mut blocked = std::collections::BTreeSet::new();
+        for (a, face) in self.faces.iter().enumerate() {
+            for portal in &face.portals {
+                let b = portal.to as usize;
+                if a < b && !self.portal_open(level, a, portal) {
+                    blocked.insert((a, b));
+                }
+            }
+        }
+        if !blocked.is_empty() {
+            for (a, face) in self.faces.iter_mut().enumerate() {
+                face.portals.retain(|portal| {
+                    let b = portal.to as usize;
+                    !blocked.contains(&(a.min(b), a.max(b)))
+                });
+            }
+            let walls = self.boundary_walls();
+            self.step_off(&walls);
+            self.islands = self.label();
+        }
         self.faces
             .iter()
             .filter(|face| face.entity.is_some() || face.covered)
             .count()
+    }
+
+    /// Whether any sample across `portal` on face `from` passes world-only
+    /// `Contents::SOLID` geometry at torso height (`0.55..1.45` m, ignoring
+    /// door and placeable entities). Completely wall-blocked doorway edges
+    /// (such as Relighting TSL's 0.77 m false `101PERt.wok` edge beside the
+    /// Peragus brig door) return false so they are pruned before routing.
+    fn portal_open(&self, level: &crate::Level, from: usize, portal: &Portal) -> bool {
+        let to = portal.to as usize;
+        let d = sub(portal.b, portal.a);
+        let len_xy = (d[0] * d[0] + d[1] * d[1]).sqrt();
+        if len_xy < 1e-4 {
+            return true;
+        }
+        let mut perp = [-d[1] / len_xy, d[0] / len_xy];
+        let to_b = sub(self.faces[to].centre, self.faces[from].centre);
+        if to_b[0] * perp[0] + to_b[1] * perp[1] < 0.0 {
+            perp = [-perp[0], -perp[1]];
+        }
+        let reach_side = |face: usize, sign: f32, pt: Vec3| -> f32 {
+            let delta = sub(self.faces[face].centre, pt);
+            let proj = (delta[0] * perp[0] + delta[1] * perp[1]) * sign;
+            (proj * 0.5).clamp(0.06, 0.25)
+        };
+        const TORSO: crate::Extents = crate::Extents {
+            mins: [-0.10, -0.10, 0.55],
+            maxs: [0.10, 0.10, 1.45],
+        };
+        const SAMPLES: [f32; 5] = [0.15, 0.325, 0.5, 0.675, 0.85];
+        SAMPLES.iter().any(|&t| {
+            let pt = lerp(portal.a, portal.b, t);
+            let d_a = reach_side(from, -1.0, pt);
+            let d_b = reach_side(to, 1.0, pt);
+            let start = [pt[0] - perp[0] * d_a, pt[1] - perp[1] * d_a, pt[2]];
+            let end = [pt[0] + perp[0] * d_b, pt[1] + perp[1] * d_b, pt[2]];
+            level.level_passes((start, end), (&TORSO, true), crate::Contents::SOLID, &|_| false)
+        })
+    }
+
+    /// Boundary edges not covered by any remaining portal, for `step_off`.
+    fn boundary_walls(&self) -> Vec<Edge> {
+        let mut walls = Vec::new();
+        for (face_id, face) in self.faces.iter().enumerate() {
+            for side in 0..3 {
+                let e0 = face.corners[side];
+                let e1 = face.corners[(side + 1) % 3];
+                let d = sub(e1, e0);
+                let len2 = d[0] * d[0] + d[1] * d[1];
+                let len = len2.sqrt();
+                if len < 1e-6 {
+                    continue;
+                }
+                let mut covered: Vec<(f32, f32)> = Vec::new();
+                for portal in &face.portals {
+                    let on_edge = |p: Vec3| -> Option<f32> {
+                        let ap = sub(p, e0);
+                        let t = (ap[0] * d[0] + ap[1] * d[1]) / len2;
+                        if !(-0.02..=1.02).contains(&t) {
+                            return None;
+                        }
+                        let closest = lerp(e0, e1, t);
+                        let dist = flat_length(p, closest);
+                        ((dist < 0.02) && (p[2] - closest[2]).abs() < 0.1)
+                            .then_some(t.clamp(0.0, 1.0))
+                    };
+                    if let (Some(ta), Some(tb)) = (on_edge(portal.a), on_edge(portal.b)) {
+                        let (lo, hi) = (ta.min(tb), ta.max(tb));
+                        if hi - lo > 1e-4 {
+                            covered.push((lo, hi));
+                        }
+                    }
+                }
+                covered.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.total_cmp(&y.1)));
+                let mut cursor = 0.0_f32;
+                for (lo, hi) in covered {
+                    if (lo - cursor) * len > 0.02 {
+                        walls.push((face_id as u32, lerp(e0, e1, cursor), lerp(e0, e1, lo)));
+                    }
+                    cursor = cursor.max(hi);
+                }
+                if (1.0 - cursor) * len > 0.02 {
+                    walls.push((face_id as u32, lerp(e0, e1, cursor), e1));
+                }
+            }
+        }
+        walls
     }
 
     /// Numbers the islands; how many.

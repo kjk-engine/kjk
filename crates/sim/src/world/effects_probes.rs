@@ -124,6 +124,10 @@ effect EffectStunned();
 int GetIsLinkImmune(object oTarget, effect eEffect);
 // 27
 void CutsceneAttack(object oTarget, int nAnimation, int nAttackResult, int nDamage);
+// 28
+effect EffectAssuredDeflection(int nReturn = 0);
+// 29
+effect EffectForceJump(object oTarget, int nAdvanced = 0);
 "#;
 
 fn call(routine: u16, args: u8) -> Op {
@@ -377,6 +381,18 @@ fn world(sheet: Sheet) -> Result<(SimWorld, SimId, SimId, SimId), String> {
             ("probe_end_round", marks(31)),
             ("probe_damaged", marks(32)),
             ("probe_scene_attack", scene_attacks()),
+            ("probe_assured_deflection", {
+                let mut asm = Asm::default();
+                apply(&mut asm, &[int(1), call(28, 1)]);
+                asm.op(Op::Retn);
+                asm.build()
+            }),
+            ("probe_force_jump", {
+                let mut asm = Asm::default();
+                apply(&mut asm, &[int(0), call(13, 0), call(29, 2)]);
+                asm.op(Op::Retn);
+                asm.build()
+            }),
         ],
         Talents {
             spells,
@@ -559,6 +575,7 @@ pub fn probes() -> Checks {
         ("damage_taken", damage_taken()),
         ("scene_round_unheard", scene_round_unheard()),
         ("death_effect_not_damage", death_effect_not_damage()),
+        ("assured_deflection_and_force_jump", assured_deflection_and_force_jump()),
     ]
 }
 
@@ -1493,6 +1510,134 @@ fn recast_after_end() -> Result<String, String> {
         format!(
             "GetHasSpellEffect {has:?} (want [\"0\"]); speed until {speed_until} (now {})",
             read.time_ms
+        ),
+    )
+}
+
+/// `EffectAssuredDeflection(1)` deflects every blockable blaster bolt even
+/// without Jedi Defense or a lit saber, and `EffectForceJump` arcs a target
+/// toward the caster (even when combined with a knockdown).
+fn assured_deflection_and_force_jump() -> Result<String, String> {
+    use crate::combat::{fighter::Outcome, missiles::Missile};
+    use crate::world::Bolt;
+
+    let (mut world, player, target, _) = world(soldier(&[]))?;
+    script(&mut world, |state| {
+        state
+            .pending
+            .push(Pending::new("probe_assured_deflection", crate::script::MODULE));
+    });
+    let after_deflect = wait(&mut world, 200);
+    let has_ad = fighter(&mut world, target)
+        .is_some_and(|f| f.effects.assured_deflection(after_deflect.time_ms) == Some(1));
+    let player_pos = |world: &mut SimWorld, who: SimId| {
+        world
+            .world
+            .query::<(&Id, &Player)>()
+            .iter(&world.world)
+            .find(|(id, _)| id.0 == who)
+            .map(|(_, p)| p.0.origin)
+    };
+    let pc_units = player_pos(&mut world, player).ok_or("no player body")?;
+    let target_units = player_pos(&mut world, target).ok_or("no target body")?;
+    let pc_origin = after_deflect
+        .entities
+        .iter()
+        .find(|e| e.id == player)
+        .map(|e| e.position)
+        .ok_or("no player in snapshot")?;
+    let target_origin = after_deflect
+        .entities
+        .iter()
+        .find(|e| e.id == target)
+        .map(|e| e.position)
+        .ok_or("no target in snapshot")?;
+    let unit = collision::UNIT;
+    let dx = target_units[0] - pc_units[0];
+    let dy = target_units[1] - pc_units[1];
+    let len = (dx * dx + dy * dy).sqrt().max(1.0);
+    let weapon = Sheet::dev_soldier().weapons[0].ok_or("no blaster")?;
+    let hp_before = fighter(&mut world, target).map_or(0, |f| f.hp);
+    for step_offset in 0..2u16 {
+        let id = {
+            let mut next = world.world.resource_mut::<crate::world::NextId>();
+            next.0 += 1;
+            next.0 - 1
+        };
+        let dist = 1.5 / unit + f32::from(step_offset) * (0.4 / unit);
+        let base = [
+            target_units[0] - (dx / len) * dist,
+            target_units[1] - (dy / len) * dist,
+            target_units[2],
+        ];
+        let speed = 25.0 / unit;
+        world.world.spawn((
+            Id(SimId(id)),
+            Bolt(Missile {
+                owner: player,
+                weapon,
+                cadence_ms: 0,
+                share: 1000,
+                base,
+                from_ms: after_deflect.time_ms,
+                velocity: [(dx / len) * speed, (dy / len) * speed, 0.0],
+                half_size: 4.0,
+                blockable: true,
+                until_ms: after_deflect.time_ms + 3000,
+                lob: None,
+                held: None,
+                scripted: false,
+                power: false,
+            }),
+        ));
+    }
+    wait(&mut world, 400);
+    let hp_after = fighter(&mut world, target).map_or(0, |f| f.hp);
+    let deflected = fighter(&mut world, target).map_or(0, |f| {
+        f.events
+            .iter()
+            .flatten()
+            .filter(|ev| ev.result == Outcome::Deflected)
+            .count()
+    });
+
+    // Apply Knockdown alongside ForceJump: target must still leap toward caster.
+    let dist_before = ((target_origin[0] - pc_origin[0]).powi(2)
+        + (target_origin[1] - pc_origin[1]).powi(2))
+    .sqrt();
+    put(&mut world, target, Effect::Knockdown, 3000, 999);
+    script(&mut world, |state| {
+        state
+            .pending
+            .push(Pending::new("probe_force_jump", crate::script::MODULE));
+    });
+    let at_launch = wait(&mut world, 2 * u64::from(MSEC));
+    let vz = world
+        .world
+        .query::<(&Id, &Player)>()
+        .iter(&world.world)
+        .find(|(id, _)| id.0 == target)
+        .map_or(0.0, |(_, p)| p.0.velocity[2]);
+    let landed = wait(&mut world, 500);
+    let dist_after = landed
+        .entities
+        .iter()
+        .find(|e| e.id == target)
+        .map_or(f32::MAX, |e| {
+            ((e.position[0] - pc_origin[0]).powi(2) + (e.position[1] - pc_origin[1]).powi(2))
+                .sqrt()
+        });
+    let _ = at_launch;
+    let gaps = world.script_report().gaps.clone();
+    check(
+        has_ad
+            && deflected == 2
+            && hp_after == hp_before
+            && vz > 0.0
+            && dist_after < dist_before - 0.5
+            && gaps.is_empty(),
+        format!(
+            "assured_deflection {has_ad}, deflected {deflected}/2, hp {hp_before}->{hp_after}, vz {vz}, dist {dist_before:.2}->{dist_after:.2}, gaps {gaps:?}"
         ),
     )
 }

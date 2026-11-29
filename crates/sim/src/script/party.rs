@@ -546,7 +546,7 @@ impl Party {
                         None
                     },
                     look: if input.since(crate::since::save::CLAUDE_KREIA_HAND) {
-                        crate::combat::Look::decode(input)?
+                        crate::combat::Look::decode(input, crate::since::save::MOD_COMPAT_2026_11_28)?
                     } else {
                         crate::combat::Look::default()
                     },

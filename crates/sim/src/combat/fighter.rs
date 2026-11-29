@@ -519,18 +519,28 @@ pub struct Fighter {
 pub struct Look {
     pub appearance: Option<u16>,
     pub head: Option<u8>,
+    pub hidden: bool,
 }
 
 impl Look {
     pub(crate) fn encode(&self, out: &mut Writer) {
         write_fixed(out, self.appearance.as_ref(), &0, |row, out| out.u16(*row));
         write_fixed(out, self.head.as_ref(), &0, |row, out| out.u8(*row));
+        out.u8(u8::from(self.hidden));
     }
 
-    pub(crate) fn decode(input: &mut Reader) -> Result<Look, DecodeError> {
+    pub(crate) fn decode(
+        input: &mut Reader,
+        hidden_since: crate::wire::Since,
+    ) -> Result<Look, DecodeError> {
         Ok(Look {
             appearance: read_fixed(input, &0, |input| input.u16(), "appearance flag")?,
             head: read_fixed(input, &0, |input| input.u8(), "head flag")?,
+            hidden: if input.since(hidden_since) {
+                input.u8()? != 0
+            } else {
+                false
+            },
         })
     }
 }
@@ -941,7 +951,7 @@ impl Fighter {
         let sheath = Sheath::decode(input)?;
         let fake_until = input.u64()?;
         let flourish_ready = input.u64()?;
-        let look = Look::decode(input)?;
+        let look = Look::decode(input, crate::since::snapshot::MOD_COMPAT_2026_11_28)?;
         // Older snapshots: never blasted.
         let blasted_ms = if input.since(crate::since::snapshot::REEL_NOTES) {
             input.u64()?

@@ -39,6 +39,7 @@ pub struct Setup {
     pub dressed: Arc<Mutex<Redressed>>,
     /// The weapons every seat was composed holding.
     pub weapons: [Option<ModelIr>; 2],
+    pub weapon_sabers: [bool; 2],
     /// The bodies were named (`--body`): kept as named, never dressed.
     pub named: bool,
 }
@@ -290,9 +291,14 @@ fn spawn(
     // where its own models put them.
     let weapons = crate::play::hang(&mut models, &setup.weapons, None);
     let mut dressed = setup.dressed.lock().unwrap_or_else(PoisonError::into_inner);
-    dressed
-        .models
-        .insert(seat, crate::play::SeatModels { models, weapons });
+    dressed.models.insert(
+        seat,
+        crate::play::SeatModels {
+            models,
+            weapons,
+            weapon_sabers: setup.weapon_sabers,
+        },
+    );
     dressed.textures.extend(textures);
     if let Some(now) = dressed.wears.get_mut(usize::from(seat)) {
         *now = wear.clone();

@@ -399,7 +399,7 @@ fn double_blades_sharing_a_name() {
         "double_blades_sharing_a_name skipped: run with --features rig (builds the game's library)"
     );
     #[cfg(feature = "rig")]
-    probed("saber blades", &kjk_game::weapons::blade_probes(), 4);
+    probed("saber blades", &kjk_game::weapons::blade_probes(), 6);
 }
 
 /// A walker at a dung heap (`sim::motion::prop_step_probes::heap_probes`).
@@ -2950,6 +2950,78 @@ fn tga_layouts_read() {
         assert_eq!(frames, [[0, 1], [2, 3], [4, 5], [6, 7]]);
         assert!(Texture::parse_tga_frames(&sheet, 3, 2).is_err());
     }
+}
+
+/// Animated TXI flip-book textures (`proceduretype cycle`): supports UTF-8 BOMs,
+/// comment lines, omitted `fps` (default 1.0), 2D sprite-sheet TPCs (both
+/// uncompressed and DXT1/DXT5), and loose `.txi` files paired with `.tpc` sheets.
+#[test]
+fn tpc_flipbook_sheets_and_txi_cycle() {
+    use asset_odyssey::texture::{TextureFacts, TextureIr};
+    use fmt_odyssey::texture::{PixelFormat, Texture};
+    use fmt_odyssey::txi::Txi;
+
+    // BOM, comments, and omitted `fps`.
+    let txi = Txi::parse(b"\xef\xbb\xbf# comment\n// slash\nproceduretype cycle\nnumx 2\nnumy 2\n");
+    assert_eq!(txi.cycle(), Some((2, 2, 1.0)));
+    assert_eq!(txi.cycle_frames(), Some((2, 2)));
+    assert_eq!(TextureFacts::from_txi(&txi, false).cycle, Some((4, 1.0)));
+
+    // Build an uncompressed RGBA8 4x2 TPC (2x2 grid of 2x1 frames, 1 mip).
+    let mut header = [0u8; 128];
+    header[8..10].copy_from_slice(&4u16.to_le_bytes());
+    header[10..12].copy_from_slice(&2u16.to_le_bytes());
+    header[12] = 4; // RGBA8
+    header[13] = 1; // 1 mip
+    let mut tpc = header.to_vec();
+    for texel in 0..8u8 {
+        tpc.extend_from_slice(&[texel, texel, texel, 255]);
+    }
+    let mut with_embedded = tpc.clone();
+    with_embedded.extend_from_slice(b"proceduretype cycle\nnumx 2\nnumy 2\nfps 8\n");
+
+    let embedded = Texture::parse_tpc(&with_embedded).expect("embedded 2D sheet TPC");
+    assert_eq!(embedded.format, PixelFormat::Rgba8);
+    assert_eq!(embedded.layers.len(), 4);
+    let red_channels: Vec<Vec<u8>> = embedded
+        .layers
+        .iter()
+        .map(|chain| chain[0].data.iter().step_by(4).copied().collect())
+        .collect();
+    assert_eq!(red_channels, [[0, 1], [2, 3], [4, 5], [6, 7]]);
+    let ir = TextureIr::from_texture(&embedded, None).expect("embedded TextureIr");
+    assert_eq!(ir.frame_mips.len(), 4);
+    assert_eq!(ir.facts.cycle, Some((4, 8.0)));
+
+    // Loose `.txi` accompanying an untagged 2D sheet `.tpc` (no embedded TXI).
+    let loose = Texture::parse_tpc_with_txi(
+        &tpc,
+        Some(b"\xef\xbb\xbfproceduretype cycle\nnumx 2\nnumy 2\n"),
+    )
+    .expect("loose TXI + 2D sheet TPC");
+    assert_eq!(loose.layers.len(), 4);
+    assert_eq!(TextureFacts::from_txi(&loose.txi, false).cycle, Some((4, 1.0)));
+
+    // DXT5 8x8 2D sprite sheet (2x2 grid of 4x4 blocks = 1 block per frame).
+    let mut dxt_header = [0u8; 128];
+    dxt_header[0..4].copy_from_slice(&64u32.to_le_bytes()); // 4 blocks * 16 bytes
+    dxt_header[8..10].copy_from_slice(&8u16.to_le_bytes());
+    dxt_header[10..12].copy_from_slice(&8u16.to_le_bytes());
+    dxt_header[12] = 4; // DXT5
+    dxt_header[13] = 1;
+    let mut dxt_tpc = dxt_header.to_vec();
+    for block in 0..4u8 {
+        dxt_tpc.extend_from_slice(&[block; 16]);
+    }
+    let dxt = Texture::parse_tpc_with_txi(
+        &dxt_tpc,
+        Some(b"proceduretype cycle\nnumx 2\nnumy 2\nfps 12\n"),
+    )
+    .expect("DXT5 2D sheet TPC");
+    assert_eq!(dxt.format, PixelFormat::Dxt5);
+    assert_eq!(dxt.layers.len(), 4);
+    let block_bytes: Vec<u8> = dxt.layers.iter().map(|chain| chain[0].data[0]).collect();
+    assert_eq!(block_bytes, [0, 1, 2, 3]);
 }
 
 /// A TGA's mip levels are made when it is loaded
@@ -7816,4 +7888,492 @@ fn small_fonts_keep_non_ascii_names() {
     } else {
         println!("k1: no install, skipped");
     }
+}
+
+/// Ported KOTOR 1 armor models whose `q_bones` (`skin.inverse_binds`) bind
+/// orientation on `rfoot_g`/`lfoot_g` differs from `nodes[foot].world`:
+/// `Retargeter` uses the skinned bind orientation so ankles never twist by a
+/// phantom rest offset during JA poses.
+#[test]
+fn ported_armor_ankle_bind_rotation() {
+    #[cfg(not(feature = "rig"))]
+    println!("ported_armor_ankle_bind_rotation skipped: run with --features rig");
+    #[cfg(feature = "rig")]
+    kjk_game::cast::ported_armor_ankle_bind_probe();
+}
+
+/// Helper to serialize a minimal `TwoDa` table into binary 2DA V2.b bytes.
+fn synthetic_twoda(columns: &[&str], rows: &[Vec<&str>]) -> Vec<u8> {
+    fmt_odyssey::twoda::TwoDa {
+        columns: columns.iter().map(|c| c.as_bytes().to_vec()).collect(),
+        row_labels: (0..rows.len())
+            .map(|i| i.to_string().into_bytes())
+            .collect(),
+        cells: rows
+            .iter()
+            .map(|row| row.iter().map(|c| c.as_bytes().to_vec()).collect())
+            .collect(),
+        column_separator: b'\t',
+        row_separator: b'\t',
+    }
+    .write()
+}
+
+/// Helper to build an in-memory `vfs::resolver::Resolver` for lent-table tests.
+fn synthetic_odyssey_resolver(
+    game: vfs::Game,
+    resources: std::collections::BTreeMap<(String, fmt_odyssey::ResType), Vec<u8>>,
+    talk: vfs::resolver::TalkTable,
+) -> vfs::resolver::Resolver {
+    use std::sync::Arc;
+    use vfs::resolver::{Layer, Location, Rank, Resolver};
+    let mut map = std::collections::BTreeMap::new();
+    for ((name, restype), bytes) in resources {
+        let held: Arc<[u8]> = bytes.into();
+        let size = held.len() as u64;
+        map.insert(
+            (name.clone(), restype),
+            Location {
+                path: std::path::PathBuf::from(format!("synthetic/{name}.{}", restype.0)),
+                offset: 0,
+                size,
+                held: Some(held),
+            },
+        );
+    }
+    Resolver {
+        game,
+        layers: vec![Arc::new(Layer {
+            name: "synthetic".into(),
+            rank: Rank::Key,
+            resources: map,
+        })],
+        streams: Vec::new(),
+        problems: Vec::new(),
+        talk,
+        lent: None,
+        rows: Arc::default(),
+    }
+}
+
+/// Helper to serialize a minimal `TLK V3.0` file on disk for talk-table tests.
+fn write_synthetic_tlk(path: &std::path::Path, entries: &[&str]) {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"TLK V3.0");
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    let string_offset = (20 + 40 * entries.len()) as u32;
+    out.extend_from_slice(&string_offset.to_le_bytes());
+    let mut strings = Vec::new();
+    for text in entries {
+        let mut entry = [0u8; 40];
+        let offset = strings.len() as u32;
+        let len = text.len() as u32;
+        entry[0..4].copy_from_slice(&fmt_odyssey::tlk::TEXT_PRESENT.to_le_bytes());
+        entry[28..32].copy_from_slice(&offset.to_le_bytes());
+        entry[32..36].copy_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&entry);
+        strings.extend_from_slice(text.as_bytes());
+    }
+    out.extend_from_slice(&strings);
+    std::fs::write(path, out).expect("write synthetic tlk");
+}
+
+/// KOTOR 1 mods adding `effecticon.2da` rows at `>= 76` keep their own icons
+/// intact; lent KOTOR 2 icons append after K1's mod rows and lent scripts
+/// transparently remap canonical `>= 76` icon IDs via `Library::with_lent_icons`,
+/// leaving K1 mod scripts untouched.
+#[test]
+fn lent_effect_icons_preserve_k1_mod_rows_and_remap() {
+    use fmt_odyssey::ResType;
+    use fmt_odyssey::ncs::{Const, Op};
+    use script_ncs::probes::Asm;
+    use sim::combat::effects::Modifies;
+    use std::collections::BTreeMap;
+
+    let catalog_src = "\
+effect EffectBlind();
+effect SetEffectIcon(effect eEffect, int nIcon);
+void ApplyEffectToObject(int nDurationType, effect eEffect, object oTarget, float fDuration = 0.0f);
+object GetFirstPC();
+";
+    let mut asm = Asm::default();
+    // ApplyEffectToObject(1 /* TEMP */, SetEffectIcon(EffectBlind(), 76), GetFirstPC(), 5.0)
+    asm.op(Op::Const(Const::Float(5.0)))
+        .op(Op::Action {
+            routine: 3,
+            args: 0,
+        })
+        .op(Op::Const(Const::Int(76)))
+        .op(Op::Action {
+            routine: 0,
+            args: 0,
+        })
+        .op(Op::Action {
+            routine: 1,
+            args: 2,
+        })
+        .op(Op::Const(Const::Int(1)))
+        .op(Op::Action {
+            routine: 2,
+            args: 4,
+        })
+        .op(Op::Retn);
+    let ncs = asm.build();
+    let ncs_bytes = ncs.write();
+
+    let spell_cols = [
+        "label",
+        "usertype",
+        "name",
+        "guardian",
+        "consular",
+        "sentinel",
+        "impactscript",
+        "prerequisites",
+    ];
+    let k1_rows = usize::from(rules::rows::Table::Spells.kotor1_rows());
+    let base_spell_rows: Vec<Vec<&str>> = (0..k1_rows)
+        .map(|i| {
+            let label: &'static str = Box::leak(format!("BASE_SP_{i}").into_boxed_str());
+            vec![label, "0", "0", "255", "255", "255", "****", "****"]
+        })
+        .collect();
+    let mut tsl_spell_rows = base_spell_rows.clone();
+    tsl_spell_rows.push(vec![
+        "FORCE_POWER_LENT_ICON_TEST",
+        "1",
+        "1",
+        "1",
+        "255",
+        "255",
+        "k_sp2_icontest",
+        "****",
+    ]);
+
+    let icon_cols = ["label", "iconresref"];
+    let vanilla_icons: Vec<Vec<&str>> = (0..76)
+        .map(|i| {
+            let label: &'static str = Box::leak(format!("ICON_{i}").into_boxed_str());
+            vec![label, "****"]
+        })
+        .collect();
+    let mut k1_icons = vanilla_icons.clone();
+    k1_icons.extend([
+        vec!["MOD_ICON_76", "ip_mod_76"],
+        vec!["MOD_ICON_77", "ip_mod_77"],
+        vec!["MOD_ICON_78", "ip_mod_78"],
+    ]);
+    let mut tsl_icons = vanilla_icons;
+    tsl_icons.extend([
+        vec!["TSL_ICON_76", "ip_tsl_76"],
+        vec!["TSL_ICON_77", "ip_tsl_77"],
+        vec!["TSL_ICON_78", "ip_tsl_78"],
+    ]);
+
+    let mut k1_res = BTreeMap::new();
+    k1_res.insert(
+        ("nwscript".into(), ResType::NSS),
+        catalog_src.as_bytes().to_vec(),
+    );
+    k1_res.insert(
+        ("spells".into(), ResType::TWO_DA),
+        synthetic_twoda(&spell_cols, &base_spell_rows),
+    );
+    k1_res.insert(
+        ("effecticon".into(), ResType::TWO_DA),
+        synthetic_twoda(&icon_cols, &k1_icons),
+    );
+
+    let mut tsl_res = BTreeMap::new();
+    tsl_res.insert(
+        ("nwscript".into(), ResType::NSS),
+        catalog_src.as_bytes().to_vec(),
+    );
+    tsl_res.insert(
+        ("spells".into(), ResType::TWO_DA),
+        synthetic_twoda(&spell_cols, &tsl_spell_rows),
+    );
+    tsl_res.insert(
+        ("effecticon".into(), ResType::TWO_DA),
+        synthetic_twoda(&icon_cols, &tsl_icons),
+    );
+    tsl_res.insert(("k_sp2_icontest".into(), ResType::NCS), ncs_bytes.clone());
+
+    let mut k1 = synthetic_odyssey_resolver(vfs::Game::Kotor1, k1_res, Default::default());
+    let tsl = synthetic_odyssey_resolver(vfs::Game::Kotor2, tsl_res, Default::default());
+    let lent = k1.lend(&tsl).expect("k1.lend");
+    let parsed = k1.two_da("effecticon").expect("effecticon");
+    assert_eq!(parsed.cells.len(), 82);
+    assert_eq!(parsed.resref(76, "iconresref").as_deref(), Some("ip_mod_76"));
+    assert_eq!(parsed.resref(77, "iconresref").as_deref(), Some("ip_mod_77"));
+    assert_eq!(parsed.resref(78, "iconresref").as_deref(), Some("ip_mod_78"));
+    assert_eq!(parsed.resref(79, "iconresref").as_deref(), Some("ip_tsl_76"));
+    assert_eq!(parsed.resref(80, "iconresref").as_deref(), Some("ip_tsl_77"));
+    assert_eq!(parsed.resref(81, "iconresref").as_deref(), Some("ip_tsl_78"));
+
+    let icon_map = lent.icon_map();
+    assert_eq!(icon_map.get(&76), Some(&79));
+    assert_eq!(icon_map.get(&77), Some(&80));
+    assert_eq!(icon_map.get(&78), Some(&81));
+    assert!(!icon_map.contains_key(&75));
+
+    // Verify simulation runtime remaps lent script icon 76 -> 79 while
+    // leaving a K1 mod script's icon 76 untouched.
+    let mut scripts = BTreeMap::new();
+    scripts.insert("k2_sp2_icontest".to_string(), ncs.clone());
+    scripts.insert("k_mod_icontest".to_string(), ncs);
+    let canonical = ["k2_sp2_icontest".to_string()].into_iter().collect();
+    let catalog = script_ncs::Catalog::parse(catalog_src).expect("catalog");
+    let library = sim::script::Library::new(catalog, scripts, sim::script::Talents::default())
+        .with_lent_icons(icon_map, canonical);
+    let level = sim::determinism::proving_ground().with_scripts(library);
+    let mut world = sim::SimWorld::new(sim::WorldConfig::one_seat(), level).expect("sim world");
+    let mut tick = 0u64;
+    let mut step_once = |world: &mut sim::SimWorld| {
+        tick += 1;
+        sim::step(
+            world,
+            tick,
+            &sim::TickInput::default(),
+            100,
+            sim::StepReason::Authority,
+        )
+    };
+    let mut state = world.script_state().clone();
+    state.pending.push(sim::script::Pending::new(
+        "k2_sp2_icontest",
+        sim::script::MODULE,
+    ));
+    world.set_script_state(state);
+    step_once(&mut world);
+    let snap = step_once(&mut world);
+    let pc_icons: Vec<u16> = snap
+        .body(sim::Seat(0))
+        .and_then(|e| e.fighter)
+        .map(|f| f.effects.icons(snap.time_ms).collect())
+        .unwrap_or_default();
+    assert!(
+        pc_icons.contains(&79) && !pc_icons.contains(&76),
+        "lent script must remap icon 76 -> 79, got {pc_icons:?}"
+    );
+
+    let mut state = world.script_state().clone();
+    state.pending.push(sim::script::Pending::new(
+        "k_mod_icontest",
+        sim::script::MODULE,
+    ));
+    world.set_script_state(state);
+    step_once(&mut world);
+    let snap2 = step_once(&mut world);
+    let mod_icons: Vec<i16> = snap2
+        .body(sim::Seat(0))
+        .and_then(|e| e.fighter)
+        .map(|f| {
+            f.effects
+                .lasting
+                .iter()
+                .flatten()
+                .filter(|l| l.modifies == Modifies::Icon)
+                .map(|l| l.amount)
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        mod_icons.contains(&76),
+        "K1 mod script must keep icon 76, got {mod_icons:?}"
+    );
+}
+
+/// When a KOTOR 1 mod (`K2 Force Powers for K1`) gives two rows the label
+/// `FORCE_POWER_IMPROVED_FORCE_BARRIER` where the second is named
+/// `"Master Force Barrier"`, lending KOTOR 2 powers skips
+/// `FORCE_POWER_MASTER_FORCE_BARRIER` by normalized display name and relinks
+/// prerequisites referencing it to K1's mod row.
+#[test]
+fn lent_powers_deduplicate_master_force_barrier_by_display_name() {
+    use fmt_odyssey::ResType;
+    use fmt_odyssey::ncs::Op;
+    use script_ncs::probes::Asm;
+    use std::collections::BTreeMap;
+
+    let stamp = std::process::id();
+    let k1_tlk = std::env::temp_dir().join(format!("kjk_test_k1_{stamp}.tlk"));
+    let tsl_tlk = std::env::temp_dir().join(format!("kjk_test_tsl_{stamp}.tlk"));
+    write_synthetic_tlk(
+        &k1_tlk,
+        &[
+            "",
+            "Force Strike",
+            "Improved Force Barrier",
+            "Master Force Barrier",
+        ],
+    );
+    write_synthetic_tlk(
+        &tsl_tlk,
+        &[
+            "",
+            "Force Strike",
+            "Improved Force Barrier",
+            "  Master   Force Barrier ",
+            "Barrier Followup",
+        ],
+    );
+
+    let catalog_src = "void ApplyEffectToObject(int nDurationType, effect eEffect, object oTarget, float fDuration = 0.0f);\n";
+    let mut asm = Asm::default();
+    asm.op(Op::Retn);
+    let empty_ncs = asm.build().write();
+
+    let spell_cols = [
+        "label",
+        "usertype",
+        "name",
+        "guardian",
+        "consular",
+        "sentinel",
+        "impactscript",
+        "prerequisites",
+    ];
+    let k1_rows = usize::from(rules::rows::Table::Spells.kotor1_rows());
+    let mut k1_spell_rows: Vec<Vec<String>> = (0..k1_rows)
+        .map(|i| {
+            vec![
+                format!("BASE_SP_{i}"),
+                "0".into(),
+                "0".into(),
+                "255".into(),
+                "255".into(),
+                "255".into(),
+                "****".into(),
+                "****".into(),
+            ]
+        })
+        .collect();
+    let mut tsl_spell_rows = k1_spell_rows.clone();
+    // K1 mod adds two rows both labelled FORCE_POWER_IMPROVED_FORCE_BARRIER
+    k1_spell_rows.push(vec![
+        "FORCE_POWER_IMPROVED_FORCE_BARRIER".into(),
+        "1".into(),
+        "2".into(),
+        "1".into(),
+        "255".into(),
+        "255".into(),
+        "k_mod_barrier".into(),
+        "****".into(),
+    ]);
+    let k1_master_row = k1_rows + 1;
+    k1_spell_rows.push(vec![
+        "FORCE_POWER_IMPROVED_FORCE_BARRIER".into(),
+        "1".into(),
+        "3".into(),
+        "1".into(),
+        "255".into(),
+        "255".into(),
+        "k_mod_mbarrier".into(),
+        "****".into(),
+    ]);
+
+    // TSL has IMPROVED, MASTER (label differs, name == "Master Force Barrier"),
+    // and FOLLOWUP whose prerequisite points to TSL's MASTER row (`k1_rows + 1`).
+    let tsl_master_row = k1_rows + 1;
+    let prereq_str = tsl_master_row.to_string();
+    tsl_spell_rows.extend([
+        vec![
+            "FORCE_POWER_IMPROVED_FORCE_BARRIER".into(),
+            "1".into(),
+            "2".into(),
+            "1".into(),
+            "255".into(),
+            "255".into(),
+            "k_sp2_impbarrier".into(),
+            "****".into(),
+        ],
+        vec![
+            "FORCE_POWER_MASTER_FORCE_BARRIER".into(),
+            "1".into(),
+            "3".into(),
+            "1".into(),
+            "255".into(),
+            "255".into(),
+            "k_sp2_mstbarrier".into(),
+            "****".into(),
+        ],
+        vec![
+            "FORCE_POWER_BARRIER_FOLLOWUP".into(),
+            "1".into(),
+            "4".into(),
+            "1".into(),
+            "255".into(),
+            "255".into(),
+            "k_sp2_followup".into(),
+            prereq_str,
+        ],
+    ]);
+
+    fn twoda_strings(columns: &[&str], rows: &[Vec<String>]) -> Vec<u8> {
+        let refs: Vec<Vec<&str>> = rows
+            .iter()
+            .map(|r| r.iter().map(String::as_str).collect())
+            .collect();
+        synthetic_twoda(columns, &refs)
+    }
+    let mut k1_res = BTreeMap::new();
+    k1_res.insert(
+        ("nwscript".into(), ResType::NSS),
+        catalog_src.as_bytes().to_vec(),
+    );
+    k1_res.insert(
+        ("spells".into(), ResType::TWO_DA),
+        twoda_strings(&spell_cols, &k1_spell_rows),
+    );
+    let mut tsl_res = BTreeMap::new();
+    tsl_res.insert(
+        ("nwscript".into(), ResType::NSS),
+        catalog_src.as_bytes().to_vec(),
+    );
+    tsl_res.insert(
+        ("spells".into(), ResType::TWO_DA),
+        twoda_strings(&spell_cols, &tsl_spell_rows),
+    );
+    for script in ["k_sp2_impbarrier", "k_sp2_mstbarrier", "k_sp2_followup"] {
+        tsl_res.insert((script.into(), ResType::NCS), empty_ncs.clone());
+    }
+
+    let k1 = synthetic_odyssey_resolver(
+        vfs::Game::Kotor1,
+        k1_res,
+        vfs::resolver::TalkTable::at(k1_tlk.clone()),
+    );
+    let tsl = synthetic_odyssey_resolver(
+        vfs::Game::Kotor2,
+        tsl_res,
+        vfs::resolver::TalkTable::at(tsl_tlk.clone()),
+    );
+    let lent = vfs::lent::Lent::new(&k1, &tsl);
+    let _ = std::fs::remove_file(&k1_tlk);
+    let _ = std::fs::remove_file(&tsl_tlk);
+    let lent = lent.expect("Lent::new");
+
+    let labels: Vec<String> = lent
+        .spells
+        .values()
+        .filter_map(|(_, cells)| {
+            cells
+                .get("label")
+                .map(|b| String::from_utf8_lossy(b).into_owned())
+        })
+        .collect();
+    assert!(
+        !labels.iter().any(|l| l == "FORCE_POWER_MASTER_FORCE_BARRIER"),
+        "duplicate Master Force Barrier should not be lent; got {labels:?}"
+    );
+    assert_eq!(labels, vec!["FORCE_POWER_BARRIER_FOLLOWUP"]);
+
+    let followup = lent.spells.values().next().expect("followup lent row");
+    let relinked = followup
+        .1
+        .get("prerequisites")
+        .map(|b| String::from_utf8_lossy(b).into_owned());
+    assert_eq!(relinked.as_deref(), Some(k1_master_row.to_string().as_str()));
 }

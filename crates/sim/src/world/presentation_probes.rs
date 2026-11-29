@@ -111,6 +111,10 @@ int GetLocalBoolean(object oObject, int nIndex);
 int SetGlobalNumber(string sIdentifier, int nValue);
 // 34
 int GetGlobalNumber(string sIdentifier);
+// 35
+float VectorToAngle(vector vVector);
+// 36
+void EnableRendering(object oObject, int bEnable = TRUE);
 "#;
 
 /// The talk-table lines and rows the probes use: Kreia's `ActionBarkString`
@@ -199,6 +203,20 @@ fn numbers() -> Ncs {
     }
     token(&mut asm, 6, &[call(7, 0)], None);
     token(&mut asm, 7, &[call(8, 0)], None);
+    for (n, v) in [
+        (9, [0.0f32, 1.0, 0.0]),
+        (10, [-1.0, 0.0, 0.0]),
+        (11, [0.0, -1.0, 0.0]),
+        (12, [0.0, 0.0, 0.0]),
+    ] {
+        token(
+            &mut asm,
+            n,
+            &[float(v[0]), float(v[1]), float(v[2]), call(35, 1)],
+            Some(2),
+        );
+    }
+    token(&mut asm, 13, &[float(135.0), call(6, 1), call(35, 1)], Some(2));
     asm.op(Op::Retn);
     asm.build()
 }
@@ -209,8 +227,19 @@ fn library() -> crate::script::Library {
     let pc = || call(15, 0);
     let sound = || [int(0), text(SOUND), call(26, 2)];
     let talker = || [int(0), text(TALKER), call(26, 2)];
+    let panel = || [int(0), text("panel"), call(26, 2)];
+    let render = |who: &[Op], on: i32| {
+        let mut ops = vec![int(on)];
+        ops.extend(who.iter().cloned());
+        ops.push(call(36, 2));
+        script(&ops)
+    };
     let scripts: Vec<(&str, Ncs)> = vec![
         ("probe_numbers", numbers()),
+        ("probe_hide_talker", render(&talker(), 0)),
+        ("probe_show_talker", render(&talker(), 1)),
+        ("probe_hide_panel", render(&panel(), 0)),
+        ("probe_show_panel", render(&panel(), 1)),
         (
             "probe_queue",
             script(&[
@@ -479,6 +508,8 @@ pub fn probes() -> Checks {
         ("bodies", bodies_check()),
         ("appearance_refused_disguised", disguised_check()),
         ("door_sound_datapad", objects_check()),
+        ("enable_rendering", enable_rendering_check()),
+        ("pc_heartbeat_applies_feat_bonus", pc_heartbeat_check()),
     ]
 }
 
@@ -492,9 +523,13 @@ fn numbers_check() -> Result<String, String> {
         seen[3] = "0.00".into();
     }
     let want = ["30.0", "120.0", "30.0", "0.00", "1.00", "1", "0"];
+    let angles = tokens(&after, 9..=13);
+    let want_angles = ["90.00", "180.00", "270.00", "0.00", "135.00"];
     check(
-        seen == want,
-        format!("rounds, hours, turns, x, y, difficulty, playing: {seen:?}"),
+        seen == want && angles == want_angles,
+        format!(
+            "rounds, hours, turns, x, y, difficulty, playing: {seen:?}; VectorToAngle: {angles:?}"
+        ),
     )
 }
 
@@ -867,6 +902,171 @@ fn objects_check() -> Result<String, String> {
         gate == Some(0) && sound == Some([1.0, 2.0, 3.0]) && pitch == ["0.25"] && shown && marked,
         format!(
             "gate {gate:?}, sound at {sound:?}, pitch {pitch:?}, datapad shown {shown} and read {marked}"
+        ),
+    )
+}
+
+fn enable_rendering_check() -> Result<String, String> {
+    let (mut world, level) = world()?;
+    let (before, _) = step(&mut world);
+    let pc = player(&before).map(|e| e.id);
+    let panel_before = crate::target::candidates(&level, &before, pc)
+        .iter()
+        .any(|c| c.kind == ObjectKind::Placeable && c.index == PANEL);
+    let talker_before = crate::target::candidates(&level, &before, pc)
+        .iter()
+        .any(|c| c.kind == ObjectKind::Creature && c.index == TALKER_INDEX);
+
+    run(&mut world, "probe_hide_talker");
+    let (hidden, _) = run(&mut world, "probe_hide_panel");
+    let gaps = world.script_report().gaps.clone();
+    let talker_hidden = talker_of(&hidden)
+        .and_then(|e| e.fighter)
+        .is_some_and(|f| f.look.hidden);
+    let panel_hidden = hidden
+        .entities
+        .iter()
+        .find(|e| matches!(e.kind, crate::Kind::Object(ObjectKind::Placeable, PANEL)))
+        .and_then(|e| e.object)
+        .is_some_and(|o| o.hidden);
+    let during = crate::target::candidates(&level, &hidden, pc);
+    let excluded = !during
+        .iter()
+        .any(|c| matches!(c.kind, ObjectKind::Placeable | ObjectKind::Creature));
+    let decoded = Snapshot::decode(&hidden.encode()).map_err(|error| error.to_string())?;
+    let kept = talker_of(&decoded)
+        .and_then(|e| e.fighter)
+        .is_some_and(|f| f.look.hidden)
+        && decoded
+            .entities
+            .iter()
+            .find(|e| matches!(e.kind, crate::Kind::Object(ObjectKind::Placeable, PANEL)))
+            .and_then(|e| e.object)
+            .is_some_and(|o| o.hidden);
+
+    run(&mut world, "probe_show_talker");
+    let (shown, _) = run(&mut world, "probe_show_panel");
+    let restored = !talker_of(&shown)
+        .and_then(|e| e.fighter)
+        .is_some_and(|f| f.look.hidden)
+        && shown
+            .entities
+            .iter()
+            .find(|e| matches!(e.kind, crate::Kind::Object(ObjectKind::Placeable, PANEL)))
+            .and_then(|e| e.object)
+            .is_some_and(|o| !o.hidden);
+    let panel_after = crate::target::candidates(&level, &shown, pc)
+        .iter()
+        .any(|c| c.kind == ObjectKind::Placeable && c.index == PANEL);
+    let talker_after = crate::target::candidates(&level, &shown, pc)
+        .iter()
+        .any(|c| c.kind == ObjectKind::Creature && c.index == TALKER_INDEX);
+
+    check(
+        panel_before
+            && talker_before
+            && talker_hidden
+            && panel_hidden
+            && excluded
+            && kept
+            && restored
+            && panel_after
+            && talker_after
+            && !gaps.contains_key("EnableRendering (off)"),
+        format!(
+            "before ({panel_before}, {talker_before}), hidden ({talker_hidden}, {panel_hidden}), excluded {excluded}, kept {kept}, restored {restored}, after ({panel_after}, {talker_after}), gaps {gaps:?}"
+        ),
+    )
+}
+
+/// The player-controlled character runs `k_hen_heartbt01` on the heartbeat
+/// clock so modded feat bonuses apply to the PC, while own-AI actions queued by
+/// that heartbeat are ignored on driven party members.
+fn pc_heartbeat_check() -> Result<String, String> {
+    let hb_catalog = r#"
+void SetCustomToken(int nCustomTokenNumber, string sTokenValue);
+string IntToString(int nInteger);
+int GetHasFeat(int nFeat, object oCreature=OBJECT_INVALID);
+effect EffectAttackIncrease(int nBonus, int nModifierType=0, int nRacialType=28);
+void ApplyEffectToObject(int nDurationType, effect eEffect, object oTarget, float fDuration=0.0f);
+void ActionAttack(object oAttackee, int bPassive=FALSE);
+object GetObjectByTag(string sTag, int nNth=0);
+"#;
+    let hb = {
+        let mut asm = Asm::default();
+        // Set token 50 = IntToString(GetHasFeat(PROFICIENCY_BLASTER, SELF))
+        let feat = i32::from(crate::combat::sheet::feats::PROFICIENCY_BLASTER);
+        asm.op(SELF).op(int(feat)).op(call(2, 2));
+        asm.op(call(1, 1)).op(int(50)).op(call(0, 2));
+        // ApplyEffectToObject(1 /* TEMP */, EffectAttackIncrease(3, 0, 28), SELF, 2.0)
+        asm.op(float(2.0));
+        asm.op(SELF);
+        asm.op(int(28)).op(int(0)).op(int(3)).op(call(3, 3));
+        asm.op(int(1));
+        asm.op(call(4, 4));
+        // ActionAttack(GetObjectByTag("talker", 0), 0) — must be dropped on driven PC
+        asm.op(int(0));
+        asm.op(int(0)).op(text(TALKER)).op(call(6, 2));
+        asm.op(call(5, 2));
+        asm.op(Op::Retn);
+        asm.build()
+    };
+    let ground = crate::determinism::proving_ground();
+    let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
+    let at = |x, y| crate::determinism::ground_point(x, y, 0.0);
+    data.placements.push(Placement::Own(ObjectData {
+        body: Some(crate::module::Body {
+            appearance: 1,
+            size: 3,
+            movement: 0,
+            walk_mps: 1.0,
+            run_mps: 3.0,
+            head_arc_h: 0.0,
+            bag: 0,
+            destroy_ms: 0,
+            fade_ms: None,
+            bulk: None,
+        }),
+        ..ObjectData::unknown(TALKER, at(3.0, 0.0), 0.0)
+    }));
+    let lib = crate::probe::library(hb_catalog, vec![(crate::script::presentation::PC_HEARTBEAT, hb)]);
+    let level = ground.with_module(data).with_scripts(lib);
+    let mut world = SimWorld::new(
+        crate::WorldConfig {
+            seed: 1,
+            seats: 1,
+            wanderers: 0,
+            spawn: [0.0; 3],
+            yaw: 0.0,
+            sheet: crate::combat::Sheet::dev_soldier(),
+            guests: crate::Guests::Avatars,
+        },
+        level,
+    )
+    .map_err(|error| error.to_string())?;
+    let mut snap = step(&mut world).0;
+    for _ in 0..765 {
+        snap = step(&mut world).0;
+    }
+    let pc_ent = player(&snap).ok_or("no player")?;
+    let talker_ent = talker_of(&snap).ok_or("no talker")?;
+    let tok = tokens(&snap, 50..=50);
+    let pc_bonus = pc_ent
+        .fighter
+        .map_or(0, |f| f.effects.sum(crate::combat::effects::Modifies::Attack, snap.time_ms));
+    let talker_bonus = talker_ent
+        .fighter
+        .map_or(0, |f| f.effects.sum(crate::combat::effects::Modifies::Attack, snap.time_ms));
+    let pc_queued = world
+        .script_state()
+        .actions
+        .get(&pc_ent.id.0)
+        .is_some_and(|q| !q.is_empty());
+    let gaps = world.script_report().gaps.clone();
+    check(
+        tok == ["1"] && pc_bonus == 3 && talker_bonus == 0 && !pc_queued && gaps.is_empty(),
+        format!(
+            "token {tok:?}, pc_bonus {pc_bonus}, talker_bonus {talker_bonus}, pc_queued {pc_queued}, gaps {gaps:?}"
         ),
     )
 }

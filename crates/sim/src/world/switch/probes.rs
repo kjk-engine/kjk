@@ -930,6 +930,7 @@ fn kept_leaving_module() -> Result<String, String> {
     let one_handed = crate::combat::Look {
         appearance: Some(ONE_HANDED),
         head: None,
+        hidden: false,
     };
     let mut fighters = world.world.query::<(&Id, &mut Fighting)>();
     for (id, mut fighting) in fighters.iter_mut(&mut world.world) {
@@ -1443,6 +1444,7 @@ fn kept() -> Result<String, String> {
     let one_handed = crate::combat::Look {
         appearance: Some(ONE_HANDED),
         head: None,
+        hidden: false,
     };
     if let Some(mut fighting) = found.get_mut::<Fighting>() {
         fighting.0.hp = 300;

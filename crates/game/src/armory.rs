@@ -293,7 +293,16 @@ impl Armory {
                 Some(models.len() - 1)
             });
             let mut blades = Vec::new();
-            let arms = weapons::arm(&mut models, &mut blades, slots, &sabers, &mut Vec::new());
+            let kit = sim::combat::saber::Kit::of(&sheet);
+            let is_saber = [0, 1].map(|slot| kit.blade(slot as u8).is_some_and(|b| b.saber));
+            let arms = weapons::arm(
+                &mut models,
+                &mut blades,
+                slots,
+                is_saber,
+                &sabers,
+                &mut Vec::new(),
+            );
             let (mut textures, missing) = viewer::textures(&resolver, &models);
             textures.extend(blade_textures);
             Ok(Ready {

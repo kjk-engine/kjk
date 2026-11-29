@@ -218,6 +218,9 @@ pub enum Effect {
     /// `rules::force_effects::knockdown::EXTRA_MS` more, unless immune to
     /// knockdown.
     Knockdown,
+    /// `EffectForceJump`: makes the subject leap through the air toward
+    /// `target` (`advanced` is carried from NWScript).
+    ForceJump { target: ObjectId, advanced: i32 },
     /// A kind the sim does not carry out yet: its routine's name.
     Other(String),
 }
@@ -251,6 +254,7 @@ impl Effect {
             Effect::Visual { .. } => "EffectVisualEffect".into(),
             Effect::Slot { .. } => "an effect on a character".into(),
             Effect::Knockdown => "EffectKnockdown".into(),
+            Effect::ForceJump { .. } => "EffectForceJump".into(),
             Effect::Ints { modifies, .. } => format!("Effect{modifies:?}"),
             Effect::Other(name) => name.clone(),
         }
@@ -361,6 +365,11 @@ impl Effect {
                     out.f32(axis);
                 }
             }
+            Effect::ForceJump { target, advanced } => {
+                out.u8(20);
+                out.u32(target.0);
+                out.u32(*advanced as u32);
+            }
         }
     }
 
@@ -443,6 +452,10 @@ impl Effect {
                     from: placed.then_some(from),
                 }
             }
+            20 if input.since(crate::since::save::MOD_COMPAT_2026_11_28) => Effect::ForceJump {
+                target: ObjectId(input.u32()?),
+                advanced: input.u32()? as i32,
+            },
             _ => return Err(input.invalid("effect", at)),
         })
     }

@@ -425,6 +425,14 @@ pub(in crate::world) fn apply(
                     fighting.0.acting = None;
                 }
             }
+            Change::Render { who, enabled } => {
+                for (_, mut fighting) in fighters.iter_mut().filter(|(id, _)| id.0.0 == who.0) {
+                    fighting.0.look.hidden = !enabled;
+                }
+                for (_, mut object) in objects.iter_mut().filter(|(id, _)| id.0.0 == who.0) {
+                    object.state.hidden = !enabled;
+                }
+            }
             Change::Animate {
                 who,
                 play: (animation, ms),

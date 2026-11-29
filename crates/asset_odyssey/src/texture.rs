@@ -118,8 +118,8 @@ impl TextureFacts {
             bumpmap: name("bumpmaptexture"),
             odd_blending,
             cycle: txi
-                .cycle_frames()
-                .and_then(|(x, y)| Some((x.checked_mul(y)?, txi.number("fps")?))),
+                .cycle()
+                .and_then(|(x, y, fps)| Some((x.checked_mul(y)?, fps))),
             strip: None,
             clamp: false,
             water_alpha: txi.number("wateralpha").filter(|alpha| *alpha < 1.0),

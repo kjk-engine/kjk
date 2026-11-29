@@ -71,9 +71,11 @@ pub struct CreatureLook {
     /// The model of what it wears on its head (`item_model`), hung on its
     /// head model's `gogglehook` (as reone hangs a mask).
     pub headgear: Option<String>,
-    /// Weapon models for `rhand` and `lhand` (`weapon_model`).
+    /// Weapon models for `rhand` and `lhand` (`weapon_model`), and whether each
+    /// equipped item is a lightsaber (`baseitems.2da` `itemtype`).
     pub right_weapon: Option<String>,
     pub left_weapon: Option<String>,
+    pub weapon_sabers: [bool; 2],
     /// Its sound set: its `soundset.2da` row (the UTC's `SoundSetFile`).
     pub sound_set: Option<u16>,
     /// The sound its sound set's death line plays (`sound_set_line`).
@@ -314,6 +316,14 @@ pub fn resolve_with(
     ) {
         look.left_weapon = None;
     }
+    look.weapon_sabers = [
+        look.right_weapon.is_some()
+            && equipped(RIGHT_WEAPON_ID)
+                .is_some_and(|template| is_lightsaber(source, &template, tables)),
+        look.left_weapon.is_some()
+            && equipped(LEFT_WEAPON_ID)
+                .is_some_and(|template| is_lightsaber(source, &template, tables)),
+    ];
     look.hologram = utc.root.int("Hologram").is_some_and(|value| value != 0);
     look.sound_set = utc
         .root
@@ -1114,6 +1124,7 @@ fn resolve_row(
         headgear: None,
         right_weapon: None,
         left_weapon: None,
+        weapon_sabers: [false; 2],
         sound_set: None,
         death_sound: None,
         envmap: EnvMap::of_cell(appearances.resref(row, "envmap")),
@@ -1167,6 +1178,27 @@ pub fn item_model(source: &dyn Source, template: &str) -> Option<String> {
 pub fn item_model_with(source: &dyn Source, template: &str, tables: &mut Tables) -> Option<String> {
     let base_items = tables.get(source, "baseitems")?;
     item_model_in(source, &base_items, template)
+}
+
+/// Whether item `template` has a lightsaber `itemtype` (`39..=41`) in
+/// `baseitems.2da`.
+pub fn is_lightsaber(source: &dyn Source, template: &str, tables: &mut Tables) -> bool {
+    let Some(base_items) = tables.get(source, "baseitems") else {
+        return false;
+    };
+    let Some(uti) = gff(source, template, ResType::UTI) else {
+        return false;
+    };
+    let Some(base) = uti
+        .root
+        .int("BaseItem")
+        .and_then(|value| usize::try_from(value).ok())
+    else {
+        return false;
+    };
+    base_items
+        .int(base, "itemtype")
+        .is_some_and(|item_type| crate::item::item_type::LIGHTSABER.contains(&item_type))
 }
 
 /// How an item template is drawn lying on the floor: its model
