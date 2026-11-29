@@ -6711,13 +6711,8 @@ fn publish_rules(state: &mut EditorState) -> Result<(), String> {
         let folder = (state.setup.light_data.clone())
             .ok_or("no light data folder was found (set KJK_LIGHT_DATA)")?;
         let module = state.editor.project.module.clone();
-        let file =
-            (state.bake_entry.levels.clone()).unwrap_or_else(|| format!("levels/{module}.txt"));
-        if !level_edit::levels::plain_file(&file) {
-            return Err(format!(
-                "bake.toml names {file:?} as this level's levels file, which is not a file inside the light data"
-            ));
-        }
+        let file = (state.bake_entry.levels_file()?)
+            .map_or_else(|| format!("levels/{module}.txt"), str::to_string);
         let path = folder.join(&file);
         let old = std::fs::read_to_string(&path).ok();
         let text = level_edit::levels::write_levels(

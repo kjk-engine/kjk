@@ -8938,6 +8938,22 @@ fn level_edit_file_names() {
     ] {
         assert!(!plain_file(wrong), "{wrong:?}");
     }
+    // The bake and Publish take an entry's levels file through
+    // `BakeEntry::levels_file`. It gives a plain name, nothing for an
+    // entry that names no file, and an error for a name that leads out
+    // of the light data. The bake used to read such a file.
+    use level_edit::levels::bake_entry;
+    let named =
+        |file: &str| bake_entry(&format!("[modules.danm13]\nlevels = '{file}'\n"), "danm13");
+    assert_eq!(
+        named("levels/danm13.txt").levels_file(),
+        Ok(Some("levels/danm13.txt"))
+    );
+    assert_eq!(bake_entry("", "danm13").levels_file(), Ok(None));
+    for wrong in ["../../notes.txt", "/etc/passwd", "c:\\notes.txt"] {
+        let why = named(wrong).levels_file().unwrap_err();
+        assert!(why.contains("not a file inside the light data"), "{why}");
+    }
     // A template or a conversation is written as a file of its name. One
     // whose name is not one file of the folder is not saved, and no file
     // is written where the name leads.

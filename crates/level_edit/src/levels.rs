@@ -110,8 +110,26 @@ pub struct BakeEntry {
     pub skylights: Option<String>,
 }
 
-/// `module`'s bake as `bake.toml`'s text says it, `[default]`'s where it
-/// has no entry.
+impl BakeEntry {
+    /// The entry's levels file, by its name inside the light data. `None`
+    /// when the entry names no file. An error when the name is not a
+    /// plain one (`plain_file`).
+    ///
+    /// The editor reads the file for its Room levels window, the bake
+    /// reads it, and Publish writes it. The first and the last checked
+    /// the name. The bake did not, so a `bake.toml` that named
+    /// `../../notes.txt` had the bake read a file outside the light data.
+    /// The bake and Publish both ask here now.
+    pub fn levels_file(&self) -> Result<Option<&str>, String> {
+        match self.levels.as_deref() {
+            Some(file) if !plain_file(file) => Err(format!(
+                "bake.toml names {file:?} as this level's levels file, which is not a file inside the light data"
+            )),
+            file => Ok(file),
+        }
+    }
+}
+
 /// Whether `file` names a file inside the light data by plain names
 /// alone: `levels/danm13.txt`. A bake entry's levels file is joined to the
 /// light data's folder, where it is read and, by Publish, written. A full
@@ -121,6 +139,8 @@ pub fn plain_file(file: &str) -> bool {
     parts.peek().is_some() && parts.all(|part| matches!(part, std::path::Component::Normal(_)))
 }
 
+/// `module`'s bake as `bake.toml`'s text says it, `[default]`'s where it
+/// has no entry.
 pub fn bake_entry(text: &str, module: &str) -> BakeEntry {
     let Ok(document) = text.parse::<DocumentMut>() else {
         return BakeEntry::default();

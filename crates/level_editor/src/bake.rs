@@ -222,7 +222,8 @@ fn run(plan: &Plan, send: &Sender<Step>) -> Result<PathBuf, String> {
     let label = &plan.label;
     let levels_path = plan.folder.join(format!("levels-{label}.txt"));
     let weigh = plan.entry.of == "lit";
-    match (&plan.entry.levels, plan.entry.share) {
+    // The levels file is read from inside the light data alone.
+    match (plan.entry.levels_file()?, plan.entry.share) {
         _ if plan.own_levels.is_some() => {
             let levels = (plan.own_levels.clone()).unwrap_or_else(std::collections::BTreeMap::new);
             let text = level_edit::levels::write_levels(
