@@ -235,7 +235,7 @@ fn blade(origin: [f32; 3], dir: [f32; 3], follows: Option<usize>) -> BladeSpec {
 /// faces the body. It is tied 2.5 cm below its upper end, and its centre of
 /// percussion is two thirds of the remaining 22.5 cm below the loop. A
 /// crossguard hilt whose side blades run along ±X is turned a quarter turn
-/// so that they run fore and aft. A staff 60 cm long is tied 6 cm below its
+/// so that they run fore and aft. A staff 60 cm long is tied 12 cm below its
 /// upper end. A model with no mesh takes the fallback shape.
 fn made_up_hilts() -> Result<String, String> {
     let up = [0.0, 0.0, 1.0];
@@ -272,7 +272,7 @@ fn made_up_hilts() -> Result<String, String> {
         ),
         (
             "staff",
-            staff.kind == HiltKind::Double && near(staff.length, 0.6) && near(staff.d_above, 0.06),
+            staff.kind == HiltKind::Double && near(staff.length, 0.6) && near(staff.d_above, 0.12),
         ),
         ("fallback", empty.fallback && near(empty.length, 0.28)),
     ]

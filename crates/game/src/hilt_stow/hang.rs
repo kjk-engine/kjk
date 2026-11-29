@@ -26,7 +26,7 @@ fn lean(kind: HiltKind, side: usize) -> (f32, f32) {
         (HiltKind::Single | HiltKind::Crossguard, 0) => (10.0, 6.0),
         (HiltKind::Single | HiltKind::Crossguard, _) => (11.5, 6.0),
         (HiltKind::Short, _) => (8.0, 6.0),
-        (HiltKind::Double, _) => (25.0, 8.0),
+        (HiltKind::Double, _) => (12.0, 6.0),
     }
 }
 

@@ -96,14 +96,18 @@ const COLLAR_SHARE: f32 = 0.90;
 /// The smallest and largest collar radius (metres).
 const COLLAR_RANGE: (f32, f32) = (0.008, 0.040);
 
-/// The loop is tied this share of the hilt's length below its upper end,
-/// so 90% of the hilt hangs below the loop.
-const LOOP_SHARE: f32 = 0.10;
+/// The loop is tied this part of the hilt's length below its upper end:
+/// a tenth on a single hilt, so 90% of it hangs below the loop, and a
+/// fifth on a double-bladed hilt, which otherwise hangs too low on the
+/// leg (the owner's ruling, 2026-11-29).
+const LOOP_PART: f32 = 0.10;
+const LOOP_PART_DOUBLE: f32 = 0.20;
 
 /// The nearest and farthest the loop is tied below the hilt's upper end
-/// (metres). The farthest keeps a long staff from standing up more than
-/// 7.5 cm above the belt.
+/// (metres), and the farthest on a double-bladed hilt. The farthest keeps
+/// a long staff from standing up more than that above the belt.
 const LOOP_BELOW_TOP: (f32, f32) = (0.020, 0.075);
+const LOOP_BELOW_TOP_DOUBLE: f32 = 0.15;
 
 /// A hilt measured shorter or longer than this (metres) is taken to be a
 /// broken model, and the fallback shape is used.
@@ -176,7 +180,11 @@ impl HiltStowShape {
                 .unwrap_or(FALLBACK_RADIUS)
                 .clamp(RADIUS_RANGE.0, RADIUS_RANGE.1)
         };
-        let d_above = (LOOP_SHARE * length).clamp(LOOP_BELOW_TOP.0, LOOP_BELOW_TOP.1);
+        let (part, farthest) = match kind {
+            HiltKind::Double => (LOOP_PART_DOUBLE, LOOP_BELOW_TOP_DOUBLE),
+            _ => (LOOP_PART, LOOP_BELOW_TOP.1),
+        };
+        let d_above = (part * length).clamp(LOOP_BELOW_TOP.0, farthest);
         let loop_z = z_top + d_above;
         let mut band: Vec<f32> = points
             .iter()

@@ -52,7 +52,7 @@ const RATES_AGREE: f32 = 1.5;
 
 /// A double-bladed hilt's upper end stays at most this far (metres) above
 /// its belt loop.
-const STAFF_ABOVE_MOST: f32 = 0.08;
+const STAFF_ABOVE_MOST: f32 = 0.16;
 
 /// A crossguard's side blades stay within this many degrees of fore and
 /// aft.
