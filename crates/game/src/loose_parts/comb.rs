@@ -5,7 +5,8 @@
 //! - Every danglymesh of a body model and of the head model hung on it. A
 //!   vertex's constraint gives how free it is, as the game's own sway reads
 //!   it: a constraint of 0 holds the vertex to its node, and one of `c`
-//!   lets it stray `1 − c/255` of the mesh's displacement.
+//!   lets it stray `1 − c/255` of the mesh's displacement. A constraint
+//!   below 0 lets it stray farther, and it is wholly free.
 //! - A skinned mesh of the head model on a node named for hair, whose skin
 //!   reaches below the head. Mission's lekku are one: the part on her
 //!   skull rides the head, and the rest lies on her shoulders and back,
@@ -94,9 +95,9 @@ fn dangly_locks(ir: &ModelIr, first: usize) -> Vec<(Lock, Worn)> {
                 normals,
                 triangles: mesh.indices.as_chunks::<3>().0.to_vec(),
                 freedom: (dangly.constraints.iter())
-                    .map(|&c| match c > 0.0 {
-                        true => (1.0 - c / CONSTRAINT_FULL).clamp(0.0, 1.0),
-                        false => 0.0,
+                    .map(|&c| match c == 0.0 {
+                        true => 0.0,
+                        false => (1.0 - c / CONSTRAINT_FULL).clamp(0.0, 1.0),
                     })
                     .collect(),
             };
@@ -266,15 +267,17 @@ pub(crate) fn hairdo(
     })
 }
 
-/// How one lock's mesh is drawn now.
+/// How one lock's mesh is drawn now, and whether the comb turned its
+/// frustum culling off (`unculled`), which a release turns back on.
 enum Held {
     /// The danglymesh's entity.
-    Dangly(Entity),
+    Dangly { entity: Entity, unculled: bool },
     /// The skinned mesh's entity, its own mesh, and the copy's first slot.
     Skinned {
         entity: Entity,
         own: Handle<Mesh>,
         first: u32,
+        unculled: bool,
     },
 }
 
@@ -303,10 +306,20 @@ type Danglies<'w, 's> = Query<
         &'static mut Dangly,
         &'static Mesh3d,
         &'static ChildOf,
+        Has<NoFrustumCulling>,
     ),
 >;
-type Skinned<'w, 's> =
-    Query<'w, 's, (Entity, &'static Mesh3d, &'static ChildOf), With<SkinnedMesh>>;
+type Skinned<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static Mesh3d,
+        &'static ChildOf,
+        Has<NoFrustumCulling>,
+    ),
+    With<SkinnedMesh>,
+>;
 
 /// Each lock's mesh: the child of its mesh node with a `Dangly` of the
 /// lock's number of vertices, or the skinned child with that number, which
@@ -323,24 +336,30 @@ fn attach(
             let parent = *nodes.get(lock.mesh_node)?;
             match &lock.drawn {
                 Drawn::Dangly(count) => {
-                    let (entity, mut dangly, ..) =
-                        danglies.iter_mut().find(|(_, dangly, mesh, child_of)| {
+                    let (entity, mut dangly, _, _, culled_off) =
+                        danglies.iter_mut().find(|(_, dangly, mesh, child_of, _)| {
                             child_of.parent() == parent
                                 && dangly.slots().1 == *count
                                 && dangly.shown_in(mesh.id())
                         })?;
                     dangly.hold();
                     commands.entity(entity).try_insert(NoFrustumCulling);
-                    Some(Held::Dangly(entity))
+                    Some(Held::Dangly {
+                        entity,
+                        unculled: !culled_off,
+                    })
                 }
                 Drawn::Skinned(count, free) => {
-                    let (entity, own) = skinned.iter().find_map(|(entity, mesh, child_of)| {
-                        let fits = child_of.parent() == parent
-                            && meshes
-                                .get(&mesh.0)
-                                .is_some_and(|m| m.count_vertices() == *count);
-                        fits.then(|| (entity, mesh.0.clone()))
-                    })?;
+                    let (entity, own, culled_off) =
+                        skinned
+                            .iter()
+                            .find_map(|(entity, mesh, child_of, culled_off)| {
+                                let fits = child_of.parent() == parent
+                                    && meshes
+                                        .get(&mesh.0)
+                                        .is_some_and(|m| m.count_vertices() == *count);
+                                fits.then(|| (entity, mesh.0.clone(), culled_off))
+                            })?;
                     let mut copy = meshes.get(&own)?.clone();
                     let wanted = 2 * free.len() as u32;
                     let first = slots.take(wanted)?;
@@ -354,7 +373,12 @@ fn attach(
                     commands
                         .entity(entity)
                         .try_insert((Mesh3d(handle), NoFrustumCulling));
-                    Some(Held::Skinned { entity, own, first })
+                    Some(Held::Skinned {
+                        entity,
+                        own,
+                        first,
+                        unculled: !culled_off,
+                    })
                 }
             }
         })
@@ -364,17 +388,24 @@ fn attach(
 fn release(combed: Combed, danglies: &mut Danglies, commands: &mut Commands) {
     for held in combed.held.into_iter().flatten() {
         match held {
-            Held::Dangly(entity) => {
+            Held::Dangly { entity, unculled } => {
                 if let Ok((_, mut dangly, ..)) = danglies.get_mut(entity) {
                     dangly.release();
                 }
-                commands.entity(entity).try_remove::<NoFrustumCulling>();
+                if unculled {
+                    commands.entity(entity).try_remove::<NoFrustumCulling>();
+                }
             }
-            Held::Skinned { entity, own, .. } => {
-                commands
-                    .entity(entity)
-                    .try_insert(Mesh3d(own))
-                    .try_remove::<NoFrustumCulling>();
+            Held::Skinned {
+                entity,
+                own,
+                unculled,
+                ..
+            } => {
+                commands.entity(entity).try_insert(Mesh3d(own));
+                if unculled {
+                    commands.entity(entity).try_remove::<NoFrustumCulling>();
+                }
             }
         }
     }
@@ -403,13 +434,16 @@ pub(crate) fn comb(
         })
         .map(|(&root, _)| root)
         .collect();
-    for root in stale {
+    for &root in &stale {
         if let Some(combed) = combing.combed.remove(&root) {
             release(combed, &mut danglies, &mut commands);
         }
     }
+    // A body released this frame is drawn again from the next. Its meshes
+    // get their own buffers back only when the commands run, and a new
+    // copy made now would take the old copy for the mesh's own.
     for (root, hairdo, nodes, tress, (stepped, moved)) in solving.hairdos() {
-        if !stepped && combing.combed.contains_key(&root) {
+        if stale.contains(&root) || (!stepped && combing.combed.contains_key(&root)) {
             continue;
         }
         let combed = combing.combed.entry(root).or_insert_with(|| Combed {
@@ -433,7 +467,7 @@ pub(crate) fn comb(
             };
             combed.now.clear();
             let first = match (held, &lock.drawn) {
-                (Held::Dangly(entity), _) => {
+                (Held::Dangly { entity, .. }, _) => {
                     let Ok((_, dangly, ..)) = danglies.get(*entity) else {
                         continue;
                     };
@@ -461,7 +495,7 @@ pub(crate) fn comb(
                 was.extend(combed.now.iter().map(|&(at, _)| at));
             }
             match held {
-                Held::Dangly(_) => slots.write(
+                Held::Dangly { .. } => slots.write(
                     first,
                     (combed.now.iter().zip(was.iter())).map(|(&(at, _), &was)| (at, was)),
                 ),

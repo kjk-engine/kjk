@@ -150,12 +150,18 @@ pub(crate) fn drape(
         })
         .map(|(&root, _)| root)
         .collect();
-    for root in stale {
+    for &root in &stale {
         if let Some(draped) = draping.draped.remove(&root) {
             draped.undrape(&mut commands);
         }
     }
+    // A body undraped this frame is draped again from the next. Its meshes
+    // get their own buffers back only when the commands run, and a new
+    // copy made now would take the old copy for the mesh's own.
     for (root, skirt, nodes, cloth, (stepped, moved)) in solving.sheets() {
+        if stale.contains(&root) {
+            continue;
+        }
         let Ok((local, global)) = transforms.get(root) else {
             continue;
         };

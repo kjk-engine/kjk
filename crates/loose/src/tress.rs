@@ -36,7 +36,7 @@ const MOST_SEGMENTS: usize = 8;
 const SHORTEST: f32 = 0.02;
 /// Vertices nearer than this (metres) are one place of the mesh, joined
 /// across its texture seams.
-const WELD: f32 = 1e-5;
+const WELD: f32 = 1e-4;
 
 /// One mesh with free pieces, at rest.
 #[derive(Debug, Clone)]
@@ -169,7 +169,7 @@ impl Tresses {
                     rig.points.push(point(
                         Place::Joint(first + k),
                         strand.freedom[k],
-                        path,
+                        path * piece.freest,
                         hair,
                     ));
                 }
@@ -182,7 +182,7 @@ impl Tresses {
                         offset: tip,
                     },
                     strand.freedom[last],
-                    path,
+                    path * piece.freest,
                     hair,
                 ));
                 let joints = last;
@@ -241,13 +241,15 @@ impl Tresses {
     }
 }
 
-/// A point of a strand with the values of `hair`, `path` metres along the
-/// strand from its root.
-fn point(place: Place, freedom: f32, path: f32, hair: Hair) -> Point {
+/// A point of a strand with the values of `hair`. It may stray `hair.reach`
+/// times `reach`, which is its path along the strand from its root times
+/// the freedom of its piece's freest vertex. A piece that the game lets
+/// sway only a little therefore stays near its rest shape.
+fn point(place: Place, freedom: f32, reach: f32, hair: Hair) -> Point {
     Point {
         place,
         freedom,
-        max_distance: path * hair.reach,
+        max_distance: reach * hair.reach,
         stretch: 0.0,
         bend: hair.bend,
         drive: hair.drive,

@@ -516,12 +516,12 @@ impl Model {
         self.sheet.as_ref()
     }
 
-    /// Whether the model's hair is on its head model's nodes, which a body
-    /// that wears it lists after its own (`Wearer::nodes`).
-    pub(crate) fn hair_on_head(&self) -> bool {
-        self.hair
-            .as_ref()
-            .is_some_and(|hair| !hair.head_rest.is_empty())
+    /// The number of the head model's nodes, with its root, when the
+    /// model's hair is on them. A body that wears it lists them after its
+    /// own (`Wearer::nodes`).
+    pub(crate) fn head_nodes(&self) -> Option<usize> {
+        let hair = self.hair.as_ref()?;
+        (!hair.head_rest.is_empty()).then_some(hair.head_rest.len())
     }
 }
 
@@ -1094,10 +1094,18 @@ impl Wearing {
     /// `None`, as after a reset, the body meets `wind` at once.
     pub(crate) fn blow(&mut self, wind: Vec3, seconds: Option<f32>) {
         let eased = match seconds {
-            Some(seconds) => self.wind.lerp(wind, 1.0 - (-seconds / WIND_EASING).exp()),
+            Some(seconds) => self
+                .wind
+                .lerp(wind, 1.0 - (-seconds.max(0.0) / WIND_EASING).exp()),
             None => wind,
         };
         self.set_wind(eased);
+    }
+
+    /// Each of the body model's nodes' frames in its parent's after the last
+    /// step, without the head's.
+    pub(crate) fn body_locals(&self) -> &[Frame] {
+        &self.locals[..self.nodes.min(self.locals.len())]
     }
 
     /// The wind blowing through the world for the next steps (metres per
@@ -1350,7 +1358,7 @@ impl State {
             "risen": risen,
             "wind": self.wearing.wind.to_array(),
             "v2": true,
-            "locals": self.wearing.locals.iter().flat_map(frame).collect::<Vec<f32>>(),
+            "locals": self.wearing.body_locals().iter().flat_map(frame).collect::<Vec<f32>>(),
         });
         let mut file = file.lock().unwrap_or_else(|e| e.into_inner());
         let _ = writeln!(file, "{line}");

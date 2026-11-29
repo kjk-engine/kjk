@@ -3429,8 +3429,10 @@ impl Cast {
         }
         .map(|model| {
             let mut listed = nodes.clone();
-            if model.hair_on_head()
-                && let Some((head_root, head_nodes)) = hung_nodes
+            // A head hung later than the model was made, such as a
+            // disguise's, is left out unless it has as many nodes.
+            if let Some((head_root, head_nodes)) = hung_nodes
+                && model.head_nodes() == Some(head_nodes.len() + 1)
             {
                 listed.push(head_root);
                 listed.extend(head_nodes);
