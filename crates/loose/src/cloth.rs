@@ -715,6 +715,13 @@ impl Pattern {
         for vertex in robe.iter().flatten() {
             in_robe[*vertex] = true;
         }
+        let mut sheets_of = vec![0u64; particles];
+        for (vertex, &particle) in vertices.iter().zip(&welded) {
+            if let Some(sheets) = sheets_of.get_mut(number[particle as usize] as usize) {
+                *sheets |= 1 << vertex.sheet.min(63);
+            }
+        }
+        let own_sheet = crate::switches::on("follow_own_sheet");
         let mut last_sheet = usize::MAX;
         for (index, (vertex, &particle)) in vertices.iter().zip(&welded).enumerate() {
             if vertex.sheet != last_sheet {
@@ -722,13 +729,19 @@ impl Pattern {
                 drawn_of[vertex.sheet].0 = drawn.len();
             }
             let p = number[particle as usize];
+            let own = |t: usize| {
+                (triangles[t].iter())
+                    .any(|&k| sheets_of[k as usize] & (1 << vertex.sheet.min(63)) != 0)
+            };
             let drawing = if p != u32::MAX && (weights[p as usize] > 0.0 || in_robe[index]) {
                 Drawing::Particle(p)
             } else if p == u32::MAX
                 && in_robe[index]
                 && !pinned[particle as usize]
-                && let (follower, distance) =
-                    follower(vertex.rest, &triangles, &rest_at, &rest_normals)
+                && let (follower, distance) = match own_sheet && (0..triangles.len()).any(own) {
+                    true => follower(vertex.rest, &triangles, &rest_at, &rest_normals, own),
+                    false => follower(vertex.rest, &triangles, &rest_at, &rest_normals, |_| true),
+                }
                 && (pinned_outer.iter()).all(|&[a, b, c]| {
                     vertex.rest.distance(on_triangle(vertex.rest, a, b, c)) > distance
                 })
@@ -979,9 +992,18 @@ fn paths_from_pins(
     (path, root)
 }
 
-fn follower(p: Vec3, triangles: &[[u32; 3]], at: &[Vec3], normals: &[Vec3]) -> (Follower, f32) {
+fn follower(
+    p: Vec3,
+    triangles: &[[u32; 3]],
+    at: &[Vec3],
+    normals: &[Vec3],
+    allowed: impl Fn(usize) -> bool,
+) -> (Follower, f32) {
     let mut best = (f32::MAX, 0, [1.0, 0.0, 0.0]);
     for (index, corners) in triangles.iter().enumerate() {
+        if !allowed(index) {
+            continue;
+        }
         let [a, b, c] = corners.map(|k| at[k as usize]);
         let shares = closest_on_triangle(p, a, b, c);
         let on = a * shares[0] + b * shares[1] + c * shares[2];

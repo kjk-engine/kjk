@@ -531,6 +531,10 @@ fn report_of(value: &serde_json::Value) -> Result<Report, String> {
             count(&value["bare"], "frames"),
             count(&value["bare"], "pixels"),
         ),
+        stretched: (
+            count(&value["stretched"], "frames"),
+            count(&value["stretched"], "edges"),
+        ),
         jolts: (
             jolt_of(&value["jolts"]),
             (!value["against_jolts"].is_null()).then(|| jolt_of(&value["against_jolts"])),

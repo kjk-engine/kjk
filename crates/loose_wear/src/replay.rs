@@ -223,6 +223,10 @@ impl Totals {
     }
 }
 
+/// How far a drawn robe edge may stretch against its length in the
+/// clips' own skin before `Report::stretched` counts it.
+const STRETCHED: f32 = 2.0;
+
 /// The leg pixels left bare in a frame, of the four sides together, from
 /// which `Report::bare` counts the frame: about 60 cm², a hand's width
 /// of leg.
@@ -394,6 +398,9 @@ pub struct Report {
     /// How much the drawn robe shakes, this build's and the other build's
     /// (`Jolts`).
     pub jolts: (Jolt, Option<Jolt>),
+    /// Frames with a drawn robe edge stretched more than `STRETCHED` times
+    /// its length in the clips' own skin, and those edges in all.
+    pub stretched: (usize, usize),
     /// How far the robe hangs below the pelvis on average while the body
     /// is upside down (metres), when it ever is.
     pub fall: Option<f64>,
@@ -426,6 +433,11 @@ impl Report {
             "\n{} frames with a thigh through the sheet; {} frames with {BARE_FROM} or more leg pixels left bare, {} in all",
             self.thigh, self.bare.0, self.bare.1
         );
+        let _ = write!(
+            report,
+            "\n{} frames with robe edges stretched {STRETCHED} times or more, {} in all",
+            self.stretched.0, self.stretched.1
+        );
         let _ = write!(report, "\njolts: {}", self.jolts.0.text());
         if let Some(theirs) = &self.jolts.1 {
             let _ = write!(report, "; against: {}", theirs.text());
@@ -449,6 +461,7 @@ impl Report {
             "thigh": self.thigh,
             "bare": { "frames": self.bare.0, "pixels": self.bare.1 },
             "jolts": self.jolts.0.json(),
+            "stretched": { "frames": self.stretched.0, "edges": self.stretched.1 },
             "against_jolts": self.jolts.1.as_ref().map(Jolt::json),
             "fall": self.fall,
             "lift": (self.lift.iter())
@@ -573,13 +586,14 @@ pub fn replay_with(
     }
     let mut body = None;
     let mut csv = String::from(
-        "ms,through,sunk,crossings,bare,jolt_before,skinned_crossings,against_through,against_sunk,against_crossings\n",
+        "ms,through,sunk,crossings,bare,jolt_before,skinned_crossings,stretched,against_through,against_sunk,against_crossings\n",
     );
     let (mut ours, mut theirs) = (Totals::default(), Totals::default());
     let (mut stepped, mut solving) = (0usize, 0.0f64);
     let (mut sheet_tangled, mut sheet_crossings) = (0usize, 0usize);
     let (mut thigh, mut falls, mut lift) = (0usize, Vec::new(), Vec::new());
     let mut bare = (0usize, 0usize);
+    let mut stretched = (0usize, 0usize);
     let (mut jolts, mut their_jolts) = (Jolts::default(), Jolts::default());
     let mut locals = Vec::new();
     let mut last_ms = None;
@@ -796,6 +810,9 @@ pub fn replay_with(
             animated: &animated_at,
             against: theirs_at,
         };
+        let torn = topology.stretched(&solved_at, &animated_at);
+        stretched.0 += usize::from(torn > 0);
+        stretched.1 += torn;
         let pixels = crate::pictures::bare_legs(&frame);
         bare.0 += usize::from(pixels >= BARE_FROM);
         bare.1 += pixels;
@@ -805,7 +822,7 @@ pub fn replay_with(
         });
         let _ = writeln!(
             csv,
-            "{ms:.2},{},{},{},{pixels},{:.0},{},{other}",
+            "{ms:.2},{},{},{},{pixels},{:.0},{},{torn},{other}",
             mine.through,
             mine.sunk,
             mine.crossings,
@@ -824,6 +841,7 @@ pub fn replay_with(
         step_us: solving * 1e6 / stepped.max(1) as f64,
         thigh,
         bare,
+        stretched,
         jolts: (
             Jolt::of(&jolts.jolts),
             options.against.map(|_| Jolt::of(&their_jolts.jolts)),
@@ -1005,6 +1023,20 @@ impl Topology {
         (self.triangles.iter())
             .map(|&(mesh, t)| t.map(|v| at[mesh][v]))
             .collect()
+    }
+
+    /// How many of the robe's edges `at` stretches to more than
+    /// `STRETCHED` times their length in `against`. The inner side of a
+    /// garment drawn from another garment's triangles is torn off its outer
+    /// side when the two part, and its edges between the sides stretch so.
+    fn stretched(&self, at: &[Vec<Vec3>], against: &[Vec<Vec3>]) -> usize {
+        (self.edges.iter())
+            .filter(|(_, [(ma, va), (mb, vb)])| {
+                let now = at[*ma][*va].distance(at[*mb][*vb]);
+                let was = against[*ma][*va].distance(against[*mb][*vb]);
+                now > STRETCHED * was.max(0.01)
+            })
+            .count()
     }
 
     /// How many of the robe's edges pass through one of its triangles that
