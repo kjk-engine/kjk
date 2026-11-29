@@ -568,6 +568,9 @@ impl Pattern {
         }
         let faces_only: Vec<[u32; 3]> = facing.iter().map(|&(particles, _)| particles).collect();
         let stranded = pin_unheld_pieces(&faces_only, &mut pinned);
+        if crate::switches::value_or("hinge_pin", 1.0) != 0.0 {
+            pin_hinged_pieces(&faces_only, &at, &mut pinned);
+        }
         let mut pinned_faces = Vec::new();
         let mut outer_sheet = Vec::new();
         for (particles, sheet_index) in facing {
@@ -998,6 +1001,64 @@ fn pin_unheld_pieces(facing: &[[u32; 3]], pinned: &mut [bool]) -> usize {
         if !held[root(&mut piece, p) as usize] && !pinned[p as usize] {
             pinned[p as usize] = true;
             count += 1;
+        }
+    }
+    count
+}
+
+/// The fewest pinned particles that hold a piece of the sheet without
+/// letting it turn about them.
+const HELD_FROM: usize = 3;
+
+/// How far below or above a hinge's pinned particles the particles of its
+/// top row lie at rest (metres).
+const HINGE_ROW: f32 = 0.05;
+
+/// Pins the top row of each piece of the sheet that only one or two pinned
+/// particles hold: its particles within `HINGE_ROW` of the height of one of
+/// them. A strip held at one point turns about it like a pendulum. Revan's
+/// front flap hangs from one particle at his belt, and it swung across his
+/// red tabard while the original's bones hold its top row level. Gives how
+/// many particles it pinned.
+fn pin_hinged_pieces(facing: &[[u32; 3]], at: &[Vec3], pinned: &mut [bool]) -> usize {
+    let mut piece: Vec<u32> = (0..pinned.len() as u32).collect();
+    fn root(piece: &mut [u32], mut p: u32) -> u32 {
+        while piece[p as usize] != p {
+            piece[p as usize] = piece[piece[p as usize] as usize];
+            p = piece[p as usize];
+        }
+        p
+    }
+    for &[a, b, c] in facing {
+        for (one, other) in [(a, b), (b, c)] {
+            let (one, other) = (root(&mut piece, one), root(&mut piece, other));
+            piece[one as usize] = other;
+        }
+    }
+    let mut pins: std::collections::BTreeMap<u32, Vec<f32>> = Default::default();
+    let mut members: std::collections::BTreeMap<u32, Vec<u32>> = Default::default();
+    let mut seen = vec![false; pinned.len()];
+    for &p in facing.iter().flatten() {
+        if std::mem::replace(&mut seen[p as usize], true) {
+            continue;
+        }
+        let r = root(&mut piece, p);
+        members.entry(r).or_default().push(p);
+        if pinned[p as usize] {
+            pins.entry(r).or_default().push(at[p as usize].z);
+        }
+    }
+    let mut count = 0;
+    for (r, heights) in &pins {
+        if heights.len() >= HELD_FROM {
+            continue;
+        }
+        for &p in &members[r] {
+            let near = heights.iter().any(|&z| (at[p as usize].z - z).abs() <= HINGE_ROW);
+            if near && !pinned[p as usize] {
+                pinned[p as usize] = true;
+                count += 1;
+            }
         }
     }
     count
