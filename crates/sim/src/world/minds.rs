@@ -84,6 +84,8 @@ struct Seen {
     /// be dispelled of.
     slowed: bool,
     buff: Option<u8>,
+    /// Whether an active, unspent energy shield is up on it.
+    shielded: bool,
     seat: Option<Seat>,
     /// In the party (a player or a companion), and whom it fights.
     party: bool,
@@ -303,6 +305,11 @@ pub(super) fn think(
                 deaf: fighting.0.force.deaf(now),
                 slowed: fighting.0.effects.slow(now) > 0,
                 buff: crate::combat::effects::weakest_buff(&fighting.0, now),
+                shielded: fighting
+                    .0
+                    .pack
+                    .shield
+                    .is_some_and(|shield| shield.until > now && !shield.spent()),
                 droid: sheet.flags & crate::combat::sheet::flags::DROID != 0,
                 beast: object
                     .and_then(|object| object.facts.as_ref())
@@ -1242,26 +1249,43 @@ pub(super) fn think(
                     }
                 }
                 Use::Feat(row) => {
-                    // The line its script chose, as the next-feat key
-                    // chooses one (`combat::picks`), kept by the scripts'
-                    // step: this step's trigger still reads the old sheet,
-                    // so the talent, which lasts its round, goes on the next.
-                    let mut chosen = me;
-                    if Picks::choose(&mut chosen, fighter.hand, row) {
-                        feat_talents.0.push((id.0, fighter.hand, row));
+                    if row == crate::combat::sheet::feats::SHIELD_BREAKER {
+                        if me.knows(row) && !held(&me, fighter).delivery.ranged() {
+                            fighter.shield_breaker = true;
+                        }
                     } else {
-                        match ai::feat_use(row, &me, &fighter_now, gun_special, saber_rules.duel())
-                        {
-                            Some(FeatUse::Cast(cast)) => {
-                                cast_into(&mut fighter.mind, &mut command, Some(cast), now, dice);
-                                let mind = &mut fighter.mind;
-                                mind.cast_after = mind.cast_after.max(now + ROUND_MS);
+                        // The line its script chose, as the next-feat key
+                        // chooses one (`combat::picks`), kept by the scripts'
+                        // step: this step's trigger still reads the old sheet,
+                        // so the talent, which lasts its round, goes on the next.
+                        let mut chosen = me;
+                        if Picks::choose(&mut chosen, fighter.hand, row) {
+                            feat_talents.0.push((id.0, fighter.hand, row));
+                        } else {
+                            match ai::feat_use(
+                                row,
+                                &me,
+                                &fighter_now,
+                                gun_special,
+                                saber_rules.duel(),
+                            ) {
+                                Some(FeatUse::Cast(cast)) => {
+                                    cast_into(
+                                        &mut fighter.mind,
+                                        &mut command,
+                                        Some(cast),
+                                        now,
+                                        dice,
+                                    );
+                                    let mind = &mut fighter.mind;
+                                    mind.cast_after = mind.cast_after.max(now + ROUND_MS);
+                                }
+                                Some(FeatUse::Style(style)) if wants_style(&me, fighter, style) => {
+                                    command.buttons |= buttons::SABER_STYLE;
+                                }
+                                Some(FeatUse::Style(_)) => {}
+                                None => {}
                             }
-                            Some(FeatUse::Style(style)) if wants_style(&me, fighter, style) => {
-                                command.buttons |= buttons::SABER_STYLE;
-                            }
-                            Some(FeatUse::Style(_)) => {}
-                            None => {}
                         }
                     }
                 }
@@ -1272,6 +1296,12 @@ pub(super) fn think(
             && ready
             && let Some(entry) = target
         {
+            if entry.shielded
+                && me.knows(crate::combat::sheet::feats::SHIELD_BREAKER)
+                && !held(&me, fighter).delivery.ranged()
+            {
+                fighter.shield_breaker = true;
+            }
             let fighter_now = *fighter;
             let foe = ai::Foe {
                 distance: distance(&entry.ps),

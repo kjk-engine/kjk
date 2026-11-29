@@ -192,7 +192,11 @@ pub fn usable(content: Content, means: &Means) -> bool {
         Content::Item(shelf) => fighter.pack.keyed(sheet, shelf, means.now_ms).is_some(),
         // A double-bladed weapon with one blade lit fights as a single
         // blade, but keeps the double-bladed weapon's feat choice, which it
-        // cannot use then.
+        // cannot use then. Shield Breaker applies to any non-ranged strike.
+        Content::Feat(sim::combat::bar::FeatLine::ShieldBreaker) => {
+            let line = sim::combat::bar::FeatLine::ShieldBreaker;
+            line.known(sheet).is_some() && line.fits(sheet, fighter.hand)
+        }
         Content::Feat(line) => {
             !fighter.saber.second_off
                 && line.known(sheet).is_some()
@@ -227,6 +231,7 @@ pub fn device_use(content: Content, means: &Means, pressed: bool) -> Option<Acti
 /// or the grenades while the character has a grenade readied.
 pub fn lit(content: Content, sheet: &Sheet, fighter: &Fighter) -> bool {
     match content {
+        Content::Feat(sim::combat::bar::FeatLine::ShieldBreaker) => fighter.shield_breaker,
         Content::Feat(line) => {
             let saber = &fighter.saber;
             Picks::in_use(sheet, fighter.hand) == Some(line)

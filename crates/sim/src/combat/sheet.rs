@@ -220,8 +220,14 @@ pub mod feats {
     pub const FINESSE_MELEE_WEAPONS: u16 = 194;
     pub const STEALTH_RUN: u16 = 197;
     pub const MENTOR: u16 = 202;
+    /// Echani Strike I to III (Handmaiden).
+    pub const ECHANI_STRIKE: [u16; 3] = [209, 210, 211];
     /// Unarmed Specialist I to VIII.
     pub const UNARMED_SPECIALIST: [u16; 8] = [212, 213, 214, 215, 216, 217, 218, 219];
+    /// Repulsor, Electrical and Gravitonic Strike (Bao-Dur).
+    pub const REPULSOR_STRIKE: [u16; 3] = [221, 222, 223];
+    /// Assassin Protocols I to III (HK-47).
+    pub const ASSASSIN_PROTOCOLS: [u16; 3] = [228, 229, 230];
     /// Precise Shot I to V (KOTOR 2's rows in use; its unused `XXX` rows
     /// of the same names are left alone).
     pub const PRECISE_SHOT: [u16; 5] = [240, 241, 242, 243, 244];

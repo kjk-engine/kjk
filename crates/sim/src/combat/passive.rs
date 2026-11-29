@@ -314,3 +314,72 @@ pub fn toughness(feats: &Feats, game: Game, row: Option<usize>, points: i64) -> 
     };
     (improved + wookiee).min(points.max(0))
 }
+
+/// Echani Strike I to III: extra dice of `rules::feats::echani_strike::DIE`
+/// added to an unarmed attack (`by_tier`), stacking with Unarmed Specialist.
+pub fn echani_strike_dice(feats: &Feats, weapon: &Weapon) -> u8 {
+    if weapon.delivery != Delivery::Unarmed {
+        return 0;
+    }
+    by_tier(
+        feats,
+        &feats::ECHANI_STRIKE,
+        &rules::feats::echani_strike::DICE,
+        0,
+    )
+}
+
+/// Echani Strike I to III: percentage chance to attempt knockdown on an unarmed
+/// attack.
+pub fn echani_strike_knockdown(feats: &Feats, weapon: &Weapon) -> u8 {
+    if weapon.delivery != Delivery::Unarmed {
+        return 0;
+    }
+    by_tier(
+        feats,
+        &feats::ECHANI_STRIKE,
+        &rules::feats::echani_strike::CHANCE,
+        0,
+    )
+}
+
+/// Repulsor, Electrical and Gravitonic Strike: extra dice of
+/// `rules::feats::repulsor_strike::DIE` of electrical damage on an unarmed
+/// attack.
+pub fn repulsor_strike_dice(feats: &Feats, weapon: &Weapon) -> u8 {
+    if weapon.delivery != Delivery::Unarmed {
+        return 0;
+    }
+    by_tier(
+        feats,
+        &feats::REPULSOR_STRIKE,
+        &rules::feats::repulsor_strike::DICE,
+        0,
+    )
+}
+
+/// Repulsor, Electrical and Gravitonic Strike: percentage chance to attempt
+/// Slow on an unarmed attack.
+pub fn repulsor_strike_slow(feats: &Feats, weapon: &Weapon) -> u8 {
+    if weapon.delivery != Delivery::Unarmed {
+        return 0;
+    }
+    by_tier(
+        feats,
+        &feats::REPULSOR_STRIKE,
+        &rules::feats::repulsor_strike::CHANCE,
+        0,
+    )
+}
+
+/// Assassin Protocols I to III: divisor of the target's remaining vitality on
+/// a critical hit (`4`, `3` or `2`).
+pub fn assassin_protocol_divisor(feats: &Feats) -> Option<i32> {
+    let divisor = by_tier(
+        feats,
+        &feats::ASSASSIN_PROTOCOLS,
+        &rules::feats::assassin_protocols::DIVISOR,
+        0,
+    );
+    (divisor > 0).then_some(divisor)
+}

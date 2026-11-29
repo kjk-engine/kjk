@@ -214,6 +214,7 @@ crates/sim/src/combat/saber/power.rs WIN_GATES  # a table: which window gates ea
 crates/sim/src/combat/saber/sweep.rs CONTACTS  # a buffer size: the bodies a swing keeps count of, in the snapshot
 crates/sim/src/combat/saber/throw.rs FLIGHTS  # a table of the flights (an enum's values, wire order)
 crates/sim/src/combat/sheet.rs ALL  # every Ability, a list
+crates/sim/src/combat/sheet.rs ASSASSIN_PROTOCOLS  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs ASSURED_HIT  # a bit flag
 crates/sim/src/combat/sheet.rs AWARENESS  # skills.2da row
 crates/sim/src/combat/sheet.rs BLUDGEONING  # a damageflags bit; iprp_damagetype.2da row
@@ -228,6 +229,7 @@ crates/sim/src/combat/sheet.rs DOUBLE  # a bit flag
 crates/sim/src/combat/sheet.rs DROID  # a sheet flag bit; racialtypes.2da row
 crates/sim/src/combat/sheet.rs DUAL_STRIKE  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
 crates/sim/src/combat/sheet.rs DUELING  # feat.2da row(s)
+crates/sim/src/combat/sheet.rs ECHANI_STRIKE  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs ELECTRICAL  # a damageflags bit; iprp_damagetype.2da row
 crates/sim/src/combat/sheet.rs ENERGY  # a damageflags bit; iprp_damagetype.2da row
 crates/sim/src/combat/sheet.rs EVASION  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
@@ -282,6 +284,7 @@ crates/sim/src/combat/sheet.rs RAPID_SHOT  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs REGENERATE_FORCE_POINTS  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
 crates/sim/src/combat/sheet.rs REGENERATE_VITALITY_POINTS  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
 crates/sim/src/combat/sheet.rs REPAIR  # skills.2da row
+crates/sim/src/combat/sheet.rs REPULSOR_STRIKE  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs ROWS  # a row set's size
 crates/sim/src/combat/sheet.rs SECURITY  # skills.2da row
 crates/sim/src/combat/sheet.rs SHIELD_BREAKER  # feat.2da row

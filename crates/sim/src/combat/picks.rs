@@ -127,7 +127,10 @@ pub fn style_of(line: FeatLine) -> Option<Style> {
         FeatLine::Flurry => Some(Style::Fast),
         FeatLine::CriticalStrike => Some(Style::Medium),
         FeatLine::PowerAttack => Some(Style::Strong),
-        FeatLine::PowerBlast | FeatLine::RapidShot | FeatLine::SniperShot => None,
+        FeatLine::PowerBlast
+        | FeatLine::RapidShot
+        | FeatLine::SniperShot
+        | FeatLine::ShieldBreaker => None,
     }
 }
 

@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `d55051ac3b157d43`.
+Edition `39853eb166476f14`.
 
 ## Contents
 
@@ -66,6 +66,10 @@ Edition `d55051ac3b157d43`.
   - [Unarmed Specialist](#feats-unarmed-specialist)
   - [Evasion](#feats-evasion)
   - [Class Skill Feats](#feats-class-skill)
+  - [Echani Strike](#feats-echani-strike)
+  - [Repulsor Strike](#feats-repulsor-strike)
+  - [Assassin Protocols](#feats-assassin-protocols)
+  - [Shield Breaker](#feats-shield-breaker)
 - [Items](#items)
   - [Using Items in Combat](#items-using)
   - [Medpacs](#items-medpacs)
@@ -2386,6 +2390,119 @@ cap.
 
 In KOTOR 1, a class can only pick a Class Skill feat for a skill that is
 not already a class skill.
+
+### <a id="feats-echani-strike"></a>Echani Strike
+
+Adds 1d4 to
+3d4 damage to
+unarmed attacks (stacking with Unarmed Specialist), with a
+10% to 20% chance
+(scaled by attack rate) to knock the target down unless it makes a Fortitude
+save against DC 15 plus the attacker's level.
+
+<a id="feats-echani-strike-dice"></a>**Echani Strike Dice** = **1 dice / 2 dice / 3 dice** (`1 / 2 / 3 dice`) · `feats.echani_strike.dice`
+
+Echani Strike I **1 dice** · Echani Strike II **2 dice** · Echani Strike III **3 dice**
+
+Adds 1 / 2 / 3 extra damage dice to unarmed attacks.
+
+<sub>Source: KOTOR 2's feat descriptions ("1-4", "2-8", "3-12"). Code: `sim::combat::damage::weapon_roll`.</sub>
+
+<a id="feats-echani-strike-die"></a>**Echani Strike Die** = **4** · `feats.echani_strike.die`
+
+Each Echani Strike die rolls 1 to 4.
+
+<sub>Source: KOTOR 2's feat descriptions ("1-4"). Code: `sim::combat::damage::weapon_roll`.</sub>
+
+<a id="feats-echani-strike-chance"></a>**Echani Strike Knockdown Chance** = **10% / 15% / 20%** (`10 / 15 / 20%`) · `feats.echani_strike.chance`
+
+Echani Strike I **10%** · Echani Strike II **15%** · Echani Strike III **20%**
+
+On an unarmed hit, rolls 10% / 15% / 20% scaled by the hit's share of a round to attempt knockdown.
+
+<sub>Source: KOTOR 2's feat descriptions ("10% chance", "15% chance", "20% chance"). Code: `sim::combat::gear::feat_on_hits`.</sub>
+
+<a id="feats-echani-strike-dc-base"></a>**Echani Strike Save Base DC** = **15 points** · `feats.echani_strike.dc_base`
+
+Knockdown Fortitude save DC is 15 plus the attacker's level.
+
+<sub>Source: KOTOR 2's feat descriptions ("DC 15 + character level"). Code: `sim::combat::gear::feat_on_hits`.</sub>
+
+### <a id="feats-repulsor-strike"></a>Repulsor Strike
+
+Adds 1d6 to
+3d6
+electrical damage to unarmed attacks, with a 10%
+to 20% chance (scaled by attack rate) to slow
+the target for 2 rounds unless it makes a Fortitude save
+against DC 15 plus the attacker's level.
+
+<a id="feats-repulsor-strike-dice"></a>**Repulsor Strike Dice** = **1 dice / 2 dice / 3 dice** (`1 / 2 / 3 dice`) · `feats.repulsor_strike.dice`
+
+Repulsor Strike **1 dice** · Electrical Strike **2 dice** · Gravitonic Strike **3 dice**
+
+Adds 1 / 2 / 3 electrical damage dice to unarmed attacks.
+
+<sub>Source: KOTOR 2's feat descriptions ("1-6", "2-12", "3-18" electrical damage). Code: `sim::combat::damage::weapon_damage`.</sub>
+
+<a id="feats-repulsor-strike-die"></a>**Repulsor Strike Die** = **6** · `feats.repulsor_strike.die`
+
+Each Repulsor Strike die rolls 1 to 6.
+
+<sub>Source: KOTOR 2's feat descriptions ("1-6"). Code: `sim::combat::damage::weapon_damage`.</sub>
+
+<a id="feats-repulsor-strike-chance"></a>**Repulsor Strike Slow Chance** = **10% / 15% / 20%** (`10 / 15 / 20%`) · `feats.repulsor_strike.chance`
+
+Repulsor Strike **10%** · Electrical Strike **15%** · Gravitonic Strike **20%**
+
+On an unarmed hit, rolls 10% / 15% / 20% scaled by the hit's share of a round to attempt Slow.
+
+<sub>Source: KOTOR 2's feat descriptions ("10% chance", "15% chance", "20% chance"). Code: `sim::combat::gear::feat_on_hits`.</sub>
+
+<a id="feats-repulsor-strike-dc-base"></a>**Repulsor Strike Save Base DC** = **15 points** · `feats.repulsor_strike.dc_base`
+
+Slow Fortitude save DC is 15 plus the attacker's level.
+
+<sub>Source: KOTOR 2's feat descriptions ("DC 15 + character level"). Code: `sim::combat::gear::feat_on_hits`.</sub>
+
+<a id="feats-repulsor-strike-rounds"></a>**Repulsor Strike Slow Duration** = **2 rounds** · `feats.repulsor_strike.rounds`
+
+Target is slowed for 2 rounds (3 seconds per round) on a failed Fortitude save.
+
+<sub>Source: KOTOR 2's feat descriptions ("for 2 rounds"). Code: `sim::combat::gear::feat_on_hits`.</sub>
+
+### <a id="feats-assassin-protocols"></a>Assassin Protocols
+
+On a critical hit with any weapon, has a 20%
+chance (scaled by attack rate) to remove a fraction of the target's remaining
+vitality unless it makes a Fortitude save against DC
+10 plus the attacker's level.
+
+<a id="feats-assassin-protocols-chance"></a>**Assassin Protocols Trigger Chance** = **20%** · `feats.assassin_protocols.chance`
+
+On a critical hit that leaves the target alive, rolls 20% scaled by the hit's share of a round.
+
+<sub>Source: KOTOR 2's feat descriptions ("20% chance"). Code: `sim::combat::gear::assassin_protocol_loss`.</sub>
+
+<a id="feats-assassin-protocols-dc-base"></a>**Assassin Protocols Save Base DC** = **10 points** · `feats.assassin_protocols.dc_base`
+
+Fortitude save DC is 10 plus the attacker's level.
+
+<sub>Source: KOTOR 2's feat descriptions ("DC 10 + character level"). Code: `sim::combat::gear::assassin_protocol_loss`.</sub>
+
+<a id="feats-assassin-protocols-divisor"></a>**Assassin Protocols Vitality Divisor** = **4 / 3 / 2** · `feats.assassin_protocols.divisor`
+
+Assassin Protocol I **4** · Assassin Protocol II **3** · Assassin Protocol III **2**
+
+Target loses remaining vitality divided by 4 / 3 / 2 on a failed save.
+
+<sub>Source: KOTOR 2's feat descriptions ("1/4", "1/3", "1/2" of target's remaining vitality). Code: `sim::combat::gear::assassin_protocol_loss`.</sub>
+
+### <a id="feats-shield-breaker"></a>Shield Breaker
+
+Once chosen from the power wheel, the action bar or by the combat AI, the
+attacker's next melee or unarmed strike collapses the target's active energy
+shield.
 
 ## <a id="items"></a>Items
 

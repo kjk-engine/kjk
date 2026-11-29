@@ -62,16 +62,18 @@ pub enum FeatLine {
     PowerBlast,
     RapidShot,
     SniperShot,
+    ShieldBreaker,
 }
 
 impl FeatLine {
-    pub const ALL: [FeatLine; 6] = [
+    pub const ALL: [FeatLine; 7] = [
         FeatLine::PowerAttack,
         FeatLine::CriticalStrike,
         FeatLine::Flurry,
         FeatLine::PowerBlast,
         FeatLine::RapidShot,
         FeatLine::SniperShot,
+        FeatLine::ShieldBreaker,
     ];
 
     /// The line's `feat.2da` rows, lowest tier first.
@@ -83,6 +85,7 @@ impl FeatLine {
             FeatLine::PowerBlast => &feats::POWER_BLAST,
             FeatLine::RapidShot => &feats::RAPID_SHOT,
             FeatLine::SniperShot => &feats::SNIPER_SHOT,
+            FeatLine::ShieldBreaker => &[feats::SHIELD_BREAKER],
         }
     }
 
@@ -90,7 +93,10 @@ impl FeatLine {
     fn melee(self) -> bool {
         matches!(
             self,
-            FeatLine::PowerAttack | FeatLine::CriticalStrike | FeatLine::Flurry
+            FeatLine::PowerAttack
+                | FeatLine::CriticalStrike
+                | FeatLine::Flurry
+                | FeatLine::ShieldBreaker
         )
     }
 
@@ -378,13 +384,17 @@ impl Content {
     /// feat lines and stealth mode.
     fn bit(self) -> Bit {
         const MINE: u16 = Shelf::ALL.len() as u16;
+        // Keep `Stealth` at bit `MINE + 1 + 6` (its pre-ShieldBreaker place)
+        // so older saves keep their seen-bar stealth bit intact.
+        const STEALTH: u16 = MINE + 1 + 6;
         match self {
             Content::Power(row) => Bit::Power(row),
             Content::Device(row) => Bit::Device(row),
             Content::Item(shelf) => Bit::Other(shelf as u16),
             Content::Mine => Bit::Other(MINE),
+            Content::Feat(FeatLine::ShieldBreaker) => Bit::Other(STEALTH + 1),
             Content::Feat(line) => Bit::Other(MINE + 1 + line as u16),
-            Content::Stealth => Bit::Other(MINE + 1 + FeatLine::ALL.len() as u16),
+            Content::Stealth => Bit::Other(STEALTH),
         }
     }
 }

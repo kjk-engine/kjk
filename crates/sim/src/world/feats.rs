@@ -20,9 +20,15 @@ use fmt_odyssey::ncs::{Const, Op};
 
 use super::{Fighting, Id, SimWorld};
 use crate::action::Action;
+use crate::combat::bar::{self, Content, FeatLine, Rules};
 use crate::combat::damage::{self, Blow, FriendlyFire, Relation, Source};
+use crate::combat::effects::{Lasting, Modifies};
+use crate::combat::gear::{self, Struck, immunity};
+use crate::combat::items::Shielded;
 use crate::combat::passive::{self, Game};
-use crate::combat::sheet::{Ability, Rows, Sheet, Weapon, damage_types, feats, skills, type_rows};
+use crate::combat::sheet::{
+    Ability, Delivery, Rows, Sheet, Weapon, damage_types, factions, feats, flags, skills, type_rows,
+};
 use crate::combat::{Location, grenades};
 use crate::input::Seat;
 use crate::inventory::{Catalog, ItemFacts, PARTY, slots};
@@ -559,6 +565,10 @@ fn rules() -> Checks {
         same_level_picks(),
         power_level_total(),
         ranks_apart_from_bonuses(),
+        echani_strike(),
+        repulsor_strike(),
+        assassin_protocols(),
+        shield_breaker(),
     ]
 }
 
@@ -1024,6 +1034,514 @@ fn levels() -> (&'static str, Result<String, String>) {
                 CON + 1,
                 short.map(|sheet| sheet.level)
             ),
+        ),
+    )
+}
+
+/// Echani Strike I to III: 1d4/2d4/3d4 extra unarmed damage (stacking with
+/// Unarmed Specialist, highest rank only), 10%/15%/20% knockdown scaled by
+/// round share against Fortitude DC 15 + attacker's level, blocked by
+/// knockdown immunity.
+fn echani_strike() -> (&'static str, Result<String, String>) {
+    let unarmed = Weapon {
+        dice: 1,
+        die: 4,
+        delivery: Delivery::Unarmed,
+        damage_types: 1 << type_rows::BLUDGEONING,
+        ..Weapon::UNARMED
+    };
+    let melee = weapon(5, feats::PROFICIENCY_MELEE);
+    let pistol = weapon(12, feats::PROFICIENCY_BLASTER);
+    let mut base_att = Sheet {
+        level: 10,
+        ..with(&[], [None; 2])
+    };
+    base_att.abilities[Ability::Strength as usize] = 10;
+    let base_min = damage::weapon_roll(&unarmed, Some(&base_att), &mut |_| 1);
+    let base_max = damage::weapon_roll(&unarmed, Some(&base_att), &mut |sides| i64::from(sides));
+
+    let min_max = |known: &[u16], w: &Weapon| {
+        let mut att = with(known, [None; 2]);
+        att.abilities[Ability::Strength as usize] = 10;
+        (
+            damage::weapon_roll(w, Some(&att), &mut |_| 1),
+            damage::weapon_roll(w, Some(&att), &mut |sides| i64::from(sides)),
+        )
+    };
+    let ranks_ok = min_max(&[feats::ECHANI_STRIKE[0]], &unarmed) == (base_min + 1, base_max + 4)
+        && min_max(&[feats::ECHANI_STRIKE[1]], &unarmed) == (base_min + 2, base_max + 8)
+        && min_max(&[feats::ECHANI_STRIKE[2]], &unarmed) == (base_min + 3, base_max + 12)
+        && min_max(
+            &[feats::ECHANI_STRIKE[0], feats::ECHANI_STRIKE[2]],
+            &unarmed,
+        ) == (base_min + 3, base_max + 12)
+        && min_max(
+            &[feats::ECHANI_STRIKE[0], feats::UNARMED_SPECIALIST[0]],
+            &unarmed,
+        ) == (base_min + 2, base_max + 8)
+        && min_max(&[feats::ECHANI_STRIKE[2]], &melee) == min_max(&[], &melee)
+        && min_max(&[feats::ECHANI_STRIKE[2]], &pistol) == min_max(&[], &pistol);
+
+    let weak = Sheet {
+        saves: [-20; 3],
+        ..soldier(&[])
+    };
+    let tough = Sheet {
+        saves: [40; 3],
+        ..soldier(&[])
+    };
+    let mut rng = SimRng::new(7, 1);
+    let mut roll_rate = |rank: usize, share: u32, target: &Sheet, immune: bool, n: u32| -> u32 {
+        let mut att = base_att;
+        att.feats = att.feats.with(feats::ECHANI_STRIKE[rank]);
+        let mut fighter = crate::combat::Fighter::of(target);
+        if immune {
+            fighter.effects.add(
+                Lasting {
+                    modifies: Modifies::Immunity,
+                    amount: 0,
+                    of: immunity::KNOCKDOWN,
+                    until: 10_000,
+                    spell: u16::MAX,
+                    by: 0,
+                    id: 1,
+                    at: 0,
+                    third: 0,
+                },
+                0,
+            );
+        }
+        (0..n)
+            .filter(|_| {
+                gear::feat_on_hits(&att, &unarmed, target, &fighter, (0, share), &mut rng)
+                    .contains(&Struck::Knockdown)
+            })
+            .count() as u32
+    };
+    let slow_counts = [
+        roll_rate(0, 1000, &weak, false, 1000),
+        roll_rate(1, 1000, &weak, false, 1000),
+        roll_rate(2, 1000, &weak, false, 1000),
+    ];
+    let fast_count = roll_rate(2, 200, &weak, false, 5000);
+    let saved_count = roll_rate(2, 1000, &tough, false, 200);
+    let immune_count = roll_rate(2, 1000, &weak, true, 200);
+    let rates_ok = (65..=135).contains(&slow_counts[0])
+        && (110..=190).contains(&slow_counts[1])
+        && (160..=240).contains(&slow_counts[2])
+        && (150..=250).contains(&fast_count)
+        && saved_count <= 5
+        && immune_count == 0;
+    (
+        "echani_strike",
+        check(
+            ranks_ok && rates_ok,
+            format!(
+                "ranks {ranks_ok}, slow {slow_counts:?}, fast {fast_count}/5000, \
+                 saved {saved_count}, immune {immune_count}"
+            ),
+        ),
+    )
+}
+
+/// Repulsor, Electrical and Gravitonic Strike: 1d6/2d6/3d6 electrical unarmed
+/// damage taken through target's electrical guard, plus 10%/15%/20% Slow for
+/// 2 rounds scaled by share vs Fortitude DC 15 + attacker's level, blocked by
+/// Slow immunity.
+fn repulsor_strike() -> (&'static str, Result<String, String>) {
+    let unarmed = Weapon {
+        dice: 1,
+        die: 4,
+        delivery: Delivery::Unarmed,
+        damage_types: 1 << type_rows::BLUDGEONING,
+        ..Weapon::UNARMED
+    };
+    let melee = weapon(5, feats::PROFICIENCY_MELEE);
+    let mut base_att = Sheet {
+        level: 10,
+        ..with(&[], [None; 2])
+    };
+    base_att.abilities[Ability::Strength as usize] = 10;
+    let plain_target = soldier(&[]);
+    let mut elec_res = soldier(&[]);
+    elec_res.guards.resist[usize::from(type_rows::ELECTRICAL)] = 30;
+
+    let dmg = |known: &[u16], w: &Weapon, tgt: &Sheet| {
+        let mut att = with(known, [None; 2]);
+        att.abilities[Ability::Strength as usize] = 10;
+        let (min_d, _) =
+            damage::weapon_damage(w, Some(&att), tgt, 1, false, 0, Game::Tsl, &mut |_| 1);
+        let (max_d, _) =
+            damage::weapon_damage(w, Some(&att), tgt, 1, false, 0, Game::Tsl, &mut |s| {
+                i64::from(s)
+            });
+        (min_d, max_d)
+    };
+    let base_d = dmg(&[], &unarmed, &plain_target);
+    let melee_base = dmg(&[], &melee, &plain_target);
+    let dmg_ok = dmg(&[feats::REPULSOR_STRIKE[0]], &unarmed, &plain_target)
+        == (base_d.0 + 1, base_d.1 + 6)
+        && dmg(&[feats::REPULSOR_STRIKE[1]], &unarmed, &plain_target)
+            == (base_d.0 + 2, base_d.1 + 12)
+        && dmg(&[feats::REPULSOR_STRIKE[2]], &unarmed, &plain_target)
+            == (base_d.0 + 3, base_d.1 + 18)
+        && dmg(&[feats::REPULSOR_STRIKE[2]], &unarmed, &elec_res) == base_d
+        && dmg(&[feats::REPULSOR_STRIKE[2]], &melee, &plain_target) == melee_base;
+
+    let weak = Sheet {
+        saves: [-20; 3],
+        ..soldier(&[])
+    };
+    let tough = Sheet {
+        saves: [40; 3],
+        ..soldier(&[])
+    };
+    let mut rng = SimRng::new(11, 3);
+    let want = Struck::Slow(2 * damage::ROUND_MS);
+    let mut roll_rate = |rank: usize, share: u32, target: &Sheet, immune: bool, n: u32| -> u32 {
+        let mut att = base_att;
+        att.feats = att.feats.with(feats::REPULSOR_STRIKE[rank]);
+        let mut fighter = crate::combat::Fighter::of(target);
+        if immune {
+            fighter.effects.add(
+                Lasting {
+                    modifies: Modifies::Immunity,
+                    amount: 0,
+                    of: immunity::SLOW,
+                    until: 10_000,
+                    spell: u16::MAX,
+                    by: 0,
+                    id: 1,
+                    at: 0,
+                    third: 0,
+                },
+                0,
+            );
+        }
+        (0..n)
+            .filter(|_| {
+                gear::feat_on_hits(&att, &unarmed, target, &fighter, (0, share), &mut rng)
+                    .contains(&want)
+            })
+            .count() as u32
+    };
+    let slow_counts = [
+        roll_rate(0, 1000, &weak, false, 1000),
+        roll_rate(1, 1000, &weak, false, 1000),
+        roll_rate(2, 1000, &weak, false, 1000),
+    ];
+    let fast_count = roll_rate(2, 200, &weak, false, 5000);
+    let saved_count = roll_rate(2, 1000, &tough, false, 200);
+    let immune_count = roll_rate(2, 1000, &weak, true, 200);
+    let rates_ok = (65..=135).contains(&slow_counts[0])
+        && (110..=190).contains(&slow_counts[1])
+        && (160..=240).contains(&slow_counts[2])
+        && (150..=250).contains(&fast_count)
+        && saved_count <= 5
+        && immune_count == 0;
+    (
+        "repulsor_strike",
+        check(
+            dmg_ok && rates_ok,
+            format!(
+                "damage {dmg_ok}, slow {slow_counts:?}, fast {fast_count}/5000, \
+                 saved {saved_count}, immune {immune_count}"
+            ),
+        ),
+    )
+}
+
+/// Assassin Protocols I to III: on a critical hit leaving target alive, 20%
+/// scaled by share vs Fortitude DC 10 + attacker's level to lose 1/4, 1/3 or
+/// 1/2 remaining HP; plot creatures take 0; Min1HP stops at 100 (1 HP).
+fn assassin_protocols() -> (&'static str, Result<String, String>) {
+    let weak = Sheet {
+        saves: [-20; 3],
+        ..soldier(&[])
+    };
+    let tough = Sheet {
+        saves: [40; 3],
+        ..soldier(&[])
+    };
+    let plot = Sheet {
+        flags: flags::PLOT,
+        saves: [-20; 3],
+        ..soldier(&[])
+    };
+    let min_one = Sheet {
+        flags: flags::MIN_ONE_HP,
+        saves: [-20; 3],
+        ..soldier(&[])
+    };
+    let att_rank = |rank: usize| Sheet {
+        level: 10,
+        ..with(&[feats::ASSASSIN_PROTOCOLS[rank]], [None; 2])
+    };
+    let first_loss = |att: &Sheet, tgt: &Sheet, rem: i32| {
+        let mut rng = SimRng::new(19, 5);
+        (0..200)
+            .find_map(|_| {
+                let l = gear::assassin_protocol_loss(att, tgt, rem, 1000, &mut rng);
+                (l > 0).then_some(l)
+            })
+            .unwrap_or(0)
+    };
+    let mut tough_rng = SimRng::new(23, 7);
+    let tough_hits = (0..200)
+        .filter(|_| {
+            gear::assassin_protocol_loss(&att_rank(2), &tough, 4000, 1000, &mut tough_rng) > 0
+        })
+        .count();
+    let fractions_ok = first_loss(&att_rank(0), &weak, 4000) == 1000
+        && first_loss(&att_rank(1), &weak, 3000) == 1000
+        && first_loss(&att_rank(2), &weak, 4000) == 2000
+        && tough_hits <= 5
+        && first_loss(&att_rank(2), &plot, 4000) == 0
+        && first_loss(&att_rank(2), &min_one, 150) == 50;
+
+    let hk = att_rank(2);
+    let mut rng_slow = SimRng::new(31, 9);
+    let mut rng_fast = SimRng::new(31, 9);
+    let fast_share = gear::round_share(200, 1000);
+    let slow_triggers = (0..3000)
+        .filter(|_| gear::assassin_protocol_loss(&hk, &weak, 4000, 1000, &mut rng_slow) > 0)
+        .count();
+    let fast_triggers = (0..45_000)
+        .filter(|_| gear::assassin_protocol_loss(&hk, &weak, 4000, fast_share, &mut rng_fast) > 0)
+        .count();
+    let rates_ok = (500..=700).contains(&slow_triggers) && (500..=700).contains(&fast_triggers);
+    (
+        "assassin_protocols",
+        check(
+            fractions_ok && rates_ok,
+            format!(
+                "fractions {fractions_ok}, slow {slow_triggers}/3000, fast {fast_triggers}/45000"
+            ),
+        ),
+    )
+}
+
+/// Shield Breaker: offered in bar & wheel for melee/unarmed (not blaster),
+/// toggled by Action::Feat (both avatar and companion AI against shielded foe),
+/// collapses active energy shield on hit, and clears after one strike.
+fn shield_breaker() -> (&'static str, Result<String, String>) {
+    let blade = weapon(5, feats::PROFICIENCY_MELEE);
+    let pistol = weapon(12, feats::PROFICIENCY_BLASTER);
+    let unarmed_sb = with(&[feats::SHIELD_BREAKER], [None; 2]);
+    let melee_sb = with(&[feats::SHIELD_BREAKER], [Some(blade), None]);
+    let gun_sb = with(&[feats::SHIELD_BREAKER], [Some(pistol), None]);
+    let ui_ok = Rules::with(None, (false, &[]), |rules| {
+        let on_bar = bar::assignable(&unarmed_sb, rules)
+            .contains(&Content::Feat(FeatLine::ShieldBreaker))
+            && bar::assignable(&melee_sb, rules).contains(&Content::Feat(FeatLine::ShieldBreaker));
+        let on_wheel_melee = bar::wheel(&melee_sb, rules, 0, &|_| false)
+            .contains(&Content::Feat(FeatLine::ShieldBreaker));
+        let on_wheel_unarmed = bar::wheel(&unarmed_sb, rules, 0, &|_| false)
+            .contains(&Content::Feat(FeatLine::ShieldBreaker));
+        let off_gun = !bar::wheel(&gun_sb, rules, 0, &|_| false)
+            .contains(&Content::Feat(FeatLine::ShieldBreaker));
+        on_bar && on_wheel_melee && on_wheel_unarmed && off_gun
+    });
+
+    let mut action_ok = false;
+    let mut collapse_ok = false;
+    let mut ai_ok = false;
+    let ground = crate::determinism::proving_ground();
+    if let Some(module) = ground.module() {
+        let mut data = (**module).clone();
+        data.repute = crate::module::Repute::at_war([factions::PLAYER, factions::HOSTILE_1]);
+        let foe_sheet = Sheet {
+            faction: factions::HOSTILE_1,
+            max_hp: 200,
+            weapons: [None; 2],
+            ..soldier(&[])
+        };
+        let baodur_sheet = Sheet {
+            faction: factions::PLAYER,
+            level: 6,
+            bab: 6,
+            max_hp: 200,
+            weapons: [None; 2],
+            ..soldier(&[feats::SHIELD_BREAKER])
+        };
+        data.placements
+            .push(Placement::Own(crate::module::ObjectData {
+                sheet: Some(foe_sheet),
+                classes: vec![(0, 6)],
+                template: "foe".into(),
+                ..crate::module::ObjectData::bare(
+                    ObjectKind::Creature,
+                    "foe",
+                    [
+                        data.entry.position[0] + 2.5,
+                        data.entry.position[1],
+                        data.entry.position[2],
+                    ],
+                )
+            }));
+        data.placements
+            .push(Placement::Own(crate::module::ObjectData {
+                sheet: Some(baodur_sheet),
+                classes: vec![(0, 6)],
+                template: "baodur".into(),
+                ..crate::module::ObjectData::bare(
+                    ObjectKind::Creature,
+                    "baodur",
+                    [
+                        data.entry.position[0] + 1.5,
+                        data.entry.position[1],
+                        data.entry.position[2],
+                    ],
+                )
+            }));
+        let level = ground.with_module(data);
+        if let Ok(mut world) = SimWorld::new(WorldConfig::one_seat(), level.clone()) {
+            let snap = world.snapshot();
+            let instances = crate::Instances::in_snapshot(&level, &snap);
+            let find_tag = |tag: &str| {
+                snap.entities
+                    .iter()
+                    .find(|e| instances.of_entity(e).is_some_and(|f| f.tag == tag))
+                    .map(|e| e.id)
+            };
+            if let (Some(foe_id), Some(baodur_id)) = (find_tag("foe"), find_tag("baodur")) {
+                // Give Seat 0 Shield Breaker and toggle Action::Feat.
+                let mut pc_id = None;
+                let mut q = world.world.query::<(
+                    &Id,
+                    Option<&crate::world::Avatar>,
+                    &mut crate::world::PlayerSheet,
+                    &mut Fighting,
+                )>();
+                for (id, avatar, mut sheet, mut fighting) in q.iter_mut(&mut world.world) {
+                    if avatar.is_some() {
+                        pc_id = Some(id.0);
+                        sheet.0.weapons = [None; 2];
+                        sheet.0.feats = sheet.0.feats.with(feats::SHIELD_BREAKER);
+                    } else if id.0 == foe_id {
+                        fighting.0.pack.shield = Some(Shielded::item(1, !0, 10_000, 100_000));
+                    }
+                }
+                if let Some(pc_id) = pc_id {
+                    let mut input = TickInput::default();
+                    input.insert(Seat(0), crate::Command::default());
+                    input.act(
+                        Seat(0),
+                        Action::Feat {
+                            hand: 0,
+                            line: FeatLine::ShieldBreaker,
+                        },
+                    );
+                    let s1 = crate::step(&mut world, 1, &input, 8, StepReason::Authority);
+                    let armed = s1
+                        .get(pc_id)
+                        .and_then(|e| e.fighter)
+                        .is_some_and(|f| f.shield_breaker);
+                    let s2 = crate::step(&mut world, 2, &input, 8, StepReason::Authority);
+                    let disarmed = s2
+                        .get(pc_id)
+                        .and_then(|e| e.fighter)
+                        .is_some_and(|f| !f.shield_breaker);
+                    action_ok = armed && disarmed;
+
+                    // Re-arm and strike the shielded foe in world::harm.
+                    let _ = crate::step(&mut world, 3, &input, 8, StepReason::Authority);
+                    world
+                        .world
+                        .resource_mut::<super::Hits>()
+                        .0
+                        .push(super::Hit {
+                            attacker: pc_id,
+                            target: foe_id,
+                            source: Source::Weapon {
+                                weapon: Weapon::UNARMED,
+                                cadence_ms: 3000,
+                                share: 1000,
+                                area: false,
+                                second: None,
+                                sure: true,
+                            },
+                            point: None,
+                            direction: None,
+                        });
+                    let s4 = crate::step(
+                        &mut world,
+                        4,
+                        &TickInput::default(),
+                        8,
+                        StepReason::Authority,
+                    );
+                    let dropped = s4
+                        .get(foe_id)
+                        .and_then(|e| e.fighter)
+                        .is_some_and(|f| f.pack.shield.is_none())
+                        && s4
+                            .get(pc_id)
+                            .and_then(|e| e.fighter)
+                            .is_some_and(|f| !f.shield_breaker);
+                    // Put another shield back on foe and hit without re-arming: stays up.
+                    let mut q = world.world.query::<(&Id, &mut Fighting)>();
+                    for (id, mut fighting) in q.iter_mut(&mut world.world) {
+                        if id.0 == foe_id {
+                            fighting.0.pack.shield = Some(Shielded::item(1, !0, 10_000, 100_000));
+                        }
+                    }
+                    world
+                        .world
+                        .resource_mut::<super::Hits>()
+                        .0
+                        .push(super::Hit {
+                            attacker: pc_id,
+                            target: foe_id,
+                            source: Source::Weapon {
+                                weapon: Weapon::UNARMED,
+                                cadence_ms: 3000,
+                                share: 1000,
+                                area: false,
+                                second: None,
+                                sure: true,
+                            },
+                            point: None,
+                            direction: None,
+                        });
+                    let s5 = crate::step(
+                        &mut world,
+                        5,
+                        &TickInput::default(),
+                        8,
+                        StepReason::Authority,
+                    );
+                    let stayed_up = s5
+                        .get(foe_id)
+                        .and_then(|e| e.fighter)
+                        .is_some_and(|f| f.pack.shield.is_some());
+                    collapse_ok = dropped && stayed_up;
+                    for tick in 6..=400 {
+                        let s = crate::step(
+                            &mut world,
+                            tick,
+                            &TickInput::default(),
+                            8,
+                            StepReason::Authority,
+                        );
+                        if s.get(baodur_id)
+                            .and_then(|e| e.fighter)
+                            .is_some_and(|f| f.shield_breaker)
+                        {
+                            ai_ok = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    (
+        "shield_breaker",
+        check(
+            ui_ok && action_ok && collapse_ok && ai_ok,
+            format!("ui {ui_ok}, action {action_ok}, collapse {collapse_ok}, ai {ai_ok}"),
         ),
     )
 }

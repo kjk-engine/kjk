@@ -14,27 +14,34 @@
 
 use bevy_ecs::prelude::*;
 
-use super::{Avatar, Fighting, Inputs, Object, PlayerSheet, sheet_of};
+use super::{Avatar, Fighting, Id, Inputs, Object, PlayerSheet, scripts, sheet_of};
 use crate::action::Action;
+use crate::combat::bar::FeatLine;
 use crate::combat::picks::Picks;
 
-/// The seats' melee feat attacks chosen for a single blade. A seat chooses
-/// for the body it plays, in the hand that body fights with.
+/// The seats' melee feat attacks chosen for a single blade, plus toggling
+/// Shield Breaker for the acting body's next melee or unarmed strike. A seat
+/// chooses for the body it plays, in the hand that body fights with.
 pub(super) fn feat_styles(
     inputs: Res<Inputs>,
+    scripts: Res<scripts::Scripts>,
     mut fighters: Query<(
-        &Avatar,
+        &Id,
+        Option<&Avatar>,
         Option<&PlayerSheet>,
         Option<&Object>,
         &mut Fighting,
     )>,
 ) {
+    let lent = super::lent(&scripts.state.party);
     for (seat, action) in inputs.0.actions() {
         let Action::Feat { hand, line } = *action else {
             continue;
         };
-        let Some((_, sheet, object, mut fighting)) =
-            fighters.iter_mut().find(|(avatar, ..)| avatar.0 == *seat)
+        let Some((_, _, sheet, object, mut fighting)) =
+            fighters.iter_mut().find(|(id, avatar, ..)| {
+                super::keyed_by(avatar.map(|a| a.0), id.0, lent) == Some(*seat)
+            })
         else {
             continue;
         };
@@ -42,7 +49,11 @@ pub(super) fn feat_styles(
             continue;
         }
         let sheet = sheet_of(sheet, object);
-        if let Some(style) = Picks::switches_to(&sheet, hand, line) {
+        if line == FeatLine::ShieldBreaker {
+            if line.known(&sheet).is_some() && line.fits(&sheet, hand) {
+                fighting.0.shield_breaker = !fighting.0.shield_breaker;
+            }
+        } else if let Some(style) = Picks::switches_to(&sheet, hand, line) {
             fighting.0.saber.queued = Some(style);
         }
     }

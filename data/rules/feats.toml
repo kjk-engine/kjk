@@ -703,3 +703,168 @@ In KOTOR 1, a class can only pick a Class Skill feat for a skill that is
 not already a class skill.
 """
 applies = ["feat:CLASS_SKILL_AWARENESS", "feat:CLASS_SKILL_COMPUTER_USE", "feat:CLASS_SKILL_DEMOLITIONS", "feat:CLASS_SKILL_REPAIR", "feat:CLASS_SKILL_SECURITY", "feat:CLASS_SKILL_STEALTH", "feat:CLASS_SKILL_TREAT_INJURY"]
+
+[echani_strike]
+title = "Echani Strike"
+summary = """
+Adds {feats.echani_strike.dice[0]:bare}d{feats.echani_strike.die:bare} to
+{feats.echani_strike.dice[2]:bare}d{feats.echani_strike.die:bare} damage to
+unarmed attacks (stacking with Unarmed Specialist), with a
+{feats.echani_strike.chance[0]} to {feats.echani_strike.chance[2]} chance
+(scaled by attack rate) to knock the target down unless it makes a Fortitude
+save against DC {feats.echani_strike.dc_base:bare} plus the attacker's level.
+"""
+applies = ["feat:ECHANI_STRIKE_I", "feat:ECHANI_STRIKE_II", "feat:ECHANI_STRIKE_III"]
+
+[echani_strike.dice]
+name = "Echani Strike Dice"
+type = "u8"
+value = [1, 2, 3]
+labels = ["Echani Strike I", "Echani Strike II", "Echani Strike III"]
+unit = "dice"
+range = [0, 10]
+summary = "Adds {feats.echani_strike.dice[0]:bare} / {feats.echani_strike.dice[1]:bare} / {feats.echani_strike.dice[2]:bare} extra damage dice to unarmed attacks."
+source = "KOTOR 2's feat descriptions (\"1-4\", \"2-8\", \"3-12\")"
+see = "sim::combat::damage::weapon_roll"
+
+[echani_strike.die]
+name = "Echani Strike Die"
+type = "u8"
+value = 4
+range = [1, 20]
+summary = "Each Echani Strike die rolls 1 to {feats.echani_strike.die:bare}."
+source = "KOTOR 2's feat descriptions (\"1-4\")"
+see = "sim::combat::damage::weapon_roll"
+
+[echani_strike.chance]
+name = "Echani Strike Knockdown Chance"
+type = "u8"
+value = [10, 15, 20]
+labels = ["Echani Strike I", "Echani Strike II", "Echani Strike III"]
+unit = "%"
+range = [0, 100]
+summary = "On an unarmed hit, rolls {feats.echani_strike.chance[0]} / {feats.echani_strike.chance[1]} / {feats.echani_strike.chance[2]} scaled by the hit's share of a round to attempt knockdown."
+source = "KOTOR 2's feat descriptions (\"10% chance\", \"15% chance\", \"20% chance\")"
+see = "sim::combat::gear::feat_on_hits"
+
+[echani_strike.dc_base]
+name = "Echani Strike Save Base DC"
+type = "i32"
+value = 15
+unit = "points"
+range = [0, 50]
+summary = "Knockdown Fortitude save DC is {feats.echani_strike.dc_base:bare} plus the attacker's level."
+source = "KOTOR 2's feat descriptions (\"DC 15 + character level\")"
+see = "sim::combat::gear::feat_on_hits"
+
+[repulsor_strike]
+title = "Repulsor Strike"
+summary = """
+Adds {feats.repulsor_strike.dice[0]:bare}d{feats.repulsor_strike.die:bare} to
+{feats.repulsor_strike.dice[2]:bare}d{feats.repulsor_strike.die:bare}
+electrical damage to unarmed attacks, with a {feats.repulsor_strike.chance[0]}
+to {feats.repulsor_strike.chance[2]} chance (scaled by attack rate) to slow
+the target for {feats.repulsor_strike.rounds} unless it makes a Fortitude save
+against DC {feats.repulsor_strike.dc_base:bare} plus the attacker's level.
+"""
+applies = ["feat:REPULSOR_STRIKE", "feat:ELECTRICAL_STRIKE", "feat:GRAVITONIC_STRIKE"]
+
+[repulsor_strike.dice]
+name = "Repulsor Strike Dice"
+type = "u8"
+value = [1, 2, 3]
+labels = ["Repulsor Strike", "Electrical Strike", "Gravitonic Strike"]
+unit = "dice"
+range = [0, 10]
+summary = "Adds {feats.repulsor_strike.dice[0]:bare} / {feats.repulsor_strike.dice[1]:bare} / {feats.repulsor_strike.dice[2]:bare} electrical damage dice to unarmed attacks."
+source = "KOTOR 2's feat descriptions (\"1-6\", \"2-12\", \"3-18\" electrical damage)"
+see = "sim::combat::damage::weapon_damage"
+
+[repulsor_strike.die]
+name = "Repulsor Strike Die"
+type = "u8"
+value = 6
+range = [1, 20]
+summary = "Each Repulsor Strike die rolls 1 to {feats.repulsor_strike.die:bare}."
+source = "KOTOR 2's feat descriptions (\"1-6\")"
+see = "sim::combat::damage::weapon_damage"
+
+[repulsor_strike.chance]
+name = "Repulsor Strike Slow Chance"
+type = "u8"
+value = [10, 15, 20]
+labels = ["Repulsor Strike", "Electrical Strike", "Gravitonic Strike"]
+unit = "%"
+range = [0, 100]
+summary = "On an unarmed hit, rolls {feats.repulsor_strike.chance[0]} / {feats.repulsor_strike.chance[1]} / {feats.repulsor_strike.chance[2]} scaled by the hit's share of a round to attempt Slow."
+source = "KOTOR 2's feat descriptions (\"10% chance\", \"15% chance\", \"20% chance\")"
+see = "sim::combat::gear::feat_on_hits"
+
+[repulsor_strike.dc_base]
+name = "Repulsor Strike Save Base DC"
+type = "i32"
+value = 15
+unit = "points"
+range = [0, 50]
+summary = "Slow Fortitude save DC is {feats.repulsor_strike.dc_base:bare} plus the attacker's level."
+source = "KOTOR 2's feat descriptions (\"DC 15 + character level\")"
+see = "sim::combat::gear::feat_on_hits"
+
+[repulsor_strike.rounds]
+name = "Repulsor Strike Slow Duration"
+type = "u64"
+value = 2
+unit = "rounds"
+range = [1, 10]
+summary = "Target is slowed for {feats.repulsor_strike.rounds} ({combat.timing.round_ms:s} per round) on a failed Fortitude save."
+source = "KOTOR 2's feat descriptions (\"for 2 rounds\")"
+see = "sim::combat::gear::feat_on_hits"
+
+[assassin_protocols]
+title = "Assassin Protocols"
+summary = """
+On a critical hit with any weapon, has a {feats.assassin_protocols.chance}
+chance (scaled by attack rate) to remove a fraction of the target's remaining
+vitality unless it makes a Fortitude save against DC
+{feats.assassin_protocols.dc_base:bare} plus the attacker's level.
+"""
+applies = ["feat:ASSASSIN_PROTOCOL_I", "feat:ASSASSIN_PROTOCOL_II", "feat:ASSASSIN_PROTOCOL_III"]
+
+[assassin_protocols.chance]
+name = "Assassin Protocols Trigger Chance"
+type = "u8"
+value = 20
+unit = "%"
+range = [0, 100]
+summary = "On a critical hit that leaves the target alive, rolls {feats.assassin_protocols.chance} scaled by the hit's share of a round."
+source = "KOTOR 2's feat descriptions (\"20% chance\")"
+see = "sim::combat::gear::assassin_protocol_loss"
+
+[assassin_protocols.dc_base]
+name = "Assassin Protocols Save Base DC"
+type = "i32"
+value = 10
+unit = "points"
+range = [0, 50]
+summary = "Fortitude save DC is {feats.assassin_protocols.dc_base:bare} plus the attacker's level."
+source = "KOTOR 2's feat descriptions (\"DC 10 + character level\")"
+see = "sim::combat::gear::assassin_protocol_loss"
+
+[assassin_protocols.divisor]
+name = "Assassin Protocols Vitality Divisor"
+type = "i32"
+value = [4, 3, 2]
+labels = ["Assassin Protocol I", "Assassin Protocol II", "Assassin Protocol III"]
+range = [1, 10]
+summary = "Target loses remaining vitality divided by {feats.assassin_protocols.divisor[0]:bare} / {feats.assassin_protocols.divisor[1]:bare} / {feats.assassin_protocols.divisor[2]:bare} on a failed save."
+source = "KOTOR 2's feat descriptions (\"1/4\", \"1/3\", \"1/2\" of target's remaining vitality)"
+see = "sim::combat::gear::assassin_protocol_loss"
+
+[shield_breaker]
+title = "Shield Breaker"
+summary = """
+Once chosen from the power wheel, the action bar or by the combat AI, the
+attacker's next melee or unarmed strike collapses the target's active energy
+shield.
+"""
+applies = ["feat:SHIELD_BREAKER"]

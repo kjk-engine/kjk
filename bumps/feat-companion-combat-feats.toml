@@ -1,0 +1,8 @@
+sim = "Echani Strike, Repulsor/Electrical/Gravitonic Strike, Assassin Protocols, and Shield Breaker on the power wheel, action bar, and combat AI"
+
+[formats]
+snapshot = "a fighter keeps whether Shield Breaker is armed for its next melee or unarmed strike (`Fighter::shield_breaker`), and the action bar holds Shield Breaker (`FeatLine::ShieldBreaker`)."
+replay = "a feat attack action may name Shield Breaker (`FeatLine::ShieldBreaker`)."
+
+[migrations]
+snapshot = "old saves read `shield_breaker = false` and never contain Shield Breaker on the action bar"

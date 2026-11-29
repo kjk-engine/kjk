@@ -514,6 +514,9 @@ pub struct Fighter {
     /// as in both games. A creature carried into another module, or made
     /// again from the party table, is drawn.
     pub hidden: bool,
+    /// Whether Bao-Dur's Shield Breaker is armed for his next melee or unarmed
+    /// strike, collapsing the target's active energy shield on hit.
+    pub shield_breaker: bool,
 }
 
 /// What scripts made of a body for good (I35): TSL's `ChangeObjectAppearance`
@@ -673,6 +676,7 @@ impl Fighter {
             flourish_ready: 0,
             look: Look::default(),
             hidden: false,
+            shield_breaker: false,
         }
     }
 
@@ -819,6 +823,7 @@ impl Fighter {
         });
         self.saber.on = false;
         self.target = None;
+        self.shield_breaker = false;
         super::effects::strip(self, now);
     }
 
@@ -910,6 +915,7 @@ impl Fighter {
         out.u8(self.grab_pick);
         out.u64(self.swung_at);
         out.u8(u8::from(self.hidden));
+        out.u8(u8::from(self.shield_breaker));
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<Fighter, DecodeError> {
@@ -1024,6 +1030,16 @@ impl Fighter {
         } else {
             false
         };
+        let at = input.at();
+        let shield_breaker = if input.since(crate::since::snapshot::FEAT_COMPANION_COMBAT_FEATS) {
+            match input.u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err(input.invalid("shield breaker", at)),
+            }
+        } else {
+            false
+        };
         Ok(Fighter {
             hp,
             fp,
@@ -1065,6 +1081,7 @@ impl Fighter {
             flourish_ready,
             look,
             hidden,
+            shield_breaker,
         })
     }
 }

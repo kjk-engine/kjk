@@ -381,6 +381,8 @@ pub fn weapon_roll(weapon: &Weapon, attacker: Option<&Sheet>, die: Die<'_>) -> i
         roll += passive::precise_shot(&sheet.feats, weapon);
         let unarmed = passive::unarmed_dice(&sheet.feats, weapon);
         roll += dice(unarmed, rules::feats::unarmed_specialist::DIE, die);
+        let echani = passive::echani_strike_dice(&sheet.feats, weapon);
+        roll += dice(echani, rules::feats::echani_strike::DIE, die);
     }
     roll.max(rules::combat::damage::LEAST_ROLL)
 }
@@ -414,7 +416,12 @@ pub fn damage_range(sheet: &Sheet, weapon: &Weapon) -> (i64, i64) {
             .flatten()
             .map(|extra| rolled(extra.roll, &mut *die).max(0))
             .sum();
-        weapon_roll(weapon, Some(sheet), die) + extras
+        let repulsor = dice(
+            passive::repulsor_strike_dice(&sheet.feats, weapon),
+            rules::feats::repulsor_strike::DIE,
+            die,
+        );
+        weapon_roll(weapon, Some(sheet), die) + extras + repulsor
     };
     (total(&mut |_| 1), total(&mut |sides| i64::from(sides)))
 }
@@ -479,13 +486,27 @@ pub fn weapon_damage(
     let own = row.map_or(0, |row| row as u8);
     // The other types' damage, each type's rolls added up before the
     // target's guards take it, as the executables total each type.
+    let repulsor = attacker
+        .map(|sheet| crate::combat::passive::repulsor_strike_dice(&sheet.feats, weapon))
+        .filter(|dice| *dice > 0)
+        .map(|dice| {
+            (
+                type_rows::ELECTRICAL,
+                Roll {
+                    dice,
+                    die: rules::feats::repulsor_strike::DIE,
+                    bonus: 0,
+                },
+            )
+        });
     let typed = weapon
         .extras
         .iter()
         .flatten()
         .filter(|extra| extra.damage_type != OWN_TYPE)
         .map(|extra| (extra.damage_type, extra.roll))
-        .chain(versus.map(|versus| (versus.damage_type, versus.damage)));
+        .chain(versus.map(|versus| (versus.damage_type, versus.damage)))
+        .chain(repulsor);
     let mut totals: Vec<(u8, i64)> = Vec::new();
     for (kind, extra) in typed {
         let kind = if kind == OWN_TYPE { own } else { kind };
