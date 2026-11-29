@@ -417,13 +417,21 @@ fn double_blades_sharing_a_name() {
 /// rest at least their own radius clear of the hips, the thigh and a
 /// staff's shin while the thigh swings from 30 degrees back to 60
 /// degrees forward, without a jump in the pose up to 90 degrees.
+/// On K1's slim body, a hilt swings on its loop through a made-up run
+/// by at least 3 degrees and within its cone, keeps its own radius clear
+/// of the body, settles below half a degree a second within 1.5 seconds
+/// of the stop and of being put on the belt, stays within 1 degree of rest
+/// at idle, and ends within 1.5 degrees of the same place at 30, 60, 144
+/// and 240 frames a second. A staff's upper end stays at most 8 cm above
+/// its loop, and a crossguard's side blades stay within 15 degrees of
+/// fore and aft.
 /// Needs `--features rig` (proposed 2026-11-29, awaiting approval).
 #[test]
 fn hilt_stow() {
     #[cfg(not(feature = "rig"))]
     println!("hilt_stow skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
-    probed("hilt stow", &kjk_game::hilt_stow::probes(), 5);
+    probed("hilt stow", &kjk_game::hilt_stow::probes(), 12);
 }
 
 /// A walker at a dung heap (`sim::motion::prop_step_probes::heap_probes`).

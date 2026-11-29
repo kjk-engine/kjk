@@ -1858,7 +1858,7 @@ fn draw(
     // The hilts on the belts hang from the bodies as posed, a cutscene's
     // stunts too.
     view.cast
-        .hang_hilts(&mut transforms, &globals, root.iter().next());
+        .hang_hilts(ms, &mut transforms, &globals, root.iter().next());
     // What KOTOR's clips' own events bring as drawn (`clip_events`): the
     // scripts' and rounds' clips, and a cutscene's stunts.
     let mut heard = view.cast.heard();

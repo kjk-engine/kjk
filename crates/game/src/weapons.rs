@@ -92,6 +92,7 @@ use sim::combat::{Fighter, Sheath};
 use sim::skeleton::Hand;
 use vfs::resolver::Resolver;
 
+use crate::hilt_stow::swing::{self, Swing};
 use crate::hilt_stow::{HiltStowShape, HipMount};
 use crate::scene::LiveBlades;
 use crate::viewer::{self, BladeSpec, Placed, SaberColor};
@@ -1707,6 +1708,11 @@ struct Wield {
     /// For a hilt carried on the belt, where it hangs from its loop
     /// (`Hands::hip`).
     hip: Option<HipMount>,
+    /// Its swing on the belt loop while it hangs there (`hilt_stow::swing`).
+    swing: Option<Swing>,
+    /// It was just put on the belt from the hand: its swing starts by
+    /// settling against the leg.
+    settle: bool,
 }
 
 /// Where a weapon model hangs: the hand that holds it in a fight, where it
@@ -1953,6 +1959,8 @@ impl Wielded {
                 hip: hands
                     .hip
                     .filter(|_| stow == Some(Stow::Hip) && armed.stow.is_some() && belt.is_some()),
+                swing: None,
+                settle: false,
             })
         });
         Wielded {
@@ -2190,6 +2198,7 @@ impl Wielded {
                 // (`hang_hilts`).
                 let local = (hung != Hung::Belt || wield.hip.is_none()).then_some(local);
                 hang(props.commands, wield.root, to, local);
+                wield.settle = hung == Hung::Belt && wield.hung == Hung::Hand;
                 wield.hung = hung;
             }
             if shown {
@@ -2268,12 +2277,15 @@ impl Wielded {
         self.drawn = drawn;
     }
 
-    /// Places each hilt hung from its belt loop at its resting pose
-    /// (`hilt_stow::hang::rest_pose`), the body posed as `transforms` have
-    /// it now. `globals` give the pelvis's turn in the world as last
-    /// drawn, and `world_down` the way down in the world.
+    /// Places each hilt hung from its belt loop at view ms `ms`, the body
+    /// posed as `transforms` have it now: swinging on its loop
+    /// (`hilt_stow::swing`), or at its resting pose
+    /// (`hilt_stow::hang::rest_pose`) when `sways` is false. `globals`
+    /// give the pelvis's place in the world as last drawn, and
+    /// `world_down` the way down in the world.
     pub fn hang_hilts(
         &mut self,
+        (ms, sways): (f64, bool),
         transforms: &mut Query<&mut Transform>,
         globals: &Query<&GlobalTransform>,
         world_down: Vec3,
@@ -2284,17 +2296,41 @@ impl Wielded {
                 continue;
             };
             if wield.hung != Hung::Belt || wield.away {
+                wield.swing = None;
                 continue;
             }
             let side = usize::from(slot == 1);
             let pelvis = globals
                 .get(hip.pelvis)
-                .map_or(Quat::IDENTITY, GlobalTransform::rotation);
-            let down = hip.down(pelvis, world_down);
-            let Some(around) = hip.around(&shape, side, transforms, down) else {
+                .map_or((Vec3::ZERO, Quat::IDENTITY), |global| {
+                    (global.translation(), global.rotation() * hip.rig.turn)
+                });
+            let gravity = hip.down(pelvis.1 * hip.rig.turn.inverse(), world_down);
+            let Some(around) = hip.around(&shape, side, transforms, gravity) else {
                 continue;
             };
-            let pose = crate::hilt_stow::hang::rest_pose(&shape, hip.rig, side, &around);
+            let rest = crate::hilt_stow::hang::rest_pose(&shape, hip.rig, side, &around);
+            let at = swing::Moment {
+                shape: &shape,
+                rig: hip.rig,
+                side,
+                around: &around,
+                rest,
+                pelvis,
+                gravity,
+                ms,
+            };
+            let settle = std::mem::take(&mut wield.settle);
+            let pose = match &mut wield.swing {
+                _ if !sways => rest,
+                Some(swing) if !swing.stale(&at) => swing.step(&at),
+                _ => {
+                    let fresh = Swing::new(&at, settle);
+                    let pose = fresh.pose();
+                    wield.swing = Some(fresh);
+                    pose
+                }
+            };
             if let Ok(mut transform) = transforms.get_mut(wield.root) {
                 *transform = pose.transform(&shape, hip.rig);
             }

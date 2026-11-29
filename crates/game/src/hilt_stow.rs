@@ -15,6 +15,14 @@
 //!   thighs and shins. They are fitted to the outer 98% of the vertices,
 //!   not to the 65% a ragdoll's capsules hold, so that a hilt resting on
 //!   them stays outside the skin and outside a robe's skirt.
+//! - **The resting pose** (`hang::rest_pose`) is worked out each frame from
+//!   the posed body: the hilt leans back and out as its kind does, and
+//!   turns further out as little as keeps it clear of the hips and legs.
+//! - **The swing** (`swing::Swing`) hangs the hilt from its loop as a rigid
+//!   rod stepped 240 times a second. It feels part of the pelvis's starts,
+//!   stops and turns, is pulled back toward its resting pose, stays in a
+//!   cone about it and is pushed out of the body. `KJK_HILT_SWAY=off`
+//!   (`SWAY_VAR`) keeps every hilt at its resting pose.
 
 use asset_odyssey::model::ModelIr;
 use bevy::prelude::*;
@@ -327,6 +335,7 @@ pub fn closest_between_tapered(from: Vec3, to: Vec3, capsule: &Tapered) -> Close
 
 pub mod hang;
 mod rig;
+pub mod swing;
 pub use rig::HipRig;
 
 #[cfg(feature = "probes")]
@@ -336,6 +345,22 @@ pub use probes::probes;
 mod probes;
 #[cfg(feature = "probes")]
 mod rest_probes;
+#[cfg(feature = "probes")]
+mod swing_probes;
+
+/// The developers' switch that turns the swing off (`KJK_HILT_SWAY=off`):
+/// a hilt then stays at its resting pose, to compare the two.
+pub const SWAY_VAR: &str = "KJK_HILT_SWAY";
+
+/// Whether hilts swing on their loops (`SWAY_VAR`), read once.
+pub fn sways() -> bool {
+    static SWAYS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SWAYS.get_or_init(|| {
+        std::env::var(SWAY_VAR)
+            .ok()
+            .is_none_or(|value| !value.eq_ignore_ascii_case("off"))
+    })
+}
 
 /// Where a body hangs lightsaber hilts from its belt: its rig and the
 /// entities of the nodes the rig names (`HipRig`).

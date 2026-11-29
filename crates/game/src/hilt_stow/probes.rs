@@ -24,6 +24,9 @@ pub fn probes() -> Checks {
             super::rest_probes::rest_poses(),
         ),
     ]
+    .into_iter()
+    .chain(super::swing_probes::probes())
+    .collect()
 }
 
 /// The bodies the rigs are checked on: a slim one, heavy armour, K1's Jedi
@@ -241,15 +244,7 @@ fn made_up_hilts() -> Result<String, String> {
         &[blade([0.0, 0.0, 0.15], up, None)],
         false,
     );
-    let cross = HiltStowShape::of(
-        &boxed("cross", [-0.015, -0.015, -0.12], [0.015, 0.015, 0.1]),
-        &[
-            blade([0.0, 0.0, 0.1], up, None),
-            blade([0.02, 0.0, 0.08], [1.0, 0.0, 0.0], Some(0)),
-            blade([-0.02, 0.0, 0.08], [-1.0, 0.0, 0.0], Some(0)),
-        ],
-        false,
-    );
+    let cross = crossguard_shape();
     let staff = HiltStowShape::of(
         &boxed("staff", [-0.015, -0.015, -0.3], [0.015, 0.015, 0.3]),
         &[
@@ -475,4 +470,19 @@ impl Tally {
             format!("wrong: {:?}; {}", self.wrong, lines.join("; ")),
         )
     }
+}
+
+/// A made-up crossguard hilt: a box 22 cm long and 3 cm wide, its main
+/// blade up +Z and its two side blades along +X and −X.
+pub(super) fn crossguard_shape() -> HiltStowShape {
+    let up = [0.0, 0.0, 1.0];
+    HiltStowShape::of(
+        &boxed("cross", [-0.015, -0.015, -0.12], [0.015, 0.015, 0.1]),
+        &[
+            blade([0.0, 0.0, 0.1], up, None),
+            blade([0.02, 0.0, 0.08], [1.0, 0.0, 0.0], Some(0)),
+            blade([-0.02, 0.0, 0.08], [-1.0, 0.0, 0.0], Some(0)),
+        ],
+        false,
+    )
 }

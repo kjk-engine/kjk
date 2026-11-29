@@ -29,7 +29,10 @@ const CLEAR_UP_TO: i32 = 60;
 const MOST_TURN_PER_DEGREE: f32 = 10.0;
 
 /// The hilt's shape as `arm` measures it for K1's model `name`.
-fn shape_of(resolver: &vfs::resolver::Resolver, name: &str) -> Result<HiltStowShape, String> {
+pub(super) fn shape_of(
+    resolver: &vfs::resolver::Resolver,
+    name: &str,
+) -> Result<HiltStowShape, String> {
     let ir = viewer::model(resolver, name)?.ok_or(format!("{name}: not read"))?;
     let mut models = vec![Placed::at(ir, [0.0; 3])];
     let [held, _] = arm(
