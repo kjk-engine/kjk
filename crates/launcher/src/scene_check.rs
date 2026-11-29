@@ -2472,8 +2472,9 @@ fn check_module(
         .cloned()
         .collect();
     if !unreached.is_empty() {
+        type ObjSlot = Mutex<Option<(Found, Vec<Value>)>>;
         let next_obj = std::sync::atomic::AtomicUsize::new(0);
-        let obj_slots: Vec<Mutex<Option<(Found, Vec<Value>)>>> =
+        let obj_slots: Vec<ObjSlot> =
             (0..unreached.len()).map(|_| Mutex::new(None)).collect();
         let thread_count = workers.min(unreached.len());
         std::thread::scope(|scope| {
@@ -2946,6 +2947,7 @@ fn unraised_hooks(found: &Found) -> Vec<Value> {
 /// Checks `modules` of `game` (every module of the install when none),
 /// each in a child `kjk` (`jobs` at once); with `report`, checks the one
 /// module here and writes its JSON there (the child's part).
+#[allow(clippy::too_many_arguments)]
 pub fn check(
     discovery: &Discovery,
     game: &str,
