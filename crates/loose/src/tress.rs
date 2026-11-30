@@ -39,8 +39,9 @@ const SHORTEST: f32 = 0.02;
 const WELD: f32 = 1e-4;
 /// The width of a strand (metres) up to which `Hair`'s values hold as they
 /// are. A solid lock wider than this is heavier and stiffer (`Hair::of`).
-/// Carth's, the Rodians' and the Jedi Council's strands are 5 to 9 mm wide.
-const WIDTH_FINE: f32 = 0.01;
+/// Carth's strands are 9 and 10 mm wide, Bastila's braids 18 mm and
+/// Mission's lekku about 80 mm.
+const WIDTH_FINE: f32 = 0.012;
 
 /// One mesh with free pieces, at rest.
 #[derive(Debug, Clone)]
@@ -103,10 +104,10 @@ impl Hair {
     /// wider than `WIDTH_FINE` keeps the values, as every strand does with
     /// `solid_locks=0`.
     pub fn of(self, width: f32) -> Hair {
-        let fine = (WIDTH_FINE / width).min(1.0);
-        if !fine.is_finite() || crate::switches::value_or("solid_locks", 1.0) == 0.0 {
+        if width <= WIDTH_FINE || crate::switches::value_or("solid_locks", 1.0) == 0.0 {
             return self;
         }
+        let fine = WIDTH_FINE / width;
         Hair {
             bend: self.bend * fine.powi(4),
             drive: self.drive.map(|compliance| compliance * fine.powi(2)),
@@ -436,15 +437,13 @@ fn strand_of(lock: &Lock, piece: &Piece) -> Option<Strand> {
     for k in 1..=segments {
         let middle = k as f32 * step;
         let near = |along: f32| (along - middle).abs() <= step * 0.5;
-        let around: Vec<Vec3> = (piece.vertices.iter().zip(&piece.along))
+        let around: Vec<usize> = (piece.vertices.iter().zip(&piece.along))
             .filter(|&(_, &along)| near(along))
-            .map(|(&v, _)| lock.positions[v])
+            .map(|(&v, _)| v)
             .collect();
-        let (sum, free, n) = (piece.vertices.iter().zip(&piece.along))
-            .filter(|&(_, &along)| near(along))
-            .fold((Vec3::ZERO, 0.0, 0), |(sum, free, n), (&v, _)| {
-                (sum + lock.positions[v], free + lock.freedom[v], n + 1)
-            });
+        let (sum, free, n) = (around.iter()).fold((Vec3::ZERO, 0.0, 0), |(sum, free, n), &v| {
+            (sum + lock.positions[v], free + lock.freedom[v], n + 1)
+        });
         let (at, free) = match n {
             0 => {
                 let (&v, _) = (piece.vertices.iter().zip(&piece.along))
@@ -453,6 +452,7 @@ fn strand_of(lock: &Lock, piece: &Piece) -> Option<Strand> {
             }
             n => (sum / n as f32, free / n as f32),
         };
+        let around: Vec<Vec3> = around.iter().map(|&v| lock.positions[v]).collect();
         if let Some(width) = width_at(&around, at, at - points[k - 1]) {
             widths.push(width);
         }
@@ -468,27 +468,36 @@ fn strand_of(lock: &Lock, piece: &Piece) -> Option<Strand> {
     })
 }
 
-/// The width of a strand at point `at`, which runs along `way`: twice the
-/// spread of the vertices `around` it across the strand, in the direction
-/// where they spread most. A card drawn for a braid is flat, and its width
-/// stands for the braid's. `None` with fewer than three vertices.
+/// The width of a strand at point `at`, which runs along `way`: how far
+/// the vertices `around` it reach across the strand, in the direction where
+/// they spread most. A card drawn for a braid is flat, and its width stands
+/// for the braid's. `None` with fewer than two vertices.
 fn width_at(around: &[Vec3], at: Vec3, way: Vec3) -> Option<f32> {
     let way = way.try_normalize()?;
-    if around.len() < 3 {
+    if around.len() < 2 {
         return None;
     }
     let (u, v) = way.any_orthonormal_pair();
-    let flat: Vec<(f32, f32)> = (around.iter())
-        .map(|&p| ((p - at).dot(u), (p - at).dot(v)))
+    let flat: Vec<glam::Vec2> = (around.iter())
+        .map(|&p| glam::Vec2::new((p - at).dot(u), (p - at).dot(v)))
         .collect();
-    let n = flat.len() as f32;
-    let (mu, mv) = flat.iter().fold((0.0, 0.0), |(a, b), &(x, y)| (a + x / n, b + y / n));
-    let (uu, uv, vv) = flat.iter().fold((0.0, 0.0, 0.0), |(a, b, c), &(x, y)| {
-        let (x, y) = (x - mu, y - mv);
-        (a + x * x / n, b + x * y / n, c + y * y / n)
+    let mean = flat.iter().copied().sum::<glam::Vec2>() / flat.len() as f32;
+    let (uu, uv, vv) = flat.iter().fold((0.0, 0.0, 0.0), |(a, b, c), &p| {
+        let d = p - mean;
+        (a + d.x * d.x, b + d.x * d.y, c + d.y * d.y)
     });
-    let most = (uu + vv) / 2.0 + (((uu - vv) / 2.0).powi(2) + uv * uv).sqrt();
-    Some(2.0 * most.max(0.0).sqrt())
+    let widest = glam::Vec2::new(uv, ((vv - uu) / 2.0) + (((uu - vv) / 2.0).powi(2) + uv * uv).sqrt())
+        .try_normalize()
+        .unwrap_or(match uu >= vv {
+            true => glam::Vec2::X,
+            false => glam::Vec2::Y,
+        });
+    let (low, high) = (flat.iter())
+        .map(|p| p.dot(widest))
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), x| {
+            (low.min(x), high.max(x))
+        });
+    Some(high - low)
 }
 
 /// One character's tresses between frames. A clone shares nothing with

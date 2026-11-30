@@ -504,21 +504,23 @@ pub struct HairCounts {
     /// How much the hair shakes (`Jolts`, on its points).
     pub jolts: Jolt,
     /// How much the hair moves while the body stands still (`Rest`, on its
-    /// points): the turns back a point a second, and the mean move (mm/s).
-    pub rest: (f64, f64),
+    /// free points): the still frames, the turns back a point a second, and
+    /// the mean move (mm/s). Both are 0 without a still frame.
+    pub rest: (usize, f64, f64),
 }
 
 impl HairCounts {
     fn text(&self) -> String {
         format!(
-            "hair: {} strands, {} points; {} frames with hair sunk in the body, {} points in all; jolts: {}; at rest {:.2} turns back a point a second, {:.1} mm/s mean move",
+            "hair: {} strands, {} points; {} frames with hair sunk in the body, {} points in all; jolts: {}; at rest: {} still frames, {:.2} turns back a point a second, {:.1} mm/s mean move",
             self.strands,
             self.points,
             self.sunk.0,
             self.sunk.1,
             self.jolts.text(),
             self.rest.0,
-            self.rest.1
+            self.rest.1,
+            self.rest.2
         )
     }
 
@@ -528,7 +530,7 @@ impl HairCounts {
             "points": self.points,
             "sunk": { "frames": self.sunk.0, "points": self.sunk.1 },
             "jolts": self.jolts.json(),
-            "rest": { "turns": self.rest.0, "move": self.rest.1 },
+            "rest": { "frames": self.rest.0, "turns": self.rest.1, "move": self.rest.2 },
         })
     }
 }
@@ -1091,7 +1093,12 @@ pub fn replay_with(
             let points: Vec<[Vec3; 3]> =
                 (view.positions.iter()).map(|&p| [world_at(p); 3]).collect();
             hair_jolts.add(ms, &points, pelvis_at);
-            let points: Vec<Vec3> = points.iter().map(|p| p[0]).collect();
+            // A strand's root is pinned to the head, so only the free points
+            // count.
+            let points: Vec<Vec3> = (points.iter().zip(&view.parents))
+                .filter(|(_, parent)| parent.is_some())
+                .map(|(p, _)| p[0])
+                .collect();
             match in_window {
                 true => {
                     hair_rest.add(since, (pelvis_at, head_at), &points);
@@ -1166,7 +1173,7 @@ pub fn replay_with(
             strands: tress.shape().strands(),
             points: tress.len(),
             jolts: Jolt::of(&hair_jolts.jolts),
-            rest: hair_rest.rates(),
+            rest: (hair_rest.frames, hair_rest.rates().0, hair_rest.rates().1),
             ..hair
         }),
     })
