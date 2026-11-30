@@ -40,7 +40,7 @@
 //! client over its own predictions and the bodies it draws: where its
 //! contact sparks go (I22 C20).
 
-mod duel;
+pub(crate) mod duel;
 
 use bevy_ecs::prelude::*;
 use collision::{Body, Contents, Extents, UNIT};

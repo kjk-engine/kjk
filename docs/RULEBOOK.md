@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `754d7a37523c5465`.
+Edition `ff95d6a533f52882`.
 
 ## Contents
 
@@ -12835,11 +12835,11 @@ Each point of the Blaster Bolt Deflection bonus on a lightsaber, a crystal or a 
 
 <sub>Source: ours: the advanced saber mode spec, section 4. Code: `sim::combat::saber::duel::shots::bolt_price`.</sub>
 
-<a id="duel-bolts-price-least"></a>**Least Deflection Price** = **25%** · `duel.bolts.price_least`
+<a id="duel-bolts-price-least"></a>**Least Deflection Price** = **12%** · `duel.bolts.price_least`
 
-However many tiers and bonuses a character has, a deflected bolt always costs at least 25% of its normal Stamina, and at least 1 Stamina.
+However many tiers and bonuses a character has, a deflected bolt always costs at least 12% of its normal Stamina, and at least 1 Stamina.
 
-<sub>Source: ours: the advanced saber mode spec, section 4. Code: `sim::combat::saber::duel::shots::bolt_price`.</sub>
+<sub>Source: ours: lowered from 25% so high deflection bonuses (such as Weapon Master Deflect, forms, and crystals) keep scaling past +6. Code: `sim::combat::saber::duel::shots::bolt_price`.</sub>
 
 <a id="duel-bolts-base"></a>**Deflection Cost** = **1 points** · `duel.bolts.base`
 
@@ -12869,13 +12869,13 @@ A player holding down both the block and attack buttons sends each bolt back at 
 
 <sub>Source: docs/SABER-RULES.md 7.3. Code: `sim::combat::saber::duel::shots::cost`.</sub>
 
-<a id="duel-bolts-wild"></a>**Wild Deflection** = **12 points / 7 points** (`12 / 7 points`) · `duel.bolts.wild`
+<a id="duel-bolts-wild"></a>**Wild Deflection** = **0 points / 0 points** (`0 / 0 points`) · `duel.bolts.wild`
 
-anyone **12 points** · Master Jedi Defense **7 points**
+anyone **0 points** · Master Jedi Defense **0 points**
 
-A bolt that hits a blade while its wielder is not blocking flies off wildly, and the wielder loses 12 Stamina. A character with the Master Jedi Defense feat loses 7 instead. This happens to any character with a lit lightsaber, whatever feats they have, unless the bolt comes from the 120 degrees straight behind them. A bolt from there always hits.
+A bolt that hits a blade while its wielder is not blocking flies off wildly, costing 0 Stamina (0 with Master Jedi Defense). This happens to any character with a lit lightsaber, whatever feats they have, unless the bolt comes from the 120 degrees straight behind them. A bolt from there always hits.
 
-<sub>Source: docs/SABER-RULES.md 7.4. Code: `sim::world::sabers`.</sub>
+<sub>Source: ours: lowered from docs/SABER-RULES.md 7.4 (12 / 7) so an unguarded blade graze does not drain Stamina on top of swing costs. Code: `sim::world::sabers`.</sub>
 
 <a id="duel-bolts-wild-spread"></a>**Wild Spread** = **0.4** · `duel.bolts.wild_spread`
 

@@ -868,10 +868,10 @@ see = "sim::combat::saber::duel::shots::bolt_price"
 [bolts.price_least]
 name = "Least Deflection Price"
 type = "i32"
-value = 25
+value = 12
 unit = "%"
 summary = "However many tiers and bonuses a character has, a deflected bolt always costs at least {duel.bolts.price_least:bare}% of its normal Stamina, and at least 1 Stamina."
-source = "ours: the advanced saber mode spec, section 4"
+source = "ours: lowered from 25% so high deflection bonuses (such as Weapon Master Deflect, forms, and crystals) keep scaling past +6"
 see = "sim::combat::saber::duel::shots::bolt_price"
 
 [bolts.base]
@@ -915,11 +915,11 @@ see = "sim::combat::saber::duel::shots::cost"
 [bolts.wild]
 name = "Wild Deflection"
 type = "i32"
-value = [12, 7]
+value = [0, 0]
 labels = ["anyone", "Master Jedi Defense"]
 unit = "points"
-summary = "A bolt that hits a blade while its wielder is not blocking flies off wildly, and the wielder loses {duel.bolts.wild[0]:bare} Stamina. A character with the Master Jedi Defense feat loses {duel.bolts.wild[1]:bare} instead. This happens to any character with a lit lightsaber, whatever feats they have, unless the bolt comes from the 120 degrees straight behind them. A bolt from there always hits."
-source = "docs/SABER-RULES.md 7.4"
+summary = "A bolt that hits a blade while its wielder is not blocking flies off wildly, costing {duel.bolts.wild[0]:bare} Stamina ({duel.bolts.wild[1]:bare} with Master Jedi Defense). This happens to any character with a lit lightsaber, whatever feats they have, unless the bolt comes from the 120 degrees straight behind them. A bolt from there always hits."
+source = "ours: lowered from docs/SABER-RULES.md 7.4 (12 / 7) so an unguarded blade graze does not drain Stamina on top of swing costs"
 see = "sim::world::sabers"
 
 [bolts.wild_spread]
