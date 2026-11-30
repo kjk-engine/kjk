@@ -1256,7 +1256,6 @@ fn closest_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> [f32; 3] {
     [1.0 - v - w, v, w]
 }
 
-
 /// What one frame's step did.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ClothStep {
@@ -1487,8 +1486,7 @@ impl Cloth {
             return ClothStep::default();
         }
         let most = self.settings.most.max(1);
-        let (substeps, h, span) =
-            schedule(&mut self.carried, seconds, self.settings.rate, most);
+        let (substeps, h, span) = schedule(&mut self.carried, seconds, self.settings.rate, most);
         self.waist_slide = WAIST_SPEED * h * substeps as f32;
         let before = self
             .before

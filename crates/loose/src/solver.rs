@@ -189,7 +189,12 @@ impl Before {
 /// four therefore jolted them. The time left over is `carried` to the next
 /// frame. When the substeps reach `most`, the frame's time is shared evenly,
 /// as with `fixed_substep=0`.
-pub(crate) fn schedule(carried: &mut f32, seconds: f32, rate: f32, most: u32) -> (u32, f32, Option<f32>) {
+pub(crate) fn schedule(
+    carried: &mut f32,
+    seconds: f32,
+    rate: f32,
+    most: u32,
+) -> (u32, f32, Option<f32>) {
     let fixed = crate::switches::value_or("fixed_substep", 1.0) != 0.0;
     if !fixed {
         *carried = 0.0;
@@ -696,8 +701,7 @@ impl Solver {
             return (0, false);
         }
         let most = self.settings.most.max(1);
-        let (substeps, h, span) =
-            schedule(&mut self.carried, seconds, self.settings.rate, most);
+        let (substeps, h, span) = schedule(&mut self.carried, seconds, self.settings.rate, most);
         let share = |k: u32| match span {
             Some(due) => (k as f32 * h / due).min(1.0),
             None => k as f32 / substeps as f32,
@@ -1340,7 +1344,8 @@ impl Solver {
     /// With fixed substeps the last substep can end up to one substep
     /// before the frame, and by a different time each frame at a high frame
     /// rate. A free point is therefore aimed at where it would be at the
-    /// frame's end, carried on at its speed over the `carried` time.
+    /// frame's end, carried on at its speed over the `carried` time, and a
+    /// pinned one at its target at the frame's end.
     fn aim(&mut self, frames: &[Frame], to_anchor: Frame, locals: &[Frame]) {
         self.turns.clear();
         let count = self.shape.points.len();
@@ -1349,7 +1354,7 @@ impl Solver {
             let (now, was) = (self.positions[index], self.previous[index]);
             match self.shape.points[index].weight > 0.0 {
                 true => now + (now - was) * ahead,
-                false => now,
+                false => self.targets[index],
             }
         };
         let mut world: Vec<Quat> = Vec::with_capacity(count);

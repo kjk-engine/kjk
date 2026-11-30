@@ -1173,7 +1173,10 @@ pub fn replay_with(
             strands: tress.shape().strands(),
             points: tress.len(),
             jolts: Jolt::of(&hair_jolts.jolts),
-            rest: (hair_rest.frames, hair_rest.rates().0, hair_rest.rates().1),
+            rest: {
+                let (turns, moved) = hair_rest.rates();
+                (hair_rest.frames, turns, moved)
+            },
             ..hair
         }),
     })

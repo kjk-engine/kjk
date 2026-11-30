@@ -104,7 +104,7 @@ impl Hair {
     /// wider than `WIDTH_FINE` keeps the values, as every strand does with
     /// `solid_locks=0`.
     pub fn of(self, width: f32) -> Hair {
-        if width <= WIDTH_FINE || crate::switches::value_or("solid_locks", 1.0) == 0.0 {
+        if !(width > WIDTH_FINE) || crate::switches::value_or("solid_locks", 1.0) == 0.0 {
             return self;
         }
         let fine = WIDTH_FINE / width;
@@ -437,13 +437,15 @@ fn strand_of(lock: &Lock, piece: &Piece) -> Option<Strand> {
     for k in 1..=segments {
         let middle = k as f32 * step;
         let near = |along: f32| (along - middle).abs() <= step * 0.5;
-        let around: Vec<usize> = (piece.vertices.iter().zip(&piece.along))
+        let around: Vec<Vec3> = (piece.vertices.iter().zip(&piece.along))
             .filter(|&(_, &along)| near(along))
-            .map(|(&v, _)| v)
+            .map(|(&v, _)| lock.positions[v])
             .collect();
-        let (sum, free, n) = (around.iter()).fold((Vec3::ZERO, 0.0, 0), |(sum, free, n), &v| {
-            (sum + lock.positions[v], free + lock.freedom[v], n + 1)
-        });
+        let free: f32 = (piece.vertices.iter().zip(&piece.along))
+            .filter(|&(_, &along)| near(along))
+            .map(|(&v, _)| lock.freedom[v])
+            .sum();
+        let (sum, n) = (around.iter().copied().sum::<Vec3>(), around.len());
         let (at, free) = match n {
             0 => {
                 let (&v, _) = (piece.vertices.iter().zip(&piece.along))
@@ -452,7 +454,6 @@ fn strand_of(lock: &Lock, piece: &Piece) -> Option<Strand> {
             }
             n => (sum / n as f32, free / n as f32),
         };
-        let around: Vec<Vec3> = around.iter().map(|&v| lock.positions[v]).collect();
         if let Some(width) = width_at(&around, at, at - points[k - 1]) {
             widths.push(width);
         }
@@ -486,12 +487,15 @@ fn width_at(around: &[Vec3], at: Vec3, way: Vec3) -> Option<f32> {
         let d = p - mean;
         (a + d.x * d.x, b + d.x * d.y, c + d.y * d.y)
     });
-    let widest = glam::Vec2::new(uv, ((vv - uu) / 2.0) + (((uu - vv) / 2.0).powi(2) + uv * uv).sqrt())
-        .try_normalize()
-        .unwrap_or(match uu >= vv {
-            true => glam::Vec2::X,
-            false => glam::Vec2::Y,
-        });
+    let widest = glam::Vec2::new(
+        uv,
+        ((vv - uu) / 2.0) + (((uu - vv) / 2.0).powi(2) + uv * uv).sqrt(),
+    )
+    .try_normalize()
+    .unwrap_or(match uu >= vv {
+        true => glam::Vec2::X,
+        false => glam::Vec2::Y,
+    });
     let (low, high) = (flat.iter())
         .map(|p| p.dot(widest))
         .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), x| {
