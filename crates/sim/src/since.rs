@@ -46,6 +46,7 @@ pub mod save {
     pub const FEAT_COOP_SHARED_TALK: crate::Since = crate::Since(crate::Stored::Save, 96);
     pub const CONSOLE_MOD_COMMANDS: crate::Since = crate::Since(crate::Stored::Save, 97);
     pub const MOD_COMPAT_2026_11_28: crate::Since = crate::Since(crate::Stored::Save, 98);
+    pub const FEAT_MISSING_FEATS: crate::Since = crate::Since(crate::Stored::Save, 99);
     #[allow(unused_imports)]
     pub use crate::pending::since::save::*;
 }
@@ -103,6 +104,7 @@ pub mod snapshot {
     pub const FEAT_COOP_NET_OVERHAUL: crate::Since = crate::Since(crate::Stored::Snapshot, 122);
     pub const CONSOLE: crate::Since = crate::Since(crate::Stored::Snapshot, 123);
     pub const MOD_COMPAT_2026_11_28: crate::Since = crate::Since(crate::Stored::Snapshot, 124);
+    pub const FEAT_MISSING_FEATS: crate::Since = crate::Since(crate::Stored::Snapshot, 125);
     #[allow(unused_imports)]
     pub use crate::pending::since::snapshot::*;
 }

@@ -93,7 +93,9 @@ const MAGIC: &[u8; 4] = b"KJKR";
 /// cheat order code 10).
 /// 59: a player may send a console order that changes the game
 /// (`Action::Cheat`, action code 75, cheat order codes 0 to 9).
-const VERSION: u32 = 59 + crate::pending::REPLAY;
+/// 60: a feat attack action may name Shield Breaker
+/// (`FeatLine::ShieldBreaker`).
+const VERSION: u32 = 60 + crate::pending::REPLAY;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecordedTick {
