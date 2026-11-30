@@ -1,7 +1,0 @@
-sim = "scripted walkers remember blocking bodies, reroute with entry-charged penalties, and pass through non-hostile crowds after stalling"
-
-[formats]
-snapshot = "a walker keeps its avoided blockers, route-remaining progress, reroute count, and pass-through stage (`Walker`), and a mind keeps its wandering and door-wait flags (`Mind`)."
-
-[migrations]
-snapshot = "old saves read empty avoided blockers, fresh route-progress baselines, stage 0 on walkers, and clear wandering and door-wait flags on minds"

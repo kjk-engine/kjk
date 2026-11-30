@@ -3029,7 +3029,7 @@ impl Walker {
             stage,
             replanned_ms,
             stage2_left_ms,
-        ) = if input.since(crate::since::snapshot::NAV_PR3_REROUTE_PASSTHROUGH) {
+        ) = if input.since(crate::since::snapshot::SCRIPTED_NAVIGATION_OVERHAUL) {
             let avoid = [SimId(input.u32()?), SimId(input.u32()?)];
             let left_best_mm = input.u32()?;
             let progress_ms = input.u64()?;
@@ -3057,7 +3057,7 @@ impl Walker {
         } else {
             ([SimId(0); 2], u32::MAX, 0, 0, 0, 0, 0, 0, 0)
         };
-        let next = if input.since(crate::since::snapshot::NAV_PR4_VISUAL_POLISH) {
+        let next = if input.since(crate::since::snapshot::SCRIPTED_NAVIGATION_OVERHAUL) {
             read_fixed(
                 input,
                 &[0.0; 3],

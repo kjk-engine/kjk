@@ -240,7 +240,7 @@ impl Mind {
         let (leader, driver) = (seat(input, "leader flag")?, seat(input, "driver flag")?);
         let at = input.at();
         let flags = input.u8()?;
-        let max_flags = if input.since(crate::since::snapshot::NAV_PR3_REROUTE_PASSTHROUGH) {
+        let max_flags = if input.since(crate::since::snapshot::SCRIPTED_NAVIGATION_OVERHAUL) {
             31
         } else {
             7
@@ -278,7 +278,7 @@ impl Mind {
             aware_at: input.u64()?,
             pace: Pace::decode(input)?,
             troop: Troop::decode(input)?,
-            yield_step: if input.since(crate::since::snapshot::NAV_PR4_VISUAL_POLISH) {
+            yield_step: if input.since(crate::since::snapshot::SCRIPTED_NAVIGATION_OVERHAUL) {
                 read_fixed(
                     input,
                     &YieldStep::BLANK,
