@@ -1,22 +1,49 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use sim::{Presented, Snapshot};
+use sim::{Presented, Snapshot, TickRate};
 
 pub(crate) const VIEW_HISTORY_MAX: usize = 32;
-const VIEW_EMA_MIN_MS: f64 = 4.0;
-const VIEW_EMA_MAX_MS: f64 = 33.3;
+const VIEW_FRAME_MIN_MS: f64 = 4.0;
+const VIEW_FRAME_MAX_MS: f64 = 64.0;
 const VIEW_EMA_ALPHA: f64 = 0.1;
+const VIEW_PEAK_DECAY_MS: f64 = 2000.0;
+const VIEW_JITTER_TICKS: f64 = 1.5;
 const VIEW_RATE_ALPHA: f64 = 0.25;
 const VIEW_RATE_MIN: f64 = 0.1;
-const VIEW_SLEW_SLOW: f64 = 0.25;
-const VIEW_SLEW_FAST: f64 = 0.35;
+const VIEW_ERR_GAIN: f64 = 0.25;
+const VIEW_SLEW_SLOW: f64 = 0.15;
+const VIEW_SLEW_FAST: f64 = 0.20;
 const VIEW_SNAP_BEHIND_MS: f64 = 64.0;
 
 pub fn view_ms(presented: &Presented) -> f64 {
     let (previous, current) = (presented.previous(), presented.current());
     previous.time_ms as f64
         + (current.time_ms as f64 - previous.time_ms as f64) * f64::from(presented.alpha())
+}
+
+/// Issued simulation `time_ms` for `ViewClock` and frame-age metrics.
+///
+/// Anchored to `last.time_ms` rather than `rate.time_ms(issued_tick)` because
+/// tactical breaks (`Action::Break`..`Action::Resume`) advance `tick` while
+/// holding `Snapshot::time_ms` still; over a campaign save `rate.time_ms(tick)`
+/// can sit minutes ahead of `last.time_ms`.
+pub(crate) fn issued_sim_ms(
+    rate: TickRate,
+    last: &Snapshot,
+    issued_tick: u64,
+    clock_alpha: f32,
+    paused: bool,
+) -> f64 {
+    if paused || last.paused_by.is_some() {
+        return last.time_ms as f64;
+    }
+    let issued_tick = issued_tick.max(last.tick);
+    let pending_ms = rate
+        .time_ms(issued_tick)
+        .saturating_sub(rate.time_ms(last.tick));
+    let next_tick_ms = f64::from(rate.msec(issued_tick + 1));
+    (last.time_ms + pending_ms) as f64 + f64::from(clock_alpha.clamp(0.0, 1.0)) * next_tick_ms
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,13 +72,15 @@ pub(crate) struct PresentedFrame {
 }
 
 /// Monotonic presentation clock for `KJK_STEP_ASYNC`: trails issued sim time
-/// by one smoothed frame plus one tick (or follows the measured landing rate
-/// when saturated) so views interpolate cleanly without extrapolating past landed ticks.
+/// by the recent upper frame-time envelope plus jitter margin (or follows the
+/// measured landing rate when saturated) so views advance in lockstep with real
+/// frame deltas without extrapolating past landed ticks.
 pub(crate) struct ViewClock {
     history: VecDeque<Arc<Snapshot>>,
     mode: ViewMode,
     render_ms: f64,
     frame_ema_ms: f64,
+    frame_peak_ms: f64,
     landing_rate: f64,
     last_newest_ms: f64,
 }
@@ -63,7 +92,8 @@ impl ViewClock {
             history: VecDeque::from([initial]),
             mode: ViewMode::Sync,
             render_ms: start_ms,
-            frame_ema_ms: 8.0,
+            frame_ema_ms: 16.0,
+            frame_peak_ms: 16.0,
             landing_rate: 1.0,
             last_newest_ms: start_ms,
         }
@@ -75,7 +105,8 @@ impl ViewClock {
         self.history.push_back(initial);
         self.mode = ViewMode::Sync;
         self.render_ms = start_ms;
-        self.frame_ema_ms = 8.0;
+        self.frame_ema_ms = 16.0;
+        self.frame_peak_ms = 16.0;
         self.landing_rate = 1.0;
         self.last_newest_ms = start_ms;
     }
@@ -97,7 +128,9 @@ impl ViewClock {
     fn seed(&mut self, current_view_ms: f64, dt_ms: f64, newest_ms: f64) {
         self.render_ms = self.render_ms.max(current_view_ms);
         if dt_ms > 0.0 {
-            self.frame_ema_ms = dt_ms.clamp(VIEW_EMA_MIN_MS, VIEW_EMA_MAX_MS);
+            let clamped = dt_ms.clamp(VIEW_FRAME_MIN_MS, VIEW_FRAME_MAX_MS);
+            self.frame_ema_ms = clamped;
+            self.frame_peak_ms = clamped;
         }
         self.landing_rate = 1.0;
         self.last_newest_ms = newest_ms;
@@ -116,8 +149,14 @@ impl ViewClock {
         paused: bool,
     ) -> bool {
         if dt_ms > 0.0 {
-            let clamped = dt_ms.clamp(VIEW_EMA_MIN_MS, VIEW_EMA_MAX_MS);
+            let clamped = dt_ms.clamp(VIEW_FRAME_MIN_MS, VIEW_FRAME_MAX_MS);
             self.frame_ema_ms += (clamped - self.frame_ema_ms) * VIEW_EMA_ALPHA;
+            if clamped >= self.frame_peak_ms {
+                self.frame_peak_ms = clamped;
+            } else {
+                let decay = (dt_ms / VIEW_PEAK_DECAY_MS).clamp(0.0, 0.25);
+                self.frame_peak_ms += (clamped - self.frame_peak_ms) * decay;
+            }
         }
         if paused || dt_ms <= 0.0 || scale <= 0.0 {
             self.last_newest_ms = newest_ms;
@@ -135,18 +174,20 @@ impl ViewClock {
 
         let step_ms = requested_dt_ms * self.landing_rate;
         let target_lag_ms = if saturated {
-            (self.frame_ema_ms * self.landing_rate).max(tick_ms) + 0.5 * tick_ms
+            (self.frame_ema_ms * self.landing_rate).max(tick_ms) + 0.75 * tick_ms
         } else {
-            self.frame_ema_ms + tick_ms
+            self.frame_peak_ms + VIEW_JITTER_TICKS * tick_ms
         };
         let target_ref_ms = if saturated { newest_ms } else { issued_ms };
-        let ideal_ms = (target_ref_ms - target_lag_ms).max(self.render_ms);
+        let ideal_ms = target_ref_ms - target_lag_ms;
         let base_ms = self.render_ms + step_ms;
         let err = ideal_ms - base_ms;
         let next_ms = if err > VIEW_SNAP_BEHIND_MS {
-            ideal_ms
+            ideal_ms.max(self.render_ms)
         } else {
-            base_ms + err.clamp(-VIEW_SLEW_SLOW * step_ms, VIEW_SLEW_FAST * step_ms)
+            let correction =
+                (err * VIEW_ERR_GAIN).clamp(-VIEW_SLEW_SLOW * step_ms, VIEW_SLEW_FAST * step_ms);
+            base_ms + correction
         };
         let held = next_ms > newest_ms;
         self.render_ms = next_ms.clamp(self.render_ms, newest_ms);
@@ -503,6 +544,156 @@ pub fn probes() -> sim::probe::Checks {
         && trans_clock.mode == ViewMode::Sync
         && trans_clock.render_ms >= snaps[3].time_ms as f64 - 1e-6;
 
+    let run_cadence = |frame_dts: &[f64], warmup: usize| -> (usize, f64, f64, bool) {
+        let rate = TickRate::default();
+        let mut w = SimWorld::new(sim::WorldConfig::one_seat(), Level::arena()).expect("cadence");
+        let initial = Arc::new(w.snapshot());
+        let mut clock = ViewClock::new(initial.clone());
+        let mut acc = sim::Accumulator::new(rate, 0);
+        let mut landed = initial;
+        let mut in_flight: Vec<(u64, u32)> = Vec::new();
+        let mut prev_view = 0.0f64;
+        let mut held_after = 0usize;
+        let mut min_ratio = f64::INFINITY;
+        let mut max_ratio = 0.0f64;
+        let mut mono = true;
+        for (idx, &dt_ms) in frame_dts.iter().enumerate() {
+            for (tick, msec) in in_flight.drain(..) {
+                let s = Arc::new(step(
+                    &mut w,
+                    tick,
+                    &TickInput::default(),
+                    msec,
+                    StepReason::Authority,
+                ));
+                clock.push(s.clone());
+                landed = s;
+            }
+            in_flight = acc.advance_budget(
+                std::time::Duration::from_secs_f64(dt_ms / 1000.0),
+                sim::MAX_CATCH_UP,
+                sim::MAX_CATCH_UP,
+            );
+            let issued_ms = issued_sim_ms(rate, &landed, acc.tick(), acc.alpha(), false);
+            let out = clock.present(&FrameIn {
+                dt_ms,
+                scale: 1.0,
+                tick_ms: 1000.0 / f64::from(rate.hz()),
+                issued_ms,
+                newest_landed: &landed,
+                queued: true,
+                saturated: false,
+                paused: false,
+                snap_to_sync: false,
+                current_view_ms: prev_view,
+            });
+            let p = out.presented.expect("cadence presented");
+            let vm = view_ms(&p);
+            if vm + 1e-6 < prev_view || vm > landed.time_ms as f64 + 1e-6 {
+                mono = false;
+            }
+            if idx >= warmup {
+                if out.held {
+                    held_after += 1;
+                }
+                let ratio = (vm - prev_view) / dt_ms;
+                min_ratio = min_ratio.min(ratio);
+                max_ratio = max_ratio.max(ratio);
+            }
+            prev_view = vm;
+        }
+        (held_after, min_ratio, max_ratio, mono)
+    };
+
+    let promotion_dts: Vec<f64> = [16.67, 25.0, 16.67, 25.0, 33.33]
+        .into_iter()
+        .cycle()
+        .take(90)
+        .collect();
+    let (promo_held, promo_min, promo_max, promo_mono) = run_cadence(&promotion_dts, 15);
+    let promo_pass = promo_mono && promo_held == 0 && promo_min >= 0.96 && promo_max <= 1.04;
+
+    let heavy_dts: Vec<f64> = [33.33, 41.67].into_iter().cycle().take(60).collect();
+    let (heavy_held, heavy_min, heavy_max, heavy_mono) = run_cadence(&heavy_dts, 12);
+    let heavy_pass = heavy_mono && heavy_held == 0 && heavy_min >= 0.96 && heavy_max <= 1.04;
+
+    // Campaign history with tactical breaks > VIEW_SNAP_BEHIND_MS (20 paused ticks = 160 ms skew
+    // between `rate.time_ms(tick)` and `snapshot.time_ms`).
+    let rate = TickRate::default();
+    let mut camp_world = SimWorld::new(sim::WorldConfig::one_seat(), Level::arena()).expect("camp");
+    let mut camp_last = Arc::new(camp_world.snapshot());
+    for tick in 1..=25u64 {
+        let mut input = TickInput::default();
+        if tick == 2 {
+            input.act(Seat(0), Action::Break);
+        } else if tick == 22 {
+            input.act(Seat(0), Action::Resume);
+        }
+        camp_last = Arc::new(step(
+            &mut camp_world,
+            tick,
+            &input,
+            rate.msec(tick),
+            StepReason::Authority,
+        ));
+    }
+    let skew_ms = rate.time_ms(camp_last.tick) as i64 - camp_last.time_ms as i64;
+    let mut camp_clock = ViewClock::new(camp_last.clone());
+    let mut camp_acc = sim::Accumulator::new(rate, camp_last.tick);
+    let mut camp_in_flight: Vec<(u64, u32)> = Vec::new();
+    let mut camp_prev = camp_last.time_ms as f64;
+    let mut camp_held_after = 0usize;
+    let mut camp_fractional = 0usize;
+    let mut camp_age_ok = true;
+    for idx in 0..45usize {
+        let dt_ms = if idx % 3 == 0 { 25.0 } else { 16.67 };
+        for (tick, msec) in camp_in_flight.drain(..) {
+            let s = Arc::new(step(
+                &mut camp_world,
+                tick,
+                &TickInput::default(),
+                msec,
+                StepReason::Authority,
+            ));
+            camp_clock.push(s.clone());
+            camp_last = s;
+        }
+        camp_in_flight = camp_acc.advance_budget(
+            std::time::Duration::from_secs_f64(dt_ms / 1000.0),
+            sim::MAX_CATCH_UP,
+            sim::MAX_CATCH_UP,
+        );
+        let issued_ms = issued_sim_ms(rate, &camp_last, camp_acc.tick(), camp_acc.alpha(), false);
+        let age_ms = issued_ms - camp_last.time_ms as f64;
+        if !(0.0..=64.0).contains(&age_ms) {
+            camp_age_ok = false;
+        }
+        let out = camp_clock.present(&FrameIn {
+            dt_ms,
+            scale: 1.0,
+            tick_ms: 1000.0 / f64::from(rate.hz()),
+            issued_ms,
+            newest_landed: &camp_last,
+            queued: true,
+            saturated: false,
+            paused: false,
+            snap_to_sync: false,
+            current_view_ms: camp_prev,
+        });
+        let p = out.presented.expect("camp presented");
+        let vm = view_ms(&p);
+        if idx >= 12 {
+            if out.held {
+                camp_held_after += 1;
+            }
+            if p.alpha() > 0.0 && p.alpha() < 1.0 {
+                camp_fractional += 1;
+            }
+        }
+        camp_prev = vm;
+    }
+    let camp_pass = skew_ms >= 150 && camp_age_ok && camp_held_after == 0 && camp_fractional >= 25;
+
     vec![
         (
             "monotonic_under_slow_ticks_and_bursts",
@@ -568,6 +759,33 @@ pub fn probes() -> sim::probe::Checks {
                 format!(
                     "mode {:?}, render_ms {}",
                     trans_clock.mode, trans_clock.render_ms
+                ),
+            ),
+        ),
+        (
+            "promotion_and_vsync_jitter_smooth_pace",
+            sim::probe::check(
+                promo_pass,
+                format!(
+                    "mono {promo_mono}, held_after {promo_held}, ratio [{promo_min:.3}, {promo_max:.3}]"
+                ),
+            ),
+        ),
+        (
+            "sub_30fps_heavy_frames_do_not_starve",
+            sim::probe::check(
+                heavy_pass,
+                format!(
+                    "mono {heavy_mono}, held_after {heavy_held}, ratio [{heavy_min:.3}, {heavy_max:.3}]"
+                ),
+            ),
+        ),
+        (
+            "paused_campaign_history_does_not_skew_issued_ms",
+            sim::probe::check(
+                camp_pass,
+                format!(
+                    "skew_ms {skew_ms}, age_ok {camp_age_ok}, held_after {camp_held_after}, fractional {camp_fractional}"
                 ),
             ),
         ),
