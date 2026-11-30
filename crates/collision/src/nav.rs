@@ -1321,7 +1321,7 @@ impl NavMesh {
         if tight {
             return Some(self.pull_profile(from, to, &faces, 0.0, profile));
         }
-        Some(self.pull_along_profile(from, (start, to), &faces, profile))
+        Some(self.pull_along_profile(from, (start, to), &faces, passable, walled, profile))
     }
 
     fn pull_along_profile(
@@ -1329,8 +1329,39 @@ impl NavMesh {
         from: Vec3,
         (start, to): (u32, Vec3),
         faces: &[u32],
+        passable: &dyn Fn(u32) -> bool,
+        walled: &dyn Fn(u32) -> bool,
         profile: NavProfile,
     ) -> Vec<Vec3> {
+        let goal_face = *faces.last().unwrap_or(&start);
+        let allowed = |f: u32| {
+            f == start
+                || f == goal_face
+                || (self.faces[f as usize].entity.is_none_or(passable) && !walled(f))
+        };
+        let step_ok = |src_face: u32, src_pt: Vec3, dst_pt: Vec3| -> Option<u32> {
+            match profile {
+                NavProfile::JaBox => self.cross_profile(src_face, src_pt, dst_pt, profile).ok(),
+                NavProfile::Walkmesh => match self.walk_segment(src_face, src_pt, dst_pt, &allowed)
+                {
+                    SegmentWalk::Reached(end_face, _) if allowed(end_face) => Some(end_face),
+                    _ => None,
+                },
+            }
+        };
+        let keeps =
+            |mut face: u32, origin: Vec3, leg_corners: &[Vec3]| -> Result<(), (usize, u32)> {
+                if profile == NavProfile::JaBox {
+                    return self.keeps_profile(face, origin, leg_corners, profile);
+                }
+                let mut last = origin;
+                for (kept, &corner) in leg_corners.iter().enumerate() {
+                    let start_face = face;
+                    face = step_ok(face, last, corner).ok_or((kept, start_face))?;
+                    last = corner;
+                }
+                Ok(())
+            };
         let mut corners = Vec::new();
         let (mut apex, mut over, mut first) = (from, start, 0);
         let limit = match profile {
@@ -1343,7 +1374,7 @@ impl NavMesh {
             for share in (0..=PULL_SHARES).rev() {
                 let pulled =
                     self.pull_profile(apex, to, rest, share as f32 / PULL_SHARES as f32, profile);
-                match self.keeps_profile(over, apex, &pulled, profile) {
+                match keeps(over, apex, &pulled) {
                     Ok(()) => {
                         corners.extend(pulled);
                         return corners;
@@ -1357,6 +1388,7 @@ impl NavMesh {
             let crossed = self.crossed_profile(from_face, leg_from, tight[kept], profile);
             let reached: Vec<usize> = crossed
                 .iter()
+                .take_while(|&&face| profile == NavProfile::JaBox || allowed(face))
                 .filter_map(|face| rest.iter().position(|f| f == face))
                 .collect();
             let nearest = reached.iter().copied().min().unwrap_or(0);
@@ -1398,7 +1430,7 @@ impl NavMesh {
                         .unwrap_or(step_across);
                     let next_centre = self.faces[next as usize].centre;
                     for cand in [rounded_mid, step_across, their_in, portal_mid, next_centre] {
-                        if let Ok(end_face) = self.cross_profile(src_face, src_pt, cand, profile) {
+                        if let Some(end_face) = step_ok(src_face, src_pt, cand) {
                             if end_face == next {
                                 return Some((at + 1, end_face, cand));
                             }
@@ -1451,9 +1483,8 @@ impl NavMesh {
                             )
                         })
                         .unwrap_or(self.faces[next as usize].centre);
-                    if let Ok(mid_face) = self.cross_profile(over, apex, in_here, profile)
-                        && let Ok(end_face) =
-                            self.cross_profile(mid_face, in_here, their_in, profile)
+                    if let Some(mid_face) = step_ok(over, apex, in_here)
+                        && let Some(end_face) = step_ok(mid_face, in_here, their_in)
                         && end_face == next
                     {
                         corners.push(in_here);

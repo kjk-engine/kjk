@@ -432,6 +432,7 @@ fn bypass_spot(
     let clear = |origin: [f32; 3]| {
         level.fits_put_down(origin) && !level.beside_shape(origin, SHAPE_NEAR_M / UNIT)
     };
+    let from_origin = from.map(|v| v / UNIT);
     for wide in [2.0f32, 3.0, 4.0] {
         for (sign, key) in sides {
             let Some(origin) = snap([
@@ -451,7 +452,7 @@ fn bypass_spot(
             ]) else {
                 continue;
             };
-            if !clear(out) || !level.passes(out, origin) {
+            if !clear(out) || !level.passes(from_origin, out) || !level.passes(out, origin) {
                 continue;
             }
             let Some(mid) = snap([
@@ -464,7 +465,9 @@ fn bypass_spot(
             if !clear(mid) {
                 continue;
             }
-            return Some((origin.map(|v| v * UNIT), None, key));
+            let out_m = out.map(|v| v * UNIT);
+            let origin_m = origin.map(|v| v * UNIT);
+            return Some((out_m, Some(origin_m), key));
         }
     }
     // No direct lateral bypass: escape a U-shaped nook (such as Anchorhead's
@@ -3625,10 +3628,20 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                         // A creature parked across a doorway (`roy_sold` in Onderon's
                         // Royal Palace) never steps aside: after three back-offs at the
                         // same spot (~15 s), wall where it stands so the way plans
-                        // round it.
+                        // round it. If walling it already failed to free the walk
+                        // (e.g. pinched between a creature and a placeable like
+                        // `swpbike2` outside Tatooine's Czerka office), step out via
+                        // `bypass_spot` without walling the exit corridor.
                         if let Some(body) = blocker.filter(|_| lost_backs >= 3) {
                             if turned_back.wedged(body.position.map(|v| v / UNIT)) {
                                 turned_back.wall(&here);
+                            } else if let Some(aim) = w.waypoint {
+                                armed_bypass = bypass_spot(
+                                    &level,
+                                    me.position,
+                                    aim.map(|v| v * UNIT),
+                                    -backing_side,
+                                );
                             }
                         } else if walls_wedge(creature_in_way, placeable_in_way, steps_back.max(lost_backs))
                             && let Some(aim) = w.waypoint
@@ -3706,7 +3719,6 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                 walker = None;
                             }
                         } else if now >= until {
-                            backing_side = -backing_side;
                             bypass = None;
                             walker = None;
                         } else {
