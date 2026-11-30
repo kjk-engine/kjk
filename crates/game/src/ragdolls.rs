@@ -329,7 +329,7 @@ pub(crate) fn fitted(
 /// Body model `ir`'s nodes and the vertices of its skin, in its rest pose
 /// (model space), as a ragdoll is fitted to them (`skeleton`).
 pub(crate) fn rest_skin(ir: &ModelIr) -> (Vec<ragdoll::Node>, Vec<ragdoll::Vertex>) {
-    skeleton(ir, &cast::rest_of(ir))
+    loose_wear::skin::skeleton(ir, &cast::rest_of(ir))
 }
 
 /// The radius of the capsule KOTOR's humanoid ragdoll fits to node `node`

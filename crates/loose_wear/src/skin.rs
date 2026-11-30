@@ -57,7 +57,7 @@ pub fn fitted(
 /// A body model's skeleton in its rest pose, and its mesh, each vertex
 /// with the node that moves it most (a skin's) or carries it (a rigid
 /// mesh's).
-fn skeleton(ir: &ModelIr, rest: &Rest) -> (Vec<ragdoll::Node>, Vec<ragdoll::Vertex>) {
+pub fn skeleton(ir: &ModelIr, rest: &Rest) -> (Vec<ragdoll::Node>, Vec<ragdoll::Vertex>) {
     let mut placed: Vec<Frame> = Vec::with_capacity(rest.len());
     for &(parent, translation, rotation) in rest {
         let above = parent
