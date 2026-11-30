@@ -104,7 +104,10 @@ impl Hair {
     /// wider than `WIDTH_FINE` keeps the values, as every strand does with
     /// `solid_locks=0`.
     pub fn of(self, width: f32) -> Hair {
-        if !(width > WIDTH_FINE) || crate::switches::value_or("solid_locks", 1.0) == 0.0 {
+        if width.is_nan()
+            || width <= WIDTH_FINE
+            || crate::switches::value_or("solid_locks", 1.0) == 0.0
+        {
             return self;
         }
         let fine = WIDTH_FINE / width;
