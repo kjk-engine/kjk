@@ -87,6 +87,7 @@ pub mod grunts;
 mod gui_scene;
 pub mod headgear;
 mod heat_haze;
+pub mod hilt_stow;
 pub mod hitmarker_view;
 pub mod holdings;
 pub mod holo_view;

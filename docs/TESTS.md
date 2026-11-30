@@ -92,7 +92,15 @@ the events' sequence count.
 `door_template_tag_follows_game_rule` was proposed 2026-11-29 and awaits
 approval. A KOTOR 1 door made from its template keeps its template's tag,
 and a KOTOR 2 door takes the tag its GIT entry writes. In both games the
-door reads the rest of its GIT entry over its template. The
+door reads the rest of its GIT entry over its template.
+`hilt_stow` was proposed 2026-11-29 and awaits approval. It needs
+`--features rig`. It checks how a holstered lightsaber hangs from its belt
+loop. It measures every lightsaber hilt of the games and four bodies. It
+checks that the hilt's resting pose stays clear of the hips, the thigh and
+the shin while the thigh swings. It checks that the hilt swings in a run,
+settles after a stop, stays still at idle and ends in the same place at 30,
+60, 144 and 240 frames a second. It prints the time one hilt takes a frame.
+Its swing runs on made-up movement, not on the games' animations. The
 minds probe `leash_holds_on_its_edge` (issue 488) was also proposed
 2026-11-16 and awaits approval. It is not an approved test, and it runs
 only through `kjk sim probes`. `placeable_looks`'s `transition_holds_queue`

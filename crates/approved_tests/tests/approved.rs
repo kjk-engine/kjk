@@ -402,6 +402,41 @@ fn double_blades_sharing_a_name() {
     probed("saber blades", &kjk_game::weapons::blade_probes(), 6);
 }
 
+/// How a holstered lightsaber hangs from its belt loop
+/// (`kjk_game::hilt_stow::probes`, also `kjk sim probes --only hilt_stow`).
+/// The nearest a segment comes to a tapered capsule is within 1 mm of a
+/// brute-force search's. Made-up hilts measure as their boxes are: a single
+/// hilt 25 cm long is tied 2.5 cm below its upper end and turned so its
+/// thinner side faces the body, and a crossguard's side blades are turned
+/// fore and aft. With K1, TSL or JA installed, every lightsaber hilt of the
+/// games is measured from its own mesh, none takes the fallback shape, and
+/// only the double-bladed ones measure as staffs. A slim body, heavy
+/// armour, K1's Jedi robe and TSL's Jedi robe each get a belt loop on each
+/// hip, outside the capsules of the hips and the thigh in the rest pose.
+/// On those bodies, each hilt's belt loop and lean are fitted to the skin's
+/// triangles in the rest pose: a single or short hilt stands at most 3 cm
+/// off the skin as a mean along its length, and a staff at most 6 cm.
+/// On those bodies, K1's single, short and double-bladed hilts hang at
+/// rest at least their own radius clear of the hips, the thigh and a
+/// staff's shin while the thigh swings from 30 degrees back to 60
+/// degrees forward, without a jump in the pose up to 90 degrees.
+/// On K1's slim body, a hilt swings on its loop through a made-up run
+/// by at least 3 degrees and within its cone, keeps its own radius clear
+/// of the body, settles below half a degree a second within 1.5 seconds
+/// of the stop and of being put on the belt, stays within 1 degree of rest
+/// at idle, and ends within 1.5 degrees of the same place at 30, 60, 144
+/// and 240 frames a second. A staff's upper end stays at most 16 cm above
+/// its loop, and a crossguard's side blades stay within 15 degrees of
+/// fore and aft.
+/// Needs `--features rig` (proposed 2026-11-29, awaiting approval).
+#[test]
+fn hilt_stow() {
+    #[cfg(not(feature = "rig"))]
+    println!("hilt_stow skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed("hilt stow", &kjk_game::hilt_stow::probes(), 12);
+}
+
 /// A walker at a dung heap (`sim::motion::prop_step_probes::heap_probes`).
 /// From the ground, the heap's non-walkable flank is an upright wall,
 /// though it rises gently with no step. A walker run straight at it stops
