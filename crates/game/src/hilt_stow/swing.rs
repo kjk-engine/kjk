@@ -96,6 +96,11 @@ const GAP_MOST: f32 = 0.25;
 /// placed somewhere else: the hilt starts again at rest.
 const JUMP_MOST: f32 = 5.0;
 
+/// A pelvis that turned farther than this (degrees) in one frame was
+/// snapped to a new facing (a dialogue turn or a cutscene cut): the hilt
+/// starts again at rest instead of twitching from the snap.
+const TURN_MOST: f32 = 45.0;
+
 /// A hilt's swing on its loop, in the hip frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Swing {
@@ -176,11 +181,12 @@ impl Swing {
     }
 
     /// Whether the swing must start again at rest for `at`: too long since
-    /// it was last stepped, time gone back, or the pelvis moved too far.
+    /// it was last stepped, time gone back, or the pelvis jumped or snapped.
     pub fn stale(&self, at: &Moment) -> bool {
         let seconds = ((at.ms - self.ms) / 1000.0) as f32;
         !(0.0..=GAP_MOST).contains(&seconds)
             || self.pelvis.0.distance(at.pelvis.0) > JUMP_MOST
+            || self.pelvis.1.angle_between(at.pelvis.1).to_degrees() > TURN_MOST
             || self.capsules.len() != at.around.capsules.len()
     }
 
