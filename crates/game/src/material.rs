@@ -1181,7 +1181,9 @@ pub struct OdysseyParams {
     pub slot: u32,
     /// x: what the colour is multiplied by under the options' Enhanced
     /// lighting. It is 1 on everything but the effects that glow, such as
-    /// a lightsaber's blade (`OdysseyMaterial::glowing`).
+    /// a lightsaber's blade (`OdysseyMaterial::glowing`). y: how strongly
+    /// a bump map bends the light. z: 1 when the particles' vertex colours
+    /// hold the room's light (`OdysseyMaterial::room_lit`), else 0.
     pub glow: Vec4,
 }
 
@@ -1552,6 +1554,14 @@ impl OdysseyMaterial {
         self.params.flags &= !OPAQUE_ALPHA;
         self.params.flags |= UNLIT | DISCARD_ZERO_ALPHA | VERTEX_ALPHA;
         self
+    }
+
+    /// Whether its particles' vertex colours hold the room's light
+    /// (`particle_light`). Such particles skip the shader's tint by the
+    /// area's flat ambient (`odyssey.wgsl`), which would light them a
+    /// second time. It is the glow's z part, 1 or 0.
+    pub fn room_lit(&mut self, on: bool) {
+        self.params.glow.z = if on { 1.0 } else { 0.0 };
     }
 
     /// Its texture's hue replaced by `colour`, its light and white kept: each

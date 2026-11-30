@@ -55,6 +55,8 @@ struct OdysseyParams {
     slot: u32,
     // x: what its colour is multiplied by under Enhanced lighting. It is 1
     // on everything but the effects that glow (`material::OdysseyParams`).
+    // y: how strongly a bump map bends the light. z: 1 when the particles'
+    // vertex colours hold the room's light (`particle_light.rs`), else 0.
     glow: vec4<f32>,
 }
 
@@ -4437,7 +4439,11 @@ fn shade(in: VertexOutput) -> vec4<f32> {
 #endif
 #endif
 #endif
-        if (params.flags & VERTEX_ALPHA) != 0u && (params.flags & UNLIT) != 0u && params.glow.x <= 1.0 {
+        // Particles whose vertex colours hold the room's light already
+        // (`particle_light.rs`) skip the area's flat ambient.
+        if (params.flags & VERTEX_ALPHA) != 0u && (params.flags & UNLIT) != 0u && params.glow.x <= 1.0
+            && params.glow.z < 0.5
+        {
             let amb_src = select(params.world_ambient.rgb, decode_22(params.world_ambient.rgb), linear_output);
             let amb_tint = clamp(amb_src * 1.45 + vec3<f32>(0.22), vec3<f32>(0.24), vec3<f32>(1.0));
             colour = colour * mix(vec3<f32>(1.0), amb_tint, 0.45);

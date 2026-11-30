@@ -29,6 +29,7 @@ KJK_RAYS=on KJK_AA=taa KJK_SHADOW_DEBUG=6 kjk …  # the rooms' meshes show in c
 KJK_ROOM_QUERIES=off kjk …            # the rooms hidden behind walls are drawn too: no occlusion queries, only the VIS and the fog pick the rooms (`game::room_queries`)
 KJK_PROBES=off kjk …                  # Enhanced lighting without the light probes: characters take the area's flat ambient (`game::light_probes`)
 KJK_PROBES=only kjk …                 # characters, placeables and doors show their probe light alone, with no lamps and no texture
+KJK_PARTICLE_LIGHT=off kjk …          # smoke, dust and steam keep the area's flat ambient, as before they took the room's light from the probes (`game::particle_light`)
 KJK_LAMP_SHARE=1 kjk …                # all of each lamp's share is taken out of the probe light (0 to 1; half by default), for tuning
 KJK_AO=on kjk …                       # Ambient Occlusion on for the run, whatever the settings say (`off` turns it off); it still needs Enhanced lighting and TAA, DLSS or the upscaler (`game::ambient_occlusion`)
 KJK_AO=on KJK_AO_DEBUG=1 kjk …        # the surfaces that take ambient occlusion show it alone: white in the open, darker where something stands close

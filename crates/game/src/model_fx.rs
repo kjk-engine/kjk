@@ -305,6 +305,15 @@ impl Emitter {
     pub fn distorts(&self) -> bool {
         self.distort
     }
+
+    /// Whether its particles take the room's light under Enhanced lighting
+    /// (`particle_light`). Blended particles (smoke, dust, steam, blowing
+    /// sand) and punched-through ones (leaves, debris) do. Added particles
+    /// (fire, sparks, energy) shine by their own light and do not. Neither
+    /// do a heat haze nor lightning.
+    pub fn room_lit(&self) -> bool {
+        self.blend != Blend::Lighten && !self.distort && self.update != Update::Lightning
+    }
 }
 
 /// What a model's clips key beyond places and turns.
@@ -722,6 +731,10 @@ pub struct Particles {
     /// What its particles' colours are multiplied by (`Spray::tint`: a
     /// gun's flash, as its bolt's colour); white unless its drawer says.
     pub tint: Vec3,
+    /// The room's light that its particles' colours are also multiplied by
+    /// (`light_toward`), as it eases toward the room's. `None` while they
+    /// keep the area's flat ambient.
+    light: Option<Vec3>,
 }
 
 impl Particles {
@@ -744,7 +757,24 @@ impl Particles {
             next_bolt: 0.0,
             grown: 1.0,
             tint: Vec3::ONE,
+            light: None,
         }
+    }
+
+    /// Its particles lit by the room's light `target` (`particle_light`),
+    /// `dt` seconds on. The light eases toward the target
+    /// (`particle_light::eased`). With no particle alive it takes the
+    /// target at once, since nothing shows the change. An emitter that does
+    /// not take the room's light (`Emitter::room_lit`), or a target of
+    /// `None`, leaves its particles in the area's flat ambient.
+    fn light_toward(&mut self, emitter: &Emitter, target: Option<Vec3>, dt: f32) {
+        let target = target.filter(|_| emitter.room_lit());
+        self.light = match (self.light, target) {
+            (Some(now), Some(target)) if self.live() > 0 => {
+                Some(crate::particle_light::eased(now, target, dt))
+            }
+            (_, target) => target,
+        };
     }
 
     /// None alive and none owed, as new (its rolls go on).
@@ -1152,7 +1182,7 @@ impl Particles {
         self.list.iter().map(move |particle| {
             let f = values.share(particle.age);
             let alpha = values.three([emit::ALPHA_START, emit::ALPHA_MID, emit::ALPHA_END], f);
-            let colour = values.colour_at(f) * self.tint;
+            let colour = values.colour_at(f) * self.tint * self.light.unwrap_or(Vec3::ONE);
             let centre = if emitter.world {
                 particle.at
             } else {
@@ -1588,18 +1618,32 @@ pub struct Spray {
     shape: Shape,
     spare: Vec<u8>,
     pub entity: Entity,
+    /// The entity its mesh hangs from. Its particles are drawn in that
+    /// entity's space.
+    pub(crate) parent: Entity,
+    /// Its material; none for a heat haze's, which is of another kind.
+    material: Option<Handle<OdysseyMaterial>>,
+    /// Where its emitter was (Bevy space) when the room's light was last
+    /// looked up there (`light_by`), and that light.
+    looked: Option<(Vec3, Option<Vec3>)>,
+    /// Whether its material says that its particles take the room's light
+    /// (`OdysseyMaterial::room_lit`).
+    room_lit: bool,
     pub weather: Option<WeatherSpray>,
 }
 
+/// What reads the room's light at a point (Bevy space) for a spray's
+/// particles (`Spray::light_by`). It is `None` where no probe is near.
+pub(crate) type RoomLightAt<'a> = &'a dyn Fn(Vec3) -> Option<Vec3>;
+
 /// A quads emitter's particles as the GPU reads them: its list
-/// (`OdysseyMaterial::particles`) and the material reading it, and how many
-/// quads both its list and its mesh hold. Its mesh is that many quads of
-/// nothing, made once; its list is written in place each frame, unused
-/// quads all at the origin (none drawn), and both grow together when its
-/// quads outgrow them.
+/// (`OdysseyMaterial::particles`), which the spray's material reads, and
+/// how many quads both its list and its mesh hold. Its mesh is that many
+/// quads of nothing, made once; its list is written in place each frame,
+/// unused quads all at the origin (none drawn), and both grow together
+/// when its quads outgrow them.
 struct Pulled {
     buffer: Handle<ShaderBuffer>,
-    material: Handle<OdysseyMaterial>,
     quads: usize,
 }
 
@@ -1698,6 +1742,7 @@ pub(crate) fn sprays(
                 None => crate::scene::coloured_quads(Vec::new(), Vec::new(), Vec::new()),
             });
             let mut pulled = None;
+            let mut own_material = None;
             let spray = commands
                 .spawn((
                     Mesh3d(mesh.clone()),
@@ -1756,12 +1801,13 @@ pub(crate) fn sprays(
                     made.particles = buffer.clone();
                 }
                 let material = stores.materials.add(made);
-                pulled = buffer.zip(quads).map(|(buffer, quads)| Pulled {
-                    buffer,
-                    material: material.clone(),
-                    quads,
-                });
-                commands.entity(spray).insert(MeshMaterial3d(material));
+                pulled = buffer
+                    .zip(quads)
+                    .map(|(buffer, quads)| Pulled { buffer, quads });
+                commands
+                    .entity(spray)
+                    .insert(MeshMaterial3d(material.clone()));
+                own_material = Some(material);
             }
             commands.entity(parent).add_child(spray);
             *seed = seed.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
@@ -1782,6 +1828,10 @@ pub(crate) fn sprays(
                 shape: Shape::default(),
                 spare: Vec::new(),
                 entity: spray,
+                parent,
+                material: own_material,
+                looked: None,
+                room_lit: false,
                 weather: None,
             }
         })
@@ -1828,6 +1878,31 @@ impl Spray {
     /// Its particles' colours multiplied `by` this (`Particles::tint`).
     pub fn tint(&mut self, by: Vec3) {
         self.particles.tint = by;
+    }
+
+    /// Its particles lit by the room's light at its emitter, `dt` seconds
+    /// on (`particle_light`). `room` is where its emitter is now (Bevy
+    /// space) and what reads the room's light at a point. It is `None`
+    /// where particles keep the area's flat ambient (Classic lighting, no
+    /// probes). The light is read again only when the emitter has moved
+    /// more than `light_probes::MOVED` since it was last read.
+    pub(crate) fn light_by(&mut self, fx: &ModelFx, room: Option<(Vec3, RoomLightAt)>, dt: f32) {
+        let emitter = &fx.emitters[self.emitter];
+        let target = match room.filter(|_| emitter.room_lit()) {
+            Some((at, light)) => match self.looked {
+                Some((was, target)) if was.distance(at) <= crate::light_probes::MOVED => target,
+                _ => {
+                    let target = light(at);
+                    self.looked = Some((at, target));
+                    target
+                }
+            },
+            None => {
+                self.looked = None;
+                None
+            }
+        };
+        self.particles.light_toward(emitter, target, dt);
     }
 
     /// Its emitter's birthrate now (the dumps).
@@ -1960,8 +2035,18 @@ impl Spray {
     }
 
     /// `laid` (`build`'s) made its mesh, or written to its list; a list
-    /// grown gets a mesh as long and its material reads the new one.
+    /// grown gets a mesh as long and its material reads the new one. Its
+    /// material is told whether its particles took the room's light
+    /// (`OdysseyMaterial::room_lit`) when that changed.
     pub fn put(&mut self, laid: Laid, (meshes, buffers, materials): SprayAssets) {
+        let room_lit = self.particles.light.is_some();
+        if room_lit != self.room_lit
+            && let Some(material) = &self.material
+            && let Some(mut material) = materials.get_mut(material)
+        {
+            material.room_lit(room_lit);
+            self.room_lit = room_lit;
+        }
         match (laid, self.pulled.as_mut()) {
             (Laid::Pulled(bytes), Some(pulled)) => {
                 let quads = bytes.len() / (4 * PARTICLE_BYTES);
@@ -1976,7 +2061,9 @@ impl Spray {
                 pulled.quads = quads;
                 pulled.buffer = buffers.add(particle_list(bytes));
                 let _ = meshes.insert(&self.mesh, blank_quads(quads));
-                if let Some(mut material) = materials.get_mut(&pulled.material) {
+                if let Some(material) = &self.material
+                    && let Some(mut material) = materials.get_mut(material)
+                {
                     material.particles = pulled.buffer.clone();
                 }
             }
@@ -2236,6 +2323,54 @@ fn birth_probes() -> Checks {
             ),
         ),
     ]
+}
+
+/// The colour of the first particle of a burst of a `blend` emitter, whose
+/// colour a script made `tint`, after each frame of `lights`. Each frame
+/// the room's light is one of `lights` (`Particles::light_toward`), `dt`
+/// seconds on (`particle_light`'s probes).
+#[cfg(feature = "probes")]
+pub(crate) fn lit_colours(
+    blend: Blend,
+    tint: Vec3,
+    lights: &[Option<Vec3>],
+    dt: f32,
+) -> Vec<[f32; 3]> {
+    let rest = [
+        (emit::BIRTHRATE, 4.0),
+        (emit::LIFE_EXP, 5.0),
+        (emit::SIZE_START, 10.0),
+    ];
+    let emitter = Emitter {
+        blend,
+        ..limit_emitter(Update::Explosion, &rest, &[])
+    };
+    let values = Values::of(&emitter);
+    let mut particles = Particles::new(5, 16);
+    particles.step(
+        &emitter,
+        &values,
+        (0.0, true, true),
+        (Mat4::IDENTITY, None),
+        None,
+    );
+    particles.tint = tint;
+    lights
+        .iter()
+        .filter_map(|&light| {
+            particles.light_toward(&emitter, light, dt);
+            let mut shape = Shape::default();
+            particles.quads(
+                &emitter,
+                &values,
+                Mat4::IDENTITY,
+                (Vec3::X, Vec3::Z),
+                &mut shape,
+            );
+            let [r, g, b, _] = *shape.colours.first()?;
+            Some([r, g, b])
+        })
+        .collect()
 }
 
 /// An emitter of `update` with `rest` values and a clip keying `keyed`.

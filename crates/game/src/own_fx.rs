@@ -568,7 +568,7 @@ type DrawVisuals<'w> = (
 /// Keys each model's emitters by the clips it plays, steps their particles
 /// and draws a shown model's, facing the camera as placed.
 fn draw(
-    scene: Res<SceneContent>,
+    (scene, room_light): (Res<SceneContent>, crate::particle_light::ParticleLight),
     mut movers: ResMut<Movers>,
     (transforms, globals): (Query<&Transform>, Query<&GlobalTransform>),
     cameras: Query<(Entity, &Projection), SceneCamera>,
@@ -665,6 +665,7 @@ fn draw(
             (ir, &mover.nodes, Mat4::IDENTITY),
             local,
         );
+        room_light.light_sprays((&own.fx, &mut mover.sprays, &mover.spaces), &globals, dt);
         // Where the model is, for its particles' boxes: a room's or a
         // placeable's stays put; a body's moves before it is drawn, so its
         // particles are always drawn.

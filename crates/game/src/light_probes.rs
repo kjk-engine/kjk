@@ -127,7 +127,7 @@ const SAMPLE_HEIGHT: f32 = 1.0;
 /// walking through a doorway does not pop.
 const EASE_SECONDS: f32 = 0.25;
 /// A model that moved less than this (metres) keeps its light.
-const MOVED: f32 = 0.05;
+pub(crate) const MOVED: f32 = 0.05;
 
 /// The six directions a probe holds light for, in Bevy's space, in the
 /// shader's order: east, west, up, down, south, north.
@@ -142,7 +142,7 @@ const AXES: [Vec3; 6] = [
 
 /// A point of Bevy's space in the game's (z up). The inverse of
 /// `scene::game_to_bevy`.
-fn to_game(v: Vec3) -> Vec3 {
+pub(crate) fn to_game(v: Vec3) -> Vec3 {
     Vec3::new(v.x, -v.z, v.y)
 }
 
@@ -415,7 +415,7 @@ fn grid_key(at: Vec3) -> (i32, i32) {
 }
 
 impl RoomProbes {
-    fn new(probes: Vec<Probe>) -> RoomProbes {
+    pub(crate) fn new(probes: Vec<Probe>) -> RoomProbes {
         let mut grid: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
         for (index, probe) in probes.iter().enumerate() {
             grid.entry(grid_key(probe.at))
@@ -543,6 +543,75 @@ impl AreaProbes {
             .find_map(|other| self.rooms[other].blend(at))
             .ok_or(Fallback::NoneNear)
     }
+}
+
+/// How much of a sun's light reaches a particle: the mean of how squarely
+/// the six sides of `AXES` face the sun's way. The shader takes the same
+/// mean for a surface with no normal (`probe_light`).
+fn sun_on_particle(way: Vec3, colour: Vec3, share: f32) -> Vec3 {
+    colour * (way.abs().element_sum() / 6.0) * share
+}
+
+/// The room's light on a particle at `at` (game space) in room `room`, as
+/// one colour that multiplies the particle's vertex colour. It is `None`
+/// when no probe with light is near, and the particle then keeps the
+/// area's flat ambient (`particle_light`).
+///
+/// The colour is a light level, on the scale the shader's `lighting` and
+/// the rooms' lightmaps use, the same scale as a particle's vertex colour.
+/// The shader decodes a vertex colour with a power of 2.2, which turns a
+/// product of levels into the product of their linear lights. So the
+/// level is multiplied into the vertex colour as it is.
+///
+/// The six sides of the probes' light are averaged, since a particle faces
+/// no side. The lamps stay in that light. A character has half of each
+/// lamp taken out (`without_lamps`) because the shader adds the lamps to
+/// it, and the shader adds no lamp to a particle. Probes the game makes
+/// itself hold their level as the lightmaps store it, sun included. Under
+/// the baked trial the shader doubles a probe's stored level
+/// (`stored_fill::GAIN`). Probes that hold linear light without the sun
+/// (`ProbeSun`, and Phase 3 hybrid probes) take the sun's light added as
+/// `odyssey.wgsl` adds it to a surface with no normal. Their sum is turned
+/// into a level by the bake's curve (`stored_fill::level_of`), or for a
+/// hybrid probe by the power 1 / 2.2, as the shader does. A hybrid probe's
+/// light has none of the fitted lights' direct light, which the shader
+/// adds to a character and which a particle does not get. The level is
+/// held between `rules::lighting::particles::LEAST` and `MOST`.
+pub fn particle_light(
+    probes: &AreaProbes,
+    (rooms, room): (&[RoomView], Option<usize>),
+    at: Vec3,
+    lamps: &[GpuLight],
+    baked: bool,
+) -> Option<Vec3> {
+    let sample = probes.light_at(rooms, room, at).ok()?;
+    let mean = sample.light.iter().copied().sum::<Vec3>() / AXES.len() as f32;
+    let level = if probes.hybrid {
+        let (fallback, fallback2) = match probes.sun {
+            Some(_) => (None, None),
+            None => fallback_suns(lamps),
+        };
+        let sun = probes.sun.map(|sun| (sun.way, sun.colour)).or(fallback);
+        let sun2 = probes.sun2.or(fallback2);
+        let linear = mean.max(Vec3::ZERO)
+            + sun.map_or(Vec3::ZERO, |(way, colour)| {
+                sun_on_particle(way, colour, sample.sun)
+            })
+            + sun2.map_or(Vec3::ZERO, |(way, colour)| {
+                sun_on_particle(way, colour, sample.sun2)
+            });
+        linear.min(Vec3::ONE).powf(1.0 / crate::stored_fill::GAMMA)
+    } else if let Some(sun) = probes.sun.filter(|sun| sun.curve.x > 0.01) {
+        crate::stored_fill::level_of(mean + sun_on_particle(sun.way, sun.colour, sample.sun))
+    } else if baked {
+        mean * crate::stored_fill::GAIN
+    } else {
+        mean
+    };
+    Some(level.clamp(
+        Vec3::splat(rules::lighting::particles::LEAST),
+        Vec3::splat(rules::lighting::particles::MOST),
+    ))
 }
 
 /// A lightmap's texels at a small mip level, as stored (gamma-encoded),

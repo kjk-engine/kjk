@@ -171,6 +171,7 @@ pub use ragdolls::doll_fits;
 pub use ui_view::hide_probes;
 #[cfg(feature = "probes")]
 pub mod held_probes;
+pub mod particle_light;
 mod particle_surfaces;
 pub mod ray_structures;
 mod remote_view;
