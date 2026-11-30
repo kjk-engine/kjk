@@ -304,13 +304,26 @@ pub struct Pattern {
     /// the anchor (`Sheet::hangs`), or 1 where the sheet gives none.
     hangs: Vec<f32>,
     /// The fastest a crossing's pull moves each particle, in each crossing
-    /// it belongs to (metres a second). It is limited on a particle of a
-    /// legs skirt only.
-    /// A legs skirt's skinned places blend a leg and a place hanging from
-    /// the anchor, and lie far from the flying cloth, so a free pull
-    /// snapped a crossing's five particles toward them within one frame,
-    /// and the robe jumped.
+    /// it belongs to (metres a second), 0 for a particle that is not
+    /// pulled. It is limited on a particle of a legs skirt. A legs skirt's
+    /// skinned places blend a leg and a place hanging from the anchor, and
+    /// lie far from the flying cloth, so a free pull snapped a crossing's
+    /// five particles toward them within one frame, and the robe jumped.
     untangle_speeds: Vec<f32>,
+    /// The particles carried by half or more by a cape's or a flap's bones.
+    /// They are not pulled out of their crossings. The crossings are found
+    /// once a frame and come undone within the frame, so the pull switched
+    /// on and off at the frame rate and shook the cloth: Darth Nihilus's
+    /// cape in his big jump, and Revan's front flap whenever he moved.
+    /// Crossed particles pass through each other instead (`separate`), and
+    /// the edges keep apart (`separate_edges`).
+    ///
+    /// They keep off a part of the body only on the side where their
+    /// skinned place lies (`on_own_side`). A cape thrown over the head in a
+    /// front flip, with no pull, otherwise stayed draped over the head and
+    /// the chest until the end of the record. It now falls back through
+    /// the body.
+    loose: Vec<bool>,
     /// How many particles were pinned because their piece of the sheet has
     /// no pinned particle (`pin_unheld_pieces`).
     stranded: usize,
@@ -443,6 +456,9 @@ struct Vertex {
     legs_skirt: bool,
     /// Carried by a cape's bones by half or more.
     cape: bool,
+    /// Carried by half or more by the bones of a cape or a flap, the
+    /// garments that are not a robe skirt.
+    loose: bool,
     /// Carried by half or more by the bones of a garment that is not a cape,
     /// or part of a skirt in a legs mesh.
     robe: bool,
@@ -460,13 +476,14 @@ impl Pattern {
     /// capsules are `body`. The nodes `hung_from` are those the garments
     /// hang from. A vertex they carry is pinned as the trunk pins one, so a
     /// flap that hangs from a shin is pinned there. The bones `capes` are
-    /// the capes' among `garment`. It fails when there is no garment, or
-    /// when a sheet's lists do not match.
+    /// the capes' among `garment`, and the bones `skirts` the robe skirts'.
+    /// It fails when there is no garment, or when a sheet's lists do not
+    /// match.
     pub fn new(
         sheets: &[Sheet],
         skeleton: &Skeleton,
         body: &Body,
-        (garment, hung_from, capes): (&[usize], &[usize], &[usize]),
+        (garment, hung_from, capes, skirts): (&[usize], &[usize], &[usize], &[usize]),
         fabric: &Fabric,
         settings: &Settings,
     ) -> Result<Pattern, String> {
@@ -514,7 +531,7 @@ impl Pattern {
                 let mut held = [(0u32, 0.0f32); 4];
                 let mut clip_skin = [(0u32, 0.0f32); 4];
                 let (mut on_garment, mut on_trunk, mut on_leg) = (0.0, 0.0, 0.0);
-                let mut on_cape = 0.0;
+                let (mut on_cape, mut on_skirt) = (0.0, 0.0);
                 let mut at = Vec3::ZERO;
                 for ((slot, clip_slot), &(bone, weight)) in
                     held.iter_mut().zip(&mut clip_skin).zip(skin)
@@ -526,6 +543,9 @@ impl Pattern {
                     *slot = *clip_slot;
                     if capes.contains(&node) {
                         on_cape += weight;
+                    }
+                    if skirts.contains(&node) {
+                        on_skirt += weight;
                     }
                     let matrix = matrix_of(rest[node]) * sheet.inverse_binds[bone as usize];
                     at += matrix.transform_point3(place) * weight;
@@ -563,6 +583,7 @@ impl Pattern {
                     hang: hangs.map_or(1.0, |_| share),
                     legs_skirt: hangs.is_some(),
                     cape: on_cape >= 0.5,
+                    loose: on_garment - on_skirt >= 0.5,
                     robe: on_garment - on_cape >= 0.5 || hangs.is_some(),
                     pinned: on_leg <= LEG_WEIGHT
                         && (on_trunk >= PINNED_WEIGHT || on_garment < SKIRT_WEIGHT),
@@ -573,11 +594,13 @@ impl Pattern {
         let mut pinned = vec![false; count];
         let mut cape = vec![false; count];
         let mut on_robe = vec![false; count];
+        let mut on_loose = vec![false; count];
         let mut at = vec![Vec3::ZERO; count];
         for (vertex, &particle) in vertices.iter().zip(&welded) {
             pinned[particle as usize] |= vertex.pinned;
             cape[particle as usize] |= vertex.cape;
             on_robe[particle as usize] |= vertex.robe;
+            on_loose[particle as usize] |= vertex.loose;
             at[particle as usize] = vertex.rest;
         }
         let axis = rest[skeleton.anchor].translation;
@@ -635,6 +658,7 @@ impl Pattern {
         let mut capes = Vec::new();
         let mut robe_of = Vec::new();
         let mut untangle_speeds = Vec::new();
+        let mut loose = Vec::new();
         let mut used = vec![false; count];
         for corner in outer.iter().flatten() {
             used[*corner as usize] = true;
@@ -651,9 +675,12 @@ impl Pattern {
             hangs.push(vertex.hang);
             capes.push(cape[p] && !on_robe[p]);
             robe_of.push(on_robe[p]);
-            untangle_speeds.push(match vertex.legs_skirt {
-                true => LEGS_SKIRT_UNTANGLE_SPEED,
-                false => f32::INFINITY,
+            let free = on_loose[p] && !vertex.legs_skirt;
+            loose.push(free);
+            untangle_speeds.push(match (vertex.legs_skirt, free) {
+                (true, _) => LEGS_SKIRT_UNTANGLE_SPEED,
+                (false, true) => 0.0,
+                (false, false) => f32::INFINITY,
             });
         }
         let particles = places.len();
@@ -890,6 +917,7 @@ impl Pattern {
             skins,
             weights,
             untangle_speeds,
+            loose,
             stranded,
             paths: along,
             hangs,
@@ -1362,6 +1390,9 @@ pub struct Cloth {
     /// last substep's end, and the next frame's substeps start there.
     carried: f32,
     uncollided: Vec<Vec3>,
+    /// Each particle's place right after the body's collision, before the
+    /// self-collision moves it, for the depth of the body's push.
+    collided: Vec<Vec3>,
     /// How each capsule has turned from its rest pose in the anchor's
     /// space during this substep, for the thighs' sides. `None` for a
     /// thigh turned nearly end over end, where the turn has no steady way.
@@ -1370,6 +1401,10 @@ pub struct Cloth {
     /// Each particle's normal, from the sheet at the start of the substep.
     normals: Vec<Vec3>,
     grid: Grid,
+    /// The sheet's edges, each as a triangle with its second end twice, for
+    /// `edge_grid`.
+    segments: Vec<[u32; 3]>,
+    edge_grid: Grid,
     /// Whether each particle is part of a crossing of the sheet through
     /// itself, found at the start of the frame (`find_tangles`).
     tangled: Vec<bool>,
@@ -1421,10 +1456,15 @@ impl Cloth {
             h_was: 1.0 / settings.rate,
             carried: 0.0,
             uncollided: vec![Vec3::ZERO; count],
+            collided: vec![Vec3::ZERO; count],
             turns: Vec::with_capacity(pattern.axes.len()),
             touched: vec![None; count],
             normals: vec![Vec3::ZERO; count],
             grid: Grid::default(),
+            segments: (pattern.edges.iter())
+                .map(|edge| [edge.a, edge.b, edge.b])
+                .collect(),
+            edge_grid: Grid::default(),
             tangled: vec![false; count],
             pulled: Vec::new(),
             crossings: Vec::new(),
@@ -1767,8 +1807,10 @@ impl Cloth {
         }
         self.constrain(h);
         self.limit();
-        self.separate();
+        // The body pushes the cloth before the cloth keeps off itself, so
+        // the body cannot push one layer through another and leave it there.
         self.collide(floor, false);
+        self.separate();
         self.respond_contacts(delta, felt);
         self.h_was = h;
     }
@@ -1815,7 +1857,8 @@ impl Cloth {
             for (&k, goal) in group.iter().zip(goals) {
                 let k = k as usize;
                 let w = weights[k];
-                if w == 0.0 {
+                let speed = self.pattern.untangle_speeds[k];
+                if w == 0.0 || speed == 0.0 {
                     continue;
                 }
                 let at = self.positions[k];
@@ -1825,7 +1868,7 @@ impl Cloth {
                     (&contacts[k], &self.pattern.sides[k]),
                     (&self.capsules_now, &self.turns),
                 );
-                let most = self.pattern.untangle_speeds[k] * h;
+                let most = speed * h;
                 let pull = ((at - goal) * (w / (w + untangle))).clamp_length_max(most);
                 match total {
                     true => {
@@ -2033,6 +2076,84 @@ impl Cloth {
                 }
             }
         }
+        self.separate_edges();
+    }
+
+    /// Each pair of edges kept `Fabric::fold` apart, on the side each was
+    /// on of the other when the substep started (Bridson, Fedkiw and
+    /// Anderson, "Robust treatment of collisions, contact and friction for
+    /// cloth animation", 2002). The sheet's triangles are about 8 cm wide
+    /// and the cloth 1.2 cm thick, so two edges crossing each other pass
+    /// between the particles that `separate` keeps off the triangles.
+    fn separate_edges(&mut self) {
+        let Cloth {
+            pattern,
+            fabric,
+            positions,
+            previous,
+            segments,
+            edge_grid,
+            tangled,
+            ..
+        } = self;
+        let weights = &pattern.weights;
+        let half = (pattern.edges.iter())
+            .map(|edge| positions[edge.a as usize].distance(positions[edge.b as usize]))
+            .fold(0.0, f32::max)
+            / 2.0;
+        edge_grid.fill(segments, positions, half + fabric.fold);
+        for (i, edge) in pattern.edges.iter().enumerate() {
+            let (a, b) = (edge.a as usize, edge.b as usize);
+            let middle = (positions[a] + positions[b]) / 2.0;
+            for j in edge_grid.near(middle) {
+                if j <= i {
+                    continue;
+                }
+                let [c, d, _] = segments[j].map(|k| k as usize);
+                if a == c || a == d || b == c || b == d {
+                    continue;
+                }
+                if (tangled[a] || tangled[b]) && (tangled[c] || tangled[d]) {
+                    continue;
+                }
+                let ends = [a, b, c, d];
+                if !ends.iter().any(|&k| pattern.loose[k]) {
+                    continue;
+                }
+                let w = ends.map(|k| weights[k]);
+                if w.iter().all(|&w| w == 0.0) {
+                    continue;
+                }
+                let (s, on_ab, on_cd) =
+                    closest_between((positions[a], positions[b]), (positions[c], positions[d]));
+                let apart = on_ab - on_cd;
+                if apart.length_squared() > fabric.fold * fabric.fold {
+                    continue;
+                }
+                let cd = positions[d] - positions[c];
+                let t = match cd.length_squared() {
+                    0.0 => 0.0,
+                    long => ((on_cd - positions[c]).dot(cd) / long).clamp(0.0, 1.0),
+                };
+                let was = previous[a].lerp(previous[b], s) - previous[c].lerp(previous[d], t);
+                let Some(way) = was.try_normalize().or_else(|| apart.try_normalize()) else {
+                    continue;
+                };
+                let gap = apart.dot(way) - fabric.fold;
+                if gap >= 0.0 {
+                    continue;
+                }
+                let shares = [1.0 - s, s, -(1.0 - t), -t];
+                let sum: f32 = (0..4).map(|k| shares[k] * shares[k] * w[k]).sum();
+                if sum < 1e-9 {
+                    continue;
+                }
+                let lambda = -gap / sum;
+                for k in 0..4 {
+                    positions[ends[k]] += way * (lambda * w[k] * shares[k]);
+                }
+            }
+        }
     }
 
     /// Each free particle against the floor, the backstop and its capsules,
@@ -2089,6 +2210,9 @@ impl Cloth {
                     let Some(capsule) = self.capsules_now.get(contact.capsule) else {
                         continue;
                     };
+                    if self.pattern.loose[index] && !on_own_side(at, target, capsule.ends) {
+                        continue;
+                    }
                     let was = at;
                     let along = (self.pattern.body.lower_leg(contact.capsule))
                         .then(|| out_along(at, capsule, contact.radius, outward))
@@ -2125,6 +2249,7 @@ impl Cloth {
             }
             self.positions[index] = at;
         }
+        self.collided.clone_from(&self.positions);
     }
 
     /// Each triangle kept off the lines of the body, so that the head or a
@@ -2147,17 +2272,26 @@ impl Cloth {
             capsules_now,
             capsules_was,
             touched,
+            targets_now,
             ..
         } = self;
         let weights = &pattern.weights;
         for (corners, contacts) in pattern.triangles.iter().zip(&pattern.faces) {
             let k = corners.map(|k| k as usize);
+            let loose = k.iter().all(|&k| pattern.loose[k]);
             for contact in contacts {
                 let line = &pattern.lines[contact.capsule];
                 let Some([p, q]) = line.at(capsules_now) else {
                     continue;
                 };
                 let at = k.map(|k| positions[k]);
+                if loose {
+                    let middle = (at[0] + at[1] + at[2]) / 3.0;
+                    let goal = k.map(|k| targets_now[k]);
+                    if !on_own_side(middle, (goal[0] + goal[1] + goal[2]) / 3.0, [p, q]) {
+                        continue;
+                    }
+                }
                 let grow = Vec3::splat(contact.radius);
                 let low = at[0].min(at[1]).min(at[2]) - grow;
                 let high = at[0].max(at[1]).max(at[2]) + grow;
@@ -2321,7 +2455,7 @@ impl Cloth {
         let inertia = self.fabric.inertia;
         for index in 0..weights.len() {
             if let Some(touched) = self.touched[index] {
-                let depth = self.positions[index].distance(self.uncollided[index]);
+                let depth = self.collided[index].distance(self.uncollided[index]);
                 let surface = touched.surface_moved(
                     (&self.capsules_was, &self.capsules_now),
                     (delta, felt, inertia),
@@ -2890,6 +3024,13 @@ fn crosses(p: Vec3, q: Vec3, a: Vec3, b: Vec3, c: Vec3) -> bool {
         return false;
     }
     inside(p + (q - p) * (dp / (dp - dq)), a, b, c).is_some()
+}
+
+/// Whether `at` lies on the same side of the axis `ends` as `target`.
+fn on_own_side(at: Vec3, target: Vec3, [a, b]: [Vec3; 2]) -> bool {
+    let out = at - closest_on_segment(at, a, b);
+    let goal = target - closest_on_segment(target, a, b);
+    out.dot(goal) >= 0.0
 }
 
 /// The XPBD distance constraint between two particles, with the compliance

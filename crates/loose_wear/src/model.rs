@@ -359,6 +359,10 @@ fn skirt(ir: &ModelIr, found: &finder::Rig, skeleton: &Skeleton, body: &Body) ->
         .filter(|tree| tree.kind == Kind::Cape)
         .flat_map(bones_of)
         .collect();
+    let skirts: Vec<usize> = (found.trees.iter())
+        .filter(|tree| tree.kind == Kind::RobeSkirt)
+        .flat_map(bones_of)
+        .collect();
     let hung_from: Vec<usize> = (found.trees.iter())
         .filter(|tree| SHEET_KINDS.contains(&tree.kind))
         .flat_map(|tree| [tree.anchor, tree.attach])
@@ -437,7 +441,7 @@ fn skirt(ir: &ModelIr, found: &finder::Rig, skeleton: &Skeleton, body: &Body) ->
         &sheets,
         skeleton,
         body,
-        (&garment, &hung_from, &capes),
+        (&garment, &hung_from, &capes, &skirts),
         &fabric(),
         &Settings::default(),
     )
