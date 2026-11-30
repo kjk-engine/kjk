@@ -1,1 +1,0 @@
-sim = "A creature that a module places with 0 current hit points starts dead. A script's immediate jump ends the forced move under way and keeps the rest of the queue. A placeable's drawn shape no longer takes room from a jump's place. A KOTOR 1 door keeps its template's tag, and scripts find it by its GIT entry's tag as well."

@@ -419,7 +419,19 @@ const MAGIC: &[u8; 4] = b"KJKS";
 /// reads nothing added: older builds never raised the current points, so the
 /// first step after the load raises them by what the effects and worn items
 /// add.
-pub const VERSION: u32 = 121 + crate::pending::SNAPSHOT;
+/// 122: omit actor position/velocity duplicated by MotionState, reorder entity
+/// sheet and cold tail blobs for Arc memoization. Old saves: old snapshots
+/// encode explicit actor position/velocity, sheet before missile, and
+/// interleaved tail fields.
+/// 123: the world keeps the session's cheat rule and whether a cheat was ever
+/// carried out outside an arena level (`Snapshot::cheats`). Old saves: old
+/// saves read the cheat rule Off and no cheat used: the host's game sends its
+/// rule when the session starts.
+/// 124: keep EnableRendering visibility across snapshots, a creature's on its
+/// fighter (`Fighter::hidden`) and a door's or placeable's on its object state
+/// (`ObjectState::hidden`). Old saves: old snapshots read hidden = false for
+/// all creatures and objects.
+pub const VERSION: u32 = 124 + crate::pending::SNAPSHOT;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 
