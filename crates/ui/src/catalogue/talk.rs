@@ -189,7 +189,10 @@ impl TalkIndex {
                 }
                 let after: Vec<Vec<u8>> = parts[1..].iter().map(|part| part.to_vec()).collect();
                 if words_like(parts[0]) {
-                    filled.entry(parts[0].to_vec()).or_default().push((line, after));
+                    filled
+                        .entry(parts[0].to_vec())
+                        .or_default()
+                        .push((line, after));
                 } else if parts[0].is_empty()
                     && let Some(key) = parts[1].trim_ascii_start().get(..LED_KEY)
                     && words_like(parts[1])
@@ -266,7 +269,13 @@ impl Talk for TalkTable<'_> {
             let (first, line) = if words.starts_with(first) {
                 (first.as_slice(), *line)
             } else if unspaced.len() < first.len() && words.starts_with(unspaced) {
-                (unspaced, TalkLine { trimmed: true, ..*line })
+                (
+                    unspaced,
+                    TalkLine {
+                        trimmed: true,
+                        ..*line
+                    },
+                )
             } else {
                 continue;
             };
@@ -426,8 +435,9 @@ fn pieces(words: &[u8], talk: &dyn Talk) -> Vec<Piece> {
             let first = match line.trimmed {
                 true if at > 0 => return None,
                 true => between.len(),
-                false => (between.iter().rposition(u8::is_ascii_whitespace))
-                    .map_or(0, |space| space + 1),
+                false => {
+                    (between.iter().rposition(u8::is_ascii_whitespace)).map_or(0, |space| space + 1)
+                }
             };
             let mut fillings = vec![between[first..].to_vec()];
             fillings.extend(rest);

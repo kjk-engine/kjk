@@ -116,7 +116,9 @@ fn own_types(tokens: &Path) -> String {
             let name = key.to_ascii_uppercase().replace('-', "_");
             assert!(
                 name.starts_with(|first: char| first.is_ascii_alphabetic())
-                    && name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_'),
+                    && name
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_'),
                 "tokens.json: {group}.{key} does not name a Rust constant; a key is letters, digits and dashes, and starts with a letter"
             );
             let _ = match token {

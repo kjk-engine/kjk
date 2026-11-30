@@ -158,7 +158,10 @@ static TURN: Mutex<()> = Mutex::new(());
 impl Drop for Stills {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::Relaxed);
-        let running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let running = RUNNING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         if let Some(mut child) = running {
             let _ = child.kill();
             let _ = child.wait();
@@ -261,9 +264,10 @@ fn render(stage: &str, pixels: (u32, u32), file: &Path) -> Result<(), String> {
     let folder = file.parent().ok_or("the cache has no folder")?;
     std::fs::create_dir_all(folder).map_err(|error| why(folder, error))?;
     let folder = std::fs::canonicalize(folder).map_err(|error| why(folder, error))?;
-    let still = file
-        .file_stem()
-        .map_or_else(|| stage.to_string(), |stem| stem.to_string_lossy().into_owned());
+    let still = file.file_stem().map_or_else(
+        || stage.to_string(),
+        |stem| stem.to_string_lossy().into_owned(),
+    );
     let work = folder.join(format!("making-{still}-{}", std::process::id()));
     std::fs::create_dir_all(&work).map_err(|error| why(&work, error))?;
     let program = std::env::current_exe().map_err(|error| error.to_string())?;

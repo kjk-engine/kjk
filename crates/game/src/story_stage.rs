@@ -211,7 +211,9 @@ impl Staged {
         // The data as play opens it: KOTOR 1's with KOTOR 2's powers and
         // feats lent.
         let mut kept = kept;
-        let kept_assets = kept.as_deref_mut().and_then(|kept| kept.spare.remove(&game));
+        let kept_assets = kept
+            .as_deref_mut()
+            .and_then(|kept| kept.spare.remove(&game));
         let mut assets = match kept_assets {
             Some(assets) => assets,
             None => {

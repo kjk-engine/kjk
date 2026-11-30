@@ -255,7 +255,10 @@ impl Catalogue {
             Catalogue::stage(kept, &self.discovery, start, size)
         };
         let result = result.and_then(|mut staged| {
-            match more.iter().try_for_each(|step| staged.step(&self.discovery, step)) {
+            match more
+                .iter()
+                .try_for_each(|step| staged.step(&self.discovery, step))
+            {
                 Ok(()) => Ok(staged),
                 Err(why) => {
                     self.kept.keep(staged);

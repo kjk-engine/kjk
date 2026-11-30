@@ -116,7 +116,7 @@ impl Tokens {
                 .iter()
                 .map(|value| value.as_float().or(value.as_integer().map(|n| n as f64)))
                 .collect::<Option<Vec<f64>>>()
-                .unwrap_or_default()
+                .unwrap_or(Vec::new())
                 .into_iter()
                 .map(|value| value as f32)
                 .collect();
@@ -834,7 +834,7 @@ pub const FIELDS: &[Field] = &[
             let numbers: Vec<i32> = (item.as_array().into_iter().flatten())
                 .map(|n| n.as_integer().and_then(|n| i32::try_from(n).ok()))
                 .collect::<Option<_>>()
-                .unwrap_or_default();
+                .unwrap_or(Vec::new());
             spec.more.value = match numbers[..] {
                 [current, most] => Some((current, most)),
                 _ => return Err(reader.fail("`value` is [current, largest], as [3, 10]")),
@@ -931,7 +931,10 @@ fn controls(document: &DocumentMut, file: &str, tokens: &Tokens) -> Result<Vec<S
     let mut place = |table: &dyn TableLike, what: String| -> Result<(), String> {
         let reader = Reader { file, what, table };
         let spec = control_spec(&reader, tokens)?;
-        if specs.iter().any(|known| known.tag.eq_ignore_ascii_case(&spec.tag)) {
+        if specs
+            .iter()
+            .any(|known| known.tag.eq_ignore_ascii_case(&spec.tag))
+        {
             return Err(reader.fail("a second control has this tag"));
         }
         specs.push(spec);
@@ -981,9 +984,8 @@ fn repeat(reader: &Reader) -> Result<Vec<(usize, toml_edit::Table)>, String> {
     let count = reader
         .int("count")?
         .filter(|count| (1..=MOST_REPEATS).contains(count))
-        .ok_or(reader.fail(format!(
-            "a repeat needs a `count` from 1 to {MOST_REPEATS}"
-        )))? as usize;
+        .ok_or(reader.fail(format!("a repeat needs a `count` from 1 to {MOST_REPEATS}")))?
+        as usize;
     let pair = |key: &str| -> Result<Option<[i32; 2]>, String> {
         let Some(item) = reader.item(key) else {
             return Ok(None);
@@ -991,7 +993,7 @@ fn repeat(reader: &Reader) -> Result<Vec<(usize, toml_edit::Table)>, String> {
         let numbers: Vec<i32> = (item.as_array().into_iter().flatten())
             .map(|n| n.as_integer().and_then(|n| i32::try_from(n).ok()))
             .collect::<Option<_>>()
-            .unwrap_or_default();
+            .unwrap_or(Vec::new());
         match numbers[..] {
             [x, y] => Ok(Some([x, y])),
             _ => Err(reader.fail(format!("`{key}` is two whole numbers, as [0, 22]"))),
@@ -1134,7 +1136,7 @@ pub fn parse(file: &str, text: &str, tokens: &Tokens) -> Result<File, String> {
                             .iter()
                             .map(|n| n.as_integer().and_then(|n| i32::try_from(n).ok()))
                             .collect::<Option<_>>()
-                            .unwrap_or_default()
+                            .unwrap_or(Vec::new())
                     })
                     .unwrap_or_else(Vec::new);
                 root.frame = match numbers[..] {
