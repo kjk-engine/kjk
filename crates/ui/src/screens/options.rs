@@ -385,7 +385,7 @@ const AO_KEY: &str = "display.ambient_occlusion";
 /// The anisotropic filtering setting (`game::scene`).
 pub const ANISOTROPY_KEY: &str = "display.anisotropy";
 /// The cloth physics setting (`game::loose_parts::ClothPhysics`).
-const CLOTH_KEY: &str = "display.cloth";
+pub const CLOTH_KEY: &str = "display.cloth";
 
 /// Whether `value` of `key` may be chosen as far as Movie Duels goes:
 /// every value with Movie Duels installed, and without it only those

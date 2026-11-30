@@ -2425,12 +2425,13 @@ fn settings_of(intents: &[Intent]) -> Vec<(String, String)> {
 
 /// kjk's Interface page: the graphics page opens it from its framed button
 /// in the unused force speed box's place. It is a list on the Feedback
-/// page's layout under its own title. Its nine rows are the menu width,
+/// page's layout under its own title. Its ten rows are the menu width,
 /// the image aspect ratio, the text size, the text scale, the notifications
 /// in the corner, the target block at the top centre, the frame rate limit,
-/// the sharpening and "Join nearby conversations", which is ticked while
-/// unset. A stepped
-/// row shows its name and its value and has no check box.
+/// the sharpening, Cloth Physics and "Join nearby conversations", which is
+/// ticked while unset. Cloth Physics is set to Medium, as the game's
+/// defaults set it. A stepped row shows its name and its value and has no
+/// check box.
 /// Activating each row sets its setting. Left and Right step the cursor's
 /// stepped row back and on, and wrap. The frame rate limit's row shows a
 /// rate the list does not have, written in the settings file by hand, as
@@ -2444,7 +2445,7 @@ pub(super) fn interface_options() -> Vec<Check> {
         CORNER_NOTICES, IMAGE_ASPECT, MenuWidth, SmallFonts, TARGET_TOP, TextScale, image_aspect,
         kjk_option,
     };
-    use crate::screens::options::{FRAME_LIMIT, JOIN_TALKS, SHARPENING};
+    use crate::screens::options::{CLOTH_KEY, FRAME_LIMIT, JOIN_TALKS, SHARPENING};
     let mut assets = Fake::new();
     assets.layouts.insert(
         "optgraphics",
@@ -2465,6 +2466,7 @@ pub(super) fn interface_options() -> Vec<Check> {
         (CORNER_NOTICES, "false"),
         (TARGET_TOP, "true"),
         (SHARPENING, "0.35"),
+        (CLOTH_KEY, "medium"),
     ]);
     let mut graphics = opened("options_graphics", &mut assets, &vm);
     press(&mut graphics, &mut assets, &vm, "CB_FORCESPEED");
@@ -2530,6 +2532,7 @@ pub(super) fn interface_options() -> Vec<Check> {
         ("Target block at the top centre", true, false),
         ("Frame rate limit: Off", false, true),
         ("Sharpening: Medium", false, true),
+        ("Cloth Physics: Medium", false, true),
         ("Join nearby conversations", true, false),
     ]
     .map(|(words, checked, unmarked)| (words.to_string(), checked, unmarked));
@@ -2544,6 +2547,7 @@ pub(super) fn interface_options() -> Vec<Check> {
         (TARGET_TOP, "false"),
         (FRAME_LIMIT, "30"),
         (SHARPENING, "0.6"),
+        (CLOTH_KEY, "high"),
         (JOIN_TALKS, "false"),
     ]
     .map(|(key, value)| (key.to_string(), value.to_string()));
@@ -2659,7 +2663,7 @@ pub(super) fn interface_options() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
-                &format!("the nine rows, their boxes ticked or left out: {shown:?}"),
+                &format!("the ten rows, their boxes ticked or left out: {shown:?}"),
                 shown == rows,
             )
         })
@@ -2717,7 +2721,7 @@ pub(super) fn interface_options() -> Vec<Check> {
             )
         })
         .map(|()| {
-            "title, nine rows, KOTOR 2 when unset, activate, help, Left and Right, default".into()
+            "title, ten rows, KOTOR 2 when unset, activate, help, Left and Right, default".into()
         })
     })]
 }
