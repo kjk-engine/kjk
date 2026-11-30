@@ -588,11 +588,14 @@ pub(super) fn can_cast(view: &View, thing: &Thing, row: u16) -> bool {
 }
 
 /// `who` stops what it does and fights no more: its queue cleared (unless
-/// not commandable), out of combat.
+/// not commandable), any combat round not yet begun dropped, out of combat.
 fn stop(state: &mut State, out: &mut Out, view: &View, who: ObjectId) {
     if !state.uncommandable.contains(&who.0) {
         clear_queue(state, view, who);
     }
+    state
+        .strikes
+        .retain(|strike| strike.by != who || strike.began);
     out.changes.push(Change::CancelCombat { who });
 }
 
@@ -645,6 +648,9 @@ pub(super) fn surrender(
             }
         }
     }
+    state
+        .strikes
+        .retain(|strike| strike.target != caller || strike.began);
 }
 
 /// Whether lasting effect `lasting` is the same as `effect` as TSL's
@@ -3378,6 +3384,9 @@ impl Engine<'_> {
                 let who = object(args, 0);
                 if self.character(who).is_some() {
                     self.clear_all(who);
+                    self.state
+                        .strikes
+                        .retain(|strike| strike.by != who || strike.began);
                     self.out.changes.push(Change::CancelCombat { who });
                 }
                 Value::Int(0)

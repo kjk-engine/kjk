@@ -119,6 +119,15 @@ numbers: `data/rules/remote.toml` (`kjk rules`).
   what the story does differently goes to `story-changes.txt` for a look:
   dice and timing (random lines, swoop times) and fights won sooner
   (Hendar saved at the Undercity gate) are expected.
+- The co-op chain (`kjk chain <game> --coop` and `kjk playthrough <game>
+  <module> <route> --coop`, with `--coop-netem`, default
+  `delay=50ms,jitter=5ms,loss=2%,burst=3`): Seat 0 (host) and Seat 1
+  (guest driving a companion when present, or a remote droid when
+  alone) take turns across goals over virtual-time `SimNet`, keeping
+  checkpoints isolated in `kjk-artifacts/checkpoints/<game>-coop/` (so
+  solo checkpoints stay untouched), and auditing every tick's rebuilt
+  snapshot hash (`wrong == 0`), guest liveness (`guest_ended == null`),
+  and save-copy delivery (`save_copies_received == save_copies_sent`).
 - The client: its model turned to its seat's view, yaw and pitch, and its
   kit drawn with KOTOR's own (`remote_view`: the ion blaster's bolt to
   where the shock bolt stopped, `Remote::bolt_to`; the sonic grenade's
@@ -266,5 +275,7 @@ cargo xtask duo --preset remote   # end_m01ab, the guest flying a remote droid, 
 kjk sim probes --only remote   # the droid: launch, flight, gate, kit, holds, inert
 kjk remote census k1   # every scripted round's module read for a protection the gate honours
 kjk chain k1 --droids chaos   # after a plain `kjk chain k1`: each route alone from its checkpoint, two chaos droids; story changes listed in story-changes.txt
+kjk chain k1 --coop           # 2-seat co-op chain (Seat 0 host + Seat 1 guest taking turns over simulated latency/loss)
+kjk chain tsl --coop          # TSL 2-seat co-op chain with isolated checkpoints in kjk-artifacts/checkpoints/tsl-coop/
 cargo xtask duo --preset race   # the swoop race in co-op, a run per seat (MINIGAMES.md); --preset turret: the Ebon Hawk's guns
 ```

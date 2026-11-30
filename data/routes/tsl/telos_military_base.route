@@ -6,9 +6,10 @@
 # rest: telos_base_shuttle). Starts from the Czerka site's checkpoint:
 #   kjk playthrough tsl @telos_military_base data/routes/tsl/telos_military_base.route --god
 # Walkthrough: DSimpson's "Old Military Base" (context/walkthroughs/tsl/).
-gather               # the party together, then to the first force field
-use TelosDoorFirst   # for Bao-Dur's fist (he must stand within 10 m: a
-talk                 # press before he is near only finds it locked)
+to -6,6              # short of the first force field, then wait for the party
+gather               # (Bao-Dur must stand within 10 m: a press before he is
+use TelosDoorFirst   # near only finds it locked)
+talk
 use TurretA1         # the four turrets beyond, shot down (DSimpson: XP
 use TurretA2         # for the fight, none for the console)
 use TurretA3

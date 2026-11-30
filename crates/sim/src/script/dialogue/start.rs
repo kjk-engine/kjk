@@ -44,8 +44,27 @@ impl Step<'_> {
         };
         if !start.bark && (busy(start.owner) || listeners.into_iter().any(busy)) {
             // A trigger's call that a guest's body set off asks again next
-            // step, until both sides are free (`View::guest_call`).
-            if self.view.guest_call(start.cue) {
+            // step, until both sides are free (`View::guest_call`), unless
+            // that same trigger or conversation is already playing or queued.
+            let same_call = |owner: ObjectId, dialog: &str, cue: Option<crate::script::Cue>| {
+                (owner == start.owner && dialog.eq_ignore_ascii_case(&start.dialog))
+                    || cue
+                        .zip(start.cue)
+                        .is_some_and(|(a, b)| a.trigger == b.trigger)
+            };
+            let already_playing = self
+                .state
+                .talk
+                .conversations
+                .iter()
+                .any(|c| same_call(c.owner, &c.dialog, None))
+                || self
+                    .state
+                    .talk
+                    .asked
+                    .iter()
+                    .any(|a| same_call(a.owner, &a.dialog, a.cue));
+            if self.view.guest_call(start.cue) && !already_playing {
                 self.state.talk.asked.push(start);
                 return;
             }

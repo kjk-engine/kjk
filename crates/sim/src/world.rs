@@ -1180,11 +1180,19 @@ impl SimWorld {
         Ok(())
     }
 
-    /// Sets `flags` on every player's sheet (a test's god mode on a world
-    /// loaded from a save).
+    /// Sets `flags` on every player's own or benched sheet (a test's god mode
+    /// on a world loaded from a save, without tainting driven companions).
     pub fn add_player_flags(&mut self, flags: u8) {
-        let mut players = self.world.query::<(&Avatar, &mut PlayerSheet)>();
-        for (_, mut sheet) in players.iter_mut(&mut self.world) {
+        let mut own = self
+            .world
+            .query_filtered::<(&Avatar, &mut PlayerSheet), Without<Object>>();
+        for (_, mut sheet) in own.iter_mut(&mut self.world) {
+            sheet.0.flags |= flags;
+        }
+        let mut benched = self
+            .world
+            .query_filtered::<(&Benched, &mut PlayerSheet), bevy_ecs::query::Allow<Away>>();
+        for (_, mut sheet) in benched.iter_mut(&mut self.world) {
             sheet.0.flags |= flags;
         }
     }
@@ -1194,6 +1202,12 @@ impl SimWorld {
     pub fn drop_player_flags(&mut self, flags: u8) {
         let mut players = self.world.query::<(&Avatar, &mut PlayerSheet)>();
         for (_, mut sheet) in players.iter_mut(&mut self.world) {
+            sheet.0.flags &= !flags;
+        }
+        let mut benched = self
+            .world
+            .query_filtered::<(&Benched, &mut PlayerSheet), bevy_ecs::query::Allow<Away>>();
+        for (_, mut sheet) in benched.iter_mut(&mut self.world) {
             sheet.0.flags &= !flags;
         }
     }

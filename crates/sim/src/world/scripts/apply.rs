@@ -343,13 +343,33 @@ pub(in crate::world) fn apply(
                     .filter(|(id, _)| stands(id.0))
                     .map(|(id, player)| (player.0.origin, mine + space(id.0.0)))
                     .collect();
+                let from = players
+                    .iter()
+                    .find(|(id, _)| id.0.0 == who.0)
+                    .map(|(_, player)| player.0.origin);
+                let object_states: std::collections::HashMap<u32, crate::snapshot::ObjectState> =
+                    objects
+                        .iter()
+                        .filter(|(id, _)| !destroyed_now.contains(&id.0.0))
+                        .map(|(_, object)| (object.index, object.state))
+                        .collect();
+                let state_of = |index: u32| {
+                    object_states
+                        .get(&index)
+                        .copied()
+                        .unwrap_or(crate::snapshot::ObjectState::GONE)
+                };
+                let reachable = |stand: [f32; 3]| {
+                    from.is_none_or(|origin| crate::walk::leads(&level.0, stand, origin, &state_of))
+                };
                 let free = level.0.with(states.as_deref(), |world| {
-                    crate::install::jump_place(
+                    crate::install::jump_place_reachable(
                         &level.0,
                         world,
                         to,
                         &taken,
                         (mine * collision::UNIT, crate::install::JUMP),
+                        &reachable,
                     )
                 });
                 #[cfg(feature = "probes")]
@@ -723,6 +743,9 @@ pub(in crate::world) fn apply(
             // (R1): a player's own its seat's companions no seat drives, a
             // party one every member and the seats' bodies (I30 P7).
             Change::Gather { around, who } => {
+                if scripts.state.party.solo {
+                    continue;
+                }
                 let member = |id: &Id, fighting: &Fighting| {
                     let mind = &fighting.0.mind;
                     fighting.0.alive()
@@ -755,6 +778,17 @@ pub(in crate::world) fn apply(
                     .map(|(id, _)| id.0)
                     .collect();
                 members.sort();
+                let door_states: std::collections::BTreeMap<u32, crate::snapshot::ObjectState> =
+                    objects
+                        .iter()
+                        .map(|(_, object)| (object.index, object.state))
+                        .collect();
+                let door_state = |index: u32| {
+                    door_states
+                        .get(&index)
+                        .copied()
+                        .unwrap_or(crate::snapshot::ObjectState::GONE)
+                };
                 let states = level.0.states(
                     objects
                         .iter()
@@ -763,6 +797,7 @@ pub(in crate::world) fn apply(
                 crate::world::coop_talk::gather(
                     &level.0,
                     states.as_deref(),
+                    &door_state,
                     SimId(around.0),
                     &members,
                     &mut players,

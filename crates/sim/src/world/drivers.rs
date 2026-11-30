@@ -373,6 +373,12 @@ pub(super) fn assign(world: &mut World) {
     for (entity, ..) in released {
         let mut body = world.entity_mut(entity);
         body.remove::<Avatar>();
+        if body.contains::<Object>()
+            && let Some(mut sheet) = body.get_mut::<super::PlayerSheet>()
+        {
+            sheet.0.flags &=
+                !(crate::combat::sheet::flags::IMMORTAL | crate::combat::sheet::flags::MIGHTY);
+        }
         if let Some(mut fighting) = body.get_mut::<Fighting>() {
             fighting.0.mind.driver = None;
         }
