@@ -32,13 +32,12 @@ use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
 use crate::ui_view::Ui;
 
 /// The Stamina bar's colours, from few points to many (`hud::GAUGE_BANDS`
-/// between them). All four are shades of green. The brightest is the HUD's
-/// confirm green, and each lower band is darker.
+/// between them). All four are shades of gray, brighter with more Stamina.
 const POINTS: [[f32; 3]; 4] = [
-    [0.08, 0.32, 0.04],
-    [0.14, 0.50, 0.06],
-    [0.20, 0.70, 0.08],
-    [0.28, 0.92, 0.11],
+    [0.32, 0.32, 0.32],
+    [0.50, 0.50, 0.50],
+    [0.68, 0.68, 0.68],
+    [0.86, 0.86, 0.86],
 ];
 /// What is left of a bar flashing off.
 const FLASH_OFF: f32 = 0.3;
@@ -89,12 +88,34 @@ pub(crate) fn bars(fighter: &Fighter, level: u8, now_ms: f64) -> DuelBars {
 
 /// Whether `entity` holds a blade that a block can be held with: a
 /// lightsaber, or a melee blade such as a sword, a vibroblade or a staff.
-/// Only such a character can block. Every character has Stamina.
+/// Only such a character can block.
 pub(crate) fn blade_user(entity: &sim::EntityState, objects: &Instances) -> bool {
     matches!(
         crate::cast::weapon(entity, objects).delivery,
         Delivery::Saber(_) | Delivery::Melee
     )
+}
+
+/// Whether an enemy `entity` spends Stamina in combat and so shows an
+/// overhead Stamina bar: blade wielders (`blade_user`: lightsabers, swords,
+/// vibroblades, staffs) block, swing and kick with Stamina, and bare-handed
+/// humanoids (unarmed, not a beast with its own `Strike`) spend Stamina on
+/// grabs. Gunners, stun-baton wielders and beasts do not spend Stamina.
+pub(crate) fn uses_stamina(entity: &sim::EntityState, objects: &Instances) -> bool {
+    uses_stamina_for(
+        crate::cast::weapon(entity, objects).delivery,
+        objects
+            .of_entity(entity)
+            .is_some_and(|object| object.strike.is_some()),
+    )
+}
+
+fn uses_stamina_for(delivery: Delivery, beast: bool) -> bool {
+    match delivery {
+        Delivery::Saber(_) | Delivery::Melee => true,
+        Delivery::Unarmed => !beast,
+        Delivery::Baton | Delivery::Blaster(_) => false,
+    }
 }
 
 pub struct DuelViewPlugin;
@@ -395,7 +416,8 @@ fn overhead(
                 OverheadView {
                     over,
                     alpha,
-                    bars: bars(fighter, sheet.level, now_ms),
+                    bars: uses_stamina(entity, &objects)
+                        .then(|| bars(fighter, sheet.level, now_ms)),
                     health: bar(health.clamp(0.0, 1.0), HEALTH, true),
                 },
             ))
@@ -733,16 +755,36 @@ pub fn probes() -> sim::probe::Checks {
             ),
         ),
         (
-            "stamina_bar_is_green",
+            "stamina_bar_is_gray",
             check(
-                bands.iter().all(|[r, g, b]| g > r && g > b)
-                    && bands.windows(2).all(|pair| pair[0][1] > pair[1][1]),
+                bands.iter().all(|[r, g, b]| r == g && g == b)
+                    && bands.windows(2).all(|pair| pair[0][0] > pair[1][0]),
                 format!(
-                    "the bands from 100 Stamina down to 10 are {bands:?}, each greenest, and \
-                     brighter green with more Stamina"
+                    "the bands from 100 Stamina down to 10 are {bands:?}, each neutral gray, and \
+                     brighter with more Stamina"
                 ),
             ),
         ),
+        ("enemy_stamina_bar_only_when_used", {
+            use sim::combat::sheet::{Blaster, SaberShape};
+            let cases = [
+                ("saber", Delivery::Saber(SaberShape::Single), false, true),
+                ("melee blade", Delivery::Melee, false, true),
+                ("humanoid fists", Delivery::Unarmed, false, true),
+                ("beast", Delivery::Unarmed, true, false),
+                ("stun baton", Delivery::Baton, false, false),
+                ("blaster", Delivery::Blaster(Blaster::Rifle), false, false),
+            ];
+            let bad: Vec<&str> = cases
+                .iter()
+                .filter(|(_, delivery, beast, want)| uses_stamina_for(*delivery, *beast) != *want)
+                .map(|(name, ..)| *name)
+                .collect();
+            check(
+                bad.is_empty(),
+                format!("enemy stamina bar visibility wrong for {bad:?}"),
+            )
+        }),
         (
             "bar_share_by_cap",
             check(

@@ -1040,7 +1040,7 @@ const DEFAULTS: [(&str, &str); 44] = [
     (COLLISION, "limited"),
     (DAMAGE_PARTY, ui::screens::options::DAMAGE_NORMAL),
     (DAMAGE_ENEMIES, ui::screens::options::DAMAGE_NORMAL),
-    (SABER_RULES, "ja"),
+    (SABER_RULES, "advanced"),
     (STANCE_SETS, "true"),
     (DUEL_BARS, "false"),
     (DUEL_WARNING, "false"),
@@ -1679,14 +1679,14 @@ impl Settings {
     }
 
     /// The saber rules a session played here plays by: those held for the
-    /// run (`--saber-rules`), else the setting's: JA's when unset or not a
-    /// name.
+    /// run (`--saber-rules`), else the setting's: Advanced when unset or not
+    /// a name.
     pub fn saber_rules(&self) -> SaberRules {
         self.held_rules.unwrap_or_else(|| {
             self.values
                 .get(SABER_RULES)
                 .and_then(|name| SaberRules::named(name))
-                .unwrap_or(SaberRules::Ja)
+                .unwrap_or(SaberRules::DuelAdvanced)
         })
     }
 

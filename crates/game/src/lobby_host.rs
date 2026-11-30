@@ -401,7 +401,7 @@ pub fn lobby_of(chosen: &Chosen) -> Lobby {
     let settings = crate::settings::Settings::read();
     let saber_rules = settings
         .value("game.saber_rules")
-        .unwrap_or("ja")
+        .unwrap_or("advanced")
         .to_string();
     let mut lobby = Lobby::new(host_name(), saber_rules, settings.collision());
     lobby.show_replies = settings.on(ui::screens::options::SHOW_REPLIES);
