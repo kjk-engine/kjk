@@ -431,7 +431,14 @@ const MAGIC: &[u8; 4] = b"KJKS";
 /// fighter (`Fighter::hidden`) and a door's or placeable's on its object state
 /// (`ObjectState::hidden`). Old saves: old snapshots read hidden = false for
 /// all creatures and objects.
-pub const VERSION: u32 = 124 + crate::pending::SNAPSHOT;
+/// 125: a sheet carries its Jedi Weapon Master class level
+/// (`Sheet::weapon_master_level`), progress carries live companion party
+/// numbers (`Progress::companions`), a fighter tracks armed Shield Breaker
+/// (`Fighter::shield_breaker`), and the action bar holds Shield Breaker
+/// (`FeatLine::ShieldBreaker`). Old saves: old saves read `weapon_master_level
+/// = 0`, an empty companion map, and `shield_breaker = false` without Shield
+/// Breaker on the action bar.
+pub const VERSION: u32 = 125 + crate::pending::SNAPSHOT;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 
