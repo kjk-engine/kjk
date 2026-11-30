@@ -57,6 +57,9 @@ pub(crate) struct Part {
     /// The capsule's ends in its node's frame.
     pub(crate) ends: [Vec3; 2],
     pub(crate) radius: f32,
+    /// The radius that takes in the limb as it is drawn, which a cape keeps
+    /// off (`Body::cover`). It is never less than `radius`.
+    pub(crate) drawn: f32,
     pub(crate) parent: Option<usize>,
     /// The pelvis, the belly and the chest.
     pub(crate) trunk: bool,
@@ -66,6 +69,8 @@ pub(crate) struct Part {
     pub(crate) leg: bool,
     /// The head.
     pub(crate) head: bool,
+    /// A hand as it is drawn, which only capes meet (`Body::hand`).
+    pub(crate) cape_only: bool,
 }
 
 /// The body's capsules, each fixed to a node of the skeleton.
@@ -105,11 +110,13 @@ impl Body {
                 node: part.node,
                 ends,
                 radius,
+                drawn: radius,
                 parent: part.parent.and_then(|parent| index_of[parent]),
                 trunk: part.group == Group::Core,
                 name: part.name,
                 leg: matches!(part.group, Group::LegLeft | Group::LegRight),
                 head: part.group == Group::Head,
+                cape_only: false,
             });
         }
         for part in parts.iter_mut().filter(|part| part.head) {
@@ -190,6 +197,68 @@ impl Body {
         };
         part.ends = [middle + way * low, middle + way * high];
         part.radius = radius;
+        part.drawn = radius;
+    }
+
+    /// Each arm's parts and their nodes: the parts that are neither the
+    /// trunk, the head nor a leg, nor a hand added by `Body::hand`.
+    pub fn arms(&self) -> Vec<(usize, usize)> {
+        (self.parts.iter().enumerate())
+            .filter(|(_, part)| !part.trunk && !part.head && !part.leg && !part.cape_only)
+            .map(|(index, part)| (index, part.node))
+            .collect()
+    }
+
+    /// A part for the hand on node `node` that hangs from the arm's part
+    /// `arm`, wrapped around `points` along `way`, both in the node's frame
+    /// (`Body::wrap`). Only capes meet it. The forearm's part stops at the
+    /// wrist, and a cape thrown over a raised arm went through the hand.
+    /// Lengthening the forearm instead pushed a robe's skirt off the
+    /// hands that hang beside it, and left the legs bare.
+    pub fn hand(&mut self, arm: usize, node: usize, way: Vec3, points: &[Vec3]) {
+        let Some(way) = way.try_normalize() else {
+            return;
+        };
+        if points.len() < WRAP_LEAST || arm >= self.parts.len() {
+            return;
+        }
+        self.parts.push(Part {
+            node,
+            ends: [Vec3::ZERO, way],
+            radius: 0.0,
+            drawn: 0.0,
+            parent: Some(arm),
+            trunk: false,
+            name: "hand",
+            leg: false,
+            head: false,
+            cape_only: true,
+        });
+        self.wrap(self.parts.len() - 1, points);
+    }
+
+    /// Part `part`'s drawn radius (`Part::drawn`) grown out to the farthest
+    /// of `points` from its axis, in its node's frame, up to `WRAP_MOST`. A
+    /// ragdoll's arm is fitted inside the flesh, while a cape thrown over a
+    /// shoulder must pass around the sleeve that is drawn. Points beyond
+    /// the part's ends are left out, so that a shoulder pad or a cuff does
+    /// not widen the whole arm.
+    pub fn cover(&mut self, part: usize, points: &[Vec3]) {
+        let Some(part) = self.parts.get_mut(part) else {
+            return;
+        };
+        if points.len() < WRAP_LEAST {
+            return;
+        }
+        let [a, b] = part.ends;
+        let ab = b - a;
+        let between =
+            |p: Vec3| (0.0..=1.0).contains(&((p - a).dot(ab) / ab.length_squared().max(1e-12)));
+        part.drawn = (points.iter())
+            .filter(|&&p| between(p))
+            .map(|&p| p.distance(closest_on_segment(p, a, b)))
+            .fold(part.drawn, f32::max)
+            .min(part.drawn.max(WRAP_MOST));
     }
 
     /// The part that owns node `node`: the part of the nearest node at or
@@ -224,6 +293,9 @@ pub(crate) struct Resting {
     pub(crate) at: Vec3,
     pub(crate) parent_at: Option<Vec3>,
     pub(crate) pinned: bool,
+    /// Part of a cape, which keeps off the limbs as they are drawn
+    /// (`Part::drawn`).
+    pub(crate) cape: bool,
 }
 
 /// What each point meets: every part of the body. `rest` is the capsules in
@@ -232,15 +304,21 @@ pub(crate) struct Resting {
 pub(crate) fn contacts(points: &[Resting], body: &Body, rest: &[Capsule]) -> Collision {
     let mut collision = Collision::default();
     for resting in points {
-        let candidates: Vec<usize> = (0..body.parts.len()).collect();
+        let candidates: Vec<usize> = (0..body.parts.len())
+            .filter(|&part| resting.cape || !body.parts[part].cape_only)
+            .collect();
         let thick = resting.thickness;
         let from_axis = |capsule: usize, at: Vec3| {
             let [a, b] = rest[capsule].ends;
             at.distance(closest_on_segment(at, a, b))
         };
+        let radius = |capsule: usize| match resting.cape {
+            true => body.parts[capsule].drawn,
+            false => rest[capsule].radius,
+        };
         let keep = |capsule: usize, from_axis: f32| Contact {
             capsule,
-            radius: (rest[capsule].radius + thick).min(from_axis - INSIDE_MARGIN),
+            radius: (radius(capsule) + thick).min(from_axis - INSIDE_MARGIN),
         };
         let surface = |capsule: usize| from_axis(capsule, resting.at) - rest[capsule].radius;
         let useful = |contact: &Contact| contact.radius > SMALLEST;

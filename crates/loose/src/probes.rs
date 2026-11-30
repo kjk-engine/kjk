@@ -228,11 +228,13 @@ fn part(
         node,
         ends: ends.map(|end| to_node.point(end)),
         radius,
+        drawn: radius,
         parent,
         trunk,
         name: "",
         leg: !trunk,
         head: false,
+        cape_only: false,
     }
 }
 
@@ -512,11 +514,13 @@ fn on_free(ends: [Vec3; 2], radius: f32) -> Body {
             node: FREE,
             ends,
             radius,
+            drawn: radius,
             parent: None,
             trunk: false,
             name: "",
             leg: true,
             head: false,
+            cape_only: false,
         }],
     }
 }
@@ -1199,11 +1203,13 @@ fn figure_with_kick() -> Body {
         node: FREE,
         ends: [hip, hip - Vec3::new(0.0, 0.0, 0.85)],
         radius: 0.08,
+        drawn: 0.08,
         parent: Some(0),
         trunk: false,
         name: "",
         leg: true,
         head: false,
+        cape_only: false,
     });
     body
 }

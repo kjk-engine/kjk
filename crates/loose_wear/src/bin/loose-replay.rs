@@ -554,6 +554,10 @@ fn report_of(value: &serde_json::Value) -> Result<Report, String> {
             count(&value["stretched"], "frames"),
             count(&value["stretched"], "edges"),
         ),
+        arms: [0, 1].map(|k| {
+            let arms = &value["arms"][k];
+            (count(arms, "frames"), count(arms, "crossings"))
+        }),
         jolts: (
             jolt_of(&value["jolts"]),
             (!value["against_jolts"].is_null()).then(|| jolt_of(&value["against_jolts"])),
@@ -602,20 +606,21 @@ fn print_tables(entries: &[Entry], reports: &[Result<Report, String>]) {
             .iter()
             .any(|(_, r)| r.as_ref().is_ok_and(|r| r.fall.is_some()));
         println!(
-            "{:<10} {:>6} {:>5} {:>6} {:>6} {:>5}{} | {:>6} {:>5} {:>6} {:>6}",
+            "{:<10} {:>6} {:>5} {:>6} {:>6} {:>5} {:>5}{} | {:>6} {:>5} {:>6} {:>6}",
             body,
             "boots",
             "sunk",
             "cross",
             "thigh",
             "bare",
+            "arms",
             if falls { "   fall" } else { "" },
             "v1boot",
             "v1snk",
             "v1crs",
             "v1bare"
         );
-        let mut total = [0usize; 9];
+        let mut total = [0usize; 10];
         for (entry, result) in &rows {
             let report = match result {
                 Ok(report) => report,
@@ -635,6 +640,7 @@ fn print_tables(entries: &[Entry], reports: &[Result<Report, String>]) {
                 theirs.tangled_frames,
                 report.bare.0,
                 report.against_bare.map_or(0, |(frames, _)| frames),
+                report.arms[0].0,
             ];
             for (sum, value) in total.iter_mut().zip(row) {
                 *sum += value;
@@ -657,18 +663,29 @@ fn print_tables(entries: &[Entry], reports: &[Result<Report, String>]) {
                 None => String::new(),
             };
             println!(
-                "{:<10} {:>6} {:>5} {:>6} {:>6} {:>5}{fall} | {:>6} {:>5} {:>6} {:>6}{worse}",
-                entry.name, row[0], row[1], row[2], row[3], row[7], row[4], row[5], row[6], row[8]
+                "{:<10} {:>6} {:>5} {:>6} {:>6} {:>5} {:>5}{fall} | {:>6} {:>5} {:>6} {:>6}{worse}",
+                entry.name,
+                row[0],
+                row[1],
+                row[2],
+                row[3],
+                row[7],
+                row[9],
+                row[4],
+                row[5],
+                row[6],
+                row[8]
             );
         }
         println!(
-            "{:<10} {:>6} {:>5} {:>6} {:>6} {:>5}{} | {:>6} {:>5} {:>6} {:>6}",
+            "{:<10} {:>6} {:>5} {:>6} {:>6} {:>5} {:>5}{} | {:>6} {:>5} {:>6} {:>6}",
             "TOTAL",
             total[0],
             total[1],
             total[2],
             total[3],
             total[7],
+            total[9],
             if falls { "       " } else { "" },
             total[4],
             total[5],

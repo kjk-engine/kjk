@@ -36,6 +36,10 @@ const BESIDE_SHEET: [Kind; 1] = [Kind::Hood];
 /// 139 to 156 degrees, and the hood blends into them as they start.
 pub(crate) const KEYS_FAKE: f32 = 33.0;
 
+/// Each forearm's node and its hand's, which a cape keeps off
+/// (`loose::Body::hand`).
+const HANDS: [(&str, &str); 2] = [("lforearm_g", "lhand_g"), ("rforearm_g", "rhand_g")];
+
 /// The kinds of garment whose meshes are one cloth sheet (`loose::Cloth`).
 /// A KOTOR 2 robe's panels hang from the trunk as a cape's do, so the
 /// finder's label does not choose the solver.
@@ -217,6 +221,39 @@ impl Model {
                     .collect();
                 body.wrap(part, &points);
             }
+            if loose::switches::value_or("drawn_arms", 1.0) != 0.0 {
+                let arms = body.arms();
+                for &(part, node) in &arms {
+                    let to_node = crate::skin::to_mat4(&ir.nodes[node].world).inverse();
+                    let points: Vec<Vec3> = (skinned_on(ir, node).into_iter())
+                        .map(|p| to_node.transform_point3(p))
+                        .collect();
+                    body.cover(part, &points);
+                }
+                let node = |name: &str| ir.node_index(name);
+                for (forearm, hand) in HANDS {
+                    let (Some(forearm), Some(hand)) = (node(forearm), node(hand)) else {
+                        continue;
+                    };
+                    let Some(&(arm, _)) = arms.iter().find(|&&(_, n)| n == forearm) else {
+                        continue;
+                    };
+                    let to_hand = crate::skin::to_mat4(&ir.nodes[hand].world).inverse();
+                    let wrist =
+                        |n: usize| crate::skin::to_mat4(&ir.nodes[n].world).w_axis.truncate();
+                    let way = to_hand.transform_vector3(wrist(hand) - wrist(forearm));
+                    let under: Vec<usize> = (0..ir.nodes.len())
+                        .filter(|&n| {
+                            std::iter::successors(Some(n), |&n| ir.nodes[n].parent)
+                                .any(|n| n == hand)
+                        })
+                        .collect();
+                    let points: Vec<Vec3> = (skinned_by(ir, &under).into_iter())
+                        .map(|p| to_hand.transform_point3(p))
+                        .collect();
+                    body.hand(arm, hand, way, &points);
+                }
+            }
             body
         });
         let feet = (body.iter())
@@ -318,6 +355,10 @@ fn skirt(ir: &ModelIr, found: &finder::Rig, skeleton: &Skeleton, body: &Body) ->
         .filter(|tree| SHEET_KINDS.contains(&tree.kind))
         .flat_map(bones_of)
         .collect();
+    let capes: Vec<usize> = (found.trees.iter())
+        .filter(|tree| tree.kind == Kind::Cape)
+        .flat_map(bones_of)
+        .collect();
     let hung_from: Vec<usize> = (found.trees.iter())
         .filter(|tree| SHEET_KINDS.contains(&tree.kind))
         .flat_map(|tree| [tree.anchor, tree.attach])
@@ -396,7 +437,7 @@ fn skirt(ir: &ModelIr, found: &finder::Rig, skeleton: &Skeleton, body: &Body) ->
         &sheets,
         skeleton,
         body,
-        (&garment, &hung_from),
+        (&garment, &hung_from, &capes),
         &fabric(),
         &Settings::default(),
     )
@@ -587,6 +628,12 @@ fn legs_skirt(ir: &ModelIr, mesh: usize) -> Vec<Option<f32>> {
 /// weight of at least one half, where it rests in model space. A boot is
 /// the vertices on its foot.
 fn skinned_on(ir: &ModelIr, node: usize) -> Vec<Vec3> {
+    skinned_by(ir, &[node])
+}
+
+/// Every vertex of `ir`'s skinned meshes that the nodes `nodes` together
+/// carry with a weight of at least one half, where it rests in model space.
+fn skinned_by(ir: &ModelIr, nodes: &[usize]) -> Vec<Vec3> {
     let world = |node: usize| crate::skin::to_mat4(&ir.nodes[node].world);
     let mut points = Vec::new();
     for mesh in &ir.meshes {
@@ -610,7 +657,7 @@ fn skinned_on(ir: &ModelIr, node: usize) -> Vec<Vec3> {
                 if let Some(bind) = binds.get(slot) {
                     placed += *bind * weight;
                 }
-                if skin.joints.get(slot) == Some(&node) {
+                if (skin.joints.get(slot)).is_some_and(|joint| nodes.contains(joint)) {
                     on_node += weight;
                 }
             }

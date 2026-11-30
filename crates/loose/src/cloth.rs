@@ -63,7 +63,7 @@ use ragdoll::closest_on_segment;
 
 use crate::air::{Air, Gusts, Puff};
 use crate::body::{
-    Body, Capsule, Collision, Contact, INSIDE_MARGIN, Resting, SMALLEST, Touched, axis_share,
+    Body, Capsule, Collision, Contact, INSIDE_MARGIN, Part, Resting, SMALLEST, Touched, axis_share,
     closest_between, contacts, respond,
 };
 use crate::solver::{
@@ -376,12 +376,18 @@ const STAIR: f32 = 18.0 * 0.0254;
 const LEGS_SKIRT_UNTANGLE_SPEED: f32 = 1.0;
 
 /// A line of the body that the cloth's triangles keep off: a capsule's
-/// axis, or the gap between the ends of two leg capsules. Each end is a
-/// capsule and which of its two ends.
+/// axis, or the gap between the ends of two capsules of a leg or an arm.
+/// Each end is a capsule and which of its two ends.
 #[derive(Debug, Clone, Copy)]
 struct Line {
     ends: [(usize, usize); 2],
     radius: f32,
+    /// The radius of the limb as it is drawn (`Part::drawn`).
+    drawn: f32,
+    /// An arm's or a hand's. Only a cape's triangles keep off these lines.
+    /// A robe's skirt hangs beside the hands, and pushed off them it left
+    /// the legs bare.
+    arm: bool,
     /// The capsule that a push off this line touches.
     capsule: usize,
 }
@@ -415,6 +421,11 @@ struct Vertex {
     hang: f32,
     /// Part of a skirt in a legs mesh.
     legs_skirt: bool,
+    /// Carried by a cape's bones by half or more.
+    cape: bool,
+    /// Carried by half or more by the bones of a garment that is not a cape,
+    /// or part of a skirt in a legs mesh.
+    robe: bool,
     /// Carried by the trunk by half or more, or too little by the skirt,
     /// and hardly by the legs (`LEG_WEIGHT`). A raised thigh then pushes a
     /// vertex that it carries out of the way, and does not drag the skirt
@@ -428,13 +439,14 @@ impl Pattern {
     /// `sheets` of a body whose skeleton rests as `skeleton` says and whose
     /// capsules are `body`. The nodes `hung_from` are those the garments
     /// hang from. A vertex they carry is pinned as the trunk pins one, so a
-    /// flap that hangs from a shin is pinned there. It fails when there is
-    /// no garment, or when a sheet's lists do not match.
+    /// flap that hangs from a shin is pinned there. The bones `capes` are
+    /// the capes' among `garment`. It fails when there is no garment, or
+    /// when a sheet's lists do not match.
     pub fn new(
         sheets: &[Sheet],
         skeleton: &Skeleton,
         body: &Body,
-        (garment, hung_from): (&[usize], &[usize]),
+        (garment, hung_from, capes): (&[usize], &[usize], &[usize]),
         fabric: &Fabric,
         settings: &Settings,
     ) -> Result<Pattern, String> {
@@ -482,6 +494,7 @@ impl Pattern {
                 let mut held = [(0u32, 0.0f32); 4];
                 let mut clip_skin = [(0u32, 0.0f32); 4];
                 let (mut on_garment, mut on_trunk, mut on_leg) = (0.0, 0.0, 0.0);
+                let mut on_cape = 0.0;
                 let mut at = Vec3::ZERO;
                 for ((slot, clip_slot), &(bone, weight)) in
                     held.iter_mut().zip(&mut clip_skin).zip(skin)
@@ -491,6 +504,9 @@ impl Pattern {
                     };
                     *clip_slot = (first + u32::from(bone), weight);
                     *slot = *clip_slot;
+                    if capes.contains(&node) {
+                        on_cape += weight;
+                    }
                     let matrix = matrix_of(rest[node]) * sheet.inverse_binds[bone as usize];
                     at += matrix.transform_point3(place) * weight;
                     if share > 0.0 && leg[node] && weight > 0.0 {
@@ -526,6 +542,8 @@ impl Pattern {
                     skirt: on_garment > 0.0 || hangs.is_some(),
                     hang: hangs.map_or(1.0, |_| share),
                     legs_skirt: hangs.is_some(),
+                    cape: on_cape >= 0.5,
+                    robe: on_garment - on_cape >= 0.5 || hangs.is_some(),
                     pinned: on_leg <= LEG_WEIGHT
                         && (on_trunk >= PINNED_WEIGHT || on_garment < SKIRT_WEIGHT),
                 });
@@ -533,9 +551,13 @@ impl Pattern {
         }
         let (welded, count) = weld(&vertices);
         let mut pinned = vec![false; count];
+        let mut cape = vec![false; count];
+        let mut on_robe = vec![false; count];
         let mut at = vec![Vec3::ZERO; count];
         for (vertex, &particle) in vertices.iter().zip(&welded) {
             pinned[particle as usize] |= vertex.pinned;
+            cape[particle as usize] |= vertex.cape;
+            on_robe[particle as usize] |= vertex.robe;
             at[particle as usize] = vertex.rest;
         }
         let axis = rest[skeleton.anchor].translation;
@@ -590,6 +612,8 @@ impl Pattern {
         let mut skins = Vec::new();
         let mut rest_at = Vec::new();
         let mut hangs = Vec::new();
+        let mut capes = Vec::new();
+        let mut robe_of = Vec::new();
         let mut untangle_speeds = Vec::new();
         let mut used = vec![false; count];
         for corner in outer.iter().flatten() {
@@ -605,6 +629,8 @@ impl Pattern {
             skins.push(vertex.skin);
             rest_at.push(at[p]);
             hangs.push(vertex.hang);
+            capes.push(cape[p] && !on_robe[p]);
+            robe_of.push(on_robe[p]);
             untangle_speeds.push(match vertex.legs_skirt {
                 true => LEGS_SKIRT_UNTANGLE_SPEED,
                 false => f32::INFINITY,
@@ -662,6 +688,7 @@ impl Pattern {
                 at: rest_at[particle],
                 parent_at: None,
                 pinned: weights[particle] == 0.0 && !held[particle],
+                cape: capes[particle],
             })
             .collect();
         let collision = contacts(&resting, body, &posed);
@@ -700,6 +727,7 @@ impl Pattern {
                 at,
                 parent_at: None,
                 pinned: false,
+                cape: false,
             };
             let met = contacts(&[resting], body, &posed);
             let mut thighs: Thighs = [None; 2];
@@ -733,12 +761,21 @@ impl Pattern {
             .map(|corners| {
                 let at = corners.map(|k| rest_at[k as usize]);
                 let on_legs = corners.iter().any(|&k| hangs[k as usize] < 1.0);
+                // A triangle at a seam between a cape and a robe stays the
+                // robe's.
+                let cape = corners.iter().any(|&k| capes[k as usize])
+                    && !corners.iter().any(|&k| robe_of[k as usize]);
                 (lines.iter().enumerate())
                     .filter(|(_, line)| !(on_legs && body.parts[line.capsule].leg))
+                    .filter(|(_, line)| cape || !line.arm)
                     .filter_map(|(index, line)| {
                         let (shares, on_line) = nearest_to_segment(line.at(&posed)?, at);
                         let on = at[0] * shares[0] + at[1] * shares[1] + at[2] * shares[2];
-                        let radius = (line.radius + fabric.thickness)
+                        let line_radius = match cape {
+                            true => line.drawn,
+                            false => line.radius,
+                        };
+                        let radius = (line_radius + fabric.thickness)
                             .min(on.distance(on_line) - INSIDE_MARGIN);
                         (radius > SMALLEST).then_some(Contact {
                             capsule: index,
@@ -2378,11 +2415,13 @@ impl Cloth {
     }
 
     /// Each capsule of the body in the world after the last step: its ends,
-    /// its radius, and whether it is a leg's.
+    /// its radius, and whether it is a leg's. The hands that only capes
+    /// meet (`Body::hand`) are left out.
     pub fn capsules(&self) -> impl Iterator<Item = ([Vec3; 2], f32, bool)> + '_ {
         let anchor = self.anchor_world;
         (self.capsules.iter())
             .zip(&self.pattern.body.parts)
+            .filter(|(_, part)| !part.cape_only)
             .map(move |(capsule, part)| {
                 (
                     capsule.ends.map(|p| anchor.point(p)),
@@ -2594,9 +2633,11 @@ const MEETING: f32 = 0.02;
 
 /// The lines of the body that the cloth's triangles keep off: the axes of
 /// the head and of the trunk two parts or more above its root, the chest
-/// on a humanoid, and each leg from the hip to the foot, with the gaps
-/// between its capsules at the knee and the ankle. The pelvis and the
-/// belly are left out, because the robe's waist rests against them.
+/// on a humanoid, each leg from the hip to the foot, with the gaps between
+/// its capsules at the knee and the ankle, and each arm from the shoulder
+/// to the hand, with the gap at the elbow, for the capes (`Line::arm`).
+/// The pelvis and the belly are left out, because the robe's waist rests
+/// against them.
 fn lines_of(body: &Body) -> Vec<Line> {
     let parts = &body.parts;
     let trunk_depth = |mut part: usize| {
@@ -2612,20 +2653,30 @@ fn lines_of(body: &Body) -> Vec<Line> {
         .map(|(index, part)| Line {
             ends: [(index, 0), (index, 1)],
             radius: part.radius,
+            drawn: part.drawn,
+            arm: false,
             capsule: index,
         })
         .collect();
-    for (index, part) in parts.iter().enumerate().filter(|(_, part)| part.leg) {
-        if let Some(parent) = part.parent.filter(|&parent| parts[parent].leg) {
+    // The switch `drawn_arms=0` leaves the arms out, as before the cape
+    // was kept off them.
+    let arms = crate::switches::value_or("drawn_arms", 1.0) != 0.0;
+    let limb = |part: &Part| part.leg || (arms && !part.trunk && !part.head);
+    for (index, part) in parts.iter().enumerate().filter(|(_, part)| limb(part)) {
+        if let Some(parent) = (part.parent).filter(|&parent| limb(&parts[parent])) {
             lines.push(Line {
                 ends: [(parent, 1), (index, 0)],
                 radius: part.radius.min(parts[parent].radius),
+                drawn: part.drawn.min(parts[parent].drawn),
+                arm: !part.leg,
                 capsule: index,
             });
         }
         lines.push(Line {
             ends: [(index, 0), (index, 1)],
             radius: part.radius,
+            drawn: part.drawn,
+            arm: !part.leg,
             capsule: index,
         });
     }

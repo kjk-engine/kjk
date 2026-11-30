@@ -474,6 +474,7 @@ impl Solver {
                     at: at[index],
                     parent_at: points[index].parent.map(|parent| at[parent]),
                     pinned: points[index].weight == 0.0,
+                    cape: false,
                 })
                 .collect();
             contacts(&resting, body, &posed)
@@ -928,6 +929,7 @@ impl Solver {
                 .capsules
                 .iter()
                 .enumerate()
+                .filter(|&(i, _)| !body.is_some_and(|b| b.parts[i].cape_only))
                 .map(|(i, c)| (c.ends, c.radius, body.is_some_and(|b| b.parts[i].leg)))
                 .collect(),
             links: self.shape.links.iter().map(|l| (l.a, l.b)).collect(),

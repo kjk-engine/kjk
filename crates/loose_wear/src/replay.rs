@@ -52,6 +52,13 @@
 //!   thigh's capsule, from the hip to the knee, passes through a triangle
 //!   of the cloth sheet.
 //!
+//! A fifth count is the robe through the arms: the robe's edges that pass
+//! through a triangle of an arm, and the arm's edges that pass through a
+//! triangle of the robe, beyond those that cross at rest. Only the
+//! crossings beyond those of the clips' own skin in the same frame count.
+//! A cape thrown over Darth Nihilus's raised arm in his big jump went
+//! through the arm.
+//!
 //! Two measures of where the robe hangs come with them. The fall is how far
 //! the robe's corners hang below the middle of the pelvis's capsule, on
 //! average over the frames in which the body is upside down. The lift is
@@ -126,6 +133,8 @@ const CROSSED_FROM: usize = 10;
 /// (`loose::Cloth::capsules`).
 const THIGHS: [usize; 2] = [8, 11];
 const PELVIS: usize = 0;
+/// The nodes at the top of each arm. An arm is every node under them.
+const ARMS: [&str; 2] = ["lbicep_g", "rbicep_g"];
 /// The span of game time of the lift (milliseconds).
 const LIFT_FROM: f64 = 7900.0;
 const LIFT_TO: f64 = 9200.0;
@@ -477,6 +486,11 @@ pub struct Report {
     /// Frames with a drawn robe edge stretched more than `STRETCHED` times
     /// its length in the clips' own skin, and those edges in all.
     pub stretched: (usize, usize),
+    /// Frames in which the robe and the arms pass through each other
+    /// (`Arms`) more than in the clips' own skin, and those extra crossings
+    /// in all. The second pair is the frames and the crossings in the
+    /// clips' own skin.
+    pub arms: [(usize, usize); 2],
     /// How much the cloth moves while the body stands still (`Rest`).
     pub rest: String,
     /// How far the robe hangs below the pelvis on average while the body
@@ -580,6 +594,11 @@ impl Report {
             "\n{} frames with robe edges stretched more than {STRETCHED} times, {} in all",
             self.stretched.0, self.stretched.1
         );
+        let _ = write!(
+            report,
+            "\n{} frames with the robe through an arm more than in the clips' own skin, {} more crossings in all; the skin: {} frames, {} crossings",
+            self.arms[0].0, self.arms[0].1, self.arms[1].0, self.arms[1].1
+        );
         let _ = write!(report, "\n{}", self.rest);
         let _ = write!(report, "\njolts: {}", self.jolts.0.text());
         if let Some(theirs) = &self.jolts.1 {
@@ -608,6 +627,9 @@ impl Report {
             "bare": { "frames": self.bare.0, "pixels": self.bare.1 },
             "against_bare": self.against_bare.map(|(frames, pixels)| serde_json::json!({ "frames": frames, "pixels": pixels })),
             "stretched": { "frames": self.stretched.0, "edges": self.stretched.1 },
+            "arms": (self.arms.iter())
+                .map(|(frames, crossings)| serde_json::json!({ "frames": frames, "crossings": crossings }))
+                .collect::<Vec<_>>(),
             "jolts": self.jolts.0.json(),
             "against_jolts": self.jolts.1.as_ref().map(Jolt::json),
             "fall": self.fall,
@@ -718,11 +740,15 @@ pub fn replay_with(
     let rest_locals: Vec<Frame> = (rest.iter())
         .map(|&(_, translation, rotation)| Frame::new(translation, rotation))
         .collect();
-    let topology = Topology::new(
-        ir,
-        &meshes,
-        &world_of(&parents, &rest_locals, Frame::IDENTITY),
-    );
+    let rest_world = world_of(&parents, &rest_locals, Frame::IDENTITY);
+    let topology = Topology::new(ir, &meshes, &rest_world);
+    let arm_nodes: Vec<usize> = (0..parents.len())
+        .filter(|&node| {
+            std::iter::successors(Some(node), |&n| parents[n])
+                .any(|n| (ARMS.iter()).any(|arm| ir.nodes[n].name.eq_ignore_ascii_case(arm)))
+        })
+        .collect();
+    let arm_mesh = Arms::new(ir, (&meshes, &topology), &arm_nodes, &rest_world);
     let pelvis = ir
         .node_index(asset_odyssey::hooks::PELVIS)
         .ok_or("no pelvis")?;
@@ -753,7 +779,7 @@ pub fn replay_with(
     }
     let mut body = None;
     let mut csv = String::from(
-        "ms,through,sunk,crossings,bare,jolt_before,skinned_crossings,stretched,turned,against_through,against_sunk,against_crossings,thigh,sheet,hair_sunk\n",
+        "ms,through,sunk,crossings,bare,jolt_before,skinned_crossings,stretched,turned,against_through,against_sunk,against_crossings,thigh,sheet,hair_sunk,arms,skinned_arms\n",
     );
     let (mut ours, mut theirs) = (Totals::default(), Totals::default());
     let (mut stepped, mut solving) = (0usize, 0.0f64);
@@ -762,6 +788,7 @@ pub fn replay_with(
     let mut bare = (0usize, 0usize);
     let mut their_bare = (0usize, 0usize);
     let mut stretched = (0usize, 0usize);
+    let mut arms = [(0usize, 0usize); 2];
     let mut rest = Rest::default();
     let mut their_rest = Rest::default();
     // `KJK_REST_WINDOWS="3.2-4.0,11.2-12.0"` measures the rest only in these
@@ -1120,6 +1147,12 @@ pub fn replay_with(
         let torn = topology.stretched(&solved_at, &animated_at);
         stretched.0 += usize::from(torn > 0);
         stretched.1 += torn;
+        let clipped = [&solved_at, &animated_at].map(|at| arm_mesh.clipped(&topology, at));
+        let more = clipped[0].saturating_sub(clipped[1]);
+        for (sum, now) in arms.iter_mut().zip([more, clipped[1]]) {
+            sum.0 += usize::from(now > 0);
+            sum.1 += now;
+        }
         let (pixels, theirs) = crate::pictures::bare_legs(&frame);
         bare.0 += usize::from(pixels >= BARE_FROM);
         bare.1 += pixels;
@@ -1133,7 +1166,7 @@ pub fn replay_with(
         });
         let _ = writeln!(
             csv,
-            "{ms:.2},{},{},{},{pixels},{:.0},{},{torn},{turned},{other},{},{},{hair_now}",
+            "{ms:.2},{},{},{},{pixels},{:.0},{},{torn},{turned},{other},{},{},{hair_now},{},{}",
             mine.through,
             mine.sunk,
             mine.crossings,
@@ -1143,7 +1176,9 @@ pub fn replay_with(
                 None => 0,
             },
             u8::from(thigh_now),
-            sheet_now.unwrap_or(0)
+            sheet_now.unwrap_or(0),
+            clipped[0],
+            clipped[1]
         );
     }
     if let Some(path) = options.frames {
@@ -1159,6 +1194,7 @@ pub fn replay_with(
         bare,
         against_bare: options.against.map(|_| their_bare),
         stretched,
+        arms,
         rest: match options.against {
             Some(_) => format!("{}; against: {}", rest.text(), their_rest.text()),
             None => rest.text(),
@@ -1409,6 +1445,142 @@ impl Topology {
                 }
                 if crosses(p, q, triangle) {
                     found.push((e, t));
+                }
+            }
+        }
+        found.into_iter()
+    }
+}
+
+/// The arms' triangles of every measured mesh: those whose three vertices
+/// the arms' bones carry by half or more and the moved bones by less than
+/// half. A cape thrown over a shoulder must pass around the arm, not
+/// through it.
+struct Arms {
+    /// Each arm triangle: its mesh, and its three vertices.
+    triangles: Vec<(usize, [usize; 3])>,
+    /// Each arm edge: its mesh, and its two vertices.
+    edges: Vec<(usize, [usize; 2])>,
+    /// The robe's edges and arm triangles, and the arm edges and robe
+    /// triangles, by number, that cross already at rest.
+    at_rest: std::collections::BTreeSet<(bool, usize, usize)>,
+}
+
+impl Arms {
+    /// The arms of `meshes`, under the nodes `arms` of `ir`. `world` places
+    /// the nodes at rest.
+    fn new(
+        ir: &ModelIr,
+        (meshes, topology): (&[Option<Mesh>], &Topology),
+        arms: &[usize],
+        world: &[Mat4],
+    ) -> Arms {
+        let mut triangles = Vec::new();
+        let mut edges = std::collections::BTreeSet::new();
+        for (index, (mesh, ir_mesh)) in meshes.iter().zip(&ir.meshes).enumerate() {
+            let (Some(mesh), Some(skin)) = (mesh, ir_mesh.skin.as_ref()) else {
+                continue;
+            };
+            let arm = |v: usize| {
+                let carried = (skin.vertex_joints[v].iter().zip(&skin.vertex_weights[v]))
+                    .filter(|&(&slot, _)| {
+                        (skin.joints.get(usize::from(slot))).is_some_and(|node| arms.contains(node))
+                    })
+                    .map(|(_, &weight)| weight)
+                    .sum::<f32>();
+                carried >= 0.5 && mesh.loose[v] < 0.5
+            };
+            for t in ir_mesh.indices.as_chunks::<3>().0 {
+                let t = t.map(|v| v as usize);
+                if !t.iter().all(|&v| arm(v)) {
+                    continue;
+                }
+                triangles.push((index, t));
+                for k in 0..3 {
+                    let (a, b) = (t[k], t[(k + 1) % 3]);
+                    edges.insert((index, [a.min(b), a.max(b)]));
+                }
+            }
+        }
+        let mut arms = Arms {
+            triangles,
+            edges: edges.into_iter().collect(),
+            at_rest: Default::default(),
+        };
+        let mut at = Vec::new();
+        skin_meshes(ir, meshes, world, &mut at);
+        arms.at_rest = arms.crossing(topology, &at).collect();
+        arms
+    }
+
+    /// How many robe edges pass through an arm triangle, and arm edges
+    /// through a robe triangle, where `at` places them, beyond those that
+    /// cross at rest.
+    fn clipped(&self, topology: &Topology, at: &[Vec<Vec3>]) -> usize {
+        self.crossing(topology, at)
+            .filter(|pair| !self.at_rest.contains(pair))
+            .count()
+    }
+
+    /// Each crossing between the robe and the arms where `at` places them:
+    /// false with a robe edge and an arm triangle, true with an arm edge
+    /// and a robe triangle. An edge and a triangle that share a vertex
+    /// only touch.
+    fn crossing(
+        &self,
+        topology: &Topology,
+        at: &[Vec<Vec3>],
+    ) -> impl Iterator<Item = (bool, usize, usize)> {
+        let boxed = |t: &[Vec3; 3]| (t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]));
+        let apart = |(p, q): (Vec3, Vec3), (low, high): (Vec3, Vec3)| {
+            p.min(q).cmpgt(high).any() || p.max(q).cmplt(low).any()
+        };
+        let arms: Vec<[Vec3; 3]> = (self.triangles.iter())
+            .map(|&(mesh, t)| t.map(|v| at[mesh][v]))
+            .collect();
+        let robe = topology.robe(at);
+        let mut found = Vec::new();
+        if arms.is_empty() || robe.is_empty() {
+            return found.into_iter();
+        }
+        let (arm_box, robe_box) = (
+            arms.iter()
+                .map(boxed)
+                .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))),
+            robe.iter()
+                .map(boxed)
+                .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))),
+        );
+        let (Some(arm_box), Some(robe_box)) = (arm_box, robe_box) else {
+            return found.into_iter();
+        };
+        let arm_boxes: Vec<_> = arms.iter().map(boxed).collect();
+        for (e, (_, copies)) in topology.edges.iter().enumerate() {
+            let [(ma, va), (mb, vb)] = copies[0];
+            let edge = (at[ma][va], at[mb][vb]);
+            if apart(edge, arm_box) {
+                continue;
+            }
+            for (t, (triangle, &bounds)) in arms.iter().zip(&arm_boxes).enumerate() {
+                let (mesh, corners) = self.triangles[t];
+                let shared =
+                    (ma == mesh && corners.contains(&va)) || (mb == mesh && corners.contains(&vb));
+                if !shared && !apart(edge, bounds) && crosses(edge.0, edge.1, triangle) {
+                    found.push((false, e, t));
+                }
+            }
+        }
+        let robe_boxes: Vec<_> = robe.iter().map(boxed).collect();
+        for (e, &(mesh, [a, b])) in self.edges.iter().enumerate() {
+            let edge = (at[mesh][a], at[mesh][b]);
+            if apart(edge, robe_box) {
+                continue;
+            }
+            for (t, (triangle, &bounds)) in robe.iter().zip(&robe_boxes).enumerate() {
+                let (robe_mesh, corners) = topology.triangles[t];
+                let shared = robe_mesh == mesh && (corners.contains(&a) || corners.contains(&b));
+                if !shared && !apart(edge, bounds) && crosses(edge.0, edge.1, triangle) {
+                    found.push((true, e, t));
                 }
             }
         }
