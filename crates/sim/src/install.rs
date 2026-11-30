@@ -1284,6 +1284,22 @@ pub(crate) fn jump_place(
     taken: &[([f32; 3], f32)],
     (space, reach): (f32, Reach),
 ) -> Option<[f32; 3]> {
+    jump_place_reachable(level, world, to, taken, (space, reach), &|_| true)
+}
+
+/// `jump_place`, preferring ring spots from which `reachable` holds (e.g. a
+/// walkmesh route back to the jumper's pre-jump origin so a script jump does
+/// not trap the jumper in a sealed pocket behind a placeable) before falling
+/// back to ring spots that merely clear `RING_FIT` or only `floored` +
+/// `walks_to_mark`.
+pub(crate) fn jump_place_reachable(
+    level: &Level,
+    world: &dyn CollisionWorld,
+    to: [f32; 3],
+    taken: &[([f32; 3], f32)],
+    (space, reach): (f32, Reach),
+    reachable: &dyn Fn([f32; 3]) -> bool,
+) -> Option<[f32; 3]> {
     // The executables' test is a column 2 cm wide, a body high: KOTOR's
     // walker is a point, its bodies kept apart by their personal spaces.
     let half_width = WALKER_HALF_WIDTH_M;
@@ -1427,8 +1443,37 @@ pub(crate) fn jump_place(
             nav.locate(at, JUMP_LINE_DROP_M, JUMP_LINE_DROP_M).is_some()
         })
     };
+    // On the rings around an occupied or blocked mark, prefer a spot where
+    // the jumper's standing body (lifted a step so sloped floors never false-
+    // positive) fits clear of static walls and placeables (`ROUTED_SOLID` for
+    // drawn placeables' `FOOTPRINT_CLIP`, `PLAYER_SOLID` for their `SHAPE`,
+    // without `BODY` since `taken` already enforces personal space): jumping
+    // to Hudrow inside `tar08_tortcage` otherwise picks the NW ring spot
+    // whose 2 cm walker column fits but whose body sits embedded in
+    // `tar08_tortcage`'s footprint in a sealed pocket. Fall back to the first
+    // 2 cm column spot that walks back when no ring spot fits the whole body.
+    const RING_FIT: Contents =
+        Contents((Contents::PLAYER_SOLID.0 | Contents::ROUTED_SOLID.0) & !Contents::BODY.0);
+    let ring_extents = Extents {
+        mins: [
+            body_extents.mins[0],
+            body_extents.mins[1],
+            (motion::SOLE_Z + motion::STEP_HEIGHT) * UNIT,
+        ],
+        maxs: body_extents.maxs,
+    };
+    let body_fits = |stand: [f32; 3]| {
+        whole_body
+            || world.fits(
+                math::scale(stand, UNIT),
+                &Shape::Upright(ring_extents),
+                RING_FIT,
+            )
+    };
     let step = space.max(0.1);
     let mut half = JUMP_FIRST_RING_M;
+    let mut fit_fallback: Option<[f32; 3]> = None;
+    let mut column_fallback: Option<[f32; 3]> = None;
     while half <= reach.metres {
         let across = (2.0 * half / step).floor() as usize;
         let along = move |k: usize| -half + k as f32 * step;
@@ -1443,12 +1488,19 @@ pub(crate) fn jump_place(
                 continue;
             };
             if walks_to_mark(stand) {
-                return Some(stand);
+                if body_fits(stand) {
+                    if reachable(stand) {
+                        return Some(stand);
+                    }
+                    fit_fallback.get_or_insert(stand);
+                } else {
+                    column_fallback.get_or_insert(stand);
+                }
             }
         }
         half += step;
     }
-    None
+    fit_fallback.or(column_fallback)
 }
 
 const MAGIC: &[u8; 4] = b"KJKA";

@@ -64,6 +64,7 @@ pub fn probes() -> sim::probe::Checks {
             &here,
             &world,
             &mut Reach::default(),
+            Seat(0),
             &player,
             &me,
             (foe.id, foe.position),
@@ -167,10 +168,10 @@ pub(super) fn scenes() -> sim::probe::Checks {
             number: 0,
             value: String::new(),
         }];
-        scenes.note("m", &lines, sim::SimId(PLAYER), trigger_of, 100);
+        scenes.note("m", &lines, &[sim::SimId(PLAYER)], trigger_of, 100);
         lines.push(cued(entering));
-        scenes.note("m", &lines, sim::SimId(PLAYER), trigger_of, 200);
-        scenes.note(module_after, &lines, sim::SimId(PLAYER), trigger_of, 300);
+        scenes.note("m", &lines, &[sim::SimId(PLAYER)], trigger_of, 200);
+        scenes.note(module_after, &lines, &[sim::SimId(PLAYER)], trigger_of, 300);
         let first = scenes.take_before(5, since).map(|talk| talk.id);
         let again = scenes.take_before(5, since).map(|talk| talk.id);
         (first, again)
@@ -186,11 +187,12 @@ pub(super) fn scenes() -> sim::probe::Checks {
     // once; not by one begun before it.
     let talked = |since: u64| {
         let mut scenes = Scenes::default();
-        scenes.note("m", &[], sim::SimId(PLAYER), trigger_of, 100);
+        scenes.note("m", &[], &[sim::SimId(PLAYER)], trigger_of, 100);
         let talk = Talk {
             id: 11,
             owner: Some(41),
             ended_ms: u64::MAX,
+            said: false,
         };
         scenes.talked(41, &talk, 200);
         scenes.talked(41, &talk, 250);
@@ -362,24 +364,29 @@ pub(super) fn hidden_foes(base: &Snapshot) -> sim::probe::Checks {
 
 /// A chase 23 m from its foe that gains no ground for 30 s is lost
 /// (`gaining`); not one that came 1 m nearer meanwhile, nor one whose foe
-/// is at hand (a long duel), nor one that turned to another foe.
+/// is seen and at hand (a long duel), nor one that turned to another foe;
+/// an unseen foe within melee reach behind a wall or door still gains no
+/// ground and is lost.
 pub(super) fn gains() -> sim::probe::Checks {
     let (foe, other) = (sim::SimId(1), sim::SimId(2));
-    let after = |d: f32, then: (sim::SimId, f32)| {
-        let (gain, _) = gaining(None, (foe, d), 0);
-        gaining(gain, then, 30_000).1
+    let after = |d: f32, then: (sim::SimId, f32), seen: bool| {
+        let (gain, _) = gaining(None, (foe, d), seen, 0);
+        gaining(gain, then, seen, 30_000).1
     };
     let cases = [
-        after(23.0, (foe, 23.0)),
-        after(23.0, (foe, 22.0)),
-        after(0.5, (foe, 0.5)),
-        after(23.0, (other, 23.0)),
+        after(23.0, (foe, 23.0), true),
+        after(23.0, (foe, 22.0), true),
+        after(0.5, (foe, 0.5), true),
+        after(23.0, (other, 23.0), true),
+        after(2.0, (foe, 2.0), false),
     ];
     vec![(
         "chase_lost_gaining_no_ground",
         sim::probe::check(
-            cases == [true, false, false, false],
-            format!("no ground gained, 1 m gained, at hand, another foe: {cases:?}"),
+            cases == [true, false, false, false, true],
+            format!(
+                "no ground gained, 1 m gained, at hand, another foe, unseen within reach: {cases:?}"
+            ),
         ),
     )]
 }
@@ -622,6 +629,7 @@ pub(super) fn hovering(world: &sim::SimWorld, base: &Snapshot) -> sim::probe::Ch
             &here,
             world,
             &mut Reach::default(),
+            Seat(0),
             &player,
             &me,
             (foe.id, foe.position),

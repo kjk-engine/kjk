@@ -349,6 +349,13 @@ pub(crate) enum Verb {
         /// follow
         #[arg(long)]
         build: Option<std::path::PathBuf>,
+        /// Play the route in a 2-seat co-op session over simulated network
+        /// conditions (`playthrough::coop`), Seat 0 and Seat 1 taking turns
+        #[arg(long, conflicts_with = "droids")]
+        coop: bool,
+        /// Network conditions between host and guest under `--coop`
+        #[arg(long, default_value = crate::playthrough::coop::DEFAULT_NETEM)]
+        coop_netem: String,
     },
     /// A game's routes (`data/routes/<game>/`) played through as the chain
     /// they make, each from the checkpoint its header names, the branches
@@ -404,6 +411,13 @@ pub(crate) enum Verb {
         /// against the last plain chain's, listed for review
         #[arg(long, value_parser = ["chaos"])]
         droids: Option<String>,
+        /// Play every route in a 2-seat co-op session (`--coop-netem`),
+        /// keeping checkpoints under `kjk-artifacts/checkpoints/<game>-coop/`
+        #[arg(long, conflicts_with = "droids")]
+        coop: bool,
+        /// Network conditions between host and guest under `--coop`
+        #[arg(long, default_value = crate::playthrough::coop::DEFAULT_NETEM)]
+        coop_netem: String,
     },
     /// Conversations: a module's DLGs, and conversations run headless
     Dialogue {
@@ -813,7 +827,13 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
             save_to,
             droids,
             build,
+            coop,
+            coop_netem,
         } => {
+            if coop && let Err(error) = net::netem::Conditions::parse(&coop_netem) {
+                eprintln!("--coop-netem: {error}");
+                return ExitCode::from(2);
+            }
             let build = match build.as_deref().map(std::fs::read_to_string).transpose() {
                 Ok(build) => build,
                 Err(error) => {
@@ -865,6 +885,8 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
                         save_to,
                         droids: droids.is_some(),
                         build,
+                        coop,
+                        coop_netem,
                     },
                 ),
                 Err(error) => {
@@ -887,26 +909,36 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
             dry_run,
             saves,
             droids,
-        } => chain::run(
-            &discover(),
-            &chain::Options {
-                game,
-                routes,
-                alone,
-                jobs: jobs.unwrap_or_else(|| {
-                    std::thread::available_parallelism().map_or(2, |cores| cores.get() / 2)
-                }),
-                fail_fast: blocks.fail_fast(),
-                goal_seconds,
-                mighty,
-                skills,
-                bare,
-                cache: !no_cache,
-                dry_run,
-                saves,
-                droids: droids.is_some(),
-            },
-        ),
+            coop,
+            coop_netem,
+        } => {
+            if coop && let Err(error) = net::netem::Conditions::parse(&coop_netem) {
+                eprintln!("--coop-netem: {error}");
+                return ExitCode::from(2);
+            }
+            chain::run(
+                &discover(),
+                &chain::Options {
+                    game,
+                    routes,
+                    alone,
+                    jobs: jobs.unwrap_or_else(|| {
+                        std::thread::available_parallelism().map_or(2, |cores| cores.get() / 2)
+                    }),
+                    fail_fast: blocks.fail_fast(),
+                    goal_seconds,
+                    mighty,
+                    skills,
+                    bare,
+                    cache: !no_cache,
+                    dry_run,
+                    saves,
+                    droids: droids.is_some(),
+                    coop,
+                    coop_netem,
+                },
+            )
+        }
         Verb::Dialogue { verb } => match verb {
             DialogueVerb::Show {
                 game,
