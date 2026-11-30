@@ -1513,10 +1513,12 @@ pub(super) fn scripts(
                 dead,
                 hit_at,
                 damaged_at: None,
+                staged: false,
             },
         );
         let Some(was) = was else { continue };
         let mut damaged_at = was.damaged_at;
+        let staged = was.staged;
         let by = life.attacker.map(|(by, _)| by);
         if let Some(by) = by {
             state.last.insert((id.0, script::last::DAMAGER), by);
@@ -1553,10 +1555,14 @@ pub(super) fn scripts(
         // Boss HP-threshold scripts run from OnDamaged (TSL's Darth Nihilus at
         // 1 HP calling `a_start_ending` -> `ActionStartConversation("852end")`)
         // have their conversation refused while a world-holding cutscene plays
-        // (`852nih`'s half-HP roar, `view.held`): keep the damaged event owed
-        // until the held conversation ends, while still interrupting private
-        // talks, matches, watching and trades at once (`talk.hurt`, `end_trade`).
-        let due = ready && !view.held;
+        // (`852nih`'s half-HP roar, `view.held`): keep live-combat damaged
+        // events owed until the held conversation ends, while letting staged
+        // cutscene damage (`EffectDamage`, `CutsceneAttack`, assured scripted
+        // attacks — K1's Taris duel intro `k_ptar_fight` -> `k_ptar_dueler_ud`)
+        // run `Hook::Damaged` immediately during the scene, and still
+        // interrupting private talks, matches, watching and trades at once
+        // (`talk.hurt`, `end_trade`).
+        let due = ready && (!view.held || staged);
         if owed && due {
             damaged_at = Some(now);
             // In i64: a death's blow is `i32::MAX` hundredths, so the
@@ -1635,6 +1641,7 @@ pub(super) fn scripts(
             watched.damaged_at = damaged_at;
             if owed && !due && alive {
                 watched.hp = was.hp;
+                watched.staged = staged;
             }
         }
     }
