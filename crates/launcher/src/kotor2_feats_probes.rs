@@ -23,13 +23,13 @@ use crate::modules::ResolverSource;
 
 /// The rows KOTOR 2's `feat.2da` lends KOTOR 1: Evasion, Targeting I to
 /// VIII, Close Combat and Improved Close Combat, Regenerate Force Points,
-/// the seven Class Skill feats, the Dual Strike line, the two Finesse
-/// feats, Regenerate Vitality Points, Stealth Run, Unarmed Specialist I to
-/// VIII and Precise Shot I to V.
-const LENT: [u16; 39] = [
+/// the seven Class Skill feats, the Dual Strike line, Finesse: Melee
+/// Weapons, Regenerate Vitality Points, Stealth Run, Unarmed Specialist I
+/// to VIII and Precise Shot I to V. Finesse: Lightsabers (193) is not
+/// lent because KOTOR 1's lightsabers already use Dexterity if higher.
+const LENT: [u16; 38] = [
     125, 126, 127, 128, 129, 130, 131, 132, 133, 139, 140, 143, 183, 184, 185, 186, 187, 188, 189,
-    190, 191, 192, 193, 194, 196, 197, 212, 213, 214, 215, 216, 217, 218, 219, 240, 241, 242, 243,
-    244,
+    190, 191, 192, 194, 196, 197, 212, 213, 214, 215, 216, 217, 218, 219, 240, 241, 242, 243, 244,
 ];
 
 /// KOTOR 2's Class Skill feats by the KOTOR 1 skill each makes a class
@@ -42,7 +42,7 @@ fn class_skill_feats() -> Vec<(usize, u16)> {
         .collect()
 }
 
-const CASES: [(&str, Case); 18] = [
+const CASES: [(&str, Case); 20] = [
     ("rows", rows),
     ("names and icons", names),
     ("class picks and grants", class_lists),
@@ -61,6 +61,8 @@ const CASES: [(&str, Case); 18] = [
     ("evasion", evasion),
     ("regenerate force points", regenerate_force_points),
     ("regenerate vitality points", regenerate_vitality_points),
+    ("superior weapon focus", superior_weapon_focus),
+    ("companion columns", companion_columns),
 ];
 
 pub fn probes() -> Checks {
@@ -214,9 +216,30 @@ fn chart(data: &Data) -> Result<String, String> {
         }
     }
     let targeting = [Some(feats::TARGETING[0]), Some(feats::TARGETING[1]), Some(feats::TARGETING[2])];
+    let tsl_classes = session::classes::classes(&ResolverSource(&data.tsl));
+    let tsl_table = data.tsl.two_da("classes").ok_or("no tsl classes.2da")?;
+    let sld_row = (0..tsl_table.cells.len())
+        .find(|&row| {
+            tsl_table
+                .text(row, "featstable")
+                .is_some_and(|code| code.eq_ignore_ascii_case("sld"))
+        })
+        .ok_or("no Sith Lord class in TSL")?;
+    let sld = tsl_classes.classes.get(sld_row).ok_or("missing sld class")?;
+    let sld_with = tsl_classes.chart(sld, &[12]);
+    let sld_without = tsl_classes.chart(sld, &[]);
+    let gear_head_row = [Some(12), Some(119), Some(120)];
     check(
-        missing.is_empty() && scout.contains(&targeting),
-        format!("missing: {missing:?}; the Scout's chains of lent feats: {scout:?}"),
+        missing.is_empty()
+            && scout.contains(&targeting)
+            && sld_with.contains(&gear_head_row)
+            && !sld_without.iter().any(|row| row[0] == Some(12)),
+        format!(
+            "missing: {missing:?}; the Scout's chains of lent feats: {scout:?}; \
+             Sith Lord Gear Head with 12 {}, without {}",
+            sld_with.contains(&gear_head_row),
+            sld_without.iter().any(|row| row[0] == Some(12))
+        ),
     )
 }
 
@@ -393,28 +416,52 @@ fn targeting(data: &Data) -> Result<String, String> {
         data,
         &feats::TARGETING,
         &widened(&rules::feats::targeting::ATTACK),
-        &|known| i64::from(damage::attack_bonus(&nimble(known), &weapon(BLASTER))),
+        &|known| i64::from(damage::attack_bonus(&nimble(known), &weapon(BLASTER), Game::K1)),
     )
 }
 
-/// Finesse: Lightsabers with a lightsaber and Finesse: Melee Weapons with a
-/// vibroblade hit by Dexterity's +4 instead of Strength's +0. Fists stay
-/// on Strength.
+/// In KOTOR 1, a lightsaber hits by Dexterity without a feat while a
+/// vibroblade uses Strength unless Finesse: Melee Weapons is known. In
+/// KOTOR 2, Finesse: Lightsabers applies to lightsabers and Finesse: Melee
+/// Weapons applies to vibroblades. Fists stay on Strength in both games.
 fn finesse(data: &Data) -> Result<String, String> {
-    let dex_over_str = i64::from(nimble(&Feats::default()).modifier(sim::combat::sheet::Ability::Dexterity));
-    let cases = [
-        (feats::FINESSE_LIGHTSABERS, Delivery::Saber(SaberShape::Single), dex_over_str),
-        (feats::FINESSE_MELEE_WEAPONS, Delivery::Melee, dex_over_str),
-        (feats::FINESSE_MELEE_WEAPONS, Delivery::Unarmed, 0),
+    let dex_over_str =
+        i64::from(nimble(&Feats::default()).modifier(sim::combat::sheet::Ability::Dexterity));
+    let k1_saber =
+        i64::from(damage::attack_bonus(&nimble(&Feats::default()), &weapon(Delivery::Saber(SaberShape::Single)), Game::K1));
+    let k1_vibro =
+        i64::from(damage::attack_bonus(&nimble(&Feats::default()), &weapon(Delivery::Melee), Game::K1));
+    let k1_auto = check(
+        k1_saber == k1_vibro + dex_over_str,
+        format!("K1 plain saber {k1_saber}, vibro {k1_vibro}"),
+    );
+
+    let tsl_feats = feat_table(&data.tsl)?;
+    let tsl_saber_label = tsl_feats
+        .text(usize::from(feats::FINESSE_LIGHTSABERS), "label")
+        .ok_or("no FINESSE_LIGHTSABERS label in TSL")?;
+    let tsl_plain =
+        i64::from(damage::attack_bonus(&nimble(&Feats::default()), &weapon(Delivery::Saber(SaberShape::Single)), Game::Tsl));
+    let tsl_feated = i64::from(damage::attack_bonus(
+        &nimble(&Feats::default().with(feats::FINESSE_LIGHTSABERS)),
+        &weapon(Delivery::Saber(SaberShape::Single)),
+        Game::Tsl,
+    ));
+    let tsl_saber = check(
+        tsl_saber_label == "FINESSE_LIGHTSABERS" && tsl_feated - tsl_plain == dex_over_str,
+        format!("{tsl_saber_label}: TSL {tsl_plain} without, {} more with", tsl_feated - tsl_plain),
+    );
+
+    let results = vec![
+        k1_auto,
+        tsl_saber,
+        tiers(data, &[feats::FINESSE_MELEE_WEAPONS], &[dex_over_str], &|known| {
+            i64::from(damage::attack_bonus(&nimble(known), &weapon(Delivery::Melee), Game::Tsl))
+        }),
+        tiers(data, &[feats::FINESSE_MELEE_WEAPONS], &[0], &|known| {
+            i64::from(damage::attack_bonus(&nimble(known), &weapon(Delivery::Unarmed), Game::K1))
+        }),
     ];
-    let results: Vec<Result<String, String>> = cases
-        .into_iter()
-        .map(|(feat, delivery, wanted)| {
-            tiers(data, &[feat], &[wanted], &|known| {
-                i64::from(damage::attack_bonus(&nimble(known), &weapon(delivery)))
-            })
-        })
-        .collect();
     joined(results)
 }
 
@@ -695,6 +742,150 @@ fn dual_strike_scene(_: &Data) -> Result<String, String> {
         format!(
             "with an ally attacking: {teamed_without} hundredths without the feat, {teamed_with} with it; \
              alone: {alone_without} without, {alone_with} with"
+        ),
+    )
+}
+
+/// The Disciple's KOTOR 2 template (`p_disciple`) has Superior Weapon Focus
+/// Lightsaber II (157) without rank I (156) and gains +2 to hit with a
+/// lightsaber over the same sheet without feat 157.
+fn superior_weapon_focus(data: &Data) -> Result<String, String> {
+    let disciple = session::creature_facts(&ResolverSource(&data.tsl), "p_disciple")
+        .and_then(|facts| facts.sheet)
+        .ok_or("no p_disciple sheet")?;
+    let rank_i = feats::SUPERIOR_WEAPON_FOCUS_LIGHTSABER[0];
+    let rank_ii = feats::SUPERIOR_WEAPON_FOCUS_LIGHTSABER[1];
+    let has_ii_alone = disciple.feats.has(rank_ii) && !disciple.feats.has(rank_i);
+    let mut without = disciple;
+    without.feats.remove(rank_ii);
+    let saber = weapon(Delivery::Saber(SaberShape::Single));
+    let bonus_with = damage::attack_bonus(&disciple, &saber, Game::Tsl);
+    let bonus_without = damage::attack_bonus(&without, &saber, Game::Tsl);
+    check(
+        has_ii_alone && bonus_with - bonus_without == 2,
+        format!("has II alone {has_ii_alone}, lightsaber bonus {bonus_without} → {bonus_with}"),
+    )
+}
+
+/// TSL's seven companion columns in `feat.2da` populate `Classes::companions`,
+/// grant companion feats at their character levels, and bar forbidden feats
+/// while KOTOR 1 stays empty.
+fn companion_columns(data: &Data) -> Result<String, String> {
+    let k1_plain = session::classes::classes(&ResolverSource(&data.plain));
+    let k1_lent = session::classes::classes(&ResolverSource(&data.lent));
+    let tsl = session::classes::classes(&ResolverSource(&data.tsl));
+    let k1_empty = k1_plain.companions.is_empty() && k1_lent.companions.is_empty();
+
+    let table = feat_table(&data.tsl)?;
+    let columns = [
+        (0u8, "atton"),
+        (1, "baodur"),
+        (3, "g0t0"),
+        (4, "handmaiden"),
+        (5, "hk47"),
+        (6, "kreia"),
+        (10, "hanharr"),
+    ];
+    let rows = table
+        .row_labels
+        .len()
+        .min(usize::from(Feats::ROWS));
+    let mut table_matches = tsl.companions.len() == columns.len();
+    for (npc, col) in columns {
+        let mut granted = Vec::new();
+        let mut forbidden = Vec::new();
+        for row in 0..rows {
+            match table.int(row, col).and_then(|v| u8::try_from(v).ok()) {
+                Some(u8::MAX) => forbidden.push(row as u16),
+                Some(level) if level > 0 => granted.push((level, row as u16)),
+                _ => {}
+            }
+        }
+        if tsl.companions.get(&npc).is_none_or(|entry| {
+            entry.granted != granted || entry.forbidden != forbidden
+        }) {
+            table_matches = false;
+        }
+    }
+
+    let mut sheet = Sheet::dev_soldier();
+    sheet.level = 1;
+    let scout = tsl.classes.get(1).ok_or("no Scout")?;
+    let consular = tsl.classes.get(4).ok_or("no Jedi Consular")?;
+    let kreia_blocked = tsl
+        .why_not_feat_for(consular, 3, &[], &sheet, Some(6))
+        == Some(sim::levels::Unpickable::NotTheClass)
+        && tsl.why_not_feat_for(consular, 3, &[], &sheet, None).is_none()
+        && !tsl
+            .chart_for(consular, &[], Some(6))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|feat| feat == 3)
+        && tsl
+            .chart_for(consular, &[], None)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|feat| feat == 3);
+    let baodur_blocked = tsl
+        .why_not_feat_for(scout, 4, &[5, 6], &sheet, Some(1))
+        == Some(sim::levels::Unpickable::NotTheClass)
+        && tsl
+            .why_not_feat_for(scout, 4, &[5, 6], &sheet, None)
+            .is_none()
+        && !tsl
+            .chart_for(scout, &[5, 6], Some(1))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|feat| feat == 4);
+
+    let level_up = |npc: u8, to: u8| -> Result<Sheet, String> {
+        let mut base = Sheet::dev_soldier();
+        base.level = to - 1;
+        base.bab = to - 1;
+        base.feats = Feats::default();
+        let career = if to == 1 {
+            Vec::new()
+        } else {
+            vec![(0, to - 1)]
+        };
+        let choices = tsl
+            .auto_for(&base, &career, 0, 0, Some(npc))
+            .ok_or_else(|| format!("no auto_for npc {npc} level {to}"))?;
+        let (after, _, _) = tsl
+            .taken_for(&base, &career, &choices, 0, Some(npc))
+            .map_err(|why| format!("taken_for npc {npc} level {to}: {why:?}"))?;
+        Ok(after)
+    };
+
+    let hanharr9 = level_up(10, 9)?;
+    let hanharr17 = level_up(10, 17)?;
+    let hanharr_ok = hanharr9.feats.has(feats::WOOKIEE_TOUGHNESS[1])
+        && !hanharr9.feats.has(feats::WOOKIEE_TOUGHNESS[2])
+        && hanharr17.feats.has(feats::WOOKIEE_TOUGHNESS[2]);
+
+    let mut grants_ok = true;
+    for npc in [0u8, 1, 3, 4, 5, 10] {
+        let Some(entry) = tsl.companions.get(&npc) else {
+            grants_ok = false;
+            continue;
+        };
+        for &(at, feat) in &entry.granted {
+            let after = level_up(npc, at)?;
+            if !after.feats.has(feat) {
+                grants_ok = false;
+            }
+        }
+    }
+
+    check(
+        k1_empty && table_matches && kreia_blocked && baodur_blocked && hanharr_ok && grants_ok,
+        format!(
+            "k1 empty {k1_empty}, tsl table matches {table_matches}, \
+             kreia {kreia_blocked}, baodur {baodur_blocked}, \
+             hanharr {hanharr_ok}, all grants {grants_ok}"
         ),
     )
 }

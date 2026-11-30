@@ -44,6 +44,8 @@ pub mod save {
     pub const FIX_TACH_SCREAMS: crate::Since = crate::Since(crate::Stored::Save, 94);
     pub const FIX_648: crate::Since = crate::Since(crate::Stored::Save, 95);
     pub const FEAT_COOP_SHARED_TALK: crate::Since = crate::Since(crate::Stored::Save, 96);
+    pub const CONSOLE_MOD_COMMANDS: crate::Since = crate::Since(crate::Stored::Save, 97);
+    pub const MOD_COMPAT_2026_11_28: crate::Since = crate::Since(crate::Stored::Save, 98);
     #[allow(unused_imports)]
     pub use crate::pending::since::save::*;
 }
@@ -98,6 +100,9 @@ pub mod snapshot {
     pub const FIX_SONIC_EMITTER_BAR: crate::Since = crate::Since(crate::Stored::Snapshot, 119);
     pub const FEAT_COOP_SHARED_TALK: crate::Since = crate::Since(crate::Stored::Snapshot, 120);
     pub const FIX_BUFF_BARS: crate::Since = crate::Since(crate::Stored::Snapshot, 121);
+    pub const FEAT_COOP_NET_OVERHAUL: crate::Since = crate::Since(crate::Stored::Snapshot, 122);
+    pub const CONSOLE: crate::Since = crate::Since(crate::Stored::Snapshot, 123);
+    pub const MOD_COMPAT_2026_11_28: crate::Since = crate::Since(crate::Stored::Snapshot, 124);
     #[allow(unused_imports)]
     pub use crate::pending::since::snapshot::*;
 }

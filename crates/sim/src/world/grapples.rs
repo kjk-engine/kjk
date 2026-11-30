@@ -544,7 +544,11 @@ impl Step<'_> {
         let grabber = self.find(held.partner).map(|p| &self.men[p]);
         let weapon = grabber.map_or(Weapon::UNARMED, |grabber| {
             let (kit, line) = strikes::feat_line(&grabber.sheet, false);
-            let mut weapon = kit.carry(line, held_weapon(&grabber.sheet, &grabber.f));
+            let mut weapon = kit.carry(
+                line,
+                held_weapon(&grabber.sheet, &grabber.f),
+                self.level.game(),
+            );
             weapon.damage_bonus = weapon
                 .damage_bonus
                 .saturating_add(items::stim_damage(&grabber.f.pack));

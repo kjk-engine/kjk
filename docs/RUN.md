@@ -482,7 +482,10 @@ skips dialogue (`Pick::Skip`); `--listen` hears every line out.
 `--stale` starts from a checkpoint made with other level data than this
 build's: its module takes this build's data and the modules it left are
 met anew — a dev aid to go on at the chain's top while the chain is
-remade, not the run the chain would make. `--skill NAME=RANK`,
+remade, not the run the chain would make. `--coop` plays the route in a
+2-seat simulated-network co-op session (`--coop-netem SPEC`, default
+`delay=50ms,jitter=5ms,loss=2%,burst=3`), with Seat 0 (host) and Seat 1
+(guest) taking turns across goals. `--skill NAME=RANK`,
 `--class`, `--global NAME=N`, `--run SCRIPT` and `--follow TAG` as
 `kjk play`'s.
 
@@ -533,6 +536,7 @@ kjk chain k1                                 # every route of data/routes/k1
 kjk chain k1 manaan                          # Manaan and every route after it
 kjk chain k1 manaan tatooine --alone --jobs 2  # just these two, from their kept checkpoints
 kjk chain k1 --quick                         # every route alone, at once
+kjk chain k1 --coop                          # every route in 2-seat co-op over simulated network conditions
 kjk chain k1 --dry-run                       # each route's command and cached outcome
 ```
 
@@ -563,7 +567,12 @@ stay in the run folder. A route met or blocked is cached
 hash of the binary, the game data's fingerprint, its start checkpoint's
 bytes, its route and its arguments; an identical rerun is taken from
 there, its checkpoints and log with it (`--no-cache`: every route
-played). Each route's line gives how it ended (`met`, `BLOCKED`,
+played). `--coop` (with optional `--coop-netem`, default
+`delay=50ms,jitter=5ms,loss=2%,burst=3`) runs each route in a 2-seat
+co-op session with isolated checkpoints (`kjk-artifacts/checkpoints/GAME-coop/`)
+and cache (`kjk-artifacts/chain-cache/GAME-coop/`), printing a `coop:`
+audit summary (`wrong`, `save copies`, goal and switch counts). Each
+route's line gives how it ended (`met`, `BLOCKED`,
 `FAILED`, `skipped`), its wall time, `(cached)` when taken from the
 cache, and its summary; the run folder has each route's log and
 `facts.json` (each route's command). Exit 0 when every route met all its

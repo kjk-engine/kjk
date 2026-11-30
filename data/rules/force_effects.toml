@@ -249,7 +249,7 @@ Each kill while Fury is active adds +1 weapon damage (up to
 +{force_effects.fury.most:bare}), stacking above item bonus caps. Resets
 when Fury ends.
 """
-applies = ["spell:FORCE_POWER_FURY", "spell:FORCE_POWER_IMPROVED_FURY", "spell:FORCE_POWER_MASTER_FURY", "spell:WOOKIEE_RAGE_I", "spell:WOOKIEE_RAGE_II", "spell:WOOKIEE_RAGE_III"]
+applies = ["spell:FORCE_POWER_FURY", "spell:FORCE_POWER_IMPROVED_FURY", "spell:FORCE_POWER_MASTER_FURY", "spell:WOOKIEE_RAGE_I", "spell:WOOKIEE_RAGE_II", "spell:WOOKIEE_RAGE_III", "feat:WOOKIEE_RAGE_I", "feat:WOOKIEE_RAGE_II", "feat:WOOKIEE_RAGE_III"]
 
 [fury.most]
 name = "Fury Maximum Bonus"
@@ -300,7 +300,7 @@ damaged, or spots an enemy within about 3.2 m. When multiple hold effects
 overlap, Mind Trick takes priority over horror, and horror over stun.
 """
 detail = "The proximity check compares squared distance against {force_effects.states.fragile_reach_squared} (√10 ≈ 3.2 m)."
-applies = ["spell:FORCE_POWER_MIND_TRICK", "spell:FORCE_POWER_FORCE_CRUSH", "spell:FORCE_POWER_DROID_TRICK"]
+applies = ["spell:FORCE_POWER_MIND_TRICK", "spell:FORCE_POWER_FORCE_CRUSH", "spell:FORCE_POWER_DROID_TRICK", "spell:FORCE_POWER_DROID_CONFUSION", "feat:DROID_TRICK", "feat:DROID_CONFUSION"]
 
 [states.fragile_reach_squared]
 name = "Mind Trick Range"

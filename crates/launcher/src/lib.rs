@@ -144,6 +144,7 @@ probes!(
     scene_log,
     scene_sweep,
     scenes,
+    script_feat_probes,
     script_verbs,
     security_verbs,
     seated_probes,

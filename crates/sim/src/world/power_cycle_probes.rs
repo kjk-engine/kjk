@@ -327,7 +327,7 @@ fn fists_cycle() -> Result<String, String> {
         let shown = Picks::shown(&power, 0);
         let kit = Kit::of(&power);
         let base = power.main_weapon();
-        let blow = kit.carry(power.picks.hands(), base);
+        let blow = kit.carry(power.picks.hands(), base, crate::combat::passive::Game::K1);
         let every = [
             Melee::None,
             Melee::Power,

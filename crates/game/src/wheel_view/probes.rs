@@ -131,9 +131,12 @@ fn carried_item_stays() -> Result<String, String> {
         .filter_map(|(name, items, want)| {
             let mut kinds: [Vec<Kind>; Shelf::ALL.len()] = Default::default();
             kinds[Shelf::Medpac as usize] = items.clone();
-            let listed = Rules::with(None, (false, &[]), |rules| {
-                bar::wheel(&sheet, rules, 0, &|shelf| carries(&kinds, shelf))
-            });
+            let listed = Rules::with(
+                sim::combat::passive::Game::K1,
+                None,
+                (false, &[]),
+                |rules| bar::wheel(&sheet, rules, 0, &|shelf| carries(&kinds, shelf)),
+            );
             let medpacs = listed.contains(&Content::Item(Shelf::Medpac));
             (medpacs != *want).then(|| format!("{name}: listed {listed:?}"))
         })

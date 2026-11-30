@@ -578,7 +578,11 @@ pub(super) fn cast_cost(view: &View, thing: &Thing, row: u16) -> Option<i32> {
 /// (`effects::can_pay`), as `GetHasSpell` and the check a combat round
 /// makes before it casts have it (one it cannot pay for is not cast).
 pub(super) fn can_cast(view: &View, thing: &Thing, row: u16) -> bool {
-    let Some(c) = thing.character.as_ref().filter(|c| c.powers.has(row)) else {
+    let Some(c) = thing
+        .character
+        .as_ref()
+        .filter(|c| crate::combat::force::with_companion_feats(c.powers, &c.feats).has(row))
+    else {
         return false;
     };
     let hp = thing.hp.map_or(0, |(hp, _)| hp * HUNDREDTHS);
@@ -588,11 +592,14 @@ pub(super) fn can_cast(view: &View, thing: &Thing, row: u16) -> bool {
 }
 
 /// `who` stops what it does and fights no more: its queue cleared (unless
-/// not commandable), out of combat.
+/// not commandable), any combat round not yet begun dropped, out of combat.
 fn stop(state: &mut State, out: &mut Out, view: &View, who: ObjectId) {
     if !state.uncommandable.contains(&who.0) {
         clear_queue(state, view, who);
     }
+    state
+        .strikes
+        .retain(|strike| strike.by != who || strike.began);
     out.changes.push(Change::CancelCombat { who });
 }
 
@@ -645,6 +652,9 @@ pub(super) fn surrender(
             }
         }
     }
+    state
+        .strikes
+        .retain(|strike| strike.target != caller || strike.began);
 }
 
 /// Whether lasting effect `lasting` is the same as `effect` as TSL's
@@ -3378,6 +3388,9 @@ impl Engine<'_> {
                 let who = object(args, 0);
                 if self.character(who).is_some() {
                     self.clear_all(who);
+                    self.state
+                        .strikes
+                        .retain(|strike| strike.by != who || strike.began);
                     self.out.changes.push(Change::CancelCombat { who });
                 }
                 Value::Int(0)

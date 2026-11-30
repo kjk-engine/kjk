@@ -1631,6 +1631,7 @@ fn sheet(tables: &mut Tables, root: &GffStruct, held: &[Held]) -> Option<Sheet> 
     let score = |label: &str| root.int(label).unwrap_or(10).clamp(0, 255) as u8;
     let abilities = ["Str", "Dex", "Con", "Int", "Wis", "Cha"].map(score);
     let (mut level, mut bab, mut saves, mut class_ac) = (0i64, 0i64, [0i64; 3], 0i64);
+    let mut weapon_master_level = 0u8;
     let mut has_force = false;
     let mut powers = sim::combat::sheet::Powers::default();
     for class in root.list("ClassList") {
@@ -1639,6 +1640,9 @@ fn sheet(tables: &mut Tables, root: &GffStruct, held: &[Held]) -> Option<Sheet> 
         };
         let (row, levels) = (usize::try_from(row).ok()?, levels.max(0));
         level += levels;
+        if row == usize::from(sim::levels::JEDI_WEAPON_MASTER) {
+            weapon_master_level = weapon_master_level.saturating_add(levels.clamp(0, 255) as u8);
+        }
         has_force |= tables.int("classes", row, "forcedie").unwrap_or(0) > 0;
         let cell = |tables: &mut Tables, table: &str, column: &str| {
             crate::classes::level_cell(tables, table, column, levels).unwrap_or(0)
@@ -1747,6 +1751,7 @@ fn sheet(tables: &mut Tables, root: &GffStruct, held: &[Held]) -> Option<Sheet> 
         save_bonus: ["fortbonus", "refbonus", "willbonus"]
             .map(|label| root.int(label).unwrap_or(0).clamp(-128, 127) as i8),
         form: root.int("CurrentForm").unwrap_or(0).clamp(0, 65535) as u16,
+        weapon_master_level,
         picks: Default::default(),
         bar: Default::default(),
     };
