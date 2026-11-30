@@ -575,6 +575,10 @@ fn report_of(value: &serde_json::Value) -> Result<Report, String> {
                     count(&hair["sunk"], "points"),
                 ),
                 jolts: jolt_of(&hair["jolts"]),
+                rest: (
+                    hair["rest"]["turns"].as_f64().unwrap_or(0.0),
+                    hair["rest"]["move"].as_f64().unwrap_or(0.0),
+                ),
             }
         }),
     })
@@ -685,13 +689,15 @@ fn print_tables(entries: &[Entry], reports: &[Result<Report, String>]) {
             }) = result
             {
                 println!(
-                    "hair {} sunk {} frames, {} points; jolt median {:.0}, above {} {}",
+                    "hair {} sunk {} frames, {} points; jolt median {:.0}, above {} {}; rest {:.2} turns, {:.1} mm/s",
                     entry.name,
                     hair.sunk.0,
                     hair.sunk.1,
                     hair.jolts.median,
                     hair.jolts.above[0],
-                    hair.jolts.above[1]
+                    hair.jolts.above[1],
+                    hair.rest.0,
+                    hair.rest.1
                 );
             }
         }

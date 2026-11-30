@@ -435,14 +435,17 @@ impl Rest {
         turned
     }
 
-    fn text(&self) -> String {
+    /// The turns back a particle a second, and the mean move (mm/s).
+    fn rates(&self) -> (f64, f64) {
         let per = |n: f64| n / (self.particles.max(1) as f64 * self.seconds.max(1e-9));
+        (per(self.reversals as f64), per(self.moved) * 1000.0)
+    }
+
+    fn text(&self) -> String {
+        let (turns, moved) = self.rates();
         format!(
-            "at rest: {} still frames ({:.1} s), {:.2} turns back a particle a second, {:.1} mm/s mean move",
-            self.frames,
-            self.seconds,
-            per(self.reversals as f64),
-            per(self.moved) * 1000.0
+            "at rest: {} still frames ({:.1} s), {turns:.2} turns back a particle a second, {moved:.1} mm/s mean move",
+            self.frames, self.seconds,
         )
     }
 }
@@ -500,17 +503,22 @@ pub struct HairCounts {
     pub sunk: (usize, usize),
     /// How much the hair shakes (`Jolts`, on its points).
     pub jolts: Jolt,
+    /// How much the hair moves while the body stands still (`Rest`, on its
+    /// points): the turns back a point a second, and the mean move (mm/s).
+    pub rest: (f64, f64),
 }
 
 impl HairCounts {
     fn text(&self) -> String {
         format!(
-            "hair: {} strands, {} points; {} frames with hair sunk in the body, {} points in all; jolts: {}",
+            "hair: {} strands, {} points; {} frames with hair sunk in the body, {} points in all; jolts: {}; at rest {:.2} turns back a point a second, {:.1} mm/s mean move",
             self.strands,
             self.points,
             self.sunk.0,
             self.sunk.1,
-            self.jolts.text()
+            self.jolts.text(),
+            self.rest.0,
+            self.rest.1
         )
     }
 
@@ -520,6 +528,7 @@ impl HairCounts {
             "points": self.points,
             "sunk": { "frames": self.sunk.0, "points": self.sunk.1 },
             "jolts": self.jolts.json(),
+            "rest": { "turns": self.rest.0, "move": self.rest.1 },
         })
     }
 }
@@ -772,6 +781,7 @@ pub fn replay_with(
     let mut hair_links: Vec<[Vec3; 2]> = Vec::new();
     let mut hair = HairCounts::default();
     let mut hair_jolts = Jolts::default();
+    let mut hair_rest = Rest::default();
     let mut solved_at: Vec<Vec<Vec3>> = Vec::new();
     for step in &steps {
         if step.model != model.name {
@@ -1081,6 +1091,13 @@ pub fn replay_with(
             let points: Vec<[Vec3; 3]> =
                 (view.positions.iter()).map(|&p| [world_at(p); 3]).collect();
             hair_jolts.add(ms, &points, pelvis_at);
+            let points: Vec<Vec3> = points.iter().map(|p| p[0]).collect();
+            match in_window {
+                true => {
+                    hair_rest.add(since, (pelvis_at, head_at), &points);
+                }
+                false => hair_rest.was = None,
+            }
         }
         let frame = Seen {
             ms,
@@ -1149,6 +1166,7 @@ pub fn replay_with(
             strands: tress.shape().strands(),
             points: tress.len(),
             jolts: Jolt::of(&hair_jolts.jolts),
+            rest: hair_rest.rates(),
             ..hair
         }),
     })
