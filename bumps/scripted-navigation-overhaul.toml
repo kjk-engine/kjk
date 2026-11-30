@@ -1,4 +1,4 @@
-sim = "scripted walkers plan on NavProfile::Walkmesh with footprint-aware clearance, validate side points, slide along walkmesh edges, arrive beside occupied non-trigger marks, reroute around remembered blockers with Stage-2 crowd pass-through, blend corners, deflect on the bump tick, and ease pushed bystanders aside smoothly"
+sim = "scripted walkers plan on NavProfile::Walkmesh with footprint-aware clearance, validate side points, slide along walkmesh edges, arrive beside occupied non-trigger marks, reroute around remembered blockers with Stage-2 crowd pass-through, blend corners, deflect on the bump tick, and ease pushed bystanders aside smoothly; staged cutscene damage fires OnDamaged immediately during held conversations while live combat damage stays deferred until the scene ends"
 
 [formats]
 snapshot = "a walker keeps its avoided blockers, route-remaining progress, reroute count, pass-through stage, and lookahead next corner (`Walker`), and a mind keeps its wandering and door-wait flags and smooth bystander yield step (`Mind`)."

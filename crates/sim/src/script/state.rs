@@ -514,6 +514,10 @@ pub struct Watched {
     /// When the last hit it took landed (`Fighter::last_attacker`).
     pub hit_at: u64,
     pub damaged_at: Option<u64>,
+    /// Whether an owed damaged event came from staged cutscene damage
+    /// (`Source::Script { staged: true, .. }`), which fires `Hook::Damaged`
+    /// even while a conversation holds the world.
+    pub staged: bool,
 }
 
 /// The galaxy map: the planets scripts made available (shown) and
@@ -1484,7 +1488,9 @@ impl Watch {
         for (id, watched) in &self.seen {
             out.u32(*id);
             out.u32(watched.hp as u32);
-            out.u8(u8::from(watched.alive) | u8::from(watched.dead) << 1);
+            out.u8(u8::from(watched.alive)
+                | u8::from(watched.dead) << 1
+                | u8::from(watched.staged) << 2);
             out.u64(watched.hit_at);
             out.u64(watched.damaged_at.unwrap_or(u64::MAX));
         }
@@ -1517,6 +1523,7 @@ impl Watch {
                 dead: life & 2 != 0,
                 hit_at: input.u64()?,
                 damaged_at: Some(input.u64()?).filter(|at| *at != u64::MAX),
+                staged: life & 4 != 0,
             };
             watch.seen.insert(id, watched);
         }

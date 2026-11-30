@@ -1040,12 +1040,17 @@ pub(super) fn hurt(
         // this, no later blow took any hit points, so the script never ran
         // again and the fight never ended.
         let held = assessed.damage.saturating_sub(resolved.damage);
-        if held > 0
-            && !death
-            && target_sheet.flags & crate::combat::sheet::flags::MIN_ONE_HP != 0
-            && let Some(watched) = scripts.state.watch.seen.get_mut(&hit.target.0)
-        {
-            watched.hp = watched.hp.max(fighting.0.hp.saturating_add(held));
+        let min_one_held =
+            held > 0 && !death && target_sheet.flags & crate::combat::sheet::flags::MIN_ONE_HP != 0;
+        if let Some(watched) = scripts.state.watch.seen.get_mut(&hit.target.0) {
+            if min_one_held {
+                watched.hp = watched.hp.max(fighting.0.hp.saturating_add(held));
+            }
+            if matches!(hit.source, Source::Script { staged: true, .. })
+                && (resolved.damage > 0 || min_one_held)
+            {
+                watched.staged = true;
+            }
         }
         if assessed.outcome == crate::combat::Outcome::Critical
             && fighting.0.alive()
