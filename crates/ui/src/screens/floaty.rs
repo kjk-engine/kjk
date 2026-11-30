@@ -51,9 +51,9 @@ pub struct OverheadArt {
     pub upper: BarArt,
 }
 
-/// The health bar and the Stamina bar under it over enemies' heads
-/// (`overhead`) for a window of `window` pixels, in the HUD's portrait bar
-/// art (`art`) lying down, filling rightward.
+/// The health bar and (when present) the Stamina bar under it over enemies'
+/// heads (`overhead`) for a window of `window` pixels, in the HUD's portrait
+/// bar art (`art`) lying down, filling rightward.
 pub fn bars(overhead: &[OverheadView], art: OverheadArt, window: (f32, f32)) -> DrawList {
     let mut out = DrawList {
         size: window,
@@ -62,15 +62,29 @@ pub fn bars(overhead: &[OverheadView], art: OverheadArt, window: (f32, f32)) -> 
     let [wide, thick] = BARS;
     for head in overhead {
         let [x, y] = [head.over[0] * window.0, head.over[1] * window.1];
-        let stamina_top = y - BARS_OVER - thick;
-        for (bar, top) in [
-            (&head.bars.points, stamina_top),
-            (&head.health, stamina_top - BARS_GAP - thick),
-        ] {
-            let rect = [x - wide / 2.0, top, wide, thick];
-            out.quads
-                .extend(meter(art.upper, bar, rect, Stand::Lying, head.alpha));
-        }
+        let bottom = y - BARS_OVER - thick;
+        let health_top = match &head.bars {
+            Some(bars) => {
+                let rect = [x - wide / 2.0, bottom, wide, thick];
+                out.quads.extend(meter(
+                    art.upper,
+                    &bars.points,
+                    rect,
+                    Stand::Lying,
+                    head.alpha,
+                ));
+                bottom - BARS_GAP - thick
+            }
+            None => bottom,
+        };
+        let rect = [x - wide / 2.0, health_top, wide, thick];
+        out.quads.extend(meter(
+            art.upper,
+            &head.health,
+            rect,
+            Stand::Lying,
+            head.alpha,
+        ));
     }
     out
 }
