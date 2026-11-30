@@ -237,7 +237,12 @@ const MAGIC: &[u8; 4] = b"KJKV";
 /// (`Talk::quiet`, `Talk::hide_replies`). The seats with a screen open are not
 /// saved. Old saves: an older save reads no reply shown, every seat joining
 /// nearby conversations, and chosen replies shown.
-pub const VERSION: u32 = 96 + crate::pending::SAVE;
+/// 97: a waiting script keeps the parameters a console command gave it
+/// (`Pending::params`). Old saves: old saves read no parameters for every
+/// waiting script, as no script waited with any.
+/// 98: keep `Effect::ForceJump` active and pending script effects in saves. Old
+/// saves: old saves have no pending ForceJump effects.
+pub const VERSION: u32 = 98 + crate::pending::SAVE;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 
