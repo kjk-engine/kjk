@@ -839,6 +839,14 @@ impl Fighter {
         self.events[usize::from(event.sequence) % EVENTS] = Some(event);
     }
 
+    pub fn forget_after(&mut self, tick: u64) {
+        for slot in &mut self.events {
+            if slot.is_some_and(|event| event.tick > tick) {
+                *slot = None;
+            }
+        }
+    }
+
     /// The events newest first.
     pub fn newest(&self) -> impl Iterator<Item = &Event> {
         let next = usize::from(self.next_event);
@@ -1119,4 +1127,80 @@ pub(crate) fn decode_command(input: &mut Reader) -> Result<Command, DecodeError>
             false => 0,
         },
     })
+}
+
+/// The probes of `Fighter::forget_after` (`kjk sim probes`, group "event
+/// clock").
+#[cfg(feature = "probes")]
+pub fn event_clock_probes() -> crate::probe::Checks {
+    use crate::probe::check;
+    let stamped = |ticks: &[u64]| {
+        let mut fighter = Fighter::fresh(10, 10);
+        for &tick in ticks {
+            fighter.record(Event {
+                tick,
+                ..Event::BLANK
+            });
+        }
+        fighter
+    };
+    let kept = |fighter: &Fighter| fighter.newest().map(|event| event.tick).collect::<Vec<_>>();
+    let mut cases = Vec::new();
+    let mut fighter = stamped(&[10, 90, 500, 400]);
+    let sequence = fighter.next_event;
+    fighter.forget_after(100);
+    cases.push((
+        "events stamped past the tick are dropped",
+        check(kept(&fighter) == [90, 10], format!("{:?}", kept(&fighter))),
+    ));
+    cases.push((
+        "dropping events keeps the sequence count",
+        check(
+            fighter.next_event == sequence,
+            format!("{}", fighter.next_event),
+        ),
+    ));
+    let mut fighter = stamped(&[10, 100]);
+    fighter.forget_after(100);
+    cases.push((
+        "an event stamped at the tick is kept",
+        check(kept(&fighter) == [100, 10], format!("{:?}", kept(&fighter))),
+    ));
+    let held_hit = |tick: u64| grace::Held {
+        by: SimId(2),
+        tick,
+        wait: 3,
+        hand: 0,
+        style: crate::combat::saber::Style::Fast,
+        share: 100,
+        cadence_ms: 100,
+        point: [0.0; 3],
+        direction: [0.0; 3],
+        swung: crate::combat::saber::Move::READY,
+    };
+    let mut fighter = Fighter::fresh(10, 10);
+    fighter.grace[0] = Some(held_hit(500));
+    fighter.grace[1] = Some(held_hit(90));
+    let until = |slot: usize| fighter.grace[slot].map(|held| held.restamped(100).until());
+    cases.push((
+        "a held blow stamped past the tick lands within its wait",
+        check(
+            until(0) == Some(103) && until(1) == Some(93),
+            format!("{:?}, {:?}", until(0), until(1)),
+        ),
+    ));
+    let bolt = |tick: u64| crate::combat::missiles::Held {
+        target: SimId(2),
+        tick,
+        wait: 3,
+    };
+    let (ahead, behind) = (bolt(500).restamped(100), bolt(90).restamped(100));
+    cases.push((
+        "a held bolt stamped past the tick ends within its wait",
+        check(
+            ahead.until() == 103 && behind.until() == 93,
+            format!("{}, {}", ahead.until(), behind.until()),
+        ),
+    ));
+    cases
 }

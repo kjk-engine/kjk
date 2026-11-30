@@ -183,8 +183,22 @@ marks stand 0.81 m apart). The room is looked for on the walkmesh alone,
 as the executables look for it. Its non-walkable faces, the walls along
 its open edges and the bodies stop a place. A chair or a desk drawn over
 the walkmesh's floor does not (Atton in the Ebon Hawk's pilot chair,
-#479). Of the level drawn round the walkmesh, only the floor under the
-column's soles counts. The place is the mark itself when it is free, else the first
+#479), and neither does a placeable's drawn shape, nor a slope steeper
+than a walker climbs (TSLRCM's seated characters, #824 and #808). The
+floor is the walkmesh's height. Unlike the executables, which test no drawn
+floor, a place needs some of the level drawn round the walkmesh (without the
+placeables' shapes) within two steps under the walkmesh's height or a step
+over it, so no body stands under a floor drawn over the walkmesh or over
+nothing (K1's swoop track draws its floor half a metre above its
+walkmesh). The party's and the arena's places also need room for the whole
+body, so they stand on that drawn floor where it lies a little over the
+walkmesh. A level with no walkmesh has its floor looked for in the level
+drawn round it. A creature that stands still out of a fight keeps the place
+the level gave it (`world::movement::tucked`) when its box is inside drawn
+geometry, as long as the walkmesh has a floor within a step of its soles and
+room for the walker's column: the executables set a creature's height from
+the walkmesh on every update and push no body out of drawn geometry
+(TSLRCM's card table, #824). The place is the mark itself when it is free, else the first
 free place of square rings about it, 1 m out each way and each next ring
 wider by the jumper's personal space, out to 20 m, each ring's edge tried
 every personal space along it (its rows across by x, then its sides), a

@@ -107,6 +107,7 @@ probes!(
     detail_bake,
     light_kinds,
     lighting_pack,
+    lighting_sweep,
     room_light_fit,
     room_lights,
     routines_verbs,
@@ -119,6 +120,7 @@ probes!(
     scenes,
     script_verbs,
     security_verbs,
+    seated_probes,
     sim_probes,
     sim_verbs,
     skeleton_probe,
@@ -656,6 +658,17 @@ enum LightingVerb {
         #[arg(long)]
         round: Option<String>,
     },
+    /// How bright each baked lightmap of an area is on screen, against the
+    /// game's own stored lightmap of the same name (`lighting_sweep`)
+    #[cfg(feature = "probes")]
+    Sweep {
+        /// k1 or tsl
+        game: String,
+        /// The area's module, which holds its stored lightmaps
+        module: String,
+        /// The area's folder of baked lightmaps
+        set: std::path::PathBuf,
+    },
     /// Write the second manifest of a lighting download packed before the
     /// exact lines, stamped over this machine's files (`lighting_pack`)
     #[cfg(feature = "probes")]
@@ -981,6 +994,10 @@ pub fn run() -> ExitCode {
                 label,
                 round,
             } => lighting_pack::run(&game, &folder, &out, &label, round.as_deref()),
+            #[cfg(feature = "probes")]
+            LightingVerb::Sweep { game, module, set } => {
+                lighting_sweep::run(&discover(), &game, &module, &set)
+            }
             #[cfg(feature = "probes")]
             LightingVerb::Restamp { manifest, zip, out } => {
                 lighting_pack::restamp(&manifest, &zip, &out)
