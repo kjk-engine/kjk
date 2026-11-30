@@ -1565,6 +1565,7 @@ impl Cloth {
                 }
                 let targets = std::mem::replace(&mut self.targets_now, self.targets.clone());
                 let substep_capsules = std::mem::replace(&mut self.capsules_now, capsules.to_vec());
+                self.turn_capsules();
                 let floor = floor.map(|height| {
                     let up = anchor.rotation.inverse() * Vec3::Z;
                     (up, height - anchor.translation.z)
@@ -1685,14 +1686,7 @@ impl Cloth {
                     radius: a.radius + (b.radius - a.radius) * to,
                 }));
         }
-        self.turns.clear();
-        self.turns
-            .extend(
-                (self.capsules_now.iter().zip(&self.pattern.axes)).map(|(capsule, &rest)| {
-                    let axis = (capsule.ends[1] - capsule.ends[0]).try_normalize()?;
-                    (axis.dot(rest) > MOST_TURNED).then(|| Quat::from_rotation_arc(rest, axis))
-                }),
-            );
+        self.turn_capsules();
         normals_of(&self.pattern.triangles, &self.positions, &mut self.normals);
         // The switch `nudge` changes gravity by millionths, which no one can
         // see. A replay is chaotic, so its counts under a few nudges show how
@@ -1923,6 +1917,20 @@ impl Cloth {
                 self.positions[index] = target + off.clamp_length_max(reach);
             }
         }
+    }
+
+    /// Fills `turns` with how far each capsule of `capsules_now` has
+    /// turned from rest, or `None` when it has turned more than
+    /// `MOST_TURNED` allows. Each substep fills it again before reading it.
+    fn turn_capsules(&mut self) {
+        self.turns.clear();
+        self.turns
+            .extend(
+                (self.capsules_now.iter().zip(&self.pattern.axes)).map(|(capsule, &rest)| {
+                    let axis = (capsule.ends[1] - capsule.ends[0]).try_normalize()?;
+                    (axis.dot(rest) > MOST_TURNED).then(|| Quat::from_rotation_arc(rest, axis))
+                }),
+            );
     }
 
     /// Each free particle kept `Fabric::fold` from the sheet's triangles
