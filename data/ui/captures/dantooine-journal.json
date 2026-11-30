@@ -1590,9 +1590,7 @@
     },
     "journal": [
       {
-        "description": {
-          "$parts": ["You have now gained possession of the ",{"$talk":10910},", your own space vessel. With it, you can travel throughout the galaxy to any world you choose. Unfortunately, your choices are fairly limited ",{"$talk":48485}," now, because the ",{"$talk":5596}," Council will not let you leave ",{"$talk":986},".\n  Most of your party will remain aboard the ",{"$talk":10910}," while you explore ",{"$talk":986},". Should you need them, they will await you there.\n  In one of the holds, there is a workshop of tools you could use to upgrade existing weapons and armor if you buy enhancements for them.\n  Additionally, it would seem that Davik had stored a swoop bike aboard the ",{"$talk":10910}," before you stole it. If you found a track somewhere, you might be able to make some good money with it."]
-        },
+        "description": {"$talk":42864,"trimmed":true},
         "done": false,
         "name": {"$talk":42863},
         "planet": -1
@@ -1612,9 +1610,7 @@
       {"description":{"$talk":38976},"done":false,"name":{"$talk":975},"planet":-1},
       {"description":{"$talk":42087},"done":false,"name":{"$talk":977},"planet":-1},
       {
-        "description": {
-          "$parts": ["You've discovered that ",{"$talk":976},"'s home world was attacked by the Sith, though he was reluctant to talk about it. Perhaps you can talk more later, after you've gained more experience."]
-        },
+        "description": {"$talk":42103,"trimmed":true},
         "done": false,
         "name": {"$talk":976},
         "planet": -1

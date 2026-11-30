@@ -9,6 +9,7 @@
 
 use fmt_odyssey::gui::Gui;
 
+use crate::assets::GuiAssets;
 use crate::draw::{DrawList, Textures, fit};
 use crate::hud_layer::{Frame, Hud, sized};
 use crate::screens::{
@@ -27,6 +28,8 @@ pub struct OverPlay {
     /// The scroll bar of KOTOR 2's Messages page, which the console's log
     /// scrolls with, once read (`OverPlay::console`).
     console_bar: Option<Option<fmt_odyssey::gui::Control>>,
+    /// Whether kjk's overrides of the layouts were on when they were read.
+    overrides: Option<bool>,
 }
 
 /// The status summaries' layer and their OK as drawn (window pixels: left,
@@ -53,6 +56,18 @@ fn physical_window(frame: &Frame<'_>, window: (f32, f32)) -> ((i32, i32), f32) {
 }
 
 impl OverPlay {
+    /// The layouts read again once kjk's overrides of them are switched on
+    /// or off.
+    fn follow_overrides(&mut self, assets: &GuiAssets) {
+        if self.overrides.replace(assets.overrides()) != Some(assets.overrides()) {
+            self.bark = None;
+            self.dialog = None;
+            self.summary = None;
+            self.transition = None;
+            self.console_bar = None;
+        }
+    }
+
     /// The conversation screen placed for what it shows now, in a window
     /// of `window` pixels, while there is a conversation and its layout
     /// reads.
@@ -61,6 +76,7 @@ impl OverPlay {
         frame: &mut Frame<'_>,
         window: (f32, f32),
     ) -> Option<dialog::Placed> {
+        self.follow_overrides(frame.assets);
         let view = frame.vm.dialog.as_ref()?;
         let assets = &mut *frame.assets;
         let read = self
@@ -73,6 +89,7 @@ impl OverPlay {
     /// The words floating over creatures for a window of `window` pixels,
     /// while there are any (`crate::screens::floaty`).
     pub fn floaty(&mut self, frame: &mut Frame<'_>, window: (f32, f32)) -> Option<DrawList> {
+        self.follow_overrides(frame.assets);
         let vm = frame.vm;
         if vm.floaties.is_empty() && vm.overhead.is_empty() {
             return None;
@@ -325,6 +342,7 @@ impl OverPlay {
     /// played (`crate::screens::console`). It is drawn over everything, so
     /// the game draws it after `compose`, in play and out of it.
     pub fn console(&mut self, frame: &mut Frame<'_>, window: (f32, f32)) -> Option<DrawList> {
+        self.follow_overrides(frame.assets);
         let view = frame.vm.console.as_ref()?;
         let assets = &mut *frame.assets;
         let bar = self.console_bar.get_or_insert_with(|| {
@@ -378,6 +396,7 @@ impl OverPlay {
         state: PlayState<'_>,
         screens: Vec<Shown>,
     ) -> Composed {
+        self.follow_overrides(frame.assets);
         use crate::screens::hud::LAYOUT as HUD;
         let fresh;
         let block = match &state.floating {

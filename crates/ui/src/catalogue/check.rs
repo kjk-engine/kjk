@@ -15,8 +15,8 @@ pub enum Problem {
     NoStories(String),
     /// A story file of no screen module.
     Stray(String),
-    /// A story whose screen does not open on an empty view model or on its
-    /// capture.
+    /// A story whose screen does not open on an empty view model, or on
+    /// one of its captures.
     Unopened {
         module: String,
         story: String,
@@ -52,8 +52,8 @@ impl std::fmt::Display for Problem {
 /// catalogue"), for the story files in `stories`, the captures in
 /// `captures` and the screen modules `modules`. Every screen module has a
 /// story file, and every story file is a module's. Each file reads, with its
-/// status and steps. Each story opens its screen on an empty view model or
-/// on its capture, or names the screen over play (`PLAY`). Each capture of
+/// status and steps. Each story opens its screen on an empty view model,
+/// or on each of its captures, or names the screen over play (`PLAY`). Each capture of
 /// play a story names is in `captures`, reads, reads the same once written
 /// again, was taken in the game it is named for, and was taken with its
 /// input: the mouse for `capture`, a pad for `pad_capture`. A story with
@@ -73,14 +73,21 @@ pub fn check(stories: &Path, captures: &Path, modules: &[&str]) -> Vec<Problem> 
         .chain((covered.difference(&modules)).map(|module| Problem::Stray(module.to_string())))
         .collect();
     let talk = StandInTalk;
+    let read = read_captures(&files, captures, &talk);
     let empty = crate::vm::ViewModel::default();
     for file in &files {
         for story in &file.stories {
-            let captured = (story.capture.values().next())
-                .and_then(|name| read_capture(captures, name, &talk).ok())
-                .map(|capture| capture.view);
-            let view = captured.as_ref().unwrap_or(&empty);
-            if story.screen != PLAY && crate::screens::open(&story.screen, view).is_none() {
+            let mut views: Vec<&crate::vm::ViewModel> = (story.capture.values())
+                .chain(story.pad_capture.values())
+                .filter_map(|name| read.get(name)?.as_ref().ok())
+                .map(|read| &read.capture.view)
+                .collect();
+            if views.is_empty() {
+                views.push(&empty);
+            }
+            if story.screen != PLAY
+                && (views.iter()).any(|view| crate::screens::open(&story.screen, view).is_none())
+            {
                 problems.push(Problem::Unopened {
                     module: file.module.clone(),
                     story: story.name.clone(),
@@ -89,7 +96,6 @@ pub fn check(stories: &Path, captures: &Path, modules: &[&str]) -> Vec<Problem> 
             }
         }
     }
-    let read = read_captures(&files, captures, &talk);
     for file in &files {
         for story in &file.stories {
             for why in captures_problems(story, &read) {

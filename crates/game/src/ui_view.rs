@@ -279,13 +279,13 @@ struct Run {
 type Geometry = (Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<[f32; 4]>);
 
 /// A run's entity: its mesh and what it was made of (a run drawn the same
-/// as the frame before is not sent again), the material it has, whether
-/// it shows.
+/// as the frame before is not sent again), the material it has (none once
+/// the materials are forgotten), whether it shows.
 struct Shown {
     entity: Entity,
     mesh: Handle<Mesh>,
     geometry: Geometry,
-    key: (TextureId, bool, bool),
+    key: Option<(TextureId, bool, bool)>,
     shown: bool,
 }
 
@@ -1795,11 +1795,16 @@ fn draw(
 
 impl Drawn {
     /// Every image and material forgotten, and the meshes made again: the
-    /// assets they were made from were replaced by others.
+    /// assets they were made from were replaced by others. The new assets
+    /// number their textures from the start again, so each run is given its
+    /// material again even where the texture's number is the same.
     pub(crate) fn forget_all(&mut self) {
         self.images.clear();
         self.materials.clear();
         self.layers.clear();
+        for run in &mut self.runs {
+            run.key = None;
+        }
     }
 
     /// The images and materials of the textures `assets` let go, let go
@@ -1937,9 +1942,9 @@ impl Drawn {
                         *slot = run_mesh(&geometry);
                         run.geometry = geometry;
                     }
-                    if run.key != key {
+                    if run.key != Some(key) {
                         commands.entity(run.entity).insert(MeshMaterial3d(material));
-                        run.key = key;
+                        run.key = Some(key);
                     }
                     if !run.shown
                         && let Ok(mut shown) = visibility.get_mut(run.entity)
@@ -1965,7 +1970,7 @@ impl Drawn {
                         entity,
                         mesh: handle,
                         geometry,
-                        key,
+                        key: Some(key),
                         shown: true,
                     });
                 }

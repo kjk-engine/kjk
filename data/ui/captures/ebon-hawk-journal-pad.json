@@ -288,9 +288,7 @@
       {"description":{"$talk":132189},"done":false,"name":{"$talk":132187},"planet":-1},
       {"description":{"$talk":136018},"done":false,"name":{"$talk":128187},"planet":-1},
       {
-        "description": {
-          "$parts": ["is laying in the med-bay in critical condition. You can use a ",{"$talk":5962}," to stabilize his vitals. To fully revive  will require the medical facilities at the ",{"$talk":48350}," mining station."]
-        },
+        "description": {"$talk":130502,"trimmed":true,"filled":["",""]},
         "done": false,
         "name": {
           "$parts": ["(",{"$talk":132457,"unbraced":true},") ",{"$talk":287}," : ",{"$talk":32129}," ",{"$talk":5627}]

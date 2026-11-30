@@ -255,9 +255,13 @@ impl Catalogue {
             Catalogue::stage(kept, &self.discovery, start, size)
         };
         let result = result.and_then(|mut staged| {
-            more.iter()
-                .try_for_each(|step| staged.step(&self.discovery, step))?;
-            Ok(staged)
+            match more.iter().try_for_each(|step| staged.step(&self.discovery, step)) {
+                Ok(()) => Ok(staged),
+                Err(why) => {
+                    self.kept.keep(staged);
+                    Err(why)
+                }
+            }
         });
         if result.is_err() && reclaimed {
             self.kept.restore(&mut self.staged);

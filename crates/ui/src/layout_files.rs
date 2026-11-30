@@ -114,11 +114,14 @@ impl Tokens {
         if let Some(array) = item.as_array() {
             let numbers: Vec<f32> = array
                 .iter()
-                .filter_map(|value| value.as_float().or(value.as_integer().map(|n| n as f64)))
+                .map(|value| value.as_float().or(value.as_integer().map(|n| n as f64)))
+                .collect::<Option<Vec<f64>>>()
+                .unwrap_or_default()
+                .into_iter()
                 .map(|value| value as f32)
                 .collect();
             return match numbers[..] {
-                [r, g, b] if array.len() == 3 => Ok([r, g, b]),
+                [r, g, b] if [r, g, b].iter().all(|n| (0.0..=1.0).contains(n)) => Ok([r, g, b]),
                 _ => Err("a colour in numbers is three of them, [r, g, b], from 0 to 1".into()),
             };
         }
@@ -829,8 +832,9 @@ pub const FIELDS: &[Field] = &[
                 return Ok(());
             };
             let numbers: Vec<i32> = (item.as_array().into_iter().flatten())
-                .filter_map(|n| n.as_integer().and_then(|n| i32::try_from(n).ok()))
-                .collect();
+                .map(|n| n.as_integer().and_then(|n| i32::try_from(n).ok()))
+                .collect::<Option<_>>()
+                .unwrap_or_default();
             spec.more.value = match numbers[..] {
                 [current, most] => Some((current, most)),
                 _ => return Err(reader.fail("`value` is [current, largest], as [3, 10]")),
@@ -927,7 +931,7 @@ fn controls(document: &DocumentMut, file: &str, tokens: &Tokens) -> Result<Vec<S
     let mut place = |table: &dyn TableLike, what: String| -> Result<(), String> {
         let reader = Reader { file, what, table };
         let spec = control_spec(&reader, tokens)?;
-        if specs.iter().any(|known| known.tag == spec.tag) {
+        if specs.iter().any(|known| known.tag.eq_ignore_ascii_case(&spec.tag)) {
             return Err(reader.fail("a second control has this tag"));
         }
         specs.push(spec);
@@ -965,6 +969,9 @@ fn controls(document: &DocumentMut, file: &str, tokens: &Tokens) -> Result<Vec<S
 
 const REPEAT_FIELDS: [&str; 4] = ["count", "step", "columns", "control"];
 
+/// The most copies a `[[repeat]]` table writes out.
+const MOST_REPEATS: i32 = 1024;
+
 /// The controls a `[[repeat]]` table writes out (docs/UI.md, "Repeated
 /// controls"): each of its controls `count` times, by copy, with `#` in
 /// tags and links read as the copy's number, `left` and `top` moved by the
@@ -973,15 +980,18 @@ fn repeat(reader: &Reader) -> Result<Vec<(usize, toml_edit::Table)>, String> {
     reader.known(&[&REPEAT_FIELDS])?;
     let count = reader
         .int("count")?
-        .filter(|count| *count > 0)
-        .ok_or(reader.fail("a repeat needs a `count` of 1 or more"))? as usize;
+        .filter(|count| (1..=MOST_REPEATS).contains(count))
+        .ok_or(reader.fail(format!(
+            "a repeat needs a `count` from 1 to {MOST_REPEATS}"
+        )))? as usize;
     let pair = |key: &str| -> Result<Option<[i32; 2]>, String> {
         let Some(item) = reader.item(key) else {
             return Ok(None);
         };
         let numbers: Vec<i32> = (item.as_array().into_iter().flatten())
-            .filter_map(|n| n.as_integer().and_then(|n| i32::try_from(n).ok()))
-            .collect();
+            .map(|n| n.as_integer().and_then(|n| i32::try_from(n).ok()))
+            .collect::<Option<_>>()
+            .unwrap_or_default();
         match numbers[..] {
             [x, y] => Ok(Some([x, y])),
             _ => Err(reader.fail(format!("`{key}` is two whole numbers, as [0, 22]"))),
@@ -1019,13 +1029,23 @@ fn repeat(reader: &Reader) -> Result<Vec<(usize, toml_edit::Table)>, String> {
             Some(columns) => (copy % columns, copy / columns),
             None => (copy, copy),
         };
-        let moved = [step[0] * column as i32, step[1] * line as i32];
+        let moved = [(step[0], column), (step[1], line)].map(|(step, times)| {
+            i32::try_from(times)
+                .ok()
+                .and_then(|times| step.checked_mul(times))
+        });
+        let [Some(moved_left), Some(moved_top)] = moved else {
+            return Err(reader.fail("the step moves the copies too far"));
+        };
+        let moved = [moved_left, moved_top];
         for control in controls {
             let mut table = control.clone();
             numbered(&mut table, copy);
             for (key, by) in [("left", moved[0]), ("top", moved[1])] {
                 if let Some(at) = table.get(key).and_then(Item::as_integer) {
-                    table.insert(key, toml_edit::value(at + i64::from(by)));
+                    let at = (at.checked_add(i64::from(by)))
+                        .ok_or(reader.fail("the step moves the copies too far"))?;
+                    table.insert(key, toml_edit::value(at));
                 }
             }
             for key in ["text", "strref"] {
@@ -1112,8 +1132,9 @@ pub fn parse(file: &str, text: &str, tokens: &Tokens) -> Result<File, String> {
                     .map(|array| {
                         array
                             .iter()
-                            .filter_map(|n| n.as_integer().and_then(|n| i32::try_from(n).ok()))
-                            .collect()
+                            .map(|n| n.as_integer().and_then(|n| i32::try_from(n).ok()))
+                            .collect::<Option<_>>()
+                            .unwrap_or_default()
                     })
                     .unwrap_or_else(Vec::new);
                 root.frame = match numbers[..] {
@@ -1209,13 +1230,26 @@ fn find_mut<'g>(controls: &'g mut [Control], tag: &str) -> Option<&'g mut Contro
 }
 
 /// Takes the control `tag` out of `controls` (or out of one of their
-/// children), and returns its id.
-fn take(controls: &mut Vec<Control>, tag: &str) -> Option<i32> {
+/// children), and returns its id and the ids of the controls inside it.
+fn take(controls: &mut Vec<Control>, tag: &str) -> Option<Vec<i32>> {
+    fn ids(control: &Control, into: &mut Vec<i32>) {
+        into.push(control.id);
+        for inner in control
+            .children
+            .iter()
+            .chain(control.proto.as_deref())
+            .chain(control.scrollbar.as_deref())
+        {
+            ids(inner, into);
+        }
+    }
     if let Some(at) = controls
         .iter()
         .position(|control| control.tag.eq_ignore_ascii_case(tag))
     {
-        return Some(controls.remove(at).id);
+        let mut taken = Vec::new();
+        ids(&controls.remove(at), &mut taken);
+        return Some(taken);
     }
     controls
         .iter_mut()
@@ -1424,13 +1458,15 @@ fn apply_controls(gui: &mut Gui, specs: &[Spec], context: &mut Context) -> Resul
     for spec in specs {
         let why = |what: String| format!("{file}: control {}: {what}", spec.tag);
         if spec.remove {
-            let id = take(&mut gui.controls, &spec.tag).ok_or_else(|| {
+            let ids = take(&mut gui.controls, &spec.tag).ok_or_else(|| {
                 why(format!(
                     "the layout has no such control to remove; its controls are {}",
                     tags_of(gui)
                 ))
             })?;
-            forget_links(&mut gui.controls, id);
+            for id in ids {
+                forget_links(&mut gui.controls, id);
+            }
             continue;
         }
         if gui.find(&spec.tag).is_some() {
@@ -1481,6 +1517,9 @@ fn apply_controls(gui: &mut Gui, specs: &[Spec], context: &mut Context) -> Resul
                 rest.font = Some(context.tokens_font.clone());
             }
             change(&mut control, &rest, &words);
+            if let Some(parent) = spec.parent.as_deref().and_then(|tag| gui.find(tag)) {
+                control.parent = parent.id;
+            }
             container(gui, spec.parent.as_deref())
                 .map_err(&why)?
                 .push(control);

@@ -704,6 +704,11 @@ impl GuiAssets {
         std::mem::replace(&mut self.overrides, on) != on
     }
 
+    /// Whether kjk's overrides of KOTOR's layouts are applied.
+    pub fn overrides(&self) -> bool {
+        self.overrides
+    }
+
     /// `gui`, KOTOR's layout `name`, with kjk's override of it applied, if
     /// overrides are on and `data/ui/layouts` has one.
     fn override_layout(&self, name: &str, gui: &mut Gui) -> Result<(), String> {

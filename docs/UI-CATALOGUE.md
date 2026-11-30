@@ -134,23 +134,30 @@ after.
 ### The game's words
 
 The view model holds the game's words as bytes,
-and kjk's own words as text. The text fields `area` and `name` of a
-save's summary and the lines of the logs also hold the game's words.
-Each line of the install's talk table found in those words is written
-as its number (`{"$talk": 1234}`) and read back from the install when
-a story is drawn (`ui::catalogue::TalkTable`). A line shown with its
-braces taken out says `"unbraced": true`, and a line in a text field
-says `"text": true`. A line is found where it stands between the ends
-of words, so words joined from lines are written as their parts. The
-power wheel's "Force Pull" is the line "Force" and kjk's own " Pull",
-written as `{"$parts": [{"$talk": 1060}, " Pull"]}`. A line of the
-conversation log, the speaker's name and the line said, would be
-written the same way. A line with tokens is written with
+and kjk's own words as text. Some text fields, such as the area and
+the name of a save's summary and the lines of the logs, also hold the
+game's words, so every text field is looked at. Each line of the
+install's talk table found in those words is written as its number
+(`{"$talk": 1234}`) and read back from the install when a story is
+drawn (`ui::catalogue::TalkTable`). A line shown with its braces taken
+out says `"unbraced": true`. A line shown with the spaces at its start
+and end taken out, as the games show journal entries and item
+descriptions, says `"trimmed": true`. A line in a text field says
+`"text": true`. A line is found where it stands between the ends of
+words, so words joined from lines are written as their parts, as
+`{"$parts": [{"$talk": 1234}, ": ", {"$talk": 5678}]}`. A line of one word
+is only found when it is all the words of the field, so that kjk's own
+"Attack bonus for 6 seconds" keeps its "Attack" and "seconds" as
+words. A line of the conversation log, the speaker's name and the line
+said, is written as its parts too. A line with tokens is written with
 what fills each token, so the status summary's "Experience Points (XP)
-Received: 50" is `{"$talk": 42438, "filled": ["50"]}`. A line that
-starts with a token is not found. A run of words is looked at only
-when it has three bytes or more and a letter among them, so pairs of
-numbers such as a character's health stay as they are. The settings are
+Received: 50" is `{"$talk": 42438, "filled": ["50"]}`. A token may be
+filled with nothing, as with a name the game left empty. A line that
+starts with a token, such as KOTOR 2's "<FullName> is laying in the
+med-bay", is found by its words after that token, and the word just
+before them fills the token. A run of words is looked at only when it
+has three bytes or more and a letter among them, so pairs of numbers
+such as a character's health stay as they are. The settings are
 written as they are.
 
 ### The check

@@ -4,8 +4,9 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Mutex, mpsc};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::time::{Duration, Instant};
 use ui::catalogue::why;
 
 use bevy::asset::RenderAssetUsages;
@@ -140,10 +141,29 @@ enum Job {
 
 /// The stills of the game world, each made once and kept on disk. A still
 /// is made by a thread that runs `kjk play` headless, so the catalogue
-/// never waits for it.
+/// never waits for it. One `kjk play` runs at a time, and the one running
+/// is stopped when the stills are dropped, with the ones still waiting.
 #[derive(Default)]
 pub struct Stills {
     jobs: HashMap<String, Job>,
+    stopped: Arc<AtomicBool>,
+}
+
+/// The headless `kjk play` making a still now.
+static RUNNING: Mutex<Option<std::process::Child>> = Mutex::new(None);
+
+/// Held while a still is made, so that the threads run `kjk play` in turn.
+static TURN: Mutex<()> = Mutex::new(());
+
+impl Drop for Stills {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Relaxed);
+        let running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(mut child) = running {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
 
 /// How far a still is.
@@ -168,8 +188,9 @@ impl Stills {
         if !self.jobs.contains_key(&key) {
             let (send, receive) = mpsc::channel();
             let (stage, file) = (stage.to_string(), cache.join(format!("{key}.png")));
+            let stopped = self.stopped.clone();
             std::thread::spawn(move || {
-                let _ = send.send(still_picture(&stage, pixels, &file));
+                let _ = send.send(still_picture(&stage, pixels, &file, &stopped));
             });
             self.jobs.insert(
                 key.clone(),
@@ -205,9 +226,20 @@ impl Stills {
 
 /// The picture of `file`, made first by a run of this program when the file
 /// is not there.
-fn still_picture(stage: &str, pixels: (u32, u32), file: &Path) -> Result<Picture, String> {
+fn still_picture(
+    stage: &str,
+    pixels: (u32, u32),
+    file: &Path,
+    stopped: &AtomicBool,
+) -> Result<Picture, String> {
     if !file.exists() {
-        render(stage, pixels, file)?;
+        let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        if stopped.load(Ordering::Relaxed) {
+            return Err("the catalogue closed".into());
+        }
+        if !file.exists() {
+            render(stage, pixels, file)?;
+        }
     }
     let decoded = image::open(file)
         .inspect_err(|_| {
@@ -222,16 +254,20 @@ fn still_picture(stage: &str, pixels: (u32, u32), file: &Path) -> Result<Picture
 }
 
 /// A headless `kjk play` on `stage`, its HUD hidden, whose picture of the
-/// world is moved to `file`. The run's own folder is made apart and taken
-/// away when the picture is out of it.
+/// world is moved to `file`. The run's own folder is made apart, named
+/// after the still and this program, and taken away when the picture is
+/// out of it.
 fn render(stage: &str, pixels: (u32, u32), file: &Path) -> Result<(), String> {
     let folder = file.parent().ok_or("the cache has no folder")?;
     std::fs::create_dir_all(folder).map_err(|error| why(folder, error))?;
     let folder = std::fs::canonicalize(folder).map_err(|error| why(folder, error))?;
-    let work = folder.join(format!("making-{stage}-{}", std::process::id()));
+    let still = file
+        .file_stem()
+        .map_or_else(|| stage.to_string(), |stem| stem.to_string_lossy().into_owned());
+    let work = folder.join(format!("making-{still}-{}", std::process::id()));
     std::fs::create_dir_all(&work).map_err(|error| why(&work, error))?;
     let program = std::env::current_exe().map_err(|error| error.to_string())?;
-    let status = std::process::Command::new(program)
+    let child = std::process::Command::new(program)
         .current_dir(&work)
         .args([
             "play",
@@ -250,8 +286,29 @@ fn render(stage: &str, pixels: (u32, u32), file: &Path) -> Result<(), String> {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status()
+        .spawn()
         .map_err(|error| format!("kjk play: {error}"))?;
+    *RUNNING.lock().unwrap_or_else(PoisonError::into_inner) = Some(child);
+    let status = loop {
+        let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(child) = running.as_mut() else {
+            let _ = std::fs::remove_dir_all(&work);
+            return Err("the catalogue closed".into());
+        };
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                *running = None;
+                break status;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                *running = None;
+                return Err(format!("kjk play: {error}"));
+            }
+        }
+        drop(running);
+        std::thread::sleep(Duration::from_millis(100));
+    };
     let made = std::fs::read_dir(work.join("kjk-artifacts").join("runs"))
         .into_iter()
         .flatten()
@@ -260,7 +317,7 @@ fn render(stage: &str, pixels: (u32, u32), file: &Path) -> Result<(), String> {
         .find(|picture| picture.exists());
     let result = match made {
         Some(picture) if status.success() => {
-            let part = file.with_extension("png.part");
+            let part = file.with_extension(format!("png.{}.part", std::process::id()));
             std::fs::copy(&picture, &part)
                 .and_then(|_| std::fs::rename(&part, file))
                 .map_err(|error| why(file, error))

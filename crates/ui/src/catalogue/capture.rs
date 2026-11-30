@@ -167,7 +167,7 @@ impl Capture {
         {
             view.retain(|field, value| unset.get(field) != Some(value));
         }
-        name_lines(&mut value, false, talk);
+        name_lines(&mut value, talk);
         let mut text = String::new();
         laid_out(&value, 0, &mut text);
         text.push('\n');

@@ -109,9 +109,16 @@ fn own_types(tokens: &Path) -> String {
         }
         for (_, key, token) in all.iter().filter(|(each, ..)| *each == group) {
             if let Some(description) = json[group][key]["$description"].as_str() {
-                let _ = writeln!(rust, "    /// {description}");
+                for line in description.lines() {
+                    let _ = writeln!(rust, "    /// {line}");
+                }
             }
             let name = key.to_ascii_uppercase().replace('-', "_");
+            assert!(
+                name.starts_with(|first: char| first.is_ascii_alphabetic())
+                    && name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_'),
+                "tokens.json: {group}.{key} does not name a Rust constant; a key is letters, digits and dashes, and starts with a letter"
+            );
             let _ = match token {
                 Token::Texture(texture) => {
                     writeln!(rust, "    pub const {name}: &str = {texture:?};")

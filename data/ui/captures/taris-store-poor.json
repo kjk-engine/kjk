@@ -463,7 +463,7 @@
           "entry": {
             "count": null,
             "description": {
-              "$parts": [{"$talk":38536},":\n",{"$talk":42298}," Proficiency -  ",{"$talk":691},"\n\n",{"$talk":1059},": +4\n",{"$talk":707},": ",{"$talk":142},"\n\nEven the most frugal of mercenaries know they need at least some protection from the rigors of combat, although suits of this type are recommended for light skirmishes only."]
+              "$parts": [{"$talk":38536},":\n",{"$talk":42298}," Proficiency -  ",{"$talk":691},"\n\n",{"$talk":1059},": +4\n",{"$talk":707},": ",{"$talk":142},"\n\n",{"$talk":5633,"trimmed":true}]
             },
             "icon": "ia_class4_001",
             "kind": "Armour",

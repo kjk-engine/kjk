@@ -45,6 +45,8 @@ pub struct Hud {
     /// KOTOR's HUD layout, once read (none: it does not read), where it was
     /// read from, and whether it is the game's own rather than a mod's.
     layout: Option<Option<(Gui, Source, bool)>>,
+    /// Whether kjk's overrides of the layouts were on when it was read.
+    overrides: bool,
     /// The layout as last placed, with what it was placed from (`Hud::gui`).
     placed: Option<(Placed, PlacedHud)>,
     /// The HUD as last drawn, and its banner, with what they were drawn
@@ -246,7 +248,11 @@ impl Hud {
         window: (f32, f32),
     ) -> Option<PlacedHud> {
         use hud::{LAYOUT, backed, known, place};
+        if self.overrides != assets.overrides() {
+            self.layout = None;
+        }
         if self.layout.is_none() {
+            self.overrides = assets.overrides();
             let read = assets.screen_layout(LAYOUT).ok().map(|(mut gui, source)| {
                 let own = !crate::assets::Assets::layout_is_mod(assets, LAYOUT, source);
                 if !own && let Ok(stock) = assets.stock_screen_layout(LAYOUT) {

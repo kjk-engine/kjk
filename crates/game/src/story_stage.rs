@@ -100,9 +100,15 @@ pub fn stage_with(
     size: Size,
 ) -> Result<Staged, String> {
     let steps = scene.steps.clone();
-    let mut staged = Staged::open_with(kept, discovery, scene, size)?;
+    let mut kept = kept;
+    let mut staged = Staged::open_with(kept.as_deref_mut(), discovery, scene, size)?;
     for step in &steps {
-        staged.step(discovery, step)?;
+        if let Err(why) = staged.step(discovery, step) {
+            if let Some(kept) = kept {
+                kept.keep(staged);
+            }
+            return Err(why);
+        }
     }
     Ok(staged)
 }
@@ -131,6 +137,11 @@ impl Kept {
         let assets = std::mem::replace(&mut staged.assets, empty);
         self.spare.insert(staged.scene.game, assets);
         Ok(())
+    }
+
+    /// The assets of `staged`, which failed to stage, taken into the keep.
+    pub fn keep(&mut self, staged: Staged) {
+        self.spare.insert(staged.scene.game, staged.assets);
     }
 
     /// The assets `reclaim` took from `staged` given back to it, when
@@ -199,7 +210,8 @@ impl Staged {
         let game = scene.game;
         // The data as play opens it: KOTOR 1's with KOTOR 2's powers and
         // feats lent.
-        let kept_assets = kept.and_then(|kept| kept.spare.remove(&game));
+        let mut kept = kept;
+        let kept_assets = kept.as_deref_mut().and_then(|kept| kept.spare.remove(&game));
         let mut assets = match kept_assets {
             Some(assets) => assets,
             None => {
@@ -208,40 +220,53 @@ impl Staged {
                 crate::runtime::skinned(assets, discovery)?
             }
         };
-        let vm = match &scene.capture {
-            Some(name) => {
-                let tlk = assets
-                    .talk()
-                    .ok_or("no talk table to read a capture's words from")?;
-                let index = talk_index(game, tlk);
-                let talk = ui::catalogue::TalkTable::with(tlk, &index);
-                ui::catalogue::read_capture(&ui::catalogue::captures(), name, &talk)?.view
+        // A story that fails to open gives the assets back to the keep.
+        let opened = (|| -> Result<_, String> {
+            let vm = match &scene.capture {
+                Some(name) => {
+                    let tlk = assets
+                        .talk()
+                        .ok_or("no talk table to read a capture's words from")?;
+                    let index = talk_index(game, tlk);
+                    let talk = ui::catalogue::TalkTable::with(tlk, &index);
+                    ui::catalogue::read_capture(&ui::catalogue::captures(), name, &talk)?.view
+                }
+                None => stand_ins(discovery, &scene, &mut assets)?,
+            };
+            let mut vm = vm;
+            vm.settings
+                .entry(ui::layout_files::OVERRIDES.to_string())
+                .or_insert_with(|| "true".to_string());
+            let mut stack = ui::screen::Stack::new(ui::screens::open);
+            // The campaign's palette, as the game sets it (`UiViewPlugin`).
+            stack.palette = ui::paint::Palette::of(assets.game);
+            stack.mark_controls();
+            let play = scene.screen == ui::catalogue::PLAY;
+            if !play && !stack.open(&scene.screen, &vm) {
+                return Err(format!("{}: no such screen", scene.screen));
             }
-            None => stand_ins(discovery, &scene, &mut assets)?,
+            let window = size.window();
+            let quiet = ui::input::UiInput {
+                window,
+                scale_factor: size.factor,
+                dt: 0.016,
+                ..ui::input::UiInput::default()
+            };
+            let first = stack.step(&mut assets, &vm, &quiet);
+            if !play && stack.screens().next().is_none() && !first.refusals.is_empty() {
+                return Err(format!("{}: {}", scene.screen, first.refusals.join("; ")));
+            }
+            Ok((vm, stack, quiet, window, play))
+        })();
+        let (vm, stack, quiet, window, play) = match opened {
+            Ok(opened) => opened,
+            Err(why) => {
+                if let Some(kept) = kept {
+                    kept.spare.insert(game, assets);
+                }
+                return Err(why);
+            }
         };
-        let mut vm = vm;
-        vm.settings
-            .entry(ui::layout_files::OVERRIDES.to_string())
-            .or_insert_with(|| "true".to_string());
-        let mut stack = ui::screen::Stack::new(ui::screens::open);
-        // The campaign's palette, as the game sets it (`UiViewPlugin`).
-        stack.palette = ui::paint::Palette::of(assets.game);
-        stack.mark_controls();
-        let play = scene.screen == ui::catalogue::PLAY;
-        if !play && !stack.open(&scene.screen, &vm) {
-            return Err(format!("{}: no such screen", scene.screen));
-        }
-        let window = size.window();
-        let quiet = ui::input::UiInput {
-            window,
-            scale_factor: size.factor,
-            dt: 0.016,
-            ..ui::input::UiInput::default()
-        };
-        let first = stack.step(&mut assets, &vm, &quiet);
-        if !play && stack.screens().next().is_none() && !first.refusals.is_empty() {
-            return Err(format!("{}: {}", scene.screen, first.refusals.join("; ")));
-        }
         Ok(Staged {
             scene,
             size,

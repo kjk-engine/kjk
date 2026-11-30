@@ -3,11 +3,31 @@
 /// A line of the game's talk table, as a capture file names it in place of
 /// its words. `unbraced` says that the words are the line's with what it
 /// holds in braces taken out, as the games show it
-/// (`fmt_odyssey::tlk::unbraced`).
+/// (`fmt_odyssey::tlk::unbraced`). `trimmed` says that the spaces at its
+/// start and end are taken out too, as the games show a journal entry or
+/// an item's description.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TalkLine {
     pub strref: u32,
     pub unbraced: bool,
+    pub trimmed: bool,
+}
+
+impl TalkLine {
+    /// The words of the line whose own words are `text`, as `self` shows
+    /// them.
+    fn shown(&self, text: &[u8]) -> Vec<u8> {
+        let words = if self.unbraced {
+            fmt_odyssey::tlk::unbraced(text)
+        } else {
+            text.to_vec()
+        };
+        if self.trimmed {
+            words.trim_ascii().to_vec()
+        } else {
+            words
+        }
+    }
 }
 
 /// The game's talk table, as captures are written and read with it.
@@ -32,7 +52,17 @@ pub trait Talk {
     fn filled_at(&self, _words: &[u8]) -> Option<(usize, TalkLine, Vec<Vec<u8>>)> {
         None
     }
-    /// The words of `line`, its tokens filled with `fillings` in turn.
+    /// The line that starts with a token, as "<FullName> is laying in the
+    /// med-bay", whose words after that token `words` start with, its other
+    /// tokens filled: how many of `words` it takes, the line and what fills
+    /// each token after the first. The longest is found. A line found
+    /// without the spaces its words after the token start with is
+    /// `trimmed`: its first token was filled with nothing.
+    fn led_at(&self, _words: &[u8]) -> Option<(usize, TalkLine, Vec<Vec<u8>>)> {
+        None
+    }
+    /// The words of `line`, its tokens filled with `fillings` in turn, and
+    /// the spaces at their ends taken out when the line is `trimmed`.
     fn filled_words(&self, line: TalkLine, fillings: &[Vec<u8>]) -> Option<Vec<u8>> {
         let words = self.words_of(line)?;
         let parts = token_parts(&words);
@@ -42,7 +72,11 @@ pub trait Talk {
                 filled.extend(filling);
                 filled.extend(*part);
             }
-            filled
+            if line.trimmed {
+                filled.trim_ascii().to_vec()
+            } else {
+                filled
+            }
         })
     }
 }
@@ -85,14 +119,23 @@ pub struct TalkIndex {
     /// The lines with tokens, by their words before the first token, with
     /// their words after each token.
     filled: std::collections::HashMap<Vec<u8>, Vec<Filled>>,
+    /// The lines that start with a token, by the first `LED_KEY` bytes of
+    /// their words after it, spaces at the start left out, with their words
+    /// after each token.
+    led: std::collections::HashMap<Vec<u8>, Vec<Filled>>,
 }
 
 type Filled = (TalkLine, Vec<Vec<u8>>);
 
+/// How many bytes of a line's words after its leading token find it. A
+/// line with fewer is not found.
+const LED_KEY: usize = 8;
+
 impl TalkIndex {
     /// `tlk`'s lines by their words. Where two lines have the same words,
     /// the first one is named. A line's own words are found before another
-    /// line's words with braces taken out.
+    /// line's words with braces taken out, and those before any line's
+    /// words with the spaces at its ends taken out.
     pub fn new(tlk: &fmt_odyssey::tlk::Tlk) -> TalkIndex {
         let entries = (tlk.entries.iter().enumerate())
             .filter_map(|(strref, entry)| Some((u32::try_from(strref).ok()?, entry)))
@@ -101,35 +144,57 @@ impl TalkIndex {
             .filter(|(_, entry)| entry.text.len() >= MIN_WORDS)
             .map(|(strref, entry)| (strref, entry.text.as_slice()))
             .collect();
+        // Each way a line may be shown, in the order its words are found.
+        let ways = [(false, false), (true, false), (false, true), (true, true)];
         let mut lines = std::collections::HashMap::new();
-        for &(strref, text) in &texts {
-            lines.entry(text.to_vec()).or_insert(TalkLine {
-                strref,
-                unbraced: false,
-            });
-        }
-        for &(strref, text) in &texts {
-            let shown = fmt_odyssey::tlk::unbraced(text);
-            if shown.len() >= MIN_WORDS {
-                lines.entry(shown).or_insert(TalkLine {
+        for (at, &(unbraced, trimmed)) in ways.iter().enumerate() {
+            for &(strref, text) in &texts {
+                let line = TalkLine {
                     strref,
-                    unbraced: true,
+                    unbraced,
+                    trimmed,
+                };
+                let shown = line.shown(text);
+                let earlier = ways[..at].iter().any(|&(unbraced, trimmed)| {
+                    let line = TalkLine {
+                        strref,
+                        unbraced,
+                        trimmed,
+                    };
+                    line.shown(text) == shown
                 });
+                if !earlier && shown.len() >= MIN_WORDS {
+                    lines.entry(shown).or_insert(line);
+                }
             }
         }
-        // A line is found by its words before its first token, so a line
-        // that starts with a token is not found.
         let mut filled: std::collections::HashMap<_, Vec<_>> = std::collections::HashMap::new();
+        let mut led: std::collections::HashMap<_, Vec<_>> = std::collections::HashMap::new();
         for &(strref, text) in &texts {
-            let shown = fmt_odyssey::tlk::unbraced(text);
-            for (words, unbraced) in [(text, false), (shown.as_slice(), true)] {
-                let parts = token_parts(words);
-                if parts.len() > 1 && words_like(parts[0]) && (!unbraced || shown != text) {
-                    let after = parts[1..].iter().map(|part| part.to_vec()).collect();
-                    filled
-                        .entry(parts[0].to_vec())
-                        .or_default()
-                        .push((TalkLine { strref, unbraced }, after));
+            let mut seen: Vec<Vec<u8>> = Vec::new();
+            for (unbraced, trimmed) in ways {
+                let line = TalkLine {
+                    strref,
+                    unbraced,
+                    trimmed,
+                };
+                let words = line.shown(text);
+                if seen.contains(&words) {
+                    continue;
+                }
+                seen.push(words.clone());
+                let parts = token_parts(&words);
+                if parts.len() < 2 {
+                    continue;
+                }
+                let after: Vec<Vec<u8>> = parts[1..].iter().map(|part| part.to_vec()).collect();
+                if words_like(parts[0]) {
+                    filled.entry(parts[0].to_vec()).or_default().push((line, after));
+                } else if parts[0].is_empty()
+                    && let Some(key) = parts[1].trim_ascii_start().get(..LED_KEY)
+                    && words_like(parts[1])
+                {
+                    led.entry(key.to_vec()).or_default().push((line, after));
                 }
             }
         }
@@ -137,6 +202,7 @@ impl TalkIndex {
             code_page: fmt_odyssey::text::CodePage::of(tlk),
             lines,
             filled,
+            led,
         }
     }
 }
@@ -189,13 +255,32 @@ impl Talk for TalkTable<'_> {
         found
     }
 
+    fn led_at(&self, words: &[u8]) -> Option<(usize, TalkLine, Vec<Vec<u8>>)> {
+        let mut found: Option<(usize, TalkLine, Vec<Vec<u8>>)> = None;
+        let candidates = words.get(..LED_KEY).and_then(|key| self.index.led.get(key));
+        for (line, after) in candidates.into_iter().flatten() {
+            let Some((first, rest)) = after.split_first() else {
+                continue;
+            };
+            let unspaced = first.trim_ascii_start();
+            let (first, line) = if words.starts_with(first) {
+                (first.as_slice(), *line)
+            } else if unspaced.len() < first.len() && words.starts_with(unspaced) {
+                (unspaced, TalkLine { trimmed: true, ..*line })
+            } else {
+                continue;
+            };
+            if let Some((end, fillings)) = fill(words, first.len(), rest)
+                && found.as_ref().is_none_or(|(longest, ..)| end > *longest)
+            {
+                found = Some((end, line, fillings));
+            }
+        }
+        found
+    }
+
     fn words_of(&self, line: TalkLine) -> Option<Vec<u8>> {
-        let text = self.tlk.text(line.strref)?;
-        Some(if line.unbraced {
-            fmt_odyssey::tlk::unbraced(text)
-        } else {
-            text.to_vec()
-        })
+        Some(line.shown(self.tlk.text(line.strref)?))
     }
 
     fn code_page(&self) -> fmt_odyssey::text::CodePage {
@@ -206,8 +291,8 @@ impl Talk for TalkTable<'_> {
 /// Where a line's words after each token, `after`, stand in `words` from
 /// `at`: the end of the last, and what fills each token. A token is filled
 /// up to the first place its next words stand, or, for a token that ends
-/// the line, up to the end of the word. A token is never filled with
-/// nothing.
+/// the line, up to the end of the word. A token may be filled with
+/// nothing, as with a name the game left empty.
 fn fill(words: &[u8], mut at: usize, after: &[Vec<u8>]) -> Option<(usize, Vec<Vec<u8>>)> {
     let mut fillings = Vec::new();
     for next in after {
@@ -217,18 +302,15 @@ fn fill(words: &[u8], mut at: usize, after: &[Vec<u8>]) -> Option<(usize, Vec<Ve
                 .position(u8::is_ascii_whitespace)
                 .unwrap_or(rest.len())
         } else {
-            (1..rest.len()).find(|&length| rest[length..].starts_with(next))?
+            (0..rest.len()).find(|&length| rest[length..].starts_with(next))?
         };
-        if length == 0 {
-            return None;
-        }
         fillings.push(rest[..length].to_vec());
         at += length + next.len();
     }
     Some((at, fillings))
 }
 
-/// Stand-in words for each line (`talk 123`, `talk 123 unbraced`), for a
+/// Stand-in words for each line (`talk 123`, `talk 123 unbraced trimmed`), for a
 /// check that reads captures without an install. It finds the lines of the
 /// words it gives back.
 pub struct StandInTalk;
@@ -236,6 +318,10 @@ pub struct StandInTalk;
 impl Talk for StandInTalk {
     fn line_of(&self, words: &[u8]) -> Option<TalkLine> {
         let words = std::str::from_utf8(words).ok()?.strip_prefix("talk ")?;
+        let (words, trimmed) = match words.strip_suffix(" trimmed") {
+            Some(words) => (words, true),
+            None => (words, false),
+        };
         let (strref, unbraced) = match words.strip_suffix(" unbraced") {
             Some(strref) => (strref, true),
             None => (words, false),
@@ -243,12 +329,14 @@ impl Talk for StandInTalk {
         Some(TalkLine {
             strref: strref.parse().ok()?,
             unbraced,
+            trimmed,
         })
     }
 
     fn words_of(&self, line: TalkLine) -> Option<Vec<u8>> {
         let unbraced = if line.unbraced { " unbraced" } else { "" };
-        Some(format!("talk {}{unbraced}", line.strref).into_bytes())
+        let trimmed = if line.trimmed { " trimmed" } else { "" };
+        Some(format!("talk {}{unbraced}{trimmed}", line.strref).into_bytes())
     }
 
     fn filled_words(&self, line: TalkLine, fillings: &[Vec<u8>]) -> Option<Vec<u8>> {
@@ -284,11 +372,6 @@ const FILLED_KEY: &str = "filled";
 /// a reply ("1. ...") or a status summary's row ("... Received: 200").
 const PARTS_KEY: &str = "$parts";
 
-/// The fields that hold the game's words as text rather than as bytes: a
-/// save's area name and its name, and the lines of the logs. Other text,
-/// such as a key's name or what a key does, is kjk's.
-const TEXT_FIELDS: [&str; 5] = ["area", "name", "dialog_log", "combat_log", "feedback"];
-
 /// The view model's field written as it is: the game's settings, kjk's
 /// own keys and values.
 const PLAIN: &str = "settings";
@@ -304,7 +387,11 @@ enum Piece {
 
 /// `words` as the lines of `talk` it holds and the words between them. A
 /// line is found where it stands between the ends of words, longest
-/// first from each place, so "hit" is not found inside "white".
+/// first from each place, so "hit" is not found inside "white". Among
+/// other words, a line of one word is left as words, so that kjk's own
+/// "Attack bonus for 6 seconds" keeps its "Attack" and "seconds". A line
+/// that starts with a token takes the word just before its other words as
+/// what fills that token, or nothing when a space is just before them.
 fn pieces(words: &[u8], talk: &dyn Talk) -> Vec<Piece> {
     if let Some(line) = Some(words)
         .filter(|words| words_like(words))
@@ -319,23 +406,40 @@ fn pieces(words: &[u8], talk: &dyn Talk) -> Vec<Piece> {
     let mut between = Vec::new();
     let mut at = 0;
     while at < words.len() {
+        // Each line found from here: where it ends, the line, what fills
+        // its tokens, and how many bytes before here it takes as well.
         let whole = (starts(at) && talk.may_start(&words[at..]))
             .then(|| {
                 ((at + MIN_WORDS..=words.len()).rev())
                     .filter(|&end| ends(end) && words_like(&words[at..end]))
-                    .find_map(|end| Some((end, talk.line_of(&words[at..end])?, Vec::new())))
+                    .filter(|&end| words[at..end].iter().any(u8::is_ascii_whitespace))
+                    .find_map(|end| Some((end, talk.line_of(&words[at..end])?, Vec::new(), 0)))
             })
             .flatten();
         let filled = (starts(at) && talk.may_start(&words[at..]))
             .then(|| talk.filled_at(&words[at..]))
             .flatten()
-            .map(|(length, line, fillings)| (at + length, line, fillings));
-        let found = match (whole, filled) {
-            (Some(whole), Some(filled)) => Some(if filled.0 > whole.0 { filled } else { whole }),
-            (whole, filled) => whole.or(filled),
-        };
+            .map(|(length, line, fillings)| (at + length, line, fillings, 0));
+        let led = talk.led_at(&words[at..]).and_then(|(length, line, rest)| {
+            // A trimmed line's first token was filled with nothing, and its
+            // spaces taken out, so it starts the words.
+            let first = match line.trimmed {
+                true if at > 0 => return None,
+                true => between.len(),
+                false => (between.iter().rposition(u8::is_ascii_whitespace))
+                    .map_or(0, |space| space + 1),
+            };
+            let mut fillings = vec![between[first..].to_vec()];
+            fillings.extend(rest);
+            Some((at + length, line, fillings, between.len() - first))
+        });
+        let found = [whole, filled, led]
+            .into_iter()
+            .flatten()
+            .reduce(|longest, other| if other.0 > longest.0 { other } else { longest });
         match found {
-            Some((end, line, fillings)) => {
+            Some((end, line, fillings, before)) => {
+                between.truncate(between.len() - before);
                 if !between.is_empty() {
                     pieces.push(Piece::Words(std::mem::take(&mut between)));
                 }
@@ -362,12 +466,10 @@ fn words_like(bytes: &[u8]) -> bool {
 }
 
 /// The words `value` holds, and whether it holds them as text: a list of
-/// numbers from 0 to 255 in the game's code page, or, in a field of
-/// `TEXT_FIELDS` (`text_field`), text. A list of other numbers, or text
-/// with a letter outside the code page, holds none.
+/// numbers from 0 to 255 in the game's code page, or text. A list of other
+/// numbers, or text with a letter outside the code page, holds none.
 fn words_in(
     value: &serde_json::Value,
-    text_field: bool,
     code_page: fmt_odyssey::text::CodePage,
 ) -> Option<(Vec<u8>, bool)> {
     use serde_json::Value;
@@ -376,7 +478,7 @@ fn words_in(
             .map(|item| item.as_u64().and_then(|byte| u8::try_from(byte).ok()))
             .collect::<Option<Vec<u8>>>()
             .map(|bytes| (bytes, false)),
-        Value::String(text) if text_field => (text.chars())
+        Value::String(text) => (text.chars())
             .map(|ch| code_page.byte(ch))
             .collect::<Option<Vec<u8>>>()
             .map(|bytes| (bytes, true)),
@@ -387,9 +489,9 @@ fn words_in(
 
 /// Each run of words in `value` that holds lines of `talk` written as
 /// those lines and the words between them.
-pub(super) fn name_lines(value: &mut serde_json::Value, text_field: bool, talk: &dyn Talk) {
+pub(super) fn name_lines(value: &mut serde_json::Value, talk: &dyn Talk) {
     use serde_json::Value;
-    if let Some((words, text)) = words_in(value, text_field, talk.code_page()) {
+    if let Some((words, text)) = words_in(value, talk.code_page()) {
         let pieces = pieces(&words, talk);
         if pieces.iter().any(|piece| matches!(piece, Piece::Line(..))) {
             *value = named(&pieces, text, talk);
@@ -397,12 +499,10 @@ pub(super) fn name_lines(value: &mut serde_json::Value, text_field: bool, talk: 
         }
     }
     match value {
-        Value::Array(items) => {
-            (items.iter_mut()).for_each(|item| name_lines(item, text_field, talk))
-        }
+        Value::Array(items) => (items.iter_mut()).for_each(|item| name_lines(item, talk)),
         Value::Object(fields) => (fields.iter_mut())
             .filter(|(key, _)| *key != PLAIN)
-            .for_each(|(key, field)| name_lines(field, TEXT_FIELDS.contains(&key.as_str()), talk)),
+            .for_each(|(_, field)| name_lines(field, talk)),
         _ => {}
     }
 }
@@ -416,6 +516,9 @@ fn named(pieces: &[Piece], text: bool, talk: &dyn Talk) -> serde_json::Value {
         named.insert(TALK_KEY.into(), line.strref.into());
         if line.unbraced {
             named.insert("unbraced".into(), true.into());
+        }
+        if line.trimmed {
+            named.insert("trimmed".into(), true.into());
         }
         if !fillings.is_empty() {
             let fillings = (fillings.iter())
@@ -459,6 +562,10 @@ fn line_words(
         strref: u32::try_from(strref).map_err(|_| format!("{strref}: not a line"))?,
         unbraced: named
             .get("unbraced")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        trimmed: named
+            .get("trimmed")
             .and_then(Value::as_bool)
             .unwrap_or(false),
     };
@@ -534,15 +641,10 @@ pub(super) fn words_for_lines(
 /// words. A capture holds none: this is the check that it does, against
 /// the talk table of each game installed.
 pub fn game_words(text: &str, talk: &dyn Talk) -> Result<Vec<String>, String> {
-    fn walk(
-        value: &serde_json::Value,
-        (path, text_field): (&str, bool),
-        talk: &dyn Talk,
-        found: &mut Vec<String>,
-    ) {
+    fn walk(value: &serde_json::Value, path: &str, talk: &dyn Talk, found: &mut Vec<String>) {
         use serde_json::Value;
-        let check = |value: &Value, path: &str, text_field: bool| {
-            if let Some((words, _)) = words_in(value, text_field, talk.code_page())
+        let check = |value: &Value, path: &str| {
+            if let Some((words, _)) = words_in(value, talk.code_page())
                 && (pieces(&words, talk).iter()).any(|piece| matches!(piece, Piece::Line(..)))
             {
                 Some(format!("{path}: {:?}", talk.code_page().readable(&words)))
@@ -554,7 +656,7 @@ pub fn game_words(text: &str, talk: &dyn Talk) -> Result<Vec<String>, String> {
             Value::Object(fields) if fields.contains_key(TALK_KEY) => {
                 let fillings = fields.get(FILLED_KEY).and_then(Value::as_array);
                 for (at, filling) in fillings.into_iter().flatten().enumerate() {
-                    found.extend(check(filling, &format!("{path}.{FILLED_KEY}[{at}]"), true));
+                    found.extend(check(filling, &format!("{path}.{FILLED_KEY}[{at}]")));
                 }
             }
             Value::Object(fields) if fields.contains_key(PARTS_KEY) => {
@@ -562,35 +664,34 @@ pub fn game_words(text: &str, talk: &dyn Talk) -> Result<Vec<String>, String> {
                     let path = format!("{path}.{PARTS_KEY}[{at}]");
                     match part {
                         Value::String(_) => {
-                            found.extend(check(part, &path, true));
+                            found.extend(check(part, &path));
                         }
-                        _ => walk(part, (&path, true), talk, found),
+                        _ => walk(part, &path, talk, found),
                     }
                 }
             }
             Value::Object(fields) => {
                 for (key, field) in fields.iter().filter(|(key, _)| *key != PLAIN) {
-                    let text_field = TEXT_FIELDS.contains(&key.as_str());
-                    walk(field, (&format!("{path}.{key}"), text_field), talk, found);
+                    walk(field, &format!("{path}.{key}"), talk, found);
                 }
             }
             Value::Array(items) => {
-                if let Some(words) = check(value, path, text_field) {
+                if let Some(words) = check(value, path) {
                     found.push(words);
                 } else {
                     for (at, item) in items.iter().enumerate() {
-                        walk(item, (&format!("{path}[{at}]"), text_field), talk, found);
+                        walk(item, &format!("{path}[{at}]"), talk, found);
                     }
                 }
             }
             Value::String(_) => {
-                found.extend(check(value, path, text_field));
+                found.extend(check(value, path));
             }
             _ => {}
         }
     }
     let value: serde_json::Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
     let mut found = Vec::new();
-    walk(&value, ("", false), talk, &mut found);
+    walk(&value, "", talk, &mut found);
     Ok(found)
 }

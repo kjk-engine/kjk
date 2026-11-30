@@ -145,6 +145,9 @@ pub fn raster<'a>(
     height: u32,
     clear: [u8; 4],
 ) -> Vec<u8> {
+    if width == 0 || height == 0 {
+        return Vec::new();
+    }
     let mut out: Vec<f32> = clear
         .map(|c| f32::from(c) / 255.0)
         .repeat((width * height) as usize);
