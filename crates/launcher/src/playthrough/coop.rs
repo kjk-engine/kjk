@@ -333,7 +333,7 @@ pub(super) fn helper_command(
                 let chest = [foe_at[0], foe_at[1], foe_at[2] + 1.0];
                 return apply_exit_brake(Command {
                     buttons: buttons::ATTACK,
-                    ..aiming(&player, &me, chest)
+                    ..aiming(&player, me, chest)
                 });
             }
             let w = (!world.script_state().party.solo)
@@ -607,7 +607,7 @@ impl CoopSession {
         let wire_req = InstallRequest {
             game: request.game.clone(),
             module: request.module.clone(),
-            arrival: request.arrival.clone().unwrap_or_default(),
+            arrival: request.arrival.clone().unwrap_or_else(String::new),
             seats: request.seats,
             players: request.players,
         };
@@ -758,7 +758,7 @@ impl CoopSession {
         let _ = self.pump_until(installer, max_end, |s| {
             s.now >= min_end && s.save_copies_received >= s.save_copies_sent
         });
-        let rebuilt = self.client.stats().rebuilt as u64;
+        let rebuilt = self.client.stats().rebuilt;
         json!({
             "seat0_goals": self.turns.seat0_goals,
             "seat1_goals": self.turns.seat1_goals,

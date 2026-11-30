@@ -411,7 +411,7 @@ fn bypass_spot(
     let dir = [way[0] / len, way[1] / len];
     // `right = (dir.y, -dir.x)` matches `Command::right > 0` in `angle_vectors`.
     let right = [dir[1], -dir[0]];
-    let forward = len.min(2.5).max(UNWEDGE_M);
+    let forward = len.clamp(UNWEDGE_M, 2.5);
     let anchor = [from[0] + dir[0] * forward, from[1] + dir[1] * forward, from[2]];
     let sides = if preferred_side >= 0 {
         [(1.0f32, 127i8), (-1.0, -127)]
@@ -1068,7 +1068,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                     Goal::To(Target::Tag(tag, nth)) => {
                         let level = world.level();
                         let empty = BTreeSet::new();
-                        let here = Here::new(&level, &last, &empty);
+                        let here = Here::new(level, &last, &empty);
                         find(&here, tag, *nth)
                             .and_then(|(index, _)| here.facts(index))
                             .is_some_and(|data| data.kind == ObjectKind::Trigger)
@@ -1076,7 +1076,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                     Goal::Use(Target::Tag(tag, nth)) => {
                         let level = world.level();
                         let empty = BTreeSet::new();
-                        let here = Here::new(&level, &last, &empty);
+                        let here = Here::new(level, &last, &empty);
                         find(&here, tag, *nth).is_some_and(|(index, _)| {
                             here.facts(index).is_some_and(|data| {
                                 data.kind == ObjectKind::Door
@@ -1404,7 +1404,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                             &installer,
                             &mut coop,
                             (&mut recorder, &mut motion, &mut story),
-                            (Command::default(), Command::default(), acts.drain(..).collect()),
+                            (Command::default(), Command::default(), std::mem::take(&mut acts)),
                             (&mut watch, &last),
                         )?;
                         fights.step(&world, &last, fights_game);
@@ -3643,9 +3643,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                     player.origin[2],
                                 ];
                                 let walled_mid = turned_back.wedged(mid);
-                                if walled_mid {
-                                    turned_back.wall(&here);
-                                } else if turned_back.wedged(player.origin) {
+                                if walled_mid || turned_back.wedged(player.origin) {
                                     turned_back.wall(&here);
                                 }
                                 if !walled_mid
@@ -4272,7 +4270,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                     &installer,
                     &mut coop,
                     (&mut recorder, &mut motion, &mut story),
-                    (Command::default(), Command::default(), acts.drain(..).collect()),
+                    (Command::default(), Command::default(), std::mem::take(&mut acts)),
                     (&mut watch, &last),
                 )?;
                 fights.step(&world, &last, fights_game);
