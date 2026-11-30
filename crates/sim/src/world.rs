@@ -142,7 +142,7 @@ pub mod reputation_probes;
 pub mod routine_probes;
 #[cfg(feature = "probes")]
 pub mod rows_by_label_probes;
-mod sabers;
+pub(crate) mod sabers;
 mod scene;
 #[cfg(feature = "probes")]
 pub mod scream_probes;

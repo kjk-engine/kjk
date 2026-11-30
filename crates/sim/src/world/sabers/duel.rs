@@ -1016,7 +1016,7 @@ impl Step<'_> {
 /// shooter's Precise Shot takes `penalty` off the deflection bonus that
 /// lowers the cost.
 #[allow(clippy::too_many_arguments)]
-pub(in crate::world) fn bolt_block(
+pub(crate) fn bolt_block(
     player: bool,
     fighter: &mut Fighter,
     ps: &MotionState,
