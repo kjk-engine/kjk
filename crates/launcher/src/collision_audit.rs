@@ -119,6 +119,7 @@ fn audit_loaded(mut loaded: Loaded, options: &Options) -> Audited {
         bounds: walkmeshes.bounds,
         accepts: &accepts,
         starts: &starts,
+        islands: &loaded.collision.islands,
     };
     let started = Instant::now();
     let report = audit::run(&input, &config);

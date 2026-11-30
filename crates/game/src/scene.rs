@@ -1635,10 +1635,16 @@ impl<'t> Spawner<'t> {
         // A model hung under a room's reference node (a palm tree, a shrub,
         // a vine) is an object of its own in the games, lit as a placeable
         // is lit: by the area's ambient light and its lamps.
-        let hung = is_room && part.referenced;
+        // A mesh without a lightmap under the room's own animated node is an
+        // object too. That node is the child named after the room's model
+        // with an "a" added, and a room's palm trees and fountain water hang
+        // under it.
+        let lit_as_object =
+            part.referenced || (lightmap.is_none() && placed.ir.in_room_object(part));
+        let hung = is_room && lit_as_object;
         // A room's own mesh without a lightmap that has a self-illumination
         // is lit as the games light their rooms (`Lighting::room_flat`).
-        let room_flat = self.room.is_some() && !part.referenced && lightmap.is_none();
+        let room_flat = self.room.is_some() && !lit_as_object && lightmap.is_none();
         // Under the fitted lights' trial a room's lamp that the files do
         // not set to glow glows by how lit its stored lightmap shows it.
         let switched = if is_room {

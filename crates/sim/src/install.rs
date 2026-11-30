@@ -1186,18 +1186,36 @@ pub const WALKER_HALF_WIDTH_M: f32 = 0.01;
 /// ambassadors walk lie 50 m under their floor, as West Central's arrival
 /// does, `ARRIVAL_SEARCH_M`).
 const JUMP_COLUMN_M: f32 = f32::INFINITY;
-/// How many steps above and below a place's walkmesh its floor is looked
-/// for (the collision's floor may lie off the walkmesh's height).
+/// How many steps below a place its floor is looked for (and a step above
+/// it).
 const JUMP_FLOOR_STEPS: f32 = 2.0;
 /// What a place's column must be clear of above its floor. The executables
 /// test the column against the walkmesh alone. Its non-walkable faces are
 /// a table's top or a room's wall, and kjk's walls along the walkmesh's
 /// open edges and the creatures' bodies stand in for its edges and its
 /// creatures. The level drawn round the walkmesh (a chair's seat over the
-/// floor) is not in it.
+/// floor) is not in it. The traces with this mask leave out the placeables'
+/// drawn shapes (`Contents::SHAPE`).
 const WALKMESH_SOLID: Contents = Contents(
     Contents::NONWALK.0 | Contents::WALK_CLIP.0 | Contents::PLAYER_CLIP.0 | Contents::BODY.0,
 );
+
+/// Whether a walker's column (`WALKER_HALF_WIDTH_M` across, from its soles
+/// to `top` units over its box origin) at `at` (the box origin, metres) has
+/// room on the walkmesh alone (`WALKMESH_SOLID`).
+pub(crate) fn walker_has_room(world: &dyn CollisionWorld, at: [f32; 3], top: f32) -> bool {
+    let column = Extents {
+        mins: [
+            -WALKER_HALF_WIDTH_M,
+            -WALKER_HALF_WIDTH_M,
+            motion::SOLE_Z * UNIT,
+        ],
+        maxs: [WALKER_HALF_WIDTH_M, WALKER_HALF_WIDTH_M, top * UNIT],
+    };
+    !world
+        .trace_excluding(at, at, &column, WALKMESH_SOLID, Contents::SHAPE)
+        .start_solid
+}
 
 /// Where the safe-location search (`jump_place`) stands a body of personal
 /// space `space` (metres) put at `to` (soles, metres), clear of the bodies
@@ -1227,6 +1245,16 @@ pub(crate) fn on_walkmesh(level: &Level, to: [f32; 3]) -> bool {
         .is_none_or(|nav| nav.height(to, JUMP_COLUMN_M, JUMP_COLUMN_M).is_some())
 }
 
+/// Where the party's arrival at `to` (soles, metres) stands: a box origin,
+/// units.
+#[cfg(feature = "probes")]
+pub fn probe_party_place(level: &Level, to: [f32; 3]) -> Option<[f32; 3]> {
+    let space = crate::world::strikes::humanoid_space(0.0);
+    level.with(None, |world| {
+        jump_place(level, world, to, &[], (space, PARTY))
+    })
+}
+
 /// Where a script's jump to `to` (soles, metres) puts its jumper (a box
 /// origin, units), as the K1 and TSL executables' safe-location search
 /// does. Each place tried stands on the walkmesh under its x and y, its
@@ -1236,14 +1264,16 @@ pub(crate) fn on_walkmesh(level: &Level, to: [f32; 3]) -> bool {
 /// way, each next wider by the jumper's personal space (`space`, metres),
 /// out to `reach` (`JUMP`'s for a jump), each ring's edge tried every `space`
 /// along it, its two rows across by x, then its two sides. Free is a body's
-/// height of room in a column 2 cm wide over a walkable floor, room on the
+/// height of room in a column 2 cm wide on the walkmesh's floor, room on the
 /// walkmesh alone (`WALKMESH_SOLID`), clear of the
 /// bodies `taken` (box origins and clearances, units); where the mark itself
 /// is on the walkmesh and `reach` walks back, a ring's place must also have
 /// a straight walk on the walkmesh to it, so no jump lands beyond a wall.
 /// A placeable's drawn shape takes no room from the column, because the
-/// shape is not part of the walkmesh. The floor under the soles is still
-/// the top of a drawn shape where that top is in reach. A `reach` of the
+/// shape is not part of the walkmesh. The floor under the soles is the
+/// top of a drawn shape that lies over the walkmesh's height within a step,
+/// unless the place is inside that shape (a seated character in its chair),
+/// where it stays at the walkmesh's height. A `reach` of the
 /// whole body (`ARENA`, `PARTY`) also needs room in the level for the
 /// body's standing box there, drawn shapes included. When no place is
 /// free, there is no jump, and the jumper stays where it is.
@@ -1261,10 +1291,8 @@ pub(crate) fn jump_place(
         mins: [-half_width, -half_width, motion::SOLE_Z * UNIT],
         maxs: [half_width, half_width, motion::STAND_HEIGHT * UNIT],
     };
-    // The floor is looked for by the soles alone. The rest of the body is
-    // tested only against the walkmesh, as the executables test it: a
-    // chair or a desk drawn over walkable floor does not stop a place
-    // there (TSL's Ebon Hawk cockpits, issue 479).
+    // A level without a walkmesh has its floor looked for by the soles
+    // alone.
     let soles_extents = Extents {
         mins: [-half_width, -half_width, motion::SOLE_Z * UNIT],
         maxs: [half_width, half_width, motion::SOLE_Z * UNIT],
@@ -1283,45 +1311,93 @@ pub(crate) fn jump_place(
     };
     let floored = |soles: [f32; 3]| -> Option<[f32; 3]> {
         let origin = origin_of([soles[0], soles[1], height(soles)?]);
-        let reach = motion::STEP_HEIGHT * JUMP_FLOOR_STEPS;
-        let from = [origin[0], origin[1], origin[2] + motion::STEP_HEIGHT];
-        let below = [origin[0], origin[1], origin[2] - reach];
-        // The soles stand on a placeable's drawn shape where its top is
-        // within the trace's reach, as a body walking onto it would. Under
-        // the shape, the body's own moves would meet the shape on every
-        // side (`Contents::PLAYER_SOLID`).
-        let trace = world.trace(
-            math::scale(from, UNIT),
-            math::scale(below, UNIT),
-            &soles_extents,
-            Contents::PLAYER_SOLID,
-        );
         // A placeable's drawn shape is not part of the walkmesh, so it is
         // left out of the column's room. A creature placed in a cage stays
         // under the cage's roof (Brotherhood of Shadow's `bos_tran`).
-        let room = world.trace_excluding(
-            trace.end,
-            trace.end,
-            &box_extents,
-            WALKMESH_SOLID,
-            Contents::SHAPE,
-        );
-        let stands = !trace.start_solid
-            && trace.fraction < 1.0
-            && trace.plane.normal[2] >= motion::WALKABLE_NORMAL_Z
-            && !room.start_solid;
-        let stand = math::scale(trace.end, 1.0 / UNIT);
+        let room_at = |at: [f32; 3]| {
+            world
+                .trace_excluding(at, at, &box_extents, WALKMESH_SOLID, Contents::SHAPE)
+                .start_solid
+        };
+        let (end, stands) = match nav {
+            // The walkmesh's height is the floor, as the executables take
+            // it. A chair or a desk drawn over it, and a slope steeper than
+            // a walker climbs, do not stop a place there (TSL's Ebon Hawk
+            // cockpits, issue 479, and TSLRCM's seated characters, issues
+            // 824 and 808).
+            Some(_) => {
+                let [x, y, z] = math::scale(origin, UNIT);
+                let on_mesh = [x, y, z + collision::CONTACT_GAP];
+                // The level drawn round the walkmesh, without the
+                // placeables' shapes: some of it must lie within two steps
+                // under the walkmesh's height or a step over it, as no body
+                // stands under a floor drawn over the walkmesh or over
+                // nothing (K1's swoop track draws its floor half a metre
+                // above its walkmesh). It may start inside what is drawn, a
+                // chair the walkmesh runs through.
+                let step = motion::STEP_HEIGHT * UNIT;
+                let near = world.trace_excluding(
+                    [x, y, z + step],
+                    [x, y, z - step * JUMP_FLOOR_STEPS],
+                    &soles_extents,
+                    Contents::PLAYER_SOLID,
+                    Contents::SHAPE,
+                );
+                let drawn = near.start_solid || near.fraction < 1.0;
+                // A body that moves by its box (the party's, the arena's)
+                // needs its whole box in the level, shapes included, so it
+                // stands on the floor of what is drawn where one lies a
+                // little over the walkmesh. Any other body stands on a drawn
+                // top that lies over its place too, unless its place is
+                // inside the drawn shape: a seated character's place is in
+                // the chair, and the executables keep it there.
+                let inside = || {
+                    world
+                        .trace(on_mesh, on_mesh, &soles_extents, Contents::SHAPE)
+                        .start_solid
+                };
+                let up = (whole_body || !inside()).then(|| {
+                    world.trace(
+                        [x, y, z + step],
+                        [x, y, z - step * JUMP_FLOOR_STEPS],
+                        &soles_extents,
+                        Contents::PLAYER_SOLID,
+                    )
+                });
+                let lifted = up.filter(|up| {
+                    !up.start_solid
+                        && up.fraction < 1.0
+                        && up.plane.normal[2] >= motion::WALKABLE_NORMAL_Z
+                });
+                let at = lifted.map_or(on_mesh, |up| up.end);
+                (at, drawn && !room_at(at))
+            }
+            None => {
+                let reach = motion::STEP_HEIGHT * JUMP_FLOOR_STEPS;
+                let from = [origin[0], origin[1], origin[2] + motion::STEP_HEIGHT];
+                let below = [origin[0], origin[1], origin[2] - reach];
+                let trace = world.trace(
+                    math::scale(from, UNIT),
+                    math::scale(below, UNIT),
+                    &soles_extents,
+                    Contents::PLAYER_SOLID,
+                );
+                (
+                    trace.end,
+                    !trace.start_solid
+                        && trace.fraction < 1.0
+                        && trace.plane.normal[2] >= motion::WALKABLE_NORMAL_Z
+                        && !room_at(trace.end),
+                )
+            }
+        };
+        let stand = math::scale(end, 1.0 / UNIT);
         let clear = taken.iter().all(|(other, apart)| {
             let (dx, dy) = (other[0] - stand[0], other[1] - stand[1]);
             dx * dx + dy * dy >= apart * apart
         });
         let whole = || {
-            !whole_body
-                || world.fits(
-                    trace.end,
-                    &Shape::Upright(body_extents),
-                    Contents::PLAYER_SOLID,
-                )
+            !whole_body || world.fits(end, &Shape::Upright(body_extents), Contents::PLAYER_SOLID)
         };
         (stands && clear && whole()).then_some(stand)
     };

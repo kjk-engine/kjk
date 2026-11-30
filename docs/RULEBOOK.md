@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `799a06db31a70487`.
+Edition `404ef711a33ef6e3`.
 
 ## Contents
 
@@ -376,9 +376,8 @@ Y. A slot contains a Force power, a feat attack, mines, stealth mode, or one
 kind of item: medpacs, stims, energy shields or grenades. Hold [Power wheel]
 to open the power wheel. The wheel lists what the character can use that is
 not on the bar and that the player has not hidden. An item kind on the bar
-stays on the wheel while the character carries two or more different items
-of that kind. The player points at an entry and lets go of [Power wheel] to
-use it. The Action bar button on the
+stays on the wheel while the character carries any item of that kind. The
+player points at an entry and lets go of [Power wheel] to use it. The Action bar button on the
 Abilities page opens the action bar setup screen. On that screen the player
 puts Force powers, feat attacks, items, mines and stealth mode on the bar.
 [Stealth mode] acts at once.
@@ -658,7 +657,7 @@ the item kinds, and the last group of mines, stealth mode and feat attacks.
 
 The wheel leaves out the powers the player hid and what is on the bar. An
 item kind on the bar is the one exception. It stays on the wheel while the
-character carries two or more different items of that kind. Mines show only
+character carries any item of that kind. Mines show only
 while the party carries a mine and the character has at least 1 rank in
 Demolitions. A lower version of a power the character knows, such as Shock
 for a character who knows Force Lightning, is hidden until the player shows

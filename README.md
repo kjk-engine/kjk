@@ -157,10 +157,9 @@ Hold F to open the power wheel. On a controller, hold RB. The
 wheel is one ring of entries. It lists the character's Force powers, item
 kinds, mines, stealth mode and feat attacks that are not on the bar. It
 leaves out the powers the player hid. An item kind that is on the bar stays
-on the wheel while the character carries two or more different items of
-that kind. A weaker version of a power, such as Shock for a character who
-knows Force Lightning, is hidden until the player shows it on the setup
-page. Point at an entry with the mouse or the right stick. When the player
+on the wheel while the character carries any item of that kind. A weaker
+version of a power, such as Shock for a character who knows Force
+Lightning, is hidden until the player shows it on the setup page. Point at an entry with the mouse or the right stick. When the player
 lets go of F, or of RB on a controller, the character uses
 that entry. After the wheel closes, the right stick does not turn the
 camera until it has been back in its middle. Letting go with no entry pointed at uses nothing. As on the
