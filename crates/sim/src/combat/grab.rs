@@ -13,6 +13,7 @@
 use rules::duel::grab;
 
 use crate::combat::damage;
+use crate::combat::passive::Game;
 use crate::combat::sheet::{Sheet, Weapon};
 use crate::snapshot::SimId;
 use crate::wire::{DecodeError, Reader, Writer};
@@ -26,7 +27,8 @@ pub fn grab_roll(d20: i64, attacker: &Sheet, target: &Sheet, target_hp: i32) -> 
         ..=1 => return false,
         _ => {}
     }
-    let (attack, defence) = damage::odds(attacker, &Weapon::UNARMED, target);
+    // Unarmed attacks never use Finesse, so `Game` makes no difference.
+    let (attack, defence) = damage::odds(attacker, &Weapon::UNARMED, target, Game::K1);
     let defence = defence + defence_change(target, target_hp);
     d20 + i64::from(attack) >= i64::from(defence)
 }
@@ -115,7 +117,7 @@ pub fn grab_probes() -> crate::probe::Checks {
         let mut grabber = Sheet::commoner();
         let mut target = Sheet::commoner();
         target.max_hp = 100;
-        let (a, d) = damage::odds(&grabber, &Weapon::UNARMED, &target);
+        let (a, d) = damage::odds(&grabber, &Weapon::UNARMED, &target, Game::K1);
         grabber.bab = (i32::from(grabber.bab) + attack - a).clamp(0, 255) as u8;
         target.defence = (i32::from(target.defence) + defence - d).clamp(-128, 127) as i8;
         (grabber, target)

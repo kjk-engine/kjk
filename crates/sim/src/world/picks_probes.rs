@@ -267,7 +267,7 @@ fn blows_carry() -> Result<String, String> {
         }
         let kit = Kit::of(&sheet);
         (
-            kit.swing(style, sheet.main_weapon()),
+            kit.swing(style, sheet.main_weapon(), crate::combat::passive::Game::K1),
             (
                 kit.paced(style, QUICK_MS),
                 kit.paced(style, WHOLE),
@@ -318,12 +318,11 @@ const WHOLE: u32 = crate::combat::damage::WHOLE_CADENCE_MS;
 /// style counts up to `STRONG_TIME_MS` of time between attacks, the others
 /// a whole roll's (issue 481).
 fn fast_style_damage() -> Result<String, String> {
-    let ranks = [(1, false), (2, false), (2, true)];
+    let ranks = [1u8, 2, 3];
     let mut wrong = Vec::new();
-    for (rank, (flurry, master_flurry)) in ranks.into_iter().enumerate() {
+    for (rank, flurry) in ranks.into_iter().enumerate() {
         let kit = Kit {
             flurry,
-            master_flurry,
             ..Kit::default()
         };
         let times = u32::from(styles::FAST_DAMAGE[rank]);

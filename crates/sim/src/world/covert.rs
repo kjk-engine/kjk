@@ -34,7 +34,10 @@ use bevy_ecs::prelude::*;
 pub(crate) mod probes;
 
 use super::locks::lines;
-use super::{Avatar, Clock, Fighting, Id, Object, PlayerSheet, keyed_by, scripts, sheet_of};
+use super::{
+    Avatar, Clock, Fighting, Id, Object, PlayerSheet, Static, keyed_by, scripts, sheet_of,
+};
+use crate::combat::passive;
 use crate::combat::sheet::{flags, skills};
 use crate::input::{Seat, buttons};
 use crate::notice::{Notice, Notices};
@@ -57,6 +60,7 @@ pub(crate) struct Presses(pub Vec<(Seat, SimId, u16)>);
 #[allow(clippy::type_complexity)]
 pub(super) fn covert(
     clock: Res<Clock>,
+    level: Res<Static>,
     scripts: Res<scripts::Scripts>,
     mut presses: ResMut<Presses>,
     mut notices: ResMut<Notices>,
@@ -70,6 +74,7 @@ pub(super) fn covert(
 ) {
     presses.0.clear();
     let now = clock.time_ms;
+    let game = level.0.game();
     let restricted = scripts.state.party.restrict;
     let lent = super::lent(&scripts.state.party);
     // Each body with the seat whose keys act through it (`keyed`), and the
@@ -111,21 +116,22 @@ pub(super) fn covert(
             // A shot or a grenade that left this step ends Stealth Mode
             // here: `firing` set `combat_until` on that step, and opened the
             // Sneak Attack Window (`Covert::attacked`).
+            let has_unit = sheet.flags & flags::STEALTH_UNIT != 0
+                || passive::stealth_without_unit(&sheet.feats, game);
             if attacked
                 || fighter.combat_until > now
-                || sheet.flags & flags::STEALTH_UNIT == 0
+                || !has_unit
                 || pressed & buttons::STEALTH != 0
             {
                 fighter.covert.stealth = false;
                 tell(lines::STEALTH_OFF);
             }
         } else if pressed & buttons::STEALTH != 0 {
+            let has_unit = sheet.flags & flags::STEALTH_UNIT != 0
+                || passive::stealth_without_unit(&sheet.feats, game);
             if fighter.combat_until > now {
                 tell(lines::STEALTH_IN_COMBAT);
-            } else if sheet.skills[skills::STEALTH] == 0
-                || sheet.flags & flags::STEALTH_UNIT == 0
-                || restricted
-            {
+            } else if sheet.skills[skills::STEALTH] == 0 || !has_unit || restricted {
                 tell(lines::CANNOT_USE_SKILL);
             } else {
                 fighter.covert.stealth = true;

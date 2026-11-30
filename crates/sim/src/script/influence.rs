@@ -174,7 +174,7 @@ pub(super) fn set_alignment(view: &View, out: &mut Out, who: ObjectId, good_evil
 
 /// The companion `who` is: the party table's slot whose creature it is,
 /// else the one its tag names (`NPC_TAGS`).
-fn npc_of(state: &State, who: ObjectId, tag: &str) -> Option<u8> {
+pub(crate) fn npc_of(state: &State, who: ObjectId, tag: &str) -> Option<u8> {
     state
         .party
         .available

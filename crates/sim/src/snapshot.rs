@@ -2758,6 +2758,10 @@ pub struct Progress {
     /// The feedback floating over objects (`DisplayFeedBackText`) in the
     /// last `Feedback::SHOWN_MS`, oldest first.
     pub feedback: Vec<Feedback>,
+    /// Live companion party numbers (`NPC_*`) by creature id
+    /// (`State::party.available`), so the character and level-up screens know
+    /// which companion column applies without tag matching.
+    pub companions: std::collections::BTreeMap<u32, u8>,
 }
 
 /// A line of feedback floating over an object (`DisplayFeedBackText`: a
@@ -3025,6 +3029,11 @@ impl Progress {
             out.u32(feedback.strref);
             out.u64(feedback.at_ms);
         }
+        out.u32(self.companions.len() as u32);
+        for (id, npc) in &self.companions {
+            out.u32(*id);
+            out.u8(*npc);
+        }
     }
 
     fn decode(input: &mut Reader) -> Result<Progress, DecodeError> {
@@ -3081,6 +3090,20 @@ impl Progress {
                 })
             })
             .collect::<Result<_, DecodeError>>()?;
+        let mut companions = std::collections::BTreeMap::new();
+        if input.since(crate::since::snapshot::FEAT_MISSING_FEATS) {
+            for _ in 0..input.u32()? {
+                let at = input.at();
+                let id = input.u32()?;
+                if companions
+                    .last_key_value()
+                    .is_some_and(|(last, _)| *last >= id)
+                {
+                    return Err(input.invalid("companion id", at));
+                }
+                companions.insert(id, input.u8()?);
+            }
+        }
         Ok(Progress {
             journal,
             xp,
@@ -3089,6 +3112,7 @@ impl Progress {
             kills,
             statuses,
             feedback,
+            companions,
         })
     }
 }
@@ -3611,11 +3635,21 @@ fn decode_entities(input: &mut Reader, next_id: u32) -> Result<Vec<EntityState>,
     Ok(entities)
 }
 
-/// An entity's sheet, then its picks and its action bar.
+/// An entity's sheet, then its picks, action bar, and Weapon Master level.
 pub(crate) fn encode_sheet(sheet: &Sheet, out: &mut Writer) {
-    sheet.encode(out);
+    encode_sheet_as(sheet, out, crate::wire::Versions::THIS_BUILD);
+}
+
+/// `encode_sheet` as `versions` of the stored formats wrote it.
+pub(crate) fn encode_sheet_as(sheet: &Sheet, out: &mut Writer, versions: crate::wire::Versions) {
+    sheet.encode_as(out, versions);
     sheet.picks.encode(out);
-    sheet.bar.encode(out);
+    if versions.snapshot >= crate::since::snapshot::FEAT_ACTION_BAR.1 {
+        sheet.bar.encode_as(out, versions);
+    }
+    if versions.snapshot >= crate::since::snapshot::FEAT_MISSING_FEATS.1 {
+        out.u8(sheet.weapon_master_level);
+    }
 }
 
 /// Reads what `encode_sheet` wrote. A snapshot older than a part reads
@@ -3632,6 +3666,9 @@ pub(crate) fn decode_sheet(input: &mut Reader) -> Result<Sheet, DecodeError> {
     }
     if input.since(crate::since::snapshot::FEAT_ACTION_BAR) {
         sheet.bar = crate::combat::bar::Bar::decode(input)?;
+    }
+    if input.since(crate::since::snapshot::FEAT_MISSING_FEATS) {
+        sheet.weapon_master_level = input.u8()?;
     }
     Ok(sheet)
 }

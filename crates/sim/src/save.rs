@@ -485,6 +485,34 @@ impl Save {
                     *sheet = script.rearmed(library.items(), entity.id.0, *sheet);
                 }
             }
+            let classes = library.classes();
+            let updates: Vec<(usize, crate::combat::Sheet)> = {
+                let instances = crate::Instances::in_snapshot(&level, &snapshot);
+                script
+                    .party
+                    .available
+                    .iter()
+                    .filter_map(|(&npc, slot)| {
+                        let id = slot.object?;
+                        let at = snapshot.entities.iter().position(|e| e.id.0 == id)?;
+                        let entity = &snapshot.entities[at];
+                        let base = entity
+                            .sheet
+                            .or_else(|| instances.of_entity(entity).and_then(|f| f.sheet))?;
+                        let mut sheet = base;
+                        classes.catch_up_companion(&mut sheet, npc);
+                        (sheet != base).then_some((at, sheet))
+                    })
+                    .collect()
+            };
+            for (at, sheet) in updates {
+                snapshot.entities[at].sheet = Some(sheet);
+            }
+            for (&npc, slot) in &mut script.party.available {
+                if let Some(kept) = slot.kept.as_mut() {
+                    classes.catch_up_companion(&mut kept.sheet, npc);
+                }
+            }
         }
         let mut world = fitted_world(&snapshot, level, script, stances_gone)
             .map_err(|error| error.to_string())?;

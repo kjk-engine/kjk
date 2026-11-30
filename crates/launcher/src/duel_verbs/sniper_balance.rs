@@ -191,7 +191,7 @@ fn bout(level: &Level, case: Case, seed: u64) -> (Bout, Sheet) {
     sheet.bab = (0..=60)
         .find(|bab| {
             sheet.bab = *bab;
-            damage::chance(&sheet, &weapon, &target) >= wanted
+            damage::chance(&sheet, &weapon, &target, level.game()) >= wanted
         })
         .expect("a base attack bonus for the chance to hit");
     for row in case.way.feats() {

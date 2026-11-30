@@ -370,10 +370,11 @@ fn edit_bar(
     use crate::action::BarEdit;
     use crate::combat::bar::{Content, Rules, assignable};
     let mines = !crate::world::traps::kits(state, library.items()).is_empty();
+    let game = crate::combat::passive::Game::named(&view.module.game);
     changed(view, out, who, |sheet| {
         let mut bar = sheet.bar;
         let devices = crate::world::item_uses::party_devices(state, library, sheet.race);
-        Rules::with(Some(library), (mines, &devices), |rules| {
+        Rules::with(game, Some(library), (mines, &devices), |rules| {
             let listed = |content| assignable(sheet, rules).contains(&content);
             match edit {
                 BarEdit::Put { slot, content } if listed(content) => {

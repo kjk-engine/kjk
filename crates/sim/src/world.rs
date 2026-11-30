@@ -1131,6 +1131,7 @@ impl SimWorld {
         made.good_evil = was.good_evil;
         made.bonus_fp = was.bonus_fp;
         made.save_bonus = was.save_bonus;
+        made.weapon_master_level = was.weapon_master_level;
         sheet.0 = crate::inventory::dress(made, worn.iter().map(|(slot, facts)| (*slot, facts)));
         fighting.0 = Fighter::of(&sheet.0);
         self.set_script_state(state);

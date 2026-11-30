@@ -1974,10 +1974,17 @@ fn show_progress(state: &State, now_ms: u64, progressed: &mut super::Progressed)
             .statuses
             .iter()
             .any(|status| now_ms >= status.at_ms + Status::KEPT_MS);
+    let companions: std::collections::BTreeMap<u32, u8> = state
+        .party
+        .available
+        .iter()
+        .filter_map(|(&npc, slot)| Some((slot.object?, npc)))
+        .collect();
     let differs = current.xp != xp
         || current.journal != state.journal
         || current.careers != state.careers
-        || current.unspent != state.unspent;
+        || current.unspent != state.unspent
+        || current.companions != companions;
     if !expired && !differs {
         return;
     }
@@ -1998,6 +2005,7 @@ fn show_progress(state: &State, now_ms: u64, progressed: &mut super::Progressed)
         shown.xp = xp;
         shown.careers.clone_from(&state.careers);
         shown.unspent.clone_from(&state.unspent);
+        shown.companions = companions;
     }
 }
 
