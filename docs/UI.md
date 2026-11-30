@@ -1201,10 +1201,10 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
 - The power wheel (`game::wheel_view`, `ui::screens::wheel`). Holding
   `Power wheel` (F, RB on a pad) opens one ring of everything
   the character can use that is not on its bar and not hidden
-  (`bar::wheel`). An item kind on the bar stays on the wheel while the
-  character carries two or more different items of that kind. The ring
-  lists offensive powers, then defensive powers, then item kinds, then
-  mines, stealth mode and feat attacks (`bar::Group`), with a small gap
+  (`bar::wheel`). An item kind stays on the wheel while the
+  character carries any item of that kind, even when the kind is on the
+  bar. The ring lists offensive powers, then defensive powers, then item
+  kinds, then mines, stealth mode and feat attacks (`bar::Group`), with a small gap
   between groups. A power used on an enemy (`spells.2da` `hostilesetting`)
   is offensive, and every other power is defensive. The mouse or the right
   stick points at an entry, and letting go of the key uses it. A small dot

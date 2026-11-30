@@ -145,7 +145,7 @@ impl Default for StepPolicy {
     fn default() -> Self {
         Self {
             batch: true,
-            async_queue: false,
+            async_queue: true,
         }
     }
 }
@@ -153,7 +153,7 @@ impl Default for StepPolicy {
 impl StepPolicy {
     pub fn from_env() -> Self {
         let batch = env_switch("KJK_STEP_BATCH", true);
-        let async_queue = batch && env_switch("KJK_STEP_ASYNC", false);
+        let async_queue = batch && env_switch("KJK_STEP_ASYNC", true);
         Self { batch, async_queue }
     }
 }
@@ -1300,7 +1300,7 @@ impl PlayerInput<'_, '_> {
         self.photo.as_deref().filter(|photo| photo.is_on())
     }
 
-    pub(crate) fn read(&self) -> Read {
+    pub(crate) fn read(&self, snapshot: &Snapshot, seat: Seat) -> Read {
         // In walk mode the keys and the mouse move the camera, never the
         // player.
         if crate::walk::on() {
@@ -1328,6 +1328,16 @@ impl PlayerInput<'_, '_> {
             .map(|actions| if held { Actions::default() } else { *actions });
         let mouse = mouse_look(self.motion.as_deref(), self.feel.as_deref(), grabbed);
         let pad = actions.map_or(Vec2::ZERO, |actions| actions.turn);
+        let pad = if headless || pad == Vec2::ZERO {
+            pad
+        } else {
+            let raised = snapshot
+                .body(seat)
+                .and_then(|entity| entity.fighter.as_ref())
+                .filter(|fighter| fighter.alive())
+                .map_or(0.0, |fighter| fighter.shooting.aim_share());
+            crate::pad::aimed_turn(pad, raised)
+        };
         // The orbit held turns the camera, not the player (`camera_tune`).
         let orbiting = self.orbit.as_ref().is_some_and(|orbit| orbit.held);
         // The power wheel open takes the mouse and the right stick for its
@@ -3126,7 +3136,7 @@ fn advance(
             _ => due,
         }
     };
-    let Read { actions, turn } = input.read();
+    let Read { actions, turn } = input.read(&authority.last, own_seat);
     if let (Some(degrees), Driver::Player(_)) = (turn, &authority.driver) {
         let held = held_pitch(&authority.last, own_seat);
         authority.look.turn(degrees, held);

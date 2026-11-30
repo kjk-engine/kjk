@@ -457,6 +457,9 @@ pub struct CreatureView {
     pub clips: CreatureClips,
     /// The models of the weapons in its right and left weapon slots.
     pub weapons: [Option<usize>; 2],
+    /// Whether each weapon slot holds a lightsaber, `None` when that is not
+    /// known (`weapons::arm`).
+    pub weapon_sabers: [Option<bool>; 2],
     /// Its sound set's death line, by its sound's name, and the clip.
     pub cry: Option<(String, audio::Clip)>,
     /// Its sound set (`soundset.2da` row), whose other lines are read
@@ -629,6 +632,10 @@ pub struct BladeSpec {
     /// index among the hilt's blades); `None` for a main blade
     /// (`weapons::kotor_blades`).
     pub follows: Option<usize>,
+    /// True for a non-lightsaber melee weapon (e.g. a vibroblade with a slash
+    /// VFX mesh) whose `FLAG_SABER` nodes should emit only a swing trail,
+    /// never a lit lightsaber beam or glow meshes.
+    pub trail_only: bool,
 }
 
 impl BladeSpec {
@@ -660,6 +667,7 @@ impl BladeSpec {
             meshes: Vec::new(),
             reach: 0.0,
             follows: None,
+            trail_only: false,
         }
     }
 }
@@ -2091,6 +2099,14 @@ impl Source for ResolverSource<'_> {
         vfs::lent::lent_script(self.0, resref)
     }
 
+    fn door_tag_from_git(&self) -> bool {
+        self.0.game == vfs::Game::Kotor2
+    }
+
+    fn lent_icon_map(&self) -> BTreeMap<u16, u16> {
+        self.0.lent_icon_map()
+    }
+
     fn exists(&self, resref: &str, restype: ResType) -> bool {
         self.0.find(resref, restype).is_some()
     }
@@ -2137,6 +2153,10 @@ impl Source for OwnItems<'_> {
 
     fn lent_script(&self, resref: &str) -> bool {
         self.scene.lent_script(resref)
+    }
+
+    fn door_tag_from_git(&self) -> bool {
+        self.scene.door_tag_from_git()
     }
 
     fn talk(&self) -> Option<std::sync::Arc<fmt_odyssey::tlk::Tlk>> {
@@ -2752,6 +2772,8 @@ impl CreatureLoad {
         look.headgear = model(&kept.headgear);
         look.right_weapon = model(&kept.weapons[0]);
         look.left_weapon = model(&kept.weapons[1]);
+        look.weapon_sabers = (kept.weapons.each_ref())
+            .map(|item| creature::lightsaber(&source, item.as_deref()?, tables));
         let aligned = aligned_of(game, kept.good_evil);
         self.place_look(
             (resolver, game),
@@ -2966,6 +2988,7 @@ impl CreatureLoad {
             humanoid,
             clips,
             weapons: held,
+            weapon_sabers: look.weapon_sabers,
             cry,
             sound_set: look.sound_set,
             fx,

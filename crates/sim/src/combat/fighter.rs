@@ -15,7 +15,7 @@ use crate::combat::saber::SaberState;
 use crate::combat::saber::blades::{Posed, Trail};
 use crate::combat::saber::grace::{self, Grace};
 use crate::combat::saber::sweep::Swing;
-use crate::combat::sheet::{Delivery, Sheet};
+use crate::combat::sheet::{Delivery, Sheet, flags};
 use crate::combat::specials::Shooting;
 use crate::input::Command;
 use crate::snapshot::SimId;
@@ -509,6 +509,11 @@ pub struct Fighter {
     pub flourish_ready: u64,
     /// What scripts made of its body for good (`Look`).
     pub look: Look,
+    /// A script's `EnableRendering(oObject, FALSE)` hid it: it is not drawn
+    /// and nobody targets it. The flag belongs to the creature in its area,
+    /// as in both games. A creature carried into another module, or made
+    /// again from the party table, is drawn.
+    pub hidden: bool,
 }
 
 /// What scripts made of a body for good (I35): TSL's `ChangeObjectAppearance`
@@ -667,6 +672,7 @@ impl Fighter {
             fake_until: 0,
             flourish_ready: 0,
             look: Look::default(),
+            hidden: false,
         }
     }
 
@@ -689,13 +695,26 @@ impl Fighter {
         }
     }
 
-    /// Short of full by what a template's current hit points are under its
-    /// most (`module::ObjectData::hit_points`: a creature placed or made
-    /// hurt), never below 1.
-    pub fn hurt_as(mut self, hit_points: Option<(i32, i32)>) -> Fighter {
+    /// The fighter as hurt as its template has it. `hit_points` is the
+    /// template's current and most hit points
+    /// (`module::ObjectData::hit_points`). The fighter starts short of full
+    /// by as much as the current hit points are under the most, with at
+    /// least 1 hit point left. A template whose current hit points are 0 or
+    /// less makes the fighter start dead, with 0 hit points. A template
+    /// whose sheet keeps it at 1 hit point or makes it immortal
+    /// (`flags::MIN_ONE_HP`, `flags::IMMORTAL`) starts alive instead. No
+    /// template of either game's own data has 0 current hit points. The mods
+    /// that write 0 use it for corpses laid out as scenery (Mission to
+    /// Sleheyron's `dead_cz1`, `dead_bowman` and `deadgamor`).
+    pub fn hurt_as(mut self, hit_points: Option<(i32, i32)>, sheet_flags: u8) -> Fighter {
         if let Some((now, most)) = hit_points {
-            let short = most.saturating_sub(now).max(0).saturating_mul(100);
-            self.hp = self.hp.saturating_sub(short).max(100);
+            if now <= 0 && sheet_flags & (flags::MIN_ONE_HP | flags::IMMORTAL) == 0 {
+                self.hp = 0;
+                self.life = Life::Dead;
+            } else {
+                let short = most.saturating_sub(now).max(0).saturating_mul(100);
+                self.hp = self.hp.saturating_sub(short).max(100);
+            }
         }
         self
     }
@@ -820,6 +839,14 @@ impl Fighter {
         self.events[usize::from(event.sequence) % EVENTS] = Some(event);
     }
 
+    pub fn forget_after(&mut self, tick: u64) {
+        for slot in &mut self.events {
+            if slot.is_some_and(|event| event.tick > tick) {
+                *slot = None;
+            }
+        }
+    }
+
     /// The events newest first.
     pub fn newest(&self) -> impl Iterator<Item = &Event> {
         let next = usize::from(self.next_event);
@@ -890,6 +917,7 @@ impl Fighter {
         out.u8(self.fists.code());
         out.u8(self.grab_pick);
         out.u64(self.swung_at);
+        out.u8(u8::from(self.hidden));
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<Fighter, DecodeError> {
@@ -993,6 +1021,17 @@ impl Fighter {
         } else {
             0
         };
+        // Older snapshots: drawn.
+        let at = input.at();
+        let hidden = if input.since(crate::since::snapshot::MOD_COMPAT_2026_11_28) {
+            match input.u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err(input.invalid("hidden", at)),
+            }
+        } else {
+            false
+        };
         Ok(Fighter {
             hp,
             fp,
@@ -1033,6 +1072,7 @@ impl Fighter {
             fake_until,
             flourish_ready,
             look,
+            hidden,
         })
     }
 }
@@ -1087,4 +1127,80 @@ pub(crate) fn decode_command(input: &mut Reader) -> Result<Command, DecodeError>
             false => 0,
         },
     })
+}
+
+/// The probes of `Fighter::forget_after` (`kjk sim probes`, group "event
+/// clock").
+#[cfg(feature = "probes")]
+pub fn event_clock_probes() -> crate::probe::Checks {
+    use crate::probe::check;
+    let stamped = |ticks: &[u64]| {
+        let mut fighter = Fighter::fresh(10, 10);
+        for &tick in ticks {
+            fighter.record(Event {
+                tick,
+                ..Event::BLANK
+            });
+        }
+        fighter
+    };
+    let kept = |fighter: &Fighter| fighter.newest().map(|event| event.tick).collect::<Vec<_>>();
+    let mut cases = Vec::new();
+    let mut fighter = stamped(&[10, 90, 500, 400]);
+    let sequence = fighter.next_event;
+    fighter.forget_after(100);
+    cases.push((
+        "events stamped past the tick are dropped",
+        check(kept(&fighter) == [90, 10], format!("{:?}", kept(&fighter))),
+    ));
+    cases.push((
+        "dropping events keeps the sequence count",
+        check(
+            fighter.next_event == sequence,
+            format!("{}", fighter.next_event),
+        ),
+    ));
+    let mut fighter = stamped(&[10, 100]);
+    fighter.forget_after(100);
+    cases.push((
+        "an event stamped at the tick is kept",
+        check(kept(&fighter) == [100, 10], format!("{:?}", kept(&fighter))),
+    ));
+    let held_hit = |tick: u64| grace::Held {
+        by: SimId(2),
+        tick,
+        wait: 3,
+        hand: 0,
+        style: crate::combat::saber::Style::Fast,
+        share: 100,
+        cadence_ms: 100,
+        point: [0.0; 3],
+        direction: [0.0; 3],
+        swung: crate::combat::saber::Move::READY,
+    };
+    let mut fighter = Fighter::fresh(10, 10);
+    fighter.grace[0] = Some(held_hit(500));
+    fighter.grace[1] = Some(held_hit(90));
+    let until = |slot: usize| fighter.grace[slot].map(|held| held.restamped(100).until());
+    cases.push((
+        "a held blow stamped past the tick lands within its wait",
+        check(
+            until(0) == Some(103) && until(1) == Some(93),
+            format!("{:?}, {:?}", until(0), until(1)),
+        ),
+    ));
+    let bolt = |tick: u64| crate::combat::missiles::Held {
+        target: SimId(2),
+        tick,
+        wait: 3,
+    };
+    let (ahead, behind) = (bolt(500).restamped(100), bolt(90).restamped(100));
+    cases.push((
+        "a held bolt stamped past the tick ends within its wait",
+        check(
+            ahead.until() == 103 && behind.until() == 93,
+            format!("{}, {}", ahead.until(), behind.until()),
+        ),
+    ));
+    cases
 }

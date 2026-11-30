@@ -529,6 +529,7 @@ pub fn probes() -> crate::probe::Checks {
     checks.push(("body_changed_as_it_is_made", changed_as_made()));
     checks.push(("taken_armour_not_doubled", taken_not_doubled()));
     checks.push(("kept_leaving_a_module", kept_leaving_module()));
+    checks.push(("hidden_member_arrives_drawn", hidden_member_arrives_drawn()));
     checks.push(("guest_gives_way", guest_gives_way()));
     checks.push((
         "other_seat_keeps_its_companion_through_a_switch",
@@ -924,19 +925,16 @@ fn led_faces_arrival() -> Result<String, String> {
 /// A companion standing in a module the party leaves, not in the party, is
 /// kept by the party table as it stands, its body too (TSL's executable at a
 /// module change: 107PER's one-handed Kreia, spawned on the Ebon Hawk); one
-/// made from the table then has that body.
+/// made from the table then has that body. A script hid it in the module
+/// left (`EnableRendering`), and the one made from the table is drawn: the
+/// table keeps its body, not that flag.
 fn kept_leaving_module() -> Result<String, String> {
     let (mut world, level, standing) = switch_world(1, false)?;
     let one_handed = crate::combat::Look {
         appearance: Some(ONE_HANDED),
         head: None,
     };
-    let mut fighters = world.world.query::<(&Id, &mut Fighting)>();
-    for (id, mut fighting) in fighters.iter_mut(&mut world.world) {
-        if id.0 == standing {
-            fighting.0.look = one_handed;
-        }
-    }
+    hide_as(&mut world, standing, Some(one_handed));
     run(&mut world, 1, 0);
     world
         .install(level, None)
@@ -951,13 +949,44 @@ fn kept_leaving_module() -> Result<String, String> {
         .and_then(|slot| slot.object)
         .and_then(|id| after.get(SimId(id)))
         .and_then(|entity| entity.fighter)
-        .map(|fighter| fighter.look);
+        .map(|fighter| (fighter.look, fighter.hidden));
     check(
-        kept == Some((standing.0, one_handed)) && made == Some(one_handed),
+        kept == Some((standing.0, one_handed)) && made == Some((one_handed, false)),
         format!(
-            "kept {kept:?} (from #{}), made from it {made:?}",
+            "kept {kept:?} (from #{}), made from it (look, hidden) {made:?}",
             standing.0
         ),
+    )
+}
+
+/// Creature `who` hidden as a script's `EnableRendering(who, FALSE)` hides
+/// it, and given `look` when there is one.
+fn hide_as(world: &mut SimWorld, who: SimId, look: Option<crate::combat::Look>) {
+    let mut fighters = world.world.query::<(&Id, &mut Fighting)>();
+    for (id, mut fighting) in fighters.iter_mut(&mut world.world) {
+        if id.0 == who {
+            fighting.0.hidden = true;
+            fighting.0.look = look.unwrap_or(fighting.0.look);
+        }
+    }
+}
+
+/// A companion in the party that a script hid is drawn in the module the
+/// party goes to: the flag stays with the module left.
+fn hidden_member_arrives_drawn() -> Result<String, String> {
+    let (mut world, level, standing) = switch_world(1, true)?;
+    hide_as(&mut world, standing, None);
+    run(&mut world, 1, 0);
+    world
+        .install(level, None)
+        .map_err(|error| error.to_string())?;
+    let after = run(&mut world, 1, 0);
+    let hidden = (after.get(standing))
+        .and_then(|entity| entity.fighter)
+        .map(|fighter| fighter.hidden);
+    check(
+        hidden == Some(false),
+        format!("the companion #{} arrives hidden: {hidden:?}", standing.0),
     )
 }
 

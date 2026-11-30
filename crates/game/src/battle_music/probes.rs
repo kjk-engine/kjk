@@ -31,6 +31,8 @@ struct Scene {
     bodies: Vec<Body>,
     /// The ticks a conversation runs, from and to (the end excluded).
     talk: Option<(u64, u64)>,
+    /// Blows stamped with a step later than the scene has reached.
+    ahead: Vec<Blow>,
 }
 
 impl Scene {
@@ -41,7 +43,13 @@ impl Scene {
             adjusted: sim::module::Adjustments::new(),
             bodies,
             talk: None,
+            ahead: Vec::new(),
         }
+    }
+
+    fn with_blow_ahead(mut self, on: u32, by: u32, tick: u64) -> Scene {
+        self.ahead.push(Blow { on, by, tick });
+        self
     }
 
     /// The scene with a conversation running from tick `from` to `to`.
@@ -55,6 +63,7 @@ impl Scene {
     fn at(&mut self, tick: u64, blows: &[(u32, u32)], scripted: u8) -> bool {
         let blows: Vec<Blow> = (blows.iter())
             .map(|&(on, by)| Blow { on, by, tick })
+            .chain(self.ahead.iter().copied())
             .collect();
         let moment = Moment {
             tick,
@@ -257,6 +266,26 @@ pub(super) fn checks() -> sim::probe::Checks {
         "a script's music with no conversation: on",
         Scene::new(party(60.0)).run(&[2, 500], &[], &[(1, sound::PLAYING)]),
         &[true, true],
+    );
+    // A loaded game's fighter can carry a blow that the saving session
+    // stamped with a step far past the loaded one (issue 864). That blow
+    // is no new fight, so no music plays for it.
+    case(
+        "a blow stamped ahead of the clock: none",
+        Scene::new(party(12.0))
+            .with_blow_ahead(ME, FOE, 5000)
+            .run(&[3, 100, 400], &[], &[]),
+        &[false, false, false],
+    );
+    // A game saved on the step a blow landed keeps that blow in the
+    // fighter's events, stamped with the loaded step itself (issue 864).
+    let mut loaded = Scene::new(party(12.0));
+    let on_load = loaded.at(100, &[(ME, FOE)], sound::AS_PLACED);
+    let next = loaded.at(101, &[(ME, FOE)], sound::AS_PLACED);
+    case(
+        "a blow stamped at the loaded step: none, the next step's: on",
+        vec![on_load, next],
+        &[false, true],
     );
     cases
 }

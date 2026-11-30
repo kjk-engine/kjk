@@ -863,6 +863,29 @@ pub(super) fn scripts(
     if let Some(next) = passes_on(&scripts.state.party, leader_own, &fighters) {
         scripts.state.party.lead(next, leader_own);
     }
+    let leading_after = super::lent(&scripts.state.party)
+        .map(|body| body.0)
+        .or(leader_own);
+    if !held.world
+        && leading_after != leading_before
+        && let Some(new_leader) = leading_after
+    {
+        // Drop stale companion AI follow moves (`force_ms: None`) and their
+        // active movement goal when leadership changes outside cutscenes so
+        // manual seat input takes control instead of being suppressed as driven.
+        if let Some(queue) = scripts.state.actions.get_mut(&new_leader) {
+            queue.retain(|queued| {
+                !matches!(
+                    queued.action,
+                    crate::script::actions::Action::Move { force_ms: None, .. }
+                )
+            });
+            if queue.is_empty() {
+                scripts.state.actions.remove(&new_leader);
+            }
+        }
+        scripts.state.goals.remove(&new_leader);
+    }
     // Players closing the party selection screen, in seat order.
     let chosen: Vec<(ObjectId, Option<[u8; 2]>)> = inputs
         .0
@@ -1232,7 +1255,7 @@ pub(super) fn scripts(
         || !containers.took_all.is_empty()
         || !containers.put.is_empty()
         || locks.used_items;
-    heartbeats(&view, state, clock.msec);
+    heartbeats(&view, library, state, clock.msec);
     super::traps::detect(&view, library, state, &mut out, &mut streams.authority);
     let mut handled = super::traps::skill_uses(
         &view,
@@ -1526,7 +1549,14 @@ pub(super) fn scripts(
         let death_effect =
             i64::from(was.hp) - i64::from(hp) >= i64::from(crate::combat::damage::DEATH_BLOW);
         let owed = hp < was.hp && was.alive && !death_effect;
-        let due = damaged_at.is_none_or(|at| now >= at + DAMAGED_EVERY_MS);
+        let ready = damaged_at.is_none_or(|at| now >= at + DAMAGED_EVERY_MS);
+        // Boss HP-threshold scripts run from OnDamaged (TSL's Darth Nihilus at
+        // 1 HP calling `a_start_ending` -> `ActionStartConversation("852end")`)
+        // have their conversation refused while a world-holding cutscene plays
+        // (`852nih`'s half-HP roar, `view.held`): keep the damaged event owed
+        // until the held conversation ends, while still interrupting private
+        // talks, matches, watching and trades at once (`talk.hurt`, `end_trade`).
+        let due = ready && !view.held;
         if owed && due {
             damaged_at = Some(now);
             // In i64: a death's blow is `i32::MAX` hundredths, so the
@@ -1536,6 +1566,8 @@ pub(super) fn scripts(
             let lost = u32::try_from(lost).unwrap_or(u32::MAX);
             state.last.insert((id.0, script::last::DAMAGE), lost);
             raise(&view, state, id, Hook::Damaged, None);
+        }
+        if owed && ready {
             // A hurt body's conversation is interrupted (R7), its match
             // paused (R9), its watching stopped (R9a), decided from the
             // damage itself: DLG scripts clear actions mid-talk.
@@ -2058,19 +2090,27 @@ fn rounds(view: &View, state: &mut State, life: &Life) {
 }
 
 /// Each object's heartbeat when its moment in the period comes this step.
-fn heartbeats(view: &View, state: &mut State, msec: u32) {
+fn heartbeats(view: &View, library: &script::Library, state: &mut State, msec: u32) {
     let due = |phase: u64| moment(view.now_ms, msec, HEARTBEAT_MS, phase);
     for id in [AREA, MODULE] {
         if due(0) {
             raise(view, state, id, Hook::Heartbeat, None);
         }
     }
+    let has_pc_heartbeat = library
+        .program(script::presentation::PC_HEARTBEAT)
+        .is_some();
     // An encounter's runs on its own clock while it is active
     // (`world::spawners`).
-    let beating =
-        |thing: &&Thing| thing.index.is_some() && thing.kind != Some(ObjectKind::Encounter);
+    let beating = |thing: &&Thing| {
+        (thing.index.is_some() && thing.kind != Some(ObjectKind::Encounter))
+            || thing.character.is_some()
+    };
     for thing in view.things.iter().filter(beating) {
-        if thing.dead() || state.heartless.contains(&thing.id.0) {
+        if thing.dead()
+            || state.heartless.contains(&thing.id.0)
+            || (view.facts(thing.id).is_none() && !has_pc_heartbeat)
+        {
             continue;
         }
         // KOTOR's objects keep each its own timer from when it was
