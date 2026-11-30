@@ -1667,32 +1667,16 @@ fn spawn(
                 };
                 hitboxes.0.get(&id)?[location as usize]
             };
-            let root_of = |id: SimId| -> Option<Entity> {
-                let entity = current.get(id)?;
-                match entity.kind {
-                    sim::Kind::Object(ObjectKind::Door, index) => {
-                        let model = *scene.0.instance_models.get(&index)?;
-                        placed
-                            .iter()
-                            .find(|(_, scene_model)| scene_model.index == model)
-                            .map(|(root, _)| root)
-                    }
-                    sim::Kind::Object(ObjectKind::Placeable, index) => made
-                        .as_ref()
-                        .and_then(|made| made.prop_root(index))
-                        .or_else(|| {
-                            let model = *scene.0.instance_models.get(&index)?;
-                            placed
-                                .iter()
-                                .find(|(_, scene_model)| scene_model.index == model)
-                                .map(|(root, _)| root)
-                        }),
-                    _ => bodies.as_ref()?.0.get(&id).copied(),
-                }
-            };
             let on = |id: SimId, node: Node| {
                 let rooted = rooted(current, id);
-                let body = root_of(id)?;
+                let body = object_root(
+                    current,
+                    id,
+                    bodies.as_deref(),
+                    made.as_deref(),
+                    &placed,
+                    &scene,
+                )?;
                 let own = body_node(
                     body,
                     |ir| node.find(ir, rooted),
@@ -2203,14 +2187,19 @@ fn draw(
     });
 }
 
-/// Covers each glowing character's meshes with its glow's shells and plays
-/// its texture; a glow ended, or whose character is gone, takes them off.
+/// Covers each glowing creature, door, or placeable's meshes with its glow's
+/// shells and plays its texture; a glow ended, or whose object is gone, takes
+/// them off.
 #[allow(clippy::too_many_arguments)]
 fn glow(
     mut view: ResMut<ScriptFx>,
     presented: Res<PresentedSnapshot>,
-    roots: Option<Res<BodyRoots>>,
-    (children, meshes): (Query<&Children>, SceneMeshes),
+    (roots, made, scene): (
+        Option<Res<BodyRoots>>,
+        Option<Res<crate::made::Made>>,
+        Res<SceneContent>,
+    ),
+    (children, placed, meshes): (Query<&Children>, Query<(Entity, &SceneModel)>, SceneMeshes),
     (odyssey, mut materials): (Res<Assets<OdysseyMaterial>>, ResMut<Assets<GlowMaterial>>),
     (own, mut screen): (Option<Res<OwnSeat>>, ResMut<OwnScreen>),
     mut commands: Commands,
@@ -2243,9 +2232,14 @@ fn glow(
         *screen = OwnScreen { widen, blur, shake };
     }
     view.glows.retain_mut(|live| {
-        let root = roots
-            .as_ref()
-            .and_then(|roots| roots.0.get(&live.on).copied());
+        let root = object_root(
+            current,
+            live.on,
+            roots.as_deref(),
+            made.as_deref(),
+            &placed,
+            &scene,
+        );
         let Some(root) = root.filter(|_| now < live.until) else {
             live.glow.remove(&mut commands);
             return false;
@@ -2260,6 +2254,39 @@ fn glow(
         live.glow.play(seconds, &mut materials);
         true
     });
+}
+
+/// The scene entity rooting `id`'s drawn model: a creature's `BodyRoots`
+/// entry, or a door's / placeable's `SceneModel` root (runtime-spawned
+/// placeables via `Made::prop_root`, module-placed ones via `SceneContent`).
+fn object_root(
+    snapshot: &sim::Snapshot,
+    id: SimId,
+    bodies: Option<&BodyRoots>,
+    made: Option<&crate::made::Made>,
+    placed: &Query<(Entity, &SceneModel)>,
+    scene: &SceneContent,
+) -> Option<Entity> {
+    let entity = snapshot.get(id)?;
+    match entity.kind {
+        sim::Kind::Object(ObjectKind::Door, index) => {
+            let model = *scene.0.instance_models.get(&index)?;
+            placed
+                .iter()
+                .find(|(_, scene_model)| scene_model.index == model)
+                .map(|(root, _)| root)
+        }
+        sim::Kind::Object(ObjectKind::Placeable, index) => {
+            made.and_then(|made| made.prop_root(index)).or_else(|| {
+                let model = *scene.0.instance_models.get(&index)?;
+                placed
+                    .iter()
+                    .find(|(_, scene_model)| scene_model.index == model)
+                    .map(|(root, _)| root)
+            })
+        }
+        _ => bodies?.0.get(&id).copied(),
+    }
 }
 
 /// How a model on a character's feet at `stands` turns for the
