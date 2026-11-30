@@ -242,7 +242,10 @@ const MAGIC: &[u8; 4] = b"KJKV";
 /// waiting script, as no script waited with any.
 /// 98: keep `Effect::ForceJump` active and pending script effects in saves. Old
 /// saves: old saves have no pending ForceJump effects.
-pub const VERSION: u32 = 98 + crate::pending::SAVE;
+/// 99: a kept companion sheet carries its Jedi Weapon Master class level
+/// (`Sheet::weapon_master_level`). Old saves: old saves read
+/// `weapon_master_level = 0` and recompute it when the sheet is next built.
+pub const VERSION: u32 = 99 + crate::pending::SAVE;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 
