@@ -558,6 +558,10 @@ fn report_of(value: &serde_json::Value) -> Result<Report, String> {
             let arms = &value["arms"][k];
             (count(arms, "frames"), count(arms, "crossings"))
         }),
+        held: (
+            count(&value["held"], "frames"),
+            value["held"]["longest"].as_f64().unwrap_or(0.0),
+        ),
         jolts: (
             jolt_of(&value["jolts"]),
             (!value["against_jolts"].is_null()).then(|| jolt_of(&value["against_jolts"])),
@@ -606,7 +610,7 @@ fn print_tables(entries: &[Entry], reports: &[Result<Report, String>]) {
             .iter()
             .any(|(_, r)| r.as_ref().is_ok_and(|r| r.fall.is_some()));
         println!(
-            "{:<10} {:>6} {:>5} {:>6} {:>6} {:>5} {:>5}{} | {:>6} {:>5} {:>6} {:>6}",
+            "{:<10} {:>6} {:>5} {:>6} {:>6} {:>5} {:>5} {:>5}{} | {:>6} {:>5} {:>6} {:>6}",
             body,
             "boots",
             "sunk",
@@ -614,13 +618,14 @@ fn print_tables(entries: &[Entry], reports: &[Result<Report, String>]) {
             "thigh",
             "bare",
             "arms",
+            "held",
             if falls { "   fall" } else { "" },
             "v1boot",
             "v1snk",
             "v1crs",
             "v1bare"
         );
-        let mut total = [0usize; 10];
+        let mut total = [0usize; 11];
         for (entry, result) in &rows {
             let report = match result {
                 Ok(report) => report,
@@ -641,6 +646,7 @@ fn print_tables(entries: &[Entry], reports: &[Result<Report, String>]) {
                 report.bare.0,
                 report.against_bare.map_or(0, |(frames, _)| frames),
                 report.arms[0].0,
+                report.held.0,
             ];
             for (sum, value) in total.iter_mut().zip(row) {
                 *sum += value;
@@ -663,7 +669,7 @@ fn print_tables(entries: &[Entry], reports: &[Result<Report, String>]) {
                 None => String::new(),
             };
             println!(
-                "{:<10} {:>6} {:>5} {:>6} {:>6} {:>5} {:>5}{fall} | {:>6} {:>5} {:>6} {:>6}{worse}",
+                "{:<10} {:>6} {:>5} {:>6} {:>6} {:>5} {:>5} {:>5}{fall} | {:>6} {:>5} {:>6} {:>6}{worse}",
                 entry.name,
                 row[0],
                 row[1],
@@ -671,6 +677,7 @@ fn print_tables(entries: &[Entry], reports: &[Result<Report, String>]) {
                 row[3],
                 row[7],
                 row[9],
+                row[10],
                 row[4],
                 row[5],
                 row[6],
@@ -678,7 +685,7 @@ fn print_tables(entries: &[Entry], reports: &[Result<Report, String>]) {
             );
         }
         println!(
-            "{:<10} {:>6} {:>5} {:>6} {:>6} {:>5} {:>5}{} | {:>6} {:>5} {:>6} {:>6}",
+            "{:<10} {:>6} {:>5} {:>6} {:>6} {:>5} {:>5} {:>5}{} | {:>6} {:>5} {:>6} {:>6}",
             "TOTAL",
             total[0],
             total[1],
@@ -686,6 +693,7 @@ fn print_tables(entries: &[Entry], reports: &[Result<Report, String>]) {
             total[3],
             total[7],
             total[9],
+            total[10],
             if falls { "       " } else { "" },
             total[4],
             total[5],

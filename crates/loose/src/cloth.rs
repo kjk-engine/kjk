@@ -320,6 +320,9 @@ pub struct Pattern {
     /// them out of the body after they are placed, so a foot that rises
     /// into the hem pushes it out.
     held: Vec<bool>,
+    /// The particles of a cape, which keep off the limbs as they are drawn
+    /// (`Resting::cape`).
+    capes: Vec<bool>,
     edges: Vec<Pair>,
     bends: Vec<Hinge>,
     tethers: Vec<Pair>,
@@ -334,6 +337,10 @@ pub struct Pattern {
     /// The original skin already puts the leg's line through such a
     /// triangle, and pushing it off folded the robe through itself.
     faces: Vec<Vec<Contact>>,
+    /// The edges of a cape that run down it, from its pinned band toward
+    /// its hem, with the arms' lines that each keeps off
+    /// (`Cloth::keep_runs_off_arms`).
+    runs: Vec<Run>,
     drawn: Vec<Drawn>,
     /// Each sheet's first entry in `drawn`, and its drawn vertices in
     /// order.
@@ -384,9 +391,9 @@ struct Line {
     radius: f32,
     /// The radius of the limb as it is drawn (`Part::drawn`).
     drawn: f32,
-    /// An arm's or a hand's. Only a cape's triangles keep off these lines.
-    /// A robe's skirt hangs beside the hands, and pushed off them it left
-    /// the legs bare.
+    /// An arm's or a hand's. No triangle keeps off these lines, only the
+    /// edges that run down a cape (`Pattern::runs`). A robe's skirt hangs
+    /// beside the hands, and pushed off them it left the legs bare.
     arm: bool,
     /// The capsule that a push off this line touches.
     capsule: usize,
@@ -398,6 +405,19 @@ impl Line {
         Some([end(self.ends[0])?, end(self.ends[1])?])
     }
 }
+
+/// An edge that runs down a cape, and the arms' lines it keeps off, each
+/// with how far from it. A contact's `capsule` is the line's index in
+/// `Pattern::lines`.
+#[derive(Debug, Clone)]
+struct Run {
+    edge: Pair,
+    lines: Vec<Contact>,
+}
+
+/// An edge runs down a cape when the paths of its two ends from the pinned
+/// band differ by at least this share of its length.
+const RUNS_DOWN: f32 = 0.7;
 
 /// The shares of the legs' weight that may hang from the anchor
 /// (`Sheet::hangs`) are rounded to this many steps, so that few bones
@@ -761,21 +781,13 @@ impl Pattern {
             .map(|corners| {
                 let at = corners.map(|k| rest_at[k as usize]);
                 let on_legs = corners.iter().any(|&k| hangs[k as usize] < 1.0);
-                // A triangle at a seam between a cape and a robe stays the
-                // robe's.
-                let cape = corners.iter().any(|&k| capes[k as usize])
-                    && !corners.iter().any(|&k| robe_of[k as usize]);
                 (lines.iter().enumerate())
                     .filter(|(_, line)| !(on_legs && body.parts[line.capsule].leg))
-                    .filter(|(_, line)| cape || !line.arm)
+                    .filter(|(_, line)| !line.arm)
                     .filter_map(|(index, line)| {
                         let (shares, on_line) = nearest_to_segment(line.at(&posed)?, at);
                         let on = at[0] * shares[0] + at[1] * shares[1] + at[2] * shares[2];
-                        let line_radius = match cape {
-                            true => line.drawn,
-                            false => line.radius,
-                        };
-                        let radius = (line_radius + fabric.thickness)
+                        let radius = (line.radius + fabric.thickness)
                             .min(on.distance(on_line) - INSIDE_MARGIN);
                         (radius > SMALLEST).then_some(Contact {
                             capsule: index,
@@ -783,6 +795,33 @@ impl Pattern {
                         })
                     })
                     .collect()
+            })
+            .collect();
+        // An edge at a seam between a cape and a robe stays the robe's.
+        let runs = (edges.iter())
+            .filter(|edge| {
+                let (a, b) = (edge.a as usize, edge.b as usize);
+                (capes[a] || capes[b])
+                    && !robe_of[a]
+                    && !robe_of[b]
+                    && (along[a] - along[b]).abs() >= RUNS_DOWN * edge.rest
+            })
+            .map(|&edge| {
+                let ends = (rest_at[edge.a as usize], rest_at[edge.b as usize]);
+                let lines = (lines.iter().enumerate())
+                    .filter(|(_, line)| line.arm)
+                    .filter_map(|(index, line)| {
+                        let [p, q] = line.at(&posed)?;
+                        let (_, on_edge, on_line) = closest_between(ends, (p, q));
+                        let radius = (line.drawn + fabric.thickness)
+                            .min(on_edge.distance(on_line) - INSIDE_MARGIN);
+                        (radius > SMALLEST).then_some(Contact {
+                            capsule: index,
+                            radius,
+                        })
+                    })
+                    .collect();
+                Run { edge, lines }
             })
             .collect();
         let mut rest_normals = vec![Vec3::ZERO; particles];
@@ -856,12 +895,14 @@ impl Pattern {
             hangs,
             pinned_thighs,
             held,
+            capes,
             edges,
             bends,
             tethers,
             triangles,
             lines,
             faces,
+            runs,
             drawn,
             drawn_of,
         })
@@ -2008,6 +2049,7 @@ impl Cloth {
         self.uncollided.clone_from(&self.positions);
         self.touched.fill(None);
         if !held_only {
+            self.keep_runs_off_arms();
             self.keep_off_lines();
         }
         let weights = &self.pattern.weights;
@@ -2180,6 +2222,90 @@ impl Cloth {
         }
     }
 
+    /// Each edge that runs down a cape kept off the arms' lines, so that an
+    /// arm cannot pass between the particles. The triangles do not keep off
+    /// the arms. A flat triangle kept off an arm's line lay on the arm like
+    /// a board on a bar. Darth Nihilus's cape, thrown forward over his
+    /// shoulders in his big jump, then stayed wrapped around his arms in
+    /// front of his chest for up to 2.7 s. Edges that run down the cape let
+    /// an arm pass sideways between them, and still not through them.
+    ///
+    /// An edge keeps off an arm only on the side where its skinned place
+    /// lies. On the other side it is let go, so a cape thrown around an arm
+    /// comes back to hang behind it and is not held on the wrong side. An
+    /// edge pressed against the trunk by an arm is let go as well: there is
+    /// no room for the cloth between them, and held there, a cape tucked
+    /// between the arms and the chest stayed up.
+    fn keep_runs_off_arms(&mut self) {
+        let Cloth {
+            pattern,
+            fabric,
+            settings,
+            positions,
+            capsules_now,
+            targets_now,
+            touched,
+            ..
+        } = self;
+        let weights = &pattern.weights;
+        let trunk: Vec<&Capsule> = (capsules_now.iter().zip(&pattern.body.parts))
+            .filter(|(_, part)| part.trunk)
+            .map(|(capsule, _)| capsule)
+            .collect();
+        let off_trunk = |at: Vec3, room: f32| {
+            (trunk.iter()).any(|capsule| {
+                let [a, b] = capsule.ends;
+                at.distance(closest_on_segment(at, a, b)) < capsule.radius + room
+            })
+        };
+        for run in &pattern.runs {
+            let (a, b) = (run.edge.a as usize, run.edge.b as usize);
+            for contact in &run.lines {
+                let line = &pattern.lines[contact.capsule];
+                let Some([p, q]) = line.at(capsules_now) else {
+                    continue;
+                };
+                let (share, on_edge, on_line) =
+                    closest_between((positions[a], positions[b]), (p, q));
+                let away = on_edge - on_line;
+                let distance = away.length();
+                if distance >= contact.radius || distance < 1e-6 {
+                    continue;
+                }
+                let (_, goal_edge, goal_line) =
+                    closest_between((targets_now[a], targets_now[b]), (p, q));
+                if (goal_edge - goal_line).dot(away) < 0.0 {
+                    continue;
+                }
+                if off_trunk(on_line, fabric.thickness + contact.radius)
+                    && off_trunk(on_edge, fabric.thickness)
+                {
+                    continue;
+                }
+                let way = away / distance;
+                let depth = (contact.radius - distance).min(settings.max_step);
+                let (wa, wb) = (weights[a] * (1.0 - share), weights[b] * share);
+                let sum = wa * (1.0 - share) + wb * share;
+                if sum < 1e-9 {
+                    continue;
+                }
+                let along = (capsules_now.get(line.capsule))
+                    .map_or(0.0, |posed| axis_share(on_line, posed));
+                for (k, w) in [(a, wa), (b, wb)] {
+                    if w == 0.0 {
+                        continue;
+                    }
+                    positions[k] += way * (depth * (w / sum).min(1.0));
+                    touched[k] = Some(Touched {
+                        capsule: Some(line.capsule),
+                        normal: way,
+                        along,
+                    });
+                }
+            }
+        }
+    }
+
     /// Each particle that a contact pushed this substep keeps none of the
     /// push as speed (`respond`). The anchor's movement in the substep is
     /// `delta`, and `felt` is that movement limited by
@@ -2332,6 +2458,29 @@ impl Cloth {
         (self.pattern.hangs.iter().copied()).zip(self.pattern.held.iter().copied())
     }
 
+    /// Whether each particle is a cape's (`Pattern::capes`). It is a
+    /// measuring aid.
+    pub fn capes(&self) -> &[bool] {
+        &self.pattern.capes
+    }
+
+    /// Each capsule of the body in the world after the last step: its ends,
+    /// the radius that a cape keeps from it (`Part::drawn`), and what it
+    /// is. It is a measuring aid.
+    pub fn drawn_capsules(&self) -> impl Iterator<Item = ([Vec3; 2], f32, Limb)> + '_ {
+        let anchor = self.anchor_world;
+        (self.capsules.iter())
+            .zip(&self.pattern.body.parts)
+            .map(move |(capsule, part)| {
+                let limb = match (part.trunk, part.leg || part.head) {
+                    (true, _) => Limb::Trunk,
+                    (false, true) => Limb::Other,
+                    (false, false) => Limb::Arm,
+                };
+                (capsule.ends.map(|p| anchor.point(p)), part.drawn, limb)
+            })
+    }
+
     /// Each particle's skinned place in the world after the last step.
     pub fn skinned_places(&self) -> impl Iterator<Item = Vec3> + '_ {
         let anchor = self.anchor_world;
@@ -2430,6 +2579,17 @@ impl Cloth {
                 )
             })
     }
+}
+
+/// What a capsule of the body is (`Cloth::drawn_capsules`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limb {
+    /// An arm's or a hand's.
+    Arm,
+    /// The pelvis, the belly or the chest.
+    Trunk,
+    /// A leg's or the head's.
+    Other,
 }
 
 /// How many times a particle goes over the capsules it meets in a substep,
@@ -2635,7 +2795,8 @@ const MEETING: f32 = 0.02;
 /// the head and of the trunk two parts or more above its root, the chest
 /// on a humanoid, each leg from the hip to the foot, with the gaps between
 /// its capsules at the knee and the ankle, and each arm from the shoulder
-/// to the hand, with the gap at the elbow, for the capes (`Line::arm`).
+/// to the hand, with the gap at the elbow, for the edges that run down a
+/// cape (`Line::arm`).
 /// The pelvis and the belly are left out, because the robe's waist rests
 /// against them.
 fn lines_of(body: &Body) -> Vec<Line> {

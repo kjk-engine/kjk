@@ -59,6 +59,12 @@
 //! A cape thrown over Darth Nihilus's raised arm in his big jump went
 //! through the arm.
 //!
+//! A sixth count is the cape held in front (`Held`): the frames in which
+//! `HELD_POINTS` or more of a cape's free particles have stayed in front of
+//! the chest for `HELD_FOR` or longer. Kept off the arms, Nihilus's cape
+//! came forward over his shoulders in his big jump and stayed caught
+//! around his arms in front of his chest for up to 2.7 s.
+//!
 //! Two measures of where the robe hangs come with them. The fall is how far
 //! the robe's corners hang below the middle of the pelvis's capsule, on
 //! average over the frames in which the body is upside down. The lift is
@@ -133,6 +139,16 @@ const CROSSED_FROM: usize = 10;
 /// (`loose::Cloth::capsules`).
 const THIGHS: [usize; 2] = [8, 11];
 const PELVIS: usize = 0;
+/// How many of a cape's free particles in front of the chest make a frame
+/// count as held (`Held`).
+const HELD_POINTS: usize = 10;
+/// How long a cape stays in front of the chest before it counts as held
+/// (milliseconds). A cape thrown forward over the shoulders falls back
+/// within this when nothing holds it.
+const HELD_FOR: f64 = 500.0;
+/// How far in front of the middle of the chest a particle counts as in
+/// front of it (metres).
+const HELD_AHEAD: f32 = 0.05;
 /// The nodes at the top of each arm. An arm is every node under them.
 const ARMS: [&str; 2] = ["lbicep_g", "rbicep_g"];
 /// The span of game time of the lift (milliseconds).
@@ -491,6 +507,9 @@ pub struct Report {
     /// in all. The second pair is the frames and the crossings in the
     /// clips' own skin.
     pub arms: [(usize, usize); 2],
+    /// The frames in which a cape is held in front of the chest (`Held`),
+    /// and the longest time it stayed there (seconds).
+    pub held: (usize, f64),
     /// How much the cloth moves while the body stands still (`Rest`).
     pub rest: String,
     /// How far the robe hangs below the pelvis on average while the body
@@ -599,6 +618,11 @@ impl Report {
             "\n{} frames with the robe through an arm more than in the clips' own skin, {} more crossings in all; the skin: {} frames, {} crossings",
             self.arms[0].0, self.arms[0].1, self.arms[1].0, self.arms[1].1
         );
+        let _ = write!(
+            report,
+            "\n{} frames with the cape held in front of the chest, the longest for {:.2} s",
+            self.held.0, self.held.1
+        );
         let _ = write!(report, "\n{}", self.rest);
         let _ = write!(report, "\njolts: {}", self.jolts.0.text());
         if let Some(theirs) = &self.jolts.1 {
@@ -630,6 +654,7 @@ impl Report {
             "arms": (self.arms.iter())
                 .map(|(frames, crossings)| serde_json::json!({ "frames": frames, "crossings": crossings }))
                 .collect::<Vec<_>>(),
+            "held": { "frames": self.held.0, "longest": self.held.1 },
             "jolts": self.jolts.0.json(),
             "against_jolts": self.jolts.1.as_ref().map(Jolt::json),
             "fall": self.fall,
@@ -779,7 +804,7 @@ pub fn replay_with(
     }
     let mut body = None;
     let mut csv = String::from(
-        "ms,through,sunk,crossings,bare,jolt_before,skinned_crossings,stretched,turned,against_through,against_sunk,against_crossings,thigh,sheet,hair_sunk,arms,skinned_arms\n",
+        "ms,through,sunk,crossings,bare,jolt_before,skinned_crossings,stretched,turned,against_through,against_sunk,against_crossings,thigh,sheet,hair_sunk,arms,skinned_arms,in_front\n",
     );
     let (mut ours, mut theirs) = (Totals::default(), Totals::default());
     let (mut stepped, mut solving) = (0usize, 0.0f64);
@@ -789,6 +814,7 @@ pub fn replay_with(
     let mut their_bare = (0usize, 0usize);
     let mut stretched = (0usize, 0usize);
     let mut arms = [(0usize, 0usize); 2];
+    let mut held = Held::default();
     let mut rest = Rest::default();
     let mut their_rest = Rest::default();
     // `KJK_REST_WINDOWS="3.2-4.0,11.2-12.0"` measures the rest only in these
@@ -1022,6 +1048,10 @@ pub fn replay_with(
                 "capsules": (capsules.iter())
                     .map(|(ends, radius, leg)| (ends[0].to_array(), ends[1].to_array(), radius, leg))
                     .collect::<Vec<_>>(),
+                "cape": wearing.cloth.as_ref().map(|cloth| cloth.capes().to_vec()),
+                "drawn": wearing.cloth.as_ref().map(|cloth| (cloth.drawn_capsules())
+                    .map(|(ends, radius, limb)| (ends[0].to_array(), ends[1].to_array(), radius, format!("{limb:?}")))
+                    .collect::<Vec<_>>()),
             });
             writeln!(file, "{line}").map_err(|why| format!("the dump: {why}"))?;
         }
@@ -1144,6 +1174,8 @@ pub fn replay_with(
             against: theirs_at,
             hair: &hair_links,
         };
+        let in_front = (wearing.cloth.as_ref()).map_or(0, in_front);
+        held.see(ms, in_front);
         let torn = topology.stretched(&solved_at, &animated_at);
         stretched.0 += usize::from(torn > 0);
         stretched.1 += torn;
@@ -1166,7 +1198,7 @@ pub fn replay_with(
         });
         let _ = writeln!(
             csv,
-            "{ms:.2},{},{},{},{pixels},{:.0},{},{torn},{turned},{other},{},{},{hair_now},{},{}",
+            "{ms:.2},{},{},{},{pixels},{:.0},{},{torn},{turned},{other},{},{},{hair_now},{},{},{in_front}",
             mine.through,
             mine.sunk,
             mine.crossings,
@@ -1195,6 +1227,7 @@ pub fn replay_with(
         against_bare: options.against.map(|_| their_bare),
         stretched,
         arms,
+        held: (held.frames, held.longest / 1000.0),
         rest: match options.against {
             Some(_) => format!("{}; against: {}", rest.text(), their_rest.text()),
             None => rest.text(),
@@ -1449,6 +1482,62 @@ impl Topology {
             }
         }
         found.into_iter()
+    }
+}
+
+/// How many of the cape's free particles of `cloth` lie in front of the
+/// chest, `HELD_AHEAD` or more ahead of its middle, and above the middle of
+/// the pelvis. The front is square to the chest's axis and to the way from
+/// the pelvis up to the chest, on the side away from the cape's skinned
+/// places, which hang behind.
+fn in_front(cloth: &loose::Cloth) -> usize {
+    let trunk: Vec<[Vec3; 2]> = (cloth.drawn_capsules())
+        .filter(|(_, _, limb)| *limb == loose::Limb::Trunk)
+        .map(|(ends, _, _)| ends)
+        .collect();
+    let (Some(pelvis), Some(chest)) = (trunk.first(), trunk.last()) else {
+        return 0;
+    };
+    let middle = |ends: &[Vec3; 2]| (ends[0] + ends[1]) / 2.0;
+    let (low, high) = (middle(pelvis), middle(chest));
+    let up = (high - low).normalize_or_zero();
+    let mut ahead = (chest[1] - chest[0]).cross(up).normalize_or_zero();
+    let capes = cloth.capes();
+    let behind: f32 = (cloth.skinned_places().zip(capes))
+        .filter(|&(_, &cape)| cape)
+        .map(|(at, _)| (at - high).dot(ahead))
+        .sum();
+    if behind > 0.0 {
+        ahead = -ahead;
+    }
+    (cloth.particles().zip(capes))
+        .filter(|&((at, free), &cape)| {
+            free && cape && (at - high).dot(ahead) > HELD_AHEAD && (at - low).dot(up) > 0.0
+        })
+        .count()
+}
+
+/// The frames in which a cape stays in front of the chest. A frame counts
+/// once `HELD_POINTS` or more of its particles have been in front
+/// (`in_front`) for `HELD_FOR` without a break.
+#[derive(Default)]
+struct Held {
+    /// When the cape came in front, while it stays there (milliseconds).
+    since: Option<f64>,
+    frames: usize,
+    /// The longest time in front (milliseconds).
+    longest: f64,
+}
+
+impl Held {
+    fn see(&mut self, ms: f64, in_front: usize) {
+        if in_front < HELD_POINTS {
+            self.since = None;
+            return;
+        }
+        let since = *self.since.get_or_insert(ms);
+        self.frames += usize::from(ms - since >= HELD_FOR);
+        self.longest = self.longest.max(ms - since);
     }
 }
 
