@@ -206,6 +206,10 @@ pub struct Solver {
     /// move over that substep, which may be longer or shorter than the next
     /// one.
     h_was: f32,
+    /// With fixed substeps (`fixed_substep`), the time from the last
+    /// substep's end to the last frame's end. `before` then holds the body
+    /// at the last substep's end, and the next frame's substeps start there.
+    carried: f32,
     /// Each point's place before the contacts of the substep pushed it.
     uncollided: Vec<Vec3>,
     touched: Vec<Option<Touched>>,
@@ -454,6 +458,7 @@ impl Solver {
             capsules_now: Vec::new(),
             capsules_was: Vec::new(),
             h_was: 1.0 / settings.rate,
+            carried: 0.0,
             uncollided: Vec::with_capacity(count),
             touched: vec![None; count],
             frames: Vec::with_capacity(nodes),
@@ -627,11 +632,42 @@ impl Solver {
             return (0, false);
         }
         let most = self.settings.most.max(1);
-        // A frame of 1/60 s at 240 a second is 4.0000005 substeps in floats.
-        let due = seconds * self.settings.rate - SUBSTEP_SLACK;
-        let substeps = (due.ceil() as u32).clamp(1, most);
-        let h = seconds.min(most as f32 / self.settings.rate) / substeps as f32;
-        let share = |k: u32| k as f32 / substeps as f32;
+        // Every substep keeps the same length, unless `fixed_substep=0`, as
+        // the cloth's do (`Cloth::advance`). A point's sag under gravity
+        // against one pass of a stiff pull follows the substep's length, so
+        // a frame of five shorter substeps among frames of four jolted a
+        // stiff strand. The time left over is carried to the next frame.
+        // When the substeps reach `most`, the frame's time is shared evenly.
+        let fixed = crate::switches::value_or("fixed_substep", 1.0) != 0.0;
+        let (substeps, h, span) = match fixed {
+            true => {
+                let h = 1.0 / self.settings.rate;
+                let due = self.carried + seconds;
+                let substeps = ((due / h + SUBSTEP_SLACK).floor() as u32).min(most);
+                match substeps == most {
+                    true => {
+                        self.carried = 0.0;
+                        (substeps, h, None)
+                    }
+                    false => {
+                        self.carried = (due - substeps as f32 * h).max(0.0);
+                        (substeps, h, Some(due))
+                    }
+                }
+            }
+            false => {
+                // A frame of 1/60 s at 240 a second is 4.0000005 substeps in
+                // floats.
+                let due = seconds * self.settings.rate - SUBSTEP_SLACK;
+                let substeps = (due.ceil() as u32).clamp(1, most);
+                let h = seconds.min(most as f32 / self.settings.rate) / substeps as f32;
+                (substeps, h, None)
+            }
+        };
+        let share = |k: u32| match span {
+            Some(due) => (k as f32 * h / due).min(1.0),
+            None => k as f32 / substeps as f32,
+        };
         let before = self
             .before
             .take()
@@ -655,7 +691,10 @@ impl Solver {
             self.start_over(anchor, capsules);
             return (substeps, true);
         }
-        self.remember(anchor, capsules);
+        match span {
+            Some(_) => self.remember_part(anchor, capsules, share(substeps)),
+            None => self.remember(anchor, capsules),
+        }
         (substeps, false)
     }
 
@@ -666,6 +705,7 @@ impl Solver {
         self.capsules_now.clear();
         self.capsules_now.extend_from_slice(capsules);
         self.h_was = 1.0 / self.settings.rate;
+        self.carried = 0.0;
         self.remember(anchor, capsules);
     }
 
@@ -679,6 +719,30 @@ impl Solver {
         before.targets.clone_from(&self.targets);
         before.capsules.clear();
         before.capsules.extend_from_slice(capsules);
+    }
+
+    /// The body `share` of the way from the frame before to this frame,
+    /// kept as the frame before, where the last substep ended.
+    fn remember_part(&mut self, anchor: Frame, capsules: &[Capsule], share: f32) {
+        let Some(before) = self.before.as_mut() else {
+            return self.remember(anchor, capsules);
+        };
+        if before.capsules.len() != capsules.len() || before.targets.len() != self.targets.len() {
+            return self.remember(anchor, capsules);
+        }
+        before.anchor = blend(before.anchor, anchor, share);
+        for (was, now) in before.targets.iter_mut().zip(&self.targets) {
+            *was = was.lerp(*now, share);
+        }
+        for (was, now) in before.capsules.iter_mut().zip(capsules) {
+            *was = Capsule {
+                ends: [
+                    was.ends[0].lerp(now.ends[0], share),
+                    was.ends[1].lerp(now.ends[1], share),
+                ],
+                radius: was.radius + (now.radius - was.radius) * share,
+            };
+        }
     }
 
     /// Each point where the animated skeleton puts it, in anchor space,

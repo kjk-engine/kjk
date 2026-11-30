@@ -37,6 +37,10 @@ const SHORTEST: f32 = 0.02;
 /// Vertices nearer than this (metres) are one place of the mesh, joined
 /// across its texture seams.
 const WELD: f32 = 1e-4;
+/// The width of a strand (metres) up to which `Hair`'s values hold as they
+/// are. A solid lock wider than this is heavier and stiffer (`Hair::of`).
+/// Carth's, the Rodians' and the Jedi Council's strands are 5 to 9 mm wide.
+const WIDTH_FINE: f32 = 0.01;
 
 /// One mesh with free pieces, at rest.
 #[derive(Debug, Clone)]
@@ -50,6 +54,10 @@ pub struct Lock {
     pub triangles: Vec<[u32; 3]>,
     /// How free each vertex is, from 0 (held to its node) to 1.
     pub freedom: Vec<f32>,
+    /// Whether the lock is a solid mass, as hair, braids and lekku are, so
+    /// that a wider strand of it is heavier and stiffer (`Hair::of`). A
+    /// body's flaps and hoods are cloth, and are not.
+    pub solid: bool,
 }
 
 /// The strands' values.
@@ -82,6 +90,28 @@ impl Default for Hair {
             aero: 1.0,
             thickness: 0.012,
             reach: 1.5,
+        }
+    }
+}
+
+impl Hair {
+    /// The values of a solid strand `width` wide (metres). A strand's mass
+    /// grows with its cross-section and the air's pull with its width, so
+    /// the air moves it `WIDTH_FINE / width` times as much. A rod's bending
+    /// stiffness grows with the fourth power of its width, and its pull
+    /// toward its rest shape is made stiffer with the square. A strand no
+    /// wider than `WIDTH_FINE` keeps the values, as every strand does with
+    /// `solid_locks=0`.
+    pub fn of(self, width: f32) -> Hair {
+        let fine = (WIDTH_FINE / width).min(1.0);
+        if !fine.is_finite() || crate::switches::value_or("solid_locks", 1.0) == 0.0 {
+            return self;
+        }
+        Hair {
+            bend: self.bend * fine.powi(4),
+            drive: self.drive.map(|compliance| compliance * fine.powi(2)),
+            aero: self.aero * fine,
+            ..self
         }
     }
 }
@@ -154,6 +184,10 @@ impl Tresses {
                     continue;
                 };
                 strands += 1;
+                let hair = match lock.solid {
+                    true => hair.of(strand.width),
+                    false => hair,
+                };
                 let first = parents.len();
                 let mut path = 0.0;
                 for (k, &at) in strand.points[..strand.points.len() - 1].iter().enumerate() {
@@ -375,11 +409,13 @@ fn paths(next: &[Vec<(usize, f32)>], roots: &[usize], inside: impl Fn(usize) -> 
 }
 
 /// A strand: its points in the lock node's space, from its root, how free
-/// each is, and its length along the mesh.
+/// each is, its length along the mesh and its width.
 struct Strand {
     points: Vec<Vec3>,
     freedom: Vec<f32>,
     length: f32,
+    /// The middle of its points' widths (`width_at`).
+    width: f32,
 }
 
 /// The strand of `piece`, or `None` when it is shorter than `SHORTEST`.
@@ -396,9 +432,14 @@ fn strand_of(lock: &Lock, piece: &Piece) -> Option<Strand> {
         / piece.roots.len() as f32;
     let mut points = vec![root];
     let mut freedom = vec![0.0];
+    let mut widths = Vec::with_capacity(segments);
     for k in 1..=segments {
         let middle = k as f32 * step;
         let near = |along: f32| (along - middle).abs() <= step * 0.5;
+        let around: Vec<Vec3> = (piece.vertices.iter().zip(&piece.along))
+            .filter(|&(_, &along)| near(along))
+            .map(|(&v, _)| lock.positions[v])
+            .collect();
         let (sum, free, n) = (piece.vertices.iter().zip(&piece.along))
             .filter(|&(_, &along)| near(along))
             .fold((Vec3::ZERO, 0.0, 0), |(sum, free, n), (&v, _)| {
@@ -412,14 +453,42 @@ fn strand_of(lock: &Lock, piece: &Piece) -> Option<Strand> {
             }
             n => (sum / n as f32, free / n as f32),
         };
+        if let Some(width) = width_at(&around, at, at - points[k - 1]) {
+            widths.push(width);
+        }
         points.push(at);
         freedom.push((free / piece.freest).min(1.0));
     }
+    widths.sort_by(f32::total_cmp);
     Some(Strand {
         points,
         freedom,
         length,
+        width: widths.get(widths.len() / 2).copied().unwrap_or(0.0),
     })
+}
+
+/// The width of a strand at point `at`, which runs along `way`: twice the
+/// spread of the vertices `around` it across the strand, in the direction
+/// where they spread most. A card drawn for a braid is flat, and its width
+/// stands for the braid's. `None` with fewer than three vertices.
+fn width_at(around: &[Vec3], at: Vec3, way: Vec3) -> Option<f32> {
+    let way = way.try_normalize()?;
+    if around.len() < 3 {
+        return None;
+    }
+    let (u, v) = way.any_orthonormal_pair();
+    let flat: Vec<(f32, f32)> = (around.iter())
+        .map(|&p| ((p - at).dot(u), (p - at).dot(v)))
+        .collect();
+    let n = flat.len() as f32;
+    let (mu, mv) = flat.iter().fold((0.0, 0.0), |(a, b), &(x, y)| (a + x / n, b + y / n));
+    let (uu, uv, vv) = flat.iter().fold((0.0, 0.0, 0.0), |(a, b, c), &(x, y)| {
+        let (x, y) = (x - mu, y - mv);
+        (a + x * x / n, b + x * y / n, c + y * y / n)
+    });
+    let most = (uu + vv) / 2.0 + (((uu - vv) / 2.0).powi(2) + uv * uv).sqrt();
+    Some(2.0 * most.max(0.0).sqrt())
 }
 
 /// One character's tresses between frames. A clone shares nothing with

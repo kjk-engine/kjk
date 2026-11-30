@@ -1069,6 +1069,7 @@ fn tress_run(motion: Motion, seconds: f32) -> (f32, f32, f32, bool) {
         positions: positions.clone(),
         triangles,
         freedom,
+        solid: false,
     };
     let skeleton = Skeleton {
         parents: vec![None, Some(ROOT), Some(ROOT)],

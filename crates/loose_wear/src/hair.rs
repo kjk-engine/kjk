@@ -64,7 +64,8 @@ fn points(values: &[[f32; 3]]) -> Vec<Vec3> {
 }
 
 /// The danglymeshes of `ir` as locks, their nodes counted from `first`.
-fn dangly_locks(ir: &ModelIr, first: usize) -> Vec<(Lock, Worn)> {
+/// A head's are hair (`Lock::solid`), and a body's are flaps and hoods.
+fn dangly_locks(ir: &ModelIr, first: usize, solid: bool) -> Vec<(Lock, Worn)> {
     (ir.meshes.iter())
         .filter(|mesh| !mesh.referenced && !mesh.skinned)
         .filter_map(|mesh| {
@@ -85,6 +86,7 @@ fn dangly_locks(ir: &ModelIr, first: usize) -> Vec<(Lock, Worn)> {
                         false => (1.0 - c / CONSTRAINT_FULL).clamp(0.0, 1.0),
                     })
                     .collect(),
+                solid,
             };
             let worn = Worn {
                 mesh_node: first + mesh.node,
@@ -162,6 +164,7 @@ fn skinned_lock(ir: &ModelIr, mesh: &MeshIr, head: usize, first: usize) -> Optio
         normals,
         triangles: mesh.indices.as_chunks::<3>().0.to_vec(),
         freedom,
+        solid: true,
     };
     let worn = Worn {
         mesh_node: first + mesh.node,
@@ -207,7 +210,7 @@ pub fn hairdo(
         return None;
     }
     let mut skeleton = skeleton.clone();
-    let mut locks = dangly_locks(ir, 0);
+    let mut locks = dangly_locks(ir, 0, false);
     let mut head_rest = Vec::new();
     let hook = ir.node_index(asset_odyssey::hooks::HEAD_HOOK);
     if let (Some(head), Some(hook)) = (head, hook) {
@@ -222,7 +225,7 @@ pub fn hairdo(
             skeleton.rest.push(Frame::new(translation, rotation));
             head_rest.push(Frame::new(translation, rotation));
         }
-        locks.extend(dangly_locks(head, root + 1));
+        locks.extend(dangly_locks(head, root + 1, true));
         if let Some(head_node) = head.node_index(asset_odyssey::hooks::HEAD) {
             locks.extend(
                 (head.meshes.iter())
