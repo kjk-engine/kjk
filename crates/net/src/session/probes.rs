@@ -2868,8 +2868,7 @@ fn probe_rebuild_beside_install_resumes(probes: &mut crate::probes::Probes) {
         rebuild_beside: true,
         ..ClientConfig::default()
     };
-    let Ok(mut host_client) =
-        Client::connect(credentials("host"), HOST, 21, now, beside_cfg.clone())
+    let Ok(mut host_client) = Client::connect(credentials("host"), HOST, 21, now, beside_cfg)
     else {
         probes.check(
             "rebuild_beside install resumes",
