@@ -1020,7 +1020,7 @@ pub fn replay_with(
                         continue;
                     }
                     let name = |mesh: usize| ir.nodes[ir.meshes[mesh].node].name.clone();
-                    let edge = topology.edges[e].1;
+                    let edge = topology.edges[e].1[0];
                     let (tm, tv) = topology.triangles[t];
                     let kind = |m: usize, v: usize| kinds[m][v];
                     let mut ek = [kind(edge[0].0, edge[0].1), kind(edge[1].0, edge[1].1)];
@@ -1261,9 +1261,10 @@ fn sunk(robe: &[[Vec3; 3]], capsules: &[([Vec3; 2], f32, bool)]) -> usize {
         .count()
 }
 
-/// A welded edge of the robe: its two welded corners, and one (mesh,
-/// vertex) for each end.
-type Edge = ([u32; 2], [(usize, usize); 2]);
+/// A welded edge of the robe: its two welded corners, and its ends in
+/// every mesh with a triangle on it, as (mesh, vertex) pairs. The meshes
+/// are drawn apart, so each copy can stretch.
+type Edge = ([u32; 2], Vec<[(usize, usize); 2]>);
 
 /// The robe's triangles of every measured mesh, with their corners welded
 /// where they rest at one place, and their edges.
@@ -1292,7 +1293,7 @@ impl Topology {
         };
         let mut triangles = Vec::new();
         let mut corners = Vec::new();
-        let mut edges: BTreeMap<[u32; 2], [(usize, usize); 2]> = BTreeMap::new();
+        let mut edges: BTreeMap<[u32; 2], Vec<[(usize, usize); 2]>> = BTreeMap::new();
         for (index, mesh) in meshes.iter().enumerate() {
             let Some(mesh) = mesh else { continue };
             for &t in &mesh.triangles {
@@ -1305,9 +1306,11 @@ impl Topology {
                 for k in 0..3 {
                     let (a, b) = ((welded[k], t[k]), (welded[(k + 1) % 3], t[(k + 1) % 3]));
                     let (a, b) = if a.0 < b.0 { (a, b) } else { (b, a) };
-                    edges
-                        .entry([a.0, b.0])
-                        .or_insert([(index, a.1), (index, b.1)]);
+                    let copies = edges.entry([a.0, b.0]).or_default();
+                    let copy = [(index, a.1), (index, b.1)];
+                    if !copies.contains(&copy) {
+                        copies.push(copy);
+                    }
                 }
             }
         }
@@ -1331,14 +1334,16 @@ impl Topology {
     /// How many of the robe's edges `at` stretches to more than
     /// `STRETCHED` times their length in `against`, or past 2 cm for an edge
     /// shorter than 1 cm. A garment's inner side drawn away from its outer
-    /// side stretches the edges between them so. An edge between two meshes
-    /// is measured on one copy of each welded end only.
+    /// side stretches the edges between them so. An edge counts once when
+    /// any of its copies stretches.
     fn stretched(&self, at: &[Vec<Vec3>], against: &[Vec<Vec3>]) -> usize {
         (self.edges.iter())
-            .filter(|(_, [(ma, va), (mb, vb)])| {
-                let now = at[*ma][*va].distance(at[*mb][*vb]);
-                let was = against[*ma][*va].distance(against[*mb][*vb]);
-                now > STRETCHED * was.max(0.01)
+            .filter(|(_, copies)| {
+                copies.iter().any(|&[(ma, va), (mb, vb)]| {
+                    let now = at[ma][va].distance(at[mb][vb]);
+                    let was = against[ma][va].distance(against[mb][vb]);
+                    now > STRETCHED * was.max(0.01)
+                })
             })
             .count()
     }
@@ -1360,7 +1365,8 @@ impl Topology {
             .map(|&[a, b, c]| (a.min(b).min(c), a.max(b).max(c)))
             .collect();
         let mut found = Vec::new();
-        for (e, &(ends, [(ma, va), (mb, vb)])) in self.edges.iter().enumerate() {
+        for (e, (ends, copies)) in self.edges.iter().enumerate() {
+            let [(ma, va), (mb, vb)] = copies[0];
             let (p, q) = (at[ma][va], at[mb][vb]);
             let (low, high) = (p.min(q), p.max(q));
             for (t, ((triangle, corners), &(box_low, box_high))) in
