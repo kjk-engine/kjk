@@ -550,6 +550,7 @@ fn report_of(value: &serde_json::Value) -> Result<Report, String> {
             )
         }),
         rest: String::new(),
+        rest_turns: value["rest_turns"].as_f64().unwrap_or(0.0),
         stretched: (
             count(&value["stretched"], "frames"),
             count(&value["stretched"], "edges"),
@@ -561,6 +562,10 @@ fn report_of(value: &serde_json::Value) -> Result<Report, String> {
         held: (
             count(&value["held"], "frames"),
             value["held"]["longest"].as_f64().unwrap_or(0.0),
+        ),
+        jitter: (
+            value["jitter"].as_f64().unwrap_or(0.0),
+            value["skin_jitter"].as_f64().unwrap_or(0.0),
         ),
         jolts: (
             jolt_of(&value["jolts"]),
@@ -594,7 +599,9 @@ fn report_of(value: &serde_json::Value) -> Result<Report, String> {
 }
 
 /// The count table of each body of the set, with the other build's counts
-/// beside them, and the lift of the records that ask for it.
+/// beside them, and the lift of the records that ask for it. The shake and
+/// rest columns are rates a vertex or a particle a second, and their total
+/// is the mean over the records.
 fn print_tables(entries: &[Entry], reports: &[Result<Report, String>]) {
     let mut bodies: Vec<&str> = Vec::new();
     for entry in entries {
@@ -610,7 +617,7 @@ fn print_tables(entries: &[Entry], reports: &[Result<Report, String>]) {
             .iter()
             .any(|(_, r)| r.as_ref().is_ok_and(|r| r.fall.is_some()));
         println!(
-            "{:<10} {:>6} {:>5} {:>6} {:>6} {:>5} {:>5} {:>5}{} | {:>6} {:>5} {:>6} {:>6}",
+            "{:<10} {:>6} {:>5} {:>6} {:>6} {:>5} {:>5} {:>5} {:>6} {:>5}{} | {:>6} {:>5} {:>6} {:>6}",
             body,
             "boots",
             "sunk",
@@ -619,6 +626,8 @@ fn print_tables(entries: &[Entry], reports: &[Result<Report, String>]) {
             "bare",
             "arms",
             "held",
+            "shake",
+            "rest",
             if falls { "   fall" } else { "" },
             "v1boot",
             "v1snk",
@@ -626,6 +635,7 @@ fn print_tables(entries: &[Entry], reports: &[Result<Report, String>]) {
             "v1bare"
         );
         let mut total = [0usize; 11];
+        let (mut shakes, mut rests, mut read) = (0.0, 0.0, 0usize);
         for (entry, result) in &rows {
             let report = match result {
                 Ok(report) => report,
@@ -651,6 +661,9 @@ fn print_tables(entries: &[Entry], reports: &[Result<Report, String>]) {
             for (sum, value) in total.iter_mut().zip(row) {
                 *sum += value;
             }
+            shakes += report.jitter.0;
+            rests += report.rest_turns;
+            read += 1;
             let fall = match (falls, report.fall) {
                 (true, Some(fall)) => format!(" {fall:>+6.2}"),
                 (true, None) => format!(" {:>6}", ""),
@@ -669,7 +682,7 @@ fn print_tables(entries: &[Entry], reports: &[Result<Report, String>]) {
                 None => String::new(),
             };
             println!(
-                "{:<10} {:>6} {:>5} {:>6} {:>6} {:>5} {:>5} {:>5}{fall} | {:>6} {:>5} {:>6} {:>6}{worse}",
+                "{:<10} {:>6} {:>5} {:>6} {:>6} {:>5} {:>5} {:>5} {:>6.2} {:>5.2}{fall} | {:>6} {:>5} {:>6} {:>6}{worse}",
                 entry.name,
                 row[0],
                 row[1],
@@ -678,6 +691,8 @@ fn print_tables(entries: &[Entry], reports: &[Result<Report, String>]) {
                 row[7],
                 row[9],
                 row[10],
+                report.jitter.0,
+                report.rest_turns,
                 row[4],
                 row[5],
                 row[6],
@@ -685,7 +700,7 @@ fn print_tables(entries: &[Entry], reports: &[Result<Report, String>]) {
             );
         }
         println!(
-            "{:<10} {:>6} {:>5} {:>6} {:>6} {:>5} {:>5} {:>5}{} | {:>6} {:>5} {:>6} {:>6}",
+            "{:<10} {:>6} {:>5} {:>6} {:>6} {:>5} {:>5} {:>5} {:>6.2} {:>5.2}{} | {:>6} {:>5} {:>6} {:>6}",
             "TOTAL",
             total[0],
             total[1],
@@ -694,6 +709,8 @@ fn print_tables(entries: &[Entry], reports: &[Result<Report, String>]) {
             total[7],
             total[9],
             total[10],
+            shakes / read.max(1) as f64,
+            rests / read.max(1) as f64,
             if falls { "       " } else { "" },
             total[4],
             total[5],

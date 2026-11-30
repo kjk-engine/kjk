@@ -510,8 +510,14 @@ pub struct Report {
     /// The frames in which a cape is held in front of the chest (`Held`),
     /// and the longest time it stayed there (seconds).
     pub held: (usize, f64),
+    /// How much the drawn cloth shakes (`Jitter`): the shakes a drawn
+    /// vertex a second, and the same for the clips' own skin.
+    pub jitter: (f64, f64),
     /// How much the cloth moves while the body stands still (`Rest`).
     pub rest: String,
+    /// The turns back a cloth particle a second while the body stands
+    /// still (`Rest`).
+    pub rest_turns: f64,
     /// How far the robe hangs below the pelvis on average while the body
     /// is upside down (metres), when it ever is.
     pub fall: Option<f64>,
@@ -623,6 +629,11 @@ impl Report {
             "\n{} frames with the cape held in front of the chest, the longest for {:.2} s",
             self.held.0, self.held.1
         );
+        let _ = write!(
+            report,
+            "\nthe drawn cloth shakes {:.3} times a vertex a second, the clips' own skin {:.3}",
+            self.jitter.0, self.jitter.1
+        );
         let _ = write!(report, "\n{}", self.rest);
         let _ = write!(report, "\njolts: {}", self.jolts.0.text());
         if let Some(theirs) = &self.jolts.1 {
@@ -655,6 +666,9 @@ impl Report {
                 .map(|(frames, crossings)| serde_json::json!({ "frames": frames, "crossings": crossings }))
                 .collect::<Vec<_>>(),
             "held": { "frames": self.held.0, "longest": self.held.1 },
+            "jitter": self.jitter.0,
+            "skin_jitter": self.jitter.1,
+            "rest_turns": self.rest_turns,
             "jolts": self.jolts.0.json(),
             "against_jolts": self.jolts.1.as_ref().map(Jolt::json),
             "fall": self.fall,
@@ -804,7 +818,7 @@ pub fn replay_with(
     }
     let mut body = None;
     let mut csv = String::from(
-        "ms,through,sunk,crossings,bare,jolt_before,skinned_crossings,stretched,turned,against_through,against_sunk,against_crossings,thigh,sheet,hair_sunk,arms,skinned_arms,in_front\n",
+        "ms,through,sunk,crossings,bare,jolt_before,skinned_crossings,stretched,turned,against_through,against_sunk,against_crossings,thigh,sheet,hair_sunk,arms,skinned_arms,in_front,jitter\n",
     );
     let (mut ours, mut theirs) = (Totals::default(), Totals::default());
     let (mut stepped, mut solving) = (0usize, 0.0f64);
@@ -815,6 +829,8 @@ pub fn replay_with(
     let mut stretched = (0usize, 0usize);
     let mut arms = [(0usize, 0usize); 2];
     let mut held = Held::default();
+    let mut jitter = Jitter::default();
+    let mut skin_jitter = Jitter::default();
     let mut rest = Rest::default();
     let mut their_rest = Rest::default();
     // `KJK_REST_WINDOWS="3.2-4.0,11.2-12.0"` measures the rest only in these
@@ -924,6 +940,31 @@ pub fn replay_with(
                 }
             }
         }
+        let jittered = match (&wearing.cloth, model.sheet()) {
+            (Some(_), Some(sheet)) => {
+                let to_pelvis = world[pelvis].inverse();
+                let from_pelvis = animated[pelvis].inverse();
+                let (mut drawn, mut skin) = (Vec::new(), Vec::new());
+                for (index, &mesh) in sheet.meshes.iter().enumerate() {
+                    let (Some(now), Some(then)) = (solved_at.get(mesh), animated_at.get(mesh))
+                    else {
+                        continue;
+                    };
+                    for &v in sheet.pattern.drawn_of(index) {
+                        let v = v as usize;
+                        let (Some(a), Some(b)) = (now.get(v), then.get(v)) else {
+                            continue;
+                        };
+                        drawn.push(to_pelvis.transform_point3(*a));
+                        skin.push(from_pelvis.transform_point3(*b));
+                    }
+                }
+                let since = previous_ms.map_or(0.0, |was| (ms - was) / 1000.0);
+                skin_jitter.add(since, &skin);
+                jitter.add(since, &drawn)
+            }
+            _ => 0,
+        };
         if let Some(export) = export.as_mut() {
             let up = (world[head].w_axis - world[pelvis].w_axis).truncate();
             export.frame(&meshes, (&animated_at, &solved_at), (ms, pelvis_at, up))?;
@@ -1198,7 +1239,7 @@ pub fn replay_with(
         });
         let _ = writeln!(
             csv,
-            "{ms:.2},{},{},{},{pixels},{:.0},{},{torn},{turned},{other},{},{},{hair_now},{},{},{in_front}",
+            "{ms:.2},{},{},{},{pixels},{:.0},{},{torn},{turned},{other},{},{},{hair_now},{},{},{in_front},{jittered}",
             mine.through,
             mine.sunk,
             mine.crossings,
@@ -1212,6 +1253,28 @@ pub fn replay_with(
             clipped[0],
             clipped[1]
         );
+    }
+    // `KJK_JITTER_EACH=<file>` writes each drawn vertex's shakes in all, as
+    // "mesh vertex kind shakes" lines, to find where the cloth shakes.
+    if let (Ok(path), Some(sheet), Some(cloth)) = (
+        std::env::var("KJK_JITTER_EACH"),
+        model.sheet(),
+        wearing.cloth.as_ref(),
+    ) {
+        let mut lines = String::new();
+        let mut shakes = jitter.each.iter();
+        for (index, &mesh) in sheet.meshes.iter().enumerate() {
+            let name = &ir.nodes[ir.meshes[mesh].node].name;
+            let kinds = cloth.pattern().drawn_kinds(index);
+            for (&vertex, kind) in sheet.pattern.drawn_of(index).iter().zip(kinds) {
+                let _ = writeln!(
+                    lines,
+                    "{name} {vertex} {kind} {}",
+                    shakes.next().unwrap_or(&0)
+                );
+            }
+        }
+        std::fs::write(&path, lines).map_err(|why| format!("{path}: {why}"))?;
     }
     if let Some(path) = options.frames {
         std::fs::write(path, csv).map_err(|why| format!("{}: {why}", path.display()))?;
@@ -1228,10 +1291,12 @@ pub fn replay_with(
         stretched,
         arms,
         held: (held.frames, held.longest / 1000.0),
+        jitter: (jitter.rate(), skin_jitter.rate()),
         rest: match options.against {
             Some(_) => format!("{}; against: {}", rest.text(), their_rest.text()),
             None => rest.text(),
         },
+        rest_turns: rest.rates().0,
         jolts: (
             Jolt::of(&jolts.jolts),
             options.against.map(|_| Jolt::of(&their_jolts.jolts)),
@@ -1515,6 +1580,59 @@ fn in_front(cloth: &loose::Cloth) -> usize {
             free && cape && (at - high).dot(ahead) > HELD_AHEAD && (at - low).dot(up) > 0.0
         })
         .count()
+}
+
+/// A drawn vertex's move against the pelvis in a frame shorter than this
+/// is not counted by `Jitter` (metres). `KJK_JITTER_LEAST` changes it.
+const JITTER_LEAST: f32 = 0.002;
+
+/// How much the drawn cloth shakes: a vertex shakes in a frame when its
+/// move against the pelvis turns back against the frame before's, which
+/// also turned back against the one before it. A swing turns back once at
+/// each end, and a shake turns back every frame.
+#[derive(Default)]
+struct Jitter {
+    /// Each drawn vertex's place against the pelvis, its last move, and
+    /// whether that move turned back.
+    was: Vec<(Vec3, Vec3, bool)>,
+    /// The shakes of each drawn vertex in all.
+    each: Vec<usize>,
+    shakes: usize,
+    seconds: f64,
+}
+
+impl Jitter {
+    /// The frame `seconds` after the last, with the drawn vertices `at`
+    /// these places against the pelvis. The frame's shakes.
+    fn add(&mut self, seconds: f64, at: &[Vec3]) -> usize {
+        if self.was.len() != at.len() {
+            self.was = at.iter().map(|&o| (o, Vec3::ZERO, false)).collect();
+            self.each = vec![0; at.len()];
+            return 0;
+        }
+        let least = std::env::var("KJK_JITTER_LEAST")
+            .ok()
+            .and_then(|m| m.parse().ok())
+            .unwrap_or(JITTER_LEAST);
+        let mut shook = 0;
+        for ((was, &now), each) in self.was.iter_mut().zip(at).zip(&mut self.each) {
+            let moved = now - was.0;
+            let turned = moved.length() > least && was.1.length() > least && moved.dot(was.1) < 0.0;
+            if turned && was.2 {
+                shook += 1;
+                *each += 1;
+            }
+            *was = (now, moved, turned);
+        }
+        self.shakes += shook;
+        self.seconds += seconds;
+        shook
+    }
+
+    /// The shakes a drawn vertex a second.
+    fn rate(&self) -> f64 {
+        self.shakes as f64 / (self.each.len().max(1) as f64 * self.seconds.max(1e-9))
+    }
 }
 
 /// The frames in which a cape stays in front of the chest. A frame counts
