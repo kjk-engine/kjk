@@ -42,6 +42,7 @@ KJK_LINEAR=temporal kjk …             # the linear frame (LIGHTING-PLAN.md ste
 KJK_RESHADE_DEPTH=1 kjk …             # the cameras that draw over the world keep its depth in the window's depth texture, as they do when ReShade is loaded, for ReShade's depth effects (`0` turns it off even with ReShade; `game::reshade`)
 KJK_RESHADE_FAKE_OVERLAY=1 kjk …      # the run acts as if ReShade's overlay were open the whole time: the mouse is ignored and the cursor is free, to try this without ReShade
 KJK_HILT_SWAY=off kjk …               # a holstered lightsaber stays at its resting pose on the belt loop and does not swing, to compare the two (`game::hilt_stow`)
+KJK_FOOT_PLANT=off kjk …              # a humanoid's feet are not planted on the floor under them, to compare (`collision` plants them on the sim's collision alone, not the rooms' drawn floor; `KJK_AUDIT_OFF=feet` also leaves them out; `game::foot_plant`)
 KJK_REPLAY_STAGE=arena@302nar kjk sim replay run.kjkr   # replays a recording made on an arena stage in the level that stage makes. The module alone does not make the stage's level
 KJK_REPLAY_HOSTILE=GandThug,TranThug kjk sim replay …   # with KJK_REPLAY_STAGE, the creatures that `--hostile` turned against the player when the recording was made, separated by commas
 KJK_REPLAY_TIMES=times.txt kjk sim replay run.kjkr      # also writes each tick's number and the microseconds since the tick before it, one tick a line. A tick after a checkpoint also counts the time to hash the checkpoint

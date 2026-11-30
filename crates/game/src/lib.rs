@@ -56,6 +56,7 @@ pub mod dialogue_view;
 pub mod display;
 mod dotenv;
 pub mod draw_anim;
+pub mod drawn_floor;
 pub mod duel_view;
 pub mod effects_quality;
 mod emitter_view;
@@ -71,6 +72,9 @@ mod fixed_bounds;
 pub mod flight_writer;
 pub mod floaty_view;
 mod floor_arena;
+pub mod foot_plant;
+#[cfg(feature = "probes")]
+pub mod foot_plant_probes;
 mod force_fx;
 mod force_view;
 mod form_view;

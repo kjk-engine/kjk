@@ -86,6 +86,7 @@ use sim::{EntityState, Instances, Kind, Seat, SimId, Snapshot};
 use crate::acting;
 use crate::aim_pose::{self, Lift};
 use crate::draw_anim::DrawPose;
+use crate::foot_plant;
 use crate::ground_lean::{self, Floor, Lean};
 use crate::holdings::Holdings;
 use crate::ragdolls::{self, Doll, Dying, Lengths, Ragdolls};
@@ -1004,6 +1005,8 @@ pub struct Figure {
     flick: Option<(f64, Vec3)>,
     /// Its head's turn toward whom it looks at in a conversation (S7).
     head: Head,
+    /// Its feet planted on the floor under them (`foot_plant`).
+    feet: crate::foot_plant::Feet,
     /// Its guns held up for a charge or an aim (`raise`): the shot's frame
     /// they are held at, since when (sim ms) they went up, and since when
     /// they came down from it.
@@ -1287,6 +1290,7 @@ impl Figure {
             deflected: None,
             flick: None,
             head: Head::default(),
+            feet: crate::foot_plant::Feet::default(),
             raised: None,
             raised_torso: None,
             faded: None,
@@ -2337,6 +2341,9 @@ struct Body {
     model: usize,
     /// The bone its head turns by in a conversation (`head_bone`).
     head: Option<HeadBone>,
+    /// Its legs, planted on the floor under them (`foot_plant`): a
+    /// humanoid's, and a biped creature's that does not lean with the floor.
+    legs: Option<crate::foot_plant::Legs>,
     /// Its hung head's face, posed by its clips (`face`).
     face: Option<crate::face::Face>,
     /// For a body whose emitters or lights its clips key (`own_fx`), the
@@ -2655,6 +2662,14 @@ pub struct Cast {
     /// over the origin) while it looks through them (`first_person`): its
     /// gun is held up before them.
     pub eye: Option<Vec3>,
+    /// The floors the scene's rooms draw (`drawn_floor`), found once a
+    /// scene (`seed`; the scene's name and room count): what feet stand on
+    /// (`foot_plant`).
+    drawn_floor: ((String, usize), Arc<crate::drawn_floor::DrawnFloor>),
+    /// Where the camera stood when the characters to pose were picked
+    /// (`nearest`; game space, metres): far from it, feet are not planted
+    /// (`foot_plant::near_share`).
+    camera: Option<Vec3>,
     /// The bolt hits of the last moments (`bolt_hits::BoltHits`): each body
     /// struck flinches from them.
     pub bolt_hits: Vec<crate::bolt_hits::BoltHit>,
@@ -2782,6 +2797,8 @@ impl Cast {
             ragdolls: Ragdolls::default(),
             cuts: Vec::new(),
             eye: None,
+            camera: None,
+            drawn_floor: Default::default(),
             bolt_hits: Vec::new(),
             sight: None,
             wields,
@@ -2834,6 +2851,19 @@ impl Cast {
     /// The scene's composed weapons, once per scene (`Holdings::seed`):
     /// before anything is armed or drawn in it.
     pub fn seed(&mut self, scene: &LoadedScene, models: &[Option<(Entity, Vec<Entity>)>]) {
+        // The rooms' drawn floors, once a scene (this runs every frame).
+        let rooms = (scene.name.clone(), scene.rooms.len());
+        if self.drawn_floor.0 != rooms {
+            let started = std::time::Instant::now();
+            let floor = crate::drawn_floor::DrawnFloor::of(scene);
+            info!(
+                "drawn floors of {}: {} triangles in {:.1} ms",
+                scene.name,
+                floor.len(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+            self.drawn_floor = (rooms, Arc::new(floor));
+        }
         self.holdings.seed(scene.arms.iter().map(|(&owner, arms)| {
             let armed = arms
                 .each_ref()
@@ -3416,6 +3446,16 @@ impl Cast {
                 }
             }
         }
+        let legs = match &look {
+            Look::Retargeted { .. } => true,
+            Look::Clips(clips) => clips.lean.is_none(),
+            Look::Ja => false,
+        }
+        .then(|| {
+            let names = |at: usize| placed.ir.nodes.get(at).map(|n| n.name.as_str());
+            crate::foot_plant::Legs::of(names, &rest_of(&placed.ir))
+        })
+        .flatten();
         let doll = match &look {
             Look::Retargeted { rig, .. } => self.ragdolls.humanoid(rig),
             Look::Clips(_) => {
@@ -3441,6 +3481,7 @@ impl Cast {
             flinch_nodes: ([None; LOCATIONS], None),
             model,
             head,
+            legs,
             face,
             playing: (scene.own_fx.iter())
                 .any(|own| own.model == model && matches!(own.plays, crate::viewer::Plays::Body))
@@ -3707,6 +3748,7 @@ impl Cast {
         (eye, sees, zoom): (Vec3, Option<&Frustum>, Option<f32>),
         me: Option<SimId>,
     ) -> Vec<SimId> {
+        self.camera = sees.map(|_| eye);
         let mut near: Vec<(f32, SimId, Vec3, f32)> = self
             .members
             .iter()
@@ -3834,6 +3876,9 @@ impl Cast {
                 "soles_m": soles,
                 "legs_yaw": member.figure.yaw(),
                 "head_yaw": member.figure.head.yaw,
+                // Its feet planted on the floor (`foot_plant`): how far it is
+                // lowered, each foot's offset and tilt (degrees).
+                "feet": member.figure.feet.facts(),
                 "view": at.view,
                 "legs": at.state.legs.anim.name(),
                 "torso": at.state.torso.anim.name(),
@@ -4003,6 +4048,7 @@ impl Cast {
         if self.floor_states != states {
             for member in self.members.values_mut().flatten() {
                 member.floor = None;
+                member.figure.feet.forget();
             }
             self.floor_states.clone_from(&states);
         }
@@ -4113,6 +4159,8 @@ impl Cast {
             rules,
             me,
             eye: self.eye,
+            camera: self.camera,
+            drawn_floor: &self.drawn_floor.1,
             holdings: &self.holdings,
         };
         // A grapple finisher's grabbers are posed after everyone else: their
@@ -4290,6 +4338,8 @@ struct Stage<'a> {
     rules: SaberRules,
     me: Option<SimId>,
     eye: Option<Vec3>,
+    camera: Option<Vec3>,
+    drawn_floor: &'a crate::drawn_floor::DrawnFloor,
     holdings: &'a Holdings,
 }
 
@@ -4357,12 +4407,30 @@ impl Placing<'_> {
         } else {
             ground_lean::on_slope(floor, soles)
         };
+        // A body whose feet are planted (`foot_plant`) is lowered before
+        // it is posed, by as much as its planting last wanted.
+        let near = stage.camera.map_or(1.0, |camera| {
+            foot_plant::near_share(camera.distance(stands))
+        });
+        let grounding = (member.body.legs.is_some() && foot_plant::enabled()).then(|| {
+            let drop = member.figure.feet.lowered(self.ms);
+            Grounding {
+                level: stage.level,
+                states: stage.states,
+                drawn: stage.drawn_floor,
+                ground: stands.z,
+                near,
+                drop,
+            }
+        });
+        let stands = stands - Vec3::Z * grounding.as_ref().map_or(0.0, |g| g.drop);
         let own = Some(id) == stage.me;
         let eye = stage.eye.filter(|_| own);
         self.posed = place(
             member,
             at,
             (stands, self.ms, eye, floor),
+            grounding.as_ref(),
             (self.full, self.armed, self.reach, own),
             (stage.held, self.look, self.drawn, stage.rules),
             (self.talking, &self.flinches, &self.touches),
@@ -6138,6 +6206,85 @@ pub fn in_contact(cuts: bool, saber: &SaberState, now: u64) -> bool {
         || saber.bolt_block_until > now
 }
 
+/// What planting a body's feet needs (`foot_plant`): the level and its
+/// doors' states to find the floor in, the rooms' drawn floors, the ground the body stands on before
+/// it is lowered (game space, metres), how much of the planting its
+/// distance from the camera leaves (`foot_plant::near_share`), and how far
+/// it is lowered this frame (`foot_plant::Feet::lowered`).
+struct Grounding<'a> {
+    level: &'a sim::Level,
+    states: Option<&'a [u8]>,
+    drawn: &'a crate::drawn_floor::DrawnFloor,
+    ground: f32,
+    near: f32,
+    drop: f32,
+}
+
+/// Whether the body at `at` stands on its feet as their planting takes it
+/// (`foot_plant`) at `ms`, `acting` what a script or a conversation plays on
+/// it: alive, on the ground, not thrown by a blast nor in a grapple, its legs
+/// in no knockdown, kick, flip, jump or roll (`foot_plant::on_feet`), and
+/// no clip playing on it but one that stands (`foot_plant::standing_clip`).
+fn stands_on_feet(at: &Blended, acting: Option<Acting>, ms: f64) -> bool {
+    let clip_stands = |acting: Acting| {
+        !acting.playing(ms.max(0.0) as u64)
+            || acting::clips()
+                .find(|&(animation, _)| animation == acting.animation)
+                .is_some_and(|(_, clip)| foot_plant::standing_clip(clip))
+    };
+    at.alive
+        && at.state.ground.is_some()
+        && blasted(at, ms).is_none()
+        && at.fighter.is_none_or(|f| f.grapple.is_none())
+        && foot_plant::on_feet(at.state.legs.anim.name())
+        && acting.is_none_or(clip_stands)
+}
+
+/// Plants the feet of a body (its `root`, `legs` and `nodes`) at `ms` as
+/// `grounding` has it (`foot_plant::Feet::plant`): wholly where it stands on
+/// its feet (`stands_on_feet`), `armed` lowering it less, a crouch less again.
+#[allow(clippy::too_many_arguments)]
+fn plant<T: Transforms>(
+    (root, legs, nodes): (Entity, Option<&crate::foot_plant::Legs>, &[Entity]),
+    feet: &mut crate::foot_plant::Feet,
+    grounding: Option<&Grounding>,
+    (on_feet, armed, crouched): (bool, bool, bool),
+    ms: f64,
+    transforms: &mut T,
+) {
+    let (Some(legs), Some(grounding)) = (legs, grounding) else {
+        return;
+    };
+    let Some(&drawn) = transforms.read(root) else {
+        return;
+    };
+    let share = if on_feet { grounding.near } else { 0.0 };
+    let mut most = if armed {
+        foot_plant::MOST_DROP_ARMED_M
+    } else {
+        foot_plant::MOST_DROP_M
+    };
+    if crouched {
+        most *= foot_plant::CROUCH_SHARE;
+    }
+    let mut floor = |from: Vec3, bottom: f32| {
+        let collision = ground_lean::floor_down(grounding.level, grounding.states, from, bottom);
+        let drawn = foot_plant::on_drawn_floors()
+            .then(|| grounding.drawn.below(from, bottom))
+            .flatten();
+        foot_plant::standing_floor(collision, drawn)
+    };
+    feet.plant(
+        legs,
+        nodes,
+        (drawn, grounding.ground),
+        (share, most),
+        &mut floor,
+        ms,
+        transforms,
+    );
+}
+
 /// A bolt that struck a body lately: where, from which way, and when.
 type Flinch = (Location, Vec3, f32);
 /// A grabber's hand held to its victim: which hand, where, and how much.
@@ -6178,6 +6325,7 @@ fn place<T: Transforms>(
     }: &mut Member,
     at: &Blended,
     (soles, ms, eye, floor): (Vec3, f64, Option<Vec3>, Option<Floor>),
+    grounding: Option<&Grounding>,
     (pose, armed, reach, own): (bool, bool, &[(Blade, Hand)], bool),
     (world_held, look, drawn, rules): (bool, Option<(Vec3, f32)>, Option<DrawPose>, SaberRules),
     (talking, flinches, touches): (Option<Acting>, &[Flinch], &[GrappleTouch]),
@@ -6230,6 +6378,7 @@ fn place<T: Transforms>(
             let gripping = gripped[usize::from(hand_out)].as_ref().filter(|_| armed);
             let rig = gripping.unwrap_or(&*rig);
             let acting = acting::or_talk(acting, talk, (acted, figure.breath.wield), ms);
+            let on_feet = stands_on_feet(at, acting, ms);
             shows.follow(acting, (still, moving, at.alive, world_held), ms);
             hear(heard, shows, (acted, figure.breath.wield), ms);
             // A grapple finisher's pair plays the finisher's clips alone: no
@@ -6523,6 +6672,14 @@ fn place<T: Transforms>(
                         .chain(swung),
                     transforms,
                 );
+                plant(
+                    (body.root, body.legs.as_ref(), &body.nodes),
+                    &mut figure.feet,
+                    grounding,
+                    (on_feet, armed, level.crouched),
+                    ms,
+                    transforms,
+                );
                 head(figure, transforms, level);
                 return None;
             }
@@ -6640,6 +6797,14 @@ fn place<T: Transforms>(
                     .chain(swung),
                 transforms,
             );
+            plant(
+                (body.root, body.legs.as_ref(), &body.nodes),
+                &mut figure.feet,
+                grounding,
+                (on_feet, armed, level.crouched),
+                ms,
+                transforms,
+            );
             let heading = ja_head_heading(&figure.g2, &ja);
             head(figure, transforms, Hold { heading, ..level });
             if rifle {
@@ -6683,6 +6848,7 @@ fn place<T: Transforms>(
         Look::Clips(clips) => {
             let wield = figure.breath.wield;
             let acting = acting::or_talk(acting, talk, (&clips.acted, wield), ms);
+            let on_feet = stands_on_feet(at, acting, ms);
             clips
                 .shows
                 .follow(acting, (still, moving, at.alive, world_held), ms);
@@ -6719,6 +6885,14 @@ fn place<T: Transforms>(
                     transforms,
                     playing,
                     face,
+                );
+                plant(
+                    (body.root, body.legs.as_ref(), &body.nodes),
+                    &mut figure.feet,
+                    grounding,
+                    (on_feet, armed, crouches(&at.state)),
+                    ms,
+                    transforms,
                 );
                 if let Some(bone) = &body.head {
                     let target = look.map(|look| look_toward(soles, faces, look));

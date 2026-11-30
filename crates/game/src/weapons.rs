@@ -401,7 +401,7 @@ fn seat(
 }
 
 impl GunShape {
-    fn of(model: &ModelIr) -> Option<GunShape> {
+    pub(crate) fn of(model: &ModelIr) -> Option<GunShape> {
         let hooked = ["bullethook", "muzzlehook"].iter().find_map(|hook| {
             let node = model.node(hook)?;
             Some(crate::scene::to_mat4(&node.world).w_axis.truncate())

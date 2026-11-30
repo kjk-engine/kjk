@@ -274,6 +274,30 @@ serve idles, dialogue and cutscenes; the weapon is hidden out of combat.
 - The view only: the sim's skeleton (JA's) still decides what a blade
   cuts. `dump`'s `characters.roster[].clip.gait` gives each clip's weight.
 
+## Feet on the floor (`game::foot_plant`)
+- A humanoid's feet (a retargeted body's, and a biped creature's that
+  does not lean with the floor) stand on the floor under each ankle, not
+  only under the body's middle (`ground_lean::on_slope`): on a slope or a
+  step the body is lowered by the lowest foot's offset (25 cm at most, 15
+  cm with a weapon out, half that crouched), each leg bent to its foot by
+  two bones (`asset_ja::rig::two_bone`, the knee forward when the leg is
+  straight) and each foot turned toward its floor's up (30° at most, less
+  as the clip lifts it). Everything eases with a time constant of 0.12 s.
+- The floor is the rooms' drawn floor (`game::drawn_floor`) where it lies
+  within 25 cm of the collision's, else the collision's: the walkmesh is
+  coarser than the drawn ground (the Dune Sea), and the collision leaves
+  out drawn floor within a step of it. A foot over a drop of more than 35
+  cm keeps the ground's height, so a body on a ledge's edge stays on it.
+- The drop is read before the body is posed, so a hand's reach for the
+  sim's blade and a gun's aim, found from where the body stands, make up
+  for it. Planting lets go (eased) in the air, rolling, knocked down,
+  dead, in a grapple, under any clip but a standing one (sitting, held by
+  the Force, a cutscene's own clip) and 20 to 25 m from the camera.
+- The view only. `KJK_FOOT_PLANT=off` leaves it out, `collision` plants
+  on the collision alone. `dump`'s `characters.roster[].feet` gives the
+  drop, each foot's offset and tilt. Probes: `kjk sim probes --only "foot
+  plant"`.
+
 ## Stance sets (`game::stance_sets`, `sim::skeleton::stance`)
 - Movie Duels keeps each character look as a skeleton of its own beside
   `_humanoid` (`models/players/_humanoid_kotor/`, `_humanoid_maul/`, and so
