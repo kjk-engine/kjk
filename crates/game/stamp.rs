@@ -43,8 +43,13 @@ pub fn git_sha<P: AsRef<Path>>(sources: &[P]) {
     // commit itself. `logs/HEAD` is this worktree's own and grows on every
     // commit, which catches the first commit after `git gc` packed the
     // branch away: its loose file did not exist, so it was not watched.
+    // `packed-refs` is not watched either. Every worktree shares it, and git
+    // rewrites it when it packs refs or deletes a packed branch. Each rewrite
+    // made the next build in every worktree rerun this script and
+    // `git status`, about 4 seconds. Any commit this worktree moves to is
+    // already caught by `logs/HEAD`.
     let branch = git(&["symbolic-ref", "-q", "HEAD"]);
-    for name in ["HEAD", "logs/HEAD", "packed-refs", "refs/tags"]
+    for name in ["HEAD", "logs/HEAD", "refs/tags"]
         .into_iter()
         .chain(branch.as_deref())
     {
