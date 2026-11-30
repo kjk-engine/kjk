@@ -326,10 +326,12 @@ struct Row {
     flash: Option<String>,
     glow: Option<String>,
     /// The player's view widened as it begins, blurred while it lasts; the
-    /// character a distortion while it lasts.
+    /// character a distortion while it lasts (or for `FLASH_MS` when the row's
+    /// `type_fd` is fire-and-forget, `F`, like `VFX_DUR_CLOAK_REMOVAL`).
     widen: bool,
     blur: bool,
     distort: bool,
+    fire_and_forget: bool,
     /// Its camera shake: after how long, and for how long (ms).
     shake: Option<(u64, u64)>,
     sound: String,
@@ -710,6 +712,7 @@ fn rows(table: &fmt_odyssey::twoda::TwoDa) -> BTreeMap<u16, Row> {
             .filter(|cell| !cell.is_empty() && cell != "****")
     };
     let column = |name: &str| table.column(name);
+    let type_fd = column("type_fd");
     let [begins, lasts] = ["progfx_impact", "progfx_duration"].map(column);
     let progfx = |row: usize, column: Option<usize>| text(row, column)?.parse::<u16>().ok();
     let [shakes, delay, duration] = ["shaketype", "shakedelay", "shakeduration"].map(column);
@@ -760,7 +763,9 @@ fn rows(table: &fmt_odyssey::twoda::TwoDa) -> BTreeMap<u16, Row> {
                 .parse::<u16>()
                 .ok()?;
             found.aimed = AIMED.contains(&id);
-            (found != Row::default()).then_some((id, found))
+            let active = found != Row::default();
+            found.fire_and_forget = text(row, type_fd).as_deref() == Some("f");
+            active.then_some((id, found))
         })
         .collect()
 }
@@ -1583,11 +1588,17 @@ fn spawn(
         // it begins, blurred while it lasts.
         if let Anchor::On(on) = asked.anchor {
             if asked.row.distort {
+                let impact_end = asked.since + FLASH_MS;
+                let until = if asked.row.fire_and_forget {
+                    asked.until.map_or(impact_end, |u| u.min(impact_end))
+                } else {
+                    asked.until.unwrap_or(impact_end)
+                };
                 view.glows.push(LiveGlow {
                     glow: Glow::distortion(&mut glow_materials),
                     on,
                     since: asked.since,
-                    until: asked.until.unwrap_or(asked.since + FLASH_MS),
+                    until,
                     kept: asked.kept,
                 });
             }
