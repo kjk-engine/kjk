@@ -45,7 +45,12 @@ impl DrawnFloor {
                 .ir
                 .meshes
                 .iter()
-                .filter(|mesh| mesh.transparency_hint == 0)
+                // Opaque, and drawn: a room's untextured shadow mesh (a
+                // shadow box's lid) is not (`material::mesh_drawn`).
+                .filter(|mesh| {
+                    mesh.transparency_hint == 0
+                        && !(mesh.shadow && mesh.texture.is_none() && mesh.lightmap.is_none())
+                })
             {
                 let Some(node) = placed.ir.nodes.get(mesh.node) else {
                     continue;

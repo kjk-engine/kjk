@@ -2849,11 +2849,13 @@ impl Cast {
     }
 
     /// The scene's composed weapons, once per scene (`Holdings::seed`):
-    /// before anything is armed or drawn in it.
+    /// before anything is armed or drawn in it. Its rooms' drawn floors too
+    /// (`drawn_floor`), once a scene.
     pub fn seed(&mut self, scene: &LoadedScene, models: &[Option<(Entity, Vec<Entity>)>]) {
         // The rooms' drawn floors, once a scene (this runs every frame).
-        let rooms = (scene.name.clone(), scene.rooms.len());
-        if self.drawn_floor.0 != rooms {
+        let ((name, rooms), _) = &self.drawn_floor;
+        if *name != scene.name || *rooms != scene.rooms.len() {
+            let rooms = (scene.name.clone(), scene.rooms.len());
             let started = std::time::Instant::now();
             let floor = crate::drawn_floor::DrawnFloor::of(scene);
             info!(
@@ -2959,6 +2961,15 @@ impl Cast {
     /// How many characters have a body to draw them.
     pub fn drawn(&self) -> usize {
         self.members.values().flatten().count()
+    }
+
+    /// How far (metres) character `id`'s body is drawn lowered for its feet
+    /// (`foot_plant::Feet::applied`): what a pose made from where it stands
+    /// is placed by.
+    pub fn lowered_by(&self, id: SimId) -> f32 {
+        (self.members.get(&id))
+            .and_then(Option::as_ref)
+            .map_or(0.0, |member| member.figure.feet.applied())
     }
 
     /// The first seat's body rig (the trace follows it).
@@ -4161,6 +4172,7 @@ impl Cast {
             eye: self.eye,
             camera: self.camera,
             drawn_floor: &self.drawn_floor.1,
+            staged: newest.is_some_and(|newest| staged_cut(newest, level)),
             holdings: &self.holdings,
         };
         // A grapple finisher's grabbers are posed after everyone else: their
@@ -4340,6 +4352,8 @@ struct Stage<'a> {
     eye: Option<Vec3>,
     camera: Option<Vec3>,
     drawn_floor: &'a crate::drawn_floor::DrawnFloor,
+    /// A staged conversation or an animated cut is under way.
+    staged: bool,
     holdings: &'a Holdings,
 }
 
@@ -4409,11 +4423,21 @@ impl Placing<'_> {
         };
         // A body whose feet are planted (`foot_plant`) is lowered before
         // it is posed, by as much as its planting last wanted.
+        // Not in a staged cutscene, whose stunt clips put the bodies on
+        // their marks (`play_view::stage_stunts`). A body not posed this
+        // frame keeps its legs as last planted, and stands lowered for them.
         let near = stage.camera.map_or(1.0, |camera| {
             foot_plant::near_share(camera.distance(stands))
-        });
+        }) * if stage.staged { 0.0 } else { 1.0 };
+        if member.body.legs.is_none() && !member.figure.feet.settled() {
+            member.figure.feet = foot_plant::Feet::default();
+        }
         let grounding = (member.body.legs.is_some() && foot_plant::enabled()).then(|| {
-            let drop = member.figure.feet.lowered(self.ms);
+            let drop = if self.full {
+                member.figure.feet.lowered(self.ms)
+            } else {
+                member.figure.feet.applied()
+            };
             Grounding {
                 level: stage.level,
                 states: stage.states,
@@ -4478,6 +4502,19 @@ pub fn line_pair(snapshot: &Snapshot, talk: &Conversation) -> LinePair {
         player,
         offered,
     }
+}
+
+/// Whether a conversation under way in `snapshot` is an animated cut or a
+/// staged one (its bodies on their stunt clips' marks).
+fn staged_cut(snapshot: &Snapshot, level: &sim::Level) -> bool {
+    let Some(scripts) = level.scripts() else {
+        return false;
+    };
+    (snapshot.talk.conversations.iter()).any(|talk| {
+        scripts
+            .dialogue(&talk.dialog)
+            .is_some_and(|dlg| dlg.animated_cut || dlg.staged())
+    })
 }
 
 /// Who looks at whom in the conversations under way (S7), whether or not
@@ -6228,6 +6265,7 @@ struct Grounding<'a> {
 fn stands_on_feet(at: &Blended, acting: Option<Acting>, ms: f64) -> bool {
     let clip_stands = |acting: Acting| {
         !acting.playing(ms.max(0.0) as u64)
+            || acting.animation == acting::LOOPING_READY
             || acting::clips()
                 .find(|&(animation, _)| animation == acting.animation)
                 .is_some_and(|(_, clip)| foot_plant::standing_clip(clip))
@@ -6242,13 +6280,14 @@ fn stands_on_feet(at: &Blended, acting: Option<Acting>, ms: f64) -> bool {
 
 /// Plants the feet of a body (its `root`, `legs` and `nodes`) at `ms` as
 /// `grounding` has it (`foot_plant::Feet::plant`): wholly where it stands on
-/// its feet (`stands_on_feet`), `armed` lowering it less, a crouch less again.
+/// its feet (`stands_on_feet`), `armed` lowering it less, a crouch less again,
+/// `slope` (0 to 1) of its pose JA's slope stance (`foot_plant::slope_stance`).
 #[allow(clippy::too_many_arguments)]
 fn plant<T: Transforms>(
     (root, legs, nodes): (Entity, Option<&crate::foot_plant::Legs>, &[Entity]),
     feet: &mut crate::foot_plant::Feet,
     grounding: Option<&Grounding>,
-    (on_feet, armed, crouched): (bool, bool, bool),
+    (on_feet, armed, crouched, slope): (bool, bool, bool, f32),
     ms: f64,
     transforms: &mut T,
 ) {
@@ -6278,7 +6317,7 @@ fn plant<T: Transforms>(
         legs,
         nodes,
         (drawn, grounding.ground),
-        (share, most),
+        (share, most, slope),
         &mut floor,
         ms,
         transforms,
@@ -6401,6 +6440,10 @@ fn place<T: Transforms>(
                     ),
                 )
                 .collect();
+            // A script's clip that does not stand (a fall, a kneel) lets the
+            // feet go for as long as it shows, fading out too.
+            let on_feet = on_feet
+                && (shown.iter()).all(|(clip, _, _)| foot_plant::standing_clip(&clip.clip().name));
             let wield = figure.breath.wield;
             shown.extend(
                 draw.shown(acted, ms, acting::draw_of(wield))
@@ -6604,6 +6647,13 @@ fn place<T: Transforms>(
                 .filter(|_| eye.is_none());
             // The JA pose's share left under the clips laid over it in turn.
             let under: f32 = shown.iter().map(|&(_, _, weight)| 1.0 - weight).product();
+            // JA's slope stance, as far as it shows: its own lift of the
+            // uphill foot is planting's to make.
+            let slope = if foot_plant::slope_stance(at.state.legs.anim.name()) {
+                under
+            } else {
+                0.0
+            };
             // Its head stands level under the JA pose, heading where JA's
             // head heads (once the pose is made), let go as it dies, then
             // turns to whom it looks at in a conversation.
@@ -6676,7 +6726,7 @@ fn place<T: Transforms>(
                     (body.root, body.legs.as_ref(), &body.nodes),
                     &mut figure.feet,
                     grounding,
-                    (on_feet, armed, level.crouched),
+                    (on_feet, armed, level.crouched, slope),
                     ms,
                     transforms,
                 );
@@ -6801,7 +6851,7 @@ fn place<T: Transforms>(
                 (body.root, body.legs.as_ref(), &body.nodes),
                 &mut figure.feet,
                 grounding,
-                (on_feet, armed, level.crouched),
+                (on_feet, armed, level.crouched, slope),
                 ms,
                 transforms,
             );
@@ -6890,7 +6940,7 @@ fn place<T: Transforms>(
                     (body.root, body.legs.as_ref(), &body.nodes),
                     &mut figure.feet,
                     grounding,
-                    (on_feet, armed, crouches(&at.state)),
+                    (on_feet, armed, crouches(&at.state), 0.0),
                     ms,
                     transforms,
                 );

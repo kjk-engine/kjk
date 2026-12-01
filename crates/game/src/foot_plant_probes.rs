@@ -48,6 +48,7 @@ pub fn probes() -> Checks {
         ("feet on a slope", slopes(false)),
         ("feet on a slope, ankles turned at rest", slopes(true)),
         ("feet on the drawn floor", drawn_floor()),
+        ("feet in JA's slope stance", slope_stance()),
         ("feet walking across a slope", walking()),
         ("feet let go", let_go()),
         ("feet cost", cost()),
@@ -67,6 +68,8 @@ struct Stand {
     soles: [[Vec3; 2]; 2],
     chains: [[usize; 3]; 2],
     clip: Option<crate::scene::Animator>,
+    /// How much of the pose is JA's slope stance (`foot_plant::slope_stance`).
+    slope: f32,
 }
 
 /// A pose laid over the clip each frame (`Stand::frame`): at `ms`, on the
@@ -149,6 +152,7 @@ impl Stand {
             soles,
             chains,
             clip,
+            slope: 0.0,
         })
     }
 
@@ -193,7 +197,7 @@ impl Stand {
             &self.legs,
             &self.nodes,
             (root, at.z),
-            (share, most),
+            (share, most, self.slope),
             floor,
             ms,
             &mut transforms,
@@ -280,7 +284,6 @@ fn over(floor: &mut dyn FnMut(Vec3, f32) -> Option<Floor>, point: Vec3) -> f32 {
 }
 
 /// Runs `frames` frames from `ms`, returning the last root and planting.
-#[allow(clippy::too_many_arguments)]
 fn settle(
     stand: &mut Stand,
     feet: &mut Feet,
@@ -467,6 +470,55 @@ fn drawn_floor() -> Result<String, String> {
         ));
     }
     check(ok, lines.join("; "))
+}
+
+/// On a slope down toward the body's left, its uphill (right) leg already
+/// bent up by the pose, as JA's slope stance bends it (`LEGS_RIGHTUP*`):
+/// taken as the slope stance's, the soles still come within `SOLE_M` of the
+/// floor, where the lift added to the planting's floats the uphill foot.
+fn slope_stance() -> Result<String, String> {
+    let yaw = Quat::from_rotation_z(YAW_DEG.to_radians());
+    let mut lines = Vec::new();
+    let mut offs = Vec::new();
+    for slope in [1.0f32, 0.0] {
+        let mut stand = Stand::made(false);
+        stand.slope = slope;
+        let [thigh, shin, foot] = stand.chains[1];
+        let bend = move |_: f64, transforms: &mut Query<&mut Transform>, nodes: &[Entity]| {
+            if let Ok(mut t) = transforms.get_mut(nodes[thigh]) {
+                t.rotation = Quat::from_rotation_x(0.35);
+            }
+            if let Ok(mut t) = transforms.get_mut(nodes[shin]) {
+                t.rotation = Quat::from_rotation_x(-0.7);
+            }
+            // The foot kept level, as JA's stance keeps it.
+            if let Ok(mut t) = transforms.get_mut(nodes[foot]) {
+                t.rotation = Quat::from_rotation_x(0.35);
+            }
+        };
+        let mut feet = Feet::default();
+        let mut floor = plane(AT, sloped(yaw * Vec3::NEG_X));
+        let mut ms = 0.0;
+        let mut root = Transform::IDENTITY;
+        for _ in 0..90 {
+            root = stand
+                .frame(
+                    &mut feet,
+                    (AT, 1.0, foot_plant::MOST_DROP_M),
+                    &mut floor,
+                    Some(&bend),
+                    ms,
+                )
+                .0;
+            ms += FRAME_MS;
+        }
+        let off = (stand.soles(root).iter().flatten())
+            .map(|&p| over(&mut floor, p).abs())
+            .fold(0.0, f32::max);
+        offs.push(off);
+        lines.push(format!("slope stance {slope}: soles within {off:.4} m"));
+    }
+    check(offs[0] <= SOLE_M && offs[1] > SOLE_M, lines.join("; "))
 }
 
 /// The legs swinging as a walk does, while the body crosses a slope.

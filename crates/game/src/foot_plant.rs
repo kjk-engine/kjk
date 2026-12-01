@@ -302,11 +302,24 @@ const STANDING_CLIPS: &[&str] = &[
 ];
 
 /// Whether the clip named `name` (a script's or a conversation's) stands on
-/// both feet (`STANDING_CLIPS`).
+/// both feet (`STANDING_CLIPS`, or a wield's ready stance, `g<wield>r<n>`).
 pub fn standing_clip(name: &str) -> bool {
-    STANDING_CLIPS
-        .iter()
-        .any(|standing| standing.eq_ignore_ascii_case(name))
+    let ready = name.len() == 4
+        && name.as_bytes()[0].eq_ignore_ascii_case(&b'g')
+        && name.as_bytes()[1].is_ascii_digit()
+        && name.as_bytes()[2].eq_ignore_ascii_case(&b'r')
+        && name.as_bytes()[3].is_ascii_digit();
+    ready
+        || STANDING_CLIPS
+            .iter()
+            .any(|standing| standing.eq_ignore_ascii_case(name))
+}
+
+/// Whether JA's legs animation `name` is one of its stances on a slope
+/// (`LEGS_LEFTUP1`, `LEGS_S1_RUP3`, …): the sim's legs already lift the
+/// uphill foot, which planting does itself, so that lift is taken off.
+pub fn slope_stance(name: &str) -> bool {
+    name.starts_with("LEGS_")
 }
 
 /// The share (0 to 1) of planting a body `distance` metres from the camera
@@ -374,6 +387,11 @@ pub struct Feet {
     planted_ms: Option<f64>,
     /// What the last planting did (`plant`), for the dumps.
     last: Option<Planted>,
+    /// Each leg's thigh, shin and foot as the last planting wrote them, and
+    /// as they stood before: a node no pose wrote since (one its clip does
+    /// not key, `cast::held_nodes`) is put back before it is bent again, so
+    /// the bends never add up from frame to frame.
+    written: [[Option<(Quat, Quat)>; 3]; 2],
 }
 
 /// What `Feet::plant` did, for probes and dumps: how far the body was
@@ -403,6 +421,12 @@ impl Feet {
         self.drop
     }
 
+    /// How far (metres) the legs as last planted are lowered for: what a body
+    /// not posed this frame stands lowered by, its legs as they were.
+    pub fn applied(&self) -> f32 {
+        self.last.map_or(0.0, |planted| planted.drop)
+    }
+
     /// Forgets the floors found: a door or a bridge moved.
     pub fn forget(&mut self) {
         for foot in &mut self.feet {
@@ -423,7 +447,7 @@ impl Feet {
             && self
                 .feet
                 .iter()
-                .all(|foot| foot.offset.abs() < SETTLED && foot.up.z > 1.0 - SETTLED)
+                .all(|foot| foot.offset.abs() < SETTLED && foot.up.angle_between(Vec3::Z) < SETTLED)
     }
 
     /// Plants the feet of the body `legs` (its nodes `nodes`) at `ms`, its
@@ -433,21 +457,24 @@ impl Feet {
     /// camera), lowering it `most_drop` metres at most. `floor` finds the
     /// walkable floor straight down from a point (game space) to a height,
     /// as the sim traces it. Run after the body is posed (its clips laid),
-    /// before its head is turned. A body settled back with a share of none
-    /// costs nothing.
+    /// before its head is turned. `slope` (0 to 1) is how much of the pose
+    /// is JA's slope stance (`slope_stance`), whose own lift of the uphill
+    /// foot is taken off. A body settled back with a share of none costs
+    /// nothing.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn plant<T: Transforms>(
         &mut self,
         legs: &Legs,
         nodes: &[Entity],
         (root, ground): (Transform, f32),
-        (share, most_drop): (f32, f32),
+        (share, most_drop, slope): (f32, f32, f32),
         floor: &mut dyn FnMut(Vec3, f32) -> Option<Floor>,
         ms: f64,
         transforms: &mut T,
     ) -> Option<Planted> {
-        // A body planted for the first time (just drawn) stands planted at
-        // once, its drop taken whole for the next frame too.
+        // A body planted for the first time (just drawn) has its feet set at
+        // once; its drop, read before this frame's pose, is taken whole from
+        // the next frame on.
         let first = self.planted_ms.is_none();
         let seconds = self
             .planted_ms
@@ -459,6 +486,7 @@ impl Feet {
             self.last = None;
             return None;
         }
+        self.unwrite(legs, nodes, transforms);
         let to_model = root.rotation.inverse();
         let model_up = (to_model * Vec3::Z).normalize_or(Vec3::Z);
         let mut planted = Planted {
@@ -472,10 +500,13 @@ impl Feet {
                 continue;
             };
             let ankle = root.transform_point(chain.ankle.translation);
-            // How high the clip lifts the foot over where it stands at rest.
+            // How high the clip lifts the foot over where it stands at rest;
+            // a slope stance's lift taken off.
             let lift = chain.ankle.translation.dot(model_up) - leg.sole;
+            let lifted = lift * slope.clamp(0.0, 1.0);
+            let lift = lift - lifted;
             let foot = &mut self.feet[side];
-            let (offset, up) = if share > 0.0 {
+            let (offset, up, floor_up) = if share > 0.0 {
                 let key = (Vec3::new(ankle.x, ankle.y, ground) / CACHE_STEP_M)
                     .round()
                     .as_ivec3();
@@ -497,23 +528,24 @@ impl Feet {
                         (
                             offset.clamp(-MOST_OFFSET_M, MOST_OFFSET_M) * share,
                             Vec3::Z.slerp(up, tilt).normalize_or(Vec3::Z),
+                            Vec3::Z.slerp(found.normal, share).normalize_or(Vec3::Z),
                         )
                     }
-                    _ => (0.0, Vec3::Z),
+                    _ => (0.0, Vec3::Z, Vec3::Z),
                 }
             } else {
-                (0.0, Vec3::Z)
+                (0.0, Vec3::Z, Vec3::Z)
             };
             wanted_offsets[side] = offset;
             foot.offset = ease(foot.offset, offset, seconds);
             let eased = 1.0 - (-seconds / EASE_S).exp();
             foot.up = foot.up.lerp(up, eased).normalize_or(Vec3::Z);
-            posed[side] = Some((chain, foot.offset, foot.up, lift, up));
+            posed[side] = Some((chain, foot.offset, foot.up, (lift, lifted), floor_up));
         }
         let lowest = wanted_offsets.into_iter().fold(0.0f32, f32::min);
         self.wanted = (-lowest).clamp(0.0, most_drop.max(0.0));
         for (side, leg) in legs.sides.iter().enumerate() {
-            let Some((chain, offset, up, lift, floor_up)) = posed[side].take() else {
+            let Some((chain, offset, up, (lift, lifted), floor_up)) = posed[side].take() else {
                 continue;
             };
             // The sole stays on the floor as the foot turns about its ankle;
@@ -521,7 +553,7 @@ impl Feet {
             let short = up.angle_between(floor_up);
             let tilt_lift = leg.sole * (1.0 / up.z.max(0.5) - 1.0)
                 + FOOT_HALF_M * short.sin() * stance_share(lift);
-            let rise = offset + self.drop + tilt_lift;
+            let rise = offset + self.drop + tilt_lift - lifted;
             let tilt = Quat::from_rotation_arc(model_up, (to_model * up).normalize_or(model_up));
             planted.offsets[side] = offset;
             planted.tilts[side] = up.angle_between(Vec3::Z).to_degrees();
@@ -531,6 +563,7 @@ impl Feet {
             let wanted = chain.ankle.translation + model_up * rise;
             if let Some(moved) = chain.bend(leg, nodes, (wanted, tilt), transforms) {
                 planted.moved[side] = moved;
+                self.written[side] = chain.written(leg, nodes, transforms);
             }
         }
         if first {
@@ -542,9 +575,9 @@ impl Feet {
 }
 
 /// A leg as posed, with its foot's planting as eased this frame: its
-/// offset (metres), its up and its floor's up (game space), and how high the
-/// clip lifts it (metres).
-type Eased = (Chain, f32, Vec3, f32, Vec3);
+/// offset (metres), its up (game space), how high the clip lifts it and how
+/// much of that lift a slope stance's is (metres), and its floor's up.
+type Eased = (Chain, f32, Vec3, (f32, f32), Vec3);
 
 /// A leg as posed, in the model's space: the thigh's parent, the thigh,
 /// the shin and the foot (`ankle`), each placed.
@@ -553,22 +586,65 @@ struct Chain {
     thigh: Transform,
     shin: Transform,
     ankle: Transform,
+    /// The thigh's, shin's and foot's own turns, as read.
+    locals: [Quat; 3],
+}
+
+impl Feet {
+    /// Puts back each leg node no pose wrote since the last planting wrote
+    /// it (`written`).
+    fn unwrite<T: Transforms>(&mut self, legs: &Legs, nodes: &[Entity], transforms: &mut T) {
+        for (leg, written) in legs.sides.iter().zip(&mut self.written) {
+            for (&node, was) in [leg.thigh, leg.shin, leg.foot].iter().zip(written) {
+                let Some((written, from)) = was.take() else {
+                    continue;
+                };
+                if let Some(t) = nodes.get(node).and_then(|&e| transforms.write(e))
+                    && t.rotation == written
+                {
+                    t.rotation = from;
+                }
+            }
+        }
+    }
 }
 
 impl Chain {
+    /// The thigh's, shin's and foot's turns as they stand now, each with its
+    /// turn as this chain read it (`Feet::written`).
+    fn written<T: Transforms>(
+        &self,
+        leg: &Leg,
+        nodes: &[Entity],
+        transforms: &T,
+    ) -> [Option<(Quat, Quat)>; 3] {
+        let before = self.locals;
+        let now = |node: usize| transforms.read(*nodes.get(node)?).map(|t| t.rotation);
+        [leg.thigh, leg.shin, leg.foot]
+            .map(now)
+            .into_iter()
+            .zip(before)
+            .map(|(now, before)| now.map(|now| (now, before)))
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap_or([None; 3])
+    }
+
     fn read<T: Transforms>(leg: &Leg, nodes: &[Entity], transforms: &T) -> Option<Chain> {
         let local = |at: usize| transforms.read(*nodes.get(at)?).copied();
         let parent = (leg.above.iter()).try_fold(Transform::IDENTITY, |above, &at| {
             Some(above.mul_transform(local(at)?))
         })?;
-        let thigh = parent.mul_transform(local(leg.thigh)?);
-        let shin = thigh.mul_transform(local(leg.shin)?);
-        let ankle = shin.mul_transform(local(leg.foot)?);
+        let own = [local(leg.thigh)?, local(leg.shin)?, local(leg.foot)?];
+        let thigh = parent.mul_transform(own[0]);
+        let shin = thigh.mul_transform(own[1]);
+        let ankle = shin.mul_transform(own[2]);
         Some(Chain {
             parent,
             thigh,
             shin,
             ankle,
+            locals: own.map(|t| t.rotation),
         })
     }
 
