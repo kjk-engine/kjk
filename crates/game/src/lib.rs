@@ -222,6 +222,8 @@ pub mod temporal;
 pub mod terminal;
 pub mod transcript;
 mod transforms;
+#[cfg(feature = "probes")]
+pub mod transition_probes;
 mod ui_composite;
 mod ui_input;
 pub mod ui_material;
