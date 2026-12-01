@@ -2222,15 +2222,17 @@ impl Cloth {
         self.collided.clone_from(&self.positions);
     }
 
-    /// Eases each cape particle's room from each arm (`arm_rooms`) toward
-    /// the room the arm leaves it against the trunk, over `ARM_EASE`. The
-    /// cape keeps off an arm as it is drawn while the arm is away from the
-    /// trunk. As the part of the arm nearest the particle closes on the
-    /// trunk, the room shrinks to the ragdoll's arm, so the cape slides off
-    /// a raised arm and is not trapped between the arm and the chest. Eased
-    /// over time, the room never changes from one substep to the next as a
-    /// rule that holds or lets go does. Such rules made Darth Nihilus's
-    /// cape flicker around his arms.
+    /// With the switch `arm_ease=1`, eases each cape particle's room from
+    /// each arm (`arm_rooms`) toward the room the arm leaves it against the
+    /// trunk, over `ARM_EASE`. The cape keeps off an arm as it is drawn
+    /// while the arm is away from the trunk. As the part of the arm nearest
+    /// the particle closes on the trunk, the room shrinks to the ragdoll's
+    /// arm, so the cape slides off and is not held between the arm and the
+    /// chest. Eased over time, the room never changes from one substep to
+    /// the next as a rule that holds or lets go does. Such rules made Darth
+    /// Nihilus's cape flicker around his arms. Without the switch, every
+    /// room stays at 1 and the cape keeps off the sleeves as they are
+    /// drawn.
     fn ease_arms(&mut self, h: f32) {
         let Cloth {
             pattern,
@@ -2240,10 +2242,7 @@ impl Cloth {
             arm_rooms,
             ..
         } = self;
-        // The switch `arm_ease=0` keeps every room at 1: the cape keeps
-        // off the sleeves as they are drawn, and an arm pressed against the
-        // chest may hold it there.
-        if crate::switches::value_or("arm_ease", 1.0) == 0.0 {
+        if crate::switches::value_or("arm_ease", 0.0) == 0.0 {
             return;
         }
         let parts = &pattern.body.parts;
