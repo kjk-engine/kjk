@@ -335,7 +335,7 @@ fn decode_creature(input: &mut Reader) -> Result<ObjectData, DecodeError> {
         .map(|_| Ok((input.string()?, input.string()?)))
         .collect::<Result<_, DecodeError>>()?;
     let at = input.at();
-    let sheet = match input.u8()? {
+    let mut sheet = match input.u8()? {
         0 => None,
         1 => Some(Sheet::decode(input)?),
         _ => return Err(input.invalid("sheet flag", at)),
@@ -349,9 +349,15 @@ fn decode_creature(input: &mut Reader) -> Result<ObjectData, DecodeError> {
         }),
         _ => return Err(input.invalid("senses flag", at)),
     };
-    let classes = (0..input.u32()?)
+    let classes: Vec<(u8, u8)> = (0..input.u32()?)
         .map(|_| Ok((input.u8()?, input.u8()?)))
         .collect::<Result<_, DecodeError>>()?;
+    if let Some(sheet) = &mut sheet {
+        sheet.weapon_master_level = classes
+            .iter()
+            .find(|(class, _)| *class == crate::levels::JEDI_WEAPON_MASTER)
+            .map_or(0, |(_, levels)| *levels);
+    }
     let gender = input.u8()?;
     let subrace = input.u8()?;
     let personal_space = input.f32()?;
@@ -380,6 +386,7 @@ fn decode_creature(input: &mut Reader) -> Result<ObjectData, DecodeError> {
         kind: ObjectKind::Creature,
         tag,
         cased_tag,
+        placed_tag: String::new(),
         template,
         position: [0.0; 3],
         yaw: 0.0,
@@ -387,6 +394,7 @@ fn decode_creature(input: &mut Reader) -> Result<ObjectData, DecodeError> {
         geometry: Vec::new(),
         use_points: Vec::new(),
         transitions: Vec::new(),
+        drawn: Default::default(),
         opens: Opens::Never,
         state: 0,
         ways: crate::module::Ways::One,

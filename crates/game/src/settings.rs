@@ -109,6 +109,9 @@ pub enum Action {
     Ready,
     /// Turn between the own eyes and JA's camera (`play_view::CameraMode`).
     View,
+    /// Turn photo mode on or off (`photo_mode`). It has no default chord on
+    /// a controller.
+    PhotoMode,
     /// The camera a step closer or farther (`camera_tune::zoomed`); past
     /// the nearest, the own eyes.
     ZoomIn,
@@ -131,6 +134,9 @@ pub enum Action {
     Report,
     /// Save a picture of the window in the screenshots folder (`report`).
     Screenshot,
+    /// Open or close the console (`console_view`), active whenever it is
+    /// bound.
+    Console,
 }
 
 /// The action bar's slots, from the first to the tenth.
@@ -159,7 +165,7 @@ pub(crate) const UNBOUND: &str = "none";
 /// Each action: its settings name, its label, its default key or mouse
 /// button (none for an action that has no key until the player binds one),
 /// and whether it is a movement key.
-pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 61] = [
+pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 63] = [
     (
         Action::Forward,
         "forward",
@@ -481,7 +487,7 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 61] = [
     (
         Action::Break,
         "break",
-        "Take a break",
+        "Pause",
         Some(Input::Key(KeyCode::KeyZ)),
         false,
     ),
@@ -497,6 +503,13 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 61] = [
         "view",
         "First person",
         Some(Input::Key(KeyCode::F1)),
+        false,
+    ),
+    (
+        Action::PhotoMode,
+        "photo_mode",
+        "Photo mode",
+        Some(Input::Key(KeyCode::F2)),
         false,
     ),
     (
@@ -569,6 +582,7 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 61] = [
         Some(Input::Key(KeyCode::PrintScreen)),
         false,
     ),
+    (Action::Console, "console", "Console", None, false),
 ];
 
 /// Keys a binding may name, by the name the screens and the file use.
@@ -783,6 +797,11 @@ impl Mods {
     pub(crate) fn covers(self, other: Mods) -> bool {
         self.0 & other.0 == other.0
     }
+
+    /// Builds `Mods` from held Ctrl, Shift, and Alt flags.
+    pub(crate) fn from_flags(ctrl: bool, shift: bool, alt: bool) -> Mods {
+        Mods(u8::from(ctrl) | (u8::from(shift) << 1) | (u8::from(alt) << 2))
+    }
 }
 
 /// A keyboard-and-mouse binding: a key or a mouse button, and the modifier
@@ -982,7 +1001,7 @@ pub struct Settings {
 /// KOTOR 2 has none, and it starts off. KOTOR 2's feedback options and
 /// their defaults are listed by the Feedback page (`ui::feedback::defaults`). A settings file that
 /// already holds a value for one keeps it.
-const DEFAULTS: [(&str, &str); 42] = [
+const DEFAULTS: [(&str, &str); 44] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     ("pad.invert", "false"),
@@ -1001,6 +1020,7 @@ const DEFAULTS: [(&str, &str); 42] = [
     ("display.vsync", "true"),
     (ui::screens::options::FRAME_LIMIT, "0"),
     ("display.msaa", "4"),
+    (ui::screens::options::SHARPENING, "0.35"),
     ("display.shadows", "high"),
     ("display.lighting", "classic"),
     (EFFECTS, "high"),
@@ -1013,10 +1033,14 @@ const DEFAULTS: [(&str, &str); 42] = [
     (ui::draw::CORNER_NOTICES, "true"),
     (ui::draw::TARGET_TOP, "true"),
     (AUTOSAVE, "true"),
+    (
+        ui::screens::options::CHEATS,
+        ui::screens::options::CHEATS_DEFAULT,
+    ),
     (COLLISION, "limited"),
     (DAMAGE_PARTY, ui::screens::options::DAMAGE_NORMAL),
     (DAMAGE_ENEMIES, ui::screens::options::DAMAGE_NORMAL),
-    (SABER_RULES, "ja"),
+    (SABER_RULES, "advanced"),
     (STANCE_SETS, "true"),
     (DUEL_BARS, "false"),
     (DUEL_WARNING, "false"),
@@ -1263,6 +1287,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             ui::draw::CORNER_NOTICES,
             ui::draw::TARGET_TOP,
             ui::screens::options::FRAME_LIMIT,
+            ui::screens::options::SHARPENING,
             ui::screens::options::JOIN_TALKS,
         ],
         // The window's mode and size alone: a start that did not get going
@@ -1460,6 +1485,7 @@ impl Settings {
                 }
             }
             ("reset", "pad") => {
+                self.values.remove(PAD_MODIFIER);
                 for (_, name, ..) in ACTIONS {
                     self.values.remove(&format!("pad.{name}"));
                 }
@@ -1493,6 +1519,18 @@ impl Settings {
             {
                 warn!("{key}: not a key a binding may use");
                 return;
+            }
+            (name, button) if name == PAD_MODIFIER => {
+                let Some(new_mod) = modifier_named(button) else {
+                    warn!("{button}: not a button a pad modifier may use");
+                    return;
+                };
+                let old_mod = self.modifier_button();
+                if new_mod != old_mod {
+                    self.migrate_pad_modifier(old_mod, new_mod);
+                }
+                self.values
+                    .insert(PAD_MODIFIER.into(), crate::pad::button_name(new_mod));
             }
             (name, chord)
                 if pad_action(name).is_some()
@@ -1558,18 +1596,62 @@ impl Settings {
         }
     }
 
+    /// The configured controller chord modifier button (`LeftTrigger` / LB
+    /// by default).
+    pub(crate) fn modifier_button(&self) -> bevy::input::gamepad::GamepadButton {
+        self.values
+            .get(PAD_MODIFIER)
+            .and_then(|value| modifier_named(value))
+            .unwrap_or(crate::pad::DEFAULT_MODIFIER)
+    }
+
+    /// Swaps `old_mod` and `new_mod` in every action's chord, so the new
+    /// modifier takes over the old one's chords and the old one takes the
+    /// actions the new one had. With LT as the new modifier, `LB+South`
+    /// becomes `LT+South`, Solo's `LB+LT` becomes `LT+LB`, Block moves from
+    /// LB to LT, and the alternate attack and Aim move from LT to LB. Each
+    /// button changes places with one other button, so no two actions end up
+    /// on one chord that were not on one before.
+    fn migrate_pad_modifier(
+        &mut self,
+        old_mod: bevy::input::gamepad::GamepadButton,
+        new_mod: bevy::input::gamepad::GamepadButton,
+    ) {
+        let swap = |button| match button {
+            button if button == old_mod => new_mod,
+            button if button == new_mod => old_mod,
+            button => button,
+        };
+        let current = self.pads();
+        for (action, name, ..) in ACTIONS {
+            let Some(chord) = current.chord(action) else {
+                continue;
+            };
+            let moved = crate::pad::Chord {
+                modifier: chord.modifier.map(swap),
+                button: swap(chord.button),
+            };
+            if moved != chord {
+                self.values.insert(format!("pad.{name}"), moved.name());
+            }
+        }
+    }
+
     /// The pad's chords: the defaults, with a file's `pad.<action>` over
     /// them (a chord's name, `Chord::name`, or `none` to unbind it).
     pub fn pads(&self) -> crate::pad::PadMap {
-        crate::pad::PadMap::with(ACTIONS.iter().filter_map(|(action, name, ..)| {
-            let value = self.values.get(&format!("pad.{name}"))?;
-            let chord = crate::pad::Chord::named(value);
-            if chord.is_none() && value != UNBOUND {
-                warn!("pad.{name}: {value} names no chord; the default stands");
-                return None;
-            }
-            Some((*action, chord))
-        }))
+        crate::pad::PadMap::with_modifier(
+            self.modifier_button(),
+            ACTIONS.iter().filter_map(|(action, name, ..)| {
+                let value = self.values.get(&format!("pad.{name}"))?;
+                let chord = crate::pad::Chord::named(value);
+                if chord.is_none() && value != UNBOUND {
+                    warn!("pad.{name}: {value} names no chord; the default stands");
+                    return None;
+                }
+                Some((*action, chord))
+            }),
+        )
     }
 
     /// How the pad turns the view: 0.4 to 1.6 times the default rate, the
@@ -1597,14 +1679,14 @@ impl Settings {
     }
 
     /// The saber rules a session played here plays by: those held for the
-    /// run (`--saber-rules`), else the setting's: JA's when unset or not a
-    /// name.
+    /// run (`--saber-rules`), else the setting's: Advanced when unset or not
+    /// a name.
     pub fn saber_rules(&self) -> SaberRules {
         self.held_rules.unwrap_or_else(|| {
             self.values
                 .get(SABER_RULES)
                 .and_then(|name| SaberRules::named(name))
-                .unwrap_or(SaberRules::Ja)
+                .unwrap_or(SaberRules::DuelAdvanced)
         })
     }
 
@@ -1690,6 +1772,7 @@ impl Settings {
             vsync: get("display.vsync") != "false",
             frame_limit: ui::screens::options::frame_limit(get(ui::screens::options::FRAME_LIMIT)),
             antialias: crate::temporal::Antialias::named(get("display.msaa")),
+            sharpening: self.fraction(ui::screens::options::SHARPENING, crate::sharpen::MEDIUM),
             gamma: crate::display::gamma(self.fraction("display.gamma", 0.5)),
             grass: get("display.grass") != "false",
         }
@@ -1724,8 +1807,16 @@ impl Settings {
     }
 
     /// The original game's lighting, or kjk's own with glow (the options'
-    /// Lighting).
+    /// Lighting). A run that started with Enhanced Lightmaps and a download
+    /// installed (`lighting_bakes::chosen`) keeps Enhanced Lightmaps until
+    /// kjk starts again, whatever the options say now. Its areas hold the
+    /// baked lightmaps, which Classic or plain Enhanced would show at the
+    /// wrong light. A run that started without them shows a change to
+    /// Enhanced Lightmaps as plain Enhanced until the next start.
     pub fn lighting(&self) -> crate::rolloff::LightingMode {
+        if crate::lighting_bakes::chosen() {
+            return crate::rolloff::LightingMode::Baked;
+        }
         let value = self.values.get("display.lighting");
         crate::rolloff::LightingMode::named(value.map_or("classic", String::as_str))
     }
@@ -1771,24 +1862,34 @@ impl Settings {
             .collect()
     }
 
-    /// The pad's rows the key mapping's controller tab shows: every action
-    /// but the stick's (moving, and walking by how far it is pushed), its
-    /// chord's name (`LB+South`; empty where none is bound).
+    /// The pad's rows the key mapping's controller tab shows: the chord
+    /// modifier button first, then every action but the stick's (moving, and
+    /// walking by how far it is pushed), its chord's name (`LB+South`; empty
+    /// where none is bound).
     pub fn pad_rows(&self) -> Vec<KeyRow> {
         let map = self.pads();
-        ACTIONS
-            .iter()
-            .filter(|(action, ..)| !STICK.contains(action))
-            .map(|(action, name, label, _, movement)| KeyRow {
-                action: name.to_string(),
-                label: label.to_string(),
-                key: map
-                    .chord(*action)
-                    .map_or_else(String::new, crate::pad::Chord::name),
-                movement: *movement,
-                shares: shares(*action),
-            })
-            .collect()
+        std::iter::once(KeyRow {
+            action: ui::screens::key_mapping::PAD_MODIFIER.to_string(),
+            label: "Chord modifier".to_string(),
+            key: crate::pad::button_name(map.modifier()),
+            movement: false,
+            shares: Vec::new(),
+        })
+        .chain(
+            ACTIONS
+                .iter()
+                .filter(|(action, ..)| !STICK.contains(action))
+                .map(|(action, name, label, _, movement)| KeyRow {
+                    action: name.to_string(),
+                    label: label.to_string(),
+                    key: map
+                        .chord(*action)
+                        .map_or_else(String::new, crate::pad::Chord::name),
+                    movement: *movement,
+                    shares: shares(*action),
+                }),
+        )
+        .collect()
     }
 }
 
@@ -1837,6 +1938,18 @@ fn shares(action: Action) -> Vec<String> {
                 .map(|(_, name, ..)| name.to_string())
         })
         .collect()
+}
+
+/// The setting holding the controller's chord modifier button.
+const PAD_MODIFIER: &str = "pad.modifier";
+
+/// The single pad button `name` names if it may serve as the chord modifier
+/// (any button in `BUTTONS` except `Start`, which cancels remapping and opens
+/// the pause menu).
+fn modifier_named(name: &str) -> Option<bevy::input::gamepad::GamepadButton> {
+    let chord = crate::pad::Chord::named(name)?;
+    (chord.modifier.is_none() && chord.button != bevy::input::gamepad::GamepadButton::Start)
+        .then_some(chord.button)
 }
 
 /// The action a `pad.<name>` setting binds, if it names one (not the pad's

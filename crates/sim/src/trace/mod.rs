@@ -38,6 +38,7 @@ mod moves;
 pub mod pull_attack_probes;
 mod record;
 mod rules;
+pub mod saber_fall_probes;
 mod scenario;
 pub mod stance_probes;
 pub mod stances;

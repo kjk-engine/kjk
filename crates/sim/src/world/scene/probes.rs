@@ -56,6 +56,7 @@ const PROBES: &[Probe] = &[
     ("cutscene_shot_rounds", cutscene_shot_rounds),
     ("cutscene_shot_at_object", cutscene_shot_at_object),
     ("script_push_throws", script_push_throws),
+    ("script_push_ends_linked", script_push_ends_linked),
     ("creature_lob_lands_on_target", creature_lob_lands_on_target),
     ("assured_shot_rounds", assured_shot_rounds),
     ("assured_shot_once_a_round", assured_shot_once_a_round),
@@ -147,6 +148,10 @@ const PROBES: &[Probe] = &[
     ("looping_row_plays_on", looping_row_plays_on),
     ("loop_outlives_a_clear", loop_outlives_a_clear),
     ("wait_for_gestures", wait_for_gestures),
+    (
+        "looping_gesture_holds_its_entry",
+        looping_gesture_holds_its_entry,
+    ),
     ("walks_at_kotor_speed", walks_at_kotor_speed),
     (
         "player_scripted_walk_at_its_row",
@@ -232,6 +237,7 @@ const PROBES: &[Probe] = &[
     ("alternating_walk_stalls", alternating_walk_stalls),
     ("predicted_matches", predicted_matches),
     ("saved_mid_walk", saved_mid_walk),
+    ("jump_clears_forced_move", jump_clears_forced_move),
 ];
 
 /// A step's length (ms).
@@ -353,7 +359,17 @@ object GetItemInSlot(int nInventorySlot, object oCreature=OBJECT_SELF);
 void ActionEquipItem(object oItem, int nInventorySlot, int bInstant=FALSE);
 // 37
 void SetLocked(object oTarget, int bLocked);
+// 38
+effect EffectVisualEffect(int nVisualEffectId, int nMissEffect=FALSE);
+// 39
+effect EffectLinkEffects(effect eChildEffect, effect eParentEffect);
+// 40
+void JumpToLocation(location lDestination);
 "#;
+
+/// K1's `visualeffects.2da` row of `VFX_DUR_HOLD`, the stasis field's look
+/// and hum, which `probe_hold_push_dummy` links to its push.
+const HOLD_ROW: i32 = 2008;
 
 /// The `ambientmusic.2da` row `probe_battle_music` makes the battle track.
 const BATTLE_ROW: u16 = 7;
@@ -427,6 +443,8 @@ fn tagged(tag: &str) -> [Op; 3] {
 ///   for nothing;
 /// - `probe_push_dummy` pushes the dummy away from the talker
 ///   (`EffectForcePushTargeted` at its location, applied at once);
+///   `probe_hold_push_dummy` applies the same push permanently, linked to
+///   the stasis field's look (`HOLD_ROW`);
 /// - `probe_face_zero` turns its caller to 0° (`SetFacing`);
 /// - `probe_lock_turn` and `probe_lock_head` put the talker on the
 ///   conversation's lock-orientation and head-follow lock lists;
@@ -486,16 +504,22 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
         program(&ops)
     };
     let cutscene = |animation, damage| cutscene_at("dummy", animation, damage);
-    let mut push = vec![Op::Const(Const::Float(0.0))];
-    push.extend(tagged("dummy"));
-    push.push(Op::Const(Const::Int(0)));
-    push.extend(tagged("talker"));
-    push.extend([
-        call(15, 1),
-        call(13, 2),
-        Op::Const(Const::Int(0)),
-        call(14, 4),
-    ]);
+    // At once, or held: linked to the stasis field's look, permanently.
+    let push = |held: bool| {
+        let mut ops = vec![Op::Const(Const::Float(0.0))];
+        ops.extend(tagged("dummy"));
+        ops.push(Op::Const(Const::Int(0)));
+        ops.extend(tagged("talker"));
+        ops.extend([call(15, 1), call(13, 2)]);
+        if held {
+            let look = [Const::Int(0), Const::Int(HOLD_ROW)].map(Op::Const);
+            ops.extend(look);
+            ops.extend([call(38, 2), call(39, 2)]);
+        }
+        let duration = if held { 2 } else { 0 };
+        ops.extend([Op::Const(Const::Int(duration)), call(14, 4)]);
+        program(&ops)
+    };
     let lock = |routine| {
         let mut ops = vec![Op::Const(Const::Int(1))];
         ops.extend(tagged("talker"));
@@ -736,7 +760,8 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
             ("probe_cutscene_shot", cutscene(SHOT_ROW, SCENE_DAMAGE)),
             ("probe_cutscene_kill", cutscene(SHOT_ROW, KILLING_DAMAGE)),
             ("probe_cutscene_gate", cutscene_at("gate", SHOT_ROW, 0)),
-            ("probe_push_dummy", program(&push)),
+            ("probe_push_dummy", push(false)),
+            ("probe_hold_push_dummy", push(true)),
             ("probe_face_zero", face_zero),
             ("probe_lock_turn", lock(7)),
             ("probe_lock_head", lock(8)),
@@ -766,6 +791,18 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
                 "probe_sleep_twice",
                 program(&[sleep.clone(), sleep].concat()),
             ),
+            ("probe_jump_mark", {
+                let [x, y, z] = floor_at(JUMP_MARK);
+                program(&[
+                    Op::Const(Const::Float(0.0)),
+                    Op::Const(Const::Float(z)),
+                    Op::Const(Const::Float(y)),
+                    Op::Const(Const::Float(x)),
+                    call(18, 3),
+                    call(19, 2),
+                    call(40, 1),
+                ])
+            }),
         ],
     )
     .with_dialogues(dialogues, voices)
@@ -2219,6 +2256,56 @@ fn creature_lob_lands_on_target() -> Found {
 /// Spire's blast throwing a soldier) knocks its target down and throws it
 /// away from the centre.
 fn script_push_throws() -> Found {
+    let pushed = pushed_dummy("probe_push_dummy")?;
+    check(pushed.thrown(), pushed.to_string())
+}
+
+/// A script's push applied permanently, linked to a stasis field's look
+/// (Brotherhood of Shadow's last boss on the player), throws its target as
+/// one applied at once does, and the look ends with the push: both
+/// executables end the push, and all linked to it, when the state of being
+/// pushed it brings ends, and that state lasts as long as the push was
+/// applied for (none, applied permanently).
+fn script_push_ends_linked() -> Found {
+    let pushed = pushed_dummy("probe_hold_push_dummy")?;
+    check(pushed.thrown() && !pushed.held, pushed.to_string())
+}
+
+/// What a script's push did to the dummy over half a second: whether it
+/// was knocked down, how far from the centre it stood before and after,
+/// and whether the stasis field's look was still on it at the end.
+struct Pushed {
+    down: bool,
+    before: f32,
+    after: f32,
+    held: bool,
+}
+
+impl Pushed {
+    /// Knocked down and thrown more than a metre away from the centre.
+    fn thrown(&self) -> bool {
+        self.down && self.after > self.before + 1.0
+    }
+}
+
+impl std::fmt::Display for Pushed {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let Pushed {
+            down,
+            before,
+            after,
+            held,
+        } = self;
+        write!(
+            f,
+            "knocked down {down}, {before:.2} m from the centre, then {after:.2} m, \
+             the stasis look still on {held}"
+        )
+    }
+}
+
+/// The dummy pushed away from the talker by `script`, in a cutscene.
+fn pushed_dummy(script: &str) -> Result<Pushed, String> {
     let mut ground = Ground::new(1)?;
     let host = ground.body(0)?;
     ground.put(host, [-6.0, -3.0]);
@@ -2226,20 +2313,29 @@ fn script_push_throws() -> Found {
     let dummy = ground.place(DUMMY, [-4.0, 2.0])?;
     ground.cutscene()?;
     let before = between(ground.at(talker), ground.at(dummy));
-    ground.run_script("probe_push_dummy", TALKER)?;
+    ground.run_script(script, TALKER)?;
     let mut down = false;
+    let mut held = false;
     for _ in 0..steps(500) {
         ground.step();
+        let now = ground.last.time_ms;
         let mut fighters = ground.world.world.query::<(&Id, &Fighting)>();
-        down |= fighters
+        let Some((_, fighting)) = fighters
             .iter(&ground.world.world)
-            .any(|(id, fighting)| id.0 == dummy && fighting.0.saber.floored());
+            .find(|(id, _)| id.0 == dummy)
+        else {
+            continue;
+        };
+        down |= fighting.0.saber.floored();
+        held = (fighting.0.effects.visuals(now)).any(|(row, ..)| i32::from(row) == HOLD_ROW);
     }
     let after = between(ground.at(talker), ground.at(dummy));
-    check(
-        down && after > before + 1.0,
-        format!("knocked down {down}, {before:.2} m from the centre, then {after:.2} m"),
-    )
+    Ok(Pushed {
+        down,
+        before,
+        after,
+        held,
+    })
 }
 
 /// A gunner's assured attack (`EffectAssuredHit`, then `ActionAttack`: Taris's
@@ -4556,8 +4652,11 @@ fn cut_clip_outlasts_voice() -> Found {
 /// line before began on (TSL's `kreia_kr`: 1200, then three 1000s under
 /// Kreia's words as the camera pans round Korriban): it films from where
 /// the clip began, and waiting on it (flag 1) it lasts what is left of the
-/// clip, 3 s from the first line's start; a second 1200 begins the clip
-/// afresh, 3 s from its own.
+/// clip, 3 s from the first line's start. A second 1200 while the clip
+/// still plays carries it on too, as the camera model goes on with a clip
+/// it already plays (TSLRCM's `enc_ruin`: Kreia's lines each start
+/// `cut001w`, one flight); a 1201 begins its own clip afresh, 3 s from its
+/// own start.
 fn carried_camera_clip_holds() -> Found {
     let second = |animation: u16| {
         let mut talk = in_turn(&["", ""]);
@@ -4565,11 +4664,12 @@ fn carried_camera_clip_holds() -> Found {
         talk.entries[0].camera_animation = 1200;
         talk.entries[1].camera_animation = animation;
         talk.entries[1].wait_flags = 1;
+        let clip = |name: &str| (("probe_cam".to_string(), name.to_string()), 3000);
         let mut ground = Ground::staged(
             1,
             Stage {
                 talk,
-                camera_clips: [(("probe_cam".to_string(), "cut001w".to_string()), 3000)].into(),
+                camera_clips: [clip("cut001w"), clip("cut002w")].into(),
                 ..Stage::default()
             },
         )?;
@@ -4585,12 +4685,17 @@ fn carried_camera_clip_holds() -> Found {
             c.until_ms - first,
         ])
     };
-    let (carried, afresh) = (second(1000)?, second(1200)?);
+    let (carried, again, afresh) = (second(1000)?, second(1200)?, second(1201)?);
     let shown = carried[0];
     check(
-        shown > 0 && carried == [shown, 0, 3000] && afresh == [shown, shown, shown + 3000],
+        shown > 0
+            && shown < 3000
+            && carried == [shown, 0, 3000]
+            && again == carried
+            && afresh == [shown, shown, shown + 3000],
         format!(
-            "second line [shown, clip from, until] after the first: carried {carried:?}, afresh {afresh:?}"
+            "second line [shown, clip from, until] after the first: carried {carried:?}, \
+             the same clip again {again:?}, another clip {afresh:?}"
         ),
     )
 }
@@ -4970,6 +5075,41 @@ fn wait_for_gestures() -> Found {
     stage.gestures = vec![Some(BOW)];
     stage.clips = [((0, BOW), 2000)].into();
     lasts(stage, 2000)
+}
+
+/// A looping `AnimList` gesture, the owner lying dead
+/// (`ANIMATION_LOOPING_DEAD`), loops for as long as its entry is shown. It
+/// goes on past the line's length while the replies wait for the player,
+/// and it ends with the conversation. Brotherhood of Shadow's last scene on
+/// the Orion pauses its conversation between lines that lay the player down,
+/// and the player stood up in each pause.
+fn looping_gesture_holds_its_entry() -> Found {
+    const DEAD: u16 = 26;
+    let mut stage = line("Hi.", None, 0, None);
+    stage.talk.entries[0].anims = vec![("OWNER".into(), 10_000)];
+    stage.gestures = vec![Some(DEAD)];
+    let mut ground = Ground::staged(1, stage)?;
+    ground.cutscene()?;
+    let talker = ground.object(TALKER)?;
+    let c = (ground.last.talk.conversations.first()).ok_or("no conversation under way")?;
+    let line_ms = c.until_ms - c.shown_ms;
+    for _ in 0..steps(3000) {
+        ground.step();
+    }
+    let lying = |ground: &Ground| {
+        (ground.entity(talker).and_then(|e| e.fighter?.acting))
+            .is_some_and(|acting| acting.animation == DEAD && acting.playing(ground.last.time_ms))
+    };
+    let held = lying(&ground);
+    ground.goodbye()?;
+    ground.step();
+    let after = lying(&ground);
+    check(
+        line_ms < 3000 && held && !after,
+        format!(
+            "a line of {line_ms} ms: the talker lies 3 s after it began {held}, after the conversation {after}"
+        ),
+    )
 }
 
 impl Ground {
@@ -7540,6 +7680,33 @@ fn saved_mid_walk() -> Found {
         format!(
             "ended at step {saved:?} and {load:?}, {:.5} m apart",
             between(there, here)
+        ),
+    )
+}
+
+/// Where `probe_jump_mark` jumps the walker (m).
+const JUMP_MARK: [f32; 2] = [-3.0, 2.0];
+
+/// A script jumps the walker with `JumpToLocation` while the walker is on
+/// a forced move (`ActionForceMoveToLocation`). The jump ends the forced
+/// move. Without that, the move's timeout would fire after the jump and
+/// put the walker back at the place the move was heading for. Brotherhood
+/// of Shadow's `vision3` jumps creatures that are still on forced moves.
+/// A wait queued behind the forced move stays in the queue, because the
+/// jump goes to the top of the queue and keeps the other actions.
+fn jump_clears_forced_move() -> Found {
+    let (mut ground, walker) = walking_ground(WALK_FROM, true)?;
+    ground.queue(walker, move_to(WALK_TO, false, Some(1000)));
+    walked(&mut ground, walker, Queue::Wait { ms: 60_000 }, 160);
+    ground.run_script("probe_jump_mark", WALKER)?;
+    let queued_after_jump = ground.queued(walker);
+    ground.idle(1500);
+    let off = between(ground.at(walker), floor_at(JUMP_MARK));
+    let queued_later = ground.queued(walker);
+    check(
+        queued_after_jump == 1 && queued_later == 1 && off <= 0.1,
+        format!(
+            "off={off:.3} m, queued_after_jump={queued_after_jump}, queued_later={queued_later}"
         ),
     )
 }

@@ -140,6 +140,7 @@ pub use checks::*;
 mod gear;
 use gear::*;
 mod chaos;
+pub(crate) mod coop;
 
 /// How close a walk to an object comes (metres, seen from above) before
 /// it is there (`to`). A use is made from within its click's reach, as the
@@ -298,15 +299,22 @@ const UNWEDGE_M: f32 = 1.5;
 const UNWEDGE_MS: u64 = 1000;
 
 /// The floor a walk wedged at `at` making for `aim` (units) walls
-/// (`TurnedBack::wedged`): `UNWEDGE_M` on towards it, past what the box
-/// stops against, short of where it stands.
+/// (`TurnedBack::wedged`): up to `UNWEDGE_M` on towards it, clamped to `aim`
+/// itself so a nearby corner is never overshot and left unwalled (Dantooine's
+/// `repairtable2`, where a corner 0.67 m ahead sat 4 cm outside the 1.5 m
+/// overshoot's walled ring).
 fn wedged_at(at: [f32; 3], aim: [f32; 3]) -> [f32; 3] {
+    wedged_at_dist(at, aim, UNWEDGE_M)
+}
+
+fn wedged_at_dist(at: [f32; 3], aim: [f32; 3], max_m: f32) -> [f32; 3] {
     let way = [aim[0] - at[0], aim[1] - at[1], 0.0];
     let length = sim::math::flat_length(way);
     if length <= f32::EPSILON {
         return at;
     }
-    sim::math::mad(at, UNWEDGE_M / UNIT / length, way)
+    let step = (max_m / UNIT).min(length);
+    sim::math::mad(at, step / length, way)
 }
 
 /// Whether a walk backing off from a wedge walls the floor it wedged at
@@ -383,6 +391,126 @@ fn wedge_loses_foe(placeable_in_way: bool, way_round: impl FnOnce() -> bool) -> 
     !placeable_in_way && !way_round()
 }
 
+/// A clear stand (metres) beside and past an obstacle on the line from `from`
+/// to `aim` (metres), paired with the `backing_side` (`-127` left, `+127`
+/// right) of that open side: used when walling the navigation mesh at a
+/// placeable/shape wedge leaves no alternate navmesh route (`!leads_round`,
+/// e.g. Taris's Lower City `rfpilemd` against the north wall, where a wide
+/// street face spans both the pile and the open lane south of it).
+fn bypass_spot(
+    level: &sim::Level,
+    from: [f32; 3],
+    aim: [f32; 3],
+    preferred_side: i8,
+) -> Option<([f32; 3], Option<[f32; 3]>, i8)> {
+    let way = [aim[0] - from[0], aim[1] - from[1]];
+    let len = (way[0] * way[0] + way[1] * way[1]).sqrt();
+    if len <= 0.1 {
+        return None;
+    }
+    let dir = [way[0] / len, way[1] / len];
+    // `right = (dir.y, -dir.x)` matches `Command::right > 0` in `angle_vectors`.
+    let right = [dir[1], -dir[0]];
+    let forward = len.clamp(UNWEDGE_M, 2.5);
+    let anchor = [from[0] + dir[0] * forward, from[1] + dir[1] * forward, from[2]];
+    let sides = if preferred_side >= 0 {
+        [(1.0f32, 127i8), (-1.0, -127)]
+    } else {
+        [(-1.0f32, -127i8), (1.0, 127)]
+    };
+    let nav = level.nav();
+    let snap = |p_m: [f32; 3]| -> Option<[f32; 3]> {
+        let mut origin = p_m.map(|v| v / UNIT);
+        if let Some(nav) = nav {
+            let soles = [p_m[0], p_m[1], p_m[2] + sim::motion::SOLE_Z * UNIT];
+            nav.locate(soles, 0.5, 0.5)?;
+            let floor = nav.height(soles, 1.0, 1.0)?;
+            origin[2] = floor / UNIT - sim::motion::SOLE_Z;
+        }
+        Some(origin)
+    };
+    let clear = |origin: [f32; 3]| {
+        level.fits_put_down(origin) && !level.beside_shape(origin, SHAPE_NEAR_M / UNIT)
+    };
+    for wide in [2.0f32, 3.0, 4.0] {
+        for (sign, key) in sides {
+            let Some(origin) = snap([
+                anchor[0] + right[0] * sign * wide,
+                anchor[1] + right[1] * sign * wide,
+                anchor[2],
+            ]) else {
+                continue;
+            };
+            if !clear(origin) {
+                continue;
+            }
+            let Some(out) = snap([
+                from[0] + right[0] * sign * wide * 0.75,
+                from[1] + right[1] * sign * wide * 0.75,
+                from[2],
+            ]) else {
+                continue;
+            };
+            if !clear(out) || !level.passes(out, origin) {
+                continue;
+            }
+            let Some(mid) = snap([
+                (out[0] + origin[0]) * 0.5 * UNIT,
+                (out[1] + origin[1]) * 0.5 * UNIT,
+                anchor[2],
+            ]) else {
+                continue;
+            };
+            if !clear(mid) {
+                continue;
+            }
+            return Some((origin.map(|v| v * UNIT), None, key));
+        }
+    }
+    // No direct lateral bypass: escape a U-shaped nook (such as Anchorhead's
+    // `swpbike2` beside `CivilFootLker` and the east wall) by retreating along
+    // `-dir` and stepping laterally out into an open lane past the obstacle.
+    for retreat in [2.5f32, 3.5, 4.5] {
+        let Some(back) = snap([
+            from[0] - dir[0] * retreat,
+            from[1] - dir[1] * retreat,
+            from[2],
+        ]) else {
+            continue;
+        };
+        if !clear(back) {
+            continue;
+        }
+        let back_m = back.map(|v| v * UNIT);
+        for wide in [2.5f32, 3.5, 4.5] {
+            for (sign, key) in sides {
+                let Some(side_spot) = snap([
+                    back_m[0] + right[0] * sign * wide,
+                    back_m[1] + right[1] * sign * wide,
+                    back_m[2],
+                ]) else {
+                    continue;
+                };
+                if !clear(side_spot) || !level.passes(back, side_spot) {
+                    continue;
+                }
+                let side_m = side_spot.map(|v| v * UNIT);
+                let Some(ahead_spot) = snap([
+                    side_m[0] + dir[0] * 2.5,
+                    side_m[1] + dir[1] * 2.5,
+                    side_m[2],
+                ]) else {
+                    continue;
+                };
+                if clear(ahead_spot) && level.passes(side_spot, ahead_spot) {
+                    return Some((back_m, Some(side_m), key));
+                }
+            }
+        }
+    }
+    None
+}
+
 /// How near (metres, across) the floor a player off the navigation mesh
 /// steps back onto is to be straight under it (on a body's head, a prop),
 /// and how far ahead it then walks instead (`step_off`).
@@ -424,22 +552,93 @@ const EDGE_FALL_M: f32 = 8.0;
 /// and the walk there held the player against that wall, while the gap
 /// between the pipes it had risen through lay 1 m to its side.
 fn back_down(level: &sim::Level, player: &sim::motion::MotionState, spot: [f32; 3]) -> [f32; 3] {
+    back_down_matching(level, player, spot, |rest| sim::walk::on_mesh(level, rest))
+}
+
+/// Like `back_down`, accepting only landing spots matching `accept`.
+fn back_down_matching(
+    level: &sim::Level,
+    player: &sim::motion::MotionState,
+    spot: [f32; 3],
+    accept: impl Fn([f32; 3]) -> bool,
+) -> [f32; 3] {
     let from = player.origin;
     let ahead = step_off(player, spot);
-    if drops_onto_mesh(level, from, ahead) {
+    if drops_matching(level, from, ahead, &accept) {
         return ahead;
     }
     let near = |at: [f32; 3]| flat(at.map(|v| v * UNIT), spot.map(|v| v * UNIT));
-    (1..=EDGE_RINGS)
-        .find_map(|ring| {
+    if let Some(direct) = (1..=EDGE_RINGS).find_map(|ring| {
+        let reach = f32::from(ring) * EDGE_RING_M / UNIT;
+        (0..EDGE_SPOTS)
+            .map(|k| {
+                let yaw = f32::from(k) * 360.0 / f32::from(EDGE_SPOTS);
+                let (way, _, _) = sim::math::angle_vectors([0.0, yaw, 0.0]);
+                sim::math::mad(from, reach, way)
+            })
+            .filter(|&at| drops_matching(level, from, at, &accept))
+            .min_by(|a, b| near(*a).total_cmp(&near(*b)))
+    }) {
+        return direct;
+    }
+    // No single straight move steps straight off this ledge (a bed between walls
+    // or an alcove whose open side lies around a corner): walk first to a
+    // reachable perch on the same ledge that does have a straight drop onto
+    // `accept`, preferring one with an immediate edge (`ring` smallest).
+    let accept = &accept;
+    const TWO_HOP_SPOTS: u8 = 8;
+    let mut vias: Vec<[f32; 3]> = (1u8..=5u8)
+        .flat_map(|ring| {
             let reach = f32::from(ring) * EDGE_RING_M / UNIT;
-            (0..EDGE_SPOTS)
-                .map(|k| {
-                    let yaw = f32::from(k) * 360.0 / f32::from(EDGE_SPOTS);
-                    let (way, _, _) = sim::math::angle_vectors([0.0, yaw, 0.0]);
-                    sim::math::mad(from, reach, way)
+            (0..TWO_HOP_SPOTS).filter_map(move |k| {
+                let yaw = f32::from(k) * 360.0 / f32::from(TWO_HOP_SPOTS);
+                let (way, _, _) = sim::math::angle_vectors([0.0, yaw, 0.0]);
+                let at = sim::math::mad(from, reach, way);
+                let rest = [sim::motion::STEP_HEIGHT, 0.0].into_iter().find_map(|lift| {
+                    let over = [at[0], at[1], from[2] + lift];
+                    level
+                        .passes_lifted(from, over, lift)
+                        .then(|| level.falls_to(over, EDGE_FALL_M / UNIT))
+                        .flatten()
+                })?;
+                (!accept(rest) && (rest[2] - from[2]).abs() * UNIT <= 1.5).then_some(rest)
+            })
+        })
+        .collect();
+    if let Some(nav) = level.nav() {
+        let from_m = from.map(|v| v * UNIT);
+        let reach_m = f32::from(EDGE_RINGS) * EDGE_RING_M;
+        for face in &nav.faces {
+            if face.covered || collision::nav::flat_length(face.centre, from_m) > reach_m {
+                continue;
+            }
+            let rest = [
+                face.centre[0] / UNIT,
+                face.centre[1] / UNIT,
+                face.centre[2] / UNIT - sim::motion::SOLE_Z,
+            ];
+            if !accept(rest)
+                && [sim::motion::STEP_HEIGHT, 0.0]
+                    .into_iter()
+                    .any(|lift| level.passes_lifted(from, rest, lift))
+            {
+                vias.push(rest);
+            }
+        }
+    }
+    (1u8..=3u8)
+        .find_map(|exit_ring| {
+            let reach = f32::from(exit_ring) * EDGE_RING_M / UNIT;
+            vias.iter()
+                .filter(|&&via| {
+                    (0..EDGE_SPOTS).any(|k| {
+                        let yaw = f32::from(k) * 360.0 / f32::from(EDGE_SPOTS);
+                        let (way, _, _) = sim::math::angle_vectors([0.0, yaw, 0.0]);
+                        let at = sim::math::mad(via, reach, way);
+                        drops_matching(level, via, at, accept)
+                    })
                 })
-                .filter(|&at| drops_onto_mesh(level, from, at))
+                .copied()
                 .min_by(|a, b| near(*a).total_cmp(&near(*b)))
         })
         .unwrap_or(ahead)
@@ -449,12 +648,21 @@ fn back_down(level: &sim::Level, player: &sim::motion::MotionState, spot: [f32; 
 /// over to above `to` at its own height, or lifted a step as it steps
 /// (`Level::passes`), and, let go there, falls onto the navigation mesh.
 fn drops_onto_mesh(level: &sim::Level, from: [f32; 3], to: [f32; 3]) -> bool {
+    drops_matching(level, from, to, |rest| sim::walk::on_mesh(level, rest))
+}
+
+fn drops_matching(
+    level: &sim::Level,
+    from: [f32; 3],
+    to: [f32; 3],
+    accept: impl Fn([f32; 3]) -> bool,
+) -> bool {
     [sim::motion::STEP_HEIGHT, 0.0].into_iter().any(|lift| {
         let over = [to[0], to[1], from[2] + lift];
         level.passes_lifted(from, over, lift)
             && level
                 .falls_to(over, EDGE_FALL_M / UNIT)
-                .is_some_and(|rest| sim::walk::on_mesh(level, rest))
+                .is_some_and(&accept)
     })
 }
 
@@ -527,6 +735,11 @@ pub struct Options {
     /// A build's text (`--build`, `build::parse`): the character a new
     /// game makes, and the plan every level taken follows.
     pub build: Option<String>,
+    /// Play the route in a 2-seat co-op session (`coop::CoopSession`) with
+    /// Seat 0 and Seat 1 alternating turns.
+    pub coop: bool,
+    /// Network conditions between host and guest under `--coop`.
+    pub coop_netem: String,
 }
 
 /// Plays `options.route` from `options.module`; see the module's notes.
@@ -550,10 +763,20 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
             let rate = TickRate::default();
             let world = match options.module.strip_prefix('@') {
                 Some(name) => {
+                    let path = if options.coop && !name.ends_with(".kjkv") {
+                        let coop_path = checkpoint(&format!("{}-coop", options.game), name);
+                        if coop_path.exists() {
+                            coop_path
+                        } else {
+                            checkpoint(&options.game, name)
+                        }
+                    } else {
+                        checkpoint(&options.game, name)
+                    };
                     let mut world = resume(
                         &installer,
                         &rate,
-                        &checkpoint(&options.game, name),
+                        &path,
                         options.stale,
                     )?;
                     // God mode holds on a loaded world too.
@@ -572,19 +795,27 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                         let gear = build.worn(reached.max(1));
                         crate::persona::remake(&mut world, installer.base_resolver()?, &build.made, &gear)?;
                     }
+                    if options.coop {
+                        world.set_seats_held(2);
+                    }
                     world
                 }
                 None => {
-                    let request = installer.request(&options.module, options.arrive.as_deref(), 1);
+                    let seats = if options.coop { 2 } else { 1 };
+                    let request = installer.request(&options.module, options.arrive.as_deref(), seats);
                     let prepared = installer.prepare(&request, false)?;
                     let config = sim::WorldConfig {
                         seed: 1,
-                        seats: 1,
+                        seats,
                         wanderers: 0,
                         spawn: [0.0; 3],
                         yaw: 0.0,
                         sheet: options.sheet,
-                        guests: sim::Guests::Avatars,
+                        guests: if options.coop {
+                            sim::Guests::Companions
+                        } else {
+                            sim::Guests::Avatars
+                        },
                     };
                     let mut world = sim::SimWorld::new(config, sim::Level::arena())
                         .map_err(|e| e.to_string())?;
@@ -603,6 +834,9 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                     | sim::combat::sheet::flags::MIGHTY),
                         );
                     }
+                    if options.coop {
+                        world.set_seats_held(2);
+                    }
                     world
                 }
             };
@@ -610,11 +844,26 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                 crate::stage::with_followers(world, &options.followers, Some(&installer))?;
             crate::by_hand::set_globals(&mut world, &options.globals);
             crate::by_hand::queue_scripts(&mut world, &options.scripts)?;
-            if options.droids {
+            if options.coop {
+                world.set_seats_held(2);
+            } else if options.droids {
                 world.set_seats_held(chaos::HELD);
             }
             let mut watch = chaos::Watch::new(options.droids);
             let mut last = world.snapshot();
+            let mut coop = options
+                .coop
+                .then(|| {
+                    coop::CoopSession::new(
+                        &installer,
+                        &world,
+                        &last,
+                        options.arrive.as_deref(),
+                        rate,
+                        &options.coop_netem,
+                    )
+                })
+                .transpose()?;
             let mut recorder = sim::Recorder::new(rate.hz(), last.clone(), world.level().id(), 100, world.stance_ids())
                 .with_script(world.script_state().clone());
             let mut earlier: Vec<(u64, Vec<u8>)> = Vec::new();
@@ -635,32 +884,52 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
             let mut says: VecDeque<String> = VecDeque::new();
             // The companions the next party selection takes, if asked.
             let mut chosen: Option<[u8; 2]> = None;
-            let mut answered = BTreeSet::new();
-            let mut skipped = BTreeSet::new();
+            let mut answered: BTreeSet<(Seat, u32, u64)> = BTreeSet::new();
+            let mut skipped: BTreeSet<(Seat, u32, u64)> = BTreeSet::new();
+            let mut guest_marked: BTreeMap<(u32, u64), usize> = BTreeMap::new();
             // Replies taken, by conversation: an offer not given a pick
             // takes the first not taken yet, and when all were (a hub of
             // questions), its last, which leaves.
             let mut replied: BTreeSet<(u32, u32)> = BTreeSet::new();
-            let mut reply = 0u8;
+            let mut host_reply = 0u8;
+            let mut guest_reply = 0u8;
             let mut tick = last.tick;
             let mut outcomes = Vec::new();
             let mut said: Vec<String> = Vec::new();
             let goal_ms = options.goal_seconds * 1000;
+            // Co-op: if a `use` -> `talk` pair is cut short by combat damage
+            // ("its listener was hurt"), fight nearby hostiles first and retry the `use`.
+            struct UseForTalk {
+                goal_index: usize,
+                says: VecDeque<String>,
+                picks: VecDeque<u8>,
+                added_tag: Option<String>,
+                talk_lines: usize,
+                retries: u8,
+            }
+            let mut last_use_for_talk: Option<UseForTalk> = None;
+            let mut coop_fight_before_use = false;
+            let mut last_guest_to: Option<(String, Option<usize>)> = None;
             // A remade character's levels, taken before the first goal:
             // each the build's plan's picks, until its XP allows no more.
             if options.remake {
                 while let Some(class) = level_due(&world, &last) {
                     let level = last.own(Seat(0)).and_then(|own| own.sheet).map(|sheet| sheet.level);
                     let planned = build.as_ref().and_then(|build| planned(&world, &last, class, &build.plan));
-                    let mut input = TickInput::default();
-                    input.act(
-                        Seat(0),
-                        Action::LevelUp(planned.unwrap_or(sim::levels::Choices {
-                            class,
-                            ..sim::levels::Choices::default()
-                        })),
-                    );
-                    last = step_on(&mut world, &mut tick, &rate, (&mut recorder, &mut motion, &mut story), (input, &mut watch, &last));
+                    let action = Action::LevelUp(planned.unwrap_or(sim::levels::Choices {
+                        class,
+                        ..sim::levels::Choices::default()
+                    }));
+                    last = step_world(
+                        &mut world,
+                        &mut tick,
+                        &rate,
+                        &installer,
+                        &mut coop,
+                        (&mut recorder, &mut motion, &mut story),
+                        (Command::default(), Command::default(), vec![(Seat(0), action)]),
+                        (&mut watch, &last),
+                    )?;
                     if last.own(Seat(0)).and_then(|own| own.sheet).map(|sheet| sheet.level) == level {
                         return Err(format!("--remake: level {} of the build was refused", level.unwrap_or(0) + 1));
                     }
@@ -692,7 +961,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
             };
             let mut down = false;
             // Actions for the next step: the screen closed, a leader made.
-            let mut acts: Vec<Action> = Vec::new();
+            let mut acts: Vec<(Seat, Action)> = Vec::new();
             // The player's conversations as they end (`Talks`), and whether
             // the world stands settled (`Settle`).
             let mut talks = Talks::default();
@@ -702,6 +971,10 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
             // When the last goal that took steps began: a `talk` takes a
             // conversation that ended since (`Talks::claim`).
             let mut stepped_from = last.time_ms;
+            // When the goal before an intervening `fight` began: lets a later
+            // `talk` claim a queued `say`/`pick` conversation that played out
+            // just before the fight (`Korriban`'s `to k39_trg_initacid` -> `fight 30` -> `talk`).
+            let mut fight_before_talk_since: Option<u64> = None;
             // The door or trigger the party last left a module by (its tag):
             // an `exit` naming it, with nothing so tagged where the party is
             // now, was already taken (a walk up to the Undercity's lift that
@@ -722,7 +995,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
             // `ShowChemicalUpgradeScreen`): a `craft` or `fit` presses its
             // buttons, until a conversation or another module closes it; and
             // what the sim refused there since (its line).
-            let mut bench_shown: Option<Screen> = None;
+            let mut bench_shown: Option<(Seat, Screen)> = None;
             let mut bench_refused: Option<String> = None;
             // The credits rolled (`StartCreditSequence`), and the game's end
             // after them (`EndGame` without its death screen): won.
@@ -782,8 +1055,61 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                 // the script deferred after showing it runs on.
                 if bench_shown.is_some() && !matches!(goal, Goal::Fit(..) | Goal::Craft(_)) {
                     bench_shown = None;
-                    acts.push(Action::ScreenClosed);
+                    acts.push((Seat(0), Action::ScreenClosed));
                 }
+                let pre_use = (options.coop && matches!(goal, Goal::Use(_))).then(|| {
+                    (
+                        says.clone(),
+                        picks.clone(),
+                        world.script_report().talk.len(),
+                    )
+                });
+                let leader_target = match goal {
+                    Goal::To(Target::Tag(tag, nth)) => {
+                        let level = world.level();
+                        let empty = BTreeSet::new();
+                        let here = Here::new(level, &last, &empty);
+                        find(&here, tag, *nth)
+                            .and_then(|(index, _)| here.facts(index))
+                            .is_some_and(|data| data.kind == ObjectKind::Trigger)
+                    }
+                    Goal::Use(Target::Tag(tag, nth)) => {
+                        let level = world.level();
+                        let empty = BTreeSet::new();
+                        let here = Here::new(level, &last, &empty);
+                        find(&here, tag, *nth).is_some_and(|(index, _)| {
+                            here.facts(index).is_some_and(|data| {
+                                data.kind == ObjectKind::Door
+                                    && object_of(&here, index).locked(data.opens)
+                            })
+                        })
+                    }
+                    _ => false,
+                };
+                let leader_transition_to = leader_target
+                    || (matches!(goal, Goal::To(_))
+                        && goals[at_goal + 1..]
+                            .iter()
+                            .find(|(_, g)| !matches!(g, Goal::Wait(_)))
+                            .is_some_and(|(_, g)| {
+                                matches!(g, Goal::Module(_) | Goal::If(Condition::In(_), _))
+                            }))
+                    || (matches!(goal, Goal::Use(_))
+                        && (says.iter().any(|s| s.contains('['))
+                            || goals[at_goal + 1..]
+                                .iter()
+                                .find(|(_, g)| {
+                                    !matches!(
+                                        g,
+                                        Goal::Wait(_) | Goal::Talk | Goal::Say(_) | Goal::Pick(_)
+                                    )
+                                })
+                                .is_some_and(|(_, g)| matches!(g, Goal::Craft(_) | Goal::Fit(..)))));
+                let mut actor = coop.as_mut().map_or(Seat(0), |session| {
+                    session
+                        .turns
+                        .begin_goal(&world, &last, goal, leader_transition_to)
+                });
                 let started_ms = last.time_ms;
                 let started_wall = std::time::Instant::now();
                 let started_tick = tick;
@@ -817,6 +1143,8 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                 let mut seen_target = false;
                 // Until when a walk held up by a body backs off.
                 let mut backing_until = 0u64;
+                // Total time spent waiting on party combat cooldown this goal (ms).
+                let mut cooled_ms = 0u64;
                 // Closed doors the sim heard refuse the player's press, and
                 // those that stayed shut once their scripts had played out
                 // (a fail-to-open script that only says why: Manaan's
@@ -843,6 +1171,10 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                 let mut stilled: Option<(&str, u64)> = None;
                 // Which way it steps aside, the other each time.
                 let mut backing_side = 127i8;
+                // A clear stand (with an optional second waypoint for U-nooks)
+                // beside/past a placeable wedge to walk to once backing off
+                // clears the obstacle, and until when (ms).
+                let mut bypass: Option<([f32; 3], Option<[f32; 3]>, u64)> = None;
                 // Until when a walk stuck off its corner's line steps back
                 // to that corner, and where it is (metres).
                 let mut unwedge_until = 0u64;
@@ -917,20 +1249,31 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                     met = true;
                 }
                 if let Goal::LevelUp(class) = goal {
-                    acts.push(Action::LevelUp(sim::levels::Choices {
-                        class: *class,
-                        ..sim::levels::Choices::default()
-                    }));
+                    acts.push((
+                        Seat(0),
+                        Action::LevelUp(sim::levels::Choices {
+                            class: *class,
+                            ..sim::levels::Choices::default()
+                        }),
+                    ));
                     met = true;
                 } else if let Some(class) = level_due(&world, &last) {
                     // A level the party's XP allows, taken at once as a
                     // player would, in the class taken last: the build's
                     // plan's picks, else the game's. One a goal.
                     let planned = build.as_ref().and_then(|build| planned(&world, &last, class, &build.plan));
-                    acts.push(Action::LevelUp(planned.unwrap_or(sim::levels::Choices {
-                        class,
-                        ..sim::levels::Choices::default()
-                    })));
+                    acts.push((
+                        Seat(0),
+                        Action::LevelUp(planned.unwrap_or(sim::levels::Choices {
+                            class,
+                            ..sim::levels::Choices::default()
+                        })),
+                    ));
+                }
+                if coop.is_some()
+                    && let Some(choices) = coop::guest_level_due(&world, &last)
+                {
+                    acts.push((Seat(1), Action::LevelUp(choices)));
                 }
                 // A remade run's companions, each dressed by the build's
                 // `wear-on` lines the first time it is in the party: the
@@ -973,18 +1316,24 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                             sheet.map_or(0, |sheet| sheet.defence()),
                             put_on.len(),
                         );
-                        acts.extend(put_on);
+                        acts.extend(put_on.into_iter().map(|action| (Seat(0), action)));
                     }
                 }
                 // The companions' levels too, each the game's picks.
                 for (who, choices) in companion_levels_due(&world, &last) {
-                    acts.push(Action::LevelUpOn { who, choices });
+                    acts.push((Seat(0), Action::LevelUpOn { who, choices }));
                 }
                 if let Goal::Solo(on) = goal {
-                    acts.push(Action::Solo(*on));
+                    acts.push((Seat(0), Action::Solo(*on)));
                 }
                 if let Goal::Leader(npc) = goal {
-                    acts.push(lead_to(&world, &last, *npc));
+                    if let Some(session) = coop.as_mut() {
+                        if let Some(action) = session.apply_leader(&world, &last, *npc) {
+                            acts.push((Seat(0), action));
+                        }
+                    } else {
+                        acts.push((Seat(0), lead_to(&world, &last, *npc)));
+                    }
                 }
                 if let Goal::Global(name, value) = goal {
                     let mut state = world.script_state().clone();
@@ -1017,14 +1366,21 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                 }
                 if let Goal::Goto(module_name, tag) = goal {
                     let request = installer.request_from(&last, module_name, tag.as_deref());
-                    let prepared = installer.prepare(&request, false)?;
-                    let announcement = prepared
-                        .plan
-                        .commit(&mut world)
-                        .map_err(|e| e.to_string())?;
+                    let announcement = if let Some(session) = coop.as_mut() {
+                        let (announcement, after) = session.install(&mut world, &installer, &request)?;
+                        last = after;
+                        announcement
+                    } else {
+                        let prepared = installer.prepare(&request, false)?;
+                        let announcement = prepared
+                            .plan
+                            .commit(&mut world)
+                            .map_err(|e| e.to_string())?;
+                        last = world.snapshot();
+                        announcement
+                    };
                     recorder.install(announcement);
                     say_arrival_fallback(&world);
-                    last = world.snapshot();
                     names = crate::transcript::speakers(&last, world.level());
                     fallen.clear();
                     met = true;
@@ -1041,11 +1397,16 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                 } else if let Goal::Save(name) = goal {
                     // What the goals before it asked goes out first.
                     if !acts.is_empty() {
-                        let mut input = TickInput::default();
-                        for action in acts.drain(..) {
-                            input.act(Seat(0), action);
-                        }
-                        last = step_on(&mut world, &mut tick, &rate, (&mut recorder, &mut motion, &mut story), (input, &mut watch, &last));
+                        last = step_world(
+                            &mut world,
+                            &mut tick,
+                            &rate,
+                            &installer,
+                            &mut coop,
+                            (&mut recorder, &mut motion, &mut story),
+                            (Command::default(), Command::default(), std::mem::take(&mut acts)),
+                            (&mut watch, &last),
+                        )?;
                         fights.step(&world, &last, fights_game);
                     }
                     let path = options.save_to.as_ref().map_or_else(
@@ -1061,20 +1422,26 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                     };
                     // Whole or not at all: a chain starts the route after
                     // it as soon as the file is there.
-                    match crate::chain::write_whole(&path, &save.encode()) {
-                        Ok(()) => met = true,
+                    let bytes = save.encode();
+                    match crate::chain::write_whole(&path, &bytes) {
+                        Ok(()) => {
+                            if let Some(session) = coop.as_mut() {
+                                session.send_save_copy(&bytes);
+                            }
+                            met = true;
+                        }
                         Err(error) => held.push(format!("{}: {error}", path.display())),
                     }
                 }
                 if let Goal::Equip(named) = goal {
                     let named = &named
                         .as_deref()
-                        .map(|named| named_item(&world, &last, named).unwrap_or_else(|| named.to_string()));
-                    let wear = equip(&world, &last, named.as_deref());
+                        .map(|named| named_item(&world, &last, actor, named).unwrap_or_else(|| named.to_string()));
+                    let wear = equip(&world, &last, actor, named.as_deref());
                     // Worn already (a scene armed it): nothing to do.
                     if named
                         .as_deref()
-                        .is_some_and(|named| wears(&world, &last, named))
+                        .is_some_and(|named| wears(&world, &last, actor, named))
                     {
                         met = true;
                     } else if wear.is_empty() {
@@ -1083,20 +1450,19 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                             named.as_deref().unwrap_or("nothing")
                         ));
                     } else {
-                        acts.extend(wear);
+                        acts.extend(wear.into_iter().map(|action| (actor, action)));
                         met = named.is_none();
                     }
                 }
                 // A goal refused at once (nothing to wear) ends with why.
                 while !met && held.is_empty() {
+                    if let Some(session) = coop.as_mut() {
+                        actor = session.turns.active_seat(&world, &last);
+                    }
                     let avatar = last.own(Seat(0)).copied().ok_or("no player")?;
-                    // The body the player moves: a companion leading, else
-                    // the seat's (`Snapshot::body`: the one it is switched
-                    // to, `SwitchPlayerCharacter`), else its own.
-                    let me = sim::lent(&world.script_state().party)
-                        .and_then(|body| last.get(body).copied())
-                        .or_else(|| last.body(Seat(0)).copied())
-                        .unwrap_or(avatar);
+                    // The body `actor` moves (`me_for`).
+                    let me = me_for(&world, &last, actor).copied().unwrap_or(avatar);
+                    let guest_body = coop.is_some().then(|| last.body(Seat(1)).copied()).flatten();
                     let player = me.player.ok_or("the player has no movement")?;
                     // The downed wait to get up (I30 P11); the whole party
                     // down is the end of the run, as death was.
@@ -1111,15 +1477,15 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                     }
                     let now = last.time_ms;
                     // A conversation with the player, or with the companion
-                    // it moves (one a script started with the leader), or
-                    // the one holding every seat, the player's to answer
-                    // whichever body leads now (Bao-Dur's at the old
-                    // military base's first shield, begun as he led and
-                    // still under way once the Exile led again).
+                    // it moves (or Seat 1's companion in co-op), or the
+                    // party conversation holding every seat.
                     let talking = last
                         .talk
                         .holding(ObjectId(avatar.id.0))
                         .or_else(|| last.talk.holding(ObjectId(me.id.0)))
+                        .or_else(|| {
+                            guest_body.and_then(|guest| last.talk.holding(ObjectId(guest.id.0)))
+                        })
                         .or_else(|| last.talk.party())
                         .cloned();
                     if let Some(talk) = &talking {
@@ -1170,6 +1536,9 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                     let here = Here::new(&level, &last, &refused)
                         .walled(&turned_back.walled)
                         .made(made.of_snapshot(&level, &last));
+                    if turned_back.level != level.name() {
+                        bypass = None;
+                    }
                     if turned_back.note(level.name(), me.position, talking.is_some(), || {
                         holding(&here, me.position)
                     }) {
@@ -1206,7 +1575,12 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                         sim::Kind::Object(ObjectKind::Trigger, index) => Some(index),
                         _ => None,
                     };
-                    scenes.note(level.name(), &world.script_report().talk, me.id, trigger_of, now);
+                    let player_ids = [
+                        me.id,
+                        avatar.id,
+                        guest_body.map_or(me.id, |guest| guest.id),
+                    ];
+                    scenes.note(level.name(), &world.script_report().talk, &player_ids, trigger_of, now);
                     let talked_with = talking.as_ref().and_then(owner_of);
                     if let (Some(index), Some(talk)) = (talked_with, talks.under_way.as_ref())
                         && last.entities.iter().any(|e| e.kind == sim::Kind::Object(ObjectKind::Creature, index))
@@ -1214,61 +1588,106 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                         scenes.talked(index, talk, now);
                     }
                     let mut command = mind::looking(&player, player.view[0], player.view[1]);
+                    let mut guest_minigame_cmd: Option<Command> = None;
                     let mut input = TickInput::default();
+                    let talk_seat = talking.as_ref().map_or(Seat(0), |talk| {
+                        if !talk.party
+                            && guest_body.is_some_and(|guest| talk.listener == ObjectId(guest.id.0))
+                        {
+                            Seat(1)
+                        } else {
+                            Seat(0)
+                        }
+                    });
+                    let talk_asking = talking.as_ref().is_some_and(|talk| {
+                        coop.is_some()
+                            && talk.asking != ObjectId::INVALID
+                            && !last.in_combat
+                    });
                     // Each offer is answered once its line has played.
                     if let Some(talk) = &talking
+                        && !talk_asking
                         && talk.until_ms == u64::MAX
                         && !talk.replies.is_empty()
-                        && answered.insert((talk.id, talk.shown_ms))
+                        && answered.insert((talk_seat, talk.id, talk.shown_ms))
                     {
-                        let last = talk.replies.len() - 1;
-                        // The first words asked for that a reply here says.
-                        let texts: Vec<String> = talk
-                            .replies
-                            .iter()
-                            .map(|r| {
-                                reply_text(&installer, &world, &talk.dialog, *r).to_lowercase()
-                            })
-                            .collect();
-                        let said = says.iter().enumerate().find_map(|(at, words)| {
-                            texts
+                        let nth = if talk_seat == Seat(0)
+                            && let Some(marked) = guest_marked.remove(&(talk.id, talk.shown_ms))
+                        {
+                            marked.min(talk.replies.len() - 1)
+                        } else {
+                            let last = talk.replies.len() - 1;
+                            // The first words asked for that a reply here says.
+                            let texts: Vec<String> = talk
+                                .replies
                                 .iter()
-                                .position(|text| match words.strip_prefix('=') {
-                                    // `say =2`: that reply and no other
-                                    // (a terminal's numbers: not "22").
-                                    Some(exact) => text.trim() == exact,
-                                    None => text.contains(words.as_str()),
+                                .map(|r| {
+                                    reply_text(&installer, &world, &talk.dialog, *r).to_lowercase()
                                 })
-                                .map(|nth| (at, nth))
-                        });
-                        let said = said.map(|(at, nth)| {
-                            says.remove(at);
+                                .collect();
+                            let said = says.iter().enumerate().find_map(|(at, words)| {
+                                texts
+                                    .iter()
+                                    .position(|text| match words.strip_prefix('=') {
+                                        // `say =2`: that reply and no other
+                                        // (a terminal's numbers: not "22").
+                                        Some(exact) => text.trim() == exact,
+                                        None => text.contains(words.as_str()),
+                                    })
+                                    .map(|nth| (at, nth))
+                            });
+                            let said = said.map(|(at, nth)| {
+                                says.remove(at);
+                                nth
+                            });
+                            let pick = if said.is_some() {
+                                None
+                            } else {
+                                picks.pop_front()
+                            };
+                            if said.is_some() || pick.is_some() {
+                                talks.mark_said();
+                            }
+                            let nth = said.unwrap_or_else(|| {
+                                pick.map_or_else(
+                                    || {
+                                        talk.replies
+                                            .iter()
+                                            .position(|r| !replied.contains(&(talk.id, *r)))
+                                            .unwrap_or(last)
+                                    },
+                                    |n| usize::from(n - 1).min(last),
+                                )
+                            });
+                            replied.insert((talk.id, talk.replies[nth]));
+                            if talk_seat == Seat(1) {
+                                guest_marked.insert((talk.id, talk.shown_ms), nth);
+                            }
                             nth
-                        });
-                        let nth = said.unwrap_or_else(|| {
-                            picks.pop_front().map_or_else(
-                                || {
-                                    talk.replies
-                                        .iter()
-                                        .position(|r| !replied.contains(&(talk.id, *r)))
-                                        .unwrap_or(last)
-                                },
-                                |n| usize::from(n - 1).min(last),
-                            )
-                        });
-                        replied.insert((talk.id, talk.replies[nth]));
-                        reply = answer(reply, Pick::Reply(nth as u8));
+                        };
+                        let slot = if talk_seat == Seat(1) {
+                            &mut guest_reply
+                        } else {
+                            &mut host_reply
+                        };
+                        *slot = answer(*slot, Pick::Reply(nth as u8));
                     }
                     // A line that plays out on its own is clicked past (where
                     // the conversation lets it be), as a player skips them.
                     if let Some(talk) = &talking
+                        && !talk_asking
                         && !options.listen
                         && !options.listen_to.contains(&talk.dialog.to_string())
                         && talk.until_ms != u64::MAX
                         && now >= talk.shown_ms + SKIP_AFTER_MS
-                        && skipped.insert((talk.id, talk.shown_ms))
+                        && skipped.insert((talk_seat, talk.id, talk.shown_ms))
                     {
-                        reply = answer(reply, Pick::Skip);
+                        let slot = if talk_seat == Seat(1) {
+                            &mut guest_reply
+                        } else {
+                            &mut host_reply
+                        };
+                        *slot = answer(*slot, Pick::Skip);
                     }
                     // Use pressed and let go with a closed door at hand (it
                     // opens), the press made only where the key would open
@@ -1297,7 +1716,11 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                         .filter_map(|e| e.player.map(|ps| (e.id, ps.origin)))
                         .collect();
                     let rounded = walker.as_mut().and_then(|w| {
-                        let bodies: Vec<[f32; 3]> = blockers.iter().map(|(_, at)| *at).collect();
+                        let bodies: Vec<[f32; 3]> = blockers
+                            .iter()
+                            .filter(|(_, at)| !turned_back.tired_of_rounding(*at))
+                            .map(|(_, at)| *at)
+                            .collect();
                         w.around(&level, &player, &bodies)
                     });
                     let hostile = |body: [f32; 3]| {
@@ -1374,8 +1797,18 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                     } else {
                         EXIT_FIGHT_M
                     };
-                    let fight_out = Goal::Fight(straggled.unwrap_or(0.0).max(stretched(shut_m)));
+                    let coop_clear = coop_fight_before_use
+                        && matches!(goal, Goal::Use(_))
+                        && !pressed_ever
+                        && fought_out.is_none();
+                    let fight_out = Goal::Fight(
+                        straggled
+                            .unwrap_or(0.0)
+                            .max(stretched(shut_m))
+                            .max(if coop_clear { 20.0 } else { 0.0 }),
+                    );
                     let fight_first = (straggled.is_some()
+                        || coop_clear
                         || fights_first(goal, fought_out.is_some(), last.in_combat, shut_since))
                         && !use_fight_over(goal, now - started_ms)
                         && module_of(&last) == module
@@ -1407,7 +1840,34 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                             | Goal::Mine(_)
                             | Goal::Put(..)
                     );
+                    let next_is_talk = goals[at_goal + 1..]
+                        .iter()
+                        .find(|(_, g)| !matches!(g, Goal::Say(_) | Goal::Pick(_) | Goal::Again(_)))
+                        .is_some_and(|(_, g)| matches!(g, Goal::Talk));
+                    let scene_already_played = matches!(goal, Goal::To(Target::Tag(tag, nth))
+                        if find(&here, tag, *nth).is_some_and(|(index, _)| {
+                            scenes.has_before(index, started_ms)
+                        }));
+                    let party_cooling = options.coop
+                        && guest_body.is_some()
+                        && cooled_ms < 15_000
+                        && matches!(goal, Goal::Use(_) | Goal::To(_))
+                        && next_is_talk
+                        && !scene_already_played
+                        && !pressed_ever
+                        && !last.in_combat
+                        && !fight_first
+                        && talking.is_none()
+                        && last.entities.iter().any(|e| {
+                            last.in_party(e)
+                                && e.fighter.is_some_and(|f| f.alive() && f.combat_until > now)
+                        });
                     match if fight_first { &fight_out } else { goal } {
+                        _ if party_cooling => {
+                            cooled_ms = cooled_ms.saturating_add(u64::from(rate.msec(tick)));
+                            walker = None;
+                            stilled = Some(("waiting for party combat cooldown", now));
+                        }
                         Goal::Pick(_)
                         | Goal::Say(_)
                         | Goal::Again(_)
@@ -1431,7 +1891,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                     held = vec![format!("planet {planet} is not on offer")];
                                     break;
                                 }
-                                acts.push(Action::Travel(*planet));
+                                acts.push((Seat(0), Action::Travel(*planet)));
                                 travelled = true;
                             }
                         }
@@ -1442,10 +1902,23 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                         // (Bao-Dur, knocked out in the military base's hall
                         // fight) is passed over until he gets up.
                         Goal::Leader(npc) => {
-                            met = world.script_state().party.leader
-                                == Some(*npc).filter(|npc| *npc != u8::MAX);
+                            let guest_led = coop
+                                .as_ref()
+                                .is_some_and(|session| session.guest_drives_npc(&world, &last, *npc));
+                            met = if guest_led {
+                                world.script_state().party.leader.is_none()
+                            } else {
+                                world.script_state().party.leader
+                                    == Some(*npc).filter(|npc| *npc != u8::MAX)
+                            };
                             if !met && pressed(now) {
-                                acts.push(lead_to(&world, &last, *npc));
+                                if let Some(session) = coop.as_mut() {
+                                    if let Some(action) = session.apply_leader(&world, &last, *npc) {
+                                        acts.push((Seat(0), action));
+                                    }
+                                } else {
+                                    acts.push((Seat(0), lead_to(&world, &last, *npc)));
+                                }
                             }
                         }
                         Goal::Solo(on) => met = world.script_state().party.solo == *on,
@@ -1456,7 +1929,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                             let transit = last.screens.transit;
                             match returning {
                                 0 => {
-                                    acts.push(Action::ScreenOpened);
+                                    acts.push((Seat(0), Action::ScreenOpened));
                                     returning = 1;
                                 }
                                 1 if transit.label == 0 => {}
@@ -1468,7 +1941,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                     break;
                                 }
                                 1 => {
-                                    acts.push(Action::ReturnToShip);
+                                    acts.push((Seat(0), Action::ReturnToShip));
                                     returning = 2;
                                 }
                                 _ => met = true,
@@ -1532,18 +2005,37 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                             Some(index) => {
                                 if now >= pressed_at + sim::traps::DISARM_MS + 4 * PRESS_MS {
                                     let action = if *recover { Action::Recover(index) } else { Action::Disarm(index) };
-                                    input.act(Seat(0), action);
+                                    input.act(actor, action);
                                     pressed_at = now.max(1);
                                 }
+                            }
+                        },
+                        // As a player shoots a mine it sees: a gun drawn when
+                        // none is in hand, the crosshair on the mine's middle
+                        // and the attack held, until no mine is left there.
+                        Goal::Shoot(at) => match seen_mine_near(&here, *at, false) {
+                            None => met = true,
+                            Some((_, middle)) => {
+                                if !ranged(&me) {
+                                    acts.extend(
+                                        other_weapon(&world, &last, actor, false)
+                                            .map(|a| (actor, a)),
+                                    );
+                                }
+                                let aim = [middle[0], middle[1], middle[2] + 0.15];
+                                command = Command {
+                                    buttons: buttons::ATTACK,
+                                    ..aiming(&player, &me, aim)
+                                };
                             }
                         },
                         // As a player casts from the power list: again after
                         // each cast's time, until the power's effect lasts on
                         // the player (one it cannot pay for is never cast).
-                        Goal::Cast(row) => match under(&last, *row) {
+                        Goal::Cast(row) => match under(&last, actor, *row) {
                             Some((_, true)) => met = true,
                             Some((me, false)) if now >= pressed_at + CAST_AGAIN_MS => {
-                                input.act(Seat(0), Action::Cast { row: *row, target: me });
+                                input.act(actor, Action::Cast { row: *row, target: me });
                                 pressed_at = now.max(1);
                             }
                             _ => {}
@@ -1559,18 +2051,18 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                             if whole {
                                 met = true;
                             } else if now >= pressed_at + CAST_AGAIN_MS
-                                && let Some((me, _)) = under(&last, *row)
+                                && let Some((me, _)) = under(&last, actor, *row)
                             {
-                                input.act(Seat(0), Action::Cast { row: *row, target: me });
+                                input.act(actor, Action::Cast { row: *row, target: me });
                                 pressed_at = now.max(1);
                             }
                         }
                         // Used once, as its button is pressed; the item's
                         // cast lands in the steps after (a refusal is in
                         // the transcript).
-                        Goal::UseItem(template) => match gear::use_item(&last, template) {
+                        Goal::UseItem(template) => match gear::use_item(&last, actor, template) {
                             Some(action) => {
-                                input.act(Seat(0), action);
+                                input.act(actor, action);
                                 met = true;
                             }
                             None => held.push(format!("item: the party carries no {template}")),
@@ -1580,10 +2072,10 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                         // (armour is refused while a fight goes on: the Sand
                         // People's robes taken off the fallen on the dunes).
                         Goal::Equip(Some(named)) => {
-                            let named = named_item(&world, &last, named).unwrap_or_else(|| named.clone());
-                            met = wears(&world, &last, &named);
+                            let named = named_item(&world, &last, actor, named).unwrap_or_else(|| named.clone());
+                            met = wears(&world, &last, actor, &named);
                             if !met {
-                                acts.extend(equip(&world, &last, Some(&named)));
+                                acts.extend(equip(&world, &last, actor, Some(&named)).into_iter().map(|a| (actor, a)));
                             }
                         }
                         // One a step, its purchase seen before the next;
@@ -1592,7 +2084,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                         Goal::Buy(template, count) => {
                             met = gear::carried(&last, template) >= *count;
                             if !met && talking.is_none() && settle.settled() {
-                                match gear::purchase(&last, template) {
+                                match gear::purchase(&last, actor, template) {
                                     Ok(buy) => acts.extend(buy),
                                     Err(why) => held.push(why),
                                 }
@@ -1602,7 +2094,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                         Goal::Sell(gold) => {
                             met = last.goods.gold >= *gold;
                             if !met && talking.is_none() {
-                                acts.extend(sale(&world, &last, &kept));
+                                acts.extend(sale(&world, &last, actor, &kept));
                             }
                         }
                         // The conversation it saw under way, once ended, or
@@ -1611,7 +2103,28 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                             Some(talk) => {
                                 seen_talk.get_or_insert(talk.id);
                             }
-                            None => met = talks.claim(seen_talk, stepped_from),
+                            None => {
+                                met = talks.claim(seen_talk, stepped_from);
+                                if !met
+                                    && seen_talk.is_none()
+                                    && now >= started_ms + 3000
+                                    && let Some(prior_since) = fight_before_talk_since
+                                {
+                                    met = talks.claim_said(prior_since);
+                                }
+                                if !met
+                                    && seen_talk.is_none()
+                                    && now >= started_ms + 1000
+                                    && let Some((tag, nth)) = &last_guest_to
+                                    && let Some((index, at)) = find_any(&here, tag, *nth, &player)
+                                    && !here.facts(index).is_some_and(|d| d.exit().is_some())
+                                {
+                                    let w = walk_for(&mut walker, at, || here.approach(&player, at));
+                                    if here.leads(player.origin, w.goal) {
+                                        command = here.step(w, &player, now);
+                                    }
+                                }
+                            }
                         },
                         Goal::Wait(ms) => met = now >= started_ms + ms,
                         // Read once the world has settled (`Settle`), as a
@@ -1651,14 +2164,14 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                     held = vec![format!("craft: {why}")];
                                     break;
                                 }
-                            } else if let Some(Screen::Workbench(bench)) = &bench_shown
+                            } else if let Some((bench_seat, Screen::Workbench(bench))) = &bench_shown
                                 && talking.is_none()
                             {
                                 match gear::creation(&world, bench, template) {
                                     Ok(create) => {
                                         bench_refused = None;
                                         benched = Some(gear::carried(&last, template));
-                                        acts.push(create);
+                                        acts.push((*bench_seat, create));
                                     }
                                     Err(why) => {
                                         held = vec![why];
@@ -1672,22 +2185,27 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                         }
                         // Pressed once, on an upgrade screen a script showed
                         // for the item (or for any): met once fitted.
-                        Goal::Fit(upgrade, named) => match gear::fitted(&world, &last, named, upgrade) {
+                        Goal::Fit(upgrade, named) => match gear::fitted(&world, &last, actor, named, upgrade) {
                             Some((_, true)) => met = true,
                             Some((item, false)) if benched.is_none() => {
                                 let open = match &bench_shown {
-                                    Some(Screen::Upgrade { item: only }) => only.is_none_or(|only| only == item),
-                                    Some(Screen::Workbench(bench)) => {
-                                        bench.upgrade && bench.item.is_none_or(|only| only == item)
+                                    Some((seat, Screen::Upgrade { item: only })) => {
+                                        only.is_none_or(|only| only == item).then_some(*seat)
                                     }
-                                    _ => false,
+                                    Some((seat, Screen::Workbench(bench))) => {
+                                        (bench.upgrade && bench.item.is_none_or(|only| only == item))
+                                            .then_some(*seat)
+                                    }
+                                    _ => None,
                                 };
-                                if open && talking.is_none() {
+                                if let Some(bench_seat) = open
+                                    && talking.is_none()
+                                {
                                     match gear::fitting(&world, item, upgrade) {
                                         Ok(fit) => {
                                             bench_refused = None;
                                             benched = Some(0);
-                                            acts.push(fit);
+                                            acts.push((bench_seat, fit));
                                         }
                                         Err(why) => {
                                             held = vec![why];
@@ -1711,8 +2229,10 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                             }
                         },
                         Goal::Pazaak => {
-                            tabled |= last.pazaak_of(Seat(0)).is_some();
-                            met = tabled && last.pazaak_of(Seat(0)).is_none();
+                            let p0 = last.pazaak_of(Seat(0)).is_some();
+                            let p1 = coop.is_some() && last.pazaak_of(Seat(1)).is_some();
+                            tabled |= p0 || p1;
+                            met = tabled && !p0 && !p1;
                         }
                         // Played by the bots from what the snapshot shows,
                         // met when the minigame's script leaves its module
@@ -1732,18 +2252,34 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                 } else {
                                     "turrets"
                                 };
+                                let foes = crate::minigame_bot::area_foes(&last);
                                 if let Some(played) = crate::minigame_bot::drive(
                                     bot,
                                     command,
                                     (Some(rules), Some(course)),
                                     gear,
                                     now,
-                                    &crate::minigame_bot::area_foes(&last),
+                                    &foes,
                                 ) {
                                     command = played;
                                 }
                                 if matches!(goal, Goal::Turrets(Fire::Hold)) {
                                     command.buttons &= !sim::buttons::ATTACK;
+                                }
+                                if coop.is_some()
+                                    && let Some(mut played) = crate::minigame_bot::drive(
+                                        bot,
+                                        Command::default(),
+                                        (Some(rules), Some(course)),
+                                        gear,
+                                        now,
+                                        &foes,
+                                    )
+                                {
+                                    if matches!(goal, Goal::Turrets(Fire::Hold)) {
+                                        played.buttons &= !sim::buttons::ATTACK;
+                                    }
+                                    guest_minigame_cmd = Some(played);
                                 }
                                 if let Err(why) = given_up(&last, (course, rules), &mut talk_began) {
                                     held = vec![format!("{bot}: {why}")];
@@ -1933,6 +2469,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                 // itself, not a use.
                                 let at = match goal {
                                     Goal::Bash(_) => at,
+                                    Goal::Put(..) => Here::use_point(me.position, at, data.as_deref()),
                                     _ => {
                                         let point = Here::use_point(me.position, at, data.as_deref());
                                         // A drawn shape standing out past it,
@@ -2022,31 +2559,31 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                 let usable = !stand_for_sight
                                     || index == u32::MAX
                                     || verb.is_none_or(|verb| world.may_use(&player, index, verb));
-                                let walker = walker.get_or_insert_with(|| match (verb, choice.zip(data.as_ref())) {
+                                let step_walker = walker.get_or_insert_with(|| match (verb, choice.zip(data.as_ref())) {
                                     (Some(sim::action::Verb::Talk), Some((choice, data))) => {
                                         here.approach_talk(&player, at, sim::target::reach(choice, data.kind))
                                     }
                                     _ => here.approach(&player, at),
                                 });
                                 if let Some(stalls) = stalls {
-                                    walker.stalls = stalls;
+                                    step_walker.stalls = stalls;
                                 }
                                 // No way there (a locked door's doorway, a
                                 // body in the way) but near: straight at it.
                                 // Arrived short of it: the last stretch straight.
-                                let arrived = walker.arrived(&player);
-                                let stalled = walker.stalls > 0;
-                                let goal_held = goal_taken(&last, (me.id, here.entity(index).map(|e| e.id)), walker.goal);
-                                let routed = !arrived && here.leads(player.origin, walker.goal);
+                                let arrived = step_walker.arrived(&player);
+                                let stalled = step_walker.stalls > 0;
+                                let goal_held = goal_taken(&last, (me.id, here.entity(index).map(|e| e.id)), step_walker.goal);
+                                let routed = !arrived && here.leads(player.origin, step_walker.goal);
                                 let mut walking = || Command {
                                     buttons: {
                                         walked = true;
                                         pulse
                                     },
                                     ..if stand_for_sight && arrived && !usable {
-                                        sim::walk::toward(&player, walker.goal)
+                                        sim::walk::toward(&player, step_walker.goal)
                                     } else if routed || d > STRAIGHT_M {
-                                        here.step(walker, &player, now)
+                                        here.step(step_walker, &player, now)
                                     } else {
                                         Command {
                                             forward: 127,
@@ -2063,21 +2600,27 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                 // (`goal_taken`: a wounded soldier following
                                 // the party into the citadel's TSF station
                                 // doorway held the Exile 0.9 m off for good).
-                                let near = choice.zip(data.as_ref()).map_or(d <= NEAR_M, |(choice, data)| {
-                                    sim::target::Walk::near(
-                                        &player,
-                                        sim::target::Spot::plain(at, choice, data.kind),
-                                    )
-                                        || (arrived || goal_held) && d <= sim::target::reach(choice, data.kind)
-                                        // Held off by a placeable's drawn shape
-                                        // where the sim's own check lets the use
-                                        // through (`uses::body_point`: the Ebon
-                                        // Hawk's hyperdrive, whose model stands
-                                        // 3 m out past its walkmesh).
-                                        || data.kind == ObjectKind::Placeable
-                                            && stalled
-                                            && verb.is_some_and(|verb| world.may_use(&player, index, verb))
-                                });
+                                let near = if matches!(goal, Goal::Put(..)) {
+                                    data.as_ref().map_or(d <= NEAR_M, |data| {
+                                        data.use_distance(me.position) <= sim::containers::REACH - 0.15
+                                    })
+                                } else {
+                                    choice.zip(data.as_ref()).map_or(d <= NEAR_M, |(choice, data)| {
+                                        sim::target::Walk::near(
+                                            &player,
+                                            sim::target::Spot::plain(at, choice, data.kind),
+                                        )
+                                            || (arrived || goal_held) && d <= sim::target::reach(choice, data.kind)
+                                            // Held off by a placeable's drawn shape
+                                            // where the sim's own check lets the use
+                                            // through (`uses::body_point`: the Ebon
+                                            // Hawk's hyperdrive, whose model stands
+                                            // 3 m out past its walkmesh).
+                                            || data.kind == ObjectKind::Placeable
+                                                && stalled
+                                                && verb.is_some_and(|verb| world.may_use(&player, index, verb))
+                                    })
+                                };
                                 let alive = |e: &sim::EntityState| e.fighter.is_some_and(|f| f.alive());
                                 // In its fight, or in a scene of its
                                 // scripts (moves queued, code deferred).
@@ -2146,7 +2689,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                             // tile by tile: the Unknown
                                             // World's floor puzzle).
                                             _ if index == u32::MAX => d <= PLACE_M,
-                                            _ => d <= NEAR_M || walker.arrived(&player),
+                                            _ => d <= NEAR_M || step_walker.arrived(&player),
                                         };
                                     }
                                     // Out through it: walked up, then into it.
@@ -2179,7 +2722,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                         if !set
                                             && now >= pressed_at + sim::traps::LAY_MS + 4 * PRESS_MS
                                         {
-                                            input.act(Seat(0), Action::Mine { object: index, kit: None });
+                                            input.act(actor, Action::Mine { object: index, kit: None });
                                             pressed_at = now.max(1);
                                         }
                                         let state = object_of(&here, index);
@@ -2214,8 +2757,9 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                             // A blade if one is trained for,
                                             // else a gun: its bolts strike too.
                                             acts.extend(
-                                                other_weapon(&world, &last, true)
-                                                    .or_else(|| other_weapon(&world, &last, false)),
+                                                other_weapon(&world, &last, actor, true)
+                                                    .or_else(|| other_weapon(&world, &last, actor, false))
+                                                    .map(|a| (actor, a)),
                                             );
                                         }
                                         let step_in = !ranged(&me) && d > melee_m().0;
@@ -2241,34 +2785,45 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                     // Opened, the item put in, closed.
                                     Goal::Put(template, _) => {
                                         command = facing(&player, at);
-                                        let item = last
-                                            .goods
-                                            .carried(sim::inventory::PARTY)
-                                            .find(|(_, item)| {
-                                                item.is(template)
-                                            })
-                                            .map(|(id, _)| id);
-                                        match (taken, item) {
-                                            (false, Some(item)) => {
-                                                input.act(Seat(0), Action::Open(index));
-                                                input.act(
-                                                    Seat(0),
-                                                    Action::Put {
-                                                        container: index,
-                                                        item,
-                                                        count: None,
-                                                    },
-                                                );
-                                                taken = true;
-                                            }
-                                            (false, None) => {
-                                                held.push(format!(
-                                                    "put: the party carries no {template}"
-                                                ));
-                                            }
-                                            (true, _) => {
-                                                input.act(Seat(0), Action::Close(index));
+                                        let carried = |id: u32| {
+                                            last.goods
+                                                .carried(sim::inventory::PARTY)
+                                                .any(|(held, _)| held == id)
+                                        };
+                                        if let Some(put_id) = looted {
+                                            if !carried(put_id) {
+                                                input.act(actor, Action::Close(index));
                                                 met = true;
+                                            } else {
+                                                // Retry if a previous step's Put failed (e.g.
+                                                // OutOfReach on the tick movement ran).
+                                                looted = None;
+                                            }
+                                        }
+                                        if !met && looted.is_none() {
+                                            let item = last
+                                                .goods
+                                                .carried(sim::inventory::PARTY)
+                                                .find(|(_, item)| item.is(template))
+                                                .map(|(id, _)| id);
+                                            match item {
+                                                Some(item) => {
+                                                    input.act(actor, Action::Open(index));
+                                                    input.act(
+                                                        actor,
+                                                        Action::Put {
+                                                            container: index,
+                                                            item,
+                                                            count: None,
+                                                        },
+                                                    );
+                                                    looted = Some(item);
+                                                }
+                                                None => {
+                                                    held.push(format!(
+                                                        "put: the party carries no {template}"
+                                                    ));
+                                                }
                                             }
                                         }
                                     }
@@ -2300,7 +2855,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                         if now >= pressed_at + sim::locks::UNLOCK_MS + 4 * PRESS_MS
                                         {
                                             input.act(
-                                                Seat(0),
+                                                actor,
                                                 Action::Unlock {
                                                     object: index,
                                                     spike,
@@ -2345,18 +2900,18 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                             let holds = holds_items(&here, world.script_state(), index);
                                             match loot_step(holds, opens, now, pressed_at) {
                                                 Loot::Close => {
-                                                    input.act(Seat(0), Action::Close(index));
+                                                    input.act(actor, Action::Close(index));
                                                     met = true;
                                                 }
                                                 Loot::Open => {
                                                     input.act(
-                                                        Seat(0),
+                                                        actor,
                                                         Action::Use {
                                                             object: index,
                                                             verb: sim::action::Verb::Open,
                                                         },
                                                     );
-                                                    input.act(Seat(0), Action::TakeAll(index));
+                                                    input.act(actor, Action::TakeAll(index));
                                                     pressed_at = now.max(1);
                                                     // An open refused from
                                                     // here (out of sight)
@@ -2396,9 +2951,19 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                                 // (`clickable`).
                                                 let aimed = clickable(&here, &last, (me.id, &player), index);
                                                 unaimed = (!aimed).then_some((index, me.position));
-                                                acts.extend(choice.zip(data.as_ref()).filter(|_| aimed).and_then(
-                                                    |(choice, data)| sim::target::ask(choice, index, data.kind),
-                                                ));
+                                                acts.extend(
+                                                    choice
+                                                        .zip(data.as_ref())
+                                                        .filter(|_| aimed)
+                                                        .and_then(|(choice, data)| {
+                                                            sim::target::ask(
+                                                                choice,
+                                                                index,
+                                                                data.kind,
+                                                            )
+                                                            .map(|action| (actor, action))
+                                                        }),
+                                                );
                                             }
                                             // Neither, for what no crosshair picks:
                                             // the game's E has no key trace.
@@ -2477,14 +3042,56 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                                     })
                                                 })
                                             });
-                                            met = use_met(
-                                                (opened, spoke),
-                                                answered
-                                                    || played_out
-                                                    || barked
-                                                    || one_line
-                                                    || module_of(&last) != module,
-                                            );
+                                            let silent_guest_talk = actor == Seat(1)
+                                                && next_is_talk
+                                                && played_out
+                                                && !answered
+                                                && !spoke
+                                                && !barked
+                                                && !one_line
+                                                && module_of(&last) == module
+                                                && !talks
+                                                    .ended
+                                                    .iter()
+                                                    .any(|talk| talk.ended_ms >= started_ms)
+                                                && coop.as_ref().is_some_and(|session| {
+                                                    session
+                                                        .turns
+                                                        .can_switch(&world, &last, goal, Seat(0))
+                                                });
+                                            if silent_guest_talk
+                                                && let Some(session) = coop.as_mut()
+                                            {
+                                                session.turns.switch_to(Seat(0));
+                                                actor = Seat(0);
+                                                walker = None;
+                                                pressed_at = 0;
+                                                pressed_ever = false;
+                                                heard = None;
+                                                talk_at_press = None;
+                                                unaimed = None;
+                                            } else {
+                                                met = use_met(
+                                                    (opened, spoke),
+                                                    answered
+                                                        || played_out
+                                                        || barked
+                                                        || one_line
+                                                        || module_of(&last) != module,
+                                                );
+                                                if met
+                                                    && one_line
+                                                    && talking.is_none()
+                                                    && next_is_talk
+                                                {
+                                                    talks.ended.push_back(Talk {
+                                                        id: u32::MAX,
+                                                        owner: Some(index),
+                                                        ended_ms: now,
+                                                        said: false,
+                                                    });
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -2548,8 +3155,8 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                     quiet_since = None;
                                     fought = true;
                                     let (strike, stepping) = chase.strike(
-                                        &mut walker, &here, &world, &mut reach, &player, &me, foe,
-                                        now, &mut acts,
+                                        &mut walker, &here, &world, &mut reach, actor, &player,
+                                        &me, foe, now, &mut acts,
                                     );
                                     command = Command {
                                         buttons: command.buttons
@@ -2573,9 +3180,11 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                         // out, on the next: a container used is closed, and
                         // its `OnClosed` runs as the screen's close makes it
                         // (TSL's sensor droid box starts its tutorial so).
-                        acts.extend(input.actions().iter().map(|(_, action)| action.clone()));
+                        acts.extend(input.actions().iter().map(|(seat, action)| (*seat, action.clone())));
                         if (chase.armed_far || back.armed_far) && ranged(&me) {
-                            acts.extend(other_weapon(&world, &last, true));
+                            acts.extend(
+                                other_weapon(&world, &last, actor, true).map(|a| (actor, a)),
+                            );
                         }
                         break;
                     }
@@ -2669,6 +3278,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                     if talking.is_some() {
                         walker = None;
                         backing_until = 0;
+                        bypass = None;
                     }
                     // Once a second: the way left to the walk's goal (shorter
                     // holds the clock: a long way round, out of Manaan's Sith
@@ -2920,9 +3530,10 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                             }
                         }
                         Some(foe) => {
+                            bypass = None;
                             let (strike, stepping) = back.strike(
-                                &mut back_walker, &here, &world, &mut reach, &player, &me, foe, now,
-                                &mut acts,
+                                &mut back_walker, &here, &world, &mut reach, actor, &player, &me,
+                                foe, now, &mut acts,
                             );
                             command = Command {
                                 buttons: command.buttons
@@ -2962,11 +3573,12 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                             && flat(e.position, me.position) <= BODY_M
                             && ahead(e.position)
                     };
-                    let creature_in_way = last
+                    let blocker = last
                         .entities
                         .iter()
                         .filter(in_way)
-                        .any(|e| e.fighter.is_some_and(|f| f.alive()));
+                        .find(|e| e.fighter.is_some_and(|f| f.alive()));
+                    let creature_in_way = blocker.is_some();
                     // A walk stalled against a placeable's drawn shape
                     // (`shape_holds`) is held up by that placeable, however
                     // far its origin stands.
@@ -2985,6 +3597,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                         && (w.stalls > 2 && (body_in_way || steps_back >= 2)
                             || shape_in_way
                             || w.stalls > LOST_STALLS)
+                        && bypass.is_none()
                         && now >= backing_until + BACKING_MS * 2
                     {
                         // Stepped back to its corner twice and wedged again,
@@ -2996,16 +3609,53 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                         // Wedged against a placeable, at once (`walls_wedge`).
                         // A lost walk backing off at the same spot a second
                         // time has stepped back twice as well (`LostBackOffs`).
-                        let lost_backs = if w.stalls > LOST_STALLS && !body_in_way {
-                            lost_back_offs.backed_off(player.origin)
-                        } else {
-                            0
-                        };
-                        if walls_wedge(creature_in_way, placeable_in_way, steps_back.max(lost_backs))
+                        let lost_backs =
+                            if (w.stalls > LOST_STALLS && !body_in_way) || creature_in_way {
+                                lost_back_offs.backed_off(player.origin)
+                            } else {
+                                0
+                            };
+                        let mut armed_bypass: Option<([f32; 3], Option<[f32; 3]>, i8)> = None;
+                        // A creature parked across a doorway (`roy_sold` in Onderon's
+                        // Royal Palace) never steps aside: after three back-offs at the
+                        // same spot (~15 s), wall where it stands so the way plans
+                        // round it.
+                        if let Some(body) = blocker.filter(|_| lost_backs >= 3) {
+                            if turned_back.wedged(body.position.map(|v| v / UNIT)) {
+                                turned_back.wall(&here);
+                            }
+                        } else if walls_wedge(creature_in_way, placeable_in_way, steps_back.max(lost_backs))
                             && let Some(aim) = w.waypoint
                         {
-                            if turned_back.wedged(wedged_at(player.origin, aim)) {
+                            let wedge = wedged_at(player.origin, aim);
+                            let walled_new = turned_back.wedged(wedge);
+                            if walled_new {
                                 turned_back.wall(&here);
+                            } else {
+                                // Already walled at `wedge` and still wedged here:
+                                // wall halfway to `wedge` (right where the box
+                                // stopped) so a closer edge face is not missed,
+                                // and if face-walling still leaves no route round
+                                // (or both fell into a wall), step out via `bypass_spot`.
+                                let mid = [
+                                    (player.origin[0] + wedge[0]) * 0.5,
+                                    (player.origin[1] + wedge[1]) * 0.5,
+                                    player.origin[2],
+                                ];
+                                let walled_mid = turned_back.wedged(mid);
+                                if walled_mid || turned_back.wedged(player.origin) {
+                                    turned_back.wall(&here);
+                                }
+                                if !walled_mid
+                                    || !here.leads_round(&turned_back.walled, player.origin, w.goal)
+                                {
+                                    armed_bypass = bypass_spot(
+                                        &level,
+                                        me.position,
+                                        aim.map(|v| v * UNIT),
+                                        -backing_side,
+                                    );
+                                }
                             }
                             // A fight's chase wedged on the level itself, with
                             // no way to its foe but through the floor it
@@ -3021,14 +3671,44 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                         }
                         unwedges = 0;
                         chase.backed = 0;
-                        backing_until = now + BACKING_MS;
-                        backing_side = -backing_side;
+                        if let Some((spot, next, side)) = armed_bypass {
+                            let back_ms = if next.is_some() {
+                                BACKING_MS / 4
+                            } else {
+                                BACKING_MS / 2
+                            };
+                            backing_until = now + back_ms;
+                            backing_side = side;
+                            bypass = Some((spot, next, now + back_ms + BACKING_MS));
+                        } else {
+                            backing_until = now + BACKING_MS;
+                            backing_side = -backing_side;
+                        }
                     }
                     if now < backing_until {
                         command.forward = -64;
                         command.right = backing_side;
                         if now + u64::from(rate.msec(tick)) >= backing_until {
                             walker = None;
+                        }
+                    } else if let Some((spot, next, until)) = bypass {
+                        if flat(me.position, spot) <= 0.8 {
+                            if let Some(second) = next {
+                                bypass = Some((second, None, now + BACKING_MS));
+                            } else {
+                                bypass = None;
+                                walker = None;
+                            }
+                        } else if now >= until {
+                            backing_side = -backing_side;
+                            bypass = None;
+                            walker = None;
+                        } else {
+                            command = Command {
+                                forward: 127,
+                                buttons: command.buttons,
+                                ..facing(&player, spot)
+                            };
                         }
                     }
                     // A walk stalled again and again with no body in its way,
@@ -3081,9 +3761,19 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                     // off by the nearest open edge (`back_down`).
                     let stranded = || walker.as_ref().is_none_or(|w| w.stalls > 2);
                     let lifted = || {
-                        walker
-                            .as_ref()
-                            .and_then(|w| sim::walk::down_to(&level, player.origin, w.goal))
+                        walker.as_ref().and_then(|w| {
+                            let spot = sim::walk::down_to(&level, player.origin, w.goal)?;
+                            let on_goal_island = |rest: [f32; 3]| {
+                                sim::walk::on_mesh(&level, rest)
+                                    && sim::walk::down_to(&level, rest, w.goal).is_none()
+                            };
+                            let found = if drops_matching(&level, player.origin, spot, on_goal_island) {
+                                spot
+                            } else {
+                                back_down_matching(&level, &player, spot, on_goal_island)
+                            };
+                            Some(found)
+                        })
                     };
                     if talking.is_none()
                         && !matches!(goal, Goal::Race | Goal::Turrets(_))
@@ -3177,7 +3867,21 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                         };
                         stilled = Some(("a way out ahead it is not to take", now));
                     }
-                    command.reply = reply;
+                    let yield_to = if ahead.is_some()
+                        && let Some(session) = coop.as_ref()
+                        && let Some(w) = walker.as_ref()
+                        && !here.goes_round(player.origin, w.goal)
+                    {
+                        let other = if actor == Seat(1) { Seat(0) } else { Seat(1) };
+                        ((!leader_transition_to || other != Seat(1))
+                            && session.turns.can_switch(&world, &last, goal, other)
+                            && me_for(&world, &last, other)
+                                .and_then(|e| e.player)
+                                .is_some_and(|p| here.goes_round(p.origin, w.goal)))
+                        .then_some(other)
+                    } else {
+                        None
+                    };
                     // The use key acts on what it is pressed for or is not
                     // pressed: JA's key uses whatever its look meets first,
                     // and a press for Manaan's pressure door used the water
@@ -3186,7 +3890,8 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                     let spent = player.flags & sim::motion::motion_flags::USE_SPENT != 0;
                     if command.buttons & buttons::USE != 0
                         && !spent
-                        && !pressed_for.is_some_and(|index| key_meets(&mut world, &last, &command, index))
+                        && !pressed_for
+                            .is_some_and(|index| key_meets(&mut world, &last, actor, &command, index))
                     {
                         command.buttons &= !buttons::USE;
                     }
@@ -3194,20 +3899,101 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                     acts.extend(
                         last.pazaak_of(Seat(0))
                             .and_then(sim::pazaak::Match::advice)
-                            .map(Action::Pazaak),
+                            .map(|played| (Seat(0), Action::Pazaak(played))),
                     );
-                    input.insert(Seat(0), command);
-                    for action in acts.drain(..) {
-                        input.act(Seat(0), action);
+                    if coop.is_some() {
+                        acts.extend(
+                            last.pazaak_of(Seat(1))
+                                .and_then(sim::pazaak::Match::advice)
+                                .map(|played| (Seat(1), Action::Pazaak(played))),
+                        );
                     }
+                    let mut step_acts: Vec<(Seat, Action)> = acts
+                        .drain(..)
+                        .chain(input.actions().iter().map(|(seat, action)| (*seat, action.clone())))
+                        .collect();
+                    let ready_matches_way_out = || {
+                        last.ready.as_ref().is_some_and(|ready| {
+                            way_out_facts.as_deref().is_none_or(|own| {
+                                last.get(ready.via)
+                                    .and_then(|e| here.facts_of(e))
+                                    .is_some_and(|rf| takes(Some(own), &rf))
+                            })
+                        })
+                    };
+                    let allow_ready = match goal {
+                        Goal::Exit(_) => ready_matches_way_out(),
+                        Goal::To(Target::Tag(tag, _)) => {
+                            ready_matches_way_out()
+                                && !goals[next..]
+                                    .iter()
+                                    .take_while(|(_, g)| !matches!(g, Goal::Module(_)))
+                                    .any(|(_, g)| {
+                                        matches!(g, Goal::Exit(Target::Tag(exit_tag, _)) if exit_tag.eq_ignore_ascii_case(tag))
+                                    })
+                        }
+                        Goal::Module(_)
+                        | Goal::Use(_)
+                        | Goal::Talk
+                        | Goal::Travel(_)
+                        | Goal::ReturnToShip => true,
+                        _ => false,
+                    };
+                    let (host_cmd, guest_cmd) = if let Some(session) = coop.as_mut() {
+                        session.collect_sync(&last, allow_ready, &mut step_acts);
+                        let helper = if actor == Seat(1) { Seat(0) } else { Seat(1) };
+                        let helper_cmd = coop::helper_command(
+                            &world,
+                            &here,
+                            &last,
+                            goal,
+                            (actor, helper),
+                            &mut session.helper_walker,
+                            walker.as_ref().map(|w| w.goal.map(|v| v * UNIT)),
+                        );
+                        let (mut h, mut g) = if actor == Seat(1) {
+                            (helper_cmd, command)
+                        } else {
+                            (command, guest_minigame_cmd.unwrap_or(helper_cmd))
+                        };
+                        h.reply = host_reply;
+                        g.reply = guest_reply;
+                        (h, g)
+                    } else {
+                        command.reply = host_reply;
+                        (command, Command::default())
+                    };
                     let before = module_of(&last);
-                    let was_tabled = last.pazaak_of(Seat(0)).is_some();
-                    last = step_on(&mut world, &mut tick, &rate, (&mut recorder, &mut motion, &mut story), (input, &mut watch, &last));
+                    let was_tabled = last.pazaak_of(Seat(0)).is_some()
+                        || (coop.is_some() && last.pazaak_of(Seat(1)).is_some());
+                    last = step_world(
+                        &mut world,
+                        &mut tick,
+                        &rate,
+                        &installer,
+                        &mut coop,
+                        (&mut recorder, &mut motion, &mut story),
+                        (host_cmd, guest_cmd, step_acts),
+                        (&mut watch, &last),
+                    )?;
+                    if let Some(other) = yield_to
+                        && let Some(session) = coop.as_mut()
+                    {
+                        session.turns.switch_to(other);
+                        actor = other;
+                        walker = None;
+                        chase = Chase::default();
+                        back = Chase::default();
+                        back_walker = None;
+                        stilled = None;
+                    }
                     fights.step(&world, &last, fights_game);
                     // What the sim heard used by the player this step: the
                     // goal's target, and doors that refused it.
                     for use_heard in world.uses_heard() {
-                        if !party[..2].contains(&use_heard.by.0) {
+                        if !party[..2].contains(&use_heard.by.0)
+                            && !guest_body.is_some_and(|guest| guest.id.0 == use_heard.by.0)
+                        {
                             continue;
                         }
                         if Some(use_heard.object) == target_id && pressed_ever {
@@ -3221,12 +4007,15 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                         }
                     }
                     let at = format!("{:>8.2}s", last.time_ms as f64 / 1000.0);
-                    if was_tabled && last.pazaak_of(Seat(0)).is_none() {
+                    if was_tabled
+                        && last.pazaak_of(Seat(0)).is_none()
+                        && (coop.is_none() || last.pazaak_of(Seat(1)).is_none())
+                    {
                         let state = world.script_state();
                         let result = if state.pazaak_won { "won" } else { "lost" };
                         said.push(format!("{at} [pazaak {result}: credits {}]", state.gold));
                     }
-                    for (_, notice) in world.take_notices() {
+                    for (notice_seat, notice) in world.take_notices() {
                         match notice {
                             Notice::Said(text) => said.push(format!("{at} {text}")),
                             Notice::Line(strref) => {
@@ -3257,15 +4046,17 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                             }
                             Notice::Show(Screen::PartySelection(roster)) => {
                                 let picks = chosen.take().unwrap_or_else(|| roster.keeping_party());
-                                acts.push(Action::ChooseParty(Some(picks)));
+                                acts.push((notice_seat, Action::ChooseParty(Some(picks))));
                                 said.push(format!("{at} [the party selection screen, closed]"));
                             }
                             Notice::Show(screen @ (Screen::Workbench(_) | Screen::Upgrade { .. })) => {
-                                if let Screen::Workbench(bench) = &screen {
-                                    let pool = if bench.lab { "chemicals" } else { "components" };
-                                    said.push(format!("{at} [the {} open: {} {pool}]", bench.list, bench.stock));
+                                if notice_seat == Seat(0) || bench_shown.is_none() {
+                                    if let Screen::Workbench(bench) = &screen {
+                                        let pool = if bench.lab { "chemicals" } else { "components" };
+                                        said.push(format!("{at} [the {} open: {} {pool}]", bench.list, bench.stock));
+                                    }
+                                    bench_shown = Some((notice_seat, screen));
                                 }
-                                bench_shown = Some(screen);
                             }
                             refused @ (Notice::CannotUse | Notice::CannotUpgrade) if bench_shown.is_some() => {
                                 said.push(format!("{at} {refused:?}"));
@@ -3296,7 +4087,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                     }
                     if let Some(transition) = last.transition.clone() {
                         if bench_shown.take().is_some() {
-                            acts.push(Action::ScreenClosed);
+                            acts.push((Seat(0), Action::ScreenClosed));
                         }
                         let via = last
                             .get(transition.via)
@@ -3320,13 +4111,20 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                             &transition.module,
                             Some(&transition.tag),
                         );
-                        let prepared = installer.prepare(&request, false)?;
-                        let announcement = prepared
-                            .plan
-                            .commit(&mut world)
-                            .map_err(|e| e.to_string())?;
+                        let announcement = if let Some(session) = coop.as_mut() {
+                            let (announcement, after) = session.install(&mut world, &installer, &request)?;
+                            last = after;
+                            announcement
+                        } else {
+                            let prepared = installer.prepare(&request, false)?;
+                            let announcement = prepared
+                                .plan
+                                .commit(&mut world)
+                                .map_err(|e| e.to_string())?;
+                            last = world.snapshot();
+                            announcement
+                        };
                         recorder.install(announcement);
-                        last = world.snapshot();
                         names = crate::transcript::speakers(&last, world.level());
                         fallen.clear();
                         walker = None;
@@ -3339,8 +4137,99 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                         say_arrival_fallback(&world);
                     }
                 }
+                let mut added_tag = None;
                 if met && let Goal::Use(Target::Tag(tag, _)) = goal {
-                    used_tags.insert(tag.to_ascii_lowercase());
+                    let lower = tag.to_ascii_lowercase();
+                    if used_tags.insert(lower.clone()) {
+                        added_tag = Some(lower);
+                    }
+                }
+                if let Some(session) = coop.as_mut() {
+                    session.turns.finish_goal(goal, met);
+                }
+                if options.coop && met && actor == Seat(1) {
+                    if let Goal::To(Target::Tag(tag, nth)) = goal {
+                        last_guest_to = Some((tag.clone(), *nth));
+                    } else if !matches!(
+                        goal,
+                        Goal::Say(_)
+                            | Goal::Pick(_)
+                            | Goal::Save(_)
+                            | Goal::Skill(..)
+                            | Goal::Global(..)
+                            | Goal::Gold(_)
+                    ) {
+                        last_guest_to = None;
+                    }
+                } else if !matches!(
+                    goal,
+                    Goal::Say(_)
+                        | Goal::Pick(_)
+                        | Goal::Save(_)
+                        | Goal::Skill(..)
+                        | Goal::Global(..)
+                        | Goal::Gold(_)
+                ) {
+                    last_guest_to = None;
+                }
+                if options.coop && met && matches!(goal, Goal::Use(_)) {
+                    coop_fight_before_use = false;
+                    if matches!(goals.get(next), Some((_, Goal::Talk)))
+                        && let Some((saved_says, saved_picks, talk_lines)) = pre_use
+                    {
+                        let retries = last_use_for_talk
+                            .as_ref()
+                            .filter(|u| u.goal_index == at_goal)
+                            .map_or(0, |u| u.retries);
+                        last_use_for_talk = Some(UseForTalk {
+                            goal_index: at_goal,
+                            says: saved_says,
+                            picks: saved_picks,
+                            added_tag,
+                            talk_lines,
+                            retries,
+                        });
+                    } else {
+                        last_use_for_talk = None;
+                    }
+                } else if options.coop && met && matches!(goal, Goal::Talk) {
+                    let hurt_cut = last_use_for_talk.as_ref().is_some_and(|u| {
+                        at_goal == u.goal_index + 1
+                            && u.retries < 3
+                            && (!u.says.is_empty() || !u.picks.is_empty())
+                            && (!says.is_empty() || !picks.is_empty())
+                            && world
+                                .script_report()
+                                .talk
+                                .get(u.talk_lines..)
+                                .is_some_and(|slice| {
+                                    slice.iter().any(|l| {
+                                        matches!(
+                                            l,
+                                            sim::script::dialogue::Line::CutShort {
+                                                why: "its listener was hurt",
+                                                ..
+                                            }
+                                        )
+                                    })
+                                })
+                    });
+                    if hurt_cut && let Some(u) = last_use_for_talk.as_mut() {
+                        says = u.says.clone();
+                        picks = u.picks.clone();
+                        if let Some(tag) = u.added_tag.take() {
+                            used_tags.remove(&tag);
+                        }
+                        u.retries += 1;
+                        coop_fight_before_use = true;
+                        outcomes.pop();
+                        next = u.goal_index;
+                        continue;
+                    }
+                    last_use_for_talk = None;
+                } else if !matches!(goal, Goal::Use(_)) {
+                    coop_fight_before_use = false;
+                    last_use_for_talk = None;
                 }
                 let outcome = Outcome {
                     goal: text.clone(),
@@ -3352,6 +4241,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                     held,
                 };
                 if tick > started_tick {
+                    fight_before_talk_since = matches!(goal, Goal::Fight(_)).then_some(stepped_from);
                     stepped_from = started_ms;
                 }
                 outln!(
@@ -3373,11 +4263,16 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
             // Actions the last goals left (a leader made, a level asked
             // for) go out on one more step.
             if !acts.is_empty() {
-                let mut input = TickInput::default();
-                for action in acts.drain(..) {
-                    input.act(Seat(0), action);
-                }
-                last = step_on(&mut world, &mut tick, &rate, (&mut recorder, &mut motion, &mut story), (input, &mut watch, &last));
+                last = step_world(
+                    &mut world,
+                    &mut tick,
+                    &rate,
+                    &installer,
+                    &mut coop,
+                    (&mut recorder, &mut motion, &mut story),
+                    (Command::default(), Command::default(), std::mem::take(&mut acts)),
+                    (&mut watch, &last),
+                )?;
                 fights.step(&world, &last, fights_game);
             }
             let report = world.script_report();
@@ -3423,7 +4318,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                     })
                 })
                 .collect();
-            let facts = json!({
+            let mut facts = json!({
                 "verb": "playthrough",
                 "game": options.game,
                 "module": options.module,
@@ -3445,7 +4340,16 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                 "fights": fights.facts(),
                 "droids": watch.finish(&world),
             });
-            let all_met = blockers.is_empty();
+            let mut coop_ok = true;
+            if let Some(session) = coop.as_mut() {
+                let coop_facts = session.finish(&installer);
+                coop_ok = session.integrity_ok();
+                if !coop_ok {
+                    outln!("  coop: hash mismatch or unexpected guest disconnect: {coop_facts}");
+                }
+                facts["coop"] = coop_facts;
+            }
+            let all_met = blockers.is_empty() && coop_ok;
             let mut trace = report.trace_lines().join("\n");
             trace.push('\n');
             use crate::motion::Episode;
@@ -3622,6 +4526,64 @@ fn reply_text(installer: &Installer, world: &sim::SimWorld, dialog: &str, reply:
 type Logs = (String, String, Option<String>);
 /// The recording's parts cut before the last (`inputs-TICK.kjkr`), and the last.
 type Parts = (Vec<(u64, Vec<u8>)>, sim::Recording);
+
+/// One step of the authority, routed through `coop` when active or `step_on`
+/// when playing solo.
+#[allow(clippy::too_many_arguments)]
+fn step_world(
+    world: &mut sim::SimWorld,
+    tick: &mut u64,
+    rate: &TickRate,
+    installer: &Installer,
+    coop: &mut Option<coop::CoopSession>,
+    (recorder, motion, story): (
+        &mut sim::Recorder,
+        &mut crate::motion::Motion,
+        &mut Option<crate::scene_check::StoryCheck>,
+    ),
+    (host_cmd, guest_cmd, acts): (Command, Command, Vec<(Seat, Action)>),
+    (watch, last): (&mut chaos::Watch, &Snapshot),
+) -> Result<Snapshot, String> {
+    if let Some(session) = coop.as_mut() {
+        let mut host_acts = Vec::new();
+        let mut guest_acts = Vec::new();
+        for (seat, action) in acts {
+            if seat == Seat(1) {
+                guest_acts.push(action);
+            } else {
+                host_acts.push(action);
+            }
+        }
+        let (input, snapshot) = session.step(
+            world,
+            installer,
+            tick,
+            *rate,
+            (host_cmd, host_acts),
+            (guest_cmd, guest_acts),
+        )?;
+        recorder.record(rate.msec(*tick), &input, &snapshot);
+        motion.watch(&snapshot, world.level(), rate.msec(*tick));
+        if let Some(story) = story.as_mut() {
+            story.step(world, &snapshot, rate.msec(*tick));
+        }
+        watch.after(last, &snapshot);
+        Ok(snapshot)
+    } else {
+        let mut input = TickInput::default();
+        input.insert(Seat(0), host_cmd);
+        for (seat, action) in acts {
+            input.act(seat, action);
+        }
+        Ok(step_on(
+            world,
+            tick,
+            rate,
+            (recorder, motion, story),
+            (input, watch, last),
+        ))
+    }
+}
 
 /// One step of the authority with `input`, recorded and its moves watched.
 fn step_on(

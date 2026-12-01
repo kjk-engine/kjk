@@ -28,6 +28,14 @@ pub trait Source {
         Vec::new()
     }
 
+    /// The resources of `restype` the override folders hold (none by
+    /// default): the files mods add, which a script may name by a name it
+    /// puts together as it runs.
+    fn override_names(&self, restype: ResType) -> Vec<String> {
+        let _ = restype;
+        Vec::new()
+    }
+
     /// A voiced line's file (`streamwaves`, `streamvoice`), if any.
     fn voice(&self, _resref: &str) -> Option<Vec<u8>> {
         None
@@ -46,6 +54,19 @@ pub trait Source {
     fn lent_script(&self, resref: &str) -> bool {
         let _ = resref;
         false
+    }
+
+    /// Whether a door made from its template takes its `Tag` from its GIT
+    /// entry. This is true in KOTOR 2. It is false in KOTOR 1, where the
+    /// door keeps its template's tag. False is the default.
+    fn door_tag_from_git(&self) -> bool {
+        false
+    }
+
+    /// Canonical-to-install `effecticon.2da` row remapping for lent scripts
+    /// when a KOTOR 1 mod occupies row 76+. Empty when unshifted.
+    fn lent_icon_map(&self) -> std::collections::BTreeMap<u16, u16> {
+        std::collections::BTreeMap::new()
     }
 }
 
@@ -220,6 +241,16 @@ pub struct Instance {
     pub kind: Kind,
     pub template: String,
     pub tag: Vec<u8>,
+    /// A trigger's or a KOTOR 1 door's tag as its GIT entry writes it, when
+    /// that is not empty and differs from its template's. The games name
+    /// the trigger by its template's tag and never read this one. kjk's
+    /// playthrough routes name the transition triggers by it (KOTOR 2's
+    /// `To_601` and `TO_906MALa`, whose templates are all `AreaTransition`).
+    /// KOTOR 1's own scripts find some doors by this tag. Kashyyyk's
+    /// `k_pkas22ab_enter` looks for `kas22_towndoor`, and the door's template
+    /// is tagged `KashyyykDoor3`. So scripts find a door by this tag as
+    /// well as by its template's (`sim::module::ObjectData::placed_tag`).
+    pub placed_tag: Vec<u8>,
     pub position: [f32; 3],
     /// Facing as an angle about Z, in radians: `Bearing`, or the angle of
     /// (`XOrientation`, `YOrientation`) by the platform's `atan2`, whose
@@ -235,7 +266,8 @@ pub struct Instance {
     pub linked_to: Option<(String, Vec<u8>)>,
     /// `TransitionDestin`: the destination's name (a strref).
     pub destination: Option<u32>,
-    /// A door's or placeable's `Locked` and `AnimationState` (instance,
+    /// A door's or placeable's `Locked`, and its state: a door's
+    /// `OpenState`, a placeable's `AnimationState` (`state_field`; instance,
     /// else template).
     pub locked: bool,
     pub animation_state: u32,
@@ -710,30 +742,35 @@ const PLACED_FIELDS: [&str; 21] = [
 ];
 
 /// A GIT entry as the executables read it when they place it in a new
-/// area. A door or a waypoint is read whole from its entry. Any other kind
-/// is made from its template, and the entry adds only `PLACED_FIELDS`. A
-/// mod's GIT that writes more fields into such an entry (an empty `Tag`, an
-/// empty `Conversation`) changes nothing in the original game, and here
-/// neither. An entry whose template is missing is read whole, because no
-/// template is there to make it from. One divergence is kept: a trigger's
-/// own `Tag` that is not empty still names it, as the routes name the
-/// transition triggers by those tags.
+/// area. A waypoint is read whole from its entry. A door is read whole
+/// from its entry in KOTOR 2. A door made from its template in KOTOR 1 is
+/// read from its entry without the entry's `Tag`, so the door keeps its
+/// template's tag (`Source::door_tag_from_git`). Mission to Sleheyron's
+/// `slem49` writes an empty `Tag` into each door's entry, and its scripts
+/// find the doors by their templates' tags.
+///
+/// Any other kind is made from its template, and the entry adds only
+/// `PLACED_FIELDS`. A mod's GIT that writes more fields into such an entry
+/// (an empty `Tag`, an empty `Conversation`) changes nothing in the original
+/// game, and here neither. An entry whose template is missing is read whole,
+/// because no template is there to make it from.
 fn as_placed(
     kind: Kind,
     item: &GffStruct,
     template_found: bool,
+    door_tag_from_git: bool,
 ) -> std::borrow::Cow<'_, GffStruct> {
-    if matches!(kind, Kind::Door | Kind::Waypoint) || !template_found {
+    if kind == Kind::Waypoint || !template_found || (kind == Kind::Door && door_tag_from_git) {
         return std::borrow::Cow::Borrowed(item);
     }
     let kept = |field: &&fmt_odyssey::gff::GffField| {
-        let read = PLACED_FIELDS
-            .iter()
-            .any(|label| field.label == label.as_bytes());
-        let own_tag = kind == Kind::Trigger
-            && field.label == b"Tag"
-            && !matches!(&field.value, GffValue::String(tag) if tag.is_empty());
-        read || own_tag
+        if kind == Kind::Door {
+            field.label != b"Tag"
+        } else {
+            PLACED_FIELDS
+                .iter()
+                .any(|label| field.label == label.as_bytes())
+        }
     };
     std::borrow::Cow::Owned(GffStruct {
         id: item.id,
@@ -760,6 +797,19 @@ fn template(kind: Kind, item: &GffStruct) -> String {
         "TemplateResRef"
     };
     item.resref(label).unwrap_or_else(String::new)
+}
+
+/// The field that holds a door's or placeable's state at load (0 closed).
+/// Both executables read a door's from `OpenState` and a placeable's from
+/// `AnimationState`. A door template also carries an `AnimationState`, which
+/// the games' own templates set to the same value, but a mod's may not:
+/// TSLRCM's force field in the HK factory (`door_ffmain2`) starts open by
+/// its `OpenState` alone.
+fn state_field(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Door => "OpenState",
+        _ => "AnimationState",
+    }
 }
 
 #[allow(
@@ -812,13 +862,14 @@ fn instance(kind: Kind, item: &GffStruct) -> Instance {
         kind,
         template: template(kind, item),
         tag: item.bytes("Tag").unwrap_or(&[]).to_vec(),
+        placed_tag: Vec::new(),
         position,
         facing,
         direction,
         linked_to,
         destination: strref(item.get("TransitionDestin")),
         locked: item.uint("Locked").is_some_and(|value| value != 0),
-        animation_state: item.uint("AnimationState").unwrap_or(0),
+        animation_state: item.uint(state_field(kind)).unwrap_or(0),
         lock: Lock::default(),
         conversation: item.resref("Conversation").unwrap_or_else(String::new),
         scripts: scripts(item),
@@ -1003,6 +1054,7 @@ impl ModuleIr {
             .collect();
 
         let appearances = Appearances::read(source);
+        let door_tag_from_git = source.door_tag_from_git();
         let mut instances = Vec::new();
         for kind in Kind::ALL {
             let (label, extension) = kind.list_and_type();
@@ -1012,7 +1064,8 @@ impl ModuleIr {
                     missing.push(Missing::Template(kind, template(kind, item)));
                     continue;
                 }
-                let item = &*as_placed(kind, item, template_found);
+                let own_tag = item.bytes("Tag").unwrap_or(&[]).to_vec();
+                let item = &*as_placed(kind, item, template_found, door_tag_from_git);
                 let mut instance = instance(kind, item);
                 instance.template_found = template_found;
                 if !instance.template_found {
@@ -1029,11 +1082,17 @@ impl ModuleIr {
                     if item.get("Tag").is_none() {
                         instance.tag = root.bytes("Tag").unwrap_or(&[]).to_vec();
                     }
+                    if matches!(kind, Kind::Trigger | Kind::Door)
+                        && !own_tag.is_empty()
+                        && !own_tag.eq_ignore_ascii_case(&instance.tag)
+                    {
+                        instance.placed_tag = own_tag;
+                    }
                     if item.get("Locked").is_none() {
                         instance.locked = root.uint("Locked").is_some_and(|value| value != 0);
                     }
-                    if item.get("AnimationState").is_none() {
-                        instance.animation_state = root.uint("AnimationState").unwrap_or(0);
+                    if item.get(state_field(kind)).is_none() {
+                        instance.animation_state = root.uint(state_field(kind)).unwrap_or(0);
                     }
                     if item.get("Conversation").is_none() {
                         instance.conversation =

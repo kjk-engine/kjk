@@ -181,7 +181,14 @@ fn step(world: &mut SimWorld) -> Snapshot {
 /// `script` run once by the module on the proving ground: the snapshot
 /// after it.
 fn ran(script: &str) -> Result<Snapshot, String> {
-    let level = crate::determinism::proving_ground().with_scripts(library());
+    ran_on(
+        crate::determinism::proving_ground().with_scripts(library()),
+        script,
+    )
+}
+
+/// `script` run once by the module of `level`: the snapshot after it.
+fn ran_on(level: super::Level, script: &str) -> Result<Snapshot, String> {
     let mut world =
         SimWorld::new(crate::WorldConfig::one_seat(), level).map_err(|error| error.to_string())?;
     step(&mut world);
@@ -297,6 +304,7 @@ pub fn probes() -> Checks {
     checks.extend(world_checks());
     checks.extend(left_checks());
     checks.extend(k1_checks());
+    checks.push(("door_found_by_both_tags", door_found_by_both_tags()));
     checks.push((
         "strings_and_maths_scripted",
         ran("probe_strings_maths").and_then(|snapshot| {
@@ -316,6 +324,63 @@ pub fn probes() -> Checks {
         }),
     ));
     checks
+}
+
+/// A KOTOR 1 door keeps its template's tag, and its GIT entry can write
+/// another (`ObjectData::placed_tag`). `GetObjectByTag` finds the door by
+/// either tag, and `GetTag` answers with the template's. KOTOR 1's own
+/// scripts look for doors by the GIT entry's tag (Kashyyyk's
+/// `k_pkas22ab_enter` looks for `kas22_towndoor`). Brotherhood of Shadow's
+/// scripts look for its `elevator` door by the template's tag. A trigger
+/// is never found by its GIT entry's tag. Tokens 1 to 3 hold the tag found
+/// by the GIT entry's tag, the tag found by the template's tag, and whether
+/// the trigger is found by its GIT entry's tag.
+fn door_found_by_both_tags() -> Result<String, String> {
+    use crate::module::ObjectData;
+
+    let ground = crate::determinism::proving_ground();
+    let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
+    let at = data.entry.position;
+    let placed = |kind: ObjectKind, tag: &str, placed_tag: &str| ObjectData {
+        placed_tag: placed_tag.into(),
+        ..ObjectData::bare(kind, tag, [at[0] + 3.0, at[1], at[2]])
+    };
+    data.placements.extend(
+        [
+            placed(ObjectKind::Door, "elevator", "ptar_secdoor"),
+            placed(ObjectKind::Trigger, "sleycut2", "sleycut1"),
+        ]
+        .map(Placement::Own),
+    );
+    let mut asm = Asm::default();
+    let tag_of = |tag: &str| [tagged(tag), vec![call(4, 1)]].concat();
+    token(&mut asm, 1, &tag_of("ptar_secdoor"));
+    token(&mut asm, 2, &tag_of("elevator"));
+    token(
+        &mut asm,
+        3,
+        &number([tagged("sleycut1"), vec![call(8, 1)]].concat()),
+    );
+    asm.op(Op::Retn);
+    let library = crate::probe::library(WORLD_CATALOG, [("probe_door_tags", asm.build())]);
+    let snapshot = ran_on(
+        ground.with_module(data).with_scripts(library),
+        "probe_door_tags",
+    )?;
+    let read: Vec<String> = (1..=3)
+        .map(|n| {
+            snapshot
+                .talk
+                .tokens
+                .get(&n)
+                .cloned()
+                .unwrap_or_else(String::new)
+        })
+        .collect();
+    check(
+        read == ["elevator", "elevator", "0"],
+        format!("tokens {read:?}"),
+    )
 }
 
 /// The world probe's creatures: tag, faction, challenge rating.

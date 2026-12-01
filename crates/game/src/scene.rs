@@ -114,6 +114,16 @@ pub(crate) struct Culling {
 }
 
 impl Culling {
+    /// The box (game space) that holds every room of `rooms` but those
+    /// that are only seen (a sky, whose bounds can hold the whole area);
+    /// `None` without such a room.
+    pub(crate) fn area(&self, rooms: &[RoomView]) -> Option<(Vec3, Vec3)> {
+        (0..rooms.len())
+            .filter(|&index| !crate::fight_rooms::seen_only(&rooms[index]))
+            .filter_map(|index| self.bounds.get(index).copied().flatten())
+            .reduce(|(low, high), (lower, higher)| (low.min(lower), high.max(higher)))
+    }
+
     /// Whether room `room` shows now; every room before the first check.
     pub(crate) fn shows(&self, room: usize) -> bool {
         self.shown.get(room).copied().unwrap_or(true)
@@ -367,6 +377,7 @@ impl Plugin for ScenePlugin {
             crate::fixed_bounds::FixedBoundsPlugin,
         ))
         .add_systems(Startup, spawn_camera)
+        .add_systems(Update, crate::walk::step)
         .add_systems(
             Update,
             // The warm-up reads the new meshes before their data goes
@@ -702,30 +713,52 @@ fn apply_camera_request(
     }
 }
 
+/// The way a free camera looking along `yaw` and `pitch` (degrees, the
+/// pitch above the level) flies forward, and the way to its right, which
+/// stays level (game space).
+pub(crate) fn fly_axes(yaw: f32, pitch: f32) -> (Vec3, Vec3) {
+    let (yaw, pitch) = (yaw.to_radians(), pitch.to_radians());
+    let forward = Vec3::new(
+        yaw.cos() * pitch.cos(),
+        yaw.sin() * pitch.cos(),
+        pitch.sin(),
+    );
+    (forward, Vec3::new(yaw.sin(), -yaw.cos(), 0.0))
+}
+
 /// WASD to move, Q/E down and up, Shift faster, right mouse button to look.
+/// In walk mode (`walk`) the mouse also looks while the game holds the
+/// cursor, and nothing moves while a screen is open (a bug report's box
+/// takes typing).
 fn fly(
     time: Res<Time>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
     buttons: Option<Res<ButtonInput<MouseButton>>>,
     motion: Option<Res<AccumulatedMouseMotion>>,
+    (screens, windows): (
+        Option<Res<crate::ui_view::UiOpen>>,
+        Query<&bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>,
+    ),
     mut cameras: Query<(&mut Transform, &mut FlyCamera)>,
 ) {
     let (Some(keys), Some(buttons), Some(motion)) = (keys, buttons, motion) else {
         return;
     };
+    let walk = crate::walk::on();
+    if walk && screens.is_some_and(|open| open.0) {
+        return;
+    }
+    let grabbed = walk
+        && windows
+            .iter()
+            .any(|cursor| cursor.grab_mode != bevy::window::CursorGrabMode::None);
     for (mut transform, mut fly) in &mut cameras {
-        if buttons.pressed(MouseButton::Right) {
+        if buttons.pressed(MouseButton::Right) || grabbed {
             fly.yaw -= motion.delta.x * 0.15;
             let most = crate::sim_host::pitch_limit();
             fly.pitch = (fly.pitch - motion.delta.y * 0.15).clamp(-most, most);
         }
-        let (yaw, pitch) = (fly.yaw.to_radians(), fly.pitch.to_radians());
-        let forward = Vec3::new(
-            yaw.cos() * pitch.cos(),
-            yaw.sin() * pitch.cos(),
-            pitch.sin(),
-        );
-        let right = Vec3::new(yaw.sin(), -yaw.cos(), 0.0);
+        let (forward, right) = fly_axes(fly.yaw, fly.pitch);
         let mut step = Vec3::ZERO;
         for (key, direction) in [
             (KeyCode::KeyW, forward),
@@ -988,8 +1021,12 @@ impl AnimatedMaterials {
 }
 
 /// How fast an animated surface (water, screens) scrolls: its texture's
-/// direction scaled by this each second. Our chosen speed.
-const UV_ANIMATION_SPEED: f32 = 250.0;
+/// direction scaled by this each second. It is KotOR.js's speed
+/// (`ShaderOdysseyModel.ts`). It was reone's 250 until the owner said of
+/// Peragus's force cage on 18 November 2026: "the force cage animation is
+/// moving way too fast". [verify: the games' own rate; neither engine's
+/// number is measured against the executable.]
+const UV_ANIMATION_SPEED: f32 = 50.0;
 
 /// Every light in the scene, and the ones the shader gets now (`None`
 /// until the scene's first are picked).
@@ -1091,6 +1128,9 @@ pub(crate) struct Tally {
     hidden: usize,
     skinned_meshes: usize,
     dangly: usize,
+    /// The placeables' meshes that take their baked light
+    /// (`placeable_light`).
+    vertex_lit: usize,
     /// The see-through room meshes cut into pieces, and their pieces.
     split: [usize; 2],
     animated: usize,
@@ -1107,6 +1147,9 @@ pub(crate) struct Tally {
 pub(crate) struct Spawner<'t> {
     pub textures: BTreeMap<&'t str, Handle<Image>>,
     irs: &'t BTreeMap<String, TextureIr>,
+    /// The stored lightmaps that baked ones replace in `irs`
+    /// (`LoadedScene::stored_lightmaps`). Empty but for an area's scene.
+    stored: &'t BTreeMap<String, TextureIr>,
     /// One image per frame for each flip-book diffuse, and its rate.
     frames: BTreeMap<&'t str, (Vec<Handle<Image>>, f32)>,
     area: AreaLight,
@@ -1140,6 +1183,10 @@ pub(crate) struct Spawner<'t> {
     /// scene's models. Their meshes are marked `light_probes::Unowned`, and
     /// take the number of the body they hang on once they are hung.
     pub unowned: bool,
+    /// The baked light of the placeable spawned now, under the baked trial
+    /// (`placeable_light`). Each of its meshes with light for every vertex
+    /// takes it as its vertex colour.
+    pub vertex_light: Option<std::sync::Arc<crate::placeable_light::BakedPlaceable>>,
     rest_box: Option<(Vec3, Vec3)>,
 }
 
@@ -1173,6 +1220,9 @@ impl SharedImages {
         handle
     }
 }
+
+/// No stored lightmap, for a scene that shows no bake.
+static NO_STORED: BTreeMap<String, TextureIr> = BTreeMap::new();
 
 impl<'t> Spawner<'t> {
     /// Images for `textures` (each flip-book's frames too).
@@ -1216,6 +1266,7 @@ impl<'t> Spawner<'t> {
         Spawner {
             textures: handles,
             irs: textures,
+            stored: &NO_STORED,
             frames,
             area,
             cache: BTreeMap::new(),
@@ -1228,6 +1279,7 @@ impl<'t> Spawner<'t> {
             solid: false,
             bakes: false,
             unowned: false,
+            vertex_light: None,
             rest_box: None,
         }
     }
@@ -1302,8 +1354,26 @@ impl<'t> Spawner<'t> {
         }
         let mut parts = Vec::new();
         for (index, part) in placed.ir.meshes.iter().enumerate() {
+            // The mesh's baked light, where the bake gave every vertex one.
+            // The bake lit the mesh with its long triangles split
+            // (`placeable_light::subdivide`), and the game draws it so.
+            let light = (self.vertex_light.as_ref())
+                .and_then(|light| light.meshes.get(index)?.clone())
+                .filter(|_| !is_room);
+            let divided = light
+                .as_ref()
+                .map(|_| crate::placeable_light::subdivide(part));
+            let light = light.filter(|light| {
+                divided
+                    .as_ref()
+                    .is_some_and(|divided| light.len() == divided.positions.len())
+            });
+            let part = match (&light, &divided) {
+                (Some(_), Some(divided)) => divided,
+                _ => part,
+            };
             if let Some((entity, mesh, material, skinned)) =
-                self.mesh(commands, stores, (placed, part, is_room), &nodes)
+                self.mesh(commands, stores, (placed, part, is_room), &nodes, light)
             {
                 parts.push(crate::shadow_tiles::SpawnedPart {
                     part: index,
@@ -1383,6 +1453,7 @@ impl<'t> Spawner<'t> {
         stores: &mut Stores,
         (placed, part, is_room): (&Placed, &asset_odyssey::model::MeshIr, bool),
         nodes: &[Entity],
+        light: Option<Vec<[f32; 3]>>,
     ) -> Option<(Entity, AssetId<Mesh>, Handle<OdysseyMaterial>, bool)> {
         let tally = &mut self.tally;
         let textures = &self.textures;
@@ -1450,6 +1521,19 @@ impl<'t> Spawner<'t> {
             )
         };
         let surface = surface_at(part.alpha);
+        // Water draws its bump map where the diffuse would be
+        // (`OdysseyMaterial::water`), when its env map is a cube that loaded.
+        let water = material::water(diffuse)
+            .filter(|_| {
+                let envmap = diffuse.and_then(|facts| facts.envmap.as_deref());
+                envmap
+                    .and_then(|name| self.irs.get(name))
+                    .is_some_and(|texture| texture.faces.len() == 6)
+            })
+            .map(|(alpha, bump)| {
+                let bump = textures.get_key_value(bump).map(|(name, _)| *name);
+                (alpha, bump)
+            });
         // A mesh blended by its own alpha alone is drawn with this surface
         // once a clip keys its alpha up to 1 (`OdysseyMaterial::whole_as`).
         let whole = (part.alpha < 1.0)
@@ -1460,16 +1544,46 @@ impl<'t> Spawner<'t> {
         // both sides, a JA shader's `cull none`), and a mesh whose textures
         // say nothing is drawn from both sides.
         let culled = !facts.iter().all(|facts| facts.decal || facts.two_sided);
+        // A model hung under a room's reference node (a palm tree, a shrub,
+        // a vine) is an object of its own in the games, lit as a placeable
+        // is lit: by the area's ambient light and its lamps.
+        // A mesh without a lightmap under the room's own animated node is an
+        // object too. That node is the child named after the room's model
+        // with an "a" added, and a room's palm trees and fountain water hang
+        // under it.
+        let lit_as_object =
+            part.referenced || (lightmap.is_none() && placed.ir.in_room_object(part));
+        let hung = is_room && lit_as_object;
+        // A room's own mesh without a lightmap that has a self-illumination
+        // is lit as the games light their rooms (`Lighting::room_flat`).
+        let room_flat = self.room.is_some() && !lit_as_object && lightmap.is_none();
+        // Under the fitted lights' trial a room's lamp that the files do
+        // not set to glow glows by how lit its stored lightmap shows it.
+        let switched = if is_room {
+            crate::fitted_lights::switched_on(part, self.area.fitted, || {
+                let name = part.lightmap.as_deref()?;
+                crate::viewer::stored_or_drawn(self.stored, self.irs, name).cloned()
+            })
+        } else {
+            0.0
+        };
         let lighting = Lighting {
-            self_illum: part.self_illum,
+            self_illum: if switched > 0.0 {
+                [switched * crate::fitted_lights::SWITCHED_GLOW; 3]
+            } else {
+                material::decal_glow(part.self_illum, diffuse)
+            },
             ambient: part.ambient,
             diffuse: part.diffuse,
             alpha: part.alpha,
-            is_static: placed.is_static,
+            // A room is static, and so is a room's own mesh without a
+            // lightmap. A model hung under it moves as an object would.
+            is_static: (placed.is_static && !hung) || room_flat,
             // A room's untextured mesh is lit in its material's colours, as
             // the executable's flat path lights it. Drawn unlit as the rest
             // of a room, it would show plain white.
-            is_room: is_room && !facts.is_empty(),
+            is_room: is_room && !hung && !facts.is_empty(),
+            room_flat,
             fogged: placed.ir.affected_by_fog,
         };
         // The env map named by any of the mesh's textures (xoreos takes
@@ -1493,6 +1607,10 @@ impl<'t> Spawner<'t> {
             tally.additive_without_hint += 1;
         }
         let area = self.area;
+        // A mesh with baked light draws with a material of its own, which
+        // reads the light from its vertex colours.
+        let mut bits = lighting.bits();
+        bits[10] |= u32::from(light.is_some()) << 3;
         let material = self
             .cache
             .entry((
@@ -1500,7 +1618,7 @@ impl<'t> Spawner<'t> {
                 lightmap,
                 surface,
                 envmap,
-                lighting.bits(),
+                bits,
                 part.uv_scroll.map(|dir| dir.map(f32::to_bits)),
                 culled,
                 whole,
@@ -1524,6 +1642,9 @@ impl<'t> Spawner<'t> {
                     )
                     .sphere_envmap(handle(envmap.filter(|_| sphere)))
                     .opaque_texture(opaque)
+                    .water_if(water.map(|(alpha, bump)| (handle(bump), alpha)))
+                    .lamp_texels(switched > 0.0)
+                    .vertex_light(light.is_some())
                     .culled(culled)
                     .ranked(match (is_room, surface) {
                         (true, Surface::OpaqueAlpha) => texture
@@ -1540,7 +1661,11 @@ impl<'t> Spawner<'t> {
                 stores.materials.add(material)
             })
             .clone();
-        if let Some((handles, fps)) = texture.and_then(|name| self.frames.get(name))
+        let shown = match water {
+            Some((_, bump)) => bump,
+            None => texture,
+        };
+        if let Some((handles, fps)) = shown.and_then(|name| self.frames.get(name))
             && !self
                 .flipbooks
                 .iter()
@@ -1590,6 +1715,11 @@ impl<'t> Spawner<'t> {
             }
         }
         let mut mesh = odyssey_mesh(part, usage, lightmap.is_some(), None);
+        if let Some(light) = &light {
+            let colours: Vec<[f32; 4]> = light.iter().map(|[r, g, b]| [*r, *g, *b, 1.0]).collect();
+            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours);
+            tally.vertex_lit += 1;
+        }
         // Every vertex must be weighted whole, so each one skinned stays near its
         // bones, and its bones' boxes must be made for its box to follow them.
         let mut culled = false;
@@ -1715,8 +1845,8 @@ impl<'t> Spawner<'t> {
 
     /// The material one mesh of a blade a mod ships is drawn with
     /// (`BladeSpec::meshes`): by its texture's TXI, as KOTOR draws a hilt's
-    /// mesh (its glows added), its flip-book cycling. `None` when its
-    /// texture did not load.
+    /// mesh (its glows added), lit as `shipped_lighting` says, its
+    /// flip-book cycling. `None` when its texture did not load.
     fn shipped_material(
         &mut self,
         stores: &mut Stores,
@@ -1724,31 +1854,7 @@ impl<'t> Spawner<'t> {
     ) -> Option<Handle<OdysseyMaterial>> {
         let (name, image) = self.textures.get_key_value(part.texture.as_deref()?)?;
         let facts = &self.irs.get(*name)?.facts;
-        let surface = material::surface(
-            (part.transparency_hint, false),
-            part.alpha,
-            (Some(facts), &[facts]),
-        );
-        let lighting = Lighting {
-            self_illum: part.self_illum,
-            ambient: part.ambient,
-            diffuse: part.diffuse,
-            alpha: part.alpha,
-            is_static: false,
-            is_room: false,
-            fogged: false,
-        };
-        let made = OdysseyMaterial::new(
-            Vec4::ONE,
-            Some(image.clone()),
-            None,
-            None,
-            surface,
-            &lighting,
-            &self.area,
-        )
-        .opaque_texture(!facts.alpha)
-        .culled(!facts.decal);
+        let made = shipped_odyssey_material(Some(image.clone()), part, facts, &self.area);
         let material = stores.materials.add(made);
         if let Some((frames, fps)) = self.frames.get(*name) {
             self.flipbooks
@@ -1770,24 +1876,26 @@ impl<'t> Spawner<'t> {
     ) {
         let mut parts = Vec::new();
         let mut shipped = Vec::new();
-        for part in &spec.meshes {
-            let Some(material) = self.shipped_material(stores, part) else {
-                continue;
-            };
-            let mesh = stores.meshes.add(blade_mesh(Vec::new(), Vec::new()));
-            parts.push((mesh.clone(), material));
-            shipped.push(Shipped {
-                mesh,
-                positions: part
-                    .positions
-                    .iter()
-                    .copied()
-                    .map(Vec3::from_array)
-                    .collect(),
-                normals: part.normals.iter().copied().map(Vec3::from_array).collect(),
-                uvs: part.uv1.clone(),
-                indices: part.indices.clone(),
-            });
+        if !spec.trail_only {
+            for part in &spec.meshes {
+                let Some(material) = self.shipped_material(stores, part) else {
+                    continue;
+                };
+                let mesh = stores.meshes.add(blade_mesh(Vec::new(), Vec::new()));
+                parts.push((mesh.clone(), material));
+                shipped.push(Shipped {
+                    mesh,
+                    positions: part
+                        .positions
+                        .iter()
+                        .copied()
+                        .map(Vec3::from_array)
+                        .collect(),
+                    normals: part.normals.iter().copied().map(Vec3::from_array).collect(),
+                    uvs: part.uv1.clone(),
+                    indices: part.indices.clone(),
+                });
+            }
         }
         // A colour JA has no blade of: KOTOR's own texture's colour on
         // JA's blade (`BladeSpec::own`).
@@ -1810,6 +1918,7 @@ impl<'t> Spawner<'t> {
                     alpha: 1.0,
                     is_static: false,
                     is_room: true,
+                    room_flat: false,
                     fogged: false,
                 },
                 &self.area,
@@ -1836,7 +1945,7 @@ impl<'t> Spawner<'t> {
             .textures
             .contains_key(trail_core_name.as_str())
             .then(|| list(material(&trail_core_name, false, 1.0), true));
-        if shipped.is_empty() {
+        if !spec.trail_only && shipped.is_empty() {
             parts.push(glow.drawn());
             parts.push(core.drawn());
         }
@@ -1855,6 +1964,7 @@ impl<'t> Spawner<'t> {
                 Blade {
                     spec: index,
                     live: spec.live.then(Live::default),
+                    trail_only: spec.trail_only,
                     hilt,
                     origin,
                     dir,
@@ -1962,6 +2072,7 @@ pub(crate) fn spawn_scene(
         images,
         &loaded.images,
     );
+    spawner.stored = &loaded.stored_lightmaps;
     // Lights in Bevy world space: model offset and bearing, then the
     // light node's rest-pose position.
     let mut lights = Vec::new();
@@ -2012,6 +2123,134 @@ pub(crate) fn spawn_scene(
             light_rooms.push(room);
         }
     }
+    // `KJK_FOUND_LIGHTS=<file>`: the lights of that file join the area's
+    // lamps (`kjk room-light-fit --found`, step 10). Shadows are cast from
+    // them too. A trial's switch.
+    if loaded.lit
+        && let Ok(path) = std::env::var("KJK_FOUND_LIGHTS")
+    {
+        match std::fs::read_to_string(&path)
+            .map_err(|error| error.to_string())
+            .and_then(|text| {
+                serde_json::from_str::<Vec<serde_json::Value>>(&text).map_err(|e| e.to_string())
+            }) {
+            Ok(found) => {
+                let three = |value: &serde_json::Value| -> Option<Vec3> {
+                    let v = value.as_array()?;
+                    Some(Vec3::new(
+                        v.first()?.as_f64()? as f32,
+                        v.get(1)?.as_f64()? as f32,
+                        v.get(2)?.as_f64()? as f32,
+                    ))
+                };
+                // The files' lamps and the sun stay: the found lights hold
+                // the light they do not explain.
+                for light in &found {
+                    let (Some(at), Some(colour), Some(radius)) = (
+                        three(&light["at"]),
+                        three(&light["colour"]),
+                        light["radius"].as_f64(),
+                    ) else {
+                        continue;
+                    };
+                    // `"rooms": true`: the light reaches the rooms' baked
+                    // surfaces too, as a fight's light does. `"way"` and
+                    // `"half"` make it a strip: its direction and half its
+                    // length in metres (the light kinds' trial).
+                    let rooms = light["rooms"].as_bool().unwrap_or(false);
+                    let way = three(&light["way"])
+                        .map(|way| (game_to_bevy() * way).normalize_or_zero())
+                        .unwrap_or(Vec3::ZERO);
+                    let half = light["half"].as_f64().unwrap_or(0.0) as f32;
+                    // `"aim"` and `"cone"`: the way it shines and how
+                    // narrow (`GpuLight::aim`).
+                    let aim = three(&light["aim"])
+                        .map(|aim| (game_to_bevy() * aim).normalize_or_zero())
+                        .unwrap_or(Vec3::ZERO);
+                    let cone = light["cone"].as_f64().unwrap_or(0.0) as f32;
+                    lights.push(GpuLight {
+                        position_radius: (game_to_bevy() * at).extend(radius as f32),
+                        color_multiplier: colour.extend(1.0),
+                        // A light that reaches the rooms reaches every
+                        // placeable too, the static ones included, as a
+                        // fight's light does.
+                        kind: UVec4::new(
+                            0,
+                            if rooms {
+                                crate::material::LIGHT_DYNAMIC_ALL
+                            } else {
+                                2
+                            },
+                            if rooms {
+                                crate::material::LIGHT_COMBAT
+                            } else {
+                                0
+                            },
+                            0,
+                        ),
+                        way: way.extend(half),
+                        aim: aim.extend(cone),
+                        ..Default::default()
+                    });
+                    light_rooms.push(None);
+                }
+                info!("KJK_FOUND_LIGHTS: {} lights from {path}", lights.len());
+            }
+            Err(error) => warn!("KJK_FOUND_LIGHTS: {path}: {error}"),
+        }
+    }
+    // `KJK_FITTED_LIGHTS=on`: the area's own light fittings shine
+    // (`fitted_lights`). They reach the rooms and every object, as a
+    // fight's light does. A trial's switch.
+    if crate::fitted_lights::wanted_in(loaded.baked) {
+        let fitted = if loaded.lit {
+            crate::fitted_lights::lights(loaded)
+        } else {
+            Vec::new()
+        };
+        info!("KJK_FITTED_LIGHTS: {} lights", fitted.len());
+        let placed: Vec<crate::fitted_lights::GridLight> = (fitted.iter())
+            .map(|light| crate::fitted_lights::GridLight {
+                position_radius: (game_to_bevy() * light.at).extend(light.radius),
+                colour: light.colour,
+                way: (game_to_bevy() * light.way)
+                    .normalize_or_zero()
+                    .extend(light.half),
+                aim: (game_to_bevy() * light.aim)
+                    .normalize_or_zero()
+                    .extend(light.cone),
+                // It stays out of the rooms not linked with its own.
+                room: culling.fight.room_of(&loaded.rooms, light.at),
+            })
+            .collect();
+        // For each room, the rooms whose lights reach it: those that do
+        // not keep their lights from it.
+        let rooms = loaded.rooms.len().min(crate::material::VIS_ROOMS);
+        let linked: Vec<UVec4> = (0..rooms)
+            .map(|room| {
+                let mut bits = [0u32; 4];
+                for from in 0..rooms {
+                    let unseen = culling.fight.unseen(from).to_array();
+                    if unseen[room / 32] & (1 << (room % 32)) == 0 {
+                        bits[from / 32] |= 1 << (from % 32);
+                    }
+                }
+                UVec4::from_array(bits)
+            })
+            .collect();
+        crate::fitted_lights::fill_grid(
+            stores.buffers,
+            crate::fitted_lights::grid(&placed, &linked),
+        );
+        crate::fitted_lights::note_grid(true);
+    } else if crate::fitted_lights::note_grid(false)
+        && let Some(mut buffer) = stores.buffers.get_mut(&crate::fitted_lights::GRID)
+    {
+        // An area under Enhanced Lightmaps with no bake the game shows,
+        // after one with a bake: its rooms take no fitted light, as under
+        // Enhanced.
+        buffer.data = Some(crate::fitted_lights::no_grid());
+    }
     let root = commands
         .spawn((
             Transform::from_rotation(game_to_bevy()),
@@ -2045,6 +2284,7 @@ pub(crate) fn spawn_scene(
         });
         spawner.solid = false;
         spawner.bakes = !is_room && !placeables.contains(&index) && !doors.contains(&index);
+        spawner.vertex_light = loaded.probes.placeables.get(&index).cloned();
         let (model_root, nodes) = spawner.placed(
             &mut commands,
             &mut stores,
@@ -2074,6 +2314,7 @@ pub(crate) fn spawn_scene(
     }
     spawner.room = None;
     spawner.walled = false;
+    spawner.vertex_light = None;
     let tally = &spawner.tally;
     let refused: Vec<String> = loaded
         .models
@@ -2142,6 +2383,7 @@ pub(crate) fn spawn_scene(
             "hidden_no_texture_loaded": tally.hidden,
             "skinned_meshes": tally.skinned_meshes,
             "dangly_meshes": tally.dangly,
+            "vertex_lit_meshes": tally.vertex_lit,
             "see_through_split": { "meshes": tally.split[0], "pieces": tally.split[1] },
             "animated": tally.animated,
             "missing_clips": loaded.missing_clips,
@@ -2313,11 +2555,16 @@ fn find_controlled(
 ) {
     let Some(scene) = scene else { return };
     let rooms = &scene.0.rooms;
-    let feet = presented.as_ref().and_then(|presented| {
-        let current = presented.0.current();
-        let seat = seat.as_ref().map_or(sim::Seat(0), |seat| seat.0);
-        crate::script_fx::feet(current, current.body(seat)?.id)
-    });
+    // In walk mode the player stands still and the camera is where the
+    // player would be.
+    let feet = presented
+        .as_ref()
+        .filter(|_| !crate::walk::on())
+        .and_then(|presented| {
+            let current = presented.0.current();
+            let seat = seat.as_ref().map_or(sim::Seat(0), |seat| seat.0);
+            crate::script_fx::feet(current, current.body(seat)?.id)
+        });
     let under_eye = || {
         let eye = game_to_bevy().inverse() * cameras.iter().next()?.translation;
         let floor = floor_at(rooms, eye.x, eye.y).map_or(eye.z - EYE_HEIGHT, |(_, z)| z);
@@ -3113,6 +3360,8 @@ struct Blade {
     spec: usize,
     /// For a live blade, its state.
     live: Option<Live>,
+    /// True for a non-lightsaber melee slash VFX (`BladeSpec::trail_only`).
+    trail_only: bool,
     hilt: Entity,
     /// In the hilt's space (metres).
     origin: Vec3,
@@ -3342,6 +3591,65 @@ fn see_through_pieces(positions: &[[f32; 3]], indices: &[u32]) -> Vec<Vec<u32>> 
     pieces.into_values().collect()
 }
 
+/// Builds the material for one mesh of a mod-shipped lightsaber blade
+/// (`BladeSpec::meshes`), kept unlit and unshadowed so directional lamp
+/// shading and shadows never darken a 3D inner beam.
+pub(crate) fn shipped_odyssey_material(
+    image: Option<Handle<Image>>,
+    part: &asset_odyssey::model::MeshIr,
+    facts: &asset_odyssey::texture::TextureFacts,
+    area: &crate::material::AreaLight,
+) -> OdysseyMaterial {
+    let surface = material::surface(
+        (part.transparency_hint, false),
+        part.alpha,
+        (Some(facts), &[facts]),
+    );
+    let lighting = shipped_lighting(part, facts);
+    OdysseyMaterial::new(Vec4::ONE, image, None, None, surface, &lighting, area)
+        .opaque_texture(!facts.alpha)
+        .culled(!facts.decal)
+        .glowing(shipped_glow(surface))
+        .unlit_unshadowed()
+}
+
+/// How one mesh of a blade a mod ships is lit (`BladeSpec::meshes`), its
+/// texture's facts `facts`. A mesh whose texture is a decal glows at full
+/// light (`material::decal_glow`), as it does on any other model. The
+/// Schematic Lightsaber Mod's blade cores are blended decal meshes with no
+/// self-illumination. Lit by the area's lamps alone, they showed grey and
+/// dark on the side away from the light.
+pub(crate) fn shipped_lighting(
+    part: &asset_odyssey::model::MeshIr,
+    facts: &TextureFacts,
+) -> Lighting {
+    Lighting {
+        self_illum: material::decal_glow(part.self_illum, Some(facts)),
+        ambient: part.ambient,
+        diffuse: part.diffuse,
+        alpha: part.alpha,
+        is_static: false,
+        is_room: false,
+        room_flat: false,
+        fogged: false,
+    }
+}
+
+/// How many times as bright one mesh of a blade a mod ships is drawn under
+/// Enhanced lighting (`BLADE_CORE_GLOW`). A mesh the blade's texture covers
+/// whole, such as the Schematic Lightsaber Mod's 3D core, is drawn like
+/// kjk's own blade core. It passes white, and bloom spreads a glow of the
+/// blade's colour around it. Without this, the mod's blade had only the faint
+/// halo of its planes, and looked dim next to the other blades. The added
+/// planes are drawn as they are, like the glow sprites of kjk's own blades.
+pub(crate) fn shipped_glow(surface: Surface) -> f32 {
+    if matches!(surface, Surface::Additive | Surface::AddOne) {
+        1.0
+    } else {
+        BLADE_CORE_GLOW
+    }
+}
+
 /// A mesh of quads. An empty one is given a single degenerate quad: Bevy's
 /// mesh allocator logs use-after-free errors for meshes that go empty.
 pub(crate) fn blade_mesh(mut positions: Vec<[f32; 3]>, mut uvs: Vec<[f32; 2]>) -> Mesh {
@@ -3541,13 +3849,27 @@ fn draw_blades(
         let (current, trail) = match &mut blade.live {
             Some(live) => {
                 let wanted = lives.get(blade.spec);
-                let current = live.length(wanted.lit, seconds, blade.length);
+                let current = if blade.trail_only {
+                    0.0
+                } else {
+                    live.length(wanted.lit, seconds, blade.length)
+                };
+                let tip_len = if blade.trail_only {
+                    blade.length
+                } else {
+                    current + 3.0
+                };
+                let life_ms = if blade.trail_only || current >= 0.5 {
+                    wanted.trail_ms
+                } else {
+                    0.0
+                };
                 live.trail(crate::viewer::TrailKey {
                     time: seconds,
                     base: (to_game * origin).to_array(),
-                    // Three units past the blade's tip.
-                    tip: (to_game * (origin + dir * (current + 3.0) * unit)).to_array(),
-                    life_ms: if current >= 0.5 { wanted.trail_ms } else { 0.0 },
+                    // Three units past the blade's tip (or tip of a slash blade).
+                    tip: (to_game * (origin + dir * tip_len * unit)).to_array(),
+                    life_ms,
                 });
                 let keys = live.recent.make_contiguous();
                 let trail =
@@ -3586,7 +3908,7 @@ fn draw_blades(
             blade.trail_empty = empty;
         }
 
-        if current < 0.5 {
+        if blade.trail_only || current < 0.5 {
             if !blade.glow_empty {
                 for list in [&mut blade.glow, &mut blade.core] {
                     list.write(&Quads::EMPTY, stores.assets());

@@ -18,13 +18,13 @@
     <nav>
       <a href="faq.html" aria-current="page">FAQ</a>
       <a href="https://github.com/kjk-engine/kjk" aria-label="GitHub" title="GitHub"><svg aria-hidden="true"><use href="icons.svg#github"/></svg></a>
-      <a href="https://discord.gg/23bAu2wvH" aria-label="Discord" title="Discord"><svg aria-hidden="true"><use href="icons.svg#discord"/></svg></a>
+      <a href="https://discord.gg/Htk4tTXCbA" aria-label="Discord" title="Discord"><svg aria-hidden="true"><use href="icons.svg#discord"/></svg></a>
     </nav>
   </header>
 
   <div class="page-head">
     <h1>Frequently asked questions</h1>
-    <p>These are the questions players ask most often on the kjk Discord. If your question is not here, ask it in the <a href="https://discord.gg/23bAu2wvH">Discord</a>.</p>
+    <p>These are the questions players ask most often on the kjk Discord. If your question is not here, ask it in the <a href="https://discord.gg/Htk4tTXCbA">Discord</a>.</p>
     <ul class="toc">
       <li><a href="#start">Getting started</a></li>
       <li><a href="#coop">Co-op</a></li>
@@ -131,7 +131,7 @@
       </details>
 
       <details id="coop-override">
-        <summary>It says my override folder differs from the host's.</summary>
+        <summary>It says my game files do not match the host's.</summary>
         <div class="a">
           <p>kjk checks that every player has the same game files, because different files make the game run differently for each player. Make sure every player has the same kjk version and the same mods, with identical <code>Override</code> and <code>modules</code> folders.</p>
         </div>
@@ -247,7 +247,7 @@
             <li>Jedi Academy mods, apart from saber blade mods and Movie Duels.</li>
             <li>Animation mods, because kjk uses Jedi Academy's animations.</li>
           </ul>
-          <p>The <a href="https://discord.gg/23bAu2wvH">Discord</a> has a mod-support forum with one post per mod. Search it before you try a mod.</p>
+          <p>The <a href="https://discord.gg/Htk4tTXCbA">Discord</a> has a mod-support forum with one post per mod. Search it before you try a mod.</p>
         </div>
       </details>
 
@@ -271,6 +271,13 @@
             <li>Start kjk with the launcher's Play button.</li>
           </ol>
           <p>If you set ReShade up on <code>kjk.exe</code> instead, ReShade 6 stops kjk from starting.</p>
+          <p>While ReShade's overlay is open, kjk ignores the mouse and frees the cursor, so the mouse only works the overlay. This needs ReShade 6.0 or newer. In a co-op game it also needs the ReShade download "with full add-on support", because the standard download turns add-ons off while a game sends network traffic.</p>
+          <p>ReShade's depth effects, such as ambient occlusion and depth of field, need three more things.</p>
+          <ul>
+            <li>Set Anti-aliasing in kjk's display options to TAA, DLAA or Off. ReShade cannot read the depth under MSAA, nor when kjk draws the world smaller than the window.</li>
+            <li>In ReShade's settings, under preprocessor definitions, set <code>RESHADE_DEPTH_INPUT_IS_REVERSED</code> to 1. kjk stores depth reversed, with 1 at the camera.</li>
+            <li>In a co-op game, use the ReShade download "with full add-on support". The standard download turns depth access off while a game sends network traffic.</li>
+          </ul>
           <p>Tools that change the original game's program do not work, because kjk does not run that program.</p>
         </div>
       </details>
@@ -342,7 +349,7 @@
       <details id="report">
         <summary>How do I report a bug?</summary>
         <div class="a">
-          <p>Press F12 in the game the moment something goes wrong. kjk saves a bug report zip with a screenshot. Post the zip in the bug-reports forum on the <a href="https://discord.gg/23bAu2wvH">Discord</a>, one post per bug, or attach it to a <a href="https://github.com/kjk-engine/kjk/issues">GitHub issue</a>. Please list the mods you use.</p>
+          <p>Press F12 in the game the moment something goes wrong. kjk saves a bug report zip with a screenshot. Post the zip in the bug-reports forum on the <a href="https://discord.gg/Htk4tTXCbA">Discord</a>, one post per bug, or attach it to a <a href="https://github.com/kjk-engine/kjk/issues">GitHub issue</a>. Please list the mods you use.</p>
           <p>If the game crashes, attach the files from kjk's <code>logs</code> folder. On Windows it is in <code>%APPDATA%\kjk\logs</code>.</p>
           <p>Known problems are listed in <a href="https://github.com/kjk-engine/kjk/blob/main/KNOWN-ISSUES.md">KNOWN-ISSUES.md</a>.</p>
         </div>
@@ -391,7 +398,7 @@
   </main>
 
   <footer>
-    <p>kjk is released under the MIT licence. <a href="https://github.com/kjk-engine/kjk">Source code</a> · <a href="https://github.com/kjk-engine/kjk-launcher">Launcher</a> · <a href="https://discord.gg/23bAu2wvH">Discord</a></p>
+    <p>kjk is released under the MIT licence. <a href="https://github.com/kjk-engine/kjk">Source code</a> · <a href="https://github.com/kjk-engine/kjk-launcher">Launcher</a> · <a href="https://discord.gg/Htk4tTXCbA">Discord</a></p>
     <p>kjk is a fan project. It is not made, endorsed or supported by Lucasfilm, Disney, BioWare, Obsidian, Raven Software or Aspyr. Star Wars and Knights of the Old Republic are trademarks of their owners.</p>
   </footer>
 </div>

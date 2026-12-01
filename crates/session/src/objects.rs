@@ -178,6 +178,7 @@ fn object(instance: &Instance, talk: Option<&Tlk>, tsl: bool) -> ObjectData {
         kind,
         tag: lower(&instance.tag),
         cased_tag: crate::sheets::cased(&instance.tag),
+        placed_tag: lower(&instance.placed_tag),
         template: instance.template.clone(),
         position: instance.position,
         yaw: yaw(instance.direction),
@@ -185,6 +186,7 @@ fn object(instance: &Instance, talk: Option<&Tlk>, tsl: bool) -> ObjectData {
         geometry: instance.geometry.clone(),
         use_points: Vec::new(),
         transitions: Vec::new(),
+        drawn: Default::default(),
         opens,
         state,
         // Read with the module's walkmeshes, after (`crate::doors`).

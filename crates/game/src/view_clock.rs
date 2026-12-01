@@ -1,0 +1,646 @@
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+use sim::{Presented, Snapshot};
+
+pub(crate) const VIEW_HISTORY_MAX: usize = 32;
+const VIEW_EMA_MIN_MS: f64 = 4.0;
+const VIEW_EMA_MAX_MS: f64 = 33.3;
+const VIEW_EMA_ALPHA: f64 = 0.1;
+const VIEW_RATE_ALPHA: f64 = 0.25;
+const VIEW_RATE_MIN: f64 = 0.1;
+const VIEW_SLEW_SLOW: f64 = 0.25;
+const VIEW_SLEW_FAST: f64 = 0.35;
+const VIEW_SNAP_BEHIND_MS: f64 = 64.0;
+
+pub fn view_ms(presented: &Presented) -> f64 {
+    let (previous, current) = (presented.previous(), presented.current());
+    previous.time_ms as f64
+        + (current.time_ms as f64 - previous.time_ms as f64) * f64::from(presented.alpha())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ViewMode {
+    Sync,
+    Async,
+    CatchUp,
+}
+
+pub(crate) struct FrameIn<'a> {
+    pub dt_ms: f64,
+    pub scale: f32,
+    pub tick_ms: f64,
+    pub issued_ms: f64,
+    pub newest_landed: &'a Arc<Snapshot>,
+    pub queued: bool,
+    pub saturated: bool,
+    pub paused: bool,
+    pub snap_to_sync: bool,
+    pub current_view_ms: f64,
+}
+
+pub(crate) struct PresentedFrame {
+    pub presented: Option<Presented>,
+    pub held: bool,
+}
+
+/// Monotonic presentation clock for `KJK_STEP_ASYNC`: trails issued sim time
+/// by one smoothed frame plus one tick (or follows the measured landing rate
+/// when saturated) so views interpolate cleanly without extrapolating past landed ticks.
+pub(crate) struct ViewClock {
+    history: VecDeque<Arc<Snapshot>>,
+    mode: ViewMode,
+    render_ms: f64,
+    frame_ema_ms: f64,
+    landing_rate: f64,
+    last_newest_ms: f64,
+}
+
+impl ViewClock {
+    pub(crate) fn new(initial: Arc<Snapshot>) -> Self {
+        let start_ms = initial.time_ms as f64;
+        Self {
+            history: VecDeque::from([initial]),
+            mode: ViewMode::Sync,
+            render_ms: start_ms,
+            frame_ema_ms: 8.0,
+            landing_rate: 1.0,
+            last_newest_ms: start_ms,
+        }
+    }
+
+    pub(crate) fn reset(&mut self, initial: Arc<Snapshot>) {
+        let start_ms = initial.time_ms as f64;
+        self.history.clear();
+        self.history.push_back(initial);
+        self.mode = ViewMode::Sync;
+        self.render_ms = start_ms;
+        self.frame_ema_ms = 8.0;
+        self.landing_rate = 1.0;
+        self.last_newest_ms = start_ms;
+    }
+
+    pub(crate) fn push(&mut self, snapshot: Arc<Snapshot>) {
+        if self
+            .history
+            .back()
+            .is_some_and(|back| back.tick >= snapshot.tick)
+        {
+            return;
+        }
+        self.history.push_back(snapshot);
+        while self.history.len() > VIEW_HISTORY_MAX {
+            self.history.pop_front();
+        }
+    }
+
+    fn seed(&mut self, current_view_ms: f64, dt_ms: f64, newest_ms: f64) {
+        self.render_ms = self.render_ms.max(current_view_ms);
+        if dt_ms > 0.0 {
+            self.frame_ema_ms = dt_ms.clamp(VIEW_EMA_MIN_MS, VIEW_EMA_MAX_MS);
+        }
+        self.landing_rate = 1.0;
+        self.last_newest_ms = newest_ms;
+        self.mode = ViewMode::Async;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn advance_async(
+        &mut self,
+        dt_ms: f64,
+        scale: f32,
+        tick_ms: f64,
+        issued_ms: f64,
+        newest_ms: f64,
+        saturated: bool,
+        paused: bool,
+    ) -> bool {
+        if dt_ms > 0.0 {
+            let clamped = dt_ms.clamp(VIEW_EMA_MIN_MS, VIEW_EMA_MAX_MS);
+            self.frame_ema_ms += (clamped - self.frame_ema_ms) * VIEW_EMA_ALPHA;
+        }
+        if paused || dt_ms <= 0.0 || scale <= 0.0 {
+            self.last_newest_ms = newest_ms;
+            return false;
+        }
+        let requested_dt_ms = dt_ms * f64::from(scale);
+        if saturated {
+            let measured = ((newest_ms - self.last_newest_ms).max(0.0) / requested_dt_ms)
+                .clamp(VIEW_RATE_MIN, 1.0);
+            self.landing_rate += (measured - self.landing_rate) * VIEW_RATE_ALPHA;
+        } else {
+            self.landing_rate += (1.0 - self.landing_rate) * VIEW_RATE_ALPHA;
+        }
+        self.last_newest_ms = newest_ms;
+
+        let step_ms = requested_dt_ms * self.landing_rate;
+        let target_lag_ms = if saturated {
+            // Under saturation `target_ref_ms` is already `newest_ms` (behind
+            // `issued_ms` by the in-flight queue), so we only need a small
+            // jitter buffer for ±1 tick landing quantization rather than a full
+            // extra frame of lag.
+            1.5 * tick_ms
+        } else {
+            self.frame_ema_ms + tick_ms
+        };
+        let target_ref_ms = if saturated { newest_ms } else { issued_ms };
+        let ideal_ms = (target_ref_ms - target_lag_ms).max(self.render_ms);
+        let base_ms = self.render_ms + step_ms;
+        let err = ideal_ms - base_ms;
+        let next_ms = if err > VIEW_SNAP_BEHIND_MS {
+            ideal_ms
+        } else {
+            base_ms + err.clamp(-VIEW_SLEW_SLOW * step_ms, VIEW_SLEW_FAST * step_ms)
+        };
+        let held = next_ms > newest_ms;
+        self.render_ms = next_ms.clamp(self.render_ms, newest_ms);
+        held
+    }
+
+    fn advance_catchup(&mut self, dt_ms: f64, settled_ms: f64) -> bool {
+        if self.render_ms + 1e-3 >= settled_ms {
+            self.render_ms = self.render_ms.max(settled_ms);
+            self.mode = ViewMode::Sync;
+            return false;
+        }
+        if settled_ms - self.render_ms > VIEW_SNAP_BEHIND_MS {
+            self.render_ms = settled_ms;
+            self.mode = ViewMode::Sync;
+            return false;
+        }
+        let step = dt_ms.max(0.0) * (1.0 + VIEW_SLEW_FAST);
+        self.render_ms = (self.render_ms + step).min(settled_ms);
+        if self.render_ms + 1e-3 >= settled_ms {
+            self.render_ms = settled_ms;
+            self.mode = ViewMode::Sync;
+            false
+        } else {
+            true
+        }
+    }
+
+    pub(crate) fn present(&mut self, frame: &FrameIn<'_>) -> PresentedFrame {
+        let newest_ms = frame.newest_landed.time_ms as f64;
+        if frame.queued && !frame.snap_to_sync {
+            if self.mode != ViewMode::Async {
+                self.seed(frame.current_view_ms, frame.dt_ms, newest_ms);
+            }
+            let held = self.advance_async(
+                frame.dt_ms,
+                frame.scale,
+                frame.tick_ms,
+                frame.issued_ms,
+                newest_ms,
+                frame.saturated,
+                frame.paused,
+            );
+            return PresentedFrame {
+                presented: Self::bracket(&self.history, self.render_ms),
+                held,
+            };
+        }
+
+        if self.mode != ViewMode::Sync {
+            self.last_newest_ms = newest_ms;
+            if frame.snap_to_sync {
+                self.render_ms = self.render_ms.max(newest_ms);
+                self.mode = ViewMode::Sync;
+                return PresentedFrame {
+                    presented: None,
+                    held: false,
+                };
+            }
+            self.mode = ViewMode::CatchUp;
+            let catching_up = self.advance_catchup(frame.dt_ms, newest_ms);
+            let target_ms = if catching_up {
+                self.render_ms
+            } else {
+                newest_ms
+            };
+            return PresentedFrame {
+                presented: Self::bracket(&self.history, target_ms),
+                held: false,
+            };
+        }
+
+        self.last_newest_ms = newest_ms;
+        PresentedFrame {
+            presented: None,
+            held: false,
+        }
+    }
+
+    pub(crate) fn bracket(history: &VecDeque<Arc<Snapshot>>, render_ms: f64) -> Option<Presented> {
+        let len = history.len();
+        if len == 0 {
+            return None;
+        }
+        if len == 1 {
+            return Some(Presented::shared(history[0].clone()));
+        }
+        let hi = history.partition_point(|s| (s.time_ms as f64) <= render_ms);
+        if hi == 0 {
+            return Some(Presented::shared(history[0].clone()));
+        }
+        if hi >= len {
+            return Some(Presented::between(
+                history[len - 2].clone(),
+                history[len - 1].clone(),
+                1.0,
+            ));
+        }
+        let prev = &history[hi - 1];
+        let curr = &history[hi];
+        let from = prev.time_ms as f64;
+        let to = curr.time_ms as f64;
+        if (render_ms - from).abs() <= 1e-9 {
+            return Some(if hi >= 2 {
+                Presented::between(history[hi - 2].clone(), prev.clone(), 1.0)
+            } else {
+                Presented::shared(prev.clone())
+            });
+        }
+        let alpha = if to > from {
+            ((render_ms - from) / (to - from)).clamp(0.0, 1.0) as f32
+        } else {
+            1.0
+        };
+        Some(Presented::between(prev.clone(), curr.clone(), alpha))
+    }
+}
+
+/// Probes for `ViewClock` presentation timing (`kjk sim probes --only "view clock"`).
+#[cfg(feature = "probes")]
+pub fn probes() -> sim::probe::Checks {
+    use sim::action::Action;
+    use sim::{Level, Seat, SimWorld, StepReason, TickInput, step};
+
+    let mut world = SimWorld::new(sim::WorldConfig::one_seat(), Level::arena()).expect("arena");
+    let mut snaps = vec![Arc::new(world.snapshot())];
+    for tick in 1..=35u64 {
+        let mut input = TickInput::default();
+        if tick == 10 {
+            input.act(Seat(0), Action::Break);
+        } else if tick == 13 {
+            input.act(Seat(0), Action::Resume);
+        }
+        let s = step(&mut world, tick, &input, 8, StepReason::Authority);
+        snaps.push(Arc::new(s));
+    }
+
+    let mut burst_clock = ViewClock::new(snaps[0].clone());
+    burst_clock.seed(0.0, 4.0, 0.0);
+    let mut landed_idx = 0usize;
+    let mut prev_ms = 0.0f64;
+    let mut mono_ok = true;
+    let mut fractional_count = 0usize;
+    for frame in 1..=30usize {
+        if frame % 3 == 0 && landed_idx + 2 <= 9 {
+            for _ in 0..2 {
+                landed_idx += 1;
+                burst_clock.push(snaps[landed_idx].clone());
+            }
+        }
+        let issued_ms = (frame as f64) * 2.5;
+        let newest_ms = snaps[landed_idx].time_ms as f64;
+        burst_clock.advance_async(4.0, 1.0, 8.0, issued_ms, newest_ms, false, false);
+        let p = ViewClock::bracket(&burst_clock.history, burst_clock.render_ms).expect("bracketed");
+        let ms = view_ms(&p);
+        if ms + 1e-6 < prev_ms || ms > newest_ms + 1e-6 {
+            mono_ok = false;
+        }
+        if p.alpha() > 0.0 && p.alpha() < 1.0 {
+            fractional_count += 1;
+        }
+        prev_ms = ms;
+    }
+    let burst_pass = mono_ok && fractional_count > 0 && prev_ms > 0.0;
+
+    let mut hold_clock = ViewClock::new(snaps[0].clone());
+    hold_clock.push(snaps[1].clone());
+    hold_clock.seed(0.0, 8.0, snaps[1].time_ms as f64);
+    let newest_ms = snaps[1].time_ms as f64;
+    let mut held_hits = 0usize;
+    let mut clamp_ok = true;
+    for frame in 1..=10 {
+        let held = hold_clock.advance_async(
+            8.0,
+            1.0,
+            8.0,
+            (frame as f64) * 12.0,
+            newest_ms,
+            false,
+            false,
+        );
+        if held {
+            held_hits += 1;
+        }
+        let p = ViewClock::bracket(&hold_clock.history, hold_clock.render_ms).expect("bracketed");
+        if hold_clock.render_ms > newest_ms + 1e-9 || view_ms(&p) > newest_ms + 1e-9 {
+            clamp_ok = false;
+        }
+    }
+    let hold_pass = clamp_ok && held_hits > 0;
+
+    let paused_hist: VecDeque<Arc<Snapshot>> = snaps[8..=15].iter().cloned().collect();
+    let paused_ms = snaps[10].time_ms as f64;
+    let resume_ms = snaps[14].time_ms as f64;
+    let mid_before = (snaps[9].time_ms as f64 + paused_ms) * 0.5;
+    let mid_after = (paused_ms + resume_ms) * 0.5;
+    let mut paused_ok = true;
+    for probe_ms in [mid_before, paused_ms, mid_after, resume_ms] {
+        let p = ViewClock::bracket(&paused_hist, probe_ms).expect("paused bracket");
+        let a = p.alpha();
+        let vm = view_ms(&p);
+        if a.is_nan() || !(0.0..=1.0).contains(&a) || vm.is_nan() {
+            paused_ok = false;
+        }
+    }
+    let at_paused = ViewClock::bracket(&paused_hist, paused_ms).expect("at paused");
+    let paused_pass = paused_ok && (view_ms(&at_paused) - paused_ms).abs() < 1e-6;
+
+    let mut pause_clock = ViewClock::new(snaps[2].clone());
+    pause_clock.seed(16.0, 8.0, 56.0);
+    let paused_held = pause_clock.advance_async(16.0, 1.0, 8.0, 64.0, 56.0, false, true);
+    let mut full_clock = ViewClock::new(snaps[2].clone());
+    full_clock.seed(16.0, 8.0, 56.0);
+    full_clock.advance_async(8.0, 1.0, 8.0, 64.0, 56.0, false, false);
+    let mut slow_clock = ViewClock::new(snaps[2].clone());
+    slow_clock.seed(16.0, 8.0, 56.0);
+    slow_clock.advance_async(8.0, 0.25, 8.0, 64.0, 56.0, false, false);
+    let scale_pass = !paused_held
+        && (pause_clock.render_ms - 16.0).abs() < 1e-9
+        && slow_clock.render_ms > 16.0
+        && full_clock.render_ms - 16.0 > (slow_clock.render_ms - 16.0) * 3.0;
+
+    let mut catchup_clock = ViewClock::new(snaps[5].clone());
+    catchup_clock.seed(40.0, 8.0, 64.0);
+    let mut steps = Vec::new();
+    for _ in 0..10 {
+        let still = catchup_clock.advance_catchup(8.0, 64.0);
+        steps.push(catchup_clock.render_ms);
+        if !still {
+            break;
+        }
+    }
+    let catchup_mono =
+        steps.windows(2).all(|w| w[1] >= w[0]) && catchup_clock.mode == ViewMode::Sync;
+    let reached = (catchup_clock.render_ms - 64.0).abs() < 1e-6 && steps.len() >= 2;
+    catchup_clock.seed(48.0, 8.0, 64.0);
+    let no_rewind = catchup_clock.render_ms >= 64.0 && catchup_clock.mode == ViewMode::Async;
+    let continuity_pass = catchup_mono && reached && no_rewind;
+
+    // Simulates a CPU limited to ~75 tps at 19 ms/frame (alternating 1 and 2 ticks/frame).
+    let mut sat_world = SimWorld::new(sim::WorldConfig::one_seat(), Level::arena()).expect("sat");
+    let mut sat_snaps = vec![Arc::new(sat_world.snapshot())];
+    for tick in 1..=60u64 {
+        sat_snaps.push(Arc::new(step(
+            &mut sat_world,
+            tick,
+            &TickInput::default(),
+            8,
+            StepReason::Authority,
+        )));
+    }
+    let mut sat_clock = ViewClock::new(sat_snaps[0].clone());
+    let mut sat_idx = 0usize;
+    let mut sat_prev = 0.0f64;
+    let mut sat_mono = true;
+    let mut sat_fractional = 0usize;
+    let mut sat_held_after_warmup = 0usize;
+    for frame in 1..=32usize {
+        let add = if frame % 2 == 0 { 2 } else { 1 };
+        for _ in 0..add {
+            sat_idx += 1;
+            sat_clock.push(sat_snaps[sat_idx].clone());
+        }
+        let newest = &sat_snaps[sat_idx];
+        let issued_ms = newest.time_ms as f64 + 16.0;
+        let out = sat_clock.present(&FrameIn {
+            dt_ms: 19.0,
+            scale: 1.0,
+            tick_ms: 8.0,
+            issued_ms,
+            newest_landed: newest,
+            queued: true,
+            saturated: frame >= 3,
+            paused: false,
+            snap_to_sync: false,
+            current_view_ms: sat_prev,
+        });
+        let p = out.presented.expect("sat presented");
+        let ms = view_ms(&p);
+        if ms + 1e-6 < sat_prev || ms > newest.time_ms as f64 + 1e-6 {
+            sat_mono = false;
+        }
+        if frame >= 10 {
+            if out.held {
+                sat_held_after_warmup += 1;
+            }
+            if p.alpha() > 0.0 && p.alpha() < 1.0 {
+                sat_fractional += 1;
+            }
+        }
+        sat_prev = ms;
+    }
+    let sat_pass = sat_mono
+        && sat_clock.landing_rate < 0.9
+        && sat_fractional >= 10
+        && sat_held_after_warmup <= 2;
+
+    // Simulates a 30 fps (34 ms/frame) big area where the sim runs near 125 Hz
+    // (~110 tps, alternating 3 and 4 ticks/frame) under saturation. Lag behind
+    // `newest_ms` must stay tight (~1.5 ticks) instead of double-counting a
+    // full 33 ms render frame.
+    let mut low_fps_world =
+        SimWorld::new(sim::WorldConfig::one_seat(), Level::arena()).expect("low_fps");
+    let mut low_fps_snaps = vec![Arc::new(low_fps_world.snapshot())];
+    for tick in 1..=140u64 {
+        low_fps_snaps.push(Arc::new(step(
+            &mut low_fps_world,
+            tick,
+            &TickInput::default(),
+            8,
+            StepReason::Authority,
+        )));
+    }
+    let mut low_fps_clock = ViewClock::new(low_fps_snaps[0].clone());
+    let mut low_fps_idx = 0usize;
+    let mut low_fps_prev = 0.0f64;
+    let mut low_fps_mono = true;
+    let mut low_fps_held = 0usize;
+    let mut low_fps_max_lag = 0.0f64;
+    for frame in 1..=36usize {
+        let add = if frame % 2 == 0 { 4 } else { 3 };
+        for _ in 0..add {
+            low_fps_idx += 1;
+            low_fps_clock.push(low_fps_snaps[low_fps_idx].clone());
+        }
+        let newest = &low_fps_snaps[low_fps_idx];
+        let issued_ms = newest.time_ms as f64 + 32.0;
+        let out = low_fps_clock.present(&FrameIn {
+            dt_ms: 34.0,
+            scale: 1.0,
+            tick_ms: 8.0,
+            issued_ms,
+            newest_landed: newest,
+            queued: true,
+            saturated: frame >= 3,
+            paused: false,
+            snap_to_sync: false,
+            current_view_ms: low_fps_prev,
+        });
+        let p = out.presented.expect("low_fps presented");
+        let ms = view_ms(&p);
+        let newest_ms = newest.time_ms as f64;
+        if ms + 1e-6 < low_fps_prev || ms > newest_ms + 1e-6 {
+            low_fps_mono = false;
+        }
+        if frame >= 15 {
+            if out.held {
+                low_fps_held += 1;
+            }
+            low_fps_max_lag = low_fps_max_lag.max(newest_ms - ms);
+        }
+        low_fps_prev = ms;
+    }
+    let low_fps_pass = low_fps_mono && low_fps_held <= 2 && low_fps_max_lag <= 16.5;
+
+    let mut trans_clock = ViewClock::new(snaps[0].clone());
+    let sync_out = trans_clock.present(&FrameIn {
+        dt_ms: 8.0,
+        scale: 1.0,
+        tick_ms: 8.0,
+        issued_ms: 8.0,
+        newest_landed: &snaps[1],
+        queued: false,
+        saturated: false,
+        paused: false,
+        snap_to_sync: false,
+        current_view_ms: 0.0,
+    });
+    trans_clock.push(snaps[1].clone());
+    trans_clock.push(snaps[2].clone());
+    trans_clock.push(snaps[3].clone());
+    let async_out = trans_clock.present(&FrameIn {
+        dt_ms: 8.0,
+        scale: 1.0,
+        tick_ms: 8.0,
+        issued_ms: 40.0,
+        newest_landed: &snaps[3],
+        queued: true,
+        saturated: false,
+        paused: false,
+        snap_to_sync: false,
+        current_view_ms: 0.0,
+    });
+    let catchup_out = trans_clock.present(&FrameIn {
+        dt_ms: 8.0,
+        scale: 1.0,
+        tick_ms: 8.0,
+        issued_ms: 24.0,
+        newest_landed: &snaps[3],
+        queued: false,
+        saturated: false,
+        paused: false,
+        snap_to_sync: false,
+        current_view_ms: 0.0,
+    });
+    let snap_out = trans_clock.present(&FrameIn {
+        dt_ms: 8.0,
+        scale: 1.0,
+        tick_ms: 8.0,
+        issued_ms: 24.0,
+        newest_landed: &snaps[3],
+        queued: false,
+        saturated: false,
+        paused: false,
+        snap_to_sync: true,
+        current_view_ms: 0.0,
+    });
+    let transitions_pass = sync_out.presented.is_none()
+        && async_out.presented.is_some()
+        && catchup_out.presented.is_some()
+        && snap_out.presented.is_none()
+        && trans_clock.mode == ViewMode::Sync
+        && trans_clock.render_ms >= snaps[3].time_ms as f64 - 1e-6;
+
+    vec![
+        (
+            "monotonic_under_slow_ticks_and_bursts",
+            sim::probe::check(
+                burst_pass,
+                format!("mono_ok {mono_ok}, fractional {fractional_count}, end {prev_ms}"),
+            ),
+        ),
+        (
+            "never_extrapolates_and_counts_holds",
+            sim::probe::check(
+                hold_pass,
+                format!(
+                    "clamp_ok {clamp_ok}, held_hits {held_hits}, render_ms {}",
+                    hold_clock.render_ms
+                ),
+            ),
+        ),
+        (
+            "equal_time_ms_paused_ticks_no_nan",
+            sim::probe::check(
+                paused_pass,
+                format!(
+                    "paused_ok {paused_ok}, paused_view_ms {}",
+                    view_ms(&at_paused)
+                ),
+            ),
+        ),
+        (
+            "slow_motion_and_pause_invariance",
+            sim::probe::check(
+                scale_pass,
+                format!(
+                    "pause {}, slow {}, full {}",
+                    pause_clock.render_ms, slow_clock.render_ms, full_clock.render_ms
+                ),
+            ),
+        ),
+        (
+            "leave_and_reenter_queue_mode_continuity",
+            sim::probe::check(
+                continuity_pass,
+                format!(
+                    "mono {catchup_mono}, reached {reached}, no_rewind {no_rewind}, end {}",
+                    catchup_clock.render_ms
+                ),
+            ),
+        ),
+        (
+            "saturated_slow_sim_interpolates_smoothly",
+            sim::probe::check(
+                sat_pass,
+                format!(
+                    "mono {sat_mono}, rate {:.2}, fractional {sat_fractional}, held_after_warmup {sat_held_after_warmup}",
+                    sat_clock.landing_rate
+                ),
+            ),
+        ),
+        (
+            "saturated_30fps_stays_low_latency",
+            sim::probe::check(
+                low_fps_pass,
+                format!(
+                    "mono {low_fps_mono}, held_after_warmup {low_fps_held}, max_lag_behind_newest {low_fps_max_lag:.2}ms"
+                ),
+            ),
+        ),
+        (
+            "mode_transitions_sync_async_catchup",
+            sim::probe::check(
+                transitions_pass,
+                format!(
+                    "mode {:?}, render_ms {}",
+                    trans_clock.mode, trans_clock.render_ms
+                ),
+            ),
+        ),
+    ]
+}

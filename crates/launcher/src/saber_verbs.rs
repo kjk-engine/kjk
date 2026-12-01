@@ -141,6 +141,7 @@ impl<'a> Duel<'a> {
             player: true,
             keyed: true,
             others: &others,
+            foes: &[],
             rng: &mut self.rng,
             enemy: None,
             at_rest: false,

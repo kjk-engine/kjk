@@ -34,8 +34,9 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{
     AsBindGroup, AsBindGroupError, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
     BindGroupLayoutEntry, BindingType, BlendComponent, BlendFactor, BlendOperation, BlendState,
-    BufferBindingType, ColorWrites, PipelineCache, PreparedBindGroup, RenderPipelineDescriptor,
-    ShaderStages, ShaderType, SpecializedMeshPipelineError, UnpreparedBindGroup,
+    BufferBindingType, ColorWrites, CompareFunction, PipelineCache, PreparedBindGroup,
+    RenderPipelineDescriptor, ShaderStages, ShaderType, SpecializedMeshPipelineError,
+    UnpreparedBindGroup,
 };
 use bevy::render::renderer::RenderDevice;
 use bevy::render::storage::ShaderBuffer;
@@ -121,6 +122,43 @@ const EVEN_LIGHT: u32 = 16384;
 /// where it stands (`light_probes`) instead of the area's flat ambient.
 /// Screens that draw a model in their own light do not set it.
 const PROBED: u32 = 32768;
+/// A room's lamp that the files do not set to glow
+/// (`fitted_lights::switched_on`): its glow shows only on its texture's
+/// bright texels, its tubes, and its housing keeps its baked light.
+const LAMP_TEXELS: u32 = 65536;
+/// A room's surface with no lightmap, in an area whose bake asks for its
+/// unlit rooms to be dark (`AreaLight::dark_unlit`). Under the baked trial
+/// it takes `odyssey.wgsl`'s `BAKED_UNLIT_LIGHT` and the fitted lights, not
+/// half of full light.
+const DARK_UNLIT: u32 = 131072;
+/// A room's surface with a lightmap, opaque or not. Under the baked trial
+/// its lightmap is the bake, which a blended surface needs too: the cliffs
+/// of 401dxn blend (their alpha is under 1), and they showed their bake at
+/// a quarter of its light, black beside the baked ground.
+const ROOM_LIGHTMAP: u32 = 262144;
+/// A placeable's mesh whose vertex colours hold its baked light
+/// (`placeable_light`). Under the baked trial the light replaces the
+/// probes' light.
+const VERTEX_LIGHT: u32 = 524288;
+/// Such a mesh takes none of the game's own lamps
+/// (`placeable_light::alone`).
+const VERTEX_LIGHT_ALONE: u32 = 1048576;
+/// A punch-through surface (`Surface::Cutout`): its texels whose alpha is
+/// not above `PUNCH_THROUGH_CUT` are left out.
+const PUNCH_THROUGH: u32 = 2097152;
+/// Water (`OdysseyMaterial::water`): its env map alone, as its bump map
+/// turns it, at full light. The base texture is the bump map's frame.
+const WATER: u32 = 4194304;
+
+/// The alpha a punch-through texel must be above to be drawn. Both games'
+/// executables draw a texture whose TXI says `blending punchthrough` with
+/// the alpha test "greater than 0.35", and every other texture with
+/// "greater than 0". The shaders keep the same number (`odyssey.wgsl`,
+/// `odyssey_prepass.wgsl`). At a distance, where the GPU reads a smaller mip
+/// level, the small holes of a cut-out (the gaps in Telos's tree crowns)
+/// average to a faint alpha. Cut at 0, they showed the colours stored in the
+/// holes as dark and blue blotches.
+pub const PUNCH_THROUGH_CUT: f32 = 0.35;
 
 /// Most lights a surface is lit by at once: the nearest to the camera win.
 /// Our chosen cap (the shader's light list is this long).
@@ -144,6 +182,11 @@ pub struct GpuLight {
     /// each room not linked with the light's own (`fight_rooms::linked`).
     /// Rooms past `VIS_ROOMS` are always reached.
     pub unseen: UVec4,
+    /// The way a light fitting's trial light shines (the light kinds'
+    /// trial, `KJK_FOUND_LIGHTS`). The xyz part is the way, and w is how
+    /// narrow the cone is: 0 for a light that shines all ways, 0.2 for the
+    /// half of space in front of a panel, 0.7 for a spotlight.
+    pub aim: Vec4,
 }
 
 /// How many rooms `GpuLight::unseen` can keep a light from.
@@ -385,11 +428,33 @@ pub struct Lighting {
     /// (as reone treats a mesh).
     pub alpha: f32,
     pub is_static: bool,
-    /// Room geometry is not lit at runtime: diffuse × lightmap, or the
-    /// diffuse alone (xoreos). The owner's screenshots show unlightmapped
-    /// room meshes (the ceiling strips) at full brightness, where reone's
-    /// static-object rule darkens them.
+    /// Room geometry: drawn unlit as diffuse × lightmap, with fights' lights
+    /// added to it (`ROOM`), and never lit by the light probes.
     pub is_room: bool,
+    /// A room mesh of an area that has no lightmap. It is lit, not drawn
+    /// at full light.
+    ///
+    /// KOTOR's executable draws the rooms in a pass of their own. For that
+    /// pass it sets the scene's ambient light to black and turns on only
+    /// the lamps of dynamic type 1 (`STATIC`). Each mesh gives its
+    /// self-illumination as the colour it emits. So a room mesh without a
+    /// lightmap shows as bright as its self-illumination, plus what the few
+    /// lamps of type 1 add. (This was read in KOTOR 2's Mac program, which
+    /// keeps its function names. KOTOR 1's program sets the ambient light
+    /// to black around its room pass in the same way.)
+    ///
+    /// The models are made for this rule. KOTOR 1's light panels, its signs
+    /// and Kashyyyk's grass have a self-illumination of 1, and still show at
+    /// full light. Kashyyyk's bark without a lightmap has 0.29, and
+    /// the bench seats of the Manaan hotel have 0.13 (issue 557). Kashyyyk's
+    /// root trunk and its vines have none, and show dark (issues 545 and
+    /// 546).
+    ///
+    /// A mesh under the room's animated node (the child named after the
+    /// room's model with an "a" added) is an object of its own in the
+    /// games, lit by the area's ambient light. It is not `room_flat`. The
+    /// Unknown World's palm trunks hang there (issue 850).
+    pub room_flat: bool,
     /// The model's header lets the area's fog draw over it.
     pub fogged: bool,
 }
@@ -414,6 +479,13 @@ pub struct AreaLight {
     /// Its models take the light probes' light in place of `ambient` under
     /// Enhanced lighting (`PROBED`). Rooms never do.
     pub probed: bool,
+    /// Its bake asks for its rooms' surfaces with no lightmap to be dark
+    /// (`DARK_UNLIT`, `unlit.txt` in the bake's folder).
+    pub dark_unlit: bool,
+    /// The area's fitted lights shine (`fitted_lights::wanted_in`), so a
+    /// room's lamp that the files do not set to glow may glow
+    /// (`fitted_lights::switched_on`).
+    pub fitted: bool,
 }
 
 impl AreaLight {
@@ -424,6 +496,8 @@ impl AreaLight {
             fog: None,
             shadowed: false,
             probed: false,
+            dark_unlit: false,
+            fitted: false,
         }
     }
 }
@@ -447,7 +521,8 @@ impl Lighting {
             self.alpha.to_bits(),
             u32::from(self.is_static)
                 | (u32::from(self.is_room) << 1)
-                | (u32::from(self.fogged) << 2),
+                | (u32::from(self.fogged) << 2)
+                | (u32::from(self.room_flat) << 3),
         ]
     }
 }
@@ -504,6 +579,16 @@ impl Plugin for OdysseyMaterialPlugin {
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
             .insert(&AREA_LIGHTS, ShaderBuffer::from(LightList::default()));
+        let _ = app
+            .world_mut()
+            .resource_mut::<Assets<ShaderBuffer>>()
+            .insert(
+                &crate::fitted_lights::NO_GRID,
+                ShaderBuffer::new(
+                    &crate::fitted_lights::empty_grid(),
+                    bevy::asset::RenderAssetUsages::default(),
+                ),
+            );
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
@@ -595,9 +680,10 @@ pub enum Surface {
     /// opaque, with the env map added where alpha is low.
     OpaqueEnvMasked,
     /// A punch-through texture (TXI `blending punchthrough`): opaque, not
-    /// blended, with its alpha-0 texels left out. KOTOR's executable draws
-    /// every frame with the alpha test `GL_GREATER 0` and blends nothing
-    /// for a punch-through texture, so its texels are either solid or gone.
+    /// blended, with its texels of alpha 0.35 or less left out
+    /// (`PUNCH_THROUGH_CUT`). KOTOR's executable blends nothing for a
+    /// punch-through texture and draws it with the alpha test "greater than
+    /// 0.35", so its texels are either solid or gone.
     Cutout,
     /// Transparent pass, alpha-blended, no depth writes.
     Blend,
@@ -715,9 +801,10 @@ pub fn surface(
         .any(|facts| facts.blending == Blending::Additive);
     let envmap = loaded.iter().any(|facts| facts.envmap.is_some());
     let bumpmap = loaded.iter().any(|facts| facts.bumpmap.is_some());
+    let water = water(diffuse).is_some();
     if additive {
         Surface::Additive
-    } else if decal || mesh_alpha < 1.0 || (hint > 1 && !skinned && alpha) {
+    } else if water || decal || mesh_alpha < 1.0 || (hint > 1 && !skinned && alpha) {
         Surface::Blend
     } else if alpha && envmap {
         Surface::OpaqueEnvMasked
@@ -728,6 +815,27 @@ pub fn surface(
     } else {
         Surface::Opaque
     }
+}
+
+/// A mesh's self-illumination as the games light it. A mesh whose diffuse
+/// texture's TXI says `decal 1` glows at full light, whatever the model
+/// gives it. KOTOR 2's executable sets the emitted colour of such a mesh
+/// to white when it sets up the mesh's material. So a decal is drawn at its
+/// texture's own colours, in a dark place too (a mod's glowing blade
+/// texture, `decal 1` with `envmaptexture`).
+pub fn decal_glow(self_illum: [f32; 3], diffuse: Option<&TextureFacts>) -> [f32; 3] {
+    if diffuse.is_some_and(|facts| facts.decal) {
+        [1.0; 3]
+    } else {
+        self_illum
+    }
+}
+
+/// A diffuse texture drawn as water (`OdysseyMaterial::water`): its TXI's
+/// `wateralpha` and the bump map it names, when it also names an env map.
+pub fn water(diffuse: Option<&TextureFacts>) -> Option<(f32, &str)> {
+    let facts = diffuse.filter(|facts| facts.envmap.is_some())?;
+    facts.water_alpha.zip(facts.bumpmap.as_deref())
 }
 
 /// Whether a mesh is drawn, given whether it is part of a room, whether it
@@ -900,6 +1008,11 @@ pub struct OdysseyMaterial {
     /// How the mesh is drawn while its alpha is below 1 and while it is 1,
     /// for a mesh whose alpha a clip keys (`Looks`). `None` for the rest.
     pub looks: Option<Looks>,
+    /// Drawn over everything already on its camera's target: it neither
+    /// tests nor writes depth. The quads of the cameras that draw over the
+    /// world (the HUD, the loading screen, a movie, the fade) are, so that
+    /// those cameras can keep the world's depth for ReShade (`reshade`).
+    pub on_top: bool,
 }
 
 /// What a surface changes in a material: the surface, the shader flags and
@@ -972,6 +1085,12 @@ pub struct OdysseyBound {
     probes: Handle<ShaderBuffer>,
     #[storage(19, read_only, visibility(vertex))]
     sway: Handle<ShaderBuffer>,
+    /// The fitted lights' grid (`fitted_lights::grid_handle`). Only the fragment
+    /// stage reads it. Metal gives a vertex stage 31 buffer slots, and one
+    /// more buffer seen by the vertex stage left the prepass's vertex
+    /// buffers no slot, so no pipeline built on a Mac.
+    #[storage(20, read_only, visibility(fragment))]
+    fitted: Handle<ShaderBuffer>,
 }
 
 /// The binding of the scene's acceleration structure (`odyssey.wgsl`'s
@@ -998,6 +1117,7 @@ impl OdysseyMaterial {
             shadow_tiles: self.shadow_tiles.clone(),
             probes: self.probes.clone(),
             sway: crate::dangly::SWAY,
+            fitted: crate::fitted_lights::grid_handle(),
         }
     }
 }
@@ -1112,7 +1232,7 @@ impl OdysseyMaterial {
     /// not coverage here.
     pub fn faded_additive(mut self) -> OdysseyMaterial {
         self.surface = Surface::AddOne;
-        self.params.flags &= !(DISCARD_ZERO_ALPHA | OPAQUE_ALPHA | VERTEX_ALPHA);
+        self.params.flags &= !(DISCARD_ZERO_ALPHA | PUNCH_THROUGH | OPAQUE_ALPHA | VERTEX_ALPHA);
         self.params.flags |= UNLIT | ADD_FADE;
         self
     }
@@ -1136,6 +1256,27 @@ impl OdysseyMaterial {
     pub fn recoloured(mut self, colour: [f32; 3]) -> OdysseyMaterial {
         self.params.tint = Vec4::new(colour[0], colour[1], colour[2], self.params.tint.w);
         self.params.flags |= RECOLOUR;
+        self
+    }
+
+    /// A room's lamp that shines although the files do not set it to glow
+    /// (`LAMP_TEXELS`).
+    pub fn lamp_texels(mut self, lamp: bool) -> OdysseyMaterial {
+        if lamp {
+            self.params.flags |= LAMP_TEXELS;
+        }
+        self
+    }
+
+    /// A placeable's mesh whose vertex colours hold its baked light
+    /// (`VERTEX_LIGHT`).
+    pub fn vertex_light(mut self, baked: bool) -> OdysseyMaterial {
+        if baked {
+            self.params.flags |= VERTEX_LIGHT;
+            if crate::placeable_light::alone() {
+                self.params.flags |= VERTEX_LIGHT_ALONE;
+            }
+        }
         self
     }
 
@@ -1176,7 +1317,12 @@ impl OdysseyMaterial {
         // sphere keeps its self-illumination's red or blue. A blade's blue
         // glow with a green self-illumination keeps its blue, where scaling
         // by the green alone left a flickering green line. Other added
-        // surfaces are drawn unlit, as reone draws every added surface.
+        // surfaces are drawn unlit, as reone draws every added surface. A
+        // room is unlit, but for its meshes without a lightmap.
+        // A room surface with no lightmap in an area whose bake asks for it
+        // to be dark (Nar Shaddaa's tunnels under Enhanced Lightmaps) keeps
+        // the bake's own rule (`DARK_UNLIT`), not `room_flat`'s.
+        let dark_unlit = area.dark_unlit && lighting.is_room && lightmap.is_none();
         let lit_glow = matches!(surface, Surface::Additive | Surface::AddOne)
             && !lighting.is_room
             && lighting.self_illum != [0.0; 3];
@@ -1189,7 +1335,8 @@ impl OdysseyMaterial {
                 | Surface::BlendVertex
                 | Surface::Lighten
                 | Surface::Modulate
-        ) || lighting.is_room
+        ) || (lighting.is_room && !lighting.room_flat)
+            || dark_unlit
         {
             flags |= UNLIT;
         }
@@ -1208,6 +1355,12 @@ impl OdysseyMaterial {
         }
         if area.probed && !lighting.is_room {
             flags |= PROBED;
+        }
+        if dark_unlit {
+            flags |= DARK_UNLIT;
+        }
+        if lighting.is_room && lightmap.is_some() {
+            flags |= ROOM_LIGHTMAP;
         }
         let colour = |rgb: [f32; 3]| Vec4::new(rgb[0], rgb[1], rgb[2], 1.0);
         OdysseyMaterial {
@@ -1242,6 +1395,7 @@ impl OdysseyMaterial {
             motion_only: false,
             listed_quads: false,
             looks: None,
+            on_top: false,
         }
     }
 
@@ -1335,7 +1489,7 @@ impl OdysseyMaterial {
     /// The same as another surface, with the flags `new` gives that surface
     /// (the pipeline warm-up's stand-ins: `warmup`).
     pub fn as_surface(mut self, surface: Surface) -> OdysseyMaterial {
-        let all = DISCARD_ZERO_ALPHA | OPAQUE_ALPHA | VERTEX_ALPHA;
+        let all = DISCARD_ZERO_ALPHA | PUNCH_THROUGH | OPAQUE_ALPHA | VERTEX_ALPHA;
         self.params.flags = (self.params.flags & !all) | surface_flags(surface);
         self.surface = surface;
         self
@@ -1371,6 +1525,18 @@ impl OdysseyMaterial {
     pub fn glowing(mut self, glow: f32) -> OdysseyMaterial {
         self.params.glow.x = glow;
         self
+    }
+
+    /// Unlit and immune to shadow maps, dynamic casters, probe dimming, and
+    /// lamp shading (for self-luminous 3D lightsaber cores).
+    pub fn unlit_unshadowed(mut self) -> OdysseyMaterial {
+        self.params.flags |= UNLIT;
+        self.params.flags &= !(SHADOWED | PROBED | EVEN_LIGHT);
+        self
+    }
+
+    pub fn is_unlit_unshadowed(&self) -> bool {
+        self.params.flags & UNLIT != 0 && self.params.flags & (SHADOWED | PROBED | EVEN_LIGHT) == 0
     }
 
     /// Whether its texture's alpha is its coverage: a surface cut out by
@@ -1433,6 +1599,37 @@ impl OdysseyMaterial {
         self.culled = true;
     }
 
+    /// Drawn as water, as both games' executables draw a texture whose TXI
+    /// says `wateralpha` below 1 and names a bump map and an env map
+    /// (`bumpyshinytexture`). The diffuse texture is not drawn. The env map
+    /// alone is drawn, reflected about the surface as its bump map turns
+    /// it, at full light and whatever the place's light. It is blended by
+    /// `alpha` (the TXI's `wateralpha`) times the env map's own alpha, and
+    /// the mesh's own alpha takes no part. The bump map is a flip-book of
+    /// heights, so the reflection ripples, and the mesh's scrolling UVs move
+    /// it along. (Read in KOTOR 2's Mac program: its bump-mapped env map
+    /// pass skips the diffuse pass for such a texture, and its fragment
+    /// program writes the env map's colour and its alpha times `wateralpha`.
+    /// KOTOR 1's program reads the same TXI word.)
+    ///
+    /// `bump` is the bump map's first frame; the flip-book's other frames
+    /// take its place in turn (`scene::cycle_flipbooks`).
+    pub fn water(mut self, bump: Option<Handle<Image>>, alpha: f32) -> OdysseyMaterial {
+        self.base = bump;
+        self.params.tint = Vec4::new(1.0, 1.0, 1.0, alpha);
+        self.params.flags &= !OPAQUE_TEXTURE;
+        self.params.flags |= WATER | UNLIT;
+        self
+    }
+
+    /// `water` when the mesh is water (`material::water`), else the same.
+    pub fn water_if(self, water: Option<(Option<Handle<Image>>, f32)>) -> OdysseyMaterial {
+        match water {
+            Some((bump, alpha)) => self.water(bump, alpha),
+            None => self,
+        }
+    }
+
     /// Its sort rank (`rank`).
     pub fn ranked(mut self, rank: f32) -> OdysseyMaterial {
         self.rank = rank;
@@ -1468,7 +1665,8 @@ pub struct MotionFacts {
 /// The flags a surface draws with (`OdysseyMaterial::new`).
 fn surface_flags(surface: Surface) -> u32 {
     match surface {
-        Surface::OpaqueAlpha | Surface::Cutout => DISCARD_ZERO_ALPHA,
+        Surface::OpaqueAlpha => DISCARD_ZERO_ALPHA,
+        Surface::Cutout => DISCARD_ZERO_ALPHA | PUNCH_THROUGH,
         Surface::OpaqueEnvMasked => OPAQUE_ALPHA,
         Surface::BlendVertex | Surface::Lighten => VERTEX_ALPHA,
         _ => 0,
@@ -1488,6 +1686,100 @@ pub fn cutout_probes() -> sim::probe::Checks {
         "the prepass reads a cut-out texture as the main pass does",
         prepass_reads_as_main(),
     )]
+}
+
+/// Checks which room meshes the games make objects of their own
+/// (`ModelIr::in_room_object`): the ones under the node named after the
+/// room's model with an "a" added (`kjk sim probes --only "room objects"`;
+/// issue 850).
+#[cfg(feature = "probes")]
+pub fn room_object_probes() -> sim::probe::Checks {
+    use asset_odyssey::model::ModelIr;
+    use fmt_odyssey::mdl::{Face, Mesh, Model, Node};
+
+    let node = |name: &str, mesh: bool| Node {
+        flags: 0,
+        number: 0,
+        name: name.into(),
+        position: [0.0; 3],
+        orientation: [1.0, 0.0, 0.0, 0.0],
+        controllers: Vec::new(),
+        light: None,
+        reference: None,
+        emitter: None,
+        mesh: mesh.then(|| Mesh {
+            bounds: [0.0; 6],
+            textures: ["lun_palm01".into(), "".into(), "".into(), "".into()],
+            diffuse: [1.0; 3],
+            ambient: [1.0; 3],
+            transparency_hint: 0,
+            render: true,
+            shadow: false,
+            lightmapped: false,
+            background: false,
+            beaming: false,
+            rotate_texture: false,
+            animate_uv: None,
+            positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            normals: Vec::new(),
+            uv1: Vec::new(),
+            uv2: Vec::new(),
+            faces: vec![Face {
+                normal: [0.0, 0.0, 1.0],
+                distance: 0.0,
+                material: 0,
+                adjacent: [0xffff; 3],
+                vertices: [0, 1, 2],
+            }],
+            indices: Vec::new(),
+            skin: None,
+            dangly: None,
+            aabb: None,
+            saber: false,
+        }),
+        children: Vec::new(),
+        animated: false,
+    };
+    let mut room_node = node("M01aa_01aA", false);
+    room_node.children.push(node("trunk", true));
+    let mut root = node("m01aa_01a", false);
+    root.children.push(node("wall", true));
+    root.children.push(room_node);
+    let model = Model {
+        name: "m01aa_01a".into(),
+        classification: 0,
+        subclassification: 0,
+        affected_by_fog: false,
+        supermodel: None,
+        bounding_box: [0.0; 6],
+        radius: 0.0,
+        animation_scale: 1.0,
+        root,
+        animations: Vec::new(),
+    };
+    let ir = ModelIr::from_model(&model);
+    let in_object = |name: &str| {
+        ir.meshes
+            .iter()
+            .find(|mesh| ir.nodes[mesh.node].name == name)
+            .map(|mesh| ir.in_room_object(mesh))
+    };
+    vec![
+        (
+            "a mesh under the room's \"a\" node is an object, whatever the node's case",
+            sim::probe::check(
+                in_object("trunk") == Some(true),
+                format!("{:?}", in_object("trunk")),
+            ),
+        ),
+        (
+            "a mesh beside that node is part of the room",
+            sim::probe::check(
+                in_object("wall") == Some(false),
+                format!("{:?}", in_object("wall")),
+            ),
+        ),
+    ]
 }
 
 /// Checks `TextureIr::sort_key` (the rule is in `asset_odyssey::texture`)
@@ -1699,6 +1991,7 @@ pub struct OdysseyKey {
     /// then discards it too.
     cut: bool,
     motion_only: bool,
+    on_top: bool,
 }
 
 impl From<&OdysseyMaterial> for OdysseyKey {
@@ -1719,6 +2012,7 @@ impl From<&OdysseyMaterial> for OdysseyKey {
                     AlphaMode::Opaque | AlphaMode::Mask(_)
                 ),
             motion_only: material.motion_only,
+            on_top: material.on_top,
         }
     }
 }
@@ -1826,8 +2120,8 @@ impl Material for OdysseyMaterial {
             Surface::Additive | Surface::AddOne | Surface::Lighten => AlphaMode::Add,
             // Cut out in the prepass too: an opaque surface's prepass draws
             // no fragments, so its depth would hide what shows through it.
-            // The shader cuts at alpha 0 (`DISCARD_ZERO_ALPHA`), whatever
-            // the mask's number.
+            // The shader cuts at `PUNCH_THROUGH_CUT` (`PUNCH_THROUGH`),
+            // whatever the mask's number.
             Surface::Cutout => AlphaMode::Mask(0.5),
             _ => AlphaMode::Opaque,
         }
@@ -1935,6 +2229,16 @@ impl Material for OdysseyMaterial {
             for target in fragment.targets.iter_mut().flatten() {
                 target.blend = key.blend;
             }
+            // The fitted lights and their trials, only in a run that may
+            // show them (`fitted_lights::in_shaders`). An emitter's
+            // particles never take them. Every particle is unlit (`new`,
+            // `punch_through`), and the trials change nothing on an unlit
+            // surface that is not a room's. Their code still made the
+            // particles cost more: under Enhanced Lightmaps the crowd
+            // brawl's 930 particles took 0.75 ms of GPU time against 0.15 ms.
+            if crate::fitted_lights::in_shaders() && !key.particles {
+                fragment.shader_defs.push("FITTED_LIGHTS".into());
+            }
             // A surface of the opaque pass is in the prepass the occlusion
             // is worked out from, so it takes the occlusion. What is truly
             // see-through is not, and takes none (`ambient_occlusion`).
@@ -1947,7 +2251,10 @@ impl Material for OdysseyMaterial {
             }
         }
         if let Some(depth) = descriptor.depth_stencil.as_mut() {
-            depth.depth_write_enabled = Some(key.depth_write);
+            depth.depth_write_enabled = Some(key.depth_write && !key.on_top);
+            if key.on_top {
+                depth.depth_compare = Some(CompareFunction::Always);
+            }
         }
         Ok(())
     }

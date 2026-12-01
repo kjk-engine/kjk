@@ -415,6 +415,10 @@ fn aim_frame(aim: Vec3, hinge: Vec3) -> Quat {
 struct Kotor<'a> {
     ir: &'a ModelIr,
     rest: Vec<Frame>,
+    /// Effective world-space bind rotation per node (derived from skinned mesh
+    /// `inverse_binds` when weighted on vertices and axial-safe for mapped
+    /// children, otherwise `rest[node].rotation`).
+    bind_rot: Vec<Quat>,
     local: Vec<Frame>,
     /// Node → (JA bone, align).
     mapped: BTreeMap<usize, (usize, Quat)>,
@@ -501,9 +505,62 @@ impl<'a> Kotor<'a> {
             let spans = spans(&rest, &node, ja, &curve)?;
             Some((curve, spans))
         });
+        let mut bind_rot: Vec<Quat> = rest.iter().map(|frame| frame.rotation).collect();
+        let mut skinned_rot: Vec<Mix> = (0..ir.nodes.len()).map(|_| Mix::default()).collect();
+        for mesh in &ir.meshes {
+            let Some(skin) = &mesh.skin else { continue };
+            let mut slot_weight = vec![0.0_f32; skin.joints.len()];
+            for (joints, weights) in skin.vertex_joints.iter().zip(&skin.vertex_weights) {
+                for (&slot, &weight) in joints.iter().zip(weights) {
+                    if let Some(total) = slot_weight.get_mut(usize::from(slot)) {
+                        *total += weight;
+                    }
+                }
+            }
+            let mesh_world = &ir.nodes[mesh.node].world;
+            for ((&joint, bind), &weight) in skin
+                .joints
+                .iter()
+                .zip(&skin.inverse_binds)
+                .zip(&slot_weight)
+            {
+                if weight > 1e-4 && joint < skinned_rot.len() {
+                    let inv = asset_odyssey::model::invert_rigid(bind);
+                    let bind_world = asset_odyssey::model::multiply(mesh_world, &inv);
+                    skinned_rot[joint].add(Frame::of(&bind_world).rotation, weight);
+                }
+            }
+        }
+        let mut mapped_children: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for &child in mapped.keys() {
+            if let Some(parent) = ir.nodes[child].parent {
+                mapped_children.entry(parent).or_default().push(child);
+            }
+        }
+        for &node in mapped.keys() {
+            if skinned_rot[node].0.is_none() {
+                continue;
+            }
+            let q = skinned_rot[node].quat();
+            let delta = (q * rest[node].rotation.inverse()).normalize();
+            let ok = mapped_children
+                .get(&node)
+                .into_iter()
+                .flatten()
+                .all(
+                    |&child| match (rest[child].position - rest[node].position).try_normalize() {
+                        Some(dir) => (delta * dir).dot(dir) > 0.98,
+                        None => true,
+                    },
+                );
+            if ok {
+                bind_rot[node] = q;
+            }
+        }
         let mut kotor = Kotor {
             ir,
             rest,
+            bind_rot,
             local,
             mapped,
             hinged,
@@ -572,7 +629,7 @@ impl<'a> Kotor<'a> {
                             None => TURN * finals[bone].rotation * TURN.inverse(),
                         },
                     };
-                    (turn * align * self.rest[index].rotation).normalize()
+                    (turn * align * self.bind_rot[index]).normalize()
                 });
                 // Turned so the hilt in its weapon node points as JA's does;
                 // as the hilt leaves the hand, the hand goes back to JA's arm.

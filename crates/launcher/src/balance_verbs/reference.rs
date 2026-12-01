@@ -86,16 +86,16 @@ impl Dice {
 
 /// `attacker`'s weapon in `hand` as the hand holds it (`world::firing`'s
 /// `in_hand`, without a battle stim) and `style` swings it.
-fn in_hand(attacker: &Sheet, kit: &Kit, style: Style, hand: u8) -> Weapon {
+fn in_hand(attacker: &Sheet, kit: &Kit, style: Style, hand: u8, game: Game) -> Weapon {
     let mut weapon = forms::weapon(attacker, attacker.held(hand));
     let aim = passive::hand_attack(attacker, hand);
     weapon.attack_bonus = (i32::from(weapon.attack_bonus) + aim).clamp(-128, 127) as i8;
-    kit.swing(style, weapon)
+    kit.swing(style, weapon, game)
 }
 
 /// `weapon`'s chance to hit `target` and its mean damage on a hit.
 fn attack(attacker: &Sheet, weapon: &Weapon, target: &Sheet, game: Game) -> (f64, f64) {
-    let odds = damage::odds(attacker, weapon, target);
+    let odds = damage::odds(attacker, weapon, target, game);
     let p = damage::margin(odds.0, odds.1) as f64 / 1000.0;
     let confirm = damage::confirming(attacker, odds);
     let mut dice = Dice(0x5eed);
@@ -131,7 +131,7 @@ pub(super) fn reference(
     game: Game,
 ) -> Reference {
     let kit = Kit::of(attacker);
-    let main = in_hand(attacker, &kit, style, 0);
+    let main = in_hand(attacker, &kit, style, 0, game);
     let (p, hit) = attack(attacker, &main, target, game);
     // The main hand's extra attacks: Flurry's, Speed's, Juyo's.
     let flurry = kit.style_flurries(style);
@@ -153,7 +153,7 @@ pub(super) fn reference(
         let (p, hit) = if hand == 0 {
             (p, hit)
         } else {
-            attack(attacker, &in_hand(attacker, &kit, style, hand), target, game)
+            attack(attacker, &in_hand(attacker, &kit, style, hand, game), target, game)
         };
         attacks.push(Attack {
             hand: 1,

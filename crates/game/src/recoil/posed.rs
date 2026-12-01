@@ -230,6 +230,7 @@ fn gun_shape(
         &mut models,
         &mut Vec::new(),
         [Some(0), None],
+        [None, None],
         sabers,
         &mut Vec::new(),
     );

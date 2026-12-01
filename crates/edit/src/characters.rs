@@ -17,6 +17,16 @@ pub enum Who {
     Away { npc: u8 },
 }
 
+impl Who {
+    /// The companion's `NPC_*` party number, or `None` for a player.
+    pub(crate) fn npc(&self) -> Option<u8> {
+        match *self {
+            Who::Companion { npc, .. } | Who::Away { npc } => Some(npc),
+            Who::Player(_) => None,
+        }
+    }
+}
+
 /// A character as a save holds it: its sheet and its hit and Force points
 /// (hundredths, as `combat::Fighter` keeps them).
 #[derive(Debug, Clone, PartialEq)]

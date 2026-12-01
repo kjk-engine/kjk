@@ -84,6 +84,8 @@ struct Seen {
     /// be dispelled of.
     slowed: bool,
     buff: Option<u8>,
+    /// Whether an active, unspent energy shield is up on it.
+    shielded: bool,
     seat: Option<Seat>,
     /// In the party (a player or a companion), and whom it fights.
     party: bool,
@@ -303,6 +305,11 @@ pub(super) fn think(
                 deaf: fighting.0.force.deaf(now),
                 slowed: fighting.0.effects.slow(now) > 0,
                 buff: crate::combat::effects::weakest_buff(&fighting.0, now),
+                shielded: fighting
+                    .0
+                    .pack
+                    .shield
+                    .is_some_and(|shield| shield.until > now && !shield.spent()),
                 droid: sheet.flags & crate::combat::sheet::flags::DROID != 0,
                 beast: object
                     .and_then(|object| object.facts.as_ref())
@@ -402,6 +409,7 @@ pub(super) fn think(
             fighting.0.mind.task = Task::Idle;
             fighting.0.target = None;
         }
+        let held_still = immobilized(&fighting.0, &player.0, now);
         let mind = &mut fighting.0.mind;
         let Some(goal) = scripts.state.goals.get(&id.0.0) else {
             mind.walker = None;
@@ -409,6 +417,9 @@ pub(super) fn think(
         };
         if let Some(walker) = mind.walker.as_mut().filter(|_| carried(&player.0)) {
             walker.keep_headway(now, &player.0);
+        }
+        if let Some(walker) = mind.walker.as_mut().filter(|_| held_still) {
+            walker.pause_stall(now);
         }
         let waits = crate::script::actions::waits_at_doors(scripts.state.actions.get(&id.0.0));
         let ways = crate::walk::ThroughShut(&party_ways, waits);
@@ -462,6 +473,9 @@ pub(super) fn think(
             || fighter.force.confused_until > now
             || fighter.grapple.is_some()
         {
+            if let Some(walker) = fighter.mind.walker.as_mut() {
+                walker.pause_stall(now);
+            }
             mark_charge(fighter, id.0, now, None);
             fighter.last_command = idle;
             continue;
@@ -697,6 +711,7 @@ pub(super) fn think(
         // When its last round's swing began (sim ms): its next round waits
         // a round on (`begin_round`).
         let swung_at = scripts.state.swung.get(&id.0.0).copied();
+        let held_still = immobilized(fighter, ps, now);
         let mind = &mut fighter.mind;
         // What it did last step, for its leash (`ai::leashed`).
         let was = mind.task;
@@ -801,6 +816,9 @@ pub(super) fn think(
         let kotor = carried(ps);
         if let Some(walker) = mind.walker.as_mut().filter(|_| kotor) {
             walker.keep_headway(now, ps);
+        }
+        if let Some(walker) = mind.walker.as_mut().filter(|_| held_still) {
+            walker.pause_stall(now);
         }
         if let Some(walker) = mind
             .walker
@@ -1197,7 +1215,7 @@ pub(super) fn think(
                 // through its item in the scripts' step, which ends its
                 // action (one item an action, as KOTOR's); not while a use
                 // runs or waits.
-                Use::Power(row) if !me.powers.has(row) => {
+                Use::Power(row) if !crate::combat::force::known_powers(&me).has(row) => {
                     if fighter.pack.using.is_none() && fighter.pack.queued.is_none() {
                         let on = intent.map_or(id.0, |intent| SimId(intent.target.0));
                         item_talents.0.push((id.0, row, on));
@@ -1231,26 +1249,43 @@ pub(super) fn think(
                     }
                 }
                 Use::Feat(row) => {
-                    // The line its script chose, as the next-feat key
-                    // chooses one (`combat::picks`), kept by the scripts'
-                    // step: this step's trigger still reads the old sheet,
-                    // so the talent, which lasts its round, goes on the next.
-                    let mut chosen = me;
-                    if Picks::choose(&mut chosen, fighter.hand, row) {
-                        feat_talents.0.push((id.0, fighter.hand, row));
+                    if row == crate::combat::sheet::feats::SHIELD_BREAKER {
+                        if me.knows(row) && !held(&me, fighter).delivery.ranged() {
+                            fighter.shield_breaker = true;
+                        }
                     } else {
-                        match ai::feat_use(row, &me, &fighter_now, gun_special, saber_rules.duel())
-                        {
-                            Some(FeatUse::Cast(cast)) => {
-                                cast_into(&mut fighter.mind, &mut command, Some(cast), now, dice);
-                                let mind = &mut fighter.mind;
-                                mind.cast_after = mind.cast_after.max(now + ROUND_MS);
+                        // The line its script chose, as the next-feat key
+                        // chooses one (`combat::picks`), kept by the scripts'
+                        // step: this step's trigger still reads the old sheet,
+                        // so the talent, which lasts its round, goes on the next.
+                        let mut chosen = me;
+                        if Picks::choose(&mut chosen, fighter.hand, row) {
+                            feat_talents.0.push((id.0, fighter.hand, row));
+                        } else {
+                            match ai::feat_use(
+                                row,
+                                &me,
+                                &fighter_now,
+                                gun_special,
+                                saber_rules.duel(),
+                            ) {
+                                Some(FeatUse::Cast(cast)) => {
+                                    cast_into(
+                                        &mut fighter.mind,
+                                        &mut command,
+                                        Some(cast),
+                                        now,
+                                        dice,
+                                    );
+                                    let mind = &mut fighter.mind;
+                                    mind.cast_after = mind.cast_after.max(now + ROUND_MS);
+                                }
+                                Some(FeatUse::Style(style)) if wants_style(&me, fighter, style) => {
+                                    command.buttons |= buttons::SABER_STYLE;
+                                }
+                                Some(FeatUse::Style(_)) => {}
+                                None => {}
                             }
-                            Some(FeatUse::Style(style)) if wants_style(&me, fighter, style) => {
-                                command.buttons |= buttons::SABER_STYLE;
-                            }
-                            Some(FeatUse::Style(_)) => {}
-                            None => {}
                         }
                     }
                 }
@@ -1261,6 +1296,12 @@ pub(super) fn think(
             && ready
             && let Some(entry) = target
         {
+            if entry.shielded
+                && me.knows(crate::combat::sheet::feats::SHIELD_BREAKER)
+                && !held(&me, fighter).delivery.ranged()
+            {
+                fighter.shield_breaker = true;
+            }
             let fighter_now = *fighter;
             let foe = ai::Foe {
                 distance: distance(&entry.ps),
@@ -1478,6 +1519,15 @@ const MEDITATE_SALT: u64 = 0x6d65_6469;
 /// goes straight in, as KOTOR's mover stops on the spot itself: the walker
 /// stood 0.3 m off the Unknown World's elder's mark, his move never done
 /// and his conversation paused on it.
+fn immobilized(fighter: &super::Fighter, ps: &MotionState, now: u64) -> bool {
+    fighter.pain_until > now
+        || fighter.force.stunned(now)
+        || fighter.force.confused_until > now
+        || fighter.grapple.is_some()
+        || ps.ground.is_none()
+        || ps.flags & crate::motion::motion_flags::KNOCKBACK_HOLD != 0
+}
+
 fn scripted_walk(
     mind: &mut Mind,
     level: &super::Level,
@@ -2417,7 +2467,7 @@ fn begin_round<'a>(
         salt += 1;
         die(salt, sides)
     };
-    let odds = damage::odds(sheet, &weapon, &defending);
+    let odds = damage::odds(sheet, &weapon, &defending, game);
     let roll = die(21, 20);
     // An assured hit (`EffectAssuredHit`) lands whatever the roll.
     let assured = sheet.flags & crate::combat::sheet::flags::ASSURED_HIT != 0;

@@ -182,6 +182,9 @@ pub enum Modifies {
     /// these effects' second integer, which only an item's property sets;
     /// the routine sets the first, so it changes no deflection.
     BlasterDeflection,
+    /// `EffectAssuredDeflection`: deflects every blockable blaster bolt;
+    /// when positive (`amount > 0`), reflects them back at the shooter.
+    AssuredDeflection,
 }
 
 /// `INVISIBILITY_TYPE_NORMAL`: the invisibility its bearer's attacks end.
@@ -192,7 +195,7 @@ pub const INVISIBLE_NORMAL: i16 = 1;
 pub const POISON_ID: u32 = u32::MAX - 1;
 
 impl Modifies {
-    const ALL: [Modifies; 38] = [
+    const ALL: [Modifies; 39] = [
         Modifies::Ability,
         Modifies::Defence,
         Modifies::Save,
@@ -231,6 +234,7 @@ impl Modifies {
         Modifies::DamageReduction,
         Modifies::DamageShield,
         Modifies::BlasterDeflection,
+        Modifies::AssuredDeflection,
     ];
 
     pub fn index(self) -> u8 {
@@ -740,6 +744,15 @@ impl Effects {
             .filter(|l| l.modifies == Modifies::Disguise)
             .last()
             .map(|l| l.amount as u16)
+    }
+
+    /// Running `EffectAssuredDeflection` (`Some(reflect)` when active,
+    /// taking the highest `amount` so any positive return flag reflects).
+    pub fn assured_deflection(&self, now: u64) -> Option<i16> {
+        self.running(now)
+            .filter(|l| l.modifies == Modifies::AssuredDeflection)
+            .map(|l| l.amount)
+            .max()
     }
 
     /// The running lasting effects that count: of the bonuses (and of the
@@ -1294,7 +1307,8 @@ pub fn sheet_now(sheet: Sheet, fighter: &Fighter, now: u64) -> Sheet {
             | Modifies::Invisibility
             | Modifies::DamageReduction
             | Modifies::DamageShield
-            | Modifies::BlasterDeflection => {}
+            | Modifies::BlasterDeflection
+            | Modifies::AssuredDeflection => {}
         }
     }
     sheet.defence = sheet.defence.saturating_add(defence);

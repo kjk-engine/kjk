@@ -930,6 +930,24 @@ pub(super) fn move_actors(
             .target
             .and_then(|target| eyes.binary_search_by_key(&target, |(id, _)| *id).ok())
             .map(|at| eyes[at].1);
+        let foes: Vec<u32> = if fighting.0.force.pull_attack_until > clock.time_ms {
+            side(id.0)
+                .map(|mine| {
+                    sides
+                        .iter()
+                        .filter(|&(who, theirs)| {
+                            *who != id.0
+                                && (crate::module::relation(standing, mine, *theirs)
+                                    == Relation::Hostile
+                                    || (duels && mine.party && theirs.party))
+                        })
+                        .map(|(who, _)| who.0 | BODY)
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let move_before = fighting.0.saber.current_move;
         let mut arms = motion::Arms {
             fighter: &mut fighting.0,
@@ -937,6 +955,7 @@ pub(super) fn move_actors(
             player: avatar.is_some() || (rules.duel() && leads.is_some()),
             keyed: seat.is_some(),
             others: &others,
+            foes: &foes,
             rng: &mut rolls,
             enemy,
             at_rest,
@@ -1005,7 +1024,12 @@ pub(super) fn move_actors(
                 && !floorless
                 && at_ease
                 && level.0.with(states.as_deref(), |world| {
-                    tucked(world, player.0.origin, player.0.maxs_z)
+                    tucked(
+                        world,
+                        level.0.nav().map(|nav| &**nav),
+                        player.0.origin,
+                        player.0.maxs_z,
+                    )
                 }))
             .then(|| walk::Stepped {
                 origin: player.0.origin,
@@ -1082,7 +1106,9 @@ pub(super) fn move_actors(
         // round after it, as KOTOR's Flurry does.
         let saber = &fighting.0.saber;
         if saber.current_move != move_before && saber.current_move.attack() {
-            let lowered = saber.style.map_or(0, |style| kit.flurry_defence(style));
+            let lowered = saber
+                .style
+                .map_or(0, |style| kit.flurry_defence(style, level.0.game()));
             if lowered > 0 {
                 fighting.0.shooting.lower_defence(lowered, clock.time_ms);
             }
@@ -1559,10 +1585,19 @@ pub(crate) fn standing_clear(
 
 /// Whether a body standing at `origin` (units, its top `maxs_z` units over
 /// it) is buried in `world` where KOTOR's walker stands: its box starts in
-/// the level's solid (a chair it was put at to sit), while a point a body
-/// high (`install::WALKER_HALF_WIDTH_M` across, as a jump's place is
-/// tested) is free there over a walkable floor within a step below.
-pub(crate) fn tucked(world: &dyn CollisionWorld, origin: [f32; 3], maxs_z: f32) -> bool {
+/// the level's solid (a chair it was put at to sit), while the walker has
+/// room and a floor. With a walkmesh (`nav`) the floor is the walkmesh's,
+/// within a step of the soles, and the room is the walkmesh's too
+/// (`install::walker_has_room`), as the executables put a creature at the
+/// walkmesh's height on every update and test no drawn geometry. Without
+/// one, a point a body high is free over a walkable floor within a step
+/// below.
+pub(crate) fn tucked(
+    world: &dyn CollisionWorld,
+    nav: Option<&collision::nav::NavMesh>,
+    origin: [f32; 3],
+    maxs_z: f32,
+) -> bool {
     let at = scale(origin, UNIT);
     let half = motion::HALF_WIDTH * UNIT;
     let body = Extents {
@@ -1571,6 +1606,14 @@ pub(crate) fn tucked(world: &dyn CollisionWorld, origin: [f32; 3], maxs_z: f32) 
     };
     if !world.trace(at, at, &body, Contents::PLAYER_SOLID).all_solid {
         return false;
+    }
+    if let Some(nav) = nav {
+        let soles = at[2] + motion::SOLE_Z * UNIT;
+        let step = motion::STEP_HEIGHT * UNIT;
+        return nav
+            .height([at[0], at[1], soles], step, step)
+            .is_some_and(|floor| (floor - soles).abs() <= step)
+            && crate::install::walker_has_room(world, at, maxs_z);
     }
     let point = crate::install::WALKER_HALF_WIDTH_M;
     let walker = Extents {

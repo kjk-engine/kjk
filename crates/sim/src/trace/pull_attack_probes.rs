@@ -209,6 +209,20 @@ pub fn probes() -> Checks {
             "no pull attack with [Attack] held through the pull",
             held_through_no_attack(),
         ),
+        (
+            "no pull attack against a friendly creature",
+            friendly_no_attack(),
+        ),
+        (
+            "another Force power cancels the pull attack window",
+            other_power_cancels_window(),
+        ),
+        (
+            "under Advanced rules the pull stab spends Stamina",
+            advanced_rules_spend_stamina(),
+        ),
+        ("no pull attack while crouching", crouched_no_attack()),
+        ("no pull attack with a vibroblade", vibroblade_no_attack()),
     ]
 }
 fn held_through_no_attack() -> Result<String, String> {
@@ -220,6 +234,143 @@ fn held_through_no_attack() -> Result<String, String> {
         !pulled_attack(&fighters),
         format!(
             "fast style, key held through the pull: pull attack made: {}",
+            pulled_attack(&fighters)
+        ),
+    )
+}
+fn friendly_no_attack() -> Result<String, String> {
+    let away = specials::PULL_STAB_REACH - MARGIN;
+    let text = format!(
+        "scenario pull attack friendly\nrules ja\nfriendly off\nseed 7\n\
+         fighter 0 fast x=0 y={LANE} defence=2 tiers=2 fp={FP} hp=400\n\
+         creature medium faction=friendly x={away} y={LANE} yaw=180 defence=2 tiers=2 fp=100 hp=4000\n\
+         sheet 0 level=5\nbegin\nsaber 0 style=fast\ntick 1 b0=attack\ntick {}\n\
+         tick {READY}\nforce 0 pull_window={WINDOW}\ntick {FRESH}\ntick {HELD} b0=attack\ntick 10\n",
+        SETTLED - 1,
+    );
+    let ticks: Vec<Snapshot> = play(&text)?;
+    let fighters: Vec<Fighter> = ticks
+        .iter()
+        .skip(SETTLED + READY)
+        .filter_map(|tick| tick.own(Seat(0)).and_then(|entity| entity.fighter))
+        .collect();
+    check(
+        !pulled_attack(&fighters),
+        format!(
+            "friendly creature {away} units ahead: pull attack made: {}",
+            pulled_attack(&fighters)
+        ),
+    )
+}
+fn other_power_cancels_window() -> Result<String, String> {
+    let away = specials::PULL_STAB_REACH - MARGIN;
+    let valor = crate::combat::spells::FORCE_POWER_FORCE_VALOR;
+    // Valor sets a 400 ms hand; wait 440 ms (55 ticks) so the hand is down
+    // while the 650 ms pull window would otherwise still be open.
+    let text = format!(
+        "scenario pull attack cancelled\nrules ja\nmodule 1\nseed 7\n\
+         fighter 0 fast x=0 y={LANE} defence=2 tiers=2 fp={FP} hp=400 powers={valor}\n\
+         fighter 1 medium x={away} y={LANE} yaw=180 defence=2 tiers=2 fp=100 hp=4000\n\
+         sheet 0 level=5\nbegin\nsaber 0 style=fast\ntick 1 b0=attack b1=attack\ntick {}\n\
+         tick {READY}\nforce 0 pull_window={WINDOW}\ntick 1 b0=force p0={valor}\n\
+         tick 55\ntick {HELD} b0=attack\ntick 10\n",
+        SETTLED - 1,
+    );
+    let ticks: Vec<Snapshot> = play(&text)?;
+    let fighters: Vec<Fighter> = ticks
+        .iter()
+        .skip(SETTLED + READY)
+        .filter_map(|tick| tick.own(Seat(0)).and_then(|entity| entity.fighter))
+        .collect();
+    check(
+        !pulled_attack(&fighters),
+        format!(
+            "Force Valor cast in the pull window: pull attack made after hand lowered: {}",
+            pulled_attack(&fighters)
+        ),
+    )
+}
+fn advanced_rules_spend_stamina() -> Result<String, String> {
+    let away = specials::PULL_STAB_REACH - MARGIN;
+    let text = format!(
+        "scenario pull attack advanced\nrules advanced\nseed 7\n\
+         fighter 0 fast x=0 y={LANE} defence=2 tiers=2 fp={FP} hp=400\n\
+         fighter 1 medium x={away} y={LANE} yaw=180 defence=2 tiers=2 fp=100 hp=4000\n\
+         sheet 0 level=5\nbegin\nsaber 0 style=fast\ntick 1 b0=attack b1=attack\ntick {}\n\
+         tick {READY}\nforce 0 pull_window={WINDOW} pull_hand=400\n\
+         tick {FRESH}\ntick {HELD} b0=attack\ntick 10\n",
+        SETTLED - 1,
+    );
+    let ticks: Vec<Snapshot> = play(&text)?;
+    let fighters: Vec<Fighter> = ticks
+        .iter()
+        .skip(SETTLED + READY)
+        .filter_map(|tick| tick.own(Seat(0)).and_then(|entity| entity.fighter))
+        .collect();
+    let stamina_start = fighters
+        .first()
+        .map_or(0, |f| i32::from(f.saber.duel.points));
+    let stamina_low = fighters
+        .iter()
+        .map(|f| i32::from(f.saber.duel.points))
+        .min()
+        .unwrap_or(stamina_start);
+    let stamina_paid = stamina_start - stamina_low;
+    check(
+        made(&fighters, Move::PULL_ATTACK_STAB) && stamina_paid > 0 && paid(&fighters) == 0,
+        format!(
+            "Advanced rules: pull stab {}, stamina paid {stamina_paid}, FP paid {}",
+            made(&fighters, Move::PULL_ATTACK_STAB),
+            paid(&fighters)
+        ),
+    )
+}
+fn crouched_no_attack() -> Result<String, String> {
+    let away = specials::PULL_STAB_REACH - MARGIN;
+    let text = format!(
+        "scenario pull attack crouched\nrules ja\nseed 7\n\
+         fighter 0 fast x=0 y={LANE} defence=2 tiers=2 fp={FP} hp=400\n\
+         fighter 1 medium x={away} y={LANE} yaw=180 defence=2 tiers=2 fp=100 hp=4000\n\
+         sheet 0 level=5\nbegin\nsaber 0 style=fast\ntick 1 b0=attack b1=attack\ntick {}\n\
+         tick {READY}\nforce 0 pull_window={WINDOW} pull_hand=400\n\
+         tick {FRESH}\ntick {HELD} b0=attack u0=-127\ntick 10\n",
+        SETTLED - 1,
+    );
+    let ticks: Vec<Snapshot> = play(&text)?;
+    let fighters: Vec<Fighter> = ticks
+        .iter()
+        .skip(SETTLED + READY)
+        .filter_map(|tick| tick.own(Seat(0)).and_then(|entity| entity.fighter))
+        .collect();
+    check(
+        !pulled_attack(&fighters),
+        format!(
+            "crouching in the pull window: pull attack made: {}",
+            pulled_attack(&fighters)
+        ),
+    )
+}
+fn vibroblade_no_attack() -> Result<String, String> {
+    let away = specials::PULL_STAB_REACH - MARGIN;
+    let text = format!(
+        "scenario pull attack vibroblade\nrules ja\nseed 7\n\
+         fighter 0 vibroblade x=0 y={LANE} defence=2 tiers=2 fp={FP} hp=400\n\
+         fighter 1 medium x={away} y={LANE} yaw=180 defence=2 tiers=2 fp=100 hp=4000\n\
+         sheet 0 level=5\nbegin\ntick 1 b0=attack b1=attack\ntick {}\n\
+         tick {READY}\nforce 0 pull_window={WINDOW} pull_hand=400\n\
+         tick {FRESH}\ntick {HELD} b0=attack\ntick 10\n",
+        SETTLED - 1,
+    );
+    let ticks: Vec<Snapshot> = play(&text)?;
+    let fighters: Vec<Fighter> = ticks
+        .iter()
+        .skip(SETTLED + READY)
+        .filter_map(|tick| tick.own(Seat(0)).and_then(|entity| entity.fighter))
+        .collect();
+    check(
+        !pulled_attack(&fighters),
+        format!(
+            "vibroblade in the pull window: pull attack made: {}",
             pulled_attack(&fighters)
         ),
     )

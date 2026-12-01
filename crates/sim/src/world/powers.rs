@@ -645,13 +645,12 @@ impl Cast<'_, '_> {
         let force = self.fighters[at].force;
         let pressed = held & !force.held;
         self.fighters[at].force.held = held & FORCE_BUTTONS;
-        let person = self.person(at);
-        let chosen = force::selected(&person.sheet.powers, selected, person.ordered, self.library);
+        let powers = force::known_powers(&self.person(at).sheet);
+        let chosen = force::selected(&powers, selected, self.person(at).ordered, self.library);
         let holding = |power: Power| {
             held & held_button(power) != 0
                 || (held & buttons::FORCE_POWER != 0 && chosen.is_some_and(|(p, ..)| p == power))
         };
-        let powers = self.person(at).sheet.powers;
         // The powers pressed now: the chosen one, and each held power whose
         // own button went down.
         let orders = chosen
@@ -726,7 +725,7 @@ impl Cast<'_, '_> {
     /// the cost in the pool (C12: paid now for its first `ja::CHANNEL_MS`); a
     /// grip also needs someone to latch onto.
     fn start(&mut self, at: usize, power: Power, row: u16, level: u8) -> bool {
-        if !self.person(at).sheet.powers.has(row) || self.barred(at, row) {
+        if !force::known_powers(&self.person(at).sheet).has(row) || self.barred(at, row) {
             return false;
         }
         let ready = match power {
@@ -779,6 +778,7 @@ impl Cast<'_, '_> {
         }
         self.pay(at, cost);
         let force = &mut self.fighters[at].force;
+        force.cancel_pull_attack();
         force.tricked = 0;
         force.channel = Some(Channel {
             power,
@@ -796,7 +796,11 @@ impl Cast<'_, '_> {
     /// on while held), paid for (C12), its ticks, or its end. A caster
     /// knocked down lets go.
     fn run(&mut self, at: usize, mut channel: Channel, held: bool) {
-        let row = force::row_at(&self.person(at).sheet.powers, channel.power, channel.level);
+        let row = force::row_at(
+            &force::known_powers(&self.person(at).sheet),
+            channel.power,
+            channel.level,
+        );
         let cost = row.and_then(|row| self.cost(at, row)).unwrap_or(0);
         if channel.power != Power::Grip && channel.level > 1 && held {
             channel.until = self.now + ja::CHANNEL_MS;
@@ -1100,8 +1104,38 @@ impl Cast<'_, '_> {
         let Some(cost) = self.cost(at, row).filter(|_| !self.barred(at, row)) else {
             return;
         };
-        use crate::combat::spells::{FORCE_POWER_CONFUSION, FORCE_POWER_MIND_TRICK};
+        use crate::combat::spells::{
+            FORCE_POWER_CONFUSION, FORCE_POWER_DROID_CONFUSION, FORCE_POWER_DROID_TRICK,
+            FORCE_POWER_MIND_TRICK,
+        };
         match power {
+            // Droid Trick and Scramble Droid only take a hostile droid target.
+            Power::MindTrick
+                if matches!(row, FORCE_POWER_DROID_TRICK | FORCE_POWER_DROID_CONFUSION) =>
+            {
+                if self.free_hand(at, false)
+                    && let Some((them, _)) =
+                        self.scene.aimed(at, self.person(at).eye(), ja::STUN_RANGE)
+                    && !self.scene.side(at, them)
+                    && !self.spared(at, them)
+                    && self.fighters[them].alive()
+                    && self.person(them).sheet.flags & flags::DROID != 0
+                    && self.pay(at, cost)
+                {
+                    let force = &mut self.fighters[at].force;
+                    force.cancel_pull_attack();
+                    force.hand = Some((Gesture::Push, self.now + ja::TRICK_HAND_MS));
+                    force.tricked = 0;
+                    if self.authority {
+                        if self.scripted() {
+                            self.cast_at(at, Some(them), &[them]);
+                        } else {
+                            self.reached(at, them, true);
+                            self.fighters[them].force.confused_until = self.now + ja::STUN_MS;
+                        }
+                    }
+                }
+            }
             // TSL's Mind Trick and Confusion and its Fury are their scripts'
             // where they run (TSL's rules over JA's toggles, the owner's
             // call): the one aimed at frozen or turned (`EffectMindTrick`,
@@ -1118,8 +1152,9 @@ impl Cast<'_, '_> {
             }
             Power::Rage if self.scripted() => {
                 if self.free_hand(at, false) && self.pay(at, cost) {
-                    self.fighters[at].force.hand =
-                        Some((Gesture::Push, self.now + ja::TRICK_HAND_MS));
+                    let force = &mut self.fighters[at].force;
+                    force.cancel_pull_attack();
+                    force.hand = Some((Gesture::Push, self.now + ja::TRICK_HAND_MS));
                     self.cast_at(at, Some(at), &[at]);
                 }
             }
@@ -1247,7 +1282,9 @@ impl Cast<'_, '_> {
     /// that is no Force user loses its enemy for `ja::CONFUSE_MS` by level
     /// (authority only).
     fn trick(&mut self, at: usize, level: u8) {
-        self.fighters[at].force.hand = Some((Gesture::Push, self.now + ja::TRICK_HAND_MS));
+        let force = &mut self.fighters[at].force;
+        force.cancel_pull_attack();
+        force.hand = Some((Gesture::Push, self.now + ja::TRICK_HAND_MS));
         let caught: Vec<usize> = if level < 2 {
             let eye = self.person(at).eye();
             self.scene
@@ -1301,6 +1338,8 @@ impl Cast<'_, '_> {
         if pull {
             force.pull_attack_until = self.now + rules::saber_moves::specials::PULL_WINDOW_MS;
             force.pull_attack_released = false;
+        } else {
+            force.cancel_pull_attack();
         }
         force.tricked = 0;
         let caught: Vec<usize> = if level < 2 {
@@ -1322,6 +1361,9 @@ impl Cast<'_, '_> {
                 || self.spared(at, them)
                 || !self.fighters[them].alive()
                 || self.fighters[them].saber.floored()
+                // A grapple finisher holds its pair where it put them
+                // (`world::grapples`).
+                || self.fighters[them].grapple.is_some()
             {
                 continue;
             }
@@ -1526,6 +1568,7 @@ impl Cast<'_, '_> {
             return;
         }
         let force = &mut self.fighters[at].force;
+        force.cancel_pull_attack();
         force.hand = Some((Gesture::Push, self.now + ja::TRICK_HAND_MS));
         force.tricked = 0;
         if !self.authority {
@@ -1621,7 +1664,9 @@ impl Cast<'_, '_> {
         if !self.free_hand(at, false) || !self.pay(at, cost) {
             return;
         }
-        self.fighters[at].force.hand = Some((Gesture::Push, self.now + ja::TRICK_HAND_MS));
+        let force = &mut self.fighters[at].force;
+        force.cancel_pull_attack();
+        force.hand = Some((Gesture::Push, self.now + ja::TRICK_HAND_MS));
         let party = power == Power::Valor || level >= 2;
         let origin = self.person(at).ps.origin;
         let blessed: Vec<usize> = (0..self.fighters.len())
@@ -1702,6 +1747,7 @@ impl Cast<'_, '_> {
         };
         let conjured = now + u64::from(talent.conjure_ms);
         let fighter = &mut self.fighters[at];
+        fighter.force.cancel_pull_attack();
         fighter.force.hand = Some((Gesture::Cast, now + ms));
         let [once, looped] = talent.cast_clips;
         let (first, first_ms) = match (once, looped) {
@@ -1728,6 +1774,7 @@ impl Cast<'_, '_> {
             return None;
         }
         let force = &mut self.fighters[at].force;
+        force.cancel_pull_attack();
         force.hand = Some((Gesture::Push, self.now + ja::TRICK_HAND_MS));
         force.tricked = 0;
         let eye = self.person(at).eye();

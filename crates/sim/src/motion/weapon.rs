@@ -74,6 +74,9 @@ pub struct Arms<'a> {
     pub keyed: bool,
     /// Sorted by entity number.
     pub others: &'a [Other],
+    /// Entity numbers (`id.0 | BODY`, sorted) of living characters hostile
+    /// to this body when a pull-attack window is open; empty otherwise.
+    pub foes: &'a [u32],
     pub rng: &'a mut SimRng,
     /// A creature's enemy's eye (units), where its swings from ready aim.
     pub enemy: Option<math::Vec3>,
@@ -578,6 +581,11 @@ impl Move<'_, '_> {
         let state = &mut arms.fighter.saber.duel;
         state.block_held = false;
         if self.pull_attack(arms) {
+            keep_out(arms.fighter, now);
+            let kick = arms.rules.duel() && self.cmd.holds & holds::KICK != 0;
+            let state = &mut arms.fighter.saber.duel;
+            state.kick_held = kick;
+            state.aimed = false;
             return;
         }
         let hand_out = arms.fighter.force.hand_out(now);
@@ -959,12 +967,9 @@ impl Move<'_, '_> {
             }
             Hand::Knockdown => {
                 // A grapple finisher's victim lies as the finisher left it:
-                // knocked into `BOTH_KNOCKDOWN2`, on its back at the second's
-                // end, or landed from the third's flight (`world::grapples`).
-                let thrown = matches!(
-                    self.ps.legs.anim,
-                    BOTH_KNOCKDOWN2 | BOTH_PLAYER_PA_2 | BOTH_PLAYER_PA_3_FLY
-                );
+                // knocked into `BOTH_KNOCKDOWN2`, or landed from the third's
+                // flight (`world::grapples`).
+                let thrown = matches!(self.ps.legs.anim, BOTH_KNOCKDOWN2 | BOTH_PLAYER_PA_3_FLY);
                 let anim = match saber.getup {
                     Getup::Down if thrown => self.ps.legs.anim,
                     Getup::Down => BOTH_KNOCKDOWN1,

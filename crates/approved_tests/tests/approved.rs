@@ -339,13 +339,58 @@ fn disruptor_beams() {
     probed("disruptor beams", &kjk_game::shot_fx::probes(), 1);
 }
 
+/// Which lines of a computer's conversation show a camera feed
+/// (`kjk_game::terminal::feed_probes`). A line shows the feed only when a
+/// placed camera films it, which is its camera angle 6. A silent line with
+/// a camera id of -1 and no camera angle shows the computer's screen with
+/// its replies. A mod's storage computer on the Orion gave such a line, and
+/// kjk showed an empty camera feed that no click could leave. Needs
+/// `--features rig`; no installs (proposed 2026-11-25, awaiting approval).
+#[test]
+fn computer_camera_feeds() {
+    #[cfg(not(feature = "rig"))]
+    println!("computer_camera_feeds skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed(
+        "computer camera feeds",
+        &kjk_game::terminal::feed_probes(),
+        6,
+    );
+}
+
+/// The photo camera (`kjk_game::photo_mode::camera_probes`): it moves at
+/// 3, 12 and 0.75 metres a second, reaches its speed in 0.2 seconds and
+/// stops in 0.2 seconds from any speed, zooms between 15 and 100 degrees, tilts up to 45 degrees, stops
+/// short of straight up and down as the follow camera does, and looks
+/// slower the more it is zoomed. It takes a shot whose pitch is a whole
+/// turn off as the shot looks. It stays within 40 metres of the player's
+/// character and within the box round the area's rooms grown by 2 metres,
+/// sliding along either limit. A shot past a limit, such as a cutscene's
+/// far from the character, does not jump, and the camera goes no farther
+/// out from it. Needs `--features rig`; no installs
+/// (proposed 2026-11-24, awaiting approval).
+#[test]
+fn photo_camera() {
+    #[cfg(not(feature = "rig"))]
+    println!("photo_camera skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed("photo camera", &kjk_game::photo_mode::camera_probes(), 18);
+}
+
 /// Both blades of a double-bladed lightsaber whose blade nodes share one
 /// name (`kjk_game::weapons::blade_probes`). Lightsaber Hilt Variety names
 /// all eight blade nodes of its double-bladed hilts `plane239`, and kjk
 /// built only the upper blade for them. A made-up hilt with eight blade
 /// nodes of one name builds two blades, one up and one down. With K1
 /// installed, `w_dblsbr_001` with its blade nodes renamed in memory builds
-/// the same two blades as with its own names. Needs `--features rig`
+/// the same two blades as with its own names. A blade core that a mod
+/// ships with its hilt, with no self-illumination and a decal texture,
+/// glows at full light (the Schematic Lightsaber Mod's cores; proposed
+/// 2026-11-25, awaiting approval). A made-up crossguard hilt builds its
+/// main blade and a side blade for each of its two side nodes, each side
+/// blade along its own node and as long as its own box, lit with the main
+/// blade (Crazy34's crossguard lightsabers; proposed 2026-11-26, awaiting
+/// approval). Needs `--features rig`
 /// (proposed 2026-11-21, awaiting approval).
 #[test]
 fn double_blades_sharing_a_name() {
@@ -354,7 +399,42 @@ fn double_blades_sharing_a_name() {
         "double_blades_sharing_a_name skipped: run with --features rig (builds the game's library)"
     );
     #[cfg(feature = "rig")]
-    probed("saber blades", &kjk_game::weapons::blade_probes(), 2);
+    probed("saber blades", &kjk_game::weapons::blade_probes(), 6);
+}
+
+/// How a holstered lightsaber hangs from its belt loop
+/// (`kjk_game::hilt_stow::probes`, also `kjk sim probes --only hilt_stow`).
+/// The nearest a segment comes to a tapered capsule is within 1 mm of a
+/// brute-force search's. Made-up hilts measure as their boxes are: a single
+/// hilt 25 cm long is tied 2.5 cm below its upper end and turned so its
+/// thinner side faces the body, and a crossguard's side blades are turned
+/// fore and aft. With K1, TSL or JA installed, every lightsaber hilt of the
+/// games is measured from its own mesh, none takes the fallback shape, and
+/// only the double-bladed ones measure as staffs. A slim body, heavy
+/// armour, K1's Jedi robe and TSL's Jedi robe each get a belt loop on each
+/// hip, outside the capsules of the hips and the thigh in the rest pose.
+/// On those bodies, each hilt's belt loop and lean are fitted to the skin's
+/// triangles in the rest pose: a single or short hilt stands at most 3 cm
+/// off the skin as a mean along its length, and a staff at most 6 cm.
+/// On those bodies, K1's single, short and double-bladed hilts hang at
+/// rest at least their own radius clear of the hips, the thigh and a
+/// staff's shin while the thigh swings from 30 degrees back to 60
+/// degrees forward, without a jump in the pose up to 90 degrees.
+/// On K1's slim body, a hilt swings on its loop through a made-up run
+/// by at least 3 degrees and within its cone, keeps its own radius clear
+/// of the body, settles below half a degree a second within 1.5 seconds
+/// of the stop and of being put on the belt, stays within 1 degree of rest
+/// at idle, and ends within 1.5 degrees of the same place at 30, 60, 144
+/// and 240 frames a second. A staff's upper end stays at most 16 cm above
+/// its loop, and a crossguard's side blades stay within 15 degrees of
+/// fore and aft.
+/// Needs `--features rig` (proposed 2026-11-29, awaiting approval).
+#[test]
+fn hilt_stow() {
+    #[cfg(not(feature = "rig"))]
+    println!("hilt_stow skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed("hilt stow", &kjk_game::hilt_stow::probes(), 12);
 }
 
 /// A walker at a dung heap (`sim::motion::prop_step_probes::heap_probes`).
@@ -583,6 +663,36 @@ fn reload_while_held() {
     probed("solo reload", &kjk_game::solo_reload_probes(), 1);
 }
 
+/// Persistent async step queue (`kjk_game::sim_worker::queue_probes`,
+/// also `kjk sim probes --only "sim worker queue"`). Bit-exact async vs
+/// sync parity, break and proving-ground transition cuts returning
+/// unstepped actions in FIFO order, save-checkout draining, live
+/// talk streaming while checked in, and direct step-thread publishing
+/// for co-op hosts with notice ordering. Needs `--features rig`; no installs
+/// (proposed 2026-11-28, awaiting approval).
+#[test]
+fn sim_worker_queue() {
+    #[cfg(not(feature = "rig"))]
+    println!("sim_worker_queue skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed("sim worker queue", &kjk_game::sim_worker::queue_probes(), 8);
+}
+
+/// Monotonic `ViewClock` interpolation for async sim presentation
+/// (`kjk_game::sim_host::view_clock_probes`, also `kjk sim probes --only "view clock"`).
+/// Verifies monotonic render time under slow/burst ticks, no extrapolation with
+/// `view_held_frames`, safe equal-`time_ms` handling across paused ticks,
+/// slow-motion/pause invariance, queue-mode leave/re-enter continuity,
+/// saturated slow-sim pacing, and `ViewMode` state transitions.
+/// Needs `--features rig`; no installs (proposed 2026-11-28, awaiting approval).
+#[test]
+fn view_clock() {
+    #[cfg(not(feature = "rig"))]
+    println!("view_clock skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed("view clock", &kjk_game::sim_host::view_clock_probes(), 7);
+}
+
 /// The headgear a conversation hides (`kjk_game::headgear::probes`): a DLG
 /// that sets `UnequipHItem` hides each line's speaker's and listener's head
 /// item until the conversation ends, as KOTOR 2's executable does; one
@@ -795,6 +905,176 @@ fn capsule_shadows() {
     println!("capsule_shadows skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
     probed("capsule shadows", &kjk::probes::capsule_shadows(), 9);
+}
+
+/// A lighting bake's fingerprint (`kjk_game::bake_fingerprint::probes`),
+/// on fingerprints made here. A fingerprint written as the text of its
+/// file reads back the same. The same fingerprint lets the game take the
+/// whole bake. Other placeables let it take the lightmaps alone. Other
+/// rooms, or another format, refuse the bake. Needs `--features rig`; no
+/// installs (approved 2026-11-23).
+#[test]
+fn lighting_fingerprints() {
+    #[cfg(not(feature = "rig"))]
+    println!("lighting_fingerprints skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed(
+        "lighting fingerprints",
+        &kjk_game::bake_fingerprint::probes::probes(),
+        2,
+    );
+}
+
+/// A lighting bake's exact lines (`kjk_game::bake_fingerprint::probes`,
+/// `exact_probes`), on rooms, models and fingerprints made here. A
+/// fingerprint with exact lines reads back the same, and kjk v0.21.0's
+/// reader reads the same area, format and digests from it. A lightmap's
+/// digest stays the same when its mesh is split, reordered, renamed, moved
+/// to another node at the same places, or joined by meshes without a baked
+/// lightmap. It changes when a corner or the room moves by 1 cm or a
+/// lightmap coordinate by 1/1000. Each lightmap falls back by itself, a sky
+/// model replaced leaves the bake whole, and an area where no lightmap
+/// matches is not baked. A placeable added before the others leaves their
+/// baked light under their old numbers, and one turned in place loses its
+/// own. Needs `--features rig`; no installs (proposed 2026-11-26).
+#[test]
+fn lighting_fingerprints_by_lightmap() {
+    #[cfg(not(feature = "rig"))]
+    println!(
+        "lighting_fingerprints_by_lightmap skipped: run with --features rig (builds the game's library)"
+    );
+    #[cfg(feature = "rig")]
+    probed(
+        "lighting fingerprints by lightmap",
+        &kjk_game::bake_fingerprint::probes::exact_probes(),
+        4,
+    );
+}
+
+/// The stored fill's files and numbers (`kjk_game::stored_fill::probes`).
+/// A word `@<map>:<texel>` and a lightmap's line read back, and the texel
+/// 513 of a map 512 texels wide is the middle of the second texel of the
+/// second row. The lightmaps `stored.txt` names read back in lower case.
+/// The backdrop made from a stored lightmap is each colour at half, with
+/// an alpha of 255. A room with no fill and no floor keeps its level.
+/// Needs `--features rig`; no installs (approved 2026-11-23).
+#[test]
+fn stored_light_fill() {
+    #[cfg(not(feature = "rig"))]
+    println!("stored_light_fill skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed(
+        "stored light fill",
+        &kjk_game::stored_fill::probes::probes(),
+        3,
+    );
+}
+
+/// The placeables' baked light (`kjk_game::placeable_light::probes`), on
+/// meshes and files made here. A triangle 2 m on its short sides is split
+/// until no edge is longer than 0.5 m, and it still covers 2 square
+/// metres. A small triangle is kept as it is. The game reads a vertex's
+/// light with the fill of the stored texel its word names, and `@`
+/// repeats the last texel. A line whose model is not the placeable's, and
+/// a line with fewer vertices than it says, are not kept. A file of the
+/// old format, or of another area, is not read. Needs `--features rig`; no
+/// installs (approved 2026-11-23).
+#[test]
+fn placeable_light_sets() {
+    #[cfg(not(feature = "rig"))]
+    println!("placeable_light_sets skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed(
+        "placeable light sets",
+        &kjk_game::placeable_light::probes::probes(),
+        4,
+    );
+}
+
+/// The lighting download (`kjk_game::lighting_bakes::probes`), on
+/// manifests, game folders and zips made here. A KOTOR 1 and a KOTOR 2
+/// manifest read back, and malformed ones do not. A download installs when
+/// at least one area matches the player's files fully or partly. The
+/// check's key changes with a mod's texture and not with a voice line. An
+/// install refuses a zip of the wrong size or BLAKE3, unpacks into the
+/// store, replaces the last install whole, is left alone by the store's
+/// gc, and refuses a zip with a file outside the areas' folders. A refusal
+/// names the mods that replace the room files of the areas that differ.
+/// The second manifest reads back. A refresh adds the exact lines and
+/// keeps every byte of `manifest.txt` and what kjk v0.21.0 reads in each
+/// `fingerprint.txt`. Needs `--features rig`; no installs (approved
+/// 2026-11-23; the fifth probe, `a_refusal_names_the_mods_that_differ`,
+/// proposed 2026-11-26; the gate of one area, the second manifest and the
+/// refresh proposed 2026-11-26).
+#[test]
+fn lighting_downloads() {
+    #[cfg(not(feature = "rig"))]
+    println!("lighting_downloads skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed(
+        "lighting downloads",
+        &kjk_game::lighting_bakes::probes::probes(),
+        7,
+    );
+}
+
+/// How the viewer takes a lighting bake (`kjk_game::viewer::bake_probes`).
+/// Of an area's sets, one the game may take whole wins over one whose
+/// placeables differ, and of two alike the later wins. The stored fill
+/// adds to the lamps' light in linear light. A texel darker than its floor
+/// is raised to the floor, and a brighter one keeps its own light. Needs
+/// `--features rig`; no installs (approved 2026-11-23).
+#[test]
+fn lighting_bake_in_the_viewer() {
+    #[cfg(not(feature = "rig"))]
+    println!(
+        "lighting_bake_in_the_viewer skipped: run with --features rig (builds the game's library)"
+    );
+    #[cfg(feature = "rig")]
+    probed(
+        "lighting bake in the viewer",
+        &kjk_game::viewer::bake_probes::probes(),
+        3,
+    );
+}
+
+/// How the viewer takes a lighting bake with exact lines
+/// (`kjk_game::viewer::bake_probes`, `fit_probes`), on sets, fits and
+/// placeables made here. A room lightmap whose PNG does not fit the
+/// player's rooms, and one that a mod adds or renames, is drawn at its
+/// stored light with no fill. A backdrop the bake left alone is kept as it
+/// is. An area where no baked lightmap matches is not baked. A placeable
+/// that a mod adds first leaves the others their baked light under their
+/// old numbers, and a placeable turned in place loses its own. Needs
+/// `--features rig`; no installs (proposed 2026-11-26).
+#[test]
+fn lighting_bake_by_lightmap_in_the_viewer() {
+    #[cfg(not(feature = "rig"))]
+    println!(
+        "lighting_bake_by_lightmap_in_the_viewer skipped: run with --features rig (builds the game's library)"
+    );
+    #[cfg(feature = "rig")]
+    probed(
+        "lighting bake by lightmap in the viewer",
+        &kjk_game::viewer::bake_probes::fit_probes(),
+        3,
+    );
+}
+
+/// The sets `kjk lighting pack` takes into the lighting download
+/// (`kjk::probes::lighting_pack`), on folders of bakes made here. The pack
+/// takes the files the game loads from each finished set `b`. It leaves
+/// out set `a`, a set with no fingerprint, and a set baked with the stored
+/// backdrop before `stored.txt`. For an area that several modules share,
+/// it ships the set of the module that gives their settings. Two modules
+/// the list does not tie together, or a set of an old format, stop the
+/// pack. Needs `--features rig`; no installs (approved 2026-11-23).
+#[test]
+fn lighting_pack_sets() {
+    #[cfg(not(feature = "rig"))]
+    println!("lighting_pack_sets skipped: run with --features rig (builds kjk's library)");
+    #[cfg(feature = "rig")]
+    probed("lighting pack sets", &kjk::probes::lighting_pack(), 3);
 }
 
 /// TSL's rain and snow held round the camera (`kjk::probes::weather`): the
@@ -2078,7 +2358,11 @@ fn blank_cells_name_nothing() {
 /// executables do. A mod's GIT entry that also writes an empty `Tag`,
 /// `Conversation` or `OnEnter` changes none of them (issue 468: a mod's
 /// Undercity lost Mission's trigger tag, so she never came). A trigger's own
-/// `Tag` that is not empty still names it. No installs (approved 2026-11-16).
+/// `Tag` that is not empty does not name it either, as KOTOR 2's executable
+/// reads no `Tag` from a GIT entry made from a template (Echoes of the
+/// Republic's Sleheyron cutscene). It is kept beside, for the playthrough
+/// routes. No installs (approved 2026-11-16; changed 2026-11-25, awaiting
+/// approval).
 #[test]
 fn git_entry_keeps_template_fields() {
     use asset_odyssey::made::{blank_module, gff, node, resref};
@@ -2130,9 +2414,14 @@ fn git_entry_keeps_template_fields() {
         .iter()
         .map(|instance| {
             format!(
-                "{:?} {} {} {:?}",
+                "{:?} {}{} {} {:?}",
                 instance.kind,
                 String::from_utf8_lossy(&instance.tag),
+                if instance.placed_tag.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", String::from_utf8_lossy(&instance.placed_tag))
+                },
                 instance.conversation,
                 instance.scripts
             )
@@ -2144,9 +2433,121 @@ fn git_entry_keeps_template_fields() {
         [
             format!("Placeable plc_tag talk {enter}"),
             format!("Trigger trg_tag talk {enter}"),
-            format!("Trigger own_tag talk {enter}"),
+            format!("Trigger trg_tag (own_tag) talk {enter}"),
         ],
         "kind, tag, conversation and scripts of each placed object"
+    );
+}
+
+/// A door made from its template keeps its template's `Tag` in KOTOR 1. It
+/// does so when its GIT entry writes an empty `Tag`, as Mission to
+/// Sleheyron's `slem49` does, and when the entry writes another tag. A
+/// different tag in the entry is kept as the door's `placed_tag`, and the
+/// sim's scripts find the door by that tag as well. A door reads its GIT
+/// entry's `Tag` in KOTOR 2. In both games the door reads the rest of its
+/// GIT entry, such as `Locked` and `Conversation`, over its template. No
+/// installs (awaiting approval).
+#[test]
+fn door_template_tag_follows_game_rule() {
+    use asset_odyssey::made::{Files, blank_module, gff, node, resref};
+    use asset_odyssey::module::{Kind, ModuleIr, Source};
+    use fmt_odyssey::ResType;
+    use fmt_odyssey::gff::GffValue;
+
+    struct GameFiles<'a>(&'a Files, bool);
+    impl Source for GameFiles<'_> {
+        fn read(&self, resref: &str, restype: ResType) -> Option<Vec<u8>> {
+            self.0.read(resref, restype)
+        }
+        fn exists(&self, resref: &str, restype: ResType) -> bool {
+            self.0.exists(resref, restype)
+        }
+        fn door_tag_from_git(&self) -> bool {
+            self.1
+        }
+    }
+
+    let text = |value: &str| GffValue::String(value.as_bytes().to_vec());
+    // Each door's entry locks it and gives it a conversation of its own.
+    let door = |template: &str, tag: Option<&str>| {
+        let mut fields = vec![
+            ("TemplateResRef", resref(template)),
+            ("Locked", GffValue::Byte(1)),
+            ("Conversation", resref("git_talk")),
+        ];
+        if let Some(tag) = tag {
+            fields.push(("Tag", text(tag)));
+        }
+        node(fields)
+    };
+    let mut files = blank_module(Vec::new(), &["room_a"]);
+    files.0.insert(
+        "area.git".into(),
+        gff(
+            b"GIT ",
+            vec![(
+                "Door List",
+                GffValue::List(vec![
+                    door("utd_empty", Some("")),
+                    door("utd_stale", Some("git_tag")),
+                    door("utd_bare", None),
+                ]),
+            )],
+        ),
+    );
+    for (tpl, tag) in [
+        ("utd_empty", "VaultDoor"),
+        ("utd_stale", "Elevator"),
+        ("utd_bare", "BareDoor"),
+    ] {
+        files
+            .0
+            .insert(format!("{tpl}.utd"), gff(b"UTD ", vec![("Tag", text(tag))]));
+    }
+
+    // Each door's tag, its placed tag, whether it is locked, and its
+    // conversation.
+    let doors = |from_git: bool| -> Vec<(String, String, bool, String)> {
+        ModuleIr::build("blank", &GameFiles(&files, from_git))
+            .expect("builds")
+            .areas[0]
+            .instances
+            .iter()
+            .filter(|instance| instance.kind == Kind::Door)
+            .map(|instance| {
+                (
+                    String::from_utf8_lossy(&instance.tag).into_owned(),
+                    String::from_utf8_lossy(&instance.placed_tag).into_owned(),
+                    instance.locked,
+                    instance.conversation.clone(),
+                )
+            })
+            .collect()
+    };
+    let read_as = |tag: &str, placed: &str| {
+        (
+            tag.to_string(),
+            placed.to_string(),
+            true,
+            "git_talk".to_string(),
+        )
+    };
+
+    assert_eq!(
+        doors(false),
+        [
+            read_as("VaultDoor", ""),
+            read_as("Elevator", "git_tag"),
+            read_as("BareDoor", ""),
+        ]
+    );
+    assert_eq!(
+        doors(true),
+        [
+            read_as("", ""),
+            read_as("git_tag", ""),
+            read_as("BareDoor", "")
+        ]
     );
 }
 
@@ -2698,6 +3099,192 @@ fn tga_layouts_read() {
     }
 }
 
+/// Flip-book textures (`proceduretype cycle`). A TXI may start with a UTF-8
+/// byte order mark, hold comment lines and leave out `fps`, which then
+/// plays one frame a second. A flip-book TPC whose own TXI names its frames
+/// is read in the games' own layout, each frame stored after the other.
+/// Every flip-book TPC both games ship is laid out that way (all are DXT,
+/// each counts one mip level in its header), and a sheet's bytes can come
+/// out the same, so such a TPC is read that way even when it might be a
+/// sheet. A TPC that shows it holds one sheet of its frames is cut into a
+/// grid, left to right from the band stored first, as a TGA's sheet is. A
+/// TPC shows it with a loose TXI that names frames its own TXI lacks
+/// (uncompressed or DXT), or as a DXT TPC that stores the sheet's own mip
+/// chain. The resolver reads the loose TXI from the TPC's own layer or a
+/// layer above it, never from one below, whose TXI was shipped for the
+/// texture the TPC replaces. The texture keeps the TXI stored in it.
+/// No installs (the games' flip-books were surveyed on 2026-11-29).
+#[test]
+fn tpc_flipbook_sheets_and_txi_cycle() {
+    use asset_odyssey::texture::{TextureFacts, TextureIr};
+    use fmt_odyssey::ResType;
+    use fmt_odyssey::texture::{PixelFormat, Texture};
+    use fmt_odyssey::txi::Txi;
+    use vfs::resolver::Rank;
+
+    let txi = Txi::parse(b"\xef\xbb\xbf# comment\n// slash\nproceduretype cycle\nnumx 2\nnumy 2\n");
+    assert_eq!(txi.cycle(), Some((2, 2, 1.0)));
+    assert_eq!(txi.cycle_frames(), Some((2, 2)));
+    assert_eq!(TextureFacts::from_txi(&txi, false).cycle, Some((4, 1.0)));
+
+    const CYCLE: &str = "proceduretype cycle\nnumx 2\nnumy 2\nfps 8\n";
+    // A TPC of `side` × `side` texels: its header (`encoding` 4 is RGBA
+    // uncompressed, DXT5 compressed), its stored `levels`, then `txi`.
+    let tpc = |side: u16, compressed: bool, levels: &[Vec<u8>], txi: &str| {
+        let mut tpc = vec![0u8; 128];
+        if compressed {
+            tpc[0..4].copy_from_slice(&(levels[0].len() as u32).to_le_bytes());
+        }
+        tpc[8..10].copy_from_slice(&side.to_le_bytes());
+        tpc[10..12].copy_from_slice(&side.to_le_bytes());
+        tpc[12] = 4;
+        tpc[13] = levels.len() as u8;
+        tpc.extend(levels.concat());
+        tpc.extend(txi.as_bytes());
+        tpc
+    };
+    // Texel or block `n` of a level holds the value `n` in its first byte.
+    let rgba = |count: u8| (0..count).flat_map(|n| [n, n, n, 255]).collect::<Vec<u8>>();
+    let blocks = |count: u8| (0..count).flat_map(|n| [n; 16]).collect::<Vec<u8>>();
+    // Each frame's first level, by the first byte of each texel or block.
+    let frames = |texture: &Texture| -> Vec<Vec<u8>> {
+        let step = if texture.format == PixelFormat::Rgba8 {
+            4
+        } else {
+            16
+        };
+        (texture.layers.iter())
+            .map(|chain| chain[0].data.iter().step_by(step).copied().collect())
+            .collect()
+    };
+    // A 4×4 image of 2×2 frames, or a 16×16 DXT image of 8×8 frames (two
+    // by two blocks): stored one after the other, or cut from one sheet.
+    let in_order = vec![
+        vec![0, 1, 2, 3],
+        vec![4, 5, 6, 7],
+        vec![8, 9, 10, 11],
+        vec![12, 13, 14, 15],
+    ];
+    let grid = vec![
+        vec![0, 1, 4, 5],
+        vec![2, 3, 6, 7],
+        vec![8, 9, 12, 13],
+        vec![10, 11, 14, 15],
+    ];
+    let dxt_mips = [blocks(16), blocks(4)];
+    let cases = [
+        (
+            "its own TXI",
+            4,
+            false,
+            vec![rgba(16)],
+            CYCLE,
+            None,
+            &in_order,
+        ),
+        (
+            "a loose TXI",
+            4,
+            false,
+            vec![rgba(16)],
+            "",
+            Some(CYCLE),
+            &grid,
+        ),
+        (
+            "its own TXI over a loose one",
+            4,
+            false,
+            vec![rgba(16)],
+            CYCLE,
+            Some("proceduretype cycle\nnumx 4\nnumy 1\n"),
+            &in_order,
+        ),
+        (
+            "DXT of one level",
+            16,
+            true,
+            vec![blocks(16)],
+            CYCLE,
+            None,
+            &in_order,
+        ),
+        (
+            "DXT with the sheet's mips",
+            16,
+            true,
+            dxt_mips.to_vec(),
+            CYCLE,
+            None,
+            &grid,
+        ),
+        (
+            "DXT with a loose TXI",
+            16,
+            true,
+            vec![blocks(16)],
+            "",
+            Some(CYCLE),
+            &grid,
+        ),
+    ];
+    for (what, side, compressed, levels, own, loose, expected) in cases {
+        let bytes = tpc(side, compressed, &levels, own);
+        let texture = Texture::parse_tpc_with_txi(&bytes, loose.map(str::as_bytes))
+            .unwrap_or_else(|error| panic!("{what}: {error}"));
+        assert_eq!(&frames(&texture), expected, "{what}");
+        assert_eq!(
+            texture.txi,
+            Txi::parse(own.as_bytes()),
+            "{what}: the TXI stored in it"
+        );
+    }
+    let embedded = Texture::parse_tpc(&tpc(4, false, &[rgba(16)], CYCLE)).expect("it parses");
+    let ir = TextureIr::from_texture(&embedded, None).expect("it decodes");
+    assert_eq!(ir.frame_mips.len(), 4);
+    assert_eq!(ir.facts.cycle, Some((4, 8.0)));
+
+    // The TPC in a layer of `rank`, its loose TXI in its own layer, in one
+    // above it, or in one below it.
+    let resources = |entries: &[(&str, ResType, &Vec<u8>)]| -> SyntheticResources {
+        (entries.iter())
+            .map(|&(name, restype, bytes)| ((name.to_string(), restype), bytes.clone()))
+            .collect()
+    };
+    let txi_bytes = CYCLE.as_bytes().to_vec();
+    let flat = tpc(4, false, &[rgba(16)], "");
+    let tpc_entry = ("fx", ResType::TPC, &flat);
+    let txi_entry = ("fx", ResType::TXI, &txi_bytes);
+    let layouts = [
+        (
+            "in the TPC's layer",
+            vec![(Rank::Directory, resources(&[tpc_entry, txi_entry]))],
+            4,
+        ),
+        (
+            "above the TPC",
+            vec![
+                (Rank::Key, resources(&[tpc_entry])),
+                (Rank::Directory, resources(&[txi_entry])),
+            ],
+            4,
+        ),
+        (
+            "below the TPC",
+            vec![
+                (Rank::Key, resources(&[txi_entry])),
+                (Rank::Directory, resources(&[tpc_entry])),
+            ],
+            1,
+        ),
+    ];
+    for (what, layers, expected) in layouts {
+        let resolver = synthetic_layered_resolver(vfs::Game::Kotor2, layers, Default::default());
+        let texture = resolver.texture("fx").expect("the TPC reads");
+        assert_eq!(texture.layers.len(), expected, "a loose TXI {what}");
+    }
+}
+
 /// A TGA's mip levels are made when it is loaded
 /// (`asset_odyssey::texture::TextureIr::from_texture`). A TGA stores its
 /// first level alone, and a mod's textures, almost all TGAs, shimmered at a
@@ -3198,6 +3785,52 @@ fn lightmapped_cut_out_by_diffuse() {
     }
 }
 
+/// A texture whose TXI says `wateralpha` below 1 and names a bump map and an
+/// env map is drawn as water (`kjk_game::material::water`), blended,
+/// whatever its own alpha and the mesh's. The TXI of Dantooine's river
+/// (`dan_water03n`, a DXT1 without alpha) is the example. Without
+/// `wateralpha`, or with it at 1, the texture is drawn as before. Needs
+/// `--features rig`; no installs (proposed 2026-11-26, not yet approved).
+#[test]
+fn water_textures_drawn_as_water() {
+    #[cfg(not(feature = "rig"))]
+    println!("water_textures_drawn_as_water skipped: run with --features rig");
+    #[cfg(feature = "rig")]
+    {
+        use asset_odyssey::texture::TextureFacts;
+        use fmt_odyssey::txi::Txi;
+        use kjk_game::material::{Surface, surface, water};
+
+        let river = "wateralpha 0.75\nbumpyshinytexture CM_dskN\nbumpmaptexture DAN_water03Nb\n";
+        for (txi, expected, drawn) in [
+            (river, Some((0.75, "dan_water03nb")), Surface::Blend),
+            (
+                "wateralpha 1\nbumpyshinytexture CM_dskN\nbumpmaptexture DAN_water03Nb\n",
+                None,
+                Surface::Opaque,
+            ),
+            (
+                "bumpyshinytexture CM_dskN\nbumpmaptexture DAN_water03Nb\n",
+                None,
+                Surface::Opaque,
+            ),
+            (
+                "wateralpha 0.75\nbumpmaptexture DAN_water03Nb\n",
+                None,
+                Surface::Opaque,
+            ),
+        ] {
+            let facts = TextureFacts::from_txi(&Txi::parse(txi.as_bytes()), false);
+            assert_eq!(water(Some(&facts)), expected, "{txi:?}");
+            assert_eq!(
+                surface((0, false), 1.0, (Some(&facts), &[&facts])),
+                drawn,
+                "{txi:?}"
+            );
+        }
+    }
+}
+
 /// Which copy of a resource the games read (`vfs::probes`, journal
 /// 2026-11-05-override-precedence): `override/` over a module's own, a
 /// table in `Override/` over the global RIM's (proposed and approved 2026-11-12), a
@@ -3206,7 +3839,10 @@ fn lightmapped_cut_out_by_diffuse() {
 /// the override files read. On installs written there; no
 /// installs needed (approved 2026-11-05). A texture held as both a TPC and
 /// a TGA loads the copy the games load (`texture_formats`, proposed
-/// 2026-11-24, not yet approved).
+/// 2026-11-24, not yet approved). The conversations in the override
+/// folders are listed, the game's and the Workshop items', and none of a
+/// module's own (`override_conversations`, proposed 2026-11-27, not yet
+/// approved).
 #[test]
 fn mod_precedence() {
     probed("precedence", &vfs::probes::probes(), 5);
@@ -3358,6 +3994,44 @@ fn store_cap() {
     assert_eq!(removed.files, 1);
     assert_eq!(kept(), [true, false, false], "the most recent stays");
     assert!(other.exists(), "another kind untouched");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The store's gc (`store::Store::gc`) leaves the installed lighting
+/// download alone. The download's folder holds folders named like kinds
+/// and like formats, and files of every age, and gc keeps them all. It
+/// still removes an old format of a kind that a newer one replaced. No
+/// installs (approved 2026-11-23).
+#[test]
+fn store_keeps_lighting() {
+    let root = std::env::temp_dir().join(format!("kjk-store-gc-lighting-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let store = store::Store::at(&root);
+    let key = store::Key::of("test", &[b"bytes"]);
+    // An old format of a kind, superseded by a newer one.
+    store.put("bake-v1", &key, b"old").unwrap();
+    store.put("bake-v2", &key, b"new").unwrap();
+    // The lighting download, with folders that look like kinds and
+    // like formats, and a file of every age.
+    let lighting = root.join(store::LIGHTING);
+    let installed = lighting.join("tsl").join("411dxn");
+    std::fs::create_dir_all(&installed).unwrap();
+    std::fs::write(installed.join("fingerprint.txt"), "area 411dxn").unwrap();
+    let keyed = lighting.join("ab-v1").join("cd");
+    std::fs::create_dir_all(&keyed).unwrap();
+    std::fs::write(keyed.join("x"), "kept").unwrap();
+    std::fs::create_dir_all(lighting.join("ab-v2").join("ef")).unwrap();
+    let collected = store.gc(std::time::Duration::ZERO, false).unwrap();
+    assert!(installed.join("fingerprint.txt").is_file());
+    assert!(keyed.join("x").is_file());
+    assert!(!store.path("bake-v1", &key).exists());
+    assert!(
+        collected
+            .folders
+            .iter()
+            .all(|folder| !folder.starts_with(&lighting))
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -3836,7 +4510,7 @@ fn mod_routines() {
 /// same. The sim alone.
 #[test]
 fn corpse_remains() {
-    probed("remains", &sim::remains::probes(), 10);
+    probed("remains", &sim::remains::probes(), 11);
 }
 
 /// Items a module gives a resref of its own, and what a creature joining
@@ -3924,6 +4598,18 @@ fn crosshair_into_cages() {
     probed("crosshair cage", &sim::target::cage_probes(), 5);
 }
 
+/// The crosshair on placeables' drawn meshes (proposed 2026-11-26, the
+/// Yavin IV shuttle of the mod Echoes of the Republic, usable only from its
+/// top): on a floor, a ship whose middle stands under its raised hull is
+/// picked on its hull, also from where its middle is out of range, and
+/// neither is picked without its drawn meshes. A creature before the hull
+/// is picked over the ship, and one behind it is not. A camera inside the
+/// hull looks out past it. The sim alone.
+#[test]
+fn crosshair_drawn_meshes() {
+    probed("crosshair drawn", &sim::target::drawn_probes(), 5);
+}
+
 /// Bashing (`docs/COMBAT.md`): on the proving ground
 /// the player's blow on the locked gate takes off what it is worth less the
 /// gate's hardness and raises its `OnDamaged` with the player as damager;
@@ -3948,7 +4634,7 @@ fn crosshair_into_cages() {
 /// approved 2026-11-13, issue 366). The sim alone.
 #[test]
 fn bash_doors() {
-    probed("bash", &sim::objects::probes(), 24);
+    probed("bash", &sim::objects::probes(), 25);
 }
 
 /// Placeables' looks and the visuals on objects (proposed 2026-10-06, the
@@ -4249,7 +4935,9 @@ fn pistols_in_one_hand() {
 /// double-bladed weapon carry each melee line known in turn, then none, and
 /// a blow carries the chosen feat (Flurry makes two blades, a staff or
 /// fists attack faster, and multiplies no blow's damage); a single
-/// blade has no choice; a script's talent chooses too; the choices come
+/// blade keeps no feat choice, and Flurry, Critical Strike or Power Attack
+/// chosen on the action bar switches it to the fast, medium or strong
+/// style; a script's talent chooses too; the choices come
 /// back from their bytes. The sim alone. [approved on 2026-11-16's approval]
 #[test]
 fn feat_picks() {
@@ -4264,15 +4952,17 @@ fn feat_picks() {
 /// older than the ten slots reads its six slots, and slots 7 to 10 are
 /// empty. The HUD shows the first six slots, and the slots after them up to
 /// the last one that holds something. The bar's first fill
-/// puts attack powers, feat attacks that fit the weapon in hand, grenades
-/// and medpacs in the first four slots. A power learned later takes an
+/// puts attack powers, the feat attacks the weapon in hand chooses among,
+/// grenades and medpacs in the first four slots. A single blade chooses
+/// among none, so its first fill puts no feat attack on the bar. A power learned later takes an
 /// empty slot or the slot of its lower tier. The host fills the bar, and a
 /// client leaves it to the host. The power wheel lists offensive powers
 /// first. It leaves out what the player hid, lower tiers, and what is on
 /// the bar, except an item kind of which the character carries two or more
 /// different items. Mines are listed only with a rank in Demolitions. Choosing a feat
-/// attack sets it for the weapon in hand. For blades and empty hands,
-/// choosing it again turns it off. A gun always uses a line the character
+/// attack sets it for the weapon in hand. For two blades, a double-bladed
+/// weapon and empty hands, choosing it again turns it off. A single blade
+/// keeps no feat choice. A gun always uses a line the character
 /// knows, so choosing the line a gun uses already changes nothing. The bar
 /// edit and feat attack actions come back whole from their
 /// bytes. A seat edits only the bars of the party members it may control,
@@ -4332,7 +5022,7 @@ fn duel_rules() {
 /// awaiting approval).
 #[test]
 fn pull_attacks() {
-    probed("pull attack", &sim::trace::pull_attack_probes::probes(), 10);
+    probed("pull attack", &sim::trace::pull_attack_probes::probes(), 15);
 }
 /// TSL's Force rules (`kjk sim probes --only "tsl force"`): the Forms, a
 /// power's cost by alignment and the room's Force rating, Force point
@@ -4395,7 +5085,7 @@ fn kotor2_powers_in_kotor1() {
 }
 
 /// KOTOR 2's feats in KOTOR 1 (`kjk::probes::kotor2_feats`, `kjk sim
-/// probes --only "kotor2 feats"`): the 39 rows KOTOR 1 gets with KOTOR 2's
+/// probes --only "kotor2 feats"`): the 38 rows KOTOR 1 gets with KOTOR 2's
 /// names, icons, picks and grants, the Class Skill feats by KOTOR 1's
 /// skills, KOTOR 1's own rows unchanged, a mod's row 125 with KOTOR 2's
 /// feats lent after it, missed grants caught up at the next level, and each new
@@ -4422,6 +5112,18 @@ fn kotor1_level_50() {
     println!("kotor1_level_50 skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
     probed("kotor1 level 50", &kjk::probes::kotor1_level_50(), 5);
+}
+
+/// Script-driven TSL feats (`kjk::probes::script_feats`, `kjk sim probes
+/// --only "script feats"`): Force Chain, Evasion, and Spirit run through
+/// KOTOR 2's own `k_sp1_generic` and `a_attonspirit` scripts. Needs
+/// `--features rig` and a KOTOR 2 install.
+#[test]
+fn script_feats() {
+    #[cfg(not(feature = "rig"))]
+    println!("script_feats skipped: run with --features rig (builds kjk's library)");
+    #[cfg(feature = "rig")]
+    probed("script feats", &kjk::probes::script_feats(), 3);
 }
 
 /// Rows by label (`kjk::probes::rows_by_label`, `kjk sim probes --only "rows
@@ -4669,13 +5371,16 @@ fn guests_drive_companions() {
 /// The check that a dialogue script nobody spoke to begins no conversation
 /// with `BeginConversation()`, and a click still does
 /// (`unspoken_begins_nothing`, TSL's Handmaiden sisters), awaits approval.
+/// So does the check that a conversation's end scripts begin no
+/// conversation again (`ending_begins_nothing`, TSLRCM's HK-50s and
+/// sisters).
 /// The nineteen checks of shared conversations (`shared_*`: free players
 /// near the main character's player joining its conversations, and the
 /// reply a player takes shown to the others before it runs; issues 636 and
 /// 637) await approval.
 #[test]
 fn dialogue_coop() {
-    probed("coop talk", &sim::coop_talk::probes(), 166);
+    probed("coop talk", &sim::coop_talk::probes(), 167);
 }
 
 /// Scene mode (`docs/DIALOGUE.md`): the scene probe group,
@@ -4722,10 +5427,13 @@ fn scene_mode() {
 /// a break's freeze and the ready check, and what enters a trigger; the sim
 /// alone. The check that the view and the shots agree on whom a player's
 /// shot stops on (`shots_stop_as_drawn`: the hostile, never the neutral,
-/// the other player only with friendly fire full) awaits approval.
+/// the other player only with friendly fire full) awaits approval. So
+/// does the check that a member of the party stands as the player's
+/// faction (`party_stands_as_the_player`: Bao-Dur's Remote against the
+/// storm beasts on Malachor).
 #[test]
 fn party_calls() {
-    probed("party", &sim::party::probes(), 20);
+    probed("party", &sim::party::probes(), 21);
 }
 
 /// Which companions a player may choose (`sim::script::party_choice`),
@@ -4763,8 +5471,9 @@ fn tucked_at_furniture() {
 /// A door's or placeable's facing, as scripts read and set it, is the way
 /// its model's +Y points: its bearing turned a quarter left. A creature
 /// made at a placeable's location faces that way, and a placeable made at a
-/// location turns its +Y to the location's facing: `sim::facing_probes`
-/// (TSL's Exile lying across the Ebon Hawk's medical bed).
+/// location turns its -Y to the location's facing: `sim::facing_probes`
+/// (TSL's Exile lying across the Ebon Hawk's medical bed, and the player's
+/// torture cage on the Leviathan facing away from Saul Karath).
 #[test]
 fn placeable_facing_is_its_front() {
     probed("facing", &sim::facing_probes::probes(), 3);
@@ -4797,7 +5506,7 @@ fn steps_down_where_it_can_walk() {
 /// Shaddaa's refugee quad, its upper level's doors).
 #[test]
 fn doorway_legs_pass_the_jamb() {
-    probed("doorway", &sim::doorway_probes::probes(), 1);
+    probed("doorway", &sim::doorway_probes::probes(), 3);
 }
 
 /// The player and the companions are solid to each other, as every other
@@ -5013,7 +5722,7 @@ fn item_properties() {
 /// approval); the sim alone.
 #[test]
 fn switch_player_character() {
-    probed("switch", &sim::switch::probes(), 29);
+    probed("switch", &sim::switch::probes(), 30);
 }
 
 /// Encounters count the drivers (I31): `sim::scaling::probes`, and
@@ -5251,7 +5960,10 @@ fn net_checks(probes: net::probes::Probes) -> Vec<(String, Result<String, String
 /// packets with no panic. The check "handshake: a timeout says whether the
 /// host answered" was added and approved on 2026-11-12 (issue 340). A join
 /// no host answers times out with the host never heard. A join whose host
-/// challenges and never accepts times out with the host heard.
+/// challenges and never accepts times out with the host heard. The check
+/// "actions: held until the host hears the player loaded" was added on
+/// 2026-11-26. A real client holds an action made before the host heard it
+/// loaded the world the action names, and sends it right after.
 #[test]
 fn net_core() {
     for (name, run) in net::probes::groups() {
@@ -5345,10 +6057,11 @@ const OWN_SESSION_TESTS: [&str; 7] = [
 ];
 
 /// Whole sessions (`kjk net session`, no install): the determinism world's
-/// `lan`, `wan`, a one-minute `soak`, `hostile`, `reconnect`, `restart`
-/// and `save_copy` (`hold`, `reload` and the rewinds' are their own tests)
-/// played over a `SimNet`, every binding check passing; and a million
-/// corrupted session encodings through their decoders, none panicking.
+/// `lan`, `wan`, a one-minute `soak`, `hostile`, `reconnect`, `restart`,
+/// `save_copy`, `vpn_hamachi`, and `late_game_3p` (`hold`, `reload` and the
+/// rewinds' are their own tests) played over a `SimNet`, every binding check
+/// passing; and a million corrupted session encodings through their decoders,
+/// none panicking.
 #[test]
 fn net_sessions() {
     use net::session::sessions;
@@ -5356,7 +6069,7 @@ fn net_sessions() {
         .into_iter()
         .filter(|session| !OWN_SESSION_TESTS.contains(&session.setup.name.as_str()))
         .collect();
-    assert_eq!(played.len(), 7, "sessions went missing");
+    assert_eq!(played.len(), 9, "sessions went missing");
     std::thread::scope(|scope| {
         let handles: Vec<_> = played
             .into_iter()
@@ -5464,6 +6177,367 @@ fn hold_and_resume() {
         let held = format!("client {index} held and started again");
         assert!(names.contains(&held), "no check: {held}");
     }
+}
+
+/// `SimWorld::restore_from` reuses the ECS world across snapshots (same level,
+/// cross-level, entity spawns/despawns, and benched/away avatars) and steps
+/// identically to a fresh `SimWorld::from_snapshot`.
+#[test]
+fn restore_from_matches_from_snapshot() {
+    let setup = sim::determinism::Setup::pinned();
+    let arena = sim::Level::arena();
+    let proving = sim::determinism::proving_ground();
+    let mut live = sim::SimWorld::new(setup.world, arena.clone()).expect("arena world");
+
+    let step_firing = |world: &mut sim::SimWorld, count: u64| {
+        let from = world.snapshot().tick;
+        for tick in from + 1..=from + count {
+            let mut input = sim::TickInput::default();
+            for seat in 0..4 {
+                input.insert(
+                    sim::Seat(seat),
+                    sim::Command {
+                        angles: sim::moves::view_angles(
+                            0.0,
+                            ((tick + u64::from(seat) * 19) % 360) as f32,
+                        ),
+                        forward: if tick % 3 == 0 { 127 } else { -64 },
+                        buttons: if tick % 2 == 0 {
+                            sim::buttons::ATTACK
+                        } else {
+                            0
+                        },
+                        ..sim::Command::default()
+                    },
+                );
+            }
+            sim::step(
+                world,
+                tick,
+                &input,
+                setup.rate.msec(tick),
+                sim::StepReason::Authority,
+            );
+        }
+    };
+
+    step_firing(&mut live, 60);
+    let snap_arena = live.snapshot();
+
+    step_firing(&mut live, 30);
+    live.install(proving.clone(), None).expect("proving ground");
+    step_firing(&mut live, 60);
+    let snap_proving_early = live.snapshot();
+
+    step_firing(&mut live, 40);
+    let snap_proving_late = live.snapshot();
+
+    // Build a TSL module variant containing a placed Creature so seat 1 can
+    // drive it and leave seat 1's own avatar benched + away.
+    let mut tsl_builder = collision::LevelBuilder::new();
+    let floor = collision::Tag::level(collision::Contents::SOLID, 1);
+    tsl_builder.triangle(
+        [[-12.0, -12.0, 0.0], [12.0, -12.0, 0.0], [12.0, 12.0, 0.0]],
+        floor,
+    );
+    tsl_builder.triangle(
+        [[-12.0, -12.0, 0.0], [12.0, 12.0, 0.0], [-12.0, 12.0, 0.0]],
+        floor,
+    );
+    let mut tsl_module = (**proving.module().expect("proving module")).clone();
+    tsl_module.game = "tsl".into();
+    tsl_module.name = "proving_tsl".into();
+    tsl_module.area = "proving_tsl".into();
+    tsl_module.entry.position = [0.0, 0.0, 0.0];
+    let mut creature = match &tsl_module.placements[0] {
+        sim::module::Placement::Own(gate) => gate.clone(),
+        _ => panic!("proving_ground first placement"),
+    };
+    creature.kind = sim::module::ObjectKind::Creature;
+    creature.tag = "companion_standin".into();
+    creature.opens = sim::module::Opens::Never;
+    creature.position = [0.0, 2.0, 0.0];
+    creature.sheet = Some(sim::combat::Sheet::dev_soldier());
+    tsl_module.placements = vec![sim::module::Placement::Own(creature)];
+    let tsl_proving = sim::Level::new(
+        "proving_tsl",
+        std::sync::Arc::new(tsl_builder.build()),
+        std::sync::Arc::new(sim::motion::AnimTable::stand_in()),
+    )
+    .with_module(tsl_module);
+
+    live.install(tsl_proving.clone(), None)
+        .expect("tsl proving");
+    step_firing(&mut live, 20);
+    let snap_tsl = live.snapshot();
+
+    let mut snap_benched = snap_tsl.clone();
+    if let Some(entity) = snap_benched.entities.iter_mut().find(|entity| {
+        matches!(
+            entity.kind,
+            sim::Kind::Object(sim::module::ObjectKind::Creature, _)
+        ) && entity.fighter.is_some()
+    }) {
+        entity.fighter.as_mut().expect("fighter").mind.driver = Some(sim::Seat(1));
+    }
+    assert!(
+        snap_benched
+            .entities
+            .iter()
+            .any(|entity| snap_benched.away(entity)),
+        "snapshot should exercise a benched/away avatar"
+    );
+
+    let cases: [(&str, &sim::Snapshot, &sim::Level); 5] = [
+        ("same_level_proving", &snap_proving_early, &proving),
+        ("same_level_proving_late", &snap_proving_late, &proving),
+        ("tsl_benched_away", &snap_benched, &tsl_proving),
+        ("unbench_tsl", &snap_tsl, &tsl_proving),
+        ("cross_level_arena", &snap_arena, &arena),
+    ];
+
+    for (label, target, level) in cases {
+        live.restore_from(target, level)
+            .unwrap_or_else(|error| panic!("{label}: restore_from failed: {error}"));
+        let mut fresh = sim::SimWorld::from_snapshot(target, level.clone())
+            .unwrap_or_else(|error| panic!("{label}: from_snapshot failed: {error}"));
+        assert_eq!(
+            live.snapshot().hash(),
+            fresh.snapshot().hash(),
+            "{label}: immediate snapshot mismatch"
+        );
+        for n in 1..=40 {
+            step_firing(&mut live, 1);
+            step_firing(&mut fresh, 1);
+            assert_eq!(
+                live.snapshot().hash(),
+                fresh.snapshot().hash(),
+                "{label}: hash diverged at step {n}"
+            );
+        }
+    }
+}
+
+/// Phase 1 bandwidth and single-MTU framing budget: in 3-player co-op fight
+/// (`seats: 3, wanderers: 4`) downlink stays at or below 20 KB/s, in 3-player
+/// idle (`wanderers: 0`) at or below 4 KB/s, and over 95% of snapshot frames
+/// fit in a single MTU datagram.
+#[test]
+fn net_bandwidth_budget() {
+    use net::session::probes;
+    use net::session::sessions;
+    let lan = sessions::determinism(1)
+        .into_iter()
+        .find(|session| session.setup.name == "lan")
+        .expect("lan setup")
+        .setup;
+
+    let pinned = sim::determinism::Setup::pinned();
+    let fight_world = sim::determinism::Setup {
+        world: sim::WorldConfig {
+            seats: 3,
+            wanderers: 4,
+            ..pinned.world
+        },
+        ..pinned
+    };
+    let fight_setup = probes::Setup {
+        name: "fight_budget".into(),
+        seconds: 15,
+        ..lan.clone()
+    };
+    let mut fight = probes::Determinism::new(u64::MAX)
+        .in_ground()
+        .with_setup(fight_world);
+    let fight_report = probes::run(&mut fight, &fight_setup);
+    let fight_checks = sessions::checks(&fight_report, sessions::Expect::Clean);
+    let fight_failed: Vec<&str> = fight_checks
+        .iter()
+        .filter(|check| check.failed())
+        .map(|check| check.name.as_str())
+        .collect();
+    assert!(
+        fight_failed.is_empty(),
+        "fight session failed: {fight_failed:?}"
+    );
+    for (i, client) in fight_report.clients.iter().enumerate() {
+        println!(
+            "fight client {i}: down={:.1} B/s, up={:.1} B/s",
+            client.down_bps, client.up_bps
+        );
+    }
+    for conn in &fight_report.server.connections {
+        let single_mtu = conn.stats.snapshots.saturating_sub(conn.stats.fragments);
+        let ratio = single_mtu as f64 / conn.stats.snapshots.max(1) as f64;
+        println!(
+            "fight seat {}: snapshots={}, keyframes={}, fragments={}, single_mtu_ratio={:.4}",
+            conn.seat.0, conn.stats.snapshots, conn.stats.keyframes, conn.stats.fragments, ratio
+        );
+    }
+    let idle_world = sim::determinism::Setup {
+        world: sim::WorldConfig {
+            seats: 3,
+            wanderers: 0,
+            ..pinned.world
+        },
+        ..pinned
+    };
+    let idle_setup = probes::Setup {
+        name: "idle_budget".into(),
+        seconds: 10,
+        ..lan
+    };
+    let mut idle = probes::Determinism::new(u64::MAX)
+        .in_ground()
+        .idle()
+        .with_setup(idle_world);
+    let idle_report = probes::run(&mut idle, &idle_setup);
+    for (i, client) in idle_report.clients.iter().enumerate() {
+        println!(
+            "idle client {i}: down={:.1} B/s, up={:.1} B/s",
+            client.down_bps, client.up_bps
+        );
+    }
+    for conn in &idle_report.server.connections {
+        let single_mtu = conn.stats.snapshots.saturating_sub(conn.stats.fragments);
+        let ratio = single_mtu as f64 / conn.stats.snapshots.max(1) as f64;
+        println!(
+            "idle seat {}: snapshots={}, keyframes={}, fragments={}, single_mtu_ratio={:.4}",
+            conn.seat.0, conn.stats.snapshots, conn.stats.keyframes, conn.stats.fragments, ratio
+        );
+        assert!(
+            ratio > 0.95,
+            "idle seat {} single-MTU ratio {:.3} <= 0.95",
+            conn.seat.0,
+            ratio
+        );
+    }
+    for (i, client) in fight_report.clients.iter().enumerate() {
+        assert!(
+            client.down_bps <= 20_000.0,
+            "fight client {i} downlink {:.1} B/s exceeds 20 KB/s budget",
+            client.down_bps
+        );
+    }
+    for conn in &fight_report.server.connections {
+        let single_mtu = conn.stats.snapshots.saturating_sub(conn.stats.fragments);
+        let ratio = single_mtu as f64 / conn.stats.snapshots.max(1) as f64;
+        assert!(
+            ratio > 0.95,
+            "fight seat {} single-MTU ratio {:.3} <= 0.95 ({} fragments / {} snapshots)",
+            conn.seat.0,
+            ratio,
+            conn.stats.fragments,
+            conn.stats.snapshots
+        );
+    }
+    for (i, client) in idle_report.clients.iter().enumerate() {
+        assert!(
+            client.down_bps <= 4_000.0,
+            "idle client {i} downlink {:.1} B/s exceeds 4 KB/s budget",
+            client.down_bps
+        );
+    }
+}
+
+/// Phase 3A/3B 64-player battle test: 64 avatars on `proving_ground` for 10s,
+/// asserting all 64 join, stay connected, stay within ring limits, rebuild valid
+/// snapshots, and stay within downlink budget.
+#[test]
+fn session_64p_battle() {
+    use net::session::probes;
+    use net::session::sessions;
+    let lan = sessions::determinism(1)
+        .into_iter()
+        .find(|session| session.setup.name == "lan")
+        .expect("lan setup")
+        .setup;
+
+    let pinned = sim::determinism::Setup::pinned();
+    let world = sim::determinism::Setup {
+        world: sim::WorldConfig {
+            seats: 64,
+            wanderers: 0,
+            guests: sim::Guests::Avatars,
+            ..pinned.world
+        },
+        ..pinned
+    };
+    let clients: Vec<probes::Joiner> = (0..64)
+        .map(|i| probes::Joiner {
+            at_us: (i as u64) * 35_000,
+            frame_us: 16_667,
+            plan_us: 100_000,
+        })
+        .collect();
+    let setup = probes::Setup {
+        name: "battle_64p".into(),
+        clients,
+        seconds: 10,
+        every: 4,
+        load_wait_us: 8_000_000,
+        ..lan
+    };
+    let mut scenario = probes::Determinism::new(u64::MAX)
+        .in_ground()
+        .with_setup(world);
+    let report = probes::run(&mut scenario, &setup);
+
+    let connected = report
+        .clients
+        .iter()
+        .filter(|c| c.seat.is_some() && c.ended.is_none())
+        .count();
+    let check_failures: u64 = report.clients.iter().map(|c| c.stats.check_failures).sum();
+    let rebuilt: u64 = report.clients.iter().map(|c| c.stats.rebuilt).sum();
+    let down_mean_kbps = report.clients.iter().map(|c| c.down_bps).sum::<f64>()
+        / report.clients.len().max(1) as f64
+        / 1024.0;
+    let down_max_kbps = report
+        .clients
+        .iter()
+        .map(|c| c.down_bps / 1024.0)
+        .fold(0.0f64, f64::max);
+    let snaps: u64 = report
+        .server
+        .connections
+        .iter()
+        .map(|c| c.stats.snapshots)
+        .sum();
+    let frags: u64 = report
+        .server
+        .connections
+        .iter()
+        .map(|c| c.stats.fragments)
+        .sum();
+    let single_mtu = if snaps > 0 {
+        snaps.saturating_sub(frags) as f64 / snaps as f64
+    } else {
+        1.0
+    };
+    println!(
+        "battle_64p: connected={connected}/64 rebuilt={rebuilt} check_failures={check_failures} down_mean={down_mean_kbps:.2}KB/s down_max={down_max_kbps:.2}KB/s single_mtu={single_mtu:.4}"
+    );
+    assert_eq!(connected, 64, "all 64 clients stay connected");
+    assert_eq!(check_failures, 0, "all rebuilt snapshots pass check");
+    assert!(rebuilt > 0, "clients rebuilt snapshots");
+    assert!(
+        down_max_kbps <= 45.0,
+        "max client downlink {down_max_kbps:.2} KB/s exceeds 45 KB/s budget"
+    );
+    assert!(
+        single_mtu >= 0.90,
+        "single-MTU ratio {single_mtu:.4} below 0.90"
+    );
+    assert!(
+        report
+            .server
+            .connections
+            .iter()
+            .all(|_| report.server.ring <= 256),
+        "host ring bounded: {}",
+        report.server.ring
+    );
 }
 
 /// Character creation (`sim::creation`): scores bought with 30 points from 8
@@ -5594,6 +6668,9 @@ fn armour_body_from_base_item() {
         }
         fn exists(&self, resref: &str, restype: ResType) -> bool {
             self.install.exists(resref, restype)
+        }
+        fn door_tag_from_git(&self) -> bool {
+            self.install.door_tag_from_git()
         }
     }
 
@@ -6049,6 +7126,31 @@ fn creature_env_maps() {
             .areas
             .iter()
             .all(|area| area.default_envmap.is_none())
+    );
+}
+
+/// The console's table of commands (`commands::probes`): every command
+/// is well formed, lines split and their arguments are checked as
+/// `docs/CONSOLE.md` says, the `arena` words of earlier scripts give the
+/// same orders, the original games' names resolve, completion and "did you
+/// mean" find the expected names, and random lines never panic. A mod's
+/// `kjkconsole.2da` adds its good rows as commands and skips its broken
+/// rows with their reasons, and a damaged table never panics.
+#[test]
+fn commands() {
+    probed("commands", &commands::probes::probes(), 16);
+}
+
+/// `docs/CONSOLE.md` is the page `cargo xtask console` writes from the
+/// table of commands.
+#[test]
+fn console_page() {
+    let root = approved_tests::workspace();
+    let page =
+        std::fs::read_to_string(root.join("docs/CONSOLE.md")).unwrap_or_else(|_| String::new());
+    assert!(
+        page == commands::page::markdown(),
+        "docs/CONSOLE.md is stale: run `cargo xtask console`"
     );
 }
 
@@ -6968,4 +8070,640 @@ fn prepass_readers_declared() {
         "the files reading a prepass's texture, against PREPASS_READERS"
     );
     println!("{} prepass readers, each declared", readers.len());
+}
+
+/// GH #823: TSL's `dialogfont10x10` (used by `mipc28x6_p`'s `LBL_NAME`
+/// for target character names) has no `"a"` sheet and its unsuffixed sheet
+/// is 256×128 with identical placeholder boxes for all bytes 0x80..=0xFF.
+/// With `SmallFonts::Small` or a window <= 1279 px wide, `GuiAssets` must
+/// fall back to `dialogfont10x10b` so Cyrillic and Western names render,
+/// while complete sheets (`dialogfont16x16`, `fnt_creditsa`, K1's
+/// `dialogfont10x10a`) and `fnt_console` stay untouched.
+#[test]
+fn small_fonts_keep_non_ascii_names() {
+    use ui::draw::{Sizing, SmallFonts, Textures};
+    use ui::skin::Source;
+
+    let discovery = discovery();
+    if let Some(install) = discovery.get(vfs::Game::Kotor2) {
+        let index = std::sync::Arc::new(vfs::DirIndex::of_install(install).expect("index opens"));
+        let base = vfs::resolver::Resolver::base(
+            vfs::Game::Kotor2,
+            &index,
+            vfs::resolver::TextureQuality::High,
+        )
+        .expect("base opens");
+        let mut assets = ui::assets::GuiAssets::with(vfs::Game::Kotor2, index, base.clone())
+            .with_skin(vfs::Game::Kotor2, base);
+
+        for (window, small) in [
+            ((1440.0, 900.0), SmallFonts::Small),
+            ((1024.0, 768.0), SmallFonts::Auto),
+        ] {
+            assets.set_sizing(Sizing::physical(window, 1.0, 1.0, small, 1.0));
+            let (id, font) = assets
+                .font(Source::Skin, "dialogfont10x10")
+                .expect("dialogfont10x10 loads");
+            let pixels = assets.pixels(id).expect("pixels exist");
+            assert!(
+                font.texture == "dialogfont10x10b",
+                "{small:?} at {window:?} loaded {:?}, expected dialogfont10x10b",
+                font.texture
+            );
+            // Verify Cyrillic bytes (CP1251 "Кимтик") map to distinct non-empty cells.
+            let sample: std::collections::BTreeSet<_> = [0xCAu8, 0xE8, 0xEC, 0xF2, 0xEA]
+                .into_iter()
+                .map(|b| {
+                    let g = font.glyph(b).expect("glyph present");
+                    [
+                        g.uv[0].to_bits(),
+                        g.uv[1].to_bits(),
+                        g.uv[2].to_bits(),
+                        g.uv[3].to_bits(),
+                    ]
+                })
+                .collect();
+            assert_eq!(sample.len(), 5, "distinct glyphs for Cyrillic letters");
+            assert_eq!(pixels.width, 256);
+            assert_eq!(pixels.height, 256);
+        }
+
+        // Complete sheets and `fnt_console` stay on their resolved sheets.
+        assets.set_sizing(Sizing::physical(
+            (1440.0, 900.0),
+            1.0,
+            1.0,
+            SmallFonts::Small,
+            1.0,
+        ));
+        let (_, big) = assets
+            .font(Source::Skin, "dialogfont16x16")
+            .expect("dialogfont16x16 loads");
+        assert_eq!(big.texture, "dialogfont16x16");
+        let (_, credits) = assets
+            .font(Source::Skin, "fnt_credits")
+            .expect("fnt_credits loads");
+        assert_eq!(credits.texture, "fnt_creditsa");
+        let (_, console) = assets
+            .font(Source::Skin, "fnt_console")
+            .expect("fnt_console loads");
+        assert_eq!(console.texture, "fnt_console");
+    } else {
+        println!("tsl: no install, skipped");
+    }
+
+    if let Some(install) = discovery.get(vfs::Game::Kotor1) {
+        let index = std::sync::Arc::new(vfs::DirIndex::of_install(install).expect("k1 index"));
+        let base = vfs::resolver::Resolver::base(
+            vfs::Game::Kotor1,
+            &index,
+            vfs::resolver::TextureQuality::High,
+        )
+        .expect("k1 base");
+        let mut assets = ui::assets::GuiAssets::with(vfs::Game::Kotor1, index, base);
+        assets.set_sizing(Sizing::physical(
+            (1440.0, 900.0),
+            1.0,
+            1.0,
+            SmallFonts::Small,
+            1.0,
+        ));
+        let (_, k1_small) = assets
+            .font(Source::Campaign, "dialogfont10x10")
+            .expect("k1 dialogfont10x10 loads");
+        assert_eq!(k1_small.texture, "dialogfont10x10a");
+    } else {
+        println!("k1: no install, skipped");
+    }
+}
+
+/// Ported KOTOR 1 armor models whose `q_bones` (`skin.inverse_binds`) bind
+/// orientation on `rfoot_g`/`lfoot_g` differs from `nodes[foot].world`:
+/// `Retargeter` uses the skinned bind orientation so ankles never twist by a
+/// phantom rest offset during JA poses.
+#[test]
+fn ported_armor_ankle_bind_rotation() {
+    #[cfg(not(feature = "rig"))]
+    println!("ported_armor_ankle_bind_rotation skipped: run with --features rig");
+    #[cfg(feature = "rig")]
+    kjk_game::cast::ported_armor_ankle_bind_probe();
+}
+
+/// Helper to serialize a minimal `TwoDa` table into binary 2DA V2.b bytes.
+fn synthetic_twoda(columns: &[&str], rows: &[Vec<&str>]) -> Vec<u8> {
+    fmt_odyssey::twoda::TwoDa {
+        columns: columns.iter().map(|c| c.as_bytes().to_vec()).collect(),
+        row_labels: (0..rows.len())
+            .map(|i| i.to_string().into_bytes())
+            .collect(),
+        cells: rows
+            .iter()
+            .map(|row| row.iter().map(|c| c.as_bytes().to_vec()).collect())
+            .collect(),
+        column_separator: b'\t',
+        row_separator: b'\t',
+    }
+    .write()
+}
+
+/// The resources of one in-memory layer, by name and type.
+type SyntheticResources = std::collections::BTreeMap<(String, fmt_odyssey::ResType), Vec<u8>>;
+
+/// Helper to build an in-memory `vfs::resolver::Resolver` for lent-table tests.
+fn synthetic_odyssey_resolver(
+    game: vfs::Game,
+    resources: SyntheticResources,
+    talk: vfs::resolver::TalkTable,
+) -> vfs::resolver::Resolver {
+    synthetic_layered_resolver(game, vec![(vfs::resolver::Rank::Key, resources)], talk)
+}
+
+/// An in-memory `vfs::resolver::Resolver` of `layers`, lowest first.
+fn synthetic_layered_resolver(
+    game: vfs::Game,
+    layers: Vec<(vfs::resolver::Rank, SyntheticResources)>,
+    talk: vfs::resolver::TalkTable,
+) -> vfs::resolver::Resolver {
+    use std::sync::Arc;
+    use vfs::resolver::{Layer, Location, Resolver};
+    let layer = |at: usize, rank, resources: SyntheticResources| {
+        let map = (resources.into_iter())
+            .map(|((name, restype), bytes)| {
+                let held: Arc<[u8]> = bytes.into();
+                let location = Location {
+                    path: std::path::PathBuf::from(format!("synthetic/{name}.{}", restype.0)),
+                    offset: 0,
+                    size: held.len() as u64,
+                    held: Some(held),
+                };
+                ((name, restype), location)
+            })
+            .collect();
+        let name = if at == 0 {
+            "synthetic".into()
+        } else {
+            format!("synthetic{at}")
+        };
+        Arc::new(Layer {
+            name,
+            rank,
+            resources: map,
+        })
+    };
+    Resolver {
+        game,
+        layers: (layers.into_iter().enumerate())
+            .map(|(at, (rank, resources))| layer(at, rank, resources))
+            .collect(),
+        streams: Vec::new(),
+        problems: Vec::new(),
+        talk,
+        lent: None,
+        rows: Arc::default(),
+    }
+}
+
+/// Helper to serialize a minimal `TLK V3.0` file on disk for talk-table tests.
+fn write_synthetic_tlk(path: &std::path::Path, entries: &[&str]) {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"TLK V3.0");
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    let string_offset = (20 + 40 * entries.len()) as u32;
+    out.extend_from_slice(&string_offset.to_le_bytes());
+    let mut strings = Vec::new();
+    for text in entries {
+        let mut entry = [0u8; 40];
+        let offset = strings.len() as u32;
+        let len = text.len() as u32;
+        entry[0..4].copy_from_slice(&fmt_odyssey::tlk::TEXT_PRESENT.to_le_bytes());
+        entry[28..32].copy_from_slice(&offset.to_le_bytes());
+        entry[32..36].copy_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&entry);
+        strings.extend_from_slice(text.as_bytes());
+    }
+    out.extend_from_slice(&strings);
+    std::fs::write(path, out).expect("write synthetic tlk");
+}
+
+/// KOTOR 1 mods adding `effecticon.2da` rows at `>= 76` keep their own icons
+/// intact; lent KOTOR 2 icons append after K1's mod rows and lent scripts
+/// transparently remap canonical `>= 76` icon IDs via `Library::with_lent_icons`,
+/// leaving K1 mod scripts untouched.
+#[test]
+fn lent_effect_icons_preserve_k1_mod_rows_and_remap() {
+    use fmt_odyssey::ResType;
+    use fmt_odyssey::ncs::{Const, Op};
+    use script_ncs::probes::Asm;
+    use sim::combat::effects::Modifies;
+    use std::collections::BTreeMap;
+
+    let catalog_src = "\
+effect EffectBlind();
+effect SetEffectIcon(effect eEffect, int nIcon);
+void ApplyEffectToObject(int nDurationType, effect eEffect, object oTarget, float fDuration = 0.0f);
+object GetFirstPC();
+";
+    let mut asm = Asm::default();
+    // ApplyEffectToObject(1 /* TEMP */, SetEffectIcon(EffectBlind(), 76), GetFirstPC(), 5.0)
+    asm.op(Op::Const(Const::Float(5.0)))
+        .op(Op::Action {
+            routine: 3,
+            args: 0,
+        })
+        .op(Op::Const(Const::Int(76)))
+        .op(Op::Action {
+            routine: 0,
+            args: 0,
+        })
+        .op(Op::Action {
+            routine: 1,
+            args: 2,
+        })
+        .op(Op::Const(Const::Int(1)))
+        .op(Op::Action {
+            routine: 2,
+            args: 4,
+        })
+        .op(Op::Retn);
+    let ncs = asm.build();
+    let ncs_bytes = ncs.write();
+
+    let spell_cols = [
+        "label",
+        "usertype",
+        "name",
+        "guardian",
+        "consular",
+        "sentinel",
+        "impactscript",
+        "prerequisites",
+    ];
+    let k1_rows = usize::from(rules::rows::Table::Spells.kotor1_rows());
+    let base_spell_rows: Vec<Vec<&str>> = (0..k1_rows)
+        .map(|i| {
+            let label: &'static str = Box::leak(format!("BASE_SP_{i}").into_boxed_str());
+            vec![label, "0", "0", "255", "255", "255", "****", "****"]
+        })
+        .collect();
+    let mut tsl_spell_rows = base_spell_rows.clone();
+    tsl_spell_rows.push(vec![
+        "FORCE_POWER_LENT_ICON_TEST",
+        "1",
+        "1",
+        "1",
+        "255",
+        "255",
+        "k_sp2_icontest",
+        "****",
+    ]);
+
+    let icon_cols = ["label", "iconresref"];
+    let vanilla_icons: Vec<Vec<&str>> = (0..76)
+        .map(|i| {
+            let label: &'static str = Box::leak(format!("ICON_{i}").into_boxed_str());
+            vec![label, "****"]
+        })
+        .collect();
+    let mut k1_icons = vanilla_icons.clone();
+    k1_icons.extend([
+        vec!["MOD_ICON_76", "ip_mod_76"],
+        vec!["MOD_ICON_77", "ip_mod_77"],
+        vec!["MOD_ICON_78", "ip_mod_78"],
+    ]);
+    let mut tsl_icons = vanilla_icons;
+    tsl_icons.extend([
+        vec!["TSL_ICON_76", "ip_tsl_76"],
+        vec!["TSL_ICON_77", "ip_tsl_77"],
+        vec!["TSL_ICON_78", "ip_tsl_78"],
+    ]);
+
+    let mut k1_res = BTreeMap::new();
+    k1_res.insert(
+        ("nwscript".into(), ResType::NSS),
+        catalog_src.as_bytes().to_vec(),
+    );
+    k1_res.insert(
+        ("spells".into(), ResType::TWO_DA),
+        synthetic_twoda(&spell_cols, &base_spell_rows),
+    );
+    k1_res.insert(
+        ("effecticon".into(), ResType::TWO_DA),
+        synthetic_twoda(&icon_cols, &k1_icons),
+    );
+
+    let mut tsl_res = BTreeMap::new();
+    tsl_res.insert(
+        ("nwscript".into(), ResType::NSS),
+        catalog_src.as_bytes().to_vec(),
+    );
+    tsl_res.insert(
+        ("spells".into(), ResType::TWO_DA),
+        synthetic_twoda(&spell_cols, &tsl_spell_rows),
+    );
+    tsl_res.insert(
+        ("effecticon".into(), ResType::TWO_DA),
+        synthetic_twoda(&icon_cols, &tsl_icons),
+    );
+    tsl_res.insert(("k_sp2_icontest".into(), ResType::NCS), ncs_bytes.clone());
+
+    let mut k1 = synthetic_odyssey_resolver(vfs::Game::Kotor1, k1_res, Default::default());
+    let tsl = synthetic_odyssey_resolver(vfs::Game::Kotor2, tsl_res, Default::default());
+    let lent = k1.lend(&tsl).expect("k1.lend");
+    let parsed = k1.two_da("effecticon").expect("effecticon");
+    assert_eq!(parsed.cells.len(), 82);
+    assert_eq!(
+        parsed.resref(76, "iconresref").as_deref(),
+        Some("ip_mod_76")
+    );
+    assert_eq!(
+        parsed.resref(77, "iconresref").as_deref(),
+        Some("ip_mod_77")
+    );
+    assert_eq!(
+        parsed.resref(78, "iconresref").as_deref(),
+        Some("ip_mod_78")
+    );
+    assert_eq!(
+        parsed.resref(79, "iconresref").as_deref(),
+        Some("ip_tsl_76")
+    );
+    assert_eq!(
+        parsed.resref(80, "iconresref").as_deref(),
+        Some("ip_tsl_77")
+    );
+    assert_eq!(
+        parsed.resref(81, "iconresref").as_deref(),
+        Some("ip_tsl_78")
+    );
+
+    let icon_map = lent.icon_map();
+    assert_eq!(icon_map.get(&76), Some(&79));
+    assert_eq!(icon_map.get(&77), Some(&80));
+    assert_eq!(icon_map.get(&78), Some(&81));
+    assert!(!icon_map.contains_key(&75));
+
+    // Verify simulation runtime remaps lent script icon 76 -> 79 while
+    // leaving a K1 mod script's icon 76 untouched.
+    let mut scripts = BTreeMap::new();
+    scripts.insert("k2_sp2_icontest".to_string(), ncs.clone());
+    scripts.insert("k_mod_icontest".to_string(), ncs);
+    let canonical = ["k2_sp2_icontest".to_string()].into_iter().collect();
+    let catalog = script_ncs::Catalog::parse(catalog_src).expect("catalog");
+    let library = sim::script::Library::new(catalog, scripts, sim::script::Talents::default())
+        .with_lent_icons(icon_map, canonical);
+    let level = sim::determinism::proving_ground().with_scripts(library);
+    let mut world = sim::SimWorld::new(sim::WorldConfig::one_seat(), level).expect("sim world");
+    let mut tick = 0u64;
+    let mut step_once = |world: &mut sim::SimWorld| {
+        tick += 1;
+        sim::step(
+            world,
+            tick,
+            &sim::TickInput::default(),
+            100,
+            sim::StepReason::Authority,
+        )
+    };
+    let mut state = world.script_state().clone();
+    state.pending.push(sim::script::Pending::new(
+        "k2_sp2_icontest",
+        sim::script::MODULE,
+    ));
+    world.set_script_state(state);
+    step_once(&mut world);
+    let snap = step_once(&mut world);
+    let pc_icons: Vec<u16> = snap
+        .body(sim::Seat(0))
+        .and_then(|e| e.fighter)
+        .map(|f| f.effects.icons(snap.time_ms).collect())
+        .unwrap_or_else(Vec::new);
+    assert!(
+        pc_icons.contains(&79) && !pc_icons.contains(&76),
+        "lent script must remap icon 76 -> 79, got {pc_icons:?}"
+    );
+
+    let mut state = world.script_state().clone();
+    state.pending.push(sim::script::Pending::new(
+        "k_mod_icontest",
+        sim::script::MODULE,
+    ));
+    world.set_script_state(state);
+    step_once(&mut world);
+    let snap2 = step_once(&mut world);
+    let mod_icons: Vec<i16> = snap2
+        .body(sim::Seat(0))
+        .and_then(|e| e.fighter)
+        .map(|f| {
+            f.effects
+                .lasting
+                .iter()
+                .flatten()
+                .filter(|l| l.modifies == Modifies::Icon)
+                .map(|l| l.amount)
+                .collect()
+        })
+        .unwrap_or_else(Vec::new);
+    assert!(
+        mod_icons.contains(&76),
+        "K1 mod script must keep icon 76, got {mod_icons:?}"
+    );
+}
+
+/// When a KOTOR 1 mod (`K2 Force Powers for K1`) gives two rows the label
+/// `FORCE_POWER_IMPROVED_FORCE_BARRIER` where the second is named
+/// `"Master Force Barrier"`, lending KOTOR 2 powers skips
+/// `FORCE_POWER_MASTER_FORCE_BARRIER` by normalized display name and relinks
+/// prerequisites referencing it to K1's mod row.
+#[test]
+fn lent_powers_deduplicate_master_force_barrier_by_display_name() {
+    use fmt_odyssey::ResType;
+    use fmt_odyssey::ncs::Op;
+    use script_ncs::probes::Asm;
+    use std::collections::BTreeMap;
+
+    let stamp = std::process::id();
+    let k1_tlk = std::env::temp_dir().join(format!("kjk_test_k1_{stamp}.tlk"));
+    let tsl_tlk = std::env::temp_dir().join(format!("kjk_test_tsl_{stamp}.tlk"));
+    write_synthetic_tlk(
+        &k1_tlk,
+        &[
+            "",
+            "Force Strike",
+            "Improved Force Barrier",
+            "Master Force Barrier",
+        ],
+    );
+    write_synthetic_tlk(
+        &tsl_tlk,
+        &[
+            "",
+            "Force Strike",
+            "Improved Force Barrier",
+            "  Master   Force Barrier ",
+            "Barrier Followup",
+        ],
+    );
+
+    let catalog_src = "void ApplyEffectToObject(int nDurationType, effect eEffect, object oTarget, float fDuration = 0.0f);\n";
+    let mut asm = Asm::default();
+    asm.op(Op::Retn);
+    let empty_ncs = asm.build().write();
+
+    let spell_cols = [
+        "label",
+        "usertype",
+        "name",
+        "guardian",
+        "consular",
+        "sentinel",
+        "impactscript",
+        "prerequisites",
+    ];
+    let k1_rows = usize::from(rules::rows::Table::Spells.kotor1_rows());
+    let mut k1_spell_rows: Vec<Vec<String>> = (0..k1_rows)
+        .map(|i| {
+            vec![
+                format!("BASE_SP_{i}"),
+                "0".into(),
+                "0".into(),
+                "255".into(),
+                "255".into(),
+                "255".into(),
+                "****".into(),
+                "****".into(),
+            ]
+        })
+        .collect();
+    let mut tsl_spell_rows = k1_spell_rows.clone();
+    // K1 mod adds two rows both labelled FORCE_POWER_IMPROVED_FORCE_BARRIER
+    k1_spell_rows.push(vec![
+        "FORCE_POWER_IMPROVED_FORCE_BARRIER".into(),
+        "1".into(),
+        "2".into(),
+        "1".into(),
+        "255".into(),
+        "255".into(),
+        "k_mod_barrier".into(),
+        "****".into(),
+    ]);
+    let k1_master_row = k1_rows + 1;
+    k1_spell_rows.push(vec![
+        "FORCE_POWER_IMPROVED_FORCE_BARRIER".into(),
+        "1".into(),
+        "3".into(),
+        "1".into(),
+        "255".into(),
+        "255".into(),
+        "k_mod_mbarrier".into(),
+        "****".into(),
+    ]);
+
+    // TSL has IMPROVED, MASTER (label differs, name == "Master Force Barrier"),
+    // and FOLLOWUP whose prerequisite points to TSL's MASTER row (`k1_rows + 1`).
+    let tsl_master_row = k1_rows + 1;
+    let prereq_str = tsl_master_row.to_string();
+    tsl_spell_rows.extend([
+        vec![
+            "FORCE_POWER_IMPROVED_FORCE_BARRIER".into(),
+            "1".into(),
+            "2".into(),
+            "1".into(),
+            "255".into(),
+            "255".into(),
+            "k_sp2_impbarrier".into(),
+            "****".into(),
+        ],
+        vec![
+            "FORCE_POWER_MASTER_FORCE_BARRIER".into(),
+            "1".into(),
+            "3".into(),
+            "1".into(),
+            "255".into(),
+            "255".into(),
+            "k_sp2_mstbarrier".into(),
+            "****".into(),
+        ],
+        vec![
+            "FORCE_POWER_BARRIER_FOLLOWUP".into(),
+            "1".into(),
+            "4".into(),
+            "1".into(),
+            "255".into(),
+            "255".into(),
+            "k_sp2_followup".into(),
+            prereq_str,
+        ],
+    ]);
+
+    fn twoda_strings(columns: &[&str], rows: &[Vec<String>]) -> Vec<u8> {
+        let refs: Vec<Vec<&str>> = rows
+            .iter()
+            .map(|r| r.iter().map(String::as_str).collect())
+            .collect();
+        synthetic_twoda(columns, &refs)
+    }
+    let mut k1_res = BTreeMap::new();
+    k1_res.insert(
+        ("nwscript".into(), ResType::NSS),
+        catalog_src.as_bytes().to_vec(),
+    );
+    k1_res.insert(
+        ("spells".into(), ResType::TWO_DA),
+        twoda_strings(&spell_cols, &k1_spell_rows),
+    );
+    let mut tsl_res = BTreeMap::new();
+    tsl_res.insert(
+        ("nwscript".into(), ResType::NSS),
+        catalog_src.as_bytes().to_vec(),
+    );
+    tsl_res.insert(
+        ("spells".into(), ResType::TWO_DA),
+        twoda_strings(&spell_cols, &tsl_spell_rows),
+    );
+    for script in ["k_sp2_impbarrier", "k_sp2_mstbarrier", "k_sp2_followup"] {
+        tsl_res.insert((script.into(), ResType::NCS), empty_ncs.clone());
+    }
+
+    let k1 = synthetic_odyssey_resolver(
+        vfs::Game::Kotor1,
+        k1_res,
+        vfs::resolver::TalkTable::at(k1_tlk.clone()),
+    );
+    let tsl = synthetic_odyssey_resolver(
+        vfs::Game::Kotor2,
+        tsl_res,
+        vfs::resolver::TalkTable::at(tsl_tlk.clone()),
+    );
+    let lent = vfs::lent::Lent::new(&k1, &tsl);
+    let _ = std::fs::remove_file(&k1_tlk);
+    let _ = std::fs::remove_file(&tsl_tlk);
+    let lent = lent.expect("Lent::new");
+
+    let labels: Vec<String> = lent
+        .spells
+        .values()
+        .filter_map(|(_, cells)| {
+            cells
+                .get("label")
+                .map(|b| String::from_utf8_lossy(b).into_owned())
+        })
+        .collect();
+    assert!(
+        !labels
+            .iter()
+            .any(|l| l == "FORCE_POWER_MASTER_FORCE_BARRIER"),
+        "duplicate Master Force Barrier should not be lent; got {labels:?}"
+    );
+    assert_eq!(labels, vec!["FORCE_POWER_BARRIER_FOLLOWUP"]);
+
+    let followup = lent.spells.values().next().expect("followup lent row");
+    let relinked = followup
+        .1
+        .get("prerequisites")
+        .map(|b| String::from_utf8_lossy(b).into_owned());
+    assert_eq!(
+        relinked.as_deref(),
+        Some(k1_master_row.to_string().as_str())
+    );
 }
