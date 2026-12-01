@@ -715,12 +715,17 @@ Running and checking:
 - Settings live in the user's config folder (`KJK_SETTINGS` overrides it).
 - The options (`ui::screens::options`, a table per page): gameplay's
   inverted camera and its Camera page (ours, on TSL's unused second
-  reverse box, drawn as the Mouse Settings button is; `optsound`'s layout: distance, height, shoulder and field of
-  view on its sliders, the preset on its Advanced button, and three copies
-  of that button stacked under the sliders, `screens::stack_under`, for the
-  guns' camera (its own page, the same layout, `options_camera_guns`, its
-  preset button moved into the sliders' box),
-  how closely the camera follows and the body's fade; `MOVEMENT.md`), the
+  reverse box, drawn as the Mouse Settings button is; `optsound`'s layout
+  with its sliders hidden and five copies of its Advanced button in their
+  place, `screens::stack_under` and `screens::raise_to`). The five buttons
+  open the Default Camera, Melee Camera and Guns Camera pages, and set how
+  closely the camera follows and the body's fade (`MOVEMENT.md`). Each of
+  the three cameras' pages is the same layout again: distance, height,
+  shoulder and field of view on its sliders and the preset on its
+  Advanced button, moved into the sliders' box. The melee and guns'
+  pages also have a "Use Default Camera Settings" button above the
+  sliders, which grays the sliders and the preset while it is on
+  (`Role::Unless`). The
   mouse's sensitivity and buttons, key mapping, the
   four volumes (`SOUND.md`), and the graphics (`game::display`):
   brightness (a gamma over the whole frame in `ui_composite`, a half to

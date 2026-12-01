@@ -152,8 +152,10 @@ struct ThirdPerson {
     location: [f32; 3],
     shown: [f32; 3],
     side: f32,
-    /// How far the camera is into the gun's framing (0 to 1, `GUN_IN_MS`, `GUN_OUT_MS`)
-    /// and the framing it had this frame.
+    /// How far the camera is into the melee camera's framing and into the
+    /// guns' framing (each 0 to 1, `GLIDE_MS`), and the framing it had
+    /// this frame.
+    melee: f32,
     gun: f32,
     framing: crate::camera_tune::Framing,
     last_yaw: f32,
@@ -182,11 +184,20 @@ impl ThirdPerson {
     }
 }
 
-/// How long the camera takes into the gun's framing (ms; Movie Duels'
-/// aiming camera takes 250), and back out of it once the gun is put away,
-/// slower: the fight is over.
-const GUN_IN_MS: f32 = 300.0;
-const GUN_OUT_MS: f32 = 1200.0;
+/// How long the camera takes to glide into the melee camera's or the
+/// guns' framing when the watched character readies that kind of weapon,
+/// and to glide back to the default camera once it is put away (ms).
+const GLIDE_MS: f32 = 500.0;
+
+/// `blend` (0 to 1) moved toward 1 while `toward` holds, else toward 0,
+/// over `GLIDE_MS`. A frame of no time (a restart) puts it at its end.
+fn glide(blend: f32, toward: bool, frame_ms: f32) -> f32 {
+    match (toward, frame_ms > 0.0) {
+        (true, true) => (blend + frame_ms / GLIDE_MS).min(1.0),
+        (false, true) => (blend - frame_ms / GLIDE_MS).max(0.0),
+        (on, false) => f32::from(u8::from(on)),
+    }
+}
 
 /// How long the camera takes to move most (63%) of the way to a new
 /// shoulder (seconds): across in about a fifth of a second.
@@ -910,22 +921,26 @@ fn chase(ideal: [f32; 3], old: [f32; 3], keep: f32) -> [f32; 3] {
     std::array::from_fn(|k| ideal[k] - keep * (ideal[k] - old[k]))
 }
 
-/// The third-person camera's framing. It starts from the options' own
-/// framing and goes `gun` of the way (0 to 1, eased here) to the guns'
+/// The third-person camera's framing. It starts from the default camera's
+/// framing, goes `melee` of the way (0 to 1, eased here) to the melee
+/// camera's framing, and from there `gun` of the way to the guns' framing.
+/// A camera that uses the default camera's settings has the default
 /// framing. The `watched` body's raise of its gun (`Shooting::aim_share`)
 /// then takes it as far into the aimed framing (`Framing::aimed`), eased
 /// the way the aim pose eases it.
 fn watched_framing(
     tune: &crate::camera_tune::CameraTune,
-    gun: f32,
+    (melee, gun): (f32, f32),
     watched: Option<&sim::combat::Fighter>,
 ) -> crate::camera_tune::Framing {
     let own = tune.framing;
     let raised = watched
         .filter(|fighter| fighter.alive())
         .map_or(0.0, |fighter| fighter.shooting.aim_share());
-    own.toward(tune.gun.unwrap_or(own), crate::aim_pose::eased(gun))
-        .aimed(crate::aim_pose::eased(raised))
+    let eased = crate::aim_pose::eased;
+    own.toward(tune.melee.unwrap_or(own), eased(melee))
+        .toward(tune.gun.unwrap_or(own), eased(gun))
+        .aimed(eased(raised))
 }
 
 /// The shoulder eases toward `shoulder` (units, left below 0) over
@@ -1272,19 +1287,21 @@ impl View {
         let walls = (&self.level, self.doors.as_deref());
         let trace = |from, to| stop_short(walls, from, to);
         // A gun readied in the watched hand (drawn for a fight, not only
-        // carried) takes the camera to the gun's framing briskly, and once
-        // it is put away back at leisure (`GUN_IN_MS`, `GUN_OUT_MS`), eased
-        // in and out (smootherstep). The camera keeps following as damped
-        // throughout: no change of damping to snap at either end.
-        let gun_out =
-            self.tune.gun.is_some() && self.watched.is_some_and(|id| self.cast.gun_readied(id));
-        let blend = &mut self.camera.gun;
-        *blend = match (gun_out, frame_ms > 0.0) {
-            (true, true) => (*blend + frame_ms / GUN_IN_MS).min(1.0),
-            (false, true) => (*blend - frame_ms / GUN_OUT_MS).max(0.0),
-            (out, false) => f32::from(u8::from(out)),
-        };
-        let framing = watched_framing(&self.tune, *blend, at.fighter.as_ref());
+        // carried) glides the camera to the guns' framing, and any other
+        // readied weapon or the fists glide it to the melee camera's
+        // framing. Once the weapon is put away the camera glides back to
+        // the default camera (`GLIDE_MS`, eased in and out: smootherstep).
+        // A camera that uses the default camera's settings does not move.
+        // The camera keeps following as damped throughout: no change of
+        // damping to snap at either end.
+        let readied = self.watched.filter(|id| self.cast.readied(*id));
+        let gun_readied = readied.is_some_and(|id| self.cast.gun_readied(id));
+        let gun_out = self.tune.gun.is_some() && gun_readied;
+        let melee_out = self.tune.melee.is_some() && readied.is_some() && !gun_readied;
+        self.camera.gun = glide(self.camera.gun, gun_out, frame_ms);
+        self.camera.melee = glide(self.camera.melee, melee_out, frame_ms);
+        let blends = (self.camera.melee, self.camera.gun);
+        let framing = watched_framing(&self.tune, blends, at.fighter.as_ref());
         let damps = self.tune.tracking.damps();
         self.camera.framing = framing;
         // The swap key puts the shoulder on the other side.
@@ -1400,6 +1417,7 @@ impl View {
         // The shoulder stays where it was: a new module does not slide it in.
         self.camera = ThirdPerson {
             side: self.camera.side,
+            melee: self.camera.melee,
             gun: self.camera.gun,
             ..ThirdPerson::default()
         };
@@ -1591,9 +1609,12 @@ fn view_keys(
     }
     let mut first = view.camera_mode == CameraMode::First;
     // The zoom moves the range of the camera in use: the guns' while one
-    // is readied (most of the way into their framing), else the camera's own.
+    // is readied (most of the way into their framing), the melee camera's
+    // while a melee weapon or the fists are, else the default camera's.
     let range = if view.camera.gun >= 0.5 && view.tune.gun.is_some() {
         crate::camera_tune::GUN_RANGE_KEY
+    } else if view.camera.melee >= 0.5 && view.tune.melee.is_some() {
+        crate::camera_tune::MELEE_RANGE_KEY
     } else {
         crate::camera_tune::RANGE_KEY
     };
@@ -2924,7 +2945,7 @@ fn aim_frames() -> Result<Vec<(crate::camera_tune::Framing, ThirdPerson)>, Strin
     for step in 0..settle + aim {
         fighter.shooting.aim_step(step >= settle, AIM_STEP_MS);
         at.fighter = Some(fighter);
-        let framing = watched_framing(&tune, 1.0, at.fighter.as_ref());
+        let framing = watched_framing(&tune, (0.0, 1.0), at.fighter.as_ref());
         let frame_ms = AIM_STEP_MS as f32;
         let damps = tune.tracking.damps();
         follow_camera(

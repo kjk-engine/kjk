@@ -60,6 +60,9 @@ enum Role {
     Sandbox(&'static str),
     /// Shown, not usable yet.
     Greyed,
+    /// The role given, drawn grayed and not usable while the setting
+    /// named first is `true`.
+    Unless(&'static str, &'static Role),
     Hidden,
     Back,
     /// The page's settings put back as they were when it opened, then
@@ -251,6 +254,7 @@ impl Role {
             Toggle(key) | ToggleAs(key, _) | Stepped(key, _) | Slider(key) | Cycle(key, ..) => {
                 Some(key)
             }
+            Unless(_, role) => role.key(),
             _ => None,
         }
     }
@@ -291,7 +295,7 @@ pub struct Page {
 use Help::{Ours, Told};
 use Role::{
     Back, Cancel, Cycle, Defaults, Greyed, Hidden, List, Open, OpenAs, Sandbox, Slider, Stepped,
-    Text, Toggle, ToggleAs,
+    Text, Toggle, ToggleAs, Unless,
 };
 
 /// The combat rules (`sim::combat::saber::SaberRules::name`), as the
@@ -540,15 +544,36 @@ const ON_OFF: &[(&str, &str)] = &[
     ("false", strings::BODY_FADE_OFF),
 ];
 
-/// Where the camera goes while a gun is in hand: a preset's framing, or
-/// the camera's own.
-const GUN_CAMERAS: &[(&str, &str)] = &[
-    ("shoulder", strings::GUN_CAMERA_SHOULDER),
-    ("close", strings::GUN_CAMERA_CLOSE),
-    ("kotor", strings::GUN_CAMERA_KOTOR),
-    ("ja", strings::GUN_CAMERA_JA),
-    ("same", strings::GUN_CAMERA_SAME),
-    ("custom", strings::GUN_CAMERA_CUSTOM),
+/// Whether the melee or guns camera uses the default camera's settings.
+const USE_DEFAULT: &[(&str, &str)] = &[
+    ("true", strings::USE_DEFAULT_CAMERA_ON),
+    ("false", strings::USE_DEFAULT_CAMERA_OFF),
+];
+
+/// The settings that make the melee and guns cameras use the default
+/// camera's (`camera_tune::MELEE_SAME`, `camera_tune::GUN_SAME`).
+const MELEE_SAME: &str = "camera.melee.same";
+const GUN_SAME: &str = "camera.gun.same";
+
+/// The four sliders and their labels on a camera page.
+const CAMERA_SLIDER_TAGS: &[&str] = &[
+    "LBL_MUSIC",
+    "SLI_MUSIC",
+    "LBL_VO",
+    "SLI_VO",
+    "LBL_FX",
+    "SLI_FX",
+    "LBL_MOVIE",
+    "SLI_MOVIE",
+];
+
+/// The camera page's buttons, stacked where its layout's sliders were.
+const CAMERA_BUTTONS: &[&str] = &[
+    "BTN_DEFAULTCAM",
+    "BTN_MELEE",
+    "BTN_GUN",
+    "BTN_FOLLOW",
+    "BTN_FADE",
 ];
 
 /// How wide the menus are drawn (`MenuWidth`).
@@ -591,27 +616,73 @@ enum Reshape {
     BelowIfMissing(&'static str, &'static str),
     /// A control drawn as another is.
     Like(&'static str, &'static str),
+    /// Controls moved together so the first starts where another does.
+    Raise(&'static [&'static str], &'static str),
+    /// Controls moved down by one control's height (`like`) and the gap.
+    Lower(&'static [&'static str], &'static str),
+    /// Every focus link cleared: the focus moves to the nearest control in
+    /// the direction pressed.
+    Unlinked,
 }
 
-/// Each page's changes to its layout: the camera page's three buttons under
-/// its sliders, inside their box; the guns' page's preset there too, so it
-/// reads as the guns' own; the gameplay page's ways to the camera page and
-/// to the sabers' page and the graphics page's way to the Interface page
-/// framed buttons, as Mouse Settings and Advanced Options are, not check
-/// boxes (first copying `CB_GRASS` into `CB_FORCESPEED`'s slot when a
-/// pre-Aspyr or modded graphics layout lacks it).
-const RESHAPED: [(&str, Reshape); 6] = [
+/// Each page's changes to its layout. The camera page has five buttons
+/// where its layout's sliders stand (the sliders are hidden). The default
+/// camera's page has its preset under its sliders, inside their box. The
+/// melee and guns cameras' pages have the "Use Default Camera Settings"
+/// button above their sliders and their preset under them. The gameplay
+/// page's ways to the camera page and to the sabers' page and the graphics
+/// page's way to the Interface page are framed buttons, as Mouse Settings
+/// and Advanced Options are, not check boxes (first copying `CB_GRASS`
+/// into `CB_FORCESPEED`'s slot when a pre-Aspyr or modded graphics layout
+/// lacks it).
+const RESHAPED: [(&str, Reshape); 18] = [
     (
         "options_camera",
-        Reshape::Stack(
-            ("BTN_ADVANCED", "SLI_MOVIE"),
-            &["BTN_GUN", "BTN_FOLLOW", "BTN_FADE"],
-        ),
+        Reshape::Stack(("BTN_ADVANCED", "SLI_MOVIE"), CAMERA_BUTTONS),
+    ),
+    (
+        "options_camera",
+        Reshape::Raise(CAMERA_BUTTONS, "LBL_MUSIC"),
+    ),
+    ("options_camera", Reshape::Unlinked),
+    (
+        "options_camera_default",
+        Reshape::Under("BTN_ADVANCED", "SLI_MOVIE"),
+    ),
+    (
+        "options_camera_melee",
+        Reshape::Stack(("BTN_ADVANCED", "SLI_MOVIE"), &["BTN_SAME"]),
+    ),
+    (
+        "options_camera_melee",
+        Reshape::Raise(&["BTN_SAME"], "LBL_MUSIC"),
+    ),
+    (
+        "options_camera_melee",
+        Reshape::Lower(CAMERA_SLIDER_TAGS, "BTN_ADVANCED"),
+    ),
+    (
+        "options_camera_melee",
+        Reshape::Under("BTN_ADVANCED", "SLI_MOVIE"),
+    ),
+    ("options_camera_melee", Reshape::Unlinked),
+    (
+        "options_camera_guns",
+        Reshape::Stack(("BTN_ADVANCED", "SLI_MOVIE"), &["BTN_SAME"]),
+    ),
+    (
+        "options_camera_guns",
+        Reshape::Raise(&["BTN_SAME"], "LBL_MUSIC"),
+    ),
+    (
+        "options_camera_guns",
+        Reshape::Lower(CAMERA_SLIDER_TAGS, "BTN_ADVANCED"),
     ),
     (
         "options_camera_guns",
         Reshape::Under("BTN_ADVANCED", "SLI_MOVIE"),
     ),
+    ("options_camera_guns", Reshape::Unlinked),
     (
         "options_gameplay",
         Reshape::Like("CB_REVERSE_INGAME", "BTN_MOUSE"),
@@ -629,7 +700,7 @@ const RESHAPED: [(&str, Reshape); 6] = [
 /// The gap between a moved or added control and the one above it (pixels).
 const RESHAPE_GAP: i32 = 5;
 
-const PAGES: [Spec; 12] = [
+const PAGES: [Spec; 14] = [
     Spec {
         name: "options",
         layout: "optionsmain",
@@ -872,13 +943,59 @@ const PAGES: [Spec; 12] = [
             ("SLI_MOVIE", Told(47921)),
         ],
     },
-    // Ours, on the sound page's layout: the camera's four sliders, its
-    // preset, how closely it follows and whether the body fades near it.
+    // Ours, on the sound page's layout: the ways to the default, melee and
+    // guns cameras' pages, how closely the camera follows and whether the
+    // body fades near it. The layout's sliders are hidden here.
     Spec {
         name: "options_camera",
         layout: "optsound",
         roles: &[
             ("LBL_TITLE", Text(strings::CAMERA_OPTIONS)),
+            ("LBL_MUSIC", Hidden),
+            ("SLI_MUSIC", Hidden),
+            ("LBL_VO", Hidden),
+            ("SLI_VO", Hidden),
+            ("LBL_FX", Hidden),
+            ("SLI_FX", Hidden),
+            ("LBL_MOVIE", Hidden),
+            ("SLI_MOVIE", Hidden),
+            ("BTN_ADVANCED", Hidden),
+            (
+                "BTN_DEFAULTCAM",
+                OpenAs("options_camera_default", strings::DEFAULT_CAMERA),
+            ),
+            (
+                "BTN_MELEE",
+                OpenAs("options_camera_melee", strings::MELEE_CAMERA),
+            ),
+            (
+                "BTN_GUN",
+                OpenAs("options_camera_guns", strings::GUN_CAMERA),
+            ),
+            (
+                "BTN_FOLLOW",
+                Cycle("camera.tracking", CAMERA_FOLLOW, Step::Shown),
+            ),
+            ("BTN_FADE", Cycle("camera.body_fade", ON_OFF, Step::Shown)),
+            ("BTN_DEFAULT", Defaults),
+            ("BTN_BACK", Back),
+        ],
+        first: "BTN_DEFAULTCAM",
+        help: &[
+            ("BTN_DEFAULTCAM", Ours(strings::DEFAULT_CAMERA_HELP)),
+            ("BTN_MELEE", Ours(strings::MELEE_CAMERA_HELP)),
+            ("BTN_GUN", Ours(strings::GUN_CAMERA_HELP)),
+            ("BTN_FOLLOW", Ours(strings::CAMERA_FOLLOW_HELP)),
+            ("BTN_FADE", Ours(strings::BODY_FADE_HELP)),
+        ],
+    },
+    // Ours, the same layout: the default camera, while the weapons are
+    // put away, with its four sliders and its preset.
+    Spec {
+        name: "options_camera_default",
+        layout: "optsound",
+        roles: &[
+            ("LBL_TITLE", Text(strings::DEFAULT_CAMERA_OPTIONS)),
             ("LBL_MUSIC", Text(strings::CAMERA_DISTANCE)),
             ("SLI_MUSIC", Slider("camera.range")),
             ("LBL_VO", Text(strings::CAMERA_HEIGHT)),
@@ -887,15 +1004,6 @@ const PAGES: [Spec; 12] = [
             ("SLI_FX", Slider("camera.shoulder")),
             ("LBL_MOVIE", Text(strings::CAMERA_FOV)),
             ("SLI_MOVIE", Slider("camera.fov")),
-            (
-                "BTN_FOLLOW",
-                Cycle("camera.tracking", CAMERA_FOLLOW, Step::Shown),
-            ),
-            ("BTN_FADE", Cycle("camera.body_fade", ON_OFF, Step::Shown)),
-            (
-                "BTN_GUN",
-                OpenAs("options_camera_guns", strings::GUN_CAMERA),
-            ),
             (
                 "BTN_ADVANCED",
                 Cycle("camera.preset", CAMERA_PRESETS, Step::Shown),
@@ -909,40 +1017,93 @@ const PAGES: [Spec; 12] = [
             ("SLI_VO", Ours(strings::CAMERA_HEIGHT_HELP)),
             ("SLI_FX", Ours(strings::CAMERA_SHOULDER_HELP)),
             ("SLI_MOVIE", Ours(strings::CAMERA_FOV_HELP)),
-            ("BTN_GUN", Ours(strings::GUN_CAMERA_HELP)),
-            ("BTN_FOLLOW", Ours(strings::CAMERA_FOLLOW_HELP)),
-            ("BTN_FADE", Ours(strings::BODY_FADE_HELP)),
             ("BTN_ADVANCED", Ours(strings::CAMERA_PRESET_HELP)),
         ],
     },
-    // Ours, the same layout: the guns' camera, while one is readied.
+    // Ours, the same layout: the melee camera, while a lightsaber, a
+    // vibroblade, a stun baton or the fists are readied. Its sliders and
+    // preset are grayed while it uses the default camera's settings.
+    Spec {
+        name: "options_camera_melee",
+        layout: "optsound",
+        roles: &[
+            ("LBL_TITLE", Text(strings::MELEE_CAMERA_OPTIONS)),
+            ("BTN_SAME", Cycle(MELEE_SAME, USE_DEFAULT, Step::Shown)),
+            (
+                "LBL_MUSIC",
+                Unless(MELEE_SAME, &Text(strings::CAMERA_DISTANCE)),
+            ),
+            (
+                "SLI_MUSIC",
+                Unless(MELEE_SAME, &Slider("camera.melee.range")),
+            ),
+            ("LBL_VO", Unless(MELEE_SAME, &Text(strings::CAMERA_HEIGHT))),
+            ("SLI_VO", Unless(MELEE_SAME, &Slider("camera.melee.height"))),
+            (
+                "LBL_FX",
+                Unless(MELEE_SAME, &Text(strings::CAMERA_SHOULDER)),
+            ),
+            (
+                "SLI_FX",
+                Unless(MELEE_SAME, &Slider("camera.melee.shoulder")),
+            ),
+            ("LBL_MOVIE", Unless(MELEE_SAME, &Text(strings::CAMERA_FOV))),
+            ("SLI_MOVIE", Unless(MELEE_SAME, &Slider("camera.melee.fov"))),
+            (
+                "BTN_ADVANCED",
+                Unless(
+                    MELEE_SAME,
+                    &Cycle("camera.melee", CAMERA_PRESETS, Step::Shown),
+                ),
+            ),
+            ("BTN_DEFAULT", Defaults),
+            ("BTN_BACK", Back),
+        ],
+        first: "BTN_SAME",
+        help: &[
+            ("BTN_SAME", Ours(strings::USE_DEFAULT_CAMERA_HELP)),
+            ("SLI_MUSIC", Ours(strings::CAMERA_DISTANCE_HELP)),
+            ("SLI_VO", Ours(strings::CAMERA_HEIGHT_HELP)),
+            ("SLI_FX", Ours(strings::CAMERA_SHOULDER_HELP)),
+            ("SLI_MOVIE", Ours(strings::CAMERA_FOV_HELP)),
+            ("BTN_ADVANCED", Ours(strings::CAMERA_PRESET_HELP)),
+        ],
+    },
+    // Ours, the same layout: the guns' camera, while a blaster is readied.
+    // Its sliders and preset are grayed while it uses the default camera's
+    // settings.
     Spec {
         name: "options_camera_guns",
         layout: "optsound",
         roles: &[
             ("LBL_TITLE", Text(strings::GUN_CAMERA_OPTIONS)),
-            ("LBL_MUSIC", Text(strings::CAMERA_DISTANCE)),
-            ("SLI_MUSIC", Slider("camera.gun.range")),
-            ("LBL_VO", Text(strings::CAMERA_HEIGHT)),
-            ("SLI_VO", Slider("camera.gun.height")),
-            ("LBL_FX", Text(strings::CAMERA_SHOULDER)),
-            ("SLI_FX", Slider("camera.gun.shoulder")),
-            ("LBL_MOVIE", Text(strings::CAMERA_FOV)),
-            ("SLI_MOVIE", Slider("camera.gun.fov")),
+            ("BTN_SAME", Cycle(GUN_SAME, USE_DEFAULT, Step::Shown)),
+            (
+                "LBL_MUSIC",
+                Unless(GUN_SAME, &Text(strings::CAMERA_DISTANCE)),
+            ),
+            ("SLI_MUSIC", Unless(GUN_SAME, &Slider("camera.gun.range"))),
+            ("LBL_VO", Unless(GUN_SAME, &Text(strings::CAMERA_HEIGHT))),
+            ("SLI_VO", Unless(GUN_SAME, &Slider("camera.gun.height"))),
+            ("LBL_FX", Unless(GUN_SAME, &Text(strings::CAMERA_SHOULDER))),
+            ("SLI_FX", Unless(GUN_SAME, &Slider("camera.gun.shoulder"))),
+            ("LBL_MOVIE", Unless(GUN_SAME, &Text(strings::CAMERA_FOV))),
+            ("SLI_MOVIE", Unless(GUN_SAME, &Slider("camera.gun.fov"))),
             (
                 "BTN_ADVANCED",
-                Cycle("camera.gun", GUN_CAMERAS, Step::Shown),
+                Unless(GUN_SAME, &Cycle("camera.gun", CAMERA_PRESETS, Step::Shown)),
             ),
             ("BTN_DEFAULT", Defaults),
             ("BTN_BACK", Back),
         ],
-        first: "SLI_MUSIC",
+        first: "BTN_SAME",
         help: &[
+            ("BTN_SAME", Ours(strings::USE_DEFAULT_CAMERA_HELP)),
             ("SLI_MUSIC", Ours(strings::CAMERA_DISTANCE_HELP)),
             ("SLI_VO", Ours(strings::CAMERA_HEIGHT_HELP)),
             ("SLI_FX", Ours(strings::CAMERA_SHOULDER_HELP)),
             ("SLI_MOVIE", Ours(strings::CAMERA_FOV_HELP)),
-            ("BTN_ADVANCED", Ours(strings::GUN_CAMERA_HELP)),
+            ("BTN_ADVANCED", Ours(strings::CAMERA_PRESET_HELP)),
         ],
     },
     // KOTOR 2's feedback options, a check box for each in its list. The
@@ -1256,12 +1417,25 @@ fn opened(spec: &'static Spec, vm: &ViewModel) -> Box<dyn Screen> {
 }
 
 impl Page {
+    /// What the control `tag` does. A role grayed by a setting
+    /// (`Unless`) is the role it grays (`gated` says when it is grayed).
     fn role(&self, tag: &str) -> Option<Role> {
         self.spec
             .roles
             .iter()
             .find(|(control, _)| *control == tag)
-            .map(|(_, role)| *role)
+            .map(|(_, role)| match role {
+                Unless(_, role) => **role,
+                role => *role,
+            })
+    }
+
+    /// Whether the control `tag` is grayed by its setting (`Unless`).
+    fn gated(&self, tag: &str, vm: &ViewModel) -> bool {
+        self.spec
+            .roles
+            .iter()
+            .any(|(control, role)| *control == tag && matches!(role, Unless(key, _) if on(vm, key)))
     }
 
     /// The page's list of option rows, if it has one: its tag and its rows.
@@ -1500,60 +1674,10 @@ fn chosen(vm: &ViewModel, key: &str, choices: &[(&str, &str)]) -> usize {
         .unwrap_or(0)
 }
 
-impl Screen for Page {
-    /// A page with Cancel (the advanced graphics) puts back what changed.
-    fn cancels(&self) -> bool {
-        self.spec
-            .roles
-            .iter()
-            .any(|(_, role)| matches!(role, Cancel))
-    }
-
-    /// Its OK or Close, which keeps what changed (Menu; B may cancel).
-    fn accept(&self) -> Option<&str> {
-        self.spec
-            .roles
-            .iter()
-            .find(|(_, role)| matches!(role, Back))
-            .map(|(tag, _)| *tag)
-    }
-
-    fn id(&self) -> ScreenId {
-        ScreenId(self.spec.name)
-    }
-
-    fn layout(&self) -> &str {
-        self.spec.layout
-    }
-
-    fn focused(&mut self, tag: &str, _vm: &ViewModel) {
-        self.focus = Some(tag.to_string());
-    }
-
-    fn shape(&self, gui: &mut fmt_odyssey::gui::Gui) {
-        for (_, reshape) in RESHAPED.iter().filter(|(page, _)| *page == self.spec.name) {
-            match reshape {
-                Reshape::Stack(at, tags) => {
-                    crate::screens::stack_under(gui, *at, tags, RESHAPE_GAP)
-                }
-                Reshape::Under(tag, after) => {
-                    crate::screens::move_under(gui, (tag, after), RESHAPE_GAP)
-                }
-                Reshape::BelowIfMissing(from, tag) => {
-                    if gui.find(tag).is_none() {
-                        crate::screens::copy_below(gui, from, tag);
-                    }
-                }
-                Reshape::Like(tag, like) => crate::screens::look_like(gui, (tag, like)),
-            }
-        }
-    }
-
-    fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
-        if control.tag == "LB_DESC" {
-            return self.help(vm);
-        }
-        match self.role(&control.tag) {
+impl Page {
+    /// The control `tag`'s look and value, as its role says.
+    fn role_state(&self, tag: &str, vm: &ViewModel) -> ControlState {
+        match self.role(tag) {
             Some(Toggle(key)) => ControlState {
                 selected: on(vm, key),
                 ..ControlState::default()
@@ -1599,7 +1723,8 @@ impl Screen for Page {
         }
     }
 
-    fn press(&mut self, tag: &str, vm: &ViewModel, out: &mut Vec<Intent>) {
+    /// The control `tag` pressed, as its role says.
+    fn press_role(&mut self, tag: &str, vm: &ViewModel, out: &mut Vec<Intent>) {
         match self.role(tag) {
             Some(Toggle(key) | ToggleAs(key, _)) => {
                 out.push(Intent::Setting(key.into(), (!on(vm, key)).to_string()));
@@ -1638,6 +1763,77 @@ impl Screen for Page {
             Some(Defaults) => out.push(Intent::Setting("reset".into(), self.spec.name.into())),
             _ => {}
         }
+    }
+}
+
+impl Screen for Page {
+    /// A page with Cancel (the advanced graphics) puts back what changed.
+    fn cancels(&self) -> bool {
+        self.spec
+            .roles
+            .iter()
+            .any(|(_, role)| matches!(role, Cancel))
+    }
+
+    /// Its OK or Close, which keeps what changed (Menu; B may cancel).
+    fn accept(&self) -> Option<&str> {
+        self.spec
+            .roles
+            .iter()
+            .find(|(_, role)| matches!(role, Back))
+            .map(|(tag, _)| *tag)
+    }
+
+    fn id(&self) -> ScreenId {
+        ScreenId(self.spec.name)
+    }
+
+    fn layout(&self) -> &str {
+        self.spec.layout
+    }
+
+    fn focused(&mut self, tag: &str, _vm: &ViewModel) {
+        self.focus = Some(tag.to_string());
+    }
+
+    fn shape(&self, gui: &mut fmt_odyssey::gui::Gui) {
+        for (_, reshape) in RESHAPED.iter().filter(|(page, _)| *page == self.spec.name) {
+            match reshape {
+                Reshape::Stack(at, tags) => {
+                    crate::screens::stack_under(gui, *at, tags, RESHAPE_GAP)
+                }
+                Reshape::Under(tag, after) => {
+                    crate::screens::move_under(gui, (tag, after), RESHAPE_GAP)
+                }
+                Reshape::BelowIfMissing(from, tag) => {
+                    if gui.find(tag).is_none() {
+                        crate::screens::copy_below(gui, from, tag);
+                    }
+                }
+                Reshape::Like(tag, like) => crate::screens::look_like(gui, (tag, like)),
+                Reshape::Raise(tags, to) => crate::screens::raise_to(gui, tags, to),
+                Reshape::Lower(tags, like) => {
+                    crate::screens::lower_by(gui, tags, like, RESHAPE_GAP)
+                }
+                Reshape::Unlinked => crate::screens::unlink(gui),
+            }
+        }
+    }
+
+    fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
+        if control.tag == "LB_DESC" {
+            return self.help(vm);
+        }
+        let mut state = self.role_state(&control.tag, vm);
+        state.disabled |= self.gated(&control.tag, vm);
+        state
+    }
+
+    fn press(&mut self, tag: &str, vm: &ViewModel, out: &mut Vec<Intent>) {
+        if self.gated(tag, vm) {
+            return;
+        }
+        self.press_role(tag, vm, out);
     }
 
     /// A list's row activated (a click, Enter or the pad's A). A check box

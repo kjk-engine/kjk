@@ -8,7 +8,11 @@
 //! `camera.height`, `camera.shoulder`, `camera.fov`), a choice
 //! (`camera.tracking`) and a check box (`camera.body_fade`); a preset
 //! (`camera.preset`) sets the four sliders at once, and names the one they
-//! match (`custom` when none).
+//! match (`custom` when none). The melee camera (`camera.melee.…`) and the
+//! guns' camera (`camera.gun.…`) each have the same four sliders and the
+//! same presets. Each also has a check box (`camera.melee.same`,
+//! `camera.gun.same`) that makes it use the default camera's settings
+//! instead of its own.
 
 use bevy::prelude::*;
 
@@ -79,9 +83,16 @@ const SLIDERS: [&Slider; 4] = [&RANGE, &HEIGHT, &SHOULDER, &FOV];
 pub(crate) const PRESET: &str = "camera.preset";
 pub(crate) const TRACKING: &str = "camera.tracking";
 pub(crate) const BODY_FADE: &str = "camera.body_fade";
-/// Where the camera goes while a gun is in hand: a preset's framing, or
-/// `same` for the camera's own.
+/// The guns' camera preset.
 pub(crate) const GUN: &str = "camera.gun";
+/// Whether the guns use the default camera's settings (`true`) or their
+/// own.
+pub(crate) const GUN_SAME: &str = "camera.gun.same";
+/// The melee camera's preset.
+pub(crate) const MELEE_PRESET: &str = "camera.melee";
+/// Whether melee weapons and the fists use the default camera's settings
+/// (`true`) or their own.
+pub(crate) const MELEE_SAME: &str = "camera.melee.same";
 
 /// The presets: each one's name and where it puts the range, height,
 /// shoulder and field of view sliders.
@@ -101,26 +112,51 @@ const PRESETS: [(&str, [&str; 4]); 4] = [
 ];
 
 /// The guns' range slider's setting (the zoom moves it while a gun is
-/// readied).
+/// readied and the guns have their own camera).
 pub(crate) const GUN_RANGE_KEY: &str = "camera.gun.range";
+/// The melee camera's range slider's setting (the zoom moves it while a
+/// melee weapon or the fists are readied and melee has its own camera).
+pub(crate) const MELEE_RANGE_KEY: &str = "camera.melee.range";
 
-/// A camera's four sliders and the preset they are named by: the camera's
-/// own (melee, empty hands) and the guns'.
+/// A camera's four sliders, the preset they are named by, and the check
+/// box that makes it use the default camera's settings instead, with that
+/// check box's default (none for the default camera itself).
 pub(crate) struct Profile {
     pub(crate) preset: &'static str,
+    same: Option<(&'static str, &'static str)>,
     keys: [&'static str; 4],
     defaults: [&'static str; 4],
 }
 
-pub(crate) const MELEE: Profile = Profile {
+/// The default camera. The camera uses it while the watched character's
+/// weapons are put away, and for every weapon whose camera uses the
+/// default camera's settings.
+pub(crate) const DEFAULT: Profile = Profile {
     preset: PRESET,
+    same: None,
     keys: [RANGE.key, HEIGHT.key, SHOULDER.key, FOV.key],
     defaults: PRESETS[0].1,
 };
 
-/// Over the shoulder by default.
+/// The melee camera, for lightsabers, vibroblades, stun batons and the
+/// fists. It uses the default camera's settings by default.
+pub(crate) const MELEE: Profile = Profile {
+    preset: MELEE_PRESET,
+    same: Some((MELEE_SAME, "true")),
+    keys: [
+        MELEE_RANGE_KEY,
+        "camera.melee.height",
+        "camera.melee.shoulder",
+        "camera.melee.fov",
+    ],
+    defaults: PRESETS[0].1,
+};
+
+/// The guns' camera, for blasters. It has its own settings by default,
+/// over the shoulder.
 pub(crate) const GUNS: Profile = Profile {
     preset: GUN,
+    same: Some((GUN_SAME, "false")),
     keys: [
         GUN_RANGE_KEY,
         "camera.gun.height",
@@ -130,9 +166,10 @@ pub(crate) const GUNS: Profile = Profile {
     defaults: PRESETS[1].1,
 };
 
-const PROFILES: [&Profile; 2] = [&MELEE, &GUNS];
+const PROFILES: [&Profile; 3] = [&DEFAULT, &MELEE, &GUNS];
 
-/// The guns' preset that turns their framing off: the camera's own.
+/// The guns' preset that an older settings file used for "the camera's
+/// own framing" (`retire_same`).
 const SAME: &str = "same";
 
 impl Profile {
@@ -146,11 +183,23 @@ impl Profile {
         }))
     }
 
+    /// Its own framing as `value` reads it, or none while its check box
+    /// says it uses the default camera's settings.
+    fn own_framing<'a>(&self, value: &impl Fn(&str) -> Option<&'a str>) -> Option<Framing> {
+        let uses_default = self
+            .same
+            .is_some_and(|(key, default)| value(key).unwrap_or(default) == "true");
+        (!uses_default).then(|| self.framing(value))
+    }
+
     /// Its settings and their defaults.
     pub(crate) fn defaults(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
         let preset = PRESETS.iter().find(|(_, shares)| *shares == self.defaults);
         let named = preset.map_or("custom", |(name, _)| name);
-        std::iter::once((self.preset, named)).chain(self.keys.into_iter().zip(self.defaults))
+        self.same
+            .into_iter()
+            .chain(std::iter::once((self.preset, named)))
+            .chain(self.keys.into_iter().zip(self.defaults))
     }
 
     /// The settings `name`'s preset sets: its sliders (none for a name no
@@ -187,17 +236,32 @@ pub(crate) fn slider_of(key: &str) -> Option<&'static Profile> {
         .find(|profile| profile.keys.contains(&key))
 }
 
-/// The camera page's settings and their defaults: the camera's own
-/// profile, how it follows, the body's fade.
-pub(crate) fn camera_defaults() -> impl Iterator<Item = (&'static str, &'static str)> {
-    MELEE
-        .defaults()
-        .chain([(TRACKING, "ja"), (BODY_FADE, "true")])
+/// Every camera setting and its default: how the camera follows, whether
+/// the body fades, and all three cameras. The camera page's Default button
+/// puts all of them back.
+pub(crate) fn defaults() -> impl Iterator<Item = (&'static str, &'static str)> {
+    [(TRACKING, "ja"), (BODY_FADE, "true")]
+        .into_iter()
+        .chain(PROFILES.into_iter().flat_map(Profile::defaults))
 }
 
-/// Every camera setting and its default, for the settings' table.
-pub(crate) fn defaults() -> impl Iterator<Item = (&'static str, &'static str)> {
-    camera_defaults().chain(GUNS.defaults())
+/// An older settings file's guns preset `same` (the guns using the
+/// camera's own framing) becomes the guns' check box turned on, and the
+/// guns' preset is named again from their sliders. True when it changed
+/// something.
+pub(crate) fn retire_same(read: &mut std::collections::BTreeMap<String, String>) -> bool {
+    if read.get(GUN).map(String::as_str) != Some(SAME) {
+        return false;
+    }
+    let named = GUNS.preset_named(|key| {
+        read.get(key).map(String::as_str).or_else(|| {
+            let i = GUNS.keys.iter().position(|own| *own == key)?;
+            Some(GUNS.defaults[i])
+        })
+    });
+    read.insert(GUN.into(), named.into());
+    read.insert(GUN_SAME.into(), "true".into());
+    true
 }
 
 /// How closely the camera follows: JA's damping, a stiffer one, or none.
@@ -301,8 +365,13 @@ impl Framing {
 /// The camera the options ask for.
 #[derive(Resource, Debug, Clone, Copy, PartialEq)]
 pub struct CameraTune {
+    /// The default camera's framing.
     pub framing: Framing,
-    /// While a gun is in the watched character's hand (none: `framing`).
+    /// While a melee weapon or the fists are readied in the watched
+    /// character's hands (none: `framing`).
+    pub melee: Option<Framing>,
+    /// While a gun is readied in the watched character's hand (none:
+    /// `framing`).
     pub gun: Option<Framing>,
     pub tracking: Tracking,
     pub body_fade: bool,
@@ -318,8 +387,11 @@ impl CameraTune {
     /// From the settings `value` reads (none: each default).
     pub fn from_settings<'a>(value: impl Fn(&str) -> Option<&'a str>) -> CameraTune {
         CameraTune {
-            framing: MELEE.framing(&value),
-            gun: (value(GUN) != Some(SAME)).then(|| GUNS.framing(&value)),
+            framing: DEFAULT.framing(&value),
+            melee: MELEE.own_framing(&value),
+            gun: GUNS
+                .own_framing(&value)
+                .filter(|_| value(GUN) != Some(SAME)),
             tracking: Tracking::named(value(TRACKING).unwrap_or("ja")),
             body_fade: value(BODY_FADE).is_none_or(|on| on != "false"),
         }

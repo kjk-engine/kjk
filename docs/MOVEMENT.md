@@ -192,14 +192,24 @@ walker going round a body it overlapped stopped and started step by step). `moti
   Jedi Academy, Over the Shoulder, KOTOR (`camerastyle.2da`'s 3.2 m and
   55°), Close. They stand in a window, or headless with `KJK_SETTINGS`;
   other headless runs keep JA's camera.
-- A gun readied in the watched character's hand (drawn for a fight,
-  `weapons::armed`, not only carried or holstered) takes the camera to the
-  guns' own camera in 300 ms and back in 1.2 s once it is put away, eased
-  in and out (smootherstep) and damped as ever, so neither end snaps
-  (Movie Duels' aiming camera takes 250 ms). The
-  guns' camera has its own four sliders (`camera.gun.*`, its own page) and
-  presets (Over the Shoulder by default, Close, KOTOR, Jedi Academy), or
-  Default Camera for none (the camera page's). The zoom moves the range of the camera in use.
+- There are three cameras: the default camera, the melee camera and the
+  guns' camera. The default camera is used while the watched character's
+  weapons are put away. The melee camera is used while a lightsaber, a
+  vibroblade, a stun baton or the fists are readied for a fight
+  (`weapons::armed`, not only carried). The guns' camera is used while a
+  blaster is readied. Each camera has its own page with four sliders and
+  the same presets (`camera.*`, `camera.melee.*`, `camera.gun.*`).
+- The melee and guns' cameras each have a "Use Default Camera Settings"
+  button (`camera.melee.same`, `camera.gun.same`). While it is on, that
+  camera uses the default camera's framing, and its sliders and preset are
+  grayed. The melee camera uses the default camera's settings by default.
+  The guns' camera has its own settings by default, over the shoulder.
+- When the watched character readies a weapon whose camera has its own
+  settings, the camera glides to that camera's framing over 0.5 seconds.
+  When the weapon is put away, the camera glides back to the default
+  camera over 0.5 seconds. The glide is eased in and out (smootherstep)
+  and the camera stays damped as ever, so neither end snaps. The zoom
+  moves the range of the camera in use.
   The swap key (the middle mouse button) puts the shoulder on the other
   side, in either camera.
 - The shoulder moves the camera across its own line after the chase, traced

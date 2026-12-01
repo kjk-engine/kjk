@@ -1058,6 +1058,10 @@ const HILT_DOUBLE: &str = "saber.hilt.double";
 /// The camera's options page (`camera_tune`): its Default puts every camera
 /// setting back.
 pub(crate) const CAMERA_PAGE: &str = "options_camera";
+/// The default camera's page: its Default puts the default camera back.
+pub(crate) const DEFAULT_CAMERA_PAGE: &str = "options_camera_default";
+/// The melee camera's page: its Default puts the melee camera back.
+pub(crate) const MELEE_CAMERA_PAGE: &str = "options_camera_melee";
 /// The guns' camera page: its Default puts their camera back.
 pub(crate) const GUN_CAMERA_PAGE: &str = "options_camera_guns";
 
@@ -1391,6 +1395,7 @@ impl Settings {
                         | retire_mda(&mut read, movie_duels_found() != vfs::MovieDuels::Absent)
                         | block_on_alt(&mut read);
                     changed |= one_shadow_setting(&mut read) | retire_duel_stances(&mut read);
+                    changed |= camera_tune::retire_same(&mut read);
                     settings.values.extend(read);
                 }
                 // The file is kept aside for the player, and the defaults
@@ -1458,9 +1463,8 @@ impl Settings {
     /// the pad's chords, `pad`) back. Keys must name a key a binding may
     /// use, chords a chord (or `none`).
     pub fn apply(&mut self, key: &str, value: &str) {
-        // A camera's preset sets its sliders (Custom, the cycle's last, and
-        // the guns' Same as Melee move none); a slider moved names its
-        // camera's preset again.
+        // A camera's preset sets its sliders (Custom, the cycle's last,
+        // moves none); a slider moved names its camera's preset again.
         if let Some(profile) = camera_tune::preset_of(key) {
             for (name, share) in profile.preset_values(value).into_iter().flatten() {
                 self.values.insert(name.into(), share.into());
@@ -1490,11 +1494,15 @@ impl Settings {
                     self.values.remove(&format!("pad.{name}"));
                 }
             }
-            ("reset", page @ (CAMERA_PAGE | GUN_CAMERA_PAGE)) => {
-                let reset: Vec<_> = if page == CAMERA_PAGE {
-                    camera_tune::camera_defaults().collect()
-                } else {
-                    camera_tune::GUNS.defaults().collect()
+            (
+                "reset",
+                page @ (CAMERA_PAGE | DEFAULT_CAMERA_PAGE | MELEE_CAMERA_PAGE | GUN_CAMERA_PAGE),
+            ) => {
+                let reset: Vec<_> = match page {
+                    DEFAULT_CAMERA_PAGE => camera_tune::DEFAULT.defaults().collect(),
+                    MELEE_CAMERA_PAGE => camera_tune::MELEE.defaults().collect(),
+                    GUN_CAMERA_PAGE => camera_tune::GUNS.defaults().collect(),
+                    _ => camera_tune::defaults().collect(),
                 };
                 for (name, default) in reset {
                     self.values.insert(name.into(), default.into());
