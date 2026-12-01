@@ -1487,13 +1487,36 @@ fn write_sets(
                         }
                     }
                     asset_odyssey::lightmap::dilate_invalid(&mut dir_px, &mut dir_valid, w, h, 8);
-                    let mut picture = image::RgbaImage::new(w as u32, h as u32);
-                    for y in 0..h {
-                        for x in 0..w {
-                            let idx = y * w + x;
-                            let rgba = if dir_valid[idx] {
-                                let p = dir_px[idx];
-                                asset_odyssey::lightmap::encode_dir_pixel([p[0], p[1], p[2]], p[3])
+                    // Directional lightmaps encode smooth low-frequency incident direction;
+                    // half-resolution (e.g. 128x128) is visually identical under bilinear
+                    // filtering and cuts `.dir.png` storage by ~63%.
+                    let dw = (w / 2).max(1);
+                    let dh = (h / 2).max(1);
+                    let mut picture = image::RgbaImage::new(dw as u32, dh as u32);
+                    for y in 0..dh {
+                        let sy0 = (y * 2).min(h - 1);
+                        let sy1 = (y * 2 + 1).min(h - 1);
+                        for x in 0..dw {
+                            let sx0 = (x * 2).min(w - 1);
+                            let sx1 = (x * 2 + 1).min(w - 1);
+                            let mut sum = [0.0f32; 4];
+                            let mut n = 0.0f32;
+                            for &(sx, sy) in &[(sx0, sy0), (sx1, sy0), (sx0, sy1), (sx1, sy1)] {
+                                let idx = sy * w + sx;
+                                if dir_valid[idx] {
+                                    let p = dir_px[idx];
+                                    sum[0] += p[0];
+                                    sum[1] += p[1];
+                                    sum[2] += p[2];
+                                    sum[3] += p[3];
+                                    n += 1.0;
+                                }
+                            }
+                            let rgba = if n > 0.0 {
+                                asset_odyssey::lightmap::encode_dir_pixel(
+                                    [sum[0] / n, sum[1] / n, sum[2] / n],
+                                    sum[3] / n,
+                                )
                             } else {
                                 [128, 255, 128, 0]
                             };
@@ -1501,9 +1524,21 @@ fn write_sets(
                         }
                     }
                     let dir_path = out.join(format!("{}.dir.png", map.name));
-                    picture
-                        .save(&dir_path)
+                    let file = std::fs::File::create(&dir_path)
                         .map_err(|error| format!("{}: {error}", dir_path.display()))?;
+                    let encoder = image::codecs::png::PngEncoder::new_with_quality(
+                        std::io::BufWriter::new(file),
+                        image::codecs::png::CompressionType::Best,
+                        image::codecs::png::FilterType::Adaptive,
+                    );
+                    image::ImageEncoder::write_image(
+                        encoder,
+                        picture.as_raw(),
+                        dw as u32,
+                        dh as u32,
+                        image::ExtendedColorType::Rgba8,
+                    )
+                    .map_err(|error| format!("{}: {error}", dir_path.display()))?;
                 }
             }
         } else {

@@ -68,7 +68,11 @@ use crate::viewer::{Placed, RoomView};
 
 /// The file in a bake's set that holds indirect-only 3D probes and live sun
 /// metadata for Phase 3 hybrid character lighting.
+/// Legacy text file holding indirect-only 3D probes for hybrid character lighting.
 pub const HYBRID_FILE: &str = "probes-hybrid.txt";
+
+/// Compact binary file holding indirect-only 3D probes for hybrid character lighting.
+pub const HYBRID_BIN_FILE: &str = "probes-hybrid.bin";
 
 /// Whether Phase 3 hybrid character lighting (`probes-hybrid.txt` + live
 /// direct fitted lights & suns) is used when a bake provides it.

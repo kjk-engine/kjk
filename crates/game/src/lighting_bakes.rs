@@ -93,6 +93,7 @@ pub fn shipped(file: &str) -> bool {
                 | "unlit.txt"
                 | "placeables.txt"
                 | crate::light_probes::HYBRID_FILE
+                | crate::light_probes::HYBRID_BIN_FILE
                 | crate::stored_fill::STORED_FILE
                 | bake_fingerprint::FILE
         )

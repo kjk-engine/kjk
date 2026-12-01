@@ -1822,6 +1822,7 @@ pub(super) fn bake_lights(
         "probes.txt",
         PROBES_SUN,
         PROBES_HYBRID,
+        PROBES_HYBRID_BIN,
         kjk_game::placeable_light::FILE,
     ] {
         let _ = std::fs::remove_file(folder.join("b").join(name));
@@ -1903,7 +1904,7 @@ pub(super) fn bake_lights(
         }
         if !probe_indirect_linear.is_empty() {
             write_probes_hybrid(
-                &folder.join("b").join(PROBES_HYBRID),
+                &folder.join("b").join(PROBES_HYBRID_BIN),
                 &probes,
                 (&probe_indirect_linear, &probe_scales, &probe_sun, &probe_sun2),
                 &stored_refs,
@@ -2695,12 +2696,14 @@ fn write_probes(path: &Path, probes: &[(String, Vec3)], light: &[Vec3], stored: 
 /// The file of a bake's set that holds the probes for the live sun
 /// (`write_probes_sun`).
 const PROBES_SUN: &str = "probes-sun.txt";
-/// The file of a bake's set that holds indirect-only 3D probes for hybrid
-/// live direct fitted-light and sun shading (`write_probes_hybrid`).
+/// Legacy text file name (removed on re-bake).
 const PROBES_HYBRID: &str = kjk_game::light_probes::HYBRID_FILE;
+/// Compact binary file holding indirect-only 3D probes for hybrid
+/// live direct fitted-light and sun shading (`write_probes_hybrid`).
+const PROBES_HYBRID_BIN: &str = kjk_game::light_probes::HYBRID_BIN_FILE;
 
-/// Writes indirect-only 3D probes and live sun metadata to `path` for
-/// Phase 3 hybrid character lighting (`viewer::baked_probes`).
+/// Writes indirect-only 3D probes and live sun metadata to `path` in compact
+/// deflate-compressed `KJP1` binary format (`viewer::baked_probes`).
 fn write_probes_hybrid(
     path: &Path,
     probes: &[(String, Vec3)],
@@ -2708,28 +2711,33 @@ fn write_probes_hybrid(
     stored: &StoredRefs,
     [sun1, sun2]: [Option<(Vec3, Vec3)>; 2],
 ) -> Result<(), String> {
-    let mut text = String::from(
-        "# Indirect-only 3D probes for hybrid character lighting (crates/launcher/src/detail_bake/gpu.rs).\n\
-         # sun / sun2: way toward sun in Bevy space (x y z) and linear colour (r g b).\n\
-         # Each probe: room x y z direct_scale sun1_vis sun2_vis followed by linear HDR indirect\n\
-         # irradiance on +x, -x, +y, -y, +z, -z (Bevy axes), and optional @<map>:<texel> fill ref.\n",
-    );
-    stored.header(&mut text);
-    let write_sun = |text: &mut String, tag: &str, sun: Option<(Vec3, Vec3)>| -> Option<(f32, f32)> {
-        let (toward, colour) = sun?;
+    let pack_sun = |sun: Option<(Vec3, Vec3)>| {
+        let Some((toward, colour)) = sun else {
+            return (None, None);
+        };
         let way = Vec3::new(toward.x, toward.z, -toward.y).normalize_or_zero();
-        let _ = writeln!(
-            text,
-            "{tag} {:.5} {:.5} {:.5} {:.5} {:.5} {:.5}",
-            way.x, way.y, way.z, colour.x, colour.y, colour.z
-        );
         let facing: f32 = PROBE_AXES.iter().map(|axis| axis.dot(toward).max(0.0)).sum();
         let strength = luma(colour).max(1e-6);
-        Some((facing, strength))
+        (
+            Some((way.to_array(), colour.to_array())),
+            Some((facing, strength)),
+        )
     };
-    let s1_meta = write_sun(&mut text, "sun", sun1);
-    let s2_meta = write_sun(&mut text, "sun2", sun2);
+    let (sun1_bin, s1_meta) = pack_sun(sun1);
+    let (sun2_bin, s2_meta) = pack_sun(sun2);
+
+    let mut room_index = std::collections::BTreeMap::<String, u16>::new();
+    let mut rooms = Vec::<String>::new();
+    let mut records = Vec::with_capacity(probes.len());
     for (k, (room, at)) in probes.iter().enumerate() {
+        let room_idx = if let Some(&idx) = room_index.get(room) {
+            idx
+        } else {
+            let idx = u16::try_from(rooms.len()).map_err(|_| "too many probe rooms".to_string())?;
+            rooms.push(room.clone());
+            room_index.insert(room.clone(), idx);
+            idx
+        };
         let sun_vis = |meta: Option<(f32, f32)>, samples: &[Vec3]| -> f32 {
             meta.map_or(0.0, |(facing, strength)| {
                 let reached: f32 = samples[6 * k..6 * k + 6].iter().map(|light| luma(*light)).sum();
@@ -2738,20 +2746,30 @@ fn write_probes_hybrid(
         };
         let sun1_vis = sun_vis(s1_meta, probe_sun);
         let sun2_vis = sun_vis(s2_meta, probe_sun2);
-        let scale = scales.get(k).copied().unwrap_or(1.0);
-        let _ = write!(
-            text,
-            "{room} {:.3} {:.3} {:.3} {scale:.4} {sun1_vis:.4} {sun2_vis:.4}",
-            at.x, at.y, at.z
-        );
-        for side in &indirect[6 * k..6 * k + 6] {
-            let side = side.max(Vec3::ZERO);
-            let _ = write!(text, " {:.5} {:.5} {:.5}", side.x, side.y, side.z);
-        }
-        text.push_str(&stored.word(k));
-        text.push('\n');
+        let direct_scale = scales.get(k).copied().unwrap_or(1.0);
+        let ind = std::array::from_fn(|s| indirect[6 * k + s].max(Vec3::ZERO).to_array());
+        let stored_ref = stored.at[k].map(|(m, t)| (m as u16, t as u32));
+        records.push(asset_odyssey::lightmap::HybridProbeRecord {
+            room_idx,
+            at: at.to_array(),
+            direct_scale,
+            sun1_vis,
+            sun2_vis,
+            indirect: ind,
+            stored_ref,
+        });
     }
-    std::fs::write(path, text).map_err(|error| format!("{}: {error}", path.display()))
+    let set = asset_odyssey::lightmap::HybridProbeSet {
+        format: kjk_game::bake_fingerprint::FORMAT,
+        sun1: sun1_bin,
+        sun2: sun2_bin,
+        rooms,
+        maps: stored.maps.clone(),
+        probes: records,
+    };
+    let bytes = asset_odyssey::lightmap::encode_hybrid_probes(&set)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    std::fs::write(path, bytes).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// Writes the probes for the live sun to `path`, which the game reads under

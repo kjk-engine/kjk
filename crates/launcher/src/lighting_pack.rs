@@ -477,7 +477,10 @@ fn write_zip(path: &Path, sets: &[Set]) -> Result<(usize, u64), String> {
             let bytes =
                 std::fs::read(&source).map_err(|error| format!("{}: {error}", source.display()))?;
             let lower = name.to_ascii_lowercase();
-            let options = if lower.ends_with(".png") || lower.ends_with(".klm") {
+            let options = if lower.ends_with(".png")
+                || lower.ends_with(".klm")
+                || lower.ends_with(".bin")
+            {
                 stored
             } else {
                 deflated

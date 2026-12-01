@@ -1339,6 +1339,68 @@ fn baked_probes(
         let mut sun = None;
         let mut sun2 = None;
         for Used { folder, .. } in used {
+            if let Ok(bytes) = std::fs::read(folder.path.join(crate::light_probes::HYBRID_BIN_FILE))
+                && let Some(bin) = asset_odyssey::lightmap::decode_hybrid_probes(&bytes)
+            {
+                if bin.format != crate::bake_fingerprint::FORMAT {
+                    continue;
+                }
+                if let Some((way, col)) = bin.sun1 {
+                    sun = Some(crate::light_probes::ProbeSun {
+                        way: bevy::math::Vec3::from(way).normalize_or_zero(),
+                        colour: bevy::math::Vec3::from(col),
+                        curve: bevy::math::Vec3::ONE,
+                    });
+                }
+                if let Some((way, col)) = bin.sun2 {
+                    sun2 = Some((
+                        bevy::math::Vec3::from(way).normalize_or_zero(),
+                        bevy::math::Vec3::from(col),
+                    ));
+                }
+                let maps: Vec<crate::stored_fill::StoredMap> = bin
+                    .maps
+                    .into_iter()
+                    .map(|(name, width, height)| crate::stored_fill::StoredMap {
+                        name: name.to_ascii_lowercase(),
+                        width,
+                        height,
+                    })
+                    .collect();
+                let mut fills = StoredFills::new(stored, folder);
+                for p in bin.probes {
+                    let Some(room_name) = bin.rooms.get(usize::from(p.room_idx)) else {
+                        continue;
+                    };
+                    let room = room_name.to_ascii_lowercase();
+                    if !names.contains(&room) || fallen_back.contains(&room) {
+                        continue;
+                    }
+                    let parts = p.stored_ref.and_then(|(m, t)| {
+                        maps.get(usize::from(m))
+                            .and_then(|map| fills.parts(map, t as usize))
+                    });
+                    let light = std::array::from_fn(|side| {
+                        let side_lin = bevy::math::Vec3::from(p.indirect[side]);
+                        match parts {
+                            Some((stored_px, fill, floor)) => crate::stored_fill::with_fill_linear(
+                                side_lin, stored_px, fill, floor,
+                            ),
+                            None => side_lin,
+                        }
+                    });
+                    probes.push(crate::light_probes::BakedProbe {
+                        room,
+                        at: bevy::math::Vec3::from(p.at),
+                        light,
+                        direct_scale: p.direct_scale,
+                        sun: p.sun1_vis,
+                        sun2: p.sun2_vis,
+                    });
+                }
+                fills.report("probes-hybrid");
+                continue;
+            }
             let Ok(text) =
                 std::fs::read_to_string(folder.path.join(crate::light_probes::HYBRID_FILE))
             else {
