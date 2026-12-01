@@ -86,6 +86,26 @@ pub struct Targeted {
     /// The target's own model when it is a door or a placeable: `project`
     /// floats the block over one of the model's nodes in its place.
     menu_model: Option<MenuModel>,
+    /// The middle of the target's pick volume in the game's space and the
+    /// volume's width (metres, `reticle_body`), which `project` puts on
+    /// the screen for the reticle round the target.
+    body: Option<([f32; 3], f32)>,
+}
+
+/// The narrowest the reticle round a target is measured as, in metres: a
+/// creature's pick volume, 0.4 metres in radius. An open door has no pick
+/// volume of its own (it is picked by its brushes) and takes this width.
+const RETICLE_LEAST_WIDTH: f32 = 0.8;
+
+/// The middle of `candidate`'s pick volume (game space, metres), half its
+/// height over its feet, and the volume's width, twice its radius but never
+/// under `RETICLE_LEAST_WIDTH`. The reticle round the target is centred on
+/// that middle and is as wide as the volume
+/// (`ui::screens::hud::interaction_reticle`).
+fn reticle_body(candidate: &sim::target::Candidate) -> ([f32; 3], f32) {
+    let [x, y, z] = candidate.feet;
+    let width = (2.0 * candidate.radius).max(RETICLE_LEAST_WIDTH);
+    ([x, y, z + candidate.height / 2.0], width)
 }
 
 /// A door or placeable the block floats over: its object number, and
@@ -423,6 +443,10 @@ fn project(
     (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
     mut last: Local<Option<ui::vm::TargetPoint>>,
 ) {
+    // The Interface options "Interaction reticle on enemies" and
+    // "Interaction reticle on non-enemies".
+    let on_foes = ui::draw::kjk_option(&ui.vm.settings, ui::draw::ENEMY_RETICLE);
+    let on_others = ui::draw::interact_reticle(&ui.vm.settings);
     let Some(target) = ui.vm.target.as_mut() else {
         *last = None;
         return;
@@ -435,6 +459,15 @@ fn project(
         });
     // Back in the game's space, for the dumps.
     let game = |at: Vec3| (crate::scene::game_to_bevy().inverse() * at).to_array();
+    // The reticle marks what may be used or talked to, while
+    // "Interaction reticle on non-enemies" is on (it is unless set off).
+    // A foe has one only while "Interaction reticle on enemies" is on.
+    let shown = if target.hostile { on_foes } else { on_others };
+    target.reticle = targeted
+        .object
+        .and(targeted.body)
+        .filter(|_| shown)
+        .and_then(|body| reticle_on_screen(body, &cameras));
     if dump_due.0 {
         facts.0.insert(
             "target_point".into(),
@@ -442,6 +475,10 @@ fn project(
                 "model": targeted.menu_model.map(|menu| [menu.object, u32::from(menu.corpse)]),
                 "from_model": drawn.map(game),
                 "menu": targeted.menu,
+                "body": targeted.body,
+                "reticle": target.reticle.map(|reticle| {
+                    serde_json::json!({ "at": reticle.at, "tall": reticle.tall })
+                }),
             }),
         );
     }
@@ -450,6 +487,29 @@ fn project(
         *last = projected;
     }
     target.point = *last;
+}
+
+/// The middle of the target's pick volume on the screen as the scene's
+/// camera sees it now, and how high the volume's width looks there
+/// (`Targeted::body`), for the reticle round the target. The width is
+/// measured along the camera's up, so it shrinks with distance alone and
+/// not with the angle the target is seen at. None while the middle is
+/// behind the camera, or there is no scene camera.
+fn reticle_on_screen(
+    (middle, width): ([f32; 3], f32),
+    cameras: &Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
+) -> Option<ui::vm::TargetReticle> {
+    let (place, camera) = cameras.single().ok()?;
+    let at = crate::scene::game_to_bevy() * Vec3::from_array(middle);
+    if place.affine().inverse().transform_point3(at).z > 0.0 {
+        return None;
+    }
+    let ndc = camera.world_to_ndc(place, at)?;
+    let top = camera.world_to_ndc(place, at + place.up() * width)?;
+    Some(ui::vm::TargetReticle {
+        at: [(ndc.x + 1.0) / 2.0, (1.0 - ndc.y) / 2.0],
+        tall: (top.y - ndc.y).abs() / 2.0,
+    })
 }
 
 /// The target's menu point on the screen as the scene's camera sees it now
@@ -1063,10 +1123,10 @@ fn target(
         }
     }
     let progress = entity_of(index).and_then(|body| revive_done(body, sim_ms));
-    targeted.menu = entity_of(index).map(|entity| {
-        let candidate = candidates.iter().find(|candidate| candidate.index == index);
-        menu_point(entity, instances.of_entity(entity), candidate)
-    });
+    let candidate = candidates.iter().find(|candidate| candidate.index == index);
+    targeted.menu =
+        entity_of(index).map(|entity| menu_point(entity, instances.of_entity(entity), candidate));
+    targeted.body = entity_of(index).and(candidate).map(reticle_body);
     targeted.menu_model =
         entity_of(index).and_then(|entity| menu_model(entity, instances.of_entity(entity), level));
     // The worn items' icons and names, by id.
@@ -1153,6 +1213,7 @@ fn target(
         busy: targeted.walk.is_some() || targeted.reviving.is_some(),
         progress,
         point: None,
+        reticle: None,
         cycle,
     });
     targeted.choices = choices;

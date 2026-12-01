@@ -2425,10 +2425,12 @@ fn settings_of(intents: &[Intent]) -> Vec<(String, String)> {
 
 /// kjk's Interface page: the graphics page opens it from its framed button
 /// in the unused force speed box's place. It is a list on the Feedback
-/// page's layout under its own title. Its nine rows are the menu width,
+/// page's layout under its own title. Its eleven rows are the menu width,
 /// the image aspect ratio, the text size, the text scale, the notifications
-/// in the corner, the target block at the top centre, the frame rate limit,
-/// the sharpening and "Join nearby conversations", which is ticked while
+/// in the corner, the target block at the top centre, the interaction
+/// reticle on non-enemies, the interaction reticle on enemies, the frame
+/// rate limit, the sharpening and "Join nearby conversations". The
+/// non-enemies reticle and "Join nearby conversations" are ticked while
 /// unset. A stepped
 /// row shows its name and its value and has no check box.
 /// Activating each row sets its setting. Left and Right step the cursor's
@@ -2437,12 +2439,13 @@ fn settings_of(intents: &[Intent]) -> Vec<(String, String)> {
 /// the game reads it, and steps from it to the nearest listed rate. The
 /// description box tells the cursor's row. With nothing set, every option is KOTOR 2's way: the menus
 /// fill the screen, pictures stretch, the text is KOTOR 2's size, the
-/// notifications are centred, the target block floats and the frame rate
-/// has no limit.
+/// notifications are centred, the target block floats, a target that is
+/// not hostile has a reticle and an enemy has none, and the frame rate has
+/// no limit.
 pub(super) fn interface_options() -> Vec<Check> {
     use crate::draw::{
-        CORNER_NOTICES, IMAGE_ASPECT, MenuWidth, SmallFonts, TARGET_TOP, TextScale, image_aspect,
-        kjk_option,
+        CORNER_NOTICES, ENEMY_RETICLE, IMAGE_ASPECT, INTERACT_RETICLE, MenuWidth, SmallFonts,
+        TARGET_TOP, TextScale, image_aspect, interact_reticle, kjk_option,
     };
     use crate::screens::options::{FRAME_LIMIT, JOIN_TALKS, SHARPENING};
     let mut assets = Fake::new();
@@ -2528,6 +2531,8 @@ pub(super) fn interface_options() -> Vec<Check> {
         ("Text scale: 100%", false, true),
         ("Notifications in the corner", false, false),
         ("Target block at the top centre", true, false),
+        ("Interaction reticle on non-enemies", true, false),
+        ("Interaction reticle on enemies", false, false),
         ("Frame rate limit: Off", false, true),
         ("Sharpening: Medium", false, true),
         ("Join nearby conversations", true, false),
@@ -2542,6 +2547,8 @@ pub(super) fn interface_options() -> Vec<Check> {
         (TextScale::SETTING, "110"),
         (CORNER_NOTICES, "true"),
         (TARGET_TOP, "false"),
+        (INTERACT_RETICLE, "false"),
+        (ENEMY_RETICLE, "true"),
         (FRAME_LIMIT, "30"),
         (SHARPENING, "0.6"),
         (JOIN_TALKS, "false"),
@@ -2588,17 +2595,17 @@ pub(super) fn interface_options() -> Vec<Check> {
         arrow(TextScale::SETTING, None, 3, Key::Right),
         arrow(TextScale::SETTING, Some("150"), 3, Key::Right),
         arrow(TextScale::SETTING, Some("80"), 3, Key::Left),
-        arrow(FRAME_LIMIT, None, 6, Key::Left),
-        arrow(FRAME_LIMIT, Some("240"), 6, Key::Right),
-        arrow(FRAME_LIMIT, Some("75"), 6, Key::Left),
-        arrow(FRAME_LIMIT, Some("75"), 6, Key::Right),
-        arrow(FRAME_LIMIT, Some(" 60 "), 6, Key::Right),
-        arrow(FRAME_LIMIT, Some("300"), 6, Key::Left),
-        arrow(FRAME_LIMIT, Some("300"), 6, Key::Right),
-        arrow(SHARPENING, Some("0.35"), 7, Key::Left),
-        arrow(SHARPENING, Some("0.2"), 7, Key::Left),
-        arrow(SHARPENING, Some("0"), 7, Key::Right),
-        arrow(SHARPENING, Some("0.6"), 7, Key::Right),
+        arrow(FRAME_LIMIT, None, 8, Key::Left),
+        arrow(FRAME_LIMIT, Some("240"), 8, Key::Right),
+        arrow(FRAME_LIMIT, Some("75"), 8, Key::Left),
+        arrow(FRAME_LIMIT, Some("75"), 8, Key::Right),
+        arrow(FRAME_LIMIT, Some(" 60 "), 8, Key::Right),
+        arrow(FRAME_LIMIT, Some("300"), 8, Key::Left),
+        arrow(FRAME_LIMIT, Some("300"), 8, Key::Right),
+        arrow(SHARPENING, Some("0.35"), 9, Key::Left),
+        arrow(SHARPENING, Some("0.2"), 9, Key::Left),
+        arrow(SHARPENING, Some("0"), 9, Key::Right),
+        arrow(SHARPENING, Some("0.6"), 9, Key::Right),
     ];
     // The frame rate limit's row with the setting at each of these, as the
     // game reads them.
@@ -2608,7 +2615,7 @@ pub(super) fn interface_options() -> Vec<Check> {
         assets.layouts.insert("optfeedback", option_list_layout());
         let page = opened("options_interface", &mut assets, &vm);
         option_rows(&page, &vm)
-            .get(6)
+            .get(8)
             .map(|row| String::from_utf8_lossy(&row.text).into_owned())
     });
     let reset = press(&mut page, &mut assets, &vm, "BTN_DEFAULT");
@@ -2619,6 +2626,8 @@ pub(super) fn interface_options() -> Vec<Check> {
         TextScale::of(&unset),
         kjk_option(&unset, CORNER_NOTICES),
         kjk_option(&unset, TARGET_TOP),
+        interact_reticle(&unset),
+        kjk_option(&unset, ENEMY_RETICLE),
     );
     vec![check("interface_options", {
         expect(
@@ -2659,14 +2668,14 @@ pub(super) fn interface_options() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
-                &format!("the nine rows, their boxes ticked or left out: {shown:?}"),
+                &format!("the eleven rows, their boxes ticked or left out: {shown:?}"),
                 shown == rows,
             )
         })
         .and_then(|()| {
             expect(
                 &format!("nothing set is KOTOR 2's way: {kotor2:?}"),
-                kotor2 == (MenuWidth::Fill, false, 1.0, false, false),
+                kotor2 == (MenuWidth::Fill, false, 1.0, false, false, true, false),
             )
         })
         .and_then(|()| {
@@ -2717,7 +2726,7 @@ pub(super) fn interface_options() -> Vec<Check> {
             )
         })
         .map(|()| {
-            "title, nine rows, KOTOR 2 when unset, activate, help, Left and Right, default".into()
+            "title, eleven rows, KOTOR 2 when unset, activate, help, Left and Right, default".into()
         })
     })]
 }

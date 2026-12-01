@@ -823,6 +823,15 @@ Running and checking:
     it.
   - Notifications in the corner (`display.corner_notices`).
   - Target block at the top centre (`display.target_top`).
+  - Interaction reticle on non-enemies (`display.interact_reticle`): the
+    reticle round a target that is not hostile ("Targeting and use", "The
+    reticle"). It starts on, and an unset setting counts as on
+    (`draw::interact_reticle`). Off, no door, container, corpse or
+    character the player may talk to has a reticle. Their target block
+    still shows.
+  - Interaction reticle on enemies (`display.enemy_reticle`): a hostile
+    target has the reticle too, in red. It starts off, the one kjk option
+    that does.
   - Frame rate limit (`display.frame_limit`): Off, 30, 60, 90, 120, 144,
     165 or 240 frames per second. KOTOR 2 has no frame rate limit, and it
     starts off. A rate written in the settings file by hand, such as 75,
@@ -1513,6 +1522,31 @@ KOTOR's click on a door, container or creature, made for the JA camera:
   reach and sends `Action::UseItem` with the foe); a downed party member:
   Revive (`isk_treatinj`, Treat Injury 257). `kjk play --class droid`
   plays the dev soldier as a droid.
+- **The reticle** (`hud::interaction_reticle`, `target_view::reticle_on_screen`):
+  a reticle is drawn round the target while there is one in sight, under
+  the target block. It marks what the player may use or talk to: a door,
+  a container, remains, a creature that is not hostile, or a downed party
+  member, while the Interface option "Interaction reticle on non-enemies"
+  is on (`display.interact_reticle`, on at first). A hostile target has
+  no reticle (owner, 2026-12-01), unless the Interface option "Interaction
+  reticle on enemies" is on (`display.enemy_reticle`, off at first). It is the campaign's own
+  texture, in the interface colour. KOTOR 1 draws a ring
+  (`friendlyreticle2`). KOTOR 2 draws four corner pieces that make a
+  square with a gap in each side (`friendlyreticle`). With the option
+  on, a hostile target takes the red one of each (`hostilereticle2`,
+  `hostilereticle`). The reticle is drawn adding, as
+  the textures' TXI asks. It is centred on the middle of the target's pick
+  volume, half its height over its feet, and is half as wide as the
+  volume looks at that distance on the screen. An open door has no pick
+  volume of its own, so it is measured as 0.8 metres wide, as a creature is
+  (`target_view::RETICLE_LEAST_WIDTH`). Its side is kept between 20 and
+  120 pixels of a 1080-high layout (`hud::INTERACTION_RETICLE`), so a far
+  target's reticle can still be seen and a near one's does not cover the
+  screen. It is placed again with each frame's camera, as the floating
+  block is (`float_layers`), and it shows also while the block stands at
+  the top centre. It is left out while the target's middle is behind the
+  camera. Probes: `kjk gui probes` (`interaction_reticle_centred`,
+  `interaction_reticle_kept`, `interaction_reticle_texture`).
 - **E** does the chosen: at once within four fifths of its reach (doors
   2 m, Dialog 4 m, else 2.5 m; the host checks the whole reach), else the
   player walks there first. A door with action points (the two use

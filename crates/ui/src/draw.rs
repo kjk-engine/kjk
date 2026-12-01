@@ -405,10 +405,31 @@ pub const CORNER_NOTICES: &str = "display.corner_notices";
 /// to place it. `false` floats it over the target, as KOTOR 2 does.
 pub const TARGET_TOP: &str = "display.target_top";
 
+/// The setting of kjk's Interface option "Interaction reticle on enemies":
+/// `true` draws the reticle round a hostile target too, in the games' red
+/// (`screens::hud::interaction_reticle_texture`). `false` draws it only
+/// round what the player may use or talk to. It is off unless set.
+pub const ENEMY_RETICLE: &str = "display.enemy_reticle";
+
+/// The setting of kjk's Interface option "Interaction reticle on
+/// non-enemies": `false` takes the reticle away from every target that is
+/// not hostile (a door, a container, a corpse, a character the player may
+/// talk to). It is on unless the setting says `false`
+/// (`interact_reticle`), as the reticle is the games' own.
+pub const INTERACT_RETICLE: &str = "display.interact_reticle";
+
+/// Whether "Interaction reticle on non-enemies" is on in `settings`: on
+/// unless its setting says `false`.
+pub fn interact_reticle(settings: &std::collections::BTreeMap<String, String>) -> bool {
+    settings.get(INTERACT_RETICLE).map(String::as_str) != Some("false")
+}
+
 /// Whether kjk's own Interface option `key` is on in `settings`. Each one is
 /// off unless its setting says `true`, so that an unset setting behaves as
-/// KOTOR 2 does. kjk's settings file starts with all of them on
-/// (`settings::DEFAULTS` in the game), as they suit its real-time play.
+/// KOTOR 2 does. kjk's settings file starts with all of them on but
+/// `ENEMY_RETICLE` (`settings::DEFAULTS` in the game), as they suit its
+/// real-time play. `INTERACT_RETICLE` is read the other way
+/// (`interact_reticle`).
 pub fn kjk_option(settings: &std::collections::BTreeMap<String, String>, key: &str) -> bool {
     settings.get(key).map(String::as_str) == Some("true")
 }
