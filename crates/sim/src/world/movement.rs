@@ -418,6 +418,17 @@ pub(super) fn move_actors(
         .map(|(id, _, _, _, player, _)| (id.0, crate::combat::mind::eye(&player.0)))
         .collect();
     eyes.sort_by_key(|(id, _)| *id);
+    // Where each living character stands and its radius (units), by id: a
+    // seat's Force leap picks among its foes by it (`foes`).
+    let mut origins: Vec<(SimId, [f32; 3], f32)> = actors
+        .iter()
+        .filter(|(.., fighting)| fighting.0.alive())
+        .map(|(id, _, object, _, player, _)| {
+            let radius = (personal_space(*object) / UNIT).max(motion::HALF_WIDTH);
+            (id.0, player.0.origin, radius)
+        })
+        .collect();
+    origins.sort_by_key(|(id, _, _)| *id);
     let players: Vec<[f32; 3]> = actors
         .iter()
         .filter(|(_, avatar, ..)| avatar.is_some())
@@ -930,6 +941,22 @@ pub(super) fn move_actors(
             .target
             .and_then(|target| eyes.binary_search_by_key(&target, |(id, _)| *id).ok())
             .map(|at| eyes[at].1);
+        // The characters hostile to a seat's body, which its Force leap may
+        // leap at (`motion::Move::force_leap`).
+        let foes: Vec<(u32, [f32; 3], f32)> = match (seat.is_some(), side(id.0)) {
+            (true, Some(mine)) => sides
+                .iter()
+                .filter(|(who, theirs)| {
+                    *who != id.0
+                        && crate::module::relation(standing, mine, *theirs) == Relation::Hostile
+                })
+                .filter_map(|(who, _)| {
+                    let at = origins.binary_search_by_key(who, |(id, ..)| *id).ok()?;
+                    Some((who.0 | BODY, origins[at].1, origins[at].2))
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
         let move_before = fighting.0.saber.current_move;
         let mut arms = motion::Arms {
             fighter: &mut fighting.0,
@@ -943,6 +970,7 @@ pub(super) fn move_actors(
             drew,
             rules,
             targeted,
+            foes: &foes,
         };
         // A made box it stands in (made where it stood) holds it not: it
         // walks out of it.

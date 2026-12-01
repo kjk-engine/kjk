@@ -3238,6 +3238,21 @@ fn shares_rest_pose(body: &ModelIr, parent: &ModelIr, clip: &AnimationIr) -> boo
 static SHARED_CLIPS: std::sync::Mutex<BTreeMap<(String, String), Arc<AnimationIr>>> =
     std::sync::Mutex::new(BTreeMap::new());
 
+/// Grounded Force leap clips (`acting::grounded_leap`), cached once per
+/// underlying clip pointer in `SHARED_CLIPS` so each humanoid model load
+/// shares the same grounded `Arc`.
+static GROUNDED_LEAPS: std::sync::Mutex<BTreeMap<usize, Arc<AnimationIr>>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+fn grounded_leap_clip(found: Arc<AnimationIr>) -> Arc<AnimationIr> {
+    let key = Arc::as_ptr(&found) as usize;
+    let mut cache = GROUNDED_LEAPS.lock().unwrap_or_else(|e| e.into_inner());
+    cache
+        .entry(key)
+        .or_insert_with(|| Arc::new(crate::acting::grounded_leap(&found)))
+        .clone()
+}
+
 /// A body's clips for what scripts and the engine play on it:
 /// `acting::clips` (with `creature`, a creature model's own `c…` name
 /// first, `creature_clip`), `animations.2da`'s rows by number
@@ -3284,9 +3299,20 @@ pub fn scripted_clips(
                 .then(crate::acting::baton_names)
                 .into_iter()
                 .flatten(),
+        )
+        // and leaps with its own Force Jump clips.
+        .chain(
+            (!attacks)
+                .then(crate::acting::leap_names)
+                .into_iter()
+                .flatten(),
         );
     for (animation, name) in engine {
-        if let Some(found) = clip(cache, resolver, game, body, &name)? {
+        if let Some(mut found) = clip(cache, resolver, game, body, &name)? {
+            // A Force leap's clip keeps to the ground the sim moves it on.
+            if (crate::acting::LEAP..crate::acting::LEAP + 3).contains(&animation) {
+                found = grounded_leap_clip(found);
+            }
             acted.push((animation, found));
         }
     }

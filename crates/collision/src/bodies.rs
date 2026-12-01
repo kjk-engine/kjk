@@ -71,7 +71,8 @@ impl<'a> Bodies<'a> {
     }
 
     fn solid(&self, body: &Body, mask: Contents, exclude: Contents) -> bool {
-        body.contents.intersects(mask)
+        !(mask.intersects(Contents::NO_REMAINS) && body.contents.intersects(Contents::REMAINS))
+            && body.contents.intersects(mask)
             && !body.contents.intersects(exclude)
             && !self.skip.contains(&Some(body.entity))
     }

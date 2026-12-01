@@ -732,7 +732,7 @@ fn build_schedule() -> Schedule {
                     .chain(),
                 fire,
                 sabers::sabers,
-                (strikes::strikes, grapples::grapples).chain(),
+                (strikes::strikes, strikes::leap_blows, grapples::grapples).chain(),
                 fly,
                 (
                     hurt,

@@ -773,6 +773,11 @@ fn made_bodies(id: SimId, object: &Object, at: [f32; 3], placed: usize) -> Vec<B
     let Some(facts) = object.facts.as_ref() else {
         return Vec::new();
     };
+    let contents = if remains::bag_row(&facts.template).is_some() {
+        Contents::SOLID | Contents::REMAINS
+    } else {
+        Contents::SOLID
+    };
     let (sin, cos) = math::sin_cos_deg(facts.yaw);
     facts
         .geometry
@@ -805,7 +810,7 @@ fn made_bodies(id: SimId, object: &Object, at: [f32; 3], placed: usize) -> Vec<B
                 entity: id.0 | BODY,
                 min,
                 max,
-                contents: Contents::SOLID,
+                contents,
             }
         })
         .collect()

@@ -125,6 +125,17 @@ impl Contents {
     /// walker meets the placeable's walkmesh (`ROUTED_SOLID`). The player
     /// moving by their own keys meets the shape and not these walls.
     pub const FOOTPRINT_CLIP: Contents = Contents(1 << 6);
+    /// Remains of the dead (`sim::world::made_bodies`). Marked beside
+    /// `SOLID` so an ordinary move still meets them and a Force leap
+    /// (`LEAP_SOLID`) passes them by.
+    pub const REMAINS: Contents = Contents(1 << 7);
+    /// Not a surface's contents but a mask's: a trace with it passes any
+    /// body carrying `REMAINS` in [`Bodies`].
+    pub const NO_REMAINS: Contents = Contents(1 << 30);
+    /// What a Force leap meets: level geometry, invisible containment walls,
+    /// walkmesh edge walls, and solid placeables, passing living bodies and
+    /// the remains of the dead.
+    pub const LEAP_SOLID: Contents = Contents(1 | (1 << 1) | (1 << 3) | (1 << 5) | (1 << 30));
     /// What stops a player or creature (`MASK_PLAYERSOLID`, and the walkmesh
     /// edge walls).
     pub const PLAYER_SOLID: Contents = Contents(1 | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 5));
