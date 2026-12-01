@@ -70,6 +70,7 @@ impl Plugin for WarmupPlugin {
             .add_systems(Render, watch.in_set(RenderSystems::Cleanup));
         app.insert_resource(compiled)
             .init_resource::<WarmedSet>()
+            .init_resource::<WarmupModule>()
             .add_systems(Update, finish.run_if(resource_exists::<Warmup>))
             .init_resource::<Shapes>()
             .add_systems(
@@ -234,6 +235,10 @@ impl Compiled {
         self.0.quiet.load(Ordering::Relaxed) >= 1 && self.waiting() == 0
     }
 }
+
+/// Active module name used to key persisted `(MaterialSpec, MeshLayout)` pairs.
+#[derive(Resource, Default, Clone)]
+pub(crate) struct WarmupModule(pub Option<String>);
 
 /// Pairs already warmed in this process for the current camera pipeline key.
 #[derive(Resource, Default)]
@@ -689,6 +694,7 @@ pub(crate) fn start(
     shapes: Option<Res<Shapes>>,
     features: crate::scene::SceneCameraFeatures,
     warmed: Res<WarmedSet>,
+    module: Option<Res<WarmupModule>>,
 ) {
     let (Some(compiled), Some(shapes)) = (compiled, shapes) else {
         return;
@@ -704,7 +710,9 @@ pub(crate) fn start(
         refracting.iter(),
         grassy.iter(),
     );
-    remember_pairs(&pairs);
+    if let Some(module) = module.as_deref().and_then(|m| m.0.as_deref()) {
+        remember_pairs(module, &pairs);
+    }
 
     if let Some(mut prev) = previous {
         if !prev.scene
@@ -809,7 +817,9 @@ fn finish(
         commands.entity(entity).despawn();
     }
     commands.remove_resource::<Warmup>();
-    counts.stage.store(WARM, Ordering::Relaxed);
+    counts
+        .stage
+        .store(if warmup.scene { WARM } else { 0 }, Ordering::Relaxed);
     crate::launch_times::record(
         warmup.phase,
         warmup.started.elapsed().as_secs_f64() * 1000.0,
@@ -1092,8 +1102,9 @@ const TOPOLOGIES: [(&str, PrimitiveTopology); 5] = [
 
 const PAIRS: &str = "warmup/pairs";
 
-fn pairs_key() -> store::Key {
-    store::Key::of("warmup-pairs-v2", &[])
+fn pairs_key(module: &str) -> store::Key {
+    let normalized = module.to_ascii_lowercase();
+    store::Key::of("warmup-pairs-v3", &[normalized.as_bytes()])
 }
 
 /// Small core set used on a completely cold store before any area pairs have
@@ -1208,9 +1219,9 @@ fn shape_line(
     Some(format!("{topology} {skinned} {}", names.join(",")))
 }
 
-fn remembered_pairs(store: &store::Store) -> Vec<String> {
+fn remembered_pairs(store: &store::Store, module: &str) -> Vec<String> {
     store
-        .get(PAIRS, &pairs_key())
+        .get(PAIRS, &pairs_key(module))
         .and_then(|bytes| String::from_utf8(bytes).ok())
         .map(|text| {
             text.lines()
@@ -1221,12 +1232,12 @@ fn remembered_pairs(store: &store::Store) -> Vec<String> {
         .unwrap_or_else(Vec::new)
 }
 
-/// Adds `new` to the exact pairs remembered in the store.
-fn remember_pairs(new: &[String]) {
+/// Adds `new` to the exact pairs remembered for `module` in the store.
+fn remember_pairs(module: &str, new: &[String]) {
     let Some(store) = store::Store::open() else {
         return;
     };
-    let mut lines = remembered_pairs(&store);
+    let mut lines = remembered_pairs(&store, module);
     let before = lines.len();
     for line in new {
         if !lines.contains(line) {
@@ -1234,7 +1245,7 @@ fn remember_pairs(new: &[String]) {
         }
     }
     if lines.len() > before {
-        let _ = store.put(PAIRS, &pairs_key(), lines.join("\n").as_bytes());
+        let _ = store.put(PAIRS, &pairs_key(module), lines.join("\n").as_bytes());
     }
 }
 
@@ -1250,6 +1261,7 @@ fn extend(
     compiled: Option<Res<Compiled>>,
     mut warmup: ResMut<Warmup>,
     warmed: Res<WarmedSet>,
+    module: Option<Res<WarmupModule>>,
     odyssey: OdysseyEntity<(
         Without<StandIn>,
         Or<(Added<Mesh3d>, Changed<MeshMaterial3d<OdysseyMaterial>>)>,
@@ -1313,7 +1325,9 @@ fn extend(
     warmup.stand_ins.extend(spawned);
     warmup.lines.extend(added.iter().cloned());
     warmup.frame = compiled.frames();
-    remember_pairs(&added);
+    if let Some(module) = module.as_deref().and_then(|m| m.0.as_deref()) {
+        remember_pairs(module, &added);
+    }
 }
 
 /// Remembers exact pairs of meshes spawned after a scene's warm-up.
@@ -1323,6 +1337,7 @@ fn learn(
     shapes: Res<Shapes>,
     odyssey_assets: Res<Assets<OdysseyMaterial>>,
     glow_assets: Res<Assets<GlowMaterial>>,
+    module: Option<Res<WarmupModule>>,
     odyssey: OdysseyEntity<(
         Without<StandIn>,
         Or<(Added<Mesh3d>, Changed<MeshMaterial3d<OdysseyMaterial>>)>,
@@ -1366,8 +1381,10 @@ fn learn(
         .into_iter()
         .filter(|pair| known.insert(pair.clone()))
         .collect();
-    if !new.is_empty() {
-        remember_pairs(&new);
+    if !new.is_empty()
+        && let Some(module) = module.as_deref().and_then(|m| m.0.as_deref())
+    {
+        remember_pairs(module, &new);
     }
 }
 
@@ -1417,12 +1434,15 @@ pub(crate) fn prewarm(
     screen: Query<Option<&RenderTarget>, With<Camera2d>>,
     compiled: Option<Res<Compiled>>,
     features: crate::scene::SceneCameraFeatures,
+    module: Option<Res<WarmupModule>>,
 ) {
     let Some(compiled) = compiled else {
         return;
     };
-    let stored = store::Store::open()
-        .map(|store| remembered_pairs(&store))
+    let stored = module
+        .as_deref()
+        .and_then(|m| m.0.as_deref())
+        .and_then(|module| Some(remembered_pairs(&store::Store::open()?, module)))
         .unwrap_or_default();
     let pairs = if stored.is_empty() {
         CORE_PAIRS.iter().map(|s| (*s).to_string()).collect()

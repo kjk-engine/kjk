@@ -2507,6 +2507,7 @@ pub(crate) fn spawn_scene(
     mut assets: ModelAssets,
     mut refractions: ResMut<Assets<crate::scene_fx::RefractionMaterial>>,
     mut facts: ResMut<DumpFacts>,
+    mut warmup_module: Option<ResMut<crate::warmup::WarmupModule>>,
 ) {
     let Some(scene) = scene else { return };
     let started = std::time::Instant::now();
@@ -2514,6 +2515,11 @@ pub(crate) fn spawn_scene(
         commands.entity(entity).despawn();
     }
     let loaded = &scene.0;
+    if let Some(warmup_module) = warmup_module.as_deref_mut()
+        && !loaded.name.is_empty()
+    {
+        warmup_module.0 = Some(loaded.name.to_ascii_lowercase());
+    }
     let bounds = room_bounds(loaded);
     *culling = Culling {
         fight: crate::fight_rooms::FightRooms::new(&loaded.rooms, &bounds),

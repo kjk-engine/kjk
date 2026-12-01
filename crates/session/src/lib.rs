@@ -254,7 +254,7 @@ const SCREEN_SCRIPTS: [&str; 1] = [sim::script::TRAVEL_SCRIPT];
 
 /// Areas an `AreaCache` keeps in memory: the module played and the next
 /// (or the one just left, gone back to). Each is tens of megabytes.
-const AREAS_KEPT: usize = 2;
+const AREAS_KEPT: usize = 8;
 
 /// What an area kept in memory is built for: a game's module under a
 /// collision mode.
