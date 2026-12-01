@@ -5045,7 +5045,7 @@ fn hand_shots(figure: &Figure, pair: bool) -> crate::recoil::Shots {
 fn gun_aim(
     figure: &mut Figure,
     at: &Blended,
-    (wielded, armed, drawn): (Option<&Wielded>, bool, Option<DrawPose>),
+    (wielded, armed, drawn, under): (Option<&Wielded>, bool, Option<DrawPose>, f32),
     ms: f64,
     (to_model, soles, eye, sighted): (Quat, Vec3, Option<Vec3>, Option<Vec3>),
 ) -> Vec<Aim> {
@@ -5053,7 +5053,7 @@ fn gun_aim(
     let guns = wielded.map_or([None, None], Wielded::held_ups);
     let guns = guns.map(|gun| gun.filter(|(gun, _)| gun.is_some() || eye.is_some()));
     let pair = wielded.is_some_and(Wielded::pair);
-    let up = armed && at.alive && guns[0].is_some();
+    let up = armed && at.alive && guns[0].is_some() && under > 1.0 - WHOLE;
     // A gun ready or shooting; a stun baton's torso, following the legs
     // but for a punch (`motion::weapon`), between punches.
     let torso = at.state.torso.anim;
@@ -5111,7 +5111,8 @@ fn gun_aim(
                 place: (place.rotation, place.translation),
                 share: drawn.stow,
             });
-        if *aim < 1e-3 && stow.is_none_or(|stow| stow.share < 1e-3) {
+        let weight = *aim * under;
+        if weight < 1e-3 && stow.is_none_or(|stow| stow.share < 1e-3) {
             continue;
         }
         let handling = blaster.map_or(weapons::Handling::STILL, weapons::handling);
@@ -5163,7 +5164,7 @@ fn gun_aim(
             kick: (push.up_deg.to_radians(), push.back_m),
             shoulder: push.shoulder_deg.to_radians(),
             chest: push.chest_deg.to_radians(),
-            weight: *aim,
+            weight,
             hold,
             stow,
         });
@@ -6003,11 +6004,13 @@ fn place<T: Transforms>(
                     carries: figure.guarding,
                 });
             }
+            // The JA pose's share left under the clips laid over it in turn.
+            let under: f32 = shown.iter().map(|&(_, _, weight)| 1.0 - weight).product();
             let gun = wielded.filter(|_| gripping.is_none());
             let aims = gun_aim(
                 figure,
                 at,
-                (gun, armed, drawn),
+                (gun, armed, drawn, under),
                 ms,
                 (to_model, soles, eye, sighted),
             );
@@ -6017,8 +6020,6 @@ fn place<T: Transforms>(
                 .find(|aim| aim.stow.is_none_or(|stow| stow.share < 1e-3))
                 .map(|aim| aim.target)
                 .filter(|_| eye.is_none());
-            // The JA pose's share left under the clips laid over it in turn.
-            let under: f32 = shown.iter().map(|&(_, _, weight)| 1.0 - weight).product();
             // JA's slope stance, as far as it shows: its own lift of the
             // uphill foot is planting's to make.
             let slope = if foot_plant::slope_stance(at.state.legs.anim.name()) {
@@ -6238,13 +6239,16 @@ fn place<T: Transforms>(
             );
             let heading = ja_head_heading(&figure.g2, &ja);
             head(figure, transforms, Hold { heading, ..level });
-            if rifle {
+            if rifle && under >= WHOLE {
                 reaimed(figure, transforms);
             }
             // What turned after the arms were posed moved a two-handed gun
             // from under the support hand: the hand takes it again. Not the
-            // body looked through, whose gun is held up before the eye.
-            if let ([aim], None) = (aims.as_slice(), eye) {
+            // body looked through, whose gun is held up before the eye, and
+            // not while a KOTOR clip owns the arms (`under < WHOLE`).
+            if under >= WHOLE
+                && let ([aim], None) = (aims.as_slice(), eye)
+            {
                 regrip(rig, aim, &body.nodes, transforms);
             }
             // The bolts' flinches, over the breathing and the pain clip.

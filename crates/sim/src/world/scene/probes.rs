@@ -5754,15 +5754,15 @@ fn wall(ground: &mut Ground) -> Result<(), String> {
     Ok(())
 }
 
-/// S3: walled in by three bodies, the walk gives up: its move ends within
-/// 2 s, short of the wall. The wall's brawler and dummy stand neutral
-/// (`wall`): hostile to the player, their waits would be cleared in its
-/// talk and they pushed aside.
+/// S3: walled across y = 0 by three neutral bodies (`wall`), a scripted move
+/// no longer gives up short of the wall: it reroutes around or passes through
+/// in Stage 2 and finishes at `to`; `ActionRandomWalk` against the same wall
+/// never enters Stage 2 and stays on its own side.
 fn gives_up_blocked() -> Found {
     let (mut ground, walker) = walking_ground([-2.0, -3.0], true)?;
     wall(&mut ground)?;
     let (from, to) = ([-2.0, -3.0], [-2.0, 3.0]);
-    let track = walked(&mut ground, walker, move_to(to, false, None), 2000);
+    let track = walked(&mut ground, walker, move_to(to, false, None), 8000);
     let ended = track.ended();
     let reached = track
         .at
@@ -5770,9 +5770,32 @@ fn gives_up_blocked() -> Found {
         .map(|p| along(from, to, *p))
         .fold(f32::MIN, f32::max);
     let bumps = track.bumps.iter().flatten().max().copied();
+
+    let (mut rand_ground, rand_walker) = walking_ground([-2.0, -3.0], false)?;
+    wall(&mut rand_ground)?;
+    rand_ground.queue(
+        rand_walker,
+        Queue::RandomWalk {
+            from: Some(floor_at([-2.0, -2.8])),
+            to: Some(floor_at([-2.0, 3.0])),
+        },
+    );
+    let mut rand_stage2 = false;
+    for _ in 0..steps(4000) {
+        rand_ground.step();
+        if rand_ground
+            .entity(rand_walker)
+            .and_then(|e| e.fighter?.mind.walker)
+            .is_some_and(|w| w.stage == 2)
+        {
+            rand_stage2 = true;
+        }
+    }
     check(
-        ended.is_some() && reached < 3.0 && bumps.is_some_and(|bumps| bumps > 0),
-        format!("ended at step {ended:?}, {reached:.2} m on of the wall's 3, bumps {bumps:?}"),
+        ended.is_some() && reached > 3.5 && bumps.is_some_and(|bumps| bumps > 0) && !rand_stage2,
+        format!(
+            "scripted ended at {ended:?}, {reached:.2} m on, bumps {bumps:?}; random walk stage2={rand_stage2}"
+        ),
     )
 }
 
@@ -5804,8 +5827,11 @@ fn bump_rules() -> Found {
         let body = crate::walk::Met {
             who: SimId(who),
             at: ahead(route),
+            space: 0.35,
             push: None,
             walks: false,
+            hostile: false,
+            still: true,
         };
         crate::walk::kotor_step(
             level,
@@ -5868,8 +5894,11 @@ fn pushes_idle_aside() -> Found {
         let met = crate::walk::Met {
             who: SimId(100),
             at: body,
+            space: push.unwrap_or(0.35),
             push,
             walks: false,
+            hostile: false,
+            still: true,
         };
         let stepped = crate::walk::kotor_step(
             level,
