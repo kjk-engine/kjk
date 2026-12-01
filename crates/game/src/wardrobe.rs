@@ -57,6 +57,7 @@ pub struct Redress {
     pub gait: crate::gait::GaitClips,
     /// What the engine plays on it (`acting::clips`).
     pub acted: Vec<(u16, std::sync::Arc<asset_odyssey::anim::AnimationIr>)>,
+    pub head_arc_v: Option<f32>,
     /// The scene swap it was spawned in.
     pub generation: u32,
 }
@@ -258,6 +259,7 @@ fn spawn(
         hold,
         gait,
         acted,
+        head_arc_v,
         ..
     } = read;
     let first = scene.models.len();
@@ -311,6 +313,7 @@ fn spawn(
         hold,
         gait,
         acted,
+        head_arc_v,
         generation: 0,
     }
 }

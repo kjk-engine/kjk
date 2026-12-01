@@ -222,6 +222,8 @@ pub struct Wear {
     /// The model worn on the head (`headgear`), hung on its `gogglehook`.
     pub headgear: Option<String>,
     pub strides: [f32; 2],
+    /// Vertical look limit (`appearance.2da`'s `head_arc_v`), if present.
+    pub head_arc_v: Option<f32>,
     /// The env map its body and head are drawn with.
     pub envmap: asset_odyssey::creature::EnvMap,
 }
@@ -252,6 +254,7 @@ fn wears(
                 texture: None,
                 headgear: None,
                 strides: STRIDES,
+                head_arc_v: None,
                 envmap: Default::default(),
             })
             .collect());
@@ -279,6 +282,7 @@ fn wears(
                     texture: None,
                     headgear: None,
                     strides: STRIDES,
+                    head_arc_v: None,
                     envmap: Default::default(),
                 }
             }))
@@ -1276,10 +1280,12 @@ fn kotor_body(
         hold,
         gait,
         acted,
+        head_arc_v,
     } = dressed;
     let body_rig = BodyRig::new(&models[0].ir, rig, hold)
         .walking(gait)
-        .with_acted(acted);
+        .with_acted(acted)
+        .with_head_arc_v(head_arc_v);
     let body_rig = Arc::new(body_rig);
     Ok((models, textures, missing, Some(body_rig)))
 }
@@ -1295,6 +1301,7 @@ pub(crate) struct Dressed {
     pub gait: crate::gait::GaitClips,
     /// What the engine plays on a player (`acting::clips`).
     pub acted: Vec<(u16, Arc<asset_odyssey::anim::AnimationIr>)>,
+    pub head_arc_v: Option<f32>,
 }
 
 /// `wear`'s body (in its texture) standing at `at`, dressed, in an area
@@ -1350,6 +1357,7 @@ pub(crate) fn dress(
             strides: wear.strides,
         },
         acted,
+        head_arc_v: wear.head_arc_v,
     })
 }
 
