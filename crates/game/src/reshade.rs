@@ -42,6 +42,8 @@ pub struct ReshadePlugin {
 /// What kjk found out about ReShade at startup.
 #[derive(Resource, Debug, Default, Clone, Copy)]
 pub struct Reshade {
+    /// Whether this run opened a window (not headless).
+    pub(crate) window: bool,
     /// ReShade's module is loaded in kjk's process.
     pub loaded: bool,
     /// ReShade accepted kjk as an add-on and tells it about the overlay.
@@ -64,16 +66,17 @@ pub struct ExternalUpscalers {
 }
 
 /// Classifies external upscaler / neural modules by DLL basename and optional
-/// `OptiScaler.ini` presence beside the executable.
+/// `OptiScaler.ini` / `nvngx_dlssnr.dll` presence beside the executable.
 #[cfg_attr(not(any(windows, feature = "probes")), allow(dead_code))]
 pub(crate) fn classify_external_modules(
     modules: &[&str],
     has_optiscaler_ini: bool,
+    has_dlss_nr_file: bool,
 ) -> ExternalUpscalers {
     let has_mod = |target: &str| modules.iter().any(|m| m.eq_ignore_ascii_case(target));
     ExternalUpscalers {
         optiscaler: has_optiscaler_ini || has_mod("optiscaler.dll"),
-        dlss_nr: has_mod("nvngx_dlssnr.dll"),
+        dlss_nr: has_dlss_nr_file || has_mod("nvngx_dlssnr.dll"),
         dlss_fg: has_mod("nvngx_dlssg.dll"),
     }
 }
@@ -100,10 +103,15 @@ impl Plugin for ReshadePlugin {
             )
             .add_systems(Startup, note_fact)
             .add_systems(
-                Update,
-                note_depth_limits.run_if(resource_exists_and_changed::<Temporal>),
-            )
-            .add_systems(Last, unregister_at_exit);
+                Last,
+                (
+                    note_depth_limits
+                        .after(crate::temporal::Applied)
+                        .run_if(resource_exists_and_changed::<Temporal>),
+                    refresh_external_facts,
+                    unregister_at_exit,
+                ),
+            );
     }
 
     /// Runs after Bevy's render plugin has made the render device. ReShade's
@@ -135,6 +143,7 @@ impl Plugin for ReshadePlugin {
         }
         app.insert_resource(external);
         app.insert_resource(Reshade {
+            window: self.window,
             loaded,
             registered,
             fake_overlay: env("KJK_RESHADE_FAKE_OVERLAY").as_deref() == Some("1"),
@@ -272,29 +281,61 @@ pub(crate) fn overlay_cursor(open: bool, was_open: &mut bool) -> OverlayCursor {
 }
 
 /// Adds "ReShade loaded" and external upscaler flags to the run's facts.
+fn write_facts(reshade: &Reshade, external: &ExternalUpscalers, facts: &mut console::DumpFacts) {
+    facts.0.insert(
+        "reshade".into(),
+        serde_json::json!({
+            "loaded": reshade.loaded,
+            "registered": reshade.registered,
+            "keeps_depth": KEEPS_DEPTH.load(Ordering::Relaxed),
+        }),
+    );
+    facts.0.insert(
+        "external_upscalers".into(),
+        serde_json::json!({
+            "optiscaler": external.optiscaler,
+            "dlss_nr": external.dlss_nr,
+            "dlss_fg": external.dlss_fg,
+        }),
+    );
+}
+
 fn note_fact(
     reshade: Res<Reshade>,
     external: Res<ExternalUpscalers>,
     facts: Option<ResMut<console::DumpFacts>>,
 ) {
     if let Some(mut facts) = facts {
-        facts.0.insert(
-            "reshade".into(),
-            serde_json::json!({
-                "loaded": reshade.loaded,
-                "registered": reshade.registered,
-                "keeps_depth": KEEPS_DEPTH.load(Ordering::Relaxed),
-            }),
-        );
-        facts.0.insert(
-            "external_upscalers".into(),
-            serde_json::json!({
-                "optiscaler": external.optiscaler,
-                "dlss_nr": external.dlss_nr,
-                "dlss_fg": external.dlss_fg,
-            }),
-        );
+        write_facts(&reshade, &external, &mut facts);
     }
+}
+
+/// Refreshes external upscaler detection when `dump` asks for facts, catching
+/// lazily loaded modules such as `nvngx_dlssnr.dll`.
+fn refresh_external_facts(
+    reshade: Res<Reshade>,
+    mut external: ResMut<ExternalUpscalers>,
+    facts: Option<ResMut<console::DumpFacts>>,
+) {
+    let Some(mut facts) = facts else {
+        return;
+    };
+    if !facts.wanted() {
+        return;
+    }
+    if reshade.window {
+        let detected = platform::detect_external_upscalers();
+        if *external != detected {
+            info!(
+                optiscaler = detected.optiscaler,
+                dlss_nr = detected.dlss_nr,
+                dlss_fg = detected.dlss_fg,
+                "external upscaler / neural modules updated"
+            );
+            *external = detected;
+        }
+    }
+    write_facts(&reshade, &external, &mut facts);
 }
 
 /// Why ReShade's depth effects cannot use the world's depth under `used`,
@@ -415,11 +456,17 @@ mod platform {
             }
         }
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-        let has_optiscaler_ini = std::env::current_exe()
+        let exe_dir = std::env::current_exe()
             .ok()
-            .and_then(|p| p.parent().map(|d| d.join("OptiScaler.ini").is_file()))
-            .unwrap_or(false);
-        super::classify_external_modules(&refs, has_optiscaler_ini)
+            .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+        let has_optiscaler_ini = exe_dir
+            .as_ref()
+            .is_some_and(|d| d.join("OptiScaler.ini").is_file());
+        let has_dlss_nr_file = exe_dir.as_ref().is_some_and(|d| {
+            d.join("nvngx_dlssnr.dll").is_file()
+                || d.join("OptiScaler").join("nvngx_dlssnr.dll").is_file()
+        });
+        super::classify_external_modules(&refs, has_optiscaler_ini, has_dlss_nr_file)
     }
 
     /// Looks for ReShade's module among the process's modules, as ReShade's

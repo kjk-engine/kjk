@@ -359,6 +359,7 @@ pub struct ProbeSample {
     pub direct_scale: f32,
     pub sun: f32,
     pub sun2: f32,
+    pub hybrid: bool,
 }
 
 /// A probe the bake wrote (`probes.txt`, `probes-sun.txt`, or `probes-hybrid.txt`
@@ -398,6 +399,7 @@ pub struct ProbeSun {
 #[derive(Default)]
 pub struct RoomProbes {
     pub probes: Vec<Probe>,
+    pub hybrid: bool,
     grid: HashMap<(i32, i32), Vec<u32>>,
 }
 
@@ -416,7 +418,16 @@ impl RoomProbes {
                 .or_default()
                 .push(index as u32);
         }
-        RoomProbes { probes, grid }
+        RoomProbes {
+            probes,
+            hybrid: false,
+            grid,
+        }
+    }
+
+    fn with_hybrid(mut self, hybrid: bool) -> Self {
+        self.hybrid = hybrid;
+        self
     }
 
     /// The light at `at` (game space, at the model's sampling height):
@@ -460,6 +471,7 @@ impl RoomProbes {
             direct_scale: direct_scale / weight,
             sun: sun / weight,
             sun2: sun2 / weight,
+            hybrid: self.hybrid,
         })
     }
 }
@@ -1024,6 +1036,7 @@ pub fn bake(
     rooms: &[RoomView],
     textures: &BTreeMap<String, TextureIr>,
     baked: Option<Vec<BakedProbe>>,
+    hybrid: bool,
 ) -> AreaProbes {
     let started = Instant::now();
     let mut maps: Vec<Pixels> = Vec::new();
@@ -1113,7 +1126,35 @@ pub fn bake(
                 });
             }
         }
-        probes.into_iter().map(RoomProbes::new).collect()
+        let mut result: Vec<RoomProbes> = probes
+            .into_iter()
+            .map(|list| RoomProbes::new(list).with_hybrid(hybrid))
+            .collect();
+        if lightmapped > 0 {
+            let fallback_indices: Vec<usize> = result
+                .iter()
+                .enumerate()
+                .filter_map(|(i, rp)| {
+                    (rp.probes.is_empty() && !rooms[i].floor.is_empty()).then_some(i)
+                })
+                .collect();
+            if !fallback_indices.is_empty() {
+                let fallback_floors: Vec<&[[[f32; 3]; 3]]> = fallback_indices
+                    .iter()
+                    .map(|&i| &rooms[i].floor[..])
+                    .collect();
+                let mut rebuilt = bake_rooms(&fallback_floors, &surfaces, &maps);
+                for (&room_idx, mut rp) in fallback_indices.iter().zip(rebuilt.drain(..)) {
+                    for probe in &mut rp.probes {
+                        for side in &mut probe.light {
+                            *side /= crate::stored_fill::GAIN;
+                        }
+                    }
+                    result[room_idx] = rp.with_hybrid(false);
+                }
+            }
+        }
+        result
     } else if lightmapped == 0 {
         Vec::new()
     } else {
@@ -1267,6 +1308,7 @@ struct Entry {
     room_target: Vec4,
     room_now: Vec4,
     valid: bool,
+    hybrid: bool,
     worked: bool,
     seen: bool,
     why: Option<Fallback>,
@@ -1524,6 +1566,10 @@ fn light_objects(
             entry.room = room.map_or(material::VIS_ROOMS as u32, |r| r as u32);
             match loaded.probes.light_at(&loaded.rooms, room, to_game(sample)) {
                 Ok(probed) => {
+                    if entry.hybrid != probed.hybrid {
+                        entry.hybrid = probed.hybrid;
+                        entry.valid = false;
+                    }
                     entry.raw = probed.light;
                     entry.direct_scale_target = probed.direct_scale;
                     entry.sun_target = probed.sun;
@@ -1670,7 +1716,7 @@ fn light_objects(
             if entry.valid {
                 // Slot metadata in `.w`:
                 // 0: 1.0 (valid), 1: sun1 vis, 2: direct_scale, 3: sun2 vis, 4: room index, 5: hybrid flag.
-                let hybrid_flag = if hybrid { 1.0 } else { 0.0 };
+                let hybrid_flag = if entry.hybrid { 1.0 } else { 0.0 };
                 slot.light = std::array::from_fn(|axis| {
                     entry.now[axis].extend(match axis {
                         0 => 1.0,

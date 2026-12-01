@@ -85,7 +85,7 @@ fn configure_vulkan_extra_exts(app: &mut App) {
     if exts.is_empty() {
         return;
     }
-    #[cfg(dlss)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         let leaked: Vec<&'static std::ffi::CStr> = exts
             .into_iter()
@@ -100,7 +100,7 @@ fn configure_vulkan_extra_exts(app: &mut App) {
         }
         let mut raw_vulkan = app
             .world_mut()
-            .get_resource_or_init::<bevy::render::renderer::raw_vulkan_init::RawVulkanInitSettings>(
+            .get_resource_or_init::<bevy_render::renderer::raw_vulkan_init::RawVulkanInitSettings>(
         );
         // SAFETY: appends only supported Vulkan device extensions without disabling any features.
         unsafe {
@@ -125,12 +125,12 @@ fn configure_vulkan_extra_exts(app: &mut App) {
             });
         }
     }
-    #[cfg(not(dlss))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = app;
         bevy::log::info!(
             ?exts,
-            "KJK_VULKAN_EXTRA_EXTS ignored on builds without `dlss` / raw Vulkan init"
+            "KJK_VULKAN_EXTRA_EXTS ignored on platforms without raw Vulkan init"
         );
     }
 }
@@ -223,11 +223,12 @@ pub fn run(options: RunOptions) -> AppExit {
     #[cfg(dlss)]
     app.insert_resource(crate::temporal::dlss_project_id());
     configure_vulkan_extra_exts(&mut app);
+    let base_plugins = DefaultPlugins.set(log).set(render);
+    #[cfg(dlss)]
+    let base_plugins = base_plugins.disable::<bevy::anti_alias::AntiAliasPlugin>();
     if options.headless {
         app.add_plugins(
-            DefaultPlugins
-                .set(log)
-                .set(render)
+            base_plugins
                 .set(WindowPlugin {
                     primary_window: None,
                     exit_condition: ExitCondition::DontExit,
@@ -244,7 +245,7 @@ pub fn run(options: RunOptions) -> AppExit {
             },
         ));
     } else {
-        app.add_plugins(DefaultPlugins.set(log).set(render).set(WindowPlugin {
+        app.add_plugins(base_plugins.set(WindowPlugin {
             primary_window: Some(Window {
                 mode: crate::display::opening_mode(),
                 ..game_window()
@@ -254,6 +255,14 @@ pub fn run(options: RunOptions) -> AppExit {
         .add_plugins(crate::window_icon::WindowIconPlugin)
         .insert_resource(CaptureTarget::PrimaryWindow);
     }
+    #[cfg(dlss)]
+    app.add_plugins((
+        bevy::anti_alias::fxaa::FxaaPlugin,
+        bevy::anti_alias::smaa::SmaaPlugin,
+        bevy::anti_alias::taa::TemporalAntiAliasPlugin,
+        bevy::anti_alias::contrast_adaptive_sharpening::CasPlugin,
+        crate::dlss_pass::KjkDlssPlugin,
+    ));
     laps.lap("engine (window, render device)");
     // After Bevy's render plugin, which makes the render device that loads
     // ReShade's Vulkan layer.

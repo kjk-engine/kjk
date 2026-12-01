@@ -226,12 +226,17 @@ fn depth_limits() -> Result<String, String> {
 }
 
 fn external_modules() -> Result<String, String> {
-    let none = classify_external_modules(&["kernel32.dll", "dxgi.dll"], false);
-    let ini_proxy = classify_external_modules(&["dxgi.dll"], true);
+    let none = classify_external_modules(&["kernel32.dll", "dxgi.dll"], false, false);
+    let ini_proxy = classify_external_modules(&["dxgi.dll"], true, false);
+    let file_nr = classify_external_modules(&["dxgi.dll"], true, true);
     let dlls = classify_external_modules(
         &["OptiScaler.dll", "nvngx_dlssnr.dll", "NVNGX_DLSSG.DLL"],
         false,
+        false,
     );
+    let aa_off_alias = Antialias::named("off") == Antialias::Msaa(1)
+        && Antialias::named("OFF") == Antialias::Msaa(1)
+        && Antialias::Msaa(1).name() == "1";
     let ok = none == ExternalUpscalers::default()
         && ini_proxy
             == ExternalUpscalers {
@@ -239,15 +244,24 @@ fn external_modules() -> Result<String, String> {
                 dlss_nr: false,
                 dlss_fg: false,
             }
+        && file_nr
+            == ExternalUpscalers {
+                optiscaler: true,
+                dlss_nr: true,
+                dlss_fg: false,
+            }
         && dlls
             == ExternalUpscalers {
                 optiscaler: true,
                 dlss_nr: true,
                 dlss_fg: true,
-            };
+            }
+        && aa_off_alias;
     check(
         ok,
-        format!("none={none:?}, ini={ini_proxy:?}, dlls={dlls:?}"),
+        format!(
+            "none={none:?}, ini={ini_proxy:?}, file_nr={file_nr:?}, dlls={dlls:?}, aa_off_alias={aa_off_alias}"
+        ),
     )
 }
 

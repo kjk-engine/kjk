@@ -281,6 +281,11 @@ fn field_index(tri: Tri, bary: vec2<f32>) -> i32 {
     return i32(facts.x) + y * w + x;
 }
 
+fn tent_warp(x: f32) -> f32 {
+    let t = 2.0 * x;
+    return select(1.0 - sqrt(max(2.0 - t, 0.0)), sqrt(max(t, 0.0)) - 1.0, t < 1.0);
+}
+
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= params.count {
@@ -348,19 +353,23 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             let across = u32(round(sqrt(f32(params.samples))));
             let texel_side = side_of(normal);
             let texel_up = cross(normal, texel_side);
+            let perm_off = u32(random(&seed) * f32(params.samples));
             for (var k = 0u; k < params.samples; k++) {
                 var start = at;
                 if sharp && point.shading.w > 0.0 {
-                    let u = (f32(k % across) + random(&seed)) / f32(across) - 0.5;
-                    let v = (f32(k / across) + random(&seed)) / f32(across) - 0.5;
+                    let u = tent_warp((f32(k % across) + random(&seed)) / f32(across)) * 1.35;
+                    let v = tent_warp((f32(k / across) + random(&seed)) / f32(across)) * 1.35;
                     let shift = (texel_side * u + texel_up * v) * point.shading.w;
                     let gap = length(shift);
                     if gap > 1e-5 && !hit_any(at, shift / gap, gap, BLOCKERS) {
                         start = at + shift;
                     }
                 }
-                let r = width * sqrt(random(&seed));
-                let phi = TAU * random(&seed);
+                let p = (k * 41u + perm_off) % params.samples;
+                let su = (f32(p % across) + random(&seed)) / f32(across);
+                let sv = (f32(p / across) + random(&seed)) / f32(across);
+                let r = width * sqrt(su);
+                let phi = TAU * sv;
                 let direction = normalize(toward + (sun_side * cos(phi) + sun_up * sin(phi)) * r);
                 if !hit_any(start, direction, SKY_REACH, BLOCKERS) {
                     seen += 1u;

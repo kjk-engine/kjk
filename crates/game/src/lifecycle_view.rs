@@ -66,9 +66,10 @@ const WAIT_FRAMES: u64 = 4;
 /// party for about 10 seconds after its loading screen had gone (162
 /// pipelines compiled in 11.5 s). The picture is ready once a few render
 /// frames have gone by, no pipeline warm-up (`warmup`) is under way, every
-/// pipeline asked for is compiled and no full-screen pass waits for its
-/// pipeline (`Compiled::passes_ready`). It is also ready once `LONGEST_WAIT`
-/// has passed, or `LONGEST_COMPILE` while a pass still waits.
+/// every pipeline asked for is compiled and no full-screen pass waits for
+/// its pipeline (`Compiled::passes_ready`). It is also ready once
+/// `LONGEST_WAIT` has passed after warm-up finishes with all passes settled,
+/// or `LONGEST_COMPILE` while a warm-up or full-screen pass still waits.
 pub(crate) struct PictureWait {
     since: Instant,
     frame: u64,
@@ -91,7 +92,7 @@ impl PictureWait {
         let passes = compiled.passes_ready();
         let drawn =
             !warming && passes && compiled.frames() >= self.frame + WAIT_FRAMES && compiled.quiet();
-        let longest = if passes {
+        let longest = if passes && !warming {
             LONGEST_WAIT
         } else {
             LONGEST_COMPILE
@@ -287,14 +288,23 @@ pub fn picture_probes() -> sim::probe::Checks {
     let mut drawing = Picture::default();
     drawing.observe(committed, Some(&compiled), false);
     let waits = drawing.holds(committed);
-    // Never drawn, it waits its longest and no more: `LONGEST_WAIT` once no
-    // pass waits for its pipeline, `LONGEST_COMPILE` while one does.
+    // Never drawn, it waits its longest and no more: `LONGEST_WAIT` once
+    // warm-up is done and no pass waits for its pipeline, `LONGEST_COMPILE`
+    // while a warm-up or pass still compiles.
     let settled = Compiled::passes_compiled();
     let mut stalled = Picture::default();
     stalled.observe(committed, Some(&settled), false);
     aged(&mut stalled, LONGEST_WAIT);
-    stalled.observe(committed, Some(&settled), true);
+    stalled.observe(committed, Some(&settled), false);
     let capped = !stalled.holds(committed);
+    let mut warming_settled = Picture::default();
+    warming_settled.observe(committed, Some(&settled), true);
+    aged(&mut warming_settled, LONGEST_WAIT);
+    warming_settled.observe(committed, Some(&settled), true);
+    let warming_waits = warming_settled.holds(committed);
+    aged(&mut warming_settled, LONGEST_COMPILE - LONGEST_WAIT);
+    warming_settled.observe(committed, Some(&settled), true);
+    let warming_capped = !warming_settled.holds(committed);
     aged(&mut drawing, LONGEST_WAIT);
     drawing.observe(committed, Some(&compiled), true);
     let compiling_waits = drawing.holds(committed);
@@ -314,9 +324,14 @@ pub fn picture_probes() -> sim::probe::Checks {
         (
             "picture_waits_within_bounds",
             sim::probe::check(
-                headless && capped && compiling_waits && compiling_capped,
+                headless
+                    && capped
+                    && warming_waits
+                    && warming_capped
+                    && compiling_waits
+                    && compiling_capped,
                 format!(
-                    "no renderer goes on at once {headless}, the longest wait goes on {capped}, a pass compiling holds past it {compiling_waits} and goes on after its own longest wait {compiling_capped}"
+                    "no renderer goes on at once {headless}, the longest wait goes on {capped}, a warm-up with settled passes holds past it {warming_waits} and caps at {warming_capped}, a pass compiling holds past it {compiling_waits} and goes on after its own longest wait {compiling_capped}"
                 ),
             ),
         ),

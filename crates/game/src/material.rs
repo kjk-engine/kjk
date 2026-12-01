@@ -1693,9 +1693,13 @@ impl OdysseyMaterial {
         {
             flags |= UNLIT;
         }
-        // reone fogs the opaque pass only, for models
-        // whose header asks for it.
-        let fog = area.fog.filter(|_| lighting.fogged && surface.is_opaque());
+        // Fog applies to opaque surfaces and standard alpha-blended geometry
+        // (`Surface::Blend` / `Surface::BlendVertex` such as distant treelines
+        // and canopies), for models whose header asks for it.
+        let fog = area.fog.filter(|_| {
+            lighting.fogged
+                && (surface.is_opaque() || matches!(surface, Surface::Blend | Surface::BlendVertex))
+        });
         if fog.is_some() {
             flags |= FOG;
         }

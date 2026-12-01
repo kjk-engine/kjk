@@ -2946,9 +2946,18 @@ fn pick_lights(
         })
         .collect();
     // A fight's lights first: they come and go in a moment, and a lit
-    // area's own would crowd them out.
+    // area's own would crowd them out. Suns come next so distant area suns
+    // are not evicted by nearby local lamps.
     let combat = |index: usize| all[index].kind.z == material::LIGHT_COMBAT;
-    near.sort_by(|a, b| (!combat(a.0)).cmp(&!combat(b.0)).then(a.1.total_cmp(&b.1)));
+    let sun = |index: usize| {
+        all[index].kind.x == 0 && all[index].position_radius.w >= crate::shadows::SUN_RADIUS
+    };
+    near.sort_by(|a, b| {
+        (!combat(a.0))
+            .cmp(&!combat(b.0))
+            .then((!sun(a.0)).cmp(&!sun(b.0)))
+            .then(a.1.total_cmp(&b.1))
+    });
     let active: Vec<usize> = near
         .iter()
         .take(MAX_LIGHTS)

@@ -87,7 +87,7 @@ pub const FORMAT: u32 = 2 + crate::pending::BAKE;
 
 /// The baker's maths version (`BAKER`). Raised when the baker's output changes
 /// without changing the file format, so older bakes become stale.
-pub const BAKER: u32 = 1;
+pub const BAKER: u32 = 2;
 
 /// The version of the exact lines (`Exact`), written in their `exact` line.
 /// A set whose exact lines are of another version is judged by `rooms` and

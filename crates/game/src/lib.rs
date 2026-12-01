@@ -56,6 +56,8 @@ pub mod dangly;
 pub mod debug_terminal;
 pub mod dialogue_view;
 pub mod display;
+#[cfg(dlss)]
+mod dlss_pass;
 mod dotenv;
 pub mod draw_anim;
 pub mod duel_view;

@@ -764,6 +764,18 @@ const CONTACT_REACH: f32 = 0.35;
 const CONTACT_DARKNESS: f32 = 0.7;
 // A room keeps at least this share of its baked light under a shadow.
 const ROOM_KEPT: f32 = 0.2;
+fn baked_sun_visibility(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, near: Near) -> f32 {
+    if near.count == 0u {
+        return 1.0;
+    }
+#ifdef RAY_QUERIES
+    if shadows.rays != 0u {
+        return ray_visibility(position, normal, direction, RAY_REACH, SUN_RAY_SOURCE, near, 0u, false);
+    }
+#endif
+    return cone_visibility(position, direction, 100.0, SUN_SOURCE, near, 0u, false);
+}
+
 // A room's baked light is shared out among the lights that put it there
 // (`room_shadow`). Each light weighs as much as it would light the point by
 // fixed-function lighting. Light bounced about the room weighs
@@ -1446,7 +1458,7 @@ fn ray_blocks(number: u32, position: vec3<f32>, near: Near, lights: u32, ease: f
                 continue;
             }
             let caster = caster_at(slot);
-            if (caster.lights.x & lights) == 0u {
+            if lights != 0u && (caster.lights.x & lights) == 0u {
                 return false;
             }
             let gap = max(length(caster.sphere.xyz - position) - caster.sphere.w, 0.0);
@@ -1470,7 +1482,7 @@ fn ray_blocks(number: u32, position: vec3<f32>, near: Near, lights: u32, ease: f
         if (near_box.z & RAY_MODEL) != model {
             continue;
         }
-        if (near_box.y & lights) == 0u {
+        if lights != 0u && (near_box.y & lights) == 0u {
             return false;
         }
         let b = box_at(near_box.x);
@@ -1501,7 +1513,7 @@ fn ray_blocks(number: u32, position: vec3<f32>, near: Near, lights: u32, ease: f
 // itself, so a thin sheet with nothing behind it does not darken its own
 // far side. A mesh without normals starts its ray `RAY_LIFT` along the ray.
 fn ray_visibility(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, distance: f32, source: f32, near: Near, lights: u32, fight: bool) -> f32 {
-    if !fight {
+    if !fight && lights != 0u {
         var any = false;
         var casters = near.at;
         for (var k = 0u; k < near_count(near); k++) {
@@ -1569,7 +1581,7 @@ fn cone_visibility(position: vec3<f32>, direction: vec3<f32>, distance: f32, sou
     var kept = 1.0;
     for (var k = 0u; k < near_count(near); k++) {
         let caster = caster_at(casters[k]);
-        if (caster.lights.x & lights) == 0u {
+        if lights != 0u && (caster.lights.x & lights) == 0u {
             continue;
         }
         // The cone toward the light must pass through the caster's sphere.
@@ -1580,7 +1592,7 @@ fn cone_visibility(position: vec3<f32>, direction: vec3<f32>, distance: f32, sou
             continue;
         }
         var lit = 1.0;
-        if (caster.tiles.y & lights) != 0u {
+        if lights != 0u && (caster.tiles.y & lights) != 0u {
             // The light has a tile of this caster. The tiles of the lights
             // before it in the list come first. A fight's light has one only
             // with Shadows at Low.
@@ -1600,7 +1612,7 @@ fn cone_visibility(position: vec3<f32>, direction: vec3<f32>, distance: f32, sou
     var placeables = near.box_at;
     for (var k = 0u; k < near_box_count(near); k++) {
         let near_box = near_box_at(placeables[k]);
-        if (near_box.y & lights) == 0u {
+        if lights != 0u && (near_box.y & lights) == 0u {
             continue;
         }
         let b = box_at(near_box.x);
@@ -1872,42 +1884,73 @@ fn room_shadow(position: vec3<f32>, normal: vec3<f32>, room: u32, lighting: vec3
     }
     var weights = vec3<f32>(FILL_WEIGHT);
     var blocked = vec3<f32>(0.0);
-    for (var i = 0u; i < light_count(); i++) {
-        let light = light_at(i);
-        if light.kind.x != 0u || light.kind.z == LIGHT_COMBAT || !reaches_room(light, room) {
-            continue;
-        }
-        let radius = light.position_radius.w;
+    var use_probe_suns = false;
 #ifdef FITTED_LIGHTS
-        // A baked room holds its local lamps in `.klm`/baked lightmaps and traces
-        // dynamic shadows via `fitted_lights`, leaving only suns here.
-        if baked_room && radius < SUN_RADIUS {
-            continue;
+    // Baked outdoor areas store their exact directional suns in `probe_list.sun_way`
+    // (`sun_curve.w < 0.5`); trace character shadows directly along those directions
+    // rather than relying on legacy AreaLights that may sit at a different angle or be evicted.
+    use_probe_suns = baked_room && probe_list.sun_way.w > 0.5 && probe_list.sun_curve.w < 0.5;
+    if use_probe_suns {
+        let facing1 = max(0.0, dot(normal, probe_list.sun_way.xyz));
+        let weight1 = probe_list.sun_colour.rgb * facing1;
+        if max3(weight1) >= 1e-3 {
+            weights = weights + weight1 * (1.0 + SKY_FILL);
+            if sunlit > 1e-3 {
+                let vis1 = baked_sun_visibility(position, normal, probe_list.sun_way.xyz, cast_near);
+                blocked = blocked + weight1 * sunlit * (1.0 - vis1);
+            }
         }
+        if probe_list.sun2_way.w > 0.5 {
+            let facing2 = max(0.0, dot(normal, probe_list.sun2_way.xyz));
+            let weight2 = probe_list.sun2_colour.rgb * facing2;
+            if max3(weight2) >= 1e-3 {
+                weights = weights + weight2 * (1.0 + SKY_FILL);
+                if sunlit > 1e-3 {
+                    let vis2 = baked_sun_visibility(position, normal, probe_list.sun2_way.xyz, cast_near);
+                    blocked = blocked + weight2 * sunlit * (1.0 - vis2);
+                }
+            }
+        }
+    }
 #endif
-        let to_light = light.position_radius.xyz - position;
-        let distance = length(to_light);
-        if distance >= radius {
-            continue;
-        }
-        let facing = max(0.0, dot(normal, to_light / max(1e-4, distance)));
-        let falloff = (radius * radius) / ((radius + distance) * (radius + distance));
-        let reach = 1.0 - smoothstep(0.9 * radius, radius, distance);
-        let weight = light.color_multiplier.rgb * (light.color_multiplier.w * falloff * reach * facing);
-        if max3(weight) < 1e-3 {
-            continue;
-        }
-        weights = weights + weight;
-        if radius >= SUN_RADIUS {
-            weights = weights + weight * SKY_FILL;
-        }
-        // Only the baked trial knows a share below 1 (`FITTED_LIGHTS`).
+    if !use_probe_suns && !baked_room {
+        for (var i = 0u; i < light_count(); i++) {
+            let light = light_at(i);
+            if light.kind.x != 0u || light.kind.z == LIGHT_COMBAT || !reaches_room(light, room) {
+                continue;
+            }
+            let radius = light.position_radius.w;
 #ifdef FITTED_LIGHTS
-        let reaches = select(1.0, sunlit, radius >= SUN_RADIUS);
+            // A baked room holds its local lamps in `.klm`/baked lightmaps and traces
+            // dynamic shadows via `fitted_lights`, leaving only suns here.
+            if baked_room && radius < SUN_RADIUS {
+                continue;
+            }
+#endif
+            let to_light = light.position_radius.xyz - position;
+            let distance = length(to_light);
+            if distance >= radius {
+                continue;
+            }
+            let facing = max(0.0, dot(normal, to_light / max(1e-4, distance)));
+            let falloff = (radius * radius) / ((radius + distance) * (radius + distance));
+            let reach = 1.0 - smoothstep(0.9 * radius, radius, distance);
+            let weight = light.color_multiplier.rgb * (light.color_multiplier.w * falloff * reach * facing);
+            if max3(weight) < 1e-3 {
+                continue;
+            }
+            weights = weights + weight;
+            if radius >= SUN_RADIUS {
+                weights = weights + weight * SKY_FILL;
+            }
+            // Only the baked trial knows a share below 1 (`FITTED_LIGHTS`).
+#ifdef FITTED_LIGHTS
+            let reaches = select(1.0, sunlit, radius >= SUN_RADIUS);
 #else
-        let reaches = 1.0;
+            let reaches = 1.0;
 #endif
-        blocked = blocked + weight * reaches * (1.0 - light_visibility(i, light, position, normal, cast_near));
+            blocked = blocked + weight * reaches * (1.0 - light_visibility(i, light, position, normal, cast_near));
+        }
     }
     // The room's light, kept off a surface that faces up. Its weight is
     // the same whichever way each caster's source lies. It traces every
@@ -2072,8 +2115,10 @@ fn compute_shading_normal(
     if (params.flags & (HAS_BUMPMAP | HAS_NORMAL_MAP)) == 0u {
         return geom_n;
     }
-    let dp2perp = cross(dp2, geom_n);
-    let dp1perp = cross(geom_n, dp1);
+    // WGSL `dpdy` increases downward, so `(dp1 x dp2) . geom_n < 0` on front faces;
+    // reverse both cross products so `tangent` and `bitangent` follow `+u` and `+v`.
+    let dp2perp = cross(geom_n, dp2);
+    let dp1perp = cross(dp1, geom_n);
     let tangent = dp2perp * duv1.x + dp1perp * duv2.x;
     let bitangent = dp2perp * duv1.y + dp1perp * duv2.y;
     let max_len2 = max(dot(tangent, tangent), dot(bitangent, bitangent));
@@ -3206,6 +3251,52 @@ fn water_modern(
 }
 #endif
 
+fn sample_lightmap_bicubic(
+    uv: vec2<f32>,
+    dux: vec2<f32>,
+    duy: vec2<f32>,
+    center: vec4<f32>,
+) -> vec4<f32> {
+    let tex_size = vec2<f32>(textureDimensions(lightmap_texture));
+    if tex_size.x < 16.0 || tex_size.y < 16.0 {
+        return center;
+    }
+    let footprint = max(length(dux * tex_size), length(duy * tex_size));
+    if footprint > 1.25 {
+        return center;
+    }
+    let inv_size = vec2<f32>(1.0) / tex_size;
+    let tc = uv * tex_size - vec2<f32>(0.5);
+    let i = floor(tc);
+    let f = tc - i;
+    let f2 = f * f;
+    let f3 = f2 * f;
+    let w0 = (1.0 / 6.0) * (-f3 + 3.0 * f2 - 3.0 * f + vec2<f32>(1.0));
+    let w1 = (1.0 / 6.0) * (3.0 * f3 - 6.0 * f2 + vec2<f32>(4.0));
+    let w2 = (1.0 / 6.0) * (-3.0 * f3 + 3.0 * f2 + 3.0 * f + vec2<f32>(1.0));
+    let w3 = (1.0 / 6.0) * f3;
+    let s0 = w0 + w1;
+    let s1 = w2 + w3;
+    let f0 = w1 / max(s0, vec2<f32>(1e-6));
+    let f1 = w3 / max(s1, vec2<f32>(1e-6));
+    let t0 = (i - vec2<f32>(0.5) + f0) * inv_size;
+    let t1 = (i + vec2<f32>(1.5) + f1) * inv_size;
+    var c00 = textureSampleGrad(lightmap_texture, lightmap_sampler, vec2<f32>(t0.x, t0.y), dux, duy);
+    var c10 = textureSampleGrad(lightmap_texture, lightmap_sampler, vec2<f32>(t1.x, t0.y), dux, duy);
+    var c01 = textureSampleGrad(lightmap_texture, lightmap_sampler, vec2<f32>(t0.x, t1.y), dux, duy);
+    var c11 = textureSampleGrad(lightmap_texture, lightmap_sampler, vec2<f32>(t1.x, t1.y), dux, duy);
+    // Guard against black unused UV-atlas gutters bleeding onto lit chart borders.
+    if max3(center.rgb) > 0.02 {
+        if max3(c00.rgb) < 0.001 { c00 = center; }
+        if max3(c10.rgb) < 0.001 { c10 = center; }
+        if max3(c01.rgb) < 0.001 { c01 = center; }
+        if max3(c11.rgb) < 0.001 { c11 = center; }
+    }
+    let cubic = (c00 * s0.x + c10 * s1.x) * s0.y + (c01 * s0.x + c11 * s1.x) * s1.y;
+    let blend = 1.0 - smoothstep(0.85, 1.25, footprint);
+    return mix(center, cubic, blend);
+}
+
 fn shade(in: VertexOutput) -> vec4<f32> {
 #ifdef RAY_QUERIES
     ray_pixel = floor(in.position.xy);
@@ -3247,10 +3338,11 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     let dp2 = dpdy(in.world_position.xyz);
     let duv1 = dpdx(uv);
     let duv2 = dpdy(uv);
+    let dlm_x = dpdx(uv2);
+    let dlm_y = dpdy(uv2);
     // The second UV set's lightmap, read on every fragment so the sample
     // stays in uniform control flow (a mesh without one binds a stand-in).
-    let lightmap_texel = textureSample(lightmap_texture, lightmap_sampler, uv2);
-    let lightmap = lightmap_texel.rgb;
+    var lightmap_texel = textureSample(lightmap_texture, lightmap_sampler, uv2);
     var dir_lm_texel = vec4<f32>(0.5, 0.5, 1.0, 0.0);
     if (params.flags & HAS_DIR_LIGHTMAP) != 0u {
         dir_lm_texel = textureSample(dir_lightmap_texture, lightmap_sampler, uv2);
@@ -3264,6 +3356,10 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         rm_texel = textureSampleBias(pbr_rm_texture, base_sampler, uv, view.mip_bias);
     }
     let enhanced = (lights.enhanced & ENHANCED_BIT) != 0u;
+    if enhanced && (params.flags & HAS_LIGHTMAP) != 0u {
+        lightmap_texel = sample_lightmap_bicubic(uv2, dlm_x, dlm_y, lightmap_texel);
+    }
+    let lightmap = lightmap_texel.rgb;
 #ifdef LEGACY_BLEND
     let linear_output = false;
 #else
@@ -3457,6 +3553,8 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             && (params.flags & PROBED) != 0u
             && probe_is_hybrid(owner);
         var indirect_lin = vec3<f32>(0.0);
+        var indirect_raw = vec3<f32>(0.0);
+        var hybrid_ao = vec3<f32>(1.0);
         if (params.flags & HAS_LIGHTMAP) != 0u {
             diffuse_sum = self_lit + baked;
         } else if vertex_lit {
@@ -3466,9 +3564,9 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             from_probes = true;
         } else if hybrid_probe {
             let probe_n = select(vec3<f32>(0.0), normal, has_normal);
-            let indirect_raw = probe_indirect_linear(owner, probe_n);
-            let ao_lin = decode_22(room_kept);
-            indirect_lin = indirect_raw * decode_22(ambient_colour) * ao_lin;
+            indirect_raw = probe_indirect_linear(owner, probe_n);
+            hybrid_ao = mix(vec3<f32>(1.0), decode_22(room_kept), LIGHTMAP_OCCLUDED);
+            indirect_lin = indirect_raw * ambient_colour * hybrid_ao;
             from_probes = true;
             if probe_list.mode == 1u {
                 probe_only = vec4<f32>(encode_22(min(indirect_raw, vec3<f32>(1.0))), 1.0);
@@ -3610,6 +3708,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             let sun2_vis = hybrid_meta.z;
             let model_room = min(u32(hybrid_meta.w + 0.5), VIS_ROOMS);
             var direct_lin = vec3<f32>(0.0);
+            var incident_direct = vec3<f32>(0.0);
 #ifdef FITTED_LIGHTS
             let fitted_res = fitted_lights(
                 position,
@@ -3618,7 +3717,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                 has_normal,
                 model_room,
                 near,
-                0.0,
+                select(1.0, 0.0, probe_list.sun_way.w > 0.5 && probe_list.sun_curve.w < 0.5),
                 0.0,
                 true,
                 pbr_on && has_normal,
@@ -3653,9 +3752,10 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                     pbr_spec = pbr_spec + probe_list.sun2_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun2_way.xyz, pbr.roughness, pbr.f0) * (sun2_vis * s2_shadow);
                 }
             }
-            direct_lin = (fitted_direct + sun_direct) * decode_22(params.diffuse.rgb);
+            incident_direct = fitted_direct + sun_direct;
+            direct_lin = incident_direct * params.diffuse.rgb;
 #endif
-            let local_luma = dot(indirect_lin + direct_lin, LUMA);
+            let local_luma = dot(indirect_raw * hybrid_ao + incident_direct, LUMA);
             let hybrid_dull = min(1.0, pow(max(local_luma, 0.0), 1.0 / 2.2) * 1.25);
             let hybrid_self = self_lit * mix(hybrid_dull, 1.0, smoothstep(0.6, 0.9, max3(texel.rgb)));
             let hybrid_lin = decode_22(hybrid_self) + indirect_lin + direct_lin;
@@ -3788,7 +3888,8 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             if near.count != 0u {
                 // The bake holds the fittings' light and static placeables' shadows,
                 // so only dynamic character casters shadow the fitted lights here.
-                let given = fitted_lights(in.world_position.xyz, fitted_normal, surf_normal, has_normal, room, characters_only(near), lightmap_texel.a, COMBAT_WRAP, false, false, view_dir, pbr.roughness, pbr.f0);
+                let room_sunlit = select(0.0, lightmap_texel.a, probe_list.sun_way.w > 0.5 && probe_list.sun_curve.w < 0.5);
+                let given = fitted_lights(in.world_position.xyz, fitted_normal, surf_normal, has_normal, room, characters_only(near), room_sunlit, COMBAT_WRAP, false, false, view_dir, pbr.roughness, pbr.f0);
                 // Where no fitting reaches, nothing is blocked.
                 let whole = dot(given.whole, LUMA);
                 if whole > 1e-4 {
@@ -3810,7 +3911,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
 #endif
         if baked_room && pbr_on && has_normal {
             let sun_vis = lightmap_texel.a * unshadowed * fitted_kept;
-            if sun_vis > 0.01 && probe_list.sun_way.w > 0.5 {
+            if sun_vis > 0.01 && probe_list.sun_way.w > 0.5 && probe_list.sun_curve.w < 0.5 {
                 pbr_spec = pbr_spec + probe_list.sun_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun_way.xyz, pbr.roughness, pbr.f0) * sun_vis;
             }
             if sun_vis > 0.01 && probe_list.sun2_way.w > 0.5 {
@@ -3835,7 +3936,8 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                         baked_linear_hdr,
                         is_linear_lm
                     );
-                    baked_over = over_lin * unshadowed * fitted_kept;
+                    let over_unshadowed = select(unshadowed, decode_22(vec3<f32>(unshadowed)).x, is_linear_lm);
+                    baked_over = over_lin * over_unshadowed * fitted_kept;
                 } else {
                     let over = select(
                         decode(max(baked, vec3<f32>(1.0))) - vec3<f32>(1.0),
@@ -3940,7 +4042,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         var cs_dir = vec3<f32>(0.0, 1.0, 0.0);
         var cs_weight = 0.0;
         let is_room = (params.flags & ROOM) != 0u;
-        if probe_list.sun_way.w > 0.5 && (!baked_room || lightmap_texel.a > 0.05) {
+        if probe_list.sun_way.w > 0.5 && (!baked_room || (probe_list.sun_curve.w < 0.5 && lightmap_texel.a > 0.05)) {
             cs_dir = probe_list.sun_way.xyz;
             cs_weight = 0.85;
         } else if baked_room && (params.flags & HAS_DIR_LIGHTMAP) != 0u && dir_str > 0.12 {

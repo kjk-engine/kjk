@@ -97,22 +97,11 @@ const MODE_SKY: u32 = 4;
 const SUN_RAYS: u32 = 16;
 /// How many rays a texel casts toward a sun that has a width of its own.
 /// It is a square number: the rays start from a grid over the texel.
-const SHARP_SUN_RAYS: u32 = 64;
+const SHARP_SUN_RAYS: u32 = 144;
 const SKY_RAYS: u32 = 64;
-/// A texel that sees less than `OPENING_FROM` of the sky sees it through an
-/// opening in a roof. The opening then shines as a skylight does: with the
-/// light that falls on it from the sun and the sky. A texel that sees more
-/// than `OPENING_TO` is under the open sky and takes the sky's own light.
-/// The owner walked the Dantooine enclave on 18 November 2026 and wrote of
-/// the training room's opening: "have light shine down from here across the
-/// whole opening. and make the room darker".
-const OPENING_FROM: f32 = 0.06;
+/// An upward texel or probe that sees more than `OPENING_TO` of the sky
+/// is under the open sky (used to classify roofed vs courtyard rooms).
 const OPENING_TO: f32 = 0.2;
-/// How many times that light an opening shines with. A floor sees only a
-/// few hundredths of the sky through a slit in a roof, and at 1 the room
-/// under it is near black. At 4 the training room's floor under its slit
-/// is about as bright as the stored lightmaps have it (0.57).
-const OPENING_GAIN: f32 = 4.0;
 /// A room is under a roof when less than `ROOFED_FROM` of its upward texels
 /// lie under the open sky, and it is a courtyard when more than `ROOFED_TO`
 /// do. In the Dantooine enclave the rooms under a roof have 0.05 at the
@@ -623,7 +612,13 @@ pub(super) fn bake_lights(
         unwalked,
         names,
         grass,
-    } = texels(reader, resolver, area, options.sun.is_some() || options.every_room, &occluders)?;
+    } = texels(
+        reader,
+        resolver,
+        area,
+        options.sun.is_some() || options.every_room || !options.stored_backdrop,
+        &occluders,
+    )?;
     let reach = if options.probe.is_some() {
         bounds(&surfaces)
     } else {
@@ -1226,13 +1221,8 @@ pub(super) fn bake_lights(
                             |map| roofed[map],
                         )
                     };
-                    let in_a_courtyard = if j < probe_sides {
-                        of_sky * sky_seen
-                    } else {
-                        let open = ((sky_seen - OPENING_FROM) / (OPENING_TO - OPENING_FROM)).clamp(0.0, 1.0);
-                        let open = open * open * (3.0 - 2.0 * open);
-                        (on_skylight * OPENING_GAIN).lerp(of_sky, open) * sky_seen
-                    };
+                    let _ = probe_sides;
+                    let in_a_courtyard = of_sky * sky_seen;
                     let under_a_roof = on_skylight * (ROOF_GAIN * sky_seen).min(1.0);
                     *light = of_sun * sun_seen + second[j] + in_a_courtyard.lerp(under_a_roof, roof);
                     probe_sun[j] = of_sun * sun_seen;
@@ -1251,9 +1241,7 @@ pub(super) fn bake_lights(
                     if on_pane {
                         on_skylight
                     } else {
-                        let open = ((sky[i].x - OPENING_FROM) / (OPENING_TO - OPENING_FROM)).clamp(0.0, 1.0);
-                        let open = open * open * (3.0 - 2.0 * open);
-                        let in_a_courtyard = (on_skylight * OPENING_GAIN).lerp(of_sky, open) * sky[i].x;
+                        let in_a_courtyard = of_sky * sky[i].x;
                         let under_a_roof = on_skylight * (ROOF_GAIN * sky[i].x).min(1.0);
                         of_sun * seen[i][0]
                             + of_second[i]

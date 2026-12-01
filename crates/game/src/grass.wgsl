@@ -45,6 +45,7 @@ const FOGGED: u32 = 1u;
 const LIGHTMAPPED: u32 = 2u;
 const BAKED: u32 = 4u;
 const LINEAR_LIGHTMAP: u32 = 8u;
+const VERTEX_LIT: u32 = 16u;
 // A baked area's room lightmaps are stored at 1 / `BAKED_GAIN` of their
 // level, as in `odyssey.wgsl`.
 const BAKED_GAIN: f32 = 2.0;
@@ -66,6 +67,9 @@ struct Vertex {
     @location(2) uv_b: vec2<f32>,
     @location(3) sway: f32,
     @location(4) base: vec3<f32>,
+#ifdef GRASS_VERTEX_LIT
+    @location(5) color: vec4<f32>,
+#endif
 }
 
 #ifdef PREPASS_PIPELINE
@@ -84,6 +88,9 @@ struct Varyings {
     @location(1) uv_b: vec2<f32>,
     @location(2) world_position: vec3<f32>,
     @location(3) fade: f32,
+#ifdef GRASS_VERTEX_LIT
+    @location(4) color: vec3<f32>,
+#endif
 }
 #endif
 
@@ -224,6 +231,9 @@ fn vertex(vertex: Vertex) -> Varyings {
     out.uv_b = vertex.uv_b;
     out.world_position = world;
     out.fade = fade_at(base);
+#ifdef GRASS_VERTEX_LIT
+    out.color = vertex.color.rgb;
+#endif
     return out;
 }
 
@@ -233,6 +243,9 @@ fn vertex(vertex: Vertex) -> Varyings {
 fn hidden(vertex: Vertex) -> Varyings {
     var out: Varyings;
     out.position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+#ifdef GRASS_VERTEX_LIT
+    out.color = vec3<f32>(0.0);
+#endif
     return out;
 }
 
@@ -251,10 +264,18 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     // A lightning flash adds its light, as on the scene's surfaces.
     let lit = flash(in.world_position, grass.flash_at, grass.flash_colour.rgb);
     var colour: vec3<f32>;
-    if is_linear_lightmap {
-        // `.klm` lightmaps store true linear HDR radiance (`Rgba16Float`), with no
-        // half-gain multiplier or gamma 2.2 encoding.
-        let lightmap = max(mapped, vec3<f32>(0.0)) + decode_22(lit);
+#ifdef GRASS_VERTEX_LIT
+    let is_vertex_lit = (flags & VERTEX_LIT) != 0u && (flags & LIGHTMAPPED) == 0u;
+    let base_lm = select(max(mapped, vec3<f32>(0.0)), max(in.color, vec3<f32>(0.0)), is_vertex_lit);
+    let use_linear = is_linear_lightmap || is_vertex_lit;
+#else
+    let base_lm = max(mapped, vec3<f32>(0.0));
+    let use_linear = is_linear_lightmap;
+#endif
+    if use_linear {
+        // `.klm` lightmaps and `VERTEX_LIT` probe colors hold true linear HDR
+        // radiance with no half-gain multiplier or gamma 2.2 encoding.
+        let lightmap = base_lm + decode_22(lit);
         let linear_colour = decode_22(texel.rgb) * lightmap;
         if linear_main {
             colour = linear_colour;

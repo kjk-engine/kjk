@@ -1328,6 +1328,12 @@ fn baked_probes(
         .iter()
         .map(|room| room.name.to_ascii_lowercase())
         .collect();
+    let fallen_back: std::collections::HashSet<String> = used
+        .iter()
+        .filter_map(|u| u.fit.as_ref())
+        .flat_map(|fit| fit.differing.values().flatten())
+        .map(|room| room.to_ascii_lowercase())
+        .collect();
     if crate::light_probes::hybrid_enabled() {
         let mut probes = Vec::new();
         let mut sun = None;
@@ -1381,7 +1387,7 @@ fn baked_probes(
                     continue;
                 }
                 let room = first.to_ascii_lowercase();
-                if !names.contains(&room) {
+                if !names.contains(&room) || fallen_back.contains(&room) {
                     continue;
                 }
                 let words: Vec<&str> = words.collect();
@@ -1496,7 +1502,7 @@ fn baked_probes(
                 continue;
             }
             let room = first.to_ascii_lowercase();
-            if !names.contains(&room) {
+            if !names.contains(&room) || fallen_back.contains(&room) {
                 continue;
             }
             let words: Vec<&str> = words.collect();
@@ -2778,7 +2784,8 @@ pub fn module_scene(
         lightmaps: &stored_lightmaps,
     };
     let baked = baked_probes((stored, &used), &rooms, area_baked);
-    let mut probes = crate::light_probes::bake(&models, &rooms, &textures, baked.probes);
+    let mut probes =
+        crate::light_probes::bake(&models, &rooms, &textures, baked.probes, baked.hybrid);
     probes.sun = baked.sun;
     probes.sun2 = baked.sun2;
     probes.hybrid = baked.hybrid;

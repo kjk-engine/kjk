@@ -604,8 +604,9 @@ fn finish(mut commands: Commands, warmup: Res<Warmup>, compiled: Res<Compiled>) 
 }
 
 /// Seconds with nothing compiled after which a pipeline still compiling
-/// counts as stuck.
-const STUCK_COMPILING: f32 = 10.0;
+/// counts as stuck. Cold driver caches with checked shaders can pause >10 s
+/// before completing a large batch of mesh/post-process pipelines.
+const STUCK_COMPILING: f32 = 30.0;
 /// The same for a pipeline waiting for its shader to load, which Bevy
 /// tries again every frame for ever when the shader never loads.
 const STUCK_UNLOADED: f32 = 2.0;

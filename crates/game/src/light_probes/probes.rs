@@ -311,6 +311,7 @@ fn no_blend_across_rooms() -> Result<String, String> {
         direct_scale: 0.0,
         sun: 0.0,
         sun2: 0.0,
+        hybrid: false,
     };
     check(
         in_a == Ok(sample(Vec3::ONE))

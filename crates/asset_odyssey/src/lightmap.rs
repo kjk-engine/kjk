@@ -1,12 +1,16 @@
-//! Linear HDR `.klm` lightmaps (`KJK1` header, `Rgba16Float` pixels stored
-//! per mip as LZ4-compressed raw bytes with island-aware seam dilation).
+//! Linear HDR `.klm` lightmaps (`KJK2` mip-0 byte-shuffled deflate, plus
+//! backwards-compatible `KJK1` per-mip LZ4; `Rgba16Float` pixels with
+//! island-aware seam dilation).
 
 use std::io;
 
 use crate::texture::{Encoding, TextureFacts, TextureIr};
 
-/// 4-byte file header magic for `.klm` lightmaps.
+/// 4-byte file header magic for legacy multi-mip LZ4 `.klm` lightmaps.
 pub const KLM_MAGIC: [u8; 4] = *b"KJK1";
+
+/// 4-byte file header magic for compact mip-0 byte-shuffled deflate `.klm` lightmaps.
+pub const KLM_MAGIC_V2: [u8; 4] = *b"KJK2";
 
 /// Maximum finite positive IEEE 754 `binary16` value.
 const F16_MAX: f32 = 65504.0;
@@ -183,65 +187,66 @@ pub fn dilate_invalid(
     }
 }
 
-/// Downsamples an HDR RGBA buffer by 2x2 using only valid texels where known.
-fn downsample_level(
-    pixels: &[[f32; 4]],
-    mask: &[bool],
-    width: usize,
-    height: usize,
-) -> (Vec<[f32; 4]>, Vec<bool>, usize, usize) {
-    let nw = (width / 2).max(1);
-    let nh = (height / 2).max(1);
-    let mut out = vec![[0.0f32; 4]; nw * nh];
-    let mut out_mask = vec![false; nw * nh];
-    for y in 0..nh {
-        let sy0 = (y * 2).min(height - 1);
-        let sy1 = (y * 2 + 1).min(height - 1);
-        for x in 0..nw {
-            let sx0 = (x * 2).min(width - 1);
-            let sx1 = (x * 2 + 1).min(width - 1);
-            let coords = [(sx0, sy0), (sx1, sy0), (sx0, sy1), (sx1, sy1)];
-            let mut sum = [0.0f32; 4];
-            let mut valid_count = 0.0f32;
-            let mut all_sum = [0.0f32; 4];
-            for &(sx, sy) in &coords {
-                let p = pixels[sy * width + sx];
-                all_sum[0] += p[0];
-                all_sum[1] += p[1];
-                all_sum[2] += p[2];
-                all_sum[3] += p[3];
-                if mask[sy * width + sx] {
-                    sum[0] += p[0];
-                    sum[1] += p[1];
-                    sum[2] += p[2];
-                    sum[3] += p[3];
-                    valid_count += 1.0;
-                }
-            }
-            let dst = y * nw + x;
-            if valid_count > 0.0 {
-                out[dst] = [
-                    sum[0] / valid_count,
-                    sum[1] / valid_count,
-                    sum[2] / valid_count,
-                    sum[3] / valid_count,
-                ];
-                out_mask[dst] = true;
-            } else {
-                out[dst] = [
-                    all_sum[0] * 0.25,
-                    all_sum[1] * 0.25,
-                    all_sum[2] * 0.25,
-                    all_sum[3] * 0.25,
-                ];
-            }
+/// Splits `n` 8-byte `Rgba16Float` texels into 8 separate byte planes and
+/// delta-encodes each plane horizontally so deflate compresses exponent and
+/// smooth spatial gradients tightly.
+fn shuffle_delta_8(raw: &[u8]) -> Vec<u8> {
+    let n = raw.len() / 8;
+    let mut planes = vec![0u8; raw.len()];
+    for plane in 0..8 {
+        let mut prev = 0u8;
+        let base = plane * n;
+        for idx in 0..n {
+            let v = raw[idx * 8 + plane];
+            planes[base + idx] = v.wrapping_sub(prev);
+            prev = v;
         }
     }
-    (out, out_mask, nw, nh)
+    planes
 }
 
-/// Encodes linear HDR `[r, g, b, sunlit]` texels into a `.klm` container with
-/// island-aware padded mipmaps compressed per level via `lz4_flex`.
+/// Reverses `shuffle_delta_8`, reconstructing interleaved 8-byte `Rgba16Float` texels.
+fn unshuffle_delta_8(planes: &[u8]) -> Vec<u8> {
+    let n = planes.len() / 8;
+    let mut raw = vec![0u8; planes.len()];
+    for plane in 0..8 {
+        let mut acc = 0u8;
+        let base = plane * n;
+        for idx in 0..n {
+            acc = acc.wrapping_add(planes[base + idx]);
+            raw[idx * 8 + plane] = acc;
+        }
+    }
+    raw
+}
+
+/// Encodes already-packed mip-0 `Rgba16Float` bytes (`w * h * 8`) into a
+/// compact `KJK2` `.klm` container (byte-shuffled horizontal delta + deflate).
+pub fn encode_klm_mip0_bytes(width: u32, height: u32, raw_mip0: &[u8]) -> io::Result<Vec<u8>> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(8))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "klm dimensions overflow"))?;
+    if width == 0 || height == 0 || raw_mip0.len() != expected {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid klm dimensions or mip-0 byte length",
+        ));
+    }
+    let shuffled = shuffle_delta_8(raw_mip0);
+    let compressed = miniz_oxide::deflate::compress_to_vec(&shuffled, 6);
+    let mut out = Vec::with_capacity(16 + compressed.len());
+    out.extend_from_slice(&KLM_MAGIC_V2);
+    out.extend_from_slice(&width.to_le_bytes());
+    out.extend_from_slice(&height.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&compressed);
+    Ok(out)
+}
+
+/// Encodes linear HDR `[r, g, b, sunlit]` texels into a compact `KJK2` `.klm`
+/// container (mip 0 with island-aware seam dilation, byte-shuffled delta,
+/// deflate-compressed; mips 1..N are generated on load).
 pub fn encode_klm(
     width: u32,
     height: u32,
@@ -257,52 +262,21 @@ pub fn encode_klm(
         ));
     }
     let mut level_pixels = pixels.to_vec();
-    let mut level_mask = match valid {
-        Some(mask) => {
-            if mask.len() != w * h {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "invalid klm valid-texel mask length",
-                ));
-            }
-            mask.to_vec()
+    if let Some(mask) = valid {
+        if mask.len() != w * h {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid klm valid-texel mask length",
+            ));
         }
-        None => vec![true; w * h],
-    };
-
-    let mip_count = (width.max(height).ilog2() + 1) as usize;
-    let mut out = Vec::with_capacity(16 + w * h * 8);
-    out.extend_from_slice(&KLM_MAGIC);
-    out.extend_from_slice(&width.to_le_bytes());
-    out.extend_from_slice(&height.to_le_bytes());
-    out.extend_from_slice(&(mip_count as u32).to_le_bytes());
-
-    let mut mw = w;
-    let mut mh = h;
-    for level in 0..mip_count {
-        if valid.is_some() {
-            dilate_invalid(&mut level_pixels, &mut level_mask, mw, mh, 8);
-        }
-        let mut raw = Vec::with_capacity(mw * mh * 8);
-        for &px in &level_pixels {
-            raw.extend_from_slice(&pack_texel(px));
-        }
-        let compressed = lz4_flex::compress(&raw);
-        let compressed_len = u32::try_from(compressed.len()).map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidData, "compressed klm mip exceeds u32")
-        })?;
-        out.extend_from_slice(&compressed_len.to_le_bytes());
-        out.extend_from_slice(&compressed);
-
-        if level + 1 < mip_count {
-            let (next_px, next_mask, nw, nh) = downsample_level(&level_pixels, &level_mask, mw, mh);
-            level_pixels = next_px;
-            level_mask = next_mask;
-            mw = nw;
-            mh = nh;
-        }
+        let mut level_mask = mask.to_vec();
+        dilate_invalid(&mut level_pixels, &mut level_mask, w, h, 8);
     }
-    Ok(out)
+    let mut raw = Vec::with_capacity(w * h * 8);
+    for &px in &level_pixels {
+        raw.extend_from_slice(&pack_texel(px));
+    }
+    encode_klm_mip0_bytes(width, height, &raw)
 }
 
 /// Decodes raw `Rgba16Float` bytes (`w * h * 8`) into `[r, g, b, a]` `f32` texels.
@@ -382,13 +356,13 @@ const KLM_MAX_SIDE: u32 = 8192;
 /// be valid. The decoder rejects it before it allocates the output.
 const LZ4_MAX_RATIO: usize = 255;
 
-/// Decodes a `.klm` file buffer into a `TextureIr` (`Encoding::Rgba16Float`).
-/// The buffer is untrusted, so every size is checked before anything is
-/// allocated, and a malformed file returns `None` instead of panicking.
+/// Decodes a `.klm` file buffer (`KJK2` mip-0 byte-shuffled deflate or legacy
+/// `KJK1` per-mip LZ4) into a `TextureIr` (`Encoding::Rgba16Float`) with a full
+/// mipmap chain. The buffer is untrusted, so every size is checked before
+/// anything is allocated, and a malformed file returns `None` instead of
+/// panicking.
 pub fn decode_klm(bytes: &[u8]) -> Option<TextureIr> {
-    if bytes.get(..4)? != KLM_MAGIC {
-        return None;
-    }
+    let magic = bytes.get(..4)?;
     let read_u32 = |at: usize| -> Option<u32> {
         Some(u32::from_le_bytes(
             bytes.get(at..at.checked_add(4)?)?.try_into().ok()?,
@@ -396,7 +370,6 @@ pub fn decode_klm(bytes: &[u8]) -> Option<TextureIr> {
     };
     let width = read_u32(4)?;
     let height = read_u32(8)?;
-    let mip_count = read_u32(12)? as usize;
     if width == 0 || height == 0 || width > KLM_MAX_SIDE || height > KLM_MAX_SIDE {
         return None;
     }
@@ -404,32 +377,72 @@ pub fn decode_klm(bytes: &[u8]) -> Option<TextureIr> {
     // ilog2(max side) + 1 levels. More levels than that would make wgpu reject
     // the texture.
     let max_mips = (width.max(height).ilog2() + 1) as usize;
-    if mip_count == 0 || mip_count > max_mips {
+
+    let mips = if magic == KLM_MAGIC_V2 {
+        let flags = read_u32(12)?;
+        if flags != 0 {
+            return None;
+        }
+        let expected_raw = (width as usize)
+            .checked_mul(height as usize)?
+            .checked_mul(8)?;
+        let payload = bytes.get(16..)?;
+        if payload.is_empty() {
+            return None;
+        }
+        let inflated =
+            miniz_oxide::inflate::decompress_to_vec_with_limit(payload, expected_raw).ok()?;
+        if inflated.len() != expected_raw {
+            return None;
+        }
+        let mip0 = unshuffle_delta_8(&inflated);
+        let mut mips = Vec::with_capacity(max_mips);
+        mips.push(mip0);
+        let mut mw = width as usize;
+        let mut mh = height as usize;
+        for _ in 1..max_mips {
+            let next = halve_rgba16f(mips.last()?, mw, mh);
+            if next.is_empty() {
+                return None;
+            }
+            mw = (mw / 2).max(1);
+            mh = (mh / 2).max(1);
+            mips.push(next);
+        }
+        mips
+    } else if magic == KLM_MAGIC {
+        let mip_count = read_u32(12)? as usize;
+        if mip_count == 0 || mip_count > max_mips {
+            return None;
+        }
+        let mut cursor = 16usize;
+        let mut mips = Vec::with_capacity(mip_count);
+        for level in 0..mip_count {
+            let comp_len = read_u32(cursor)? as usize;
+            cursor = cursor.checked_add(4)?;
+            let data_end = cursor.checked_add(comp_len)?;
+            let compressed = bytes.get(cursor..data_end)?;
+            cursor = data_end;
+            let mw = ((width as usize) >> level).max(1);
+            let mh = ((height as usize) >> level).max(1);
+            let expected_raw = mw.checked_mul(mh)?.checked_mul(8)?;
+            let max_raw = comp_len
+                .checked_mul(LZ4_MAX_RATIO)?
+                .checked_add(LZ4_MAX_RATIO)?;
+            if expected_raw > max_raw {
+                return None;
+            }
+            let raw = lz4_flex::decompress(compressed, expected_raw).ok()?;
+            if raw.len() != expected_raw {
+                return None;
+            }
+            mips.push(raw);
+        }
+        mips
+    } else {
         return None;
-    }
-    let mut cursor = 16usize;
-    let mut mips = Vec::with_capacity(mip_count);
-    for level in 0..mip_count {
-        let comp_len = read_u32(cursor)? as usize;
-        cursor = cursor.checked_add(4)?;
-        let data_end = cursor.checked_add(comp_len)?;
-        let compressed = bytes.get(cursor..data_end)?;
-        cursor = data_end;
-        let mw = ((width as usize) >> level).max(1);
-        let mh = ((height as usize) >> level).max(1);
-        let expected_raw = mw.checked_mul(mh)?.checked_mul(8)?;
-        let max_raw = comp_len
-            .checked_mul(LZ4_MAX_RATIO)?
-            .checked_add(LZ4_MAX_RATIO)?;
-        if expected_raw > max_raw {
-            return None;
-        }
-        let raw = lz4_flex::decompress(compressed, expected_raw).ok()?;
-        if raw.len() != expected_raw {
-            return None;
-        }
-        mips.push(raw);
-    }
+    };
+
     let mut facts = TextureFacts::from_txi(&fmt_odyssey::txi::Txi::default(), true);
     facts.clamp = true;
     Some(TextureIr {

@@ -686,12 +686,62 @@ fn texels(
     let mut surfaces: Vec<Surface> = Vec::new();
     let mut facts: Vec<Facts> = Vec::new();
     let mut names: Vec<String> = Vec::new();
+    let walkable_boxes: Vec<(Vec3, Vec3)> = objects
+        .iter()
+        .filter_map(|object| {
+            let Owner::Room(room) = object.owner else {
+                return None;
+            };
+            if !walkable[room] {
+                return None;
+            }
+            let ir = &object.model.ir;
+            let mut low = Vec3::splat(f32::MAX);
+            let mut high = Vec3::splat(f32::MIN);
+            let mut any = false;
+            for mesh in ir.meshes.iter().filter(|mesh| mesh.skin.is_none()) {
+                let node = multiply(&object.frame, &ir.nodes[mesh.node].world);
+                for p in &mesh.positions {
+                    let wp = Vec3::from_array(room_lights::apply(&node, *p));
+                    low = low.min(wp);
+                    high = high.max(wp);
+                    any = true;
+                }
+            }
+            any.then_some((low - Vec3::splat(1.0), high + Vec3::splat(1.0)))
+        })
+        .collect();
+    let boxes_overlap = |a: (Vec3, Vec3), b: (Vec3, Vec3)| {
+        a.0.cmple(b.1).all() && a.1.cmpge(b.0).all()
+    };
     for object in objects {
         let Owner::Room(room) = object.owner else {
             continue;
         };
         let lightmapped = || object.model.ir.meshes.iter().any(|mesh| mesh.lightmap.is_some());
-        if !walkable[room] && !(every_room && lightmapped()) {
+        let overlaps_walkable = || {
+            let ir = &object.model.ir;
+            let mut low = Vec3::splat(f32::MAX);
+            let mut high = Vec3::splat(f32::MIN);
+            let mut any = false;
+            for mesh in ir
+                .meshes
+                .iter()
+                .filter(|mesh| mesh.skin.is_none() && mesh.lightmap.is_some())
+            {
+                let node = multiply(&object.frame, &ir.nodes[mesh.node].world);
+                for p in &mesh.positions {
+                    let wp = Vec3::from_array(room_lights::apply(&node, *p));
+                    low = low.min(wp);
+                    high = high.max(wp);
+                    any = true;
+                }
+            }
+            any && walkable_boxes
+                .iter()
+                .any(|&wbox| boxes_overlap((low, high), wbox))
+        };
+        if !walkable[room] && !((every_room || overlaps_walkable()) && lightmapped()) {
             unwalked.extend(
                 (object.model.ir.meshes.iter())
                     .filter_map(|mesh| mesh.lightmap.as_deref())

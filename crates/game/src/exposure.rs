@@ -3,9 +3,9 @@
 //!
 //! Executes after all scene/post-opaque passes (`VolumetricsPass`) and strictly
 //! before temporal resolve / upscaling (`Core3dSystems::EarlyPostProcess`).
-//! This is an experimental hook. The metered exposure texture and the reactive
-//! mask are computed, but nothing hands them to DLSS or OptiScaler yet. The
-//! passes run only when `KJK_DLSS_EXPOSURE=metered` or
+//! When built with `--features dlss`, [`PreNeuralInputs`] is consumed directly
+//! by `dlss_pass` (`DlssSuperResolutionExposure::Manual` and reactive `bias`).
+//! The passes run only when `KJK_DLSS_EXPOSURE=metered` or
 //! `KJK_DLSS_REACTIVE_MASK=1` is set, and cost nothing otherwise.
 
 use std::collections::HashMap;
@@ -27,9 +27,9 @@ use bevy::render::render_resource::{
     BufferDescriptor, BufferUsages, CachedComputePipelineId, CachedRenderPipelineId,
     ColorTargetState, ColorWrites, ComputePassDescriptor, ComputePipelineDescriptor, Extent3d,
     FragmentState, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
-    RenderPipelineDescriptor, ShaderStages, StorageTextureAccess, Texture, TextureDescriptor,
-    TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
-    TextureViewDescriptor, TextureViewId,
+    RenderPipelineDescriptor, ShaderStages, StorageTextureAccess, TexelCopyBufferLayout, Texture,
+    TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
+    TextureView, TextureViewDescriptor, TextureViewId,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewTarget};
@@ -63,13 +63,14 @@ pub struct PreNeuralInputs {
 /// Marks a single-sample scene camera eligible for GPU exposure metering or
 /// reactive-mask generation inside [`PreNeuralSlot`].
 #[derive(Component, ExtractComponent, Clone, Copy)]
-struct MeteredExposureEnabled;
+pub(crate) struct MeteredExposureEnabled;
 
 #[derive(Resource, ExtractResource, Clone, Copy, Default)]
-struct ExposureFrame {
-    dt: f32,
-    reset: bool,
-    reactive_mask: bool,
+pub(crate) struct ExposureFrame {
+    pub(crate) dt: f32,
+    pub(crate) reset: bool,
+    pub(crate) metered: bool,
+    pub(crate) reactive_mask: bool,
 }
 
 /// Whether `KJK_DLSS_EXPOSURE` asks for the metered exposure texture.
@@ -117,6 +118,8 @@ impl Plugin for ExposurePlugin {
             return;
         };
         render_app
+            .init_resource::<ExposureFrame>()
+            .init_resource::<ExposureCaches>()
             .configure_sets(
                 Core3d,
                 PreNeuralSlot
@@ -151,6 +154,7 @@ fn mark(
 
     frame.dt = time.delta_secs().clamp(0.0, 0.25);
     frame.reset = cut.is_some_and(|c| c.0);
+    frame.metered = metered;
     frame.reactive_mask = reactive;
 
     for (entity, hdr, msaa, had) in &cameras {
@@ -173,8 +177,19 @@ struct Pipeline {
     reactive_pipeline: CachedRenderPipelineId,
 }
 
-#[derive(Component)]
-struct ReactiveReady;
+#[derive(Resource, Default)]
+pub(crate) struct ExposureCaches(HashMap<RetainedViewEntity, ViewExposureCache>);
+
+impl ExposureCaches {
+    /// Whether the view's reactive mask texture has been rendered at least once
+    /// at its current allocation size.
+    #[cfg_attr(not(dlss), allow(dead_code))]
+    pub(crate) fn reactive_ready(&self, key: RetainedViewEntity) -> bool {
+        self.0
+            .get(&key)
+            .is_some_and(|entry| entry.reactive_written && entry.reactive_tex.is_some())
+    }
+}
 
 fn init(mut commands: Commands, cache: Res<PipelineCache>, fullscreen: Res<FullscreenShader>) {
     let meter_layout = BindGroupLayoutDescriptor::new(
@@ -232,12 +247,83 @@ fn init(mut commands: Commands, cache: Res<PipelineCache>, fullscreen: Res<Fulls
     });
 }
 
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn prepare(
     mut commands: Commands,
-    views: Query<Entity, (With<MeteredExposureEnabled>, Without<ReactiveReady>)>,
+    views: Query<
+        (
+            Entity,
+            &ExtractedView,
+            &ExtractedCamera,
+            &ViewTarget,
+            Option<&MainPassResolutionOverride>,
+        ),
+        With<MeteredExposureEnabled>,
+    >,
+    stale: Query<Entity, (With<PreNeuralInputs>, Without<MeteredExposureEnabled>)>,
+    frame: Res<ExposureFrame>,
+    device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+    mut caches: ResMut<ExposureCaches>,
 ) {
-    for entity in &views {
-        commands.entity(entity).insert(ReactiveReady);
+    for entity in &stale {
+        commands.entity(entity).remove::<PreNeuralInputs>();
+    }
+    for (entity, extracted, camera, target, resolution) in &views {
+        if !camera.hdr || (!frame.metered && !frame.reactive_mask) {
+            commands.entity(entity).remove::<PreNeuralInputs>();
+            continue;
+        }
+        let (_, vp_size) = view_bounds(camera, target, resolution);
+        let entry = caches
+            .0
+            .entry(extracted.retained_view_entity)
+            .or_insert_with(|| {
+                let params_buf = device.create_buffer(&BufferDescriptor {
+                    label: Some("exposure_params"),
+                    size: PARAMS_BYTES as u64,
+                    usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let state_buf = device.create_buffer(&BufferDescriptor {
+                    label: Some("exposure_state"),
+                    size: STATE_BYTES,
+                    usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let (exposure_tex, exposure_view) = create_exposure_target(&device, &queue);
+                ViewExposureCache {
+                    params_buf,
+                    state_buf,
+                    exposure_tex,
+                    exposure_view,
+                    meter_bind_groups: Vec::with_capacity(4),
+                    reactive_tex: None,
+                    reactive_bind_groups: Vec::with_capacity(4),
+                    reactive_written: false,
+                }
+            });
+
+        if frame.reactive_mask {
+            if entry
+                .reactive_tex
+                .as_ref()
+                .is_none_or(|(_, _, sz)| *sz != vp_size)
+            {
+                entry.reactive_tex = Some(create_reactive_target(&device, vp_size));
+                entry.reactive_bind_groups.clear();
+                entry.reactive_written = false;
+            }
+        } else if entry.reactive_tex.is_some() {
+            entry.reactive_tex = None;
+            entry.reactive_bind_groups.clear();
+            entry.reactive_written = false;
+        }
+
+        commands.entity(entity).insert(PreNeuralInputs {
+            exposure_view: frame.metered.then(|| entry.exposure_view.clone()),
+            reactive_mask_view: entry.reactive_tex.as_ref().map(|(_, v, _)| v.clone()),
+        });
     }
 }
 
@@ -249,9 +335,38 @@ struct ViewExposureCache {
     meter_bind_groups: Vec<(TextureViewId, BindGroup)>,
     reactive_tex: Option<(Texture, TextureView, UVec2)>,
     reactive_bind_groups: Vec<(TextureViewId, BindGroup)>,
+    reactive_written: bool,
 }
 
-fn create_exposure_target(device: &RenderDevice) -> (Texture, TextureView) {
+fn view_bounds(
+    camera: &ExtractedCamera,
+    target: &ViewTarget,
+    resolution: Option<&MainPassResolutionOverride>,
+) -> ([f32; 4], UVec2) {
+    let tex_size = target.main_texture().size();
+    match Viewport::from_viewport_and_override(camera.viewport.as_ref(), resolution) {
+        Some(vp) => (
+            [
+                vp.physical_position.x as f32,
+                vp.physical_position.y as f32,
+                vp.physical_size.x.max(1) as f32,
+                vp.physical_size.y.max(1) as f32,
+            ],
+            UVec2::new(vp.physical_size.x.max(1), vp.physical_size.y.max(1)),
+        ),
+        None => (
+            [
+                0.0,
+                0.0,
+                tex_size.width.max(1) as f32,
+                tex_size.height.max(1) as f32,
+            ],
+            UVec2::new(tex_size.width.max(1), tex_size.height.max(1)),
+        ),
+    }
+}
+
+fn create_exposure_target(device: &RenderDevice, queue: &RenderQueue) -> (Texture, TextureView) {
     let tex = device.create_texture(&TextureDescriptor {
         label: Some("pre_neural_exposure"),
         size: Extent3d {
@@ -263,9 +378,26 @@ fn create_exposure_target(device: &RenderDevice) -> (Texture, TextureView) {
         sample_count: 1,
         dimension: TextureDimension::D2,
         format: TextureFormat::R32Float,
-        usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+        usage: TextureUsages::STORAGE_BINDING
+            | TextureUsages::TEXTURE_BINDING
+            | TextureUsages::COPY_DST,
         view_formats: &[],
     });
+    // Initialize to neutral 1.0 so Frame 1 never reads 0.0 before `meter_exposure` runs.
+    queue.write_texture(
+        tex.as_image_copy(),
+        &1.0f32.to_le_bytes(),
+        TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4),
+            rows_per_image: Some(1),
+        },
+        Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+    );
     let view = tex.create_view(&TextureViewDescriptor::default());
     (tex, view)
 }
@@ -292,15 +424,12 @@ fn create_reactive_target(device: &RenderDevice, size: UVec2) -> (Texture, Textu
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn pass(
-    mut commands: Commands,
     view: ViewQuery<
         (
-            Entity,
             &ExtractedView,
             &ExtractedCamera,
             &ViewTarget,
             Option<&MainPassResolutionOverride>,
-            Option<&PreNeuralInputs>,
         ),
         With<MeteredExposureEnabled>,
     >,
@@ -310,40 +439,18 @@ fn pass(
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
-    mut view_cache: Local<HashMap<RetainedViewEntity, ViewExposureCache>>,
+    mut caches: ResMut<ExposureCaches>,
     mut ctx: RenderContext,
 ) {
-    let (entity, extracted, camera, target, resolution, existing_inputs) = view.into_inner();
-    if !camera.hdr {
+    let (extracted, camera, target, resolution) = view.into_inner();
+    if !camera.hdr || (!frame.metered && !frame.reactive_mask) {
         return;
     }
-    let Some(meter_pipe) = compiled.compute(&cache, pipeline.meter_pipeline) else {
+    let Some(entry) = caches.0.get_mut(&extracted.retained_view_entity) else {
         return;
     };
 
-    let tex_size = target.main_texture().size();
-    let (vp_bounds, vp_size) =
-        match Viewport::from_viewport_and_override(camera.viewport.as_ref(), resolution) {
-            Some(vp) => (
-                [
-                    vp.physical_position.x as f32,
-                    vp.physical_position.y as f32,
-                    vp.physical_size.x.max(1) as f32,
-                    vp.physical_size.y.max(1) as f32,
-                ],
-                UVec2::new(vp.physical_size.x.max(1), vp.physical_size.y.max(1)),
-            ),
-            None => (
-                [
-                    0.0,
-                    0.0,
-                    tex_size.width.max(1) as f32,
-                    tex_size.height.max(1) as f32,
-                ],
-                UVec2::new(tex_size.width.max(1), tex_size.height.max(1)),
-            ),
-        };
-
+    let (vp_bounds, _vp_size) = view_bounds(camera, target, resolution);
     let mut param_bytes = [0u8; PARAMS_BYTES];
     let values = [
         vp_bounds[0],
@@ -358,73 +465,48 @@ fn pass(
     for (idx, val) in values.into_iter().enumerate() {
         param_bytes[idx * 4..(idx + 1) * 4].copy_from_slice(&val.to_le_bytes());
     }
-
-    let entry = view_cache
-        .entry(extracted.retained_view_entity)
-        .or_insert_with(|| {
-            let params_buf = device.create_buffer(&BufferDescriptor {
-                label: Some("exposure_params"),
-                size: PARAMS_BYTES as u64,
-                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let state_buf = device.create_buffer(&BufferDescriptor {
-                label: Some("exposure_state"),
-                size: STATE_BYTES,
-                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let (exposure_tex, exposure_view) = create_exposure_target(&device);
-            ViewExposureCache {
-                params_buf,
-                state_buf,
-                exposure_tex,
-                exposure_view,
-                meter_bind_groups: Vec::with_capacity(4),
-                reactive_tex: None,
-                reactive_bind_groups: Vec::with_capacity(4),
-            }
-        });
-
     queue.write_buffer(&entry.params_buf, 0, &param_bytes);
 
     let scene_view = target.main_texture_view();
     let scene_id = scene_view.id();
-    let meter_bg = if let Some(pos) = entry
-        .meter_bind_groups
-        .iter()
-        .position(|(id, _)| *id == scene_id)
-    {
-        let last = entry.meter_bind_groups.len() - 1;
-        if pos != last {
-            entry.meter_bind_groups.swap(pos, last);
-        }
-        &entry.meter_bind_groups[last].1
-    } else {
-        if entry.meter_bind_groups.len() >= 4 {
-            entry.meter_bind_groups.remove(0);
-        }
-        let _ = &entry.exposure_tex;
-        entry.meter_bind_groups.push((
-            scene_id,
-            device.create_bind_group(
-                "exposure_meter",
-                &cache.get_bind_group_layout(&pipeline.meter_layout),
-                &BindGroupEntries::sequential((
-                    scene_view,
-                    entry.params_buf.as_entire_binding(),
-                    entry.state_buf.as_entire_binding(),
-                    &entry.exposure_view,
-                )),
-            ),
-        ));
-        &entry.meter_bind_groups[entry.meter_bind_groups.len() - 1].1
-    };
-
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let time_span = diagnostics.time_span(ctx.command_encoder(), "pre_neural_exposure");
+
+    if frame.metered
+        && let Some(meter_pipe) = compiled.compute(&cache, pipeline.meter_pipeline)
     {
+        let meter_bg = if let Some(pos) = entry
+            .meter_bind_groups
+            .iter()
+            .position(|(id, _)| *id == scene_id)
+        {
+            let last = entry.meter_bind_groups.len() - 1;
+            if pos != last {
+                entry.meter_bind_groups.swap(pos, last);
+            }
+            &entry.meter_bind_groups[last].1
+        } else {
+            if entry.meter_bind_groups.len() >= 4 {
+                entry.meter_bind_groups.remove(0);
+            }
+            let _ = &entry.exposure_tex;
+            entry.meter_bind_groups.push((
+                scene_id,
+                device.create_bind_group(
+                    "exposure_meter",
+                    &cache.get_bind_group_layout(&pipeline.meter_layout),
+                    &BindGroupEntries::sequential((
+                        scene_view,
+                        entry.params_buf.as_entire_binding(),
+                        entry.state_buf.as_entire_binding(),
+                        &entry.exposure_view,
+                    )),
+                ),
+            ));
+            &entry.meter_bind_groups[entry.meter_bind_groups.len() - 1].1
+        };
+
         let mut cpass = ctx
             .command_encoder()
             .begin_compute_pass(&ComputePassDescriptor {
@@ -436,86 +518,58 @@ fn pass(
         cpass.dispatch_workgroups(1, 1, 1);
     }
 
-    let mut reactive_changed = false;
-    if frame.reactive_mask {
-        if let Some(reactive_pipe) = compiled.render(&cache, pipeline.reactive_pipeline) {
-            let needs_alloc = entry
-                .reactive_tex
-                .as_ref()
-                .is_none_or(|(_, _, sz)| *sz != vp_size);
-            if needs_alloc {
-                entry.reactive_tex = Some(create_reactive_target(&device, vp_size));
-                reactive_changed = true;
+    if frame.reactive_mask
+        && let Some(reactive_pipe) = compiled.render(&cache, pipeline.reactive_pipeline)
+    {
+        let reactive_bg = if let Some(pos) = entry
+            .reactive_bind_groups
+            .iter()
+            .position(|(id, _)| *id == scene_id)
+        {
+            let last = entry.reactive_bind_groups.len() - 1;
+            if pos != last {
+                entry.reactive_bind_groups.swap(pos, last);
             }
-            let reactive_bg = if let Some(pos) = entry
-                .reactive_bind_groups
-                .iter()
-                .position(|(id, _)| *id == scene_id)
-            {
-                let last = entry.reactive_bind_groups.len() - 1;
-                if pos != last {
-                    entry.reactive_bind_groups.swap(pos, last);
-                }
-                &entry.reactive_bind_groups[last].1
-            } else {
-                if entry.reactive_bind_groups.len() >= 4 {
-                    entry.reactive_bind_groups.remove(0);
-                }
-                entry.reactive_bind_groups.push((
-                    scene_id,
-                    device.create_bind_group(
-                        "reactive_mask",
-                        &cache.get_bind_group_layout(&pipeline.reactive_layout),
-                        &BindGroupEntries::sequential((
-                            scene_view,
-                            entry.params_buf.as_entire_binding(),
-                        )),
-                    ),
-                ));
-                &entry.reactive_bind_groups[entry.reactive_bind_groups.len() - 1].1
-            };
-
-            if let Some((_, reactive_view, _)) = entry.reactive_tex.as_ref() {
-                let mut rpass = ctx
-                    .command_encoder()
-                    .begin_render_pass(&RenderPassDescriptor {
-                        label: Some("pre_neural_reactive_mask"),
-                        color_attachments: &[Some(RenderPassColorAttachment {
-                            view: reactive_view,
-                            depth_slice: None,
-                            resolve_target: None,
-                            ops: Operations::default(),
-                        })],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-                rpass.set_pipeline(reactive_pipe);
-                rpass.set_bind_group(0, reactive_bg, &[]);
-                rpass.draw(0..3, 0..1);
+            &entry.reactive_bind_groups[last].1
+        } else {
+            if entry.reactive_bind_groups.len() >= 4 {
+                entry.reactive_bind_groups.remove(0);
             }
-        }
-    } else if entry.reactive_tex.is_some() {
-        entry.reactive_tex = None;
-        entry.reactive_bind_groups.clear();
-        reactive_changed = true;
-    }
+            entry.reactive_bind_groups.push((
+                scene_id,
+                device.create_bind_group(
+                    "reactive_mask",
+                    &cache.get_bind_group_layout(&pipeline.reactive_layout),
+                    &BindGroupEntries::sequential((
+                        scene_view,
+                        entry.params_buf.as_entire_binding(),
+                    )),
+                ),
+            ));
+            &entry.reactive_bind_groups[entry.reactive_bind_groups.len() - 1].1
+        };
 
-    let need_insert = match existing_inputs {
-        None => true,
-        Some(prev) => {
-            prev.exposure_view
-                .as_ref()
-                .is_none_or(|v| v.id() != entry.exposure_view.id())
-                || reactive_changed
+        if let Some((_, reactive_view, _)) = entry.reactive_tex.as_ref() {
+            let mut rpass = ctx
+                .command_encoder()
+                .begin_render_pass(&RenderPassDescriptor {
+                    label: Some("pre_neural_reactive_mask"),
+                    color_attachments: &[Some(RenderPassColorAttachment {
+                        view: reactive_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: Operations::default(),
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+            rpass.set_pipeline(reactive_pipe);
+            rpass.set_bind_group(0, reactive_bg, &[]);
+            rpass.draw(0..3, 0..1);
+            entry.reactive_written = true;
         }
-    };
-    if need_insert {
-        commands.entity(entity).insert(PreNeuralInputs {
-            exposure_view: Some(entry.exposure_view.clone()),
-            reactive_mask_view: entry.reactive_tex.as_ref().map(|(_, v, _)| v.clone()),
-        });
     }
 
     time_span.end(ctx.command_encoder());
@@ -575,6 +629,22 @@ pub fn probes() -> sim::probe::Checks {
             "VK_KHR_foo".to_string(),
         ];
 
+    #[cfg(dlss)]
+    let flags_ok = {
+        use dlss_wgpu::DlssFeatureFlags;
+        let auto = crate::dlss_pass::feature_flags(false);
+        let manual = crate::dlss_pass::feature_flags(true);
+        auto.contains(DlssFeatureFlags::AutoExposure)
+            && !manual.contains(DlssFeatureFlags::AutoExposure)
+            && manual.contains(
+                DlssFeatureFlags::LowResolutionMotionVectors
+                    | DlssFeatureFlags::InvertedDepth
+                    | DlssFeatureFlags::HighDynamicRange,
+            )
+    };
+    #[cfg(not(dlss))]
+    let flags_ok = true;
+
     vec![
         (
             "metered exposure neutral and clamped range",
@@ -597,6 +667,10 @@ pub fn probes() -> sim::probe::Checks {
         (
             "vulkan extra extension parser",
             check(exts_ok, format!("parsed={parsed:?}")),
+        ),
+        (
+            "dlss manual exposure feature flags",
+            check(flags_ok, format!("flags_ok={flags_ok}")),
         ),
     ]
 }

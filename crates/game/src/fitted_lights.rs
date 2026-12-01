@@ -1270,7 +1270,7 @@ fn fill(loaded: &LoadedScene, lit_rooms: &BTreeSet<usize>) -> Vec<Light> {
             .collect();
         let (mut sum, mut count) = (0.0, 0usize);
         for name in names {
-            let read = (loaded.textures.get(name)).and_then(|ir| texels(ir, BRIGHTNESS_SIDE));
+            let read = (loaded.stored_lightmap(name)).and_then(|ir| texels(ir, BRIGHTNESS_SIDE));
             if let Some((_, _, map)) = read {
                 sum += map.iter().map(brightness).sum::<f32>();
                 count += map.len();

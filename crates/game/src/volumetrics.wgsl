@@ -9,7 +9,7 @@
 #import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput
 #import bevy_render::view::View
 
-const VOL_LIGHTS: u32 = 16u;
+const VOL_LIGHTS: u32 = 32u;
 const PI: f32 = 3.14159265;
 
 struct VolumetricLight {
@@ -34,15 +34,18 @@ struct VolumetricUniform {
     sun2_color: vec4<f32>,
     // x: user strength scale, y: local cone density, z: sun shaft density, w: max march dist.
     settings: vec4<f32>,
-    // x: frame_count, y: light_count (<= 16), z: debug_mode, w: quality (1 = low, 2/0 = high).
+    // x: frame_count, y: light_count (<= 32), z: debug_mode, w: quality (1 = low, 2/0 = high).
     counts: vec4<u32>,
-    lights: array<VolumetricLight, 16>,
+    lights: array<VolumetricLight, 32>,
 }
 
 #ifdef VOL_MARCH
 @group(0) @binding(0) var depth_tex: texture_depth_2d;
 @group(0) @binding(1) var<uniform> view: View;
 @group(0) @binding(2) var<uniform> vol: VolumetricUniform;
+#ifdef VOL_RT_OCCLUSION
+@group(0) @binding(3) var scene_rays: acceleration_structure;
+#endif
 #else
 @group(0) @binding(0) var half_tex: texture_2d<f32>;
 @group(0) @binding(1) var depth_tex: texture_depth_2d;
@@ -82,18 +85,42 @@ fn hg_phase(cos_theta: f32, g: f32) -> f32 {
     return (1.0 - g2) / (4.0 * PI * denom * sqrt(denom));
 }
 
-// Screen-space depth occlusion probe using precomputed clip-space deltas.
-fn screen_sun_vis_clip(
+#ifdef VOL_RT_OCCLUSION
+const VOL_RAY_WALLS: u32 = 3u;
+const VOL_RAY_REACH: f32 = 160.0;
+
+fn rt_sun_vis(sample_pos: vec3<f32>, sun_dir: vec3<f32>) -> f32 {
+    var q: ray_query;
+    rayQueryInitialize(
+        &q,
+        scene_rays,
+        RayDesc(
+            RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT,
+            VOL_RAY_WALLS,
+            0.05,
+            VOL_RAY_REACH,
+            sample_pos,
+            sun_dir,
+        ),
+    );
+    _ = rayQueryProceed(&q);
+    let hit = rayQueryGetCommittedIntersection(&q);
+    return select(1.0, 0.0, hit.kind != RAY_QUERY_INTERSECTION_NONE);
+}
+#else
+const SKY_MESH_CUTOFF: f32 = 150.0;
+
+fn screen_sun_tap_vis(
     clip_probe: vec4<f32>,
     vp_origin: vec2<f32>,
     vp_size: vec2<f32>,
 ) -> f32 {
     if clip_probe.w <= 1e-4 {
-        return 0.22;
+        return 1.0;
     }
     let ndc_xy = clip_probe.xy / clip_probe.w;
-    if abs(ndc_xy.x) > 1.05 || abs(ndc_xy.y) > 1.05 {
-        return 0.22;
+    if abs(ndc_xy.x) > 1.0 || abs(ndc_xy.y) > 1.0 {
+        return 1.0;
     }
     let uv = clamp(vec2<f32>(ndc_xy.x * 0.5 + 0.5, 0.5 - ndc_xy.y * 0.5), vec2<f32>(0.0), vec2<f32>(1.0));
     let tap = clamp(vec2<i32>(vp_origin + uv * vp_size), vec2<i32>(vol.bounds.xy), vec2<i32>(vol.bounds.zw) - vec2<i32>(1));
@@ -101,10 +128,51 @@ fn screen_sun_vis_clip(
     if occ_depth <= 1e-6 {
         return 1.0;
     }
-    let ray_dist = view_distance(clip_probe.z / clip_probe.w);
     let occ_dist = view_distance(occ_depth);
-    return smoothstep(0.65, -0.15, ray_dist - occ_dist);
+    if occ_dist > SKY_MESH_CUTOFF {
+        return 1.0;
+    }
+    let ray_dist = view_distance(clip_probe.z / clip_probe.w);
+    if ray_dist > occ_dist + 0.25 && ray_dist - occ_dist < 35.0 {
+        return smoothstep(0.65, -0.15, ray_dist - occ_dist);
+    }
+    return 1.0;
 }
+
+// Multi-step screen-space ray toward the sun with thickness cap and foreground wall block.
+fn screen_sun_vis_clip(
+    clip_p: vec4<f32>,
+    clip_sun: vec4<f32>,
+    march_t: f32,
+    scene_dist: f32,
+    ray_dir: vec3<f32>,
+    sun_dir: vec3<f32>,
+    vp_origin: vec2<f32>,
+    vp_size: vec2<f32>,
+) -> f32 {
+    if dot(ray_dir, sun_dir) > 0.35 {
+        let clip_behind = (view.clip_from_world * vec4<f32>(view.world_position + ray_dir * (scene_dist + 2.0), 1.0)) + clip_sun * 1.5;
+        if clip_behind.w > 1e-4 {
+            let ndc_xy = clip_behind.xy / clip_behind.w;
+            if abs(ndc_xy.x) <= 1.0 && abs(ndc_xy.y) <= 1.0 {
+                let uv = clamp(vec2<f32>(ndc_xy.x * 0.5 + 0.5, 0.5 - ndc_xy.y * 0.5), vec2<f32>(0.0), vec2<f32>(1.0));
+                let tap = clamp(vec2<i32>(vp_origin + uv * vp_size), vec2<i32>(vol.bounds.xy), vec2<i32>(vol.bounds.zw) - vec2<i32>(1));
+                let occ_depth = textureLoad(depth_tex, tap, 0i);
+                if occ_depth > 1e-6 && view_distance(occ_depth) < SKY_MESH_CUTOFF {
+                    return 0.0;
+                }
+            }
+        }
+    }
+    var vis = 1.0;
+    let probe_steps = array<f32, 4>(2.0, 5.5, 13.0, 28.0);
+    for (var i = 0u; i < 4u; i++) {
+        let step_d = probe_steps[i] * (0.65 + 0.02 * march_t);
+        vis = min(vis, screen_sun_tap_vis(clip_p + clip_sun * step_d, vp_origin, vp_size));
+    }
+    return vis;
+}
+#endif
 
 @fragment
 fn march_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
@@ -122,11 +190,16 @@ fn march_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let vp_size = max(vec2<f32>(vol.bounds.zw - vol.bounds.xy), vec2<f32>(1.0));
     let frame_uv = (vec2<f32>(full_px) + vec2<f32>(0.5) - vp_origin) / vp_size;
 
+    let raw_dist = select(min(view_distance(d), 256.0), 256.0, d <= 1e-6);
+#ifdef VOL_RT_OCCLUSION
     let is_sky = d <= 1e-6;
-    let far_world = world_from_screen(frame_uv, select(d, 0.02, is_sky));
+#else
+    let is_sky = d <= 1e-6 || raw_dist > SKY_MESH_CUTOFF;
+#endif
+    let far_world = world_from_screen(frame_uv, select(d, 0.02, d <= 1e-6));
     let ray_vec = far_world - view.world_position;
     let ray_dir = select(vec3<f32>(0.0, 0.0, 1.0), normalize(ray_vec), dot(ray_vec, ray_vec) > 1e-8);
-    let scene_dist = select(min(view_distance(d), vol.settings.w), vol.settings.w, is_sky);
+    let scene_dist = select(min(raw_dist, vol.settings.w), vol.settings.w, is_sky);
 
     let has_sun1 = vol.sun_dir.w > 0.5;
     let has_sun2 = vol.sun2_dir.w > 0.5;
@@ -152,25 +225,37 @@ fn march_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         if (has_sun1 && sun1_phase > 0.002) || (has_sun2 && sun2_phase > 0.002) {
             let sun_steps: u32 = select(10u, 6u, vol.counts.w == 1u);
             let sun_step_len = scene_dist / f32(sun_steps);
+#ifndef VOL_RT_OCCLUSION
             let clip_cam = view.clip_from_world * vec4<f32>(view.world_position, 1.0);
             let clip_ray = view.clip_from_world * vec4<f32>(ray_dir, 0.0);
             let clip_sun1 = select(vec4<f32>(0.0), view.clip_from_world * vec4<f32>(vol.sun_dir.xyz, 0.0), has_sun1 && sun1_phase > 0.002);
             let clip_sun2 = select(vec4<f32>(0.0), view.clip_from_world * vec4<f32>(vol.sun2_dir.xyz, 0.0), has_sun2 && sun2_phase > 0.002);
+#endif
 
             for (var s = 0u; s < sun_steps; s++) {
                 let march_t = (f32(s) + 0.2 + 0.8 * jitter) * sun_step_len;
                 let dist_fade = 1.0 - smoothstep(vol.settings.w * 0.6, vol.settings.w, march_t);
-                let probe_step = clamp(1.2 + march_t * 0.14, 1.2, 6.0);
-                let clip_p = clip_cam + clip_ray * march_t;
-
+#ifdef VOL_RT_OCCLUSION
+                let sample_pos = view.world_position + ray_dir * march_t;
                 if has_sun1 && sun1_phase > 0.002 {
-                    let vis = screen_sun_vis_clip(clip_p + clip_sun1 * probe_step, vp_origin, vp_size);
+                    let vis = rt_sun_vis(sample_pos, vol.sun_dir.xyz);
                     scatter = scatter + vol.sun_color.rgb * (vis * sun1_phase * sun_step_len * vol.settings.z * dist_fade);
                 }
                 if has_sun2 && sun2_phase > 0.002 {
-                    let vis2 = screen_sun_vis_clip(clip_p + clip_sun2 * probe_step, vp_origin, vp_size);
+                    let vis2 = rt_sun_vis(sample_pos, vol.sun2_dir.xyz);
                     scatter = scatter + vol.sun2_color.rgb * (vis2 * sun2_phase * sun_step_len * vol.settings.z * dist_fade);
                 }
+#else
+                let clip_p = clip_cam + clip_ray * march_t;
+                if has_sun1 && sun1_phase > 0.002 {
+                    let vis = screen_sun_vis_clip(clip_p, clip_sun1, march_t, scene_dist, ray_dir, vol.sun_dir.xyz, vp_origin, vp_size);
+                    scatter = scatter + vol.sun_color.rgb * (vis * sun1_phase * sun_step_len * vol.settings.z * dist_fade);
+                }
+                if has_sun2 && sun2_phase > 0.002 {
+                    let vis2 = screen_sun_vis_clip(clip_p, clip_sun2, march_t, scene_dist, ray_dir, vol.sun2_dir.xyz, vp_origin, vp_size);
+                    scatter = scatter + vol.sun2_color.rgb * (vis2 * sun2_phase * sun_step_len * vol.settings.z * dist_fade);
+                }
+#endif
             }
         }
 
@@ -216,15 +301,16 @@ fn march_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
                     let out_cos = dot(light.aim_cone.xyz, -l_dir);
                     cone = smoothstep(light.aim_cone.w - 0.35, light.aim_cone.w + 0.12, out_cos);
                 }
+                let near_fade = smoothstep(0.5, 2.2, march_t);
                 let dist_fade = 1.0 - smoothstep(vol.settings.w * 0.6, vol.settings.w, march_t);
                 let phase = hg_phase(dot(ray_dir, l_dir), 0.42);
-                scatter = scatter + light.color_strength.rgb * (atten * cone * phase * step_len * vol.settings.y * dist_fade);
+                scatter = scatter + light.color_strength.rgb * (atten * cone * phase * step_len * vol.settings.y * near_fade * dist_fade);
             }
         }
     }
 
     scatter = sanitize_hdr(min(scatter * vol.settings.x, vec3<f32>(0.15)));
-    return vec4<f32>(scatter, scene_dist);
+    return vec4<f32>(scatter, raw_dist);
 }
 #endif
 
@@ -238,13 +324,13 @@ fn composite_upsample(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let depth_size_i = vec2<i32>(textureDimensions(depth_tex));
     let depth_i = clamp(vec2<i32>(pixel_u), vec2<i32>(0), depth_size_i - vec2<i32>(1));
     let d = textureLoad(depth_tex, depth_i, 0i);
-    let pixel_dist = select(min(view_distance(d), vol.settings.w), vol.settings.w, d <= 1e-6);
+    let pixel_dist = select(min(view_distance(d), 256.0), 256.0, d <= 1e-6);
 
     let vp_origin = vec2<f32>(vol.bounds.xy);
     let half_max = max(vec2<i32>(textureDimensions(half_tex)) - vec2<i32>(1), vec2<i32>(0));
     let h_coord = max((in.position.xy - vp_origin - vec2<f32>(0.5)) * 0.5, vec2<f32>(0.0));
     let center = vec2<i32>(round(h_coord));
-    let inv_sigma = 1.0 / max(pixel_dist * 0.14, 0.35);
+    let inv_sigma = 1.0 / max(pixel_dist * 0.08, 0.35);
 
     var acc = vec3<f32>(0.0);
     var w_sum = 0.0;

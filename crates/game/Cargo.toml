@@ -55,7 +55,13 @@ rfd.workspace = true
 
 # The `dlss` feature's Bevy (`bevy/dlss` is `bevy_internal/dlss`).
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+# Raw Vulkan init (`RawVulkanInitSettings`) for `KJK_VULKAN_EXTRA_EXTS` on
+# Windows and Linux Vulkan builds, even without the `dlss` feature.
+bevy_render = { version = "0.19.1", default-features = false, features = ["raw_vulkan_init"] }
 bevy_internal = { version = "0.19.1", default-features = false, features = ["dlss"], optional = true }
+# Direct access to `DlssSuperResolutionExposure::Manual` and `bias` (reactive
+# mask) for `PreNeuralInputs` (`dlss_pass.rs`), matching Bevy 0.19.1's version.
+dlss_wgpu = { version = "4.0.0", optional = true }
 
 # Finding ReShade in the process and registering with it (`src/reshade.rs`).
 [target.'cfg(windows)'.dependencies]
@@ -74,7 +80,7 @@ steam = ["net/steam"]
 # Linux, an RTX card. Building it needs NVIDIA's SDK (`DLSS_SDK`, docs/BUILD.md).
 # Bevy's `dlss` through `bevy_internal`, on those two systems alone: on a Mac
 # the feature builds nothing (`build.rs`), so `--all-features` builds there.
-dlss = ["dep:bevy_internal"]
+dlss = ["dep:bevy_internal", "dep:dlss_wgpu"]
 # The layers' probes, and the game's own (`probe_kit`, `minigame_bot`, the
 # views' checks) that `launcher`'s verbs and the approved tests run; off,
 # the game alone. `launcher`'s own `probes` turns it on.
