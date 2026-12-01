@@ -55,12 +55,8 @@ impl DrawnFloor {
                     let at = mesh.positions.get(i as usize)?;
                     Some(place.transform_point3(Vec3::from_array(*at)))
                 };
-                for triangle in mesh.indices.chunks_exact(3) {
-                    let (Some(a), Some(b), Some(c)) = (
-                        corner(triangle[0]),
-                        corner(triangle[1]),
-                        corner(triangle[2]),
-                    ) else {
+                for &[i, j, k] in mesh.indices.as_chunks::<3>().0 {
+                    let (Some(a), Some(b), Some(c)) = (corner(i), corner(j), corner(k)) else {
                         continue;
                     };
                     floor.add([a, b, c]);
@@ -143,5 +139,5 @@ fn height_over(at: Vec2, [a, b, c]: [Vec3; 3]) -> Option<f32> {
     let v = (a2 - c2).perp_dot(at - c2) / area;
     let w = 1.0 - u - v;
     const EDGE: f32 = -1e-5;
-    (u >= EDGE && v >= EDGE && w >= EDGE).then(|| u * a.z + v * b.z + w * c.z)
+    (u >= EDGE && v >= EDGE && w >= EDGE).then_some(u * a.z + v * b.z + w * c.z)
 }

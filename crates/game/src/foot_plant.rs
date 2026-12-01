@@ -413,7 +413,7 @@ impl Feet {
     /// What the last planting did, for the dumps: none for a body settled
     /// back, its feet not planted.
     pub fn facts(&self) -> serde_json::Value {
-        serde_json::to_value(self.last).unwrap_or_default()
+        serde_json::to_value(self.last).unwrap_or(serde_json::Value::Null)
     }
 
     /// Whether nothing is planted, nor easing back.
@@ -466,7 +466,7 @@ impl Feet {
             ..Planted::default()
         };
         let mut wanted_offsets = [0.0f32; 2];
-        let mut posed: [Option<(Chain, f32, Vec3, f32, Vec3)>; 2] = [None, None];
+        let mut posed: [Option<Eased>; 2] = [None, None];
         for (side, leg) in legs.sides.iter().enumerate() {
             let Some(chain) = Chain::read(leg, nodes, transforms) else {
                 continue;
@@ -540,6 +540,11 @@ impl Feet {
         Some(planted)
     }
 }
+
+/// A leg as posed, with its foot's planting as eased this frame: its
+/// offset (metres), its up and its floor's up (game space), and how high the
+/// clip lifts it (metres).
+type Eased = (Chain, f32, Vec3, f32, Vec3);
 
 /// A leg as posed, in the model's space: the thigh's parent, the thigh,
 /// the shin and the foot (`ankle`), each placed.

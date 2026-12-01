@@ -69,6 +69,10 @@ struct Stand {
     clip: Option<crate::scene::Animator>,
 }
 
+/// A pose laid over the clip each frame (`Stand::frame`): at `ms`, on the
+/// nodes, by entity.
+type Swing<'a> = &'a dyn Fn(f64, &mut Query<&mut Transform>, &[Entity]);
+
 /// The legs' node names, left then right (`foot_plant`'s).
 const LEGS: [[&str; 3]; 2] = [
     ["lthigh_g", "lshin_g", "lfoot_g"],
@@ -156,7 +160,7 @@ impl Stand {
         }
         (chain.iter().rev()).fold(Transform::IDENTITY, |above, &at| {
             let own = self.world.get::<Transform>(self.nodes[at]).copied();
-            above.mul_transform(own.unwrap_or_default())
+            above.mul_transform(own.unwrap_or(Transform::IDENTITY))
         })
     }
 
@@ -169,7 +173,7 @@ impl Stand {
         feet: &mut Feet,
         (at, share, most): (Vec3, f32, f32),
         floor: &mut dyn FnMut(Vec3, f32) -> Option<Floor>,
-        swing: Option<&dyn Fn(f64, &mut Query<&mut Transform>, &[Entity])>,
+        swing: Option<Swing>,
         ms: f64,
     ) -> (Transform, Option<Planted>) {
         let drop = feet.lowered(ms);
@@ -240,7 +244,12 @@ impl Stand {
     /// Every node's transform as it stands.
     fn snapshot(&self) -> Vec<Transform> {
         (self.nodes.iter())
-            .map(|&e| self.world.get::<Transform>(e).copied().unwrap_or_default())
+            .map(|&e| {
+                self.world
+                    .get::<Transform>(e)
+                    .copied()
+                    .unwrap_or(Transform::IDENTITY)
+            })
             .collect()
     }
 }
@@ -547,7 +556,7 @@ fn let_go() -> Result<String, String> {
         &mut floor,
         (ms, frames),
     );
-    let after = after.unwrap_or_default();
+    let after = after.unwrap_or(Planted::default());
     let left = after
         .offsets
         .iter()
