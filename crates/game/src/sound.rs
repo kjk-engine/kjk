@@ -911,12 +911,15 @@ fn mix(
             mixing.unknown.insert(entry.name);
             continue;
         };
+        // Alike in both ears: heard everywhere from the world's origin,
+        // an interface sound came from wherever that origin lay from the
+        // camera, often in one ear alone.
         mixer.play_now(Sound {
             clip: clip.clone(),
             emitter: Emitter {
                 at: Vec3::ZERO,
                 entity: None,
-                falloff: Falloff::Everywhere,
+                falloff: Falloff::Unplaced,
             },
             channel: Channel::Auto,
             follows: false,

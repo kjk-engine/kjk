@@ -111,10 +111,10 @@ pub fn resrefs(tokens: &ui::tokens::UiTokens) -> Vec<String> {
     resrefs
 }
 
-/// `resref` heard now, wherever the listener is.
+/// `resref` heard now, wherever the listener is, alike in both ears.
 pub fn cue(presented: &Presented, resref: &str) -> Cue {
     Cue {
-        falloff: Falloff::Everywhere,
+        falloff: Falloff::Unplaced,
         ..Cue::at(
             format!("k1/{resref}"),
             Vec3::ZERO,
@@ -150,12 +150,13 @@ fn level_up(ui: Res<Ui>, mut heard: ResMut<Heard>, mut lit: Local<bool>) {
     *lit = now;
 }
 
-/// What a sound's label names (`guisounds.2da`), read once.
+/// What a sound's label names (`guisounds.2da`), read once, and each
+/// sound's clip, read once.
 #[derive(Default)]
 pub(crate) struct Rows {
     resrefs: BTreeMap<GuiSound, Option<String>>,
-    /// Those read into the bank.
-    read: std::collections::BTreeSet<String>,
+    /// The clips read, by resref. None for one that could not be read.
+    clips: BTreeMap<String, Option<audio::Clip>>,
 }
 
 /// The screens' sounds, played now.
@@ -175,8 +176,12 @@ pub(crate) fn screens(
     play(assets, heard.0.drain(..), (&mut now, &mut added), &mut rows);
 }
 
-/// `sounds` played now, read from `assets`' install as each is first
-/// played.
+/// `sounds` played now. Each sound's clip is read from `assets`' install
+/// the first time it plays, and goes into the bank every time it plays.
+/// The bank is made anew when a game starts or a save loads
+/// (`sound::install`), so a clip put there only once, the first time it
+/// played in the main menu, was gone in the game, and the buttons there
+/// were silent.
 pub(crate) fn play(
     assets: &mut ui::assets::GuiAssets,
     sounds: impl Iterator<Item = GuiSound>,
@@ -191,15 +196,20 @@ pub(crate) fn play(
         let Some(resref) = resref.clone() else {
             continue;
         };
-        let name = format!("k1/{resref}");
-        if rows.read.insert(resref.clone()) {
-            match crate::sound::kotor_file(assets.resolver(), &resref)
+        let clip = rows.clips.entry(resref.clone()).or_insert_with(|| {
+            let clip = crate::sound::kotor_file(assets.resolver(), &resref)
                 .map(|bytes| audio::Clip::kotor(&bytes))
-            {
-                Some(Ok(clip)) => added.0.push((name.clone(), clip)),
-                _ => warn!(target: "sound", "interface sound {resref} not read"),
+                .and_then(Result::ok);
+            if clip.is_none() {
+                warn!(target: "sound", "interface sound {resref} not read");
             }
-        }
+            clip
+        });
+        let Some(clip) = clip else {
+            continue;
+        };
+        let name = format!("k1/{resref}");
+        added.0.push((name.clone(), clip.clone()));
         now.0.push(name.into());
     }
 }

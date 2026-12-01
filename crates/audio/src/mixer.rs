@@ -738,13 +738,18 @@ impl Mixer {
             self.unheard += 1;
             return;
         }
+        // Sounds played to their end give their places back first. While a
+        // pause lasts nothing else takes them out, so a menu's sounds
+        // filled every place and took paused sounds' places.
+        self.voices
+            .retain(|voice| voice.handle.state() != PlaybackState::Stopped);
         let own = sound.emitter.entity.is_some() && sound.emitter.entity == self.listener.entity;
         let taken = self.voices.iter().position(|voice| {
             sound.channel.cuts_off(voice.channel)
                 && (sound.channel.is_global() || voice.emitter.entity == sound.emitter.entity)
         });
-        let freed =
-            taken.or_else(|| (self.voices.len() >= MOST_VOICES).then(|| self.oldest(own))?);
+        let freed = taken
+            .or_else(|| (self.voices.len() >= MOST_VOICES).then(|| self.oldest(own, interface))?);
         if let Some(at) = freed {
             self.voices.swap_remove(at).handle.stop(Tween::default());
         } else if self.voices.len() >= MOST_VOICES {
@@ -779,11 +784,14 @@ impl Mixer {
     }
 
     /// The voice that gives way to a new one: the oldest, but never the
-    /// listener's own for another's.
-    fn oldest(&self, own: bool) -> Option<usize> {
+    /// listener's own for another's, and never an interface sound for a
+    /// sound of the world (`interface` is whether the new one is one), so
+    /// a fight's sounds do not cut a menu's click short.
+    fn oldest(&self, own: bool, interface: bool) -> Option<usize> {
         self.voices
             .iter()
             .enumerate()
+            .filter(|(_, voice)| interface || !voice.interface)
             .filter(|(_, voice)| {
                 own || voice.emitter.entity.is_none()
                     || voice.emitter.entity != self.listener.entity
