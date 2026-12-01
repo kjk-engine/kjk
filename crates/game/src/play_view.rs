@@ -152,10 +152,11 @@ struct ThirdPerson {
     location: [f32; 3],
     shown: [f32; 3],
     side: f32,
-    /// How far the camera is into the melee camera's framing and into the
-    /// guns' framing (each 0 to 1, `GLIDE_MS`), and the framing it had
-    /// this frame.
-    melee: f32,
+    /// How far the camera is from the default camera's framing into the
+    /// weapon's (`armed`), and how far the weapon's framing is from the
+    /// melee camera's into the guns' (`gun`), each 0 to 1 (`GLIDE_MS`); and
+    /// the framing it had this frame.
+    armed: f32,
     gun: f32,
     framing: crate::camera_tune::Framing,
     last_yaw: f32,
@@ -186,7 +187,8 @@ impl ThirdPerson {
 
 /// How long the camera takes to glide into the melee camera's or the
 /// guns' framing when the watched character readies that kind of weapon,
-/// and to glide back to the default camera once it is put away (ms).
+/// to glide between them when it swaps one for the other, and to glide
+/// back to the default camera once it is put away (ms).
 const GLIDE_MS: f32 = 500.0;
 
 /// `blend` (0 to 1) moved toward 1 while `toward` holds, else toward 0,
@@ -197,6 +199,30 @@ fn glide(blend: f32, toward: bool, frame_ms: f32) -> f32 {
         (false, true) => (blend - frame_ms / GLIDE_MS).max(0.0),
         (on, false) => f32::from(u8::from(on)),
     }
+}
+
+/// How many milliseconds of the lightsaber's put-away animation are left
+/// for `fighter`, while it plays: the blade is off, the put-away move is the
+/// saber's move, and the weapon's timer still runs (the put-away sets
+/// it to the animation's length in `sim::motion`).
+fn saber_putting_away(fighter: &sim::combat::Fighter) -> Option<f32> {
+    let saber = &fighter.saber;
+    let playing = !saber.on
+        && saber.current_move == sim::combat::saber::Move::PUTAWAY
+        && fighter.weapon_wait_ms > 0;
+    playing.then_some(fighter.weapon_wait_ms as f32)
+}
+
+/// The camera's `blend` into the weapon's framing while a lightsaber's
+/// put-away animation has `left_ms` to play. The camera starts back toward
+/// the default camera as the animation starts and arrives as it ends: each
+/// frame closes the share of the way left that the frame is of the time
+/// left.
+fn glide_with_put_away(blend: f32, left_ms: f32, frame_ms: f32) -> f32 {
+    if frame_ms <= 0.0 || frame_ms >= left_ms {
+        return 0.0;
+    }
+    blend * (1.0 - frame_ms / left_ms)
 }
 
 /// How long the camera takes to move most (63%) of the way to a new
@@ -921,16 +947,19 @@ fn chase(ideal: [f32; 3], old: [f32; 3], keep: f32) -> [f32; 3] {
     std::array::from_fn(|k| ideal[k] - keep * (ideal[k] - old[k]))
 }
 
-/// The third-person camera's framing. It starts from the default camera's
-/// framing, goes `melee` of the way (0 to 1, eased here) to the melee
-/// camera's framing, and from there `gun` of the way to the guns' framing.
-/// A camera that uses the default camera's settings has the default
+/// The third-person camera's framing. The weapon's framing is `gun` of the
+/// way (0 to 1, eased here) from the melee camera's framing to the guns'.
+/// The camera goes `armed` of the way from the default camera's framing to
+/// the weapon's. A swap from one weapon to the other moves `gun` alone, so
+/// the camera glides straight between the two and never through the
+/// default camera, and two cameras with the same settings do not move. A
+/// camera that uses the default camera's settings has the default
 /// framing. The `watched` body's raise of its gun (`Shooting::aim_share`)
 /// then takes it as far into the aimed framing (`Framing::aimed`), eased
 /// the way the aim pose eases it.
 fn watched_framing(
     tune: &crate::camera_tune::CameraTune,
-    (melee, gun): (f32, f32),
+    (armed, gun): (f32, f32),
     watched: Option<&sim::combat::Fighter>,
 ) -> crate::camera_tune::Framing {
     let own = tune.framing;
@@ -938,9 +967,11 @@ fn watched_framing(
         .filter(|fighter| fighter.alive())
         .map_or(0.0, |fighter| fighter.shooting.aim_share());
     let eased = crate::aim_pose::eased;
-    own.toward(tune.melee.unwrap_or(own), eased(melee))
-        .toward(tune.gun.unwrap_or(own), eased(gun))
-        .aimed(eased(raised))
+    let weapon = tune
+        .melee
+        .unwrap_or(own)
+        .toward(tune.gun.unwrap_or(own), eased(gun));
+    own.toward(weapon, eased(armed)).aimed(eased(raised))
 }
 
 /// The shoulder eases toward `shoulder` (units, left below 0) over
@@ -1286,21 +1317,43 @@ impl View {
         };
         let walls = (&self.level, self.doors.as_deref());
         let trace = |from, to| stop_short(walls, from, to);
-        // A gun readied in the watched hand (drawn for a fight, not only
-        // carried) glides the camera to the guns' framing, and any other
-        // readied weapon or the fists glide it to the melee camera's
-        // framing. Once the weapon is put away the camera glides back to
-        // the default camera (`GLIDE_MS`, eased in and out: smootherstep).
-        // A camera that uses the default camera's settings does not move.
-        // The camera keeps following as damped throughout: no change of
-        // damping to snap at either end.
+        // A weapon readied in the watched hand (drawn for a fight, not only
+        // carried), or the fists raised, glides the camera from the default
+        // camera to the weapon's framing: the guns' for a gun, the melee
+        // camera's for anything else. Once the weapon is put away the
+        // camera glides back to the default camera (`GLIDE_MS`, eased in
+        // and out: smootherstep). A lightsaber is the exception on the way
+        // back: the camera starts back as its put-away animation starts
+        // and takes as long as the animation does (`glide_with_put_away`).
+        // A swap from one weapon to another (the weapon change in
+        // progress, or a lightsaber's put-away while the weapons stay out)
+        // keeps the camera on the weapon's side, and glides it straight
+        // from the melee camera's framing to the guns' or back. The camera
+        // keeps following as damped throughout: no change of damping to
+        // snap at either end.
+        let fighter = at.fighter.as_ref();
+        let changing = fighter.is_some_and(|f| f.saber.change != sim::combat::saber::Change::None);
         let readied = self.watched.filter(|id| self.cast.readied(*id));
-        let gun_readied = readied.is_some_and(|id| self.cast.gun_readied(id));
-        let gun_out = self.tune.gun.is_some() && gun_readied;
-        let melee_out = self.tune.melee.is_some() && readied.is_some() && !gun_readied;
-        self.camera.gun = glide(self.camera.gun, gun_out, frame_ms);
-        self.camera.melee = glide(self.camera.melee, melee_out, frame_ms);
-        let blends = (self.camera.melee, self.camera.gun);
+        let armed = readied.is_some() || changing;
+        let holstering = fighter
+            .filter(|f| !changing && f.weapon_away(ms as u64))
+            .and_then(saber_putting_away);
+        // Which weapon's framing: it follows the weapon in hand while one
+        // is readied, keeps the last one's while the camera glides back,
+        // and takes the next one's at once from the default camera.
+        if let Some(id) = readied {
+            let gun = self.cast.gun_readied(id);
+            self.camera.gun = if self.camera.armed <= 0.0 {
+                f32::from(u8::from(gun))
+            } else {
+                glide(self.camera.gun, gun, frame_ms)
+            };
+        }
+        self.camera.armed = match holstering {
+            Some(left_ms) => glide_with_put_away(self.camera.armed, left_ms, frame_ms),
+            None => glide(self.camera.armed, armed, frame_ms),
+        };
+        let blends = (self.camera.armed, self.camera.gun);
         let framing = watched_framing(&self.tune, blends, at.fighter.as_ref());
         let damps = self.tune.tracking.damps();
         self.camera.framing = framing;
@@ -1417,7 +1470,7 @@ impl View {
         // The shoulder stays where it was: a new module does not slide it in.
         self.camera = ThirdPerson {
             side: self.camera.side,
-            melee: self.camera.melee,
+            armed: self.camera.armed,
             gun: self.camera.gun,
             ..ThirdPerson::default()
         };
@@ -1608,15 +1661,16 @@ fn view_keys(
         return;
     }
     let mut first = view.camera_mode == CameraMode::First;
-    // The zoom moves the range of the camera in use: the guns' while one
-    // is readied (most of the way into their framing), the melee camera's
-    // while a melee weapon or the fists are, else the default camera's.
-    let range = if view.camera.gun >= 0.5 && view.tune.gun.is_some() {
-        crate::camera_tune::GUN_RANGE_KEY
-    } else if view.camera.melee >= 0.5 && view.tune.melee.is_some() {
-        crate::camera_tune::MELEE_RANGE_KEY
-    } else {
-        crate::camera_tune::RANGE_KEY
+    // The zoom moves the range of the camera in use (the one the camera is
+    // most of the way into): the guns' while one is readied, the melee
+    // camera's while a melee weapon or the fists are, else the default
+    // camera's. A weapon's camera that uses the default camera's settings
+    // zooms the default camera.
+    let armed = view.camera.armed >= 0.5;
+    let range = match (armed, view.camera.gun >= 0.5) {
+        (true, true) if view.tune.gun.is_some() => crate::camera_tune::GUN_RANGE_KEY,
+        (true, false) if view.tune.melee.is_some() => crate::camera_tune::MELEE_RANGE_KEY,
+        _ => crate::camera_tune::RANGE_KEY,
     };
     let mut ranged = None;
     match view.camera_mode {
@@ -2945,7 +2999,7 @@ fn aim_frames() -> Result<Vec<(crate::camera_tune::Framing, ThirdPerson)>, Strin
     for step in 0..settle + aim {
         fighter.shooting.aim_step(step >= settle, AIM_STEP_MS);
         at.fighter = Some(fighter);
-        let framing = watched_framing(&tune, (0.0, 1.0), at.fighter.as_ref());
+        let framing = watched_framing(&tune, (1.0, 1.0), at.fighter.as_ref());
         let frame_ms = AIM_STEP_MS as f32;
         let damps = tune.tracking.damps();
         follow_camera(
