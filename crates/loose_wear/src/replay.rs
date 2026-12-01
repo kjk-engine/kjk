@@ -1809,14 +1809,14 @@ fn in_front(cloth: &loose::Cloth) -> usize {
     let up = (high - low).normalize_or_zero();
     let mut ahead = (chest[1] - chest[0]).cross(up).normalize_or_zero();
     let capes = cloth.capes();
-    let behind: f32 = (cloth.skinned_places().zip(capes))
+    let behind: f32 = (cloth.skinned_places().zip(&capes))
         .filter(|&(_, &cape)| cape)
         .map(|(at, _)| (at - high).dot(ahead))
         .sum();
     if behind > 0.0 {
         ahead = -ahead;
     }
-    (cloth.particles().zip(capes))
+    (cloth.particles().zip(&capes))
         .filter(|&((at, free), &cape)| {
             free && cape && (at - high).dot(ahead) > HELD_AHEAD && (at - low).dot(up) > 0.0
         })

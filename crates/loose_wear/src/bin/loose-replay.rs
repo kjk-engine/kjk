@@ -5,11 +5,13 @@
 //! - `counts` replays every record of a set and prints the count tables.
 //! - `convert` turns records of JSON lines into binary records.
 //! - `pictures` draws chosen frames of a replay into one picture.
+//! - `profile` prints what the cloth makes of a body's garments.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
+use asset_odyssey::anim::AnimationIr;
 use clap::{Parser, Subcommand};
 use loose_wear::load::Models;
 use loose_wear::pictures::{Camera, Sheet};
@@ -98,6 +100,17 @@ enum Command {
         #[arg(long)]
         look: bool,
     },
+    /// Print what the cloth makes of a body's garments: each garment's
+    /// class, values and particles by role, and the body's radii
+    Profile {
+        /// k1 or tsl
+        game: String,
+        /// The body model, e.g. pmbim
+        body: String,
+        /// List every drawn vertex's role and garment as well
+        #[arg(long)]
+        vertices: bool,
+    },
     /// Turn records of JSON lines into binary records
     Convert {
         /// The record of JSON lines
@@ -129,6 +142,11 @@ fn main() -> ExitCode {
             jobs,
         } => counts(set, json.as_deref(), &variant, jobs),
         Command::Convert { from, to } => convert(&from, &to),
+        Command::Profile {
+            game,
+            body,
+            vertices,
+        } => profile(&game, &body, vertices),
         Command::Pictures {
             game,
             body,
@@ -237,6 +255,16 @@ fn pictures(
     let times: Vec<String> = sheet.times().iter().map(|t| format!("{t:.2}")).collect();
     println!("{}: frames at {} s", out.display(), times.join(", "));
     println!("{}", report.text());
+    Ok(())
+}
+
+fn profile(game: &str, body: &str, vertices: bool) -> Result<(), String> {
+    let worn = Worn::read(&mut models(game_named(game)?)?, body, None)?;
+    let clips: Vec<&AnimationIr> = worn.clips.iter().collect();
+    let model = loose_wear::model::Model::new(&worn.ir, None, &clips)
+        .ok_or(format!("{body}: no robe solver"))?;
+    let sheet = model.sheet().ok_or(format!("{body}: no cloth sheet"))?;
+    print!("{}", sheet.pattern.profile(vertices));
     Ok(())
 }
 

@@ -68,6 +68,13 @@ pub(crate) struct Shape {
 }
 
 impl Shape {
+    /// The least and the most radius of its cells.
+    pub(crate) fn extent(&self) -> [f32; 2] {
+        (self.radii.iter().flatten()).fold([f32::MAX, f32::MIN], |[least, most], &r| {
+            [least.min(r), most.max(r)]
+        })
+    }
+
     /// The radius at `off`, the offset from the part's first end in its
     /// node frame, for a part whose axis is `axis` in that frame. Between
     /// the cells' middles it runs straight from one to the next.

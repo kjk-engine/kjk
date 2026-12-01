@@ -15,7 +15,8 @@ use asset_odyssey::anim::AnimationIr;
 use asset_odyssey::model::ModelIr;
 use glam::{Mat4, Vec3};
 use loose::{
-    Body, Fabric, Frame, Link, Pattern, Place, Point, Rig, Settings, Sheet, Skeleton, Solver,
+    Body, Class, Fabric, Frame, Link, Pattern, Place, Point, Rig, Settings, Sheet, Skeleton,
+    Solver, Worn,
 };
 use ragdoll::Template;
 use std::sync::Arc;
@@ -372,23 +373,27 @@ fn has_legs_skirt(name: &str) -> bool {
 /// that the bones of its capes, robe panels and flaps carry, or of its legs
 /// skirt (`legs_skirt`). `None` when it has none.
 fn skirt(ir: &ModelIr, found: &finder::Rig, skeleton: &Skeleton, body: &Body) -> Option<Skirt> {
-    let garment: Vec<usize> = (found.trees.iter())
-        .filter(|tree| SHEET_KINDS.contains(&tree.kind))
-        .flat_map(bones_of)
-        .collect();
-    let capes: Vec<usize> = (found.trees.iter())
-        .filter(|tree| tree.kind == Kind::Cape)
-        .flat_map(bones_of)
-        .collect();
-    let skirts: Vec<usize> = (found.trees.iter())
-        .filter(|tree| tree.kind == Kind::RobeSkirt)
-        .flat_map(bones_of)
+    let trees: Vec<Worn> = (found.trees.iter())
+        .filter_map(|tree| {
+            let class = match tree.kind {
+                Kind::Cape => Class::Cape,
+                Kind::RobeSkirt => Class::RobeSkirt,
+                Kind::Flap => Class::Flap,
+                _ => return None,
+            };
+            let bones: Vec<usize> = bones_of(tree).collect();
+            Some(Worn {
+                name: ir.nodes[*bones.first()?].name.clone(),
+                class,
+                bones,
+            })
+        })
         .collect();
     let hung_from: Vec<usize> = (found.trees.iter())
         .filter(|tree| SHEET_KINDS.contains(&tree.kind))
         .flat_map(|tree| [tree.anchor, tree.attach])
         .collect();
-    let legs = !garment.is_empty() || has_legs_skirt(&ir.name);
+    let legs = !trees.is_empty() || has_legs_skirt(&ir.name);
     if !legs {
         return None;
     }
@@ -406,6 +411,7 @@ fn skirt(ir: &ModelIr, found: &finder::Rig, skeleton: &Skeleton, body: &Body) ->
                 false => vec![Vec3::Z; count],
             };
             Some(Sheet {
+                name: ir.nodes[mesh.node].name.clone(),
                 positions: mesh
                     .positions
                     .iter()
@@ -462,7 +468,7 @@ fn skirt(ir: &ModelIr, found: &finder::Rig, skeleton: &Skeleton, body: &Body) ->
         &sheets,
         skeleton,
         body,
-        (&garment, &hung_from, &capes, &skirts),
+        (&trees, &hung_from),
         &fabric(),
         &Settings::default(),
     )
