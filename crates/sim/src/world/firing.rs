@@ -21,7 +21,11 @@ pub(super) fn fire(
     history: Res<history::History>,
     sent: Res<TorsoSent>,
     mut next_id: ResMut<NextId>,
-    (mut hits, mut battering): (ResMut<Hits>, ResMut<objects::Battering>),
+    (mut hits, mut battering, mut shot_traps): (
+        ResMut<Hits>,
+        ResMut<objects::Battering>,
+        ResMut<traps::Shot>,
+    ),
     mut heals: ResMut<Heals>,
     (scripts, scene, talking, rules): (
         Res<scripts::Scripts>,
@@ -30,7 +34,11 @@ pub(super) fn fire(
         Res<super::Rules>,
     ),
     (mut casts, mut spent): (ResMut<scripts::Casts>, ResMut<scripts::Spent>),
-    objects: Query<&Object>,
+    (objects, placed, mines): (
+        Query<&Object>,
+        Query<(&Id, &Object)>,
+        Query<(&Id, &Object, &Placed)>,
+    ),
     mut actors: Query<(
         &Id,
         Option<&Avatar>,
@@ -75,6 +83,13 @@ pub(super) fn fire(
                 )
             }),
     );
+    let bashable = objects::bodies(
+        placed
+            .iter()
+            .filter(|(_, object)| object.kind == crate::module::ObjectKind::Placeable),
+        objects::Regard::of(&level.0, &scripts.state),
+    );
+    let mines = traps::shootable_bodies(&level.0, &scripts.state, mines.iter());
     // Each living character's side and place, for a squad stim's reach.
     let sides: Vec<(SimId, [f32; 3], bool, u8)> = actors
         .iter()
@@ -492,17 +507,14 @@ pub(super) fn fire(
                 _ => None,
             };
             let rewound = view.map(|tick| history.targets_at(tick, level.0.friendly_fire));
-            let bodies = shots.met(
-                id.0,
-                rewound
-                    .as_ref()
-                    .map_or(targets.met_by(id.0), |rewound| rewound.met_by(id.0)),
-            );
+            let active_targets = rewound.as_ref().unwrap_or(&targets);
+            let bodies = shots.met(id.0, active_targets.met_by(id.0));
             let lag_ms = view.map_or(0, |tick| (clock.tick - tick) * u64::from(clock.msec));
             // A player (or a body a seat drives) shoots at what its crosshair
-            // line meets, a lit blade too (as its bolts do), from the muzzle (a
-            // bolt) or the eye (a hitscan): the gun is below and beside the line
-            // the screen's middle is on. A creature shoots along its view.
+            // line meets, a hostile lit blade, bashable placeable or found mine
+            // too (as its bolts do), from the muzzle (a bolt) or the eye (a
+            // hitscan): the gun is below and beside the line the screen's
+            // middle is on. A creature shoots along its view.
             // A player's own shots bloom and kick (`combat::bloom`): the
             // spread is the one its crosshair showed, and the kick turns the
             // line it aims along, never the view it looks along.
@@ -532,10 +544,27 @@ pub(super) fn fire(
             };
             let aim_view = [ps.view[0] + kick[0], ps.view[1] + kick[1], ps.view[2]];
             let (forward, ..) = math::angle_vectors(aim_view);
+            let solid_targets = shot_targets(
+                &bodies,
+                None,
+                (active_targets, &shots),
+                id.0,
+                (!creature, scripted),
+                &bashable,
+                &mines,
+            );
             let aimed_at = (!creature).then(|| {
                 let from = mind::crosshair(ps);
                 let end = math::mad(from, weapons::HITSCAN_RANGE, forward);
-                let seen: Vec<Body> = bodies.iter().copied().chain(blades.bodies(id.0)).collect();
+                let seen = shot_targets(
+                    &bodies,
+                    Some(&blades),
+                    (active_targets, &shots),
+                    id.0,
+                    (true, scripted),
+                    &bashable,
+                    &mines,
+                );
                 let met = level.0.with(states.as_deref(), |world| {
                     Bodies::new(world, &seen).skipping(id.0.0 | BODY).shot(
                         scale(from, UNIT),
@@ -588,20 +617,23 @@ pub(super) fn fire(
                     second: None,
                     sure: false,
                 };
+                let is_mine =
+                    |entity: u32| !creature && mines.iter().any(|body| body.entity == entity);
                 match spec.speed {
                     // A hitscan: from the eye, at once.
                     None => {
                         let end = math::mad(eye, weapons::HITSCAN_RANGE, direction);
                         let trace = level.0.with(states.as_deref(), |world| {
-                            Bodies::new(world, &bodies).skipping(id.0.0 | BODY).shot(
-                                scale(eye, UNIT),
-                                scale(end, UNIT),
-                                &Extents::POINT,
-                                SHOT,
-                            )
+                            Bodies::new(world, &solid_targets)
+                                .skipping(id.0.0 | BODY)
+                                .shot(scale(eye, UNIT), scale(end, UNIT), &Extents::POINT, SHOT)
                         });
                         if scripted {
                             // Its script's blow lands when it is due.
+                        } else if let Some(mine) = trace.entity.filter(|&e| is_mine(e)) {
+                            if authority {
+                                shot_traps.0.push(SimId(mine & !BODY));
+                            }
                         } else if let Some(target) =
                             trace.entity.filter(|entity| entity & BODY != 0)
                         {
@@ -645,15 +677,17 @@ pub(super) fn fire(
                             };
                             let reach = bolt.at(clock.time_ms);
                             let met = level.0.with(states.as_deref(), |world| {
-                                Bodies::new(world, &bodies).skipping(id.0.0 | BODY).shot(
-                                    scale(muzzle, UNIT),
-                                    scale(reach, UNIT),
-                                    &extents,
-                                    SHOT,
-                                )
+                                Bodies::new(world, &solid_targets)
+                                    .skipping(id.0.0 | BODY)
+                                    .shot(scale(muzzle, UNIT), scale(reach, UNIT), &extents, SHOT)
                             });
                             if met.hit() {
-                                if let Some(target) = met.entity.filter(|entity| entity & BODY != 0)
+                                if let Some(mine) = met.entity.filter(|&e| is_mine(e)) {
+                                    if authority {
+                                        shot_traps.0.push(SimId(mine & !BODY));
+                                    }
+                                } else if let Some(target) =
+                                    met.entity.filter(|entity| entity & BODY != 0)
                                 {
                                     hits.0.push(Hit {
                                         attacker: id.0,
@@ -800,6 +834,13 @@ impl Targets {
         targets
     }
 
+    /// Whether `shooter`'s shots may meet `target`'s body or blade.
+    pub(super) fn meets(&self, shooter: SimId, target: SimId) -> bool {
+        !(self.friendly_fire == FriendlyFire::Off
+            && self.party.binary_search(&shooter).is_ok()
+            && self.party.binary_search(&target).is_ok())
+    }
+
     /// The bodies `shooter`'s shots meet.
     pub(super) fn met_by(&self, shooter: SimId) -> &[Body] {
         if self.friendly_fire == FriendlyFire::Off && self.party.binary_search(&shooter).is_ok() {
@@ -808,6 +849,32 @@ impl Targets {
             &self.all
         }
     }
+}
+
+/// What `shooter`'s shot stops on: `creatures`, hostile lit saber boxes (when
+/// `blades` is given), and, when `player` is true, bashable placeables and
+/// (unless `scripted`) shootable `mines`.
+pub(super) fn shot_targets(
+    creatures: &[Body],
+    blades: Option<&sabers::Blades>,
+    (targets, sides): (&Targets, &Sides),
+    shooter: SimId,
+    (player, scripted): (bool, bool),
+    bashable: &[Body],
+    mines: &[Body],
+) -> Vec<Body> {
+    let mut out = creatures.to_vec();
+    if let Some(blades) = blades {
+        out.extend(blades.bodies_for(shooter, targets, sides));
+    }
+    if player {
+        out.extend(bashable.iter().cloned());
+        if !scripted {
+            out.extend(mines.iter().copied());
+        }
+    }
+    out.sort_by_key(|body| body.entity);
+    out
 }
 
 /// Whom a shot may stop on, as KOTOR's attacks reach the one they are made
@@ -850,21 +917,23 @@ impl Sides {
         Some(&self.of[at])
     }
 
+    /// Whether `shooter`'s shots may stop on `target`'s body or blade.
+    pub(super) fn meets(&self, shooter: SimId, target: SimId) -> bool {
+        let Some(&(from, aim)) = self.side(shooter) else {
+            return true;
+        };
+        self.side(target).is_none_or(|&(to, _)| {
+            aim == Some(target)
+                || (from.party && to.party)
+                || self.foes.binary_search(&(from.id, to.id)).is_ok()
+        })
+    }
+
     /// Of `bodies` (`Targets::met_by`'s), those `shooter`'s shot may stop on.
     pub(super) fn met(&self, shooter: SimId, bodies: &[Body]) -> Vec<Body> {
-        let Some(&(from, aim)) = self.side(shooter) else {
-            return bodies.to_vec();
-        };
         bodies
             .iter()
-            .filter(|body| {
-                let target = SimId(body.entity & !BODY);
-                self.side(target).is_none_or(|&(to, _)| {
-                    aim == Some(target)
-                        || (from.party && to.party)
-                        || self.foes.binary_search(&(from.id, to.id)).is_ok()
-                })
-            })
+            .filter(|body| self.meets(shooter, SimId(body.entity & !BODY)))
             .copied()
             .collect()
     }

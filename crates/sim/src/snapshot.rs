@@ -1924,6 +1924,40 @@ impl Snapshot {
             || crate::module::relation(standing, from, to) == Relation::Hostile
     }
 
+    /// The mines in this snapshot that a player's shot stops on
+    /// (`traps::shootable`), as floor-snapped `shot_box` bodies without
+    /// `BODY` set so a view's predicted bolt or aim line stops on them as on
+    /// the level rather than foretelling a creature hit.
+    pub fn shootable_mines(
+        &self,
+        (level, instances): (&crate::Level, &crate::Instances),
+    ) -> Vec<collision::Body> {
+        use crate::module::ObjectKind;
+        use crate::script::{Holder, Hook};
+        let table = level.module().map_or(&[][..], |module| &module.traps[..]);
+        self.entities
+            .iter()
+            .filter(|entity| matches!(entity.kind, Kind::Object(ObjectKind::Trigger, _)))
+            .filter_map(|entity| {
+                let state = entity.object?;
+                let facts = instances.of_entity(entity)?;
+                let found = facts.trap.as_ref()?;
+                let own =
+                    Hook::TrapTriggered.in_scripts(Holder::Object(facts.kind), &facts.scripts);
+                let row = table.get(usize::from(found.row));
+                crate::traps::shootable(state.trap, false, own, row).then_some(())?;
+                let middle = crate::traps::floor_middle(level, &facts.geometry, entity.position);
+                let (min, max) = crate::traps::shot_box(middle);
+                Some(collision::Body {
+                    entity: entity.id.0,
+                    min,
+                    max,
+                    contents: collision::Contents::BODY,
+                })
+            })
+            .collect()
+    }
+
     /// Why the map page's return to the Ebon Hawk is refused now, as K1's
     /// executable checks it each time the page shows (`Transit::refused`):
     /// the area keeps the party from leaving (`barred`: its transit

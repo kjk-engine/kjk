@@ -2146,11 +2146,6 @@ impl Cast<'_, '_> {
         let over = fighter.effects.sum(Modifies::ForcePoints, now).max(0);
         let duel = self.person(at).rules.duel();
         let fighter = &mut self.fighters[at];
-        let state = &fighter.saber.duel;
-        let duel_held = duel
-            && (state.block_held
-                || state.force_at > now
-                || crate::combat::saber::duel::unblockable(fighter.saber.current_move));
         let has_outsiders = self.scene.people.iter().any(|person| !person.party);
         let fighting = if party && module.is_some() && has_outsiders {
             self.in_combat
@@ -2166,9 +2161,6 @@ impl Cast<'_, '_> {
         match self.fp_regeneration.filter(|_| sheet.max_fp > 0) {
             // TSL's: its party's Force users alone regenerate, by its rule
             // (its other creatures never do).
-            // Under a duel mode a held block, a busy creature or an
-            // unblockable swing holds the Force (`duel::meter::refill`).
-            Some(_) if duel_held => {}
             Some(table) => {
                 if party {
                     let percent = fighter.effects.sum(Modifies::FpRegen, now);
@@ -2181,13 +2173,11 @@ impl Cast<'_, '_> {
                 }
             }
             None => {
-                // Nor while a saber special plays (rulebook I24 2.12); under
-                // a duel mode a flying saber does not hold it, a held block
-                // and a busy creature do.
+                // Under JA's rules, a saber special or flying saber holds JA's
+                // shared Force pool; under Advanced combat, Stamina is its own
+                // bar and saber moves or blocks never pause Force regeneration.
                 let paused = fighter.force.pausing(now)
-                    || fighter.saber.in_special()
-                    || (fighter.saber.flying() && !duel)
-                    || duel_held;
+                    || (!duel && (fighter.saber.in_special() || fighter.saber.flying()));
                 // In a KOTOR 1 fight a character with Force points regains
                 // a flat rate a second (`force::combat_rate`). Stamina, and
                 // stages that run no scripts, keep the out-of-combat refill.

@@ -390,3 +390,14 @@ pub fn centre(geometry: &[[f32; 3]], position: [f32; 3]) -> [f32; 3] {
     }
     std::array::from_fn(|axis| position[axis] + sum[axis] / n)
 }
+
+/// A trap's middle on `level`'s floor (metres): `centre`, lifted onto the
+/// walkable mesh when a placed trigger's outline sits slightly beneath it so
+/// its `shot_box` never hides under the floor's collision.
+pub fn floor_middle(level: &crate::Level, geometry: &[[f32; 3]], position: [f32; 3]) -> [f32; 3] {
+    let mut middle = centre(geometry, position);
+    if let Some(floor) = level.nav().and_then(|nav| nav.height(middle, 1.0, 1.0)) {
+        middle[2] = middle[2].max(floor);
+    }
+    middle
+}

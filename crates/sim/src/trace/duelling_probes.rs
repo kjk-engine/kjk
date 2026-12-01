@@ -6,7 +6,7 @@
 mod late;
 mod missed;
 mod reach;
-mod stamina;
+pub(super) mod stamina;
 pub mod targeted;
 mod unguarded;
 

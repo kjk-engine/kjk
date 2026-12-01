@@ -493,6 +493,40 @@ fn scripted_armour() -> Result<String, String> {
     )
 }
 
+/// Under Advanced combat, holding block or crouching changes Stamina only and
+/// neither stops nor speeds up Force point regeneration.
+fn block_and_crouch_leave_force_regen_unchanged() -> Result<String, String> {
+    let measure = |command: Command| -> Result<i32, String> {
+        let mut run = Run::new(FORCE_POWER_FORCE_PUSH, false, 8.0)?;
+        run.world
+            .set_saber_rules(crate::combat::saber::SaberRules::DuelAdvanced);
+        let jedi = run.jedi;
+        run.alter(jedi, |f| {
+            f.fp = 10 * 100;
+            f.saber.on = true;
+        });
+        for _ in 0..3000 / MSEC {
+            run.step(command);
+        }
+        Ok(run.fighter(jedi).ok_or("no Jedi")?.fp - 10 * 100)
+    };
+    let idle = measure(Command::default())?;
+    let blocking = measure(Command {
+        holds: crate::input::holds::BLOCK,
+        ..Command::default()
+    })?;
+    let crouching = measure(Command {
+        up: -127,
+        ..Command::default()
+    })?;
+    check(
+        idle > 0 && blocking == idle && crouching == idle,
+        format!(
+            "Force gained in 3 s (hundredths): idle {idle}, blocking {blocking}, crouching {crouching}"
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
         ("lightning_and_drain_strike_once", single_strikes()),
@@ -500,5 +534,9 @@ pub fn probes() -> Checks {
         ("power_ranges", ranges()),
         ("speed_extra_attack_damage", speed_damage()),
         ("scripted_force_armor", scripted_armour()),
+        (
+            "block_and_crouch_leave_force_regen_unchanged",
+            block_and_crouch_leave_force_regen_unchanged(),
+        ),
     ]
 }

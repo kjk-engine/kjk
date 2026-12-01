@@ -94,15 +94,24 @@ const VIEW_REACH: f32 = 4096.0;
 pub(super) struct Blades(pub Vec<(SimId, Vec3, Vec3)>);
 
 impl Blades {
-    /// The saber boxes as bodies (metres), all but `owner`'s.
-    pub(super) fn bodies(&self, owner: SimId) -> impl Iterator<Item = Body> + '_ {
+    /// The saber boxes `owner`'s shots may meet (metres): neither `owner`'s
+    /// own nor an ally's that `Targets` or `Sides` lets the shot pass
+    /// through.
+    pub(super) fn bodies_for<'a>(
+        &'a self,
+        owner: SimId,
+        targets: &'a super::firing::Targets,
+        sides: &'a super::firing::Sides,
+    ) -> impl Iterator<Item = Body> + 'a {
         self.0
             .iter()
-            .filter(move |(id, ..)| *id != owner)
-            .map(|(id, min, max)| Body {
+            .filter(move |&&(id, ..)| {
+                id != owner && targets.meets(owner, id) && sides.meets(owner, id)
+            })
+            .map(|&(id, min, max)| Body {
                 entity: id.0 | BODY | SABER,
-                min: scale(*min, UNIT),
-                max: scale(*max, UNIT),
+                min: scale(min, UNIT),
+                max: scale(max, UNIT),
                 contents: Contents::BODY,
             })
     }

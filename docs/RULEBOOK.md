@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `73fae5e87bb340dd`.
+Edition `b4a259c2f338ae15`.
 
 ## Contents
 
@@ -1934,8 +1934,8 @@ Improved, -2/-2
 Master). A balanced off-hand weapon (such as a short sword or short
 lightsaber) or a double weapon reduces the main-hand penalty by
 2. Fighting with a single one-handed weapon
-and an empty off hand gains Dueling instead: +1 / +2 / +3 to hit and
-Defense.
+and an empty off hand — or fighting unarmed in KOTOR 2 — gains Dueling
+instead: +1 / +2 / +3 to hit and Defense.
 
 Double weapons: double-bladed sword, double-bladed vibroblade, double-bladed lightsaber, quarterstaff, gaffi stick, Wookiee warblade, and force pike. The equip page shows main-hand numbers for one end and off-hand for the other; in real-time combat, every swing counts as a main-hand attack.
 
@@ -9954,15 +9954,15 @@ mines. A mine with a story script of its own, a disabled mine and a mine set
 on a lock cannot be shot. Neither original game lets a weapon set off a
 mine. KOTOR 2's droid powers set off a found mine in the same way.
 
-<a id="traps-shooting-radius-m"></a>**Mine Width for Bolts** = **0.4 m** · `traps.shooting.radius_m`
+<a id="traps-shooting-radius-m"></a>**Mine Width for Bolts** = **0.75 m** · `traps.shooting.radius_m`
 
-A bolt sets off a mine when it passes within 0.4 meters of the mine's center, measured along each floor axis.
+A bolt sets off a mine when it passes within 0.75 meters of the mine's center, measured along each floor axis.
 
-<sub>Source: ours (the mine's drawn body is smaller; a box this wide can still be hit from a distance). Code: `sim::traps::shot_box`.</sub>
+<sub>Source: ours (half the radius of a detected mine's dome, so aiming inside the mine's body sets it off reliably). Code: `sim::traps::shot_box`.</sub>
 
-<a id="traps-shooting-height-m"></a>**Mine Height for Bolts** = **0.3 m** · `traps.shooting.height_m`
+<a id="traps-shooting-height-m"></a>**Mine Height for Bolts** = **0.45 m** · `traps.shooting.height_m`
 
-A bolt sets off a mine when it passes no higher than 0.3 meters above the mine.
+A bolt sets off a mine when it passes no higher than 0.45 meters above the mine.
 
 <sub>Source: ours. Code: `sim::traps::shot_box`.</sub>
 
@@ -13098,7 +13098,7 @@ A character who blocks with a weapon they have no proficiency feat for counts th
 
 ### <a id="duel-refill"></a>Recovery
 
-How Stamina and Force points come back during a fight.
+How Stamina comes back during a fight.
 
 <a id="duel-refill-tick-ms"></a>**Recovery Rate** = **0.1 seconds** (`100 ms`) · `duel.refill.tick_ms`
 
@@ -13132,29 +13132,17 @@ A character whose lightsaber is thrown waits 2000 ms longer for each point of St
 
 <sub>Source: docs/SABER-RULES.md 1.3. Code: `sim::combat::saber::duel::meter::refill`.</sub>
 
-<a id="duel-refill-crouch"></a>**Crouching Force Recovery** = **2 points** · `duel.refill.crouch`
-
-A crouching player regains 2% of their maximum Force points every 100 ms, as long as they are on the ground and not swinging, running or knocked down. This is a Force point rule and does not change Stamina.
-
-<sub>Source: docs/SABER-RULES.md 1.3. Code: `sim::combat::saber::duel::meter::refill`.</sub>
-
 <a id="duel-refill-under-fire"></a>**Recovery under Fire** = **0 percent** · `duel.refill.under_fire`
 
 An NPC who deflected a blaster bolt in the last 2 seconds regains Stamina at 0% of the usual rate. At 0% the NPC regains no Stamina while it keeps deflecting bolts, in the same way that a player regains none while holding block. An NPC with less Stamina than a deflection takes does not deflect the bolt. Sustained blaster fire therefore wears an enemy Jedi down.
 
 <sub>Source: the owner's call of 18 November 2026: an enemy that is blocking blaster fire regains no Stamina. Code: `sim::combat::saber::duel::meter::refill`.</sub>
 
-<a id="duel-refill-force-hold-ms"></a>**Force While Blocking** = **2 seconds** (`2000 ms`) · `duel.refill.force_hold_ms`
+<a id="duel-refill-parry-hold-ms"></a>**Recovery After an NPC Parry** = **0.75 seconds** (`750 ms`) · `duel.refill.parry_hold_ms`
 
-While a player is holding down the block button, their normal Force point regeneration stops. Instead they regain 1% of their maximum Force points every 2000 ms. After the player lets go of the button, normal regeneration starts again up to 2000 ms later.
+An NPC that blocks a melee blow regains no Stamina for 750 ms afterwards, in the same way that a player regains none while holding block.
 
-<sub>Source: docs/SABER-RULES.md 1.3. Code: `sim::combat::saber::duel::meter::refill`.</sub>
-
-<a id="duel-refill-creature-busy-ms"></a>**NPC's Force After a Throw** = **2 seconds** (`2000 ms`) · `duel.refill.creature_busy_ms`
-
-An NPC's Force points stop regenerating while its lightsaber is thrown and for 2000 ms afterwards.
-
-<sub>Source: docs/SABER-RULES.md 1.3. Code: `sim::combat::saber::duel::meter::refill`.</sub>
+<sub>Source: ours: melee parity with {duel.refill.under_fire:bare}% under blaster fire and a player's held block. Code: `sim::world::sabers`.</sub>
 
 ### <a id="duel-gains"></a>Rewards
 
@@ -13216,9 +13204,9 @@ A character whose kick hits a melee fighter regains 0 Stamina. The kicker loses 
 
 <a id="duel-gains-fake-parried"></a>**Parried Fake Reward** = **10 points** · `duel.gains.fake_parried`
 
-A character who parries an attack fake with a perfect block, or an NPC that parries one, regains 10% of their maximum Force points. This rule applies in both saber modes.
+A character who parries an attack fake with a perfect block, or an NPC that parries one, regains 10 Stamina.
 
-<sub>Source: docs/SABER-RULES.md 1.3. Code: `sim::combat::saber::duel::exchange::resolve`.</sub>
+<sub>Source: docs/SABER-RULES.md 1.3, moved from Force points to Stamina with the rest of the duel bar. Code: `sim::combat::saber::duel::exchange::resolve`.</sub>
 
 <a id="duel-gains-thrown-disarm"></a>**Disarmed by a Throw** = **10 points** · `duel.gains.thrown_disarm`
 
@@ -13376,37 +13364,29 @@ A player who blocks with 50 Stamina or less plays a weary parry. A player blocki
 
 weary up to **40 points** · plain up to **75 points**
 
-An NPC with 40 Stamina or less plays a weary parry. An NPC with up to 75 plays a plain parry, and one with more plays a good parry. Against the strong style an NPC always plays a weary parry and loses no Stamina for it.
+An NPC with 40 Stamina or less, or blocking a blow from the strong style, plays a weary parry. Otherwise an NPC with up to 75 Stamina plays a plain parry, and one with more plays a good parry.
 
 <sub>Source: docs/SABER-RULES.md 4.1. Code: `sim::combat::saber::duel::exchange::resolve`.</sub>
 
-<a id="duel-block-held"></a>**Held Block Cost** = **5 points / 0 points** (`5 / 0 points`) · `duel.block.held`
+<a id="duel-block-held"></a>**Held Block Cost** = **5 points** · `duel.block.held`
 
-player **5 points** · NPC **0 points**
-
-A player who blocks a blow by holding down the block button loses 5 Stamina. An NPC blocking in this way loses 0. Any character who blocks with both the block and attack buttons held down loses 5.
+A character who blocks a blow by holding down the block button, or with both the block and attack buttons held down, loses 5 Stamina.
 
 <sub>Source: docs/SABER-RULES.md 4.1. Code: `sim::combat::saber::duel::exchange::resolve`.</sub>
 
-<a id="duel-block-creature-parry"></a>**NPC Parry Cost** = **2 points / 3 points / 10 points** (`2 / 3 / 10 points`) · `duel.block.creature_parry`
+<a id="duel-block-creature-parry"></a>**NPC Parry Cost** = **5 points / 5 points / 10 points** (`5 / 5 / 10 points`) · `duel.block.creature_parry`
 
-weary **2 points** · plain **3 points** · good **10 points**
+weary **5 points** · plain **5 points** · good **10 points**
 
-An NPC loses 2 Stamina for a weary parry, 3 for a plain parry and 10 for a good parry.
+An NPC loses 5 Stamina for a weary parry, 5 for a plain parry and 10 for a good parry. Weary and plain parries match a player's 5-point block cost, including against the strong style.
 
-<sub>Source: docs/SABER-RULES.md 4.1. Code: `sim::combat::saber::duel::exchange::resolve`.</sub>
-
-<a id="duel-block-player-good"></a>**Player's Good Parry** = **3 points** · `duel.block.player_good`
-
-A player loses 3 Stamina for a good parry.
-
-<sub>Source: docs/SABER-RULES.md 4.1. Code: `sim::combat::saber::duel::exchange::resolve`.</sub>
+<sub>Source: ours: melee Stamina parity between NPCs and players. Code: `sim::combat::saber::duel::exchange::resolve`.</sub>
 
 <a id="duel-block-unblocked"></a>**Unblocked Cost** = **10 points** · `duel.block.unblocked`
 
-A player whose blade is struck while they are neither blocking nor swinging loses 10 Stamina. An NPC loses nothing in this case. The swing that struck the blade is not stopped. It goes on and can still hurt the character whose blade it struck, and no saber lock starts from it. If the character's own move is unblockable, the attacker is heavily staggered instead, which ends the swing.
+A character whose blade is struck while they are neither blocking nor swinging loses 10 Stamina. The swing that struck the blade is not stopped. It goes on and can still hurt the character whose blade it struck, and no saber lock starts from it. If the character's own move is unblockable, the attacker is heavily staggered instead, which ends the swing.
 
-<sub>Source: docs/SABER-RULES.md 4.1. Code: `sim::combat::saber::duel::exchange::resolve`.</sub>
+<sub>Source: docs/SABER-RULES.md 4.1, applied equally to players and NPCs. Code: `sim::combat::saber::duel::exchange::resolve`.</sub>
 
 <a id="duel-block-kata"></a>**Kata Clash** = **10 points** · `duel.block.kata`
 
