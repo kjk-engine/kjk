@@ -691,6 +691,13 @@ pub struct ForceState {
     /// one counts as recent (sim ms).
     pub recent: u8,
     pub recent_until: u64,
+    /// Until when (sim ms) an attack key starts the pull stab or the pull
+    /// swing: set by a pull, ended by the attack it starts.
+    pub pull_attack_until: u64,
+    /// Whether the attack key has been up since the last pull. A pull
+    /// attack needs a fresh press of the key, so a key held through the
+    /// pull starts nothing.
+    pub pull_attack_released: bool,
 }
 
 /// The saving throw that first allowed a hold: `Sheet::save`'s index (0
@@ -905,6 +912,12 @@ impl ForceState {
         }
     }
 
+    /// Ends the pull attack window (`pull_attack_until`, `pull_attack_released`).
+    pub(crate) fn cancel_pull_attack(&mut self) {
+        self.pull_attack_until = 0;
+        self.pull_attack_released = false;
+    }
+
     /// Ends the running toggles, the channel and the hand (a death).
     pub fn stop(&mut self) {
         self.speed_until = 0;
@@ -918,6 +931,7 @@ impl ForceState {
         self.jumping = false;
         self.rage_until = 0;
         self.sight_until = 0;
+        self.cancel_pull_attack();
     }
 
     /// Whether rage runs, and at what level (0 when it does not).
@@ -1016,6 +1030,8 @@ impl ForceState {
         out.u8(self.rolls);
         out.u8(self.recent);
         out.u64(self.recent_until);
+        out.u64(self.pull_attack_until);
+        out.u8(u8::from(self.pull_attack_released));
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<ForceState, DecodeError> {
@@ -1120,6 +1136,15 @@ impl ForceState {
             state.rolls = input.u8()?;
             state.recent = input.u8()?;
             state.recent_until = input.u64()?;
+        }
+        if input.since(crate::since::snapshot::PULL_ATTACKS) {
+            state.pull_attack_until = input.u64()?;
+            let at = input.at();
+            state.pull_attack_released = match input.u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err(input.invalid("pull attack flag", at)),
+            };
         }
         Ok(state)
     }

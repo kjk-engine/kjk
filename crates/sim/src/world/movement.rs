@@ -930,6 +930,24 @@ pub(super) fn move_actors(
             .target
             .and_then(|target| eyes.binary_search_by_key(&target, |(id, _)| *id).ok())
             .map(|at| eyes[at].1);
+        let foes: Vec<u32> = if fighting.0.force.pull_attack_until > clock.time_ms {
+            side(id.0)
+                .map(|mine| {
+                    sides
+                        .iter()
+                        .filter(|&(who, theirs)| {
+                            *who != id.0
+                                && (crate::module::relation(standing, mine, *theirs)
+                                    == Relation::Hostile
+                                    || (duels && mine.party && theirs.party))
+                        })
+                        .map(|(who, _)| who.0 | BODY)
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let move_before = fighting.0.saber.current_move;
         let mut arms = motion::Arms {
             fighter: &mut fighting.0,
@@ -937,6 +955,7 @@ pub(super) fn move_actors(
             player: avatar.is_some() || (rules.duel() && leads.is_some()),
             keyed: seat.is_some(),
             others: &others,
+            foes: &foes,
             rng: &mut rolls,
             enemy,
             at_rest,

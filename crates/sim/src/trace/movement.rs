@@ -354,6 +354,7 @@ impl Rig {
                     player: fight.player,
                     keyed: fight.player,
                     others: &fight.others,
+                    foes: &[],
                     rng: &mut fight.rng,
                     enemy: fight.enemy,
                     at_rest: false,

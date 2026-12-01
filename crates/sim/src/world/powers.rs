@@ -778,6 +778,7 @@ impl Cast<'_, '_> {
         }
         self.pay(at, cost);
         let force = &mut self.fighters[at].force;
+        force.cancel_pull_attack();
         force.tricked = 0;
         force.channel = Some(Channel {
             power,
@@ -1122,6 +1123,7 @@ impl Cast<'_, '_> {
                     && self.pay(at, cost)
                 {
                     let force = &mut self.fighters[at].force;
+                    force.cancel_pull_attack();
                     force.hand = Some((Gesture::Push, self.now + ja::TRICK_HAND_MS));
                     force.tricked = 0;
                     if self.authority {
@@ -1150,8 +1152,9 @@ impl Cast<'_, '_> {
             }
             Power::Rage if self.scripted() => {
                 if self.free_hand(at, false) && self.pay(at, cost) {
-                    self.fighters[at].force.hand =
-                        Some((Gesture::Push, self.now + ja::TRICK_HAND_MS));
+                    let force = &mut self.fighters[at].force;
+                    force.cancel_pull_attack();
+                    force.hand = Some((Gesture::Push, self.now + ja::TRICK_HAND_MS));
                     self.cast_at(at, Some(at), &[at]);
                 }
             }
@@ -1279,7 +1282,9 @@ impl Cast<'_, '_> {
     /// that is no Force user loses its enemy for `ja::CONFUSE_MS` by level
     /// (authority only).
     fn trick(&mut self, at: usize, level: u8) {
-        self.fighters[at].force.hand = Some((Gesture::Push, self.now + ja::TRICK_HAND_MS));
+        let force = &mut self.fighters[at].force;
+        force.cancel_pull_attack();
+        force.hand = Some((Gesture::Push, self.now + ja::TRICK_HAND_MS));
         let caught: Vec<usize> = if level < 2 {
             let eye = self.person(at).eye();
             self.scene
@@ -1330,6 +1335,12 @@ impl Cast<'_, '_> {
         let force = &mut self.fighters[at].force;
         force.hand = Some((gesture, self.now + hand));
         force.push_pull_ready = self.now + wait;
+        if pull {
+            force.pull_attack_until = self.now + rules::saber_moves::specials::PULL_WINDOW_MS;
+            force.pull_attack_released = false;
+        } else {
+            force.cancel_pull_attack();
+        }
         force.tricked = 0;
         let caught: Vec<usize> = if level < 2 {
             let eye = self.person(at).eye();
@@ -1557,6 +1568,7 @@ impl Cast<'_, '_> {
             return;
         }
         let force = &mut self.fighters[at].force;
+        force.cancel_pull_attack();
         force.hand = Some((Gesture::Push, self.now + ja::TRICK_HAND_MS));
         force.tricked = 0;
         if !self.authority {
@@ -1652,7 +1664,9 @@ impl Cast<'_, '_> {
         if !self.free_hand(at, false) || !self.pay(at, cost) {
             return;
         }
-        self.fighters[at].force.hand = Some((Gesture::Push, self.now + ja::TRICK_HAND_MS));
+        let force = &mut self.fighters[at].force;
+        force.cancel_pull_attack();
+        force.hand = Some((Gesture::Push, self.now + ja::TRICK_HAND_MS));
         let party = power == Power::Valor || level >= 2;
         let origin = self.person(at).ps.origin;
         let blessed: Vec<usize> = (0..self.fighters.len())
@@ -1733,6 +1747,7 @@ impl Cast<'_, '_> {
         };
         let conjured = now + u64::from(talent.conjure_ms);
         let fighter = &mut self.fighters[at];
+        fighter.force.cancel_pull_attack();
         fighter.force.hand = Some((Gesture::Cast, now + ms));
         let [once, looped] = talent.cast_clips;
         let (first, first_ms) = match (once, looped) {
@@ -1759,6 +1774,7 @@ impl Cast<'_, '_> {
             return None;
         }
         let force = &mut self.fighters[at].force;
+        force.cancel_pull_attack();
         force.hand = Some((Gesture::Push, self.now + ja::TRICK_HAND_MS));
         force.tricked = 0;
         let eye = self.person(at).eye();

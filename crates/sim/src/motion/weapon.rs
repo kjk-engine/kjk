@@ -74,6 +74,9 @@ pub struct Arms<'a> {
     pub keyed: bool,
     /// Sorted by entity number.
     pub others: &'a [Other],
+    /// Entity numbers (`id.0 | BODY`, sorted) of living characters hostile
+    /// to this body when a pull-attack window is open; empty otherwise.
+    pub foes: &'a [u32],
     pub rng: &'a mut SimRng,
     /// A creature's enemy's eye (units), where its swings from ready aim.
     pub enemy: Option<math::Vec3>,
@@ -577,7 +580,16 @@ impl Move<'_, '_> {
         // replaced a duel mode's since.
         let state = &mut arms.fighter.saber.duel;
         state.block_held = false;
-        if arms.fighter.force.hand_out(now) || self.hand_state(arms) {
+        if self.pull_attack(arms) {
+            keep_out(arms.fighter, now);
+            let kick = arms.rules.duel() && self.cmd.holds & holds::KICK != 0;
+            let state = &mut arms.fighter.saber.duel;
+            state.kick_held = kick;
+            state.aimed = false;
+            return;
+        }
+        let hand_out = arms.fighter.force.hand_out(now);
+        if hand_out || self.hand_state(arms) {
             // The keys still count while the hands are busy: a kick or an
             // aimed block wants a fresh press once they are free.
             // Under JA's rules the duel state is never touched.
