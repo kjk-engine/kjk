@@ -706,7 +706,10 @@ void SignalEvent(object oObject, event evToRun);
             ("probe_signal", signal.build()),
         ],
     )
-    .with_dialogues([("cutscene".into(), dlg)].into(), std::collections::BTreeMap::new());
+    .with_dialogues(
+        [("cutscene".into(), dlg)].into(),
+        std::collections::BTreeMap::new(),
+    );
 
     let ground = crate::determinism::proving_ground();
     let mut data = match ground.module() {
@@ -797,9 +800,7 @@ void SignalEvent(object oObject, event evToRun);
         "paralyzed_npc_may_use_refused",
         check(
             !may_use_while_paralyzed && choices_while_paralyzed.is_empty(),
-            format!(
-                "may_use={may_use_while_paralyzed}, choices={choices_while_paralyzed:?}"
-            ),
+            format!("may_use={may_use_while_paralyzed}, choices={choices_while_paralyzed:?}"),
         ),
     ));
 
@@ -825,7 +826,11 @@ void SignalEvent(object oObject, event evToRun);
     key_input.insert(
         Seat(0),
         Command {
-            angles: [0, crate::math::degrees_to_short(crate::determinism::TURN_DEGREES), 0],
+            angles: [
+                0,
+                crate::math::degrees_to_short(crate::determinism::TURN_DEGREES),
+                0,
+            ],
             buttons: buttons::USE,
             ..Command::default()
         },
@@ -881,7 +886,13 @@ void SignalEvent(object oObject, event evToRun);
     let mut after_wait = None;
     for _ in 0..50 {
         step_num += 1;
-        after_wait = Some(crate::step(&mut world, step_num, &empty, 100, StepReason::Authority));
+        after_wait = Some(crate::step(
+            &mut world,
+            step_num,
+            &empty,
+            100,
+            StepReason::Authority,
+        ));
         let _ = world.take_notices();
     }
     let recovered_stun = after_wait

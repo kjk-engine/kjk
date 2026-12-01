@@ -1921,9 +1921,7 @@ fn ring_allows(level: &crate::Level, origin: Vec3, target: Vec3, ahead: Vec3) ->
         {
             continue;
         }
-        if facts.contains(origin, nav)
-            && facts.contains(target, nav)
-            && !facts.contains(ahead, nav)
+        if facts.contains(origin, nav) && facts.contains(target, nav) && !facts.contains(ahead, nav)
         {
             return false;
         }

@@ -1195,10 +1195,7 @@ void DelayCommand(float fSeconds, action aActionToDelay);
     unrelated_asm.op(Op::Retn);
 
     let dialogues = BTreeMap::from([
-        (
-            "first_assign".into(),
-            dlg_of(b"", b"probe_chain_assign"),
-        ),
+        ("first_assign".into(), dlg_of(b"", b"probe_chain_assign")),
         ("first_delay".into(), dlg_of(b"", b"probe_chain_delay")),
         ("first_plain".into(), dlg_of(b"Holding the world.", b"")),
         ("second".into(), dlg_of(b"Second.", b"probe_second")),
@@ -1260,14 +1257,23 @@ void DelayCommand(float fSeconds, action aActionToDelay);
             level,
         )
         .map_err(|e| e.to_string())?;
-        let snap0 = crate::step(&mut world, 1, &TickInput::default(), 8, StepReason::Authority);
+        let snap0 = crate::step(
+            &mut world,
+            1,
+            &TickInput::default(),
+            8,
+            StepReason::Authority,
+        );
         let owner = snap0
             .entities
             .iter()
             .find(|e| e.kind == Kind::Object(ObjectKind::Creature, npc1))
             .map(|e| e.id.0)
             .ok_or("missing npc1")?;
-        let player = snap0.body(Seat(0)).map(|e| e.id.0).ok_or("missing player")?;
+        let player = snap0
+            .body(Seat(0))
+            .map(|e| e.id.0)
+            .ok_or("missing player")?;
         let mut state = world.script_state().clone();
         state.talk.asked.push(Start {
             owner: ObjectId(owner),
@@ -1305,7 +1311,10 @@ void DelayCommand(float fSeconds, action aActionToDelay);
             if run_unrelated && step == 3 {
                 unrelated_queued |= world.script_state().actions.values().any(|q| {
                     q.iter().any(|queued| {
-                        matches!(queued.action, crate::script::actions::Action::Converse { .. })
+                        matches!(
+                            queued.action,
+                            crate::script::actions::Action::Converse { .. }
+                        )
                     })
                 });
             }
@@ -1331,9 +1340,10 @@ void DelayCommand(float fSeconds, action aActionToDelay);
         (
             "unrelated_start_while_held_still_refused",
             match run("first_plain", true) {
-                Ok((started, queued)) => {
-                    check(!started && !queued, format!("started={started}, queued={queued}"))
-                }
+                Ok((started, queued)) => check(
+                    !started && !queued,
+                    format!("started={started}, queued={queued}"),
+                ),
                 Err(e) => Err(e),
             },
         ),

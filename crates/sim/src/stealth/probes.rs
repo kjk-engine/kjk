@@ -348,21 +348,30 @@ string IntToString(int nInteger);
         (
             "humanoid_untrained",
             match run(human) {
-                Ok(values) => check(values == vec![1, 0, 0, 1, 1, 1, 0, 1], format!("{values:?}")),
+                Ok(values) => check(
+                    values == vec![1, 0, 0, 1, 1, 1, 0, 1],
+                    format!("{values:?}"),
+                ),
                 Err(e) => Err(e),
             },
         ),
         (
             "humanoid_trained_security",
             match run(trained) {
-                Ok(values) => check(values == vec![1, 0, 0, 1, 1, 1, 1, 1], format!("{values:?}")),
+                Ok(values) => check(
+                    values == vec![1, 0, 0, 1, 1, 1, 1, 1],
+                    format!("{values:?}"),
+                ),
                 Err(e) => Err(e),
             },
         ),
         (
             "droid_untrained",
             match run(droid) {
-                Ok(values) => check(values == vec![1, 0, 0, 1, 0, 1, 0, 0], format!("{values:?}")),
+                Ok(values) => check(
+                    values == vec![1, 0, 0, 1, 0, 1, 0, 0],
+                    format!("{values:?}"),
+                ),
                 Err(e) => Err(e),
             },
         ),
