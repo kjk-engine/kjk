@@ -65,6 +65,7 @@ struct Scene {
 /// `headhook`), its names, its meshes moved by its nodes, and the bottom
 /// of its face's jaw in its face node's space (`aim_pose::jaw_of`).
 struct Head {
+    ir: asset_odyssey::model::ModelIr,
     rest: Vec<(Option<usize>, Vec3, Quat)>,
     names: Vec<String>,
     skin: Skin,
@@ -85,6 +86,7 @@ impl Head {
         let skin = Skin::new(ir, rest_places(&rest));
         let face = (ir.nodes.iter()).position(|node| node.name.eq_ignore_ascii_case("head_g"));
         Ok(Head {
+            ir: (*ir).clone(),
             names: ir.nodes.iter().map(|node| node.name.clone()).collect(),
             rest,
             skin,
@@ -1155,6 +1157,156 @@ fn neck_joined(scene: &Scene) -> Result<String, String> {
         "at rest the ring stands at most {apart_at_rest:.4} m from the collar"
     ));
     check(!failed, seen.join("; "))
+}
+
+/// How far (degrees) the head looks up and down in `look_seams`: as far as
+/// a look's pitch goes (`head_look::PITCH_ARC_DEG`).
+const UP_LOOK_DEG: f32 = 25.0;
+
+/// A look split between a hung head's neck (`neck_g`, its share
+/// `head_look::NECK_SHARE`) and its turning node (`hturn_g`, the rest), as
+/// `head_look::Head::turn` splits it, on Carth's body and head and on a
+/// player woman's (`pfbal`, `pfha01`), the body standing at rest: turned
+/// `SIDE_LOOK_DEG` to each side, `UP_LOOK_DEG` up and down, and both at
+/// once, the head's neck ring moves no more than `NECK_SEAM` off the collar
+/// (`neck_joined`'s measure).
+pub(crate) fn look_seams() -> sim::probe::Checks {
+    const NAME: &str = "a look split with the neck keeps the neck on the collar";
+    let mut scene = match Scene::load() {
+        Ok(scene) => scene,
+        Err(why) => return vec![(NAME, Ok(format!("skipped: {why}")))],
+    };
+    let mut seen = Vec::new();
+    let mut failed = false;
+    for (who, swap) in [("Carth", None), ("a woman", Some(("pfbal", "pfha01")))] {
+        if let Some(swap) = swap
+            && let Err(why) = scene.rebody(&crate::discover(), swap)
+        {
+            return vec![(NAME, Err(why))];
+        }
+        match split_seam(&scene) {
+            Ok(off) => {
+                failed |= off > NECK_SEAM;
+                seen.push(format!(
+                    "{who}: the ring moves at most {off:.4} m off the collar"
+                ));
+            }
+            Err(why) => return vec![(NAME, Err(format!("{who}: {why}")))],
+        }
+    }
+    vec![(NAME, check(!failed, seen.join("; ")))]
+}
+
+/// The furthest (metres) the head's neck ring moves off the collar over
+/// the looks `look_seams` turns it through.
+fn split_seam(scene: &Scene) -> Result<f32, String> {
+    let head = &scene.head;
+    let skin = &head.skin;
+    let lower = head.node("necklwr_g")?;
+    let ring: Vec<usize> = (0..skin.vertices.len())
+        .filter(|&i| {
+            skin.vertices[i]
+                .bones
+                .iter()
+                .all(|&(node, _)| node == lower)
+        })
+        .collect();
+    if ring.is_empty() {
+        return Err("no ring of vertices moved by the lower neck alone".into());
+    }
+    let (upper, hook) = (scene.node("torsoupr_g")?, scene.node("headhook")?);
+    let body = rest_places(&scene.body.rest);
+    let unturned: Vec<(Vec3, Quat)> = (head.rest.iter())
+        .map(|&(_, at, turn)| (at, turn))
+        .collect();
+    let ring_rest = skin.posed(&placed(&head.rest, &unturned, body[hook]));
+    let mut world = World::new();
+    let spawn = |world: &mut World, items: &[(Option<usize>, Vec3, Quat)]| -> Vec<Entity> {
+        (items.iter())
+            .map(|&(_, at, turn)| {
+                world
+                    .spawn(Transform::from_translation(at).with_rotation(turn))
+                    .id()
+            })
+            .collect()
+    };
+    let body_nodes = spawn(&mut world, &scene.body.rest);
+    let head_root = world.spawn(Transform::IDENTITY).id();
+    let head_nodes = spawn(&mut world, &head.rest);
+    let bone = crate::head_look::head_bone(
+        (scene.body.model(), &body_nodes),
+        Some(crate::head_look::Hung {
+            ir: &head.ir,
+            nodes: &head_nodes,
+            hook,
+            root: (head_root, Quat::IDENTITY),
+        }),
+    )
+    .ok_or("no head bone")?;
+    let mut query = world.query::<(Entity, &Transform)>();
+    let rest: Vec<(Entity, Transform)> = query.iter(&world).map(|(e, t)| (e, *t)).collect();
+    let (was, was_turn) = body[upper];
+    let mut off: f32 = 0.0;
+    for (yaw, pitch) in [
+        (SIDE_LOOK_DEG, 0.0),
+        (-SIDE_LOOK_DEG, 0.0),
+        (0.0, UP_LOOK_DEG),
+        (0.0, -UP_LOOK_DEG),
+        (SIDE_LOOK_DEG, UP_LOOK_DEG),
+        (-SIDE_LOOK_DEG, -UP_LOOK_DEG),
+    ] {
+        let mut look = crate::head_look::Head::default();
+        let mut state: bevy::ecs::system::SystemState<Query<&mut Transform>> =
+            bevy::ecs::system::SystemState::new(&mut world);
+        let reset = |transforms: &mut Query<&mut Transform>| {
+            for &(entity, at) in &rest {
+                if let Ok(mut t) = transforms.get_mut(entity) {
+                    *t = at;
+                }
+            }
+        };
+        let turned = Quat::from_rotation_z(f32::to_radians(yaw));
+        let side = (turned * Vec3::Y).cross(Vec3::Z).normalize();
+        let dir = Quat::from_axis_angle(side, f32::to_radians(pitch)) * turned * Vec3::Y;
+        {
+            let mut transforms = state.get_mut(&mut world).expect("transforms");
+            reset(&mut transforms);
+            let (eyes, _) = bone.facing(&transforms).ok_or("no head facing")?;
+            let gaze = crate::head_look::Gaze {
+                at: eyes + dir * 2.0,
+                arc: (90.0, 90.0),
+                speed: 1000.0,
+            };
+            look.turn(
+                (Some(gaze), Vec3::Y, 0.0),
+                (None, None, None),
+                &bone,
+                &mut transforms,
+            );
+            reset(&mut transforms);
+            look.turn(
+                (Some(gaze), Vec3::Y, 250.0),
+                (None, None, None),
+                &bone,
+                &mut transforms,
+            );
+        }
+        let locals: Vec<(Vec3, Quat)> = head_nodes
+            .iter()
+            .map(|&e| {
+                let t = world.get::<Transform>(e).expect("head node");
+                (t.translation, t.rotation)
+            })
+            .collect();
+        let posed = skin.posed(&placed(&head.rest, &locals, body[hook]));
+        let (now, turn_now) = body[upper];
+        let moved = turn_now * was_turn.inverse();
+        for &i in &ring {
+            let carried = now + moved * (ring_rest[i].0 - was);
+            off = off.max(posed[i].0.distance(carried));
+        }
+    }
+    Ok(off)
 }
 
 /// The most (metres) a palm may stand from where it holds the rifle.

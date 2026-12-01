@@ -316,6 +316,43 @@ fn weapon_holdings() {
     }
 }
 
+/// Humanoid feet planted on slopes, ledges, drawn floors, and while walking up
+/// and down a ramp (`kjk_game::foot_plant_probes::probes`). Needs `--features
+/// rig` (the game's library, Bevy); install-free checks run without game files.
+#[test]
+fn foot_planting() {
+    #[cfg(not(feature = "rig"))]
+    println!("foot_planting skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed("foot plant", &kjk_game::foot_plant_probes::probes(), 13);
+}
+
+/// 3D head and neck look toward speakers and nearby players
+/// (`kjk_game::head_look_probes::probes`). Needs `--features rig`;
+/// install-free checks run without game files.
+#[test]
+fn head_looking() {
+    #[cfg(not(feature = "rig"))]
+    println!("head_looking skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed("head look", &kjk_game::head_look_probes::probes(), 15);
+}
+
+/// Gait catch-up, scripted fade-in/out blending, and conversation root turns
+/// (`kjk_game::transition_probes::probes`). Needs `--features rig`; install-free
+/// checks run without game files.
+#[test]
+fn transition_blends() {
+    #[cfg(not(feature = "rig"))]
+    println!("transition_blends skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed(
+        "transition snaps",
+        &kjk_game::transition_probes::probes(),
+        12,
+    );
+}
+
 /// The fight's grunts (`kjk_game::grunts::probes`): the odds, the lines,
 /// and each character's grunts kept `combat.grunts.gap_ms` apart, a gap
 /// started only by a grunt heard (#265). Needs `--features rig`; no installs.
@@ -340,12 +377,12 @@ fn disruptor_beams() {
 }
 
 /// Which lines of a computer's conversation show a camera feed
-/// (`kjk_game::terminal::feed_probes`). A line shows the feed only when a
-/// placed camera films it, which is its camera angle 6. A silent line with
-/// a camera id of -1 and no camera angle shows the computer's screen with
-/// its replies. A mod's storage computer on the Orion gave such a line, and
-/// kjk showed an empty camera feed that no click could leave. Needs
-/// `--features rig`; no installs (proposed 2026-11-25, awaiting approval).
+/// (`kjk_game::terminal::feed_probes`). A line shows the feed only while a
+/// placed camera films it (camera angle 6 and still playing or paused by a
+/// script). Once it finishes and waits for replies, or with no placed
+/// camera, the computer's screen shows with its replies even when the
+/// entry has no text. Needs `--features rig`; no installs (proposed
+/// 2026-11-25, awaiting approval).
 #[test]
 fn computer_camera_feeds() {
     #[cfg(not(feature = "rig"))]
@@ -354,7 +391,7 @@ fn computer_camera_feeds() {
     probed(
         "computer camera feeds",
         &kjk_game::terminal::feed_probes(),
-        6,
+        7,
     );
 }
 
@@ -683,14 +720,16 @@ fn sim_worker_queue() {
 /// Verifies monotonic render time under slow/burst ticks, no extrapolation with
 /// `view_held_frames`, safe equal-`time_ms` handling across paused ticks,
 /// slow-motion/pause invariance, queue-mode leave/re-enter continuity,
-/// saturated slow-sim pacing, and `ViewMode` state transitions.
+/// saturated slow-sim pacing, `ViewMode` state transitions, upper-envelope pacing,
+/// rate-independent `in_flight_ms`, and host-level `sim_host::advance` latency when
+/// `Snapshot::time_ms` diverges from `rate.time_ms(tick)`.
 /// Needs `--features rig`; no installs (proposed 2026-11-28, awaiting approval).
 #[test]
 fn view_clock() {
     #[cfg(not(feature = "rig"))]
     println!("view_clock skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
-    probed("view clock", &kjk_game::sim_host::view_clock_probes(), 7);
+    probed("view clock", &kjk_game::sim_host::view_clock_probes(), 14);
 }
 
 /// The headgear a conversation hides (`kjk_game::headgear::probes`): a DLG
@@ -2817,9 +2856,11 @@ fn weapon_alpha_without_txi_solid() {
 /// `creatures.look.solid`; a kjk choice: under TAA the world showed
 /// through Bastila's shoulders in the Taris Sith base, which names no env
 /// map). Any other model keeps blending by its alpha, and so do a mesh with
-/// a transparency hint and a texture whose TXI names an env map or a
-/// decal. Needs `--features rig` (the game's library); no installs
-/// (proposed 2026-11-13, not yet approved).
+/// a transparency hint, a texture whose TXI names an env map or a decal,
+/// and a texture whose alpha is zero everywhere (so invisible creature
+/// models such as floating lightsabers stay invisible). Needs `--features
+/// rig` (the game's library); no installs (proposed 2026-11-13, not yet
+/// approved).
 #[test]
 fn creature_alpha_without_envmap_solid() {
     #[cfg(not(feature = "rig"))]
@@ -2827,6 +2868,7 @@ fn creature_alpha_without_envmap_solid() {
     #[cfg(feature = "rig")]
     {
         use asset_odyssey::texture::TextureIr;
+        use fmt_odyssey::dxt;
         use fmt_odyssey::texture::Texture;
         use fmt_odyssey::txi::Txi;
         use kjk_game::material::{Surface, surface, worn_surface};
@@ -2854,6 +2896,7 @@ fn creature_alpha_without_envmap_solid() {
             let facts = TextureIr::from_texture(&texture, txi.as_ref())
                 .expect("the TGA decodes")
                 .facts;
+            assert!(!facts.all_transparent);
             let drawn = worn_surface(
                 surface((hint, true), 1.0, (Some(&facts), &[&facts])),
                 &[&facts],
@@ -2862,6 +2905,38 @@ fn creature_alpha_without_envmap_solid() {
             );
             assert_eq!(drawn, expected, "worn {worn}, hint {hint}, TXI {txi:?}");
         }
+
+        // An all-zero-alpha 32-bit TGA stays OpaqueAlpha (invisible) even when
+        // worn with hint 0 and no TXI.
+        let mut invisible = vec![0u8, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 32, 8];
+        for _ in 0..4 {
+            invisible.extend_from_slice(&[40, 200, 40, 0]);
+        }
+        let invisible_tex = Texture::parse_tga(&invisible).expect("the invisible TGA parses");
+        let invisible_facts = TextureIr::from_texture(&invisible_tex, None)
+            .expect("the invisible TGA decodes")
+            .facts;
+        assert!(invisible_facts.all_transparent);
+        assert_eq!(
+            worn_surface(
+                surface(
+                    (0, true),
+                    1.0,
+                    (Some(&invisible_facts), &[&invisible_facts])
+                ),
+                &[&invisible_facts],
+                true,
+                0,
+            ),
+            Surface::OpaqueAlpha
+        );
+
+        // DXT5 all-transparent vs non-zero alpha detection.
+        let zero_dxt5 = [0u8; 16];
+        assert!(dxt::dxt5_all_transparent(&zero_dxt5));
+        let mut nonzero_dxt5 = [0u8; 16];
+        nonzero_dxt5[0] = 128;
+        assert!(!dxt::dxt5_all_transparent(&nonzero_dxt5));
     }
 }
 
@@ -4694,7 +4769,7 @@ fn use_scripts() {
 /// within a talk's reach, and not past it (issue 204). The sim alone.
 #[test]
 fn use_walk() {
-    probed("walk", &sim::uses::walk_probes(), 7);
+    probed("walk", &sim::uses::walk_probes(), 9);
 }
 
 /// Security in one press (owner's playtest, 2026-10-25: "Security

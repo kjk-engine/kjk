@@ -1783,7 +1783,10 @@ pub const REACH: f32 = 0.3;
 /// `female` and `fist`. The `grip` layer is the left hand's hold on a one-handed hilt. The `head`
 /// layer holds the head level over a leaning body (`HeadBone::level`). The
 /// `female` layer is a woman's cocked hips and tucked elbows. The `fist`
-/// layer is a reversed hilt turning in the fist (`Grip::fist`). The variable
+/// layer is a reversed hilt turning in the fist (`Grip::fist`). The view's
+/// own layers are named here too: `feet`, a humanoid's feet planted on the
+/// floor under them (`game::foot_plant`), and `head_look`, a head's look at
+/// whom it talks with or glances at (`game::head_look`). The variable
 /// is read once. With the variable unset, every layer is drawn. A layer
 /// that is left out is left out under both sets of saber rules, so values
 /// measured with a switch set are not the JA freeze.
@@ -2694,26 +2697,53 @@ fn bend_toward(
     pole: Option<(Vec3, f32)>,
 ) -> Option<[(usize, Quat); 2]> {
     let (shoulder, elbow) = (globals[upper].position, globals[fore].position);
-    let (a, b) = (elbow.distance(shoulder), wrist.distance(elbow));
-    let to = wanted - shoulder;
+    let [first, second] = two_bone(
+        [shoulder, elbow, wrist],
+        wanted,
+        Vec3::NEG_Z * ELBOW_HANG,
+        pole,
+    )?;
+    Some([
+        (upper, (first * globals[upper].rotation).normalize()),
+        (fore, (second * first * globals[fore].rotation).normalize()),
+    ])
+}
+
+/// A two-bone limb (an arm, a leg: its root, middle and end joints, in
+/// one space) bent so its end comes to `wanted`, in the plane its middle
+/// joint is in: the turns, in that space, of the upper bone (`first`) and
+/// of the lower one (`second`, after `first`). The upper bone's new turn
+/// is `first` times its old one, the lower's `second * first` times its
+/// old one. The middle joint's side is the limb's own plane, turned as the
+/// line from the root turns from the end to `wanted`, so it never depends
+/// on where the middle happens to sit against the new line (which flips it
+/// as the line passes the middle). A nearly straight limb has no plane: its
+/// side fades toward `hang` (a way and, by its length, how bent a limb
+/// must be to keep its own side: an elbow hangs down, a knee points
+/// forward), never jumping. `pole` then swings the middle `pole.1` (0 to 1)
+/// of the way toward the side `pole.0` points to, about the line from the
+/// root, so the end stays where it is. `None` for a limb with no length or
+/// a place out of reach of numbers.
+pub fn two_bone(
+    [root, middle, end]: [Vec3; 3],
+    wanted: Vec3,
+    hang: Vec3,
+    pole: Option<(Vec3, f32)>,
+) -> Option<[Quat; 2]> {
+    let (a, b) = (middle.distance(root), end.distance(middle));
+    let to = wanted - root;
     if !(a > 1e-3 && b > 1e-3 && to.is_finite()) {
         return None;
     }
     let d = to.length().clamp((a - b).abs() + 1e-4, a + b - 1e-4);
     let u = to.try_normalize()?;
-    // The elbow's side: the arm's own plane, turned as the line from the
-    // shoulder turns from the wrist to `wanted`, so it never depends on
-    // where the elbow happens to sit against the new line (which flips it
-    // as the line passes the elbow). A nearly straight arm has no plane:
-    // its side fades toward the elbow hanging down, never jumping.
-    let turn = Quat::from_rotation_arc((wrist - shoulder).try_normalize()?, u);
-    let turned = turn * (elbow - shoulder);
-    let down = Vec3::NEG_Z * ELBOW_HANG;
+    let turn = Quat::from_rotation_arc((end - root).try_normalize()?, u);
+    let turned = turn * (middle - root);
     let square = |v: Vec3| v - u * v.dot(u);
-    let v = (square(turned) + square(down))
+    let v = (square(turned) + square(hang))
         .try_normalize()
         .unwrap_or_else(|| u.any_orthonormal_vector());
-    // Swung about the line from the shoulder, the short way round.
+    // Swung about the line from the root, the short way round.
     let v = pole
         .and_then(|(way, share)| {
             let p = square(way).try_normalize()?;
@@ -2722,20 +2752,17 @@ fn bend_toward(
         })
         .unwrap_or(v);
     let cos = ((a * a + d * d - b * b) / (2.0 * a * d)).clamp(-1.0, 1.0);
-    let new_elbow = shoulder + a * (cos * u + (1.0 - cos * cos).sqrt() * v);
-    let new_wrist = shoulder + u * d;
+    let new_middle = root + a * (cos * u + (1.0 - cos * cos).sqrt() * v);
+    let new_end = root + u * d;
     let first = Quat::from_rotation_arc(
-        (elbow - shoulder).normalize_or_zero(),
-        (new_elbow - shoulder).normalize_or_zero(),
+        (middle - root).normalize_or_zero(),
+        (new_middle - root).normalize_or_zero(),
     );
     let second = Quat::from_rotation_arc(
-        (first * (wrist - elbow)).normalize_or_zero(),
-        (new_wrist - new_elbow).normalize_or_zero(),
+        (first * (end - middle)).normalize_or_zero(),
+        (new_end - new_middle).normalize_or_zero(),
     );
-    Some([
-        (upper, (first * globals[upper].rotation).normalize()),
-        (fore, (second * first * globals[fore].rotation).normalize()),
-    ])
+    Some([first, second])
 }
 
 /// Why a hand cannot hold a hilt (`Grip::new`).

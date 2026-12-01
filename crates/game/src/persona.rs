@@ -169,6 +169,7 @@ pub fn wear(
         creature::resolve_appearance(&dressed, u32::from(appearance), armour, tables).ok()?;
     creature::align(&source, &mut look, aligned, tables);
     let strides = creature::strides(&source, u32::from(appearance), tables);
+    let head_arc_v = creature::head_arc_v(&source, u32::from(appearance), tables);
     Some(crate::play::Wear {
         body: look.body,
         head: look.head?,
@@ -177,6 +178,7 @@ pub fn wear(
         headgear: headgear
             .and_then(|item| crate::viewer::worn_model(owner, &source, tables, &item)),
         strides: strides.unwrap_or(crate::play::STRIDES),
+        head_arc_v,
         envmap: look.envmap,
     })
 }
