@@ -418,14 +418,17 @@ pub(super) fn move_actors(
         .map(|(id, _, _, _, player, _)| (id.0, crate::combat::mind::eye(&player.0)))
         .collect();
     eyes.sort_by_key(|(id, _)| *id);
-    // Where each living character stands, by id: a seat's Force leap picks
-    // among its foes by it (`foes`).
-    let mut origins: Vec<(SimId, [f32; 3])> = actors
+    // Where each living character stands and its radius (units), by id: a
+    // seat's Force leap picks among its foes by it (`foes`).
+    let mut origins: Vec<(SimId, [f32; 3], f32)> = actors
         .iter()
         .filter(|(.., fighting)| fighting.0.alive())
-        .map(|(id, _, _, _, player, _)| (id.0, player.0.origin))
+        .map(|(id, _, object, _, player, _)| {
+            let radius = (personal_space(*object) / UNIT).max(motion::HALF_WIDTH);
+            (id.0, player.0.origin, radius)
+        })
         .collect();
-    origins.sort_by_key(|(id, _)| *id);
+    origins.sort_by_key(|(id, _, _)| *id);
     let players: Vec<[f32; 3]> = actors
         .iter()
         .filter(|(_, avatar, ..)| avatar.is_some())
@@ -940,15 +943,16 @@ pub(super) fn move_actors(
             .map(|at| eyes[at].1);
         // The characters hostile to a seat's body, which its Force leap may
         // leap at (`motion::Move::force_leap`).
-        let foes: Vec<(u32, [f32; 3])> = match (seat.is_some(), side(id.0)) {
+        let foes: Vec<(u32, [f32; 3], f32)> = match (seat.is_some(), side(id.0)) {
             (true, Some(mine)) => sides
                 .iter()
-                .filter(|(_, theirs)| {
-                    crate::module::relation(standing, mine, *theirs) == Relation::Hostile
+                .filter(|(who, theirs)| {
+                    *who != id.0
+                        && crate::module::relation(standing, mine, *theirs) == Relation::Hostile
                 })
                 .filter_map(|(who, _)| {
-                    let at = origins.binary_search_by_key(who, |(id, _)| *id).ok()?;
-                    Some((who.0 | BODY, origins[at].1))
+                    let at = origins.binary_search_by_key(who, |(id, ..)| *id).ok()?;
+                    Some((who.0 | BODY, origins[at].1, origins[at].2))
                 })
                 .collect(),
             _ => Vec::new(),
@@ -1029,7 +1033,12 @@ pub(super) fn move_actors(
                 && !floorless
                 && at_ease
                 && level.0.with(states.as_deref(), |world| {
-                    tucked(world, player.0.origin, player.0.maxs_z)
+                    tucked(
+                        world,
+                        level.0.nav().map(|nav| &**nav),
+                        player.0.origin,
+                        player.0.maxs_z,
+                    )
                 }))
             .then(|| walk::Stepped {
                 origin: player.0.origin,
@@ -1106,7 +1115,9 @@ pub(super) fn move_actors(
         // round after it, as KOTOR's Flurry does.
         let saber = &fighting.0.saber;
         if saber.current_move != move_before && saber.current_move.attack() {
-            let lowered = saber.style.map_or(0, |style| kit.flurry_defence(style));
+            let lowered = saber
+                .style
+                .map_or(0, |style| kit.flurry_defence(style, level.0.game()));
             if lowered > 0 {
                 fighting.0.shooting.lower_defence(lowered, clock.time_ms);
             }
@@ -1583,10 +1594,19 @@ pub(crate) fn standing_clear(
 
 /// Whether a body standing at `origin` (units, its top `maxs_z` units over
 /// it) is buried in `world` where KOTOR's walker stands: its box starts in
-/// the level's solid (a chair it was put at to sit), while a point a body
-/// high (`install::WALKER_HALF_WIDTH_M` across, as a jump's place is
-/// tested) is free there over a walkable floor within a step below.
-pub(crate) fn tucked(world: &dyn CollisionWorld, origin: [f32; 3], maxs_z: f32) -> bool {
+/// the level's solid (a chair it was put at to sit), while the walker has
+/// room and a floor. With a walkmesh (`nav`) the floor is the walkmesh's,
+/// within a step of the soles, and the room is the walkmesh's too
+/// (`install::walker_has_room`), as the executables put a creature at the
+/// walkmesh's height on every update and test no drawn geometry. Without
+/// one, a point a body high is free over a walkable floor within a step
+/// below.
+pub(crate) fn tucked(
+    world: &dyn CollisionWorld,
+    nav: Option<&collision::nav::NavMesh>,
+    origin: [f32; 3],
+    maxs_z: f32,
+) -> bool {
     let at = scale(origin, UNIT);
     let half = motion::HALF_WIDTH * UNIT;
     let body = Extents {
@@ -1595,6 +1615,14 @@ pub(crate) fn tucked(world: &dyn CollisionWorld, origin: [f32; 3], maxs_z: f32) 
     };
     if !world.trace(at, at, &body, Contents::PLAYER_SOLID).all_solid {
         return false;
+    }
+    if let Some(nav) = nav {
+        let soles = at[2] + motion::SOLE_Z * UNIT;
+        let step = motion::STEP_HEIGHT * UNIT;
+        return nav
+            .height([at[0], at[1], soles], step, step)
+            .is_some_and(|floor| (floor - soles).abs() <= step)
+            && crate::install::walker_has_room(world, at, maxs_z);
     }
     let point = crate::install::WALKER_HALF_WIDTH_M;
     let walker = Extents {

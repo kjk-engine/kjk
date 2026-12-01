@@ -34,8 +34,9 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{
     AsBindGroup, AsBindGroupError, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
     BindGroupLayoutEntry, BindingType, BlendComponent, BlendFactor, BlendOperation, BlendState,
-    BufferBindingType, ColorWrites, PipelineCache, PreparedBindGroup, RenderPipelineDescriptor,
-    ShaderStages, ShaderType, SpecializedMeshPipelineError, UnpreparedBindGroup,
+    BufferBindingType, ColorWrites, CompareFunction, PipelineCache, PreparedBindGroup,
+    RenderPipelineDescriptor, ShaderStages, ShaderType, SpecializedMeshPipelineError,
+    UnpreparedBindGroup,
 };
 use bevy::render::renderer::RenderDevice;
 use bevy::render::storage::ShaderBuffer;
@@ -145,6 +146,9 @@ const VERTEX_LIGHT_ALONE: u32 = 1048576;
 /// A punch-through surface (`Surface::Cutout`): its texels whose alpha is
 /// not above `PUNCH_THROUGH_CUT` are left out.
 const PUNCH_THROUGH: u32 = 2097152;
+/// Water (`OdysseyMaterial::water`): its env map alone, as its bump map
+/// turns it, at full light. The base texture is the bump map's frame.
+const WATER: u32 = 4194304;
 
 /// The alpha a punch-through texel must be above to be drawn. Both games'
 /// executables draw a texture whose TXI says `blending punchthrough` with
@@ -445,6 +449,11 @@ pub struct Lighting {
     /// the bench seats of the Manaan hotel have 0.13 (issue 557). Kashyyyk's
     /// root trunk and its vines have none, and show dark (issues 545 and
     /// 546).
+    ///
+    /// A mesh under the room's animated node (the child named after the
+    /// room's model with an "a" added) is an object of its own in the
+    /// games, lit by the area's ambient light. It is not `room_flat`. The
+    /// Unknown World's palm trunks hang there (issue 850).
     pub room_flat: bool,
     /// The model's header lets the area's fog draw over it.
     pub fogged: bool,
@@ -792,9 +801,10 @@ pub fn surface(
         .any(|facts| facts.blending == Blending::Additive);
     let envmap = loaded.iter().any(|facts| facts.envmap.is_some());
     let bumpmap = loaded.iter().any(|facts| facts.bumpmap.is_some());
+    let water = water(diffuse).is_some();
     if additive {
         Surface::Additive
-    } else if decal || mesh_alpha < 1.0 || (hint > 1 && !skinned && alpha) {
+    } else if water || decal || mesh_alpha < 1.0 || (hint > 1 && !skinned && alpha) {
         Surface::Blend
     } else if alpha && envmap {
         Surface::OpaqueEnvMasked
@@ -819,6 +829,13 @@ pub fn decal_glow(self_illum: [f32; 3], diffuse: Option<&TextureFacts>) -> [f32;
     } else {
         self_illum
     }
+}
+
+/// A diffuse texture drawn as water (`OdysseyMaterial::water`): its TXI's
+/// `wateralpha` and the bump map it names, when it also names an env map.
+pub fn water(diffuse: Option<&TextureFacts>) -> Option<(f32, &str)> {
+    let facts = diffuse.filter(|facts| facts.envmap.is_some())?;
+    facts.water_alpha.zip(facts.bumpmap.as_deref())
 }
 
 /// Whether a mesh is drawn, given whether it is part of a room, whether it
@@ -991,6 +1008,11 @@ pub struct OdysseyMaterial {
     /// How the mesh is drawn while its alpha is below 1 and while it is 1,
     /// for a mesh whose alpha a clip keys (`Looks`). `None` for the rest.
     pub looks: Option<Looks>,
+    /// Drawn over everything already on its camera's target: it neither
+    /// tests nor writes depth. The quads of the cameras that draw over the
+    /// world (the HUD, the loading screen, a movie, the fade) are, so that
+    /// those cameras can keep the world's depth for ReShade (`reshade`).
+    pub on_top: bool,
 }
 
 /// What a surface changes in a material: the surface, the shader flags and
@@ -1373,6 +1395,7 @@ impl OdysseyMaterial {
             motion_only: false,
             listed_quads: false,
             looks: None,
+            on_top: false,
         }
     }
 
@@ -1504,6 +1527,18 @@ impl OdysseyMaterial {
         self
     }
 
+    /// Unlit and immune to shadow maps, dynamic casters, probe dimming, and
+    /// lamp shading (for self-luminous 3D lightsaber cores).
+    pub fn unlit_unshadowed(mut self) -> OdysseyMaterial {
+        self.params.flags |= UNLIT;
+        self.params.flags &= !(SHADOWED | PROBED | EVEN_LIGHT);
+        self
+    }
+
+    pub fn is_unlit_unshadowed(&self) -> bool {
+        self.params.flags & UNLIT != 0 && self.params.flags & (SHADOWED | PROBED | EVEN_LIGHT) == 0
+    }
+
     /// Whether its texture's alpha is its coverage: a surface cut out by
     /// its alpha (leaves, a grate, hair), whose alpha is not an env map's
     /// mask and whose texture has alpha at all. Its shadow tile is cut by
@@ -1564,6 +1599,37 @@ impl OdysseyMaterial {
         self.culled = true;
     }
 
+    /// Drawn as water, as both games' executables draw a texture whose TXI
+    /// says `wateralpha` below 1 and names a bump map and an env map
+    /// (`bumpyshinytexture`). The diffuse texture is not drawn. The env map
+    /// alone is drawn, reflected about the surface as its bump map turns
+    /// it, at full light and whatever the place's light. It is blended by
+    /// `alpha` (the TXI's `wateralpha`) times the env map's own alpha, and
+    /// the mesh's own alpha takes no part. The bump map is a flip-book of
+    /// heights, so the reflection ripples, and the mesh's scrolling UVs move
+    /// it along. (Read in KOTOR 2's Mac program: its bump-mapped env map
+    /// pass skips the diffuse pass for such a texture, and its fragment
+    /// program writes the env map's colour and its alpha times `wateralpha`.
+    /// KOTOR 1's program reads the same TXI word.)
+    ///
+    /// `bump` is the bump map's first frame; the flip-book's other frames
+    /// take its place in turn (`scene::cycle_flipbooks`).
+    pub fn water(mut self, bump: Option<Handle<Image>>, alpha: f32) -> OdysseyMaterial {
+        self.base = bump;
+        self.params.tint = Vec4::new(1.0, 1.0, 1.0, alpha);
+        self.params.flags &= !OPAQUE_TEXTURE;
+        self.params.flags |= WATER | UNLIT;
+        self
+    }
+
+    /// `water` when the mesh is water (`material::water`), else the same.
+    pub fn water_if(self, water: Option<(Option<Handle<Image>>, f32)>) -> OdysseyMaterial {
+        match water {
+            Some((bump, alpha)) => self.water(bump, alpha),
+            None => self,
+        }
+    }
+
     /// Its sort rank (`rank`).
     pub fn ranked(mut self, rank: f32) -> OdysseyMaterial {
         self.rank = rank;
@@ -1620,6 +1686,100 @@ pub fn cutout_probes() -> sim::probe::Checks {
         "the prepass reads a cut-out texture as the main pass does",
         prepass_reads_as_main(),
     )]
+}
+
+/// Checks which room meshes the games make objects of their own
+/// (`ModelIr::in_room_object`): the ones under the node named after the
+/// room's model with an "a" added (`kjk sim probes --only "room objects"`;
+/// issue 850).
+#[cfg(feature = "probes")]
+pub fn room_object_probes() -> sim::probe::Checks {
+    use asset_odyssey::model::ModelIr;
+    use fmt_odyssey::mdl::{Face, Mesh, Model, Node};
+
+    let node = |name: &str, mesh: bool| Node {
+        flags: 0,
+        number: 0,
+        name: name.into(),
+        position: [0.0; 3],
+        orientation: [1.0, 0.0, 0.0, 0.0],
+        controllers: Vec::new(),
+        light: None,
+        reference: None,
+        emitter: None,
+        mesh: mesh.then(|| Mesh {
+            bounds: [0.0; 6],
+            textures: ["lun_palm01".into(), "".into(), "".into(), "".into()],
+            diffuse: [1.0; 3],
+            ambient: [1.0; 3],
+            transparency_hint: 0,
+            render: true,
+            shadow: false,
+            lightmapped: false,
+            background: false,
+            beaming: false,
+            rotate_texture: false,
+            animate_uv: None,
+            positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            normals: Vec::new(),
+            uv1: Vec::new(),
+            uv2: Vec::new(),
+            faces: vec![Face {
+                normal: [0.0, 0.0, 1.0],
+                distance: 0.0,
+                material: 0,
+                adjacent: [0xffff; 3],
+                vertices: [0, 1, 2],
+            }],
+            indices: Vec::new(),
+            skin: None,
+            dangly: None,
+            aabb: None,
+            saber: false,
+        }),
+        children: Vec::new(),
+        animated: false,
+    };
+    let mut room_node = node("M01aa_01aA", false);
+    room_node.children.push(node("trunk", true));
+    let mut root = node("m01aa_01a", false);
+    root.children.push(node("wall", true));
+    root.children.push(room_node);
+    let model = Model {
+        name: "m01aa_01a".into(),
+        classification: 0,
+        subclassification: 0,
+        affected_by_fog: false,
+        supermodel: None,
+        bounding_box: [0.0; 6],
+        radius: 0.0,
+        animation_scale: 1.0,
+        root,
+        animations: Vec::new(),
+    };
+    let ir = ModelIr::from_model(&model);
+    let in_object = |name: &str| {
+        ir.meshes
+            .iter()
+            .find(|mesh| ir.nodes[mesh.node].name == name)
+            .map(|mesh| ir.in_room_object(mesh))
+    };
+    vec![
+        (
+            "a mesh under the room's \"a\" node is an object, whatever the node's case",
+            sim::probe::check(
+                in_object("trunk") == Some(true),
+                format!("{:?}", in_object("trunk")),
+            ),
+        ),
+        (
+            "a mesh beside that node is part of the room",
+            sim::probe::check(
+                in_object("wall") == Some(false),
+                format!("{:?}", in_object("wall")),
+            ),
+        ),
+    ]
 }
 
 /// Checks `TextureIr::sort_key` (the rule is in `asset_odyssey::texture`)
@@ -1831,6 +1991,7 @@ pub struct OdysseyKey {
     /// then discards it too.
     cut: bool,
     motion_only: bool,
+    on_top: bool,
 }
 
 impl From<&OdysseyMaterial> for OdysseyKey {
@@ -1851,6 +2012,7 @@ impl From<&OdysseyMaterial> for OdysseyKey {
                     AlphaMode::Opaque | AlphaMode::Mask(_)
                 ),
             motion_only: material.motion_only,
+            on_top: material.on_top,
         }
     }
 }
@@ -2089,7 +2251,10 @@ impl Material for OdysseyMaterial {
             }
         }
         if let Some(depth) = descriptor.depth_stencil.as_mut() {
-            depth.depth_write_enabled = Some(key.depth_write);
+            depth.depth_write_enabled = Some(key.depth_write && !key.on_top);
+            if key.on_top {
+                depth.depth_compare = Some(CompareFunction::Always);
+            }
         }
         Ok(())
     }

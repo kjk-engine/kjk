@@ -12,7 +12,20 @@
 use asset_odyssey::module::Source;
 use fmt_odyssey::tlk::LENT_FLAG;
 use fmt_odyssey::twoda::TwoDa;
-use sim::levels::{Class, Classes, Needs, SKILLS};
+use sim::levels::{Class, Classes, CompanionFeats, Needs, SKILLS};
+
+/// TSL's companion columns in `feat.2da`, keyed by `NPC_*` number
+/// (`script::influence::NPC_TAGS`). Values 1..=254 grant the feat at that
+/// character level; 255 forbids the companion from ever picking it.
+const COMPANION_COLUMNS: [(u8, &str); 7] = [
+    (0, "atton"),
+    (1, "baodur"),
+    (3, "g0t0"),
+    (4, "handmaiden"),
+    (5, "hk47"),
+    (6, "kreia"),
+    (10, "hanharr"),
+];
 
 use crate::sheets::Tables;
 
@@ -341,6 +354,23 @@ pub fn classes(source: &dyn Source) -> Classes {
                 .is_some_and(|name| name & i64::from(LENT_FLAG) != 0);
             if lent && let Ok(row) = u16::try_from(row) {
                 classes.lent_feats.push(row);
+            }
+        }
+        let rows = feat
+            .row_labels
+            .len()
+            .min(usize::from(sim::combat::sheet::Feats::ROWS));
+        for (npc, column) in COMPANION_COLUMNS {
+            let mut entry = CompanionFeats::default();
+            for row in 0..rows {
+                match feat.int(row, column).and_then(|v| u8::try_from(v).ok()) {
+                    Some(u8::MAX) => entry.forbidden.push(row as u16),
+                    Some(level) if level > 0 => entry.granted.push((level, row as u16)),
+                    _ => {}
+                }
+            }
+            if !entry.granted.is_empty() || !entry.forbidden.is_empty() {
+                classes.companions.insert(npc, entry);
             }
         }
     }

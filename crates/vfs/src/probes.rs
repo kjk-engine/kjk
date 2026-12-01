@@ -456,6 +456,47 @@ fn workshop_case(
     }
 }
 
+/// The conversations the override folders hold (`Resolver::override_names`):
+/// the game's own `override/`, its subfolder one level down (TSL), and a
+/// Workshop item's `override/`. A module's archives are not override
+/// folders, the game's or an item's. A script may start any of these
+/// conversations by a name it puts together as it runs, so the script
+/// library gathers them all (`session::library`).
+fn override_conversations() -> Result<String, String> {
+    let files = [
+        (
+            "modules/m01.rim",
+            archive(b"RIM V1.0", &[("in_rim", DLG, b"rim")]),
+        ),
+        ("override/train_form.dlg", b"game".to_vec()),
+        ("override/sub/in_sub.dlg", b"game".to_vec()),
+        ("override/m_train.ncs", b"game".to_vec()),
+    ];
+    let items = [(
+        7,
+        vec![
+            ("override/in_item.dlg", b"w7".to_vec()),
+            (
+                "modules/m01.mod",
+                archive(b"MOD V1.0", &[("in_mod", DLG, b"w7")]),
+            ),
+        ],
+    )];
+    let (written, index) = workshop_install("override-talks", &files, &items)?;
+    let resolver = Resolver::open(Game::Kotor2, &index, Some("m01"), TextureQuality::High)
+        .map_err(|error| error.to_string());
+    remove(&written);
+    let got = resolver?.override_names(DLG);
+    let expected = ["in_item", "in_sub", "train_form"];
+    if got == expected {
+        Ok(got.join(", "))
+    } else {
+        Err(format!(
+            "got {got:?}, the override folders hold {expected:?}"
+        ))
+    }
+}
+
 const TPC: ResType = ResType::TPC;
 const TGA: ResType = ResType::TGA;
 
@@ -894,63 +935,48 @@ fn workshop_fingerprint() -> Result<String, String> {
     ))
 }
 
-/// A Steam library holding `game`'s install (`exe` its executable) and
-/// Workshop items 11, 22 and 33 under `app`, with `extra` files.
-fn steam_library(name: &str, exe: &str, app: u32, extra: &Files) -> Result<PathBuf, String> {
-    let install = "steamapps/common/game";
-    let content = format!("steamapps/workshop/content/{app}");
-    let mut files: Vec<(String, Vec<u8>)> = vec![
-        (format!("{install}/chitin.key"), empty_key()),
-        (format!("{install}/dialog.tlk"), Vec::new()),
-        (
-            format!("{install}/modules/m01.rim"),
-            archive(b"RIM V1.0", &[]),
-        ),
-        (format!("{install}/{exe}"), Vec::new()),
-    ];
-    for id in [11, 22, 33] {
-        files.push((format!("{content}/{id}/override/a.ncs"), Vec::new()));
-    }
-    files.extend(
-        extra
-            .iter()
-            .map(|(path, bytes)| (path.to_string(), bytes.clone())),
-    );
-    let files: Vec<(&str, Vec<u8>)> = files
-        .iter()
-        .map(|(path, bytes)| (path.as_str(), bytes.clone()))
-        .collect();
-    folder(name, &files)
-}
-
-/// TSL's Workshop items in Steam's subscription order: the list of the
-/// account `appworkshop_208580.acf` names, by its numbering, without the
-/// items disabled locally or not installed; in id order without a list.
-/// The game loads the first 30 (`MAX_WORKSHOP_ITEMS`), and the note names
-/// the installed ones past them. K1 reads none, and `KJK_WORKSHOP=off`
-/// leaves them out.
+/// TSL's Workshop items in Steam's chronological subscription order
+/// (oldest first, newest last, matching `GetSubscribedItems` so the
+/// newest item wins): the list of the account `appworkshop_208580.acf`
+/// names, without the items disabled locally or not installed; in id
+/// order without a list. The game loads the first 30
+/// (`MAX_WORKSHOP_ITEMS`), and the note names the installed ones past
+/// them. K1 reads none, and `KJK_WORKSHOP=off` leaves them out.
 fn workshop_subscriptions() -> Result<String, String> {
-    let entry = |number: u32, id: u64, disabled: u8| {
+    let entry = |number: u32, id: u64, disabled: u8, time: Option<u64>| {
+        let subscribed = time.map_or(String::new(), |t| {
+            format!("\t\t\"time_subscribed\"\t\t\"{t}\"\n")
+        });
         format!(
-            "\t\"{number}\"\n\t{{\n\t\t\"publishedfileid\"\t\t\"{id}\"\n\t\t\"disabled_locally\"\t\t\"{disabled}\"\n\t}}\n"
+            "\t\"{number}\"\n\t{{\n\t\t\"publishedfileid\"\t\t\"{id}\"\n\t\t\"disabled_locally\"\t\t\"{disabled}\"\n{subscribed}\t}}\n"
         )
     };
-    let list = |entries: &[(u64, u8)]| {
+    let list = |entries: &[(u64, u8, Option<u64>)]| {
         let body: String = entries
             .iter()
             .enumerate()
-            .map(|(number, (id, disabled))| entry(number as u32, *id, *disabled))
+            .map(|(number, (id, disabled, time))| entry(number as u32, *id, *disabled, *time))
             .collect();
         format!("\"subscribedfiles\"\n{{\n\t\"appid\"\t\t\"208580\"\n{body}}}\n").into_bytes()
     };
-    let acf = b"\"AppWorkshop\"\n{\n\t\"WorkshopItemDetails\"\n\t{\n\t\t\"11\"\n\t\t{\n\t\t\t\"subscribedby\"\t\t\"2\"\n\t\t}\n\t}\n}\n";
+    let acf = b"\"AppWorkshop\"\n{\n\t\"WorkshopItemDetails\"\n\t{\n\t\t\"99\"\n\t\t{\n\t\t\t\"subscribedby\"\t\t\"0\"\n\t\t}\n\t\t\"11\"\n\t\t{\n\t\t\t\"subscribedby\"\t\t\"2\"\n\t\t}\n\t}\n}\n";
     let listed = [
         ("steamapps/workshop/appworkshop_208580.acf", acf.to_vec()),
         (
             "userdata/2/ugc/208580_subscriptions.vdf",
-            list(&[(33, 0), (44, 0), (22, 1), (11, 0)]),
+            list(&[(33, 0, None), (44, 0, None), (22, 1, None), (11, 0, None)]),
         ),
-        ("userdata/9/ugc/208580_subscriptions.vdf", list(&[(22, 0)])),
+        (
+            "userdata/9/ugc/208580_subscriptions.vdf",
+            list(&[(22, 0, None)]),
+        ),
+    ];
+    let timed = [
+        ("steamapps/workshop/appworkshop_208580.acf", acf.to_vec()),
+        (
+            "userdata/2/ugc/208580_subscriptions.vdf",
+            list(&[(11, 0, Some(100)), (33, 0, Some(300)), (22, 0, Some(200))]),
+        ),
     ];
     let unlisted = [("userdata/9/config/localconfig.vdf", Vec::new())];
     // 32 more installed items, with no list: the last 5 by id are past the
@@ -975,6 +1001,25 @@ fn workshop_subscriptions() -> Result<String, String> {
             Game::Kotor2,
             208580,
             &listed[..],
+            "steamapps/common/game",
+            true,
+        ),
+        (
+            "ws-steam-time",
+            "swkotor2.exe",
+            Game::Kotor2,
+            208580,
+            &timed[..],
+            "steamapps/common/game",
+            true,
+        ),
+        (
+            "ws-steam-case",
+            "swkotor2.exe",
+            Game::Kotor2,
+            208580,
+            &timed[..],
+            "SteamApps/Common/game",
             true,
         ),
         (
@@ -983,6 +1028,7 @@ fn workshop_subscriptions() -> Result<String, String> {
             Game::Kotor2,
             208580,
             &unlisted[..],
+            "steamapps/common/game",
             true,
         ),
         (
@@ -991,6 +1037,7 @@ fn workshop_subscriptions() -> Result<String, String> {
             Game::Kotor2,
             208580,
             &listed[..],
+            "steamapps/common/game",
             false,
         ),
         (
@@ -999,6 +1046,7 @@ fn workshop_subscriptions() -> Result<String, String> {
             Game::Kotor1,
             32370,
             &unlisted[..],
+            "steamapps/common/game",
             true,
         ),
         (
@@ -1007,27 +1055,56 @@ fn workshop_subscriptions() -> Result<String, String> {
             Game::Kotor2,
             208580,
             &crowded[..],
+            "steamapps/common/game",
             true,
         ),
     ];
     let limited: Vec<u64> = [11, 22, 33].into_iter().chain(100..127).collect();
-    let expected: [&[u64]; 5] = [&[33, 11], &[11, 22, 33], &[], &[], &limited];
+    let expected: [&[u64]; 7] = [
+        &[11, 33],
+        &[11, 22, 33],
+        &[11, 22, 33],
+        &[11, 22, 33],
+        &[],
+        &[],
+        &limited,
+    ];
     let past = format!(
         "5 more not loaded, past the game's limit of {MAX_WORKSHOP_ITEMS}: 127, 128, 129, 130, 131"
     );
     let mut told = Vec::new();
-    for ((name, exe, game, app, extra, on), expected) in cases.into_iter().zip(expected) {
-        let library = steam_library(name, exe, app, extra)?;
-        let found =
-            crate::install_at(game, &library.join("steamapps/common/game")).map(|mut install| {
-                install.workshop = on;
-                let items = install.workshop_items().items;
-                let ids: Vec<u64> = items.iter().map(|item| item.id).collect();
-                (
-                    ids,
-                    install.workshop_note().unwrap_or_else(|| "no note".into()),
-                )
-            });
+    for ((name, exe, game, app, extra, rel, on), expected) in cases.into_iter().zip(expected) {
+        let mut files: Vec<(String, Vec<u8>)> = vec![
+            (format!("{rel}/chitin.key"), empty_key()),
+            (format!("{rel}/dialog.tlk"), Vec::new()),
+            (format!("{rel}/modules/m01.rim"), archive(b"RIM V1.0", &[])),
+            (format!("{rel}/{exe}"), Vec::new()),
+        ];
+        for id in [11, 22, 33] {
+            files.push((
+                format!("steamapps/workshop/content/{app}/{id}/override/a.ncs"),
+                Vec::new(),
+            ));
+        }
+        files.extend(
+            extra
+                .iter()
+                .map(|(path, bytes)| (path.to_string(), bytes.clone())),
+        );
+        let refs: Vec<(&str, Vec<u8>)> = files
+            .iter()
+            .map(|(path, bytes)| (path.as_str(), bytes.clone()))
+            .collect();
+        let library = folder(name, &refs)?;
+        let found = crate::install_at(game, &library.join(rel)).map(|mut install| {
+            install.workshop = on;
+            let items = install.workshop_items().items;
+            let ids: Vec<u64> = items.iter().map(|item| item.id).collect();
+            (
+                ids,
+                install.workshop_note().unwrap_or_else(|| "no note".into()),
+            )
+        });
         let _ = std::fs::remove_dir_all(&library);
         let (ids, note) = found?;
         if ids != expected {
@@ -1251,6 +1328,7 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
             world_fingerprint_reads_world(),
         ),
         ("workshop_override_and_mods", workshop_override_and_mods()),
+        ("override_conversations", override_conversations()),
         ("workshop_module_rims", workshop_module_rims()),
         ("workshop_talk_and_streams", workshop_talk_and_streams()),
         ("workshop_fingerprint", workshop_fingerprint()),

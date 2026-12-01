@@ -207,6 +207,11 @@ impl Holdings {
     pub fn wielded_mut(&mut self, id: SimId) -> Option<&mut Wielded> {
         Some(&mut self.held.get_mut(&id)?.wielded)
     }
+
+    /// Every character's weapons as drawn.
+    pub fn all_wielded_mut(&mut self) -> impl Iterator<Item = &mut Wielded> {
+        self.held.values_mut().map(|holder| &mut holder.wielded)
+    }
 }
 
 /// One probe: what it checks, whether it held, what was seen.
@@ -239,10 +244,12 @@ impl Bench {
             root: self.world.spawn(Transform::IDENTITY).id(),
             name: format!("weapon {blade}"),
             blades: vec![blade],
+            follows: vec![0],
             ends: Vec::new(),
             gun: None,
             power: None,
             lay: [Transform::IDENTITY; 2],
+            stow: None,
         }
     }
 

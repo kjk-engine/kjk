@@ -104,10 +104,7 @@ impl<'a> Tables<'a> {
         if let Some(known) = self.bulks.get(name) {
             return *known;
         }
-        let bulk = self.standing(name, false).map(|b| Bulk {
-            min: [b[0], b[1], b[2]],
-            max: [b[3], b[4], b[5]],
-        });
+        let bulk = self.standing(name, false).map(Bulk::from);
         self.bulks.insert(name.to_string(), bulk);
         bulk
     }
@@ -904,6 +901,7 @@ pub(crate) fn creature_template(tables: &mut Tables, template: &str) -> Option<O
         geometry: Vec::new(),
         use_points: Vec::new(),
         transitions: Vec::new(),
+        drawn: Default::default(),
         opens: Opens::Never,
         state: 0,
         ways: sim::module::Ways::One,
@@ -939,6 +937,12 @@ pub(crate) fn creature_template(tables: &mut Tables, template: &str) -> Option<O
     Some(object)
 }
 
+/// The install's placeable template `template` (`placeable_template`),
+/// for a stage that makes one of its own (the Debug Mode map's terminal).
+pub fn placeable_facts(source: &dyn Source, template: &str) -> Option<ObjectData> {
+    placeable_template(&mut Tables::new(source), template)
+}
+
 /// A placeable's facts from its UTP alone, as a script makes one
 /// (`CreateObject`): its tag, name, scripts, conversation, look, whether it
 /// holds items (and those), is used, and its lock. Its place is the
@@ -950,6 +954,8 @@ pub(crate) fn placeable_template(tables: &mut Tables, template: &str) -> Option<
     let locked = root.int("Locked").is_some_and(|locked| locked != 0);
     let talk = tables.source.talk();
     let tsl = tables.tsl();
+    let model = placeable_model(tables, root.int("Appearance"));
+    let source = tables.source;
     Some(ObjectData {
         kind: ObjectKind::Placeable,
         tag: root.resref("Tag").unwrap_or_else(String::new),
@@ -960,14 +966,15 @@ pub(crate) fn placeable_template(tables: &mut Tables, template: &str) -> Option<
         yaw: 0.0,
         link: None,
         geometry: walkmesh_footprint(tables, root.int("Appearance")),
-        use_points: placeable_model(tables, root.int("Appearance"))
-            .map_or_else(Vec::new, |model| {
-                crate::doors::use_points(tables.source, &model)
-            }),
-        transitions: placeable_model(tables, root.int("Appearance"))
-            .map_or_else(Vec::new, |model| {
-                crate::doors::transitions(tables.source, &model)
-            }),
+        use_points: model
+            .as_deref()
+            .map_or_else(Vec::new, |model| crate::doors::use_points(source, model)),
+        transitions: model
+            .as_deref()
+            .map_or_else(Vec::new, |model| crate::doors::transitions(source, model)),
+        drawn: model.as_deref().map_or_else(Default::default, |model| {
+            crate::doors::drawn_boxes(source, model)
+        }),
         opens: if locked { Opens::Locked } else { Opens::Never },
         // The look its `AnimationState` places it in, as KOTOR's template
         // load reads it: a "Sitting" body lies dead.
@@ -1053,6 +1060,7 @@ fn marker(kind: ObjectKind, template: &str, root: &GffStruct) -> ObjectData {
         state: 0,
         ways: sim::module::Ways::One,
         transitions: Vec::new(),
+        drawn: Default::default(),
         scripts: Vec::new(),
         sheet: None,
         senses: None,
@@ -1623,6 +1631,7 @@ fn sheet(tables: &mut Tables, root: &GffStruct, held: &[Held]) -> Option<Sheet> 
     let score = |label: &str| root.int(label).unwrap_or(10).clamp(0, 255) as u8;
     let abilities = ["Str", "Dex", "Con", "Int", "Wis", "Cha"].map(score);
     let (mut level, mut bab, mut saves, mut class_ac) = (0i64, 0i64, [0i64; 3], 0i64);
+    let mut weapon_master_level = 0u8;
     let mut has_force = false;
     let mut powers = sim::combat::sheet::Powers::default();
     for class in root.list("ClassList") {
@@ -1631,6 +1640,9 @@ fn sheet(tables: &mut Tables, root: &GffStruct, held: &[Held]) -> Option<Sheet> 
         };
         let (row, levels) = (usize::try_from(row).ok()?, levels.max(0));
         level += levels;
+        if row == usize::from(sim::levels::JEDI_WEAPON_MASTER) {
+            weapon_master_level = weapon_master_level.saturating_add(levels.clamp(0, 255) as u8);
+        }
         has_force |= tables.int("classes", row, "forcedie").unwrap_or(0) > 0;
         let cell = |tables: &mut Tables, table: &str, column: &str| {
             crate::classes::level_cell(tables, table, column, levels).unwrap_or(0)
@@ -1739,6 +1751,7 @@ fn sheet(tables: &mut Tables, root: &GffStruct, held: &[Held]) -> Option<Sheet> 
         save_bonus: ["fortbonus", "refbonus", "willbonus"]
             .map(|label| root.int(label).unwrap_or(0).clamp(-128, 127) as i8),
         form: root.int("CurrentForm").unwrap_or(0).clamp(0, 65535) as u16,
+        weapon_master_level,
         picks: Default::default(),
         bar: Default::default(),
     };

@@ -41,6 +41,18 @@ use crate::skin::{self, Source};
 
 /// The space between a KOTOR 2 row's icon square and its name.
 const ROW_GAP: i32 = 4;
+/// Soft beveled highlight overlay alpha and border/text blend toward
+/// highlight for hovered unselected rows of click-to-select lists.
+const HOVER_GLOW_ALPHA: f32 = 0.35;
+const HOVER_MIX: f32 = 0.35;
+
+fn mix(from: [f32; 3], to: [f32; 3], share: f32) -> [f32; 3] {
+    [
+        from[0] + (to[0] - from[0]) * share,
+        from[1] + (to[1] - from[1]) * share,
+        from[2] + (to[2] - from[2]) * share,
+    ]
+}
 /// The font both games draw numbers over the world and on squares with.
 pub const NUMBER_FONT: &str = "fnt_d16x16";
 /// The opacity a dimmed list row (`Row::dimmed`) or a dimmed control
@@ -104,7 +116,7 @@ const FLOW_ARROW_IMAGE: &str = "uibit_abi_arrow";
 /// taken (KOTOR 2's feat flow), an item the member may not wear (the equip
 /// list's `CSWGuiInGameItemEntry::SetCanUse`), a number items and effects
 /// lower (`bonus_colour`).
-const RED: [f32; 3] = [0.74, 0.11, 0.0];
+pub(crate) const RED: [f32; 3] = [0.74, 0.11, 0.0];
 /// KOTOR 2's `CGuiInGame::COLOR_NEW_BONUS` and `COLOR_NEW_TEXT`.
 const NEW_BONUS: [f32; 3] = [0.95, 0.66, 0.3];
 const NEW_TEXT: [f32; 3] = [0.1, 0.7, 0.55];
@@ -121,11 +133,17 @@ pub fn bonus_colour(bonus: i32) -> [f32; 3] {
     }
 }
 
+/// KOTOR 2's near-black teal behind a panel's words (`Palette::panel`).
+pub(crate) const TSL_PANEL: [f32; 3] = [0.0, 0.05, 0.045];
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
     pub base: [f32; 3],
     pub hilight: [f32; 3],
     pub disabled: [f32; 3],
+    /// The dark fill behind a panel's words: KOTOR 1's navy, KOTOR 2's
+    /// near-black teal.
+    pub panel: [f32; 3],
 }
 
 impl Palette {
@@ -133,11 +151,13 @@ impl Palette {
         base: [0.0, 0.639_216, 0.952_941],
         hilight: [0.980_392, 1.0, 0.0],
         disabled: [0.0, 0.349_02, 0.549_02],
+        panel: [0.0, 0.02, 0.05],
     };
     pub const TSL: Palette = Palette {
         base: [0.192_157, 0.768_627, 0.647_059],
         hilight: [0.768_627, 0.768_627, 0.686_275],
         disabled: [0.513_725, 0.513_725, 0.415_686],
+        panel: TSL_PANEL,
     };
 
     /// The colours of `game`'s own screens.
@@ -275,6 +295,7 @@ pub struct ControlState {
     pub disabled: bool,
     pub focused: bool,
     pub selected: bool,
+    pub hovered: bool,
     /// In place of the layout's text.
     pub text: Option<Vec<u8>>,
     /// In turn in place of `text` where it wraps past the control's box:
@@ -403,7 +424,7 @@ pub(crate) fn rect_of(control: &Control) -> [f32; 4] {
 }
 
 /// The border, when it has something to draw.
-fn textured(border: &Option<Border>) -> Option<&Border> {
+pub(crate) fn textured(border: &Option<Border>) -> Option<&Border> {
     border.as_ref().filter(|border| has_textures(border))
 }
 
@@ -420,16 +441,28 @@ pub fn proto_height(proto: &Control, view: Option<&ListView>) -> i32 {
     }
 }
 
-/// How many prototype rows a list box shows.
+/// How many prototype rows fit inside a list box's inset room so the last
+/// visible row is not clipped below the list.
 pub fn rows_that_fit(list: &Control, view: Option<&ListView>) -> usize {
     let Some(proto) = &list.proto else {
         return 0;
     };
-    let step = proto_height(proto, view) + list.padding;
+    let height = proto_height(proto, view);
+    let step = height + list.padding;
     if step <= 0 {
         return 0;
     }
-    (list.extent.height / step).max(0) as usize
+    let inset = (proto.extent.top - list.extent.top).max(0);
+    let symmetric = list.extent.height - 2 * inset;
+    let room = if symmetric >= height {
+        symmetric
+    } else {
+        list.extent.top + list.extent.height - proto.extent.top
+    };
+    if room < height {
+        return 0;
+    }
+    ((room + list.padding) / step).max(0) as usize
 }
 
 impl<'a> Painter<'a> {
@@ -835,7 +868,28 @@ impl<'a> Painter<'a> {
         if state.refused {
             return rgba(self.color(Some(RED)), 1.0);
         }
-        rgba(state.tint.unwrap_or_else(|| self.color(base)), 1.0)
+        let color = match state.tint {
+            Some(tint) => self.tint(tint),
+            None => self.color(base),
+        };
+        let color = if state.hovered {
+            mix(color, self.palette.hilight, HOVER_MIX)
+        } else {
+            color
+        };
+        rgba(color, 1.0)
+    }
+
+    /// A text tint as drawn. A tint that is one of KOTOR 2's interface
+    /// colours (the character screen's plain green, `bonus_colour`) is
+    /// recoloured with the art, as a layout colour is. Any other tint, such
+    /// as a bonus's gold or a penalty's red, is drawn as it is.
+    fn tint(&self, tint: [f32; 3]) -> [f32; 3] {
+        if self.textures.recoloured(self.source) {
+            skin::recolour_palette(tint).unwrap_or(tint)
+        } else {
+            tint
+        }
     }
 
     /// One control as `state` says, without its children.
@@ -860,17 +914,26 @@ impl<'a> Painter<'a> {
                 .or(control.border.as_ref())
         };
         let alpha = if state.pulsing { self.pulsing } else { 1.0 };
+        let can_hover = !state.disabled
+            && !state.greyed
+            && !state.refused
+            && !state.focused
+            && !state.selected
+            && state.hovered;
         // The quads drawn at that alpha start here, when any is.
         let mut pulses = state.pulsing.then_some(out.quads.len());
         let marked = !(control.kind == Kind::CheckBox && state.unmarked);
         if let Some(border) = border.filter(|_| marked) {
-            let tint = if state.disabled || state.greyed {
+            let mut tint = if state.disabled || state.greyed {
                 self.palette.disabled
             } else if state.refused {
                 self.color(Some(RED))
             } else {
                 state.tint.unwrap_or_else(|| self.color(border.color))
             };
+            if can_hover && !state.disabled && !state.greyed && !state.refused {
+                tint = mix(tint, self.palette.hilight, HOVER_MIX);
+            }
             let mut border = border.clone();
             let (rect, tint) = match &control.text {
                 // KOTOR 2's mark is white art in its row's words' colour.
@@ -887,6 +950,19 @@ impl<'a> Painter<'a> {
             self.frame(&border, state.fill.as_deref(), rect, tint, out);
         } else if let Some(fill) = &state.fill {
             self.image(Source::Campaign, fill, rect, rgba([1.0; 3], alpha), out);
+        }
+        if can_hover
+            && !matches!(control.kind, Kind::ListBox | Kind::CheckBox)
+            && let Some(hilight) = textured(&control.hilight)
+        {
+            let mut glow = hilight.clone();
+            if !glow.edge.is_empty() || !glow.corner.is_empty() {
+                glow.fill.clear();
+            }
+            let color = hilight
+                .color
+                .map_or(self.palette.hilight, |color| self.color(Some(color)));
+            self.border(&glow, rect, rgba(color, HOVER_GLOW_ALPHA * alpha), out);
         }
         if let Some(first) = pulses.take().filter(|first| out.quads.len() > *first) {
             self.pulses.push(first..out.quads.len());
@@ -1087,14 +1163,21 @@ impl<'a> Painter<'a> {
                 height
             };
             top += placed.extent.height + list.padding;
-            // KOTOR 2 lights one row at most: the selected one, while its
-            // list has the focus (the cursor, which hover and keys move and
-            // the screen's selection follows); without the focus the row
-            // stays chosen but is drawn plain.
+            let is_focused = view.focused == Some(index);
+            let is_selected = proto.kind != Kind::CheckBox && view.selected == Some(index);
+            let is_hovered = row.cells.is_empty()
+                && !is_focused
+                && !is_selected
+                && view.hover.is_some_and(|(hovered, _)| hovered == index);
             let row_state = ControlState {
-                focused: view.focused == Some(index),
+                focused: is_focused,
                 disabled: state.disabled,
-                selected: row.checked,
+                selected: if proto.kind == Kind::CheckBox {
+                    row.checked
+                } else {
+                    row.checked || is_selected
+                },
+                hovered: is_hovered,
                 greyed: row.greyed,
                 unmarked: row.unmarked,
                 text: row.told.is_none().then(|| row.text.clone()),
@@ -1220,7 +1303,12 @@ impl<'a> Painter<'a> {
             lit.or(proto.border.as_ref())
                 .map_or(self.palette.hilight, |border| self.color(border.color))
         } else {
-            self.color(proto.border.as_ref().and_then(|border| border.color))
+            let base = self.color(proto.border.as_ref().and_then(|border| border.color));
+            if state.hovered && !state.disabled && !state.greyed {
+                mix(base, self.palette.hilight, HOVER_MIX)
+            } else {
+                base
+            }
         };
         if let Some(frame) = &row.frame {
             self.image(Source::Campaign, frame, [l, t, h, h], rgba(tint, 1.0), out);
@@ -1305,7 +1393,7 @@ impl<'a> Painter<'a> {
         }
     }
 
-    fn scrollbar(
+    pub(crate) fn scrollbar(
         &mut self,
         bar: &Control,
         count: usize,
@@ -1442,7 +1530,9 @@ fn inner(rect: [f32; 4], dim: f32) -> [f32; 4] {
     [left, top, width, height]
 }
 
-fn intersect(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+/// The part of rectangle `a` that is also in rectangle `b` (left, top,
+/// width, height). It is empty when they do not overlap.
+pub(crate) fn intersect(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     let left = a[0].max(b[0]);
     let top = a[1].max(b[1]);
     let right = (a[0] + a[2]).min(b[0] + b[2]);

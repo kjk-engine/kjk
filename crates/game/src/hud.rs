@@ -117,19 +117,22 @@ pub fn install(app: &mut World, setup: HudSetup) {
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(crate::dialogue_view::DialogueViewPlugin)
-            .init_resource::<crate::progress::Told>()
-            .add_systems(PreUpdate, spawn.run_if(resource_exists::<Pending>))
-            .add_systems(
-                Update,
-                (
-                    follow,
-                    show.before(console::ConsoleQueue),
-                    crate::progress::marks.after(show),
-                )
-                    .run_if(resource_exists::<Hud>)
-                    .before(crate::ui_view::Stepped),
-            );
+        app.add_plugins((
+            crate::dialogue_view::DialogueViewPlugin,
+            crate::net_graph::NetGraphPlugin,
+        ))
+        .init_resource::<crate::progress::Told>()
+        .add_systems(PreUpdate, spawn.run_if(resource_exists::<Pending>))
+        .add_systems(
+            Update,
+            (
+                follow,
+                show.before(console::ConsoleQueue),
+                crate::progress::marks.after(show),
+            )
+                .run_if(resource_exists::<Hud>)
+                .before(crate::ui_view::Stepped),
+        );
     }
 }
 
@@ -180,7 +183,7 @@ pub(crate) fn overlay_view() -> impl Bundle {
 fn own_camera(commands: &mut Commands) -> Entity {
     commands
         .spawn((
-            Camera3d::default(),
+            crate::reshade::overlay_camera(),
             crate::scene::over_world(11),
             overlay_view(),
             crate::scene::encoded_view(),
@@ -425,7 +428,9 @@ pub(crate) fn bar_name(
     let Stock { chosen, mine, .. } = stock;
     let name = match content {
         Content::Power(force::PULL) => Some(PULL_NAME.to_vec()),
-        Content::Power(row) => table_name(ui, "spells", usize::from(row)),
+        Content::Power(row) => table_name(ui, "spells", usize::from(row)).or_else(|| {
+            force::companion_feat_of(row).and_then(|feat| table_name(ui, "feat", usize::from(feat)))
+        }),
         Content::Item(shelf) => chosen[shelf as usize]
             .as_ref()
             .and_then(|kind| item_name(ui, kind)),
@@ -502,16 +507,25 @@ pub(crate) fn bar_description(
     };
     let described = crate::character::described_row;
     let told = match content {
-        Content::Power(row) => Some(described(
-            assets,
-            "spells",
-            usize::from(force::data_row(row)),
-            "spelldesc",
-        )),
+        Content::Power(row) => {
+            let spell_row = usize::from(force::data_row(row));
+            let has_desc = assets.cell_text("spells", spell_row, "spelldesc").is_some();
+            Some(if has_desc {
+                described(assets, "spells", spell_row, "spelldesc")
+            } else if let Some(feat) = force::companion_feat_of(row) {
+                described(assets, "feat", usize::from(feat), "description")
+            } else {
+                described(assets, "spells", spell_row, "spelldesc")
+            })
+        }
         Content::Feat(line) => line
             .known(sheet)
             .or(line.rows().first().copied())
-            .map(|row| described(assets, "feat", usize::from(row), "description")),
+            .map(|row| described(assets, "feat", usize::from(row), "description"))
+            .map(|mut told| {
+                told.extend(style_switch(line));
+                told
+            }),
         Content::Item(shelf) => chosen[shelf as usize]
             .as_ref()
             .and_then(|kind| kind.template.as_ref())
@@ -522,6 +536,22 @@ pub(crate) fn bar_description(
         Content::Mine | Content::Stealth => None,
     };
     told.unwrap_or(Vec::new())
+}
+
+/// The paragraph that follows a melee feat attack's description on the bar
+/// setup screen: with a single blade in hand, the feat switches the saber
+/// style (`sim::combat::picks::switches_to`). Empty for a gun's feat attack.
+fn style_switch(line: sim::combat::bar::FeatLine) -> Vec<u8> {
+    use sim::combat::saber::Style;
+    let style = match sim::combat::picks::style_of(line) {
+        Some(Style::Fast) => "fast",
+        Some(Style::Medium) => "medium",
+        Some(Style::Strong) => "strong",
+        _ => return Vec::new(),
+    };
+    fmt_odyssey::code_page_bytes(&format!(
+        "\n\nWith a single sword, vibroblade or lightsaber in hand, selecting this feat switches to the {style} saber style."
+    ))
 }
 
 /// How many different items of each kind the character carries, by `Shelf`
@@ -1008,7 +1038,7 @@ fn show(
     };
     // The power used last, among those its sheet knows.
     let library = swap.as_ref().and_then(|swap| swap.level.scripts().cloned());
-    let choices = force::choices(&sheet.powers, library.as_deref());
+    let choices = force::choices(&force::known_powers(&sheet), library.as_deref());
     let power = selected
         .map(|selected| selected.0)
         .filter(|row| choices.contains(row))
@@ -1245,6 +1275,17 @@ fn show(
                 "icons": hud.icons.len(),
                 "solo": snapshot.solo,
                 "form": sheet.form,
+                "saber_style": fighter.saber.style.map(|style| format!("{style:?}")),
+                "feats_lit": sheet.bar.slots().iter().flatten()
+                    .filter_map(|content| match content {
+                        sim::combat::bar::Content::Feat(line)
+                            if crate::bar_view::lit(*content, &sheet, &fighter) =>
+                        {
+                            Some(format!("{line:?}"))
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>(),
                 "duel": duel.as_ref().map(|duel| serde_json::json!({
                     "points": duel.points.share,
                 })),

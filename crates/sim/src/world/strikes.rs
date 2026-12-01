@@ -410,7 +410,11 @@ pub(super) fn strikes(
             };
             if let Some(foe) = foe {
                 let (kit, line) = feat_line(&sheet, beast.is_some());
-                let mut weapon = kit.carry(line, strike.weapon.unwrap_or(Weapon::UNARMED));
+                let mut weapon = kit.carry(
+                    line,
+                    strike.weapon.unwrap_or(Weapon::UNARMED),
+                    level.0.game(),
+                );
                 weapon.damage_bonus = weapon
                     .damage_bonus
                     .saturating_add(items::stim_damage(&fighter.pack));
@@ -474,7 +478,7 @@ pub(super) fn strikes(
         fighter.combat_until = now + super::COMBAT_MS;
         if beast.is_none() {
             let (kit, line) = feat_line(&sheet, false);
-            let lowered = kit.line_defence(line);
+            let lowered = kit.line_defence(line, level.0.game());
             if lowered > 0 {
                 fighter.shooting.lower_defence(lowered, now);
             }
@@ -627,6 +631,7 @@ pub use probes::{
 #[allow(clippy::type_complexity)]
 pub(super) fn leap_blows(
     clock: Res<Clock>,
+    scripts: Res<super::scripts::Scripts>,
     mut hits: ResMut<Hits>,
     mut actors: Query<(
         &Id,
@@ -640,15 +645,18 @@ pub(super) fn leap_blows(
     use rules::saber_moves::specials;
     let now = clock.time_ms;
     let msec = u64::from(clock.msec);
-    let mut bodies: Vec<(SimId, Vec3, Vec3, bool)> = actors
+    let lent = super::lent(&scripts.state.party);
+    let mut bodies: Vec<(SimId, Vec3, Vec3, bool, f32)> = actors
         .iter()
         .map(|(id, _, object, _, player, fighting)| {
             let bulk = super::object_bulk(object);
+            let radius = (super::movement::personal_space(object) / UNIT).max(motion::HALF_WIDTH);
             (
                 id.0,
                 player.0.origin,
                 mind::chest_of(&player.0, bulk),
                 fighting.0.alive(),
+                radius,
             )
         })
         .collect();
@@ -656,7 +664,7 @@ pub(super) fn leap_blows(
     let mut rows: Vec<_> = actors.iter_mut().collect();
     rows.sort_by_key(|(id, ..)| id.0);
     for (id, avatar, object, sheet, player, mut fighting) in rows {
-        if clock.reason == StepReason::Predict && avatar.is_none() {
+        if clock.reason == StepReason::Predict && !super::played(id.0, avatar, lent) {
             continue;
         }
         let Some(leap) = fighting.0.leap.filter(|_| fighting.0.alive()) else {
@@ -687,7 +695,17 @@ pub(super) fn leap_blows(
         if !(since >= motion::LEAP_BLOW_MS && since < motion::LEAP_BLOW_MS + msec) {
             continue;
         }
-        let Some(&(_, origin, chest, alive)) = bodies
+        let sheet = sheet_of(sheet, object);
+        let saber = &fighter.saber;
+        let lit_saber = saber.on
+            && saber.thrown.is_none()
+            && Kit::of(&sheet)
+                .blade(fighter.hand)
+                .is_some_and(|blade| blade.saber);
+        if !lit_saber {
+            continue;
+        }
+        let Some(&(_, origin, chest, alive, foe_radius)) = bodies
             .binary_search_by_key(&leap.target, |(id, ..)| *id)
             .ok()
             .map(|at| &bodies[at])
@@ -699,10 +717,10 @@ pub(super) fn leap_blows(
         let rise = direction[2];
         direction[2] = 0.0;
         let apart = math::normalize(&mut direction);
-        if !alive || apart > specials::LEAP_REACH || rise.abs() > specials::LEAP_REACH {
+        let reach = specials::LEAP_REACH + (foe_radius - motion::HALF_WIDTH).max(0.0);
+        if !alive || apart > reach || rise.abs() > specials::LEAP_REACH {
             continue;
         }
-        let sheet = sheet_of(sheet, object);
         let mut weapon = held(&sheet, fighter);
         let bonus = specials::LEAP_BONUS[usize::from(leap.rank.clamp(1, 3)) - 1];
         weapon.attack_bonus = weapon.attack_bonus.saturating_add(bonus);
@@ -718,7 +736,7 @@ pub(super) fn leap_blows(
                 second: None,
                 sure: false,
             },
-            point: Some(math::mad(chest, -motion::HALF_WIDTH, direction)),
+            point: Some(math::mad(chest, -foe_radius, direction)),
             direction: Some(direction),
         });
     }

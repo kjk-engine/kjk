@@ -351,6 +351,12 @@ fn preset(name: &str) -> Option<Value> {
         "taa-performance" => json!({ "display.msaa": "taa_performance" }),
         "taa-ultra-performance" => json!({ "display.msaa": "taa_ultra_performance" }),
         "dlss-performance" => json!({ "display.msaa": "dlss_performance" }),
+        // TAA with the Sharpening setting off, to compare with `taa`, where
+        // it is at Medium.
+        "taa-sharpen-off" => json!({
+            "display.msaa": "taa",
+            "display.sharpening": "0",
+        }),
         _ => return None,
     };
     let mut all = common.as_object().cloned().unwrap_or_else(serde_json::Map::new);
@@ -365,6 +371,7 @@ struct Measured {
     windows: Vec<Value>,
     pose: Option<PoseMeans>,
     ticks: Option<[u64; 2]>,
+    sim: Option<Value>,
     depth_prepass: Option<Value>,
     /// Pipelines compiled after the warm-up while it measured (`None`
     /// from a build that does not count them).
@@ -670,6 +677,7 @@ fn run_scene(
         ])
     };
     let depth_prepass = depth_prepass_between(first, last);
+    let sim = sim_between(first, last);
     let late = |dump: &Value| dump["facts"]["late_pipelines"].as_u64();
     let late_pipelines = late(last)
         .zip(late(first))
@@ -687,6 +695,7 @@ fn run_scene(
         windows,
         pose,
         ticks,
+        sim,
         depth_prepass,
         late_pipelines,
         late_lines: (log.lines())
@@ -694,6 +703,44 @@ fn run_scene(
             .map(str::to_string)
             .collect(),
     })
+}
+
+fn sim_between(first: &Value, last: &Value) -> Option<Value> {
+    let a = first["facts"].get("sim")?;
+    let b = last["facts"].get("sim")?;
+    if !b.is_object() {
+        return None;
+    }
+    let delta_u64 = |key: &str| {
+        b.get(key)
+            .and_then(Value::as_u64)
+            .zip(a.get(key).and_then(Value::as_u64))
+            .map(|(end, start)| end.saturating_sub(start))
+    };
+    let delta_f64 = |key: &str| {
+        b.get(key)
+            .and_then(Value::as_f64)
+            .zip(a.get(key).and_then(Value::as_f64))
+            .map(|(end, start)| (end - start).max(0.0))
+    };
+    Some(json!({
+        "step_async": b.get("step_async").and_then(Value::as_bool),
+        "ticks_on_main_thread": delta_u64("ticks_on_main_thread"),
+        "ticks_on_step_thread": delta_u64("ticks_on_step_thread"),
+        "frames": delta_u64("frames"),
+        "frames_without_tick": delta_u64("frames_without_tick"),
+        "frames_without_new_tick_while_due": delta_u64("frames_without_new_tick_while_due"),
+        "view_held_frames": delta_u64("view_held_frames"),
+        "wait_frames": delta_u64("wait_frames"),
+        "wait_ms_total": delta_f64("wait_ms_total"),
+        "wait_ms_max": b.get("wait_ms_max").and_then(Value::as_f64),
+        "max_queue_depth": b.get("max_queue_depth").and_then(Value::as_u64),
+        "cap_hits": delta_u64("cap_hits"),
+        "dropped_ms": delta_u64("dropped_ms"),
+        "picture_age_ms_mean": b.get("picture_age_ms_mean").and_then(Value::as_f64),
+        "picture_age_ms_max": b.get("picture_age_ms_max").and_then(Value::as_f64),
+        "step_busy_share": b.get("step_busy_share").and_then(Value::as_f64),
+    }))
 }
 
 fn depth_prepass_between(first: &Value, last: &Value) -> Option<Value> {
@@ -747,7 +794,7 @@ pub fn bench(options: BenchOptions) -> ExitCode {
         report.check(
             false,
             format!(
-                "{}: a preset (default, low, high, shadows-off, shadows-hard, shadows-soft, shadows-ultra, shadows-high-taa, classic, enhanced, effects-high, effects-low, ao-off, ao-on, taa, taa-quality, taa-balanced, taa-performance, taa-ultra-performance, dlss-performance)",
+                "{}: a preset (default, low, high, shadows-off, shadows-hard, shadows-soft, shadows-ultra, shadows-high-taa, classic, enhanced, effects-high, effects-low, ao-off, ao-on, taa, taa-quality, taa-balanced, taa-performance, taa-ultra-performance, dlss-performance, taa-sharpen-off)",
                 options.preset
             ),
         );
@@ -934,12 +981,12 @@ pub fn bench(options: BenchOptions) -> ExitCode {
                             ms("early prepass"),
                         );
                     }
-                    if gpu_ms.contains_key("taa_upscale") {
+                    if gpu_ms.contains_key("taa_upscale") || gpu_ms.contains_key("sharpen") {
                         outln!(
                             "  {:<16} gpu ms: upscale {}, sharpen {}",
                             "",
                             ms("taa_upscale"),
-                            ms("taa_upscale_sharpen"),
+                            ms("sharpen"),
                         );
                     }
                 }
@@ -1023,6 +1070,7 @@ pub fn bench(options: BenchOptions) -> ExitCode {
                     "graph_ms": measured.average("graph_ms", "mean"),
                     "views": measured.average("views", "mean"),
                     "ticks": measured.ticks,
+                    "sim": measured.sim.clone(),
                     "pose_ms": measured.pose.map(|pose| pose.ms),
                     "posed": measured.pose.map(|pose| pose.posed),
                     "opaque_draws": measured.average("opaque_draws", "mean"),

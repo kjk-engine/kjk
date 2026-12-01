@@ -638,3 +638,99 @@ pub fn on_hits(
     }
     struck
 }
+
+/// A hit's share of a KOTOR combat round (`damage::ROUND_MS`), in thousandths
+/// (up to 1000 for a full round).
+pub fn round_share(cadence_ms: u32, part: u16) -> u32 {
+    ((u64::from(cadence_ms) * u64::from(part) + crate::combat::ROUND_MS / 2)
+        / crate::combat::ROUND_MS)
+        .min(1000) as u32
+}
+
+/// Attacker feat on-hit effects rolled on a weapon hit that landed (`Echani
+/// Strike` knockdown, `Repulsor/Electrical/Gravitonic Strike` Slow).
+pub fn feat_on_hits(
+    attacker: &Sheet,
+    weapon: &crate::combat::Weapon,
+    target: &Sheet,
+    fighter: &crate::combat::Fighter,
+    (now, share): (u64, u32),
+    rng: &mut crate::rng::SimRng,
+) -> Vec<Struck> {
+    use crate::combat::passive;
+    const FORT: usize = 0;
+    let level = i32::from(attacker.level);
+    let mut struck = Vec::new();
+    let entries = [
+        (
+            passive::echani_strike_knockdown(&attacker.feats, weapon),
+            rules::feats::echani_strike::DC_BASE + level,
+            immunity::KNOCKDOWN,
+            Struck::Knockdown,
+        ),
+        (
+            passive::repulsor_strike_slow(&attacker.feats, weapon),
+            rules::feats::repulsor_strike::DC_BASE + level,
+            immunity::SLOW,
+            Struck::Slow(rules::feats::repulsor_strike::ROUNDS * crate::combat::ROUND_MS),
+        ),
+    ];
+    for (chance, dc, immune, effect) in entries {
+        if chance == 0 {
+            continue;
+        }
+        let missed = match share {
+            1000.. => rng.below(100) >= u32::from(chance),
+            _ => rng.below(100 * 1000) >= u32::from(chance) * share,
+        };
+        if missed {
+            continue;
+        }
+        let d20 = rng.below(rules::interaction::checks::DIE) as i32 + 1;
+        let saved = crate::combat::check(d20, target.save(FORT), dc);
+        if !saved && !fighter.effects.immune_to(immune, now) {
+            struck.push(effect);
+        }
+    }
+    struck
+}
+
+/// Remaining vitality removed by Assassin Protocols on a critical hit that
+/// leaves the target alive, in hundredths of an HP.
+pub fn assassin_protocol_loss(
+    attacker: &Sheet,
+    target: &Sheet,
+    remaining_hp: i32,
+    share: u32,
+    rng: &mut crate::rng::SimRng,
+) -> i32 {
+    use crate::combat::passive;
+    use crate::combat::sheet::flags;
+    use rules::feats::assassin_protocols;
+    const FORT: usize = 0;
+    if remaining_hp <= 0 || target.flags & flags::PLOT != 0 {
+        return 0;
+    }
+    let Some(divisor) = passive::assassin_protocol_divisor(&attacker.feats) else {
+        return 0;
+    };
+    let chance = u32::from(assassin_protocols::CHANCE);
+    let missed = match share {
+        1000.. => rng.below(100) >= chance,
+        _ => rng.below(100 * 1000) >= chance * share,
+    };
+    if missed {
+        return 0;
+    }
+    let dc = assassin_protocols::DC_BASE + i32::from(attacker.level);
+    let d20 = rng.below(rules::interaction::checks::DIE) as i32 + 1;
+    if crate::combat::check(d20, target.save(FORT), dc) {
+        return 0;
+    }
+    let loss = remaining_hp / divisor;
+    if target.flags & (flags::MIN_ONE_HP | flags::IMMORTAL) != 0 {
+        loss.min(remaining_hp.saturating_sub(100).max(0))
+    } else {
+        loss
+    }
+}

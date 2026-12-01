@@ -192,7 +192,20 @@ pub fn probes() -> Checks {
         ("a leap from the air does not rise", from_the_air_no_rise()),
         ("no leap without Force Jump", no_feat()),
         ("no leap without a swing", no_swing()),
+        (
+            "no leap while the lightsaber is thrown",
+            thrown_saber_no_leap(),
+        ),
         ("no leap at a near enemy", too_near()),
+        ("stun interrupts a leap", stun_interrupts_leap()),
+        (
+            "an occupied landing spot is passed over",
+            occupied_landing_rejected(),
+        ),
+        (
+            "under advanced rules a leap lands beside the enemy",
+            advanced_rules_leaps(),
+        ),
     ]
 }
 /// A second leap after the first: the player leaps, both are put back
@@ -654,19 +667,21 @@ fn low_hop() -> Result<String, String> {
         ),
     )
 }
-/// A placeable box made in play (as the remains of the dead are) across the
-/// arena's floor, a body's height tall: an ordinary move's sweep stops at
-/// it, a Force leap's (`Contents::LEVEL_ONLY`) passes it and meets the
-/// arena's wall beyond.
+/// A placeable box made in play: corpse remains (`Contents::SOLID |
+/// Contents::REMAINS`) stop an ordinary move (`Contents::PLAYER_SOLID`), while
+/// a Force leap (`Contents::LEAP_SOLID`) passes them; solid placeables,
+/// `Contents::SHAPE`, and `Contents::WALK_CLIP` stop a Force leap too.
 fn passes_made_boxes() -> Result<String, String> {
-    use collision::{Bodies, Body, CollisionWorld, Contents, Extents, Shape};
+    use collision::{
+        Bodies, Body, BoxWorld, CollisionWorld, Contents, Extents, Shape, Solid, Surface,
+    };
     let level = crate::Level::arena();
     let world = level.collision().as_ref();
     let remains = [Body {
         entity: 7 | crate::world::BODY,
         min: [2.0, -1.0, 0.0],
         max: [2.5, 1.0, 1.8],
-        contents: Contents::SOLID,
+        contents: Contents::SOLID | Contents::REMAINS,
     }];
     let bodies = Bodies::new(world, &remains);
     let half = crate::motion::HALF_WIDTH * collision::UNIT;
@@ -676,12 +691,49 @@ fn passes_made_boxes() -> Result<String, String> {
     });
     let (from, to) = ([0.0, 0.0, 0.0], [3.5, 0.0, 0.0]);
     let walking = bodies.sweep(from, to, &shape, Contents::PLAYER_SOLID);
-    let leaping = bodies.sweep(from, to, &shape, Contents::LEVEL_ONLY);
+    let over_remains = bodies.sweep(from, to, &shape, Contents::LEAP_SOLID);
+    let stops = |contents: Contents| {
+        let obstacle = [Body {
+            entity: 8 | crate::world::BODY,
+            min: [2.0, -1.0, 0.0],
+            max: [2.5, 1.0, 1.8],
+            contents,
+        }];
+        let bodies = Bodies::new(world, &obstacle);
+        let box_world = BoxWorld::floor(20.0, 0.0, 1.0).with(Solid {
+            min: [2.0, -1.0, 0.0],
+            max: [2.5, 1.0, 1.8],
+            contents,
+            surface: Surface::default(),
+            entity: None,
+        });
+        (
+            bodies
+                .sweep(from, to, &shape, Contents::LEAP_SOLID)
+                .fraction,
+            box_world
+                .sweep(from, to, &shape, Contents::LEAP_SOLID)
+                .fraction,
+        )
+    };
+    let (solid_body, solid_world) = stops(Contents::SOLID);
+    let (shape_body, shape_world) = stops(Contents::SHAPE);
+    let (clip_body, clip_world) = stops(Contents::WALK_CLIP);
     check(
-        walking.fraction < 1.0 && leaping.fraction >= 1.0,
+        walking.fraction < 1.0
+            && over_remains.fraction >= 1.0
+            && solid_body < 1.0
+            && solid_world < 1.0
+            && shape_body < 1.0
+            && shape_world < 1.0
+            && clip_body < 1.0
+            && clip_world < 1.0,
         format!(
-            "across a made box: a move stops at {:.2}, a leap reaches {:.2} of the way",
-            walking.fraction, leaping.fraction
+            "across made boxes: walking stops at {:.2}, leap over remains reaches {:.2}; \
+             solid stops at ({solid_body:.2}, {solid_world:.2}), \
+             shape at ({shape_body:.2}, {shape_world:.2}), \
+             walk_clip at ({clip_body:.2}, {clip_world:.2})",
+            walking.fraction, over_remains.fraction
         ),
     )
 }
@@ -710,7 +762,7 @@ fn under_overhangs() -> Result<String, String> {
     let low = body(crate::motion::LEAP_TOP);
     let high = body(crate::motion::leap_top_above(hop));
     let sweep = |(from, to): ([f32; 3], [f32; 3]), shape: &Shape| {
-        world.sweep(from, to, shape, Contents::LEVEL_ONLY).fraction
+        world.sweep(from, to, shape, Contents::LEAP_SOLID).fraction
     };
     let stand = sweep(along(feet, 2.5), &standing);
     let under = sweep(along(feet, 2.5), &low);
@@ -722,5 +774,135 @@ fn under_overhangs() -> Result<String, String> {
             "under a 1.2 m overhang: standing stops at {stand:.2}, leaping reaches {under:.2}, \
              at the top of its hop {atop:.2}; at the wall the leap stops at {wall:.2}"
         ),
+    )
+}
+/// Stunning a leaping fighter clears the active leap.
+fn stun_interrupts_leap() -> Result<String, String> {
+    let away = far();
+    let text = format!(
+        "scenario force leap stun\nrules ja\nseed 7\n\
+         fighter 0 medium x=0 y={LANE} jump=1 defence=2 tiers=2 fp=100 hp=400\n\
+         creature medium x=1400 y={LANE} yaw=180 defence=2 tiers=2 hp=4000\n\
+         begin\ntick 1 b0=attack\ntick {}\n\
+         put c0 {away} {LANE} {STANDING_Z} 180\n\
+         {}tick 5\nforce 0 stunned=400\ntick 30\n",
+        READY - 1,
+        taps("b0=attack ", 2),
+    );
+    let ticks: Vec<Snapshot> = play(&text)?;
+    let before = ticks.len().saturating_sub(30);
+    let was_leaping = ticks[..before]
+        .iter()
+        .filter_map(|tick| tick.own(Seat(0)).and_then(|entity| entity.fighter))
+        .any(|fighter| fighter.leap.is_some());
+    let still_leaping = ticks[before..]
+        .last()
+        .and_then(|tick| tick.own(Seat(0)).and_then(|entity| entity.fighter))
+        .is_some_and(|fighter| fighter.leap.is_some());
+    check(
+        was_leaping && !still_leaping,
+        format!("was_leaping {was_leaping}, still_leaping after stun {still_leaping}"),
+    )
+}
+/// When another character occupies the landing spot in front of the primary
+/// target, that target is passed over in favour of the next clear enemy.
+fn occupied_landing_rejected() -> Result<String, String> {
+    let away = far();
+    let foe_radius =
+        (rules::creatures::fists::HUMAN_SPACE_M / collision::UNIT).max(crate::motion::HALF_WIDTH);
+    let back = (away - crate::motion::HALF_WIDTH - foe_radius - specials::LEAP_STOP).max(0.0);
+    let (sin, cos) = collision::trig::sin_cos_deg(specials::LEAP_ARC * 0.6);
+    let (x2, y2) = (away * cos, LANE + away * sin);
+    let text = format!(
+        "scenario force leap occupied\nrules ja\nseed 7\n\
+         fighter 0 medium x=0 y={LANE} jump=1 defence=2 tiers=2 fp=100 hp=400\n\
+         creature medium x=1400 y={LANE} yaw=180 defence=2 tiers=2 hp=4000\n\
+         creature medium faction=friendly x=1400 y={} yaw=180 defence=2 tiers=2 hp=4000\n\
+         creature medium x=1400 y={} yaw=180 defence=2 tiers=2 hp=4000\n\
+         begin\ntick 1 b0=attack\ntick {}\n\
+         put c0 {away} {LANE} {STANDING_Z} 180\n\
+         put c1 {back} {LANE} {STANDING_Z} 180\n\
+         put c2 {x2} {y2} {STANDING_Z} 180\n\
+         {}tick 220\n",
+        LANE + 200.0,
+        LANE - 200.0,
+        READY - 1,
+        taps("b0=attack ", 2),
+    );
+    let ticks: Vec<Snapshot> = play(&text)?;
+    let creature_pos = |tick: &Snapshot, idx: u32| -> Option<Vec3> {
+        tick.entities
+            .iter()
+            .find(|entity| entity.kind == Kind::Object(ObjectKind::Creature, idx))
+            .and_then(|entity| entity.player)
+            .map(|ps| ps.origin)
+    };
+    let leapt = ticks
+        .iter()
+        .filter_map(|tick| tick.own(Seat(0)).and_then(|entity| entity.fighter))
+        .any(|fighter| fighter.leap.is_some());
+    let near_c2 = ticks
+        .iter()
+        .filter_map(|tick| Some(math::flat_distance(player(tick)?, creature_pos(tick, 2)?)))
+        .fold(f32::MAX, f32::min);
+    let near_c0 = ticks
+        .iter()
+        .filter_map(|tick| Some(math::flat_distance(player(tick)?, creature_pos(tick, 0)?)))
+        .fold(f32::MAX, f32::min);
+    check(
+        leapt && near_c2 <= LANDED && near_c0 > LANDED,
+        format!("leapt {leapt}, nearest to c0 {near_c0:.0}, nearest to c2 {near_c2:.0}"),
+    )
+}
+/// While the player's lightsaber is out on a throw, Force leap does not start.
+fn thrown_saber_no_leap() -> Result<String, String> {
+    let away = far();
+    let text = format!(
+        "scenario force leap thrown\nrules ja\nseed 7\n\
+         fighter 0 medium x=0 y={LANE} jump=1 defence=2 tiers=2 fp=100 hp=400\n\
+         creature medium x=1400 y={LANE} yaw=180 defence=2 tiers=2 hp=4000\n\
+         begin\ntick 1 b0=attack\ntick {}\n\
+         put c0 {away} {LANE} {STANDING_Z} 180\n\
+         away 0 out 1\n{}tick 120\n",
+        READY - 1,
+        taps("b0=attack ", 2),
+    );
+    let ticks: Vec<Snapshot> = play(&text)?;
+    let leapt = ticks
+        .iter()
+        .filter_map(|tick| tick.own(Seat(0)).and_then(|entity| entity.fighter))
+        .any(|fighter| fighter.leap.is_some());
+    check(!leapt, format!("thrown saber: leapt {leapt}"))
+}
+/// Under advanced rules too, a Force leap lands beside the enemy.
+fn advanced_rules_leaps() -> Result<String, String> {
+    let away = far();
+    let text = format!(
+        "scenario force leap advanced\nrules advanced\nseed 7\n\
+         fighter 0 medium x=0 y={LANE} jump=1 defence=2 tiers=2 fp=100 hp=400\n\
+         creature medium x=1400 y={LANE} yaw=180 defence=2 tiers=2 hp=4000\n\
+         begin\ntick 1 b0=attack\ntick {}\n\
+         put c0 {away} {LANE} {STANDING_Z} 180\n\
+         {}tick 220\n",
+        READY - 1,
+        taps("b0=attack ", 2),
+    );
+    let ticks: Vec<Snapshot> = play(&text)?;
+    let after = &ticks[ticks.len().saturating_sub(230)..];
+    let leapt = after
+        .iter()
+        .filter_map(|tick| tick.own(Seat(0)).and_then(|entity| entity.fighter))
+        .any(|fighter| fighter.leap.is_some());
+    let nearest = after
+        .iter()
+        .filter_map(|tick| Some(math::flat_distance(player(tick)?, creature(tick)?)))
+        .fold(f32::MAX, f32::min);
+    let last = after
+        .last()
+        .and_then(|tick| Some(math::flat_distance(player(tick)?, creature(tick)?)))
+        .unwrap_or(f32::MAX);
+    check(
+        leapt && nearest <= LANDED && last <= LANDED,
+        format!("advanced rules: leapt {leapt}, nearest {nearest:.0}, last {last:.0}"),
     )
 }

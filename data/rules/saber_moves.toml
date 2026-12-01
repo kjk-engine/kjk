@@ -92,8 +92,20 @@ value = [4, 2, 1]
 labels = ["Flurry", "Improved", "Master"]
 range = [0, 10]
 summary = "An attack that uses Flurry has a -{saber_moves.styles.flurry_penalty[0]} penalty to hit with Flurry. The penalty is -{saber_moves.styles.flurry_penalty[1]} with Improved Flurry and -{saber_moves.styles.flurry_penalty[2]} with Master Flurry. Every attack in the fast style uses Flurry. Attacks in the dual or staff style use it when the player has chosen it."
-detail = "These are KOTOR's numbers. In KOTOR 2, Master Flurry has no penalty."
+detail = "These are KOTOR 1's numbers. In KOTOR 2, the penalties are -{saber_moves.styles.flurry_penalty_tsl[0]:bare}, -{saber_moves.styles.flurry_penalty_tsl[1]:bare}, and -{saber_moves.styles.flurry_penalty_tsl[2]:bare}."
 source = "KOTOR's Flurry, Improved Flurry and Master Flurry descriptions"
+see = "sim::combat::saber::Kit::swing"
+applies = ["feat:FLURRY", "feat:IMPROVED_FLURRY", "feat:WHIRLWIND_ATTACK"]
+
+[styles.flurry_penalty_tsl]
+name = "KOTOR 2 Flurry Penalty"
+type = "i8"
+value = [4, 2, 0]
+labels = ["Flurry", "Improved", "Master"]
+range = [0, 10]
+summary = "In KOTOR 2, an attack that uses Flurry has a -{saber_moves.styles.flurry_penalty_tsl[0]} penalty to hit with Flurry, -{saber_moves.styles.flurry_penalty_tsl[1]} with Improved Flurry, and {saber_moves.styles.flurry_penalty_tsl[2]} with Master Flurry."
+detail = "KOTOR 2 removes the hit penalty at Master Flurry. Every attack in the fast style uses Flurry, and attacks in the dual or staff style use it when the player has chosen it."
+source = "KOTOR 2's Flurry, Improved Flurry and Master Flurry descriptions"
 see = "sim::combat::saber::Kit::swing"
 applies = ["feat:FLURRY", "feat:IMPROVED_FLURRY", "feat:WHIRLWIND_ATTACK"]
 
@@ -104,8 +116,20 @@ value = [4, 2, 1]
 labels = ["Flurry", "Improved", "Master"]
 range = [0, 10]
 summary = "Each attack that uses Flurry lowers the attacker's Defense by {saber_moves.styles.flurry_defence[0]} for the next {combat.timing.round_ms:s}. The penalty is {saber_moves.styles.flurry_defence[1]} with Improved Flurry and {saber_moves.styles.flurry_defence[2]} with Master Flurry."
-detail = "These are KOTOR's numbers. In KOTOR 2, the penalty is 2 with Flurry, 1 with Improved Flurry and none with Master Flurry. A lower Defense makes the attacker easier to hit, so enemies deal more damage to the attacker."
+detail = "These are KOTOR 1's numbers. In KOTOR 2, the Defense penalty is {saber_moves.styles.flurry_defence_tsl[0]:bare}, {saber_moves.styles.flurry_defence_tsl[1]:bare}, and {saber_moves.styles.flurry_defence_tsl[2]:bare}. A lower Defense makes the attacker easier to hit, so enemies deal more damage to the attacker."
 source = "KOTOR's Flurry, Improved Flurry and Master Flurry descriptions"
+see = "sim::combat::saber::Kit::flurry_defence"
+applies = ["feat:FLURRY", "feat:IMPROVED_FLURRY", "feat:WHIRLWIND_ATTACK"]
+
+[styles.flurry_defence_tsl]
+name = "KOTOR 2 Flurry Defense Penalty"
+type = "i8"
+value = [2, 1, 0]
+labels = ["Flurry", "Improved", "Master"]
+range = [0, 10]
+summary = "In KOTOR 2, each attack that uses Flurry lowers the attacker's Defense by {saber_moves.styles.flurry_defence_tsl[0]} for the next {combat.timing.round_ms:s}, {saber_moves.styles.flurry_defence_tsl[1]} with Improved Flurry, and {saber_moves.styles.flurry_defence_tsl[2]} with Master Flurry."
+detail = "KOTOR 2 halves the earlier Defense penalties and removes the penalty at Master Flurry."
+source = "KOTOR 2's Flurry, Improved Flurry and Master Flurry descriptions"
 see = "sim::combat::saber::Kit::flurry_defence"
 applies = ["feat:FLURRY", "feat:IMPROVED_FLURRY", "feat:WHIRLWIND_ATTACK"]
 
@@ -595,7 +619,7 @@ name = "Force Leap Body"
 value = 40.0
 unit = "units"
 range = [8.0, 128.0]
-summary = "During a Force leap, only the part of the character's body up to {saber_moves.specials.leap_body:m} above the straight line from where the leap starts to where it lands meets the level, and never less than a step's height of it. Walls stop a leap, and so do the invisible walls that keep players in a level, but ceilings, overhangs and anything else above that do not. Characters, the remains of the dead and other placeables never stop it."
+summary = "During a Force leap, only the part of the character's body up to {saber_moves.specials.leap_body:m} above the straight line from where the leap starts to where it lands meets the solid world, and never less than a step's height of it. Walls, the invisible walls that keep players in a level, walkmesh edge fences and solid placeables stop a leap, while ceilings, overhangs, living characters and the remains of the dead do not."
 detail = "A leap needs a clear way to the enemy at that height: from the character up its hop halfway along, then down to where it lands. The enemy may stand no higher above the character than the character's Force Jump rises."
 source = "ours"
 see = "sim::motion::saber"

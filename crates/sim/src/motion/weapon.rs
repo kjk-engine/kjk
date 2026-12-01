@@ -92,9 +92,10 @@ pub struct Arms<'a> {
     /// `duel_block` and `track_turn` act only when `keyed` is set.
     pub targeted: bool,
     /// The characters hostile to a keyed body, which a Force leap may leap
-    /// at (`Move::force_leap`): each body's entity number and where it
-    /// stands (units), sorted by entity; empty for every other body.
-    pub foes: &'a [(u32, math::Vec3)],
+    /// at (`Move::force_leap`): each body's entity number, where it stands
+    /// (units), and its radius (units), sorted by entity; empty for every
+    /// other body.
+    pub foes: &'a [(u32, math::Vec3, f32)],
 }
 
 /// Another character, as a saber move's check meets it: its body's entity
@@ -965,12 +966,9 @@ impl Move<'_, '_> {
             }
             Hand::Knockdown => {
                 // A grapple finisher's victim lies as the finisher left it:
-                // knocked into `BOTH_KNOCKDOWN2`, on its back at the second's
-                // end, or landed from the third's flight (`world::grapples`).
-                let thrown = matches!(
-                    self.ps.legs.anim,
-                    BOTH_KNOCKDOWN2 | BOTH_PLAYER_PA_2 | BOTH_PLAYER_PA_3_FLY
-                );
+                // knocked into `BOTH_KNOCKDOWN2`, or landed from the third's
+                // flight (`world::grapples`).
+                let thrown = matches!(self.ps.legs.anim, BOTH_KNOCKDOWN2 | BOTH_PLAYER_PA_3_FLY);
                 let anim = match saber.getup {
                     Getup::Down if thrown => self.ps.legs.anim,
                     Getup::Down => BOTH_KNOCKDOWN1,

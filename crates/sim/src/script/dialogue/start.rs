@@ -44,8 +44,27 @@ impl Step<'_> {
         };
         if !start.bark && (busy(start.owner) || listeners.into_iter().any(busy)) {
             // A trigger's call that a guest's body set off asks again next
-            // step, until both sides are free (`View::guest_call`).
-            if self.view.guest_call(start.cue) {
+            // step, until both sides are free (`View::guest_call`), unless
+            // that same trigger or conversation is already playing or queued.
+            let same_call = |owner: ObjectId, dialog: &str, cue: Option<crate::script::Cue>| {
+                (owner == start.owner && dialog.eq_ignore_ascii_case(&start.dialog))
+                    || cue
+                        .zip(start.cue)
+                        .is_some_and(|(a, b)| a.trigger == b.trigger)
+            };
+            let already_playing = self
+                .state
+                .talk
+                .conversations
+                .iter()
+                .any(|c| same_call(c.owner, &c.dialog, None))
+                || self
+                    .state
+                    .talk
+                    .asked
+                    .iter()
+                    .any(|a| same_call(a.owner, &a.dialog, a.cue));
+            if self.view.guest_call(start.cue) && !already_playing {
                 self.state.talk.asked.push(start);
                 return;
             }
@@ -100,10 +119,21 @@ impl Step<'_> {
         let replies = self.offer(dlg, id, entry, start.owner, start.pc);
         let node = &dlg.entries[entry as usize];
         let speaker = self.speaker(&node.speaker, start.owner);
-        let one_liner = replies.len() == 1 && {
-            let reply = &dlg.replies[replies[0] as usize];
-            says_nothing(library, reply) && reply.links.is_empty()
-        };
+        // Cutscenes, staged conversations, silent beats, and lines that wait on
+        // an animation or fade must enter full conversation mode
+        // (`show`) rather than barking and running their leaf reply immediately
+        // (K1's `stunt_31b` / `31b_convers`, whose lone silent entry plays a
+        // camera animation before its silent reply jumps to `lev_m40ac`).
+        let one_liner = !dlg.staged()
+            && dlg.camera_model.is_empty()
+            && !says_nothing(library, node)
+            && node.wait_flags == 0
+            && node.fade.kind == 0
+            && replies.len() == 1
+            && {
+                let reply = &dlg.replies[replies[0] as usize];
+                says_nothing(library, reply) && reply.links.is_empty()
+            };
         if start.bark || one_liner {
             self.progress(node);
             let text = Said::Entry {

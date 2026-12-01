@@ -231,7 +231,11 @@ impl<'a> Here<'a> {
             if tried {
                 self.to_try(index)
             } else {
-                self.door(index)
+                let mut state = self.door(index);
+                if self.refused.contains(&index) {
+                    state.lock = sim::lock::LOCKED;
+                }
+                state
             }
         };
         let round = (!self.walled.is_empty() || !self.made.is_empty())
@@ -286,7 +290,33 @@ impl<'a> Here<'a> {
     /// route's to set off: the Endar Spire's bridge door, pressed going
     /// after a Sith beyond it, let the bridge's scene play out a goal early).
     pub(super) fn open_way(&self, from: [f32; 3], to: [f32; 3]) -> bool {
-        self.route(from, to, false).is_some()
+        let Some(corners) = self.route(from, to, false) else {
+            return false;
+        };
+        let mut prev = from;
+        for corner in corners {
+            let a = [prev[0] * UNIT, prev[1] * UNIT, prev[2] * UNIT + 0.5];
+            let b = [corner[0] * UNIT, corner[1] * UNIT, corner[2] * UNIT + 0.5];
+            let trace = self.level.line(self.sight(), a, b);
+            if trace.fraction < 1.0
+                && let Some(index) = trace.entity
+                && self
+                    .level
+                    .placed()
+                    .get(index as usize)
+                    .is_some_and(|object| object.kind == ObjectKind::Door)
+            {
+                let mut state = self.door(index);
+                if self.refused.contains(&index) {
+                    state.lock = sim::lock::LOCKED;
+                }
+                if !sim::walk::passable(self.level, index, state) {
+                    return false;
+                }
+            }
+            prev = corner;
+        }
+        true
     }
 
     /// A walker to `at` (metres), or, when no way leads there (a locked
@@ -579,6 +609,17 @@ impl TurnedBack {
         count == ROUNDS_TO_WALL
     }
 
+    /// Whether `went_round` has already looped on a body at `at` past walling it
+    /// (`ROUNDS_TO_WALL * 2`): when no alternate route leads round (`goes_round`
+    /// false), letting `Walker::around` keep picking `beside` stalls at `1` and
+    /// ping-pongs forever (`roy_sold` in Onderon's Royal Palace).
+    pub(super) fn tired_of_rounding(&self, at: [f32; 3]) -> bool {
+        let same = |was: [f32; 3]| flat(was.map(|v| v * UNIT), at.map(|v| v * UNIT)) <= SAME_SPOT_M;
+        self.rounded
+            .iter()
+            .any(|(was, count)| *count >= ROUNDS_TO_WALL * 2 && same(*was))
+    }
+
     /// A walk wedged short of its corner, `at` (units) the floor on its line
     /// that its box gets no nearer: walled at once, as a body gone round
     /// twice is, so the way is planned past it. The navigation mesh runs on
@@ -614,7 +655,9 @@ impl TurnedBack {
             .objects()
             .iter()
             .filter(|(_, data)| {
-                data.kind == ObjectKind::Trigger && data.exit().is_some() && !takes(own.as_deref(), data)
+                matches!(data.kind, ObjectKind::Trigger | ObjectKind::Door)
+                    && data.exit().is_some()
+                    && !takes(own.as_deref(), data)
             })
             .map(|(index, _)| index)
             .collect();
@@ -632,17 +675,58 @@ impl TurnedBack {
     pub(super) fn wall(&mut self, here: &Here) {
         let mut walled = Vec::new();
         let kept_off = self.exits.iter().flat_map(|(_, exits)| exits);
+        let nav = here.level.nav();
         let triggers = self
             .triggers
             .iter()
             .chain(kept_off)
-            .filter_map(|index| here.facts(*index))
-            .map(|trigger| sim::walk::faces_under(here.level, &trigger));
+            .filter_map(|index| Some((*index, here.facts(*index)?)))
+            .map(|(index, object)| {
+                if object.kind == ObjectKind::Door
+                    && let Some(nav) = nav
+                {
+                    nav.faces
+                        .iter()
+                        .map(|face| {
+                            face.entity == Some(index)
+                                || ((face.centre[2] - object.position[2]).abs() <= 2.5
+                                    && flat(face.centre, object.position) <= EXIT_DOOR_M)
+                        })
+                        .collect()
+                } else {
+                    sim::walk::faces_under(here.level, &object)
+                }
+            });
         let bodies = self
             .rounded
             .iter()
             .filter(|(_, count)| *count >= ROUNDS_TO_WALL)
-            .map(|(at, _)| sim::walk::faces_under_body(here.level, *at));
+            .map(|(at, _)| {
+                let at_m = at.map(|v| v * UNIT);
+                let mut under = sim::walk::faces_under_body(here.level, *at);
+                // A giant room or door face whose vertex the body's ring merely
+                // grazes can lie metres away across the room (or on another door
+                // like Telos's `Door_BC`, shutting the alternate way round the
+                // barrels): only wall faces centered near the wedge itself.
+                if let Some(nav) = nav {
+                    for (i, wall) in under.iter_mut().enumerate() {
+                        if !*wall {
+                            continue;
+                        }
+                        let Some(face) = nav.faces.get(i) else {
+                            continue;
+                        };
+                        let far_door = face
+                            .entity
+                            .and_then(|e| here.facts(e))
+                            .is_some_and(|d| d.kind == ObjectKind::Door && flat(d.position, at_m) > 2.0);
+                        if flat(face.centre, at_m) > 3.0 || far_door {
+                            *wall = false;
+                        }
+                    }
+                }
+                under
+            });
         for under in triggers.chain(bodies) {
             walled.resize(under.len(), false);
             for (walled, under) in walled.iter_mut().zip(under) {
@@ -1019,13 +1103,37 @@ pub(super) fn closed_door_near(
         .map(|(index, entity)| (index, entity.position))
 }
 
-/// Whether seat 0's use key, pressed in `command`, acts on object `index`
+/// The active body driven by `seat`: for Seat 0 a led companion, else its
+/// switched body (`Snapshot::body`), else its own character; for guest seats,
+/// their assigned companion (`Snapshot::body`).
+pub(super) fn me_for<'a>(
+    world: &sim::SimWorld,
+    snapshot: &'a Snapshot,
+    seat: Seat,
+) -> Option<&'a sim::EntityState> {
+    if seat == Seat(0) {
+        sim::lent(&world.script_state().party)
+            .and_then(|body| snapshot.get(body))
+            .or_else(|| snapshot.body(Seat(0)))
+            .or_else(|| snapshot.own(Seat(0)))
+    } else {
+        snapshot.body(seat)
+    }
+}
+
+/// Whether `actor`'s use key, pressed in `command`, acts on object `index`
 /// alone, as the sim picks it (`SimWorld::key_use`): a creature by its
 /// body, anything else by itself. A press that would act on something
 /// else (a button beside the door it is for, a terminal, a creature to
 /// talk to) is not made.
-pub(super) fn key_meets(world: &mut sim::SimWorld, snapshot: &Snapshot, command: &Command, index: u32) -> bool {
-    match world.key_use(Seat(0), command.angles) {
+pub(super) fn key_meets(
+    world: &mut sim::SimWorld,
+    snapshot: &Snapshot,
+    actor: Seat,
+    command: &Command,
+    index: u32,
+) -> bool {
+    match world.key_use(actor, command.angles) {
         Some(sim::KeyUse::Object(of)) => of == index,
         Some(sim::KeyUse::Creature(id)) => snapshot
             .get(id)
@@ -1055,36 +1163,42 @@ pub(super) fn exit_ahead(
 ) -> Option<Ahead> {
     let (level, instances) = (here.level, here.objects());
     let own = way_out.and_then(|index| instances.get(index));
-    let out = |point: [f32; 2]| {
-        instances.iter().any(|(index, data)| {
-            !takes(own, data)
-                && data.exit().is_some()
-                && match data.kind {
-                    ObjectKind::Trigger => level.in_trigger(data, [point[0], point[1], at[2]]),
-                    // A door that leads out is run into (or its open
-                    // doorway walked into): Kashyyyk's town door, by which
-                    // the walk out of the village arrives; anywhere along a
-                    // wide one, as the sim takes it (the Elders' gate, backed
-                    // into in their fight).
-                    ObjectKind::Door => {
-                        flat([point[0], point[1], 0.0], [data.position[0], data.position[1], 0.0])
-                            <= EXIT_DOOR_M
-                            || level.at_door(index, [point[0], point[1], at[2]])
-                    }
-                    _ => false,
+    let out_of = |index: u32, data: &ObjectData, point: [f32; 2]| {
+        !takes(own, data)
+            && data.exit().is_some()
+            && match data.kind {
+                ObjectKind::Trigger => level.in_trigger(data, [point[0], point[1], at[2]]),
+                // A door that leads out is run into (or its open
+                // doorway walked into): Kashyyyk's town door, by which
+                // the walk out of the village arrives; anywhere along a
+                // wide one, as the sim takes it (the Elders' gate, backed
+                // into in their fight).
+                ObjectKind::Door => {
+                    ((at[2] - data.position[2]).abs() <= 2.5
+                        && flat([point[0], point[1], 0.0], [data.position[0], data.position[1], 0.0])
+                            <= EXIT_DOOR_M)
+                        || level.at_door(index, [point[0], point[1], at[2]])
                 }
-        })
+                _ => false,
+            }
     };
+    let out = |point: [f32; 2]| instances.iter().any(|(index, data)| out_of(index, data, point));
     let (f, r) = (f32::from(command.forward), f32::from(command.right));
     let driven = f != 0.0 || r != 0.0;
     let into = driven && {
         let (s, c) = yaw.to_radians().sin_cos();
         let way = [f * c + r * s, f * s - r * c];
         let length = way[0].hypot(way[1]);
-        out([
+        let ahead = [
             at[0] + way[0] / length * EXIT_AHEAD_M,
             at[1] + way[1] / length * EXIT_AHEAD_M,
-        ])
+        ];
+        instances.iter().any(|(index, data)| {
+            out_of(index, data, ahead)
+                && (!out_of(index, data, [at[0], at[1]])
+                    || flat([ahead[0], ahead[1], 0.0], [data.position[0], data.position[1], 0.0])
+                        <= flat([at[0], at[1], 0.0], [data.position[0], data.position[1], 0.0]))
+        })
     };
     // Where its slide ends, every quarter metre of the way (a trigger may be
     // thin), driven or not: a body driven one way still moves another until
@@ -1627,8 +1741,8 @@ pub(super) fn companion_levels_due(
     state
         .party
         .available
-        .values()
-        .filter_map(|npc| {
+        .iter()
+        .filter_map(|(&number, npc)| {
             let id = npc.object?;
             let entity = snapshot.get(sim::SimId(id))?;
             let data = instances.of_entity(entity)?;
@@ -1646,7 +1760,12 @@ pub(super) fn companion_levels_due(
             };
             let &(class, _) = career.last()?;
             let banked = state.unspent.get(&id).copied().unwrap_or(0);
-            Some((id, library.classes().auto(&sheet, &career, class, banked)?))
+            Some((
+                id,
+                library
+                    .classes()
+                    .auto_for(&sheet, &career, class, banked, Some(number))?,
+            ))
         })
         .collect()
 }

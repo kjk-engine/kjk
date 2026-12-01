@@ -80,6 +80,21 @@ pub struct Options {
     /// chaos`), its story compared with the last plain chain's at every
     /// module left (`stories`).
     pub droids: bool,
+    /// Play every route in a 2-seat co-op session (`--coop`,
+    /// `playthrough::coop`) with checkpoints kept under `<game>-coop/`.
+    pub coop: bool,
+    /// Network conditions between host and guest under `--coop`.
+    pub coop_netem: String,
+}
+
+/// Where checkpoint `name` is kept for `options` (isolated under
+/// `<game>-coop/` for `--coop`).
+fn checkpoint_for(options: &Options, name: &str) -> PathBuf {
+    if options.coop {
+        checkpoint(&format!("{}-coop", options.game), name)
+    } else {
+        checkpoint(&options.game, name)
+    }
 }
 
 /// A route file, as its header plays it.
@@ -283,6 +298,10 @@ fn arguments(route: &Route, chain_flags: &[String], options: &Options) -> Vec<St
     }
     if options.droids {
         flags.extend(["--droids".to_string(), "chaos".to_string()]);
+    }
+    if options.coop {
+        flags.push("--coop".to_string());
+        flags.extend(["--coop-netem".to_string(), options.coop_netem.clone()]);
     }
     let mut arguments = vec![
         "playthrough".to_string(),
@@ -608,10 +627,10 @@ impl Folder {
     }
 
     /// The checkpoints of a route met, kept for the runs after (each where
-    /// `checkpoint` finds it).
-    fn promote(&self, game: &str, route: &Route) {
+    /// `checkpoint_for` finds it).
+    fn promote(&self, options: &Options, route: &Route) {
         for (name, path) in self.saved_by(route) {
-            if let Err(error) = place(&path, &checkpoint(game, name)) {
+            if let Err(error) = place(&path, &checkpoint_for(options, name)) {
                 eprintln!("{name}: not kept: {error}");
             }
         }
@@ -659,7 +678,7 @@ fn ready(plan: &Plan, index: usize, options: &Options, folder: &Folder, done: &B
                 Ended::Skipped,
                 format!(
                     "no checkpoint {}: the route before it never met",
-                    checkpoint(&options.game, from).display()
+                    checkpoint_for(options, from).display()
                 ),
             ))
         };
@@ -724,7 +743,7 @@ fn dry_run(discovery: &Discovery, options: &Options, plan: &Plan) -> ExitCode {
         let start = match (route.starts_from(), plan.waits_on(index, options)) {
             (_, Some(parent)) => Err(format!("after {}", plan.routes[parent].name)),
             (None, None) => Ok(Vec::new()),
-            (Some(from), None) => std::fs::read(checkpoint(&options.game, from))
+            (Some(from), None) => std::fs::read(checkpoint_for(options, from))
                 .map_err(|_| format!("no checkpoint {from}")),
         };
         let cached = match (start, &cache) {
@@ -836,6 +855,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
         routes: options.routes.clone(),
         game: options.game.clone(),
         skills: options.skills.clone(),
+        coop_netem: options.coop_netem.clone(),
         ..*options
     };
     let options = if options.droids { &alone } else { options };
@@ -866,7 +886,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
             return ExitCode::from(2);
         }
         if let (Some(from), None) = (route.starts_from(), plan.waits_on(index, options)) {
-            let kept = checkpoint(&options.game, from);
+            let kept = checkpoint_for(options, from);
             if kept.exists()
                 && let Err(error) = place(&kept, &folder.starts.join(format!("{from}.kjkv")))
             {
@@ -879,10 +899,15 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
         cache.mark_used();
     }
     println!(
-        "chain {}: {} routes, {} at once{}{}, run folder {}",
+        "chain {}: {} routes, {} at once{}{}{}, run folder {}",
         options.game,
         plan.chosen.len(),
         options.jobs,
+        if options.coop {
+            format!(", co-op ({})", options.coop_netem)
+        } else {
+            String::new()
+        },
         if options.alone { ", each alone" } else { "" },
         if options.fail_fast { "" } else { ", keeping going past blocks" },
         folder.root.display()
@@ -907,7 +932,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
         // A chaos run's checkpoints carry its droids' seats and fights: the
         // plain chain's kept ones and the owner's saves are not theirs.
         if outcome.ended == Ended::Met && !options.droids {
-            folder.promote(&options.game, route);
+            folder.promote(options, route);
         }
         done.insert(index, outcome);
     };
@@ -993,7 +1018,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
         std::thread::sleep(Duration::from_millis(100));
     }
     folder.close(&plan, &done);
-    if (options.saves || !in_worktree()) && !options.droids {
+    if (options.saves || !in_worktree()) && !options.droids && !options.coop {
         report_saves(&options.game);
     }
     let count = |ended: Ended| done.values().filter(|d| d.ended == ended).count();
@@ -1031,7 +1056,14 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
             eprintln!("story check: {error}");
         }
     }
-    let facts = json!({
+    let names: Vec<&str> = done.keys().map(|index| routes[*index].name.as_str()).collect();
+    let (coop_facts, coop_ok) = if options.coop {
+        let (summary, ok) = summarize_coop(&folder.root, &names);
+        (Some(summary), ok)
+    } else {
+        (None, true)
+    };
+    let mut facts = json!({
         "verb": "chain",
         "game": options.game,
         "git": env!("KJK_GIT_SHA"),
@@ -1048,13 +1080,15 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
             "summary": d.summary,
         })).collect::<Vec<_>>(),
     });
+    if let Some(coop) = coop_facts {
+        facts["coop"] = coop;
+    }
     let path = folder.root.join("facts.json");
     if let Err(error) = std::fs::write(&path, serde_json::to_string_pretty(&facts).expect("json values serialize")) {
         eprintln!("{}: {error}", path.display());
     }
-    let names: Vec<&str> = done.keys().map(|index| routes[*index].name.as_str()).collect();
     let told = !options.droids || same_story(&options.game, &folder.root, &names);
-    if count(Ended::Met) == done.len() && told {
+    if count(Ended::Met) == done.len() && told && coop_ok {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -1108,6 +1142,82 @@ fn spawn(folder: &Folder, route: &Route, arguments: &[String], start: Option<&Pa
         .spawn()
 }
 
+/// Route `name`'s `facts.json` parsed from the run folder its log names.
+fn route_facts(root: &Path, name: &str) -> Option<serde_json::Value> {
+    let log = std::fs::read_to_string(root.join(format!("{name}.log"))).ok()?;
+    let run = log
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix("transcript and recording: "))?;
+    let text = std::fs::read_to_string(Path::new(run.trim()).join("facts.json")).ok()?;
+    serde_json::from_str::<serde_json::Value>(&text).ok()
+}
+
+/// Aggregates `facts["coop"]` across played routes, prints a summary, and
+/// reports whether zero snapshot hash mismatches and zero unexpected guest
+/// disconnects occurred.
+fn summarize_coop(root: &Path, names: &[&str]) -> (serde_json::Value, bool) {
+    let mut seat0_goals = 0u64;
+    let mut seat1_goals = 0u64;
+    let mut turn_switches = 0u64;
+    let mut guest_companion_steps = 0u64;
+    let mut guest_droid_steps = 0u64;
+    let mut rebuilt_snapshots = 0u64;
+    let mut checked_hashes = 0u64;
+    let mut wrong_hashes = 0u64;
+    let mut ready_checks_accepted = 0u64;
+    let mut talk_requests_accepted = 0u64;
+    let mut save_copies_sent = 0u64;
+    let mut save_copies_received = 0u64;
+    let mut guest_ended = Vec::new();
+    for &name in names {
+        let Some(facts) = route_facts(root, name) else {
+            continue;
+        };
+        let coop = &facts["coop"];
+        if coop.is_null() {
+            continue;
+        }
+        let u = |key: &str| coop[key].as_u64().unwrap_or(0);
+        seat0_goals += u("seat0_goals");
+        seat1_goals += u("seat1_goals");
+        turn_switches += u("turn_switches");
+        guest_companion_steps += u("guest_companion_steps");
+        guest_droid_steps += u("guest_droid_steps");
+        rebuilt_snapshots += u("rebuilt_snapshots");
+        checked_hashes += u("checked_hashes");
+        wrong_hashes += u("wrong_hashes");
+        ready_checks_accepted += u("ready_checks_accepted");
+        talk_requests_accepted += u("talk_requests_accepted");
+        save_copies_sent += u("save_copies_sent");
+        save_copies_received += u("save_copies_received");
+        if let Some(why) = coop["guest_ended"].as_str() {
+            guest_ended.push(json!({ "route": name, "reason": why }));
+            eprintln!("coop: {name}: guest ended unexpectedly ({why})");
+        }
+    }
+    println!(
+        "coop: seat0 goals {seat0_goals}, seat1 goals {seat1_goals}, switches {turn_switches}, companion steps {guest_companion_steps}, droid steps {guest_droid_steps}, rebuilt {rebuilt_snapshots}, checked {checked_hashes}, wrong {wrong_hashes}, ready {ready_checks_accepted}, talk requests {talk_requests_accepted}, save copies {save_copies_received}/{save_copies_sent}"
+    );
+    let ok = wrong_hashes == 0 && guest_ended.is_empty();
+    let summary = json!({
+        "seat0_goals": seat0_goals,
+        "seat1_goals": seat1_goals,
+        "turn_switches": turn_switches,
+        "guest_companion_steps": guest_companion_steps,
+        "guest_droid_steps": guest_droid_steps,
+        "rebuilt_snapshots": rebuilt_snapshots,
+        "checked_hashes": checked_hashes,
+        "wrong_hashes": wrong_hashes,
+        "ready_checks_accepted": ready_checks_accepted,
+        "talk_requests_accepted": talk_requests_accepted,
+        "save_copies_sent": save_copies_sent,
+        "save_copies_received": save_copies_received,
+        "guest_ended": guest_ended,
+    });
+    (summary, ok)
+}
+
 /// Each route's story (`playthrough::chaos::Watch`: the globals, journal,
 /// party and module at each module left) as its run in the chain at
 /// `root` told it: its log names its run folder.
@@ -1115,13 +1225,7 @@ fn stories(root: &Path, names: &[&str]) -> BTreeMap<String, serde_json::Value> {
     names
         .iter()
         .filter_map(|name| {
-            let log = std::fs::read_to_string(root.join(format!("{name}.log"))).ok()?;
-            let run = log
-                .lines()
-                .rev()
-                .find_map(|line| line.strip_prefix("transcript and recording: "))?;
-            let facts = std::fs::read_to_string(Path::new(run.trim()).join("facts.json")).ok()?;
-            let story = serde_json::from_str::<serde_json::Value>(&facts).ok()?["droids"]["story"].clone();
+            let story = route_facts(root, name)?["droids"]["story"].clone();
             Some((name.to_string(), story))
         })
         .collect()
@@ -1129,27 +1233,13 @@ fn stories(root: &Path, names: &[&str]) -> BTreeMap<String, serde_json::Value> {
 
 /// Whether route `name`'s run at `root` had droids flying and pressing.
 fn flew(root: &Path, name: &str) -> bool {
-    let Some(run) = std::fs::read_to_string(root.join(format!("{name}.log")))
-        .ok()
-        .and_then(|log| {
-            log.lines()
-                .rev()
-                .find_map(|line| line.strip_prefix("transcript and recording: "))
-                .map(|run| run.trim().to_string())
-        })
-    else {
-        return false;
-    };
-    let facts = std::fs::read_to_string(Path::new(&run).join("facts.json"))
-        .ok()
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
-    facts.is_some_and(|facts| {
+    route_facts(root, name).is_some_and(|facts| {
         facts["droids"]["droid_steps"].as_u64().unwrap_or(0) > 0
             && facts["droids"]["kit_presses"].as_u64().unwrap_or(0) > 0
     })
 }
 
-/// The newest chain of `game` played without droids whose routes kept
+/// The newest chain of `game` played without droids or co-op whose routes kept
 /// their stories: the run folder a chaos chain is told against.
 fn plain(game: &str, other_than: &Path) -> Option<PathBuf> {
     let runs = other_than.parent()?;
@@ -1170,9 +1260,11 @@ fn plain(game: &str, other_than: &Path) -> Option<PathBuf> {
         facts["verb"] == "chain"
             && facts["game"] == game
             && !commands.is_empty()
-            && commands
-                .iter()
-                .all(|route| !route["command"].as_str().is_some_and(|c| c.contains("--droids")))
+            && commands.iter().all(|route| {
+                !route["command"]
+                    .as_str()
+                    .is_some_and(|c| c.contains("--droids") || c.contains("--coop"))
+            })
     })
 }
 

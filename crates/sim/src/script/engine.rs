@@ -110,7 +110,7 @@ bound! {
     EffectEntangle, EffectPoison,
     EffectSkillIncrease, EffectSkillDecrease, EffectAssuredHit, EffectForceResistanceIncrease,
     EffectStunned, EffectParalyze, EffectHorrified, EffectDroidStun, EffectChoke, EffectSleep,
-    EffectWhirlWind, EffectDisguise, EffectVisualEffect, EffectBeam, GetFirstEffect, GetNextEffect,
+    EffectWhirlWind, EffectDisguise, EffectVisualEffect, EffectBeam, EffectAssuredDeflection, EffectForceJump, GetFirstEffect, GetNextEffect,
     GetIsEffectValid, GetEffectType, GetEffectCreator, GetEffectSpellId, RemoveEffect, RemoveEffectByID,
     ClearAllEffects, GetHasSpellEffect, GetSpellId, GetSpellTargetObject,
     GetSpellTargetLocation, GetSpellSaveDC, GetCasterLevel, ResistForce, WillSave, FortitudeSave,
@@ -207,7 +207,7 @@ bound! {
     ModifyFortitudeSavingThrowBase, ModifyReflexSavingThrowBase, ModifyWillSavingThrowBase,
     GetSkillRankBase, GetRacialSubType, IsRunning, GetCombatActionsPending, SetFakeCombatState,
     CreatureFlourishWeapon, ForceHeartbeat, GetOwnerDemolitionsSkill, SpawnMine, DetonateMine,
-    RoundsToSeconds, HoursToSeconds, TurnsToSeconds, AngleToVector, GetGameDifficulty,
+    RoundsToSeconds, HoursToSeconds, TurnsToSeconds, AngleToVector, VectorToAngle, GetGameDifficulty,
     IsMoviePlaying, QueueMovie, PlayMovieQueue, SetInputClass, UnlockAllSongs, PauseGame,
     EnableRain, ShowDemoScreen, YavinHackDoorClose, SoundObjectGetPitchVariance,
     SoundObjectSetPosition, NoClicksFor, ActionBarkString, SetKeepStealthInDialog,
@@ -578,7 +578,11 @@ pub(super) fn cast_cost(view: &View, thing: &Thing, row: u16) -> Option<i32> {
 /// (`effects::can_pay`), as `GetHasSpell` and the check a combat round
 /// makes before it casts have it (one it cannot pay for is not cast).
 pub(super) fn can_cast(view: &View, thing: &Thing, row: u16) -> bool {
-    let Some(c) = thing.character.as_ref().filter(|c| c.powers.has(row)) else {
+    let Some(c) = thing
+        .character
+        .as_ref()
+        .filter(|c| crate::combat::force::with_companion_feats(c.powers, &c.feats).has(row))
+    else {
         return false;
     };
     let hp = thing.hp.map_or(0, |(hp, _)| hp * HUNDREDTHS);
@@ -588,11 +592,14 @@ pub(super) fn can_cast(view: &View, thing: &Thing, row: u16) -> bool {
 }
 
 /// `who` stops what it does and fights no more: its queue cleared (unless
-/// not commandable), out of combat.
+/// not commandable), any combat round not yet begun dropped, out of combat.
 fn stop(state: &mut State, out: &mut Out, view: &View, who: ObjectId) {
     if !state.uncommandable.contains(&who.0) {
         clear_queue(state, view, who);
     }
+    state
+        .strikes
+        .retain(|strike| strike.by != who || strike.began);
     out.changes.push(Change::CancelCombat { who });
 }
 
@@ -645,6 +652,9 @@ pub(super) fn surrender(
             }
         }
     }
+    state
+        .strikes
+        .retain(|strike| strike.target != caller || strike.began);
 }
 
 /// Whether lasting effect `lasting` is the same as `effect` as TSL's
@@ -731,7 +741,7 @@ fn effect_type(modifies: Modifies, amount: i16) -> &'static str {
         // No `EFFECT_TYPE_…` names one in either game's nwscript.nss.
         Modifies::DamageShield => "EFFECT_TYPE_INVALIDEFFECT",
         // Nor does the executables' table (`GetEffectTypeScriptConstant`).
-        Modifies::BlasterDeflection => "EFFECT_TYPE_INVALIDEFFECT",
+        Modifies::BlasterDeflection | Modifies::AssuredDeflection => "EFFECT_TYPE_INVALIDEFFECT",
         Modifies::Skill if up => "EFFECT_TYPE_SKILL_INCREASE",
         Modifies::Skill => "EFFECT_TYPE_SKILL_DECREASE",
         Modifies::AssuredHit => "EFFECT_TYPE_ASSUREDHIT",
@@ -1143,9 +1153,27 @@ impl Engine<'_> {
     }
 
     /// How `from` regards `to` by their factions (a trap's as its script
-    /// asks, `k_trp_generic`'s `GetIsNeutral`).
+    /// asks, `k_trp_generic`'s `GetIsNeutral`), as `module::relation` has
+    /// it: two members of the party are friends, and a member of the party
+    /// (a TSL puppet that joined too) stands as the player's faction.
     fn regard(&self, from: ObjectId, to: ObjectId) -> Option<Regard> {
-        let (from, to) = (self.faction(from)?, self.faction(to)?);
+        let side = |id: ObjectId| {
+            let puppet =
+                (self.state.party.puppet_creatures()).any(|(_, creature)| creature == id.0);
+            Some(crate::module::Side {
+                id: id.0,
+                faction: self.faction(id)?,
+                party: puppet || super::in_party(self.view, self.state, id),
+            })
+        };
+        let (from, to) = (side(from)?, side(to)?);
+        if from.party && to.party {
+            return Some(Regard::Friend);
+        }
+        let (from, to) = (
+            crate::module::party_faction(from),
+            crate::module::party_faction(to),
+        );
         let repute = self.view.module.repute.with(&self.state.reputation);
         Some(if repute.hostile(from, to) {
             Regard::Enemy
@@ -1361,6 +1389,7 @@ impl Engine<'_> {
                     | Effect::Poison { .. }
                     | Effect::Pushed { .. }
                     | Effect::Knockdown
+                    | Effect::ForceJump { .. }
             );
             let lasting = matches!(
                 leaf,
@@ -1415,7 +1444,19 @@ impl Engine<'_> {
         if target == ObjectId::INVALID {
             return;
         }
-        for (carried, until) in [(carried, until), (kept, Some(u64::MAX))] {
+        // A script's push puts its target in a state of being pushed that
+        // carries the push's own id and time, in both executables. When that
+        // state ends, everything with the id ends with it. So a push applied
+        // permanently or at once takes everything linked to it away straight
+        // after the push (Brotherhood of Shadow's last boss links a stasis
+        // field's look to one), and a temporary push changes nothing.
+        let pushed = (effect.leaves().iter()).any(|leaf| matches!(leaf, Effect::Pushed { .. }));
+        let now = self.view.now_ms;
+        let ends = |until: Option<u64>| match until {
+            Some(u64::MAX) if pushed => Some(now),
+            until => until,
+        };
+        for (carried, until) in [(carried, ends(until)), (kept, ends(Some(u64::MAX)))] {
             self.carry(carried, (target, at), by, until);
         }
     }
@@ -1813,9 +1854,10 @@ impl Engine<'_> {
     /// module's, an area's or a trigger's, another object's) still steers
     /// it.
     fn own_ai_on_driven(&self, who: ObjectId, action: &Action) -> bool {
-        let driven = self.view.thing(who).is_some_and(|thing| {
-            thing.kind.is_some() && thing.character.is_some_and(|c| c.driver.is_some())
-        });
+        let driven = self
+            .view
+            .thing(who)
+            .is_some_and(|thing| thing.character.is_some_and(|c| c.driver.is_some()));
         let fights = matches!(
             action,
             Action::Attack { .. }
@@ -1826,28 +1868,42 @@ impl Engine<'_> {
         driven && fights && self.event.ai == Some(who)
     }
 
-    /// Where one standing at `from` flees `threat` to, `range` from it,
-    /// and facing that way: straight away, else turned ever further from
-    /// that (`rules::scripts::moves::away`'s steps) until a way leads
-    /// there, else nearer; none when it is that far already or no way
-    /// leads anywhere tried.
+    /// Where one standing at `from` flees `threat` to, past `range` from it
+    /// (adding arrival clearance so the mover ends outside `range`), and
+    /// facing that way: straight away, else turned ever further from that
+    /// (`rules::scripts::moves::away`'s steps), snapped onto the walkmesh if
+    /// an edge lies near (`spot`), until a way leads outside `range`, else
+    /// shorter or the farthest reachable step away; none when it is that far
+    /// already or no way leads anywhere further.
     fn away(&self, from: [f32; 3], threat: [f32; 3], range: f32) -> Option<([f32; 3], f32)> {
+        use rules::scripts::moves::ARRIVAL_FLOOR;
         use rules::scripts::moves::away;
-        if flat(from, threat) >= range {
+        let here = flat(from, threat);
+        if here >= range {
             return None;
         }
+        let goal = range + 2.0 * ARRIVAL_FLOOR;
+        let clear = range + ARRIVAL_FLOOR;
         let ahead = crate::math::atan2_deg(from[1] - threat[1], from[0] - threat[0]);
         let turns = (0..away::TURNS)
             .map(|step: i32| (step + 1) / 2 * away::TURN_STEP * if step % 2 == 0 { 1 } else { -1 });
-        [range, range / away::SHORT_DIVISOR]
-            .into_iter()
-            .filter(|far| *far > flat(from, threat))
-            .flat_map(|far| turns.clone().map(move |turn| (far, ahead + turn as f32)))
-            .map(|(far, yaw)| {
-                let (sin, cos) = crate::math::sin_cos_deg(yaw);
-                ([threat[0] + cos * far, threat[1] + sin * far, from[2]], yaw)
-            })
-            .find(|(at, _)| (self.view.leads)(from, *at))
+        let candidate = |far: f32, turn: i32| {
+            let yaw = ahead + turn as f32;
+            let (sin, cos) = crate::math::sin_cos_deg(yaw);
+            let raw = [threat[0] + cos * far, threat[1] + sin * far, from[2]];
+            ((self.view.spot)(from, raw), yaw)
+        };
+        let escaped = turns
+            .clone()
+            .map(|turn| candidate(goal, turn))
+            .find(|(at, _)| flat(*at, threat) >= clear && (self.view.leads)(from, *at));
+        escaped.or_else(|| {
+            [goal, goal / away::SHORT_DIVISOR]
+                .into_iter()
+                .filter(|far| *far > here)
+                .flat_map(|far| turns.clone().map(move |turn| candidate(far, turn)))
+                .find(|(at, _)| flat(*at, threat) > here && (self.view.leads)(from, *at))
+        })
     }
 
     /// The weapon `who` has (worn in `slot` or carried) for `slot` whose
@@ -1861,7 +1917,9 @@ impl Engine<'_> {
         let catalog = self.library.items();
         let feats = self.character(who).map(|c| c.feats);
         let worn = self.state.in_slot(who.0, slot);
-        let carried = self.state.carried(items::holder(self.view, who));
+        let carried = self
+            .state
+            .carried(items::holder(self.view, &self.state.party, who));
         let weapons: Vec<(ObjectId, crate::combat::Weapon)> = worn
             .into_iter()
             .chain(carried)
@@ -1906,7 +1964,7 @@ impl Engine<'_> {
         let worn = self.state.in_slot(who.0, slots::BODY);
         let bar = worn.and_then(&class).map_or(0, |(_, class)| class);
         self.state
-            .carried(items::holder(self.view, who))
+            .carried(items::holder(self.view, &self.state.party, who))
             .into_iter()
             .filter_map(|id| {
                 let (facts, class) = class(id)?;
@@ -2523,7 +2581,7 @@ impl Engine<'_> {
                 ) {
                     crate::module::adjust(
                         &view.module.repute,
-                        &mut self.state.reputation,
+                        std::sync::Arc::make_mut(&mut self.state.reputation),
                         target,
                         source,
                         int(args, 2),
@@ -2711,16 +2769,14 @@ impl Engine<'_> {
                     None => Value::Vector([0.0; 3]),
                 }
             }
-            // TSL's: an object drawn or not. Every object is drawn here, so
-            // turning it on changes nothing (`k_fab_fade_sp` does, for the
-            // creatures it fades in); turning it off is still a gap.
+            // TSL's: an object drawn or not (`EnableRendering`).
             EnableRendering => {
-                if int(args, 1) == 0 {
-                    *self
-                        .report
-                        .gaps
-                        .entry("EnableRendering (off)".into())
-                        .or_insert(0) += 1;
+                let who = object(args, 0);
+                if who != ObjectId::INVALID {
+                    self.out.changes.push(Change::Render {
+                        who,
+                        enabled: int(args, 1) != 0,
+                    });
                 }
                 Value::Int(0)
             }
@@ -3001,7 +3057,13 @@ impl Engine<'_> {
             // lasts as the effect does (`Modifies::Icon`, the HUD's arrows).
             SetEffectIcon => match self.effect_arg(args, 0) {
                 Some(effect) => {
-                    let row = int(args, 1).clamp(0, i32::from(i16::MAX)) as i16;
+                    let raw = int(args, 1);
+                    let mapped = if self.library.is_lent_script(self.script) {
+                        self.library.lent_icon(raw)
+                    } else {
+                        raw
+                    };
+                    let row = mapped.clamp(0, i32::from(i16::MAX)) as i16;
                     let icon = Effect::Modifier {
                         modifies: Modifies::Icon,
                         amount: row,
@@ -3326,6 +3388,9 @@ impl Engine<'_> {
                 let who = object(args, 0);
                 if self.character(who).is_some() {
                     self.clear_all(who);
+                    self.state
+                        .strikes
+                        .retain(|strike| strike.by != who || strike.began);
                     self.out.changes.push(Change::CancelCombat { who });
                 }
                 Value::Int(0)
@@ -3809,6 +3874,7 @@ impl Engine<'_> {
                 )
             }
             EffectAssuredHit => self.modifier(Modifies::AssuredHit, 1, 0),
+            EffectAssuredDeflection => self.modifier(Modifies::AssuredDeflection, int(args, 0), 0),
             EffectForceResistanceIncrease => {
                 self.modifier(Modifies::ForceResistance, int(args, 0), 0)
             }
@@ -4262,6 +4328,10 @@ impl Engine<'_> {
                     .flatten();
                 self.effect_value(Effect::Pushed { from })
             }
+            EffectForceJump => self.effect_value(Effect::ForceJump {
+                target: object(args, 0),
+                advanced: int(args, 1),
+            }),
             // A deliberate deviation (I22 C10: JA delivers, KOTOR decides):
             // the shove and the thrown blade are JA's own delivery, so these
             // change nothing here. The fizzle's and the resist's own looks
@@ -4829,7 +4899,7 @@ impl Engine<'_> {
                         Action::Move {
                             to: Target::Point(at, yaw),
                             run: int(args, 1) != 0,
-                            range: MOVE_TO_LOCATION_RANGE,
+                            range: 0.0,
                             force_ms: None,
                         },
                     ),
@@ -4898,7 +4968,7 @@ impl Engine<'_> {
                     .flatten();
                 if let Some(best) = best {
                     let best = self.state.one_of(best);
-                    let back = items::holder(view, caller);
+                    let back = items::holder(view, &self.state.party, caller);
                     self.state.equip(self.out, best, caller.0, slot, back);
                     super::forfeit_equip(self.library, view, self.state, caller, (best.0, slot));
                 }
@@ -4911,7 +4981,7 @@ impl Engine<'_> {
                 use crate::inventory::slots;
                 if let Some(best) = self.most_effective_armour(caller) {
                     let best = self.state.one_of(best);
-                    let back = items::holder(view, caller);
+                    let back = items::holder(view, &self.state.party, caller);
                     self.state
                         .equip(self.out, best, caller.0, slots::BODY, back);
                     super::forfeit_equip(
@@ -4950,6 +5020,7 @@ impl Engine<'_> {
                     self.place(args, 0)
                 };
                 if let Some((to, yaw)) = place {
+                    self.state.end_forced_move(caller);
                     self.out.changes.push(Change::Jump {
                         who: caller,
                         to,
@@ -5386,7 +5457,11 @@ impl Engine<'_> {
                     forced,
                     cancel: int(args, 3) != 0,
                 });
-                let roster = self.state.party.roster(None, &self.state.items);
+                let good_evil = |id| {
+                    super::influence::sheet(self.view, self.out, ObjectId(id))
+                        .map(|sheet| sheet.good_evil)
+                };
+                let roster = self.state.party.roster(None, &self.state.items, &good_evil);
                 self.tell(None, Notice::Show(Screen::PartySelection(roster)))
             }
             // For the party, one player at the table (I30 P20, R9); its end
@@ -5525,6 +5600,7 @@ impl Engine<'_> {
             | HoursToSeconds
             | TurnsToSeconds
             | AngleToVector
+            | VectorToAngle
             | GetGameDifficulty
             | IsMoviePlaying
             | QueueMovie
@@ -5795,7 +5871,7 @@ impl Engine<'_> {
         let purse = |who: ObjectId| {
             view.thing(who)
                 .and_then(|thing| thing.character)
-                .map(|_| items::holder(view, who))
+                .map(|_| items::holder(view, &self.state.party, who))
         };
         match bound {
             // A component or chemical made on a creature is a count, no
@@ -5809,7 +5885,7 @@ impl Engine<'_> {
                 if !self.exists(on) {
                     return Value::Object(ObjectId::INVALID);
                 }
-                let holder = items::holder(view, on);
+                let holder = items::holder(view, &self.state.party, on);
                 let stack = int(args, 2).clamp(1, i32::from(u16::MAX)) as u16;
                 let mut made =
                     self.state
@@ -5850,14 +5926,16 @@ impl Engine<'_> {
                     .unwrap_or(ObjectId::INVALID),
             ),
             GetFirstItemInInventory => {
-                let carried = self.state.carried(items::holder(view, item));
+                let carried = self
+                    .state
+                    .carried(items::holder(view, &self.state.party, item));
                 self.first(caller, walk::INVENTORY, carried)
             }
             GetNextItemInInventory => self.next(caller, walk::INVENTORY),
             GetItemPossessedBy => {
                 let who = item;
                 let tag = key(text(args, 1));
-                let holder = items::holder(view, who);
+                let holder = items::holder(view, &self.state.party, who);
                 let tagged = |(_, held): &(u32, &inventory::Item)| {
                     self.state
                         .item_facts(catalog, &held.template)
@@ -5984,7 +6062,7 @@ impl Engine<'_> {
                     .filter(|&slot| !(in_hand(slot) && super::grappled(view, caller)));
                 if let Some(slot) = slot {
                     let item = self.state.one_of(item);
-                    let back = items::holder(view, caller);
+                    let back = items::holder(view, &self.state.party, caller);
                     self.state.equip(self.out, item, caller.0, slot, back);
                     super::forfeit_equip(self.library, view, self.state, caller, (item.0, slot));
                     // A weapon a script puts in the hand of a party member
@@ -6023,14 +6101,14 @@ impl Engine<'_> {
                     .and_then(|held| held.slot)
                     .is_some_and(in_hand);
                 if !(worn_in_hand && super::grappled(view, caller)) {
-                    let to = items::holder(view, caller);
+                    let to = items::holder(view, &self.state.party, caller);
                     self.state.carry(self.out, item, to);
                 }
                 Value::Int(0)
             }
             // Taken from a player's character: items lost.
             ActionTakeItem => {
-                let to = items::holder(view, caller);
+                let to = items::holder(view, &self.state.party, caller);
                 let from = self.state.items.get(&item.0).map(|held| held.holder);
                 let lost = self.pc_holds(item) && !self.is_pc(caller);
                 self.state.carry(self.out, item, to);
@@ -6048,7 +6126,7 @@ impl Engine<'_> {
             ActionGiveItem | GiveItem => {
                 let receiver = object(args, 1);
                 let had = self.pc_holds(item);
-                let to = items::holder(view, receiver);
+                let to = items::holder(view, &self.state.party, receiver);
                 self.state.carry(self.out, item, to);
                 if self.is_creature(receiver) {
                     self.pool(to);

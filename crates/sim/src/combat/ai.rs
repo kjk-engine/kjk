@@ -297,7 +297,7 @@ pub fn power_cast(
     scripted: Scripted,
 ) -> Option<Cast> {
     let affords = cost(row).is_some_and(|cost| fighter.fp >= cost);
-    if !sheet.powers.has(row) || !affords {
+    if !force::known_powers(sheet).has(row) || !affords {
         return None;
     }
     if scripted(row).is_some() {
@@ -489,8 +489,9 @@ pub fn choose_power(
         ..
     } = foe;
     let force = &fighter.force;
+    let powers = force::known_powers(sheet);
     let affords = |row: u16| cost(row).is_some_and(|cost| fighter.fp >= cost);
-    let known = |power: Power| force::best(&sheet.powers, power).filter(|(row, _)| affords(*row));
+    let known = |power: Power| force::best(&powers, power).filter(|(row, _)| affords(*row));
     let hurt = fighter.hp * 100 < i32::from(sheet.max_hp) * 100 * powers::HEAL_BELOW;
     if hurt && let Some(cast) = known(Power::Heal).and_then(|(row, _)| press(row)) {
         return Some(cast);
@@ -524,7 +525,7 @@ pub fn choose_power(
     }
     if !target_stunned && distance <= AIMED_REACH {
         let stun = (0..crate::combat::sheet::Powers::ROWS)
-            .filter(|row| sheet.powers.has(*row) && affords(*row))
+            .filter(|row| powers.has(*row) && affords(*row))
             .filter(|row| force::crowd::droids(*row) == target_droid)
             .filter(|row| !(foe.deaf && force::crowd::scream(*row)))
             .find(|row| force::of_row(*row).is_some_and(|(power, _)| power == Power::Stun));
@@ -561,7 +562,10 @@ pub fn choose_power(
         (Power::Resist, effects.resisting(now) == 0),
         (
             Power::Rage,
-            force.rage_until <= now && force.recover_until <= now && healthy,
+            force.rage_until <= now
+                && force.recover_until <= now
+                && !effects.has(crate::combat::effects::Modifies::Fury, now)
+                && healthy,
         ),
     ];
     if pick < powers::BUFF_CHANCE {

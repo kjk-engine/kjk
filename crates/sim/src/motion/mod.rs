@@ -238,6 +238,17 @@ impl MotionState {
         }
     }
 
+    /// A body lying dead at `origin`, facing `yaw` degrees. Its legs and
+    /// torso hold the first death animation. The view draws a body that is
+    /// dead when it is first seen at the animation's end, lying down.
+    pub fn dead(origin: Vec3, yaw: f32) -> MotionState {
+        let mut motion = MotionState::standing(origin, yaw);
+        motion.flags |= motion_flags::DEAD;
+        motion.legs.anim = Anim::BOTH_DEATH1;
+        motion.torso.anim = Anim::BOTH_DEATH1;
+        motion
+    }
+
     /// Turns the view to `view` (degrees), whatever the commands' angles:
     /// the deltas take up the difference, so the next command keeps it.
     pub fn set_view(&mut self, view: Vec3) {
@@ -388,8 +399,9 @@ struct Move<'a, 'b> {
     on_walkable: bool,
     /// The plane of the ground below, walkable or steep.
     ground_plane: Option<Vec3>,
-    /// The box stands with its middle on a placeable's drawn shape that is
-    /// not walkable (`slide::flank`), such as a heap's top it jumped onto.
+    /// The box stands on a placeable's drawn shape that is not walkable
+    /// (`slide::flank`) and not at its foot (`at_flank_foot`), such as on a
+    /// heap's top it jumped onto or a crate's rim it landed on.
     on_shape: bool,
     /// The ground below is a flank (`slide::flank`) under any part of the
     /// box.
@@ -405,10 +417,11 @@ struct Move<'a, 'b> {
     velocity_before: Vec3,
     room: SearchedOnce,
     freed: SearchedOnce,
-    /// A Force leap flies (`saber::Move::leap_step`): its traces meet the level
-    /// alone (`Contents::LEVEL_ONLY`), with the body's lowest part alone, up to
-    /// this top (`saber::leap_top`), so no character, remains, placeable,
-    /// ceiling or overhang turns it from its enemy.
+    /// A Force leap flies (`saber::Move::leap_step`): its traces meet the
+    /// solid world without living bodies or corpse remains
+    /// (`Contents::LEAP_SOLID`), with the body's lowest part alone, up to
+    /// this top (`saber::leap_top`), so no character, remains, ceiling or
+    /// overhang turns it from its enemy.
     leaping: Option<f32>,
 }
 
@@ -574,12 +587,12 @@ impl<'a, 'b> Move<'a, 'b> {
         };
         let maxs = [HALF_WIDTH, HALF_WIDTH, ps.maxs_z];
         // Only while the leap flies: once it has landed, the body meets
-        // characters, placeables and ceilings again, as any body does.
+        // characters, remains and ceilings again, as any body does.
         let leaping = arms
             .as_deref()
             .filter(|arms| arms.fighter.alive())
             .and_then(|arms| arms.fighter.leap)
-            .filter(|leap| leap.flown && leap.elapsed(time_ms) < saber::LEAP_LANDING_MS)
+            .filter(|leap| leap.flown && !leap.landed)
             .map(|leap| saber::leap_top(&leap, time_ms, ps.origin[2]));
         Move {
             cmd: *command,
@@ -894,8 +907,9 @@ impl Move<'_, '_> {
 
     fn trace(&self, start: Vec3, end: Vec3, mins: Vec3, maxs: Vec3) -> Hit {
         if let Some(leap_top) = self.leaping {
-            // A Force leap in flight meets the level alone. The body's own
-            // box meets it with its lowest part alone, so no ceiling or
+            // A Force leap in flight passes characters and the remains of the
+            // dead (`Contents::LEAP_SOLID`). The body's own box meets the
+            // solid world with its lowest part alone, so no ceiling or
             // overhang stops it (`saber::leap_top`). Every other box (the
             // probes under the soles, the slabs over the head) keeps its own
             // size: lowered, its top could fall below its bottom.
@@ -905,7 +919,7 @@ impl Move<'_, '_> {
             } else {
                 maxs
             };
-            return self.trace_shaped(start, end, (mins, top), body, Contents::LEVEL_ONLY);
+            return self.trace_shaped(start, end, (mins, top), body, Contents::LEAP_SOLID);
         }
         self.trace_masked(start, end, mins, maxs, Contents::PLAYER_SOLID)
     }
@@ -1014,7 +1028,7 @@ impl Move<'_, '_> {
             return;
         }
         self.ground_flank = slide::flank(hit.contents);
-        self.on_shape = self.ground_flank && self.middle_on_flank(self.ps.origin);
+        self.on_shape = self.ground_flank && !self.at_flank_foot(self.ps.origin);
         let velocity = self.ps.velocity;
         if velocity[2] > 0.0 && dot(velocity, hit.normal) > rules::movement::air::THROWN_OFF {
             // A finisher's throw flies in its own clip (`world::grapples`).

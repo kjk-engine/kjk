@@ -38,6 +38,7 @@ mod brush;
 mod brushes;
 pub mod clip_file;
 mod digester;
+mod island;
 mod level;
 pub mod libm;
 pub mod nav;
@@ -51,6 +52,7 @@ pub use bodies::{Bodies, Body, Masked};
 pub use boxes::{BoxWorld, Solid};
 pub use brushes::{Brush, BrushWorld};
 pub use digester::Digester;
+pub use island::Island;
 pub use level::{
     ALWAYS, BrushView, DropIndex, GONE, Level, LevelBuilder, LevelStats, Stated, TRIANGLE_DEPTH,
     Tag,
@@ -123,15 +125,17 @@ impl Contents {
     /// walker meets the placeable's walkmesh (`ROUTED_SOLID`). The player
     /// moving by their own keys meets the shape and not these walls.
     pub const FOOTPRINT_CLIP: Contents = Contents(1 << 6);
-    /// Not a surface's contents but a mask's: a trace with it meets the
-    /// level alone, passing every body [`Bodies`] adds (characters, and the
-    /// placeables play made, such as the remains of the dead). A Force leap
-    /// traces so.
-    pub const NO_BODIES: Contents = Contents(1 << 30);
-    /// What a Force leap meets: the level's own surfaces and the invisible
-    /// walls that keep players in it, and nothing else.
-    pub const LEVEL_ONLY: Contents = Contents(1 | (1 << 1) | (1 << 30));
-
+    /// Remains of the dead (`sim::world::made_bodies`). Marked beside
+    /// `SOLID` so an ordinary move still meets them and a Force leap
+    /// (`LEAP_SOLID`) passes them by.
+    pub const REMAINS: Contents = Contents(1 << 7);
+    /// Not a surface's contents but a mask's: a trace with it passes any
+    /// body carrying `REMAINS` in [`Bodies`].
+    pub const NO_REMAINS: Contents = Contents(1 << 30);
+    /// What a Force leap meets: level geometry, invisible containment walls,
+    /// walkmesh edge walls, and solid placeables, passing living bodies and
+    /// the remains of the dead.
+    pub const LEAP_SOLID: Contents = Contents(1 | (1 << 1) | (1 << 3) | (1 << 5) | (1 << 30));
     /// What stops a player or creature (`MASK_PLAYERSOLID`, and the walkmesh
     /// edge walls).
     pub const PLAYER_SOLID: Contents = Contents(1 | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 5));
@@ -351,6 +355,20 @@ pub trait CollisionWorld {
     /// Sweeps `extents` from `start` to `end`, stopping at contents in
     /// `mask`.
     fn trace(&self, start: [f32; 3], end: [f32; 3], extents: &Extents, mask: Contents) -> Trace;
+
+    /// Sweeps `extents` from `start` to `end`, stopping at contents in
+    /// `mask` and skipping any brush or body whose contents meet `exclude`.
+    fn trace_excluding(
+        &self,
+        start: [f32; 3],
+        end: [f32; 3],
+        extents: &Extents,
+        mask: Contents,
+        exclude: Contents,
+    ) -> Trace {
+        let _ = exclude;
+        self.trace(start, end, extents, mask)
+    }
 
     /// Sweeps `shape` from `start` to `end`. A world that has no capsule
     /// or cylinder clip of its own ([`BoxWorld`], whose solids are all

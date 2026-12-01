@@ -1795,15 +1795,7 @@ impl Move<'_, '_> {
         let attacking = self.attack_held() || swinging;
         // No movement key: every other jumping attack needs one.
         let unmoved = self.cmd.forward == 0 && self.cmd.right == 0;
-        if !(arms.keyed
-            && arms.player
-            && fresh
-            && attacking
-            && unmoved
-            && lightsaber
-            && rank > 0
-            && free)
-        {
+        if !(arms.keyed && fresh && attacking && unmoved && lightsaber && rank > 0 && free) {
             return false;
         }
         let grounded = self.ps.ground.is_some() && !self.ps.ducked();
@@ -1841,6 +1833,7 @@ impl Move<'_, '_> {
             to,
             rank,
             flown: false,
+            landed: false,
             took_off: 0,
             from_z: 0.0,
             aloft: false,
@@ -1883,28 +1876,28 @@ impl Move<'_, '_> {
     /// crosshair, as the targeting picks it (its middle within
     /// `specials::LEAP_CONE` of the crosshair's line,
     /// `mind::crosshair`), then the one nearest to the view's line. It lands `specials::LEAP_STOP` short of the enemy's
-    /// box, at the enemy's height. The way is clear when the lowest part of
-    /// the body (`leap_top_above` its hop) meets nothing of the level going up to a point
+    /// box (`super::HALF_WIDTH + foe_radius`), at the enemy's height. The way is clear when the lowest part of
+    /// the body (`leap_top_above` its hop) meets nothing solid going up to a point
     /// `specials::LEAP_HOP` over the higher of the two halfway along, and from
-    /// there down to where it lands: ceilings and overhangs do not count. Only the level counts
-    /// (`Contents::LEVEL_ONLY`): characters, the remains of the dead and
-    /// other placeables do not stop it.
+    /// there down to where it lands: ceilings, overhangs, characters, and
+    /// the remains of the dead do not stop it (`Contents::LEAP_SOLID`), while
+    /// the level and solid placeables do.
     fn leap_target(&self, arms: &Arms, rank: usize) -> Option<(crate::snapshot::SimId, Vec3)> {
         let most = specials::LEAP_MOST[rank];
         let highest = rules::force::jump::HEIGHTS[rank + 1];
         let (_, least_cos) = collision::trig::sin_cos_deg(specials::LEAP_ARC);
         let o = self.ps.origin;
         let (ahead, _, _) = self.flat_view();
-        let level = Contents::LEVEL_ONLY;
+        let level = Contents::LEAP_SOLID;
         // The crosshair's line, and how near it a body's middle must be.
         let sight = crate::combat::mind::crosshair(self.ps);
         let (look, _, _) = math::angle_vectors(self.ps.view);
         let (_, cone_cos) = collision::trig::sin_cos_deg(specials::LEAP_CONE);
         let middle = rules::targeting::volumes::CREATURE_HEIGHT / 2.0 / collision::UNIT;
-        let mut candidates: Vec<(bool, f32, u32, Vec3, f32, f32)> = arms
+        let mut candidates: Vec<(bool, f32, u32, Vec3, f32, f32, f32)> = arms
             .foes
             .iter()
-            .filter_map(|&(entity, at)| {
+            .filter_map(|&(entity, at, radius)| {
                 let mut way = math::sub(at, o);
                 let rise = way[2];
                 way[2] = 0.0;
@@ -1917,14 +1910,14 @@ impl Move<'_, '_> {
                     && apart <= most
                     && facing >= least_cos
                     && rise <= highest)
-                    .then_some((under, facing, entity, way, apart, at[2]))
+                    .then_some((under, facing, entity, way, apart, at[2], radius))
             })
             .collect();
         candidates.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)).then(a.2.cmp(&b.2)));
         candidates
             .into_iter()
-            .find_map(|(_, _, entity, way, apart, z)| {
-                let back = (apart - 2.0 * super::HALF_WIDTH - specials::LEAP_STOP).max(0.0);
+            .find_map(|(_, _, entity, way, apart, z, foe_radius)| {
+                let back = (apart - super::HALF_WIDTH - foe_radius - specials::LEAP_STOP).max(0.0);
                 let mut to = math::mad(o, back, way);
                 to[2] = z;
                 let mut over = math::mad(o, back / 2.0, way);
@@ -1999,12 +1992,26 @@ impl Move<'_, '_> {
             self.ps.ground = None;
             arms.fighter.leap = Some(leap);
         }
+        // Landed, it stops where it came down rather than slide on. It has
+        // landed once its landing time is past, on the ground or not, so a
+        // body still a little above the floor then drops straight down and
+        // does not fly on past the enemy. Before that time it has landed
+        // only on the ground beside its landing spot (`specials::LEAP_STOP`).
+        let mut short = math::sub(leap.to, self.ps.origin);
+        short[2] = 0.0;
+        let beside = math::length(short) <= specials::LEAP_STOP;
+        let down = self.ps.ground.is_some() && self.ps.velocity[2] <= 0.0 && beside;
+        if leap.flown && !takeoff && !leap.landed && (down || elapsed >= LEAP_LANDING_MS) {
+            leap.landed = true;
+            arms.fighter.leap = Some(leap);
+            self.ps.velocity[0] = 0.0;
+            self.ps.velocity[1] = 0.0;
+        }
         // In flight it is steered every step, also when its feet graze a
         // bump or a step on the way: a graze does not stop it short.
-        let flying = leap.flown && elapsed < LEAP_LANDING_MS;
-        if flying {
+        if leap.flown && !leap.landed {
             let step = self.ms.max(1) as u64;
-            let left = (LEAP_LANDING_MS - elapsed).max(step);
+            let left = LEAP_LANDING_MS.saturating_sub(elapsed).max(step);
             let mut way = math::sub(leap.to, self.ps.origin);
             way[2] = 0.0;
             let distance = math::normalize(&mut way);
@@ -2018,19 +2025,6 @@ impl Move<'_, '_> {
                 way[1] * speed,
                 rise / seconds + self.ps.gravity * seconds / 2.0,
             ];
-        }
-        // Landed, it stops where it came down rather than slide on. It has
-        // landed once its landing time is past, on the ground or not, so a
-        // body still a little above the floor then drops straight down and
-        // does not fly on past the enemy. Before that time it has landed
-        // only on the ground beside its landing spot (`specials::LEAP_STOP`).
-        let mut short = math::sub(leap.to, self.ps.origin);
-        short[2] = 0.0;
-        let beside = math::length(short) <= specials::LEAP_STOP;
-        let down = self.ps.ground.is_some() && self.ps.velocity[2] <= 0.0 && beside;
-        if leap.flown && !takeoff && (down || elapsed >= LEAP_LANDING_MS) {
-            self.ps.velocity[0] = 0.0;
-            self.ps.velocity[1] = 0.0;
         }
         arms.fighter.weapon_wait_ms = (LEAP_END_MS - elapsed) as i32;
         true

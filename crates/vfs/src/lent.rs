@@ -90,8 +90,10 @@ pub const LENT_FILES: &str = "kotor2-lent/files";
 
 /// The feats of KOTOR 2's `feat.2da` left out by the owner's ruling,
 /// although a KOTOR 1 class could have them: Droid Interface, which KOTOR
-/// 2 grants its Expert Droid.
-const FEATS_LEFT_OUT: [&str; 1] = ["DROID_INTERFACE"];
+/// 2 grants its Expert Droid, and Finesse: Lightsabers, which is
+/// redundant in KOTOR 1 because lightsabers already use Dexterity when
+/// higher.
+const FEATS_LEFT_OUT: [&str; 2] = ["DROID_INTERFACE", "FINESSE_LIGHTSABERS"];
 
 /// The label every Class Skill feat of KOTOR 2's `feat.2da` starts with.
 /// The rest of the label is its skill's `skills.2da` label in capitals with
@@ -165,10 +167,14 @@ pub struct Lent {
     /// The lent `visualeffects.2da` rows (by their labels, as the games
     /// look them up).
     effects: Vec<Row>,
-    /// The lent `effecticon.2da` rows by number (as the games look them
-    /// up): KOTOR 2's rows past KOTOR 1's table, the icons the lent scripts
-    /// show on a character (Force Barrier's, Force Body's, Force Scream's).
+    /// The lent `effecticon.2da` rows by install row number: KOTOR 2's rows
+    /// past KOTOR 1's vanilla 76 rows, placed after any KOTOR 1 mod icons
+    /// (`icon_shared..`) so mod icons keep their own numbers.
     icons: BTreeMap<usize, Row>,
+    /// How many rows KOTOR 1's `effecticon.2da` had before the loan.
+    icon_shared: usize,
+    /// Each lent `effecticon.2da` row's KOTOR 2 number, by install row.
+    icon_numbers: BTreeMap<usize, u16>,
     /// The declarations of KOTOR 2's routines added after KOTOR 1's.
     routines: String,
     /// The lent impact scripts' bytes by their names in KOTOR 1's data.
@@ -248,17 +254,33 @@ fn place(
     (placed, numbers)
 }
 
+/// Normalized lowercase display name of a `spells.2da` row from `talk`.
+fn normalized_name(row: &Row, talk: &fmt_odyssey::tlk::Tlk) -> Option<String> {
+    let strref: u32 = cell(row, "name")?.parse().ok()?;
+    let bytes = talk.text(strref)?;
+    let text = String::from_utf8_lossy(bytes);
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!collapsed.is_empty()).then(|| collapsed.to_ascii_lowercase())
+}
+
 /// Where the rows of one table a lent row's cells name are in KOTOR 1's
 /// table: KOTOR 2's labels by KOTOR 2 number, KOTOR 1's labels by install
-/// row, and each lent row's install row by its KOTOR 2 number.
+/// row, each lent row's install row by its KOTOR 2 number, and any KOTOR 2
+/// row deduplicated to a KOTOR 1 mod row by display name (`aliases`).
 struct Links {
     tsl: Vec<Option<String>>,
     k1: BTreeMap<String, usize>,
     lent: BTreeMap<u16, usize>,
+    aliases: BTreeMap<usize, usize>,
 }
 
 impl Links {
-    fn new(k1: &TwoDa, tsl: &TwoDa, numbers: &BTreeMap<usize, u16>) -> Links {
+    fn new(
+        k1: &TwoDa,
+        tsl: &TwoDa,
+        numbers: &BTreeMap<usize, u16>,
+        aliases: BTreeMap<usize, usize>,
+    ) -> Links {
         let mut labels = BTreeMap::new();
         for row in 0..k1.cells.len() {
             if let Some(label) = label_of(k1, row) {
@@ -269,20 +291,29 @@ impl Links {
             tsl: (0..tsl.cells.len()).map(|row| label_of(tsl, row)).collect(),
             k1: labels,
             lent: numbers.iter().map(|(&at, &number)| (number, at)).collect(),
+            aliases,
         }
     }
 
-    /// The install row of KOTOR 2's row `number`: where it was lent to, or
-    /// KOTOR 1's first row of its label. None when KOTOR 1 has neither.
+    /// The install row of KOTOR 2's row `number`: where it was lent to, a
+    /// matching KOTOR 1 mod alias, or KOTOR 1's first row of its label. None
+    /// when KOTOR 1 has none.
     fn install_row(&self, number: usize) -> Option<usize> {
         let number16 = u16::try_from(number).ok()?;
         if let Some(&at) = self.lent.get(&number16) {
+            return Some(at);
+        }
+        if let Some(&at) = self.aliases.get(&number) {
             return Some(at);
         }
         let label = self.tsl.get(number)?.as_ref()?;
         self.k1.get(label).copied()
     }
 }
+
+/// How many rows unmodded KOTOR 1 has in `effecticon.2da` (0..75). Rows past
+/// this in KOTOR 2 belong to KOTOR 2's lent scripts.
+const K1_EFFECT_ICONS: usize = 76;
 
 /// The columns of a lent `spells.2da` row whose cells hold rows of the
 /// table named with them, several joined by `_`.
@@ -391,7 +422,9 @@ fn catalog(resolver: &Resolver) -> Result<Catalog, String> {
 struct Powers {
     shared: usize,
     spells: BTreeMap<usize, Row>,
+    spell_aliases: BTreeMap<usize, usize>,
     effects: Vec<Row>,
+    icon_shared: usize,
     icons: BTreeMap<usize, Row>,
     routines: String,
     scripts: BTreeMap<String, Arc<[u8]>>,
@@ -512,7 +545,9 @@ impl Lent {
         let Powers {
             shared,
             spells,
+            spell_aliases,
             effects,
+            icon_shared,
             icons,
             routines,
             scripts,
@@ -522,13 +557,15 @@ impl Lent {
         // rows made to name KOTOR 1's rows.
         let (mut spells, spell_numbers) = place(shared, spells);
         let (mut feats, feat_numbers) = place(feat_shared, feats);
-        let links = |table: Table, numbers: &BTreeMap<usize, u16>| {
-            let (k1, tsl) = (k1.two_da(table.name())?, tsl.two_da(table.name())?);
-            Some(Links::new(&k1, &tsl, numbers))
-        };
+        let (icons, icon_numbers) = place(icon_shared, icons);
+        let links =
+            |table: Table, numbers: &BTreeMap<usize, u16>, aliases: BTreeMap<usize, usize>| {
+                let (k1, tsl) = (k1.two_da(table.name())?, tsl.two_da(table.name())?);
+                Some(Links::new(&k1, &tsl, numbers, aliases))
+            };
         let (spell_links, feat_links) = (
-            links(Table::Spells, &spell_numbers).filter(|_| !spells.is_empty()),
-            links(Table::Feats, &feat_numbers).filter(|_| !feats.is_empty()),
+            links(Table::Spells, &spell_numbers, spell_aliases).filter(|_| !spells.is_empty()),
+            links(Table::Feats, &feat_numbers, BTreeMap::new()).filter(|_| !feats.is_empty()),
         );
         let links = |table| match table {
             Table::Spells => spell_links.as_ref(),
@@ -583,7 +620,8 @@ impl Lent {
             }
         }
         for (number, (_, cells)) in &icons {
-            hasher.update(format!("icon {number}\n").as_bytes());
+            let kotor2 = icon_numbers.get(number).copied().unwrap_or(u16::MAX);
+            hasher.update(format!("icon {number} kotor2 {kotor2}\n").as_bytes());
             for value in cells.values() {
                 hasher.update(value);
                 hasher.update(b"\n");
@@ -607,12 +645,27 @@ impl Lent {
             refused,
             effects,
             icons,
+            icon_shared,
+            icon_numbers,
             routines,
             scripts,
             files,
             strrefs,
             digest: *hasher.finalize().as_bytes(),
         })
+    }
+
+    /// Map from KOTOR 2's canonical `effecticon.2da` row numbers to the
+    /// install rows they were placed at when a KOTOR 1 mod shifted them.
+    /// Empty when every lent icon kept its KOTOR 2 number.
+    pub fn icon_map(&self) -> BTreeMap<u16, u16> {
+        self.icon_numbers
+            .iter()
+            .filter_map(|(&at, &number)| {
+                let at16 = u16::try_from(at).ok()?;
+                (at16 != number).then_some((number, at16))
+            })
+            .collect()
     }
 
     /// The `spells.2da` rows lent, by number.
@@ -650,10 +703,35 @@ impl Powers {
             ));
         }
         let unlabelled = unlabelled(&k1_spells);
-        let mut spells: BTreeMap<usize, Row> = (own..tsl_spells.cells.len())
-            .map(|row| (row, row_of(&tsl_spells, row)))
-            .filter(|(_, row)| offered(row) && unlabelled(row))
-            .collect();
+        let k1_mod_names: BTreeMap<String, usize> = match k1.talk.get() {
+            Some(k1_talk) => {
+                let mut names = BTreeMap::new();
+                for row in own..k1_spells.cells.len() {
+                    if let Some(name) = normalized_name(&row_of(&k1_spells, row), &k1_talk) {
+                        names.entry(name).or_insert(row);
+                    }
+                }
+                names
+            }
+            None => BTreeMap::new(),
+        };
+        let tsl_talk = (!k1_mod_names.is_empty()).then(|| tsl.talk.get()).flatten();
+        let mut spell_aliases = BTreeMap::new();
+        let mut spells: BTreeMap<usize, Row> = BTreeMap::new();
+        for row_num in own..tsl_spells.cells.len() {
+            let row = row_of(&tsl_spells, row_num);
+            if !offered(&row) || !unlabelled(&row) {
+                continue;
+            }
+            if let Some(tsl_talk) = &tsl_talk
+                && let Some(name) = normalized_name(&row, tsl_talk)
+                && let Some(&k1_row) = k1_mod_names.get(&name)
+            {
+                spell_aliases.insert(row_num, k1_row);
+                continue;
+            }
+            spells.insert(row_num, row);
+        }
         if spells.is_empty() {
             return Err("KOTOR 2's spells.2da has no powers KOTOR 1 lacks".into());
         }
@@ -750,14 +828,15 @@ impl Powers {
             })
             .collect();
 
-        // Every effect icon past KOTOR 1's table: the scripts work out many
-        // of the rows they show (Force Body's 76 plus its rank), so the rows
-        // written into them are not all the rows they show.
+        // Every effect icon past KOTOR 1's vanilla 76 rows: scripts compute
+        // some icon numbers at runtime (e.g. Force Body's 76 plus its rank),
+        // so all rows from 76 on are lent and placed after any KOTOR 1 mod rows.
         let k1_icons = k1.two_da("effecticon").map_or(0, |table| table.cells.len());
+        let tsl_icon_start = K1_EFFECT_ICONS.min(k1_icons);
         let icons: BTreeMap<usize, Row> = tsl
             .two_da("effecticon")
             .map(|table| {
-                (k1_icons..table.cells.len())
+                (tsl_icon_start..table.cells.len())
                     .map(|number| (number, row_of(&table, number)))
                     .collect()
             })
@@ -766,7 +845,9 @@ impl Powers {
         Ok(Powers {
             shared,
             spells,
+            spell_aliases,
             effects,
+            icon_shared: k1_icons,
             icons,
             routines,
             scripts,
@@ -823,6 +904,13 @@ impl Lent {
         }
         if let (Some(mut table), Some(&last)) = (k1.two_da("effecticon"), self.icons.keys().last())
         {
+            if table.cells.len() != self.icon_shared {
+                return Err(format!(
+                    "effecticon.2da has {} rows here, not the {} KOTOR 2's rows were lent to",
+                    table.cells.len(),
+                    self.icon_shared
+                ));
+            }
             for number in table.cells.len()..=last {
                 add_row(
                     &mut table,

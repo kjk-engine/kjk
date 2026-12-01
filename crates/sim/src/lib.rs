@@ -81,18 +81,22 @@ mod wire;
 mod world;
 
 pub use input::{Command, Seat, TickInput, buttons, holds};
+#[cfg(feature = "probes")]
+pub use install::probe_party_place;
 pub use install::{Announcement, InstallError, Mismatch, Restamp, WALKER_HALF_WIDTH_M, counts};
 pub use instance::Instances;
 pub use rate::{Accumulator, MAX_CATCH_UP, TICK_HZ, TickRate};
 pub use replay::{Divergence, RecordedTick, Recorder, Recording};
 pub use rng::SimRng;
 pub use save::{FORMAT as SAVE_FORMAT, OLDEST as SAVE_OLDEST, Save, ScriptVmState, StoredVersions};
+#[cfg(feature = "probes")]
+pub use script::flee_probes;
 pub use snapshot::FORMAT as SNAPSHOT_FORMAT;
 pub use snapshot::{
-    AreaSound, Busy, Census, Departing, Departure, EntityState, Fade, Feedback, Going, Kill, Kind,
-    ObjectState, Parts, Place, Presented, PresentedEntity, Progress, ReadyCheck, RequestWait,
-    RoomAnim, Screens, SimId, Snapshot, SnapshotHash, Spawned, Stash, Stashed, Status, StatusKind,
-    Track, Transit, Transition, cannot_equip, lock, look, pin, room_key, sound, trap,
+    AreaSound, Busy, Census, Departing, Departure, EntityPart, EntityState, Fade, Feedback, Going,
+    Kill, Kind, ObjectState, Parts, Place, Presented, PresentedEntity, Progress, ReadyCheck,
+    RequestWait, RoomAnim, Screens, SimId, Snapshot, SnapshotHash, Spawned, Stash, Stashed, Status,
+    StatusKind, Track, Transit, Transition, cannot_equip, lock, look, pin, room_key, sound, trap,
 };
 pub use wire::{DecodeError, Since, Stored};
 #[cfg(feature = "probes")]
@@ -109,6 +113,9 @@ pub use world::bloom_shot_probes;
 #[cfg(feature = "probes")]
 pub use world::bulk_probes;
 pub use world::charting;
+pub use world::cheats;
+#[cfg(feature = "probes")]
+pub use world::cheats_probes;
 pub use world::containers;
 #[cfg(feature = "probes")]
 pub use world::coop_items;

@@ -114,6 +114,16 @@ pub(crate) struct Culling {
 }
 
 impl Culling {
+    /// The box (game space) that holds every room of `rooms` but those
+    /// that are only seen (a sky, whose bounds can hold the whole area);
+    /// `None` without such a room.
+    pub(crate) fn area(&self, rooms: &[RoomView]) -> Option<(Vec3, Vec3)> {
+        (0..rooms.len())
+            .filter(|&index| !crate::fight_rooms::seen_only(&rooms[index]))
+            .filter_map(|index| self.bounds.get(index).copied().flatten())
+            .reduce(|(low, high), (lower, higher)| (low.min(lower), high.max(higher)))
+    }
+
     /// Whether room `room` shows now; every room before the first check.
     pub(crate) fn shows(&self, room: usize) -> bool {
         self.shown.get(room).copied().unwrap_or(true)
@@ -703,6 +713,19 @@ fn apply_camera_request(
     }
 }
 
+/// The way a free camera looking along `yaw` and `pitch` (degrees, the
+/// pitch above the level) flies forward, and the way to its right, which
+/// stays level (game space).
+pub(crate) fn fly_axes(yaw: f32, pitch: f32) -> (Vec3, Vec3) {
+    let (yaw, pitch) = (yaw.to_radians(), pitch.to_radians());
+    let forward = Vec3::new(
+        yaw.cos() * pitch.cos(),
+        yaw.sin() * pitch.cos(),
+        pitch.sin(),
+    );
+    (forward, Vec3::new(yaw.sin(), -yaw.cos(), 0.0))
+}
+
 /// WASD to move, Q/E down and up, Shift faster, right mouse button to look.
 /// In walk mode (`walk`) the mouse also looks while the game holds the
 /// cursor, and nothing moves while a screen is open (a bug report's box
@@ -735,13 +758,7 @@ fn fly(
             let most = crate::sim_host::pitch_limit();
             fly.pitch = (fly.pitch - motion.delta.y * 0.15).clamp(-most, most);
         }
-        let (yaw, pitch) = (fly.yaw.to_radians(), fly.pitch.to_radians());
-        let forward = Vec3::new(
-            yaw.cos() * pitch.cos(),
-            yaw.sin() * pitch.cos(),
-            pitch.sin(),
-        );
-        let right = Vec3::new(yaw.sin(), -yaw.cos(), 0.0);
+        let (forward, right) = fly_axes(fly.yaw, fly.pitch);
         let mut step = Vec3::ZERO;
         for (key, direction) in [
             (KeyCode::KeyW, forward),
@@ -1504,6 +1521,19 @@ impl<'t> Spawner<'t> {
             )
         };
         let surface = surface_at(part.alpha);
+        // Water draws its bump map where the diffuse would be
+        // (`OdysseyMaterial::water`), when its env map is a cube that loaded.
+        let water = material::water(diffuse)
+            .filter(|_| {
+                let envmap = diffuse.and_then(|facts| facts.envmap.as_deref());
+                envmap
+                    .and_then(|name| self.irs.get(name))
+                    .is_some_and(|texture| texture.faces.len() == 6)
+            })
+            .map(|(alpha, bump)| {
+                let bump = textures.get_key_value(bump).map(|(name, _)| *name);
+                (alpha, bump)
+            });
         // A mesh blended by its own alpha alone is drawn with this surface
         // once a clip keys its alpha up to 1 (`OdysseyMaterial::whole_as`).
         let whole = (part.alpha < 1.0)
@@ -1517,10 +1547,16 @@ impl<'t> Spawner<'t> {
         // A model hung under a room's reference node (a palm tree, a shrub,
         // a vine) is an object of its own in the games, lit as a placeable
         // is lit: by the area's ambient light and its lamps.
-        let hung = is_room && part.referenced;
+        // A mesh without a lightmap under the room's own animated node is an
+        // object too. That node is the child named after the room's model
+        // with an "a" added, and a room's palm trees and fountain water hang
+        // under it.
+        let lit_as_object =
+            part.referenced || (lightmap.is_none() && placed.ir.in_room_object(part));
+        let hung = is_room && lit_as_object;
         // A room's own mesh without a lightmap that has a self-illumination
         // is lit as the games light their rooms (`Lighting::room_flat`).
-        let room_flat = self.room.is_some() && !part.referenced && lightmap.is_none();
+        let room_flat = self.room.is_some() && !lit_as_object && lightmap.is_none();
         // Under the fitted lights' trial a room's lamp that the files do
         // not set to glow glows by how lit its stored lightmap shows it.
         let switched = if is_room {
@@ -1606,6 +1642,7 @@ impl<'t> Spawner<'t> {
                     )
                     .sphere_envmap(handle(envmap.filter(|_| sphere)))
                     .opaque_texture(opaque)
+                    .water_if(water.map(|(alpha, bump)| (handle(bump), alpha)))
                     .lamp_texels(switched > 0.0)
                     .vertex_light(light.is_some())
                     .culled(culled)
@@ -1624,7 +1661,11 @@ impl<'t> Spawner<'t> {
                 stores.materials.add(material)
             })
             .clone();
-        if let Some((handles, fps)) = texture.and_then(|name| self.frames.get(name))
+        let shown = match water {
+            Some((_, bump)) => bump,
+            None => texture,
+        };
+        if let Some((handles, fps)) = shown.and_then(|name| self.frames.get(name))
             && !self
                 .flipbooks
                 .iter()
@@ -1804,8 +1845,8 @@ impl<'t> Spawner<'t> {
 
     /// The material one mesh of a blade a mod ships is drawn with
     /// (`BladeSpec::meshes`): by its texture's TXI, as KOTOR draws a hilt's
-    /// mesh (its glows added), its flip-book cycling. `None` when its
-    /// texture did not load.
+    /// mesh (its glows added), lit as `shipped_lighting` says, its
+    /// flip-book cycling. `None` when its texture did not load.
     fn shipped_material(
         &mut self,
         stores: &mut Stores,
@@ -1813,32 +1854,7 @@ impl<'t> Spawner<'t> {
     ) -> Option<Handle<OdysseyMaterial>> {
         let (name, image) = self.textures.get_key_value(part.texture.as_deref()?)?;
         let facts = &self.irs.get(*name)?.facts;
-        let surface = material::surface(
-            (part.transparency_hint, false),
-            part.alpha,
-            (Some(facts), &[facts]),
-        );
-        let lighting = Lighting {
-            self_illum: part.self_illum,
-            ambient: part.ambient,
-            diffuse: part.diffuse,
-            alpha: part.alpha,
-            is_static: false,
-            is_room: false,
-            room_flat: false,
-            fogged: false,
-        };
-        let made = OdysseyMaterial::new(
-            Vec4::ONE,
-            Some(image.clone()),
-            None,
-            None,
-            surface,
-            &lighting,
-            &self.area,
-        )
-        .opaque_texture(!facts.alpha)
-        .culled(!facts.decal);
+        let made = shipped_odyssey_material(Some(image.clone()), part, facts, &self.area);
         let material = stores.materials.add(made);
         if let Some((frames, fps)) = self.frames.get(*name) {
             self.flipbooks
@@ -1860,24 +1876,26 @@ impl<'t> Spawner<'t> {
     ) {
         let mut parts = Vec::new();
         let mut shipped = Vec::new();
-        for part in &spec.meshes {
-            let Some(material) = self.shipped_material(stores, part) else {
-                continue;
-            };
-            let mesh = stores.meshes.add(blade_mesh(Vec::new(), Vec::new()));
-            parts.push((mesh.clone(), material));
-            shipped.push(Shipped {
-                mesh,
-                positions: part
-                    .positions
-                    .iter()
-                    .copied()
-                    .map(Vec3::from_array)
-                    .collect(),
-                normals: part.normals.iter().copied().map(Vec3::from_array).collect(),
-                uvs: part.uv1.clone(),
-                indices: part.indices.clone(),
-            });
+        if !spec.trail_only {
+            for part in &spec.meshes {
+                let Some(material) = self.shipped_material(stores, part) else {
+                    continue;
+                };
+                let mesh = stores.meshes.add(blade_mesh(Vec::new(), Vec::new()));
+                parts.push((mesh.clone(), material));
+                shipped.push(Shipped {
+                    mesh,
+                    positions: part
+                        .positions
+                        .iter()
+                        .copied()
+                        .map(Vec3::from_array)
+                        .collect(),
+                    normals: part.normals.iter().copied().map(Vec3::from_array).collect(),
+                    uvs: part.uv1.clone(),
+                    indices: part.indices.clone(),
+                });
+            }
         }
         // A colour JA has no blade of: KOTOR's own texture's colour on
         // JA's blade (`BladeSpec::own`).
@@ -1927,7 +1945,7 @@ impl<'t> Spawner<'t> {
             .textures
             .contains_key(trail_core_name.as_str())
             .then(|| list(material(&trail_core_name, false, 1.0), true));
-        if shipped.is_empty() {
+        if !spec.trail_only && shipped.is_empty() {
             parts.push(glow.drawn());
             parts.push(core.drawn());
         }
@@ -1946,6 +1964,7 @@ impl<'t> Spawner<'t> {
                 Blade {
                     spec: index,
                     live: spec.live.then(Live::default),
+                    trail_only: spec.trail_only,
                     hilt,
                     origin,
                     dir,
@@ -3341,6 +3360,8 @@ struct Blade {
     spec: usize,
     /// For a live blade, its state.
     live: Option<Live>,
+    /// True for a non-lightsaber melee slash VFX (`BladeSpec::trail_only`).
+    trail_only: bool,
     hilt: Entity,
     /// In the hilt's space (metres).
     origin: Vec3,
@@ -3570,6 +3591,65 @@ fn see_through_pieces(positions: &[[f32; 3]], indices: &[u32]) -> Vec<Vec<u32>> 
     pieces.into_values().collect()
 }
 
+/// Builds the material for one mesh of a mod-shipped lightsaber blade
+/// (`BladeSpec::meshes`), kept unlit and unshadowed so directional lamp
+/// shading and shadows never darken a 3D inner beam.
+pub(crate) fn shipped_odyssey_material(
+    image: Option<Handle<Image>>,
+    part: &asset_odyssey::model::MeshIr,
+    facts: &asset_odyssey::texture::TextureFacts,
+    area: &crate::material::AreaLight,
+) -> OdysseyMaterial {
+    let surface = material::surface(
+        (part.transparency_hint, false),
+        part.alpha,
+        (Some(facts), &[facts]),
+    );
+    let lighting = shipped_lighting(part, facts);
+    OdysseyMaterial::new(Vec4::ONE, image, None, None, surface, &lighting, area)
+        .opaque_texture(!facts.alpha)
+        .culled(!facts.decal)
+        .glowing(shipped_glow(surface))
+        .unlit_unshadowed()
+}
+
+/// How one mesh of a blade a mod ships is lit (`BladeSpec::meshes`), its
+/// texture's facts `facts`. A mesh whose texture is a decal glows at full
+/// light (`material::decal_glow`), as it does on any other model. The
+/// Schematic Lightsaber Mod's blade cores are blended decal meshes with no
+/// self-illumination. Lit by the area's lamps alone, they showed grey and
+/// dark on the side away from the light.
+pub(crate) fn shipped_lighting(
+    part: &asset_odyssey::model::MeshIr,
+    facts: &TextureFacts,
+) -> Lighting {
+    Lighting {
+        self_illum: material::decal_glow(part.self_illum, Some(facts)),
+        ambient: part.ambient,
+        diffuse: part.diffuse,
+        alpha: part.alpha,
+        is_static: false,
+        is_room: false,
+        room_flat: false,
+        fogged: false,
+    }
+}
+
+/// How many times as bright one mesh of a blade a mod ships is drawn under
+/// Enhanced lighting (`BLADE_CORE_GLOW`). A mesh the blade's texture covers
+/// whole, such as the Schematic Lightsaber Mod's 3D core, is drawn like
+/// kjk's own blade core. It passes white, and bloom spreads a glow of the
+/// blade's colour around it. Without this, the mod's blade had only the faint
+/// halo of its planes, and looked dim next to the other blades. The added
+/// planes are drawn as they are, like the glow sprites of kjk's own blades.
+pub(crate) fn shipped_glow(surface: Surface) -> f32 {
+    if matches!(surface, Surface::Additive | Surface::AddOne) {
+        1.0
+    } else {
+        BLADE_CORE_GLOW
+    }
+}
+
 /// A mesh of quads. An empty one is given a single degenerate quad: Bevy's
 /// mesh allocator logs use-after-free errors for meshes that go empty.
 pub(crate) fn blade_mesh(mut positions: Vec<[f32; 3]>, mut uvs: Vec<[f32; 2]>) -> Mesh {
@@ -3769,13 +3849,27 @@ fn draw_blades(
         let (current, trail) = match &mut blade.live {
             Some(live) => {
                 let wanted = lives.get(blade.spec);
-                let current = live.length(wanted.lit, seconds, blade.length);
+                let current = if blade.trail_only {
+                    0.0
+                } else {
+                    live.length(wanted.lit, seconds, blade.length)
+                };
+                let tip_len = if blade.trail_only {
+                    blade.length
+                } else {
+                    current + 3.0
+                };
+                let life_ms = if blade.trail_only || current >= 0.5 {
+                    wanted.trail_ms
+                } else {
+                    0.0
+                };
                 live.trail(crate::viewer::TrailKey {
                     time: seconds,
                     base: (to_game * origin).to_array(),
-                    // Three units past the blade's tip.
-                    tip: (to_game * (origin + dir * (current + 3.0) * unit)).to_array(),
-                    life_ms: if current >= 0.5 { wanted.trail_ms } else { 0.0 },
+                    // Three units past the blade's tip (or tip of a slash blade).
+                    tip: (to_game * (origin + dir * tip_len * unit)).to_array(),
+                    life_ms,
                 });
                 let keys = live.recent.make_contiguous();
                 let trail =
@@ -3814,7 +3908,7 @@ fn draw_blades(
             blade.trail_empty = empty;
         }
 
-        if current < 0.5 {
+        if blade.trail_only || current < 0.5 {
             if !blade.glow_empty {
                 for list in [&mut blade.glow, &mut blade.core] {
                     list.write(&Quads::EMPTY, stores.assets());

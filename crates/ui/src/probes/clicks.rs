@@ -8,13 +8,24 @@ use super::menus::{keys, root};
 use super::paint::{Fake, button};
 use super::vm_screens::list;
 use super::{Check, check, expect};
-use crate::input::UiInput;
-use crate::intent::{GameAction, GuiSound, Intent};
+use crate::draw::TextureId;
+use crate::input::{Key, UiInput};
+use crate::intent::{GameAction, GuiSound, Intent, SessionIntent};
 use crate::screen::{Frame, Stack};
 use crate::vm::{
-    CharacterView, ComputerView, Entry, LootView, MemberView, Owned, QuestView, StoreView,
-    ViewModel, Ware,
+    CharacterView, ComputerView, Entry, LootRow, LootView, MemberView, Owned, QuestView, SaveView,
+    StoreView, ViewModel, Ware,
 };
+
+/// Pointer motion at a layout point (the 640 × 480 layouts here are centred in
+/// the 800 × 600 window).
+fn hover(x: f32, y: f32) -> UiInput {
+    UiInput {
+        pointer: Some([x + 80.0, y + 60.0]),
+        moved: true,
+        ..keys(&[])
+    }
+}
 
 /// A click at a layout point (the 640 × 480 layouts here are centred in the
 /// 800 × 600 window).
@@ -735,10 +746,371 @@ fn control_sounds() -> Check {
     })
 }
 
+fn save_load_click_select() -> Check {
+    let mut assets = Fake::new();
+    let mut games = list("LB_GAMES", 0);
+    games.extent = fmt_odyssey::gui::Rect {
+        left: 48,
+        top: 83,
+        width: 272,
+        height: 323,
+    };
+    let mut proto = button("PROTOITEM", [48, 83, 272, 30], b"");
+    proto.kind = fmt_odyssey::gui::Kind::Button;
+    games.proto = Some(Box::new(proto));
+    assets.layouts.insert(
+        "saveload",
+        root(
+            640,
+            480,
+            vec![
+                games,
+                button("BTN_SAVELOAD", [400, 410, 100, 30], b""),
+                button("BTN_DELETE", [200, 410, 100, 30], b""),
+                button("BTN_BACK", [50, 410, 100, 30], b""),
+            ],
+        ),
+    );
+    let save = |id: &str, name: &str| SaveView {
+        id: id.into(),
+        name: name.into(),
+        ..SaveView::default()
+    };
+    let vm = ViewModel {
+        saves: vec![save("quick", "Quick"), save("0001", "Save 1")],
+        ..ViewModel::default()
+    };
+    let selected = |stack: &Stack| {
+        stack
+            .state_of("LB_GAMES", &vm)
+            .and_then(|state| state.list)
+            .and_then(|list| list.selected)
+    };
+    let mut stack = opened("load", &mut assets, &vm);
+    let initial = selected(&stack);
+    // Hovering row 1 does not change selection or play Entered sound.
+    let hovered_frame = stack.step(&mut assets, &vm, &hover(100.0, 128.0));
+    let after_hover = (
+        selected(&stack),
+        stack.hovered_row().map(|(tag, row)| (tag.to_string(), row)),
+        hovered_frame.sounds.clone(),
+    );
+    // Clicking row 1 selects it.
+    stack.step(&mut assets, &vm, &click(100.0, 128.0));
+    let after_click = selected(&stack);
+    // Moving mouse back across row 0 onto Load preserves row 1's selection.
+    stack.step(&mut assets, &vm, &hover(100.0, 98.0));
+    stack.step(&mut assets, &vm, &hover(450.0, 425.0));
+    let on_load_button = (selected(&stack), stack.hovered().map(str::to_string));
+    let loaded = stack.step(&mut assets, &vm, &click(450.0, 425.0)).intents;
+    // Moving onto empty space clears hover completely.
+    stack.step(&mut assets, &vm, &hover(10.0, 10.0));
+    let cleared = (
+        stack.hovered().map(str::to_string),
+        stack.hovered_row().map(|(tag, row)| (tag.to_string(), row)),
+    );
+    // Double clicking row 0 loads save "quick".
+    stack.step(&mut assets, &vm, &click(100.0, 98.0));
+    let dbl = stack.step(&mut assets, &vm, &click(100.0, 98.0)).intents;
+    let load_intent = |id: &str| {
+        vec![Intent::Session(SessionIntent::Solo {
+            save: Some(id.into()),
+            character: None,
+            campaign: None,
+        })]
+    };
+    check("save_load_click_select", {
+        expect("row 0 selected on open", initial == Some(0))
+            .and_then(|()| {
+                expect(
+                    &format!("hovering row 1 preserves selection and is silent: {after_hover:?}"),
+                    after_hover.0 == Some(0)
+                        && after_hover.1 == Some(("LB_GAMES".into(), 1))
+                        && after_hover.2.is_empty(),
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("clicking row 1 selects it: {after_click:?}"),
+                    after_click == Some(1),
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("crossing row 0 to Load keeps row 1 selected: {on_load_button:?}"),
+                    on_load_button == (Some(1), Some("BTN_SAVELOAD".into())),
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("Load acts on clicked save: {loaded:?}"),
+                    loaded == load_intent("0001"),
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("empty space clears hover: {cleared:?}"),
+                    cleared == (None, None),
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("double click loads row 0: {dbl:?}"),
+                    dbl == load_intent("quick"),
+                )
+            })
+            .map(|()| "click selects save, hover never steals selection, double click loads".into())
+    })
+}
+
+fn select_list_hover_tint() -> Check {
+    use fmt_odyssey::gui::Border;
+    let mut assets = Fake::new();
+    let mut proto = button("PROTOITEM", [0, 0, 200, 20], b"");
+    proto.border = Some(Border {
+        corner: "base_c".into(),
+        edge: "base_e".into(),
+        fill: "base_f".into(),
+        dimension: 2,
+        color: Some([1.0; 3]),
+        ..Border::default()
+    });
+    proto.hilight = Some(Border {
+        corner: "hi_c".into(),
+        edge: "hi_e".into(),
+        fill: "hi_f".into(),
+        dimension: 2,
+        color: Some([1.0; 3]),
+        ..Border::default()
+    });
+    let mut shop = list("LB_SHOPITEMS", 0);
+    shop.extent.width = 200;
+    shop.extent.height = 100;
+    shop.proto = Some(Box::new(proto));
+    assets.layouts.insert(
+        "store",
+        root(
+            640,
+            480,
+            vec![
+                shop,
+                list("LB_INVITEMS", 0),
+                list("LB_DESCRIPTION", 120),
+                button("BTN_Accept", [0, 400, 80, 20], b""),
+                button("BTN_Examine", [100, 400, 80, 20], b""),
+                button("BTN_Cancel", [200, 400, 80, 20], b""),
+            ],
+        ),
+    );
+    let ware = |item: u32, name: &str, desc: &str, price: i32| Ware {
+        item,
+        entry: Entry {
+            name: name.as_bytes().to_vec(),
+            description: desc.as_bytes().to_vec(),
+            ..Entry::default()
+        },
+        price,
+    };
+    let vm = ViewModel {
+        store: Some(StoreView {
+            store: 1,
+            stock: vec![
+                ware(1, "Medpac", "Heals.", 40),
+                ware(2, "Stim", "Boosts.", 60),
+            ],
+            credits: 500,
+            sells: true,
+            buys: true,
+            ..StoreView::default()
+        }),
+        ..ViewModel::default()
+    };
+    let mut stack = opened("store", &mut assets, &vm);
+    let sel0 = stack
+        .state_of("LB_SHOPITEMS", &vm)
+        .and_then(|s| s.list)
+        .and_then(|l| l.selected);
+    let hover_frame = stack.step(&mut assets, &vm, &hover(50.0, 30.0));
+    let sel_after_hover = stack
+        .state_of("LB_SHOPITEMS", &vm)
+        .and_then(|s| s.list)
+        .and_then(|l| l.selected);
+    let last = hover_frame.layers.last();
+    let row1_wash = last.is_some_and(|layer| {
+        layer.quads.iter().any(|quad| {
+            quad.texture == TextureId::WHITE && quad.rect[1] >= 20.0 && quad.rect[1] < 40.0
+        })
+    });
+    let row1_soft_glow = last.is_some_and(|layer| {
+        layer.quads.iter().any(|quad| {
+            quad.rect[1] >= 20.0
+                && quad.rect[1] < 40.0
+                && assets.named(quad.texture).as_deref() == Some("hi_c")
+                && (quad.color[3] - 0.35).abs() < 1e-3
+        })
+    });
+    let row1_full_hilight = last.is_some_and(|layer| {
+        layer.quads.iter().any(|quad| {
+            quad.rect[1] >= 20.0
+                && quad.rect[1] < 40.0
+                && assets.named(quad.texture).as_deref() == Some("hi_c")
+                && quad.color[3] >= 0.99
+        })
+    });
+    let row1_hi_fill = last.is_some_and(|layer| {
+        layer.quads.iter().any(|quad| {
+            quad.rect[1] >= 20.0
+                && quad.rect[1] < 40.0
+                && assets.named(quad.texture).as_deref() == Some("hi_f")
+        })
+    });
+    let row0_full = last.is_some_and(|layer| {
+        layer.quads.iter().any(|quad| {
+            quad.rect[1] < 20.0
+                && assets.named(quad.texture).as_deref() == Some("hi_c")
+                && quad.color[3] >= 0.99
+        })
+    });
+    // Arrow Down steps selection immediately and updates LB_DESCRIPTION.
+    stack.step(&mut assets, &vm, &keys(&[Key::Down]));
+    let sel1 = stack
+        .state_of("LB_SHOPITEMS", &vm)
+        .and_then(|s| s.list)
+        .and_then(|l| l.selected);
+    let desc = stack
+        .state_of("LB_DESCRIPTION", &vm)
+        .and_then(|s| s.list)
+        .and_then(|l| l.rows.first().map(|r| r.text.clone()));
+    check("select_list_hover_tint", {
+        expect("row 0 auto-selected on open", sel0 == Some(0))
+            .and_then(|()| {
+                expect(
+                    &format!("hovering row 1 keeps row 0 full and shows soft native glow on row 1: {sel_after_hover:?} row0={row0_full} wash={row1_wash} glow={row1_soft_glow} full={row1_full_hilight} fill={row1_hi_fill}"),
+                    sel_after_hover == Some(0)
+                        && row0_full
+                        && !row1_wash
+                        && row1_soft_glow
+                        && !row1_full_hilight
+                        && !row1_hi_fill,
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("Down updates selection and description immediately: {sel1:?} {desc:?}"),
+                    sel1 == Some(1) && desc == Some(b"Boosts.".to_vec()),
+                )
+            })
+            .map(|()| "Select list shows soft native border glow and updates on Up/Down".into())
+    })
+}
+
+fn instant_list_hover() -> Check {
+    let mut assets = Fake::new();
+    let mut lb = list("LB_ITEMS", 0);
+    lb.extent.width = 200;
+    lb.extent.height = 100;
+    assets.layouts.insert(
+        "container",
+        root(640, 480, vec![lb, button("BTN_OK", [0, 300, 80, 20], b"")]),
+    );
+    let vm = ViewModel {
+        loot: Some(LootView {
+            container: 7,
+            rows: vec![LootRow {
+                items: vec![42],
+                count: 1,
+                ..LootRow::default()
+            }],
+            ..LootView::default()
+        }),
+        ..ViewModel::default()
+    };
+    let mut stack = opened("container", &mut assets, &vm);
+    stack.step(&mut assets, &vm, &hover(500.0, 400.0));
+    let hovered = stack.step(&mut assets, &vm, &hover(50.0, 10.0)).sounds;
+    let on_row = stack.hovered_row().map(|(tag, row)| (tag.to_string(), row));
+    stack.step(&mut assets, &vm, &hover(500.0, 400.0));
+    let off = (
+        stack.hovered().map(str::to_string),
+        stack.hovered_row().map(|(tag, row)| (tag.to_string(), row)),
+    );
+    let taken = stack.step(&mut assets, &vm, &click(50.0, 10.0)).intents;
+    check("instant_list_hover", {
+        expect(
+            &format!("hovering row 0 sounds Entered and tracks row: {hovered:?} {on_row:?}"),
+            hovered == [GuiSound::Entered] && on_row == Some(("LB_ITEMS".into(), 0)),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("leaving clears hover: {off:?}"),
+                off == (None, None),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("single click immediately takes item: {taken:?}"),
+                taken
+                    == vec![Intent::Game(GameAction::Take {
+                        container: 7,
+                        item: 42,
+                        count: None,
+                    })],
+            )
+        })
+        .map(|()| "Instant list highlights on hover, clears on leave, activates on click".into())
+    })
+}
+
+fn equip_eye_hover_clears() -> Check {
+    let mut assets = Fake::new();
+    assets.fonts.insert("dialogfont16x16");
+    assets.layouts.insert("top", root(640, 480, vec![]));
+    assets.layouts.insert(
+        "equip",
+        root(
+            640,
+            480,
+            vec![button("BTN_INV_HEAD", [100, 100, 60, 60], b"")],
+        ),
+    );
+    let vm = ViewModel {
+        character: Some(CharacterView {
+            headgear_setting: Some("headgear.hidden".into()),
+            worn: vec![(0, Owned::default())],
+            ..CharacterView::default()
+        }),
+        ..ViewModel::default()
+    };
+    let mut stack = opened("equip", &mut assets, &vm);
+    let over_eye = stack.step(&mut assets, &vm, &hover(150.0, 110.0));
+    let on_eye = (
+        stack.hovered().map(str::to_string),
+        over_eye.layers.last().map_or(0, |l| l.quads.len()),
+    );
+    let off_eye = stack.step(&mut assets, &vm, &hover(10.0, 10.0));
+    let left_eye = (
+        stack.hovered().map(str::to_string),
+        off_eye.layers.last().map_or(0, |l| l.quads.len()),
+    );
+    check("equip_eye_hover_clears", {
+        expect(
+            &format!("hovering eye shows tooltip ({on_eye:?}), leaving empty space hides it ({left_eye:?})"),
+            on_eye.0.as_deref() == Some("BTN_HEADGEAR")
+                && left_eye.0.is_none()
+                && on_eye.1 > left_eye.1,
+        )
+        .map(|()| "headgear eye tooltip appears on hover and clears on empty space".into())
+    })
+}
+
 pub(super) fn all() -> Vec<Check> {
     vec![
         store_double(),
         control_sounds(),
+        save_load_click_select(),
+        select_list_hover_tint(),
+        instant_list_hover(),
+        equip_eye_hover_clears(),
         tab_swap(),
         take_all(),
         pad_take_all(),

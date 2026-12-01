@@ -99,6 +99,14 @@ impl Source for ResolverSource {
         vfs::lent::lent_script(&self.0, resref)
     }
 
+    fn door_tag_from_git(&self) -> bool {
+        self.0.game == vfs::Game::Kotor2
+    }
+
+    fn lent_icon_map(&self) -> std::collections::BTreeMap<u16, u16> {
+        self.0.lent_icon_map()
+    }
+
     fn exists(&self, resref: &str, restype: ResType) -> bool {
         self.0.find(resref, restype).is_some()
     }
@@ -108,6 +116,10 @@ impl Source for ResolverSource {
 
     fn own_names(&self, restype: ResType) -> Vec<String> {
         self.0.module_names(restype)
+    }
+
+    fn override_names(&self, restype: ResType) -> Vec<String> {
+        self.0.override_names(restype)
     }
 
     fn voice(&self, resref: &str) -> Option<Vec<u8>> {

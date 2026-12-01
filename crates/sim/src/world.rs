@@ -51,6 +51,13 @@ pub mod arena;
 pub mod arena_probes;
 mod bars;
 pub mod charting;
+pub mod cheats;
+#[cfg(feature = "probes")]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "checks and traces set up their own cases on one machine"
+)]
+pub mod cheats_probes;
 pub mod containers;
 #[cfg(feature = "probes")]
 pub mod coop_items;
@@ -61,6 +68,7 @@ use crate::script::effects::Hold;
 #[cfg(feature = "probes")]
 pub mod destroy_probes;
 pub mod falls;
+mod feat_styles;
 #[cfg(feature = "probes")]
 pub mod feats;
 #[cfg(feature = "probes")]
@@ -134,7 +142,7 @@ pub mod reputation_probes;
 pub mod routine_probes;
 #[cfg(feature = "probes")]
 pub mod rows_by_label_probes;
-mod sabers;
+pub(crate) mod sabers;
 mod scene;
 #[cfg(feature = "probes")]
 pub mod scream_probes;
@@ -183,7 +191,7 @@ mod movement;
 #[cfg(feature = "probes")]
 pub mod push_probes;
 mod shut_in;
-mod state;
+pub(crate) mod state;
 #[cfg(feature = "probes")]
 pub mod step_down_probes;
 #[cfg(feature = "probes")]
@@ -331,6 +339,11 @@ impl Rules {
 #[derive(Resource, Default, Clone, Copy)]
 pub(crate) struct DamageTaken(pub(crate) crate::combat::damage::Taken);
 
+/// The session's cheat rule and whether a cheat was carried out
+/// (`Snapshot::cheats`, `cheats`).
+#[derive(Resource, Default, Clone, Copy)]
+pub(crate) struct CheatState(pub(crate) cheats::Cheats);
+
 #[derive(Resource, Default)]
 struct Inputs(TickInput);
 
@@ -343,12 +356,12 @@ struct Talking(Told);
 /// What players see of the items in play (`Snapshot::goods`): the
 /// authority's scripts gather it, a snapshot restores it.
 #[derive(Resource, Default)]
-struct Holding(crate::inventory::Goods);
+struct Holding(pub std::sync::Arc<crate::inventory::Goods>);
 
 /// The story's progress as everyone sees it (`Snapshot::progress`): the
 /// authority's scripts write it, a snapshot restores it.
 #[derive(Resource, Default)]
-struct Progressed(crate::snapshot::Progress);
+struct Progressed(pub std::sync::Arc<crate::snapshot::Progress>);
 
 /// The pazaak matches as everyone sees them (`Snapshot::pazaak`): the
 /// authority's scripts write them, a snapshot restores them.
@@ -358,7 +371,7 @@ struct Tabled(Vec<crate::pazaak::Match>);
 /// Who each seat's player is (`Snapshot::personas`): given where a session
 /// starts (`SimWorld::set_persona`), a snapshot restores it.
 #[derive(Resource, Default)]
-pub(crate) struct Personas(pub Vec<crate::persona::Persona>);
+pub(crate) struct Personas(pub std::sync::Arc<Vec<crate::persona::Persona>>);
 
 /// The party is in combat (`Snapshot::in_combat`): `party::combat` writes it
 /// every step after the hurts, a snapshot restores it. The test KOTOR
@@ -388,7 +401,7 @@ struct Module {
     /// made (`crate::instance`).
     pub(super) instances: Instances,
     /// Its placements as first installed (`Snapshot::roster`).
-    roster: Option<Vec<crate::reconcile::Origin>>,
+    roster: Option<Arc<Vec<crate::reconcile::Origin>>>,
     /// What reconciling the saved objects did as the world loaded or
     /// entered the module (`SimWorld::reconciled`): not state.
     reconciled: Option<crate::reconcile::Report>,
@@ -403,7 +416,7 @@ struct Module {
     /// entered the module (`SimWorld::arrival_fallback`): not state.
     arrival_fallback: Option<String>,
     /// What the party explored of each area's map (`crate::fog`).
-    explored: Vec<crate::fog::Explored>,
+    explored: Arc<Vec<crate::fog::Explored>>,
     /// The scripts' visual effects on its doors and placeables
     /// (`crate::visuals`).
     visuals: Vec<crate::visuals::OnObject>,
@@ -760,6 +773,11 @@ fn made_bodies(id: SimId, object: &Object, at: [f32; 3], placed: usize) -> Vec<B
     let Some(facts) = object.facts.as_ref() else {
         return Vec::new();
     };
+    let contents = if remains::bag_row(&facts.template).is_some() {
+        Contents::SOLID | Contents::REMAINS
+    } else {
+        Contents::SOLID
+    };
     let (sin, cos) = math::sin_cos_deg(facts.yaw);
     facts
         .geometry
@@ -792,7 +810,7 @@ fn made_bodies(id: SimId, object: &Object, at: [f32; 3], placed: usize) -> Vec<B
                 entity: id.0 | BODY,
                 min,
                 max,
-                contents: Contents::SOLID,
+                contents,
             }
         })
         .collect()
@@ -920,7 +938,10 @@ impl SimWorld {
     /// Seat `persona.seat`'s player is `persona` from now on (character
     /// creation's, or the host's default for a seat without one).
     pub fn set_persona(&mut self, persona: crate::persona::Persona) {
-        crate::persona::put(&mut self.world.resource_mut::<Personas>().0, persona);
+        crate::persona::put(
+            Arc::make_mut(&mut self.world.resource_mut::<Personas>().0),
+            persona,
+        );
     }
 
     /// The blades play by `rules` from now on (the session's choice, on the
@@ -959,6 +980,13 @@ impl SimWorld {
     /// The share of the normal damage each side takes.
     pub fn damage_taken(&self) -> crate::combat::damage::Taken {
         self.world.resource::<DamageTaken>().0
+    }
+
+    /// The cheat rule, and whether a cheat was ever carried out outside an
+    /// arena level (`cheats`). The rule changes only by the first seat's
+    /// `CheatOrder::Policy`.
+    pub fn cheats(&self) -> cheats::Cheats {
+        self.world.resource::<CheatState>().0
     }
 
     /// Whether a reply a player takes is shown to the other players in the
@@ -1108,6 +1136,7 @@ impl SimWorld {
         made.good_evil = was.good_evil;
         made.bonus_fp = was.bonus_fp;
         made.save_bonus = was.save_bonus;
+        made.weapon_master_level = was.weapon_master_level;
         sheet.0 = crate::inventory::dress(made, worn.iter().map(|(slot, facts)| (*slot, facts)));
         fighting.0 = Fighter::of(&sheet.0);
         self.set_script_state(state);
@@ -1157,11 +1186,19 @@ impl SimWorld {
         Ok(())
     }
 
-    /// Sets `flags` on every player's sheet (a test's god mode on a world
-    /// loaded from a save).
+    /// Sets `flags` on every player's own or benched sheet (a test's god mode
+    /// on a world loaded from a save, without tainting driven companions).
     pub fn add_player_flags(&mut self, flags: u8) {
-        let mut players = self.world.query::<(&Avatar, &mut PlayerSheet)>();
-        for (_, mut sheet) in players.iter_mut(&mut self.world) {
+        let mut own = self
+            .world
+            .query_filtered::<(&Avatar, &mut PlayerSheet), Without<Object>>();
+        for (_, mut sheet) in own.iter_mut(&mut self.world) {
+            sheet.0.flags |= flags;
+        }
+        let mut benched = self
+            .world
+            .query_filtered::<(&Benched, &mut PlayerSheet), bevy_ecs::query::Allow<Away>>();
+        for (_, mut sheet) in benched.iter_mut(&mut self.world) {
             sheet.0.flags |= flags;
         }
     }
@@ -1171,6 +1208,12 @@ impl SimWorld {
     pub fn drop_player_flags(&mut self, flags: u8) {
         let mut players = self.world.query::<(&Avatar, &mut PlayerSheet)>();
         for (_, mut sheet) in players.iter_mut(&mut self.world) {
+            sheet.0.flags &= !flags;
+        }
+        let mut benched = self
+            .world
+            .query_filtered::<(&Benched, &mut PlayerSheet), bevy_ecs::query::Allow<Away>>();
+        for (_, mut sheet) in benched.iter_mut(&mut self.world) {
             sheet.0.flags &= !flags;
         }
     }
@@ -1244,7 +1287,7 @@ impl SimWorld {
         let who = acting_body(seat, own_id, lent.map(|(id, _)| id));
         let at_tables = (
             &world.resource::<Talking>().0,
-            &world.resource::<Holding>().0,
+            &*world.resource::<Holding>().0,
             &world.resource::<Tabled>().0[..],
             &world.resource::<party::Embattled>().0[..],
         );

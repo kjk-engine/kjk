@@ -265,6 +265,9 @@ impl Restore<'_> {
         sheet.level = character.level;
         sheet.max_hp = character.max_hp;
         sheet.max_fp = character.max_fp;
+        if let (Some(classes), Some(npc)) = (classes, character.npc) {
+            classes.catch_up_companion(&mut sheet, npc);
+        }
         if character.npc.is_some()
             && !sheet.feats.has(sim::combat::sheet::feats::FORCE_SENSITIVE)
             && classes.is_some_and(|classes| {
@@ -318,7 +321,7 @@ impl Restore<'_> {
         state.galaxy.available = story.galaxy.available.iter().copied().collect();
         state.galaxy.selectable = story.galaxy.selectable.iter().copied().collect();
         state.galaxy.selected = story.galaxy.selected;
-        state.reputation = story.adjustments();
+        state.reputation = story.adjustments().into();
         state.unescapable = story.unescapable.iter().cloned().collect();
         state.transit = story.transit.clone();
         state.party.party_ai = story.party_ai;

@@ -188,10 +188,11 @@ the world sooner (a save, a dump, the session's end) waits for the thread
   `KJK_STEP_BATCH=off`. This happens when a pilot or a minigame's bot
   drives, when a break holds at the frame's start, or when a transition
   failed to plan and the steps still ask for it. Only the last tick goes
-  to the thread then. A host that players can join over the network does
-  the same in every frame. Its server takes a guest's command for a tick
-  when the tick's input is made, so the guests' commands keep the time
-  they had to arrive.
+  to the thread then.
+- **A host that players can join over the network** hands every tick to
+  the thread too. The thread takes the guests' commands for a tick from
+  the server just before it steps that tick, so the guests' commands keep
+  the time they had to arrive.
 - **A replay, or a time held by `anim`,** steps every tick in the frame, so
   the frame shows the moment it holds. A guest steps its own world beside
   its frames (docs/NET.md).
@@ -201,6 +202,57 @@ the world sooner (a save, a dump, the session's end) waits for the thread
   character held when the frame began.
 - A dump's `sim` fact counts the ticks stepped
   each way: `ticks_on_main_thread` and `ticks_on_step_thread`.
+
+### Frames that do not wait for the step thread
+
+Since 2026-11-29 a frame does not wait for the step thread to finish its
+ticks before it draws. `KJK_STEP_ASYNC=off` turns this off for the run.
+Every frame then takes the world back before it draws, as described
+above. `KJK_STEP_BATCH=off` turns it off as well.
+
+The main thread keeps the `SimWorld` checked into `game::sim_worker` instead of waiting in `Authority::settle`. It queues up to `MAX_CATCH_UP` (8) ticks, drains completed ticks without blocking, and interpolates between neighbouring landed ticks along a monotonic `ViewClock`. That presentation clock trails issued simulation time by one smoothed frame plus one tick without extrapolating past the newest landed tick.
+
+The frame rate rises most where the step thread cannot keep up with the
+clock. All of these runs were headless at 1280x720 on the `low` preset,
+with the queue off and on in turns.
+
+- On a GTX 1650 with a Xeon E5-2620 v4, the Jekk'Jekk Tarr fight
+  (`crowd_brawl`) went from 7.5 to 23.0 frames a second and the
+  Anchorhead fight (`anchorhead_brawl`) from 12.9 to 17.3. On an RTX 4080
+  with an i7-8700K, the two fights' frame rates rose by 1% and 6%, and
+  their slowest 1% of frames went from 34.8 to 58.0 and from 45.0 to 64.4
+  frames a second. These runs were made on 2026-11-28, before the queue's
+  cap and the view's clock were changed for a slow step thread
+  (https://github.com/kjk-engine/kjk/pull/838).
+- On an M4 Pro on 2026-11-29, while other programs were compiling, the
+  step thread kept up in the bench's scenes, and the frame rate was the
+  same either way: 181 and 179 frames a second in `crowd_brawl`, 123 and
+  125 in `anchorhead_brawl`, 552 and 548 in `cantina` (the median of 6
+  runs each). The picture was 12 to 15 ms behind the clock on average and
+  never more than 77 ms.
+- On the same M4 Pro, an Anchorhead fight with 160 foes in place of 40
+  ran at 15 frames a second with the queue off and at 82 with it on (the
+  median of 5 runs each). The step thread could not keep up in either
+  case. It stepped 60 ticks a second with the queue off and 53 with it
+  on, where the clock asks for 125. So the fight played 13% slower with
+  the queue on, while the picture moved five times as often.
+
+A fight that the step thread cannot keep up with still plays in slow
+motion. The queue changes how often the picture is drawn, not how fast
+the world is stepped.
+
+When the step thread runs slower than real time across multiple frames, the queue cap tightens to the measured landing rate plus one tick to limit latency. Under saturation, `ViewClock` advances at the measured landing rate behind the newest landed tick so frame motion stays smooth.
+
+Co-op hosts use the same queue. The step thread pulls live guest commands right before each tick, delivers screen, sound, and explosion notices ahead of the snapshot, publishes the finished snapshot directly into the shared server, and wakes `net_thread` immediately.
+
+When leaving async queue mode for breaks, menus, holds, transitions, saves, or shutdown, the host checks the world back out, ingests remaining ticks in order so replays stay bit-exact, and slews smoothly up to settled time. Dumps and traces report additional counters in this mode.
+
+- `step_async` records whether the async queue is enabled.
+- `wait_ms_total`, `wait_ms_max`, and `wait_frames` measure blocking waits on the step thread.
+- `frames_without_new_tick_while_due`, `view_held_frames`, `max_queue_depth`, and `cap_hits` track queue saturation and presentation holds.
+- `picture_age_ms_mean` and `picture_age_ms_max` report presentation lag behind issued simulation time.
+- `step_busy_share` measures the step thread's active wall-time share.
+- `KJK_PERF=1` emits `sim.step` counters and `sim.wait` trace spans.
 
 ## Commands
 ```bash

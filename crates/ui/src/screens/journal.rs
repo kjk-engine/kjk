@@ -52,6 +52,7 @@ pub struct Journal {
     /// The completed quests shown, in place of the active ones.
     done: bool,
     sort: Sort,
+    anew: bool,
 }
 
 impl Journal {
@@ -130,18 +131,23 @@ impl Page for Journal {
         } else if tag == "BTN_SWAPTEXT" {
             self.done = !self.done;
             self.selected = None;
+            self.anew = true;
         } else if let Some(sort) = Sort::of(tag) {
             self.sort = sort;
             self.selected = None;
+            self.anew = true;
         }
     }
 
-    fn row(&mut self, list: &str, index: usize, vm: &ViewModel) {
-        self.pointed(list, index, vm);
+    fn lists_anew(&mut self) -> bool {
+        std::mem::take(&mut self.anew)
     }
 
-    /// The row the pointer or the cursor comes to is chosen, as in KOTOR 2.
-    fn pointed(&mut self, _: &str, index: usize, _: &ViewModel) {
+    fn row(&mut self, list: &str, index: usize, vm: &ViewModel) {
+        self.select(list, index, vm);
+    }
+
+    fn select(&mut self, _: &str, index: usize, _: &ViewModel) {
         self.selected = Some(index);
     }
 

@@ -1,0 +1,78 @@
+# Limits how many pull requests one contributor can have open at a time,
+# so a newcomer cannot fill the review queue. A contributor with no merged
+# pull request here can have 1 open. A contributor with at least 1 merged
+# can have 3 open. Anyone with the triage role or higher on the repository
+# has no limit, and neither do bots. A pull request over the limit is closed
+# with a comment that explains the rule. Its author can reopen it once one
+# of their others is merged or closed, and this check runs again then.
+#
+# The trigger is pull_request_target because a pull request from a fork
+# gets a read-only token under pull_request, which could not comment or
+# close. That is safe here: the job never checks out or runs the pull
+# request's code. Keep it that way.
+name: pr intake
+
+on:
+  pull_request_target:
+    types: [opened, reopened]
+
+permissions:
+  pull-requests: write
+  issues: write
+
+jobs:
+  limit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v9
+        with:
+          script: |
+            // Open pull requests allowed, by how many the author has had
+            // merged. The last entry applies to every higher count.
+            const MAX_OPEN_BY_MERGED = [1, 3];
+            const UNLIMITED_ROLES = ['triage', 'write', 'maintain', 'admin'];
+
+            const pr = context.payload.pull_request;
+            const { owner, repo } = context.repo;
+            const author = pr.user.login;
+            if (pr.user.type === 'Bot') return;
+
+            // `role_name`, not `permission`: the older field reports a
+            // triage member as "read", the same as any visitor.
+            const { data: access } = await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username: author });
+            if (UNLIMITED_ROLES.includes(access.role_name)) return;
+
+            const { data: search } = await github.request('GET /search/issues', {
+              q: `repo:${owner}/${repo} is:pr is:merged author:${author}`,
+              per_page: 1,
+            });
+            const merged = search.total_count;
+            const maxOpen = MAX_OPEN_BY_MERGED[Math.min(merged, MAX_OPEN_BY_MERGED.length - 1)];
+
+            // Listed, not searched: the search index can be a few seconds
+            // behind and miss the pull request that was just opened.
+            const open = (await github.paginate(github.rest.pulls.list, { owner, repo, state: 'open', per_page: 100 }))
+              .filter((other) => other.user.login === author && other.number !== pr.number);
+
+            // A newly opened pull request only counts the older ones
+            // against itself. When several are opened in the same moment,
+            // the oldest ones stay open and the rest close, instead of each
+            // closing because of the others. A reopened one counts them all.
+            const ahead = context.payload.action === 'opened'
+              ? open.filter((other) => other.number < pr.number)
+              : open;
+            if (ahead.length < maxOpen) return;
+
+            const who = merged === 0
+              ? 'A contributor with no merged pull request here yet'
+              : 'A contributor with a merged pull request here';
+            const others = ahead.map((other) => `#${other.number}`).join(', ');
+            await github.rest.issues.createComment({
+              owner, repo, issue_number: pr.number,
+              body: [
+                `Thanks for the contribution, @${author}.`,
+                `${who} can have ${maxOpen} open at a time, and you already have ${others} open, so I have closed this one. Nothing is wrong with it. You can reopen it when one of the others is merged or closed.`,
+                `The limits are in [CONTRIBUTING.md](https://github.com/${owner}/${repo}/blob/main/CONTRIBUTING.md#branches-and-pull-requests). They are there so that every pull request gets a proper review.`,
+              ].join('\n\n'),
+            });
+            await github.rest.pulls.update({ owner, repo, pull_number: pr.number, state: 'closed' });

@@ -44,9 +44,8 @@ Y. A slot contains a Force power, a feat attack, mines, stealth mode, or one
 kind of item: medpacs, stims, energy shields or grenades. Hold [Power wheel]
 to open the power wheel. The wheel lists what the character can use that is
 not on the bar and that the player has not hidden. An item kind on the bar
-stays on the wheel while the character carries two or more different items
-of that kind. The player points at an entry and lets go of [Power wheel] to
-use it. The Action bar button on the
+stays on the wheel while the character carries any item of that kind. The
+player points at an entry and lets go of [Power wheel] to use it. The Action bar button on the
 Abilities page opens the action bar setup screen. On that screen the player
 puts Force powers, feat attacks, items, mines and stealth mode on the bar.
 [Stealth mode] acts at once.
@@ -89,6 +88,10 @@ styles. The fast style requires Flurry. The medium style requires Critical
 Strike, or only proficiency with the weapon. The strong style requires Power
 Attack.
 
+Flurry, Critical Strike and Power Attack on the action bar or the power wheel
+also switch the style of a single blade. Flurry switches to the fast style,
+Critical Strike to the medium style and Power Attack to the strong style.
+
 With a double-bladed lightsaber, [Saber style] turns the second blade off and
 on. With one blade lit, it fights like a single lightsaber. It then has no
 special attacks except the fast style's lunge. A character with two weapons
@@ -97,7 +100,8 @@ always fights in the dual style.
 A style change made during a swing takes effect when the swing ends. 
 [Next feat attack] chooses which melee feat a character with two weapons or a
 double-bladed lightsaber uses. Each press moves on to the next feat the
-character knows, and then to no feat.
+character knows, and then to no feat. With a single blade, [Next feat attack]
+changes the style in the same way as [Saber style].
 """
 applies = ["kind:lightsaber", "feat:FLURRY", "feat:CRITICAL_STRIKE", "feat:POWER_ATTACK"]
 
@@ -391,7 +395,7 @@ the item kinds, and the last group of mines, stealth mode and feat attacks.
 
 The wheel leaves out the powers the player hid and what is on the bar. An
 item kind on the bar is the one exception. It stays on the wheel while the
-character carries two or more different items of that kind. Mines show only
+character carries any item of that kind. Mines show only
 while the party carries a mine and the character has at least 1 rank in
 Demolitions. A lower version of a power the character knows, such as Shock
 for a character who knows Force Lightning, is hidden until the player shows
@@ -543,7 +547,7 @@ no key is held then, the key held when [Alt attack] was pressed picks it.
 When no key is held at either moment, the first finisher plays. No key or
 [Forward] punches the enemy and knocks it down. [Strafe left] or
 [Strafe right] catches its kick by the foot, swings it over and slams it to
-the ground. The slam always kills it. [Backward] chokes it and throws it to
+the ground, knocking it down. [Backward] chokes it and throws it to
 the ground. Each blow of a finisher deals the damage of
 a whole round of punches, and it always hits. An enemy that a blow would
 kill dies when the finisher lets it go. After [Backward], such an enemy
