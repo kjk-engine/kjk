@@ -2075,9 +2075,13 @@ impl Cloth {
                 if sum < 1e-9 {
                     continue;
                 }
-                let lambda = -gap / sum;
+                // No end moves farther than the edges overlap. Two edges
+                // meeting next to a pinned end moved the free end by the
+                // overlap over its share of the meeting: Revan's front flap
+                // threw one of its particles 3.8 m in his back flip.
                 for k in 0..4 {
-                    positions[ends[k]] += way * (lambda * w[k] * shares[k]);
+                    let share = (w[k] * shares[k] / sum).clamp(-1.0, 1.0);
+                    positions[ends[k]] += way * (-gap * share);
                 }
             }
         }
