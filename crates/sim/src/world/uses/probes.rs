@@ -771,7 +771,7 @@ void SignalEvent(object oObject, event evToRun);
     let is_stunned = npc_entity
         .and_then(|e| e.fighter)
         .is_some_and(|f| f.force.stunned(snap2.time_ms));
-    let targetable = crate::target::candidates(&world.level(), &snap2, None)
+    let targetable = crate::target::candidates(world.level(), &snap2, None)
         .iter()
         .any(|c| c.index == npc_index);
     checks.push((
