@@ -145,8 +145,9 @@ fn library() -> crate::script::Library {
 /// The party check, run by the module (`PARTY`): three message boxes for
 /// every seat, numbered `GetIsPC(GetPartyMemberByIndex(1))`,
 /// `GetPartyMemberCount()` and `GetIsObjectValid(GetNextPC())` after
-/// `GetFirstPC()`: 0, 3 and 0 when the scripts see one main character
-/// and two companions.
+/// `GetFirstPC()`: 0, 3 and 1 when the scripts see one main character
+/// and two companions (companions are walked by `GetNextPC`, though
+/// `GetIsPC` remains false for un-driven companions).
 fn party_script() -> crate::script::Library {
     use fmt_odyssey::ncs::{Const, Op};
     const CATALOG: &str = r#"
@@ -1977,7 +1978,7 @@ fn assigned(ran: &Ran) -> Vec<(&'static str, Result<String, String>)> {
         (
             "scripts_see_one_pc",
             check(
-                ran.boxes == [0, 3, 0],
+                ran.boxes == [0, 3, 1],
                 format!(
                     "GetIsPC(member 1), GetPartyMemberCount, GetNextPC valid: {:?}",
                     ran.boxes

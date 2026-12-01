@@ -149,7 +149,7 @@ pub use world::locks;
 #[cfg(feature = "probes")]
 pub use world::made_waypoint_probes;
 #[cfg(feature = "probes")]
-pub use world::minds_probes;
+pub use world::{battle_ring_probes, minds_probes};
 pub use world::objects;
 #[cfg(feature = "probes")]
 pub use world::own_item_probes;

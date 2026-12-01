@@ -190,6 +190,7 @@ const GROUPS: &[Group] = &[
     ("fists", sim::strikes::fist_probes),
     ("baton", sim::strikes::baton_probes),
     ("minds", sim::minds_probes),
+    ("battle ring", sim::battle_ring_probes),
     ("pace", sim::pace_probes::probes),
     ("party fights", sim::party_fights_probes::probes),
     ("downed switch", sim::party_fights_probes::passing),

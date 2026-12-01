@@ -974,6 +974,7 @@ pub(super) fn think(
                         rules.0.duel() && unarmed && !beast && !kotor && grab_ready,
                     ),
                 };
+                command = inside_exit_triggers(&level.0, ps, entry.ps.origin, command);
                 // A passive attack (a scene's, `CutsceneAttack`) faces its
                 // target and starts nothing: a gunner fires only the shots
                 // its script decided, a melee attacker steps into reach and
@@ -1898,6 +1899,72 @@ fn on_the_mesh(level: &crate::Level, ps: &MotionState, command: Command) -> Comm
     }
 }
 
+/// Whether stepping to `ahead` (units) stays inside every non-trap, non-exit
+/// `OnExit` trigger (such as Dxun's Mandalorian battle circle `tr_circle`)
+/// that currently contains both the fighter at `origin` and its `target`.
+fn ring_allows(level: &crate::Level, origin: Vec3, target: Vec3, ahead: Vec3) -> bool {
+    let Some(module) = level.module() else {
+        return true;
+    };
+    let origin = math::scale(origin, UNIT);
+    let target = math::scale(target, UNIT);
+    let ahead = math::scale(ahead, UNIT);
+    let nav = level.nav().map(|nav| &**nav);
+    for placement in &module.placements {
+        let crate::module::Placement::Own(facts) = placement else {
+            continue;
+        };
+        if facts.kind != crate::module::ObjectKind::Trigger
+            || facts.trap.is_some()
+            || facts.exit().is_some()
+            || crate::script::Hook::Exit.of(facts).is_none()
+        {
+            continue;
+        }
+        if facts.contains(origin, nav)
+            && facts.contains(target, nav)
+            && !facts.contains(ahead, nav)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// Keeps a fighting mind from voluntarily walking, strafing or sliding out
+/// of an `OnExit` ring trigger that holds both it and its target, while
+/// leaving external knockback velocity free to push it out.
+fn inside_exit_triggers(
+    level: &crate::Level,
+    ps: &MotionState,
+    target: Vec3,
+    command: Command,
+) -> Command {
+    if command.forward == 0 && command.right == 0 {
+        return command;
+    }
+    let yaw = math::short_to_degrees(command.angles[1].wrapping_add(ps.view_offset[1]));
+    let (sin, cos) = math::sin_cos_deg(yaw);
+    let (forward, right) = (f32::from(command.forward), f32::from(command.right));
+    let way = [cos * forward + sin * right, sin * forward - cos * right];
+    let length = math::flat_length([way[0], way[1], 0.0]);
+    let step = LEDGE_AHEAD + crate::motion::stopping_distance(math::flat_length(ps.velocity));
+    let ahead = [
+        ps.origin[0] + way[0] / length * step,
+        ps.origin[1] + way[1] / length * step,
+        ps.origin[2],
+    ];
+    if ring_allows(level, ps.origin, target, ahead) {
+        command
+    } else {
+        Command {
+            forward: 0,
+            right: 0,
+            ..command
+        }
+    }
+}
+
 /// What a gunner fights with (`shoot`).
 #[derive(Clone, Copy)]
 struct Gun {
@@ -2243,12 +2310,25 @@ fn fight(
         // the mesh, where it stands to strike up. On the perch no mesh lies
         // under it: it keeps to the top it stands on.
         let clear = |forward: i8, right: i8| {
-            stand_at.is_some()
+            let mesh_clear = stand_at.is_some()
                 || if atop {
                     crate::walk::way_aloft(level, ps, forward, right)
                 } else {
                     crate::walk::way_clear(level, ps, forward, right)
-                }
+                };
+            if !mesh_clear || (forward == 0 && right == 0) {
+                return mesh_clear;
+            }
+            let (sin, cos) = math::sin_cos_deg(ps.view[1]);
+            let (f, r) = (f32::from(forward), f32::from(right));
+            let way = [cos * f + sin * r, sin * f - cos * r];
+            let length = math::flat_length([way[0], way[1], 0.0]);
+            let ahead = [
+                ps.origin[0] + way[0] / length * LEDGE_AHEAD,
+                ps.origin[1] + way[1] / length * LEDGE_AHEAD,
+                ps.origin[2],
+            ];
+            ring_allows(level, ps.origin, target.ps.origin, ahead)
         };
         let mut dice = pace::Dice::new(now, me);
         let (way, reaction) = mind.pace.decide(&sight, now, &mut dice, &clear);
@@ -2520,4 +2600,4 @@ fn begin_round<'a>(
 #[cfg(feature = "probes")]
 mod probes;
 #[cfg(feature = "probes")]
-pub use probes::probes;
+pub use probes::{battle_ring_probes, probes};
