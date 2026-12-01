@@ -2209,11 +2209,11 @@ impl Engine<'_> {
                         || self.exists(id),
                 )
             }
-            // The original walks its list of players and gives each one's
-            // main character (`View::main_characters`). A leader change moves none of
-            // them: with a companion leading, `GetFirstPC` is still the
-            // main character, who then follows.
-            GetFirstPC => self.first(caller, walk::MAIN_CHARACTERS, self.main_characters()),
+            // `GetFirstPC` / `GetNextPC` walk every seat's main character followed
+            // by the party companions (`pcs`). Area scripts such as Dxun's
+            // Mandalorian battle circle iterate the party with `GetNextPC()` to
+            // bench and warp companions before a solo duel begins.
+            GetFirstPC => self.first(caller, walk::MAIN_CHARACTERS, self.pcs()),
             GetNextPC => self.next(caller, walk::MAIN_CHARACTERS),
             // The first seat's main character leads, or the companion made leader
             // (`SetPartyLeader`, `Action::SetLeader`), which the first seat
@@ -3282,7 +3282,7 @@ impl Engine<'_> {
                 usize::try_from(int(args, 0))
                     .ok()
                     .zip(self.character(self.skilled(object(args, 1))))
-                    .is_some_and(|(skill, c)| c.sheet.skills.get(skill).is_some_and(|r| *r > 0)),
+                    .is_some_and(|(skill, c)| crate::stealth::has_skill(&c.sheet, skill)),
             ),
             // Both games': the rank with its effects and worn items, feats
             // and the key ability's modifier, as their executables read it
@@ -6362,6 +6362,19 @@ impl Engine<'_> {
     /// drives. `is_pc` is the question that includes them.
     fn main_characters(&self) -> Vec<ObjectId> {
         self.view.main_characters(&self.state.party)
+    }
+
+    /// Every seat's main character followed by the current party companions
+    /// (deduplicated, preserving order) for `GetFirstPC` / `GetNextPC`.
+    fn pcs(&self) -> Vec<ObjectId> {
+        let mut out = self.main_characters();
+        for creature in self.state.party.creatures() {
+            let id = ObjectId(creature);
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+        out
     }
 
     /// While a companion leads, this is that companion and not the main
