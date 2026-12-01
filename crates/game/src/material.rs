@@ -59,6 +59,8 @@ const BACKGROUND_SHADER: Handle<Shader> = uuid_handle!("8c3f1a4b-6e29-4d70-9a12-
 /// A motion proxy's vertex stage outside the prepass: every vertex off the
 /// screen, so it draws nothing there (`motion_proxy`).
 const NOWHERE_SHADER: Handle<Shader> = uuid_handle!("d93a0f57-2b6e-4c18-a7d4-85e1b3c6f209");
+const NOWHERE_FRAGMENT_SHADER: Handle<Shader> =
+    uuid_handle!("e47b2c91-6f3a-4d8e-b1c5-9a2d7e4f8013");
 /// An emitter's particles' vertex stage: their places, texture coordinates
 /// and colours read from its own list (`OdysseyMaterial::particles`).
 pub(crate) const PARTICLES_SHADER: Handle<Shader> =
@@ -753,6 +755,12 @@ impl Plugin for OdysseyMaterialPlugin {
             app,
             NOWHERE_SHADER,
             "nowhere.wgsl",
+            crate::shader_checks::wgsl
+        );
+        load_internal_asset!(
+            app,
+            NOWHERE_FRAGMENT_SHADER,
+            "nowhere_fragment.wgsl",
             crate::shader_checks::wgsl
         );
         let _ = app
@@ -3033,6 +3041,38 @@ fn list_shader(key: OdysseyKey) -> Handle<Shader> {
     }
 }
 
+/// Strips vertex-only and unused Bevy PBR defs from the fragment stage so
+/// meshes with different skinning, blend-mode, or unused PBR flags share one
+/// compiled fragment shader variant.
+fn prune_fragment_defs(defs: &mut Vec<ShaderDefVal>) {
+    defs.retain(|def| {
+        !matches!(
+            def,
+            ShaderDefVal::Bool(name, _)
+                if matches!(
+                    name.as_str(),
+                    "SKINNED"
+                        | "HAS_PREVIOUS_SKIN"
+                        | "SKINS_USE_UNIFORM_BUFFERS"
+                        | "MORPH_TARGETS"
+                        | "HAS_PREVIOUS_MORPH"
+                        | "LOAD_PREPASS_NORMALS"
+                        | "MAY_DISCARD"
+                        | "PREMULTIPLY_ALPHA"
+                        | "BLEND_PREMULTIPLIED_ALPHA"
+                        | "BLEND_MULTIPLY"
+                        | "ALPHA_TO_COVERAGE"
+                        | "PBR_TRANSMISSION_TEXTURES_SUPPORTED"
+                        | "PBR_MULTI_LAYER_MATERIAL_TEXTURES_SUPPORTED"
+                        | "PBR_ANISOTROPY_TEXTURE_SUPPORTED"
+                        | "PBR_SPECULAR_TEXTURES_SUPPORTED"
+                        | "BLUE_NOISE_TEXTURE"
+                        | "DFG_LUT"
+                )
+        )
+    });
+}
+
 impl Material for OdysseyMaterial {
     fn fragment_shader() -> ShaderRef {
         ShaderRef::Handle(SHADER)
@@ -3130,6 +3170,7 @@ impl Material for OdysseyMaterial {
                 swayed(descriptor, layout)?;
             }
             if let Some(fragment) = descriptor.fragment.as_mut() {
+                prune_fragment_defs(&mut fragment.shader_defs);
                 if key.cut {
                     fragment.shader_defs.push("CUT_ZERO_ALPHA".into());
                 }
@@ -3147,6 +3188,8 @@ impl Material for OdysseyMaterial {
             // The main pass is the mesh's own: its proxy draws nothing here.
             descriptor.vertex.shader = NOWHERE_SHADER;
             if let Some(fragment) = descriptor.fragment.as_mut() {
+                fragment.shader = NOWHERE_FRAGMENT_SHADER;
+                fragment.shader_defs.clear();
                 for target in fragment.targets.iter_mut().flatten() {
                     target.write_mask = ColorWrites::empty();
                 }
@@ -3165,6 +3208,7 @@ impl Material for OdysseyMaterial {
         }
         descriptor.primitive.cull_mode = cull_mode;
         if let Some(fragment) = descriptor.fragment.as_mut() {
+            prune_fragment_defs(&mut fragment.shader_defs);
             // With the structures available, a view that blends its frames
             // (TAA or DLSS, which jitter) traces rays against them under
             // Ultra. A view under MSAA never does, and keeps the shader

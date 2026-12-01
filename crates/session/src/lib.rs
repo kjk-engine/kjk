@@ -536,30 +536,6 @@ pub fn plan_with(
     let read_ms = started.elapsed().as_secs_f64() * 1000.0 - templates_ms;
 
     progress(PLAN_READ);
-    let started = Instant::now();
-    // This process's build, else the store's bake, else built (and kept).
-    let (built, cached) = match cache.and_then(|cache| cache.get(request)) {
-        Some(built) => (built, true),
-        None => {
-            let (baked, place) = cache.map_or((None, None), |cache| cache.baked(request));
-            let from_store = baked.is_some();
-            let built = match baked {
-                Some(baked) => baked,
-                None => build_area(source, request, &ir.areas[area], progress)?,
-            };
-            if let Some(cache) = cache {
-                if !from_store {
-                    cache.bake(place, &built);
-                }
-                cache.put(request, built.clone());
-            }
-            (built, from_store)
-        }
-    };
-    let collision_ms = started.elapsed().as_secs_f64() * 1000.0;
-    progress(PLAN_BUILT);
-    let brushes = built.collision.brush_count();
-
     let exits = data
         .objects()
         .filter_map(|object| {
@@ -573,81 +549,130 @@ pub fn plan_with(
         })
         .collect();
     let scripts = data.objects().map(|object| object.scripts.len()).sum();
+    let bakes = cache.and_then(|cache| cache.bakes.as_ref());
+    let voices = imported.map(|imported| &imported.voices);
+    let area_ir = &ir.areas[area];
+    // Collision/nav build and script/dialogue gathering touch disjoint state,
+    // so run them side by side when either is cold.
+    let ((built, cached, collision_ms), (placeables, minigame, library, script_ms)) =
+        std::thread::scope(|scope| {
+            let gathered_scripts = scope.spawn(|| {
+                let started = Instant::now();
+                // The placeable templates scripts may make: the module's own
+                // (a party's backpack, Kashyyyk's lift basket); the install's
+                // shared ones its scripts name join once the library says which.
+                let placeables: BTreeMap<String, Arc<sim::module::ObjectData>> = source
+                    .own_names(fmt_odyssey::ResType::UTP)
+                    .into_iter()
+                    .filter_map(|name| {
+                        let facts = sheets::placeable_template(&mut tables, &name)?;
+                        Some((name, Arc::new(facts)))
+                    })
+                    .collect();
+                // Their hooks and conversations join the library as the
+                // creatures' do; and the scripts the game's own screens run
+                // (the galaxy map's travel), and the area's minigame's hooks.
+                let minigame = area_ir.minigame.as_ref().map(|game| {
+                    let per_player_hp = encounters::per_player_hp(&changes);
+                    minigame::rules(source, game, per_player_hp)
+                });
+                let made = || creatures.iter().chain(placeables.iter());
+                let hooked: Vec<String> = made()
+                    .flat_map(|(_, facts)| &facts.scripts)
+                    .map(|(_, script)| script.clone())
+                    .chain(SCREEN_SCRIPTS.iter().map(|script| script.to_string()))
+                    .chain(
+                        minigame
+                            .iter()
+                            .flat_map(|rules| rules.scripts().map(str::to_string)),
+                    )
+                    .collect();
+                let spoken: BTreeMap<String, String> = made()
+                    .filter(|(_, facts)| !facts.conversation.is_empty())
+                    .map(|(name, facts)| (name.clone(), facts.conversation.clone()))
+                    .collect();
+                // The conversations of the creature templates the module
+                // carries in its own archives: a script may make any of them
+                // under a name it puts together as it runs, which no string of
+                // it holds whole (the Manaan pazaak tournament of K1 Restoration
+                // makes "k1r_pazprelim_2" + "a").
+                let carried: Vec<String> = source
+                    .own_names(fmt_odyssey::ResType::UTC)
+                    .into_iter()
+                    .filter_map(|name| spoken.get(&name).cloned())
+                    .collect();
+                let gather = |hooked: Vec<String>| {
+                    library::script_library(
+                        source,
+                        &data,
+                        hooked,
+                        (&spoken, &carried),
+                        voices,
+                        bakes.map(|bakes| (bakes, request)),
+                    )
+                };
+                let mut library = gather(hooked.clone());
+                // The install's shared placeable templates the gathered scripts
+                // name (`CreateObject` takes a template its script holds) may
+                // have hooks of their own: a Force power's aura that drains on
+                // its heartbeat. When the library lacks one of those scripts,
+                // it is gathered again with them.
+                if let Some(first) = &library {
+                    let missing: BTreeSet<String> = first
+                        .strings
+                        .iter()
+                        .filter(|name| {
+                            !placeables.contains_key(*name) && source.exists(name, ResType::UTP)
+                        })
+                        .filter_map(|name| sheets::placeable_template(&mut tables, name))
+                        .flat_map(|facts| facts.scripts.into_iter().map(|(_, script)| script))
+                        .filter(|script| {
+                            !script.is_empty() && first.library.program(script).is_none()
+                        })
+                        .collect();
+                    if !missing.is_empty() {
+                        library = gather(hooked.into_iter().chain(missing).collect());
+                    }
+                }
+                let script_ms = started.elapsed().as_secs_f64() * 1000.0;
+                (placeables, minigame, library, script_ms)
+            });
+
+            let started = Instant::now();
+            // This process's build, else the store's bake, else built (and kept).
+            let area_result = (|| -> Result<(Area, bool), PlanError> {
+                let (built, cached) = match cache.and_then(|cache| cache.get(request)) {
+                    Some(built) => (built, true),
+                    None => {
+                        let (baked, place) = cache.map_or((None, None), |cache| cache.baked(request));
+                        let from_store = baked.is_some();
+                        let built = match baked {
+                            Some(baked) => baked,
+                            None => build_area(source, request, area_ir, progress)?,
+                        };
+                        if let Some(cache) = cache {
+                            if !from_store {
+                                cache.bake(place, &built);
+                            }
+                            cache.put(request, built.clone());
+                        }
+                        (built, from_store)
+                    }
+                };
+                Ok((built, cached))
+            })();
+            let collision_ms = started.elapsed().as_secs_f64() * 1000.0;
+            let scripts_out = gathered_scripts
+                .join()
+                .expect("the script library thread does not panic");
+            let (built, cached) = area_result?;
+            Ok::<_, PlanError>(((built, cached, collision_ms), scripts_out))
+        })?;
+    progress(PLAN_BUILT);
+    let brushes = built.collision.brush_count();
+
     // The creatures the party and scripts may make: their hooks' scripts
     // join the library (a companion's party AI).
-    let started = Instant::now();
-    // The placeable templates scripts may make: the module's own (a party's
-    // backpack, Kashyyyk's lift basket); the install's shared ones its
-    // scripts name join once the library says which.
-    let placeables: BTreeMap<String, Arc<sim::module::ObjectData>> = own(fmt_odyssey::ResType::UTP)
-        .into_iter()
-        .filter_map(|name| {
-            let facts = sheets::placeable_template(&mut tables, &name)?;
-            Some((name, Arc::new(facts)))
-        })
-        .collect();
-    // Their hooks and conversations join the library as the creatures'
-    // do; and the scripts the game's own screens run (the galaxy map's
-    // travel), and the area's minigame's hooks.
-    let minigame = ir.areas[area].minigame.as_ref().map(|game| {
-        let per_player_hp = encounters::per_player_hp(&changes);
-        minigame::rules(source, game, per_player_hp)
-    });
-    let made = || creatures.iter().chain(placeables.iter());
-    let hooked: Vec<String> = made()
-        .flat_map(|(_, facts)| &facts.scripts)
-        .map(|(_, script)| script.clone())
-        .chain(SCREEN_SCRIPTS.iter().map(|script| script.to_string()))
-        .chain(
-            minigame
-                .iter()
-                .flat_map(|rules| rules.scripts().map(str::to_string)),
-        )
-        .collect();
-    let spoken: BTreeMap<String, String> = made()
-        .filter(|(_, facts)| !facts.conversation.is_empty())
-        .map(|(name, facts)| (name.clone(), facts.conversation.clone()))
-        .collect();
-    // The conversations of the creature templates the module carries in its
-    // own archives: a script may make any of them under a name it puts
-    // together as it runs, which no string of it holds whole (the Manaan
-    // pazaak tournament of K1 Restoration makes "k1r_pazprelim_2" + "a").
-    let carried: Vec<String> = own(fmt_odyssey::ResType::UTC)
-        .into_iter()
-        .filter_map(|name| spoken.get(&name).cloned())
-        .collect();
-    let voices = imported.map(|imported| &imported.voices);
-    let bakes = cache.and_then(|cache| cache.bakes.as_ref());
-    let gather = |hooked: Vec<String>| {
-        library::script_library(
-            source,
-            &data,
-            hooked,
-            (&spoken, &carried),
-            voices,
-            bakes.map(|bakes| (bakes, request)),
-        )
-    };
-    let mut library = gather(hooked.clone());
-    // The install's shared placeable templates the gathered scripts name
-    // (`CreateObject` takes a template its script holds) may have hooks of
-    // their own: a Force power's aura that drains on its heartbeat. When
-    // the library lacks one of those scripts, it is gathered again with
-    // them.
-    if let Some(first) = &library {
-        let missing: BTreeSet<String> = first
-            .strings
-            .iter()
-            .filter(|name| !placeables.contains_key(*name) && source.exists(name, ResType::UTP))
-            .filter_map(|name| sheets::placeable_template(&mut tables, name))
-            .flat_map(|facts| facts.scripts.into_iter().map(|(_, script)| script))
-            .filter(|script| !script.is_empty() && first.library.program(script).is_none())
-            .collect();
-        if !missing.is_empty() {
-            library = gather(hooked.into_iter().chain(missing).collect());
-        }
-    }
-    let script_ms = started.elapsed().as_secs_f64() * 1000.0;
     let started = Instant::now();
     let gathered_stored = library.as_ref().is_some_and(|library| library.stored);
     let library = library.map(

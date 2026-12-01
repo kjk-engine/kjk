@@ -3925,6 +3925,7 @@ impl Shipped {
                     .to_array()
             })
             .collect();
+        let count = positions.len();
         let mut mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
@@ -3932,6 +3933,8 @@ impl Shipped {
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs.clone());
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0.0f32; 2]; count]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0f32; 4]; count]);
         mesh.insert_indices(Indices::U32(self.indices.clone()));
         mesh
     }
@@ -4039,17 +4042,29 @@ pub(crate) fn odyssey_mesh(
     fn pick<T: Copy>(values: &[T], vertices: &[u32]) -> Vec<T> {
         vertices.iter().map(|&v| values[v as usize]).collect()
     }
+    let v_count = vertices.len();
     let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, usage);
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pick(&part.positions, &vertices));
     if part.normals.len() == count {
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, pick(&part.normals, &vertices));
     }
-    if part.uv1.len() == count {
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, pick(&part.uv1, &vertices));
-    }
-    if lightmapped {
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, pick(&part.uv2, &vertices));
-    }
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_UV_0,
+        if part.uv1.len() == count {
+            pick(&part.uv1, &vertices)
+        } else {
+            vec![[0.0f32; 2]; v_count]
+        },
+    );
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_UV_1,
+        if lightmapped {
+            pick(&part.uv2, &vertices)
+        } else {
+            vec![[0.0f32; 2]; v_count]
+        },
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0f32; 4]; v_count]);
     mesh.insert_indices(Indices::U32(indices));
     mesh
 }
@@ -4163,7 +4178,8 @@ pub(crate) fn blade_mesh(mut positions: Vec<[f32; 3]>, mut uvs: Vec<[f32; 2]>) -
     let indices: Vec<u32> = (0..quads as u32)
         .flat_map(|q| [0, 1, 2, 0, 2, 3].map(|i| q * 4 + i))
         .collect();
-    let normals = vec![[0.0, 0.0, 1.0]; positions.len()];
+    let count = positions.len();
+    let normals = vec![[0.0, 0.0, 1.0]; count];
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
@@ -4171,6 +4187,8 @@ pub(crate) fn blade_mesh(mut positions: Vec<[f32; 3]>, mut uvs: Vec<[f32; 2]>) -
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0.0f32; 2]; count]);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0f32; 4]; count]);
     mesh.insert_indices(Indices::U32(indices));
     mesh
 }
@@ -4272,7 +4290,8 @@ pub(crate) fn coloured_triangles(
     if indices.is_empty() {
         return coloured_quads(Vec::new(), Vec::new(), Vec::new());
     }
-    let normals = vec![[0.0, 0.0, 1.0]; positions.len()];
+    let count = positions.len();
+    let normals = vec![[0.0, 0.0, 1.0]; count];
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
@@ -4280,6 +4299,7 @@ pub(crate) fn coloured_triangles(
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0.0f32; 2]; count]);
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours);
     mesh.insert_indices(Indices::U32(indices));
     mesh

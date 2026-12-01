@@ -311,6 +311,15 @@ pub(crate) struct WarmMaterials<'w> {
 
 type OdysseySpec = (Surface, bool, bool, bool, bool, bool, bool, bool, bool, bool);
 
+fn canonical_surface(surface: Surface) -> Surface {
+    match surface {
+        Surface::OpaqueEnvMasked => Surface::Opaque,
+        Surface::BlendVertex => Surface::Blend,
+        Surface::Lighten => Surface::Additive,
+        other => other,
+    }
+}
+
 fn format_odyssey_pair(
     (
         surface,
@@ -329,7 +338,7 @@ fn format_odyssey_pair(
     let b = |v: bool| u8::from(v);
     format!(
         "odyssey {} {} {} {} {} {} {} {} {} {} {shape}",
-        surface.name(),
+        canonical_surface(surface).name(),
         b(culled),
         b(particles),
         b(listed),
@@ -1104,25 +1113,25 @@ const PAIRS: &str = "warmup/pairs";
 
 fn pairs_key(module: &str) -> store::Key {
     let normalized = module.to_ascii_lowercase();
-    store::Key::of("warmup-pairs-v3", &[normalized.as_bytes()])
+    store::Key::of("warmup-pairs-v4", &[normalized.as_bytes()])
 }
 
 /// Small core set used on a completely cold store before any area pairs have
 /// been learned.
 const CORE_PAIRS: [&str; 13] = [
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1",
     "odyssey opaque 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,weights,joints",
-    "odyssey opaque_alpha 1 0 0 1 0 0 0 0 0 triangles rigid position,normal,uv0,uv1",
-    "odyssey opaque_alpha 1 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,uv1",
-    "odyssey blend 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0",
-    "odyssey blend 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour,dangly",
+    "odyssey opaque_alpha 1 0 0 1 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque_alpha 1 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey cutout 1 0 0 1 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
     "odyssey blend 0 1 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
     "odyssey additive 0 1 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
-    "odyssey blend 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
-    "odyssey add_one 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey add_one 0 1 1 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey modulate 0 1 1 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
 ];
 
 /// A triangle with the screens' vertex layout (`ui_view::run_mesh`).
