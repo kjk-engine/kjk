@@ -3082,3 +3082,138 @@ pub fn security_walk_probes() -> Vec<(String, Result<String, String>)> {
         })
         .collect()
 }
+
+/// Checks placeable line of sight when `use_points` are present:
+/// 1. A placeable whose body is visible within reach succeeds even when its
+///    action point lies behind a solid wall (such as Dxun's `perim_sensor`).
+/// 2. A placeable whose body and action point are both behind a wall is still
+///    refused.
+pub fn action_point_sight_probes() -> Vec<(&'static str, Result<String, String>)> {
+    use crate::action::{Action, Verb};
+    use crate::combat::Sheet;
+    use crate::determinism::TURN_DEGREES;
+    use crate::module::{ObjectData, ObjectKind, Placement};
+    use crate::notice::Notice;
+    use crate::{Seat, StepReason, TickInput, WorldConfig};
+    use fmt_odyssey::ncs::{Const, Op};
+    use script_ncs::probes::Asm;
+
+    let check = |ok: bool, what: String| if ok { Ok(what) } else { Err(what) };
+    let floor_at = |[x, y]: [f32; 2]| crate::determinism::ground_point(x, y, 0.0);
+
+    let catalog = r#"
+// 0
+void SendMessageToPC(object oPlayer, string szMessage);
+// 1
+object GetFirstPC();
+"#;
+    let mut used = Asm::default();
+    used.op(Op::Const(Const::String(b"used".to_vec())))
+        .op(Op::Action {
+            routine: 1,
+            args: 0,
+        })
+        .op(Op::Action {
+            routine: 0,
+            args: 2,
+        })
+        .op(Op::Retn);
+    let library = crate::probe::library(catalog, [("probe_used", used.build())]);
+
+    let ground = crate::determinism::proving_ground();
+    let mut data = (**ground.module().unwrap()).clone();
+    data.entry.position = floor_at([-1.5, 3.0]);
+    data.entry.yaw = TURN_DEGREES;
+    let visible_index = data.placements.len() as u32;
+    data.placements.push(Placement::Own(ObjectData {
+        kind: ObjectKind::Placeable,
+        tag: "sensor_wall".into(),
+        useable: true,
+        yaw: TURN_DEGREES,
+        use_points: vec![[0.6, 0.0, 0.0]],
+        scripts: vec![("OnUsed".into(), "probe_used".into())],
+        ..ObjectData::unknown("sensor_wall", floor_at([-0.3, 3.0]), 0.0)
+    }));
+    let hidden_index = data.placements.len() as u32;
+    data.placements.push(Placement::Own(ObjectData {
+        kind: ObjectKind::Placeable,
+        tag: "behind_wall".into(),
+        useable: true,
+        yaw: TURN_DEGREES,
+        use_points: vec![[0.5, 0.0, 0.0]],
+        scripts: vec![("OnUsed".into(), "probe_used".into())],
+        ..ObjectData::unknown("behind_wall", floor_at([0.3, 3.0]), 0.0)
+    }));
+    let level = ground.with_module(data).with_scripts(library);
+
+    let mut world = match super::super::SimWorld::new(
+        WorldConfig {
+            seed: 1,
+            seats: 1,
+            wanderers: 0,
+            spawn: floor_at([-1.5, 3.0]),
+            yaw: TURN_DEGREES,
+            sheet: Sheet::dev_soldier(),
+            guests: crate::Guests::Avatars,
+        },
+        level,
+    ) {
+        Ok(world) => world,
+        Err(error) => return vec![("action_point_sight_world", Err(error.to_string()))],
+    };
+
+    let empty = TickInput::default();
+    let snap = crate::step(&mut world, 1, &empty, 8, StepReason::Authority);
+    let _ = world.take_notices();
+    let player_motion = snap
+        .own(Seat(0))
+        .and_then(|e| e.player)
+        .unwrap_or(crate::motion::MotionState::standing([0.0; 3], 0.0));
+
+    let visible_may = world.may_use(&player_motion, visible_index, Verb::Use);
+    let mut use_visible = TickInput::default();
+    use_visible.act(
+        Seat(0),
+        Action::Use {
+            object: visible_index,
+            verb: Verb::Use,
+        },
+    );
+    crate::step(&mut world, 2, &use_visible, 8, StepReason::Authority);
+    let visible_used = world
+        .take_notices()
+        .iter()
+        .any(|(_, n)| *n == Notice::Said("used".into()));
+
+    let hidden_may = world.may_use(&player_motion, hidden_index, Verb::Use);
+    let mut use_hidden = TickInput::default();
+    use_hidden.act(
+        Seat(0),
+        Action::Use {
+            object: hidden_index,
+            verb: Verb::Use,
+        },
+    );
+    crate::step(&mut world, 3, &use_hidden, 8, StepReason::Authority);
+    let hidden_used = world
+        .take_notices()
+        .iter()
+        .any(|(_, n)| *n == Notice::Said("used".into()));
+
+    vec![
+        (
+            "visible_body_with_occluded_action_point",
+            check(
+                visible_may && visible_used,
+                format!("may_use={visible_may}, used={visible_used}"),
+            ),
+        ),
+        (
+            "both_body_and_action_point_occluded_refused",
+            check(
+                !hidden_may && !hidden_used,
+                format!("may_use={hidden_may}, used={hidden_used}"),
+            ),
+        ),
+    ]
+}

@@ -44,6 +44,7 @@ pub(super) struct Target {
     pub at: [f32; 3],
     pub middle: [f32; 3],
     pub point: Option<[f32; 3]>,
+    pub action_sight: Option<[f32; 3]>,
 }
 
 impl Target {
@@ -73,7 +74,7 @@ impl Target {
                     if math::flat_distance(point, from) < math::flat_distance(self.at, from) {
                         self.at = point;
                     }
-                    self.middle = [point[0], point[1], point[2] + ACTION_SIGHT_M];
+                    self.action_sight = Some([point[0], point[1], point[2] + ACTION_SIGHT_M]);
                 }
                 if let Some(point) = body
                     && math::flat_distance(point, from) < math::flat_distance(self.at, from)
@@ -97,12 +98,14 @@ impl Target {
                 at,
                 middle: [at[0], at[1], at[2] + MIDDLE_M],
                 point: None,
+                action_sight: None,
             },
             None => Target {
                 index,
                 at: placed,
                 middle: [placed[0], placed[1], placed[2] + MIDDLE_M],
                 point: None,
+                action_sight: None,
             },
         }
     }
@@ -212,6 +215,9 @@ pub(super) fn may_use(
     let mut eye = me;
     eye[2] += player.eye_height * UNIT;
     crate::target::in_sight_near(level, states, eye, target.middle, target.index)
+        || target.action_sight.is_some_and(|sight| {
+            crate::target::in_sight_near(level, states, eye, sight, target.index)
+        })
 }
 
 /// What the step's uses tell the scripts.
@@ -355,6 +361,6 @@ pub(super) fn use_object(
 pub(crate) mod probes;
 #[cfg(feature = "probes")]
 pub use probes::{
-    Choosing, Walked, paralyzed_talker_probes, probes, script_probes, security_walk_probes,
-    walk_and_choose_from, walk_probes,
+    Choosing, Walked, action_point_sight_probes, paralyzed_talker_probes, probes, script_probes,
+    security_walk_probes, walk_and_choose_from, walk_probes,
 };
