@@ -309,6 +309,10 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
     checks.push(("edge_walls_furniture_rules", furniture_rules()));
     checks.push(("edge_walls_low_benches", low_benches()));
     checks.push(("clip_leave_steep_faces", leave_steep_faces()));
+    checks.push((
+        "door_placeholder_vertical_sheets",
+        door_placeholder_vertical_sheets(),
+    ));
     checks
 }
 
@@ -2187,5 +2191,78 @@ fn nav_past_gate_between_corners() -> Result<String, String> {
     match route {
         Some(route) if route == [to] => Ok("straight to the doorway".into()),
         other => Err(format!("the way turned back: {other:?}")),
+    }
+}
+
+/// An open door walkmesh made only of vertical faces—even with two sheets
+/// separated across XY like TSL's `dor_nar071.dwk` (`dx = 0.613 m`,
+/// `dy = 0.523 m`)—is a placeholder (`crate::placeholder`). One with
+/// horizontal faces across a real open door leaf stays solid.
+fn door_placeholder_vertical_sheets() -> Result<String, String> {
+    use fmt_odyssey::bwm::{WalkFace, Walkmesh};
+    let face = |vertices: [u32; 3]| WalkFace {
+        vertices,
+        material: 7,
+        normal: [0.0; 3],
+        distance: 0.0,
+    };
+    let vertical_sheets = Walkmesh {
+        area: false,
+        use_positions: [[0.0; 3]; 4],
+        position: [0.0; 3],
+        vertices: vec![
+            [-0.619, -0.26, -1.6],
+            [-0.619, 0.26, -1.6],
+            [-0.619, 0.26, 1.6],
+            [-0.619, -0.26, 1.6],
+            [-0.006, -0.26, -1.6],
+            [-0.006, 0.26, -1.6],
+            [-0.006, 0.26, 1.6],
+            [-0.006, -0.26, 1.6],
+        ],
+        faces: vec![
+            face([0, 1, 2]),
+            face([0, 2, 3]),
+            face([4, 6, 5]),
+            face([4, 7, 6]),
+        ],
+        aabb: Vec::new(),
+        adjacency: Vec::new(),
+        edges: Vec::new(),
+        perimeters: Vec::new(),
+    };
+    let real_open_leaf = Walkmesh {
+        area: false,
+        use_positions: [[0.0; 3]; 4],
+        position: [0.0; 3],
+        vertices: vec![
+            [0.0, 0.0, 0.0],
+            [0.4, 0.0, 0.0],
+            [0.4, 1.5, 0.0],
+            [0.0, 1.5, 0.0],
+            [0.0, 0.0, 2.5],
+            [0.4, 0.0, 2.5],
+            [0.4, 1.5, 2.5],
+            [0.0, 1.5, 2.5],
+        ],
+        faces: vec![
+            face([0, 2, 1]),
+            face([0, 3, 2]),
+            face([4, 5, 6]),
+            face([4, 6, 7]),
+            face([0, 1, 5]),
+            face([0, 5, 4]),
+        ],
+        aabb: Vec::new(),
+        adjacency: Vec::new(),
+        edges: Vec::new(),
+        perimeters: Vec::new(),
+    };
+    let sheets = crate::placeholder(&vertical_sheets);
+    let leaf = crate::placeholder(&real_open_leaf);
+    if sheets && !leaf {
+        Ok("vertical sheets ignored as placeholder; 3D open leaf kept".into())
+    } else {
+        Err(format!("vertical sheets={sheets}, real leaf={leaf}"))
     }
 }

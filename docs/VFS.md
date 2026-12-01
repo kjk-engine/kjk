@@ -123,13 +123,14 @@ is a folder `steamapps/workshop/content/208580/<id>/` laid out like the
 game's data folder (TSLRCM is item 485537937). `DirIndex::of_install`
 indexes the installed ones in their load order, lowest first:
 
-- **The order** is Steam's subscribed-items list, which the game asks
-  for (`GetSubscribedItems`, at most 30). Steam keeps it in
-  `userdata/<account>/ugc/208580_subscriptions.vdf`, numbered from 0, the
-  newest subscription first; kjk takes it in that numbering, leaving out
-  items disabled locally and items not installed. Which order Steam hands
-  the game is not in its documentation; the list's numbering is the
-  assumption. Without a list, the items are taken in id order.
+- **The order** is Steam's subscribed-items list (`GetSubscribedItems`, at
+  most 30), loaded oldest first so the newest subscription is last and
+  wins (`LoadSteamMods`, `GetOverridePath`). Steam keeps it in
+  `userdata/<account>/ugc/208580_subscriptions.vdf`, numbered from 0 with
+  the newest subscription first; kjk sorts oldest first (`time_subscribed`
+  ascending, else reversed numbering), leaving out items disabled
+  locally and items not installed. Without a list, the items are taken
+  in id order.
 - **`override/`**: every item's beats the game's, the last item's winning.
   Only its top level is read (only the folder named `OVERRIDE:` reads
   subfolders).
