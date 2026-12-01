@@ -299,6 +299,7 @@ use Role::{
 pub(crate) const SABER_RULES: &[(&str, &str)] = &[
     ("ja", strings::SABER_RULES_JA),
     ("advanced", strings::SABER_RULES_ADVANCED),
+    ("reactive-guard", strings::SABER_RULES_REACTIVE),
 ];
 
 /// The hilts a single-bladed KOTOR lightsaber may be drawn with (a `.sab`

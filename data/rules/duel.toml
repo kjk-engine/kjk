@@ -143,8 +143,8 @@ name = "Swing Cost"
 type = "i32"
 value = 2
 unit = "points"
-summary = "Every character loses {duel.costs.swing:bare} Stamina each time they start a plain swing. A player and an NPC pay the same."
-source = "docs/SABER-RULES.md 1.2, and the owner's call of 13 November 2026"
+summary = "Every character loses {duel.costs.swing:bare} Stamina each time they start a plain swing. A player and an NPC pay the same. Under the Advanced - Reactive Guard rules, a player who cancels a plain swing into a block while it winds up pays the same cost, although the swing never begins its attack."
+source = "docs/SABER-RULES.md 1.2, and the owner's call of 13 November 2026. The cancel's cost is the owner's call of 30 November 2026."
 see = "sim::combat::saber::duel::meter::started"
 
 [costs.pair_knockaway]
@@ -444,7 +444,7 @@ see = "sim::world::sabers"
 
 [perfect]
 title = "Perfect Block"
-summary = "A player who presses the attack button while holding down the block button opens a short perfect block window. A blow that meets the player's blade during that window is blocked perfectly."
+summary = "A player who presses the attack button while holding down the block button opens a short perfect block window. A blow that meets the player's blade during that window is blocked perfectly. Under the Advanced - Reactive Guard rules, a press of the block button also opens the window. Holding block down after the window has closed is an ordinary block."
 
 [perfect.window_ms]
 name = "Perfect Block Window"
@@ -536,7 +536,7 @@ name = "Missed Perfect Block"
 type = "i32"
 value = 5
 unit = "points"
-summary = "A player who presses attack while holding block, and neither makes a perfect block nor deflects a blaster bolt with that press, loses {duel.perfect.miss_cost} Stamina. The press is judged when its perfect block window has closed and attack is no longer held, or when the player lets go of block or presses attack again. This keeps a player from pressing attack over and over to catch every blow."
+summary = "A player who presses attack while holding block, and neither makes a perfect block nor deflects a blaster bolt with that press, loses {duel.perfect.miss_cost} Stamina. The press is judged when its perfect block window has closed and attack is no longer held, or when the player lets go of block or presses attack again. Under the Advanced - Reactive Guard rules, a press of block that makes no perfect block and deflects no bolt costs the same, and a new press of block also ends the press before it. This keeps a player from pressing attack over and over to catch every blow."
 source = "ours"
 see = "sim::motion::saber"
 

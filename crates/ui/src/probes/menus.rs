@@ -2880,8 +2880,9 @@ pub(super) fn saber_options() -> Vec<Check> {
     });
     let rules_told =
         rules_help.contains("\n\nAdvanced: Hold ") && !rules_help.contains("Movie Duels");
-    // The rules' row by the session that runs: none (the main menu), MDA,
-    // or JA's, with JA's rules saved and Movie Duels installed. Each gives
+    // The rules' row by the session that runs: none (the main menu), the
+    // Reactive Guard rules, MDA, or JA's, with JA's rules saved and Movie
+    // Duels installed. Each gives
     // the row's words and whether it is greyed, what Activate and Left set,
     // and whether the description first says that the rules are fixed and
     // then still gives the rules' own description.
@@ -2890,8 +2891,15 @@ pub(super) fn saber_options() -> Vec<Check> {
             None,
             "Combat rules: Jedi Academy",
             false,
-            vec![(RULES, "advanced"); 2],
+            vec![(RULES, "advanced"), (RULES, "reactive-guard")],
             false,
+        ),
+        (
+            Some("reactive-guard"),
+            "Combat rules: Advanced - Reactive Guard",
+            true,
+            vec![],
+            true,
         ),
         (
             Some("advanced"),
@@ -2954,7 +2962,7 @@ pub(super) fn saber_options() -> Vec<Check> {
                      damage down: {back:?}"
                 ),
                 back == set(&[
-                    (RULES, "advanced"),
+                    (RULES, "reactive-guard"),
                     (HILT, "darksaber_reb"),
                     (DAMAGE_PARTY, "90"),
                 ]),
@@ -2974,8 +2982,11 @@ pub(super) fn saber_options() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
-                &format!("both rules are offered without Movie Duels: {both_offered:?}"),
-                both_offered == set(&[(RULES, "ja"), (RULES, "ja")]),
+                &format!(
+                    "every rules value is offered without Movie Duels, stepping on from \
+                     Advanced to Reactive Guard and back to Jedi Academy: {both_offered:?}"
+                ),
+                both_offered == set(&[(RULES, "reactive-guard"), (RULES, "ja")]),
             )
         })
         .and_then(|()| {

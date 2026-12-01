@@ -579,12 +579,16 @@ impl Move<'_, '_> {
         state.block_held = false;
         if arms.fighter.force.hand_out(now) || self.hand_state(arms) {
             // The keys still count while the hands are busy: a kick or an
-            // aimed block wants a fresh press once they are free.
+            // aimed block wants a fresh press once they are free, and so
+            // does a block under the Reactive Guard rules.
             // Under JA's rules the duel state is never touched.
             let kick = arms.rules.duel() && self.cmd.holds & holds::KICK != 0;
+            let block = arms.rules.reactive() && arms.keyed && self.cmd.holds & holds::BLOCK != 0;
             let attack = self.attack_held();
             let state = &mut arms.fighter.saber.duel;
             state.kick_held = kick;
+            state.block_down = block;
+            state.from_cancel = false;
             state.aimed &= attack;
             return;
         }

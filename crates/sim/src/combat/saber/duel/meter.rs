@@ -79,6 +79,14 @@ pub fn started(f: &mut Fighter, current: Move, next: Move, cap: u8) {
     }
 }
 
+/// A player's plain swing cancelled into a block while it wound up, under
+/// the Advanced - Reactive Guard rules. A plain swing pays `costs::SWING`
+/// when its attack begins, which a cancelled swing never reaches, so the
+/// cancel pays it instead. Cancelling a swing is never free.
+pub fn cancelled(f: &mut Fighter, cap: u8) {
+    spend(f, costs::SWING, cap);
+}
+
 /// Whether beginning `mv` is a kick that takes `kicks::USES` block points
 /// (`docs/SABER-RULES.md` 9.2). These are the four kicks, the three special
 /// kicks and the four air kicks. A bash with the hilt is not a kick here.
@@ -234,6 +242,7 @@ pub fn scene(f: &mut Fighter, player: bool, cap: u8) {
         duel.block_held = false;
         duel.aimed = false;
         duel.perfect_until = 0;
+        duel.from_cancel = false;
     }
     duel.scened = true;
     duel.warn = false;

@@ -98,6 +98,7 @@ pub const DAMAGE_ENEMIES: &str = "Damage taken by enemies";
 pub const SABER_RULES: &str = "Combat rules";
 pub const SABER_RULES_JA: &str = "Jedi Academy";
 pub const SABER_RULES_ADVANCED: &str = "Advanced";
+pub const SABER_RULES_REACTIVE: &str = "Advanced - Reactive Guard";
 pub const STANCE_SETS: &str = "Movie Duels stances";
 pub const DUEL_BARS: &str = "Overhead Stamina bars";
 pub const DUEL_WARNING: &str = "Unblockable warning";
@@ -160,7 +161,7 @@ pub const DAMAGE_ENEMIES_HELP: &str = "The damage enemies and other characters o
 /// of the block and attack actions.
 pub const SABERS_HELP: &str =
     "Combat rules, Stamina bars, lightsaber hilts and damage multipliers.";
-pub const SABER_RULES_HELP: &str = "Jedi Academy: Lightsabers block attacks and blaster bolts automatically.\n\nAdvanced: Hold {block} to block with a melee weapon, such as a lightsaber, a sword, a vibroblade or a staff. A blaster, a stun baton and bare fists cannot block. While blocking, press {attack} just before an attack lands for a perfect block. Every character has Stamina. Blocking, attacking and special moves use it.\n\nA game keeps the combat rules it started with. In co-op, the host's combat rules apply.";
+pub const SABER_RULES_HELP: &str = "Jedi Academy: Lightsabers block attacks and blaster bolts automatically.\n\nAdvanced: Hold {block} to block with a melee weapon, such as a lightsaber, a sword, a vibroblade or a staff. A blaster, a stun baton and bare fists cannot block. While blocking, press {attack} just before an attack lands for a perfect block. Every character has Stamina. Blocking, attacking and special moves use it.\n\nAdvanced - Reactive Guard: The Advanced rules, with three changes. Pressing {block} opens the perfect block window, so a block pressed just before an attack lands is a perfect block. Pressing {attack} while blocking opens the window again. Every press that does not make a perfect block costs Stamina. Pressing {block} during the start lag cancels your attack into a block. You cannot cancel an attack during its active attack or its end lag. These rules emulate the combat of action games like Sekiro and Jedi: Fallen Order.\n\nA game keeps the combat rules it started with. In co-op, the host's combat rules apply.";
 pub const DUEL_BARS_HELP: &str = "Shows a health bar above each enemy that is fighting you or your party, or that you have targeted, with a Stamina bar below it for enemies that use Stamina. Companions and characters who are not fighting never show bars. You always see your own Stamina bar next to your portrait, whether or not this option is on. Advanced rules only.";
 pub const DUEL_WARNING_HELP: &str =
     "Highlights attacks that only a perfect block can stop in red. Advanced rules only.";

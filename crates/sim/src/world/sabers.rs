@@ -2282,7 +2282,11 @@ pub(super) fn strike_block(
 /// parry (`Duel::parry`) shows until it ends, while the fighter stays in
 /// the ready move and is not down. While a held block's perfect block
 /// window is open, the guard shows as aimed even after attack is let go,
-/// and the stance shows the attempt from the press (`Duel::aimed_at`).
+/// and the stance shows the attempt from the press (`Duel::aimed_at`). A
+/// block that began by cancelling a swing (`Duel::from_cancel`, the
+/// Advanced - Reactive Guard rules) shows as aimed and still until it
+/// ends: the set's forward perfect block pose, whichever way its holder
+/// moves.
 fn wield(f: &Fighter, now: u64) -> skeleton::Wield {
     let command = f.last_command;
     let saber = &f.saber;
@@ -2295,7 +2299,11 @@ fn wield(f: &Fighter, now: u64) -> skeleton::Wield {
     skeleton::Wield {
         lit: saber.on,
         guard: duel.block_held.then(|| {
-            skeleton::Guard::new(duel.aimed || attempting, command.forward, command.right)
+            if duel.from_cancel {
+                skeleton::Guard::new(true, 0, 0)
+            } else {
+                skeleton::Guard::new(duel.aimed || attempting, command.forward, command.right)
+            }
         }),
         parry: parrying.then(|| skeleton::Parry {
             index: duel.parry - 1,

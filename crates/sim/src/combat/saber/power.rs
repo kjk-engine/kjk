@@ -162,6 +162,19 @@ pub fn final_break_lost(torso: Anim) -> bool {
     new_lock_place(torso).is_some_and(|(_, place)| place == place_of(BOTH_LK_S_DL_S_SB_1_L))
 }
 
+/// Whether `torso`, with `timer` milliseconds left of it, is still winding
+/// up: its blade has had no power yet (`animation`), and it will have some
+/// before the animation ends. An animation that never lends its blade power
+/// is not winding up. Used by the Advanced - Reactive Guard rules, where a
+/// player can cancel a special attack into a block only before its blade
+/// can hit.
+pub fn winding_up(anims: &AnimTable, torso: Anim, timer: i32) -> bool {
+    let power_at = |left: i32| animation(anims, torso, left, false) > 0;
+    let start = anims.get(torso).length_ms().max(timer);
+    let struck = (timer.max(0)..=start).any(power_at);
+    !struck && (0..timer.max(0)).any(power_at)
+}
+
 /// The power `torso` lends at `timer` (milliseconds left of it) to its
 /// swinger, or to a defender (`defending`): some specials give a defender
 /// only the defended power. A window `[end, start]` holds while at least

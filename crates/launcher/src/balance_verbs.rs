@@ -1152,7 +1152,9 @@ fn run(discovery: &Discovery, options: &Options) -> Result<(), String> {
     let rules = options
         .rules
         .iter()
-        .map(|name| SaberRules::named(name).ok_or(format!("--rules {name}: ja or advanced")))
+        .map(|name| {
+            SaberRules::named(name).ok_or(format!("--rules {name}: ja, advanced or reactive-guard"))
+        })
         .collect::<Result<Vec<_>, _>>()?;
     let specs = [Spec::parse(&options.a)?, Spec::parse(&options.b)?];
     let game = options.game.as_str();

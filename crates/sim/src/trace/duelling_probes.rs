@@ -6,6 +6,7 @@
 mod late;
 mod missed;
 mod reach;
+mod reactive;
 mod stamina;
 pub mod targeted;
 mod unguarded;
@@ -2916,5 +2917,6 @@ pub fn probes() -> Checks {
     all.extend(unguarded::probes());
     all.extend(late::probes());
     all.extend(missed::probes());
+    all.extend(reactive::probes());
     all
 }

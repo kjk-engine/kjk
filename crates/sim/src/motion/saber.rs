@@ -196,6 +196,20 @@ pub(super) enum Way {
     Left,
 }
 
+/// Where a player's swing stands for a block under the Advanced - Reactive
+/// Guard rules (`Move::swinging`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Swinging {
+    /// No swing under way decides the block.
+    Free,
+    /// The swing winds up, and its blade cannot hit yet: holding block
+    /// cancels it into a block.
+    WindUp,
+    /// The swing's blade can hit, or the swing is in its end lag: it holds
+    /// no block until it is over.
+    Committed,
+}
+
 impl Move<'_, '_> {
     // --- Small helpers ------------------------------------------------------
 
@@ -494,8 +508,20 @@ impl Move<'_, '_> {
     /// ends. A new press opens a new full window. Held
     /// while running, without walk or attack, it blocks only with the
     /// running block's points in the meter (`duel::runs_blocking`).
+    ///
+    /// Under the Advanced - Reactive Guard rules (`SaberRules::reactive`), a
+    /// player's character also opens the perfect window by pressing block,
+    /// and its swing decides when it may block (`Swinging`). A swing that
+    /// winds up is cancelled into the block. A swing whose blade can hit, or
+    /// that is in its end lag, holds no block until it is over.
     fn duel_block(&mut self, arms: &mut Arms, blade: Blade) {
         let now = self.time_ms;
+        let reactive = arms.rules.reactive() && arms.keyed;
+        let swinging = if reactive {
+            self.swinging(arms)
+        } else {
+            Swinging::Free
+        };
         let fighter = &*arms.fighter;
         let saber = &fighter.saber;
         let current = saber.current_move;
@@ -504,13 +530,16 @@ impl Move<'_, '_> {
             | buttons::FORCE_GRIP
             | buttons::FORCE_LIGHTNING
             | buttons::FORCE_DRAIN;
+        // A special that winds up is cancelled, under the Reactive Guard
+        // rules, rather than holding no block.
+        let striking = (current.special() || current.attack()) && swinging != Swinging::WindUp;
         let busy = saber.floored()
             || saber.locked(now)
-            || current.special()
+            || striking
+            || swinging == Swinging::Committed
             || current.bounce()
             || current.knockaway()
             || current.broken()
-            || current.attack()
             || current.kick()
             || roll_playing(self.ps, self.ps.legs.anim)
             || fighter.hp <= duel::LAST_HEALTH
@@ -523,38 +552,51 @@ impl Move<'_, '_> {
         };
         let attack = self.attack_held();
         let running = is_run(self.ps.legs.anim) && self.cmd.buttons & buttons::WALKING == 0;
+        let down = self.cmd.holds & holds::BLOCK != 0;
         // A lightsaber kept unlit in Stealth Mode holds no block.
         let valid = arms.keyed
             && !(blade.saber && self.dark(arms))
-            && self.cmd.holds & holds::BLOCK != 0
+            && down
             && duel::can_hold(&hold)
             && (attack || !running || duel::runs_blocking(hold.meter));
+        if valid && swinging == Swinging::WindUp {
+            self.cancel_for_block(arms);
+        }
         if valid && !arms.fighter.saber.on {
             self.light(arms);
         }
         let aimed = valid && attack;
         let pressed = aimed && !arms.fighter.saber.duel.aimed;
+        // Under the Reactive Guard rules a press of block opens the window
+        // too. Block held down through a swing is no press: the block that
+        // follows the swing is an ordinary one.
+        let block_pressed = reactive && valid && !arms.fighter.saber.duel.block_down;
         let state = &arms.fighter.saber.duel;
         // A press that made no perfect block and turned no bolt is paid for
         // once it is over: its window has run out and attack is let go, the
         // block ended, or a new press replaces it. A perfect block or a
         // turned bolt closes the window first (`perfect_until` 0), so such a
         // press costs nothing.
-        let over = !valid || pressed || (now >= state.perfect_until && !attack);
+        let over = !valid || pressed || block_pressed || (now >= state.perfect_until && !attack);
         if state.perfect_until != 0 && over {
             let cap = duel::standing::cap(arms.kit.level);
             meter::spend(arms.fighter, rules::duel::perfect::MISS_COST, cap);
             arms.fighter.saber.duel.perfect_until = 0;
         }
         let state = &mut arms.fighter.saber.duel;
-        if pressed {
+        if pressed || block_pressed {
             let mut window = duel::standing::window_ms(duel::window(), arms.kit.reflex);
             if arms.targeted {
                 window = duel::aim::window_ms(window);
             }
             state.perfect_until = now + window;
+        }
+        // The attempt's pose plays from the press that opened the window,
+        // of attack or of block (`world::sabers`' `wield`).
+        if pressed || block_pressed {
             state.aimed_at = now;
         }
+        state.block_down = reactive && down;
         // Letting go of attack leaves the window open for its full length, so
         // a quick click of attack is a full attempt at a perfect block. The
         // window closes when the block ends, as when the player lets go of
@@ -562,6 +604,7 @@ impl Move<'_, '_> {
         // A perfect block also closes it (`world::sabers`).
         if !valid {
             state.perfect_until = 0;
+            state.from_cancel = false;
         }
         state.aimed = aimed;
         state.block_held = valid;
@@ -569,6 +612,80 @@ impl Move<'_, '_> {
             self.cmd.buttons &= !buttons::ATTACK;
             keep_out(arms.fighter, now);
         }
+    }
+
+    /// Where a player's swing stands for a block under the Advanced -
+    /// Reactive Guard rules. A plain swing's start move is its wind-up. Its
+    /// attack move can hit, and its return move is its end lag. A
+    /// transition between two chained attacks is both the first attack's
+    /// end lag and the next attack's wind-up: its first part, as long as
+    /// the first attack's return would have lasted, is end lag, and the
+    /// rest is wind-up (`Duel::end_lag_until`, set as the transition begins
+    /// in `begin_saber_move`). A special attack winds up until its blade
+    /// first has power (`power::winding_up`), and is committed after.
+    fn swinging(&self, arms: &Arms) -> Swinging {
+        let saber = &arms.fighter.saber;
+        let current = saber.current_move;
+        let torso = self.ps.torso;
+        if current.start() {
+            Swinging::WindUp
+        } else if current.transition() {
+            if self.time_ms >= saber.duel.end_lag_until {
+                Swinging::WindUp
+            } else {
+                Swinging::Committed
+            }
+        } else if current.special() {
+            if power::winding_up(self.animator.table, torso.anim, torso.timer) {
+                Swinging::WindUp
+            } else {
+                Swinging::Committed
+            }
+        } else if current.ret() || current.attack() {
+            Swinging::Committed
+        } else {
+            Swinging::Free
+        }
+    }
+
+    /// How long `mv` holds the torso if it began now (ms), as
+    /// `begin_saber_move` and the animator hold it. A move whose row holds
+    /// it actively (`Hold::Active`, as a transition's does) lasts its held
+    /// time at its speed. Any other (`Hold::Finish`, as a return's does)
+    /// lasts its animation's whole length, whatever its speed.
+    fn held_ms(&self, arms: &Arms, mv: SaberMove) -> i32 {
+        let saber = &arms.fighter.saber;
+        let style = saber.style;
+        let anim = style_anim(style, mv);
+        let info = self.animator.table.get(anim);
+        match mv.data().hold {
+            Hold::Active => {
+                let speed = move_speed(Some(&saber.duel), arms.kit, style, anim, mv, self.time_ms);
+                info.move_hold_ms(speed)
+            }
+            Hold::Finish | Hold::Idle => info.length_ms(),
+        }
+    }
+
+    /// Cancels a player's swing that winds up, for a block, under the
+    /// Advanced - Reactive Guard rules. The blade goes back to the ready
+    /// stance at once. A plain swing pays its cost now
+    /// (`meter::cancelled`), since its attack never begins. A special attack
+    /// paid when it started, and nothing is given back.
+    fn cancel_for_block(&mut self, arms: &mut Arms) {
+        if !arms.fighter.saber.current_move.special() {
+            let cap = duel::standing::cap(arms.kit.level);
+            meter::cancelled(arms.fighter, cap);
+        }
+        arms.fighter.weapon_wait_ms = 0;
+        arms.fighter.saber.blocked = Blocked::None;
+        arms.fighter.saber.duel.from_cancel = true;
+        let swung = self.ps.torso.anim;
+        self.ps.torso.timer = 0;
+        if self.ps.legs.anim == swung {
+            self.ps.legs.timer = 0;
+        }
+        self.begin_saber_move(arms, READY);
     }
 
     /// The duel modes' attack fake (`docs/SABER-RULES.md` 6.2): attack and
@@ -1617,6 +1734,18 @@ impl Move<'_, '_> {
         }
         if next.special() {
             arms.fighter.weapon_wait_ms = arms.fighter.weapon_wait_ms.max(self.ps.torso.timer);
+        }
+        // Under the Reactive Guard rules, a player's transition after an
+        // attack is that attack's end lag for as long as the attack's own
+        // return would have lasted (`Duel::end_lag_until`). A transition
+        // after anything else has no end lag.
+        if arms.rules.reactive() && arms.keyed && next.transition() && next != current {
+            let lag = if current.pure_attack() {
+                self.held_ms(arms, current.return_of_attack()).max(0) as u64
+            } else {
+                0
+            };
+            arms.fighter.saber.duel.end_lag_until = self.time_ms + lag;
         }
         if arms.rules.duel() {
             let cap = duel::standing::cap(arms.kit.level);

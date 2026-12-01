@@ -1433,7 +1433,7 @@ of it runs: every path is gated on `SaberRules::duel`. A saved setting of
 
 ```bash
 kjk sim probes --only "duel rules"   # perfect, held, Stamina, refill, creatures, bolts, kicks, JA untouched
-kjk trace m6 file.scn --out x.trace  # `rules ja|advanced` in a scenario, `h0=block+kick` in its ticks
+kjk trace m6 file.scn --out x.trace  # `rules ja|advanced|reactive-guard` in a scenario, `h0=block+kick` in its ticks
 ```
 
 ## Drawing a fight (`kjk play`)

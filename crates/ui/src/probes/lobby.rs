@@ -497,25 +497,36 @@ fn droids() -> Check {
     )
 }
 
-/// Both combat rules are offered whether or not Movie Duels is installed.
-/// The host's press moves the lobby from Jedi Academy's rules to the
-/// Advanced rules, and a second press moves it back.
+/// All three combat rules are offered whether or not Movie Duels is
+/// installed. The host's press moves the lobby from Jedi Academy's rules to
+/// the Advanced rules, a second press moves it to the Advanced - Reactive
+/// Guard rules, and a third press moves it back to Jedi Academy's rules.
 fn combat_rules() -> Check {
+    let from = |rules: &str| {
+        let mut at = sample(0);
+        if let Some(lobby) = at.lobby.as_mut() {
+            lobby.saber_rules = rules.into();
+        }
+        pressed(&at, "BTN_SABER")
+    };
     let from_ja = pressed(&sample(0), "BTN_SABER");
-    let mut advanced = sample(0);
-    if let Some(lobby) = advanced.lobby.as_mut() {
-        lobby.saber_rules = "advanced".into();
-    }
-    let from_advanced = pressed(&advanced, "BTN_SABER");
+    let from_advanced = from("advanced");
+    let from_reactive = from("reactive-guard");
     let ok = from_ja == lobby(LobbyIntent::SaberRules("advanced".into()))
-        && from_advanced == lobby(LobbyIntent::SaberRules("ja".into()));
+        && from_advanced == lobby(LobbyIntent::SaberRules("reactive-guard".into()))
+        && from_reactive == lobby(LobbyIntent::SaberRules("ja".into()));
     check(
         "lobby_combat_rules",
         if ok {
-            Ok("Jedi Academy's rules and the Advanced rules are offered in turn".into())
+            Ok(
+                "Jedi Academy's rules, the Advanced rules and the Reactive Guard rules are \
+                offered in turn"
+                    .into(),
+            )
         } else {
             Err(format!(
-                "from ja {from_ja:?}, from advanced {from_advanced:?}"
+                "from ja {from_ja:?}, from advanced {from_advanced:?}, from reactive-guard \
+                 {from_reactive:?}"
             ))
         },
     )

@@ -225,7 +225,8 @@ const MADE_CLASSES: [&str; 6] = [
 /// `--saber-rules`' name (`SaberRules::name`), held for the run over the
 /// setting (`settings::hold_saber_rules`).
 pub(crate) fn parse_saber_rules(text: &str) -> Result<sim::combat::saber::SaberRules, String> {
-    sim::combat::saber::SaberRules::named(text).ok_or(format!("{text}: ja or advanced"))
+    sim::combat::saber::SaberRules::named(text)
+        .ok_or(format!("{text}: ja, advanced or reactive-guard"))
 }
 
 /// `--made`'s CLASS:PORTRAIT[:NAME] (`classes.2da` rows 0 to 5).

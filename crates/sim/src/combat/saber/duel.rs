@@ -6,6 +6,11 @@
 //! - **Advanced** (`SaberRules::DuelAdvanced`): a block button, perfect
 //!   blocks and one bar of block points, which a player reads as Stamina.
 //!   The Force pool is left to the powers.
+//! - **Advanced - Reactive Guard** (`SaberRules::DuelReactive`): the
+//!   Advanced rules, with two changes for a player's character. Pressing
+//!   block opens the perfect block window, as pressing attack while holding
+//!   block also does. A player can cancel a swing into a block only while
+//!   it winds up, before its blade can hit (`SaberRules::reactive`).
 //!
 //! Movie Duels' plain mode (MD, blocks paid from the Force pool) is not
 //! offered: a snapshot, replay or setting that names it plays MDA.
@@ -55,17 +60,24 @@ pub enum SaberRules {
     /// kjk's own Advanced rules (formerly "MDA"). Its number stays 2: 1 was
     /// the plain duel mode's (MD), read as this one.
     DuelAdvanced = 2,
+    /// The Advanced rules with a reactive guard (`SaberRules::reactive`).
+    DuelReactive = 3,
 }
 
 impl SaberRules {
     /// Every value a menu offers, in its order.
-    pub const ALL: [SaberRules; 2] = [SaberRules::Ja, SaberRules::DuelAdvanced];
+    pub const ALL: [SaberRules; 3] = [
+        SaberRules::Ja,
+        SaberRules::DuelAdvanced,
+        SaberRules::DuelReactive,
+    ];
 
     /// The short name a flag, a setting or a report uses.
     pub fn name(self) -> &'static str {
         match self {
             SaberRules::Ja => "ja",
             SaberRules::DuelAdvanced => "advanced",
+            SaberRules::DuelReactive => "reactive-guard",
         }
     }
 
@@ -74,6 +86,7 @@ impl SaberRules {
         match self {
             SaberRules::Ja => "Jedi Academy",
             SaberRules::DuelAdvanced => "Advanced",
+            SaberRules::DuelReactive => "Advanced - Reactive Guard",
         }
     }
 
@@ -101,6 +114,14 @@ impl SaberRules {
         self != SaberRules::Ja
     }
 
+    /// Whether these are the Advanced rules with a reactive guard. Under
+    /// them, a player's press of block opens the perfect block window, and
+    /// a player can cancel a swing into a block only while it winds up
+    /// (`motion::saber`'s `duel_block`).
+    pub fn reactive(self) -> bool {
+        self == SaberRules::DuelReactive
+    }
+
     /// Whether targeted blocks apply under these rules when the session's
     /// flag is `flag`: only under the Advanced rules, with the flag set.
     pub fn targeted(self, flag: bool) -> bool {
@@ -126,6 +147,7 @@ impl SaberRules {
             0 => Ok(SaberRules::Ja),
             // 1 was Movie Duels' plain mode (MD), no longer offered.
             1 | 2 => Ok(SaberRules::DuelAdvanced),
+            3 => Ok(SaberRules::DuelReactive),
             _ => Err(input.invalid("saber rules", at)),
         }
     }
@@ -158,15 +180,20 @@ impl Pace {
 pub const LAST_HEALTH: i32 = 100;
 
 /// How many flags a duel's encoding packs.
-const FLAGS: usize = 8;
+const FLAGS: usize = 10;
+
+/// How many flags it packed before the reactive guard's two flags, the
+/// block button (`Duel::block_down`) and the block that began by cancelling
+/// a swing (`Duel::from_cancel`), the last two.
+const ONE_BAR_FLAGS: usize = FLAGS - 2;
 
 /// How many flags it packed before the one bar: the fatigued and drained
 /// marks, and the retired sprint's bit, which was always 0.
-const OLD_FLAGS: usize = FLAGS + 3;
+const OLD_FLAGS: usize = ONE_BAR_FLAGS + 3;
 
 /// Where each flag the one bar keeps stood in that older layout, in the
 /// order `Duel::flags` lists them.
-const OLD_BITS: [u16; FLAGS] = [1, 2, 3, 5, 6, 7, 8, 10];
+const OLD_BITS: [u16; ONE_BAR_FLAGS] = [1, 2, 3, 5, 6, 7, 8, 10];
 
 /// How many times a duel's encoding holds.
 const TIMES: usize = 13;
@@ -192,6 +219,16 @@ pub struct Duel {
     pub block_held: bool,
     /// Attack held with it: the aimed block (and its perfect window).
     pub aimed: bool,
+    /// The block button was down on the last command, whether or not a
+    /// block was allowed then. Only the Advanced - Reactive Guard rules keep
+    /// it: a press of block opens the perfect window there, and this tells a
+    /// press from a hold.
+    pub block_down: bool,
+    /// The block held began by cancelling a player's swing, under the
+    /// Advanced - Reactive Guard rules. Until the block ends, its pose is
+    /// the forward perfect block's (`world::sabers`' `wield`), whichever
+    /// way the player moves.
+    pub from_cancel: bool,
     /// The swing under way is an attack fake.
     pub fake: bool,
     /// The kick key was held on the last command (it kicks on a press).
@@ -216,7 +253,9 @@ pub struct Duel {
     pub refill_at: u64,
     /// No disarm takes the saber before then (the easy difficulties').
     pub guard_until: u64,
-    /// When the aimed block began.
+    /// When the aimed block began: the last press of attack with block
+    /// held, or under the Advanced - Reactive Guard rules the last press of
+    /// block, whichever opened the perfect window last.
     pub aimed_at: u64,
     /// The Force does not refill before then (block held, a busy creature).
     pub force_at: u64,
@@ -258,6 +297,13 @@ pub struct Duel {
     /// have blocked it perfectly. Targeted blocks read the swing's side
     /// from it at the press.
     pub late_swing: Option<Move>,
+    /// When the end lag of a player's transition ends, under the Advanced -
+    /// Reactive Guard rules: the transition began after an attack, and lasts
+    /// until then as long as that attack's own return would have lasted. A
+    /// transition holds no block before then, and is cancelled into a block
+    /// after it. Set as each transition begins (`motion::saber`), and 0
+    /// under any other rules.
+    pub end_lag_until: u64,
 }
 
 impl Duel {
@@ -267,6 +313,8 @@ impl Duel {
         points: rules::duel::meters::POINTS_MAX,
         block_held: false,
         aimed: false,
+        block_down: false,
+        from_cancel: false,
         fake: false,
         kick_held: false,
         stance: false,
@@ -293,6 +341,7 @@ impl Duel {
         charging: false,
         swing_began: 0,
         late_swing: None,
+        end_lag_until: 0,
     };
 
     /// The flags in bit order.
@@ -306,6 +355,8 @@ impl Duel {
             self.kick_held,
             self.stance,
             self.scened,
+            self.block_down,
+            self.from_cancel,
         ]
     }
 
@@ -343,6 +394,7 @@ impl Duel {
         out.u8(u8::from(self.charging));
         out.u64(self.swing_began);
         out.u16(self.late_swing.map_or(NO_SWING, Move::index));
+        out.u64(self.end_lag_until);
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<Duel, DecodeError> {
@@ -357,12 +409,25 @@ impl Duel {
         }
         let at = input.at();
         let bits = input.u16()?;
-        let packed = if one_bar { FLAGS } else { OLD_FLAGS };
+        // Before the reactive guard, the block button's flag was not kept.
+        // An old save reads it as up: no save holds a press under way.
+        let reactive = input.since(crate::since::snapshot::FEAT_REACTIVE_GUARD);
+        let packed = match (one_bar, reactive) {
+            (true, true) => FLAGS,
+            (true, false) => ONE_BAR_FLAGS,
+            (false, _) => OLD_FLAGS,
+        };
         if bits >> packed != 0 {
             return Err(input.invalid("duel flags", at));
         }
         let flag = |nth: usize| {
-            let bit = if one_bar { nth as u16 } else { OLD_BITS[nth] };
+            let bit = if one_bar {
+                nth as u16
+            } else if let Some(&bit) = OLD_BITS.get(nth) {
+                bit
+            } else {
+                return false;
+            };
             bits >> bit & 1 != 0
         };
         // Before the perfect parry (`v0.17.1-md-rc.1`'s saves): the last
@@ -434,6 +499,8 @@ impl Duel {
                 index => Some(Move::from_index(index).ok_or(input.invalid("duel late swing", at))?),
             };
         }
+        // Before the reactive guard, no transition's end lag was kept.
+        let end_lag_until = if reactive { input.u64()? } else { 0 };
         Ok(Duel {
             points,
             block_held: flag(0),
@@ -444,6 +511,8 @@ impl Duel {
             kick_held: flag(5),
             stance: flag(6),
             scened: flag(7),
+            block_down: flag(8),
+            from_cancel: flag(9),
             perfect_until,
             perfect_at,
             riposte_until,
@@ -464,6 +533,7 @@ impl Duel {
             charging,
             swing_began,
             late_swing,
+            end_lag_until,
         })
     }
 
@@ -504,7 +574,7 @@ impl std::str::FromStr for SaberRules {
     type Err = String;
 
     fn from_str(name: &str) -> Result<SaberRules, String> {
-        SaberRules::named(name).ok_or_else(|| format!("{name}: not ja or advanced"))
+        SaberRules::named(name).ok_or_else(|| format!("{name}: not ja, advanced or reactive-guard"))
     }
 }
 

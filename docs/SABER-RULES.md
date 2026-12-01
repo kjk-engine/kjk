@@ -1129,8 +1129,10 @@ Format: name — value — unit — what it does — mode.
 
 ## kjk mapping
 
-What kjk builds of this spec, where, and what it leaves out. kjk offers two saber rules: JA's (the default) and
-MDA (`SaberRules::DuelAdvanced`). MD, the spec's mode 1 (blocks paid from the Force pool), is not built: where the
+What kjk builds of this spec, where, and what it leaves out. kjk offers three saber rules: JA's, MDA
+(`SaberRules::DuelAdvanced`, the default), and MDA with a reactive guard (`SaberRules::DuelReactive`, described under
+"Advanced - Reactive Guard" below). Everything this section says of MDA holds for the Reactive Guard rules too, except
+where that part says otherwise. MD, the spec's mode 1 (blocks paid from the Force pool), is not built: where the
 spec says "both" or gives MD and MDA numbers, kjk plays MDA's. A snapshot, replay or setting that named MD (the
 number 1, the name `md`) plays MDA. Every number is the rulebook's chapter `duel` (`data/rules/duel.toml`); every
 path runs only under MDA, never under JA's rules. The probes are `kjk sim probes --only "duel rules"`
@@ -1178,4 +1180,45 @@ reach Master Jedi Defense and the late levels); K1 has no prestige classes. Mast
 The rules above are kjk's own code from this spec. The sim's body, skeleton, `animation.cfg` and blades are read
 from Jedi Academy's `base/` alone (`viewer_ja::Files::base`). Movie Duels' folder lends the view its hilts. Under MDA it
 also lends the sim its stance sets, whose frames follow the skeleton's own (`docs/VFS.md`; the probe `kjk sim probes
---only "mod apart"`). Under JA, the default, nothing of this spec plays: the m6 trace is main's field for field.
+--only "mod apart"`). Under JA, nothing of this spec plays: the m6 trace is main's field for field.
+
+### Advanced - Reactive Guard (kjk only)
+
+The Advanced - Reactive Guard rules are the Advanced rules with two changes. Both apply only to a character whose
+block comes from a player's keys. NPCs fight exactly as they do under the Advanced rules.
+
+**Pressing block opens the perfect block window.** A player who presses block, at a moment when a block is allowed,
+opens the same perfect block window that pressing attack while holding block opens (section 3). The window lasts as
+long, and it closes in the same ways. Once it closes, the player who still holds block has an ordinary block. Pressing
+attack while holding block still opens a new window, as under the Advanced rules. A press of block that makes no
+perfect block and deflects no bolt costs the missed press's Stamina (`duel.perfect.miss_cost`), as a missed press of
+attack does. The late perfect block works unchanged, because it is made by a press of attack. Holding block down
+through a swing is not a press. When that swing ends, the block that starts is ordinary, and the player must let go
+of block and press it again to open a window.
+
+**A swing can be cancelled into a block only while it winds up.** A plain swing from the ready stance has three
+moves. Its start move winds up and cannot hit. Its attack move can hit. Its return move is the end lag. A player who
+holds block during the start move cancels the swing. The blade goes back to the ready stance and the block begins at
+once. The attack never begins, so the cancel pays the plain swing's cost (`duel.costs.swing`) itself. A player who
+holds block during the attack move or the return move has no block until the return has ended.
+
+A block that begins by cancelling a swing shows the stance set's forward perfect block pose (the top parry of 11.5,
+`BOTH_P1_S1_T__MD` for one blade) until the player lets go of block. It shows that pose whichever way the player
+moves, and the legs walk or run as usual. A block that begins with a press of block shows the ordinary poses of 11.5.
+
+Chained swings have no start move and no return move between them. One transition move carries the blade from the end
+of one attack to the start of the next, so it is both the first attack's end lag and the next attack's wind-up. The
+first part of a transition lasts as long as the first attack's own return would have lasted, timed when the transition begins, and holding block during it
+gives no block. After that part, holding block cancels the transition as it cancels a start move. A transition shorter
+than that return can never be cancelled. An attack that follows another with no move in between has no wind-up at
+all.
+
+A special attack (a kata, a lunge, a spin, a leap and the others in 6.1) can be cancelled only before its blade first
+has power, which is the moment its damage frames begin. A special attack that can hit from its first frame can never be
+cancelled. A special attack pays its cost when it starts, and a cancel gives nothing back.
+
+| Spec | Built | Where | Left out, and why |
+|---|---|---|---|
+| (none, kjk's own) | the block press's window, its missed cost, the cancel of a wind-up, the end lag held without a block | `motion::saber` (`duel_block`, `swinging`, `held_ms`, `cancel_for_block`, `begin_saber_move`), `duel::meter::cancelled`, `power::winding_up`, `Duel::block_down`, `Duel::end_lag_until` | NPCs keep the Advanced rules, by the owner's call of 30 November 2026 |
+
+The probes are `kjk sim probes --only duelling` (`sim::trace::duelling_probes::reactive`).

@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `ff95d6a533f52882`.
+Edition `a932f6bd07ae4f43`.
 
 ## Contents
 
@@ -12317,9 +12317,9 @@ Some moves take Stamina from the character who starts them.
 
 <a id="duel-costs-swing"></a>**Swing Cost** = **2 points** · `duel.costs.swing`
 
-Every character loses 2 Stamina each time they start a plain swing. A player and an NPC pay the same.
+Every character loses 2 Stamina each time they start a plain swing. A player and an NPC pay the same. Under the Advanced - Reactive Guard rules, a player who cancels a plain swing into a block while it winds up pays the same cost, although the swing never begins its attack.
 
-<sub>Source: docs/SABER-RULES.md 1.2, and the owner's call of 13 November 2026. Code: `sim::combat::saber::duel::meter::started`.</sub>
+<sub>Source: docs/SABER-RULES.md 1.2, and the owner's call of 13 November 2026. The cancel's cost is the owner's call of 30 November 2026.. Code: `sim::combat::saber::duel::meter::started`.</sub>
 
 <a id="duel-costs-pair-knockaway"></a>**Two-Blade Knockaway** = **2 points** · `duel.costs.pair_knockaway`
 
@@ -12525,7 +12525,7 @@ A character disarmed by a thrown lightsaber regains 10 Stamina.
 
 ### <a id="duel-perfect"></a>Perfect Block
 
-A player who presses the attack button while holding down the block button opens a short perfect block window. A blow that meets the player's blade during that window is blocked perfectly.
+A player who presses the attack button while holding down the block button opens a short perfect block window. A blow that meets the player's blade during that window is blocked perfectly. Under the Advanced - Reactive Guard rules, a press of the block button also opens the window. Holding block down after the window has closed is an ordinary block.
 
 <a id="duel-perfect-window-ms"></a>**Perfect Block Window** = **0.4 seconds / 0.3 seconds / 0.2 seconds** (`400 / 300 / 200 ms`) · `duel.perfect.window_ms`
 
@@ -12589,7 +12589,7 @@ After a perfect block, the blocker can swing again only after a random time betw
 
 <a id="duel-perfect-miss-cost"></a>**Missed Perfect Block** = **5 points** · `duel.perfect.miss_cost`
 
-A player who presses attack while holding block, and neither makes a perfect block nor deflects a blaster bolt with that press, loses 5 points Stamina. The press is judged when its perfect block window has closed and attack is no longer held, or when the player lets go of block or presses attack again. This keeps a player from pressing attack over and over to catch every blow.
+A player who presses attack while holding block, and neither makes a perfect block nor deflects a blaster bolt with that press, loses 5 points Stamina. The press is judged when its perfect block window has closed and attack is no longer held, or when the player lets go of block or presses attack again. Under the Advanced - Reactive Guard rules, a press of block that makes no perfect block and deflects no bolt costs the same, and a new press of block also ends the press before it. This keeps a player from pressing attack over and over to catch every blow.
 
 <sub>Source: ours. Code: `sim::motion::saber`.</sub>
 
