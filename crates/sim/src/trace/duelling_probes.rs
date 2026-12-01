@@ -1594,8 +1594,8 @@ fn blocked_charge_gives_up() -> Result<String, String> {
         .iter()
         .position(|(pace, _)| pace.charge == Charge::Run);
     let over = looked.iter().position(|(pace, _)| pace.again_at > 0);
-    let again = looked
-        .last()
+    let again = over
+        .and_then(|at| looked.get(at))
         .map(|(pace, _)| pace.again_at)
         .unwrap_or_default();
     let restarted = looked
@@ -1603,10 +1603,11 @@ fn blocked_charge_gives_up() -> Result<String, String> {
         .enumerate()
         .skip(over.unwrap_or(0))
         .any(|(look, (pace, _))| 1000 + 100 * (look as u64) < again && pace.charge != Charge::None);
+    let [least, most] = rules::ai::duelling::charge::AGAIN_MS;
     check(
         matches!((run, over), (Some(run), Some(over)) if over - run == 30)
-            && (1000 + 100 * over.unwrap_or(0) as u64 + 8_000
-                ..=1000 + 100 * over.unwrap_or(0) as u64 + 15_000)
+            && (1000 + 100 * over.unwrap_or(0) as u64 + least
+                ..=1000 + 100 * over.unwrap_or(0) as u64 + most)
                 .contains(&again)
             && !restarted,
         format!(
@@ -2242,7 +2243,7 @@ fn chain_limits() -> Result<String, String> {
     let longest = TIERS.map(longest_chain);
     let longest: Vec<u8> = longest.into_iter().collect::<Result<_, _>>()?;
     check(
-        pressed == [2, 3, 5] && plain == [2, 2, 2] && longest[..] == pressed[..],
+        pressed == [2, 3, 5] && plain == [2, 2, 3] && longest[..] == pressed[..],
         format!(
             "limits against a tired target {pressed:?}, otherwise {plain:?}; longest chains a staff fighter of each tier made against a tired target {longest:?}"
         ),
@@ -2312,7 +2313,20 @@ fn reads_beat_the_rest() -> Result<String, String> {
 /// A creature rests between attacks for its tier's time: the thinks between
 /// the end of one swing and the start of the next.
 fn rests_between_attacks() -> Result<String, String> {
-    let bounds = [(1500, 3000), (1000, 2000), (500, 1500)];
+    let bounds = [
+        (
+            rules::ai::duelling::tiers::rest_ms::ORDINARY[0],
+            rules::ai::duelling::tiers::rest_ms::ORDINARY[1],
+        ),
+        (
+            rules::ai::duelling::tiers::rest_ms::SKILLED[0],
+            rules::ai::duelling::tiers::rest_ms::SKILLED[1],
+        ),
+        (
+            rules::ai::duelling::tiers::rest_ms::BOSS[0],
+            rules::ai::duelling::tiers::rest_ms::BOSS[1],
+        ),
+    ];
     let got: Vec<(Tier, u64, u64)> = TIERS
         .into_iter()
         .map(|tier| {

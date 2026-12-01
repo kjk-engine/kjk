@@ -253,11 +253,12 @@ pub(super) fn force(
     mut ordered: ResMut<super::scripts::Ordered>,
     mut let_go: ResMut<super::scripts::LetGo>,
     scripts: Res<super::scripts::Scripts>,
-    (history, rules, held, talking): (
+    (history, rules, held, talking, in_combat): (
         Res<super::history::History>,
         Res<super::Rules>,
         Res<super::scene::Held>,
         Res<super::Talking>,
+        Res<super::InCombat>,
     ),
     objects: Query<&Object>,
     mut actors: Query<(
@@ -374,6 +375,7 @@ pub(super) fn force(
         tick: clock.tick,
         msec: clock.msec,
         authority: clock.reason != StepReason::Predict,
+        in_combat: in_combat.0,
     };
     // The dead let go first, so no victim of theirs stays held a step.
     for at in 0..people.len() {
@@ -515,6 +517,7 @@ struct Cast<'a, 'b> {
     tick: u64,
     msec: u32,
     authority: bool,
+    in_combat: bool,
 }
 
 impl Cast<'_, '_> {
@@ -2148,6 +2151,18 @@ impl Cast<'_, '_> {
             && (state.block_held
                 || state.force_at > now
                 || crate::combat::saber::duel::unblockable(fighter.saber.current_move));
+        let has_outsiders = self.scene.people.iter().any(|person| !person.party);
+        let fighting = if party && module.is_some() && has_outsiders {
+            self.in_combat
+        } else {
+            self.in_combat
+                || fighter.target.is_some()
+                || matches!(
+                    fighter.mind.task,
+                    crate::combat::ai::Task::Engage | crate::combat::ai::Task::Chase
+                )
+                || fighter.combat_until > now
+        };
         match self.fp_regeneration.filter(|_| sheet.max_fp > 0) {
             // TSL's: its party's Force users alone regenerate, by its rule
             // (its other creatures never do).
@@ -2156,7 +2171,6 @@ impl Cast<'_, '_> {
             Some(_) if duel_held => {}
             Some(table) => {
                 if party {
-                    let fighting = fighter.combat_until > now;
                     let percent = fighter.effects.sum(Modifies::FpRegen, now);
                     let rating = module.map_or(0, |module| {
                         module.force.rating(scale(origin, collision::UNIT))
@@ -2176,9 +2190,9 @@ impl Cast<'_, '_> {
                     || duel_held;
                 // In a KOTOR 1 fight a character with Force points regains
                 // a flat rate a second (`force::combat_rate`). Stamina, and
-                // stages that run no scripts, keep the 20-second refill.
+                // stages that run no scripts, keep the out-of-combat refill.
                 let (force, fp) = (&mut fighter.force, &mut fighter.fp);
-                if sheet.max_fp > 0 && self.library.is_some() && fighter.combat_until > now {
+                if sheet.max_fp > 0 && self.library.is_some() && fighting {
                     let percent = fighter.effects.sum(Modifies::FpRegen, now);
                     let rate = force::combat_rate(&sheet, percent);
                     force::regenerate_fighting(force, fp, (pool, rate), paused, self.msec);

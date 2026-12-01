@@ -284,6 +284,21 @@ pub fn score_with_why(option: &Option_, scene: &Scene) -> Option<(f32, ChoiceWhy
         }
         Kind::Disable | Kind::Damage | Kind::AreaDamage => {
             let target = scene.target.as_ref()?;
+            // Force Pull is a melee gap-closer: used only by a melee fighter
+            // on a standing target outside weapon reach.
+            if option.choice == Choice::Power(crate::combat::force::PULL) {
+                return (scene.own_blade && !target.in_reach && !target.disabled)
+                    .then_some((scores::FAR_DAMAGE, ChoiceWhy::OutOfReach));
+            }
+            // Throw Lightsaber is used only when the target is outside melee
+            // reach, rather than point-blank where a swing reaches.
+            if matches!(
+                option.choice,
+                Choice::Power(row) if crate::combat::saber::throw::is_throw(row)
+            ) && target.in_reach
+            {
+                return None;
+            }
             // A choice that works only on droids is wasted on a living target.
             if option.droids_only && !target.droid {
                 return None;
@@ -314,7 +329,7 @@ pub fn score_with_why(option: &Option_, scene: &Scene) -> Option<(f32, ChoiceWhy
                     _ => Some((cluster_score, ChoiceWhy::Cluster)),
                 };
             }
-            match option.kind {
+            let base = match option.kind {
                 Kind::Disable => disable_allowed.then_some((scores::DISABLE, ChoiceWhy::Disable)),
                 Kind::Damage => single_damage(),
                 // Area Force powers (Force Storm, Death Field, Force Scream,
@@ -328,7 +343,25 @@ pub fn score_with_why(option: &Option_, scene: &Scene) -> Option<(f32, ChoiceWhy
                     }
                 }
                 Kind::Heal | Kind::Buff => None,
+            };
+            // Drain Life and Death Field also heal the caster, so a hurt
+            // caster scores them at least as high as a self-heal.
+            if matches!(
+                option.choice,
+                Choice::Power(
+                    crate::combat::spells::FORCE_POWER_DRAIN_LIFE
+                        | crate::combat::spells::FORCE_POWER_DEATH_FIELD
+                )
+            ) && scene.own_health < choices::HEAL_BELOW
+            {
+                let drain_heal = heal_score(scene.own_health);
+                return match base {
+                    Some((score, why)) if score >= drain_heal => Some((score, why)),
+                    Some(_) => Some((drain_heal, ChoiceWhy::OwnHealth)),
+                    None => None,
+                };
             }
+            base
         }
     }
 }
@@ -800,6 +833,7 @@ impl SideKind {
 pub fn side_kind(choice: Choice) -> Option<SideKind> {
     let row = match choice {
         Choice::Grenade(_) => return Some(SideKind::Grenade),
+        Choice::Power(crate::combat::force::PULL) => return None,
         Choice::Power(row) | Choice::Item(row) => row,
     };
     match kind_of_row(row)?.0 {

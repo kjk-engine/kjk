@@ -438,16 +438,32 @@ pub fn no_scripted(_: u16) -> Option<Talent> {
     None
 }
 
+/// How far a push or a pull at `level` still moves its target (units): its
+/// strength times `level` over the shove's fall-off per unit, capped at the
+/// power's own reach (`force::push_pull_reach`).
+pub fn pull_reach(level: u8) -> f32 {
+    let shoves = force::ja::PUSH_PULL_STRENGTH * f32::from(level) / force::ja::SHOVE_FALLOFF;
+    shoves.min(force::push_pull_reach(level))
+}
+
 /// How near its target a mind casts `row` (units). A mind casts grip
 /// within grip's reach. It casts lightning and drain within drain's area,
 /// and the level-3 lightning within its cone. It casts the crowd-control
 /// rows within their aimed reach. It casts a push or a pull where the
-/// shove still moves the target, which is the power's strength times its
-/// level over the shove's fall-off per unit, and never beyond the power's
-/// own reach (`force::push_pull_reach`). It casts a power on itself or
-/// its side at any distance. It casts a scripted power from a foe's menu
-/// within the row's range (`force::scripted_reach`).
+/// shove still moves the target (`pull_reach`). It throws a lightsaber
+/// within its rank's throw range (`saber::throw::RANGE_PER_LEVEL`). It
+/// casts a power on itself or its side at any distance. It casts a
+/// scripted power from a foe's menu within the row's range
+/// (`force::scripted_reach`).
 pub fn power_reach(row: u16, scripted: Scripted) -> f32 {
+    if crate::combat::saber::throw::is_throw(row) {
+        let ranks: u8 = if row == crate::combat::spells::FORCE_POWER_LIGHT_SABER_THROW_ADVANCED {
+            2
+        } else {
+            1
+        };
+        return crate::combat::saber::throw::RANGE_PER_LEVEL * f32::from(ranks);
+    }
     if let Some(talent) = scripted(row) {
         return match talent.menu {
             Menu::Friendly => f32::MAX,
@@ -458,11 +474,7 @@ pub fn power_reach(row: u16, scripted: Scripted) -> f32 {
         Some((Power::Grip, _)) => GRIP_REACH,
         Some((Power::Lightning, 3)) => STORM_REACH,
         Some((Power::Lightning | Power::Drain, _)) => CHANNEL_REACH,
-        Some((Power::Push | Power::Pull, level)) => {
-            let shoves =
-                force::ja::PUSH_PULL_STRENGTH * f32::from(level) / force::ja::SHOVE_FALLOFF;
-            shoves.min(force::push_pull_reach(level))
-        }
+        Some((Power::Push | Power::Pull, level)) => pull_reach(level),
         Some((power, _)) if force::on_own_side(power) => f32::MAX,
         _ => AIMED_REACH,
     }
@@ -483,9 +495,11 @@ fn press(row: u16) -> Option<Cast> {
 /// How a mind casts a power that its script picked (C14,
 /// `ActionUseTalentOnObject`) or that it chose itself (`combat::choose`).
 /// It casts the power only when it knows the power and has at least
-/// `cost` of the row in Force points. It holds the button for grip,
-/// lightning and drain. It presses the button once for every other power,
-/// a scripted power too.
+/// `cost` of the row in Force points. Force Pull (`force::PULL`) is known
+/// at the character's push rank and pays Force Push's cost. Throw
+/// Lightsaber also needs a drawn, lit lightsaber in hand with no throw in
+/// flight. It holds the button for grip, lightning and drain. It presses
+/// the button once for every other power, a scripted power too.
 pub fn power_cast(
     row: u16,
     sheet: &Sheet,
@@ -493,6 +507,22 @@ pub fn power_cast(
     cost: &dyn Fn(u16) -> Option<i32>,
     scripted: Scripted,
 ) -> Option<Cast> {
+    if row == force::PULL {
+        let _ = force::best(&sheet.powers, Power::Pull)?;
+        let affords = cost(force::data_row(row)).is_some_and(|cost| fighter.fp >= cost);
+        return affords.then_some(Cast::Press(force::PULL));
+    }
+    if crate::combat::saber::throw::is_throw(row) {
+        let kit = crate::combat::saber::Kit::of(sheet);
+        let known = kit.throw.filter(|known| known.row == row)?;
+        let ready = kit.blade(fighter.hand).is_some_and(|blade| blade.saber)
+            && fighter.saber.on
+            && fighter.saber.thrown.is_none()
+            && fighter.weapon_wait_ms < 1
+            && fighter.force.gripped_by.is_none();
+        let affords = fighter.fp >= known.cost && cost(row).is_some_and(|cost| fighter.fp >= cost);
+        return (ready && affords).then_some(Cast::Press(row));
+    }
     let affords = cost(row).is_some_and(|cost| fighter.fp >= cost);
     if !force::known_powers(sheet).has(row) || !affords {
         return None;

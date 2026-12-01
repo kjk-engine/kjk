@@ -1,2 +1,2 @@
-# The sim's hash moves on purpose: why.
-sim = "Force Jump costs flat Force points, Heal needs a free hand, Force Pull costs Force Push's points, absorbing a power gains half its cost, and a throw rolls Force Resistance and a Reflex save and skips a target still down from a throw"
+# The sim's hash moves on purpose: Force rebalance playtest follow-up.
+sim = "15 s out-of-combat Force refill in K1 and TSL, party InCombat gating for Force regen and Speed, 2x Heal cost, Boss melee tempo and pursuit, AI Force Pull and guided Throw Lightsaber, and reduced disable spam"

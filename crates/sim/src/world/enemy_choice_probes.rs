@@ -627,7 +627,137 @@ fn ran(case: &Case) -> Result<Ran, String> {
 }
 
 pub fn probes() -> Checks {
-    checked(&CASES)
+    use crate::combat::spells::{FORCE_POWER_FORCE_WAVE, FORCE_POWER_LIGHT_SABER_THROW_ADVANCED};
+    let mut all = checked(&CASES);
+    all.push((
+        "pulls_fleeing_foe",
+        jedi_choice(FORCE_POWER_FORCE_WAVE, false),
+    ));
+    all.push((
+        "throws_saber_at_range",
+        jedi_choice(FORCE_POWER_LIGHT_SABER_THROW_ADVANCED, true),
+    ));
+    all
+}
+
+/// An enemy Jedi holding a lit lightsaber at `foe_spot` (8.5 m from the
+/// player, outside sword reach) knows `power` (`FORCE_POWER_FORCE_WAVE` or
+/// `FORCE_POWER_LIGHT_SABER_THROW_ADVANCED`). With wave known it chooses
+/// `Force Pull` (`force::PULL`) and pulls the player closer; with Advanced
+/// Throw Lightsaber known it throws its saber and keeps it flying past the
+/// 0.5 s release distance (`saber_throw.out.hold_ms`).
+fn jedi_choice(power: u16, saber_throw: bool) -> Result<String, String> {
+    use crate::combat::force;
+    use crate::combat::saber::throw;
+    use crate::combat::spells::FORCE_POWER_FORCE_PUSH;
+    let ground = crate::determinism::proving_ground();
+    let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
+    data.repute = Repute::at_war([factions::PLAYER, factions::HOSTILE_1]);
+    let player_spot = crate::determinism::ground_point(-2.0, -4.5, 0.0);
+    let foe_spot = crate::determinism::ground_point(-2.0, 4.0, 0.0);
+    data.entry.position = player_spot;
+    let max_row = usize::from(power.max(FORCE_POWER_FORCE_PUSH));
+    data.force_costs = vec![0; max_row + 1];
+    data.force_costs[usize::from(power)] = 20;
+    data.force_costs[usize::from(FORCE_POWER_FORCE_PUSH)] = 20;
+    let mut jedi = Sheet::dev_jedi();
+    jedi.faction = factions::HOSTILE_1;
+    jedi.max_hp = 500;
+    jedi.max_fp = 100;
+    jedi.powers = Rows::default().with(power);
+    let mut foe = ObjectData::bare(ObjectKind::Creature, ENEMY, foe_spot);
+    foe.sheet = Some(jedi);
+    foe.template = ENEMY.to_string();
+    foe.yaw =
+        collision::trig::atan2_deg(player_spot[1] - foe_spot[1], player_spot[0] - foe_spot[0]);
+    data.placements.push(Placement::Own(foe));
+    let library = crate::probe::library_with(CATALOG, scripts()?, talents());
+    let nav = super::party_fights_probes::ground_nav(&ground);
+    let level = ground.with_module(data).with_scripts(library).with_nav(nav);
+    let config = WorldConfig {
+        sheet: Sheet {
+            max_hp: PARTY_HP,
+            ..Sheet::dev_soldier()
+        },
+        ..WorldConfig::one_seat()
+    };
+    let mut world = SimWorld::new(config, level).map_err(|e| e.to_string())?;
+    let first = world.snapshot();
+    let player = first.body(Seat(0)).ok_or("no player")?.id;
+    let objects = crate::Instances::in_snapshot(world.level(), &first);
+    let enemy = first
+        .entities
+        .iter()
+        .find(|entity| {
+            objects
+                .of_entity(entity)
+                .is_some_and(|data| data.tag == ENEMY)
+        })
+        .map(|entity| entity.id)
+        .ok_or("no enemy")?;
+    for (id, mut fighting) in world
+        .world
+        .query::<(&Id, &mut Fighting)>()
+        .iter_mut(&mut world.world)
+    {
+        if id.0 == enemy {
+            fighting.0.target = Some(player);
+            fighting.0.combat_until = FOREVER;
+            fighting.0.sheath = crate::combat::fighter::Sheath::Fight;
+            fighting.0.saber.on = true;
+            fighting.0.fp = 10_000;
+            fighting.0.mind.aware_at = 0;
+        }
+    }
+    let start_pos = first.get(player).map_or([0.0; 3], |e| e.position);
+    let mut saw_pull = false;
+    let mut max_moved = 0.0_f32;
+    let mut launch_from: Option<[f32; 2]> = None;
+    let mut max_throw_dist = 0.0_f32;
+    let steps = 5000 / u64::from(MSEC);
+    for step in 1..=steps {
+        let mut input = TickInput::default();
+        input.insert(Seat(0), Command::default());
+        let snap = crate::step(&mut world, step, &input, MSEC, StepReason::Authority);
+        if let Some(p_ent) = snap.get(player) {
+            let dx = p_ent.position[0] - start_pos[0];
+            let dy = p_ent.position[1] - start_pos[1];
+            max_moved = max_moved.max((dx * dx + dy * dy).sqrt());
+        }
+        if let Some(ent) = snap.get(enemy)
+            && let Some(fighter) = ent.fighter
+        {
+            let cmd = fighter.last_command;
+            if cmd.buttons & buttons::FORCE_POWER != 0 && cmd.force == force::PULL {
+                saw_pull = true;
+            }
+            if let Some(thrown) = fighter.saber.thrown {
+                let origin = *launch_from.get_or_insert([
+                    ent.position[0] / crate::motion::UNIT,
+                    ent.position[1] / crate::motion::UNIT,
+                ]);
+                let dx = thrown.at[0] - origin[0];
+                let dy = thrown.at[1] - origin[1];
+                max_throw_dist = max_throw_dist.max((dx * dx + dy * dy).sqrt());
+            } else {
+                launch_from = None;
+            }
+        }
+    }
+    if saber_throw {
+        let short_cutoff = throw::OUT_SPEED * (throw::HOLD_MS as f32 / 1000.0);
+        check(
+            max_throw_dist > short_cutoff + 40.0,
+            format!(
+                "max thrown saber distance {max_throw_dist:.1} units from launch (short cutoff {short_cutoff:.1})"
+            ),
+        )
+    } else {
+        check(
+            saw_pull && max_moved > 0.5,
+            format!("saw_pull={saw_pull}, player pulled {max_moved:.2} m"),
+        )
+    }
 }
 
 /// The staged case of the approved test `choice_side_waits`

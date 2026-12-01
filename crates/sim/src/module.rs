@@ -1329,7 +1329,13 @@ impl ModuleData {
         party: bool,
         at: [f32; 3],
     ) -> Option<i32> {
-        let base = *self.force_costs.get(usize::from(row))?;
+        let mut base = *self.force_costs.get(usize::from(row))?;
+        if matches!(
+            crate::combat::force::of_row(row),
+            Some((crate::combat::force::Power::Heal, _))
+        ) {
+            base = (f32::from(base) * rules::force::heal::COST_TIMES).round() as u16;
+        }
         Some(if self.force.adjust.is_empty() {
             i32::from(base)
         } else {

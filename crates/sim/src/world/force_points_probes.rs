@@ -2,16 +2,20 @@
 //! points"`), on the proving ground with a script library and no install:
 //! - in combat a character with Force points regenerates 1 point a second
 //!   plus half a point for each point of its Wisdom modifier
-//!   (`force::combat_rate`), and out of combat its pool refills in 20
-//!   seconds as before;
+//!   (`force::combat_rate`), and out of combat its pool refills in 15
+//!   seconds;
 //! - toggled powers no longer stop regeneration, and a power it paid for
 //!   stops it for 1 second (`ForceState::cast_pause_until`);
 //! - a character without the Force refills its Stamina tick for tick the
-//!   same in combat as out of it, in 20 seconds;
+//!   same in combat as out of it, in 15 seconds;
 //! - a Jedi level adds the Force die plus the Wisdom and Charisma
 //!   modifiers to the pool (`Sheet::force_points`);
 //! - a lightsaber special counts a Force pool as at most 40 points
-//!   (`Kit::charged_pool`), and Stamina whole.
+//!   (`Kit::charged_pool`), and Stamina whole;
+//! - Cure, Heal and Master Heal cost twice their listed Force points;
+//! - a party member in a module stays on in-combat regeneration while a
+//!   hostile foe fights near the party even past `COMBAT_MS`, and switches
+//!   to out-of-combat refill as soon as the foe falls.
 //!
 //! Each check says the Force points it saw.
 
@@ -128,8 +132,8 @@ fn in_combat(sheet: Sheet, per_second: i32) -> Result<String, String> {
     )
 }
 
-/// Out of combat a pool of 200 points refills from empty in the 20
-/// seconds, one point at a time, as before.
+/// Out of combat a pool of 200 points refills from empty in the 15
+/// seconds, one point at a time.
 fn refills_out_of_combat() -> Result<String, String> {
     let seen = trace(jedi(20, 18, 10, 200), false, |_| {}, REFILL_MS + 1000)?;
     let full = seen.iter().position(|&fp| fp >= 200 * 100);
@@ -203,7 +207,7 @@ fn pause_after_power() -> Result<String, String> {
 }
 
 /// A character without the Force refills its Stamina tick for tick the same
-/// in combat as out of it, from empty in the 20 seconds.
+/// in combat as out of it, from empty in the 15 seconds.
 fn stamina_unchanged() -> Result<String, String> {
     let soldier = Sheet::dev_soldier();
     let pool = i32::from(soldier.pool());
@@ -282,6 +286,132 @@ fn kata_cost() -> Result<String, String> {
     check(seen == want, format!("kata {seen:?}, want {want:?}"))
 }
 
+/// Cure, Heal and Master Heal cost twice their listed Force points, while
+/// other powers keep their listed cost.
+fn heal_cost_doubled() -> Result<String, String> {
+    use crate::combat::spells::{
+        FORCE_POWER_CURE, FORCE_POWER_FORCE_BARRIER, FORCE_POWER_HEAL, FORCE_POWER_MASTER_HEAL,
+    };
+    let ground = crate::determinism::proving_ground();
+    let mut module = (**ground.module().ok_or("no module")?).clone();
+    let rows = [
+        FORCE_POWER_CURE,
+        FORCE_POWER_HEAL,
+        FORCE_POWER_MASTER_HEAL,
+        FORCE_POWER_FORCE_BARRIER,
+    ];
+    let max_row = rows.into_iter().map(usize::from).max().unwrap_or(0);
+    module.force_costs = vec![0; max_row + 1];
+    for row in rows {
+        module.force_costs[usize::from(row)] = 20;
+    }
+    let caster = Sheet::dev_jedi();
+    let got: Vec<Option<i32>> = rows
+        .into_iter()
+        .map(|row| module.power_cost(row, &caster, true, [0.0; 3]))
+        .collect();
+    let want = vec![Some(40), Some(40), Some(40), Some(20)];
+    check(got == want, format!("costs {got:?}, want {want:?}"))
+}
+
+/// In a module, a party member stays on `combat_rate` while a hostile foe
+/// targets the party nearby even when `combat_until` is zero (kiting past
+/// `COMBAT_MS`), and switches to the 15-second out-of-combat refill on the
+/// step the foe dies even while `combat_until` is still running.
+fn party_combat_state_gates_refill() -> Result<String, String> {
+    use crate::WorldConfig;
+    use crate::combat::fighter::Life;
+    use crate::combat::sheet::factions;
+    use crate::module::{ObjectData, ObjectKind, Placement, Repute};
+    let ground = crate::determinism::proving_ground();
+    let mut data = (**ground.module().ok_or("no module")?).clone();
+    data.repute = Repute::at_war([factions::PLAYER, factions::HOSTILE_1]);
+    let mut foe = Sheet::dev_soldier();
+    foe.faction = factions::HOSTILE_1;
+    data.placements.push(Placement::Own(ObjectData {
+        sheet: Some(foe),
+        template: "probe_foe".into(),
+        ..ObjectData::bare(
+            ObjectKind::Creature,
+            "probe_foe",
+            crate::determinism::ground_point(0.0, 4.0, 0.0),
+        )
+    }));
+    let library = crate::probe::library("", std::iter::empty::<(String, _)>());
+    let level = ground.with_module(data).with_scripts(library);
+    let config = WorldConfig {
+        sheet: jedi(20, 18, 10, 200),
+        ..WorldConfig::one_seat()
+    };
+    let mut world = SimWorld::new(config, level).map_err(|e| e.to_string())?;
+    let me = player(&mut world)?;
+    let snap = world.snapshot();
+    let objects = crate::Instances::in_snapshot(world.level(), &snap);
+    let foe_id = snap
+        .entities
+        .iter()
+        .find(|entity| {
+            objects
+                .of_entity(entity)
+                .is_some_and(|data| data.tag == "probe_foe")
+        })
+        .map(|entity| entity.id)
+        .ok_or("no foe")?;
+    for (id, mut fighting) in world
+        .world
+        .query::<(&Id, &mut Fighting)>()
+        .iter_mut(&mut world.world)
+    {
+        if id.0 == me {
+            fighting.0.fp = 0;
+            fighting.0.combat_until = 0;
+        } else if id.0 == foe_id {
+            fighting.0.target = Some(me);
+            fighting.0.combat_until = u64::MAX;
+            fighting.0.force.stunned_until = u64::MAX;
+        }
+    }
+    // Step once so `party::combat` sets `InCombat(true)`, then clear FP and
+    // measure 2 seconds of kiting (`combat_until == 0`): 3 FP/s -> 600.
+    step(&mut world, Command::default());
+    fight(&mut world, |fighter| {
+        fighter.fp = 0;
+        fighter.combat_until = 0;
+    })?;
+    for _ in 0..2000 / MSEC {
+        step(&mut world, Command::default());
+    }
+    let kiting_fp = fp(&mut world)?;
+    // Kill the foe while the player's `combat_until` is still `u64::MAX`:
+    // `party::combat` clears `InCombat`, starting the 15-second refill (~26.7
+    // FP in 2 s on a 200 FP pool = ~2600 hundredths).
+    for (id, mut fighting) in world
+        .world
+        .query::<(&Id, &mut Fighting)>()
+        .iter_mut(&mut world.world)
+    {
+        if id.0 == me {
+            fighting.0.fp = 0;
+            fighting.0.combat_until = u64::MAX;
+        } else if id.0 == foe_id {
+            fighting.0.life = Life::Dead;
+            fighting.0.hp = 0;
+        }
+    }
+    step(&mut world, Command::default());
+    fight(&mut world, |fighter| fighter.fp = 0)?;
+    for _ in 0..2000 / MSEC {
+        step(&mut world, Command::default());
+    }
+    let calm_fp = fp(&mut world)?;
+    check(
+        kiting_fp == 600 && calm_fp >= 2500,
+        format!(
+            "kiting 2 s gained {kiting_fp} (want 600), after foe died gained {calm_fp} (want >= 2500)"
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
         ("padawan_in_combat", in_combat(jedi(5, 14, 10, 40), 200)),
@@ -293,5 +423,10 @@ pub fn probes() -> Checks {
         ("stamina_unchanged", stamina_unchanged()),
         ("pool_per_level", pool_per_level()),
         ("kata_cost", kata_cost()),
+        ("heal_cost_doubled", heal_cost_doubled()),
+        (
+            "party_combat_state_gates_refill",
+            party_combat_state_gates_refill(),
+        ),
     ]
 }

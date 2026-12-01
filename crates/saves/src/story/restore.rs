@@ -124,6 +124,7 @@ impl Story {
             lost: Vec::new(),
         };
         restore.globals();
+        restore.balance();
         restore.players();
         restore.companions();
         restore.items();
@@ -326,6 +327,40 @@ impl Restore<'_> {
         state.transit = story.transit.clone();
         state.party.party_ai = story.party_ai;
         state.hints = story.hints.state();
+    }
+
+    /// KOTOR 2's enemy scaling (`sim::combat::balance`) on the module's
+    /// placed creatures, once `G_PC_LEVEL` is restored (`SimWorld::new`
+    /// scaled them before the story's globals were laid down).
+    fn balance(&mut self) {
+        let Some(library) = self.level.scripts() else {
+            return;
+        };
+        let pc_level = self.state.pc_level();
+        if pc_level <= 0 {
+            return;
+        }
+        let placed = self.level.placed();
+        for entity in &mut self.snapshot.entities {
+            let Kind::Object(ObjectKind::Creature, index) = entity.kind else {
+                continue;
+            };
+            let Some(facts) = placed.get(index as usize) else {
+                continue;
+            };
+            let (Some(set), Some(base)) = (
+                library.experience().balance(facts.multiplier_set),
+                facts.sheet,
+            ) else {
+                continue;
+            };
+            let sheet = set.scaled(base, pc_level);
+            let fresh = Fighter::of(&sheet);
+            if let Some(fighter) = entity.fighter.as_mut() {
+                (fighter.hp, fighter.fp) = (fresh.hp, fresh.fp);
+            }
+            entity.sheet = Some(sheet);
+        }
     }
 
     /// The players' characters, on their seats' bodies: sheet, points,

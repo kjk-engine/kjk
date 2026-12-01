@@ -1214,7 +1214,9 @@ pub fn regenerate_tsl(
     let mut rate = if fighting {
         forms::fp_base(sheet, table.out_of_combat, table.in_combat)
     } else {
-        table.out_of_combat
+        table
+            .out_of_combat
+            .max(table.time * 1000.0 / rules::force::pool::REFILL_MS as f32)
     };
     rate += table.wis_bonus * sheet.modifier(Ability::Wisdom) as f32;
     if sheet.feats.has(REGENERATE_FEAT) {
