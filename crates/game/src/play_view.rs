@@ -187,18 +187,43 @@ impl ThirdPerson {
 
 /// How long the camera takes to glide into the melee camera's or the
 /// guns' framing when the watched character readies that kind of weapon,
-/// to glide between them when it swaps one for the other, and to glide
-/// back to the default camera once it is put away (ms).
+/// and to glide between them when it swaps one for the other (ms). The way
+/// back to the default camera takes a single-bladed lightsaber's put-away
+/// time instead (`saber_put_away_ms`), or this when that is unknown.
 const GLIDE_MS: f32 = 500.0;
 
 /// `blend` (0 to 1) moved toward 1 while `toward` holds, else toward 0,
 /// over `GLIDE_MS`. A frame of no time (a restart) puts it at its end.
 fn glide(blend: f32, toward: bool, frame_ms: f32) -> f32 {
+    glide_over(blend, toward, frame_ms, GLIDE_MS)
+}
+
+/// `glide`, its whole way taking `over_ms`.
+fn glide_over(blend: f32, toward: bool, frame_ms: f32, over_ms: f32) -> f32 {
+    let step = frame_ms / over_ms.max(1.0);
     match (toward, frame_ms > 0.0) {
-        (true, true) => (blend + frame_ms / GLIDE_MS).min(1.0),
-        (false, true) => (blend - frame_ms / GLIDE_MS).max(0.0),
+        (true, true) => (blend + step).min(1.0),
+        (false, true) => (blend - step).max(0.0),
         (on, false) => f32::from(u8::from(on)),
     }
+}
+
+/// How long a single-bladed lightsaber's put-away animation plays (ms):
+/// the put-away move's animation at its own pace, held as the move's row
+/// holds it (`sim::motion`'s `begin_saber_move`). A gun put away takes the
+/// camera back over this time too, which reads as smoother than the
+/// shorter glide. `GLIDE_MS` when the level's animations lack it (no JA
+/// install).
+fn saber_put_away_ms(level: &sim::Level) -> f32 {
+    use sim::combat::saber::{Hold, Move};
+    let row = Move::PUTAWAY.data();
+    let info = level.anims().get(row.anim);
+    let held = match row.hold {
+        Hold::Active => info.move_hold_ms(1.0),
+        Hold::Finish => info.length_ms(),
+        Hold::Idle => 0,
+    };
+    if held > 0 { held as f32 } else { GLIDE_MS }
 }
 
 /// How many milliseconds of the lightsaber's put-away animation are left
@@ -1349,10 +1374,37 @@ impl View {
                 glide(self.camera.gun, gun, frame_ms)
             };
         }
+        // Every weapon put away (the weapons away, no swap) takes the camera
+        // back over a single-bladed lightsaber's put-away time
+        // (`saber_put_away_ms`), not `GLIDE_MS`: a gun, a vibroblade, a
+        // stun baton and the fists. So do a double-bladed lightsaber and a
+        // pair of lightsabers: their put-away animations are longer, but
+        // the camera starts back as they start and takes the single-bladed
+        // lightsaber's time. A single-bladed lightsaber follows its own
+        // animation (`glide_with_put_away`).
+        let two_blades = fighter.is_some_and(|f| {
+            use sim::combat::saber::Style;
+            matches!(f.saber.style, Some(Style::Dual | Style::Staff))
+        });
+        let single_put_away = || saber_put_away_ms(&self.level);
         self.camera.armed = match holstering {
+            Some(_) if two_blades => {
+                glide_over(self.camera.armed, false, frame_ms, single_put_away())
+            }
             Some(left_ms) => glide_with_put_away(self.camera.armed, left_ms, frame_ms),
-            None => glide(self.camera.armed, armed, frame_ms),
+            None if !armed => glide_over(self.camera.armed, false, frame_ms, single_put_away()),
+            None => glide(self.camera.armed, true, frame_ms),
         };
+        // With Camera Glide off the camera jumps to where each glide would
+        // end, at the moment it would start: a lightsaber's put-away moves
+        // it back to the default camera as the animation starts.
+        if !self.tune.glide {
+            let out = armed && holstering.is_none();
+            self.camera.armed = f32::from(u8::from(out));
+            if let Some(id) = readied {
+                self.camera.gun = f32::from(u8::from(self.cast.gun_readied(id)));
+            }
+        }
         let blends = (self.camera.armed, self.camera.gun);
         let framing = watched_framing(&self.tune, blends, at.fighter.as_ref());
         let damps = self.tune.tracking.damps();

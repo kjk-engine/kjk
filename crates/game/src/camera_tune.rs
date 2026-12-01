@@ -83,6 +83,9 @@ const SLIDERS: [&Slider; 4] = [&RANGE, &HEIGHT, &SHOULDER, &FOV];
 pub(crate) const PRESET: &str = "camera.preset";
 pub(crate) const TRACKING: &str = "camera.tracking";
 pub(crate) const BODY_FADE: &str = "camera.body_fade";
+/// Whether the camera glides between the default, melee and guns cameras
+/// (`true`), or jumps to the next one at once (`false`).
+pub(crate) const GLIDE: &str = "camera.glide";
 /// The guns' camera preset.
 pub(crate) const GUN: &str = "camera.gun";
 /// Whether the guns use the default camera's settings (`true`) or their
@@ -236,11 +239,11 @@ pub(crate) fn slider_of(key: &str) -> Option<&'static Profile> {
         .find(|profile| profile.keys.contains(&key))
 }
 
-/// Every camera setting and its default: how the camera follows, whether
-/// the body fades, and all three cameras. The camera page's Default button
-/// puts all of them back.
+/// Every camera setting and its default: whether the camera glides between
+/// cameras, how it follows, whether the body fades, and all three cameras.
+/// The camera page's Default button puts all of them back.
 pub(crate) fn defaults() -> impl Iterator<Item = (&'static str, &'static str)> {
-    [(TRACKING, "ja"), (BODY_FADE, "true")]
+    [(GLIDE, "true"), (TRACKING, "ja"), (BODY_FADE, "true")]
         .into_iter()
         .chain(PROFILES.into_iter().flat_map(Profile::defaults))
 }
@@ -373,6 +376,9 @@ pub struct CameraTune {
     /// While a gun is readied in the watched character's hand (none:
     /// `framing`).
     pub gun: Option<Framing>,
+    /// Whether the camera glides between the default, melee and guns
+    /// cameras; off, it jumps to the next one at once.
+    pub glide: bool,
     pub tracking: Tracking,
     pub body_fade: bool,
 }
@@ -392,6 +398,7 @@ impl CameraTune {
             gun: GUNS
                 .own_framing(&value)
                 .filter(|_| value(GUN) != Some(SAME)),
+            glide: value(GLIDE).is_none_or(|on| on != "false"),
             tracking: Tracking::named(value(TRACKING).unwrap_or("ja")),
             body_fade: value(BODY_FADE).is_none_or(|on| on != "false"),
         }

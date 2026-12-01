@@ -207,10 +207,14 @@ walker going round a body it overlapped stopped and started step by step). `moti
 - When the watched character readies a weapon whose camera has its own
   settings, the camera glides to that camera's framing over 0.5 seconds.
   When the weapon is put away, the camera glides back to the default
-  camera over 0.5 seconds. A lightsaber is the exception: the camera
-  starts back to the default camera as the lightsaber's put-away
-  animation starts, and arrives as the animation ends, so the glide takes
-  as long as the animation.
+  camera over the time of a single-bladed lightsaber's put-away
+  animation, read from the animation table the simulation uses (0.5
+  seconds if the table lacks it). This holds for every weapon: lightsabers,
+  vibroblades, stun batons, the fists and blasters. A single-bladed
+  lightsaber's glide starts as its put-away animation starts and ends as
+  it ends. A double-bladed lightsaber's and a pair of lightsabers' glides
+  start as their own longer put-away animations start, and take the
+  single-bladed lightsaber's time.
 - When the watched character swaps a melee weapon for a blaster, or a
   blaster for a melee weapon, without putting its weapons away, the camera
   glides straight from one camera's framing to the other's over 0.5
@@ -220,6 +224,11 @@ walker going round a body it overlapped stopped and started step by step). `moti
   glide is eased in and out (smootherstep)
   and the camera stays damped as ever, so neither end snaps. The zoom
   moves the range of the camera in use.
+- The Camera Glide button on the camera page (`camera.glide`, on by
+  default) turns the glides off. The camera then jumps to where each
+  glide would end, at the moment the glide would start. A lightsaber's
+  put-away, for example, moves the camera back to the default camera as
+  the animation starts.
   The swap key (the middle mouse button) puts the shoulder on the other
   side, in either camera.
 - The shoulder moves the camera across its own line after the chase, traced

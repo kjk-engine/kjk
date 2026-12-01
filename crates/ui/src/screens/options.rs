@@ -544,6 +544,13 @@ const ON_OFF: &[(&str, &str)] = &[
     ("false", strings::BODY_FADE_OFF),
 ];
 
+/// Whether the camera glides between the default, melee and guns cameras
+/// (`camera_tune::GLIDE`).
+const CAMERA_GLIDE: &[(&str, &str)] = &[
+    ("true", strings::CAMERA_GLIDE_ON),
+    ("false", strings::CAMERA_GLIDE_OFF),
+];
+
 /// Whether the melee or guns camera uses the default camera's settings.
 const USE_DEFAULT: &[(&str, &str)] = &[
     ("true", strings::USE_DEFAULT_CAMERA_ON),
@@ -572,6 +579,7 @@ const CAMERA_BUTTONS: &[&str] = &[
     "BTN_DEFAULTCAM",
     "BTN_MELEE",
     "BTN_GUN",
+    "BTN_GLIDE",
     "BTN_FOLLOW",
     "BTN_FADE",
 ];
@@ -625,7 +633,7 @@ enum Reshape {
     Unlinked,
 }
 
-/// Each page's changes to its layout. The camera page has five buttons
+/// Each page's changes to its layout. The camera page has six buttons
 /// where its layout's sliders stand (the sliders are hidden). The default
 /// camera's page has its preset under its sliders, inside their box. The
 /// melee and guns cameras' pages have the "Use Default Camera Settings"
@@ -973,6 +981,10 @@ const PAGES: [Spec; 14] = [
                 OpenAs("options_camera_guns", strings::GUN_CAMERA),
             ),
             (
+                "BTN_GLIDE",
+                Cycle("camera.glide", CAMERA_GLIDE, Step::Shown),
+            ),
+            (
                 "BTN_FOLLOW",
                 Cycle("camera.tracking", CAMERA_FOLLOW, Step::Shown),
             ),
@@ -985,6 +997,7 @@ const PAGES: [Spec; 14] = [
             ("BTN_DEFAULTCAM", Ours(strings::DEFAULT_CAMERA_HELP)),
             ("BTN_MELEE", Ours(strings::MELEE_CAMERA_HELP)),
             ("BTN_GUN", Ours(strings::GUN_CAMERA_HELP)),
+            ("BTN_GLIDE", Ours(strings::CAMERA_GLIDE_HELP)),
             ("BTN_FOLLOW", Ours(strings::CAMERA_FOLLOW_HELP)),
             ("BTN_FADE", Ours(strings::BODY_FADE_HELP)),
         ],

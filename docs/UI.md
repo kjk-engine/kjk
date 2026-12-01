@@ -716,10 +716,11 @@ Running and checking:
 - The options (`ui::screens::options`, a table per page): gameplay's
   inverted camera and its Camera page (ours, on TSL's unused second
   reverse box, drawn as the Mouse Settings button is; `optsound`'s layout
-  with its sliders hidden and five copies of its Advanced button in their
-  place, `screens::stack_under` and `screens::raise_to`). The five buttons
-  open the Default Camera, Melee Camera and Guns Camera pages, and set how
-  closely the camera follows and the body's fade (`MOVEMENT.md`). Each of
+  with its sliders hidden and six copies of its Advanced button in their
+  place, `screens::stack_under` and `screens::raise_to`). The six buttons
+  open the Default Camera, Melee Camera and Guns Camera pages, and set
+  whether the camera glides between them, how closely the camera follows
+  and the body's fade (`MOVEMENT.md`). Each of
   the three cameras' pages is the same layout again: distance, height,
   shoulder and field of view on its sliders and the preset on its
   Advanced button, moved into the sliders' box. The melee and guns'
