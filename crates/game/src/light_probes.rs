@@ -48,12 +48,12 @@
 //! `whole` shows the whole light, and `mask` every probed model in magenta,
 //! so that a script can find a model's pixels in a picture.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use asset_odyssey::texture::{Encoding, TextureIr};
+use asset_odyssey::texture::{Blending, Encoding, TextureIr};
 use bevy::asset::uuid_handle;
 use bevy::mesh::MeshTag;
 use bevy::prelude::*;
@@ -61,6 +61,7 @@ use bevy::render::render_resource::ShaderType;
 use bevy::render::storage::ShaderBuffer;
 use console::DumpFacts;
 use fmt_odyssey::dxt;
+use serde::{Deserialize, Serialize};
 
 use crate::material::{self, AreaLights, GpuLight, LIGHT_COMBAT, LIGHT_DYNAMIC_ALL};
 use crate::scene::{SceneContent, SceneModel};
@@ -1285,6 +1286,246 @@ pub fn bake(
         sun2: None,
         hybrid: false,
     }
+}
+
+#[derive(Serialize, Deserialize)]
+struct CachedProbe {
+    at: [f32; 3],
+    light: [[f32; 3]; 6],
+    lit: bool,
+    direct_scale: f32,
+    sun: f32,
+    sun2: f32,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CachedAreaProbes {
+    rooms: Vec<Vec<CachedProbe>>,
+    lightmapped: usize,
+    unlit: usize,
+}
+
+fn cache_key(
+    area: &str,
+    models: &[Placed],
+    rooms: &[RoomView],
+    textures: &BTreeMap<String, TextureIr>,
+) -> store::Key {
+    let mut hasher = blake3::Hasher::new();
+    let feed_str = |h: &mut blake3::Hasher, s: &str| {
+        h.update(&(s.len() as u64).to_le_bytes());
+        h.update(s.as_bytes());
+    };
+    let feed_f32s = |h: &mut blake3::Hasher, nums: &[f32]| {
+        for n in nums {
+            h.update(&n.to_bits().to_le_bytes());
+        }
+    };
+    feed_str(&mut hasher, &area.to_ascii_lowercase());
+    feed_f32s(
+        &mut hasher,
+        &[SPACING, PROBE_HEIGHT, FLOOR_REACH, SIGHT_REACH, RAY_LEAN, FACING_LEAST, UNSEEN_SHARE],
+    );
+
+    let mut used_textures = BTreeSet::new();
+
+    hasher.update(&(rooms.len() as u64).to_le_bytes());
+    for room in rooms {
+        hasher.update(&(room.floor.len() as u64).to_le_bytes());
+        for tri in &room.floor {
+            for corner in tri {
+                feed_f32s(&mut hasher, corner);
+            }
+        }
+        let Some(placed) = room.model.and_then(|model| models.get(model)) else {
+            hasher.update(&[0]);
+            continue;
+        };
+        hasher.update(&[1]);
+        let frame = crate::scene::placement(placed);
+        feed_f32s(&mut hasher, &frame.to_cols_array());
+        hasher.update(&(placed.ir.meshes.len() as u64).to_le_bytes());
+        for mesh in placed.ir.meshes.iter().filter(|m| m.skin.is_none()) {
+            feed_str(&mut hasher, mesh.texture.as_deref().unwrap_or(""));
+            feed_str(&mut hasher, mesh.lightmap.as_deref().unwrap_or(""));
+            if let Some(t) = mesh.texture.as_deref() {
+                used_textures.insert(t);
+            }
+            if let Some(l) = mesh.lightmap.as_deref() {
+                used_textures.insert(l);
+            }
+            hasher.update(&mesh.transparency_hint.to_le_bytes());
+            hasher.update(&mesh.alpha.to_bits().to_le_bytes());
+            feed_f32s(&mut hasher, &mesh.self_illum);
+            let node = &placed.ir.nodes[mesh.node].world;
+            for row in node {
+                feed_f32s(&mut hasher, row);
+            }
+            hasher.update(&(mesh.positions.len() as u64).to_le_bytes());
+            for pos in &mesh.positions {
+                feed_f32s(&mut hasher, pos);
+            }
+            hasher.update(&(mesh.uv1.len() as u64).to_le_bytes());
+            for uv in &mesh.uv1 {
+                feed_f32s(&mut hasher, uv);
+            }
+            hasher.update(&(mesh.uv2.len() as u64).to_le_bytes());
+            for uv in &mesh.uv2 {
+                feed_f32s(&mut hasher, uv);
+            }
+            hasher.update(&(mesh.indices.len() as u64).to_le_bytes());
+            for idx in &mesh.indices {
+                hasher.update(&idx.to_le_bytes());
+            }
+        }
+    }
+
+    hasher.update(&(used_textures.len() as u64).to_le_bytes());
+    for name in used_textures {
+        feed_str(&mut hasher, name);
+        let Some(tex) = textures.get(name) else {
+            hasher.update(&[0]);
+            continue;
+        };
+        hasher.update(&[1]);
+        hasher.update(&tex.width.to_le_bytes());
+        hasher.update(&tex.height.to_le_bytes());
+        hasher.update(&[match tex.encoding {
+            Encoding::Rgba8 => 0,
+            Encoding::Bc1 => 1,
+            Encoding::Bc1Holes => 2,
+            Encoding::Bc3 => 3,
+            Encoding::Rgba16Float => 4,
+        }]);
+        hasher.update(&[
+            u8::from(tex.facts.alpha),
+            match tex.facts.blending {
+                Blending::Default => 0,
+                Blending::Additive => 1,
+                Blending::PunchThrough => 2,
+            },
+            u8::from(tex.facts.decal),
+            u8::from(tex.facts.two_sided),
+            u8::from(tex.facts.clamp),
+        ]);
+        if let Some(am) = tex.facts.alpha_mean {
+            hasher.update(&[1]);
+            hasher.update(&am.to_bits().to_le_bytes());
+        } else {
+            hasher.update(&[0]);
+        }
+        if let Some(wa) = tex.facts.water_alpha {
+            hasher.update(&[1]);
+            hasher.update(&wa.to_bits().to_le_bytes());
+        } else {
+            hasher.update(&[0]);
+        }
+        feed_str(&mut hasher, tex.facts.envmap.as_deref().unwrap_or(""));
+        feed_str(&mut hasher, tex.facts.bumpmap.as_deref().unwrap_or(""));
+
+        let level = (0..tex.mips.len())
+            .find(|&level| {
+                let w = (tex.width as usize >> level).max(1);
+                let h = (tex.height as usize >> level).max(1);
+                w.max(h) <= MIP_SIDE
+            })
+            .or(tex.mips.len().checked_sub(1));
+        if let Some(level) = level {
+            hasher.update(&(level as u32).to_le_bytes());
+            let data = &tex.mips[level];
+            hasher.update(&(data.len() as u64).to_le_bytes());
+            hasher.update(data);
+        } else {
+            hasher.update(&u32::MAX.to_le_bytes());
+        }
+    }
+
+    store::Key::of("light-probes-v2", &[hasher.finalize().as_bytes()])
+}
+
+/// Like `bake`, but caches raytraced room probes (`baked == None`) in the
+/// machine store under `bake/<game>/light-probes-v2`.
+pub fn bake_cached(
+    game_key: &str,
+    area: &str,
+    models: &[Placed],
+    rooms: &[RoomView],
+    textures: &BTreeMap<String, TextureIr>,
+    baked: Option<Vec<BakedProbe>>,
+    hybrid: bool,
+) -> AreaProbes {
+    if baked.is_some() {
+        return bake(models, rooms, textures, baked, hybrid);
+    }
+    let started = Instant::now();
+    let kind = format!("bake/{game_key}/light-probes-v2");
+    let store = store::Store::open();
+    let key = store.as_ref().map(|_| cache_key(area, models, rooms, textures));
+    if let (Some(store), Some(key)) = (&store, &key)
+        && let Some(compressed) = store.get(&kind, key)
+        && let Ok(raw) = lz4_flex::decompress_size_prepended(&compressed)
+        && let Ok(cached) = serde_json::from_slice::<CachedAreaProbes>(&raw)
+        && (cached.rooms.is_empty() || cached.rooms.len() == rooms.len())
+    {
+        let rooms = cached
+            .rooms
+            .into_iter()
+            .map(|room| {
+                RoomProbes::new(
+                    room.into_iter()
+                        .map(|p| Probe {
+                            at: Vec3::from_array(p.at),
+                            light: p.light.map(Vec3::from_array),
+                            lit: p.lit,
+                            direct_scale: p.direct_scale,
+                            sun: p.sun,
+                            sun2: p.sun2,
+                        })
+                        .collect(),
+                )
+            })
+            .collect();
+        return AreaProbes {
+            rooms,
+            bake_ms: started.elapsed().as_secs_f64() * 1000.0,
+            lightmapped: cached.lightmapped,
+            unlit: cached.unlit,
+            placeables: BTreeMap::new(),
+            sun: None,
+            sun2: None,
+            hybrid: false,
+        };
+    }
+
+    let probes = bake(models, rooms, textures, None, hybrid);
+    if let (Some(store), Some(key)) = (&store, &key) {
+        let cached = CachedAreaProbes {
+            rooms: probes
+                .rooms
+                .iter()
+                .map(|r| {
+                    r.probes
+                        .iter()
+                        .map(|p| CachedProbe {
+                            at: p.at.to_array(),
+                            light: p.light.map(|v| v.to_array()),
+                            lit: p.lit,
+                            direct_scale: p.direct_scale,
+                            sun: p.sun,
+                            sun2: p.sun2,
+                        })
+                        .collect()
+                })
+                .collect(),
+            lightmapped: probes.lightmapped,
+            unlit: probes.unlit,
+        };
+        if let Ok(raw) = serde_json::to_vec(&cached) {
+            let compressed = lz4_flex::compress_prepend_size(&raw);
+            let _ = store.put(&kind, key, &compressed);
+        }
+    }
+    probes
 }
 
 /// `texture`'s place among the bake's `maps`, decoded the first time it is

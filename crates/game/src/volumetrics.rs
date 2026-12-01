@@ -59,7 +59,7 @@ pub(crate) struct VolumetricsPass;
 
 /// Marks a single-sample linear HDR scene camera eligible for volumetric scattering.
 #[derive(Component, ExtractComponent, Clone, Copy)]
-struct VolumetricsEnabled;
+pub(crate) struct VolumetricsEnabled;
 
 /// Fitted lights of the active scene kept on CPU for volumetric selection (`scene.rs`).
 #[derive(Resource, Default)]

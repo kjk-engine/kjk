@@ -68,7 +68,7 @@ fn debug_mode() -> u32 {
 /// Marks the one scene camera whose view updates the DDGI volume, so the probe update runs
 /// once per frame and not again for every overlay camera.
 #[derive(Component, ExtractComponent, Clone, Copy)]
-struct RtGiEnabled;
+pub(crate) struct RtGiEnabled;
 
 /// GPU buffer and compute pipeline backing the live DDGI volume.
 #[derive(Resource)]

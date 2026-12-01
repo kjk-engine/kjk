@@ -114,10 +114,10 @@ pub fn warm(discovery: &Discovery) {
         let found = found.clone();
         std::thread::spawn(move || {
             if let Ok(install) = opened(&found) {
-                install.fingerprint();
                 if matches!(install.game, Game::Kotor1 | Game::Kotor2) {
                     let _ = install.base();
                 }
+                install.fingerprint();
             }
         });
     }
@@ -203,36 +203,13 @@ fn log_texture_packs(game: Game, base: &Resolver) {
 /// Workshop item's) and the copies it hides.
 fn log_story_files(game: Game, base: &Resolver) {
     use fmt_odyssey::ResType;
-    /// Whether a file's bytes read, else why not.
-    type Reads = fn(&[u8]) -> Result<(), String>;
-    let checks: [(&str, &str, ResType, Reads); 5] = [
-        ("global.jrl", "global", ResType::JRL, |bytes| {
-            fmt_odyssey::gff::Gff::parse(bytes)
-                .map(drop)
-                .map_err(|error| error.to_string())
-        }),
-        ("globalcat.2da", "globalcat", ResType::TWO_DA, |bytes| {
-            fmt_odyssey::twoda::TwoDa::parse(bytes)
-                .map(drop)
-                .map_err(|error| error.to_string())
-        }),
-        ("appearance.2da", "appearance", ResType::TWO_DA, |bytes| {
-            fmt_odyssey::twoda::TwoDa::parse(bytes)
-                .map(drop)
-                .map_err(|error| error.to_string())
-        }),
-        ("heads.2da", "heads", ResType::TWO_DA, |bytes| {
-            fmt_odyssey::twoda::TwoDa::parse(bytes)
-                .map(drop)
-                .map_err(|error| error.to_string())
-        }),
-        ("baseitems.2da", "baseitems", ResType::TWO_DA, |bytes| {
-            fmt_odyssey::twoda::TwoDa::parse(bytes)
-                .map(drop)
-                .map_err(|error| error.to_string())
-        }),
-    ];
-    for (file, name, restype, parse) in checks {
+    for (file, name, restype) in [
+        ("global.jrl", "global", ResType::JRL),
+        ("globalcat.2da", "globalcat", ResType::TWO_DA),
+        ("appearance.2da", "appearance", ResType::TWO_DA),
+        ("heads.2da", "heads", ResType::TWO_DA),
+        ("baseitems.2da", "baseitems", ResType::TWO_DA),
+    ] {
         let Some(found) = base.find(name, restype) else {
             bevy::log::warn!(target: "installs", game = game.key(), "{file}: the install has none");
             continue;
@@ -242,35 +219,32 @@ fn log_story_files(game: Game, base: &Resolver) {
             .iter()
             .map(|(layer, _)| layer.name.as_str())
             .collect();
-        let read = found
-            .location
-            .read()
-            .map_err(|error| error.to_string())
-            .and_then(|bytes| parse(&bytes));
         let source = &found.layer.name;
-        match read {
-            Ok(()) => bevy::log::info!(
-                target: "installs",
-                game = game.key(),
-                "{file} is read from {source}; it hides {hidden:?}"
-            ),
-            Err(error) => bevy::log::warn!(
-                target: "installs",
-                game = game.key(),
-                "{file} from {source} does not read: {error}; it hides {hidden:?}"
-            ),
-        }
+        bevy::log::info!(
+            target: "installs",
+            game = game.key(),
+            "{file} is read from {source}; it hides {hidden:?}"
+        );
     }
     warn_wrong_game_appearance(game, base);
-    let talk = base.talk.path().map(|path| path.display().to_string());
-    match (talk, base.talk.get()) {
-        (Some(path), Some(_)) => {
-            bevy::log::info!(target: "installs", game = game.key(), "dialog.tlk is read from {path}");
+    match base.talk.path() {
+        Some(path) if path.is_file() => {
+            bevy::log::info!(
+                target: "installs",
+                game = game.key(),
+                "dialog.tlk is read from {}",
+                path.display()
+            );
         }
-        (Some(path), None) => {
-            bevy::log::warn!(target: "installs", game = game.key(), "dialog.tlk from {path} does not read");
+        Some(path) => {
+            bevy::log::warn!(
+                target: "installs",
+                game = game.key(),
+                "dialog.tlk from {} is missing",
+                path.display()
+            );
         }
-        (None, _) => {
+        None => {
             bevy::log::warn!(target: "installs", game = game.key(), "dialog.tlk: the install has none");
         }
     }

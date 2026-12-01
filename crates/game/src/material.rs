@@ -789,11 +789,11 @@ impl Plugin for OdysseyMaterialPlugin {
             );
         let _ = app.world_mut().resource_mut::<Assets<Image>>().insert(
             &crate::water_spectrum::WATER_SPECTRUM,
-            crate::water_spectrum::build_ocean_spectrum_image(),
+            crate::water_spectrum::load_or_build_ocean_spectrum_image(),
         );
         let _ = app.world_mut().resource_mut::<Assets<Image>>().insert(
             &crate::water_sdf::WATER_FOAM,
-            crate::water_sdf::build_cellular_foam_image(),
+            crate::water_sdf::load_or_build_cellular_foam_image(),
         );
         let _ = app.world_mut().resource_mut::<Assets<Image>>().insert(
             &crate::water_sdf::WATER_SDF,
@@ -948,6 +948,10 @@ impl Surface {
             Surface::Lighten => "lighten",
             Surface::Modulate => "modulate",
         }
+    }
+
+    pub fn from_name(name: &str) -> Option<Surface> {
+        Surface::ALL.into_iter().find(|s| s.name() == name)
     }
 }
 
@@ -1997,6 +2001,77 @@ impl OdysseyMaterial {
 
     pub fn is_unlit_unshadowed(&self) -> bool {
         self.params.flags & UNLIT != 0 && self.params.flags & (SHADOWED | PROBED | EVEN_LIGHT) == 0
+    }
+
+    /// The fields of this material that affect render pipeline specialization:
+    /// `(surface, culled, particles, listed_quads, cut, motion_only, on_top, glowing, water, ocean_shore)`.
+    pub(crate) fn warmup_spec(
+        &self,
+    ) -> (Surface, bool, bool, bool, bool, bool, bool, bool, bool, bool) {
+        let particles = self.particles.id() != NO_PARTICLES.id();
+        let cut = (self.params.flags & DISCARD_ZERO_ALPHA != 0)
+            && matches!(self.alpha_mode(), AlphaMode::Opaque | AlphaMode::Mask(_));
+        let glowing = self.params.glow.x > 1.0;
+        let water = self.params.flags & WATER != 0;
+        let ocean_shore = self.params.flags & (OPAQUE_WATER | SHORE_WATER) != 0;
+        (
+            self.surface,
+            self.culled,
+            particles,
+            self.listed_quads,
+            cut,
+            self.motion_only,
+            self.on_top,
+            glowing,
+            water,
+            ocean_shore,
+        )
+    }
+
+    pub(crate) fn has_discard_zero_alpha(&self) -> bool {
+        self.params.flags & DISCARD_ZERO_ALPHA != 0
+    }
+
+    /// Stand-in material matching a `warmup_spec` tuple for pipeline warm-up.
+    pub(crate) fn warmup_stand_in(
+        (surface, culled, particles, listed_quads, cut, motion_only, on_top, glowing, water, ocean_shore): (
+            Surface,
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+        ),
+    ) -> OdysseyMaterial {
+        let mut mat = crate::lifecycle_view::unlit(Vec4::ZERO, None)
+            .as_surface(surface)
+            .cutting(cut)
+            .opaque_water(ocean_shore);
+        mat.culled = culled;
+        mat.particles = if particles {
+            STAND_IN_PARTICLES
+        } else {
+            NO_PARTICLES
+        };
+        mat.listed_quads = listed_quads;
+        mat.on_top = on_top;
+        if !on_top {
+            mat.params.flags &= !ON_TOP;
+        }
+        if glowing {
+            mat = mat.glowing(2.0);
+        }
+        if water {
+            mat.params.flags |= WATER | UNLIT;
+        }
+        if motion_only {
+            mat = mat.motion_only();
+        }
+        mat
     }
 
     /// Whether its texture's alpha is its coverage: a surface cut out by

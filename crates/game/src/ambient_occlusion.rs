@@ -201,7 +201,36 @@ fn debug() -> u32 {
 /// Whether the card can run the pass: Bevy's own pass needs 5 storage
 /// textures in one shader, and Bevy leaves it out on a card without them.
 #[derive(Resource, Clone, Copy, Default)]
-struct Supported(bool);
+pub(crate) struct Supported(pub(crate) bool);
+
+pub(crate) fn active_level(
+    setting: AmbientOcclusion,
+    visual: Option<&crate::visual_settings::VisualSettings>,
+    lighting: Option<LightingMode>,
+    temporal: &Temporal,
+    supported: bool,
+    msaa: Msaa,
+) -> Option<ScreenSpaceAmbientOcclusionQualityLevel> {
+    if msaa != Msaa::Off {
+        return None;
+    }
+    let ao = active_ao(&setting, visual);
+    let lighting = lighting.unwrap_or_default();
+    if why_not(ao, lighting, temporal, supported).is_none() {
+        ao.quality_level()
+    } else {
+        None
+    }
+}
+
+pub(crate) fn component(
+    quality_level: ScreenSpaceAmbientOcclusionQualityLevel,
+) -> ScreenSpaceAmbientOcclusion {
+    ScreenSpaceAmbientOcclusion {
+        quality_level,
+        constant_object_thickness: THICKNESS,
+    }
+}
 
 /// What the render world tells the dumps: the frames the pass ran in since
 /// the run began, and the size of the frame it last ran over.

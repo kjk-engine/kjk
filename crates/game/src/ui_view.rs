@@ -521,15 +521,74 @@ const REDRAWN: u8 = 3;
 
 pub struct UiViewPlugin {
     assets: std::sync::Mutex<Option<GuiAssets>>,
+    pending: std::sync::Mutex<Option<std::thread::JoinHandle<Result<GuiAssets, String>>>>,
     start: Option<&'static str>,
 }
+
+#[derive(Resource)]
+struct PendingScreens(
+    std::sync::Mutex<Option<std::thread::JoinHandle<Result<GuiAssets, String>>>>,
+);
 
 impl UiViewPlugin {
     /// Screens drawn from `assets`, opening `start` first.
     pub fn new(assets: Option<GuiAssets>, start: Option<&'static str>) -> UiViewPlugin {
         UiViewPlugin {
             assets: std::sync::Mutex::new(assets),
+            pending: std::sync::Mutex::new(None),
             start,
+        }
+    }
+
+    /// Screens whose `GuiAssets` are still loading on `handle`, opening `start`
+    /// once they arrive.
+    pub fn pending(
+        handle: std::thread::JoinHandle<Result<GuiAssets, String>>,
+        start: Option<&'static str>,
+    ) -> UiViewPlugin {
+        UiViewPlugin {
+            assets: std::sync::Mutex::new(None),
+            pending: std::sync::Mutex::new(Some(handle)),
+            start,
+        }
+    }
+}
+
+fn poll_screens(
+    mut commands: Commands,
+    mut ui: ResMut<Ui>,
+    pending: Option<ResMut<PendingScreens>>,
+) {
+    let Some(pending) = pending else {
+        return;
+    };
+    let mut guard = pending
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(handle) = guard.as_ref() else {
+        drop(guard);
+        commands.remove_resource::<PendingScreens>();
+        return;
+    };
+    if !handle.is_finished() {
+        return;
+    }
+    let handle = guard.take().expect("checked above");
+    drop(guard);
+    commands.remove_resource::<PendingScreens>();
+    match handle.join() {
+        Ok(Ok(assets)) => {
+            ui.stack.palette = ui::paint::Palette::of(assets.game);
+            ui.vm.session.campaign = Some(assets.game);
+            ui.assets = Some(assets);
+        }
+        Ok(Err(error)) => {
+            warn!("the game's screens: {error}");
+            warn!("the game's screens cannot be drawn (see above)");
+        }
+        Err(_) => {
+            warn!("the game's screens thread panicked");
         }
     }
 }
@@ -537,7 +596,8 @@ impl UiViewPlugin {
 impl Plugin for UiViewPlugin {
     fn build(&self, app: &mut App) {
         let assets = self.assets.lock().expect("the UI's assets lock").take();
-        if assets.is_none() {
+        let pending = self.pending.lock().expect("the UI's pending lock").take();
+        if assets.is_none() && pending.is_none() {
             warn!("the game's screens cannot be drawn (see above)");
         }
         let mut stack = Stack::new(ui::screens::open);
@@ -578,10 +638,13 @@ impl Plugin for UiViewPlugin {
         .init_resource::<KotorHud>()
         .init_resource::<UiOpen>()
         .init_resource::<Drawn>()
-        .init_resource::<CampaignSwitch>()
-        .add_systems(
+        .init_resource::<CampaignSwitch>();
+        if let Some(pending) = pending {
+            app.insert_resource(PendingScreens(std::sync::Mutex::new(Some(pending))));
+        }
+        app.add_systems(
             Update,
-            (requests, step, draw, sync_switch, rest_screens)
+            (poll_screens, requests, step, draw, sync_switch, rest_screens)
                 .chain()
                 .in_set(Stepped)
                 .after(console::ConsoleQueue),
