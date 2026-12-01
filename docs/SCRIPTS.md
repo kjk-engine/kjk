@@ -581,7 +581,8 @@ the games' own compiled scripts; nothing of them is in the repo.
   appearance (`appearance.2da` `normalhead`); both ride the fighter
   (`combat::Look`) and `GetAppearanceType` reads the first.
   `PlayOverlayAnimation` plays only 123, the dive roll (`animations.2da`
-  `diveroll`, the exe's overlay id 10509 mapped), at once.
+  `diveroll`, the exe's overlay id 10509 mapped), at once. A scripted
+  move carries the body forward while the roll plays, as at the fuel depot.
   `YavinHackDoorClose` shuts a door at once, no event; TSL's
   `SoundObjectSetPosition` moves a sound object, `SoundObjectGetPitchVariance`
   reads its UTS's `PitchVariation`; `DisplayDatapad` shows the item's

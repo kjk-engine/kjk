@@ -65,7 +65,7 @@ const GAME_COMPLETE: &str = "GBL_GAME_COMPLETE";
 /// The one animation `PlayOverlayAnimation` plays (its executable acts on
 /// no other), `ANIMATION_FIREFORGET_DIVE_ROLL`: the overlay id it maps to is
 /// `animations.2da`'s `diveroll`.
-const OVERLAY: u16 = 123;
+pub const OVERLAY: u16 = 123;
 
 /// The local boolean `DisplayDatapad` sets on the item shown.
 const DATAPAD_READ: i32 = 94;

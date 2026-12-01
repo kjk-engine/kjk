@@ -1500,7 +1500,7 @@ pub fn kept_on(
     acting.animation == DIE
         || if round {
             alive && !moving
-        } else if held {
+        } else if held || acting.animation == sim::script::presentation::OVERLAY {
             alive
         } else {
             still || ms <= acting.since as f64 + SETTLE_MS
