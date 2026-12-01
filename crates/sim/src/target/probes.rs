@@ -179,6 +179,7 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
             &made(kind, opens, container, talk),
             state,
             hostile,
+            false,
             Some(Security { spike: Some(9) }),
             None,
         )
@@ -224,11 +225,12 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
         ..locked_door.clone()
     };
     let opened_only = [
-        choices(door, &locked_door, shut, false, None, None),
+        choices(door, &locked_door, shut, false, false, None, None),
         choices(
             door,
             &key_only,
             shut,
+            false,
             false,
             Some(Security { spike: Some(9) }),
             None,
@@ -272,7 +274,7 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
             recover: false,
             lock_mine: true,
         };
-        choices(kind, facts, state, false, None, Some(demolitions))
+        choices(kind, facts, state, false, false, None, Some(demolitions))
     });
     let mine = Mine { kit: None };
     let kit = |kit| Mine { kit: Some(kit) };
@@ -323,7 +325,7 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
         (&sturdy, broken),
         (&sturdy, open),
     ]
-    .map(|(facts, state)| choices(door, facts, state, false, None, None));
+    .map(|(facts, state)| choices(door, facts, state, false, false, None, None));
     checks.push((
         "target_close_offered",
         check(

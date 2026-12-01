@@ -531,6 +531,7 @@ pub(super) fn talk_to(view: &View, state: &mut State, object: ObjectId, user: Ob
             dialog,
             bark: false,
             cue: None,
+            after_talk: None,
         });
         return;
     }
@@ -568,6 +569,7 @@ pub(super) fn talk_to(view: &View, state: &mut State, object: ObjectId, user: Ob
             dialog: dialog.to_string(),
             bark: false,
             cue: None,
+            after_talk: None,
         });
     } else if kind == Some(ObjectKind::Placeable) {
         state.last.insert((object.0, script::last::USED), user.0);

@@ -101,11 +101,18 @@ pub(super) fn interact(
     let standing: Vec<(SimId, [f32; 3], f32, bool)> = players
         .iter()
         .map(|(id, _, player, fighting)| {
-            let alive = fighting.is_none_or(|fighting| fighting.0.alive());
-            (id.0, player.0.origin, player.0.maxs_z, alive)
+            let talkable = fighting.is_none_or(|fighting| {
+                fighting.0.alive() && !fighting.0.force.stunned(clock.time_ms)
+            });
+            (id.0, player.0.origin, player.0.maxs_z, talkable)
         })
         .chain(creatures.iter().map(|(id, player, fighting)| {
-            (id.0, player.0.origin, player.0.maxs_z, fighting.0.alive())
+            (
+                id.0,
+                player.0.origin,
+                player.0.maxs_z,
+                fighting.0.alive() && !fighting.0.force.stunned(clock.time_ms),
+            )
         }))
         .collect();
     let body_at = |id: SimId| {
@@ -449,6 +456,7 @@ pub(super) fn talkers<'a>(
     let mut talkers: Vec<Body> = creatures
         .filter(|(id, _, fighting)| {
             fighting.0.alive()
+                && !fighting.0.force.stunned(time_ms)
                 && fighting.0.mind.leader.is_none()
                 && fighting.0.combat_until <= time_ms
                 && lent != Some(id.0)

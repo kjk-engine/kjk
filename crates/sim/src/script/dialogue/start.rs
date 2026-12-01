@@ -57,14 +57,17 @@ impl Step<'_> {
                 .talk
                 .conversations
                 .iter()
-                .any(|c| same_call(c.owner, &c.dialog, None))
+                .any(|c| Some(c.id) != start.after_talk && same_call(c.owner, &c.dialog, None))
                 || self
                     .state
                     .talk
                     .asked
                     .iter()
                     .any(|a| same_call(a.owner, &a.dialog, a.cue));
-            if self.view.guest_call(start.cue) && !already_playing {
+            let waiting_on_parent = start
+                .after_talk
+                .is_some_and(|id| self.state.talk.conversations.iter().any(|c| c.id == id));
+            if (self.view.guest_call(start.cue) || waiting_on_parent) && !already_playing {
                 self.state.talk.asked.push(start);
                 return;
             }

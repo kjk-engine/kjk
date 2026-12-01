@@ -3941,9 +3941,11 @@ impl Step<'_> {
                         dialog,
                         asker,
                         cue,
+                        after_talk,
                     } => {
-                        let (with, dialog, asker, cue) = (*with, dialog.clone(), *asker, *cue);
-                        self.converse(who, with, &dialog, (asker, cue));
+                        let (with, dialog, asker, cue, after_talk) =
+                            (*with, dialog.clone(), *asker, *cue, *after_talk);
+                        self.converse(who, with, &dialog, (asker, cue, after_talk));
                         true
                     }
                     &Action::Hold { talk } => {
