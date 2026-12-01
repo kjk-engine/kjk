@@ -2103,6 +2103,7 @@ fn draw(
         &mut transforms,
         &mut Props {
             visibility: &mut visibility,
+            parents: &parents,
             lives: &mut lives,
             commands: &mut commands,
             root: root.iter().next(),
