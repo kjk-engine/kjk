@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `126b2e5b50197e7a`.
+Edition `c48b91c16035f559`.
 
 ## Contents
 
@@ -9681,7 +9681,8 @@ choice, not KOTOR's. With temporal anti-aliasing, a blended body that was
 not quite solid left its movement unknown to the anti-aliasing, and the
 world behind showed through Bastila's shoulders as she moved. A texture
 whose TXI file names an environment map, a bump map, a blending mode or a
-decal keeps its own look, and so does a mesh that asks to be transparent.
+decal keeps its own look, and so does a mesh that asks to be transparent
+or a texture whose alpha is zero everywhere.
 
 <sub>Source: a player's bug report, 2026-11-13 (Bastila's shoulders in the Taris Sith base, with TAA). Code: `game::material::worn_surface`.</sub>
 

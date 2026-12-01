@@ -792,8 +792,9 @@ pub fn texture_facts(
     let parsed = resolver.texture(name)?;
     let txi = texture_txi(Some(&parsed), |restype| resolver.read(name, restype));
     let alpha = parsed.has_alpha();
-    let facts =
+    let mut facts =
         asset_odyssey::texture::TextureFacts::from_txi(txi.as_ref().unwrap_or(&parsed.txi), alpha);
+    facts.all_transparent = parsed.all_transparent();
     let cube = parsed.cube && parsed.layers.len() == 6;
     let frames = if parsed.cube { 1 } else { parsed.layers.len() };
     Some((facts, cube, frames))
