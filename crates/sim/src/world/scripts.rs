@@ -1563,12 +1563,12 @@ pub(super) fn scripts(
                 dead,
                 hit_at,
                 damaged_at: None,
-                staged: false,
+                staged_damage: 0,
             },
         );
         let Some(was) = was else { continue };
         let mut damaged_at = was.damaged_at;
-        let staged = was.staged;
+        let staged_damage = was.staged_damage.max(0);
         let by = life.attacker.map(|(by, _)| by);
         if let Some(by) = by {
             state.last.insert((id.0, script::last::DAMAGER), by);
@@ -1598,9 +1598,9 @@ pub(super) fn scripts(
         // Malachor's Sion, killed so by his last talk's `a_sion`, would
         // otherwise run his damaged event at 1 HP or less (`k_sion_ud`)
         // and start the talk again from his body.
-        let death_effect =
-            i64::from(was.hp) - i64::from(hp) >= i64::from(crate::combat::damage::DEATH_BLOW);
-        let owed = hp < was.hp && was.alive && !death_effect;
+        let total_loss = i64::from(was.hp) - i64::from(hp);
+        let death_effect = total_loss >= i64::from(crate::combat::damage::DEATH_BLOW);
+        let owed = total_loss > 0 && was.alive && !death_effect;
         let ready = damaged_at.is_none_or(|at| now >= at + DAMAGED_EVERY_MS);
         // Boss HP-threshold scripts run from OnDamaged (TSL's Darth Nihilus at
         // 1 HP calling `a_start_ending` -> `ActionStartConversation("852end")`)
@@ -1609,16 +1609,19 @@ pub(super) fn scripts(
         // events owed until the held conversation ends, while letting staged
         // cutscene damage (`EffectDamage`, `CutsceneAttack`, assured scripted
         // attacks — K1's Taris duel intro `k_ptar_fight` -> `k_ptar_dueler_ud`)
-        // run `Hook::Damaged` immediately during the scene, and still
-        // interrupting private talks, matches, watching and trades at once
-        // (`talk.hurt`, `end_trade`).
-        let due = ready && (!view.held || staged);
+        // run `Hook::Damaged` immediately during the scene for only the staged
+        // portion (leaving any held-back live-combat damage owed until the
+        // scene releases), and still interrupting private talks, matches,
+        // watching and trades at once (`talk.hurt`, `end_trade`).
+        let staged_loss = i64::from(staged_damage).min(total_loss.max(0));
+        let due_loss = if !view.held { total_loss } else { staged_loss };
+        let due = ready && due_loss > 0;
         if owed && due {
             damaged_at = Some(now);
             // In i64: a death's blow is `i32::MAX` hundredths, so the
             // difference is too.
             let scale = i64::from(script::HUNDREDTHS);
-            let lost = (i64::from(was.hp) - i64::from(hp) + scale / 2) / scale;
+            let lost = (due_loss + scale / 2) / scale;
             let lost = u32::try_from(lost).unwrap_or(u32::MAX);
             state.last.insert((id.0, script::last::DAMAGE), lost);
             raise(&view, state, id, Hook::Damaged, None);
@@ -1689,9 +1692,17 @@ pub(super) fn scripts(
         }
         if let Some(watched) = state.watch.seen.get_mut(&id.0) {
             watched.damaged_at = damaged_at;
-            if owed && !due && alive {
-                watched.hp = was.hp;
-                watched.staged = staged;
+            if owed && alive {
+                if !due {
+                    watched.hp = was.hp;
+                    watched.staged_damage = staged_damage;
+                } else if view.held && staged_loss < total_loss {
+                    // Only the staged portion fired during the held scene;
+                    // keep the live-combat remainder owed until release.
+                    watched.hp = (i64::from(was.hp) - staged_loss)
+                        .clamp(i64::from(hp), i64::from(was.hp))
+                        as i32;
+                }
             }
         }
     }

@@ -642,6 +642,7 @@ pub fn build_scorecard(game: Game, positions: usize, reports: &[Value]) -> Value
     let mut walk_sites_reached = 0u64;
     let mut move_scripts_total = 0u64;
     let mut move_scripts_reached = 0u64;
+    let mut errored_modules = 0u64;
 
     for report in reports {
         let Some(module) = report["module"].as_str() else {
@@ -658,6 +659,10 @@ pub fn build_scorecard(game: Game, positions: usize, reports: &[Value]) -> Value
             .collect();
         let mut entry = summarize_moves(&moves);
         entry["directed"] = summarize_moves(&directed_moves);
+        if let Some(err) = report.get("error").and_then(Value::as_str) {
+            entry["error"] = json!(err);
+            errored_modules += 1;
+        }
         if let Some(inv) = report.get("move_inventory") {
             walk_sites_total += inv["walk_call_sites_total"].as_u64().unwrap_or(0);
             walk_sites_reached += inv["walk_call_sites_in_reached_scripts"].as_u64().unwrap_or(0);
@@ -680,6 +685,7 @@ pub fn build_scorecard(game: Game, positions: usize, reports: &[Value]) -> Value
         .collect();
     let mut totals = summarize_moves(&all_moves);
     totals["directed"] = summarize_moves(&all_directed);
+    totals["errored_modules"] = json!(errored_modules);
     totals["inventory"] = json!({
         "walk_call_sites_total": walk_sites_total,
         "walk_call_sites_in_reached_scripts": walk_sites_reached,
@@ -712,6 +718,13 @@ pub fn compare_scorecards(before: &Value, after: &Value) -> (String, bool) {
 
     for (module, now) in after_mods {
         let was = before_mods.and_then(|m| m.get(module));
+        if let Some(err) = now.get("error").and_then(Value::as_str) {
+            regressed = true;
+            out.push_str(&format!(
+                "| {module} | ERROR: {err} | - | - | - | - | - | - | - | - |\n"
+            ));
+            continue;
+        }
         let u = |v: &Value, path: &[&str]| -> i64 {
             let mut cur = v;
             for key in path {
@@ -768,6 +781,17 @@ pub fn compare_scorecards(before: &Value, after: &Value) -> (String, bool) {
                 {
                     changed_trajectories.push(format!("{module} :: {scene}"));
                 }
+            }
+        }
+    }
+
+    if let Some(before_mods) = before_mods {
+        for module in before_mods.keys() {
+            if !after_mods.contains_key(module) {
+                regressed = true;
+                out.push_str(&format!(
+                    "| {module} | MISSING | - | - | - | - | - | - | - | - |\n"
+                ));
             }
         }
     }

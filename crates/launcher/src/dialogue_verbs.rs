@@ -349,12 +349,7 @@ pub(crate) fn play_watched(
     crate::by_hand::party(&mut world, &run.party, Some(installer))?;
     if run.placed_party.len() > 1 {
         let mut state = world.script_state().clone();
-        let comp_ids: Vec<u32> = state
-            .party
-            .available
-            .values()
-            .filter_map(|npc| npc.object)
-            .collect();
+        let comp_ids: Vec<u32> = state.party.creatures().collect();
         for (who, &(soles, facing)) in comp_ids.into_iter().zip(&run.placed_party[1..]) {
             state.actions.entry(who).or_default().push(
                 sim::script::actions::Queued {

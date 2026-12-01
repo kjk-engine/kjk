@@ -1046,10 +1046,14 @@ pub(super) fn hurt(
             if min_one_held {
                 watched.hp = watched.hp.max(fighting.0.hp.saturating_add(held));
             }
-            if matches!(hit.source, Source::Script { staged: true, .. })
-                && (resolved.damage > 0 || min_one_held)
-            {
-                watched.staged = true;
+            if matches!(hit.source, Source::Script { staged: true, .. }) {
+                let staged_part =
+                    resolved
+                        .damage
+                        .saturating_add(if min_one_held { held } else { 0 });
+                if staged_part > 0 {
+                    watched.staged_damage = watched.staged_damage.saturating_add(staged_part);
+                }
             }
         }
         if assessed.outcome == crate::combat::Outcome::Critical

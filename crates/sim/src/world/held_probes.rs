@@ -269,6 +269,68 @@ fn during_held_scene() -> Result<(bool, String, String, bool, String, String), S
     ))
 }
 
+/// Live-combat damage held back during a world-holding scene stays owed even
+/// when a staged cutscene hit arrives during the same scene: the staged hit
+/// fires `Hook::Damaged` immediately for its own damage, and the held-back
+/// live-combat damage still fires once the held scene releases.
+fn mixed_live_and_staged() -> Result<(String, String), String> {
+    let mut world = ground_world()?;
+    let _ = set_held(&mut world, true);
+    let target = {
+        let mut q = world.world.query::<(&Id, &Object)>();
+        q.iter(&world.world)
+            .find(|(_, object)| object.facts.as_ref().is_some_and(|f| f.tag == TARGET))
+            .map(|(id, _)| id.0)
+            .ok_or("probe_held target missing from world")?
+    };
+    let _ = run(&mut world, "probe_held_clear", 1);
+    // Live-combat hit while world is held: stays owed.
+    world.world.resource_mut::<Hits>().0.push(Hit {
+        attacker: crate::SimId(u32::MAX),
+        target,
+        source: Source::Script {
+            damage: 5,
+            damage_type: None,
+            cast: false,
+            shot: None,
+            staged: false,
+        },
+        point: None,
+        direction: None,
+    });
+    for _ in 0..4 {
+        step(&mut world);
+    }
+    // Staged hit while world is still held: fires immediately for staged part.
+    world.world.resource_mut::<Hits>().0.push(Hit {
+        attacker: crate::SimId(u32::MAX),
+        target,
+        source: Source::Script {
+            damage: 2,
+            damage_type: None,
+            cast: false,
+            shot: None,
+            staged: true,
+        },
+        point: None,
+        direction: None,
+    });
+    let mut mid = step(&mut world);
+    for _ in 1..4 {
+        mid = step(&mut world);
+    }
+    let during_held = super::power_cycle_probes::token(&mid, SEEN);
+    // Clear token and wait past DAMAGED_EVERY_MS while releasing the held scene.
+    let _ = run(&mut world, "probe_held_clear", WAIT_STEPS);
+    let _ = set_held(&mut world, false);
+    let mut after = step(&mut world);
+    for _ in 0..8 {
+        after = step(&mut world);
+    }
+    let after_release = super::power_cycle_probes::token(&after, SEEN);
+    Ok((during_held, after_release))
+}
+
 pub fn probes() -> Checks {
     let seen = match blows() {
         Ok(seen) => seen,
@@ -318,6 +380,18 @@ pub fn probes() -> Checks {
             ));
         }
         Err(error) => out.push(("staged_damage_during_held_scene", Err(error))),
+    }
+    match mixed_live_and_staged() {
+        Ok((during_held, after_release)) => {
+            out.push((
+                "mixed_live_and_staged_damage_during_held_scene",
+                check(
+                    during_held != CLEARED && after_release != CLEARED,
+                    format!("during held token={during_held}, after release token={after_release}"),
+                ),
+            ));
+        }
+        Err(error) => out.push(("mixed_live_and_staged_damage_during_held_scene", Err(error))),
     }
     out
 }

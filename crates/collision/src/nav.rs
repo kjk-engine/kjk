@@ -2377,9 +2377,11 @@ fn inset_on_edge(face: &Face, edge: usize, cross_pt: Vec3) -> (Vec3, [f32; 2]) {
         return (lerp(cross_pt, face.centre, 0.05), [0.0, 0.0]);
     }
     let alt = (cross_z(ab, sub(c, a)) / edge_len).max(1e-4);
-    let s = (0.01_f32 / alt).clamp(1e-3, 0.25);
+    let s = (0.01_f32 / alt).clamp(1e-5, 0.25);
     let ap = sub(cross_pt, a);
-    let u_edge = ((ap[0] * ab[0] + ap[1] * ab[1]) / (edge_len * edge_len)).clamp(0.01, 0.99);
+    let u_margin = (0.01_f32 / edge_len).min(0.25);
+    let u_edge =
+        ((ap[0] * ab[0] + ap[1] * ab[1]) / (edge_len * edge_len)).clamp(u_margin, 1.0 - u_margin);
     let a_in = lerp(a, c, s);
     let b_in = lerp(b, c, s);
     (

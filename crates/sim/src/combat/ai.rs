@@ -168,7 +168,7 @@ impl Mind {
         });
         if self.walker.is_none() || carry.is_some() {
             let mut next = Walker::new(goal);
-            if let Some(prev) = carry {
+            if let Some(prev) = carry.filter(|prev| !prev.stuck()) {
                 next.bumps = prev.bumps;
                 next.bumped = prev.bumped;
                 next.avoid = prev.avoid;

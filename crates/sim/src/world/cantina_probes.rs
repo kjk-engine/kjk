@@ -703,23 +703,42 @@ fn probe_8_random_walk_no_stage2() -> Result<String, String> {
     c.queue(
         wanderer,
         ScriptAction::RandomWalk {
-            from: None,
-            to: None,
+            from: Some([4.3, 0.0, 0.0]),
+            to: Some([7.5, 0.0, 0.0]),
         },
     );
     let mut max_x = 4.3f32;
-    for _ in 0..120 {
+    let mut saw_bump = false;
+    let mut saw_stage2 = false;
+    for _ in 0..160 {
         c.step_ticks(1);
         max_x = max_x.max(c.pos_m(wanderer)[0]);
+        if let Some(w) = c
+            .last
+            .get(wanderer)
+            .and_then(|e| e.fighter.as_ref()?.mind.walker)
+        {
+            if w.bumps > 0 {
+                saw_bump = true;
+            }
+            if w.stage == 2 {
+                saw_stage2 = true;
+            }
+        }
     }
     check(
-        max_x < 5.2,
-        format!("random walker stayed west of blocked doorway: max_x={max_x:.2}"),
+        saw_bump && !saw_stage2 && max_x < 5.2,
+        format!(
+            "random walker bumped blocked doorway without entering Stage 2: \
+             saw_bump={saw_bump} saw_stage2={saw_stage2} max_x={max_x:.2}"
+        ),
     )
 }
 
 /// Probe 9a (PR 1): `Mind::walk_to` rebuilding `Walker` when a moving target
-/// shifts past `SCRIPT_GOAL_MOVED` preserves `bumps` and `bumped`.
+/// shifts past `SCRIPT_GOAL_MOVED` preserves `bumps` and `bumped` for an active
+/// walker, starts clean if the previous walker had already given up, and
+/// `Walker::begin_anew` clears any stale `waypoint`.
 fn probe_9a_walk_to_keeps_bumps() -> Result<String, String> {
     let mut mind = Mind::default();
     {
@@ -728,10 +747,31 @@ fn probe_9a_walk_to_keeps_bumps() -> Result<String, String> {
         w.bumped = Some((SimId(42), [1.0, 2.0]));
     }
     let rebuilt = *mind.walk_to([50.0, 0.0, 0.0], 10.0);
-    let passed = rebuilt.bumps == 3 && rebuilt.bumped == Some((SimId(42), [1.0, 2.0]));
+    let active_ok = rebuilt.bumps == 3 && rebuilt.bumped == Some((SimId(42), [1.0, 2.0]));
+
+    // A walker that gave up must NOT poison a new walk after the goal moves.
+    let mut stuck_mind = Mind::default();
+    {
+        let w = stuck_mind.walk_to([0.0, 0.0, 0.0], 10.0);
+        w.give_up();
+    }
+    let fresh = *stuck_mind.walk_to([50.0, 0.0, 0.0], 10.0);
+    let reset_ok = !fresh.stuck() && fresh.bumps == 0;
+
+    // `begin_anew` must drop any previous intermediate waypoint alongside route_left_mm.
+    let mut anew = crate::walk::Walker::new([0.0, 0.0, 0.0]);
+    anew.waypoint = Some([1.0, 2.0, 0.0]);
+    anew.route_left_mm = 5_000;
+    anew.begin_anew();
+    let anew_ok = anew.waypoint.is_none() && anew.route_left_mm == 0;
+
+    let passed = active_ok && reset_ok && anew_ok;
     check(
         passed,
-        format!("bumps={} bumped={:?}", rebuilt.bumps, rebuilt.bumped),
+        format!(
+            "active_ok={active_ok} (bumps={} bumped={:?}) reset_ok={reset_ok} anew_ok={anew_ok}",
+            rebuilt.bumps, rebuilt.bumped
+        ),
     )
 }
 
@@ -1282,6 +1322,11 @@ fn probe_15_crowd_soak_10m() -> Result<String, String> {
     let mut total_searches = 0u64;
     let mut max_tick_searches = 0u16;
     let mut completed_laps = 0u32;
+    let mut gave_up_laps = 0u32;
+    let mut no_way_laps = 0u32;
+    let mut other_failed_laps = 0u32;
+    let mut sample_gave_up: Vec<String> = Vec::new();
+    let mut seen_moves = c.world.script_report().moves.len();
 
     for _ in 0..total_ticks {
         crate::walk::reset_replans();
@@ -1289,6 +1334,27 @@ fn probe_15_crowd_soak_10m() -> Result<String, String> {
         let searches = crate::walk::take_replans();
         total_searches += u64::from(searches);
         max_tick_searches = max_tick_searches.max(searches);
+
+        let moves = &c.world.script_report().moves;
+        let mut ended_this_tick: [Option<Ended>; 4] = [None; 4];
+        for m in &moves[seen_moves..] {
+            if let Some(i) = loop_ids.iter().position(|id| id.0 == m.who.0) {
+                ended_this_tick[i] = Some(m.ended);
+                if m.ended == Ended::GaveUp && sample_gave_up.len() < 3 {
+                    sample_gave_up.push(format!(
+                        "loop_{i}(dur={}ms gap={}mm bumps={} pass={} slide={} stand={} replans={})",
+                        m.to_ms.saturating_sub(m.from_ms),
+                        m.end_gap_mm,
+                        m.bumps,
+                        m.pass_ticks,
+                        m.slide_ticks,
+                        m.stand_ticks,
+                        m.replans,
+                    ));
+                }
+            }
+        }
+        seen_moves = moves.len();
 
         let all_living: Vec<(SimId, [f32; 3])> = c
             .last
@@ -1304,7 +1370,8 @@ fn probe_15_crowd_soak_10m() -> Result<String, String> {
             let moved_m = math::flat_distance(prev_pos[i], now_p);
             prev_pos[i] = now_p;
 
-            // Re-queue next leg whenever the previous leg finished.
+            // Re-queue next leg whenever the previous leg finished, counting
+            // only genuine arrivals as completed laps.
             let has_queue = c
                 .world
                 .script_state()
@@ -1312,7 +1379,12 @@ fn probe_15_crowd_soak_10m() -> Result<String, String> {
                 .get(&lid.0)
                 .is_some_and(|q| !q.is_empty());
             if !has_queue {
-                completed_laps += 1;
+                match ended_this_tick[i] {
+                    Some(Ended::Arrived | Ended::ArrivedBeside) => completed_laps += 1,
+                    Some(Ended::GaveUp) => gave_up_laps += 1,
+                    Some(Ended::NoWay) => no_way_laps += 1,
+                    _ => other_failed_laps += 1,
+                }
                 leg_idx[i] ^= 1;
                 let tgt = loop_waypoints[i][leg_idx[i]];
                 c.queue(
@@ -1350,15 +1422,17 @@ fn probe_15_crowd_soak_10m() -> Result<String, String> {
         }
     }
 
+    let failed_laps = gave_up_laps + no_way_laps + other_failed_laps;
     let mean_searches_per_tick = total_searches as f64 / total_ticks as f64;
     let passed = completed_laps >= 40
+        && failed_laps == 0
         && max_stall_ms < 10_000
         && max_non_stage2_overlap_ms <= 3_000
         && mean_searches_per_tick <= 4.0;
     check(
         passed,
         format!(
-            "laps={completed_laps} max_stall_ms={max_stall_ms} max_overlap_ms={max_non_stage2_overlap_ms} mean_searches/tick={mean_searches_per_tick:.2} max_tick_searches={max_tick_searches}"
+            "laps={completed_laps} failed_laps={failed_laps} (gave_up={gave_up_laps} no_way={no_way_laps} other={other_failed_laps} samples={sample_gave_up:?}) max_stall_ms={max_stall_ms} max_overlap_ms={max_non_stage2_overlap_ms} mean_searches/tick={mean_searches_per_tick:.2} max_tick_searches={max_tick_searches}"
         ),
     )
 }

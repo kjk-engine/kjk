@@ -796,7 +796,7 @@ impl Checker<'_> {
                     self.name(spk),
                     self.name(lst)
                 );
-                self.note(
+                self.fail(
                     25,
                     "speaker faces > 30 deg away from listener 500 ms into line",
                     &Where::of(talk),
@@ -1042,7 +1042,7 @@ impl Checker<'_> {
                             self.name(entity.id.0),
                             now as f32 / 1000.0
                         );
-                        self.note(
+                        self.fail(
                             24,
                             "a body moves > 0.5 m in a single tick inside the active camera frustum",
                             &at,
@@ -2083,7 +2083,7 @@ impl Checker<'_> {
                     moved.expected_ms,
                     net_ms as f64 / f64::from(moved.expected_ms),
                 );
-                self.note(
+                self.fail(
                     22,
                     "scripted move duration > 1.5x expected_ms",
                     &where_at,
@@ -2098,7 +2098,7 @@ impl Checker<'_> {
                     moved.from_ms as f32 / 1000.0,
                     moved.to_ms as f32 / 1000.0,
                 );
-                self.note(
+                self.fail(
                     23,
                     "on-mesh scripted move dropped to move_body (fallback_ticks > 0)",
                     &where_at,
@@ -3119,7 +3119,8 @@ fn parent(
     println!("scorecard: {}", scorecard_out.unwrap_or(&folder.join("scorecard.json")).display());
     let _ = std::fs::remove_dir_all(&parts);
     let failures: usize = reports.iter().map(|r| r["failures"].as_array().map_or(0, Vec::len)).sum();
-    Ok(if failures == 0 && !regressed { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+    let errors: usize = reports.iter().filter(|r| r.get("error").is_some()).count();
+    Ok(if failures == 0 && errors == 0 && !regressed { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
 /// The run's summary: coverage, then failures by check and cause, each

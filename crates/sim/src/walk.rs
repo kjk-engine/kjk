@@ -1287,6 +1287,7 @@ impl Walker {
     /// the raid's commander sent on and on to the same mark).
     pub fn begin_anew(&mut self) {
         self.count_bumps_afresh();
+        self.waypoint = None;
         self.next = None;
         self.stalls = 0;
         self.rounding = false;
@@ -1624,8 +1625,8 @@ impl Walker {
         let used_opened = primary.is_none() && through_shut;
         let active_state: &dyn Fn(u32) -> ObjectState = if used_opened { &opened } else { state };
         let chosen = primary.or_else(|| route(&opened).filter(|_| through_shut));
-        let has_route = if let Some(corners) = chosen
-            && let Some(idx) = next_corner_index_profile(
+        let has_route = if let Some(corners) = chosen {
+            if let Some(idx) = next_corner_index_profile(
                 level,
                 &corners,
                 at,
@@ -1635,12 +1636,28 @@ impl Walker {
                 walled,
                 profile,
             ) {
-            self.waypoint = Some(corners[idx]);
-            self.next = (profile == collision::nav::NavProfile::Walkmesh)
-                .then(|| corners.get(idx + 1).copied())
-                .flatten();
-            self.route_left_mm = polyline_mm(corners[idx], &corners[idx + 1..]);
-            true
+                self.waypoint = Some(corners[idx]);
+                self.next = (profile == collision::nav::NavProfile::Walkmesh)
+                    .then(|| corners.get(idx + 1).copied())
+                    .flatten();
+                self.route_left_mm = polyline_mm(corners[idx], &corners[idx + 1..]);
+                true
+            } else if profile == collision::nav::NavProfile::Walkmesh
+                && let Some(&end) = corners.last()
+            {
+                // Already within `REACHED` of the final corner (e.g. a move
+                // with `range < REACHED` replanning after a bump): keep
+                // heading straight for the goal rather than declaring no route.
+                self.waypoint = Some(end);
+                self.next = None;
+                self.route_left_mm = 0;
+                true
+            } else {
+                self.waypoint = back.filter(|_| under.is_none());
+                self.next = None;
+                self.route_left_mm = 0;
+                false
+            }
         } else {
             self.waypoint = back.filter(|_| under.is_none());
             self.next = None;
@@ -2274,7 +2291,7 @@ pub fn kotor_step_at(
         |met: &Met| math::flat_distance(met.at, goal_pt) < (space + met.space) / UNIT;
     let unpushable_on_goal = bodies
         .iter()
-        .any(|met| met.push.is_none() && occupies_goal(met));
+        .any(|met| met.push.is_none() && met.still && !met.walks && occupies_goal(met));
     let (has_goal_trigger, unentered_at) = trigger_goal_state(level, ways, at, route.goal);
     if has_goal_trigger
         && !unentered_at
@@ -2325,8 +2342,21 @@ pub fn kotor_step_at(
             let cur_left = flat_distance_mm(at, wp).saturating_add(route.route_left_mm);
             route.left_best_mm = cur_left;
             route.stage2_start_mm = cur_left;
+            route.progress_ms = ctx.now_ms;
             route.stage = 2;
         }
+    }
+    // Safety net for stage 1 / stage 2: while escalated (`stage > 0`), the
+    // stage-0 stall counter is paused; if route progress stalls for the full
+    // give-up budget (e.g. sliding along static geometry without getting
+    // closer), give up so queued script actions behind this move can run.
+    if route.stage > 0
+        && route.progress_ms > 0
+        && ctx.now_ms >= route.progress_ms + STALL_MS * u64::from(STUCK_STALLS)
+        && speed_mps > 0.0
+    {
+        route.give_up();
+        return Some(stand(None, None, false));
     }
     let arrived = route.arrived(player);
     // No way found (`Walker::command_round` looks again after KOTOR's
@@ -2455,7 +2485,13 @@ pub fn kotor_step_at(
     };
     let on_goal_at = |route: &Walker, test_origin: Vec3| {
         bodies.iter().find(|met| {
-            if route.stage == 2 && !met.hostile && unentered_at {
+            if route.stage == 2
+                && !met.hostile
+                && (unentered_at
+                    || !met.still
+                    || met.walks
+                    || math::flat_distance(at, route.goal) > arrive_beside_units)
+            {
                 return false;
             }
             let touch = (space + met.space) / UNIT;
@@ -2608,7 +2644,20 @@ pub fn kotor_step_at(
             },
         },
         None => match on_goal_at(route, cur_step.origin) {
-            Some(met) if met.push.is_some() || unentered_at => match handle_bump(route, met) {
+            Some(met)
+                if !unentered_at
+                    && met.still
+                    && !met.walks
+                    && met.push.is_none()
+                    && math::flat_distance(at, route.goal) <= arrive_beside_units =>
+            {
+                route.arrived_beside = true;
+                route.waypoint = None;
+                route.next = None;
+                route.stage = 0;
+                return Some(stand(None, None, false));
+            }
+            Some(met) => match handle_bump(route, met) {
                 Some(pushed) => pushed,
                 None => match try_deflect(route) {
                     Some(next_step) => {
@@ -2616,20 +2665,22 @@ pub fn kotor_step_at(
                         step_bumped = Some(met.who);
                         None
                     }
-                    None => return Some(stand(Some(met.who), None, route.stage == 2)),
+                    None => {
+                        if !unentered_at
+                            && met.still
+                            && !met.walks
+                            && math::flat_distance(at, route.goal) <= arrive_beside_units
+                        {
+                            route.arrived_beside = true;
+                            route.waypoint = None;
+                            route.next = None;
+                            route.stage = 0;
+                            return Some(stand(None, None, false));
+                        }
+                        return Some(stand(Some(met.who), None, route.stage == 2));
+                    }
                 },
             },
-            Some(met) => {
-                if !unentered_at && math::flat_distance(at, route.goal) <= arrive_beside_units {
-                    route.arrived_beside = true;
-                    route.waypoint = None;
-                    route.next = None;
-                    route.stage = 0;
-                    return Some(stand(None, None, false));
-                }
-                route.give_up();
-                return Some(stand(Some(met.who), None, false));
-            }
             None => None,
         },
     };
