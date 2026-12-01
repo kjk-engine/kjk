@@ -368,6 +368,21 @@ pub fn probes() -> crate::probe_kit::Checks {
         "no_probe_keeps_area_light",
         check(none.is_none(), format!("{none:?}")),
     ));
+    // Smoke 4 m above the floor takes the light of the probes under it.
+    // Smoke 3 m across the floor from the nearest probe takes none.
+    let hall = room_at(0.5);
+    let read = |at: Vec3| light_probes::particle_light(&hall, (&[], Some(0)), at, &[], false);
+    let (high, aside) = (
+        read(Vec3::new(0.0, 0.0, 4.0)),
+        read(Vec3::new(4.0, 0.0, 1.0)),
+    );
+    checks.push((
+        "high_smoke_takes_light_below",
+        check(
+            high.is_some_and(|high| near(high, Vec3::splat(0.5), 0.01)) && aside.is_none(),
+            format!("4 m up {high:?}, 3 m aside {aside:?}"),
+        ),
+    ));
     checks.extend(sprite_probes());
     checks
 }
