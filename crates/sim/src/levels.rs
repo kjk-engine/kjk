@@ -129,6 +129,14 @@ pub enum Refusal {
     Power(u16, Unpickable),
 }
 
+/// One companion's column of `feat.2da`: feats granted at a character level
+/// (1 to 254) and feats the companion may never pick (255).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CompanionFeats {
+    pub granted: Vec<(u8, u16)>,
+    pub forbidden: Vec<u16>,
+}
+
 /// Classes (by `classes.2da` row), what levels cost, what feats need and
 /// which powers each power needs (`spells.2da` `prerequisites`).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -152,6 +160,9 @@ pub struct Classes {
     /// character made before the loan, or from a template, catches up on
     /// the grants it missed.
     pub lent_feats: Vec<u16>,
+    /// KOTOR 2's companion columns in `feat.2da`, keyed by `NPC_*` number.
+    /// Empty in KOTOR 1.
+    pub companions: BTreeMap<u8, CompanionFeats>,
 }
 
 /// The Jedi classes (`classes.2da` rows; TSL's `CSWClass::IsJedi`): the
@@ -167,6 +178,28 @@ const BASE_FORMS: [[u16; 4]; 3] = [
     [258, 259, 260, 265],
     [258, 265, 259, 260],
     [258, 260, 265, 259],
+];
+
+/// Jedi Weapon Master (`classes.2da` row).
+pub const JEDI_WEAPON_MASTER: u8 = 11;
+
+/// TSL's prestige classes (`classes.2da` rows): Jedi Weapon Master, Jedi
+/// Master, Jedi Watchman, Sith Marauder, Sith Lord and Sith Assassin.
+const PRESTIGE: [u8; 6] = [JEDI_WEAPON_MASTER, 12, 13, 14, 15, 16];
+
+/// The second classes each first class may take (`classes.2da` rows,
+/// `Classes::second_classes`): the Jedi Guardian, Consular and Sentinel on
+/// a soldier, scout or scoundrel; on the Guardian the Weapon Master and the
+/// Marauder, on the Consular the Jedi Master and the Sith Lord, and on the
+/// Sentinel the Watchman and the Assassin, as TSL's prestige scripts give
+/// each base class its light and its dark prestige class.
+const SECOND_CLASSES: [(u8, &[u8]); 6] = [
+    (0, &[3, 4, 5]),
+    (1, &[3, 4, 5]),
+    (2, &[3, 4, 5]),
+    (3, &[11, 14]),
+    (4, &[12, 15]),
+    (5, &[13, 16]),
 ];
 
 /// What each prestige class (Jedi Master, Watchman, Marauder, Sith Lord,
@@ -406,27 +439,20 @@ impl Classes {
     }
 
     /// The skill points a level of `class` gives a character with `sheet`
-    /// raising `ability`: its base and the INT modifier (the raised one),
-    /// divided by `levels::K1_POINTS_DIVISOR` unless `whole_skill_points`, at
-    /// least `levels::LEAST_SKILL_POINTS`; `levels::FIRST_LEVEL_TIMES` that
-    /// for a character's first level (character creation's, as reone's
-    /// screen and TSL's level-up stats count it).
+    /// raising `ability` (`rules::skill_points`).
     fn skill_points(&self, class: &Class, sheet: &Sheet, ability: Option<u8>) -> u8 {
         let raised = u8::from(ability == Some(Ability::Intelligence as u8));
         let score = sheet.abilities[Ability::Intelligence as usize].saturating_add(raised);
         let intelligence = (i32::from(score) - 10).div_euclid(2);
-        let first = if sheet.level == 0 {
-            levels::FIRST_LEVEL_TIMES
-        } else {
-            1
-        };
-        let points = i32::from(class.skill_points) + intelligence;
-        let points = if self.whole_skill_points {
-            points
-        } else {
-            points / levels::K1_POINTS_DIVISOR
-        };
-        (points.max(levels::LEAST_SKILL_POINTS) * first) as u8
+        rules::skill_points(
+            class.skill_points,
+            intelligence,
+            self.whole_skill_points,
+            sheet.level == 0,
+            levels::K1_POINTS_DIVISOR,
+            levels::LEAST_SKILL_POINTS,
+            levels::FIRST_LEVEL_TIMES,
+        ) as u8
     }
 
     /// The most ranks a skill may have at `level`: `levels::RANK_CAP_OVER`
@@ -468,10 +494,19 @@ impl Classes {
             })
     }
 
+    fn companion(&self, npc: Option<u8>) -> Option<&CompanionFeats> {
+        npc.and_then(|npc| self.companions.get(&npc))
+    }
+
+    fn is_forbidden(&self, npc: Option<u8>, feat: u16) -> bool {
+        self.companion(npc)
+            .is_some_and(|companion| companion.forbidden.contains(&feat))
+    }
+
     /// Whether `feat` may be picked by `grown` (the sheet the level makes,
     /// its ability raised) knowing `known`.
     pub fn may_feat(&self, class: &Class, feat: u16, known: &[u16], grown: &Sheet) -> bool {
-        self.why_not_feat(class, feat, known, grown).is_none()
+        self.may_feat_for(class, feat, known, grown, None)
     }
 
     /// Why `feat` may not be picked by `grown` knowing `known`, the first
@@ -483,37 +518,7 @@ impl Classes {
         known: &[u16],
         grown: &Sheet,
     ) -> Option<Unpickable> {
-        let needs = self
-            .needs
-            .get(&feat)
-            .copied()
-            .unwrap_or_else(Needs::default);
-        if !class.feats.contains(&feat) {
-            return Some(Unpickable::NotTheClass);
-        }
-        if known.contains(&feat) {
-            return Some(Unpickable::Known);
-        }
-        if let Some(need) = needs
-            .feats
-            .iter()
-            .flatten()
-            .find(|need| !known.contains(need))
-        {
-            return Some(Unpickable::Needs(*need));
-        }
-        if needs.level > grown.level {
-            return Some(Unpickable::Level(needs.level));
-        }
-        if needs.bab > grown.bab {
-            return Some(Unpickable::Bab(needs.bab));
-        }
-        let short = needs
-            .abilities
-            .iter()
-            .zip(grown.abilities)
-            .position(|(least, score)| score < *least);
-        short.map(|ability| Unpickable::Ability(ability as u8, needs.abilities[ability]))
+        self.why_not_feat_for(class, feat, known, grown, None)
     }
 
     /// Whether `power` may be picked by a character of total `level` taking
@@ -567,47 +572,7 @@ impl Classes {
     /// that prerequisite in `feat_needs` or `power_needs` (both games'
     /// level-up screens: Force Whirlwind may be picked once Force Push is).
     pub fn picks(&self, sheet: &Sheet, career: &Career, class: u8) -> Option<Picks> {
-        let offer = self.offer(sheet, career, class)?;
-        let of = &self.classes[usize::from(class)];
-        let grown = Self::grown(sheet, of, offer);
-        let feats = known_feats(sheet, of, offer.class_level, &self.lent_feats);
-        let powers = known_powers(sheet);
-        let chart = self.chart(of, &feats);
-        let power_chart = self.power_chart(of, &powers);
-        let known = chart
-            .iter()
-            .flatten()
-            .flatten()
-            .copied()
-            .filter(|feat| feats.contains(feat))
-            .collect();
-        let feat_prerequisites = |feat: u16| self.needs.get(&feat).map_or([None; 2], |n| n.feats);
-        let (open_feats, feat_needs) =
-            unlocked(&of.feats, &feats, feat_prerequisites, |feat, known| {
-                self.may_feat(of, feat, known, &grown)
-            });
-        let class_powers: Vec<u16> = of.powers.iter().map(|&(_, power)| power).collect();
-        let power_prerequisites =
-            |power: u16| self.prerequisites.get(&power).copied().unwrap_or([None; 2]);
-        let (open_powers, power_needs) = unlocked(
-            &class_powers,
-            &powers,
-            power_prerequisites,
-            |power, known| self.may_power(of, power, known, offer.level),
-        );
-        Some(Picks {
-            feats: open_feats,
-            feat_count: offer.feats,
-            powers: open_powers,
-            power_count: offer.powers,
-            chart,
-            known,
-            power_chart,
-            class_skills: self.career_skills(career, of, &feats),
-            known_powers: powers,
-            feat_needs,
-            power_needs,
-        })
+        self.picks_for(sheet, career, class, None)
     }
 
     /// KOTOR's feat chart for `class` and a character knowing `known`, a
@@ -618,31 +583,7 @@ impl Classes {
     /// table has more), each the class may pick, grants or the character
     /// knows.
     pub fn chart(&self, class: &Class, known: &[u16]) -> Vec<[Option<u16>; 3]> {
-        let granted = |feat: u16| class.granted.iter().any(|(_, of)| *of == feat);
-        let open =
-            |feat: u16| class.feats.contains(&feat) || granted(feat) || known.contains(&feat);
-        let mut feats: Vec<u16> = class
-            .feats
-            .iter()
-            .chain(class.granted.iter().map(|(_, feat)| feat))
-            .chain(known)
-            .copied()
-            .collect();
-        feats.sort_unstable();
-        feats.dedup();
-        let needs = |feat: u16| {
-            self.needs
-                .get(&feat)
-                .map_or([None, None], |needs| needs.feats)
-        };
-        feats
-            .iter()
-            .filter(|&&feat| needs(feat)[0].is_none())
-            .filter(|&&feat| {
-                class.feats.contains(&feat) || (granted(feat) && known.contains(&feat))
-            })
-            .map(|&first| chain(first, &feats, needs, open))
-            .collect()
+        self.chart_for(class, known, None)
     }
 
     /// KOTOR's power chart (`pwrlvlup`, drawn as the feat chart): `chart`'s
@@ -684,7 +625,7 @@ impl Classes {
     /// (each as high as it may go before the next), its recommended feats
     /// and powers that may be picked, in order.
     pub fn auto(&self, sheet: &Sheet, career: &Career, class: u8, banked: u8) -> Option<Choices> {
-        self.planned(sheet, career, class, &Plan::default(), banked)
+        self.auto_for(sheet, career, class, banked, None)
     }
 
     /// The picks `plan` makes for a level of `class` (`auto`'s, the plan's
@@ -701,80 +642,14 @@ impl Classes {
         plan: &Plan,
         banked: u8,
     ) -> Option<Choices> {
-        let offer = self.offer(sheet, career, class)?;
-        let of = &self.classes[usize::from(class)];
-        let raises = usize::from(offer.level / levels::ABILITY_EVERY);
-        let ability = offer.ability.then(|| {
-            raises
-                .checked_sub(1)
-                .and_then(|at| plan.abilities.get(at))
-                .copied()
-                .unwrap_or(of.primary)
-        });
-        let mut skills = [0u8; SKILLS];
-        let mut points = banked.saturating_add(self.skill_points(of, sheet, ability));
-        let class_order = if plan.bank {
-            &[][..]
-        } else {
-            &of.skill_order[..]
-        };
-        let mut feats = known_feats(sheet, of, offer.class_level, &self.lent_feats);
-        let class_skills = self.career_skills(career, of, &feats);
-        for &skill in plan.skills.iter().chain(class_order) {
-            let skill = usize::from(skill);
-            let cost = Self::rank_cost(class_skills[skill]);
-            let most = Self::most(class_skills[skill], offer.level);
-            while points >= cost && sheet.skills[skill] + skills[skill] < most {
-                skills[skill] += 1;
-                points -= cost;
-            }
-        }
-        let grown = Self::raised(Self::grown(sheet, of, offer), ability);
-        let mut picked = Vec::new();
-        for &feat in plan.feats.iter().chain(&of.feats) {
-            if picked.len() < usize::from(offer.feats) && self.may_feat(of, feat, &feats, &grown) {
-                picked.push(feat);
-                feats.push(feat);
-            }
-        }
-        let mut powers = known_powers(sheet);
-        let mut taught = Vec::new();
-        let recommended = of.powers.iter().map(|(_, power)| power);
-        for &power in plan.powers.iter().chain(recommended) {
-            if taught.len() < usize::from(offer.powers)
-                && self.may_power(of, power, &powers, offer.level)
-            {
-                taught.push(power);
-                powers.push(power);
-            }
-        }
-        Some(Choices {
-            class,
-            ability,
-            skills,
-            feats: picked,
-            powers: taught,
-        })
+        self.planned_for(sheet, career, class, plan, banked, None)
     }
 
     /// `choices` with the feats and powers it leaves unpicked, and the
     /// ability point it leaves unspent, taken from the game's picks (for a
     /// level asked without the screen: the harness, Auto Level Up).
     pub fn complete(&self, sheet: &Sheet, career: &Career, choices: &Choices) -> Choices {
-        let Some(auto) = self.auto(sheet, career, choices.class, 0) else {
-            return choices.clone();
-        };
-        let mut done = choices.clone();
-        for (picked, offered) in [
-            (&mut done.feats, auto.feats),
-            (&mut done.powers, auto.powers),
-        ] {
-            if picked.is_empty() {
-                *picked = offered;
-            }
-        }
-        done.ability = done.ability.or(auto.ability);
-        done
+        self.complete_for(sheet, career, choices, None)
     }
 
     /// `sheet` with `ability` (if any) a point higher.
@@ -834,6 +709,10 @@ impl Classes {
         out.level = to
             .iter()
             .fold(0u8, |sum, (_, levels)| sum.saturating_add(*levels));
+        out.weapon_master_level = to
+            .iter()
+            .find(|(class, _)| *class == JEDI_WEAPON_MASTER)
+            .map_or(0, |(_, levels)| *levels);
         out
     }
 
@@ -914,6 +793,10 @@ impl Classes {
                 out.powers.insert(power);
             }
         }
+        out.weapon_master_level = swapped
+            .iter()
+            .find(|(class, _)| *class == JEDI_WEAPON_MASTER)
+            .map_or(0, |(_, levels)| *levels);
         Some((out, swapped))
     }
 
@@ -929,19 +812,298 @@ impl Classes {
         choices: &Choices,
         banked: u8,
     ) -> Option<(Sheet, Career, u8)> {
-        self.taken(sheet, career, choices, banked).ok()
+        self.take_for(sheet, career, choices, banked, None)
     }
 
-    /// `take`, or why the picks are not the level's to make: a class it has
-    /// not, the ability point unspent or spent where the level gives none,
-    /// more picks than offered, ranks past the most, skill points
-    /// overspent, a feat or power it may not have.
-    pub fn taken(
+    /// Why `feat` may not be picked by `grown` knowing `known`, for companion
+    /// `npc` (if any).
+    pub fn why_not_feat_for(
+        &self,
+        class: &Class,
+        feat: u16,
+        known: &[u16],
+        grown: &Sheet,
+        npc: Option<u8>,
+    ) -> Option<Unpickable> {
+        let needs = self
+            .needs
+            .get(&feat)
+            .copied()
+            .unwrap_or_else(Needs::default);
+        if !class.feats.contains(&feat) || self.is_forbidden(npc, feat) {
+            return Some(Unpickable::NotTheClass);
+        }
+        if known.contains(&feat) {
+            return Some(Unpickable::Known);
+        }
+        if let Some(need) = needs
+            .feats
+            .iter()
+            .flatten()
+            .find(|need| !known.contains(need))
+        {
+            return Some(Unpickable::Needs(*need));
+        }
+        if needs.level > grown.level {
+            return Some(Unpickable::Level(needs.level));
+        }
+        if needs.bab > grown.bab {
+            return Some(Unpickable::Bab(needs.bab));
+        }
+        let short = needs
+            .abilities
+            .iter()
+            .zip(grown.abilities)
+            .position(|(least, score)| score < *least);
+        short.map(|ability| Unpickable::Ability(ability as u8, needs.abilities[ability]))
+    }
+
+    pub fn may_feat_for(
+        &self,
+        class: &Class,
+        feat: u16,
+        known: &[u16],
+        grown: &Sheet,
+        npc: Option<u8>,
+    ) -> bool {
+        self.why_not_feat_for(class, feat, known, grown, npc)
+            .is_none()
+    }
+
+    pub fn chart_for(
+        &self,
+        class: &Class,
+        known: &[u16],
+        npc: Option<u8>,
+    ) -> Vec<[Option<u16>; 3]> {
+        let companion = self.companion(npc);
+        let forbidden = |feat: u16| companion.is_some_and(|c| c.forbidden.contains(&feat));
+        let granted = |feat: u16| {
+            class.granted.iter().any(|(_, of)| *of == feat)
+                || companion.is_some_and(|c| c.granted.iter().any(|(_, of)| *of == feat))
+        };
+        let pickable = |feat: u16| class.feats.contains(&feat) && !forbidden(feat);
+        let open = |feat: u16| pickable(feat) || granted(feat) || known.contains(&feat);
+        let mut feats: Vec<u16> = class
+            .feats
+            .iter()
+            .copied()
+            .filter(|&feat| !forbidden(feat))
+            .chain(class.granted.iter().map(|(_, feat)| *feat))
+            .chain(
+                companion
+                    .into_iter()
+                    .flat_map(|c| c.granted.iter().map(|(_, feat)| *feat)),
+            )
+            .chain(known.iter().copied())
+            .collect();
+        feats.sort_unstable();
+        feats.dedup();
+        let needs = |feat: u16| {
+            self.needs
+                .get(&feat)
+                .map_or([None, None], |needs| needs.feats)
+        };
+        feats
+            .iter()
+            .filter(|&&feat| needs(feat)[0].is_none())
+            .filter_map(|&first| {
+                let row = chain(first, &feats, needs, open);
+                let in_class = pickable(first)
+                    || (granted(first) && known.contains(&first))
+                    || (known.contains(&first)
+                        && row[1..]
+                            .iter()
+                            .flatten()
+                            .any(|&later| pickable(later) || granted(later)));
+                in_class.then_some(row)
+            })
+            .collect()
+    }
+
+    pub fn picks_for(
+        &self,
+        sheet: &Sheet,
+        career: &Career,
+        class: u8,
+        npc: Option<u8>,
+    ) -> Option<Picks> {
+        let offer = self.offer(sheet, career, class)?;
+        let of = &self.classes[usize::from(class)];
+        let grown = Self::grown(sheet, of, offer);
+        let feats = known_feats(
+            sheet,
+            of,
+            offer.class_level,
+            offer.level,
+            &self.lent_feats,
+            self.companion(npc),
+        );
+        let powers = known_powers(sheet);
+        let chart = self.chart_for(of, &feats, npc);
+        let power_chart = self.power_chart(of, &powers);
+        let known = chart
+            .iter()
+            .flatten()
+            .flatten()
+            .copied()
+            .filter(|feat| feats.contains(feat))
+            .collect();
+        let feat_prerequisites = |feat: u16| self.needs.get(&feat).map_or([None; 2], |n| n.feats);
+        let (open_feats, feat_needs) =
+            unlocked(&of.feats, &feats, feat_prerequisites, |feat, known| {
+                self.may_feat_for(of, feat, known, &grown, npc)
+            });
+        let class_powers: Vec<u16> = of.powers.iter().map(|&(_, power)| power).collect();
+        let power_prerequisites =
+            |power: u16| self.prerequisites.get(&power).copied().unwrap_or([None; 2]);
+        let (open_powers, power_needs) = unlocked(
+            &class_powers,
+            &powers,
+            power_prerequisites,
+            |power, known| self.may_power(of, power, known, offer.level),
+        );
+        Some(Picks {
+            feats: open_feats,
+            feat_count: offer.feats,
+            powers: open_powers,
+            power_count: offer.powers,
+            chart,
+            known,
+            power_chart,
+            class_skills: self.career_skills(career, of, &feats),
+            known_powers: powers,
+            feat_needs,
+            power_needs,
+        })
+    }
+
+    pub fn auto_for(
+        &self,
+        sheet: &Sheet,
+        career: &Career,
+        class: u8,
+        banked: u8,
+        npc: Option<u8>,
+    ) -> Option<Choices> {
+        self.planned_for(sheet, career, class, &Plan::default(), banked, npc)
+    }
+
+    pub fn planned_for(
+        &self,
+        sheet: &Sheet,
+        career: &Career,
+        class: u8,
+        plan: &Plan,
+        banked: u8,
+        npc: Option<u8>,
+    ) -> Option<Choices> {
+        let offer = self.offer(sheet, career, class)?;
+        let of = &self.classes[usize::from(class)];
+        let raises = usize::from(offer.level / levels::ABILITY_EVERY);
+        let ability = offer.ability.then(|| {
+            raises
+                .checked_sub(1)
+                .and_then(|at| plan.abilities.get(at))
+                .copied()
+                .unwrap_or(of.primary)
+        });
+        let mut skills = [0u8; SKILLS];
+        let mut points = banked.saturating_add(self.skill_points(of, sheet, ability));
+        let class_order = if plan.bank {
+            &[][..]
+        } else {
+            &of.skill_order[..]
+        };
+        let mut feats = known_feats(
+            sheet,
+            of,
+            offer.class_level,
+            offer.level,
+            &self.lent_feats,
+            self.companion(npc),
+        );
+        let class_skills = self.career_skills(career, of, &feats);
+        for &skill in plan.skills.iter().chain(class_order) {
+            let skill = usize::from(skill);
+            let cost = Self::rank_cost(class_skills[skill]);
+            let most = Self::most(class_skills[skill], offer.level);
+            while points >= cost && sheet.skills[skill] + skills[skill] < most {
+                skills[skill] += 1;
+                points -= cost;
+            }
+        }
+        let grown = Self::raised(Self::grown(sheet, of, offer), ability);
+        let mut picked = Vec::new();
+        for &feat in plan.feats.iter().chain(&of.feats) {
+            if picked.len() < usize::from(offer.feats)
+                && self.may_feat_for(of, feat, &feats, &grown, npc)
+            {
+                picked.push(feat);
+                feats.push(feat);
+            }
+        }
+        let mut powers = known_powers(sheet);
+        let mut taught = Vec::new();
+        let recommended = of.powers.iter().map(|(_, power)| power);
+        for &power in plan.powers.iter().chain(recommended) {
+            if taught.len() < usize::from(offer.powers)
+                && self.may_power(of, power, &powers, offer.level)
+            {
+                taught.push(power);
+                powers.push(power);
+            }
+        }
+        Some(Choices {
+            class,
+            ability,
+            skills,
+            feats: picked,
+            powers: taught,
+        })
+    }
+
+    pub fn complete_for(
+        &self,
+        sheet: &Sheet,
+        career: &Career,
+        choices: &Choices,
+        npc: Option<u8>,
+    ) -> Choices {
+        let Some(auto) = self.auto_for(sheet, career, choices.class, 0, npc) else {
+            return choices.clone();
+        };
+        let mut done = choices.clone();
+        for (picked, offered) in [
+            (&mut done.feats, auto.feats),
+            (&mut done.powers, auto.powers),
+        ] {
+            if picked.is_empty() {
+                *picked = offered;
+            }
+        }
+        done.ability = done.ability.or(auto.ability);
+        done
+    }
+
+    pub fn take_for(
         &self,
         sheet: &Sheet,
         career: &Career,
         choices: &Choices,
         banked: u8,
+        npc: Option<u8>,
+    ) -> Option<(Sheet, Career, u8)> {
+        self.taken_for(sheet, career, choices, banked, npc).ok()
+    }
+
+    pub fn taken_for(
+        &self,
+        sheet: &Sheet,
+        career: &Career,
+        choices: &Choices,
+        banked: u8,
+        npc: Option<u8>,
     ) -> Result<(Sheet, Career, u8), Refusal> {
         let offer = self
             .offer(sheet, career, choices.class)
@@ -958,7 +1120,14 @@ impl Classes {
         if choices.powers.len() > usize::from(offer.powers) {
             return Err(Refusal::Powers(offer.powers));
         }
-        let mut feats = known_feats(sheet, of, offer.class_level, &self.lent_feats);
+        let mut feats = known_feats(
+            sheet,
+            of,
+            offer.class_level,
+            offer.level,
+            &self.lent_feats,
+            self.companion(npc),
+        );
         let class_skills = self.career_skills(career, of, &feats);
         let mut spent = 0u32;
         for (skill, &ranks) in choices.skills.iter().enumerate() {
@@ -980,7 +1149,7 @@ impl Classes {
         })?;
         let mut grown = Self::raised(Self::grown(sheet, of, offer), choices.ability);
         learn_picks(&choices.feats, &mut feats, |feat, known| {
-            self.why_not_feat(of, feat, known, &grown)
+            self.why_not_feat_for(of, feat, known, &grown, npc)
         })
         .map_err(|(feat, why)| Refusal::Feat(feat, why))?;
         let mut powers = known_powers(sheet);
@@ -1010,12 +1179,114 @@ impl Classes {
             Some((_, levels)) => *levels = offer.class_level,
             None => career.push((choices.class, 1)),
         }
+        if choices.class == JEDI_WEAPON_MASTER {
+            grown.weapon_master_level = offer.class_level;
+        }
         if self.granted_powers {
             for power in granted_powers(&career) {
                 grown.powers.insert(power);
             }
         }
         Ok((grown, career, left.min(u32::from(u8::MAX)) as u8))
+    }
+
+    pub fn auto_levels_for(
+        &self,
+        sheet: &Sheet,
+        career: &Career,
+        class: u8,
+        banked: u8,
+        levels: u8,
+        npc: Option<u8>,
+    ) -> Result<(Sheet, Career, u8), (u8, Option<Refusal>)> {
+        let had = career
+            .iter()
+            .find(|(of, _)| *of == class)
+            .map_or(0, |(_, levels)| *levels);
+        let (mut sheet, mut career, mut banked) = (*sheet, career.clone(), banked);
+        for _ in had..levels {
+            let choices = self
+                .auto_for(&sheet, &career, class, banked, npc)
+                .ok_or((sheet.level, None))?;
+            (sheet, career, banked) = self
+                .taken_for(&sheet, &career, &choices, banked, npc)
+                .map_err(|why| (sheet.level, Some(why)))?;
+        }
+        Ok((sheet, career, banked))
+    }
+
+    /// Grants companion `npc` any feat from its `feat.2da` column whose
+    /// character level is at or below `sheet.level` and that it lacks.
+    pub fn catch_up_companion(&self, sheet: &mut Sheet, npc: u8) {
+        let Some(companion) = self.companions.get(&npc) else {
+            return;
+        };
+        for &(at, feat) in &companion.granted {
+            if at <= sheet.level && !sheet.feats.has(feat) {
+                sheet.feats.insert(feat);
+                passive::learn(sheet, feat, sheet.level);
+            }
+        }
+    }
+
+    /// Levels of `class` taken one at a time with the game's own picks for
+    /// each (`auto`), by a character with `sheet`, `career` and `banked`
+    /// points, until its levels in `class` reach `levels`. The sheet, the
+    /// career and the points left unspent, or why a level stopped it: the
+    /// total level it stood at and the refusal (`None` when the class
+    /// offers no level past it). The save editor and the Debug Mode
+    /// terminal's rebuild both level a character so.
+    pub fn auto_levels(
+        &self,
+        sheet: &Sheet,
+        career: &Career,
+        class: u8,
+        banked: u8,
+        levels: u8,
+    ) -> Result<(Sheet, Career, u8), (u8, Option<Refusal>)> {
+        self.auto_levels_for(sheet, career, class, banked, levels, None)
+    }
+
+    /// The classes (`classes.2da` rows) a character whose first class is
+    /// `first` may take as a second class, as the games' scripts add one
+    /// (`AddMultiClass`): in K1, Dantooine's Jedi classes on a soldier,
+    /// scout or scoundrel; in TSL the same for a companion trained as a
+    /// Jedi, and on a Jedi base class the two prestige classes of its
+    /// line, light and dark (`SECOND_CLASSES`). A row this game's table
+    /// lacks is left out.
+    pub fn second_classes(&self, first: u8) -> Vec<u8> {
+        SECOND_CLASSES
+            .iter()
+            .filter(|(of, _)| *of == first)
+            .flat_map(|(_, seconds)| seconds.iter().copied())
+            .filter(|second| usize::from(*second) < self.classes.len())
+            .collect()
+    }
+
+    /// Whether `class` may be a character's first class: every class but
+    /// TSL's prestige classes, which are only ever taken on top of a Jedi
+    /// base class.
+    pub fn may_start(&self, class: u8) -> bool {
+        !PRESTIGE.contains(&class) && usize::from(class) < self.classes.len()
+    }
+
+    /// The highest level a character may reach (`exptable.2da`'s rows).
+    pub fn cap(&self) -> u8 {
+        u8::try_from(self.levels.len()).unwrap_or(u8::MAX)
+    }
+
+    /// `take`, or why the picks are not the level's to make: a class it has
+    /// not, the ability point unspent or spent where the level gives none,
+    /// more picks than offered, ranks past the most, skill points
+    /// overspent, a feat or power it may not have.
+    pub fn taken(
+        &self,
+        sheet: &Sheet,
+        career: &Career,
+        choices: &Choices,
+        banked: u8,
+    ) -> Result<(Sheet, Career, u8), Refusal> {
+        self.taken_for(sheet, career, choices, banked, None)
     }
 
     pub(crate) fn digest_into(&self, out: &mut Writer) {
@@ -1100,6 +1371,23 @@ impl Classes {
             out.u32(self.lent_feats.len() as u32);
             for feat in &self.lent_feats {
                 out.u16(*feat);
+            }
+        }
+        // Only TSL's feat.2da has companion columns, so K1's classes keep their digest.
+        if !self.companions.is_empty() {
+            out.string("companions");
+            out.u32(self.companions.len() as u32);
+            for (npc, companion) in &self.companions {
+                out.u8(*npc);
+                out.u32(companion.granted.len() as u32);
+                for (level, feat) in &companion.granted {
+                    out.u8(*level);
+                    out.u16(*feat);
+                }
+                out.u32(companion.forbidden.len() as u32);
+                for feat in &companion.forbidden {
+                    out.u16(*feat);
+                }
             }
         }
     }
@@ -1222,17 +1510,32 @@ pub fn class_skills(class: &Class, feats: &[u16]) -> [bool; SKILLS] {
     std::array::from_fn(|skill| class_skill(class, feats, skill))
 }
 
-/// The feats a sheet knows, with those the class grants at `class_level`
-/// and, of the `lent` rows (`Classes::lent_feats`), those it grants at a
-/// level below it that the sheet lacks.
-fn known_feats(sheet: &Sheet, class: &Class, class_level: u8, lent: &[u16]) -> Vec<u16> {
+/// The feats a sheet knows, with those the class grants at `class_level`,
+/// of the `lent` rows (`Classes::lent_feats`), those it grants at a level
+/// below it that the sheet lacks, and any feat the companion column grants
+/// at or below character `level`.
+fn known_feats(
+    sheet: &Sheet,
+    class: &Class,
+    class_level: u8,
+    level: u8,
+    lent: &[u16],
+    companion: Option<&CompanionFeats>,
+) -> Vec<u16> {
     let mut feats: Vec<u16> = (0..Feats::ROWS)
         .filter(|feat| sheet.feats.has(*feat))
         .collect();
-    for &(level, feat) in &class.granted {
-        let due = level == class_level || (level < class_level && lent.contains(&feat));
+    for &(at, feat) in &class.granted {
+        let due = at == class_level || (at < class_level && lent.contains(&feat));
         if due && !feats.contains(&feat) {
             feats.push(feat);
+        }
+    }
+    if let Some(companion) = companion {
+        for &(at, feat) in &companion.granted {
+            if at <= level && !feats.contains(&feat) {
+                feats.push(feat);
+            }
         }
     }
     feats

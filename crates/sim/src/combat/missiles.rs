@@ -74,6 +74,16 @@ impl Held {
         self.tick + u64::from(self.wait)
     }
 
+    /// This hold as a world at `tick` keeps it. A save keeps the tick of
+    /// the session that made it. A hold stamped after `tick` is stamped at
+    /// `tick` instead, so it ends within its own wait.
+    pub fn restamped(self, tick: u64) -> Held {
+        Held {
+            tick: self.tick.min(tick),
+            ..self
+        }
+    }
+
     fn encode(&self, out: &mut Writer) {
         out.u32(self.target.0);
         out.u64(self.tick);

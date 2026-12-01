@@ -469,14 +469,15 @@ pub(super) fn scripts(
         ResMut<StatesEnded>,
         Res<super::minigame::Struck>,
     ),
-    (casts, presses, begun, ordered, let_go): (
+    (casts, presses, begun, ordered, let_go, mut shot): (
         Res<Casts>,
         Res<super::covert::Presses>,
         Res<Rounds>,
         Res<Ordered>,
         Res<LetGo>,
+        ResMut<super::traps::Shot>,
     ),
-    area: Res<super::Module>,
+    (area, mut cheats): (Res<super::Module>, ResMut<super::CheatState>),
     mut next_id: ResMut<super::NextId>,
     mut streams: ResMut<Streams>,
     mut scripts: ResMut<Scripts>,
@@ -497,6 +498,8 @@ pub(super) fn scripts(
     >,
 ) {
     let level = &level.0;
+    // The mines players' bolts met this step, emptied whatever the level.
+    let shot = std::mem::take(&mut shot.0);
     let (Some(library), Some(module)) = (level.scripts(), level.module()) else {
         return;
     };
@@ -518,6 +521,20 @@ pub(super) fn scripts(
     let mut own = Vec::new();
     let mut lives = Vec::new();
     let mut bodies = Vec::new();
+    // The bodies a walk stopped by may wait for (`Character::bumped_stuck`):
+    // a seat's own character, whose player can step aside, and any body on
+    // the move. A still creature may stand in the way for good.
+    let will_clear: BTreeSet<SimId> = rows
+        .iter()
+        .filter(|(_, avatar, object, player, ..)| {
+            (avatar.is_some() && object.is_none())
+                || player.is_some_and(|player| {
+                    crate::math::flat_length(player.0.velocity) * collision::UNIT
+                        >= rules::walking::pace::LEAST_WALK
+                })
+        })
+        .map(|(id, ..)| id.0)
+        .collect();
     for (id, avatar, object, player, placed, fighting, sheet, benched, away) in rows {
         let data = object.and_then(|object| object.facts.as_deref());
         // A character's sheet as it wears it, and with its effects and
@@ -614,12 +631,23 @@ pub(super) fn scripts(
             in_combat: fighter.in_combat(now),
             fake_combat: fighter.faking(now),
             stuck: fighter.mind.walker.is_some_and(|walker| walker.stuck()),
+            bumped_stuck: fighter.mind.walker.is_some_and(|walker| {
+                walker.bumped_stuck()
+                    && walker
+                        .bumped
+                        .is_some_and(|(body, _)| will_clear.contains(&body))
+            }),
             walking: fighter.mind.walker.is_some_and(|walker| walker.stalls == 0)
                 && player.is_some_and(|player| {
                     crate::math::flat_length(player.0.velocity) * collision::UNIT
                         >= rules::walking::pace::LEAST_WALK
                 }),
             airborne: player.is_some_and(|player| player.0.ground.is_none()),
+            held_still: fighter.pain_until > now
+                || fighter.grapple.is_some()
+                || player.is_some_and(|player| {
+                    player.0.flags & crate::motion::motion_flags::KNOCKBACK_HOLD != 0
+                }),
             struck: fighter.last_attacker.map(|(by, at)| (ObjectId(by.0), at)),
             downed: fighter.downed(),
             debilitated: fighter.force.stunned(now) || fighter.force.confused_until > now,
@@ -835,6 +863,29 @@ pub(super) fn scripts(
     if let Some(next) = passes_on(&scripts.state.party, leader_own, &fighters) {
         scripts.state.party.lead(next, leader_own);
     }
+    let leading_after = super::lent(&scripts.state.party)
+        .map(|body| body.0)
+        .or(leader_own);
+    if !held.world
+        && leading_after != leading_before
+        && let Some(new_leader) = leading_after
+    {
+        // Drop stale companion AI follow moves (`force_ms: None`) and their
+        // active movement goal when leadership changes outside cutscenes so
+        // manual seat input takes control instead of being suppressed as driven.
+        if let Some(queue) = scripts.state.actions.get_mut(&new_leader) {
+            queue.retain(|queued| {
+                !matches!(
+                    queued.action,
+                    crate::script::actions::Action::Move { force_ms: None, .. }
+                )
+            });
+            if queue.is_empty() {
+                scripts.state.actions.remove(&new_leader);
+            }
+        }
+        scripts.state.goals.remove(&new_leader);
+    }
     // Players closing the party selection screen, in seat order.
     let chosen: Vec<(ObjectId, Option<[u8; 2]>)> = inputs
         .0
@@ -965,7 +1016,8 @@ pub(super) fn scripts(
                 .unwrap_or(crate::snapshot::ObjectState::GONE)
         };
         let from = from.map(|v| v / collision::UNIT);
-        crate::walk::leads(level, from, script::standing(to), &state)
+        let to = crate::walk::on_floor(level, script::standing(to));
+        crate::walk::leads(level, from, to, &state)
     };
     // The collision's states are one per door, whatever order the doors
     // are read in, so the scripts' sight and perception share one list.
@@ -1091,14 +1143,30 @@ pub(super) fn scripts(
         &mut scripts.notices,
         &mut out,
     );
-    if level.arena_rules().is_some() {
-        let body = |seat: crate::input::Seat| {
-            seats
-                .iter()
-                .find(|(of, _)| *of == seat)
-                .map(|(_, player)| acting(&view, seat.0, *player))
-        };
-        super::arena::orders(library, &view, state, &inputs.0, body, &mut out);
+    // The arena's orders and the console's cheats (`cheats`).
+    let rules = level.arena_rules();
+    let cheating = (inputs.0.actions().iter())
+        .any(|(_, action)| matches!(action, Action::Arena(_) | Action::Cheat(_)));
+    let mut arena_edits = false;
+    if rules.is_some() || cheating {
+        let bodies: Vec<super::arena::SeatBody> = seats
+            .iter()
+            .map(|&(seat, player)| (seat, player, acting(&view, seat.0, player)))
+            .collect();
+        let cheats = &mut cheats.0;
+        super::cheats::policy(&inputs.0, &bodies, cheats, &mut out);
+        let orders = (&inputs.0, used.0.as_slice());
+        arena_edits = super::arena::orders(
+            library,
+            &view,
+            state,
+            orders,
+            &bodies,
+            (rules, cheats, &mut out),
+        );
+        let cheat_orders = (&inputs.0, bodies.as_slice());
+        let arena = (rules.is_some(), cheats);
+        arena_edits |= super::cheats::orders(library, &view, state, cheat_orders, arena, &mut out);
     }
     // The feat lines the minds' talents chose.
     for &(user, hand, row) in &feat_talents.0 {
@@ -1179,6 +1247,7 @@ pub(super) fn scripts(
         left_stores |= state.end_trade(body.0);
     }
     let handled = acted
+        || arena_edits
         || left_stores
         || !taken.is_empty()
         || talents_used
@@ -1186,7 +1255,7 @@ pub(super) fn scripts(
         || !containers.took_all.is_empty()
         || !containers.put.is_empty()
         || locks.used_items;
-    heartbeats(&view, state, clock.msec);
+    heartbeats(&view, library, state, clock.msec);
     super::traps::detect(&view, library, state, &mut out, &mut streams.authority);
     let mut handled = super::traps::skill_uses(
         &view,
@@ -1199,6 +1268,7 @@ pub(super) fn scripts(
         &mut streams.authority,
     ) || handled;
     triggers(&view, level, library.items(), state, &mut out);
+    super::traps::shot(&view, state, &mut out, &shot);
     super::spawners::step(
         &view,
         level,
@@ -1479,7 +1549,14 @@ pub(super) fn scripts(
         let death_effect =
             i64::from(was.hp) - i64::from(hp) >= i64::from(crate::combat::damage::DEATH_BLOW);
         let owed = hp < was.hp && was.alive && !death_effect;
-        let due = damaged_at.is_none_or(|at| now >= at + DAMAGED_EVERY_MS);
+        let ready = damaged_at.is_none_or(|at| now >= at + DAMAGED_EVERY_MS);
+        // Boss HP-threshold scripts run from OnDamaged (TSL's Darth Nihilus at
+        // 1 HP calling `a_start_ending` -> `ActionStartConversation("852end")`)
+        // have their conversation refused while a world-holding cutscene plays
+        // (`852nih`'s half-HP roar, `view.held`): keep the damaged event owed
+        // until the held conversation ends, while still interrupting private
+        // talks, matches, watching and trades at once (`talk.hurt`, `end_trade`).
+        let due = ready && !view.held;
         if owed && due {
             damaged_at = Some(now);
             // In i64: a death's blow is `i32::MAX` hundredths, so the
@@ -1489,6 +1566,8 @@ pub(super) fn scripts(
             let lost = u32::try_from(lost).unwrap_or(u32::MAX);
             state.last.insert((id.0, script::last::DAMAGE), lost);
             raise(&view, state, id, Hook::Damaged, None);
+        }
+        if owed && ready {
             // A hurt body's conversation is interrupted (R7), its match
             // paused (R9), its watching stopped (R9a), decided from the
             // damage itself: DLG scripts clear actions mid-talk.
@@ -1534,11 +1613,13 @@ pub(super) fn scripts(
             state.reward(xp, &mut scripts.notices);
             script::xp::tell_pc_level(library, &view, state);
             if xp > 0 {
-                progressed.0.kills.push(crate::snapshot::Kill {
-                    dead: id.0,
-                    xp,
-                    at_ms: now,
-                });
+                std::sync::Arc::make_mut(&mut progressed.0)
+                    .kills
+                    .push(crate::snapshot::Kill {
+                        dead: id.0,
+                        xp,
+                        at_ms: now,
+                    });
             }
             // A creature not of the party is taken away a while after,
             // leaving its remains (`remains`).
@@ -1632,11 +1713,13 @@ pub(super) fn scripts(
         scripts.state.intents = out.intents;
         scripts.changes = out.changes;
         scripts.notices.extend(out.notices);
-        progressed.0.statuses.extend(
-            out.statuses
-                .into_iter()
-                .map(|kind| crate::snapshot::Status { kind, at_ms: now }),
-        );
+        if !out.statuses.is_empty() {
+            std::sync::Arc::make_mut(&mut progressed.0).statuses.extend(
+                out.statuses
+                    .into_iter()
+                    .map(|kind| crate::snapshot::Status { kind, at_ms: now }),
+            );
+        }
         float(&mut progressed.0, out.feedback, now);
         scripts.area_sound = out.area_sound;
         scripts.fade = out.fade;
@@ -1778,8 +1861,8 @@ pub(super) fn scripts(
                 &from.containers,
                 &module.name,
             );
-            if holding.0 != goods {
-                holding.0 = goods;
+            if *holding.0 != goods {
+                *std::sync::Arc::make_mut(&mut holding.0) = goods;
             }
             scripts.members = members;
             scripts.open = open;
@@ -1878,25 +1961,51 @@ fn passes_on(
 fn show_progress(state: &State, now_ms: u64, progressed: &mut super::Progressed) {
     use crate::snapshot::{Feedback, Kill, Status};
     let xp = state.xp(crate::inventory::PARTY);
-    let shown = &mut progressed.0;
-    shown
+    let current = &progressed.0;
+    let expired = current
         .kills
-        .retain(|kill| now_ms < kill.at_ms + Kill::SHOWN_MS);
-    shown
-        .feedback
-        .retain(|feedback| now_ms < feedback.at_ms + Feedback::SHOWN_MS);
-    shown
-        .statuses
-        .retain(|status| now_ms < status.at_ms + Status::KEPT_MS);
-    if shown.xp != xp
-        || shown.journal != state.journal
-        || shown.careers != state.careers
-        || shown.unspent != state.unspent
-    {
+        .iter()
+        .any(|kill| now_ms >= kill.at_ms + Kill::SHOWN_MS)
+        || current
+            .feedback
+            .iter()
+            .any(|feedback| now_ms >= feedback.at_ms + Feedback::SHOWN_MS)
+        || current
+            .statuses
+            .iter()
+            .any(|status| now_ms >= status.at_ms + Status::KEPT_MS);
+    let companions: std::collections::BTreeMap<u32, u8> = state
+        .party
+        .available
+        .iter()
+        .filter_map(|(&npc, slot)| Some((slot.object?, npc)))
+        .collect();
+    let differs = current.xp != xp
+        || current.journal != state.journal
+        || current.careers != state.careers
+        || current.unspent != state.unspent
+        || current.companions != companions;
+    if !expired && !differs {
+        return;
+    }
+    let shown = std::sync::Arc::make_mut(&mut progressed.0);
+    if expired {
+        shown
+            .kills
+            .retain(|kill| now_ms < kill.at_ms + Kill::SHOWN_MS);
+        shown
+            .feedback
+            .retain(|feedback| now_ms < feedback.at_ms + Feedback::SHOWN_MS);
+        shown
+            .statuses
+            .retain(|status| now_ms < status.at_ms + Status::KEPT_MS);
+    }
+    if differs {
         shown.journal.clone_from(&state.journal);
         shown.xp = xp;
         shown.careers.clone_from(&state.careers);
         shown.unspent.clone_from(&state.unspent);
+        shown.companions = companions;
     }
 }
 
@@ -1989,19 +2098,27 @@ fn rounds(view: &View, state: &mut State, life: &Life) {
 }
 
 /// Each object's heartbeat when its moment in the period comes this step.
-fn heartbeats(view: &View, state: &mut State, msec: u32) {
+fn heartbeats(view: &View, library: &script::Library, state: &mut State, msec: u32) {
     let due = |phase: u64| moment(view.now_ms, msec, HEARTBEAT_MS, phase);
     for id in [AREA, MODULE] {
         if due(0) {
             raise(view, state, id, Hook::Heartbeat, None);
         }
     }
+    let has_pc_heartbeat = library
+        .program(script::presentation::PC_HEARTBEAT)
+        .is_some();
     // An encounter's runs on its own clock while it is active
     // (`world::spawners`).
-    let beating =
-        |thing: &&Thing| thing.index.is_some() && thing.kind != Some(ObjectKind::Encounter);
+    let beating = |thing: &&Thing| {
+        (thing.index.is_some() && thing.kind != Some(ObjectKind::Encounter))
+            || thing.character.is_some()
+    };
     for thing in view.things.iter().filter(beating) {
-        if thing.dead() || state.heartless.contains(&thing.id.0) {
+        if thing.dead()
+            || state.heartless.contains(&thing.id.0)
+            || (view.facts(thing.id).is_none() && !has_pc_heartbeat)
+        {
             continue;
         }
         // KOTOR's objects keep each its own timer from when it was
@@ -2469,8 +2586,15 @@ fn come_alive(
 
 /// The feedback the step floated over objects (`Progress::feedback`), from
 /// `now`.
-fn float(progress: &mut crate::snapshot::Progress, feedback: Vec<(ObjectId, u32)>, now: u64) {
-    progress
+fn float(
+    progress: &mut std::sync::Arc<crate::snapshot::Progress>,
+    feedback: Vec<(ObjectId, u32)>,
+    now: u64,
+) {
+    if feedback.is_empty() {
+        return;
+    }
+    std::sync::Arc::make_mut(progress)
         .feedback
         .extend(
             feedback

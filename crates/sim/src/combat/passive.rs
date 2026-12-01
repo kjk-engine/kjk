@@ -87,12 +87,23 @@ pub fn targeting(feats: &Feats, weapon: &Weapon) -> i32 {
     )
 }
 
-/// Whether Finesse lets `sheet` hit with `weapon` by Dexterity where
-/// Strength would serve: Finesse: Lightsabers with a lightsaber, Finesse:
-/// Melee Weapons with any other melee weapon (fists are none).
-pub fn finesse(feats: &Feats, weapon: &Weapon) -> bool {
+/// Whether `feats` allows Stealth Mode without a stealth field generator in
+/// `game`: KOTOR 1's Force Camouflage (`97`) or KOTOR 2's Personal Cloaking
+/// Shield (`201`, since `97` is a cut row in KOTOR 2).
+pub fn stealth_without_unit(feats: &Feats, game: Game) -> bool {
+    match game {
+        Game::K1 => feats.has(feats::FORCE_CAMOUFLAGE),
+        Game::Tsl => feats.has(feats::PERSONAL_CLOAKING_SHIELD),
+    }
+}
+
+/// Whether Dexterity applies instead of Strength when hitting with `weapon`
+/// in `game`: in KOTOR 1 lightsabers always use Dexterity when higher; in
+/// KOTOR 2 they require Finesse: Lightsabers. Finesse: Melee Weapons applies
+/// to other melee weapons (not unarmed) in both games.
+pub fn finesse(feats: &Feats, weapon: &Weapon, game: Game) -> bool {
     match weapon.delivery {
-        Delivery::Saber(_) => feats.has(feats::FINESSE_LIGHTSABERS),
+        Delivery::Saber(_) => game == Game::K1 || feats.has(feats::FINESSE_LIGHTSABERS),
         Delivery::Melee | Delivery::Baton => feats.has(feats::FINESSE_MELEE_WEAPONS),
         Delivery::Unarmed | Delivery::Blaster(_) => false,
     }
@@ -283,11 +294,70 @@ pub fn unlearn(sheet: &mut Sheet, feat: u16, levels: u8) {
     }
 }
 
+/// Ignore Pain I to III (`feats::IGNORE_PAIN`) and Inner Strength I to III
+/// (`feats::INNER_STRENGTH`): the higher percentage reduction across both
+/// lines (`rules::feats::damage_reduction::PERCENT`), 0 when neither is held.
+pub fn damage_reduction_percent(feats: &Feats) -> i64 {
+    let percents = &rules::feats::damage_reduction::PERCENT;
+    let pain = by_tier(feats, &feats::IGNORE_PAIN, percents, 0);
+    let inner = by_tier(feats, &feats::INNER_STRENGTH, percents, 0);
+    pain.max(inner)
+}
+
+/// Increase Combat Damage I to III (all weapon attacks) and Increase Melee
+/// Damage I to III (melee, lightsaber, stun baton, and unarmed attacks):
+/// flat points added to the hit's weapon damage roll (`damage::weapon_roll`).
+pub fn increase_damage(feats: &Feats, weapon: &Weapon) -> i64 {
+    let combat = by_tier(
+        feats,
+        &feats::INCREASE_COMBAT_DAMAGE,
+        &rules::feats::increase_damage::COMBAT,
+        0,
+    );
+    let melee = if weapon.delivery.ranged() {
+        0
+    } else {
+        by_tier(
+            feats,
+            &feats::INCREASE_MELEE_DAMAGE,
+            &rules::feats::increase_damage::MELEE,
+            0,
+        )
+    };
+    combat + melee
+}
+
+/// Superior Weapon Focus: Lightsaber I to III: +1, +2, +3 to hit with a
+/// lightsaber (`rules::feats::superior_focus::ATTACK`), by highest rank held.
+pub fn superior_weapon_focus(feats: &Feats, weapon: &Weapon) -> i32 {
+    if !matches!(weapon.delivery, Delivery::Saber(_)) {
+        return 0;
+    }
+    by_tier(
+        feats,
+        &feats::SUPERIOR_WEAPON_FOCUS_LIGHTSABER,
+        &rules::feats::superior_focus::ATTACK,
+        0,
+    )
+}
+
+/// Jedi Weapon Master Deflect (`feats::DEFLECT`): +1 deflection bonus at
+/// Weapon Master level 1, and +1 more every `LEVELS_PER_STEP` levels after.
+pub fn deflect_bonus(sheet: &Sheet) -> i8 {
+    if !sheet.feats.has(feats::DEFLECT) || sheet.weapon_master_level == 0 {
+        return 0;
+    }
+    let extra = (sheet.weapon_master_level - 1) / rules::feats::deflect::LEVELS_PER_STEP;
+    rules::feats::deflect::BASE.saturating_add(i8::try_from(extra).unwrap_or(i8::MAX))
+}
+
 /// Whole points of a KOTOR attack's `points` of damage type `row` its
 /// target's feats take off: Improved Toughness (K1: points off physical
-/// damage; TSL: a share of what is over a threshold) and Wookiee Toughness
-/// (points; TSL's II and III points and a share of the rest), as
-/// `rules::feats::toughness` gives them.
+/// damage; TSL: a share of what is over a threshold), Wookiee Toughness
+/// (points; TSL's II and III points and a share of the rest), and then
+/// Ignore Pain / Inner Strength's percentage (`damage_reduction_percent`) on
+/// the damage remaining, as `rules::feats::toughness` and
+/// `rules::feats::damage_reduction` give them.
 pub fn toughness(feats: &Feats, game: Game, row: Option<usize>, points: i64) -> i64 {
     let physical = row.is_some_and(|row| {
         [
@@ -312,5 +382,77 @@ pub fn toughness(feats: &Feats, game: Game, row: Option<usize>, points: i64) -> 
         2 => two + (points - two).max(0) / two_share,
         _ => three + (points - three).max(0) / three_share,
     };
-    (improved + wookiee).min(points.max(0))
+    let base = (improved + wookiee).min(points.max(0));
+    let left = (points - base).max(0);
+    let percent_off = left * damage_reduction_percent(feats) / 100;
+    (base + percent_off).min(points.max(0))
+}
+
+/// Echani Strike I to III: extra dice of `rules::feats::echani_strike::DIE`
+/// added to an unarmed attack (`by_tier`), stacking with Unarmed Specialist.
+pub fn echani_strike_dice(feats: &Feats, weapon: &Weapon) -> u8 {
+    if weapon.delivery != Delivery::Unarmed {
+        return 0;
+    }
+    by_tier(
+        feats,
+        &feats::ECHANI_STRIKE,
+        &rules::feats::echani_strike::DICE,
+        0,
+    )
+}
+
+/// Echani Strike I to III: percentage chance to attempt knockdown on an unarmed
+/// attack.
+pub fn echani_strike_knockdown(feats: &Feats, weapon: &Weapon) -> u8 {
+    if weapon.delivery != Delivery::Unarmed {
+        return 0;
+    }
+    by_tier(
+        feats,
+        &feats::ECHANI_STRIKE,
+        &rules::feats::echani_strike::CHANCE,
+        0,
+    )
+}
+
+/// Repulsor, Electrical and Gravitonic Strike: extra dice of
+/// `rules::feats::repulsor_strike::DIE` of electrical damage on an unarmed
+/// attack.
+pub fn repulsor_strike_dice(feats: &Feats, weapon: &Weapon) -> u8 {
+    if weapon.delivery != Delivery::Unarmed {
+        return 0;
+    }
+    by_tier(
+        feats,
+        &feats::REPULSOR_STRIKE,
+        &rules::feats::repulsor_strike::DICE,
+        0,
+    )
+}
+
+/// Repulsor, Electrical and Gravitonic Strike: percentage chance to attempt
+/// Slow on an unarmed attack.
+pub fn repulsor_strike_slow(feats: &Feats, weapon: &Weapon) -> u8 {
+    if weapon.delivery != Delivery::Unarmed {
+        return 0;
+    }
+    by_tier(
+        feats,
+        &feats::REPULSOR_STRIKE,
+        &rules::feats::repulsor_strike::CHANCE,
+        0,
+    )
+}
+
+/// Assassin Protocols I to III: divisor of the target's remaining vitality on
+/// a critical hit (`4`, `3` or `2`).
+pub fn assassin_protocol_divisor(feats: &Feats) -> Option<i32> {
+    let divisor = by_tier(
+        feats,
+        &feats::ASSASSIN_PROTOCOLS,
+        &rules::feats::assassin_protocols::DIVISOR,
+        0,
+    );
+    (divisor > 0).then_some(divisor)
 }

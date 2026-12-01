@@ -46,7 +46,7 @@ fn origin([x, y, z]: [f32; 3]) -> [f32; 3] {
 }
 
 fn is_tucked(soles: [f32; 3]) -> bool {
-    tucked(&chamber(), origin(soles), STAND_HEIGHT)
+    tucked(&chamber(), None, origin(soles), STAND_HEIGHT)
 }
 
 fn at_chair() -> Result<String, String> {

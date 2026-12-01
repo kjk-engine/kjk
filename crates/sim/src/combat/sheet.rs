@@ -110,12 +110,9 @@ pub mod feats {
     pub const FLURRY: [u16; 2] = [11, 91];
     /// Master Flurry (`WHIRLWIND_ATTACK`), Flurry's third line.
     pub const MASTER_FLURRY: u16 = 53;
-    /// Flurry's three ranks, as the `successor` column of `feat.2da` chains
-    /// them in both games. The choice of a feat attack (`combat::picks`)
-    /// and a script's talent match a feat against all three ranks.
-    /// `FLURRY` keeps two ranks because the fast style's offence level
-    /// counts its ranks, and Master Flurry does not raise that level.
-    pub const FLURRY_RANKS: [u16; 3] = [FLURRY[0], FLURRY[1], MASTER_FLURRY];
+    pub const FLURRY_RANKS: [u16; 3] = [11, 91, 53];
+    /// Force Camouflage (KOTOR 1 row 97, cut in KOTOR 2).
+    pub const FORCE_CAMOUFLAGE: u16 = 97;
     pub const POWER_ATTACK: [u16; 3] = [28, 17, 83];
     pub const POWER_BLAST: [u16; 3] = [29, 18, 82];
     pub const RAPID_SHOT: [u16; 3] = [30, 92, 26];
@@ -213,15 +210,40 @@ pub mod feats {
     /// Regenerate Force Points (`force::REGENERATE_FEAT`) and Regenerate
     /// Vitality Points.
     pub const REGENERATE_FORCE_POINTS: u16 = 143;
+    /// Sith Marauder Ignore Pain I to III (`rules::feats::damage_reduction`).
+    pub const IGNORE_PAIN: [u16; 3] = [150, 151, 152];
+    /// Sith Marauder Increase Combat Damage I to III.
+    pub const INCREASE_COMBAT_DAMAGE: [u16; 3] = [153, 154, 155];
+    /// Weapon Master and Sith Marauder Superior Weapon Focus: Lightsaber I to III.
+    pub const SUPERIOR_WEAPON_FOCUS_LIGHTSABER: [u16; 3] = [156, 157, 158];
+    /// Jedi Weapon Master Deflect.
+    pub const DEFLECT: u16 = 168;
+    /// Jedi Weapon Master Inner Strength I to III (`rules::feats::damage_reduction`).
+    pub const INNER_STRENGTH: [u16; 3] = [169, 170, 171];
+    /// Jedi Weapon Master Increase Melee Damage I to III.
+    pub const INCREASE_MELEE_DAMAGE: [u16; 3] = [172, 173, 174];
     pub const REGENERATE_VITALITY_POINTS: u16 = 196;
+    pub const DROID_INTERFACE: u16 = 182;
     /// Dual Strike, Improved and Master.
     pub const DUAL_STRIKE: [u16; 3] = [190, 191, 192];
     pub const FINESSE_LIGHTSABERS: u16 = 193;
     pub const FINESSE_MELEE_WEAPONS: u16 = 194;
     pub const STEALTH_RUN: u16 = 197;
+    pub const PERSONAL_CLOAKING_SHIELD: u16 = 201;
     pub const MENTOR: u16 = 202;
+    pub const IMPLANT_SWITCHING: u16 = 203;
+    /// Echani Strike I to III (Handmaiden).
+    pub const ECHANI_STRIKE: [u16; 3] = [209, 210, 211];
     /// Unarmed Specialist I to VIII.
     pub const UNARMED_SPECIALIST: [u16; 8] = [212, 213, 214, 215, 216, 217, 218, 219];
+    /// Repulsor, Electrical and Gravitonic Strike (Bao-Dur).
+    pub const REPULSOR_STRIKE: [u16; 3] = [221, 222, 223];
+    /// Assassin Protocols I to III (HK-47).
+    pub const ASSASSIN_PROTOCOLS: [u16; 3] = [228, 229, 230];
+    /// Wookiee Rage I to III (Rage, Fury, Frenzy).
+    pub const WOOKIEE_RAGE: [u16; 3] = [231, 232, 233];
+    pub const DROID_TRICK: u16 = 234;
+    pub const SCRAMBLE_DROID: u16 = 235;
     /// Precise Shot I to V (KOTOR 2's rows in use; its unused `XXX` rows
     /// of the same names are left alone).
     pub const PRECISE_SHOT: [u16; 5] = [240, 241, 242, 243, 244];
@@ -821,6 +843,10 @@ pub struct Sheet {
     /// TSL's Form in use (`CurrentForm`, `combat::forms`): a `spells.2da`
     /// row, 0 for none.
     pub form: u16,
+    /// Class levels held in Jedi Weapon Master (`classes::2da` row
+    /// `levels::JEDI_WEAPON_MASTER`), used by `passive::deflect_bonus`.
+    /// Encoded beside the sheet in snapshots and saved party entries.
+    pub weapon_master_level: u8,
     /// The feat attacks its weapons carry (`combat::picks`), encoded beside
     /// the sheet.
     pub picks: crate::combat::picks::Picks,
@@ -1004,6 +1030,7 @@ impl Sheet {
             bonus_fp: 0,
             save_bonus: [0; 3],
             form: 0,
+            weapon_master_level: 0,
             picks: Default::default(),
             bar: Default::default(),
         }
@@ -1078,6 +1105,7 @@ impl Sheet {
             bonus_fp: 0,
             save_bonus: [0; 3],
             form: 0,
+            weapon_master_level: 0,
             picks: Default::default(),
             bar: Default::default(),
         }
@@ -1164,6 +1192,7 @@ impl Sheet {
             bonus_fp: 0,
             save_bonus: [0; 3],
             form: 0,
+            weapon_master_level: 0,
             picks: Default::default(),
             bar: Default::default(),
         }
@@ -1275,6 +1304,7 @@ impl Sheet {
             bonus_fp,
             save_bonus,
             form,
+            weapon_master_level: 0,
             picks: Default::default(),
             bar: Default::default(),
         })

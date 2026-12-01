@@ -247,10 +247,22 @@ pub(super) fn duel() -> Vec<Check> {
     let head = OverheadView {
         over: [0.5, 0.5],
         alpha: 1.0,
-        bars: DuelBars { points: bar(0.25) },
+        bars: Some(DuelBars { points: bar(0.25) }),
         health: bar(0.5),
     };
     let lying = bars(&[head], OverheadArt { upper: art }, (200.0, 200.0)).quads;
+    // Without a Stamina bar, only the health bar is drawn, directly over the head.
+    let health_only = bars(
+        &[OverheadView {
+            over: [0.5, 0.5],
+            alpha: 1.0,
+            bars: None,
+            health: bar(0.5),
+        }],
+        OverheadArt { upper: art },
+        (200.0, 200.0),
+    )
+    .quads;
     // The Stamina bar stands 4 pixels over the head and the health bar
     // right over it, a pixel between them.
     let lies = lying.len() == 4
@@ -259,7 +271,10 @@ pub(super) fn duel() -> Vec<Check> {
         && lying[1].rect == [70.0, 90.0, 15.0, 6.0]
         && lying[2].rect == [70.0, 83.0, 60.0, 6.0]
         && lying[3].rect == [70.0, 83.0, 30.0, 6.0]
-        && lying[0].texture == art.texture;
+        && lying[0].texture == art.texture
+        && health_only.len() == 2
+        && health_only[0].rect == [70.0, 90.0, 60.0, 6.0]
+        && health_only[1].rect == [70.0, 90.0, 30.0, 6.0];
     // On a HUD stretched twice down (`place`), the bar is twice as wide and
     // stands twice as far from the vitality bar's frame.
     let twice = drawn_at(&with(Some(DuelBars { points: bar(1.0) })), 2.0);
@@ -562,6 +577,7 @@ pub(super) fn action_bar() -> Vec<Check> {
                     dim,
                     lit,
                     kinds: 0,
+                    fire: None,
                 }
             })
             .collect()

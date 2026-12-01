@@ -398,6 +398,30 @@ fn fitted(
     })
 }
 
+/// Body model `ir`'s nodes and the vertices of its skin, in its rest pose
+/// (model space), as a ragdoll is fitted to them (`skeleton`).
+pub(crate) fn rest_skin(ir: &ModelIr) -> (Vec<ragdoll::Node>, Vec<ragdoll::Vertex>) {
+    skeleton(ir, &cast::rest_of(ir))
+}
+
+/// The radius of the capsule KOTOR's humanoid ragdoll fits to node `node`
+/// of body model `ir`, if it fits one there.
+#[cfg(feature = "probes")]
+pub(crate) fn humanoid_radius(ir: &ModelIr, node: usize) -> Option<f32> {
+    let template = fitted(ir, &cast::rest_of(ir), |skeleton| {
+        Template::fit(&ragdoll::humanoid::PLAN, skeleton)
+    })
+    .ok()?;
+    template
+        .parts
+        .iter()
+        .find(|part| part.node == node)
+        .and_then(|part| match part.solid {
+            Solid::Capsule { radius, .. } => Some(radius),
+            Solid::Cuboid { .. } => None,
+        })
+}
+
 /// Whether body model `ir` falls as a ragdoll when it dies, or why not: a
 /// humanoid by KOTOR's humanoid plan, any other body fitted to its mesh
 /// (of metal for a droid), as the views fit them (`kjk clips` counts them).

@@ -81,6 +81,7 @@ pub(crate) const GATHER_BEYOND_M: f32 = rules::dialogue::coop::GATHER_BEYOND_M;
 pub(super) fn gather(
     level: &Level,
     states: Option<&[u8]>,
+    door_state: &dyn Fn(u32) -> crate::snapshot::ObjectState,
     around: SimId,
     members: &[SimId],
     players: &mut Query<(&Id, &mut Player)>,
@@ -102,7 +103,9 @@ pub(super) fn gather(
         .iter()
         .filter(|(id, at)| {
             let d = math::sub(at.origin, centre.origin);
-            members.contains(id) && d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > beyond * beyond
+            members.contains(id)
+                && d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > beyond * beyond
+                && crate::walk::leads(level, at.origin, centre.origin, door_state)
         })
         .map(|(id, _)| *id)
         .collect();

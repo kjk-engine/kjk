@@ -138,6 +138,18 @@ pub(super) fn all() -> Vec<Check> {
     let want = [400.0 + 0.1 * tall, tall / 2.0 + 0.05 * tall];
     let dot_placed =
         pointed.is_some_and(|[x, y]| (x - want[0]).abs() < 1.0 && (y - want[1]).abs() < 1.0);
+    let (pad, mut pad_fake) = drawn(&WheelView {
+        stick_in_arc: true,
+        arc_at: Some(1),
+        ..full.clone()
+    });
+    let selected = quads_of(&pad, &mut pad_fake, "a1");
+    let pad_dot = dot_of(&pad).map(|(middle, _)| middle);
+    let over_selected = selected.iter().any(|[x, y, w, h]| {
+        pad_dot.is_some_and(|[px, py]| {
+            (px - x - w / 2.0).abs() < 1.0 && (py - y - h / 2.0).abs() < 1.0
+        })
+    });
     let (bare, mut bare_fake) = drawn(&WheelView::default());
     let frames = quads_of(&bare, &mut bare_fake, FRAME).len();
     let backing = quads_of(&bare, &mut bare_fake, BACKING).len();
@@ -181,7 +193,15 @@ pub(super) fn all() -> Vec<Check> {
                 .into()
         }),
     );
-    vec![grey_check, check(
+    let stick = check(
+        "power_wheel_stick_arc_pointer",
+        expect(
+            "the stick pointer is over the selected arc icon",
+            over_selected,
+        )
+        .map(|()| "stick pointer follows the selected arc item".into()),
+    );
+    vec![stick, grey_check, check(
         "power_wheel_drawn",
         expect(
             &format!(

@@ -12,7 +12,8 @@
 //! bar on its own (`Bar::settle`):
 //!
 //! - The first fill puts the character's attack powers in the first four
-//!   slots, then the feat attacks that fit the weapon in hand, then
+//!   slots, then the feat attacks the weapon in hand chooses among (none
+//!   for a single blade, `FeatLine::chosen_by`), then
 //!   grenades, then medpacs, until the four slots are full. An attack power
 //!   that is a lower tier of another power the character knows is left out.
 //! - Each later fill looks only at the powers and feat attacks the
@@ -28,8 +29,9 @@
 //!   medpacs, grenades, stims, energy shields, mines, stealth mode and the
 //!   feat attacks that fit the weapon in hand, in that order. It leaves out
 //!   the powers the player hid and the lower tiers the player did not
-//!   choose to show. It leaves out what is on the bar too, except an item
-//!   kind of which the character carries two or more different items.
+//!   choose to show. It leaves out everything else that is on the bar too.
+//!   An item kind is the exception. It stays on the wheel while the
+//!   character carries any item of it, even when it is on the bar.
 
 use std::collections::BTreeMap;
 
@@ -37,6 +39,7 @@ use crate::combat::force;
 use crate::combat::items::Shelf;
 use crate::combat::picks;
 use crate::combat::sheet::{Rows, Sheet, feats, flags, skills};
+use crate::combat::spells;
 use crate::script::Library;
 use crate::wire::{DecodeError, Reader, Writer};
 
@@ -61,16 +64,18 @@ pub enum FeatLine {
     PowerBlast,
     RapidShot,
     SniperShot,
+    ShieldBreaker,
 }
 
 impl FeatLine {
-    pub const ALL: [FeatLine; 6] = [
+    pub const ALL: [FeatLine; 7] = [
         FeatLine::PowerAttack,
         FeatLine::CriticalStrike,
         FeatLine::Flurry,
         FeatLine::PowerBlast,
         FeatLine::RapidShot,
         FeatLine::SniperShot,
+        FeatLine::ShieldBreaker,
     ];
 
     /// The line's `feat.2da` rows, lowest tier first.
@@ -82,6 +87,7 @@ impl FeatLine {
             FeatLine::PowerBlast => &feats::POWER_BLAST,
             FeatLine::RapidShot => &feats::RAPID_SHOT,
             FeatLine::SniperShot => &feats::SNIPER_SHOT,
+            FeatLine::ShieldBreaker => &[feats::SHIELD_BREAKER],
         }
     }
 
@@ -89,7 +95,10 @@ impl FeatLine {
     fn melee(self) -> bool {
         matches!(
             self,
-            FeatLine::PowerAttack | FeatLine::CriticalStrike | FeatLine::Flurry
+            FeatLine::PowerAttack
+                | FeatLine::CriticalStrike
+                | FeatLine::Flurry
+                | FeatLine::ShieldBreaker
         )
     }
 
@@ -104,8 +113,17 @@ impl FeatLine {
 
     /// Whether the weapon in `hand` can use the line (`combat::picks`). A
     /// gun uses the gun lines. Two blades, a double-bladed weapon, a stun
-    /// baton and empty hands use the melee lines. A single blade uses none.
+    /// baton and empty hands use the melee lines. A single blade uses the
+    /// melee lines too, and each one switches it to its style
+    /// (`Picks::switches_to`).
     pub fn fits(self, sheet: &Sheet, hand: u8) -> bool {
+        self.chosen_by(sheet, hand) || (self.melee() && picks::single_blade(sheet, hand))
+    }
+
+    /// Whether the weapon in `hand` chooses the line as the feat attack it
+    /// carries: `fits` but for a single blade. The bar's first fill puts
+    /// only these on the bar.
+    fn chosen_by(self, sheet: &Sheet, hand: u8) -> bool {
         picks::chooses_melee(sheet, hand) == Some(self.melee())
     }
 
@@ -129,6 +147,8 @@ pub struct Rules<'a> {
     /// The level's scripts. Without them, a power that only its impact
     /// script casts is not listed (`force::choices`).
     pub library: Option<&'a Library>,
+    /// The game whose rules feats follow (`passive::Game`).
+    pub game: crate::combat::passive::Game,
     /// Whether the party carries a mine kit.
     pub mines: bool,
     /// The `spells.2da` rows of the devices the party carries
@@ -146,15 +166,23 @@ impl Rules<'_> {
     /// `devices` say what the party carries (`Rules::mines`,
     /// `Rules::devices`).
     pub fn with<R>(
+        game: crate::combat::passive::Game,
         library: Option<&Library>,
         (mines, devices): (bool, &[u16]),
         run: impl FnOnce(&Rules) -> R,
     ) -> R {
         let hostile = |row: u16| match library {
-            Some(library) => library.spell(row).hostile,
+            Some(library) => {
+                library.spell(row).hostile
+                    || matches!(
+                        row,
+                        spells::FORCE_POWER_DROID_TRICK | spells::FORCE_POWER_DROID_CONFUSION
+                    )
+            }
             None => force::of_row(row).is_some_and(|(power, _)| !force::on_own_side(power)),
         };
         run(&Rules {
+            game,
             hostile: &hostile,
             prerequisites: match library {
                 Some(library) => &library.classes().prerequisites,
@@ -230,16 +258,17 @@ fn carries(sheet: &Sheet, shelf: Shelf) -> bool {
 /// The powers `sheet` can put on the bar, in the order the power key
 /// cycles them (`force::choices`).
 fn powers(sheet: &Sheet, rules: &Rules) -> Vec<u16> {
-    force::choices(&sheet.powers, rules.library)
+    force::choices(&force::known_powers(sheet), rules.library)
 }
 
 /// A known power that is a prerequisite of another known power.
 pub fn lower_tier(sheet: &Sheet, rules: &Rules, row: u16) -> bool {
-    sheet.powers.has(row)
+    let known = force::known_powers(sheet);
+    known.has(row)
         && rules
             .prerequisites
             .iter()
-            .any(|(power, needs)| sheet.powers.has(*power) && needs.contains(&Some(row)))
+            .any(|(power, needs)| known.has(*power) && needs.contains(&Some(row)))
 }
 
 /// What `sheet` can use other than powers and feat attacks, in the wheel's
@@ -253,7 +282,9 @@ fn others<'a>(sheet: &'a Sheet, rules: &Rules) -> impl Iterator<Item = Content> 
         .filter(|shelf| carries(sheet, *shelf))
         .map(Content::Item);
     let mines = rules.mines && sheet.skills[skills::DEMOLITIONS] > 0;
-    let stealth = sheet.skills[skills::STEALTH] > 0 && sheet.flags & flags::STEALTH_UNIT != 0;
+    let stealth = sheet.skills[skills::STEALTH] > 0
+        && (sheet.flags & flags::STEALTH_UNIT != 0
+            || crate::combat::passive::stealth_without_unit(&sheet.feats, rules.game));
     items
         .chain(mines.then_some(Content::Mine))
         .chain(stealth.then_some(Content::Stealth))
@@ -276,21 +307,20 @@ pub fn assignable(sheet: &Sheet, rules: &Rules) -> Vec<Content> {
 
 /// The wheel's entries (see the module documentation), by their group
 /// (`Rules::group`). Within a group they keep the game's order. An item
-/// kind on the bar stays on the wheel when `several` says the character
-/// carries two or more different items of that kind, so the wheel's arc
-/// still reaches the items the bar's slot does not use now. The caller
-/// counts them, since the items the character can pick from are in the
-/// party's goods, not in the sheet.
+/// kind stays on the wheel, even when it is on the bar, when `carried`
+/// says the character carries any item of that kind. The caller decides
+/// this, since the items the character can pick from are in the party's
+/// goods, not in the sheet.
 pub fn wheel(
     sheet: &Sheet,
     rules: &Rules,
     hand: u8,
-    several: &dyn Fn(Shelf) -> bool,
+    carried: &dyn Fn(Shelf) -> bool,
 ) -> Vec<Content> {
     let bar = &sheet.bar;
     let feats = FeatLine::known_by(sheet).filter(|line| line.fits(sheet, hand));
     let kept = |content: &Content| match content {
-        Content::Item(shelf) if several(*shelf) => true,
+        Content::Item(shelf) if carried(*shelf) => true,
         _ => bar.slot_of(*content).is_none(),
     };
     let mut listed: Vec<Content> = powers(sheet, rules)
@@ -368,13 +398,17 @@ impl Content {
     /// feat lines and stealth mode.
     fn bit(self) -> Bit {
         const MINE: u16 = Shelf::ALL.len() as u16;
+        // Keep `Stealth` at bit `MINE + 1 + 6` (its pre-ShieldBreaker place)
+        // so older saves keep their seen-bar stealth bit intact.
+        const STEALTH: u16 = MINE + 1 + 6;
         match self {
             Content::Power(row) => Bit::Power(row),
             Content::Device(row) => Bit::Device(row),
             Content::Item(shelf) => Bit::Other(shelf as u16),
             Content::Mine => Bit::Other(MINE),
+            Content::Feat(FeatLine::ShieldBreaker) => Bit::Other(STEALTH + 1),
             Content::Feat(line) => Bit::Other(MINE + 1 + line as u16),
-            Content::Stealth => Bit::Other(MINE + 1 + FeatLine::ALL.len() as u16),
+            Content::Stealth => Bit::Other(STEALTH),
         }
     }
 }
@@ -553,10 +587,11 @@ impl Bar {
     }
 
     fn first_fill(&mut self, sheet: &Sheet, rules: &Rules, hand: u8) {
+        let known = force::known_powers(sheet);
         let attacks = powers(sheet, rules).into_iter().filter(|row| {
-            sheet.powers.has(*row) && rules.hostile(*row) && !lower_tier(sheet, rules, *row)
+            known.has(*row) && rules.hostile(*row) && !lower_tier(sheet, rules, *row)
         });
-        let feats = FeatLine::known_by(sheet).filter(|line| line.fits(sheet, hand));
+        let feats = FeatLine::known_by(sheet).filter(|line| line.chosen_by(sheet, hand));
         let items = [Shelf::Grenade, Shelf::Medpac]
             .into_iter()
             .filter(|shelf| carries(sheet, *shelf));
@@ -578,15 +613,17 @@ impl Bar {
 
     /// Whether `sheet` knows a power or a feat attack the fill has not seen.
     fn learned(&self, sheet: &Sheet) -> bool {
-        let mut powers = sheet.powers.0.iter().zip(self.seen.powers.0);
+        let known_powers = force::known_powers(sheet);
+        let mut powers = known_powers.0.iter().zip(self.seen.powers.0);
         powers.any(|(known, seen)| known & !seen != 0)
             || FeatLine::known_by(sheet).any(|line| !self.seen.has(Content::Feat(line)))
     }
 
     fn place_learned(&mut self, sheet: &Sheet, rules: &Rules) {
+        let known = force::known_powers(sheet);
         let new_powers: Vec<u16> = powers(sheet, rules)
             .into_iter()
-            .filter(|row| sheet.powers.has(*row) && !self.seen.has(Content::Power(*row)))
+            .filter(|row| known.has(*row) && !self.seen.has(Content::Power(*row)))
             .filter(|row| rules.hostile(*row))
             .collect();
         for row in new_powers {
@@ -622,7 +659,7 @@ impl Bar {
 
     /// Marks every power and feat attack `sheet` knows as seen by the fill.
     fn see(&mut self, sheet: &Sheet) {
-        for row in sheet.powers.rows() {
+        for row in force::known_powers(sheet).rows() {
             self.seen.insert(Content::Power(row));
         }
         for line in FeatLine::known_by(sheet) {

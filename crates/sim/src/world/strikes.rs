@@ -410,7 +410,11 @@ pub(super) fn strikes(
             };
             if let Some(foe) = foe {
                 let (kit, line) = feat_line(&sheet, beast.is_some());
-                let mut weapon = kit.carry(line, strike.weapon.unwrap_or(Weapon::UNARMED));
+                let mut weapon = kit.carry(
+                    line,
+                    strike.weapon.unwrap_or(Weapon::UNARMED),
+                    level.0.game(),
+                );
                 weapon.damage_bonus = weapon
                     .damage_bonus
                     .saturating_add(items::stim_damage(&fighter.pack));
@@ -474,7 +478,7 @@ pub(super) fn strikes(
         fighter.combat_until = now + super::COMBAT_MS;
         if beast.is_none() {
             let (kit, line) = feat_line(&sheet, false);
-            let lowered = kit.line_defence(line);
+            let lowered = kit.line_defence(line, level.0.game());
             if lowered > 0 {
                 fighter.shooting.lower_defence(lowered, now);
             }

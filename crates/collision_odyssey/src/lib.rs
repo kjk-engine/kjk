@@ -283,6 +283,9 @@ pub struct AreaCollision {
     pub triangles: Vec<SourceTriangle>,
     pub entities: Vec<EntityCollision>,
     pub stats: BuildStats,
+    /// The islands whose edge walls were lowered (`edges::islands`). The
+    /// audit counts a spot over one as inside the level.
+    pub islands: Vec<collision::Island>,
 }
 
 impl AreaCollision {
@@ -396,7 +399,8 @@ pub struct BuildOptions {
     /// is its walkmesh and the walls alone.
     pub placeable_shapes: bool,
     /// Whether the tops of tall structures over the walkmesh get walls
-    /// round them ([`roofs`]), with the edge walls.
+    /// round them ([`roofs`]), with the edge walls. An area that plays a
+    /// minigame gets none, whatever this says (`build_area`).
     pub roof_walls: bool,
 }
 
@@ -640,6 +644,7 @@ pub fn build_area(
             .collect()
     });
 
+    let mut islands = Vec::new();
     let mut entities = Vec::new();
     let mut doorways = Vec::new();
     for (index, instance) in area.instances.iter().enumerate() {
@@ -860,16 +865,29 @@ pub fn build_area(
 
     if let Some(walls) = &options.edge_walls {
         let tag = Tag::level(Contents::WALK_CLIP, 0);
-        let furniture = rooms.as_ref().map(|rooms| edges::Furniture {
-            rooms,
-            indoors: &indoors,
-        });
-        let edge_walls = edges::walls(&walkable, &walk_level, furniture, surfaces, walls);
+        let roofs_wanted = options.roof_walls && area.minigame.is_none();
+        let placed = (rooms.is_some() || roofs_wanted).then(|| builder.clone().build());
+        let furniture =
+            rooms
+                .as_ref()
+                .zip(placed.as_ref())
+                .map(|(rooms, placed)| edges::Furniture {
+                    rooms,
+                    placed,
+                    indoors: &indoors,
+                    room: &walkable_rooms,
+                });
+        let (edge_walls, lowered) =
+            edges::walls_and_islands(&walkable, &walk_level, furniture, surfaces, walls);
+        islands = lowered;
         // The walls round high tops look at what a body rests on: the
         // rooms, the doors and the placeables' shapes (the walls round
-        // placeables' footprints are left out by their contents).
-        let roof_walls = if options.roof_walls {
-            roofs::walls(&walkable, &walk_level, &builder.clone().build(), surfaces)
+        // placeables' footprints are left out by their contents). An area
+        // that plays a minigame (a swoop race, a turret) gets none. Nobody
+        // walks in such an area, and its walkmesh can span kilometres, as
+        // the turret area `m12ab`'s does.
+        let roof_walls = if let Some(placed) = placed.as_ref().filter(|_| roofs_wanted) {
+            roofs::walls(&walkable, &walk_level, placed, surfaces)
         } else {
             Vec::new()
         };
@@ -899,6 +917,7 @@ pub fn build_area(
         triangles,
         entities,
         stats,
+        islands,
     }
 }
 
@@ -944,11 +963,14 @@ fn footprint_of(
 }
 
 /// Whether an open door's walkmesh is a placeholder: no thicker than a
-/// centimetre across either horizontal axis, a sheet standing edge-on to
-/// the way through. KOTOR's walker is a point, which such a sheet never
-/// stops; most doors' open walkmeshes are one (49 of K1's 52 door models,
-/// several in the middle of the doorway), and a player's box would snag
-/// on it. Left out, an open door stops nothing, as in KOTOR.
+/// centimetre across either horizontal axis (a sheet standing edge-on to
+/// the way through), or made only of vertical faces with no horizontal
+/// projection (e.g. TSL's `dor_nar071.dwk`, two parallel vertical sheets
+/// across the doorway). KOTOR's walker is a point checked against the
+/// walkmesh in 2D, which such faces never stop; most doors' open
+/// walkmeshes are placeholders (49 of K1's 52 door models), and a
+/// player's box would snag on them. Left out, an open door stops nothing,
+/// as in KOTOR.
 pub fn placeholder(walkmesh: &Walkmesh) -> bool {
     let mut min = [f32::INFINITY; 2];
     let mut max = [f32::NEG_INFINITY; 2];
@@ -958,7 +980,18 @@ pub fn placeholder(walkmesh: &Walkmesh) -> bool {
             max[i] = max[i].max(v[i]);
         }
     }
-    (0..2).any(|i| max[i] - min[i] < 0.01)
+    let flat = walkmesh.faces.iter().any(|face| {
+        let [a, b, c] = face.vertices;
+        let (Some(&a), Some(&b), Some(&c)) = (
+            walkmesh.vertices.get(a as usize),
+            walkmesh.vertices.get(b as usize),
+            walkmesh.vertices.get(c as usize),
+        ) else {
+            return false;
+        };
+        normal(&[a, b, c]).is_some_and(|n| n[2].abs() >= 0.01)
+    });
+    (0..2).any(|i| max[i] - min[i] < 0.01) || !flat
 }
 
 /// Every drawn triangle of the area's rooms (world space) with its

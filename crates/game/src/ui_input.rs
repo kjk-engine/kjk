@@ -17,7 +17,8 @@ use ui::input::{Key, UiInput};
 
 /// A stick past this counts as a press.
 const STICK: f32 = 0.5;
-/// A held direction repeats after this long, then this often (seconds).
+/// A held direction, on the D-pad or the left stick, repeats after this
+/// long, then this often (seconds).
 const FIRST_REPEAT: f32 = 0.35;
 const REPEAT: f32 = 0.12;
 
@@ -76,6 +77,14 @@ fn key_of(code: KeyCode, shift: bool) -> Option<Key> {
     })
 }
 
+/// The D-pad's directions and the moves they make on a screen.
+const DPAD: [(GamepadButton, Key); 4] = [
+    (GamepadButton::DPadUp, Key::Up),
+    (GamepadButton::DPadDown, Key::Down),
+    (GamepadButton::DPadLeft, Key::Left),
+    (GamepadButton::DPadRight, Key::Right),
+];
+
 fn stick_key(stick: Vec2) -> Option<Key> {
     if stick.length() < STICK {
         return None;
@@ -97,6 +106,7 @@ pub(crate) fn gather(
     typed: &mut MessageReader<KeyboardInput>,
     wheel: &mut MessageReader<MouseWheel>,
     pads: Option<(&crate::pad::Pads, bool)>,
+    pad_map: Option<&crate::pad::PadMap>,
     window: Option<&Window>,
     window_size: Vec2,
     dt: f32,
@@ -164,13 +174,18 @@ pub(crate) fn gather(
         Some((gamepads, open)) => (Some(gamepads), open),
         None => (None, false),
     };
+    let pad_map = pad_map.unwrap_or_else(|| crate::pad::PadMap::defaults());
+    // A held D-pad direction moves the focus as the held left stick does,
+    // and wins over the stick while both are held.
+    let mut dpad = None;
     for (gamepad, sticks) in gamepads.into_iter().flatten() {
-        let shift = gamepad.pressed(crate::pad::SHIFT);
+        let start_chord = pad_map.is_start_chord_held(gamepad);
+        dpad = dpad.or_else(|| {
+            (DPAD.iter())
+                .find(|(button, _)| gamepad.pressed(*button))
+                .map(|(_, key)| *key)
+        });
         for (button, key) in [
-            (GamepadButton::DPadUp, Key::Up),
-            (GamepadButton::DPadDown, Key::Down),
-            (GamepadButton::DPadLeft, Key::Left),
-            (GamepadButton::DPadRight, Key::Right),
             (GamepadButton::South, Key::Activate),
             (GamepadButton::East, Key::Back),
             (GamepadButton::West, Key::Primary),
@@ -185,38 +200,32 @@ pub(crate) fn gather(
             (GamepadButton::LeftTrigger2, Key::PrevPage),
             (GamepadButton::RightTrigger2, Key::NextPage),
         ] {
-            // In play B crouches, and LB's Menu is the quick save.
-            let play =
-                !open && button == GamepadButton::East || shift && button == GamepadButton::Start;
+            // In play B crouches. A Start chord (LB+Menu for Quick save, or
+            // LT+Menu with LT as the modifier) never sends Menu, whether or
+            // not a menu is open.
+            let play = !open && button == GamepadButton::East
+                || start_chord && button == GamepadButton::Start;
             if gamepad.just_pressed(button) && !play {
                 input.keys.push(key);
             }
         }
-        // Each button pressed by its chord's name, for binding it
-        // (`key_mapping`). LB is the chord's layer, so LB's own press is
-        // named alone. LB let go is sent too, so that the entry can bind LB
-        // alone.
+        // Each button pressed and released by its raw name (`Pad:LeftTrigger2`,
+        // `Released:Pad:LeftTrigger2`), so `KeyEntry` can form a chord with any
+        // held modifier button or bind a button alone on release.
         use ui::screens::key_mapping::{PAD_RAW, RELEASED_RAW};
-        let layer = crate::pad::Layer::of(gamepad);
-        let named = |button: GamepadButton| {
-            let layer = if button == crate::pad::SHIFT {
-                crate::pad::Layer::Alone
-            } else {
-                layer
-            };
-            format!("{PAD_RAW}{}", crate::pad::Chord { layer, button }.name())
-        };
+        let named = |button: GamepadButton| format!("{PAD_RAW}{}", crate::pad::button_name(button));
         input.raw.extend(
             gamepad
                 .digital()
                 .get_just_pressed()
                 .map(|button| named(*button)),
         );
-        if gamepad.just_released(crate::pad::SHIFT) {
-            input
-                .raw
-                .push(format!("{RELEASED_RAW}{}", named(crate::pad::SHIFT)));
-        }
+        input.raw.extend(
+            gamepad
+                .digital()
+                .get_just_released()
+                .map(|button| format!("{RELEASED_RAW}{}", named(*button))),
+        );
         let (left, right) = (sticks.left, sticks.right);
         if stick.length() < left.length() {
             stick = left;
@@ -225,7 +234,8 @@ pub(crate) fn gather(
             scroll = right.y;
         }
     }
-    held.moves.hold(stick_key(stick), dt, &mut input.keys);
+    held.moves
+        .hold(dpad.or_else(|| stick_key(stick)), dt, &mut input.keys);
     let scrolling = (scroll.abs() > STICK).then_some(if scroll > 0.0 {
         Key::ScrollUp
     } else {

@@ -237,7 +237,15 @@ const MAGIC: &[u8; 4] = b"KJKV";
 /// (`Talk::quiet`, `Talk::hide_replies`). The seats with a screen open are not
 /// saved. Old saves: an older save reads no reply shown, every seat joining
 /// nearby conversations, and chosen replies shown.
-pub const VERSION: u32 = 96 + crate::pending::SAVE;
+/// 97: a waiting script keeps the parameters a console command gave it
+/// (`Pending::params`). Old saves: old saves read no parameters for every
+/// waiting script, as no script waited with any.
+/// 98: keep `Effect::ForceJump` active and pending script effects in saves. Old
+/// saves: old saves have no pending ForceJump effects.
+/// 99: a kept companion sheet carries its Jedi Weapon Master class level
+/// (`Sheet::weapon_master_level`). Old saves: old saves read
+/// `weapon_master_level = 0` and recompute it when the sheet is next built.
+pub const VERSION: u32 = 99 + crate::pending::SAVE;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 
@@ -417,14 +425,17 @@ impl Save {
                 members: &members,
                 items: &self.script.items,
             };
+            let mut roster = snapshot.roster.as_deref().cloned();
             let held = Held {
                 entities: &mut snapshot.entities,
                 spawned: Arc::make_mut(&mut snapshot.spawned),
-                roster: &mut snapshot.roster,
+                roster: &mut roster,
                 next_id: &mut snapshot.next_id,
                 snap: restamp.is_some(),
             };
-            reconcile(held, &level, &party)
+            let report = reconcile(held, &level, &party);
+            snapshot.roster = roster.map(Arc::new);
+            report
         });
         snapshot.place = level.place();
         snapshot.seats_held = self.seats_for(seats);
@@ -446,6 +457,22 @@ impl Save {
         if let Some(tick) = tick {
             snapshot.tick = tick;
         }
+        // A fighter's recent events keep the clock of the session that
+        // recorded them. One stamped after the loaded tick would count as
+        // a new blow on every step until the clock caught up. Its held
+        // blows and the held bolts keep that clock too, and would stay held
+        // until it caught up.
+        for entity in &mut snapshot.entities {
+            if let Some(fighter) = entity.fighter.as_mut() {
+                fighter.forget_after(snapshot.tick);
+                for held in fighter.grace.iter_mut().flatten() {
+                    *held = held.restamped(snapshot.tick);
+                }
+            }
+            if let Some(missile) = entity.missile.as_mut() {
+                missile.held = missile.held.map(|held| held.restamped(snapshot.tick));
+            }
+        }
         let mut script = self.script.clone();
         let dropped = match (level.scripts(), level.place()) {
             (Some(library), Some(place)) => {
@@ -459,6 +486,34 @@ impl Save {
             for entity in &mut snapshot.entities {
                 if let Some(sheet) = entity.sheet.as_mut() {
                     *sheet = script.rearmed(library.items(), entity.id.0, *sheet);
+                }
+            }
+            let classes = library.classes();
+            let updates: Vec<(usize, crate::combat::Sheet)> = {
+                let instances = crate::Instances::in_snapshot(&level, &snapshot);
+                script
+                    .party
+                    .available
+                    .iter()
+                    .filter_map(|(&npc, slot)| {
+                        let id = slot.object?;
+                        let at = snapshot.entities.iter().position(|e| e.id.0 == id)?;
+                        let entity = &snapshot.entities[at];
+                        let base = entity
+                            .sheet
+                            .or_else(|| instances.of_entity(entity).and_then(|f| f.sheet))?;
+                        let mut sheet = base;
+                        classes.catch_up_companion(&mut sheet, npc);
+                        (sheet != base).then_some((at, sheet))
+                    })
+                    .collect()
+            };
+            for (at, sheet) in updates {
+                snapshot.entities[at].sheet = Some(sheet);
+            }
+            for (&npc, slot) in &mut script.party.available {
+                if let Some(kept) = slot.kept.as_mut() {
+                    classes.catch_up_companion(&mut kept.sheet, npc);
                 }
             }
         }

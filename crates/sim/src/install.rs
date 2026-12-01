@@ -14,7 +14,8 @@
 //! - each seat's player carries over (its id and seat; the first seat's
 //!   switch as the party table has it, `SimWorld::settle_switch`), standing at the
 //!   arrival: the door or waypoint the transition names, else the module's
-//!   entry, dropped to the floor there, the next seats on free spots
+//!   entry, moved onto the walkmesh when its height is off every floor
+//!   there, dropped to the floor there, the next seats on free spots
 //!   around it (an arrival over no floor: around the walkmesh's nearest
 //!   face, else at the arrival itself, so an install never fails for want
 //!   of room); each looks the arrival's way;
@@ -32,6 +33,7 @@
 //!   transition asked for is done, tick, time and random streams go on.
 
 use std::fmt;
+use std::sync::Arc;
 
 use collision::{CollisionWorld, Contents, Extents, Shape, UNIT};
 
@@ -375,11 +377,14 @@ fn companions(before: &Snapshot, old: Option<&Level>) -> Vec<(EntityState, Strin
 
 /// A party member carried into a module: the downed arrive standing at 1
 /// HP (I30 P11; an arrival is out of combat), clear of every timed effect.
+/// One a script hid in the module left is drawn in the new one, because
+/// the games keep that flag on the object in its area.
 fn arrived(fighter: Option<Fighter>) -> Option<Fighter> {
     fighter.map(|mut fighter| {
         if fighter.downed() {
             fighter.rise(crate::falls::RISE_HP, 0);
         }
+        fighter.hidden = false;
         fighter
     })
 }
@@ -462,7 +467,7 @@ pub(crate) fn assemble(
             place: current.clone(),
             entities: objects,
             spawned: before.spawned.to_vec(),
-            roster: before.roster.clone(),
+            roster: before.roster.as_deref().cloned(),
         });
     }
     // The area as it was left, else its placements anew (new ids, in their
@@ -500,8 +505,8 @@ pub(crate) fn assemble(
     // The placements as the module was first installed: kept through the
     // stash, taken from the level only when it is planned anew.
     let roster = match &stashed {
-        Some(stashed) => stashed.roster.clone(),
-        None => Some(roster(level.placed())),
+        Some(stashed) => stashed.roster.clone().map(Arc::new),
+        None => Some(Arc::new(roster(level.placed()))),
     };
     let made = stashed.as_ref().map_or(&[][..], |stashed| &stashed.spawned);
     let mut instances = Instances::of(level, made);
@@ -516,7 +521,7 @@ pub(crate) fn assemble(
 
     // The players, where they arrive.
     let states = level.states(objects(&entities));
-    let spot = arrival_spot(&module, arrival, &instances, &entities);
+    let spot = onto_walkmesh(level, arrival_spot(&module, arrival, &instances, &entities));
     let mut avatars: Vec<&EntityState> = before
         .entities
         .iter()
@@ -542,31 +547,14 @@ pub(crate) fn assemble(
             (!fits).then(|| [x / UNIT, y / UNIT, floor / UNIT - motion::SOLE_Z])
         })
         .flatten();
-    let origins = level
-        .with(states.as_deref(), |world| match own {
-            Some(own) => spots(world, &spot, count - 1, &[(own, APART)], None, RINGS).map(|rest| {
-                let mut all = vec![own];
-                all.extend(rest);
-                all
-            }),
-            None => spots(world, &spot, count, &[], None, RINGS),
-        })
-        .or_else(|| {
-            // An arrival whose height is off its floor (Manaan's West
-            // Central gives one 50 m below): KOTOR stands it on the
-            // walkmesh under it, whatever height the waypoint says.
-            let [x, y, z] = spot.position;
-            let floor = level
-                .nav()?
-                .height([x, y, z], ARRIVAL_SEARCH_M, ARRIVAL_SEARCH_M)?;
-            let lifted = Spot {
-                position: [x, y, floor],
-                ..spot
-            };
-            level.with(states.as_deref(), |world| {
-                spots(world, &lifted, count, &[], None, RINGS)
-            })
-        });
+    let origins = level.with(states.as_deref(), |world| match own {
+        Some(own) => spots(world, &spot, count - 1, &[(own, APART)], None, RINGS).map(|rest| {
+            let mut all = vec![own];
+            all.extend(rest);
+            all
+        }),
+        None => spots(world, &spot, count, &[], None, RINGS),
+    });
     // An arrival nowhere over its walkmesh (a cutscene module's entry off
     // its rooms in other data than ours) stands the party round the
     // walkmesh's closest face, crowded onto the face itself where no room
@@ -788,12 +776,12 @@ pub(crate) fn assemble(
         },
         // The party keeps its gold and items; trades end (`enter_module`),
         // and what lies on the floor is the area left's.
-        goods: crate::inventory::Goods {
+        goods: Arc::new(crate::inventory::Goods {
             trades: Vec::new(),
             floor: Vec::new(),
             empty: Vec::new(),
-            ..before.goods.clone()
-        },
+            ..(*before.goods).clone()
+        }),
         // The new area's own sound until its scripts set any.
         area_sound: crate::snapshot::AreaSound::default(),
         // A module loads under black, lifted once its arrival's scripts have
@@ -830,6 +818,7 @@ pub(crate) fn assemble(
         saber_rules: before.saber_rules,
         targeted_blocks: before.targeted_blocks,
         damage_taken: before.damage_taken,
+        cheats: before.cheats,
         // An arrival is never lost.
         lost: None,
         // A new area: no fight, no break, no proposal (`world::party`).
@@ -890,7 +879,13 @@ fn settle(
             player.origin = place;
             entity.position = math::scale(place, UNIT);
         }
-        stood.push((player.origin, mine));
+        if entity
+            .fighter
+            .as_ref()
+            .is_none_or(|fighter| fighter.alive())
+        {
+            stood.push((player.origin, mine));
+        }
     }
 }
 
@@ -936,6 +931,31 @@ fn arrival_spot(
         .unwrap_or(spot)
 }
 
+/// `spot` moved onto the walkmesh when its height is off every floor of
+/// its column. KOTOR stands an arrival on the walkmesh under or over its
+/// waypoint, whatever height the waypoint says. Manaan's West Central gives
+/// one 50 m under its floor. Mission to Sleheyron gives its landing pad's
+/// arrival 2.5 m under the pad, where no walkmesh is, and the drop from
+/// there stood the player on the ground drawn under the pad. A spot within
+/// `OWN_FLOOR_M` of a floor is kept, so the drop onto the floor drawn there
+/// finds it (`spots`).
+fn onto_walkmesh(level: &Level, spot: Spot) -> Spot {
+    let Some(nav) = level.nav() else {
+        return spot;
+    };
+    let at = spot.position;
+    if nav.height(at, OWN_FLOOR_M, OWN_FLOOR_M).is_some() {
+        return spot;
+    }
+    match nav.height(at, ARRIVAL_SEARCH_M, ARRIVAL_SEARCH_M) {
+        Some(floor) => Spot {
+            position: [at[0], at[1], floor],
+            ..spot
+        },
+        None => spot,
+    }
+}
+
 /// Placements `numbers` of `instances` as a module's first install makes
 /// them, as entities from `next_id` on: each where the module puts it
 /// (`placed`), the creatures settled one after another (`settle`) with the
@@ -963,19 +983,23 @@ pub(crate) fn anew(
     entities
 }
 
-/// Placement `index` (`object`) standing as the module puts it, as entity
-/// `id`: a creature stands up as a character where the GIT puts it, facing
-/// its way, as hurt as its template has it (short of its full by what its
-/// `CurrentHitPoints` is under its most, never below 1).
+/// Placement `index` (`object`) as the module puts it, as entity `id`. A
+/// creature is placed where the GIT puts it, facing the GIT's way, as hurt
+/// as its template has it (`Fighter::hurt_as`). A creature that starts
+/// alive stands. A creature that starts dead lies dead there, with no fall
+/// played.
 fn placed(id: SimId, index: u32, object: &ObjectData) -> EntityState {
     let (player, fighter) = if object.kind == ObjectKind::Creature {
         let sheet = object.sheet.unwrap_or_else(Sheet::commoner);
         let mut origin = math::scale(object.position, 1.0 / UNIT);
         origin[2] += 0.125 - motion::SOLE_Z;
-        (
-            Some(MotionState::standing(origin, object.yaw)),
-            Some(Fighter::of(&sheet).hurt_as(object.hit_points)),
-        )
+        let fighter = Fighter::of(&sheet).hurt_as(object.hit_points, sheet.flags);
+        let motion = if fighter.alive() {
+            MotionState::standing(origin, object.yaw)
+        } else {
+            MotionState::dead(origin, object.yaw)
+        };
+        (Some(motion), Some(fighter))
     } else {
         (None, None)
     };
@@ -1103,7 +1127,14 @@ pub(crate) fn spots(
 fn at_spot(spot: &Spot, count: usize) -> Vec<[f32; 3]> {
     let [x, y, z] = math::scale(spot.position, 1.0 / UNIT);
     (0..count)
-        .map(|seat| [x + seat as f32 * APART, y, z - motion::SOLE_Z])
+        .map(|seat| {
+            if count <= 4 {
+                [x + seat as f32 * APART, y, z - motion::SOLE_Z]
+            } else {
+                let [dx, dy] = crate::world::state::spawn_offset_m(seat as u8, count as u8);
+                [x + dx / UNIT, y + dy / UNIT, z - motion::SOLE_Z]
+            }
+        })
         .collect()
 }
 
@@ -1155,18 +1186,36 @@ pub const WALKER_HALF_WIDTH_M: f32 = 0.01;
 /// ambassadors walk lie 50 m under their floor, as West Central's arrival
 /// does, `ARRIVAL_SEARCH_M`).
 const JUMP_COLUMN_M: f32 = f32::INFINITY;
-/// How many steps above and below a place's walkmesh its floor is looked
-/// for (the collision's floor may lie off the walkmesh's height).
+/// How many steps below a place its floor is looked for (and a step above
+/// it).
 const JUMP_FLOOR_STEPS: f32 = 2.0;
 /// What a place's column must be clear of above its floor. The executables
 /// test the column against the walkmesh alone. Its non-walkable faces are
 /// a table's top or a room's wall, and kjk's walls along the walkmesh's
 /// open edges and the creatures' bodies stand in for its edges and its
 /// creatures. The level drawn round the walkmesh (a chair's seat over the
-/// floor) is not in it.
+/// floor) is not in it. The traces with this mask leave out the placeables'
+/// drawn shapes (`Contents::SHAPE`).
 const WALKMESH_SOLID: Contents = Contents(
     Contents::NONWALK.0 | Contents::WALK_CLIP.0 | Contents::PLAYER_CLIP.0 | Contents::BODY.0,
 );
+
+/// Whether a walker's column (`WALKER_HALF_WIDTH_M` across, from its soles
+/// to `top` units over its box origin) at `at` (the box origin, metres) has
+/// room on the walkmesh alone (`WALKMESH_SOLID`).
+pub(crate) fn walker_has_room(world: &dyn CollisionWorld, at: [f32; 3], top: f32) -> bool {
+    let column = Extents {
+        mins: [
+            -WALKER_HALF_WIDTH_M,
+            -WALKER_HALF_WIDTH_M,
+            motion::SOLE_Z * UNIT,
+        ],
+        maxs: [WALKER_HALF_WIDTH_M, WALKER_HALF_WIDTH_M, top * UNIT],
+    };
+    !world
+        .trace_excluding(at, at, &column, WALKMESH_SOLID, Contents::SHAPE)
+        .start_solid
+}
 
 /// Where the safe-location search (`jump_place`) stands a body of personal
 /// space `space` (metres) put at `to` (soles, metres), clear of the bodies
@@ -1196,6 +1245,16 @@ pub(crate) fn on_walkmesh(level: &Level, to: [f32; 3]) -> bool {
         .is_none_or(|nav| nav.height(to, JUMP_COLUMN_M, JUMP_COLUMN_M).is_some())
 }
 
+/// Where the party's arrival at `to` (soles, metres) stands: a box origin,
+/// units.
+#[cfg(feature = "probes")]
+pub fn probe_party_place(level: &Level, to: [f32; 3]) -> Option<[f32; 3]> {
+    let space = crate::world::strikes::humanoid_space(0.0);
+    level.with(None, |world| {
+        jump_place(level, world, to, &[], (space, PARTY))
+    })
+}
+
 /// Where a script's jump to `to` (soles, metres) puts its jumper (a box
 /// origin, units), as the K1 and TSL executables' safe-location search
 /// does. Each place tried stands on the walkmesh under its x and y, its
@@ -1205,20 +1264,41 @@ pub(crate) fn on_walkmesh(level: &Level, to: [f32; 3]) -> bool {
 /// way, each next wider by the jumper's personal space (`space`, metres),
 /// out to `reach` (`JUMP`'s for a jump), each ring's edge tried every `space`
 /// along it, its two rows across by x, then its two sides. Free is a body's
-/// height of room in a column 2 cm wide over a walkable floor, room on the
+/// height of room in a column 2 cm wide on the walkmesh's floor, room on the
 /// walkmesh alone (`WALKMESH_SOLID`), clear of the
 /// bodies `taken` (box origins and clearances, units); where the mark itself
 /// is on the walkmesh and `reach` walks back, a ring's place must also have
 /// a straight walk on the walkmesh to it, so no jump lands beyond a wall.
-/// A `reach` of the whole body (`ARENA`) also needs room in the level for
-/// the body's standing box there. When no place is free, there is no jump,
-/// and the jumper stays where it is.
+/// A placeable's drawn shape takes no room from the column, because the
+/// shape is not part of the walkmesh. The floor under the soles is the
+/// top of a drawn shape that lies over the walkmesh's height within a step,
+/// unless the place is inside that shape (a seated character in its chair),
+/// where it stays at the walkmesh's height. A `reach` of the
+/// whole body (`ARENA`, `PARTY`) also needs room in the level for the
+/// body's standing box there, drawn shapes included. When no place is
+/// free, there is no jump, and the jumper stays where it is.
 pub(crate) fn jump_place(
     level: &Level,
     world: &dyn CollisionWorld,
     to: [f32; 3],
     taken: &[([f32; 3], f32)],
     (space, reach): (f32, Reach),
+) -> Option<[f32; 3]> {
+    jump_place_reachable(level, world, to, taken, (space, reach), &|_| true)
+}
+
+/// `jump_place`, preferring ring spots from which `reachable` holds (e.g. a
+/// walkmesh route back to the jumper's pre-jump origin so a script jump does
+/// not trap the jumper in a sealed pocket behind a placeable) before falling
+/// back to ring spots that merely clear `RING_FIT` or only `floored` +
+/// `walks_to_mark`.
+pub(crate) fn jump_place_reachable(
+    level: &Level,
+    world: &dyn CollisionWorld,
+    to: [f32; 3],
+    taken: &[([f32; 3], f32)],
+    (space, reach): (f32, Reach),
+    reachable: &dyn Fn([f32; 3]) -> bool,
 ) -> Option<[f32; 3]> {
     // The executables' test is a column 2 cm wide, a body high: KOTOR's
     // walker is a point, its bodies kept apart by their personal spaces.
@@ -1227,10 +1307,8 @@ pub(crate) fn jump_place(
         mins: [-half_width, -half_width, motion::SOLE_Z * UNIT],
         maxs: [half_width, half_width, motion::STAND_HEIGHT * UNIT],
     };
-    // The floor is looked for by the soles alone. The rest of the body is
-    // tested only against the walkmesh, as the executables test it: a
-    // chair or a desk drawn over walkable floor does not stop a place
-    // there (TSL's Ebon Hawk cockpits, issue 479).
+    // A level without a walkmesh has its floor looked for by the soles
+    // alone.
     let soles_extents = Extents {
         mins: [-half_width, -half_width, motion::SOLE_Z * UNIT],
         maxs: [half_width, half_width, motion::SOLE_Z * UNIT],
@@ -1249,32 +1327,93 @@ pub(crate) fn jump_place(
     };
     let floored = |soles: [f32; 3]| -> Option<[f32; 3]> {
         let origin = origin_of([soles[0], soles[1], height(soles)?]);
-        let reach = motion::STEP_HEIGHT * JUMP_FLOOR_STEPS;
-        let from = [origin[0], origin[1], origin[2] + motion::STEP_HEIGHT];
-        let below = [origin[0], origin[1], origin[2] - reach];
-        let trace = world.trace(
-            math::scale(from, UNIT),
-            math::scale(below, UNIT),
-            &soles_extents,
-            Contents::PLAYER_SOLID,
-        );
-        let room = world.trace(trace.end, trace.end, &box_extents, WALKMESH_SOLID);
-        let stands = !trace.start_solid
-            && trace.fraction < 1.0
-            && trace.plane.normal[2] >= motion::WALKABLE_NORMAL_Z
-            && !room.start_solid;
-        let stand = math::scale(trace.end, 1.0 / UNIT);
+        // A placeable's drawn shape is not part of the walkmesh, so it is
+        // left out of the column's room. A creature placed in a cage stays
+        // under the cage's roof (Brotherhood of Shadow's `bos_tran`).
+        let room_at = |at: [f32; 3]| {
+            world
+                .trace_excluding(at, at, &box_extents, WALKMESH_SOLID, Contents::SHAPE)
+                .start_solid
+        };
+        let (end, stands) = match nav {
+            // The walkmesh's height is the floor, as the executables take
+            // it. A chair or a desk drawn over it, and a slope steeper than
+            // a walker climbs, do not stop a place there (TSL's Ebon Hawk
+            // cockpits, issue 479, and TSLRCM's seated characters, issues
+            // 824 and 808).
+            Some(_) => {
+                let [x, y, z] = math::scale(origin, UNIT);
+                let on_mesh = [x, y, z + collision::CONTACT_GAP];
+                // The level drawn round the walkmesh, without the
+                // placeables' shapes: some of it must lie within two steps
+                // under the walkmesh's height or a step over it, as no body
+                // stands under a floor drawn over the walkmesh or over
+                // nothing (K1's swoop track draws its floor half a metre
+                // above its walkmesh). It may start inside what is drawn, a
+                // chair the walkmesh runs through.
+                let step = motion::STEP_HEIGHT * UNIT;
+                let near = world.trace_excluding(
+                    [x, y, z + step],
+                    [x, y, z - step * JUMP_FLOOR_STEPS],
+                    &soles_extents,
+                    Contents::PLAYER_SOLID,
+                    Contents::SHAPE,
+                );
+                let drawn = near.start_solid || near.fraction < 1.0;
+                // A body that moves by its box (the party's, the arena's)
+                // needs its whole box in the level, shapes included, so it
+                // stands on the floor of what is drawn where one lies a
+                // little over the walkmesh. Any other body stands on a drawn
+                // top that lies over its place too, unless its place is
+                // inside the drawn shape: a seated character's place is in
+                // the chair, and the executables keep it there.
+                let inside = || {
+                    world
+                        .trace(on_mesh, on_mesh, &soles_extents, Contents::SHAPE)
+                        .start_solid
+                };
+                let up = (whole_body || !inside()).then(|| {
+                    world.trace(
+                        [x, y, z + step],
+                        [x, y, z - step * JUMP_FLOOR_STEPS],
+                        &soles_extents,
+                        Contents::PLAYER_SOLID,
+                    )
+                });
+                let lifted = up.filter(|up| {
+                    !up.start_solid
+                        && up.fraction < 1.0
+                        && up.plane.normal[2] >= motion::WALKABLE_NORMAL_Z
+                });
+                let at = lifted.map_or(on_mesh, |up| up.end);
+                (at, drawn && !room_at(at))
+            }
+            None => {
+                let reach = motion::STEP_HEIGHT * JUMP_FLOOR_STEPS;
+                let from = [origin[0], origin[1], origin[2] + motion::STEP_HEIGHT];
+                let below = [origin[0], origin[1], origin[2] - reach];
+                let trace = world.trace(
+                    math::scale(from, UNIT),
+                    math::scale(below, UNIT),
+                    &soles_extents,
+                    Contents::PLAYER_SOLID,
+                );
+                (
+                    trace.end,
+                    !trace.start_solid
+                        && trace.fraction < 1.0
+                        && trace.plane.normal[2] >= motion::WALKABLE_NORMAL_Z
+                        && !room_at(trace.end),
+                )
+            }
+        };
+        let stand = math::scale(end, 1.0 / UNIT);
         let clear = taken.iter().all(|(other, apart)| {
             let (dx, dy) = (other[0] - stand[0], other[1] - stand[1]);
             dx * dx + dy * dy >= apart * apart
         });
         let whole = || {
-            !whole_body
-                || world.fits(
-                    trace.end,
-                    &Shape::Upright(body_extents),
-                    Contents::PLAYER_SOLID,
-                )
+            !whole_body || world.fits(end, &Shape::Upright(body_extents), Contents::PLAYER_SOLID)
         };
         (stands && clear && whole()).then_some(stand)
     };
@@ -1304,8 +1443,37 @@ pub(crate) fn jump_place(
             nav.locate(at, JUMP_LINE_DROP_M, JUMP_LINE_DROP_M).is_some()
         })
     };
+    // On the rings around an occupied or blocked mark, prefer a spot where
+    // the jumper's standing body (lifted a step so sloped floors never false-
+    // positive) fits clear of static walls and placeables (`ROUTED_SOLID` for
+    // drawn placeables' `FOOTPRINT_CLIP`, `PLAYER_SOLID` for their `SHAPE`,
+    // without `BODY` since `taken` already enforces personal space): jumping
+    // to Hudrow inside `tar08_tortcage` otherwise picks the NW ring spot
+    // whose 2 cm walker column fits but whose body sits embedded in
+    // `tar08_tortcage`'s footprint in a sealed pocket. Fall back to the first
+    // 2 cm column spot that walks back when no ring spot fits the whole body.
+    const RING_FIT: Contents =
+        Contents((Contents::PLAYER_SOLID.0 | Contents::ROUTED_SOLID.0) & !Contents::BODY.0);
+    let ring_extents = Extents {
+        mins: [
+            body_extents.mins[0],
+            body_extents.mins[1],
+            (motion::SOLE_Z + motion::STEP_HEIGHT) * UNIT,
+        ],
+        maxs: body_extents.maxs,
+    };
+    let body_fits = |stand: [f32; 3]| {
+        whole_body
+            || world.fits(
+                math::scale(stand, UNIT),
+                &Shape::Upright(ring_extents),
+                RING_FIT,
+            )
+    };
     let step = space.max(0.1);
     let mut half = JUMP_FIRST_RING_M;
+    let mut fit_fallback: Option<[f32; 3]> = None;
+    let mut column_fallback: Option<[f32; 3]> = None;
     while half <= reach.metres {
         let across = (2.0 * half / step).floor() as usize;
         let along = move |k: usize| -half + k as f32 * step;
@@ -1320,12 +1488,19 @@ pub(crate) fn jump_place(
                 continue;
             };
             if walks_to_mark(stand) {
-                return Some(stand);
+                if body_fits(stand) {
+                    if reachable(stand) {
+                        return Some(stand);
+                    }
+                    fit_fallback.get_or_insert(stand);
+                } else {
+                    column_fallback.get_or_insert(stand);
+                }
             }
         }
         half += step;
     }
-    None
+    fit_fallback.or(column_fallback)
 }
 
 const MAGIC: &[u8; 4] = b"KJKA";

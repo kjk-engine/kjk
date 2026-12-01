@@ -17,10 +17,15 @@
 //! - `ShowTutorialWindow`: once, not in a conversation, kept in a save;
 //! - `DisableMap`, `SetDisableTransit`, `SetReturnStrref` in the snapshot,
 //!   the map kept in a save;
+//! - an unescapable area's barred return kept by a world made from its
+//!   snapshot alone, as a guest's is;
 //! - bodies: `ChangeObjectAppearance` (and refused under a disguise),
 //!   `DuplicateHeadAppearance`, `PlayOverlayAnimation`;
 //! - `YavinHackDoorClose`, `SoundObjectSetPosition`,
-//!   `SoundObjectGetPitchVariance`, `DisplayDatapad`.
+//!   `SoundObjectGetPitchVariance`, `DisplayDatapad`;
+//! - `EnableRendering`: a creature or a placeable hidden from view and from
+//!   targeting, kept by a snapshot, hidden as it is made in the same run,
+//!   and left as it was by `ChangeObjectAppearance` in the same run.
 
 use fmt_odyssey::ncs::{Const, Ncs, Op};
 use script_ncs::probes::Asm;
@@ -39,6 +44,8 @@ use crate::{Level, StepReason};
 const MSEC: u32 = 8;
 
 const CATALOG: &str = r#"
+int OBJECT_TYPE_CREATURE = 1;
+int OBJECT_TYPE_PLACEABLE = 64;
 // 0
 void SetCustomToken(int nCustomTokenNumber, string sTokenValue);
 // 1
@@ -109,7 +116,24 @@ int GetLocalBoolean(object oObject, int nIndex);
 int SetGlobalNumber(string sIdentifier, int nValue);
 // 34
 int GetGlobalNumber(string sIdentifier);
+// 35
+float VectorToAngle(vector vVector);
+// 36
+void EnableRendering(object oObject, int bEnable = TRUE);
+// 37
+object CreateObject(int nObjectType, string sTemplate, location lLocation, int bUseAppearAnimation=FALSE);
+// 38
+location Location(vector vPosition, float fOrientation);
+// 39
+vector Vector(float x=0.0f, float y=0.0f, float z=0.0f);
 "#;
+
+/// The templates `probe_make_hidden` makes, with their `OBJECT_TYPE_*`
+/// numbers and where on the ground it makes them.
+const MADE: [(ObjectKind, i32, &str, [f32; 2]); 2] = [
+    (ObjectKind::Creature, 1, "made_body", [1.5, 1.5]),
+    (ObjectKind::Placeable, 64, "made_box", [1.5, -1.5]),
+];
 
 /// The talk-table lines and rows the probes use: Kreia's `ActionBarkString`
 /// (101PER's `k_kreia_ud`), TSL's `feedbacktext.2da` (Resisted, Immune,
@@ -197,6 +221,25 @@ fn numbers() -> Ncs {
     }
     token(&mut asm, 6, &[call(7, 0)], None);
     token(&mut asm, 7, &[call(8, 0)], None);
+    for (n, v) in [
+        (9, [0.0f32, 1.0, 0.0]),
+        (10, [-1.0, 0.0, 0.0]),
+        (11, [0.0, -1.0, 0.0]),
+        (12, [0.0, 0.0, 0.0]),
+    ] {
+        token(
+            &mut asm,
+            n,
+            &[float(v[0]), float(v[1]), float(v[2]), call(35, 1)],
+            Some(2),
+        );
+    }
+    token(
+        &mut asm,
+        13,
+        &[float(135.0), call(6, 1), call(35, 1)],
+        Some(2),
+    );
     asm.op(Op::Retn);
     asm.build()
 }
@@ -207,8 +250,44 @@ fn library() -> crate::script::Library {
     let pc = || call(15, 0);
     let sound = || [int(0), text(SOUND), call(26, 2)];
     let talker = || [int(0), text(TALKER), call(26, 2)];
+    let panel = || [int(0), text("panel"), call(26, 2)];
+    // `EnableRendering(who, on)`, `who` the ops that leave the object.
+    let render = |who: &[Op], on: i32| {
+        let mut ops = vec![int(on)];
+        ops.extend(who.iter().cloned());
+        ops.push(call(36, 2));
+        ops
+    };
+    // `CreateObject` of a template in `MADE`, which leaves the object made.
+    let make = |(_, kind, template, [x, y]): (ObjectKind, i32, &str, [f32; 2])| {
+        let [x, y, z] = crate::determinism::ground_point(x, y, 0.0);
+        let at = [float(z), float(y), float(x), call(39, 3), call(38, 2)];
+        let mut ops = vec![int(0), float(0.0)];
+        ops.extend(at);
+        ops.extend([text(template), int(kind), call(37, 4)]);
+        ops
+    };
+    // `EnableRendering(talker, on)`, then `ChangeObjectAppearance` on the
+    // talker in the same run.
+    let render_then_look = |on: i32| {
+        let mut ops = render(&talker(), on);
+        ops.push(int(KREIA_FINAL));
+        ops.extend(talker());
+        ops.push(call(21, 2));
+        script(&ops)
+    };
     let scripts: Vec<(&str, Ncs)> = vec![
         ("probe_numbers", numbers()),
+        ("probe_hide_talker", script(&render(&talker(), 0))),
+        ("probe_show_talker", script(&render(&talker(), 1))),
+        ("probe_hide_panel", script(&render(&panel(), 0))),
+        ("probe_show_panel", script(&render(&panel(), 1))),
+        (
+            "probe_make_hidden",
+            script(&MADE.map(|made| render(&make(made), 0)).concat()),
+        ),
+        ("probe_hide_then_look", render_then_look(0)),
+        ("probe_show_then_look", render_then_look(1)),
         (
             "probe_queue",
             script(&[
@@ -303,7 +382,21 @@ fn library() -> crate::script::Library {
     tutorials[usize::from(KREIA_HINT)] = true;
     let mut heads = vec![-1; 700];
     heads[1] = TALKER_HEAD;
+    let templates = |wanted: ObjectKind| {
+        (MADE.iter())
+            .filter(|(kind, ..)| *kind == wanted)
+            .map(|&(kind, _, template, _)| {
+                let data = ObjectData {
+                    kind,
+                    ..ObjectData::unknown(template, [0.0; 3], 0.0)
+                };
+                (template.to_string(), std::sync::Arc::new(data))
+            })
+            .collect()
+    };
     crate::probe::library(CATALOG, scripts)
+        .with_creatures(templates(ObjectKind::Creature))
+        .with_placeables(templates(ObjectKind::Placeable))
         .with_dialogues(dialogues, Default::default())
         .with_presentation(Presentation {
             tutorials,
@@ -473,9 +566,14 @@ pub fn probes() -> Checks {
         ("feedback_text", feedback_check()),
         ("tutorial_window", tutorial_check()),
         ("map_and_transit", map_check()),
+        ("unescapable_rebuilt", unescapable_rebuilt_check()),
         ("bodies", bodies_check()),
         ("appearance_refused_disguised", disguised_check()),
         ("door_sound_datapad", objects_check()),
+        ("enable_rendering", enable_rendering_check()),
+        ("enable_rendering_as_made", made_hidden_check()),
+        ("enable_rendering_then_appearance", render_then_look_check()),
+        ("pc_heartbeat_applies_feat_bonus", pc_heartbeat_check()),
     ]
 }
 
@@ -489,9 +587,13 @@ fn numbers_check() -> Result<String, String> {
         seen[3] = "0.00".into();
     }
     let want = ["30.0", "120.0", "30.0", "0.00", "1.00", "1", "0"];
+    let angles = tokens(&after, 9..=13);
+    let want_angles = ["90.00", "180.00", "270.00", "0.00", "135.00"];
     check(
-        seen == want,
-        format!("rounds, hours, turns, x, y, difficulty, playing: {seen:?}"),
+        seen == want && angles == want_angles,
+        format!(
+            "rounds, hours, turns, x, y, difficulty, playing: {seen:?}; VectorToAngle: {angles:?}"
+        ),
     )
 }
 
@@ -739,6 +841,33 @@ fn map_check() -> Result<String, String> {
     )
 }
 
+/// A world made from a snapshot alone, as a guest's is, in an area made
+/// unescapable snapshots as the world it came from: the return to the Ebon
+/// Hawk refused as barred in both, so a guest installs the next module as
+/// the host does (`end_m01aa`'s ARE makes it unescapable).
+fn unescapable_rebuilt_check() -> Result<String, String> {
+    let (mut world, level) = world()?;
+    let module = level.module().ok_or("the ground has no module")?;
+    let mut state = world.script_state().clone();
+    state.unescapable.insert(crate::script::key(&module.name));
+    world.set_script_state(state);
+    let (host, _) = step(&mut world);
+    let rebuilt = SimWorld::from_snapshot(&host, level.clone())
+        .map_err(|error| error.to_string())?
+        .snapshot();
+    let (here, there) = (
+        host.screens.transit.refused,
+        rebuilt.screens.transit.refused,
+    );
+    check(
+        here == crate::snapshot::transit::BARRED && rebuilt.hash() == host.hash(),
+        format!(
+            "refused here {here}, rebuilt {there}; same hash {}",
+            rebuilt.hash() == host.hash()
+        ),
+    )
+}
+
 fn bodies_check() -> Result<String, String> {
     let (mut world, _) = world()?;
     step(&mut world);
@@ -837,6 +966,204 @@ fn objects_check() -> Result<String, String> {
         gate == Some(0) && sound == Some([1.0, 2.0, 3.0]) && pitch == ["0.25"] && shown && marked,
         format!(
             "gate {gate:?}, sound at {sound:?}, pitch {pitch:?}, datapad shown {shown} and read {marked}"
+        ),
+    )
+}
+
+/// The entity of the object of `kind` at placement `index` in `snapshot`.
+fn object_at(snapshot: &Snapshot, kind: ObjectKind, index: u32) -> Option<&crate::EntityState> {
+    (snapshot.entities.iter())
+        .find(|e| matches!(e.kind, crate::Kind::Object(of, at) if of == kind && at == index))
+}
+
+/// Whether a script hid the object of `kind` at placement `index`: a
+/// creature keeps the flag on its fighter, a door or a placeable on its
+/// object state. `None` when the object is not there.
+fn hidden_in(snapshot: &Snapshot, kind: ObjectKind, index: u32) -> Option<bool> {
+    let entity = object_at(snapshot, kind, index)?;
+    Some(match entity.fighter {
+        Some(fighter) => fighter.hidden,
+        None => entity.object.is_some_and(|object| object.hidden),
+    })
+}
+
+/// Whether the player can target the object of `kind` at placement `index`.
+fn targetable(level: &Level, snapshot: &Snapshot, kind: ObjectKind, index: u32) -> bool {
+    let pc = player(snapshot).map(|e| e.id);
+    (crate::target::candidates(level, snapshot, pc).iter())
+        .any(|candidate| candidate.kind == kind && candidate.index == index)
+}
+
+/// `EnableRendering` hides the talker and the panel from view and from
+/// targeting, a snapshot keeps that, and `EnableRendering(TRUE)` shows them
+/// again.
+fn enable_rendering_check() -> Result<String, String> {
+    const RENDERED: [(ObjectKind, u32); 2] = [
+        (ObjectKind::Creature, TALKER_INDEX),
+        (ObjectKind::Placeable, PANEL),
+    ];
+    let (mut world, level) = world()?;
+    let seen = |snapshot: &Snapshot| {
+        RENDERED.map(|(kind, index)| {
+            (
+                hidden_in(snapshot, kind, index),
+                targetable(&level, snapshot, kind, index),
+            )
+        })
+    };
+    let before = seen(&step(&mut world).0);
+    run(&mut world, "probe_hide_talker");
+    let (hidden, _) = run(&mut world, "probe_hide_panel");
+    let gaps = world.script_report().gaps.clone();
+    let during = seen(&hidden);
+    let decoded = seen(&Snapshot::decode(&hidden.encode()).map_err(|error| error.to_string())?);
+    run(&mut world, "probe_show_talker");
+    let after = seen(&run(&mut world, "probe_show_panel").0);
+    let (drawn, gone) = ([(Some(false), true); 2], [(Some(true), false); 2]);
+    check(
+        before == drawn
+            && during == gone
+            && decoded == gone
+            && after == drawn
+            && !gaps.contains_key("EnableRendering (off)"),
+        format!(
+            "(hidden, targetable) of the talker and the panel: before {before:?}, hidden {during:?}, decoded {decoded:?}, shown {after:?}, gaps {gaps:?}"
+        ),
+    )
+}
+
+/// A creature and a placeable that a script makes and hides in one run
+/// start hidden. Both are put in the world after the step's changes.
+fn made_hidden_check() -> Result<String, String> {
+    let (mut world, _) = world()?;
+    step(&mut world);
+    run(&mut world, "probe_make_hidden");
+    let (after, _) = step(&mut world);
+    let placed = [TALKER_INDEX, PANEL];
+    let made = MADE.map(|(kind, _, template, _)| {
+        let index = (after.entities.iter()).find_map(|entity| match entity.kind {
+            crate::Kind::Object(of, at) if of == kind && !placed.contains(&at) => Some(at),
+            _ => None,
+        });
+        (template, index.and_then(|at| hidden_in(&after, kind, at)))
+    });
+    check(
+        made.iter().all(|(_, hidden)| *hidden == Some(true)),
+        format!("hidden as made: {made:?}"),
+    )
+}
+
+/// `ChangeObjectAppearance` in the run that called `EnableRendering` on the
+/// same creature leaves the creature as `EnableRendering` left it.
+fn render_then_look_check() -> Result<String, String> {
+    let (mut world, _) = world()?;
+    step(&mut world);
+    let mut seen = Vec::new();
+    for script in ["probe_hide_then_look", "probe_show_then_look"] {
+        let (after, _) = run(&mut world, script);
+        let talker = object_at(&after, ObjectKind::Creature, TALKER_INDEX).and_then(|e| e.fighter);
+        seen.push(talker.map(|f| (f.hidden, f.look.appearance)));
+    }
+    let appearance = u16::try_from(KREIA_FINAL).ok();
+    check(
+        seen == [Some((true, appearance)), Some((false, appearance))],
+        format!("(hidden, appearance) after hiding, then after showing: {seen:?}"),
+    )
+}
+
+/// The player-controlled character runs `k_hen_heartbt01` on the heartbeat
+/// clock so modded feat bonuses apply to the PC, while own-AI actions queued by
+/// that heartbeat are ignored on driven party members.
+fn pc_heartbeat_check() -> Result<String, String> {
+    let hb_catalog = r#"
+void SetCustomToken(int nCustomTokenNumber, string sTokenValue);
+string IntToString(int nInteger);
+int GetHasFeat(int nFeat, object oCreature=OBJECT_INVALID);
+effect EffectAttackIncrease(int nBonus, int nModifierType=0, int nRacialType=28);
+void ApplyEffectToObject(int nDurationType, effect eEffect, object oTarget, float fDuration=0.0f);
+void ActionAttack(object oAttackee, int bPassive=FALSE);
+object GetObjectByTag(string sTag, int nNth=0);
+"#;
+    let hb = {
+        let mut asm = Asm::default();
+        // Set token 50 = IntToString(GetHasFeat(PROFICIENCY_BLASTER, SELF))
+        let feat = i32::from(crate::combat::sheet::feats::PROFICIENCY_BLASTER);
+        asm.op(SELF).op(int(feat)).op(call(2, 2));
+        asm.op(call(1, 1)).op(int(50)).op(call(0, 2));
+        // ApplyEffectToObject(1 /* TEMP */, EffectAttackIncrease(3, 0, 28), SELF, 2.0)
+        asm.op(float(2.0));
+        asm.op(SELF);
+        asm.op(int(28)).op(int(0)).op(int(3)).op(call(3, 3));
+        asm.op(int(1));
+        asm.op(call(4, 4));
+        // ActionAttack(GetObjectByTag("talker", 0), 0) — must be dropped on driven PC
+        asm.op(int(0));
+        asm.op(int(0)).op(text(TALKER)).op(call(6, 2));
+        asm.op(call(5, 2));
+        asm.op(Op::Retn);
+        asm.build()
+    };
+    let ground = crate::determinism::proving_ground();
+    let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
+    let at = |x, y| crate::determinism::ground_point(x, y, 0.0);
+    data.placements.push(Placement::Own(ObjectData {
+        body: Some(crate::module::Body {
+            appearance: 1,
+            size: 3,
+            movement: 0,
+            walk_mps: 1.0,
+            run_mps: 3.0,
+            head_arc_h: 0.0,
+            bag: 0,
+            destroy_ms: 0,
+            fade_ms: None,
+            bulk: None,
+        }),
+        ..ObjectData::unknown(TALKER, at(3.0, 0.0), 0.0)
+    }));
+    let lib = crate::probe::library(
+        hb_catalog,
+        vec![(crate::script::presentation::PC_HEARTBEAT, hb)],
+    );
+    let level = ground.with_module(data).with_scripts(lib);
+    let mut world = SimWorld::new(
+        crate::WorldConfig {
+            seed: 1,
+            seats: 1,
+            wanderers: 0,
+            spawn: [0.0; 3],
+            yaw: 0.0,
+            sheet: crate::combat::Sheet::dev_soldier(),
+            guests: crate::Guests::Avatars,
+        },
+        level,
+    )
+    .map_err(|error| error.to_string())?;
+    let mut snap = step(&mut world).0;
+    for _ in 0..765 {
+        snap = step(&mut world).0;
+    }
+    let pc_ent = player(&snap).ok_or("no player")?;
+    let talker_ent = talker_of(&snap).ok_or("no talker")?;
+    let tok = tokens(&snap, 50..=50);
+    let pc_bonus = pc_ent.fighter.map_or(0, |f| {
+        f.effects
+            .sum(crate::combat::effects::Modifies::Attack, snap.time_ms)
+    });
+    let talker_bonus = talker_ent.fighter.map_or(0, |f| {
+        f.effects
+            .sum(crate::combat::effects::Modifies::Attack, snap.time_ms)
+    });
+    let pc_queued = world
+        .script_state()
+        .actions
+        .get(&pc_ent.id.0)
+        .is_some_and(|q| !q.is_empty());
+    let gaps = world.script_report().gaps.clone();
+    check(
+        tok == ["1"] && pc_bonus == 3 && talker_bonus == 0 && !pc_queued && gaps.is_empty(),
+        format!(
+            "token {tok:?}, pc_bonus {pc_bonus}, talker_bonus {talker_bonus}, pc_queued {pc_queued}, gaps {gaps:?}"
         ),
     )
 }

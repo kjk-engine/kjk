@@ -21,7 +21,7 @@ use fmt_odyssey::gui::Control;
 
 use crate::intent::{GameAction, Intent};
 use crate::paint::{ControlState, ListView, Row};
-use crate::screen::{Screen, ScreenId};
+use crate::screen::{ListMode, Screen, ScreenId};
 use crate::screens::tab::{enabled, skin_line, text};
 use crate::strings;
 use crate::vm::{LootRow, ViewModel};
@@ -241,6 +241,10 @@ impl Screen for Container {
     /// centres it as KOTOR 2 does (`screen::CENTRED`).
     fn layout(&self) -> &str {
         "container"
+    }
+
+    fn list_mode(&self, _list: &str) -> ListMode {
+        ListMode::Instant
     }
 
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {

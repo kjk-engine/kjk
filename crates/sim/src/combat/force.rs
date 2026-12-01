@@ -27,7 +27,7 @@
 //!   buttons, or the power button with them selected).
 
 use crate::combat::fighter::{decode_id, encode_id};
-use crate::combat::sheet::Powers;
+use crate::combat::sheet::{Feats, Powers, Sheet, feats};
 use crate::script::Menu;
 use crate::script::effects::Hold;
 use crate::snapshot::SimId;
@@ -118,12 +118,17 @@ pub fn of_row(row: u16) -> Option<(Power, u8)> {
         FORCE_POWER_FORCE_CRUSH => (Power::Grip, 3),
         FORCE_POWER_MIND_TRICK => (Power::MindTrick, 1),
         FORCE_POWER_CONFUSION => (Power::MindTrick, 2),
+        FORCE_POWER_DROID_TRICK => (Power::MindTrick, 1),
+        FORCE_POWER_DROID_CONFUSION => (Power::MindTrick, 2),
         FORCE_POWER_FORCE_SCREAM
         | FORCE_POWER_IMPROVED_FORCE_SCREAM
         | FORCE_POWER_MASTER_FORCE_SCREAM => (Power::Stun, 1),
         FORCE_POWER_FURY => (Power::Rage, 1),
         FORCE_POWER_IMPROVED_FURY => (Power::Rage, 2),
         FORCE_POWER_MASTER_FURY => (Power::Rage, 3),
+        WOOKIEE_RAGE_I => (Power::Rage, 1),
+        WOOKIEE_RAGE_II => (Power::Rage, 2),
+        WOOKIEE_RAGE_III => (Power::Rage, 3),
         FORCE_POWER_FORCE_SIGHT => (Power::Sight, 1),
         FORCE_POWER_FORCE_PUSH => (Power::Push, 1),
         FORCE_POWER_FORCE_WHIRLWIND => (Power::Push, 2),
@@ -223,6 +228,19 @@ pub mod deflection {
             defence::bolt_level(redirection, deflect)
         } else if sheet.powers.has(FORCE_POWER_FORCE_REPULSION) {
             defence::bolt_level(deflection, deflect).min(deflection)
+        } else {
+            0
+        }
+    }
+
+    /// Like `bolt_level`, rolling any remainder out of
+    /// `sabers::bolts::DEFLECT_PER_LEVEL` with `rng`.
+    pub fn bolt_level_roll(sheet: &Sheet, deflect: i8, rng: &mut crate::rng::SimRng) -> u8 {
+        let [deflection, redirection] = rules::force::deflection::LEVEL;
+        if sheet.powers.has(FORCE_POWER_FORCE_REDIRECTION) {
+            defence::bolt_level_roll(redirection, deflect, rng)
+        } else if sheet.powers.has(FORCE_POWER_FORCE_REPULSION) {
+            defence::bolt_level_roll(deflection, deflect, rng).min(deflection)
         } else {
             0
         }
@@ -444,6 +462,49 @@ pub fn selected(
     }
 }
 
+/// The feat that unlocks a companion activated `spells.2da` ability when the
+/// feat is known (Wookiee Rage I–III -> spells 271–273; Droid Trick 234 ->
+/// spell 269; Scramble Droid 235 -> spell 201).
+pub fn companion_feat_of(spell: u16) -> Option<u16> {
+    use crate::combat::spells::*;
+    match spell {
+        WOOKIEE_RAGE_I => Some(feats::WOOKIEE_RAGE[0]),
+        WOOKIEE_RAGE_II => Some(feats::WOOKIEE_RAGE[1]),
+        WOOKIEE_RAGE_III => Some(feats::WOOKIEE_RAGE[2]),
+        FORCE_POWER_DROID_CONFUSION => Some(feats::DROID_TRICK),
+        FORCE_POWER_DROID_TRICK => Some(feats::SCRAMBLE_DROID),
+        _ => None,
+    }
+}
+
+/// Returns `powers` augmented with the companion activated spells unlocked by
+/// `feats`. Only the highest known rank of Wookiee Rage is added; Droid Trick
+/// and Scramble Droid are each added when their feat is known.
+pub fn with_companion_feats(mut powers: Powers, feats: &Feats) -> Powers {
+    use crate::combat::spells::*;
+    let rage_spells = [WOOKIEE_RAGE_I, WOOKIEE_RAGE_II, WOOKIEE_RAGE_III];
+    if let Some((_, spell)) = feats::WOOKIEE_RAGE
+        .iter()
+        .zip(rage_spells)
+        .rfind(|(feat, _)| feats.has(**feat))
+    {
+        powers.insert(spell);
+    }
+    if feats.has(feats::DROID_TRICK) {
+        powers.insert(FORCE_POWER_DROID_CONFUSION);
+    }
+    if feats.has(feats::SCRAMBLE_DROID) {
+        powers.insert(FORCE_POWER_DROID_TRICK);
+    }
+    powers
+}
+
+/// Effective known powers for `sheet`, including companion activated abilities
+/// unlocked by feats (`with_companion_feats`).
+pub fn known_powers(sheet: &Sheet) -> Powers {
+    with_companion_feats(sheet.powers, &sheet.feats)
+}
+
 /// What a player's power button can select (`Command::force`): every
 /// power row it knows that it can cast, each chain's ranks together and in
 /// rank order (the chains as `Power` lists them, pull after push when push
@@ -452,11 +513,17 @@ pub fn selected(
 /// it knows, which the button throws (`motion::saber`). Every row of the
 /// table counts, TSL's past 255 too (Breath Control is row 270), but a row
 /// the level's table shows no power at (`Library::lacks_power`), which the
-/// bar and the wheel could only show blank.
+/// bar and the wheel could only show blank, except companion feat abilities
+/// whose `spells.2da` row has a live impact script (Wookiee Rage I–III).
 pub fn choices(powers: &Powers, library: Option<&crate::script::Library>) -> Vec<u16> {
     let mut rows: Vec<(Power, u8, u16)> = (0..Powers::ROWS)
         .filter(|row| *row != PULL)
-        .filter(|row| !library.is_some_and(|library| library.lacks_power(*row)))
+        .filter(|row| {
+            !library.is_some_and(|library| {
+                library.lacks_power(*row)
+                    && !(companion_feat_of(*row).is_some() && library.impact(*row).is_some())
+            })
+        })
         .filter_map(|row| {
             selected(powers, row, true, library).map(|(power, level, _)| (power, level, row))
         })
@@ -1141,17 +1208,39 @@ pub fn regenerate_tsl(
         _ => {}
     }
     let most = i32::from(sheet.force_points()) + over.max(0);
+    let max_fp = most * 100;
+    if *fp >= max_fp && rate >= 0.0 && state.fp_carry >= 0 {
+        if state.fp_carry != 0 {
+            state.fp_carry = 0;
+        }
+        return;
+    }
+    if *fp <= 0 && rate <= 0.0 && state.fp_carry <= 0 {
+        if state.fp_carry != 0 {
+            state.fp_carry = 0;
+        }
+        return;
+    }
     let per_second = rate / table.time.max(0.0001) * most as f32;
     let gained = per_second * 100.0 * msec as f32 / 1000.0 + state.fp_carry as f32 / 1000.0;
     let whole = gained.trunc();
-    state.fp_carry = ((gained - whole) * 1000.0).round() as i32;
-    *fp = (*fp + whole as i32).clamp(0, most * 100);
+    let next = *fp + whole as i32;
+    if next > max_fp || (next == max_fp && gained >= 0.0) {
+        *fp = max_fp;
+        state.fp_carry = 0;
+    } else if next < 0 || (next == 0 && gained <= 0.0) {
+        *fp = 0;
+        state.fp_carry = 0;
+    } else {
+        *fp = next;
+        state.fp_carry = ((gained - whole) * 1000.0).round() as i32;
+    }
 }
 
 /// One step of regeneration (C13, JA's power upkeep): a point
 /// each `regen_every` for a character knowing `feats`, up to the maximum;
-/// while `paused` (or full) the clock starts over, so it resumes a period
-/// after the pause ends.
+/// while `paused` (or full) the clock clears to zero, so it resumes a
+/// period after the pause ends.
 pub fn regenerate(
     state: &mut ForceState,
     fp: &mut i32,
@@ -1162,12 +1251,23 @@ pub fn regenerate(
     let every = regen_every(feats, max_fp);
     let max = i32::from(max_fp) * 100;
     if paused || *fp >= max {
-        state.regen_at = state.regen_at.max(now + every);
+        // Keep drain timers past the normal period, while clearing idle
+        // cooldowns to 0 so unchanged actors stop churning every tick.
+        if state.regen_at != 0 && state.regen_at <= now + every {
+            state.regen_at = 0;
+        }
+        return;
+    }
+    if state.regen_at == 0 {
+        state.regen_at = now + every;
         return;
     }
     while state.regen_at <= now && *fp < max {
         *fp = (*fp + 100).min(max);
         state.regen_at += every;
+    }
+    if *fp >= max {
+        state.regen_at = 0;
     }
 }
 

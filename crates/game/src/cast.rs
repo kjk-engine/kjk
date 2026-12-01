@@ -898,8 +898,12 @@ pub struct Figure {
     adopted: [Option<sim::combat::saber::blades::Shown>; 2],
     /// The last step's angles: the legs' yaw, the spine's and neck's turns.
     pub turned: Option<angles::Pose>,
-    /// When it died (sim ms).
-    died: Option<u64>,
+    /// When it died, in sim milliseconds. A body already dead when the view
+    /// first sees it is taken to have died `DEATH_PLAYS_MS` before that. The
+    /// time is signed, because it can be before the sim's clock started. A
+    /// creature that a module places dead is first seen at the module's
+    /// start.
+    died: Option<i64>,
     /// Whether its snapshots have been followed yet. A body not yet followed
     /// when it is found dead died before the view first saw it.
     followed: bool,
@@ -1553,9 +1557,9 @@ impl Figure {
             // `DEATH_PLAYS_MS` earlier, so that its death animation has
             // played to its end and the body lies down.
             self.died = Some(if self.followed {
-                time_ms
+                time_ms as i64
             } else {
-                time_ms.saturating_sub(DEATH_PLAYS_MS as u64)
+                time_ms as i64 - DEATH_PLAYS_MS as i64
             });
             self.rising = None;
         }
@@ -1710,13 +1714,13 @@ impl Figure {
                 // A dead body's clip is timed from its death. A body found
                 // dead is therefore drawn at the clip's end, lying down.
                 let at_ms = match alive {
-                    Some(false) => self.died.unwrap_or(time_ms),
-                    _ => time_ms,
+                    Some(false) => self.died.map_or(time_ms as f32, |died| died as f32),
+                    _ => time_ms as f32,
                 };
                 let set = PartSet {
                     part,
                     sequence,
-                    at_ms: at_ms as f32,
+                    at_ms,
                     blends: (blend, blend),
                     // The split kick plays slower than JA's (the sim holds
                     // it as much longer).
@@ -2036,7 +2040,7 @@ impl Figure {
     }
 
     /// When its snapshots first said it was dead (sim ms).
-    pub fn died(&self) -> Option<u64> {
+    pub fn died(&self) -> Option<i64> {
         self.died
     }
 
@@ -2687,12 +2691,37 @@ impl PoseTotals {
 
 /// A body some line of a conversation (its `owner`'s, of `dialog`) has had
 /// as speaker or listener, whose DLG hides its item models until the
-/// conversation ends.
+/// conversation ends. Only the weapons it held when it was noted
+/// (`weapons`) stay hidden: TSL's executable hides a creature's weapon
+/// models once, as it joins the conversation, and a weapon a script equips
+/// later in the conversation is drawn (Atris holds the Exile's lightsaber,
+/// equipped by TSLRCM's `a_createpcsaber`, in a conversation that hides
+/// items).
 struct Unequipped {
     owner: ObjectId,
     dialog: String,
     who: SimId,
     hide: Hide,
+    weapons: [Option<sim::combat::sheet::Weapon>; 2],
+}
+
+/// The weapons `who` holds in `snapshot` (`worn_sheet`), its instances read
+/// once into `objects` when needed.
+fn weapons_held(
+    snapshot: &Snapshot,
+    level: &sim::Level,
+    objects: &mut Option<Instances>,
+    who: SimId,
+) -> Option<[Option<sim::combat::sheet::Weapon>; 2]> {
+    let entity = snapshot.get(who)?;
+    let sheet = match entity.sheet {
+        Some(worn) => worn,
+        None => sheet(
+            entity,
+            objects.get_or_insert_with(|| Instances::in_snapshot(level, snapshot)),
+        ),
+    };
+    Some(sheet.weapons)
 }
 
 /// The speaker of a conversation's lines (`Conversation::speaker`, `id`'s)
@@ -2710,6 +2739,25 @@ pub fn me(snapshot: &Snapshot, seat: Seat) -> Option<SimId> {
 }
 
 impl Cast {
+    /// Places every hilt hung from a belt loop at view ms `ms`, the bodies
+    /// posed as `transforms` have them now (`Wielded::hang_hilts`).
+    /// The scene's root (`scene_root`) says which way is down.
+    pub fn hang_hilts(
+        &mut self,
+        ms: f64,
+        transforms: &mut Query<&mut Transform>,
+        globals: &Query<&GlobalTransform>,
+        scene_root: Option<Entity>,
+    ) {
+        let sways = crate::hilt_stow::sways();
+        // The scene's own down is its -Z, turned into Bevy's space.
+        let world_down = (scene_root.and_then(|root| globals.get(root).ok()))
+            .map_or(Vec3::NEG_Z, |root| root.rotation() * Vec3::NEG_Z);
+        for wielded in self.holdings.all_wielded_mut() {
+            wielded.hang_hilts((ms, sways), transforms, globals, world_down);
+        }
+    }
+
     pub fn new(
         rig: Rig,
         bodies: Bodies,
@@ -2965,7 +3013,9 @@ impl Cast {
             };
             let has = snapshot.own(seat).filter(|entity| !snapshot.away(entity));
             // A disguised seat is drawn in the disguise's body.
-            let own = has.is_some_and(|entity| !self.disguised(entity.id));
+            let own = has.is_some_and(|entity| {
+                !self.disguised(entity.id) && !entity.fighter.is_some_and(|f| f.hidden)
+            });
             shown += u8::from(own);
             show(visibility, *root, own);
         }
@@ -3017,7 +3067,11 @@ impl Cast {
                 self.holdings.rehang(id, &sheet, hands, commands);
                 self.grip(&mut body, id);
                 show(visibility, member.body.root, false);
-                show(visibility, body.root, true);
+                show(
+                    visibility,
+                    body.root,
+                    !entity.fighter.is_some_and(|f| f.hidden),
+                );
                 let left = std::mem::replace(&mut member.body, body);
                 if wanted.is_some() && member.own.is_none() {
                     member.own = Some(left);
@@ -3512,6 +3566,12 @@ impl Cast {
             holsters: weapons::stow_nodes(ir, ja, Stow::Thigh).map(|at| at.filter(|_| carries)),
             backs: stowed(Stow::Back),
             staffs: stowed(Stow::Staff),
+            // Measured only for a body that carries its weapons: the
+            // measurement reads the body's whole skin.
+            hip: (carries && !ja)
+                .then(|| crate::hilt_stow::HipRig::cached(ir))
+                .flatten()
+                .and_then(|rig| crate::hilt_stow::HipMount::of(rig, &body.nodes)),
         }
     }
 
@@ -3566,7 +3626,24 @@ impl Cast {
         close: &[SimId],
         own: Option<&Own<'_>>,
     ) {
+        self.steer_filtered(history, ms, frame_ms, close, own, |_| true);
+    }
+
+    /// Steers figures matching `include` at `ms`, `frame_ms` after the last
+    /// step.
+    pub fn steer_filtered(
+        &mut self,
+        history: &[Arc<Snapshot>],
+        ms: f64,
+        frame_ms: f32,
+        close: &[SimId],
+        own: Option<&Own<'_>>,
+        mut include: impl FnMut(SimId) -> bool,
+    ) {
         for (&id, member) in &mut self.members {
+            if !include(id) {
+                continue;
+            }
             if let (Some(member), Some(at)) = (member, steered(history, id, ms, own)) {
                 member
                     .figure
@@ -3578,9 +3655,21 @@ impl Cast {
     /// The keyframed sounds every JA-animated figure passed since the last
     /// step, at `ms`, by character.
     pub fn keyframed(&mut self, ms: f64) -> Vec<(SimId, Keyed)> {
+        self.keyframed_filtered(ms, |_| true)
+    }
+
+    /// Keyframed sounds for figures matching `include` since the last step.
+    pub fn keyframed_filtered(
+        &mut self,
+        ms: f64,
+        mut include: impl FnMut(SimId) -> bool,
+    ) -> Vec<(SimId, Keyed)> {
         let events = self.rig.events.clone();
         let mut out = Vec::new();
         for (&id, member) in &mut self.members {
+            if !include(id) {
+                continue;
+            }
             let Some(member) = member else { continue };
             if matches!(member.body.look, Look::Clips(_)) {
                 continue;
@@ -3812,6 +3901,7 @@ impl Cast {
         let (Some(snapshot), Some(scripts)) = (snapshot, level.scripts()) else {
             return;
         };
+        let mut objects = None;
         for talk in talks {
             let Some(dlg) = scripts.dialogue(&talk.dialog) else {
                 continue;
@@ -3822,7 +3912,6 @@ impl Cast {
             if !dlg.unequip_items {
                 continue;
             }
-            let hide = Hide::All;
             let LinePair {
                 speaker, listener, ..
             } = line_pair(snapshot, talk);
@@ -3831,14 +3920,25 @@ impl Cast {
                     kept.who == who && kept.owner == talk.owner && kept.dialog == talk.dialog
                 });
                 if !noted {
+                    let weapons =
+                        weapons_held(snapshot, level, &mut objects, who).unwrap_or([None, None]);
                     self.unequipped.push(Unequipped {
                         owner: talk.owner,
                         dialog: talk.dialog.clone(),
                         who,
-                        hide,
+                        hide: Hide::All,
+                        weapons,
                     });
                 }
             }
+        }
+        // A weapon equipped since a body was noted is drawn.
+        for kept in &mut self.unequipped {
+            let now = weapons_held(snapshot, level, &mut objects, kept.who);
+            kept.hide = match now.is_none_or(|now| now == kept.weapons) {
+                true => Hide::All,
+                false => Hide::None,
+            };
         }
     }
 
@@ -4117,6 +4217,8 @@ impl Cast {
             {
                 dying.push(one);
             }
+            let body_hidden = at.fighter.is_some_and(|f| f.hidden);
+            show(props.visibility, member.body.root, !body_hidden);
             if let (Some(fighter), Some(wielded)) = (&at.fighter, self.holdings.wielded_mut(id)) {
                 let moment = weapons::Moment {
                     fighter,
@@ -4416,8 +4518,14 @@ fn held_clip(fighter: &Fighter, ms: f64, ja_body: bool) -> Option<Acting> {
 /// script's animation. One played out is over for a body on the move
 /// (`moving`, faster than `STILL_SPEED`): a round's would hold its ready
 /// stance over a run (`Shows::shown`) until the next line clears it. A body
-/// with JA's clips is `ja_body` (`held_clip`).
+/// with JA's clips is `ja_body` (`held_clip`). A body in a grapple finisher,
+/// holding or held, plays nothing else: the finisher's clip shows until it
+/// lets go (`sim::world::grapples`), whatever attack round or animation the
+/// body began.
 pub fn drawn_acting(fighter: &Fighter, moving: bool, ms: f64, ja_body: bool) -> Option<Acting> {
+    if fighter.grapple.is_some() {
+        return None;
+    }
     held_clip(fighter, ms, ja_body).or(fighter
         .acting
         .filter(|acting| !moving || acting.playing(ms as u64)))
@@ -4465,7 +4573,7 @@ fn as_drawn_dead(
     // A blasted body falls from the blast, limp at once: no clip of its own
     // to hold to.
     let (died_ms, length_ms) = match blasted {
-        Some(blasted) => (blasted, Some(BLASTED_MS)),
+        Some(blasted) => (blasted as i64, Some(BLASTED_MS)),
         None => (member.figure.died()?, length_ms),
     };
     Some(Dying {
@@ -6124,13 +6232,16 @@ fn place<T: Transforms>(
             let acting = acting::or_talk(acting, talk, (acted, figure.breath.wield), ms);
             shows.follow(acting, (still, moving, at.alive, world_held), ms);
             hear(heard, shows, (acted, figure.breath.wield), ms);
-            throw.follow(at.fighter.as_ref(), figure.launcher);
+            // A grapple finisher's pair plays the finisher's clips alone: no
+            // throw, swing or flinch is laid over them (`drawn_acting`).
+            let free = at.fighter.as_ref().filter(|f| f.grapple.is_none());
+            throw.follow(free, figure.launcher);
             // A stun baton (wield 1) swings KOTOR's own swings.
-            baton.follow(at.fighter.as_ref(), figure.breath.wield == 1, ms);
+            baton.follow(free, figure.breath.wield == 1, ms);
             // A player's own body (its gait) keeps JA's; JA's own pain,
             // drawn on the pose, is the flinch where the sim plays it.
             let pained = gait.is_some() || pained(&at.state);
-            flinch.follow(at.fighter.as_ref(), pained, false);
+            flinch.follow(free, pained, false);
             let mut shown: Vec<_> = shows
                 .shown(
                     acted,
@@ -6904,4 +7015,194 @@ pub fn model_index(
         }
     }
     index
+}
+
+/// Regression check for ported KOTOR 1 armor models whose `q_bones`
+/// (`skin.inverse_binds`) bind orientation on `rfoot_g`/`lfoot_g` differs
+/// from `nodes[foot].world`: `Retargeter` uses the skinned bind orientation
+/// so ankles never twist by a phantom rest offset during JA poses.
+pub fn ported_armor_ankle_bind_probe() {
+    use asset_ja::rig::{Options, Retargeter};
+    use asset_odyssey::model::ModelIr;
+    use fmt_ja::ghoul2::{Bone, Gla};
+    use fmt_odyssey::mdl::{Face, Mesh, Model, Node, Skin};
+
+    let bone = |name: &str, parent: i32, pos_m: [f32; 3]| -> Bone {
+        let p = pos_m.map(|v| v / asset_ja::UNIT);
+        Bone {
+            name: name.into(),
+            flags: 0,
+            parent,
+            base_pose: [
+                [1.0, 0.0, 0.0, p[0]],
+                [0.0, 1.0, 0.0, p[1]],
+                [0.0, 0.0, 1.0, p[2]],
+            ],
+            base_pose_inverse: [
+                [1.0, 0.0, 0.0, -p[0]],
+                [0.0, 1.0, 0.0, -p[1]],
+                [0.0, 0.0, 1.0, -p[2]],
+            ],
+            children: Vec::new(),
+        }
+    };
+    let gla = Gla {
+        name: "test_ja".into(),
+        scale: 1.0,
+        bones: vec![
+            bone("pelvis", -1, [0.0, 0.0, 1.0]),
+            bone("rfemurYZ", 0, [-0.1, 0.0, 0.95]),
+            bone("rtibia", 1, [-0.1, 0.0, 0.5]),
+            bone("rtalus", 2, [-0.1, 0.0, 0.1]),
+            bone("lfemurYZ", 0, [0.1, 0.0, 0.95]),
+            bone("ltibia", 4, [0.1, 0.0, 0.5]),
+            bone("ltalus", 5, [0.1, 0.0, 0.1]),
+        ],
+        frame_count: 1,
+        frames: vec![0; 7],
+        pool: vec![[0x8000; 7]],
+    };
+    let empty_node = |name: &str, pos: [f32; 3], orient: [f32; 4], children: Vec<Node>| Node {
+        flags: 0,
+        number: 0,
+        name: name.into(),
+        position: pos,
+        orientation: orient,
+        controllers: Vec::new(),
+        light: None,
+        reference: None,
+        emitter: None,
+        mesh: None,
+        children,
+        animated: false,
+    };
+    // `rfoot_g` node has +90° Z orientation in node hierarchy, while the
+    // ported armor mesh's `q_bones` has identity bind rotation at [0.1, 0, 0.1].
+    let q90 = [
+        std::f32::consts::FRAC_1_SQRT_2,
+        0.0,
+        0.0,
+        std::f32::consts::FRAC_1_SQRT_2,
+    ];
+    let rfoot = empty_node("rfoot_g", [0.0, 0.0, -0.4], q90, Vec::new());
+    let lfoot = empty_node("lfoot_g", [0.0, 0.0, -0.4], q90, Vec::new());
+    let rshin = empty_node(
+        "rshin_g",
+        [0.0, 0.0, -0.45],
+        [1.0, 0.0, 0.0, 0.0],
+        vec![rfoot],
+    );
+    let lshin = empty_node(
+        "lshin_g",
+        [0.0, 0.0, -0.45],
+        [1.0, 0.0, 0.0, 0.0],
+        vec![lfoot],
+    );
+    let rthigh = empty_node(
+        "rthigh_g",
+        [0.1, 0.0, -0.05],
+        [1.0, 0.0, 0.0, 0.0],
+        vec![rshin],
+    );
+    let lthigh = empty_node(
+        "lthigh_g",
+        [-0.1, 0.0, -0.05],
+        [1.0, 0.0, 0.0, 0.0],
+        vec![lshin],
+    );
+    let pelvis = empty_node(
+        "pelvis_g",
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0, 0.0],
+        vec![rthigh, lthigh],
+    );
+    // Skinned mesh with bone_map matching the 7 nodes in DFS order:
+    // 0: root(mesh), 1: pelvis_g, 2: rthigh_g, 3: rshin_g, 4: rfoot_g, 5: lthigh_g, 6: lshin_g, 7: lfoot_g
+    let skin = Skin {
+        bone_map: vec![-1.0, -1.0, -1.0, -1.0, 0.0, -1.0, -1.0, 1.0],
+        q_bones: vec![[1.0, 0.0, 0.0, 0.0]; 8],
+        t_bones: vec![[0.0; 3]; 8],
+        weights: vec![
+            [1.0, 0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+        ],
+        bones: vec![[0.0; 4]; 3],
+    };
+    let mesh = Mesh {
+        bounds: [-0.2, -0.2, 0.0, 0.2, 0.2, 1.0],
+        textures: ["tex".into(), "".into(), "".into(), "".into()],
+        diffuse: [1.0; 3],
+        ambient: [1.0; 3],
+        transparency_hint: 0,
+        render: true,
+        shadow: false,
+        lightmapped: false,
+        background: false,
+        beaming: false,
+        rotate_texture: false,
+        animate_uv: None,
+        positions: vec![[0.1, 0.0, 0.1], [0.1, 0.1, 0.1], [-0.1, 0.1, 0.1]],
+        normals: vec![[0.0, 0.0, 1.0]; 3],
+        uv1: vec![[0.0; 2]; 3],
+        uv2: Vec::new(),
+        faces: vec![Face {
+            normal: [0.0, 0.0, 1.0],
+            distance: 0.0,
+            material: 0,
+            adjacent: [u16::MAX; 3],
+            vertices: [0, 1, 2],
+        }],
+        indices: vec![0, 1, 2],
+        skin: Some(skin),
+        dangly: None,
+        aabb: None,
+        saber: false,
+    };
+    let mut root = empty_node("armor", [0.0; 3], [1.0, 0.0, 0.0, 0.0], vec![pelvis]);
+    root.mesh = Some(mesh);
+    let ir = ModelIr::from_model(&Model {
+        name: "armor".into(),
+        classification: 0,
+        subclassification: 0,
+        affected_by_fog: false,
+        supermodel: None,
+        bounding_box: [0.0; 6],
+        radius: 1.0,
+        animation_scale: 1.0,
+        root,
+        animations: Vec::new(),
+    });
+    let retargeter = Retargeter::new(&ir, &gla, &Options::default());
+    let locals = vec![(Quat::IDENTITY, Vec3::ZERO); gla.bones.len()];
+    let posed = retargeter.pose(
+        &locals,
+        Vec3::ZERO,
+        (&[], &[], &[]),
+        (&mut Default::default(), 0.0),
+        0.0,
+    );
+    let rfoot_idx = ir.node_index("rfoot_g").expect("rfoot_g");
+    let mut globals: Vec<Quat> = ir
+        .nodes
+        .iter()
+        .map(|n| Quat::from_xyzw(n.rotation[0], n.rotation[1], n.rotation[2], n.rotation[3]))
+        .collect();
+    for (idx, rot) in posed.rotations {
+        let p_rot = ir.nodes[idx].parent.map_or(Quat::IDENTITY, |p| globals[p]);
+        globals[idx] = (p_rot * rot).normalize();
+    }
+    let skin_ir = ir.meshes[0].skin.as_ref().expect("skin");
+    let bind = &skin_ir.inverse_binds[0];
+    let bind_q = Quat::from_mat3(&Mat3::from_cols(
+        Vec3::new(bind[0][0], bind[1][0], bind[2][0]),
+        Vec3::new(bind[0][1], bind[1][1], bind[2][1]),
+        Vec3::new(bind[0][2], bind[1][2], bind[2][2]),
+    ));
+    let net_foot = (globals[rfoot_idx] * bind_q).normalize();
+    let twist_deg = net_foot.angle_between(Quat::IDENTITY).to_degrees();
+    assert!(
+        twist_deg < 1.0,
+        "ported armor foot net rotation should have <1° twist in neutral stand, got {twist_deg}°"
+    );
 }

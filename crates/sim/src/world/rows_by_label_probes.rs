@@ -425,9 +425,7 @@ fn snapshot_round_trip() -> Result<String, String> {
     sheet.feats.insert(feat);
     let versions = crate::wire::Versions::THIS_BUILD;
     let mut out = crate::wire::Writer::default();
-    sheet.encode_as(&mut out, versions);
-    sheet.picks.encode(&mut out);
-    sheet.bar.encode(&mut out);
+    crate::snapshot::encode_sheet(&sheet, &mut out);
     let mut input = crate::wire::Reader::new("probe", &out.0).with_versions(versions);
     let read = crate::snapshot::decode_sheet(&mut input).map_err(|e| format!("{e:?}"))?;
     input.finish().map_err(|e| format!("{e:?}"))?;

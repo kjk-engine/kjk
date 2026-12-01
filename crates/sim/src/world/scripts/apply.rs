@@ -26,9 +26,10 @@ pub(in crate::world) fn apply(
     mut players: Query<(&Id, &mut Player)>,
     mut objects: Query<(&Id, &mut Object)>,
     mut fighters: Query<(&Id, &mut Fighting)>,
-    (lives, mut placed): (
+    (lives, mut placed, mut shut): (
         Query<&crate::world::Lifetime>,
         Query<(&Id, &mut Placed), Without<Player>>,
+        ResMut<crate::world::shut_in::DoorShut>,
     ),
 ) {
     // The doors as they stand, for a jump's place.
@@ -160,6 +161,7 @@ pub(in crate::world) fn apply(
                     state: crate::snapshot::ObjectState {
                         state: made.facts.state,
                         trap,
+                        hidden: script::made_hidden(&made, &scripts.changes),
                         ..crate::snapshot::ObjectState::default()
                     },
                     facts: Some(made.facts),
@@ -193,13 +195,15 @@ pub(in crate::world) fn apply(
             origin[2] += 0.125 - crate::motion::SOLE_Z;
             origin
         });
-        stood.push((origin, space));
         // A scaled creature stands whole, as TSL's executable leaves it.
         let whole = crate::combat::Fighter::of(&sheet);
         let mut fighter = match balance {
             Some(_) => whole,
-            None => whole.hurt_as(made.facts.hit_points),
+            None => whole.hurt_as(made.facts.hit_points, sheet.flags),
         };
+        if fighter.alive() {
+            stood.push((origin, space));
+        }
         let named = (made.facts.template.as_str(), made.facts.tag.as_str(), false);
         fighter.stance_set = crate::world::stances::made_with(rules.0, &level.0, named);
         if let Some(kept) = made.kept {
@@ -247,6 +251,7 @@ pub(in crate::world) fn apply(
         })
         .or(made.kept.map(|kept| kept.look))
         .unwrap_or(fighter.look);
+        fighter.hidden = script::made_hidden(&made, &scripts.changes);
         commands.spawn((
             Id(crate::SimId(made.id.0)),
             Object {
@@ -256,7 +261,11 @@ pub(in crate::world) fn apply(
                 facts: Some(made.facts),
             },
             Placed(made.at),
-            Player(crate::motion::MotionState::standing(origin, made.yaw)),
+            Player(if fighter.alive() {
+                crate::motion::MotionState::standing(origin, made.yaw)
+            } else {
+                crate::motion::MotionState::dead(origin, made.yaw)
+            }),
             Fighting(fighter),
             PlayerSheet(sheet),
         ));
@@ -264,6 +273,16 @@ pub(in crate::world) fn apply(
     // The step's destroys, by id: the soonest each (the first of equals).
     let mut destroys: BTreeMap<u32, (Entity, u32, Option<Going>)> = BTreeMap::new();
     let changes = std::mem::take(&mut scripts.changes);
+    // The bodies a script destroyed at once this step: already gone for the
+    // scripts (`GetObjectByTag` finds them no more), so they hold no place a
+    // jump looks for.
+    let destroyed_now: Vec<u32> = changes
+        .iter()
+        .filter_map(|change| match change {
+            Change::Destroy { who, ms: 0, .. } => Some(who.0),
+            _ => None,
+        })
+        .collect();
     for change in changes {
         match change {
             Change::Sound {
@@ -299,7 +318,10 @@ pub(in crate::world) fn apply(
                 // free place of the rings about it within `install::JUMP` (the party
                 // jumped beside Kashyyyk's Star Map guardian would stand in
                 // its pedestal), clear of the other living bodies by the two
-                // bodies' personal spaces; no place, no jump.
+                // bodies' personal spaces; no place, no jump. A body a script
+                // destroyed at once this step holds no place: Sunry's trial
+                // takes the Republic prosecutor away as it jumps the Sith one
+                // onto the same mark (`k_pman_26a_aread`, issue 703).
                 let space = |id: u32| {
                     let own = objects
                         .iter()
@@ -314,18 +336,40 @@ pub(in crate::world) fn apply(
                         .any(|(of, fighting)| of.0 == id && fighting.0.alive())
                 };
                 let mine = space(who.0);
+                let stands =
+                    |id: SimId| id.0 != who.0 && alive(id) && !destroyed_now.contains(&id.0);
                 let taken: Vec<([f32; 3], f32)> = players
                     .iter()
-                    .filter(|(id, _)| id.0.0 != who.0 && alive(id.0))
+                    .filter(|(id, _)| stands(id.0))
                     .map(|(id, player)| (player.0.origin, mine + space(id.0.0)))
                     .collect();
+                let from = players
+                    .iter()
+                    .find(|(id, _)| id.0.0 == who.0)
+                    .map(|(_, player)| player.0.origin);
+                let object_states: std::collections::HashMap<u32, crate::snapshot::ObjectState> =
+                    objects
+                        .iter()
+                        .filter(|(id, _)| !destroyed_now.contains(&id.0.0))
+                        .map(|(_, object)| (object.index, object.state))
+                        .collect();
+                let state_of = |index: u32| {
+                    object_states
+                        .get(&index)
+                        .copied()
+                        .unwrap_or(crate::snapshot::ObjectState::GONE)
+                };
+                let reachable = |stand: [f32; 3]| {
+                    from.is_none_or(|origin| crate::walk::leads(&level.0, stand, origin, &state_of))
+                };
                 let free = level.0.with(states.as_deref(), |world| {
-                    crate::install::jump_place(
+                    crate::install::jump_place_reachable(
                         &level.0,
                         world,
                         to,
                         &taken,
                         (mine * collision::UNIT, crate::install::JUMP),
+                        &reachable,
                     )
                 });
                 #[cfg(feature = "probes")]
@@ -342,7 +386,7 @@ pub(in crate::world) fn apply(
                     free,
                     players
                         .iter()
-                        .filter(|(id, _)| id.0.0 != who.0 && alive(id.0))
+                        .filter(|(id, _)| stands(id.0))
                         .map(|(id, player)| (id.0.0, player.0.origin, mine + space(id.0.0))),
                 ));
                 if let Some(free) = free
@@ -378,16 +422,47 @@ pub(in crate::world) fn apply(
             } => {
                 if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
                     && !fighting.0.dead()
-                    && fighting
-                        .0
-                        .acting
-                        .is_none_or(|acting| acting.animation != animation)
                 {
-                    fighting.0.acting = Some(Acting {
-                        animation,
-                        since: clock.time_ms,
-                        ms,
-                    });
+                    let acting = &mut fighting.0.acting;
+                    match acting {
+                        // Going on with it; one asked to loop until stopped
+                        // now loops so.
+                        Some(going)
+                            if going.animation == animation && going.playing(clock.time_ms) =>
+                        {
+                            if ms == u32::MAX {
+                                going.ms = ms;
+                            }
+                        }
+                        _ => {
+                            *acting = Some(Acting {
+                                animation,
+                                since: clock.time_ms,
+                                ms,
+                            });
+                        }
+                    }
+                }
+            }
+            Change::StopAnimating { who, animation } => {
+                if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                    && fighting.0.acting.is_some_and(|acting| {
+                        acting.animation == animation && acting.ms == u32::MAX
+                    })
+                {
+                    fighting.0.acting = None;
+                }
+            }
+            // A creature keeps the flag on its fighter, a door or a
+            // placeable on its object state.
+            Change::Render { who, enabled } => {
+                if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                {
+                    fighting.0.hidden = !enabled;
+                } else if let Some((_, mut object)) =
+                    objects.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                {
+                    object.state.hidden = !enabled;
                 }
             }
             Change::Animate {
@@ -468,11 +543,18 @@ pub(in crate::world) fn apply(
             // `ActionOpenDoor` (`k_drd_death`) and its `OnOpen` (`a_luxa`)
             // begins Slusk's scene.
             Change::Door { door, open, by } => {
-                let Some((_, mut object)) = objects.iter_mut().find(|(id, _)| id.0.0 == door.0)
-                else {
+                let target = objects
+                    .iter()
+                    .find(|(id, _)| id.0.0 == door.0)
+                    .map(|(_, object)| (object.index, object.state, object.facts.clone()));
+                let Some((index, state, facts)) = target else {
                     continue;
                 };
-                if (object.state.state != 0) == open {
+                if (state.state != 0) == open {
+                    continue;
+                }
+                // Nor does one broken open (`world::objects`).
+                if !open && facts.as_deref().is_some_and(|facts| state.broken(facts)) {
                     continue;
                 }
                 // A door closes on no one passing through its doorway: it
@@ -481,36 +563,77 @@ pub(in crate::world) fn apply(
                 // once (its close looks for no one in the way), so it closes
                 // once no one in the doorway is on the move: its own queue
                 // asks again (Citadel Station's Exchange door, shut and locked
-                // behind Slusk as he walks through it to his desk). One
-                // standing still there with nothing left to do is shut in, as
-                // KOTOR shuts it. Grenn's officer stops a metre short of his
-                // mark outside the Exile's apartment in Residential 082 East,
-                // in the doorway, and the apartment's door (`a_grenn_intro`)
-                // must close and lock behind Grenn all the same.
-                let index = object.index;
-                let passing = players.iter().any(|(id, player)| {
-                    let alive = fighters
-                        .iter()
-                        .find(|(of, _)| of.0 == id.0)
-                        .is_none_or(|(_, fighting)| fighting.0.alive());
-                    let [x, y, _] = player.0.velocity;
-                    let busy =
-                        (scripts.state.actions.get(&id.0.0)).is_some_and(|queue| !queue.is_empty());
-                    alive
-                        && (x != 0.0 || y != 0.0 || busy)
-                        && crate::world::in_doorway(
-                            &level.0,
-                            index,
-                            player.0.origin,
-                            player.0.maxs_z,
-                        )
-                });
-                // Nor does one broken open (`world::objects`).
-                let broken =
-                    (object.facts.as_deref()).is_some_and(|facts| object.state.broken(facts));
-                if !open && broken {
-                    continue;
-                }
+                // behind Slusk as he walks through it to his desk). Nor does it
+                // lock shut across the path of an active mover whose goal is
+                // still through it (Peragus's airlock door `TO102PER` during
+                // `k_102exit`). One standing still there with nothing left to
+                // do does not keep it open: the door closes, and the body is
+                // put beside it (`shut_in`), never left inside it. Grenn's
+                // officer stops a metre short of his mark outside the Exile's
+                // apartment in Residential 082 East, in the doorway, and the
+                // apartment's door (`a_grenn_intro`) must close and lock behind
+                // Grenn all the same.
+                let door_states: std::collections::BTreeMap<u32, crate::snapshot::ObjectState> =
+                    if !open {
+                        objects
+                            .iter()
+                            .map(|(_, object)| (object.index, object.state))
+                            .collect()
+                    } else {
+                        std::collections::BTreeMap::new()
+                    };
+                let passing = !open
+                    && players.iter().any(|(id, player)| {
+                        let fighter = fighters.iter().find(|(of, _)| of.0 == id.0);
+                        let alive = fighter.is_none_or(|(_, fighting)| fighting.0.alive());
+                        if !alive {
+                            return false;
+                        }
+                        let [x, y, _] = player.0.velocity;
+                        let busy = (scripts.state.actions.get(&id.0.0))
+                            .is_some_and(|queue| !queue.is_empty());
+                        let in_way = (x != 0.0 || y != 0.0 || busy)
+                            && crate::world::in_doorway(
+                                &level.0,
+                                index,
+                                player.0.origin,
+                                player.0.maxs_z,
+                            );
+                        if in_way {
+                            return true;
+                        }
+                        let not_stuck = fighter.is_none_or(|(_, fighting)| {
+                            fighting.0.mind.walker.is_none_or(|w| !w.stuck())
+                        });
+                        not_stuck
+                            && scripts.state.goals.get(&id.0.0).is_some_and(|goal| {
+                                let target = crate::walk::on_floor(&level.0, goal.point);
+                                let open_state = |i: u32| {
+                                    door_states
+                                        .get(&i)
+                                        .copied()
+                                        .unwrap_or(crate::snapshot::ObjectState::GONE)
+                                };
+                                let shut_state = |i: u32| {
+                                    if i == index {
+                                        crate::snapshot::ObjectState {
+                                            state: 0,
+                                            lock: crate::snapshot::lock::LOCKED,
+                                            ..open_state(i)
+                                        }
+                                    } else {
+                                        open_state(i)
+                                    }
+                                };
+                                crate::walk::leads(&level.0, player.0.origin, target, &open_state)
+                                    && !crate::walk::leads(
+                                        &level.0,
+                                        player.0.origin,
+                                        target,
+                                        &shut_state,
+                                    )
+                            })
+                    });
                 if !open && passing {
                     let again = script::actions::Queued {
                         action: script::actions::Action::Door { door, open },
@@ -524,6 +647,10 @@ pub(in crate::world) fn apply(
                         .insert(0, again);
                     continue;
                 }
+                let Some((_, mut object)) = objects.iter_mut().find(|(id, _)| id.0.0 == door.0)
+                else {
+                    continue;
+                };
                 let from = players
                     .iter()
                     .find(|(id, _)| id.0.0 == by.0 && by != door)
@@ -533,6 +660,9 @@ pub(in crate::world) fn apply(
                     Some(facts) if open => facts.opening(from),
                     _ => u8::from(open),
                 };
+                if !open {
+                    shut.0 = true;
+                }
                 if open {
                     let opened = (door.0, script::last::OPENED);
                     scripts.state.last.insert(opened, by.0);
@@ -550,7 +680,12 @@ pub(in crate::world) fn apply(
                 let chart = level.0.module().and_then(|module| module.map);
                 let module = area.place.as_ref().map(|place| place.module.clone());
                 if let (Some(chart), Some(module)) = (chart, module) {
-                    crate::fog::reveal(&mut area.explored, &module, &chart, how);
+                    crate::fog::reveal(
+                        std::sync::Arc::make_mut(&mut area.explored),
+                        &module,
+                        &chart,
+                        how,
+                    );
                 }
             }
             Change::MapPin {
@@ -608,6 +743,9 @@ pub(in crate::world) fn apply(
             // (R1): a player's own its seat's companions no seat drives, a
             // party one every member and the seats' bodies (I30 P7).
             Change::Gather { around, who } => {
+                if scripts.state.party.solo {
+                    continue;
+                }
                 let member = |id: &Id, fighting: &Fighting| {
                     let mind = &fighting.0.mind;
                     fighting.0.alive()
@@ -640,6 +778,17 @@ pub(in crate::world) fn apply(
                     .map(|(id, _)| id.0)
                     .collect();
                 members.sort();
+                let door_states: std::collections::BTreeMap<u32, crate::snapshot::ObjectState> =
+                    objects
+                        .iter()
+                        .map(|(_, object)| (object.index, object.state))
+                        .collect();
+                let door_state = |index: u32| {
+                    door_states
+                        .get(&index)
+                        .copied()
+                        .unwrap_or(crate::snapshot::ObjectState::GONE)
+                };
                 let states = level.0.states(
                     objects
                         .iter()
@@ -648,6 +797,7 @@ pub(in crate::world) fn apply(
                 crate::world::coop_talk::gather(
                     &level.0,
                     states.as_deref(),
+                    &door_state,
                     SimId(around.0),
                     &members,
                     &mut players,
@@ -671,6 +821,16 @@ pub(in crate::world) fn apply(
                     let gained = i32::from(after.force_points()) - i32::from(before.force_points());
                     fighter.hp = i32::from(after.max_hp) * script::HUNDREDTHS;
                     fighter.fp = (fighter.fp + gained * script::HUNDREDTHS).max(0);
+                }
+            }
+            Change::Whole { who, sheet } => {
+                if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                    && fighting.0.alive()
+                {
+                    let fighter = &mut fighting.0;
+                    let now = crate::combat::effects::sheet_now(sheet, fighter, clock.time_ms);
+                    fighter.hp = i32::from(now.max_hp) * script::HUNDREDTHS;
+                    fighter.fp = i32::from(now.pool()) * script::HUNDREDTHS;
                 }
             }
             Change::CancelCombat { who } => {

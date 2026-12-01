@@ -18,8 +18,11 @@ pub mod anim_audit;
 mod cli_host;
 mod cli_join;
 mod cli_play;
+mod commands_verb;
+mod headless_net;
 mod installs_report;
 mod levels;
+mod lighting_verbs;
 #[cfg(feature = "probes")]
 pub mod probes;
 mod report_verbs;
@@ -101,6 +104,10 @@ probes!(
     probe,
     real_mods_probes,
     remote_census,
+    detail_bake,
+    light_kinds,
+    lighting_pack,
+    lighting_sweep,
     room_light_fit,
     room_lights,
     routines_verbs,
@@ -111,8 +118,10 @@ probes!(
     scene_log,
     scene_sweep,
     scenes,
+    script_feat_probes,
     script_verbs,
     security_verbs,
+    seated_probes,
     sim_probes,
     sim_verbs,
     skeleton_probe,
@@ -234,6 +243,13 @@ enum Command {
         /// Check one folder for a game instead: `--check k1 <folder>`
         #[arg(long, num_args = 2, value_names = ["GAME", "FOLDER"])]
         check: Option<Vec<String>>,
+    },
+    /// Every console command (`docs/CONSOLE.md`): its usage, the other
+    /// names it is accepted by and its help. Opens no window.
+    Commands {
+        /// Print the table as JSON, one object for each command
+        #[arg(long)]
+        json: bool,
     },
     /// Turn every module (or one, dumped in full) into the module IR.
     Modules {
@@ -440,6 +456,13 @@ enum Command {
         #[command(subcommand)]
         verb: MovieVerb,
     },
+    /// The new lighting as a download (`kjk_game::lighting_bakes`): a
+    /// game's baked lightmaps checked against its files, installed into the
+    /// store, listed and removed. The launcher downloads the files.
+    Lighting {
+        #[command(subcommand)]
+        verb: LightingVerb,
+    },
     /// The store every worktree shares (docs/IMPORT.md): imported game data
     /// and other derived files
     Store {
@@ -567,6 +590,97 @@ enum SavesVerb {
     Check {
         /// The corpus's folder; `kjk-artifacts/save-corpus` without it
         corpus: Option<std::path::PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum LightingVerb {
+    /// Compare a lighting download's manifest with this game's files, and
+    /// say whether it may be installed
+    Check {
+        /// The manifest, `kjk-lighting-<game>-<label>.txt`
+        manifest: std::path::PathBuf,
+        /// k1 or tsl: refuse a manifest for the other game
+        #[arg(long)]
+        game: Option<String>,
+        /// Print JSON objects, one a line, the answer last
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check, then install a lighting download into the store, in place of
+    /// an earlier one of its game
+    Install {
+        /// The manifest, `kjk-lighting-<game>-<label>.txt`
+        manifest: std::path::PathBuf,
+        /// The zip the manifest names
+        zip: std::path::PathBuf,
+        /// Print JSON objects, one a line, the answer last
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add the exact lines of a second manifest to the installed lighting
+    /// download of the same zip, without the zip
+    Refresh {
+        /// The second manifest, `kjk-lighting-<game>-<label>.manifest-2.txt`
+        manifest: std::path::PathBuf,
+        /// Print one JSON object on one line
+        #[arg(long)]
+        json: bool,
+    },
+    /// What lighting download is installed for each game
+    Status {
+        /// Print one JSON object on one line
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a game's lighting download
+    Remove {
+        /// k1 or tsl
+        game: String,
+        /// Print one JSON object on one line
+        #[arg(long)]
+        json: bool,
+    },
+    /// Pack a game's finished bakes into a lighting download: a zip and its
+    /// manifest (`lighting_pack`)
+    #[cfg(feature = "probes")]
+    Pack {
+        /// k1 or tsl
+        game: String,
+        /// The folder of the game's bakes, one folder for each module
+        folder: std::path::PathBuf,
+        /// The folder to write the zip and the manifest into
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// The download's label, in its file names
+        #[arg(long, default_value = "1")]
+        label: String,
+        /// Only the sets under a folder of this name, e.g. the round c1
+        #[arg(long)]
+        round: Option<String>,
+    },
+    /// How bright each baked lightmap of an area is on screen, against the
+    /// game's own stored lightmap of the same name (`lighting_sweep`)
+    #[cfg(feature = "probes")]
+    Sweep {
+        /// k1 or tsl
+        game: String,
+        /// The area's module, which holds its stored lightmaps
+        module: String,
+        /// The area's folder of baked lightmaps
+        set: std::path::PathBuf,
+    },
+    /// Write the second manifest of a lighting download packed before the
+    /// exact lines, stamped over this machine's files (`lighting_pack`)
+    #[cfg(feature = "probes")]
+    Restamp {
+        /// The download's manifest, `kjk-lighting-<game>-<label>.txt`
+        manifest: std::path::PathBuf,
+        /// The zip the manifest names
+        zip: std::path::PathBuf,
+        /// The second manifest to write
+        #[arg(long)]
+        out: std::path::PathBuf,
     },
 }
 
@@ -811,6 +925,7 @@ pub fn run() -> ExitCode {
             resource,
             module,
         }) => show::run(&discover(), &game, &resource, module.as_deref()),
+        Some(Command::Commands { json }) => commands_verb::run(json),
         Some(Command::Rules { game, out }) => rules_page::run(&discover(), &game, out),
         Some(Command::Texture {
             game,
@@ -858,6 +973,37 @@ pub fn run() -> ExitCode {
             }
             SavesVerb::Check { corpus } => saves_verbs::check(&discover(), corpus.as_deref()),
         },
+        Some(Command::Lighting { verb }) => match verb {
+            LightingVerb::Check {
+                manifest,
+                game,
+                json,
+            } => lighting_verbs::check(&manifest, game.as_deref(), json),
+            LightingVerb::Install {
+                manifest,
+                zip,
+                json,
+            } => lighting_verbs::install(&manifest, &zip, json),
+            LightingVerb::Refresh { manifest, json } => lighting_verbs::refresh(&manifest, json),
+            LightingVerb::Status { json } => lighting_verbs::status(json),
+            LightingVerb::Remove { game, json } => lighting_verbs::remove(&game, json),
+            #[cfg(feature = "probes")]
+            LightingVerb::Pack {
+                game,
+                folder,
+                out,
+                label,
+                round,
+            } => lighting_pack::run(&game, &folder, &out, &label, round.as_deref()),
+            #[cfg(feature = "probes")]
+            LightingVerb::Sweep { game, module, set } => {
+                lighting_sweep::run(&discover(), &game, &module, &set)
+            }
+            #[cfg(feature = "probes")]
+            LightingVerb::Restamp { manifest, zip, out } => {
+                lighting_pack::restamp(&manifest, &zip, &out)
+            }
+        },
         Some(Command::Store { verb }) => match verb {
             StoreVerb::Path => store_verbs::path(),
             StoreVerb::Du => store_verbs::du(),
@@ -896,6 +1042,10 @@ fn play(script: &str, headless: bool, size: (u32, u32), scene: runtime::Scene) -
             return ExitCode::from(2);
         }
     };
+    if let Err(error) = commands_verb::check_script(&commands) {
+        eprintln!("--cmds: {error}");
+        return ExitCode::from(2);
+    }
     let options = runtime::RunOptions {
         commands,
         script: script.to_string(),

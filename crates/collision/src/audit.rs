@@ -309,6 +309,8 @@ pub struct Input<'a> {
     /// Where the game puts players (feet): the module's entry, its
     /// waypoints. The flood starts from the spots under them.
     pub starts: &'a [[f32; 3]],
+    /// The islands whose walls were lowered. A spot over one is inside.
+    pub islands: &'a [crate::Island],
 }
 
 /// The grid and what the audit traces: read-only, so the threads that
@@ -463,16 +465,19 @@ impl Grid<'_> {
                 }
             }
         }
-        let inside = near || self.over_walkable(feet, traces) || {
-            // The player's own box rising: a ceiling with gaps narrower
-            // than the player (light wells, cracks between triangles) is
-            // still a roof.
-            *traces += 1;
-            let player = self.config.player;
-            let origin = [feet[0], feet[1], feet[2] - player.mins[2] + 0.01];
-            let roof = self.trace(origin, [origin[0], origin[1], origin[2] + ROOF], &player);
-            roof.fraction < 1.0 || roof.start_solid
-        };
+        let inside = near
+            || self.over_walkable(feet, traces)
+            || self.input.islands.iter().any(|island| island.holds(feet))
+            || {
+                // The player's own box rising: a ceiling with gaps narrower
+                // than the player (light wells, cracks between triangles) is
+                // still a roof.
+                *traces += 1;
+                let player = self.config.player;
+                let origin = [feet[0], feet[1], feet[2] - player.mins[2] + 0.01];
+                let roof = self.trace(origin, [origin[0], origin[1], origin[2] + ROOF], &player);
+                roof.fraction < 1.0 || roof.start_solid
+            };
         (near, inside)
     }
 }
