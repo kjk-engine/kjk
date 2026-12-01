@@ -221,38 +221,34 @@ impl Model {
                     .collect();
                 body.wrap(part, &points);
             }
-            if loose::switches::value_or("drawn_arms", 1.0) != 0.0 {
-                let arms = body.arms();
-                for &(part, node) in &arms {
-                    let to_node = crate::skin::to_mat4(&ir.nodes[node].world).inverse();
-                    let points: Vec<Vec3> = (skinned_on(ir, node).into_iter())
-                        .map(|p| to_node.transform_point3(p))
-                        .collect();
-                    body.cover(part, &points);
-                }
-                let node = |name: &str| ir.node_index(name);
-                for (forearm, hand) in HANDS {
-                    let (Some(forearm), Some(hand)) = (node(forearm), node(hand)) else {
-                        continue;
-                    };
-                    let Some(&(arm, _)) = arms.iter().find(|&&(_, n)| n == forearm) else {
-                        continue;
-                    };
-                    let to_hand = crate::skin::to_mat4(&ir.nodes[hand].world).inverse();
-                    let wrist =
-                        |n: usize| crate::skin::to_mat4(&ir.nodes[n].world).w_axis.truncate();
-                    let way = to_hand.transform_vector3(wrist(hand) - wrist(forearm));
-                    let under: Vec<usize> = (0..ir.nodes.len())
-                        .filter(|&n| {
-                            std::iter::successors(Some(n), |&n| ir.nodes[n].parent)
-                                .any(|n| n == hand)
-                        })
-                        .collect();
-                    let points: Vec<Vec3> = (skinned_by(ir, &under).into_iter())
-                        .map(|p| to_hand.transform_point3(p))
-                        .collect();
-                    body.hand(arm, hand, way, &points);
-                }
+            let arms = body.arms();
+            for &(part, node) in &arms {
+                let to_node = crate::skin::to_mat4(&ir.nodes[node].world).inverse();
+                let points: Vec<Vec3> = (skinned_on(ir, node).into_iter())
+                    .map(|p| to_node.transform_point3(p))
+                    .collect();
+                body.cover(part, &points);
+            }
+            let node = |name: &str| ir.node_index(name);
+            for (forearm, hand) in HANDS {
+                let (Some(forearm), Some(hand)) = (node(forearm), node(hand)) else {
+                    continue;
+                };
+                let Some(&(arm, _)) = arms.iter().find(|&&(_, n)| n == forearm) else {
+                    continue;
+                };
+                let to_hand = crate::skin::to_mat4(&ir.nodes[hand].world).inverse();
+                let wrist = |n: usize| crate::skin::to_mat4(&ir.nodes[n].world).w_axis.truncate();
+                let way = to_hand.transform_vector3(wrist(hand) - wrist(forearm));
+                let under: Vec<usize> = (0..ir.nodes.len())
+                    .filter(|&n| {
+                        std::iter::successors(Some(n), |&n| ir.nodes[n].parent).any(|n| n == hand)
+                    })
+                    .collect();
+                let points: Vec<Vec3> = (skinned_by(ir, &under).into_iter())
+                    .map(|p| to_hand.transform_point3(p))
+                    .collect();
+                body.hand(arm, hand, way, &points);
             }
             body
         });
@@ -481,9 +477,9 @@ fn skirt(ir: &ModelIr, found: &finder::Rig, skeleton: &Skeleton, body: &Body) ->
     })
 }
 
-/// The shins and thighs of `ir` that no mesh draws but its legs skirt:
-/// fewer than `bare_least` (1 by default) vertices of `sheets` outside a
-/// legs skirt carry one by half or more, and no mesh hangs on one. Nihilus's robe is the only thing on his legs,
+/// The shins and thighs of `ir` that no mesh draws but its legs skirt: no
+/// vertex of `sheets` outside a legs skirt is carried by one by half or
+/// more, and no mesh hangs on one. Nihilus's robe is the only thing on his legs,
 /// while a KOTOR 1 Jedi robe has boot-and-shin pieces under its skirt. A
 /// skirt vertex loses the share of its hanging that a bare leg carries, so
 /// it stays on the leg as in the original model.
@@ -496,7 +492,6 @@ fn bare_legs(ir: &ModelIr, sheets: &[Sheet]) -> Vec<usize> {
     let legs: Vec<usize> = shins.iter().copied().chain(thighs).collect();
     legs.into_iter()
         .filter(|&leg| {
-            let least = loose::switches::value_or("bare_least", 1.0) as usize;
             let held = (sheets.iter())
                 .flat_map(|sheet| {
                     (sheet.skin.iter().enumerate()).filter(|&(vertex, skin)| {
@@ -507,7 +502,7 @@ fn bare_legs(ir: &ModelIr, sheets: &[Sheet]) -> Vec<usize> {
                     })
                 })
                 .count();
-            !ir.meshes.iter().any(|mesh| mesh.node == leg) && held < least
+            !ir.meshes.iter().any(|mesh| mesh.node == leg) && held == 0
         })
         .collect()
 }
@@ -545,7 +540,6 @@ fn legs_skirt(ir: &ModelIr, mesh: usize) -> Vec<Option<f32>> {
         .map(|(&node, bind)| world(node) * crate::skin::to_mat4(bind))
         .collect();
     let count = mesh.positions.len();
-    let hang_thigh = loose::switches::on("hang_thigh");
     let mut at = Vec::with_capacity(count);
     let mut far = Vec::with_capacity(count);
     let mut shares = Vec::with_capacity(count);
@@ -580,20 +574,13 @@ fn legs_skirt(ir: &ModelIr, mesh: usize) -> Vec<Option<f32>> {
                 .fold(f32::MAX, f32::min)
         };
         let away = away_from(&[(0, 1), (1, 2)]);
-        // The switch `hang_thigh` makes the robe drape over a raised knee as
-        // v1's does, but it leaves the shins bare at rest and does not keep
-        // still.
-        let held_by = match hang_thigh {
-            true => away_from(&[(0, 1)]),
-            false => away,
-        };
         far.push(on_legs >= 0.5 && p.z < hips && away > SKIRT_AWAY);
         let ease = |t: f32| {
             let t = t.clamp(0.0, 1.0);
             t * t * (3.0 - 2.0 * t)
         };
         shares.push(
-            ease((held_by - HANG_NEAR) / (HANG_FAR - HANG_NEAR)) * ease((hips - p.z) / HANG_DROP),
+            ease((away - HANG_NEAR) / (HANG_FAR - HANG_NEAR)) * ease((hips - p.z) / HANG_DROP),
         );
         at.push(p);
     }

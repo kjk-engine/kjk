@@ -101,13 +101,9 @@ impl Hair {
     /// the air moves it `WIDTH_FINE / width` times as much. A rod's bending
     /// stiffness grows with the fourth power of its width, and its pull
     /// toward its rest shape is made stiffer with the square. A strand no
-    /// wider than `WIDTH_FINE` keeps the values, as every strand does with
-    /// `solid_locks=0`.
+    /// wider than `WIDTH_FINE` keeps the values.
     pub fn of(self, width: f32) -> Hair {
-        if width.is_nan()
-            || width <= WIDTH_FINE
-            || crate::switches::value_or("solid_locks", 1.0) == 0.0
-        {
+        if width.is_nan() || width <= WIDTH_FINE {
             return self;
         }
         let fine = WIDTH_FINE / width;

@@ -183,27 +183,17 @@ impl Before {
 /// `most`: how many, their length, and the time they span (with `carried`)
 /// when that is not exactly the frame.
 ///
-/// Every substep keeps the same length, unless `fixed_substep=0`. A resting
+/// Every substep keeps the same length. A resting
 /// cloth's sag, and a point's sag against one pass of a stiff pull, follow
 /// the substep's length. A frame of five shorter substeps among frames of
 /// four therefore jolted them. The time left over is `carried` to the next
-/// frame. When the substeps reach `most`, the frame's time is shared evenly,
-/// as with `fixed_substep=0`.
+/// frame. When the substeps reach `most`, the frame's time is shared evenly.
 pub(crate) fn schedule(
     carried: &mut f32,
     seconds: f32,
     rate: f32,
     most: u32,
 ) -> (u32, f32, Option<f32>) {
-    let fixed = crate::switches::value_or("fixed_substep", 1.0) != 0.0;
-    if !fixed {
-        *carried = 0.0;
-        // A frame of 1/60 s at 240 a second is 4.0000005 substeps in floats.
-        let due = seconds * rate - SUBSTEP_SLACK;
-        let substeps = (due.ceil() as u32).clamp(1, most);
-        let h = seconds.min(most as f32 / rate) / substeps as f32;
-        return (substeps, h, None);
-    }
     let h = 1.0 / rate;
     let due = *carried + seconds;
     let substeps = ((due / h + SUBSTEP_SLACK).floor() as u32).min(most);

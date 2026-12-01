@@ -828,9 +828,6 @@ pub fn replay_with(
         None => None,
     };
     let mut wearing = Wearing::new(&model);
-    // The switch `still_air` replays a record without its puffs, to weigh
-    // what the Force air and the blades do to the robe.
-    let still_air = loose::switches::on("still_air");
     let mut test_blast = TestBlast::from_env();
     if let Some(rate) = replay_rate() {
         wearing.set_rate(rate);
@@ -913,10 +910,7 @@ pub fn replay_with(
         if let Some(wind) = step.wind {
             wearing.set_wind(Vec3::from_array(wind));
         }
-        let mut puffs = match still_air {
-            true => Vec::new(),
-            false => step.puffs.clone(),
-        };
+        let mut puffs = step.puffs.clone();
         if let Some(blast) = &mut test_blast {
             puffs.extend(blast.at(step.ms, Vec3::new(step.root[0], step.root[1], step.root[2])));
         }

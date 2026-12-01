@@ -610,9 +610,7 @@ impl Pattern {
         }
         let faces_only: Vec<[u32; 3]> = facing.iter().map(|&(particles, _)| particles).collect();
         let stranded = pin_unheld_pieces(&faces_only, &mut pinned);
-        if crate::switches::value_or("hinge_pin", 1.0) != 0.0 {
-            pin_hinged_pieces(&faces_only, &at, &mut pinned);
-        }
+        pin_hinged_pieces(&faces_only, &at, &mut pinned);
         let mut pinned_faces = Vec::new();
         let mut outer_sheet = Vec::new();
         for (particles, sheet_index) in facing {
@@ -693,15 +691,12 @@ impl Pattern {
         // 0, so the reach put it back on its skinned place after the edges and
         // the bends had moved it. It took half of each of their corrections
         // and the other particle never got the rest, so they fought every
-        // substep. It is pinned, unless the switch `held_pinned=0` is given.
-        let held_pinned = crate::switches::value_or("held_pinned", 1.0) != 0.0;
+        // substep. It is pinned.
         let mut held = vec![false; particles];
-        if held_pinned {
-            for ((w, &hang), held) in weights.iter_mut().zip(&hangs).zip(&mut held) {
-                if *w > 0.0 && hang == 0.0 {
-                    *w = 0.0;
-                    *held = true;
-                }
+        for ((w, &hang), held) in weights.iter_mut().zip(&hangs).zip(&mut held) {
+            if *w > 0.0 && hang == 0.0 {
+                *w = 0.0;
+                *held = true;
             }
         }
         let mut posed = Vec::new();
@@ -1357,7 +1352,7 @@ pub struct Cloth {
     /// itself, found at the start of the frame (`find_tangles`).
     tangled: Vec<bool>,
     /// Each particle's pull out of crossings so far in this substep, which
-    /// is held to its untangle speed (`untangle_total=0` holds each pull).
+    /// is held to its untangle speed.
     pulled: Vec<Vec3>,
     /// Each crossing found at the start of the frame: the edge's two ends
     /// and the corners of the triangle it passes through.
@@ -1382,10 +1377,6 @@ pub struct Cloth {
     /// reset.
     waist_slide: f32,
     air: Air,
-    /// How much room each cape particle keeps from each arm it meets, from
-    /// 0 (the ragdoll's arm) to 1 (the sleeve as it is drawn), in the order
-    /// of its contacts (`Cloth::ease_arms`). Other contacts keep 1.
-    arm_rooms: Vec<Vec<f32>>,
     /// Scratch for the drawn normals: the skinned surface's and the
     /// cloth's.
     surface: Vec<Vec3>,
@@ -1433,9 +1424,6 @@ impl Cloth {
             drawn_offsets: vec![Vec3::ZERO; pattern.drawn.len()],
             waist_slide: f32::INFINITY,
             air: Air::default(),
-            arm_rooms: (pattern.collision.contacts.iter())
-                .map(|contacts| vec![1.0; contacts.len()])
-                .collect(),
             pattern,
         }
     }
@@ -1639,7 +1627,6 @@ impl Cloth {
             self.positions[index] = target + self.pinned_offsets[index];
         }
         self.previous.clone_from(&self.positions);
-        self.arm_rooms.iter_mut().for_each(|rooms| rooms.fill(1.0));
         self.capsules_now.clear();
         self.capsules_now.extend_from_slice(capsules);
         self.h_was = 1.0 / self.settings.rate;
@@ -1763,7 +1750,6 @@ impl Cloth {
         }
         self.constrain(h);
         self.limit();
-        self.ease_arms(h);
         // The body pushes the cloth before the cloth keeps off itself, so
         // the body cannot push one layer through another and leave it there.
         self.collide(floor, false);
@@ -1784,11 +1770,11 @@ impl Cloth {
                 self.fabric.stretch * scale,
             );
         }
-        // The folds of a legs skirt are damped (`fold_damping`, 0.3), as
-        // XPBD damps a constraint (Macklin and others, "XPBD", 2016), with β
-        // its damping coefficient. Its folds held between particles on the
-        // legs rang against the edges' hard limit.
-        let fold_damping = crate::switches::value_or("fold_damping", 0.3) * h;
+        // The folds of a legs skirt are damped (`FOLD_DAMPING`), as XPBD
+        // damps a constraint (Macklin and others, "XPBD", 2016). Its folds
+        // held between particles on the legs rang against the edges' hard
+        // limit.
+        let fold_damping = FOLD_DAMPING * h;
         let hangs = &self.pattern.hangs;
         for &hinge in &self.pattern.bends {
             let on_legs = hinge.corners.iter().any(|&k| hangs[k as usize] < 1.0);
@@ -1804,11 +1790,8 @@ impl Cloth {
         }
         let untangle = self.fabric.untangle * scale;
         let contacts = &self.pattern.collision.contacts;
-        let total = crate::switches::value_or("untangle_total", 1.0) != 0.0;
-        if total {
-            self.pulled.clear();
-            self.pulled.resize(weights.len(), Vec3::ZERO);
-        }
+        self.pulled.clear();
+        self.pulled.resize(weights.len(), Vec3::ZERO);
         for (group, turn) in self.crossings.iter().zip(&mut self.crossing_turns) {
             let goals = fitted(group, &self.positions, &self.targets_now, turn);
             for (&k, goal) in group.iter().zip(goals) {
@@ -1827,14 +1810,9 @@ impl Cloth {
                 );
                 let most = speed * h;
                 let pull = ((at - goal) * (w / (w + untangle))).clamp_length_max(most);
-                match total {
-                    true => {
-                        let sum = (self.pulled[k] - pull).clamp_length_max(most);
-                        self.positions[k] += sum - self.pulled[k];
-                        self.pulled[k] = sum;
-                    }
-                    false => self.positions[k] -= pull,
-                }
+                let sum = (self.pulled[k] - pull).clamp_length_max(most);
+                self.positions[k] += sum - self.pulled[k];
+                self.pulled[k] = sum;
             }
         }
         for (index, &w) in weights.iter().enumerate() {
@@ -1920,14 +1898,13 @@ impl Cloth {
         // A legs skirt's skinned places can lie inside a thigh, where the
         // collision does not let the particle go. The reach is measured from
         // the skinned place moved out of the particle's capsules, so the two
-        // do not fight (`reach_clear=0` measures from the skinned place).
-        let clear = crate::switches::value_or("reach_clear", 1.0) != 0.0;
+        // do not fight.
         for (index, &w) in weights.iter().enumerate() {
             if w == 0.0 {
                 continue;
             }
             let hang = self.pattern.hangs[index];
-            let target = match clear && hang < 1.0 {
+            let target = match hang < 1.0 {
                 true => clear_of(
                     self.targets_now[index],
                     self.positions[index],
@@ -2142,7 +2119,6 @@ impl Cloth {
         }
         let weights = &self.pattern.weights;
         let collision = &self.pattern.collision;
-        let mut contacts = Vec::new();
         for (index, &w) in weights.iter().enumerate() {
             if (w == 0.0 || held_only) && !self.pattern.held[index] {
                 continue;
@@ -2171,18 +2147,7 @@ impl Cloth {
                 }
             }
             let outward = self.normals[index].normalize_or_zero();
-            contacts.clear();
-            contacts.extend(
-                (collision.contacts[index].iter().zip(&self.arm_rooms[index])).map(
-                    |(&contact, &room)| match room < 1.0 {
-                        true => Contact {
-                            radius: self.arm_radius(contact, room),
-                            ..contact
-                        },
-                        false => contact,
-                    },
-                ),
-            );
+            let contacts = &collision.contacts[index];
             for _ in 0..CONTACT_PASSES {
                 let start = at;
                 let sides = &self.pattern.sides[index];
@@ -2213,8 +2178,8 @@ impl Cloth {
                     break;
                 }
             }
-            if let Some(way) = between(at, target, &contacts, &self.capsules_now) {
-                for contact in &contacts {
+            if let Some(way) = between(at, target, contacts, &self.capsules_now) {
+                for contact in contacts {
                     if let Some(posed) = self.capsules_now.get(contact.capsule)
                         && let Some(out) = out_along(at, posed, contact.radius, way)
                     {
@@ -2232,72 +2197,8 @@ impl Cloth {
         self.collided.clone_from(&self.positions);
     }
 
-    /// With the switch `arm_ease=1`, eases each cape particle's room from
-    /// each arm (`arm_rooms`) toward the room the arm leaves it against the
-    /// trunk, over `ARM_EASE`. The cape keeps off an arm as it is drawn
-    /// while the arm is away from the trunk. As the part of the arm nearest
-    /// the particle closes on the trunk, the room shrinks to the ragdoll's
-    /// arm, so the cape slides off and is not held between the arm and the
-    /// chest. Eased over time, the room never changes from one substep to
-    /// the next as a rule that holds or lets go does. Such rules made Darth
-    /// Nihilus's cape flicker around his arms. Without the switch, every
-    /// room stays at 1 and the cape keeps off the sleeves as they are
-    /// drawn.
-    fn ease_arms(&mut self, h: f32) {
-        let Cloth {
-            pattern,
-            fabric,
-            positions,
-            capsules_now,
-            arm_rooms,
-            ..
-        } = self;
-        if crate::switches::value_or("arm_ease", 0.0) == 0.0 {
-            return;
-        }
-        let parts = &pattern.body.parts;
-        let trunk: Vec<&Capsule> = (capsules_now.iter().zip(parts))
-            .filter(|(_, part)| part.trunk)
-            .map(|(capsule, _)| capsule)
-            .collect();
-        let ease = 1.0 - (-h / ARM_EASE).exp();
-        for (index, rooms) in arm_rooms.iter_mut().enumerate() {
-            if !pattern.capes[index] || pattern.weights[index] == 0.0 {
-                continue;
-            }
-            for (contact, room) in pattern.collision.contacts[index].iter().zip(rooms) {
-                let part = &parts[contact.capsule];
-                if part.trunk || part.head || part.leg {
-                    continue;
-                }
-                let Some(arm) = capsules_now.get(contact.capsule) else {
-                    continue;
-                };
-                let on_arm = closest_on_segment(positions[index], arm.ends[0], arm.ends[1]);
-                let gap = (trunk.iter())
-                    .map(|t| {
-                        on_arm.distance(closest_on_segment(on_arm, t.ends[0], t.ends[1])) - t.radius
-                    })
-                    .fold(f32::INFINITY, f32::min);
-                let open = part.drawn + 2.0 * fabric.thickness;
-                let share = ((gap - part.radius) / (open - part.radius)).clamp(0.0, 1.0);
-                let wanted = share * share * (3.0 - 2.0 * share);
-                *room += (wanted - *room) * ease;
-            }
-        }
-    }
-
-    /// The radius a cape particle keeps from an arm when its room is
-    /// `room` (`arm_rooms`): `contact`'s radius at 1, and the ragdoll's
-    /// arm at 0. Any other contact keeps its radius, with a room of 1.
-    fn arm_radius(&self, contact: Contact, room: f32) -> f32 {
-        let least = (self.pattern.body.parts[contact.capsule].radius + self.fabric.thickness)
-            .min(contact.radius);
-        least + (contact.radius - least) * room
-    }
-
     /// Each edge between two cape particles kept off the arms and the
-    /// hands, as far as its ends keep from them (`arm_radius`), so that an
+    /// hands, as far as its ends keep from them, so that an
     /// arm cannot pass between the particles. Kept off by its particles
     /// alone, a cape let a forearm through the middle of its triangles, and
     /// then hung on it. An edge keeps off an arm only on the side where its
@@ -2312,7 +2213,7 @@ impl Cloth {
             if !pattern.capes[a] || !pattern.capes[b] || wa + wb == 0.0 {
                 continue;
             }
-            for (k, contact) in contacts[a].iter().enumerate() {
+            for contact in &contacts[a] {
                 let part = &parts[contact.capsule];
                 if part.trunk || part.head || part.leg {
                     continue;
@@ -2323,9 +2224,7 @@ impl Cloth {
                 else {
                     continue;
                 };
-                let radius = self
-                    .arm_radius(*contact, self.arm_rooms[a][k])
-                    .min(self.arm_radius(contacts[b][other], self.arm_rooms[b][other]));
+                let radius = contact.radius.min(contacts[b][other].radius);
                 let Some(arm) = self.capsules_now.get(contact.capsule) else {
                     continue;
                 };
@@ -2761,13 +2660,12 @@ pub enum Limb {
     Other,
 }
 
+/// The damping coefficient β of a legs skirt's folds (seconds).
+const FOLD_DAMPING: f32 = 0.3;
+
 /// How many times a particle goes over the capsules it meets in a substep,
 /// as the strand solver's `CONTACT_PASSES`.
 const CONTACT_PASSES: usize = 2;
-
-/// How long a cape's room from an arm takes to follow the arm toward or
-/// away from the trunk (seconds, `Cloth::ease_arms`).
-const ARM_EASE: f32 = 0.15;
 
 fn matrix_of(frame: Frame) -> Mat4 {
     Mat4::from_rotation_translation(frame.rotation, frame.translation)
