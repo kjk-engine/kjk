@@ -168,6 +168,7 @@ const GROUPS: &[Group] = &[
     ("dual pistols", sim::pair_probes::probes),
     ("tsl effects", sim::effects_probes::probes),
     ("paralyzed talker", sim::uses::paralyzed_talker_probes),
+    ("untrained skills", sim::stealth::untrained_probes),
     ("tsl force", sim::force_probes::probes),
     ("force scream", sim::scream_probes::probes),
     ("holds", sim::hold_probes::probes),

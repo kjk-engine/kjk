@@ -3278,7 +3278,7 @@ impl Engine<'_> {
                 usize::try_from(int(args, 0))
                     .ok()
                     .zip(self.character(self.skilled(object(args, 1))))
-                    .is_some_and(|(skill, c)| c.sheet.skills.get(skill).is_some_and(|r| *r > 0)),
+                    .is_some_and(|(skill, c)| crate::stealth::has_skill(&c.sheet, skill)),
             ),
             // Both games': the rank with its effects and worn items, feats
             // and the key ability's modifier, as their executables read it
