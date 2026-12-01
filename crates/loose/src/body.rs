@@ -43,6 +43,15 @@ impl Capsule {
 const HEIGHTS: usize = 8;
 /// How many columns around its axis a part's shape has (`Shape`).
 const ANGLES: usize = 16;
+/// The most that a cell of a thigh's shape stands below a neighbouring cell
+/// (metres), up to `SHAPE_SPREAD` cells from a step. Revan's knee pad stood
+/// 35 mm above the cell beside it. A robe triangle across that step was
+/// pushed out at its middle while its corners kept the low radius, and the
+/// robe shook and never kept still. Spread around the whole thigh, the
+/// shape became round again, and pmbim's robe was pushed into its arms.
+const SHAPE_SLOPE: f32 = 0.005;
+/// How many cells from a step `SHAPE_SLOPE` reaches.
+const SHAPE_SPREAD: usize = 3;
 
 /// The radius of a limb as it is drawn, by height along its part's axis
 /// and angle around it, in the part's node frame. A thigh or a shin is not
@@ -350,7 +359,8 @@ impl Body {
     /// frame. Each cell takes the farthest point in it from the axis. An
     /// empty cell takes the farthest of its neighbours around the axis, then
     /// along it, or else the ragdoll's radius. No cell is less than the
-    /// ragdoll's radius or more than `FIT_MOST` beyond it. Toward an end that
+    /// ragdoll's radius or more than `FIT_MOST` beyond it. Then a thigh's
+    /// steps are eased (`SHAPE_SLOPE`). Last, toward an end that
     /// `fitted_ends` does not grow, the shape narrows to the ragdoll's
     /// radius at that end.
     pub fn shape(&mut self, part: usize, points: &[Vec3]) {
@@ -408,19 +418,47 @@ impl Body {
             }
         };
         for (row, cells) in shape.radii.iter_mut().enumerate() {
+            for (column, cell) in cells.iter_mut().enumerate() {
+                let mut radius = filled[row][column];
+                if radius.is_nan() {
+                    radius = neighbour(row, column);
+                }
+                *cell = radius.max(part.radius).min(part.radius + FIT_MOST);
+            }
+        }
+        // A cell keeps within `SHAPE_SLOPE` of its neighbours, by rising
+        // toward the higher one, so that no peak is lowered.
+        // On a thigh, a cell keeps within `SHAPE_SLOPE` of its neighbours up
+        // to `SHAPE_SPREAD` cells away from a step, by rising toward the
+        // higher one, so that no peak is lowered.
+        let iterations = match grows {
+            [true, true] => SHAPE_SPREAD,
+            _ => 0,
+        };
+        for _ in 0..iterations {
+            let before = shape.radii;
+            for row in 0..HEIGHTS {
+                for column in 0..ANGLES {
+                    let around = [
+                        before[row][(column + 1) % ANGLES],
+                        before[row][(column + ANGLES - 1) % ANGLES],
+                        before[row.saturating_sub(1)][column],
+                        before[(row + 1).min(HEIGHTS - 1)][column],
+                    ];
+                    let least = (around.iter()).fold(0.0f32, |most, &r| most.max(r - SHAPE_SLOPE));
+                    shape.radii[row][column] = before[row][column].max(least);
+                }
+            }
+        }
+        for (row, cells) in shape.radii.iter_mut().enumerate() {
             let share = (row as f32 + 0.5) / HEIGHTS as f32;
             let taper = match grows {
                 [true, false] => 1.0 - share,
                 [false, true] => share,
                 _ => 1.0,
             };
-            for (column, cell) in cells.iter_mut().enumerate() {
-                let mut radius = filled[row][column];
-                if radius.is_nan() {
-                    radius = neighbour(row, column);
-                }
-                let radius = radius.max(part.radius).min(part.radius + FIT_MOST);
-                *cell = part.radius + (radius - part.radius) * taper;
+            for cell in cells.iter_mut() {
+                *cell = part.radius + (*cell - part.radius) * taper;
             }
         }
         part.shape = Some(shape);
@@ -441,8 +479,11 @@ impl Body {
     /// with the garment's thickness `thick`. The radius reaches no farther
     /// out than the skinned place, so a point that the original skin lays
     /// inside the limb is not thrown out, and it is never less than the
-    /// radius without the fit (`Contact::bare`). Other parts keep
-    /// `Contact::now`.
+    /// radius without the fit (`Contact::bare`). On a thigh, it is never
+    /// less than the round fit's either (`Contact::now`). Where the shape
+    /// lay below the round fit, at the back of Revan's thighs, a fast thigh
+    /// went through the robe more often. On a shin, the round fit's floor
+    /// made the KOTOR 1 robe restless. Other parts keep `Contact::now`.
     pub(crate) fn keep(
         &self,
         contact: &Contact,
@@ -455,7 +496,11 @@ impl Body {
         };
         let [a, b] = posed.ends;
         let skinned = target.distance(closest_on_segment(target, a, b)) - INSIDE_MARGIN;
-        (drawn + thick).min(skinned).max(contact.bare)
+        let shaped = (drawn + thick).min(skinned).max(contact.bare);
+        match self.lower_leg(capsule) {
+            true => shaped,
+            false => shaped.max(contact.now(posed, target)),
+        }
     }
 
     /// Part `part`'s radius at the share `share` of the way along its axis
