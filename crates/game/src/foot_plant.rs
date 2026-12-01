@@ -67,12 +67,13 @@ pub const MOST_TILT_DEG: f32 = 30.0;
 pub const TILT_LIFT_M: (f32, f32) = (0.04, 0.12);
 /// The time constant (seconds) everything planted eases with: as the
 /// floor lean's (`ground_lean`).
-pub const EASE_S: f32 = 0.12;
+pub const EASE_S: f32 = rules::creatures::ground::EASE_MS / 1000.0;
 /// From how far (metres) from the camera a body's feet start to let go of
 /// the floor, and from where they are not planted at all.
 pub const FADE_M: (f32, f32) = (20.0, 25.0);
-/// How far (metres) over the ground a foot's trace starts: about the hip.
-pub const TRACE_FROM_M: f32 = 0.75;
+/// How far (metres) over the ground a foot's trace starts: clears a 45°
+/// walkable slope without catching high overhead tabletops/ledges.
+pub const TRACE_FROM_M: f32 = 0.45;
 /// How strongly a nearly straight leg's knee leans forward (metres: a leg
 /// bent by more than this keeps its own side), as `rig`'s elbow hangs.
 const KNEE_HANG_M: f32 = 0.02;
@@ -245,74 +246,51 @@ pub fn on_feet(name: &str) -> bool {
     !(name.contains("GETUP") || OFF.iter().any(|off| name.starts_with(off)))
 }
 
-/// The KOTOR clips (by name) a script or a conversation plays standing on
-/// both feet: under any other (sitting, lying, kneeling, a cutscene's own
-/// clip) the feet let go of the floor.
-const STANDING_CLIPS: &[&str] = &[
-    "pause1",
-    "pause2",
-    "pause3",
-    "pausesh",
-    "pausebrd",
-    "pausetrd",
-    "pausepsn",
-    "listen",
-    "tlknorm",
-    "tlkplead",
-    "tlkforce",
-    "tlklaugh",
-    "tlksad",
-    "flirt",
-    "salute",
-    "bow",
-    "greeting",
-    "taunt",
-    "victory",
-    "persuade",
-    "touchheart",
-    "rolleyes",
-    "standstill",
-    "nodyes",
-    "nodno",
-    "point",
-    "pointloop",
-    "pointdown",
-    "uppoint",
-    "downpoint",
-    "scanning",
-    "shrug",
-    "cuthand",
-    "lhandchop",
-    "hturnl",
-    "hturnr",
-    "meditatestand",
-    "usecomp",
-    "usecomplp",
-    "activate",
-    "inject",
-    "itemequip",
-    "offhood",
-    "onhood",
-    "castout1",
-    "castoutlp1",
-    "castout2",
-    "castoutlp2",
-    "castout3",
-    "castoutlp3",
+/// Scripted/conversation clips (by name) during which a body does not stand on
+/// both feet: sitting, meditating on the ground, kneeling, lying, dying,
+/// disabled/stunned loops, or rolls. Everything else (talks, greetings, Force
+/// powers, grenade/saber throws, scripted swings, dancing) keeps feet planted.
+const NON_STANDING_CLIPS: &[&str] = &[
+    "animloop01",
+    "animloop02",
+    "animloop03",
+    "animloop04",
+    "animloop05",
+    "meditatesit",
+    "meditate",
+    "disablemine",
+    "setmine",
+    "getfromgnd",
+    "kdtlkangry",
+    "kdtlksad",
+    "collapsestand",
+    "dead",
+    "dead3",
+    "die",
+    "cdie",
+    "prone",
+    "sleep",
+    "collapselp",
+    "spasm",
+    "talkprone",
+    "talkpronedie",
+    "choke",
+    "whirlwind",
+    "paralyzed",
+    "disabled",
+    "diveroll",
 ];
 
 /// Whether the clip named `name` (a script's or a conversation's) stands on
-/// both feet (`STANDING_CLIPS`, or a wield's ready stance, `g<wield>r<n>`).
+/// both feet: anything other than cutscene stunt clips (`cut001`…) and
+/// `NON_STANDING_CLIPS`.
 pub fn standing_clip(name: &str) -> bool {
-    let ready = name.len() == 4
-        && name.as_bytes()[0].eq_ignore_ascii_case(&b'g')
-        && name.as_bytes()[1].is_ascii_digit()
-        && name.as_bytes()[2].eq_ignore_ascii_case(&b'r')
-        && name.as_bytes()[3].is_ascii_digit();
-    ready
-        || STANDING_CLIPS
-            .iter()
-            .any(|standing| standing.eq_ignore_ascii_case(name))
+    let cut = name.len() >= 6
+        && name.as_bytes()[..3].eq_ignore_ascii_case(b"cut")
+        && name.as_bytes()[3..6].iter().all(u8::is_ascii_digit);
+    !cut && !NON_STANDING_CLIPS
+        .iter()
+        .any(|off| off.eq_ignore_ascii_case(name))
 }
 
 /// Whether JA's legs animation `name` is one of its stances on a slope
@@ -356,8 +334,14 @@ fn ease(value: f32, target: f32, seconds: f32) -> f32 {
 /// One foot's planting as last eased, and the floor last found under it.
 #[derive(Debug, Clone, Copy)]
 struct Foot {
-    /// Metres up from the ground.
-    offset: f32,
+    /// World-space floor height (game space, metres) eased for this foot so
+    /// walking up/down slopes does not lag behind the body's changing ground.
+    floor_z: Option<f32>,
+    /// Previous ankle XY (world metres) and traced walkable floor normal, used
+    /// to project `floor_z` along continuous slopes before easing.
+    slope_at: Option<(bevy::math::Vec2, Vec3)>,
+    /// Eased share (0 to 1) of planting currently applied to this foot.
+    share: f32,
     /// Its up, game space.
     up: Vec3,
     /// Where its trace was made (`CACHE_STEP_M` steps across and up) and
@@ -368,7 +352,9 @@ struct Foot {
 impl Default for Foot {
     fn default() -> Self {
         Foot {
-            offset: 0.0,
+            floor_z: None,
+            slope_at: None,
+            share: 0.0,
             up: Vec3::Z,
             traced: None,
         }
@@ -431,6 +417,7 @@ impl Feet {
     pub fn forget(&mut self) {
         for foot in &mut self.feet {
             foot.traced = None;
+            foot.slope_at = None;
         }
     }
 
@@ -447,7 +434,7 @@ impl Feet {
             && self
                 .feet
                 .iter()
-                .all(|foot| foot.offset.abs() < SETTLED && foot.up.angle_between(Vec3::Z) < SETTLED)
+                .all(|foot| foot.share < SETTLED && foot.up.angle_between(Vec3::Z) < SETTLED)
     }
 
     /// Plants the feet of the body `legs` (its nodes `nodes`) at `ms`, its
@@ -506,7 +493,7 @@ impl Feet {
             let lifted = lift * slope.clamp(0.0, 1.0);
             let lift = lift - lifted;
             let foot = &mut self.feet[side];
-            let (offset, up, floor_up) = if share > 0.0 {
+            let target = if share > 0.0 {
                 let key = (Vec3::new(ankle.x, ankle.y, ground) / CACHE_STEP_M)
                     .round()
                     .as_ivec3();
@@ -521,26 +508,72 @@ impl Feet {
                 };
                 match found {
                     Some(found) if found.z - ground >= -SHEER_M => {
-                        let offset = found.z - ground;
-                        let offset = (offset.abs() - DEADBAND_M).max(0.0).copysign(offset);
+                        let raw = found.z - ground;
+                        let offset = (raw.abs() - DEADBAND_M).max(0.0).copysign(raw);
+                        let offset = offset.clamp(-MOST_OFFSET_M, MOST_OFFSET_M);
                         let up = clamp_tilt(found.normal);
                         let tilt = stance_share(lift) * share;
-                        (
-                            offset.clamp(-MOST_OFFSET_M, MOST_OFFSET_M) * share,
+                        Some((
+                            offset,
+                            ground + offset,
                             Vec3::Z.slerp(up, tilt).normalize_or(Vec3::Z),
                             Vec3::Z.slerp(found.normal, share).normalize_or(Vec3::Z),
-                        )
+                            found.normal,
+                        ))
                     }
-                    _ => (0.0, Vec3::Z, Vec3::Z),
+                    _ => None,
                 }
             } else {
-                (0.0, Vec3::Z, Vec3::Z)
+                None
             };
-            wanted_offsets[side] = offset;
-            foot.offset = ease(foot.offset, offset, seconds);
+            let ankle_xy = ankle.truncate();
+            let (wanted_offset, floor_z, target_up, floor_up, traced_normal) = match target {
+                Some((offset, z, up, floor_up, normal)) => {
+                    (offset * share, z, up, floor_up, Some(normal))
+                }
+                None => (0.0, ground, Vec3::Z, Vec3::Z, None),
+            };
+            let target_share = if share > 0.0 { share } else { 0.0 };
+            foot.share = if first {
+                target_share
+            } else {
+                ease(foot.share, target_share, seconds)
+            };
+            if share <= 0.0 {
+                foot.slope_at = None;
+                if foot.share < SETTLED {
+                    foot.share = 0.0;
+                    foot.floor_z = None;
+                }
+            } else {
+                let slope_dz = match (foot.slope_at, traced_normal) {
+                    (Some((was_xy, was_normal)), Some(now_normal))
+                        if was_normal.angle_between(now_normal) < 0.1
+                            && now_normal.z >= collision::player::WALKABLE_NORMAL_Z =>
+                    {
+                        let d = ankle_xy - was_xy;
+                        -(was_normal.x * d.x + was_normal.y * d.y) / was_normal.z
+                    }
+                    _ => 0.0,
+                };
+                foot.slope_at = traced_normal.map(|n| (ankle_xy, n));
+                foot.floor_z = Some(match foot.floor_z {
+                    Some(was) if !first => ease(was + slope_dz, floor_z, seconds),
+                    _ => floor_z,
+                });
+            }
             let eased = 1.0 - (-seconds / EASE_S).exp();
-            foot.up = foot.up.lerp(up, eased).normalize_or(Vec3::Z);
-            posed[side] = Some((chain, foot.offset, foot.up, (lift, lifted), floor_up));
+            foot.up = if first {
+                target_up
+            } else {
+                foot.up.lerp(target_up, eased).normalize_or(Vec3::Z)
+            };
+            let offset = foot
+                .floor_z
+                .map_or(0.0, |z| (z - ground).clamp(-MOST_OFFSET_M, MOST_OFFSET_M))
+                * foot.share;
+            wanted_offsets[side] = wanted_offset;
+            posed[side] = Some((chain, offset, foot.up, (lift, lifted), floor_up));
         }
         let lowest = wanted_offsets.into_iter().fold(0.0f32, f32::min);
         self.wanted = (-lowest).clamp(0.0, most_drop.max(0.0));

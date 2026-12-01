@@ -316,6 +316,17 @@ fn weapon_holdings() {
     }
 }
 
+/// Humanoid feet planted on slopes, ledges, drawn floors, and while walking up
+/// and down a ramp (`kjk_game::foot_plant_probes::probes`). Needs `--features
+/// rig` (the game's library, Bevy); install-free checks run without game files.
+#[test]
+fn foot_planting() {
+    #[cfg(not(feature = "rig"))]
+    println!("foot_planting skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed("foot plant", &kjk_game::foot_plant_probes::probes(), 13);
+}
+
 /// The fight's grunts (`kjk_game::grunts::probes`): the odds, the lines,
 /// and each character's grunts kept `combat.grunts.gap_ms` apart, a gap
 /// started only by a grunt heard (#265). Needs `--features rig`; no installs.

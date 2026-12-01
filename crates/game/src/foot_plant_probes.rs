@@ -50,6 +50,8 @@ pub fn probes() -> Checks {
         ("feet on the drawn floor", drawn_floor()),
         ("feet in JA's slope stance", slope_stance()),
         ("feet walking across a slope", walking()),
+        ("feet walking up and down a slope", walking_up_and_down()),
+        ("standing clips kept", standing_clips()),
         ("feet let go", let_go()),
         ("feet cost", cost()),
         ("feet of K1's body on a slope", k1_slope()),
@@ -583,6 +585,91 @@ fn walking() -> Result<String, String> {
     check(
         worst <= STEP_M,
         format!("planting moves an ankle at most {worst:.4} m a frame"),
+    )
+}
+
+/// Walking up and down a 20° ramp at 1.4 m/s: smoothing floor height instead of
+/// `found.z - ground` keeps planted soles within `SOLE_M` of the ramp without lag.
+fn walking_up_and_down() -> Result<String, String> {
+    let mut stand = Stand::made(false);
+    let mut feet = Feet::default();
+    let yaw = Quat::from_rotation_z(YAW_DEG.to_radians());
+    let up = sloped(yaw * Vec3::NEG_X);
+    let mut floor = plane(AT, up);
+    let along = yaw * Vec3::X;
+    let speed = 1.4f32;
+    let mut at = AT;
+    let mut worst_up: f32 = 0.0;
+    let mut worst_down: f32 = 0.0;
+    let mut ms = 0.0;
+    for frame in 0..180 {
+        let dir = if frame < 90 { 1.0 } else { -1.0 };
+        at += along * (dir * speed * (FRAME_MS as f32 / 1000.0));
+        at = at.with_z(AT.z - (up.x * (at.x - AT.x) + up.y * (at.y - AT.y)) / up.z);
+        let (root, _) = stand.frame(
+            &mut feet,
+            (at, 1.0, foot_plant::MOST_DROP_M),
+            &mut floor,
+            None,
+            ms,
+        );
+        if frame > 5 {
+            let off = (stand.soles(root).iter().flatten())
+                .map(|&p| over(&mut floor, p).abs())
+                .fold(0.0, f32::max);
+            if frame < 90 {
+                worst_up = worst_up.max(off);
+            } else {
+                worst_down = worst_down.max(off);
+            }
+        }
+        ms += FRAME_MS;
+    }
+    check(
+        worst_up <= SOLE_M && worst_down <= SOLE_M,
+        format!("uphill within {worst_up:.4} m, downhill within {worst_down:.4} m"),
+    )
+}
+
+/// Denylist allows standing scripts/talks/powers/swings while disabling sitting,
+/// kneeling, lying, incapacitation, and cutscene stunt clips.
+fn standing_clips() -> Result<String, String> {
+    let keep = [
+        "talkinj",
+        "listeninj",
+        "throwgren",
+        "throwsab",
+        "forcecrush",
+        "forcerage",
+        "dance",
+        "open",
+        "g1a1",
+        "cuthand",
+    ];
+    let drop = [
+        "animloop01",
+        "meditatesit",
+        "meditate",
+        "disablemine",
+        "sleep",
+        "prone",
+        "dead",
+        "choke",
+        "diveroll",
+        "cut001",
+        "cut039wl",
+    ];
+    let bad_keep: Vec<_> = keep
+        .into_iter()
+        .filter(|name| !foot_plant::standing_clip(name))
+        .collect();
+    let bad_drop: Vec<_> = drop
+        .into_iter()
+        .filter(|name| foot_plant::standing_clip(name))
+        .collect();
+    check(
+        bad_keep.is_empty() && bad_drop.is_empty(),
+        format!("wrongly dropped {bad_keep:?}, wrongly kept {bad_drop:?}"),
     )
 }
 

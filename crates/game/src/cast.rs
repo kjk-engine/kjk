@@ -4143,6 +4143,9 @@ impl Cast {
                     player.origin = at.origin;
                     crate::aim_pose::sighted((level, states.as_deref()), newest, id, &player)
                 });
+            let staged = newest.is_some_and(|newest| {
+                entity(newest, id).is_some_and(|e| staged_cut_for(newest, level, e))
+            });
             placing.push(Placing {
                 id,
                 member,
@@ -4155,6 +4158,7 @@ impl Cast {
                 drawn,
                 flinches,
                 sighted,
+                staged,
                 full: posing.contains(&id) || falls || in_place || death_plays,
                 reach,
                 look,
@@ -4172,7 +4176,6 @@ impl Cast {
             eye: self.eye,
             camera: self.camera,
             drawn_floor: &self.drawn_floor.1,
-            staged: newest.is_some_and(|newest| staged_cut(newest, level)),
             holdings: &self.holdings,
         };
         // A grapple finisher's grabbers are posed after everyone else: their
@@ -4334,6 +4337,7 @@ struct Placing<'a> {
     drawn: Option<DrawPose>,
     flinches: Vec<(Location, Vec3, f32)>,
     sighted: Option<Vec3>,
+    staged: bool,
     full: bool,
     reach: &'a [(Blade, Hand)],
     look: Option<(Vec3, f32)>,
@@ -4352,8 +4356,6 @@ struct Stage<'a> {
     eye: Option<Vec3>,
     camera: Option<Vec3>,
     drawn_floor: &'a crate::drawn_floor::DrawnFloor,
-    /// A staged conversation or an animated cut is under way.
-    staged: bool,
     holdings: &'a Holdings,
 }
 
@@ -4428,7 +4430,7 @@ impl Placing<'_> {
         // frame keeps its legs as last planted, and stands lowered for them.
         let near = stage.camera.map_or(1.0, |camera| {
             foot_plant::near_share(camera.distance(stands))
-        }) * if stage.staged { 0.0 } else { 1.0 };
+        }) * if self.staged { 0.0 } else { 1.0 };
         if member.body.legs.is_none() && !member.figure.feet.settled() {
             member.figure.feet = foot_plant::Feet::default();
         }
@@ -4504,16 +4506,25 @@ pub fn line_pair(snapshot: &Snapshot, talk: &Conversation) -> LinePair {
     }
 }
 
-/// Whether a conversation under way in `snapshot` is an animated cut or a
-/// staged one (its bodies on their stunt clips' marks).
-fn staged_cut(snapshot: &Snapshot, level: &sim::Level) -> bool {
+/// Whether `entity` participates in a staged conversation or animated cut under
+/// way in `snapshot` (its body on stunt clips' marks), leaving other co-op
+/// characters in the level unaffected.
+fn staged_cut_for(snapshot: &Snapshot, level: &sim::Level, entity: &EntityState) -> bool {
     let Some(scripts) = level.scripts() else {
         return false;
     };
+    let who = ObjectId(entity.id.0);
     (snapshot.talk.conversations.iter()).any(|talk| {
-        scripts
+        let staged = scripts
             .dialogue(&talk.dialog)
-            .is_some_and(|dlg| dlg.animated_cut || dlg.staged())
+            .is_some_and(|dlg| dlg.animated_cut || dlg.staged());
+        staged
+            && (talk.holds(who)
+                || talk.speaker == who
+                || talk.owner == who
+                || talk.pc == who
+                || talk.listener_now == who
+                || (talk.party && snapshot.in_party(entity)))
     })
 }
 
