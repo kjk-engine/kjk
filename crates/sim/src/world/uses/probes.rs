@@ -2728,7 +2728,9 @@ fn placeable_point_scenario() -> Result<(Option<usize>, bool, f32), String> {
                 .entities
                 .iter()
                 .find(|entity| entity.kind == crate::Kind::Avatar(Seat(0)))
-                .map_or(f32::MAX, |entity| crate::math::flat_distance(entity.position, point));
+                .map_or(f32::MAX, |entity| {
+                    crate::math::flat_distance(entity.position, point)
+                });
         }
         used |= notices
             .iter()
@@ -2743,8 +2745,8 @@ fn placeable_point_scenario() -> Result<(Option<usize>, bool, f32), String> {
 /// shape's front face (`body_point`), making `Walk::near` true with the shape
 /// and false without it.
 fn drawn_walk_scenario() -> Result<(bool, bool), String> {
-    use collision::{Contents, LevelBuilder, Tag};
     use crate::module::{ObjectData, Placement};
+    use collision::{Contents, LevelBuilder, Tag};
     let near = |shaped: bool| -> Result<bool, String> {
         let mut builder = LevelBuilder::new();
         builder.aabb(

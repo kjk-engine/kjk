@@ -2880,7 +2880,11 @@ fn creature_alpha_without_envmap_solid() {
         assert!(invisible_facts.all_transparent);
         assert_eq!(
             worn_surface(
-                surface((0, true), 1.0, (Some(&invisible_facts), &[&invisible_facts])),
+                surface(
+                    (0, true),
+                    1.0,
+                    (Some(&invisible_facts), &[&invisible_facts])
+                ),
                 &[&invisible_facts],
                 true,
                 0,
