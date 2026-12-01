@@ -734,7 +734,7 @@ pub(crate) fn start(
             return;
         }
         for &entity in &prev.stand_ins {
-            commands.entity(entity).despawn();
+            commands.entity(entity).try_despawn();
         }
     }
 
@@ -823,7 +823,7 @@ fn finish(
         warmed.scene_warmed = true;
     }
     for &entity in &warmup.stand_ins {
-        commands.entity(entity).despawn();
+        commands.entity(entity).try_despawn();
     }
     commands.remove_resource::<Warmup>();
     counts
