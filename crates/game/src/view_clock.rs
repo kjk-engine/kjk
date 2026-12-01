@@ -22,13 +22,13 @@ pub fn view_ms(presented: &Presented) -> f64 {
         + (current.time_ms as f64 - previous.time_ms as f64) * f64::from(presented.alpha())
 }
 
-/// Issued simulation `time_ms` for `ViewClock` and frame-age metrics.
+/// Pending simulation time (ms) between `last` and `issued_tick` + `clock_alpha`.
 ///
-/// Anchored to `last.time_ms` rather than `rate.time_ms(issued_tick)` because
-/// tactical breaks (`Action::Break`..`Action::Resume`) advance `tick` while
-/// holding `Snapshot::time_ms` still; over a campaign save `rate.time_ms(tick)`
-/// can sit minutes ahead of `last.time_ms`.
-pub(crate) fn issued_sim_ms(
+/// Computed as a relative duration rather than an absolute `rate.time_ms(issued_tick)`
+/// so `ViewClock` stays strictly in `Snapshot::time_ms` coordinates even when
+/// `Snapshot::time_ms` diverges from `rate.time_ms(tick)` (reloaded saves or
+/// tactical breaks `Action::Break`..`Action::Resume`).
+pub(crate) fn in_flight_ms(
     rate: TickRate,
     last: &Snapshot,
     issued_tick: u64,
@@ -36,14 +36,14 @@ pub(crate) fn issued_sim_ms(
     paused: bool,
 ) -> f64 {
     if paused || last.paused_by.is_some() {
-        return last.time_ms as f64;
+        return 0.0;
     }
     let issued_tick = issued_tick.max(last.tick);
     let pending_ms = rate
         .time_ms(issued_tick)
         .saturating_sub(rate.time_ms(last.tick));
     let next_tick_ms = f64::from(rate.msec(issued_tick + 1));
-    (last.time_ms + pending_ms) as f64 + f64::from(clock_alpha.clamp(0.0, 1.0)) * next_tick_ms
+    pending_ms as f64 + f64::from(clock_alpha.clamp(0.0, 1.0)) * next_tick_ms
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,7 +57,7 @@ pub(crate) struct FrameIn<'a> {
     pub dt_ms: f64,
     pub scale: f32,
     pub tick_ms: f64,
-    pub issued_ms: f64,
+    pub in_flight_ms: f64,
     pub newest_landed: &'a Arc<Snapshot>,
     pub queued: bool,
     pub saturated: bool,
@@ -226,11 +226,12 @@ impl ViewClock {
             if self.mode != ViewMode::Async {
                 self.seed(frame.current_view_ms, frame.dt_ms, newest_ms);
             }
+            let issued_ms = newest_ms + frame.in_flight_ms.max(0.0);
             let held = self.advance_async(
                 frame.dt_ms,
                 frame.scale,
                 frame.tick_ms,
-                frame.issued_ms,
+                issued_ms,
                 newest_ms,
                 frame.saturated,
                 frame.paused,
@@ -456,12 +457,11 @@ pub fn probes() -> sim::probe::Checks {
             sat_clock.push(sat_snaps[sat_idx].clone());
         }
         let newest = &sat_snaps[sat_idx];
-        let issued_ms = newest.time_ms as f64 + 16.0;
         let out = sat_clock.present(&FrameIn {
             dt_ms: 19.0,
             scale: 1.0,
             tick_ms: 8.0,
-            issued_ms,
+            in_flight_ms: 16.0,
             newest_landed: newest,
             queued: true,
             saturated: frame >= 3,
@@ -518,12 +518,11 @@ pub fn probes() -> sim::probe::Checks {
             low_fps_clock.push(low_fps_snaps[low_fps_idx].clone());
         }
         let newest = &low_fps_snaps[low_fps_idx];
-        let issued_ms = newest.time_ms as f64 + 32.0;
         let out = low_fps_clock.present(&FrameIn {
             dt_ms: 34.0,
             scale: 1.0,
             tick_ms: 8.0,
-            issued_ms,
+            in_flight_ms: 32.0,
             newest_landed: newest,
             queued: true,
             saturated: frame >= 3,
@@ -552,7 +551,7 @@ pub fn probes() -> sim::probe::Checks {
         dt_ms: 8.0,
         scale: 1.0,
         tick_ms: 8.0,
-        issued_ms: 8.0,
+        in_flight_ms: 0.0,
         newest_landed: &snaps[1],
         queued: false,
         saturated: false,
@@ -567,7 +566,7 @@ pub fn probes() -> sim::probe::Checks {
         dt_ms: 8.0,
         scale: 1.0,
         tick_ms: 8.0,
-        issued_ms: 40.0,
+        in_flight_ms: 16.0,
         newest_landed: &snaps[3],
         queued: true,
         saturated: false,
@@ -579,7 +578,7 @@ pub fn probes() -> sim::probe::Checks {
         dt_ms: 8.0,
         scale: 1.0,
         tick_ms: 8.0,
-        issued_ms: 24.0,
+        in_flight_ms: 0.0,
         newest_landed: &snaps[3],
         queued: false,
         saturated: false,
@@ -591,7 +590,7 @@ pub fn probes() -> sim::probe::Checks {
         dt_ms: 8.0,
         scale: 1.0,
         tick_ms: 8.0,
-        issued_ms: 24.0,
+        in_flight_ms: 0.0,
         newest_landed: &snaps[3],
         queued: false,
         saturated: false,
@@ -636,12 +635,12 @@ pub fn probes() -> sim::probe::Checks {
                 sim::MAX_CATCH_UP,
                 sim::MAX_CATCH_UP,
             );
-            let issued_ms = issued_sim_ms(rate, &landed, acc.tick(), acc.alpha(), false);
+            let in_flight_ms = in_flight_ms(rate, &landed, acc.tick(), acc.alpha(), false);
             let out = clock.present(&FrameIn {
                 dt_ms,
                 scale: 1.0,
                 tick_ms: 1000.0 / f64::from(rate.hz()),
-                issued_ms,
+                in_flight_ms,
                 newest_landed: &landed,
                 queued: true,
                 saturated: false,
@@ -725,8 +724,8 @@ pub fn probes() -> sim::probe::Checks {
             sim::MAX_CATCH_UP,
             sim::MAX_CATCH_UP,
         );
-        let issued_ms = issued_sim_ms(rate, &camp_last, camp_acc.tick(), camp_acc.alpha(), false);
-        let age_ms = issued_ms - camp_last.time_ms as f64;
+        let in_flight_ms = in_flight_ms(rate, &camp_last, camp_acc.tick(), camp_acc.alpha(), false);
+        let age_ms = in_flight_ms;
         if !(0.0..=64.0).contains(&age_ms) {
             camp_age_ok = false;
         }
@@ -734,7 +733,7 @@ pub fn probes() -> sim::probe::Checks {
             dt_ms,
             scale: 1.0,
             tick_ms: 1000.0 / f64::from(rate.hz()),
-            issued_ms,
+            in_flight_ms,
             newest_landed: &camp_last,
             queued: true,
             saturated: false,
@@ -755,6 +754,35 @@ pub fn probes() -> sim::probe::Checks {
         camp_prev = vm;
     }
     let camp_pass = skew_ms >= 150 && camp_age_ok && camp_held_after == 0 && camp_fractional >= 25;
+
+    let rate_125 = TickRate::new(125).expect("125 Hz");
+    let rate_60 = TickRate::new(60).expect("60 Hz");
+    let snap_at = |tick: u64, paused_by: Option<Seat>| {
+        let mut s = (*snaps[0]).clone();
+        s.tick = tick;
+        s.paused_by = paused_by;
+        s
+    };
+    let f125 = in_flight_ms(rate_125, &snap_at(2_763_970, None), 2_763_972, 0.5, false);
+    let f60_0 = in_flight_ms(rate_60, &snap_at(0, None), 0, 0.0, false);
+    let f60_1 = in_flight_ms(rate_60, &snap_at(0, None), 1, 0.0, false);
+    let f60_2_from_0 = in_flight_ms(rate_60, &snap_at(0, None), 2, 0.0, false);
+    let f60_2_from_1 = in_flight_ms(rate_60, &snap_at(1, None), 3, 0.0, false);
+    let f60_3 = in_flight_ms(rate_60, &snap_at(0, None), 3, 0.0, false);
+    let clamped_low = in_flight_ms(rate_125, &snap_at(100, None), 90, -0.5, false);
+    let clamped_high = in_flight_ms(rate_125, &snap_at(100, None), 101, 1.5, false);
+    let paused_flag = in_flight_ms(rate_125, &snap_at(100, None), 102, 0.5, true);
+    let paused_world = in_flight_ms(rate_125, &snap_at(100, Some(Seat(0))), 102, 0.5, false);
+    let rate_pass = (f125 - 20.0).abs() < 1e-6
+        && f60_0.abs() < 1e-6
+        && (f60_1 - 16.0).abs() < 1e-6
+        && (f60_2_from_0 - 33.0).abs() < 1e-6
+        && (f60_2_from_1 - 34.0).abs() < 1e-6
+        && (f60_3 - 50.0).abs() < 1e-6
+        && clamped_low.abs() < 1e-6
+        && (clamped_high - 16.0).abs() < 1e-6
+        && paused_flag == 0.0
+        && paused_world == 0.0;
 
     vec![
         (
@@ -857,6 +885,15 @@ pub fn probes() -> sim::probe::Checks {
                 camp_pass,
                 format!(
                     "skew_ms {skew_ms}, age_ok {camp_age_ok}, held_after {camp_held_after}, fractional {camp_fractional}"
+                ),
+            ),
+        ),
+        (
+            "in_flight_ms_exact_across_rates",
+            sim::probe::check(
+                rate_pass,
+                format!(
+                    "125Hz {f125:.2}, 60Hz [0:{f60_0:.1} 1:{f60_1:.1} 2a:{f60_2_from_0:.1} 2b:{f60_2_from_1:.1} 3:{f60_3:.1}], clamp [{clamped_low:.1} {clamped_high:.1}], paused [{paused_flag:.1} {paused_world:.1}]"
                 ),
             ),
         ),
