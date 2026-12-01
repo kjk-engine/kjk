@@ -2113,17 +2113,21 @@ impl Figure {
         {
             // A get-up turned to start where the death left the body,
             // once its legs have taken it up (`adopt`).
-            let turn = self
-                .rising
-                .filter(|rising| rising.legs_from_ms.is_some())
-                .zip(self.rose)
-                .map_or(0.0, |(rising, rose)| {
-                    rising.turn_at((ms - rose as f64) as f32)
-                });
+            let turn = self.rising_turn(ms);
             let yaw = Quat::from_rotation_z((turned.legs_yaw + turn).to_radians());
             pose[root] = (yaw * pose[root].0, yaw * pose[root].1);
         }
         pose
+    }
+
+    /// Get-up turn (game degrees) added to `legs_yaw` while rising from a fall.
+    fn rising_turn(&self, ms: f64) -> f32 {
+        self.rising
+            .filter(|rising| rising.legs_from_ms.is_some())
+            .zip(self.rose)
+            .map_or(0.0, |(rising, rose)| {
+                rising.turn_at((ms - rose as f64) as f32)
+            })
     }
 
     /// Holds a gun of KOTOR wield number `wield` (`stance::wield`), as the
@@ -2721,6 +2725,8 @@ pub struct Cast {
     /// Each conversation's speaker and since when (sim ms) it has spoken
     /// its lines running (`note_talking`).
     talking: Vec<Talking>,
+    #[cfg(feature = "probes")]
+    talking_pinned: bool,
     /// The KOTOR clips each body posed plays this frame and how far into
     /// each (seconds), by its model: what keys its emitters and lights
     /// (`own_fx::BodyClips`).
@@ -2842,6 +2848,8 @@ impl Cast {
             wields,
             unequipped: Vec::new(),
             talking: Vec::new(),
+            #[cfg(feature = "probes")]
+            talking_pinned: false,
             body_clips: BTreeMap::new(),
         }
     }
@@ -4047,11 +4055,25 @@ impl Cast {
         }
     }
 
+    /// Pins conversation speakers for transition probes (`transition_probes`).
+    #[cfg(feature = "probes")]
+    pub(crate) fn probe_talk(&mut self, talks: Vec<(u32, SimId, u64)>) {
+        self.talking = talks
+            .into_iter()
+            .map(|(id, who, since)| Talking { id, who, since })
+            .collect();
+        self.talking_pinned = true;
+    }
+
     /// Notes each conversation's speaker in `snapshot` (but an animated
     /// cut's or a staged one's, its bodies on their stunt clips): since its
     /// first line of those it says running, so its talk loops on through
     /// them; forgets those of a conversation that has ended.
     fn note_talking(&mut self, snapshot: Option<&Snapshot>, level: &sim::Level) {
+        #[cfg(feature = "probes")]
+        if self.talking_pinned {
+            return;
+        }
         let talks = snapshot.map_or(&[][..], |snapshot| &snapshot.talk.conversations[..]);
         let scripts = level.scripts();
         let talking = talks.iter().filter_map(|talk| {
@@ -5779,7 +5801,7 @@ fn place<T: Transforms>(
             // drawn on the pose, is the flinch where the sim plays it.
             let pained = gait.is_some() || pained(&at.state);
             flinch.follow(free, pained, false);
-            let mut shown: Vec<_> = shows
+            let mut shows_shown: Vec<_> = shows
                 .shown(
                     acted,
                     ms,
@@ -5792,18 +5814,22 @@ fn place<T: Transforms>(
             // A script's clip that does not stand (a fall, a kneel) lets the
             // feet go for as long as it shows, fading out too.
             let on_feet = on_feet
-                && (shown.iter()).all(|(clip, _, _)| foot_plant::standing_clip(&clip.clip().name));
+                && (shows_shown.iter())
+                    .all(|(clip, _, _)| foot_plant::standing_clip(&clip.clip().name));
             let wield = figure.breath.wield;
-            shown.extend(
+            shows_shown.extend(
                 draw.shown(acted, ms, acting::draw_of(wield))
                     .into_iter()
                     .chain(flinch.shown(acted, ms, wield))
                     .filter(|_| at.alive),
             );
-            // Out of a fight, its own clips (`gait`) unless a script's plays.
+            // Out of a fight, its own clips (`gait`), layered underneath
+            // scripts' clips (`shows`) so gestures and dialogue never drop
+            // to the JA base posture or lose `gait.facing` damping.
+            let mut shown = Vec::new();
             let mut facing = None;
             if let Some(gait) = gait {
-                let wanted = (at.alive && !armed && !readying && shown.is_empty())
+                let wanted = (at.alive && !armed && !readying)
                     .then(|| crate::gait::of_body(at.state.legs.anim, at.state.torso.anim))
                     .flatten();
                 let legs = figure.yaw().unwrap_or(0.0);
@@ -5812,24 +5838,21 @@ fn place<T: Transforms>(
                     travel: y.atan2(x).to_degrees(),
                     legs,
                 };
-                gait.follow(wanted, motion, ms);
+                gait.follow(wanted, motion, !armed, ms);
                 facing = gait.facing();
                 shown.extend(gait.shown());
             }
+            shown.extend(shows_shown);
             // A JA model faces its legs' yaw (in the pose); a KOTOR body,
             // which faces +Y, turns a quarter back to match. Under a KOTOR
-            // clip, whose root faces +Y, the body turns to the yaw instead
-            // (its gait's facing, while it shows).
-            let faces = if shown.is_empty() {
-                figure.yaw()
+            // clip (or while `gait` is still catching up to `legs_yaw`),
+            // the body turns at `body.root` instead.
+            let turn_root = !shown.is_empty() || facing.is_some();
+            let faces = facing.or(figure.yaw()).unwrap_or(0.0);
+            let yaw = if turn_root {
+                (faces + figure.rising_turn(ms)).to_radians()
             } else {
-                facing.or(figure.yaw())
-            };
-            let faces = faces.unwrap_or(0.0);
-            let yaw = if shown.is_empty() {
                 0.0
-            } else {
-                faces.to_radians()
             };
             edit(transforms, body.root, |t| {
                 *t = Transform::from_translation(soles)
@@ -6021,7 +6044,7 @@ fn place<T: Transforms>(
                     let gaze = look
                         .filter(|_| eye.is_none())
                         .map(|look| look.in_model(to_model, root));
-                    let ahead = to_model * head_look::ahead(faces);
+                    let ahead = to_model * head_look::ahead(faces + figure.rising_turn(ms));
                     // Aiming, it leans its head toward the gun side about
                     // the way its legs face. Not the body looked through,
                     // whose eye hangs on its head.
@@ -6091,7 +6114,7 @@ fn place<T: Transforms>(
                 head(figure, transforms, level);
                 return None;
             }
-            let ja = figure.pose_facing(ms, shown.is_empty());
+            let ja = figure.pose_facing(ms, !turn_root);
             // Under JA's rules the hand always turns with the hilt.
             let in_fist = if rules.duel() && !audit_off("fist") {
                 figure.duel_share(ms)

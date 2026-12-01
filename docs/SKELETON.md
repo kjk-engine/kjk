@@ -254,21 +254,26 @@ serve idles, dialogue and cutscenes; the weapon is hidden out of combat.
 - Out of a fight a player's body, and a humanoid creature's, moves as
   KOTOR's characters do (the
   owner's call, 2026-10-05: JA's male stance and walk looked wrong on
-  K1's female bodies): alive, its weapons away, no script's animation, and
+  K1's female bodies): alive, its weapons away,
   its legs in JA's plain standing, its idle, walking or running
   (forwards or sideways), its own clip of the same (`pause1`, `walk`, `run`, through its supermodel chain,
   so a woman's are the female ones; a creature's read with its look,
-  `CreatureClips`) is laid over the JA pose. Anything
+  `CreatureClips`) is laid over the JA pose, underneath any scripted clip
+  or conversation talk (`acting::Shows`). Anything
   else (a fight, a jump, a roll, a Force move) is JA's.
 - Facing (the owner's call): moving, the body turns to the way it goes,
   720° a second, as KOTOR's characters do (KOTOR has no strafing): a
   strafe runs sideways facing its way, not crabbing at JA's 60° leg turn.
   Going backwards is JA's own backpedal (`BOTH_WALKBACK1`,
   `BOTH_RUNBACK1`): KOTOR has none, and its walk or run played in
-  reverse looks wrong. Standing, it faces as JA's legs do.
+  reverse looks wrong. Standing or talking, it turns smoothly toward JA's
+  `legs_yaw` (`catching_up` holds root-yaw ownership after gait weights
+  reach zero until caught up, avoiding single-frame root snaps).
 - Each clip's weight eases in or out over 0.25 s, laid over the JA pose as
   one weighted mean, so standing to walking cross-fades the clips and the
-  gait fades back into JA's pose. Standing plays at its own pace; walking
+  gait fades back into JA's pose; swapped scripted/talk clips
+  (`acting::Shows::shown_since`) also cross-fade from when they begin
+  showing rather than popping to weight 1. Standing plays at its own pace; walking
   and running by distance, a cycle per stride (`appearance.2da`'s
   `walkdist`, `rundist`), so the feet keep to the floor.
 - The view only: the sim's skeleton (JA's) still decides what a blade

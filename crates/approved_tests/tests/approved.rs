@@ -338,6 +338,21 @@ fn head_looking() {
     probed("head look", &kjk_game::head_look_probes::probes(), 15);
 }
 
+/// Gait catch-up, scripted fade-in/out blending, and conversation root turns
+/// (`kjk_game::transition_probes::probes`). Needs `--features rig`; install-free
+/// checks run without game files.
+#[test]
+fn transition_blends() {
+    #[cfg(not(feature = "rig"))]
+    println!("transition_blends skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed(
+        "transition snaps",
+        &kjk_game::transition_probes::probes(),
+        12,
+    );
+}
+
 /// The fight's grunts (`kjk_game::grunts::probes`): the odds, the lines,
 /// and each character's grunts kept `combat.grunts.gap_ms` apart, a gap
 /// started only by a grunt heard (#265). Needs `--features rig`; no installs.
