@@ -587,6 +587,10 @@ impl Move<'_, '_> {
             let attack = self.attack_held();
             let state = &mut arms.fighter.saber.duel;
             state.kick_held = kick;
+            // A press made now still counts toward the repeated presses.
+            if block && !state.block_down {
+                state.press(now);
+            }
             state.block_down = block;
             state.from_cancel = false;
             state.aimed &= attack;

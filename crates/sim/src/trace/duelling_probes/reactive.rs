@@ -22,11 +22,11 @@
 
 use super::super::duels::play;
 use crate::Seat;
-use crate::combat::Fighter;
 use crate::combat::saber::duel::exchange::Guard;
+use crate::combat::{Fighter, Outcome};
 use crate::probe::{Checks, check};
 use crate::snapshot::Snapshot;
-use rules::duel::{costs, perfect};
+use rules::duel::{costs, perfect, reactive};
 
 pub(super) fn probes() -> Checks {
     vec![
@@ -49,6 +49,12 @@ pub(super) fn probes() -> Checks {
         ),
         ("advanced_wind_up_not_cancelled", wind_up("advanced", false)),
         ("reactive_cancel_shows_forward_pose", cancel_pose()),
+        ("reactive_repeated_presses_halve_window", repeated_presses()),
+        (
+            "reactive_repeated_attack_clicks_halve_window",
+            attack_presses(),
+        ),
+        ("reactive_perfect_block_forgets_presses", perfect_forgets()),
         ("reactive_attack_and_return_not_cancelled", committed()),
         ("reactive_transition_end_lag_not_cancelled", transition()),
     ]
@@ -225,6 +231,125 @@ fn wind_up(rules: &str, cancels: bool) -> Result<String, String> {
             blocked.saber.duel.block_held,
             costs::SWING,
             timeline(&seat)
+        ),
+    )
+}
+
+/// Seat 1 presses block three times, each 3 steps (24 ms) after the one
+/// before, then waits 80 steps (640 ms) and presses block once more. The
+/// first press opens a window of normal length. The second and third are
+/// repeated presses (`reactive::REPEAT_MS`), and each opens a window
+/// `reactive::REPEAT_PERCENT` as long as the one before it. The last press
+/// comes after a longer gap, and opens a window of normal length again.
+fn repeated_presses() -> Result<String, String> {
+    let ticks = fight(
+        "reactive-guard",
+        "tick 1 h1=block\ntick 2\ntick 1 h1=block\ntick 2\ntick 1 h1=block\ntick 80\n\
+         tick 1 h1=block",
+    )?;
+    four_windows(&ticks, [0, 3, 6, 87], "presses of block")
+}
+
+/// Seat 1 holds block for 100 steps, then clicks attack three times, each
+/// 3 steps after the one before, then waits 80 steps and clicks attack
+/// once more. A press of attack while holding block counts as a press as a
+/// press of block does: the windows are of normal length, then
+/// `reactive::REPEAT_PERCENT` of the one before twice, then of normal
+/// length again after the longer gap. The first click comes long after the
+/// press of block that began the block, so it is not a repeated press.
+fn attack_presses() -> Result<String, String> {
+    let ticks = fight(
+        "reactive-guard",
+        "tick 100 h1=block\ntick 1 h1=block b1=attack\ntick 2 h1=block\n\
+         tick 1 h1=block b1=attack\ntick 2 h1=block\ntick 1 h1=block b1=attack\n\
+         tick 80 h1=block\ntick 1 h1=block b1=attack",
+    )?;
+    four_windows(&ticks, [100, 103, 106, 187], "clicks of attack")
+}
+
+/// The windows the presses on `steps` (after `SETTLE`) of `ticks` opened:
+/// the first of normal length, the second and third each
+/// `reactive::REPEAT_PERCENT` of the one before, and the last of normal
+/// length again.
+fn four_windows(ticks: &[Snapshot], steps: [usize; 4], what: &str) -> Result<String, String> {
+    let window_at = |step: usize| {
+        let snapshot = ticks.get(SETTLE + step)?;
+        let f = seat(snapshot)?;
+        Some(f.saber.duel.perfect_until.saturating_sub(snapshot.time_ms))
+    };
+    let windows: Vec<u64> = steps.iter().filter_map(|&at| window_at(at)).collect();
+    let [first, second, third, after] = windows[..] else {
+        return Err(format!("only {} of the 4 {what} were seen", windows.len()));
+    };
+    let shorter = |window: u64| window * reactive::REPEAT_PERCENT / 100;
+    check(
+        first > 0 && second == shorter(first) && third == shorter(second) && after == first,
+        format!(
+            "the windows of the four {what} lasted {first}, {second}, {third} and {after} ms \
+             (expected {first}, {}, {} and {first})",
+            shorter(first),
+            shorter(shorter(first))
+        ),
+    )
+}
+
+/// Seat 0 stands close to seat 1 and swings at it, and seat 1 holds block.
+/// A first fight finds the step on which seat 0's first blow meets seat 1's
+/// block. The fight is then played again. This time seat 1 lets go of block
+/// for a step and presses it again, 20 and 10 steps before the blow, and
+/// clicks attack 3 steps before it. The click is the third press in a row,
+/// so it opens a window a quarter as long as normal (two repeated presses),
+/// which still covers the blow. On the step of the perfect block, the
+/// repeated presses are forgotten: none is counted, and no earlier press is
+/// kept.
+fn perfect_forgets() -> Result<String, String> {
+    let hold = "h1=block s1=0 s0=1 b0=attack r0=-1";
+    let tap = "s1=0 s0=1 b0=attack r0=-1";
+    let close = |keys: String| {
+        format!(
+            "scenario probe\nrules reactive-guard\nseed 7\n\
+             fighter 0 medium x=0 defence=2 tiers=2 fp=100 hp=40000\n\
+             fighter 1 medium x=45 yaw=180 defence=2 tiers=2 fp=100 hp=40000\n\
+             sheet 1 level=20\nbegin\ntick 1 b0=attack b1=attack\ntick {}\n{keys}",
+            SETTLE - 1
+        )
+    };
+    let held = play(&close(format!("tick 300 {hold}\n")))?;
+    let parried = |f: &Fighter| f.newest().any(|event| event.result == Outcome::Parried);
+    let blow = (seat_from(&held, SETTLE).iter())
+        .position(|(_, f)| parried(f))
+        .ok_or("seat 0's blow never met seat 1's held block")?;
+    if blow < 22 {
+        return Err(format!(
+            "seat 0's first blow came {blow} steps in, too soon to press before"
+        ));
+    }
+    let ticks = play(&close(format!(
+        "tick {} {hold}\ntick 1 {tap}\ntick 9 {hold}\ntick 1 {tap}\ntick 7 {hold}\n\
+         tick 1 {hold} b1=attack\ntick 60 {hold}\n",
+        blow - 21
+    )))?;
+    let seat = seat_from(&ticks, SETTLE);
+    let click = seat.get(blow - 3).map(|&(at, f)| {
+        let duel = f.saber.duel;
+        (duel.repeats, duel.perfect_until.saturating_sub(at))
+    });
+    let perfect = seat.iter().find(|(_, f)| f.saber.duel.perfect_at != 0);
+    let Some(&(at, f)) = perfect else {
+        return Err(format!(
+            "seat 1 made no perfect block; at the click (repeated presses, window ms) {click:?}"
+        ));
+    };
+    let duel = f.saber.duel;
+    check(
+        click.is_some_and(|(repeats, _)| repeats == 2)
+            && duel.repeats == 0
+            && duel.block_pressed_at == 0,
+        format!(
+            "at the click of attack, seat 1 had (repeated presses, window ms) {click:?}, expected \
+             2 repeated presses; at its perfect block, at {at} ms, it has {} repeated presses and \
+             its last press is kept at {} (expected 0 and 0)",
+            duel.repeats, duel.block_pressed_at
         ),
     )
 }

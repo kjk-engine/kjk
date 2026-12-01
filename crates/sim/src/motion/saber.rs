@@ -585,12 +585,25 @@ impl Move<'_, '_> {
             arms.fighter.saber.duel.perfect_until = 0;
         }
         let state = &mut arms.fighter.saber.duel;
+        // Under the Reactive Guard rules, every press of the block button
+        // counts toward the repeated presses (`duel::repeated_press`), even
+        // one made while no block is allowed, such as during a swing. So does
+        // every press of attack with block held. A press of both on one step
+        // counts once.
+        if reactive && ((down && !state.block_down) || pressed) {
+            state.press(now);
+        }
         // The attempt's pose plays from the press that opened the window,
-        // of attack or of block (`aimed_at`, `world::sabers`' `wield`).
+        // of attack or of block (`aimed_at`, `world::sabers`' `wield`). Under
+        // the Reactive Guard rules, a press after repeated presses opens a
+        // shorter window (`duel::repeated_window_ms`).
         if pressed || block_pressed {
             let mut window = duel::standing::window_ms(duel::window(), arms.kit.reflex);
             if arms.targeted {
                 window = duel::aim::window_ms(window);
+            }
+            if reactive {
+                window = duel::repeated_window_ms(window, state.repeats);
             }
             state.perfect_until = now + window;
             state.aimed_at = now;

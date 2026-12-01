@@ -594,9 +594,13 @@ impl Step<'_> {
         if x.perfect {
             // One press of attack makes at most one perfect block, so the
             // perfect block closes the window that the press opened.
+            // Under the Reactive Guard rules, a perfect block also forgets
+            // the repeated presses of block, so the next press of block
+            // opens a window of normal length (`Duel::forget_presses`).
             let state = &mut self.men[d].f.saber.duel;
             state.perfect_at = now;
             state.perfect_until = 0;
+            state.forget_presses();
             if x.riposte {
                 let attacker = &mut self.men[a].f;
                 attacker.weapon_wait_ms = attacker.weapon_wait_ms.max(perfect::RIPOSTE_FREEZE_MS);

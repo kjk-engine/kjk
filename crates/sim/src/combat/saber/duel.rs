@@ -304,6 +304,16 @@ pub struct Duel {
     /// after it. Set as each transition begins (`motion::saber`), and 0
     /// under any other rules.
     pub end_lag_until: u64,
+    /// When the player last pressed block, or attack with block held, under
+    /// the Advanced - Reactive Guard rules (`Duel::press`). A press of block
+    /// counts whether or not a block was allowed then. 0 before any press,
+    /// and after a perfect block.
+    pub block_pressed_at: u64,
+    /// How many repeated presses in a row the player has made
+    /// (`repeated_press`). Each one halves the perfect block window that a
+    /// press opens (`repeated_window_ms`). A press after a longer gap, or a
+    /// perfect block, sets it back to 0.
+    pub repeats: u8,
 }
 
 impl Duel {
@@ -342,6 +352,8 @@ impl Duel {
         swing_began: 0,
         late_swing: None,
         end_lag_until: 0,
+        block_pressed_at: 0,
+        repeats: 0,
     };
 
     /// The flags in bit order.
@@ -395,6 +407,8 @@ impl Duel {
         out.u64(self.swing_began);
         out.u16(self.late_swing.map_or(NO_SWING, Move::index));
         out.u64(self.end_lag_until);
+        out.u64(self.block_pressed_at);
+        out.u8(self.repeats);
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<Duel, DecodeError> {
@@ -499,8 +513,13 @@ impl Duel {
                 index => Some(Move::from_index(index).ok_or(input.invalid("duel late swing", at))?),
             };
         }
-        // Before the reactive guard, no transition's end lag was kept.
-        let end_lag_until = if reactive { input.u64()? } else { 0 };
+        // Before the reactive guard, no transition's end lag and no press
+        // of block was kept.
+        let (end_lag_until, block_pressed_at, repeats) = if reactive {
+            (input.u64()?, input.u64()?, input.u8()?)
+        } else {
+            (0, 0, 0)
+        };
         Ok(Duel {
             points,
             block_held: flag(0),
@@ -534,6 +553,8 @@ impl Duel {
             swing_began,
             late_swing,
             end_lag_until,
+            block_pressed_at,
+            repeats,
         })
     }
 
@@ -548,6 +569,27 @@ impl Duel {
             (true, true) => Guard::Active,
             (true, false) => Guard::Held,
         }
+    }
+
+    /// Counts a press at `now` that may open the perfect block window, under
+    /// the Advanced - Reactive Guard rules: a press of block, or a press of
+    /// attack with block held. A repeated press (`repeated_press`) adds one
+    /// to `repeats`, and any other press sets it back to 0.
+    pub fn press(&mut self, now: u64) {
+        self.repeats = if repeated_press(self.block_pressed_at, now) {
+            self.repeats.saturating_add(1)
+        } else {
+            0
+        };
+        self.block_pressed_at = now;
+    }
+
+    /// Sets the repeated presses back to none, so that the next press opens
+    /// a perfect block window of normal length. A perfect block does this
+    /// under the Advanced - Reactive Guard rules.
+    pub fn forget_presses(&mut self) {
+        self.repeats = 0;
+        self.block_pressed_at = 0;
     }
 
     /// Tired (`exchange::tired`): it has `meters::TIRED` block points or
@@ -631,6 +673,24 @@ pub fn heavy(style: Style) -> bool {
 /// the blocker's own Reflex save is counted (`standing::window_ms`).
 pub fn window() -> u64 {
     perfect::WINDOW_MS[difficulty::LEVEL.min(perfect::WINDOW_MS.len() - 1)]
+}
+
+/// Whether a press at `now` is a repeated press, under the Advanced -
+/// Reactive Guard rules: it comes no more than `reactive::REPEAT_MS` after
+/// the previous press, made at `last` (0 for none). A press is a press of
+/// block, or of attack with block held (`Duel::press`).
+pub fn repeated_press(last: u64, now: u64) -> bool {
+    last != 0 && now.saturating_sub(last) <= rules::duel::reactive::REPEAT_MS
+}
+
+/// The perfect block window (ms) that a press opens after
+/// `repeats` repeated presses in a row, from the window `normal_ms` it
+/// would open otherwise. Each repeated press keeps `reactive::REPEAT_PERCENT`
+/// of the window before it.
+pub fn repeated_window_ms(normal_ms: u64, repeats: u8) -> u64 {
+    (0..repeats).fold(normal_ms, |window, _| {
+        window * rules::duel::reactive::REPEAT_PERCENT / 100
+    })
 }
 
 /// Whether the disarm guard refuses a disarm at `now` (`docs/SABER-RULES.md`

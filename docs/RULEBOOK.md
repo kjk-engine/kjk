@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `a932f6bd07ae4f43`.
+Edition `944cbe3eba834e68`.
 
 ## Contents
 
@@ -329,6 +329,7 @@ Edition `a932f6bd07ae4f43`.
   - [Grabs](#duel-grab)
   - [NPC Saber Fighters](#duel-npc)
   - [Targeted Blocks](#duel-targeted)
+  - [Reactive Guard](#duel-reactive)
 - [Scripts](#scripts)
   - [Script Checks](#scripts-answers)
   - [Conversation](#scripts-talk)
@@ -13338,6 +13339,22 @@ With Targeted blocks on, a player's perfect block window lasts 150% of its norma
 The reticule shows the side of a swing by a hostile fighter in front of the player within 4 meters.
 
 <sub>Source: ours: the targeted blocks spec. Code: `sim::combat::saber::duel::aim::threat_range`.</sub>
+
+### <a id="duel-reactive"></a>Reactive Guard
+
+Under the Advanced - Reactive Guard rules, a player's press of the block button opens the perfect block window. A player who presses block, or attack while holding block, again and again gets a shorter window with each press.
+
+<a id="duel-reactive-repeat-ms"></a>**Repeated Block Press** = **0.5 seconds** (`500 ms`) · `duel.reactive.repeat_ms`
+
+Under the Advanced - Reactive Guard rules, a press is a press of block, or a press of attack while holding block. A press that comes no more than 500 ms after the player's previous press is a repeated press. A press that comes later opens a perfect block window of normal length. A perfect block also makes the next press open a window of normal length.
+
+<sub>Source: the owner's call of 30 November 2026. Code: `sim::combat::saber::duel::repeated_press`.</sub>
+
+<a id="duel-reactive-repeat-percent"></a>**Repeated Press Window** = **50%** · `duel.reactive.repeat_percent`
+
+Each repeated press opens a perfect block window 50% as long as the window the press before it opened. Pressing block, or attack while holding block, again and again keeps shortening the window.
+
+<sub>Source: the owner's call of 30 November 2026. Code: `sim::combat::saber::duel::repeated_window_ms`.</sub>
 
 ## <a id="scripts"></a>Scripts
 

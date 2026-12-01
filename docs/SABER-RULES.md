@@ -1196,6 +1196,14 @@ attack does. The late perfect block works unchanged, because it is made by a pre
 through a swing is not a press. When that swing ends, the block that starts is ordinary, and the player must let go
 of block and press it again to open a window.
 
+**Pressing again and again shortens the window.** Here a press is a press of block, or a press of attack while
+holding block. Both kinds count together. A press that comes soon after the player's previous press
+(`duel.reactive.repeat_ms`) is a repeated press. Every press of block counts, also one made while no block is allowed,
+such as during a swing. Each repeated press opens a window only part as long as the window before it
+(`duel.reactive.repeat_percent`), so the window keeps shrinking while the player keeps pressing. A press that comes
+after a longer gap opens a window of normal length. A perfect block, the late perfect block included, also forgets the
+repeated presses, so the next press opens a window of normal length.
+
 **A swing can be cancelled into a block only while it winds up.** A plain swing from the ready stance has three
 moves. Its start move winds up and cannot hit. Its attack move can hit. Its return move is the end lag. A player who
 holds block during the start move cancels the swing. The blade goes back to the ready stance and the block begins at

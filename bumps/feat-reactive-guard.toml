@@ -1,10 +1,10 @@
 # The Advanced - Reactive Guard combat rules: a press of block opens the
 # perfect block window, and a swing can be cancelled into a block only
 # while it winds up.
-sim = "a fighter's duel state keeps whether the block button was down on the last command (`Duel::block_down`), whether the block held began by cancelling a swing (`Duel::from_cancel`), and when a transition's end lag ends (`Duel::end_lag_until`), and the saber rules have a third value (`SaberRules::DuelReactive`)."
+sim = "a fighter's duel state keeps whether the block button was down on the last command (`Duel::block_down`), whether the block held began by cancelling a swing (`Duel::from_cancel`), when a transition's end lag ends (`Duel::end_lag_until`), and the last press of block and the repeated presses since it (`Duel::block_pressed_at`, `Duel::repeats`), and the saber rules have a third value (`SaberRules::DuelReactive`)."
 
 [formats]
-snapshot = "a fighter's duel state keeps whether the block button was down on the last command (`Duel::block_down`), whether the block held began by cancelling a swing (`Duel::from_cancel`), and when a transition's end lag ends (`Duel::end_lag_until`), and the saber rules may be 3, the Advanced - Reactive Guard rules (`SaberRules::DuelReactive`)."
+snapshot = "a fighter's duel state keeps whether the block button was down on the last command (`Duel::block_down`), whether the block held began by cancelling a swing (`Duel::from_cancel`), when a transition's end lag ends (`Duel::end_lag_until`), and the last press of block and the repeated presses since it (`Duel::block_pressed_at`, `Duel::repeats`), and the saber rules may be 3, the Advanced - Reactive Guard rules (`SaberRules::DuelReactive`)."
 
 [migrations]
-snapshot = "old saves read `block_down = false`, `from_cancel = false` and `end_lag_until = 0`: no save holds a press of block or a transition under way under the Reactive Guard rules, which no old save names."
+snapshot = "old saves read `block_down = false`, `from_cancel = false`, `end_lag_until = 0`, `block_pressed_at = 0` and `repeats = 0`: no save holds a press of block or a transition under way under the Reactive Guard rules, which no old save names."

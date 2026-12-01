@@ -1590,3 +1590,27 @@ range = [0.0, 20.0]
 summary = "The reticule shows the side of a swing by a hostile fighter in front of the player within {duel.targeted.threat_m:bare} meters."
 source = "ours: the targeted blocks spec"
 see = "sim::combat::saber::duel::aim::threat_range"
+
+[reactive]
+title = "Reactive Guard"
+summary = "Under the Advanced - Reactive Guard rules, a player's press of the block button opens the perfect block window. A player who presses block, or attack while holding block, again and again gets a shorter window with each press."
+
+[reactive.repeat_ms]
+name = "Repeated Block Press"
+type = "u64"
+value = 500
+unit = "ms"
+range = [0, 2000]
+summary = "Under the Advanced - Reactive Guard rules, a press is a press of block, or a press of attack while holding block. A press that comes no more than {duel.reactive.repeat_ms} after the player's previous press is a repeated press. A press that comes later opens a perfect block window of normal length. A perfect block also makes the next press open a window of normal length."
+source = "the owner's call of 30 November 2026"
+see = "sim::combat::saber::duel::repeated_press"
+
+[reactive.repeat_percent]
+name = "Repeated Press Window"
+type = "u64"
+value = 50
+unit = "%"
+range = [0, 100]
+summary = "Each repeated press opens a perfect block window {duel.reactive.repeat_percent:bare}% as long as the window the press before it opened. Pressing block, or attack while holding block, again and again keeps shortening the window."
+source = "the owner's call of 30 November 2026"
+see = "sim::combat::saber::duel::repeated_window_ms"
