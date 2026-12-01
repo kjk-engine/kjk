@@ -6961,7 +6961,7 @@ fn choice_scores() {
     assert_eq!(choose(&[], &enemy, 0.0), None, "no options");
     let tie = [
         offer(Choice::Power(RESIST_ENERGY)),
-        offer(Choice::Power(STUN)),
+        offer(Choice::Power(LIGHTNING)),
     ];
     let energy_opening = Scene {
         foes: Foes {
@@ -6970,6 +6970,7 @@ fn choice_scores() {
         },
         ..opening(1000)
     };
+    let lightning_or_stun = [offer(Choice::Power(LIGHTNING)), offer(Choice::Power(STUN))];
     let stun_or_heal = [offer(Choice::Power(STUN)), heal];
     let picks = [
         (
@@ -6984,7 +6985,14 @@ fn choice_scores() {
             &tie[..],
             energy_opening,
             0.999,
-            Choice::Power(STUN),
+            Choice::Power(LIGHTNING),
+        ),
+        (
+            "far damage before a stun, pick 0.999",
+            &lightning_or_stun[..],
+            enemy,
+            0.999,
+            Choice::Power(LIGHTNING),
         ),
         (
             "a heal before a stun, pick 0.0",
