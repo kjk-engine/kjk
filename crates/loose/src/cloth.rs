@@ -47,9 +47,9 @@
 //! a particle through the cloth, and that side then keeps it on the wrong
 //! side. So at the start of each frame, every crossing of the sheet through
 //! itself is found (`Cloth::find_tangles`). Its particles stop keeping each
-//! other out, and they are pulled toward their skinned places as a group,
-//! fitted where the group is now (`Fabric::untangle`), so the crossing
-//! comes undone. Without that, a crossing stayed for good, and that is how
+//! other out, so the crossing can come undone. On a KOTOR 2 robe's skirt,
+//! they are also pulled toward their skinned places as a group, fitted
+//! where the group is now (`Fabric::untangle`, `Pattern::pulled_out`). Without that, a crossing stayed for good, and that is how
 //! mesh cloth tangled after the cartwheel on the branch `loose-parts-cloth`.
 //! A pull of each particle toward its own skinned place would hold the
 //! whole robe in its hanging shape, and it would not lift on the way down
@@ -303,13 +303,15 @@ pub struct Pattern {
     /// Each particle's share of its weight on the legs that hangs from
     /// the anchor (`Sheet::hangs`), or 1 where the sheet gives none.
     hangs: Vec<f32>,
-    /// The fastest a crossing's pull moves each particle, in each crossing
-    /// it belongs to (metres a second), 0 for a particle that is not
-    /// pulled. It is limited on a particle of a legs skirt. A legs skirt's
+    /// Whether each particle is pulled out of its crossings: a particle of
+    /// a robe skirt that is not part of the legs mesh, such as the KOTOR 2
+    /// robes'. Without the pull, the front panel of the KOTOR 2 robe tucked
+    /// behind the legs. A legs skirt's particles are not pulled. Its
     /// skinned places blend a leg and a place hanging from the anchor, and
-    /// lie far from the flying cloth, so a free pull snapped a crossing's
-    /// five particles toward them within one frame, and the robe jumped.
-    untangle_speeds: Vec<f32>,
+    /// lie far from the flying cloth. Pulled, even at 1 m/s at most, the
+    /// KOTOR 1 robe shook more and jolted more often, and it kept no
+    /// stiller at rest.
+    pulled_out: Vec<bool>,
     /// The particles carried by half or more by a cape's or a flap's bones.
     /// They are not pulled out of their crossings. The crossings are found
     /// once a frame and come undone within the frame, so the pull switched
@@ -386,10 +388,6 @@ impl Bone {
 /// The highest stair the game steps a body onto (metres), JA's 18 units.
 /// A legs skirt's floor drops at most this far under a leg (`collide`).
 const STAIR: f32 = 18.0 * 0.0254;
-
-/// `Pattern::untangle_speeds` for a skirt that is part of the legs mesh
-/// (metres a second).
-const LEGS_SKIRT_UNTANGLE_SPEED: f32 = 1.0;
 
 /// A line of the body that the cloth's triangles keep off: a capsule's
 /// axis, or the gap between the ends of two capsules of a leg or an arm.
@@ -632,7 +630,7 @@ impl Pattern {
         let mut hangs = Vec::new();
         let mut capes = Vec::new();
         let mut robe_of = Vec::new();
-        let mut untangle_speeds = Vec::new();
+        let mut pulled_out = Vec::new();
         let mut loose = Vec::new();
         let mut used = vec![false; count];
         for corner in outer.iter().flatten() {
@@ -652,11 +650,7 @@ impl Pattern {
             robe_of.push(on_robe[p]);
             let free = on_loose[p] && !vertex.legs_skirt;
             loose.push(free);
-            untangle_speeds.push(match (vertex.legs_skirt, free) {
-                (true, _) => LEGS_SKIRT_UNTANGLE_SPEED,
-                (false, true) => 0.0,
-                (false, false) => f32::INFINITY,
-            });
+            pulled_out.push(!vertex.legs_skirt && !free);
         }
         let particles = places.len();
         let is_pinned: Vec<bool> = (0..count).filter(|&p| used[p]).map(|p| pinned[p]).collect();
@@ -860,7 +854,7 @@ impl Pattern {
             places,
             skins,
             weights,
-            untangle_speeds,
+            pulled_out,
             loose,
             stranded,
             paths: along,
@@ -1351,9 +1345,6 @@ pub struct Cloth {
     /// Whether each particle is part of a crossing of the sheet through
     /// itself, found at the start of the frame (`find_tangles`).
     tangled: Vec<bool>,
-    /// Each particle's pull out of crossings so far in this substep, which
-    /// is held to its untangle speed.
-    pulled: Vec<Vec3>,
     /// Each crossing found at the start of the frame: the edge's two ends
     /// and the corners of the triangle it passes through.
     crossings: Vec<[u32; 5]>,
@@ -1409,7 +1400,6 @@ impl Cloth {
                 .collect(),
             edge_grid: Grid::default(),
             tangled: vec![false; count],
-            pulled: Vec::new(),
             crossings: Vec::new(),
             crossing_turns: Vec::new(),
             frames: Vec::new(),
@@ -1790,15 +1780,12 @@ impl Cloth {
         }
         let untangle = self.fabric.untangle * scale;
         let contacts = &self.pattern.collision.contacts;
-        self.pulled.clear();
-        self.pulled.resize(weights.len(), Vec3::ZERO);
         for (group, turn) in self.crossings.iter().zip(&mut self.crossing_turns) {
             let goals = fitted(group, &self.positions, &self.targets_now, turn);
             for (&k, goal) in group.iter().zip(goals) {
                 let k = k as usize;
                 let w = weights[k];
-                let speed = self.pattern.untangle_speeds[k];
-                if w == 0.0 || speed == 0.0 {
+                if w == 0.0 || !self.pattern.pulled_out[k] {
                     continue;
                 }
                 let at = self.positions[k];
@@ -1808,11 +1795,7 @@ impl Cloth {
                     (&contacts[k], &self.pattern.sides[k]),
                     (&self.capsules_now, &self.turns),
                 );
-                let most = speed * h;
-                let pull = ((at - goal) * (w / (w + untangle))).clamp_length_max(most);
-                let sum = (self.pulled[k] - pull).clamp_length_max(most);
-                self.positions[k] += sum - self.pulled[k];
-                self.pulled[k] = sum;
+                self.positions[k] -= (at - goal) * (w / (w + untangle));
             }
         }
         for (index, &w) in weights.iter().enumerate() {
