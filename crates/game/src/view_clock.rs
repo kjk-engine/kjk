@@ -135,7 +135,11 @@ impl ViewClock {
 
         let step_ms = requested_dt_ms * self.landing_rate;
         let target_lag_ms = if saturated {
-            (self.frame_ema_ms * self.landing_rate).max(tick_ms) + 0.5 * tick_ms
+            // Under saturation `target_ref_ms` is already `newest_ms` (behind
+            // `issued_ms` by the in-flight queue), so we only need a small
+            // jitter buffer for ±1 tick landing quantization rather than a full
+            // extra frame of lag.
+            1.5 * tick_ms
         } else {
             self.frame_ema_ms + tick_ms
         };
@@ -444,6 +448,64 @@ pub fn probes() -> sim::probe::Checks {
         && sat_fractional >= 10
         && sat_held_after_warmup <= 2;
 
+    // Simulates a 30 fps (34 ms/frame) big area where the sim runs near 125 Hz
+    // (~110 tps, alternating 3 and 4 ticks/frame) under saturation. Lag behind
+    // `newest_ms` must stay tight (~1.5 ticks) instead of double-counting a
+    // full 33 ms render frame.
+    let mut low_fps_world =
+        SimWorld::new(sim::WorldConfig::one_seat(), Level::arena()).expect("low_fps");
+    let mut low_fps_snaps = vec![Arc::new(low_fps_world.snapshot())];
+    for tick in 1..=140u64 {
+        low_fps_snaps.push(Arc::new(step(
+            &mut low_fps_world,
+            tick,
+            &TickInput::default(),
+            8,
+            StepReason::Authority,
+        )));
+    }
+    let mut low_fps_clock = ViewClock::new(low_fps_snaps[0].clone());
+    let mut low_fps_idx = 0usize;
+    let mut low_fps_prev = 0.0f64;
+    let mut low_fps_mono = true;
+    let mut low_fps_held = 0usize;
+    let mut low_fps_max_lag = 0.0f64;
+    for frame in 1..=36usize {
+        let add = if frame % 2 == 0 { 4 } else { 3 };
+        for _ in 0..add {
+            low_fps_idx += 1;
+            low_fps_clock.push(low_fps_snaps[low_fps_idx].clone());
+        }
+        let newest = &low_fps_snaps[low_fps_idx];
+        let issued_ms = newest.time_ms as f64 + 32.0;
+        let out = low_fps_clock.present(&FrameIn {
+            dt_ms: 34.0,
+            scale: 1.0,
+            tick_ms: 8.0,
+            issued_ms,
+            newest_landed: newest,
+            queued: true,
+            saturated: frame >= 3,
+            paused: false,
+            snap_to_sync: false,
+            current_view_ms: low_fps_prev,
+        });
+        let p = out.presented.expect("low_fps presented");
+        let ms = view_ms(&p);
+        let newest_ms = newest.time_ms as f64;
+        if ms + 1e-6 < low_fps_prev || ms > newest_ms + 1e-6 {
+            low_fps_mono = false;
+        }
+        if frame >= 15 {
+            if out.held {
+                low_fps_held += 1;
+            }
+            low_fps_max_lag = low_fps_max_lag.max(newest_ms - ms);
+        }
+        low_fps_prev = ms;
+    }
+    let low_fps_pass = low_fps_mono && low_fps_held <= 2 && low_fps_max_lag <= 16.5;
+
     let mut trans_clock = ViewClock::new(snaps[0].clone());
     let sync_out = trans_clock.present(&FrameIn {
         dt_ms: 8.0,
@@ -558,6 +620,15 @@ pub fn probes() -> sim::probe::Checks {
                 format!(
                     "mono {sat_mono}, rate {:.2}, fractional {sat_fractional}, held_after_warmup {sat_held_after_warmup}",
                     sat_clock.landing_rate
+                ),
+            ),
+        ),
+        (
+            "saturated_30fps_stays_low_latency",
+            sim::probe::check(
+                low_fps_pass,
+                format!(
+                    "mono {low_fps_mono}, held_after_warmup {low_fps_held}, max_lag_behind_newest {low_fps_max_lag:.2}ms"
                 ),
             ),
         ),

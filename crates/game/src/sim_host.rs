@@ -2666,8 +2666,12 @@ fn advance(
     let mut held_up = initial_ingest.held_up;
     if authority.is_checked_in() && authority.in_flight() > 0 {
         authority.saturated_frames = authority.saturated_frames.saturating_add(1);
-        authority.landed_per_frame_ema +=
-            (initial_ingest.stepped as f64 - authority.landed_per_frame_ema) * 0.2;
+        if authority.saturated_frames == 1 {
+            authority.landed_per_frame_ema = (initial_ingest.stepped as f64).max(1.0);
+        } else {
+            authority.landed_per_frame_ema +=
+                (initial_ingest.stepped as f64 - authority.landed_per_frame_ema) * 0.2;
+        }
     } else {
         authority.saturated_frames = 0;
     }
@@ -3106,9 +3110,14 @@ fn advance(
             sim::MAX_CATCH_UP
         };
         let room = queue_cap.saturating_sub(authority.in_flight() as u32);
+        // Under saturation, drop unsteppable catch-up time instead of banking
+        // multi-frame debt in `residual_ns` (which keeps `in_flight` stuffed
+        // and adds tens of milliseconds of input lag). When unsaturated, carry
+        // at most one tick across brief frame jitter.
+        let max_carry = if saturated { 0 } else { 1 };
         authority
             .clock
-            .advance_budget(time.delta().mul_f32(scale), room, queue_cap)
+            .advance_budget(time.delta().mul_f32(scale), room, max_carry)
     } else {
         let due = match held_target {
             Some(target) => {
