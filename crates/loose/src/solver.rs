@@ -861,7 +861,9 @@ impl Solver {
             let face = chain.cross(self.around[index]).try_normalize();
             if point.aero > 0.0 {
                 velocity = match face {
-                    Some(face) => aerodynamic(velocity, air, face, (point.aero, AERO_ALONG), h),
+                    Some(face) => {
+                        aerodynamic(velocity, air, face, (point.aero, AERO_ALONG, 1.0), h)
+                    }
                     None => {
                         let against = air - velocity;
                         velocity + against * (1.0 - (-point.aero * against.length() * h).exp())
@@ -1443,17 +1445,17 @@ const AERO_LIFT: f32 = 0.5;
 
 /// A point's `velocity` after one substep `h` of air that moves at `air`,
 /// on cloth whose face is `face`, with the drag `aero` on that face (per
-/// metre). The air's speed against the cloth is split into its part along
-/// the face's normal and its part along the face. Each part decays toward
-/// the air's speed at a rate that grows with that part's speed. The decay
-/// is exact for a rate held through the substep, so it never passes the
-/// air's speed. The lift pushes across the airflow, in the plane of the flow
+/// metre) and `lift_share` of the lift. The air's speed against the cloth
+/// is split into its part along the face's normal and its part along the
+/// face. Each part decays toward the air's speed at a rate that grows with
+/// that part's speed. The decay is exact for a rate held through the
+/// substep, so it never passes the air's speed. The lift pushes across the airflow, in the plane of the flow
 /// and the face's normal, and it is held to half the speed against the air.
 pub(crate) fn aerodynamic(
     velocity: Vec3,
     air: Vec3,
     face: Vec3,
-    (aero, along_share): (f32, f32),
+    (aero, along_share, lift_share): (f32, f32, f32),
     h: f32,
 ) -> Vec3 {
     let against = air - velocity;
@@ -1464,7 +1466,8 @@ pub(crate) fn aerodynamic(
         + along * (1.0 - (-aero * along_share * along.length() * h).exp());
     let speed = against.length();
     if let Some(across) = against.cross(face).cross(against).try_normalize() {
-        let lift = across * (aero * AERO_LIFT * against.dot(face) * along.length() * h);
+        let lift =
+            across * (aero * AERO_LIFT * lift_share * against.dot(face) * along.length() * h);
         out += lift.clamp_length_max(0.5 * speed);
     }
     out

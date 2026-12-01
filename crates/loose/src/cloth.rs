@@ -493,6 +493,24 @@ impl Pattern {
                 },
             ));
             let mut hung: HashMap<(u16, u32), u32> = HashMap::new();
+            // A flap's bones below its first, the ones that swing it. A
+            // sheet that holds a flap, as Revan's belt does, is held on its
+            // skin wherever these carry less than `SKIRT_WEIGHT`: the belt's
+            // ring, its buckle and the straps down the hips stay on the body,
+            // and only the flap that falls from it is cloth.
+            let swings = |node: usize| {
+                garment.contains(&node)
+                    && !capes.contains(&node)
+                    && !skirts.contains(&node)
+                    && skeleton.parents[node].is_some_and(|parent| garment.contains(&parent))
+            };
+            let flap = (sheet.skin.iter().flatten()).any(|&(bone, weight)| {
+                weight > 0.0
+                    && sheet
+                        .joints
+                        .get(bone as usize)
+                        .is_some_and(|&node| swings(node))
+            });
             for (vertex, (&place, skin)) in sheet.positions.iter().zip(&sheet.skin).enumerate() {
                 let worn = skin.iter().any(|&(bone, weight)| {
                     weight > 0.0
@@ -506,7 +524,7 @@ impl Pattern {
                 let mut held = [(0u32, 0.0f32); 4];
                 let mut clip_skin = [(0u32, 0.0f32); 4];
                 let (mut on_garment, mut on_trunk, mut on_leg) = (0.0, 0.0, 0.0);
-                let (mut on_cape, mut on_skirt) = (0.0, 0.0);
+                let (mut on_cape, mut on_skirt, mut on_swing) = (0.0, 0.0, 0.0);
                 let mut at = Vec3::ZERO;
                 for ((slot, clip_slot), &(bone, weight)) in
                     held.iter_mut().zip(&mut clip_skin).zip(skin)
@@ -521,6 +539,9 @@ impl Pattern {
                     }
                     if skirts.contains(&node) {
                         on_skirt += weight;
+                    }
+                    if swings(node) {
+                        on_swing += weight;
                     }
                     let matrix = matrix_of(rest[node]) * sheet.inverse_binds[bone as usize];
                     at += matrix.transform_point3(place) * weight;
@@ -560,8 +581,9 @@ impl Pattern {
                     cape: on_cape >= 0.5,
                     loose: on_garment - on_skirt >= 0.5,
                     robe: on_garment - on_cape >= 0.5 || hangs.is_some(),
-                    pinned: on_leg <= LEG_WEIGHT
-                        && (on_trunk >= PINNED_WEIGHT || on_garment < SKIRT_WEIGHT),
+                    pinned: (on_leg <= LEG_WEIGHT
+                        && (on_trunk >= PINNED_WEIGHT || on_garment < SKIRT_WEIGHT))
+                        || (flap && on_swing < SKIRT_WEIGHT && on_cape + on_skirt == 0.0),
                 });
             }
         }
@@ -898,6 +920,13 @@ impl Pattern {
         (self.drawn.iter())
             .filter(|drawn| matches!(drawn.drawing, Drawing::Follower(_)))
             .count()
+    }
+
+    /// Whether particle `index` is a free particle of a flap, carried by
+    /// half or more by the bones of a garment that is neither a cape nor a
+    /// robe skirt.
+    fn flap(&self, index: usize) -> bool {
+        self.loose[index] && !self.capes[index] && self.weights[index] > 0.0
     }
 
     /// How the cloth draws each vertex of sheet `sheet`, in the order of
@@ -1724,12 +1753,16 @@ impl Cloth {
                 let felt_move = (felt.point(start) - start) * inertia;
                 let wind = to_anchor * self.air.at(anchor_to.point(start));
                 let air = (delta.point(start) - start - felt_move) / h + wind;
+                let lift = match self.pattern.flap(index) {
+                    true => FLAP_LIFT,
+                    false => 1.0,
+                };
                 velocity = match self.normals[index].try_normalize() {
                     Some(face) => aerodynamic(
                         velocity,
                         air,
                         face,
-                        (self.fabric.aero, self.fabric.along),
+                        (self.fabric.aero, self.fabric.along, lift),
                         h,
                     ),
                     None => velocity,
@@ -1743,8 +1776,18 @@ impl Cloth {
         // The body pushes the cloth before the cloth keeps off itself, so
         // the body cannot push one layer through another and leave it there.
         self.collide(floor, false);
+        // A flap keeps off the body but not off itself or the rest of the
+        // cloth: the cloth's own collision held Revan's front flap out
+        // stiffly and threw it about in his flips.
+        let flaps: Vec<(usize, Vec3)> = (0..self.positions.len())
+            .filter(|&index| self.pattern.flap(index))
+            .map(|index| (index, self.positions[index]))
+            .collect();
         self.separate();
         self.respond_contacts(delta, felt);
+        for (index, at) in flaps {
+            self.positions[index] = at;
+        }
         self.h_was = h;
     }
 
@@ -2649,6 +2692,10 @@ pub enum Limb {
 
 /// The damping coefficient β of a legs skirt's folds (seconds).
 const FOLD_DAMPING: f32 = 0.3;
+
+/// The share of the air's lift that a flap feels. With all of it, the
+/// wind held Revan's front flap out sideways in a stiff slant.
+const FLAP_LIFT: f32 = 0.1;
 
 /// How many times a particle goes over the capsules it meets in a substep,
 /// as the strand solver's `CONTACT_PASSES`.
