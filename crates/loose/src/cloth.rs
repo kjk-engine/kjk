@@ -2042,6 +2042,12 @@ impl Cloth {
     /// cloth animation", 2002). The sheet's triangles are about 8 cm wide
     /// and the cloth 1.2 cm thick, so two edges crossing each other pass
     /// between the particles that `separate` keeps off the triangles.
+    ///
+    /// Two edges that the skin lays closer than that keep only as far apart
+    /// as the skin lays them. Revan's cape, drawn in his torso mesh behind
+    /// his shoulders, lies that close to the torso. Pushed 1.2 cm apart in
+    /// every substep and pulled back by its edges, it shot out and back
+    /// every frame.
     fn separate_edges(&mut self) {
         let Cloth {
             pattern,
@@ -2051,6 +2057,7 @@ impl Cloth {
             segments,
             edge_grid,
             tangled,
+            targets_now,
             ..
         } = self;
         let weights = &pattern.weights;
@@ -2096,7 +2103,10 @@ impl Cloth {
                 let Some(way) = was.try_normalize().or_else(|| apart.try_normalize()) else {
                     continue;
                 };
-                let gap = apart.dot(way) - fabric.fold;
+                let skinned =
+                    targets_now[a].lerp(targets_now[b], s) - targets_now[c].lerp(targets_now[d], t);
+                let fold = fabric.fold.min(skinned.length());
+                let gap = apart.dot(way) - fold;
                 if gap >= 0.0 {
                     continue;
                 }

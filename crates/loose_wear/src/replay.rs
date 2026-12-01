@@ -252,6 +252,14 @@ impl Totals {
 /// clips' own skin before `Report::stretched` counts it.
 const STRETCHED: f32 = 2.0;
 
+/// How far a robe vertex must newly stick out of the middle of its
+/// neighbours, beyond the clips' own skin, for `Report::pops` to count it
+/// (metres). It counts when it stuck out less than half as far in the
+/// frame before. Revan's cape, drawn in his torso mesh behind his
+/// shoulders, shot out and back in this way when its edges were kept
+/// apart wider than the skin lays them.
+const POPPED: f32 = 0.03;
+
 /// The leg pixels left bare in a frame, of the four sides together, from
 /// which `Report::bare` counts the frame: about 60 cm², a hand's width
 /// of leg.
@@ -513,6 +521,9 @@ pub struct Report {
     /// How much the drawn cloth shakes (`Jitter`): the shakes a drawn
     /// vertex a second, and the same for the clips' own skin.
     pub jitter: (f64, f64),
+    /// Frames in which a robe vertex pops out of its neighbours
+    /// (`Topology::sticking_out`), and those pops in all.
+    pub pops: (usize, usize),
     /// How much the cloth moves while the body stands still (`Rest`).
     pub rest: String,
     /// The turns back a cloth particle a second while the body stands
@@ -634,6 +645,13 @@ impl Report {
             "\nthe drawn cloth shakes {:.3} times a vertex a second, the clips' own skin {:.3}",
             self.jitter.0, self.jitter.1
         );
+        let _ = write!(
+            report,
+            "\n{} frames with a robe vertex popping out more than {:.0} cm from its neighbours, {} pops in all",
+            self.pops.0,
+            POPPED * 100.0,
+            self.pops.1
+        );
         let _ = write!(report, "\n{}", self.rest);
         let _ = write!(report, "\njolts: {}", self.jolts.0.text());
         if let Some(theirs) = &self.jolts.1 {
@@ -668,6 +686,7 @@ impl Report {
             "held": { "frames": self.held.0, "longest": self.held.1 },
             "jitter": self.jitter.0,
             "skin_jitter": self.jitter.1,
+            "pops": { "frames": self.pops.0, "pops": self.pops.1 },
             "rest_turns": self.rest_turns,
             "jolts": self.jolts.0.json(),
             "against_jolts": self.jolts.1.as_ref().map(Jolt::json),
@@ -818,7 +837,7 @@ pub fn replay_with(
     }
     let mut body = None;
     let mut csv = String::from(
-        "ms,through,sunk,crossings,bare,jolt_before,skinned_crossings,stretched,turned,against_through,against_sunk,against_crossings,thigh,sheet,hair_sunk,arms,skinned_arms,in_front,jitter\n",
+        "ms,through,sunk,crossings,bare,jolt_before,skinned_crossings,stretched,turned,against_through,against_sunk,against_crossings,thigh,sheet,hair_sunk,arms,skinned_arms,in_front,jitter,pops\n",
     );
     let (mut ours, mut theirs) = (Totals::default(), Totals::default());
     let (mut stepped, mut solving) = (0usize, 0.0f64);
@@ -827,6 +846,7 @@ pub fn replay_with(
     let mut bare = (0usize, 0usize);
     let mut their_bare = (0usize, 0usize);
     let mut stretched = (0usize, 0usize);
+    let (mut pops, mut sticking) = ((0usize, 0usize), Vec::new());
     let mut arms = [(0usize, 0usize); 2];
     let mut held = Held::default();
     let mut jitter = Jitter::default();
@@ -1220,6 +1240,25 @@ pub fn replay_with(
         let torn = topology.stretched(&solved_at, &animated_at);
         stretched.0 += usize::from(torn > 0);
         stretched.1 += torn;
+        let out = topology.sticking_out(&solved_at, &animated_at);
+        let mut popped = 0;
+        if sticking.len() == out.len() {
+            for (k, (&now, &was)) in out.iter().zip(&sticking).enumerate() {
+                if now > POPPED && was < POPPED / 2.0 {
+                    popped += 1;
+                    // `KJK_POPS_EACH=1` prints each pop as "POP seconds mesh
+                    // vertex metres", to find where the cloth pops.
+                    if std::env::var("KJK_POPS_EACH").is_ok() {
+                        let ((m, v), _) = topology.neighbours[k];
+                        let mesh = &ir.nodes[ir.meshes[m].node].name;
+                        eprintln!("POP {:.2} {mesh} {v} {now:.3}", ms / 1000.0);
+                    }
+                }
+            }
+        }
+        sticking = out;
+        pops.0 += usize::from(popped > 0);
+        pops.1 += popped;
         let clipped = [&solved_at, &animated_at].map(|at| arm_mesh.clipped(&topology, at));
         let more = clipped[0].saturating_sub(clipped[1]);
         for (sum, now) in arms.iter_mut().zip([more, clipped[1]]) {
@@ -1239,7 +1278,7 @@ pub fn replay_with(
         });
         let _ = writeln!(
             csv,
-            "{ms:.2},{},{},{},{pixels},{:.0},{},{torn},{turned},{other},{},{},{hair_now},{},{},{in_front},{jittered}",
+            "{ms:.2},{},{},{},{pixels},{:.0},{},{torn},{turned},{other},{},{},{hair_now},{},{},{in_front},{jittered},{popped}",
             mine.through,
             mine.sunk,
             mine.crossings,
@@ -1255,7 +1294,9 @@ pub fn replay_with(
         );
     }
     // `KJK_JITTER_EACH=<file>` writes each drawn vertex's shakes in all, as
-    // "mesh vertex kind shakes" lines, to find where the cloth shakes.
+    // "mesh vertex kind shakes x y z bones" lines, to find where the cloth
+    // shakes. The place is the vertex's at rest, and the bones are those
+    // that carry more than 5% of it.
     if let (Ok(path), Some(sheet), Some(cloth)) = (
         std::env::var("KJK_JITTER_EACH"),
         model.sheet(),
@@ -1267,10 +1308,29 @@ pub fn replay_with(
             let name = &ir.nodes[ir.meshes[mesh].node].name;
             let kinds = cloth.pattern().drawn_kinds(index);
             for (&vertex, kind) in sheet.pattern.drawn_of(index).iter().zip(kinds) {
+                let m = &ir.meshes[mesh];
+                let at = crate::skin::to_mat4(&ir.nodes[m.node].world)
+                    .transform_point3(glam::Vec3::from(m.positions[vertex as usize]));
+                let bones = m.skin.as_ref().map_or(String::new(), |skin| {
+                    let (j, w) = (
+                        &skin.vertex_joints[vertex as usize],
+                        &skin.vertex_weights[vertex as usize],
+                    );
+                    (j.iter().zip(w.iter()))
+                        .filter(|(_, w)| **w > 0.05)
+                        .map(|(j, w)| {
+                            format!("{}:{:.2}", ir.nodes[skin.joints[*j as usize]].name, w)
+                        })
+                        .collect::<Vec<_>>()
+                        .join(",")
+                });
                 let _ = writeln!(
                     lines,
-                    "{name} {vertex} {kind} {}",
-                    shakes.next().unwrap_or(&0)
+                    "{name} {vertex} {kind} {} {:.3} {:.3} {:.3} {bones}",
+                    shakes.next().unwrap_or(&0),
+                    at.x,
+                    at.y,
+                    at.z
                 );
             }
         }
@@ -1289,6 +1349,7 @@ pub fn replay_with(
         bare,
         against_bare: options.against.map(|_| their_bare),
         stretched,
+        pops,
         arms,
         held: (held.frames, held.longest / 1000.0),
         jitter: (jitter.rate(), skin_jitter.rate()),
@@ -1428,6 +1489,10 @@ fn sunk(robe: &[[Vec3; 3]], capsules: &[([Vec3; 2], f32, bool)]) -> usize {
 /// are drawn apart, so each copy can stretch.
 type Edge = ([u32; 2], Vec<[(usize, usize); 2]>);
 
+/// A robe vertex of one mesh, as (mesh, vertex), and the vertices of the
+/// same mesh that share an edge with it.
+type Around = ((usize, usize), Vec<(usize, usize)>);
+
 /// The robe's triangles of every measured mesh, with their corners welded
 /// where they rest at one place, and their edges.
 struct Topology {
@@ -1436,6 +1501,8 @@ struct Topology {
     /// Each triangle's corners, welded.
     corners: Vec<[u32; 3]>,
     edges: Vec<Edge>,
+    /// Each robe vertex of each mesh, with its neighbours.
+    neighbours: Vec<Around>,
     /// The edges and triangles, by number, that cross already at rest. The
     /// robe's panels overlap at rest, so these are not counted.
     at_rest: std::collections::BTreeSet<(usize, usize)>,
@@ -1476,10 +1543,22 @@ impl Topology {
                 }
             }
         }
+        let mut around: BTreeMap<(usize, usize), Vec<(usize, usize)>> = BTreeMap::new();
+        for copies in edges.values() {
+            for &[a, b] in copies {
+                for (from, to) in [(a, b), (b, a)] {
+                    let next = around.entry(from).or_default();
+                    if !next.contains(&to) {
+                        next.push(to);
+                    }
+                }
+            }
+        }
         let mut topology = Topology {
             triangles,
             corners,
             edges: edges.into_iter().collect(),
+            neighbours: around.into_iter().collect(),
             at_rest: Default::default(),
         };
         topology.at_rest = topology.crossing(&at).collect();
@@ -1490,6 +1569,23 @@ impl Topology {
     fn robe(&self, at: &[Vec<Vec3>]) -> Vec<[Vec3; 3]> {
         (self.triangles.iter())
             .map(|&(mesh, t)| t.map(|v| at[mesh][v]))
+            .collect()
+    }
+
+    /// How far each robe vertex sticks out of the middle of its neighbours
+    /// where `at` places them, beyond how far it does where `skin` places
+    /// them, in the order of `neighbours` (metres).
+    fn sticking_out(&self, at: &[Vec<Vec3>], skin: &[Vec<Vec3>]) -> Vec<f32> {
+        let off =
+            |places: &[Vec<Vec3>], (mesh, vertex): (usize, usize), around: &[(usize, usize)]| {
+                let middle = (around.iter()).map(|&(m, v)| places[m][v]).sum::<Vec3>()
+                    / around.len().max(1) as f32;
+                places[mesh][vertex] - middle
+            };
+        (self.neighbours.iter())
+            .map(|&(vertex, ref around)| {
+                off(at, vertex, around).distance(off(skin, vertex, around))
+            })
             .collect()
     }
 
