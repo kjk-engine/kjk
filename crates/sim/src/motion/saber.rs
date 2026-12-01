@@ -517,7 +517,9 @@ impl Move<'_, '_> {
     fn duel_block(&mut self, arms: &mut Arms, blade: Blade) {
         let now = self.time_ms;
         let reactive = arms.rules.reactive() && arms.keyed;
-        let swinging = if reactive {
+        let down = self.cmd.holds & holds::BLOCK != 0;
+        // Where the swing stands matters only to a block button held down.
+        let swinging = if reactive && down {
             self.swinging(arms)
         } else {
             Swinging::Free
@@ -552,7 +554,6 @@ impl Move<'_, '_> {
         };
         let attack = self.attack_held();
         let running = is_run(self.ps.legs.anim) && self.cmd.buttons & buttons::WALKING == 0;
-        let down = self.cmd.holds & holds::BLOCK != 0;
         // A lightsaber kept unlit in Stealth Mode holds no block.
         let valid = arms.keyed
             && !(blade.saber && self.dark(arms))
@@ -584,16 +585,14 @@ impl Move<'_, '_> {
             arms.fighter.saber.duel.perfect_until = 0;
         }
         let state = &mut arms.fighter.saber.duel;
+        // The attempt's pose plays from the press that opened the window,
+        // of attack or of block (`aimed_at`, `world::sabers`' `wield`).
         if pressed || block_pressed {
             let mut window = duel::standing::window_ms(duel::window(), arms.kit.reflex);
             if arms.targeted {
                 window = duel::aim::window_ms(window);
             }
             state.perfect_until = now + window;
-        }
-        // The attempt's pose plays from the press that opened the window,
-        // of attack or of block (`world::sabers`' `wield`).
-        if pressed || block_pressed {
             state.aimed_at = now;
         }
         state.block_down = reactive && down;

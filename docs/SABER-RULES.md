@@ -1208,10 +1208,10 @@ moves, and the legs walk or run as usual. A block that begins with a press of bl
 
 Chained swings have no start move and no return move between them. One transition move carries the blade from the end
 of one attack to the start of the next, so it is both the first attack's end lag and the next attack's wind-up. The
-first part of a transition lasts as long as the first attack's own return would have lasted, timed when the transition begins, and holding block during it
-gives no block. After that part, holding block cancels the transition as it cancels a start move. A transition shorter
-than that return can never be cancelled. An attack that follows another with no move in between has no wind-up at
-all.
+first part of a transition lasts as long as the first attack's own return would have lasted. That time is worked out
+when the transition begins. Holding block during that first part gives no block. After that part, holding block
+cancels the transition as it cancels a start move. A transition shorter than that return can never be cancelled. An
+attack that follows another with no move in between has no wind-up at all.
 
 A special attack (a kata, a lunge, a spin, a leap and the others in 6.1) can be cancelled only before its blade first
 has power, which is the moment its damage frames begin. A special attack that can hit from its first frame can never be
