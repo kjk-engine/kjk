@@ -89,6 +89,9 @@ mod grenade_view;
 mod ground_lean;
 pub mod grunts;
 mod gui_scene;
+mod head_look;
+#[cfg(feature = "probes")]
+pub mod head_look_probes;
 pub mod headgear;
 mod heat_haze;
 pub mod hilt_stow;

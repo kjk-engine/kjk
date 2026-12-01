@@ -1842,7 +1842,8 @@ fn draw(
         let ir = &scene.0.models[redress.body].ir;
         let rig = cast::BodyRig::new(ir, &view.cast.rig, redress.hold)
             .walking(redress.gait)
-            .with_acted(redress.acted);
+            .with_acted(redress.acted)
+            .with_head_arc_v(redress.head_arc_v);
         let rig = Arc::new(rig);
         let id = newest.own(seat).map(|entity| entity.id);
         retired.0.extend(

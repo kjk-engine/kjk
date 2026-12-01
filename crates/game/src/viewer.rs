@@ -469,6 +469,9 @@ pub struct CreatureView {
     pub fx: Option<OwnFx>,
     /// How far its body leans with the floor (`creature::ground_tilt`).
     pub ground_tilt: f32,
+    /// How far its head turns up or down as it looks at someone
+    /// (`creature::head_arc_v`), where its row gives it.
+    pub head_arc_v: Option<f32>,
     /// The alignment it was dressed for (`alignment_look`); none for a
     /// look without a head, which its alignment does not change.
     pub aligned: Option<creature::Aligned>,
@@ -2878,6 +2881,7 @@ impl CreatureLoad {
         let strides = creature::strides(&source, look.appearance, &mut self.tables)
             .unwrap_or(crate::play::STRIDES);
         let ground_tilt = creature::ground_tilt(&source, look.appearance, &mut self.tables);
+        let head_arc_v = creature::head_arc_v(&source, look.appearance, &mut self.tables);
         let clips = if humanoid {
             // Its own clips out of a fight (`gait`).
             CreatureClips {
@@ -2993,6 +2997,7 @@ impl CreatureLoad {
             sound_set: look.sound_set,
             fx,
             ground_tilt,
+            head_arc_v,
             aligned: look.head_row.map(|_| aligned),
             hologram: look.hologram,
         }))

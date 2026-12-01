@@ -327,6 +327,17 @@ fn foot_planting() {
     probed("foot plant", &kjk_game::foot_plant_probes::probes(), 13);
 }
 
+/// 3D head and neck look toward speakers and nearby players
+/// (`kjk_game::head_look_probes::probes`). Needs `--features rig`;
+/// install-free checks run without game files.
+#[test]
+fn head_looking() {
+    #[cfg(not(feature = "rig"))]
+    println!("head_looking skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed("head look", &kjk_game::head_look_probes::probes(), 15);
+}
+
 /// The fight's grunts (`kjk_game::grunts::probes`): the odds, the lines,
 /// and each character's grunts kept `combat.grunts.gap_ms` apart, a gap
 /// started only by a grunt heard (#265). Needs `--features rig`; no installs.

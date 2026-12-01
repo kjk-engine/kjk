@@ -298,6 +298,35 @@ serve idles, dialogue and cutscenes; the weapon is hidden out of combat.
   drop, each foot's offset and tilt. Probes: `kjk sim probes --only "foot
   plant"`.
 
+## The head's look (`game::head_look`)
+- One owner of a head's and neck's turns (`Head::turn`): the level hold
+  over a leaning spine, the look, a rifle's cheek weld and a raised gun's
+  sight, so none of them fights another or adds up from frame to frame.
+- In a conversation (not an animated cut nor a staged one, nor a body on
+  the head-follow lock list) a line's speaker and listener look at each
+  other's heads in 3D: about the up within the looker's `head_arc_h` (the
+  rest of the turn is the sim's, `sim::script::dialogue::lines::turn`),
+  and up or down within its `head_arc_v` (25° where its row gives none,
+  and for a player). The head turns at 180° a second at most, easing in as
+  it arrives (0.06 s), so a speaker's change does not snap it round.
+- Out of a conversation and of a fight, a party member glances at a
+  player passing within 4 m (and a friendly or neutral NPC within 1.5 m)
+  in its front 150°, in sight (a trace between their heads, again every
+  0.25 s) and not hidden or in stealth: 120° a second, within 55° and
+  25° of its arcs, for 3 s, then none for 12 s.
+- A hung head's neck (`neck_g`) takes 35% of a look's turn, the head's
+  turning node (`hturn_g`) the rest; the neck turns above the lower neck
+  that alone moves the ring joined to the body's collar, so the seam stays
+  shut (`recoil`'s measure: 0 mm off on Carth and on a player woman). A
+  head of the body's own model turns at its own node.
+- A raised gun takes the look away as far as it is raised. The player in
+  free play and a body looked through are not turned.
+- The games' human heads have no eyeballs of their own (`eyela`, `eyera`
+  carry no vertex, the lower lids a few of the face's): the eyes turn with
+  the head.
+- The view only. `dump`'s `characters.roster[].head_yaw` and `head_pitch`
+  give the turn. Probes: `kjk sim probes --only "head look"`.
+
 ## Stance sets (`game::stance_sets`, `sim::skeleton::stance`)
 - Movie Duels keeps each character look as a skeleton of its own beside
   `_humanoid` (`models/players/_humanoid_kotor/`, `_humanoid_maul/`, and so
