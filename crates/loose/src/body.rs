@@ -29,6 +29,25 @@ pub(crate) struct Contact {
     /// The capsule's index in the body's parts.
     pub(crate) capsule: usize,
     pub(crate) radius: f32,
+    /// The radius kept from the ragdoll's capsule, without the part's fit
+    /// to the body as it is drawn (`Body::fit`). The fit beyond it holds
+    /// only as far out as the point's skinned place lies (`Contact::now`).
+    pub(crate) bare: f32,
+}
+
+impl Contact {
+    /// The radius kept from `capsule` while the point's skinned place is
+    /// `target`. The original skin lays a KOTOR 1 robe closer to the shins
+    /// than their armour as the legs move. Held to the fit there, the robe
+    /// fought its skinned place and never kept still.
+    pub(crate) fn now(&self, capsule: &Capsule, target: Vec3) -> f32 {
+        if self.radius <= self.bare {
+            return self.radius;
+        }
+        let [a, b] = capsule.ends;
+        let skinned = target.distance(closest_on_segment(target, a, b)) - INSIDE_MARGIN;
+        self.radius.min(skinned).max(self.bare)
+    }
 }
 
 /// What each point collides with.
@@ -60,6 +79,10 @@ pub(crate) struct Part {
     /// The radius that takes in the limb as it is drawn, which a cape keeps
     /// off (`Body::cover`). It is never less than `radius`.
     pub(crate) drawn: f32,
+    /// The radius at each end that takes in the body as it is drawn
+    /// (`Body::fit`), which a garment keeps off. Between the ends it runs
+    /// straight from one to the other. It is never less than `radius`.
+    pub(crate) fitted: [f32; 2],
     pub(crate) parent: Option<usize>,
     /// The pelvis, the belly and the chest.
     pub(crate) trunk: bool,
@@ -88,6 +111,8 @@ const CROWN: f32 = 0.12;
 const WRAP_LEAST: usize = 8;
 /// The largest radius of a refitted part (metres).
 const WRAP_MOST: f32 = 0.10;
+/// The most that `Body::fit` grows a part's radius at each end (metres).
+const FIT_MOST: f32 = 0.06;
 
 /// How much less than its rest distance from a capsule's axis a point
 /// keeps, when it starts closer than the capsule's radius (metres).
@@ -111,6 +136,7 @@ impl Body {
                 ends,
                 radius,
                 drawn: radius,
+                fitted: [radius; 2],
                 parent: part.parent.and_then(|parent| index_of[parent]),
                 trunk: part.group == Group::Core,
                 name: part.name,
@@ -198,6 +224,71 @@ impl Body {
         part.ends = [middle + way * low, middle + way * high];
         part.radius = radius;
         part.drawn = radius;
+        part.fitted = [radius; 2];
+    }
+
+    /// Part `part`'s radius at each end (`Part::fitted`) grown to take in
+    /// `points`, the body's vertices that it stands in for, in its node's
+    /// frame. The two radii are the smallest whose straight run between the
+    /// ends takes in every point beside the axis, up to `FIT_MOST` more
+    /// than the ragdoll's radius. The ragdoll's capsules are fitted inside
+    /// the flesh. A robe resting on them let a knee pad or an armour plate
+    /// come through it, while the cloth around stayed on top. Points beyond
+    /// the ends are left out, since the next part stands in for them.
+    pub fn fit(&mut self, part: usize, points: &[Vec3]) {
+        let grows = self.fitted_ends(part);
+        let Some(part) = self.parts.get_mut(part) else {
+            return;
+        };
+        let [a, b] = part.ends;
+        let ab = b - a;
+        let length = ab.length_squared();
+        if length < 1e-12 || points.len() < WRAP_LEAST {
+            return;
+        }
+        let beside: Vec<(f32, f32)> = (points.iter())
+            .filter_map(|&p| {
+                let share = (p - a).dot(ab) / length;
+                (0.0..=1.0)
+                    .contains(&share)
+                    .then(|| (share, p.distance(a + ab * share)))
+            })
+            .collect();
+        let least = part.fitted;
+        let most = [0, 1].map(|end| match grows[end] {
+            true => least[end] + FIT_MOST,
+            false => least[end],
+        });
+        // The far end's radius that the near end's radius `near` needs.
+        let far = |near: f32| {
+            (beside.iter())
+                .filter(|&&(share, _)| share > 1e-3)
+                .map(|&(share, d)| (d - near * (1.0 - share)) / share)
+                .fold(least[1], f32::max)
+        };
+        let start = (beside.iter())
+            .filter(|&&(share, _)| share <= 1e-3)
+            .map(|&(_, d)| d)
+            .fold(least[0], f32::max);
+        // The sum of the radii is convex in the near one, so the least sum
+        // is found by narrowing the range in thirds.
+        let (mut low, mut high) = (start, most[0].max(start));
+        for _ in 0..60 {
+            let (m1, m2) = (low + (high - low) / 3.0, high - (high - low) / 3.0);
+            match m1 + far(m1) <= m2 + far(m2) {
+                true => high = m2,
+                false => low = m1,
+            }
+        }
+        let near = (low + high) / 2.0;
+        part.fitted = [near.min(most[0]), far(near).min(most[1])];
+    }
+
+    /// Part `part`'s radius at the share `share` of the way along its axis
+    /// (`Part::fitted`).
+    pub(crate) fn radius_at(&self, part: usize, share: f32) -> f32 {
+        let [near, far] = self.parts[part].fitted;
+        near + (far - near) * share.clamp(0.0, 1.0)
     }
 
     /// Each arm's parts and their nodes: the parts that are neither the
@@ -227,6 +318,7 @@ impl Body {
             ends: [Vec3::ZERO, way],
             radius: 0.0,
             drawn: 0.0,
+            fitted: [0.0; 2],
             parent: Some(arm),
             trunk: false,
             name: "hand",
@@ -261,9 +353,41 @@ impl Body {
             .min(part.drawn.max(WRAP_MOST));
     }
 
+    /// How many parts the body has.
+    pub fn parts(&self) -> usize {
+        self.parts.len()
+    }
+
+    /// Which ends of part `part` `Body::fit` grows: both ends of a thigh
+    /// and the knee end of a shin. The hem of a robe hangs around the
+    /// ankle and slides past the boot as the leg moves. A shin grown to
+    /// take in a KOTOR 1 boot's cuff held the hem out like a bell, so the
+    /// legs showed under it and it never kept still.
+    pub fn fitted_ends(&self, part: usize) -> [bool; 2] {
+        let Some(p) = self.parts.get(part) else {
+            return [false; 2];
+        };
+        let foot = self.feet().iter().any(|&(f, _)| f == part);
+        match (p.leg && !foot, self.lower_leg(part)) {
+            (true, false) => [true, true],
+            (true, true) => [true, false],
+            (false, _) => [false, false],
+        }
+    }
+
+    /// Part `part`'s ends in its node's frame.
+    pub fn ends_of(&self, part: usize) -> [Vec3; 2] {
+        self.parts[part].ends
+    }
+
+    /// The node that part `part` is fixed to.
+    pub fn node_of(&self, part: usize) -> usize {
+        self.parts[part].node
+    }
+
     /// The part that owns node `node`: the part of the nearest node at or
     /// above it.
-    pub(crate) fn part_of(&self, parents: &[Option<usize>], node: usize) -> Option<usize> {
+    pub fn part_of(&self, parents: &[Option<usize>], node: usize) -> Option<usize> {
         let mut at = node;
         loop {
             if let Some(part) = self.parts.iter().position(|part| part.node == at) {
@@ -312,13 +436,21 @@ pub(crate) fn contacts(points: &[Resting], body: &Body, rest: &[Capsule]) -> Col
             let [a, b] = rest[capsule].ends;
             at.distance(closest_on_segment(at, a, b))
         };
-        let radius = |capsule: usize| match resting.cape {
+        let radius = |capsule: usize, at: Vec3| {
+            let fitted = body.radius_at(capsule, axis_share(at, &rest[capsule]));
+            match resting.cape {
+                true => body.parts[capsule].drawn.max(fitted),
+                false => fitted,
+            }
+        };
+        let bare = |capsule: usize| match resting.cape {
             true => body.parts[capsule].drawn,
             false => rest[capsule].radius,
         };
-        let keep = |capsule: usize, from_axis: f32| Contact {
+        let keep = |capsule: usize, on: Vec3, from_axis: f32| Contact {
             capsule,
-            radius: (radius(capsule) + thick).min(from_axis - INSIDE_MARGIN),
+            radius: (radius(capsule, on) + thick).min(from_axis - INSIDE_MARGIN),
+            bare: (bare(capsule) + thick).min(from_axis - INSIDE_MARGIN),
         };
         let surface = |capsule: usize| from_axis(capsule, resting.at) - rest[capsule].radius;
         let useful = |contact: &Contact| contact.radius > SMALLEST;
@@ -327,7 +459,7 @@ pub(crate) fn contacts(points: &[Resting], body: &Body, rest: &[Capsule]) -> Col
         } else {
             let contacts = candidates
                 .iter()
-                .map(|&capsule| keep(capsule, from_axis(capsule, resting.at)))
+                .map(|&capsule| keep(capsule, resting.at, from_axis(capsule, resting.at)))
                 .filter(useful)
                 .collect();
             let segments = resting.parent_at.map_or(Vec::new(), |parent| {
@@ -336,7 +468,7 @@ pub(crate) fn contacts(points: &[Resting], body: &Body, rest: &[Capsule]) -> Col
                     .map(|&capsule| {
                         let [a, b] = rest[capsule].ends;
                         let (_, on_bone, on_axis) = closest_between((parent, resting.at), (a, b));
-                        keep(capsule, on_bone.distance(on_axis))
+                        keep(capsule, on_axis, on_bone.distance(on_axis))
                     })
                     .filter(useful)
                     .collect()
@@ -344,7 +476,7 @@ pub(crate) fn contacts(points: &[Resting], body: &Body, rest: &[Capsule]) -> Col
             let backstop = (0..body.parts.len())
                 .filter(|&part| body.parts[part].trunk)
                 .min_by(|&a, &b| surface(a).total_cmp(&surface(b)))
-                .map(|capsule| keep(capsule, from_axis(capsule, resting.at)))
+                .map(|capsule| keep(capsule, resting.at, from_axis(capsule, resting.at)))
                 .filter(useful);
             (contacts, segments, backstop)
         };

@@ -65,6 +65,13 @@
 //! came forward over his shoulders in his big jump and stayed caught
 //! around his arms in front of his chest for up to 2.7 s.
 //!
+//! A seventh count is the legs poking through the robe (`pokes::Pokes`):
+//! the drawn leg and boot vertices that lie outside the robe while the
+//! robe lies between them and the leg's bones, beyond those of the clips'
+//! own skin in the same frame. Darth Revan's knee pads and armour plates
+//! came through his leg robe in spots, while the cloth around them stayed
+//! on top.
+//!
 //! Two measures of where the robe hangs come with them. The fall is how far
 //! the robe's corners hang below the middle of the pelvis's capsule, on
 //! average over the frames in which the body is upside down. The lift is
@@ -94,6 +101,8 @@ use crate::load::Models;
 use crate::model::Model;
 use crate::skin::rest_of;
 use crate::wearing::Wearing;
+
+mod pokes;
 
 pub struct Options<'a> {
     /// The body model the record moved.
@@ -264,6 +273,8 @@ const POPPED: f32 = 0.03;
 /// which `Report::bare` counts the frame: about 60 cm², a hand's width
 /// of leg.
 const BARE_FROM: usize = 15;
+/// The fewest leg vertices poking through the robe that make a frame count.
+const POKED_FROM: usize = 3;
 
 /// The jolts the counts tell apart (m/s²): a frame whose robe shakes more
 /// than these counts as a jolt.
@@ -524,6 +535,10 @@ pub struct Report {
     /// Frames in which a robe vertex pops out of its neighbours
     /// (`Topology::sticking_out`), and those pops in all.
     pub pops: (usize, usize),
+    /// Frames in which `POKED_FROM` or more drawn leg and boot vertices
+    /// poke through the robe (`pokes::Pokes`) beyond those of the clips' own
+    /// skin, and those vertices in all.
+    pub poked: (usize, usize),
     /// How much the cloth moves while the body stands still (`Rest`).
     pub rest: String,
     /// The turns back a cloth particle a second while the body stands
@@ -652,6 +667,11 @@ impl Report {
             POPPED * 100.0,
             self.pops.1
         );
+        let _ = write!(
+            report,
+            "\n{} frames with {POKED_FROM} or more leg vertices poking through the robe beyond the clips' own skin, {} in all",
+            self.poked.0, self.poked.1
+        );
         let _ = write!(report, "\n{}", self.rest);
         let _ = write!(report, "\njolts: {}", self.jolts.0.text());
         if let Some(theirs) = &self.jolts.1 {
@@ -687,6 +707,7 @@ impl Report {
             "jitter": self.jitter.0,
             "skin_jitter": self.jitter.1,
             "pops": { "frames": self.pops.0, "pops": self.pops.1 },
+            "poked": { "frames": self.poked.0, "vertices": self.poked.1 },
             "rest_turns": self.rest_turns,
             "jolts": self.jolts.0.json(),
             "against_jolts": self.jolts.1.as_ref().map(Jolt::json),
@@ -721,6 +742,8 @@ pub struct Seen<'a> {
     pub against: Option<&'a [Vec<Vec3>]>,
     /// The hair's strands in the world, each link as its two ends.
     pub hair: &'a [[Vec3; 2]],
+    /// The leg vertices poking through the solved robe (`pokes::Pokes`).
+    pub pokes: &'a [Vec3],
 }
 
 /// A body model and the clips of its supermodel chain, read once and
@@ -807,6 +830,26 @@ pub fn replay_with(
         })
         .collect();
     let arm_mesh = Arms::new(ir, (&meshes, &topology), &arm_nodes, &rest_world);
+    let leg_trees: Vec<Vec<usize>> = (leg_nodes.iter())
+        .map(|&[hip, ..]| {
+            (0..parents.len())
+                .filter(|&node| {
+                    std::iter::successors(Some(node), |&n| parents[n]).any(|n| n == hip)
+                })
+                .collect()
+        })
+        .collect();
+    let mut rest_at = Vec::new();
+    skin_meshes(ir, &meshes, &rest_world, &mut rest_at);
+    let rest_lines: Vec<[Vec3; 3]> = (leg_nodes.iter())
+        .map(|nodes| nodes.map(|node| rest_world[node].w_axis.truncate()))
+        .collect();
+    let leg_vertices = pokes::Pokes::new(
+        ir,
+        (&meshes, &topology),
+        &leg_trees,
+        (&rest_at, &rest_lines),
+    );
     let pelvis = ir
         .node_index(asset_odyssey::hooks::PELVIS)
         .ok_or("no pelvis")?;
@@ -845,6 +888,7 @@ pub fn replay_with(
     let mut stretched = (0usize, 0usize);
     let (mut pops, mut sticking) = ((0usize, 0usize), Vec::new());
     let mut arms = [(0usize, 0usize); 2];
+    let mut poked = (0usize, 0usize);
     let mut held = Held::default();
     let mut jitter = Jitter::default();
     let mut skin_jitter = Jitter::default();
@@ -1218,6 +1262,56 @@ pub fn replay_with(
                 false => hair_rest.was = None,
             }
         }
+        let poking = leg_vertices.poking(&topology, &solved_at, &legs);
+        let skin_poking: std::collections::BTreeSet<(usize, usize)> =
+            (leg_vertices.poking(&topology, &animated_at, &legs).iter())
+                .map(|poke| (poke.mesh, poke.vertex))
+                .collect();
+        let poking: Vec<&pokes::Poke> = (poking.iter())
+            .filter(|poke| !skin_poking.contains(&(poke.mesh, poke.vertex)))
+            .collect();
+        poked.0 += usize::from(poking.len() >= POKED_FROM);
+        poked.1 += poking.len();
+        // `KJK_POKES_EACH=1` prints each leg vertex poking through the robe
+        // as "POKE seconds mesh vertex capsule out", where the capsule is the
+        // nearest to it and out is how far it lies outside that capsule
+        // (metres), to find what pokes through.
+        if std::env::var("KJK_POKES_EACH").is_ok() {
+            let capsule_names: Vec<&str> = (wearing.cloth.iter())
+                .flat_map(|cloth| cloth.capsule_names())
+                .collect();
+            for poke in &poking {
+                let gap = |&([a, b], radius, _): &([Vec3; 2], f32, bool)| {
+                    poke.at.distance(ragdoll::closest_on_segment(poke.at, a, b)) - radius
+                };
+                let nearest = (0..capsules.len())
+                    .min_by(|&a, &b| gap(&capsules[a]).total_cmp(&gap(&capsules[b])));
+                let (name, out) = nearest.map_or(("none", 0.0), |k| {
+                    (
+                        capsule_names.get(k).copied().unwrap_or("?"),
+                        gap(&capsules[k]),
+                    )
+                });
+                let mesh = &ir.nodes[ir.meshes[poke.mesh].node].name;
+                let leg = leg_vertices.leg_of(poke.mesh, poke.vertex);
+                let gaps = [&solved_at, &animated_at].map(|placed| {
+                    leg.and_then(|leg| {
+                        pokes::gap(&topology, placed, &legs[leg], (poke.mesh, poke.vertex))
+                    })
+                    .unwrap_or(f32::NAN)
+                });
+                eprintln!(
+                    "POKE {:.2} {mesh} {} {} {out:.3} {:.3} ours {:.3} skin {:.3}",
+                    ms / 1000.0,
+                    poke.vertex,
+                    name.replace(' ', "_"),
+                    poke.at.distance(poke.on_line),
+                    gaps[0],
+                    gaps[1]
+                );
+            }
+        }
+        let poke_points: Vec<Vec3> = poking.iter().map(|poke| poke.at).collect();
         let frame = Seen {
             ms,
             ir,
@@ -1228,6 +1322,7 @@ pub fn replay_with(
             animated: &animated_at,
             against: theirs_at,
             hair: &hair_links,
+            pokes: &poke_points,
         };
         let in_front = (wearing.cloth.as_ref()).map_or(0, in_front);
         held.see(ms, in_front);
@@ -1344,6 +1439,7 @@ pub fn replay_with(
         against_bare: options.against.map(|_| their_bare),
         stretched,
         pops,
+        poked,
         arms,
         held: (held.frames, held.longest / 1000.0),
         jitter: (jitter.rate(), skin_jitter.rate()),

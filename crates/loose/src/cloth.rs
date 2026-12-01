@@ -395,7 +395,10 @@ const STAIR: f32 = 18.0 * 0.0254;
 #[derive(Debug, Clone, Copy)]
 struct Line {
     ends: [(usize, usize); 2],
-    radius: f32,
+    /// The radius at each end, running straight between them.
+    radii: [f32; 2],
+    /// The radius without the fit (`Contact::bare`).
+    bare: f32,
     /// The capsule that a push off this line touches.
     capsule: usize,
 }
@@ -781,7 +784,10 @@ impl Pattern {
                 found.sort_by(|a, b| gap(a).total_cmp(&gap(b)));
             }
             for (slot, contact) in thighs.iter_mut().zip(found) {
-                *slot = Some(*contact);
+                *slot = Some(Contact {
+                    radius: contact.bare,
+                    ..*contact
+                });
             }
             thighs
         };
@@ -799,13 +805,19 @@ impl Pattern {
                 (lines.iter().enumerate())
                     .filter(|(_, line)| !(on_legs && body.parts[line.capsule].leg))
                     .filter_map(|(index, line)| {
-                        let (shares, on_line) = nearest_to_segment(line.at(&posed)?, at);
+                        let [p, q] = line.at(&posed)?;
+                        let (shares, on_line) = nearest_to_segment([p, q], at);
                         let on = at[0] * shares[0] + at[1] * shares[1] + at[2] * shares[2];
-                        let radius = (line.radius + fabric.thickness)
-                            .min(on.distance(on_line) - INSIDE_MARGIN);
+                        let share = (on_line - p).dot(q - p) / (q - p).length_squared().max(1e-12);
+                        let [near, far] = line.radii;
+                        let keep = |radius: f32| {
+                            (radius + fabric.thickness).min(on.distance(on_line) - INSIDE_MARGIN)
+                        };
+                        let radius = keep(near + (far - near) * share.clamp(0.0, 1.0));
                         (radius > SMALLEST).then_some(Contact {
                             capsule: index,
                             radius,
+                            bare: keep(line.bare),
                         })
                     })
                     .collect()
@@ -1356,6 +1368,9 @@ pub struct Cloth {
     /// last substep's end, and the next frame's substeps start there.
     carried: f32,
     uncollided: Vec<Vec3>,
+    /// The contacts of one particle in a substep, with the radius it keeps
+    /// now (`Contact::now`), kept to save allocating them.
+    contacts_now: Vec<Contact>,
     /// Each particle's place right after the body's collision, before the
     /// self-collision moves it, for the depth of the body's push.
     collided: Vec<Vec3>,
@@ -1419,6 +1434,7 @@ impl Cloth {
             h_was: 1.0 / settings.rate,
             carried: 0.0,
             uncollided: vec![Vec3::ZERO; count],
+            contacts_now: Vec::new(),
             collided: vec![Vec3::ZERO; count],
             turns: Vec::with_capacity(pattern.axes.len()),
             touched: vec![None; count],
@@ -2147,8 +2163,10 @@ impl Cloth {
             self.keep_edges_off_arms();
             self.keep_off_lines();
         }
-        let weights = &self.pattern.weights;
-        let collision = &self.pattern.collision;
+        let pattern = Arc::clone(&self.pattern);
+        let weights = &pattern.weights;
+        let collision = &pattern.collision;
+        let mut now = std::mem::take(&mut self.contacts_now);
         for (index, &w) in weights.iter().enumerate() {
             if (w == 0.0 || held_only) && !self.pattern.held[index] {
                 continue;
@@ -2171,13 +2189,21 @@ impl Cloth {
                 && let Some(capsule) = self.capsules_now.get(contact.capsule)
             {
                 let was = at;
-                at = backstop(at, target, capsule, contact.radius);
+                at = backstop(at, target, capsule, contact.now(capsule, target));
                 if at != was {
                     self.touched[index] = Touched::capsule(contact.capsule, capsule, at);
                 }
             }
             let outward = self.normals[index].normalize_or_zero();
-            let contacts = &collision.contacts[index];
+            now.clear();
+            now.extend(collision.contacts[index].iter().map(|contact| {
+                Contact {
+                    radius: (self.capsules_now.get(contact.capsule))
+                        .map_or(contact.radius, |capsule| contact.now(capsule, target)),
+                    ..*contact
+                }
+            }));
+            let contacts = &now;
             for _ in 0..CONTACT_PASSES {
                 let start = at;
                 let sides = &self.pattern.sides[index];
@@ -2224,6 +2250,7 @@ impl Cloth {
             }
             self.positions[index] = at;
         }
+        self.contacts_now = now;
         self.collided.clone_from(&self.positions);
     }
 
@@ -2332,6 +2359,12 @@ impl Cloth {
                 let Some([p, q]) = line.at(capsules_now) else {
                     continue;
                 };
+                let goal = k.map(|k| targets_now[k]);
+                let line_now = Capsule {
+                    ends: [p, q],
+                    radius: 0.0,
+                };
+                let radius = contact.now(&line_now, (goal[0] + goal[1] + goal[2]) / 3.0);
                 let at = k.map(|k| positions[k]);
                 if loose {
                     let middle = (at[0] + at[1] + at[2]) / 3.0;
@@ -2340,7 +2373,7 @@ impl Cloth {
                         continue;
                     }
                 }
-                let grow = Vec3::splat(contact.radius);
+                let grow = Vec3::splat(radius);
                 let low = at[0].min(at[1]).min(at[2]) - grow;
                 let high = at[0].max(at[1]).max(at[2]) + grow;
                 if p.min(q).cmpgt(high).any() || p.max(q).cmplt(low).any() {
@@ -2367,18 +2400,15 @@ impl Cloth {
                 let side = (start_on - start_line).dot(start_normal) * normal.dot(start_normal);
                 let way = if side < 0.0 { -normal } else { normal };
                 let (way, depth) = if crosses(p, q, at[0], at[1], at[2]) {
-                    (
-                        way,
-                        (p - on).dot(way).max((q - on).dot(way)) + contact.radius,
-                    )
+                    (way, (p - on).dot(way).max((q - on).dot(way)) + radius)
                 } else if shares.iter().all(|&share| share > FACING) {
-                    (way, contact.radius - away.dot(way))
+                    (way, radius - away.dot(way))
                 } else {
                     let distance = away.length();
                     if away.dot(way) <= 0.0 || distance < 1e-6 {
                         continue;
                     }
-                    (away / distance, contact.radius - distance)
+                    (away / distance, radius - distance)
                 };
                 let depth = depth.min(settings.max_step);
                 let sum: f32 = (0..3).map(|i| weights[k[i]] * shares[i] * shares[i]).sum();
@@ -2661,6 +2691,14 @@ impl Cloth {
         }
     }
 
+    /// The ragdoll part's name of each capsule, in the order of `capsules`.
+    /// It is a measuring aid.
+    pub fn capsule_names(&self) -> impl Iterator<Item = &'static str> + '_ {
+        (self.pattern.body.parts.iter())
+            .filter(|part| !part.cape_only)
+            .map(|part| part.name)
+    }
+
     /// Each capsule of the body in the world after the last step: its ends,
     /// its radius, and whether it is a leg's. The hands that only capes
     /// meet (`Body::hand`) are left out.
@@ -2860,14 +2898,15 @@ fn clear_of(
         };
         let [a, b] = capsule.ends;
         let on_axis = closest_on_segment(at, a, b);
-        if at.distance(on_axis) >= contact.radius {
+        let radius = contact.now(capsule, target);
+        if at.distance(on_axis) >= radius {
             continue;
         }
         let way = turned(*side, turns.get(contact.capsule))
             .or_else(|| (toward - closest_on_segment(toward, a, b)).try_normalize())
             .or_else(|| (at - on_axis).try_normalize());
         if let Some(way) = way {
-            at = out_toward(at, way, capsule, contact.radius);
+            at = out_toward(at, way, capsule, radius);
         }
     }
     at
@@ -2916,21 +2955,25 @@ fn lines_of(body: &Body) -> Vec<Line> {
         .filter(|&(index, part)| part.head || (part.trunk && trunk_depth(index) >= 2))
         .map(|(index, part)| Line {
             ends: [(index, 0), (index, 1)],
-            radius: part.radius,
+            radii: part.fitted,
+            bare: part.radius,
             capsule: index,
         })
         .collect();
     for (index, part) in parts.iter().enumerate().filter(|(_, part)| part.leg) {
         if let Some(parent) = (part.parent).filter(|&parent| parts[parent].leg) {
+            let radius = part.fitted[0].min(parts[parent].fitted[1]);
             lines.push(Line {
                 ends: [(parent, 1), (index, 0)],
-                radius: part.radius.min(parts[parent].radius),
+                radii: [radius; 2],
+                bare: part.radius.min(parts[parent].radius),
                 capsule: index,
             });
         }
         lines.push(Line {
             ends: [(index, 0), (index, 1)],
-            radius: part.radius,
+            radii: part.fitted,
+            bare: part.radius,
             capsule: index,
         });
     }

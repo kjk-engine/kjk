@@ -221,6 +221,27 @@ impl Model {
                     .collect();
                 body.wrap(part, &points);
             }
+            let garment = worn(&[SHEET_KINDS.as_slice(), SIMULATED.as_slice()].concat());
+            let drawn = Drawn::new(ir, &garment);
+            let parents: Vec<Option<usize>> = ir.nodes.iter().map(|node| node.parent).collect();
+            for part in 0..body.parts() {
+                if body.fitted_ends(part) == [false; 2] {
+                    continue;
+                }
+                let node = body.node_of(part);
+                let nodes: Vec<usize> = (0..ir.nodes.len())
+                    .filter(|&n| body.part_of(&parents, n) == Some(part))
+                    .collect();
+                let from_node = crate::skin::to_mat4(&ir.nodes[node].world);
+                let to_node = from_node.inverse();
+                let axis = body
+                    .ends_of(part)
+                    .map(|end| from_node.transform_point3(end));
+                let points: Vec<Vec3> = (drawn.under(&nodes, axis).into_iter())
+                    .map(|p| to_node.transform_point3(p))
+                    .collect();
+                body.fit(part, &points);
+            }
             let arms = body.arms();
             for &(part, node) in &arms {
                 let to_node = crate::skin::to_mat4(&ir.nodes[node].world).inverse();
@@ -620,6 +641,133 @@ fn legs_skirt(ir: &ModelIr, mesh: usize) -> Vec<Option<f32>> {
 /// the vertices on its foot.
 fn skinned_on(ir: &ModelIr, node: usize) -> Vec<Vec3> {
     skinned_by(ir, &[node])
+}
+
+/// How far out from the body a garment is looked for over a vertex
+/// (metres), by `Drawn::under`.
+const COVER_OUT: f32 = 0.6;
+
+/// The vertices of `ir`'s skinned meshes at rest in model space, and the
+/// garments' triangles, to fit the body's parts to the body as it is drawn
+/// (`loose::Body::fit`).
+struct Drawn {
+    /// Each vertex that is not part of a garment, with its bones and
+    /// weights.
+    vertices: Vec<(Vec3, Vec<(usize, f32)>)>,
+    /// The triangles with a corner in a garment.
+    garments: Vec<[Vec3; 3]>,
+}
+
+impl Drawn {
+    /// A vertex is part of a garment when the garment's bones `garment`
+    /// carry it by half or more, or when it is in a legs skirt
+    /// (`legs_skirt`).
+    fn new(ir: &ModelIr, garment: &[usize]) -> Drawn {
+        let world = |node: usize| crate::skin::to_mat4(&ir.nodes[node].world);
+        let mut drawn = Drawn {
+            vertices: Vec::new(),
+            garments: Vec::new(),
+        };
+        for (index, mesh) in ir.meshes.iter().enumerate() {
+            let Some(skin) = mesh.skin.as_ref() else {
+                continue;
+            };
+            let skirt = legs_skirt(ir, index);
+            let binds: Vec<Mat4> = (skin.joints.iter().zip(&skin.inverse_binds))
+                .map(|(&node, bind)| world(node) * crate::skin::to_mat4(bind))
+                .collect();
+            let mut at = Vec::with_capacity(mesh.positions.len());
+            let mut worn = Vec::with_capacity(mesh.positions.len());
+            for (vertex, p) in mesh.positions.iter().enumerate() {
+                let (Some(slots), Some(weights)) = (
+                    skin.vertex_joints.get(vertex),
+                    skin.vertex_weights.get(vertex),
+                ) else {
+                    return drawn;
+                };
+                let mut placed = Mat4::ZERO;
+                let mut bones = Vec::new();
+                for (&slot, &weight) in slots.iter().zip(weights) {
+                    let slot = usize::from(slot);
+                    if let Some(bind) = binds.get(slot) {
+                        placed += *bind * weight;
+                    }
+                    if let Some(&joint) = skin.joints.get(slot) {
+                        bones.push((joint, weight));
+                    }
+                }
+                let p = placed.transform_point3(Vec3::from_array(*p));
+                let on_garment: f32 = (bones.iter())
+                    .filter(|(joint, _)| garment.contains(joint))
+                    .map(|(_, weight)| weight)
+                    .sum();
+                let in_garment =
+                    on_garment >= 0.5 || skirt.get(vertex).copied().flatten().is_some();
+                if !in_garment {
+                    drawn.vertices.push((p, bones));
+                }
+                at.push(p);
+                worn.push(in_garment);
+            }
+            for t in mesh.indices.as_chunks::<3>().0 {
+                let t = t.map(|v| v as usize);
+                if t.iter().any(|&v| worn[v]) {
+                    drawn.garments.push(t.map(|v| at[v]));
+                }
+            }
+        }
+        drawn
+    }
+
+    /// The vertices that the nodes `nodes` together carry by half or more
+    /// and that a garment covers: a garment lies farther out from the
+    /// segment `axis` than the vertex, and none lies between them. A belt
+    /// drawn over a robe is left out, so that the robe is not pushed out
+    /// past it.
+    fn under(&self, nodes: &[usize], axis: [Vec3; 2]) -> Vec<Vec3> {
+        (self.vertices.iter())
+            .filter(|(_, bones)| {
+                let carried: f32 = (bones.iter())
+                    .filter(|(joint, _)| nodes.contains(joint))
+                    .map(|(_, weight)| weight)
+                    .sum();
+                carried >= 0.5
+            })
+            .map(|(p, _)| *p)
+            .filter(|&p| {
+                let Some(way) =
+                    (p - ragdoll::closest_on_segment(p, axis[0], axis[1])).try_normalize()
+                else {
+                    return false;
+                };
+                let on_axis = ragdoll::closest_on_segment(p, axis[0], axis[1]);
+                let meets = |from: Vec3, to: Vec3| {
+                    (self.garments.iter()).any(|t| segment_crosses(from, to, t))
+                };
+                meets(p, p + way * COVER_OUT) && !meets(on_axis, p)
+            })
+            .collect()
+    }
+}
+
+/// Whether the segment `p`..`q` passes through the triangle `t`.
+fn segment_crosses(p: Vec3, q: Vec3, [a, b, c]: &[Vec3; 3]) -> bool {
+    let normal = (*b - *a).cross(*c - *a);
+    let (dp, dq) = ((p - *a).dot(normal), (q - *a).dot(normal));
+    if dp * dq > 0.0 || dp == dq {
+        return false;
+    }
+    let hit = p + (q - p) * (dp / (dp - dq));
+    let (ab, ac, ah) = (*b - *a, *c - *a, hit - *a);
+    let (d00, d01, d11) = (ab.dot(ab), ab.dot(ac), ac.dot(ac));
+    let (d20, d21) = (ah.dot(ab), ah.dot(ac));
+    let denominator = d00 * d11 - d01 * d01;
+    if denominator.abs() < 1e-12 {
+        return false;
+    }
+    let v = (d11 * d20 - d01 * d21) / denominator;
+    let w = (d00 * d21 - d01 * d20) / denominator;
+    v > 1e-6 && w > 1e-6 && v + w < 1.0 - 1e-6
 }
 
 /// Every vertex of `ir`'s skinned meshes that the nodes `nodes` together

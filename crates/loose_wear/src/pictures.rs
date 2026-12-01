@@ -26,6 +26,8 @@ const LEGS: [u8; 3] = [230, 0, 200];
 const LEG_RADIUS: f32 = 0.03;
 /// The colour of the hair's strands, drawn over the meshes.
 const HAIR: [u8; 3] = [30, 190, 230];
+/// The colour of the leg vertices poking through the robe.
+const POKE: [u8; 3] = [0, 200, 60];
 
 const MESH_COLOURS: [[f32; 3]; 6] = [
     [180.0, 110.0, 60.0],
@@ -87,7 +89,11 @@ impl Sheet {
         if seen.ms < next {
             return;
         }
-        let mut rows = vec![draw(seen, seen.solved, self.camera)];
+        let (mut first, depth) = drawn(seen, seen.solved, self.camera);
+        if self.camera.game {
+            mark(&mut first, &depth, seen, self.camera);
+        }
+        let mut rows = vec![first];
         if let Some(against) = seen.against {
             rows.push(draw(seen, against, self.camera));
         }
@@ -123,25 +129,75 @@ impl Sheet {
     }
 }
 
-/// The body of `seen`, with its skinned meshes where `skinned` places them,
-/// drawn in one square.
-fn draw(seen: &Seen, skinned: &[Vec<Vec3>], camera: Camera) -> RgbImage {
-    let size = camera.size;
-    let mut out = RgbImage::from_pixel(size, size, Rgb(BACKGROUND));
-    let mut depth = vec![f32::INFINITY; (size * size) as usize];
+/// Where the view of `camera` puts the point `p` of `seen`: across and
+/// down the square in pixels, and its depth. `KJK_PICTURE_LEGS=1` shows
+/// the legs close up, a view 1.4 m tall centred 0.5 m below the pelvis.
+fn projection(seen: &Seen, camera: Camera) -> (Vec3, impl Fn(Vec3) -> (f32, f32, f32) + Copy) {
+    let size = camera.size as f32;
     let pelvis = seen.world[seen.pelvis].w_axis.truncate();
     let turn = camera.yaw.to_radians();
     let toward = Vec3::new(turn.cos(), turn.sin(), 0.0);
     let across = Vec3::Z.cross(toward);
-    let scale = size as f32 / VIEW_HEIGHT;
-    let project = |p: Vec3| {
-        let d = p - pelvis;
+    let (height, centre) = match std::env::var_os("KJK_PICTURE_LEGS") {
+        Some(_) => (1.4, pelvis - Vec3::Z * 0.5),
+        None => (VIEW_HEIGHT, pelvis + Vec3::Z * VIEW_HEIGHT * 0.05),
+    };
+    let scale = size / height;
+    let project = move |p: Vec3| {
+        let d = p - centre;
         (
-            size as f32 / 2.0 + d.dot(across) * scale,
-            size as f32 * 0.55 - d.z * scale,
+            size / 2.0 + d.dot(across) * scale,
+            size / 2.0 - d.z * scale,
             -d.dot(toward),
         )
     };
+    (toward, project)
+}
+
+/// How far behind the nearest surface drawn a poking vertex may be and
+/// still be marked (metres).
+const MARK_DEPTH: f32 = 0.01;
+
+/// The leg vertices poking through the robe (`Seen::pokes`) that the view
+/// sees, marked on `out` in `POKE`. `depth` is the depth of each pixel
+/// drawn.
+fn mark(out: &mut RgbImage, depth: &[f32], seen: &Seen, camera: Camera) {
+    let (_, project) = projection(seen, camera);
+    for &p in seen.pokes {
+        let (x, y, z) = project(p);
+        let (Ok(px), Ok(py)) = (u32::try_from(x as i64), u32::try_from(y as i64)) else {
+            continue;
+        };
+        if px >= out.width() || py >= out.height() {
+            continue;
+        }
+        if z > depth[(py * out.width() + px) as usize] + MARK_DEPTH {
+            continue;
+        }
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let (x, y) = (x as i64 + dx, y as i64 + dy);
+                if (0..out.width() as i64).contains(&x) && (0..out.height() as i64).contains(&y) {
+                    out.put_pixel(x as u32, y as u32, Rgb(POKE));
+                }
+            }
+        }
+    }
+}
+
+/// The body of `seen`, with its skinned meshes where `skinned` places them,
+/// drawn in one square.
+fn draw(seen: &Seen, skinned: &[Vec<Vec3>], camera: Camera) -> RgbImage {
+    drawn(seen, skinned, camera).0
+}
+
+/// `draw`, with the depth of each pixel.
+fn drawn(seen: &Seen, skinned: &[Vec<Vec3>], camera: Camera) -> (RgbImage, Vec<f32>) {
+    let size = camera.size;
+    let mut out = RgbImage::from_pixel(size, size, Rgb(BACKGROUND));
+    let mut depth = vec![f32::INFINITY; (size * size) as usize];
+    let (toward, project) = projection(seen, camera);
+    let across = Vec3::Z.cross(toward);
     if camera.game {
         for (a, b) in legs(seen) {
             let way = (b - a).normalize_or_zero();
@@ -152,7 +208,7 @@ fn draw(seen: &Seen, skinned: &[Vec<Vec3>], camera: Camera) -> RgbImage {
                 [end - r - up, end + r - up, end + r + up, end - r + up]
             });
             for quad in [[a - side, a + side, b + side, b - side], caps[0], caps[1]] {
-                let quad = quad.map(project);
+                let quad = quad.map(&project);
                 fill(&mut out, &mut depth, [quad[0], quad[1], quad[2]], LEGS);
                 fill(&mut out, &mut depth, [quad[0], quad[2], quad[3]], LEGS);
             }
@@ -218,7 +274,7 @@ fn draw(seen: &Seen, skinned: &[Vec<Vec3>], camera: Camera) -> RgbImage {
             }
         }
     }
-    out
+    (out, depth)
 }
 
 /// The side of a square of the bare legs measure (`bare_legs`), in
