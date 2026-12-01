@@ -887,8 +887,9 @@ pub fn weapon_surface(surface: Surface, loaded: &[&TextureFacts], weapon: bool) 
 /// motion proxy (`PROXY_SOLID`) from writing depth and motion there, and
 /// under a temporal resolve the world behind showed through the creature
 /// as it moved (Bastila's shoulders in the Taris Sith base). A mesh asking
-/// to be transparent (`hint`, its transparency hint) keeps its surface, as
-/// does any other model.
+/// to be transparent (`hint`, its transparency hint) keeps its surface, a
+/// texture whose alpha is zero everywhere stays invisible, and so does any
+/// other model.
 pub fn worn_surface(surface: Surface, loaded: &[&TextureFacts], worn: bool, hint: u32) -> Surface {
     solid_if_untold(
         surface,
@@ -899,10 +900,11 @@ pub fn worn_surface(surface: Surface, loaded: &[&TextureFacts], worn: bool, hint
 
 /// `surface` drawn solid when `solid` and it blends by a texture alpha that
 /// no TXI gives a meaning to (no env map, bump map, blending, decal or
-/// animation).
+/// animation), unless every texel is completely transparent (`all_transparent`).
 fn solid_if_untold(surface: Surface, loaded: &[&TextureFacts], solid: bool) -> Surface {
     let untold = |facts: &&TextureFacts| {
-        facts.blending == Blending::Default
+        !facts.all_transparent
+            && facts.blending == Blending::Default
             && !facts.decal
             && facts.envmap.is_none()
             && facts.bumpmap.is_none()

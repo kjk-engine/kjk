@@ -27,6 +27,8 @@ pub struct TextureFacts {
     /// (xoreos and reone; DXT1 is uploaded as RGB by both, so its one-bit
     /// alpha is dropped), with some texel less than opaque.
     pub alpha: bool,
+    /// Every texel of the first level is completely transparent (`alpha == 0`).
+    pub all_transparent: bool,
     pub blending: Blending,
     pub decal: bool,
     /// Drawn from both sides though not a decal (a JA shader's `cull
@@ -109,6 +111,7 @@ impl TextureFacts {
         };
         TextureFacts {
             alpha,
+            all_transparent: false,
             blending,
             decal,
             two_sided: false,
@@ -210,6 +213,7 @@ impl TextureIr {
         let encoding = encoding(texture);
         let txi = loose_txi.unwrap_or(&texture.txi);
         let mut facts = TextureFacts::from_txi(txi, alpha);
+        facts.all_transparent = texture.all_transparent();
         facts.sort_key = Some(sort_key(texture, facts.alpha_mean));
         let make_mips = !texture.mips_stored
             && encoding == Encoding::Rgba8

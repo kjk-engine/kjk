@@ -340,12 +340,12 @@ fn disruptor_beams() {
 }
 
 /// Which lines of a computer's conversation show a camera feed
-/// (`kjk_game::terminal::feed_probes`). A line shows the feed only when a
-/// placed camera films it, which is its camera angle 6. A silent line with
-/// a camera id of -1 and no camera angle shows the computer's screen with
-/// its replies. A mod's storage computer on the Orion gave such a line, and
-/// kjk showed an empty camera feed that no click could leave. Needs
-/// `--features rig`; no installs (proposed 2026-11-25, awaiting approval).
+/// (`kjk_game::terminal::feed_probes`). A line shows the feed only while a
+/// placed camera films it (camera angle 6 and still playing or paused by a
+/// script). Once it finishes and waits for replies, or with no placed
+/// camera, the computer's screen shows with its replies even when the
+/// entry has no text. Needs `--features rig`; no installs (proposed
+/// 2026-11-25, awaiting approval).
 #[test]
 fn computer_camera_feeds() {
     #[cfg(not(feature = "rig"))]
@@ -354,7 +354,7 @@ fn computer_camera_feeds() {
     probed(
         "computer camera feeds",
         &kjk_game::terminal::feed_probes(),
-        6,
+        7,
     );
 }
 
@@ -2817,9 +2817,11 @@ fn weapon_alpha_without_txi_solid() {
 /// `creatures.look.solid`; a kjk choice: under TAA the world showed
 /// through Bastila's shoulders in the Taris Sith base, which names no env
 /// map). Any other model keeps blending by its alpha, and so do a mesh with
-/// a transparency hint and a texture whose TXI names an env map or a
-/// decal. Needs `--features rig` (the game's library); no installs
-/// (proposed 2026-11-13, not yet approved).
+/// a transparency hint, a texture whose TXI names an env map or a decal,
+/// and a texture whose alpha is zero everywhere (so invisible creature
+/// models such as floating lightsabers stay invisible). Needs `--features
+/// rig` (the game's library); no installs (proposed 2026-11-13, not yet
+/// approved).
 #[test]
 fn creature_alpha_without_envmap_solid() {
     #[cfg(not(feature = "rig"))]
@@ -2827,6 +2829,7 @@ fn creature_alpha_without_envmap_solid() {
     #[cfg(feature = "rig")]
     {
         use asset_odyssey::texture::TextureIr;
+        use fmt_odyssey::dxt;
         use fmt_odyssey::texture::Texture;
         use fmt_odyssey::txi::Txi;
         use kjk_game::material::{Surface, surface, worn_surface};
@@ -2854,6 +2857,7 @@ fn creature_alpha_without_envmap_solid() {
             let facts = TextureIr::from_texture(&texture, txi.as_ref())
                 .expect("the TGA decodes")
                 .facts;
+            assert!(!facts.all_transparent);
             let drawn = worn_surface(
                 surface((hint, true), 1.0, (Some(&facts), &[&facts])),
                 &[&facts],
@@ -2862,6 +2866,34 @@ fn creature_alpha_without_envmap_solid() {
             );
             assert_eq!(drawn, expected, "worn {worn}, hint {hint}, TXI {txi:?}");
         }
+
+        // An all-zero-alpha 32-bit TGA stays OpaqueAlpha (invisible) even when
+        // worn with hint 0 and no TXI.
+        let mut invisible = vec![0u8, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 32, 8];
+        for _ in 0..4 {
+            invisible.extend_from_slice(&[40, 200, 40, 0]);
+        }
+        let invisible_tex = Texture::parse_tga(&invisible).expect("the invisible TGA parses");
+        let invisible_facts = TextureIr::from_texture(&invisible_tex, None)
+            .expect("the invisible TGA decodes")
+            .facts;
+        assert!(invisible_facts.all_transparent);
+        assert_eq!(
+            worn_surface(
+                surface((0, true), 1.0, (Some(&invisible_facts), &[&invisible_facts])),
+                &[&invisible_facts],
+                true,
+                0,
+            ),
+            Surface::OpaqueAlpha
+        );
+
+        // DXT5 all-transparent vs non-zero alpha detection.
+        let zero_dxt5 = [0u8; 16];
+        assert!(dxt::dxt5_all_transparent(&zero_dxt5));
+        let mut nonzero_dxt5 = [0u8; 16];
+        nonzero_dxt5[0] = 128;
+        assert!(!dxt::dxt5_all_transparent(&nonzero_dxt5));
     }
 }
 
@@ -4694,7 +4726,7 @@ fn use_scripts() {
 /// within a talk's reach, and not past it (issue 204). The sim alone.
 #[test]
 fn use_walk() {
-    probed("walk", &sim::uses::walk_probes(), 7);
+    probed("walk", &sim::uses::walk_probes(), 9);
 }
 
 /// Security in one press (owner's playtest, 2026-10-25: "Security

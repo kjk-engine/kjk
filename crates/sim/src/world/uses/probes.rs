@@ -2670,7 +2670,146 @@ pub fn walk_probes() -> Vec<(&'static str, Result<String, String>)> {
             )
         }),
     ));
+    checks.push((
+        "walk_to_placeable_action_point",
+        placeable_point_scenario().and_then(|(asked, used, off)| {
+            check(
+                asked.is_some() && used && off <= crate::containers::REACH,
+                format!("asked at step {asked:?}, used {used}, {off:.2} m off point"),
+            )
+        }),
+    ));
+    checks.push((
+        "walk_to_placeable_drawn_shape",
+        drawn_walk_scenario().and_then(|(shaped, bare)| {
+            check(
+                shaped && !bare,
+                format!("near with drawn shape {shaped}, without {bare}"),
+            )
+        }),
+    ));
     checks
+}
+
+/// A placeable standing behind the wall (`x = 3`) with an action point on
+/// the player's side (`x = -1`), reached and used on its action point
+/// rather than stalled at the center (`Spot::of`, `placeable_point`).
+fn placeable_point_scenario() -> Result<(Option<usize>, bool, f32), String> {
+    use crate::module::{ObjectData, Placement};
+    use crate::notice::Notice;
+
+    const PANEL_AT: u32 = 2;
+    let placed = floor_at([3.0, BEFORE_COUNTER[1]]);
+    let point = floor_at([-1.0, BEFORE_COUNTER[1]]);
+    let ground = crate::determinism::proving_ground();
+    let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
+    data.placements.push(Placement::Own(ObjectData {
+        kind: ObjectKind::Placeable,
+        tag: "panel".into(),
+        useable: true,
+        use_points: vec![crate::math::sub(point, placed)],
+        scripts: vec![("OnUsed".into(), "probe_used".into())],
+        ..ObjectData::unknown("panel", placed, 0.0)
+    }));
+    let (kept, mut world) =
+        walk_world_over(data, crate::combat::Sheet::dev_soldier(), &COUNTER_FLOORS)?;
+    let how = Choosing {
+        stand: Some([-5.0, BEFORE_COUNTER[1]]),
+        run_in: 0,
+        object: PANEL_AT,
+        kind: ObjectKind::Placeable,
+        choice: crate::target::Choice::Use,
+        cancel_at: None,
+    };
+    let (mut used, mut off) = (false, f32::MAX);
+    let walked = walk_and_choose(&kept, &mut world, &how, |asked, last, notices| {
+        if asked && off == f32::MAX {
+            off = last
+                .entities
+                .iter()
+                .find(|entity| entity.kind == crate::Kind::Avatar(Seat(0)))
+                .map_or(f32::MAX, |entity| crate::math::flat_distance(entity.position, point));
+        }
+        used |= notices
+            .iter()
+            .any(|(_, notice)| *notice == Notice::Said("used".into()));
+        used
+    })?;
+    Ok((walked.asked, used, off))
+}
+
+/// A placeable at the origin without `use_points` whose drawn shape extends
+/// 3 m toward the player standing at 3.5 m: `Spot::in_snapshot` targets the
+/// shape's front face (`body_point`), making `Walk::near` true with the shape
+/// and false without it.
+fn drawn_walk_scenario() -> Result<(bool, bool), String> {
+    use collision::{Contents, LevelBuilder, Tag};
+    use crate::module::{ObjectData, Placement};
+    let near = |shaped: bool| -> Result<bool, String> {
+        let mut builder = LevelBuilder::new();
+        builder.aabb(
+            [-10.0, -10.0, -0.2],
+            [10.0, 10.0, 0.0],
+            Tag::level(Contents::SOLID, 1),
+        );
+        if shaped {
+            builder.aabb(
+                [-0.5, -1.0, 0.0],
+                [3.0, 1.0, 1.5],
+                Tag {
+                    entity: Some(0),
+                    states: 1,
+                    ..Tag::level(Contents::SHAPE | Contents::NONWALK, 0)
+                },
+            );
+        }
+        let ground = crate::determinism::proving_ground();
+        let mut module = (**ground.module().ok_or("the ground has no module")?).clone();
+        module.placements = vec![Placement::Own(ObjectData::bare(
+            ObjectKind::Placeable,
+            "hyperdrive",
+            [0.0; 3],
+        ))];
+        let level = super::super::Level::new(
+            "shaped",
+            std::sync::Arc::new(builder.build()),
+            std::sync::Arc::new(crate::motion::AnimTable::stand_in()),
+        )
+        .with_module(module);
+        let kept = level.clone();
+        let mut world = super::super::SimWorld::new(
+            crate::WorldConfig {
+                seed: 1,
+                seats: 1,
+                wanderers: 0,
+                spawn: [-5.0, 0.0, 0.0],
+                yaw: 0.0,
+                sheet: crate::combat::Sheet::dev_soldier(),
+                guests: crate::Guests::Avatars,
+            },
+            level,
+        )
+        .map_err(|error| error.to_string())?;
+        let snapshot = crate::step(
+            &mut world,
+            1,
+            &crate::TickInput::default(),
+            8,
+            crate::StepReason::Authority,
+        );
+        let me = [3.5, 0.0, 0.0];
+        let player = crate::motion::MotionState::standing(me.map(|v| v / collision::UNIT), 0.0);
+        let spot = crate::target::Spot::in_snapshot(
+            &kept,
+            &snapshot,
+            (0, ObjectKind::Placeable),
+            crate::target::Choice::Use,
+            [0.0; 3],
+            &player,
+        );
+        Ok(crate::target::Walk::near(&player, spot))
+    };
+    Ok((near(true)?, near(false)?))
 }
 
 /// How far off the door's face (metres) the player stands, at least,
