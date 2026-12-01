@@ -26,8 +26,20 @@ const LEGS: [u8; 3] = [230, 0, 200];
 const LEG_RADIUS: f32 = 0.03;
 /// The colour of the hair's strands, drawn over the meshes.
 const HAIR: [u8; 3] = [30, 190, 230];
-/// The colour of the leg vertices poking through the robe.
-const POKE: [u8; 3] = [0, 200, 60];
+/// The colour of the leg vertices poking through the robe, by cause
+/// (`replay::pokes::Cause`): the skinned place inside in red, between the
+/// corners in yellow, an opening of the robe in cyan, a sunk corner in
+/// green, hidden by another garment in the clips' own skin in magenta, a
+/// corner that rests close to the leg in white, and past the fit in blue.
+const POKES: [[u8; 3]; 7] = [
+    [230, 20, 20],
+    [250, 210, 0],
+    [0, 200, 230],
+    [0, 200, 60],
+    [200, 0, 255],
+    [255, 255, 255],
+    [30, 60, 255],
+];
 
 const MESH_COLOURS: [[f32; 3]; 6] = [
     [180.0, 110.0, 60.0],
@@ -159,11 +171,11 @@ fn projection(seen: &Seen, camera: Camera) -> (Vec3, impl Fn(Vec3) -> (f32, f32,
 const MARK_DEPTH: f32 = 0.01;
 
 /// The leg vertices poking through the robe (`Seen::pokes`) that the view
-/// sees, marked on `out` in `POKE`. `depth` is the depth of each pixel
+/// sees, marked on `out` in their cause's colour (`POKES`). `depth` is the depth of each pixel
 /// drawn.
 fn mark(out: &mut RgbImage, depth: &[f32], seen: &Seen, camera: Camera) {
     let (_, project) = projection(seen, camera);
-    for &p in seen.pokes {
+    for &(p, cause) in seen.pokes {
         let (x, y, z) = project(p);
         let (Ok(px), Ok(py)) = (u32::try_from(x as i64), u32::try_from(y as i64)) else {
             continue;
@@ -174,11 +186,11 @@ fn mark(out: &mut RgbImage, depth: &[f32], seen: &Seen, camera: Camera) {
         if z > depth[(py * out.width() + px) as usize] + MARK_DEPTH {
             continue;
         }
-        for dy in -1..=1 {
-            for dx in -1..=1 {
+        for dy in -3..=3 {
+            for dx in -3..=3 {
                 let (x, y) = (x as i64 + dx, y as i64 + dy);
                 if (0..out.width() as i64).contains(&x) && (0..out.height() as i64).contains(&y) {
-                    out.put_pixel(x as u32, y as u32, Rgb(POKE));
+                    out.put_pixel(x as u32, y as u32, Rgb(POKES[cause.min(POKES.len() - 1)]));
                 }
             }
         }

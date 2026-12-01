@@ -63,8 +63,8 @@ use ragdoll::closest_on_segment;
 
 use crate::air::{Air, Gusts, Puff};
 use crate::body::{
-    Body, Capsule, Collision, Contact, INSIDE_MARGIN, Resting, SMALLEST, Touched, axis_share,
-    closest_between, contacts, respond,
+    Body, Capsule, Collision, Contact, FIT_MOST, INSIDE_MARGIN, Resting, SMALLEST, Touched,
+    axis_share, closest_between, contacts, respond,
 };
 use crate::solver::{
     Before, FLOOR_MARGIN, FRICTION, aerodynamic, backstop, blend, limited, out_along, pushed_out,
@@ -803,7 +803,16 @@ impl Pattern {
                 let at = corners.map(|k| rest_at[k as usize]);
                 let on_legs = corners.iter().any(|&k| hangs[k as usize] < 1.0);
                 (lines.iter().enumerate())
-                    .filter(|(_, line)| !(on_legs && body.parts[line.capsule].leg))
+                    // A legs skirt's triangles keep off only the thighs drawn
+                    // as they are (`Body::shape`), not the ragdoll's round
+                    // legs that they rest around. Kept off the shins too, the
+                    // hem was pushed up the shins and left them bare.
+                    .filter(|(_, line)| {
+                        let part = &body.parts[line.capsule];
+                        let own = line.ends == [(line.capsule, 0), (line.capsule, 1)];
+                        let thigh = own && part.shape.is_some() && !body.lower_leg(line.capsule);
+                        !on_legs || !part.leg || thigh
+                    })
                     .filter_map(|(index, line)| {
                         let [p, q] = line.at(&posed)?;
                         let (shares, on_line) = nearest_to_segment([p, q], at);
@@ -1726,11 +1735,13 @@ impl Cloth {
         std::mem::swap(&mut self.capsules_was, &mut self.capsules_now);
         self.capsules_now.clear();
         if before.capsules.len() == capsules.len() {
-            self.capsules_now
-                .extend(before.capsules.iter().zip(capsules).map(|(a, b)| Capsule {
-                    ends: [a.ends[0].lerp(b.ends[0], to), a.ends[1].lerp(b.ends[1], to)],
-                    radius: a.radius + (b.radius - a.radius) * to,
-                }));
+            self.capsules_now.extend(
+                before
+                    .capsules
+                    .iter()
+                    .zip(capsules)
+                    .map(|(a, b)| a.lerp(b, to)),
+            );
         }
         self.turn_capsules();
         normals_of(&self.pattern.triangles, &self.positions, &mut self.normals);
@@ -2196,12 +2207,14 @@ impl Cloth {
             }
             let outward = self.normals[index].normalize_or_zero();
             now.clear();
-            now.extend(collision.contacts[index].iter().map(|contact| {
-                Contact {
-                    radius: (self.capsules_now.get(contact.capsule))
-                        .map_or(contact.radius, |capsule| contact.now(capsule, target)),
-                    ..*contact
-                }
+            now.extend(collision.contacts[index].iter().map(|contact| Contact {
+                radius: (self.capsules_now.get(contact.capsule)).map_or(contact.radius, |posed| {
+                    let thick = self.fabric.thickness;
+                    pattern
+                        .body
+                        .keep(contact, (contact.capsule, posed), (at, target), thick)
+                }),
+                ..*contact
             }));
             let contacts = &now;
             for _ in 0..CONTACT_PASSES {
@@ -2348,6 +2361,7 @@ impl Cloth {
             capsules_was,
             touched,
             targets_now,
+            fabric,
             ..
         } = self;
         let weights = &pattern.weights;
@@ -2360,11 +2374,20 @@ impl Cloth {
                     continue;
                 };
                 let goal = k.map(|k| targets_now[k]);
+                let goal = (goal[0] + goal[1] + goal[2]) / 3.0;
+                let shaped = (line.ends == [(line.capsule, 0), (line.capsule, 1)])
+                    .then(|| capsules_now.get(line.capsule))
+                    .flatten()
+                    .filter(|_| pattern.body.parts[line.capsule].shape.is_some());
                 let line_now = Capsule {
                     ends: [p, q],
                     radius: 0.0,
+                    turn: Quat::IDENTITY,
                 };
-                let radius = contact.now(&line_now, (goal[0] + goal[1] + goal[2]) / 3.0);
+                let bound = match shaped {
+                    Some(_) => contact.radius.max(contact.bare) + FIT_MOST + fabric.thickness,
+                    None => contact.now(&line_now, goal),
+                };
                 let at = k.map(|k| positions[k]);
                 if loose {
                     let middle = (at[0] + at[1] + at[2]) / 3.0;
@@ -2373,7 +2396,7 @@ impl Cloth {
                         continue;
                     }
                 }
-                let grow = Vec3::splat(radius);
+                let grow = Vec3::splat(bound);
                 let low = at[0].min(at[1]).min(at[2]) - grow;
                 let high = at[0].max(at[1]).max(at[2]) + grow;
                 if p.min(q).cmpgt(high).any() || p.max(q).cmplt(low).any() {
@@ -2392,6 +2415,15 @@ impl Cloth {
                 let (shares, on_line) = nearest_to_segment([p, q], at);
                 let on = at[0] * shares[0] + at[1] * shares[1] + at[2] * shares[2];
                 let away = on - on_line;
+                let radius = match shaped {
+                    Some(posed) => {
+                        let thick = fabric.thickness;
+                        pattern
+                            .body
+                            .keep(contact, (line.capsule, posed), (on, goal), thick)
+                    }
+                    None => bound,
+                };
                 let (start_shares, start_line) = nearest_to_segment(was, start);
                 let start_on = start[0] * start_shares[0]
                     + start[1] * start_shares[1]
@@ -2689,6 +2721,59 @@ impl Cloth {
                 }
             }
         }
+    }
+
+    /// The particle that draws each vertex of sheet `sheet`, in the order of
+    /// [`Cloth::drawn_of`], or `None` for a vertex that a particle does
+    /// not draw. It is a measuring aid.
+    pub fn drawn_particles(&self, sheet: usize) -> Vec<Option<usize>> {
+        let Some((first, list)) = self.pattern.drawn_of.get(sheet) else {
+            return Vec::new();
+        };
+        (self.pattern.drawn[*first..first + list.len()].iter())
+            .map(|drawn| match drawn.drawing {
+                Drawing::Particle(particle) => Some(particle as usize),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// How particle `particle` keeps off the leg capsule it lies nearest to
+    /// the surface of after the last step, against the point `seen` in the
+    /// world: the fitted radius at the particle's place with the fabric's
+    /// thickness, the radius of its contact (the leg's shape there when it
+    /// has one), the radius it keeps now (`Body::keep`), its distance from
+    /// the capsule's axis, and the
+    /// distance of `seen` from that axis (metres). `None` when it meets no
+    /// leg. It is a measuring aid.
+    pub fn leg_hold(&self, particle: usize, seen: Vec3) -> Option<[f32; 5]> {
+        let at = *self.positions.get(particle)?;
+        let target = *self.targets.get(particle)?;
+        let seen = self.anchor_world.inverse().point(seen);
+        (self.pattern.collision.contacts.get(particle)?.iter())
+            .filter(|contact| self.pattern.body.parts[contact.capsule].leg)
+            .filter_map(|contact| {
+                let capsule = self.capsules.get(contact.capsule)?;
+                let [a, b] = capsule.ends;
+                let from_axis = |p: Vec3| p.distance(closest_on_segment(p, a, b));
+                let body = &self.pattern.body;
+                let thick = self.fabric.thickness;
+                let (fitted, radius) = match body.drawn_at(contact.capsule, capsule, at) {
+                    Some(drawn) => (drawn + thick, drawn + thick),
+                    None => (
+                        body.radius_at(contact.capsule, axis_share(at, capsule)) + thick,
+                        contact.radius,
+                    ),
+                };
+                Some([
+                    fitted,
+                    radius,
+                    body.keep(contact, (contact.capsule, capsule), (at, target), thick),
+                    from_axis(at),
+                    from_axis(seen),
+                ])
+            })
+            .min_by(|x, y| (x[3] - x[2]).total_cmp(&(y[3] - y[2])))
     }
 
     /// The ragdoll part's name of each capsule, in the order of `capsules`.

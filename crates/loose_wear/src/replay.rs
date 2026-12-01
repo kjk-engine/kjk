@@ -742,8 +742,9 @@ pub struct Seen<'a> {
     pub against: Option<&'a [Vec<Vec3>]>,
     /// The hair's strands in the world, each link as its two ends.
     pub hair: &'a [[Vec3; 2]],
-    /// The leg vertices poking through the solved robe (`pokes::Pokes`).
-    pub pokes: &'a [Vec3],
+    /// The leg vertices poking through the solved robe (`pokes::Pokes`),
+    /// each with its cause, by its place in `pokes::Cause`.
+    pub pokes: &'a [(Vec3, usize)],
 }
 
 /// A body model and the clips of its supermodel chain, read once and
@@ -915,6 +916,36 @@ pub fn replay_with(
     let mut hair_jolts = Jolts::default();
     let mut hair_rest = Rest::default();
     let mut solved_at: Vec<Vec<Vec3>> = Vec::new();
+    // How the cloth draws each vertex of each mesh: P a particle, F a
+    // follower, S by its skin, - not by the cloth, and its hang share when
+    // it is in a legs skirt. A debugging aid for `KJK_POKES_EACH`.
+    let mut drawn_as: Vec<Vec<(char, Option<f32>)>> = (ir.meshes.iter())
+        .map(|m| vec![('-', None); m.positions.len()])
+        .collect();
+    let mut particle_of: Vec<Vec<Option<usize>>> = (ir.meshes.iter())
+        .map(|m| vec![None; m.positions.len()])
+        .collect();
+    if let (Some(sheet), Some(cloth)) = (model.sheet(), wearing.cloth.as_ref()) {
+        for (index, &mesh) in sheet.meshes.iter().enumerate() {
+            for (&v, particle) in
+                (sheet.pattern.drawn_of(index).iter()).zip(cloth.drawn_particles(index))
+            {
+                particle_of[mesh][v as usize] = particle;
+            }
+        }
+    }
+    if let Some(sheet) = model.sheet() {
+        for (index, &mesh) in sheet.meshes.iter().enumerate() {
+            for (&v, kind) in
+                (sheet.pattern.drawn_of(index).iter()).zip(sheet.pattern.drawn_kinds(index))
+            {
+                drawn_as[mesh][v as usize].0 = kind;
+            }
+            for (v, hang) in sheet.hangs[index].iter().enumerate() {
+                drawn_as[mesh][v].1 = *hang;
+            }
+        }
+    }
     for step in &steps {
         if step.model != model.name {
             continue;
@@ -1272,15 +1303,29 @@ pub fn replay_with(
             .collect();
         poked.0 += usize::from(poking.len() >= POKED_FROM);
         poked.1 += poking.len();
+        let hold = |mesh: usize, vertex: usize, seen: Vec3| {
+            let cloth = wearing.cloth.as_ref()?;
+            let particle = (*particle_of.get(mesh)?.get(vertex)?)?;
+            cloth.leg_hold(particle, seen)
+        };
+        let causes: Vec<pokes::Cause> = (poking.iter())
+            .map(|poke| {
+                let leg = leg_vertices.leg_of(poke.mesh, poke.vertex).unwrap_or(0);
+                pokes::cause(&topology, &animated_at, &legs[leg], poke, hold)
+            })
+            .collect();
         // `KJK_POKES_EACH=1` prints each leg vertex poking through the robe
-        // as "POKE seconds mesh vertex capsule out", where the capsule is the
-        // nearest to it and out is how far it lies outside that capsule
-        // (metres), to find what pokes through.
+        // as "POKE seconds mesh vertex capsule out from_line cause corners",
+        // where the capsule is the nearest to it, out is how far it lies
+        // outside that capsule (metres), and the corners are those of the
+        // robe triangle it comes through, drawn as `drawn_as` says, with L
+        // and its hang share for a corner in a legs skirt, and its leg hold
+        // (`loose::Cloth::leg_hold`) as fitted/contact/now/distance/vertex.
         if std::env::var("KJK_POKES_EACH").is_ok() {
             let capsule_names: Vec<&str> = (wearing.cloth.iter())
                 .flat_map(|cloth| cloth.capsule_names())
                 .collect();
-            for poke in &poking {
+            for (poke, cause) in poking.iter().zip(&causes) {
                 let gap = |&([a, b], radius, _): &([Vec3; 2], f32, bool)| {
                     poke.at.distance(ragdoll::closest_on_segment(poke.at, a, b)) - radius
                 };
@@ -1293,25 +1338,35 @@ pub fn replay_with(
                     )
                 });
                 let mesh = &ir.nodes[ir.meshes[poke.mesh].node].name;
-                let leg = leg_vertices.leg_of(poke.mesh, poke.vertex);
-                let gaps = [&solved_at, &animated_at].map(|placed| {
-                    leg.and_then(|leg| {
-                        pokes::gap(&topology, placed, &legs[leg], (poke.mesh, poke.vertex))
+                let (tm, corners) = topology.triangles[poke.triangle];
+                let corners: String = (corners.iter())
+                    .map(|&v| {
+                        let (kind, hang) = drawn_as[tm][v];
+                        let held = hold(tm, v, poke.at).map_or(String::new(), |h| {
+                            format!(
+                                ":{:.3}/{:.3}/{:.3}/{:.3}/{:.3}",
+                                h[0], h[1], h[2], h[3], h[4]
+                            )
+                        });
+                        let kind =
+                            hang.map_or(kind.to_string(), |hang| format!("{kind}L{hang:.2}"));
+                        format!("{kind}{held}")
                     })
-                    .unwrap_or(f32::NAN)
-                });
+                    .collect::<Vec<_>>()
+                    .join(",");
                 eprintln!(
-                    "POKE {:.2} {mesh} {} {} {out:.3} {:.3} ours {:.3} skin {:.3}",
+                    "POKE {:.2} {mesh} {} {} {out:.3} {:.3} {cause:?} {} {corners}",
                     ms / 1000.0,
                     poke.vertex,
                     name.replace(' ', "_"),
                     poke.at.distance(poke.on_line),
-                    gaps[0],
-                    gaps[1]
+                    ir.nodes[ir.meshes[tm].node].name
                 );
             }
         }
-        let poke_points: Vec<Vec3> = poking.iter().map(|poke| poke.at).collect();
+        let poke_points: Vec<(Vec3, usize)> = (poking.iter().zip(&causes))
+            .map(|(poke, &cause)| (poke.at, cause as usize))
+            .collect();
         let frame = Seen {
             ms,
             ir,

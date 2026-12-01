@@ -10,16 +10,73 @@
 //! smaller. A point that starts inside a capsule then stays where it
 //! started, and is never thrown out on the first frame.
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 use ragdoll::{Group, Solid, Template, closest_on_segment};
 
 use crate::Frame;
 
-/// A capsule: the segment between its two ends, and its radius.
+/// A capsule: the segment between its two ends, and its radius. `turn`
+/// turns its node's frame to where the capsule is posed, for its part's
+/// shape (`Shape`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Capsule {
     pub(crate) ends: [Vec3; 2],
     pub(crate) radius: f32,
+    pub(crate) turn: Quat,
+}
+
+impl Capsule {
+    /// The capsule a share `to` of the way from `self` to `other`.
+    pub(crate) fn lerp(&self, other: &Capsule, to: f32) -> Capsule {
+        Capsule {
+            ends: [
+                self.ends[0].lerp(other.ends[0], to),
+                self.ends[1].lerp(other.ends[1], to),
+            ],
+            radius: self.radius + (other.radius - self.radius) * to,
+            turn: self.turn.slerp(other.turn, to),
+        }
+    }
+}
+
+/// How many rows along its axis a part's shape has (`Shape`).
+const HEIGHTS: usize = 8;
+/// How many columns around its axis a part's shape has (`Shape`).
+const ANGLES: usize = 16;
+
+/// The radius of a limb as it is drawn, by height along its part's axis
+/// and angle around it, in the part's node frame. A thigh or a shin is not
+/// round. A round capsule wide enough for a knee pad held the robe off the
+/// thin side of the leg, and one as thin as that side let the pad through.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Shape {
+    /// The way around the axis from which the angles are measured, and the
+    /// way a quarter turn on.
+    across: [Vec3; 2],
+    /// The radius at the middle of each cell, row by row from the part's
+    /// first end.
+    radii: [[f32; ANGLES]; HEIGHTS],
+}
+
+impl Shape {
+    /// The radius at `off`, the offset from the part's first end in its
+    /// node frame, for a part whose axis is `axis` in that frame. Between
+    /// the cells' middles it runs straight from one to the next.
+    fn radius(&self, off: Vec3, axis: Vec3) -> f32 {
+        let share = (off.dot(axis) / axis.length_squared().max(1e-12)).clamp(0.0, 1.0);
+        let angle = off.dot(self.across[1]).atan2(off.dot(self.across[0]));
+        let row = (share * HEIGHTS as f32 - 0.5).clamp(0.0, (HEIGHTS - 1) as f32);
+        let column = (angle / std::f32::consts::TAU).rem_euclid(1.0) * ANGLES as f32 - 0.5;
+        let (r0, c0) = (row.floor() as usize, column.floor());
+        let (rt, ct) = (row - r0 as f32, column - c0);
+        let r1 = (r0 + 1).min(HEIGHTS - 1);
+        let c0 = (c0 as i32).rem_euclid(ANGLES as i32) as usize;
+        let c1 = (c0 + 1) % ANGLES;
+        let at = |r: usize, c: usize| self.radii[r][c];
+        let near = at(r0, c0) + (at(r0, c1) - at(r0, c0)) * ct;
+        let far = at(r1, c0) + (at(r1, c1) - at(r1, c0)) * ct;
+        near + (far - near) * rt
+    }
 }
 
 /// One capsule that a point or a bone meets, and how far from the
@@ -83,6 +140,9 @@ pub(crate) struct Part {
     /// (`Body::fit`), which a garment keeps off. Between the ends it runs
     /// straight from one to the other. It is never less than `radius`.
     pub(crate) fitted: [f32; 2],
+    /// The limb as it is drawn (`Body::shape`), which a garment keeps off
+    /// in place of `fitted`.
+    pub(crate) shape: Option<Shape>,
     pub(crate) parent: Option<usize>,
     /// The pelvis, the belly and the chest.
     pub(crate) trunk: bool,
@@ -112,7 +172,7 @@ const WRAP_LEAST: usize = 8;
 /// The largest radius of a refitted part (metres).
 const WRAP_MOST: f32 = 0.10;
 /// The most that `Body::fit` grows a part's radius at each end (metres).
-const FIT_MOST: f32 = 0.06;
+pub(crate) const FIT_MOST: f32 = 0.06;
 
 /// How much less than its rest distance from a capsule's axis a point
 /// keeps, when it starts closer than the capsule's radius (metres).
@@ -137,6 +197,7 @@ impl Body {
                 radius,
                 drawn: radius,
                 fitted: [radius; 2],
+                shape: None,
                 parent: part.parent.and_then(|parent| index_of[parent]),
                 trunk: part.group == Group::Core,
                 name: part.name,
@@ -284,6 +345,119 @@ impl Body {
         part.fitted = [near.min(most[0]), far(near).min(most[1])];
     }
 
+    /// Part `part`'s shape (`Part::shape`) from `points`, the surface of the
+    /// limb it stands in for as the robe covers it at rest, in its node's
+    /// frame. Each cell takes the farthest point in it from the axis. An
+    /// empty cell takes the farthest of its neighbours around the axis, then
+    /// along it, or else the ragdoll's radius. No cell is less than the
+    /// ragdoll's radius or more than `FIT_MOST` beyond it. Toward an end that
+    /// `fitted_ends` does not grow, the shape narrows to the ragdoll's
+    /// radius at that end.
+    pub fn shape(&mut self, part: usize, points: &[Vec3]) {
+        let grows = self.fitted_ends(part);
+        let Some(part) = self.parts.get_mut(part) else {
+            return;
+        };
+        let [a, b] = part.ends;
+        let axis = b - a;
+        let Some(up) = axis.try_normalize() else {
+            return;
+        };
+        if points.len() < WRAP_LEAST || grows == [false; 2] {
+            return;
+        }
+        let across = up.any_orthonormal_vector();
+        let mut shape = Shape {
+            across: [across, up.cross(across)],
+            radii: [[f32::NAN; ANGLES]; HEIGHTS],
+        };
+        for &p in points {
+            let off = p - a;
+            let share = off.dot(axis) / axis.length_squared();
+            if !(0.0..=1.0).contains(&share) {
+                continue;
+            }
+            let from_axis = (off - axis * share).length();
+            let angle = off.dot(shape.across[1]).atan2(off.dot(shape.across[0]));
+            let row = ((share * HEIGHTS as f32) as usize).min(HEIGHTS - 1);
+            let column =
+                ((angle / std::f32::consts::TAU).rem_euclid(1.0) * ANGLES as f32) as usize % ANGLES;
+            let cell = &mut shape.radii[row][column];
+            *cell = if cell.is_nan() {
+                from_axis
+            } else {
+                cell.max(from_axis)
+            };
+        }
+        let filled = shape.radii;
+        let neighbour = |row: usize, column: usize| {
+            let around =
+                [(column + ANGLES - 1) % ANGLES, (column + 1) % ANGLES].map(|c| filled[row][c]);
+            let along = [row.checked_sub(1), (row + 1 < HEIGHTS).then_some(row + 1)]
+                .map(|r| r.map_or(f32::NAN, |r| filled[r][column]));
+            let most = |values: &[f32]| {
+                (values.iter().copied())
+                    .filter(|v| !v.is_nan())
+                    .fold(f32::NAN, f32::max)
+            };
+            let around = most(&around);
+            if around.is_nan() {
+                most(&along)
+            } else {
+                around
+            }
+        };
+        for (row, cells) in shape.radii.iter_mut().enumerate() {
+            let share = (row as f32 + 0.5) / HEIGHTS as f32;
+            let taper = match grows {
+                [true, false] => 1.0 - share,
+                [false, true] => share,
+                _ => 1.0,
+            };
+            for (column, cell) in cells.iter_mut().enumerate() {
+                let mut radius = filled[row][column];
+                if radius.is_nan() {
+                    radius = neighbour(row, column);
+                }
+                let radius = radius.max(part.radius).min(part.radius + FIT_MOST);
+                *cell = part.radius + (radius - part.radius) * taper;
+            }
+        }
+        part.shape = Some(shape);
+    }
+
+    /// The radius of the limb as it is drawn (`Part::shape`) at `at`, for
+    /// part `part` posed as `capsule`, or `None` when the part has no shape.
+    pub(crate) fn drawn_at(&self, part: usize, capsule: &Capsule, at: Vec3) -> Option<f32> {
+        let part = self.parts.get(part)?;
+        let shape = part.shape.as_ref()?;
+        let off = capsule.turn.inverse() * (at - capsule.ends[0]);
+        Some(shape.radius(off, part.ends[1] - part.ends[0]))
+    }
+
+    /// The radius that a point now at `at`, whose skinned place is `target`,
+    /// keeps from part `capsule` posed as `posed`, through `contact`. A part
+    /// with a shape is kept off the limb as it is drawn where the point is,
+    /// with the garment's thickness `thick`. The radius reaches no farther
+    /// out than the skinned place, so a point that the original skin lays
+    /// inside the limb is not thrown out, and it is never less than the
+    /// radius without the fit (`Contact::bare`). Other parts keep
+    /// `Contact::now`.
+    pub(crate) fn keep(
+        &self,
+        contact: &Contact,
+        (capsule, posed): (usize, &Capsule),
+        (at, target): (Vec3, Vec3),
+        thick: f32,
+    ) -> f32 {
+        let Some(drawn) = self.drawn_at(capsule, posed, at) else {
+            return contact.now(posed, target);
+        };
+        let [a, b] = posed.ends;
+        let skinned = target.distance(closest_on_segment(target, a, b)) - INSIDE_MARGIN;
+        (drawn + thick).min(skinned).max(contact.bare)
+    }
+
     /// Part `part`'s radius at the share `share` of the way along its axis
     /// (`Part::fitted`).
     pub(crate) fn radius_at(&self, part: usize, share: f32) -> f32 {
@@ -319,6 +493,7 @@ impl Body {
             radius: 0.0,
             drawn: 0.0,
             fitted: [0.0; 2],
+            shape: None,
             parent: Some(arm),
             trunk: false,
             name: "hand",
@@ -405,6 +580,7 @@ impl Body {
             Capsule {
                 ends: part.ends.map(|end| frame.point(end)),
                 radius: part.radius,
+                turn: frame.rotation,
             }
         }));
     }

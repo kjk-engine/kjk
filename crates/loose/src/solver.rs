@@ -167,13 +167,7 @@ impl Before {
             *was = was.lerp(*now, share);
         }
         for (was, now) in self.capsules.iter_mut().zip(capsules) {
-            *was = Capsule {
-                ends: [
-                    was.ends[0].lerp(now.ends[0], share),
-                    was.ends[1].lerp(now.ends[1], share),
-                ],
-                radius: was.radius + (now.radius - was.radius) * share,
-            };
+            *was = was.lerp(now, share);
         }
         true
     }
@@ -828,11 +822,13 @@ impl Solver {
         std::mem::swap(&mut self.capsules_was, &mut self.capsules_now);
         self.capsules_now.clear();
         if before.capsules.len() == capsules.len() {
-            self.capsules_now
-                .extend(before.capsules.iter().zip(capsules).map(|(a, b)| Capsule {
-                    ends: [a.ends[0].lerp(b.ends[0], to), a.ends[1].lerp(b.ends[1], to)],
-                    radius: a.radius + (b.radius - a.radius) * to,
-                }));
+            self.capsules_now.extend(
+                before
+                    .capsules
+                    .iter()
+                    .zip(capsules)
+                    .map(|(a, b)| a.lerp(b, to)),
+            );
         }
         let gravity = anchor_to.rotation.inverse() * self.settings.gravity;
         self.air.tick(h);

@@ -38,6 +38,9 @@ pub(super) struct Poke {
     pub(super) vertex: usize,
     pub(super) at: Vec3,
     pub(super) on_line: Vec3,
+    /// The robe triangle nearest to the vertex between it and the line, by
+    /// its number in `Topology::triangles`.
+    pub(super) triangle: usize,
 }
 
 impl Pokes {
@@ -137,26 +140,34 @@ impl Pokes {
                 continue;
             }
             let own = |t: usize| owns(topology, t, (mesh, vertex));
-            let mut meets = |from: Vec3, to: Vec3| {
+            let mut nearest = |from: Vec3, to: Vec3| {
                 stamp += 1;
-                let mut found = false;
+                let mut found: Option<(usize, f32)> = None;
                 grid.along(from, to, |t| {
-                    if found || seen[t] == stamp {
+                    if seen[t] == stamp {
                         return;
                     }
                     seen[t] = stamp;
-                    if !own(t) && crosses(from, to, &robe[t]) {
-                        found = true;
+                    if own(t) {
+                        return;
+                    }
+                    if let Some(share) = hit(from, to, &robe[t])
+                        && found.is_none_or(|(_, best)| share > best)
+                    {
+                        found = Some((t, share));
                     }
                 });
-                found
+                found.map(|(t, _)| t)
             };
-            if meets(on_line, p) && !meets(p, p + way * OUT) {
+            if let Some(triangle) = nearest(on_line, p)
+                && nearest(p, p + way * OUT).is_none()
+            {
                 pokes.push(Poke {
                     mesh,
                     vertex,
                     at: p,
                     on_line,
+                    triangle,
                 });
             }
         }
@@ -269,4 +280,74 @@ fn hit(p: Vec3, q: Vec3, t: &[Vec3; 3]) -> Option<f32> {
         return None;
     }
     crosses(p, q, t).then(|| dp / (dp - dq))
+}
+
+/// How far below which a particle's distance from a leg's axis counts as
+/// sunk inside the radius it keeps (metres).
+const SUNK: f32 = 0.002;
+
+/// Why a leg vertex pokes through the robe (`cause`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Cause {
+    /// A corner of the robe triangle keeps less than its contact's radius
+    /// and less than the vertex's distance from the axis, because its
+    /// skinned place lies closer to the leg (`Contact::now`).
+    SkinnedInside,
+    /// Every corner of the robe triangle keeps a radius beyond the vertex,
+    /// and the vertex comes through the triangle's middle.
+    BetweenCorners,
+    /// The clips' own skin has no robe over the vertex either, as at an
+    /// opening of the robe.
+    Opening,
+    /// A corner of the robe triangle lies inside the radius it keeps now.
+    CornerSunk,
+    /// The clips' own skin lays the robe inside the leg too, and only
+    /// another garment farther out hides the vertex there.
+    HiddenInSkin,
+    /// A corner keeps less than the fitted radius and less than the
+    /// vertex's distance from the axis, because it rests that close to the
+    /// axis (`INSIDE_MARGIN`).
+    RestInside,
+    /// The vertex lies farther from a corner's capsule axis than the fitted
+    /// radius there: the fit does not take it in.
+    PastTheFit,
+}
+
+/// Why `poke` pokes through the robe where `at` places the meshes, against
+/// the clips' own skin `skin`. `line` is its leg's hip, knee and ankle.
+/// `hold` gives how a vertex's particle keeps off the legs, against the
+/// poking vertex (`loose::Cloth::leg_hold`).
+pub(super) fn cause(
+    topology: &Topology,
+    skin: &[Vec<Vec3>],
+    line: &[Vec3; 3],
+    poke: &Poke,
+    hold: impl Fn(usize, usize, Vec3) -> Option<[f32; 5]>,
+) -> Cause {
+    match gap(topology, skin, line, (poke.mesh, poke.vertex)) {
+        None => return Cause::Opening,
+        Some(gap) if gap < 0.0 => return Cause::HiddenInSkin,
+        Some(_) => {}
+    }
+    let (mesh, corners) = topology.triangles[poke.triangle];
+    let holds: Vec<[f32; 5]> = (corners.iter())
+        .filter_map(|&v| hold(mesh, v, poke.at))
+        .collect();
+    if holds.iter().any(|&[_, _, now, at, _]| at < now - SUNK) {
+        Cause::CornerSunk
+    } else if holds
+        .iter()
+        .any(|&[_, full, now, _, plate]| now < full - SUNK && now < plate)
+    {
+        Cause::SkinnedInside
+    } else if holds
+        .iter()
+        .any(|&[fitted, full, _, _, plate]| full < fitted - SUNK && full < plate)
+    {
+        Cause::RestInside
+    } else if holds.iter().any(|&[fitted, _, _, _, plate]| fitted < plate) {
+        Cause::PastTheFit
+    } else {
+        Cause::BetweenCorners
+    }
 }

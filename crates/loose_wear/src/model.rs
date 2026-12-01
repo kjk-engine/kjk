@@ -241,6 +241,10 @@ impl Model {
                     .map(|p| to_node.transform_point3(p))
                     .collect();
                 body.fit(part, &points);
+                let surface: Vec<Vec3> = (drawn.surface(&nodes, axis).into_iter())
+                    .map(|p| to_node.transform_point3(p))
+                    .collect();
+                body.shape(part, &surface);
             }
             let arms = body.arms();
             for &(part, node) in &arms {
@@ -656,6 +660,9 @@ struct Drawn {
     vertices: Vec<(Vec3, Vec<(usize, f32)>)>,
     /// The triangles with a corner in a garment.
     garments: Vec<[Vec3; 3]>,
+    /// The triangles with no corner in a garment, by their corners' places
+    /// in `vertices`.
+    triangles: Vec<[usize; 3]>,
 }
 
 impl Drawn {
@@ -667,6 +674,7 @@ impl Drawn {
         let mut drawn = Drawn {
             vertices: Vec::new(),
             garments: Vec::new(),
+            triangles: Vec::new(),
         };
         for (index, mesh) in ir.meshes.iter().enumerate() {
             let Some(skin) = mesh.skin.as_ref() else {
@@ -678,6 +686,7 @@ impl Drawn {
                 .collect();
             let mut at = Vec::with_capacity(mesh.positions.len());
             let mut worn = Vec::with_capacity(mesh.positions.len());
+            let mut kept = Vec::with_capacity(mesh.positions.len());
             for (vertex, p) in mesh.positions.iter().enumerate() {
                 let (Some(slots), Some(weights)) = (
                     skin.vertex_joints.get(vertex),
@@ -703,6 +712,7 @@ impl Drawn {
                     .sum();
                 let in_garment =
                     on_garment >= 0.5 || skirt.get(vertex).copied().flatten().is_some();
+                kept.push((!in_garment).then_some(drawn.vertices.len()));
                 if !in_garment {
                     drawn.vertices.push((p, bones));
                 }
@@ -713,42 +723,75 @@ impl Drawn {
                 let t = t.map(|v| v as usize);
                 if t.iter().any(|&v| worn[v]) {
                     drawn.garments.push(t.map(|v| at[v]));
+                } else if let [Some(a), Some(b), Some(c)] = t.map(|v| kept[v]) {
+                    drawn.triangles.push([a, b, c]);
                 }
             }
         }
         drawn
     }
 
+    /// Whether vertex `vertex` is one that the nodes `nodes` together carry
+    /// by half or more.
+    fn carried(&self, vertex: usize, nodes: &[usize]) -> bool {
+        let carried: f32 = (self.vertices[vertex].1.iter())
+            .filter(|(joint, _)| nodes.contains(joint))
+            .map(|(_, weight)| weight)
+            .sum();
+        carried >= 0.5
+    }
+
+    /// Whether a garment covers vertex `vertex`: a garment lies farther out
+    /// from the segment `axis` than the vertex, and none lies between them.
+    /// A belt drawn over a robe is not covered, so that the robe is not
+    /// pushed out past it.
+    fn covered(&self, vertex: usize, axis: [Vec3; 2]) -> bool {
+        let p = self.vertices[vertex].0;
+        let on_axis = ragdoll::closest_on_segment(p, axis[0], axis[1]);
+        let Some(way) = (p - on_axis).try_normalize() else {
+            return false;
+        };
+        let meets =
+            |from: Vec3, to: Vec3| (self.garments.iter()).any(|t| segment_crosses(from, to, t));
+        meets(p, p + way * COVER_OUT) && !meets(on_axis, p)
+    }
+
     /// The vertices that the nodes `nodes` together carry by half or more
-    /// and that a garment covers: a garment lies farther out from the
-    /// segment `axis` than the vertex, and none lies between them. A belt
-    /// drawn over a robe is left out, so that the robe is not pushed out
-    /// past it.
+    /// and that a garment covers around the segment `axis` (`covered`).
     fn under(&self, nodes: &[usize], axis: [Vec3; 2]) -> Vec<Vec3> {
-        (self.vertices.iter())
-            .filter(|(_, bones)| {
-                let carried: f32 = (bones.iter())
-                    .filter(|(joint, _)| nodes.contains(joint))
-                    .map(|(_, weight)| weight)
-                    .sum();
-                carried >= 0.5
-            })
-            .map(|(p, _)| *p)
-            .filter(|&p| {
-                let Some(way) =
-                    (p - ragdoll::closest_on_segment(p, axis[0], axis[1])).try_normalize()
-                else {
-                    return false;
-                };
-                let on_axis = ragdoll::closest_on_segment(p, axis[0], axis[1]);
-                let meets = |from: Vec3, to: Vec3| {
-                    (self.garments.iter()).any(|t| segment_crosses(from, to, t))
-                };
-                meets(p, p + way * COVER_OUT) && !meets(on_axis, p)
-            })
+        (0..self.vertices.len())
+            .filter(|&v| self.carried(v, nodes) && self.covered(v, axis))
+            .map(|v| self.vertices[v].0)
             .collect()
     }
+
+    /// Points spread over the triangles that have a corner the nodes
+    /// `nodes` carry by half or more and whose corners a garment all covers
+    /// around the segment `axis`. A low leg has few vertices, and a plate
+    /// that the robe meets between them is still the leg.
+    fn surface(&self, nodes: &[usize], axis: [Vec3; 2]) -> Vec<Vec3> {
+        let mut covered: Vec<Option<bool>> = vec![None; self.vertices.len()];
+        let mut is_covered = |v: usize| *covered[v].get_or_insert_with(|| self.covered(v, axis));
+        let mut points = Vec::new();
+        for &t in &self.triangles {
+            if !t.iter().any(|&v| self.carried(v, nodes)) || !t.iter().all(|&v| is_covered(v)) {
+                continue;
+            }
+            let [a, b, c] = t.map(|v| self.vertices[v].0);
+            for i in 0..=SURFACE_STEPS {
+                for j in 0..=SURFACE_STEPS - i {
+                    let (u, w) = (i as f32, j as f32);
+                    let n = SURFACE_STEPS as f32;
+                    points.push(a + (b - a) * (u / n) + (c - a) * (w / n));
+                }
+            }
+        }
+        points
+    }
 }
+
+/// How many steps along each edge `Drawn::surface` spreads its points.
+const SURFACE_STEPS: usize = 5;
 
 /// Whether the segment `p`..`q` passes through the triangle `t`.
 fn segment_crosses(p: Vec3, q: Vec3, [a, b, c]: &[Vec3; 3]) -> bool {
