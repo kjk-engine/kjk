@@ -263,8 +263,10 @@ pub(super) fn jump(
     route_to(mind, ps, spot, (now, msec), (level, doors))
 }
 
-/// A creature at the spot below its target's perch pushes the target off it:
-/// it faces the target and asks for a Force Push once it can.
+/// A creature walking toward the spot below its target's perch pushes the
+/// target off it: it faces the target while approaching and asks for a Force
+/// Push once it has line of sight (or has arrived), is aligned and is within
+/// the push's reach.
 pub(super) fn push(
     (mind, ps, own, target): (&mut Mind, &MotionState, &Own, &Seen),
     spot: Vec3,
@@ -279,16 +281,18 @@ pub(super) fn push(
         route_to(mind, ps, spot, (now, msec), (level, doors))
     };
     // It looks up at its target on the way, so that a Force Push started
-    // as it arrives is aimed.
+    // as it arrives or gets a clear angle is aimed.
     command.angles[0] = face(ps, target, msec).angles[0];
     let at = mind::aim(mind::eye(ps), mind::eye(&target.ps));
     let facing = crate::combat::ai::THROW_FACING;
     let aligned = mind::turn(at.1, ps.view[1]).abs() <= facing
         && mind::turn(at.0, ps.view[0]).abs() <= facing;
+    let dist = math::length(math::sub(target.ps.origin, ps.origin));
     let in_reach = own
         .push
-        .is_some_and(|(_, reach)| math::length(math::sub(target.ps.origin, ps.origin)) <= reach);
-    if arrived && aligned && in_reach && now >= mind.pace.power_at {
+        .is_some_and(|(_, reach)| dist <= if arrived { reach } else { 0.5 * reach });
+    let clear = arrived || level.sees(None, mind::eye(ps), mind::eye(&target.ps));
+    if clear && aligned && in_reach && now >= mind.pace.power_at {
         mind.pace.push_now = true;
         mind.pace.push_waits = true;
     }
