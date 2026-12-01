@@ -3650,7 +3650,8 @@ pub(crate) fn encode_sheet(sheet: &Sheet, out: &mut Writer) {
 /// `encode_sheet` as `versions` of the stored formats wrote it.
 pub(crate) fn encode_sheet_as(sheet: &Sheet, out: &mut Writer, versions: crate::wire::Versions) {
     sheet.encode_as(out, versions);
-    sheet.picks.encode(out);
+    let player = versions.snapshot >= crate::since::snapshot::AI_CHOICES.1;
+    sheet.picks.encode_as(out, player);
     if versions.snapshot >= crate::since::snapshot::FEAT_ACTION_BAR.1 {
         sheet.bar.encode_as(out, versions);
     }
@@ -3669,6 +3670,7 @@ pub(crate) fn decode_sheet(input: &mut Reader) -> Result<Sheet, DecodeError> {
             input,
             items,
             input.since(crate::since::snapshot::FIX_FORCE_CYCLE),
+            input.since(crate::since::snapshot::AI_CHOICES),
         )?;
     }
     if input.since(crate::since::snapshot::FEAT_ACTION_BAR) {
