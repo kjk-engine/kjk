@@ -643,6 +643,53 @@ fn doc_comment(out: &mut String, indent: &str, texts: &[&str]) {
     }
 }
 
+fn rust_mod_ident(key: &str) -> String {
+    if matches!(
+        key,
+        "as" | "break"
+            | "const"
+            | "continue"
+            | "do"
+            | "else"
+            | "enum"
+            | "extern"
+            | "false"
+            | "fn"
+            | "for"
+            | "if"
+            | "impl"
+            | "in"
+            | "let"
+            | "loop"
+            | "match"
+            | "mod"
+            | "move"
+            | "mut"
+            | "pub"
+            | "ref"
+            | "return"
+            | "static"
+            | "struct"
+            | "trait"
+            | "true"
+            | "type"
+            | "unsafe"
+            | "use"
+            | "where"
+            | "while"
+            | "async"
+            | "await"
+            | "dyn"
+            | "gen"
+            | "try"
+            | "yield"
+    ) {
+        format!("r#{key}")
+    } else {
+        key.to_string()
+    }
+}
+
 fn emit_module(
     node: &Node,
     path: &str,
@@ -675,7 +722,8 @@ fn emit_module(
         return;
     }
     doc_comment(out, &indent, &[&node.title, &summary]);
-    let _ = writeln!(out, "{indent}pub mod {} {{", node.key);
+    let mod_ident = rust_mod_ident(&node.key);
+    let _ = writeln!(out, "{indent}pub mod {mod_ident} {{");
     let mut names = BTreeSet::new();
     for child in &node.children {
         if !names.insert(child.key.clone()) {
@@ -738,7 +786,11 @@ fn emit_book(
                     rule.see,
                     format!(
                         "rules::{}::{}",
-                        parent(path).replace('.', "::"),
+                        parent(path)
+                            .split('.')
+                            .map(rust_mod_ident)
+                            .collect::<Vec<_>>()
+                            .join("::"),
                         node.key.to_uppercase()
                     ),
                 ),

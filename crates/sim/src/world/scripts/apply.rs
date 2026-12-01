@@ -397,6 +397,11 @@ pub(in crate::world) fn apply(
                     ps.origin = free;
                     ps.velocity = [0.0; 3];
                     ps.face(yaw);
+                    if let Some((_, mut fighting)) =
+                        fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                    {
+                        fighting.0.mind.yield_step = None;
+                    }
                 }
             }
             Change::Halt { who } => {
@@ -505,15 +510,15 @@ pub(in crate::world) fn apply(
                     if fighter.acting.is_some_and(|acting| acting.ms == u32::MAX) {
                         fighter.acting = None;
                     }
-                    // A new move after a walk given up walks anew (its
-                    // stalls too); one sent again while its walk goes on
-                    // keeps its stalls, so a walk re-sent each step (a
-                    // fight's chase) still stalls, steps aside and plans
-                    // round what holds it.
+                    // Only a distinct new move (`anew: true`) resets the
+                    // walker; forced-move retries (`anew: false`) preserve
+                    // bump/blocker/stage state so normal and forced moves
+                    // share the same escalation.
                     if let Some(walker) = fighter.mind.walker.as_mut() {
-                        match anew && walker.stuck() {
-                            true => walker.begin_anew(),
-                            false => walker.count_bumps_afresh(),
+                        if anew {
+                            walker.begin_anew();
+                        } else if walker.stage == 0 {
+                            walker.count_bumps_afresh();
                         }
                     }
                 }
@@ -607,7 +612,7 @@ pub(in crate::world) fn apply(
                         });
                         not_stuck
                             && scripts.state.goals.get(&id.0.0).is_some_and(|goal| {
-                                let target = crate::walk::on_floor(&level.0, goal.point);
+                                let target = crate::walk::on_floor_walkmesh(&level.0, goal.point);
                                 let open_state = |i: u32| {
                                     door_states
                                         .get(&i)
@@ -625,13 +630,17 @@ pub(in crate::world) fn apply(
                                         open_state(i)
                                     }
                                 };
-                                crate::walk::leads(&level.0, player.0.origin, target, &open_state)
-                                    && !crate::walk::leads(
-                                        &level.0,
-                                        player.0.origin,
-                                        target,
-                                        &shut_state,
-                                    )
+                                crate::walk::leads_walkmesh(
+                                    &level.0,
+                                    player.0.origin,
+                                    target,
+                                    &open_state,
+                                ) && !crate::walk::leads_walkmesh(
+                                    &level.0,
+                                    player.0.origin,
+                                    target,
+                                    &shut_state,
+                                )
                             })
                     });
                 if !open && passing {

@@ -980,6 +980,7 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
                         made,
                         party,
                         read_ms: 0,
+                        placed_party: Vec::new(),
                     },
                 )
             }
@@ -989,10 +990,16 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
             DialogueVerb::Motion { game, modules } => {
                 crate::motion::sweep(&discover(), &game, &modules)
             }
+            DialogueVerb::Moves { game, modules } => {
+                crate::nav_scorecard::moves(&discover(), &game, &modules)
+            }
             DialogueVerb::Check {
                 game,
                 modules,
                 jobs,
+                positions,
+                scorecard,
+                compare,
                 report,
             } => scene_check::check(
                 &discover(),
@@ -1001,6 +1008,9 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
                 jobs.unwrap_or_else(|| {
                     std::thread::available_parallelism().map_or(4, |n| (n.get() / 2).max(1))
                 }),
+                positions,
+                scorecard.as_deref(),
+                compare.as_deref(),
                 report.as_deref(),
             ),
         },
@@ -1905,6 +1915,14 @@ pub(crate) enum DialogueVerb {
         game: String,
         modules: Vec<String>,
     },
+    /// Static inventory of scripted move (`ActionMoveTo*`,
+    /// `ActionForceMoveTo*`) and jump (`ActionJumpTo*`, `JumpTo*`) call sites
+    /// across module scripts and dialogues
+    Moves {
+        /// k1 or tsl
+        game: String,
+        modules: Vec<String>,
+    },
     /// Every conversation of a game's modules (K1's or TSL's) played headless (the sweep's
     /// runs, then one for each object's conversation they did not reach),
     /// each line checked: animations resolve, voices are heard, shots
@@ -1921,6 +1939,16 @@ pub(crate) enum DialogueVerb {
         /// by default
         #[arg(long)]
         jobs: Option<usize>,
+        /// Replay each conversation from N deterministic party start positions
+        /// (1 = default start only)
+        #[arg(long, default_value_t = 1)]
+        positions: usize,
+        /// Write the per-module navigation scorecard JSON to this path
+        #[arg(long)]
+        scorecard: Option<std::path::PathBuf>,
+        /// Compare the navigation scorecard against a previous scorecard JSON
+        #[arg(long)]
+        compare: Option<std::path::PathBuf>,
         /// Check the one module here and write its JSON to this file (the
         /// children's part)
         #[arg(long, hide = true)]

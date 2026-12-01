@@ -2877,7 +2877,11 @@ impl Engine<'_> {
                 let held =
                     bound == ActionUseTalentOnObject && state.talk.holds_world(&view.seat_bodies());
                 match talent(args, 0) {
-                    Some(Use::Power(row)) if held && view.thing(target).is_some() => {
+                    Some(Use::Power(row))
+                        if held
+                            && !crate::combat::grenades::is_grenade(row)
+                            && view.thing(target).is_some() =>
+                    {
                         let cast = Action::Cast {
                             row,
                             target: Target::Object(target),

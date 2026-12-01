@@ -3485,8 +3485,14 @@ fn advance(
         .and_then(Stepper::issued_tick)
         .unwrap_or(authority.last.tick)
         .max(authority.last.tick);
-    let issued_ms = rate.time_ms(issued_tick) as f64
-        + f64::from(authority.clock.alpha().clamp(0.0, 1.0)) * tick_ms;
+    let paused_view = waiting || installing || !playing;
+    let issued_ms = crate::view_clock::issued_sim_ms(
+        rate,
+        &authority.last,
+        issued_tick,
+        authority.clock.alpha(),
+        paused_view,
+    );
     let (previous, newest) = match &presented.1[fresh..] {
         [] => (None, None),
         [only] => (None, Some(only.clone())),
@@ -3528,7 +3534,7 @@ fn advance(
         newest_landed: &authority.last,
         queued,
         saturated,
-        paused: waiting || installing || !playing,
+        paused: paused_view,
         snap_to_sync: held_ms.is_some() || authority.job.is_some(),
         current_view_ms: view_ms(&presented.0),
     });

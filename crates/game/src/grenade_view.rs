@@ -196,9 +196,9 @@ fn spawn_model(
     Some(spawning.spawn(model.copy(), true))
 }
 
-/// The grenade each character has readied (`Pack::readied`) in `snapshot`:
-/// its `spells.2da` row (the kind the grenade slot uses now,
-/// `Pack::keyed`), and since when (sim ms) its throw is charged, if it is.
+/// The grenade each character holds in its right hand in `snapshot` (either
+/// readied on the action bar or currently charging a throw, including NPCs):
+/// its `spells.2da` row and since when (sim ms) its throw is charged, if it is.
 fn readied(snapshot: &Snapshot, level: &sim::Level) -> BTreeMap<SimId, (u16, Option<u64>)> {
     use sim::combat::items::{Readied, Shelf};
     snapshot
@@ -206,14 +206,23 @@ fn readied(snapshot: &Snapshot, level: &sim::Level) -> BTreeMap<SimId, (u16, Opt
         .iter()
         .filter_map(|entity| {
             let fighter = entity.fighter.as_ref()?;
-            if !fighter.alive() || fighter.pack.readied != Readied::On {
+            let holding =
+                fighter.pack.readied == Readied::On || fighter.pack.charging_from.is_some();
+            if !fighter.alive() || !holding {
                 return None;
             }
-            let sheet = crate::cast::worn_sheet(snapshot, entity, level);
-            let (_, kind) = fighter
+            let row = fighter
                 .pack
-                .keyed(&sheet, Shelf::Grenade, snapshot.time_ms)?;
-            Some((entity.id, (kind.row, fighter.pack.charging_from)))
+                .queued
+                .filter(|&row| grenades::is_grenade(row))
+                .or_else(|| {
+                    let sheet = crate::cast::worn_sheet(snapshot, entity, level);
+                    fighter
+                        .pack
+                        .keyed(&sheet, Shelf::Grenade, snapshot.time_ms)
+                        .map(|(_, kind)| kind.row)
+                })?;
+            Some((entity.id, (row, fighter.pack.charging_from)))
         })
         .collect()
 }
