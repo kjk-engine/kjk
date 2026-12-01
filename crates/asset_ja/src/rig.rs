@@ -1785,7 +1785,8 @@ pub const REACH: f32 = 0.3;
 /// `female` layer is a woman's cocked hips and tucked elbows. The `fist`
 /// layer is a reversed hilt turning in the fist (`Grip::fist`). The view's
 /// own layers are named here too: `feet`, a humanoid's feet planted on the
-/// floor under them (`game::foot_plant`). The variable
+/// floor under them (`game::foot_plant`), and `head_look`, a head's look at
+/// whom it talks with or glances at (`game::head_look`). The variable
 /// is read once. With the variable unset, every layer is drawn. A layer
 /// that is left out is left out under both sets of saber rules, so values
 /// measured with a switch set are not the JA freeze.

@@ -254,21 +254,26 @@ serve idles, dialogue and cutscenes; the weapon is hidden out of combat.
 - Out of a fight a player's body, and a humanoid creature's, moves as
   KOTOR's characters do (the
   owner's call, 2026-10-05: JA's male stance and walk looked wrong on
-  K1's female bodies): alive, its weapons away, no script's animation, and
+  K1's female bodies): alive, its weapons away,
   its legs in JA's plain standing, its idle, walking or running
   (forwards or sideways), its own clip of the same (`pause1`, `walk`, `run`, through its supermodel chain,
   so a woman's are the female ones; a creature's read with its look,
-  `CreatureClips`) is laid over the JA pose. Anything
+  `CreatureClips`) is laid over the JA pose, underneath any scripted clip
+  or conversation talk (`acting::Shows`). Anything
   else (a fight, a jump, a roll, a Force move) is JA's.
 - Facing (the owner's call): moving, the body turns to the way it goes,
   720° a second, as KOTOR's characters do (KOTOR has no strafing): a
   strafe runs sideways facing its way, not crabbing at JA's 60° leg turn.
   Going backwards is JA's own backpedal (`BOTH_WALKBACK1`,
   `BOTH_RUNBACK1`): KOTOR has none, and its walk or run played in
-  reverse looks wrong. Standing, it faces as JA's legs do.
+  reverse looks wrong. Standing or talking, it turns smoothly toward JA's
+  `legs_yaw` (`catching_up` holds root-yaw ownership after gait weights
+  reach zero until caught up, avoiding single-frame root snaps).
 - Each clip's weight eases in or out over 0.25 s, laid over the JA pose as
   one weighted mean, so standing to walking cross-fades the clips and the
-  gait fades back into JA's pose. Standing plays at its own pace; walking
+  gait fades back into JA's pose; swapped scripted/talk clips
+  (`acting::Shows::shown_since`) also cross-fade from when they begin
+  showing rather than popping to weight 1. Standing plays at its own pace; walking
   and running by distance, a cycle per stride (`appearance.2da`'s
   `walkdist`, `rundist`), so the feet keep to the floor.
 - The view only: the sim's skeleton (JA's) still decides what a blade
@@ -297,6 +302,35 @@ serve idles, dialogue and cutscenes; the weapon is hidden out of combat.
   on the collision alone. `dump`'s `characters.roster[].feet` gives the
   drop, each foot's offset and tilt. Probes: `kjk sim probes --only "foot
   plant"`.
+
+## The head's look (`game::head_look`)
+- One owner of a head's and neck's turns (`Head::turn`): the level hold
+  over a leaning spine, the look, a rifle's cheek weld and a raised gun's
+  sight, so none of them fights another or adds up from frame to frame.
+- In a conversation (not an animated cut nor a staged one, nor a body on
+  the head-follow lock list) a line's speaker and listener look at each
+  other's heads in 3D: about the up within the looker's `head_arc_h` (the
+  rest of the turn is the sim's, `sim::script::dialogue::lines::turn`),
+  and up or down within its `head_arc_v` (25° where its row gives none,
+  and for a player). The head turns at 180° a second at most, easing in as
+  it arrives (0.06 s), so a speaker's change does not snap it round.
+- Out of a conversation and of a fight, a party member glances at a
+  player passing within 4 m (and a friendly or neutral NPC within 1.5 m)
+  in its front 150°, in sight (a trace between their heads, again every
+  0.25 s) and not hidden or in stealth: 120° a second, within 55° and
+  25° of its arcs, for 3 s, then none for 12 s.
+- A hung head's neck (`neck_g`) takes 35% of a look's turn, the head's
+  turning node (`hturn_g`) the rest; the neck turns above the lower neck
+  that alone moves the ring joined to the body's collar, so the seam stays
+  shut (`recoil`'s measure: 0 mm off on Carth and on a player woman). A
+  head of the body's own model turns at its own node.
+- A raised gun takes the look away as far as it is raised. The player in
+  free play and a body looked through are not turned.
+- The games' human heads have no eyeballs of their own (`eyela`, `eyera`
+  carry no vertex, the lower lids a few of the face's): the eyes turn with
+  the head.
+- The view only. `dump`'s `characters.roster[].head_yaw` and `head_pitch`
+  give the turn. Probes: `kjk sim probes --only "head look"`.
 
 ## Stance sets (`game::stance_sets`, `sim::skeleton::stance`)
 - Movie Duels keeps each character look as a skeleton of its own beside
