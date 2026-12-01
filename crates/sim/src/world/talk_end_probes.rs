@@ -333,6 +333,7 @@ fn ends(ending: Ending) -> Result<Vec<String>, String> {
         dialog: dialog.into(),
         bark: false,
         cue: None,
+        after_talk: None,
     });
     world.set_script_state(state);
     let mut said = Vec::new();
@@ -423,6 +424,7 @@ fn dead_starts_its_conversation() -> Result<(bool, bool), String> {
                 dialog: "probe_talk".into(),
                 asker: None,
                 cue: None,
+                after_talk: None,
             }),
             queued(Queue::Wait { ms: 1000 }),
         ],
@@ -488,6 +490,7 @@ fn owner_lost(lost: Lost) -> Result<(bool, bool), String> {
         dialog: dialog.into(),
         bark: false,
         cue: None,
+        after_talk: None,
     });
     world.set_script_state(state);
     let mut still = TickInput::default();
@@ -612,6 +615,7 @@ fn cutscene_one_liner_waits() -> Result<(bool, bool, usize, Vec<String>), String
         dialog: "probe_cutscene_one_liner".into(),
         bark: false,
         cue: None,
+        after_talk: None,
     });
     world.set_script_state(state);
     let mut still = TickInput::default();
@@ -1049,4 +1053,289 @@ pub fn probes() -> Checks {
         }),
     )
     .collect()
+}
+
+/// Checks chained `ActionStartConversation` from ending conversations:
+/// 1. `AssignCommand` inside a silent terminal Entry chains into a second
+///    conversation once the first ends.
+/// 2. `DelayCommand` inside a terminal Entry whose action fires while the
+///    first conversation still holds the world also chains once it ends.
+/// 3. An unrelated script calling `ActionStartConversation` while a
+///    conversation holds the world is still refused.
+pub fn chained_probes() -> Checks {
+    use fmt_odyssey::dlg::Dlg;
+    use fmt_odyssey::gff::{GffField, GffStruct, GffValue, LocString};
+
+    let floor_at = |[x, y]: [f32; 2]| crate::determinism::ground_point(x, y, 0.0);
+    let catalog = r#"
+// 0
+void SendMessageToPC(object oPlayer, string szMessage);
+// 1
+object GetFirstPC();
+// 2
+object GetObjectByTag(string sTag, int nNth=0);
+// 3
+void ActionStartConversation(object oObjectToConverse, string sDialogResRef = "", int bPrivateConversation = FALSE, int nConversationType = 0, int bIgnoreStartRange = FALSE, string sNameObjectToIgnore1 = "", string sNameObjectToIgnore2 = "", string sNameObjectToIgnore3 = "", string sNameObjectToIgnore4 = "", string sNameObjectToIgnore5 = "", string sNameObjectToIgnore6 = "", int bUseLeader = FALSE, int nBarkX = -1, int nBarkY = -1, int bDontClearAllActions = 0);
+// 4
+void AssignCommand(object oActionSubject, action aActionToAssign);
+// 5
+void DelayCommand(float fSeconds, action aActionToDelay);
+"#;
+
+    let dlg_of = |text: &[u8], script: &[u8]| {
+        let mut fields = vec![GffField {
+            label: b"Script".to_vec(),
+            value: GffValue::ResRef(script.to_vec()),
+        }];
+        if !text.is_empty() {
+            fields.push(GffField {
+                label: b"Text".to_vec(),
+                value: GffValue::LocString(LocString {
+                    strref: u32::MAX,
+                    strings: vec![(0, text.to_vec())],
+                }),
+            });
+        }
+        Dlg::read(&GffStruct {
+            id: 0,
+            fields: vec![
+                GffField {
+                    label: b"StartingList".to_vec(),
+                    value: GffValue::List(vec![GffStruct {
+                        id: 0,
+                        fields: vec![GffField {
+                            label: b"Index".to_vec(),
+                            value: GffValue::Dword(0),
+                        }],
+                    }]),
+                },
+                GffField {
+                    label: b"EntryList".to_vec(),
+                    value: GffValue::List(vec![GffStruct { id: 0, fields }]),
+                },
+            ],
+        })
+    };
+
+    let push_converse = |asm: &mut Asm, dlg_name: &[u8]| {
+        asm.op(Op::Const(Const::Int(0)))
+            .op(Op::Const(Const::Int(-1)))
+            .op(Op::Const(Const::Int(-1)))
+            .op(Op::Const(Const::Int(0)))
+            .op(Op::Const(Const::String(Vec::new())))
+            .op(Op::Const(Const::String(Vec::new())))
+            .op(Op::Const(Const::String(Vec::new())))
+            .op(Op::Const(Const::String(Vec::new())))
+            .op(Op::Const(Const::String(Vec::new())))
+            .op(Op::Const(Const::String(Vec::new())))
+            .op(Op::Const(Const::Int(0)))
+            .op(Op::Const(Const::Int(0)))
+            .op(Op::Const(Const::Int(0)))
+            .op(Op::Const(Const::String(dlg_name.to_vec())))
+            .op(Op::Action {
+                routine: 1,
+                args: 0,
+            })
+            .op(Op::Action {
+                routine: 3,
+                args: 15,
+            });
+    };
+
+    let mut second_asm = Asm::default();
+    second_asm
+        .op(Op::Const(Const::String(b"second_started".to_vec())))
+        .op(Op::Action {
+            routine: 1,
+            args: 0,
+        })
+        .op(Op::Action {
+            routine: 0,
+            args: 2,
+        })
+        .op(Op::Retn);
+
+    let mut assign_asm = Asm::default();
+    assign_asm
+        .op(Op::StoreState { bp: 0, sp: 0 })
+        .to(Op::Jmp, "assign");
+    push_converse(&mut assign_asm, b"second");
+    assign_asm
+        .op(Op::Retn)
+        .label("assign")
+        .op(Op::Const(Const::Int(0)))
+        .op(Op::Const(Const::String(b"npc2".to_vec())))
+        .op(Op::Action {
+            routine: 2,
+            args: 2,
+        })
+        .op(Op::Action {
+            routine: 4,
+            args: 2,
+        })
+        .op(Op::Retn);
+
+    let mut delay_asm = Asm::default();
+    delay_asm
+        .op(Op::StoreState { bp: 0, sp: 0 })
+        .to(Op::Jmp, "delay");
+    push_converse(&mut delay_asm, b"second");
+    delay_asm
+        .op(Op::Retn)
+        .label("delay")
+        .op(Op::Const(Const::Float(0.1)))
+        .op(Op::Action {
+            routine: 5,
+            args: 2,
+        })
+        .op(Op::Retn);
+
+    let mut unrelated_asm = Asm::default();
+    push_converse(&mut unrelated_asm, b"second");
+    unrelated_asm.op(Op::Retn);
+
+    let dialogues = BTreeMap::from([
+        (
+            "first_assign".into(),
+            dlg_of(b"", b"probe_chain_assign"),
+        ),
+        ("first_delay".into(), dlg_of(b"", b"probe_chain_delay")),
+        ("first_plain".into(), dlg_of(b"Holding the world.", b"")),
+        ("second".into(), dlg_of(b"Second.", b"probe_second")),
+    ]);
+    let second_bin = second_asm.build();
+    let assign_bin = assign_asm.build();
+    let delay_bin = delay_asm.build();
+    let unrelated_bin = unrelated_asm.build();
+    let make_library = || {
+        crate::probe::library(
+            catalog,
+            [
+                ("probe_second", second_bin.clone()),
+                ("probe_chain_assign", assign_bin.clone()),
+                ("probe_chain_delay", delay_bin.clone()),
+                ("probe_unrelated", unrelated_bin.clone()),
+            ],
+        )
+        .with_dialogues(dialogues.clone(), BTreeMap::new())
+    };
+
+    let run = |first_dlg: &str, run_unrelated: bool| -> Result<(bool, bool), String> {
+        let ground = crate::determinism::proving_ground();
+        let mut data = (**ground.module().ok_or("no module")?).clone();
+        data.entry.position = floor_at([-3.2, 0.0]);
+        data.entry.yaw = crate::determinism::TURN_DEGREES;
+        let npc1 = data.placements.len() as u32;
+        data.placements.push(Placement::Own(ObjectData {
+            kind: ObjectKind::Creature,
+            tag: "npc1".into(),
+            useable: true,
+            ..ObjectData::unknown("npc1", floor_at([-2.0, 0.0]), 0.0)
+        }));
+        data.placements.push(Placement::Own(ObjectData {
+            kind: ObjectKind::Creature,
+            tag: "npc2".into(),
+            useable: true,
+            ..ObjectData::unknown("npc2", floor_at([-2.0, 1.0]), 0.0)
+        }));
+        let panel_index = data.placements.len() as u32;
+        data.placements.push(Placement::Own(ObjectData {
+            kind: ObjectKind::Placeable,
+            tag: "unrelated_panel".into(),
+            useable: true,
+            scripts: vec![("OnUsed".into(), "probe_unrelated".into())],
+            ..ObjectData::unknown("unrelated_panel", floor_at([-3.2, -1.0]), 0.0)
+        }));
+        let level = ground.with_module(data).with_scripts(make_library());
+        let mut world = SimWorld::new(
+            crate::WorldConfig {
+                seed: 1,
+                seats: 1,
+                wanderers: 0,
+                spawn: floor_at([-3.2, 0.0]),
+                yaw: crate::determinism::TURN_DEGREES,
+                sheet: Sheet::commoner(),
+                guests: crate::Guests::Avatars,
+            },
+            level,
+        )
+        .map_err(|e| e.to_string())?;
+        let snap0 = crate::step(&mut world, 1, &TickInput::default(), 8, StepReason::Authority);
+        let owner = snap0
+            .entities
+            .iter()
+            .find(|e| e.kind == Kind::Object(ObjectKind::Creature, npc1))
+            .map(|e| e.id.0)
+            .ok_or("missing npc1")?;
+        let player = snap0.body(Seat(0)).map(|e| e.id.0).ok_or("missing player")?;
+        let mut state = world.script_state().clone();
+        state.talk.asked.push(Start {
+            owner: ObjectId(owner),
+            pc: ObjectId(player),
+            asker: ObjectId(player),
+            dialog: first_dlg.into(),
+            bark: false,
+            cue: None,
+            after_talk: None,
+        });
+        world.set_script_state(state);
+
+        let mut second_started = false;
+        let mut unrelated_queued = false;
+        let empty = TickInput::default();
+        for step in 2..=60u64 {
+            let input = if run_unrelated && step == 3 {
+                let mut i = TickInput::default();
+                i.act(
+                    Seat(0),
+                    Action::Use {
+                        object: panel_index,
+                        verb: Verb::Use,
+                    },
+                );
+                i
+            } else {
+                empty.clone()
+            };
+            crate::step(&mut world, step, &input, 100, StepReason::Authority);
+            second_started |= world
+                .take_notices()
+                .iter()
+                .any(|(_, n)| *n == Notice::Said("second_started".into()));
+            if run_unrelated && step == 3 {
+                unrelated_queued |= world.script_state().actions.values().any(|q| {
+                    q.iter().any(|queued| {
+                        matches!(queued.action, crate::script::actions::Action::Converse { .. })
+                    })
+                });
+            }
+        }
+        Ok((second_started, unrelated_queued))
+    };
+
+    vec![
+        (
+            "silent_terminal_entry_chains_assigned_conversation",
+            match run("first_assign", false) {
+                Ok((started, _)) => check(started, format!("second_started={started}")),
+                Err(e) => Err(e),
+            },
+        ),
+        (
+            "terminal_entry_chains_delayed_conversation",
+            match run("first_delay", false) {
+                Ok((started, _)) => check(started, format!("second_started={started}")),
+                Err(e) => Err(e),
+            },
+        ),
+        (
+            "unrelated_start_while_held_still_refused",
+            match run("first_plain", true) {
+                Ok((started, queued)) => {
+                    check(!started && !queued, format!("started={started}, queued={queued}"))
+                }
+                Err(e) => Err(e),
+            },
+        ),
+    ]
 }

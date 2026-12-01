@@ -1777,12 +1777,14 @@ fn encode_action(out: &mut Writer, action: &Action) {
             dialog,
             asker,
             cue,
+            after_talk,
         } => {
             out.u8(10);
             out.u32(with.0);
             out.string(dialog);
             out.u32(asker.map_or(u32::MAX, |id| id.0));
             encode_cue(out, *cue);
+            out.u32(after_talk.unwrap_or(u32::MAX));
         }
         Action::Hold { talk } => {
             out.u8(11);
@@ -1914,6 +1916,11 @@ fn decode_action(input: &mut Reader) -> Result<Action, DecodeError> {
             dialog: input.string()?,
             asker: optional_id(input)?,
             cue: decode_cue(input)?,
+            after_talk: if input.since(crate::since::save::FIX_STORY_BUGS_2026_12_01) {
+                optional_talk(input)?
+            } else {
+                None
+            },
         },
         11 => Action::Hold {
             talk: optional_talk(input)?,

@@ -280,19 +280,14 @@ impl Engine<'_> {
             // someone into it is never said. A trigger's call that a guest's
             // body set off is queued, and waits for the scene to end
             // (`View::guest_call`).
-            ActionStartConversation
-                if self.state.talk.holds_world(&view.seat_bodies())
-                    && !view.guest_call(self.event.cue) =>
-            {
-                Value::Int(0)
-            }
-            // Begun where the asker stands, however far: both games'
-            // `ActionStartConversation` set the action's ignore-start-range
-            // flag whatever `bIgnoreStartRange` says (TSL's and K1's Mac
-            // executables), so `AIActionDialogObject` never walks a script's
-            // asker up. Darth Sion, made 18 m from the Exile, talks from
-            // where he was made and walks to `wp_sion` as he speaks.
             ActionStartConversation => {
+                let after_talk = super::running(&self.state.talk, &self.event);
+                if self.state.talk.holds_world(&view.seat_bodies())
+                    && !view.guest_call(self.event.cue)
+                    && after_talk.is_none()
+                {
+                    return Value::Int(0);
+                }
                 let with = object(args, 0);
                 self.queue(
                     caller,
@@ -301,6 +296,7 @@ impl Engine<'_> {
                         dialog: crate::script::resref(text(args, 1)),
                         asker: self.event.asker,
                         cue: self.event.cue,
+                        after_talk,
                     },
                 )
             }
@@ -380,6 +376,7 @@ impl Engine<'_> {
                     dialog,
                     bark: false,
                     cue: self.event.cue,
+                    after_talk: None,
                 });
                 truth(true)
             }
@@ -393,6 +390,7 @@ impl Engine<'_> {
                         dialog,
                         bark: true,
                         cue: None,
+                        after_talk: None,
                     });
                 }
                 Value::Int(0)
@@ -542,7 +540,7 @@ impl Step<'_> {
         who: ObjectId,
         with: ObjectId,
         dialog: &str,
-        (asker, cue): (Option<ObjectId>, Option<crate::script::Cue>),
+        (asker, cue, after_talk): (Option<ObjectId>, Option<crate::script::Cue>, Option<u32>),
     ) {
         let view = self.view;
         // The players' side: their characters, and the body each seat acts
@@ -598,6 +596,7 @@ impl Step<'_> {
                 dialog,
                 bark: false,
                 cue,
+                after_talk,
             });
         }
     }

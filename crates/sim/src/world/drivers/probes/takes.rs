@@ -274,6 +274,7 @@ fn talk(world: &mut SimWorld, owner: SimId, pc: SimId, party: bool) -> bool {
         dialog: DIALOG.into(),
         bark: false,
         cue: None,
+        after_talk: None,
     });
     world.set_script_state(state);
     run(world, &[(0, 0), (1, 0)]);

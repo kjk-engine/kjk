@@ -199,6 +199,7 @@ const GROUPS: &[Group] = &[
     ("prop steps", sim::motion::prop_step_probes::probes),
     ("heap flank", sim::motion::prop_step_probes::heap_probes),
     ("talk ends", sim::talk_end_probes::probes),
+    ("chained dialogue", sim::talk_end_probes::chained_probes),
     ("speakers", sim::speaker_probes::probes),
     ("harness chase", crate::playthrough::probes),
     ("harness walls", crate::playthrough::wall_probes),

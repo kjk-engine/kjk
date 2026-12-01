@@ -185,13 +185,15 @@ pub enum Action {
         to: Option<[f32; 3]>,
     },
     /// `ActionStartConversation`: with whom, the DLG (empty: the owner's
-    /// own), the body whose use queued it (`Event::asker`), and the
-    /// trigger's `OnEnter` it stems from (`Event::cue`).
+    /// own), the body whose use queued it (`Event::asker`), the trigger's
+    /// `OnEnter` it stems from (`Event::cue`), and any conversation whose
+    /// script queued it (`dialogue::running`).
     Converse {
         with: ObjectId,
         dialog: String,
         asker: Option<ObjectId>,
         cue: Option<super::Cue>,
+        after_talk: Option<u32>,
     },
     /// `ActionResumeConversation`, and the conversation whose script queued
     /// it (`dialogue::running`).
