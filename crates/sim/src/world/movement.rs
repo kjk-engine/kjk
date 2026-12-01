@@ -1314,6 +1314,7 @@ pub(super) fn move_actors(
             && fighting.0.acting.is_some_and(|acting| {
                 acting.playing(clock.time_ms)
                     && acting.animation != death::DIE
+                    && acting.animation != crate::script::presentation::OVERLAY
                     && crate::script::effects::blows::of(acting.animation).is_none()
             })
         {

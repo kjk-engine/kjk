@@ -1282,32 +1282,37 @@ pub(super) fn think(
         // In a scene its script moves it, by JA's rules (`saber_rules`).
         let saber_rules = scene_held.saber_rules(&talking.0, id.0, rules.0);
         let talent = intent.and_then(|intent| intent.talent);
+        let grenade_target = intent
+            .map(|intent| SimId(intent.target.0))
+            .filter(|on| *on != id.0)
+            .and_then(
+                |on| match seen.binary_search_by_key(&on, |entry| entry.id) {
+                    Ok(at) => Some((seen[at].ps.origin, seen[at].chest())),
+                    Err(_) => object_aims.get(&on).map(|aim| (*aim, *aim)),
+                },
+            );
         // Under the Advanced rules a paced fighter starts a Force power only
         // between exchanges.
         let spaced = paced_fight && saber_rules.duel();
         if let Some(talent) = talent.filter(|_| ready) {
             let fighter_now = *fighter;
-            let on = intent
-                .map(|intent| SimId(intent.target.0))
-                .filter(|on| *on != id.0)
-                .and_then(|on| seen.binary_search_by_key(&on, |entry| entry.id).ok());
             match talent {
-                // A grenade it carries, at another: thrown at it as its
-                // button throws one, the row chosen, once it faces it (its
-                // fight turns it there meanwhile; the talent lasts its
-                // round); its burst casts the row's impact script. Once a
+                // A grenade it carries, at another (creature or placeable):
+                // thrown at it as its button throws one, the row chosen, once
+                // it faces it; its burst casts the row's impact script. Once a
                 // round.
                 Use::Power(row)
-                    if on.is_some()
+                    if grenade_target.is_some()
                         && items::use_of(row) == Some(items::Use::Grenade)
                         && fighter.pack.left_of(&me.items, row).is_some() =>
                 {
-                    let them = on.map(|at| &seen[at]);
-                    let far = them.map_or(0.0, |them| distance(&them.ps));
-                    let facing = them.is_some_and(|them| {
-                        let (_, yaw) = mind::aim(eye, them.chest());
-                        mind::turn(yaw, ps.view[1]).abs() <= ai::THROW_FACING
-                    });
+                    let (at_pos, aim_pos) = grenade_target.expect("checked above");
+                    let far = math::flat_distance(ps.origin, at_pos);
+                    let (_, yaw) = mind::aim(eye, aim_pos);
+                    if world_held || fighter_now.mind.task == Task::Idle {
+                        command.angles[1] = mind::looking(ps, 0.0, yaw).angles[1];
+                    }
+                    let facing = mind::turn(yaw, ps.view[1]).abs() <= ai::THROW_FACING;
                     if facing
                         && cast_into(
                             &mut fighter.mind,
@@ -1477,7 +1482,12 @@ pub(super) fn think(
             && (fighter.mind.hold_until > now || fighter.pack.charging_from.is_some())
         {
             let up = -crate::combat::grenades::LOB_DEGREES;
-            command.angles[0] = mind::looking(ps, up, 0.0).angles[0];
+            if let Some((_, aim_pos)) = grenade_target {
+                let (_, yaw) = mind::aim(eye, aim_pos);
+                command.angles = mind::looking(ps, up, yaw).angles;
+            } else {
+                command.angles[0] = mind::looking(ps, up, 0.0).angles[0];
+            }
         }
         // Caught in a saber lock it hammers attack, a press every two
         // `LOCK_TAP_MS` (JA's NPCs push their locks; the rate is a stand-in).
