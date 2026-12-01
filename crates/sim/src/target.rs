@@ -632,16 +632,17 @@ pub struct Demolitions {
 /// (and the spike carried, if any) unless only its key opens it;
 /// a shut door or a container opened; an open door closed where it may be
 /// (`uses::closable`), and used; a useable placeable used; a creature not
-/// hostile that speaks (a conversation or a dialogue hook) talked to; by a
-/// character with `demolitions`, a disarmable trap the party detected
-/// disarmed, or recovered where its row has a kit, and in TSL a mine set on
-/// a locked door or placeable a mine may blast (`traps::blastable`) where
-/// the party carries one. Nothing else.
+/// hostile and not stunned that speaks (a conversation or a dialogue hook)
+/// talked to; by a character with `demolitions`, a disarmable trap the party
+/// detected disarmed, or recovered where its row has a kit, and in TSL a mine
+/// set on a locked door or placeable a mine may blast (`traps::blastable`)
+/// where the party carries one. Nothing else.
 pub fn choices(
     kind: ObjectKind,
     facts: &crate::module::ObjectData,
     state: crate::snapshot::ObjectState,
     hostile: bool,
+    stunned: bool,
     security: Option<Security>,
     demolitions: Option<Demolitions>,
 ) -> Vec<Choice> {
@@ -690,7 +691,7 @@ pub fn choices(
             all
         }
         ObjectKind::Creature => {
-            if crate::script::hooks::speaks(facts) && !hostile {
+            if crate::script::hooks::speaks(facts) && !hostile && !stunned {
                 vec![Choice::Talk]
             } else {
                 Vec::new()

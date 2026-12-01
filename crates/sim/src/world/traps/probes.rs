@@ -1126,7 +1126,15 @@ pub(crate) fn choices() -> Vec<(&'static str, Result<String, String>)> {
             recover,
             lock_mine: false,
         });
-        choices(ObjectKind::Trigger, &facts, state, true, None, demolitions)
+        choices(
+            ObjectKind::Trigger,
+            &facts,
+            state,
+            true,
+            false,
+            None,
+            demolitions,
+        )
     };
     let offered = offer(seen, Some(true));
     let no_kit = offer(seen, Some(false));

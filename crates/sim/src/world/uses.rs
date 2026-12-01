@@ -141,8 +141,9 @@ pub fn body_point(
 
 /// Whether `object` takes `verb`: a door opens, and closes where it may
 /// (`closable`), a container opens, a useable placeable is used, a living
-/// creature is talked to. Nothing else, and nothing without facts.
-pub(super) fn applies(object: &Object, verb: Verb, alive: bool) -> bool {
+/// creature that is not stunned is talked to. Nothing else, and nothing
+/// without facts.
+pub(super) fn applies(object: &Object, verb: Verb, talkable: bool) -> bool {
     let Some(facts) = object.facts.as_deref() else {
         return false;
     };
@@ -151,7 +152,7 @@ pub(super) fn applies(object: &Object, verb: Verb, alive: bool) -> bool {
         (ObjectKind::Door, Verb::Close) => closable(facts, &object.state),
         (ObjectKind::Placeable, Verb::Open) => facts.container,
         (ObjectKind::Placeable, Verb::Use) => facts.useable && !facts.container,
-        (ObjectKind::Creature, Verb::Talk) => alive,
+        (ObjectKind::Creature, Verb::Talk) => talkable,
         _ => false,
     }
 }
@@ -354,6 +355,6 @@ pub(super) fn use_object(
 pub(crate) mod probes;
 #[cfg(feature = "probes")]
 pub use probes::{
-    Choosing, Walked, probes, script_probes, security_walk_probes, walk_and_choose_from,
-    walk_probes,
+    Choosing, Walked, paralyzed_talker_probes, probes, script_probes, security_walk_probes,
+    walk_and_choose_from, walk_probes,
 };

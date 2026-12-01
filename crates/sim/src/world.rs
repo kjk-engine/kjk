@@ -1346,11 +1346,17 @@ impl SimWorld {
             return false;
         };
         let placed = facts.position;
+        let time_ms = world.resource::<Clock>().time_ms;
         let body = bodies
             .iter(world)
             .find(|(of, ..)| of.0 == id.0)
-            .map(|(_, player, fighting)| (scale(player.0.origin, UNIT), fighting.0.alive()));
-        if !uses::applies(object, verb, body.is_some_and(|(_, alive)| alive)) {
+            .map(|(_, player, fighting)| {
+                (
+                    scale(player.0.origin, UNIT),
+                    fighting.0.alive() && !fighting.0.force.stunned(time_ms),
+                )
+            });
+        if !uses::applies(object, verb, body.is_some_and(|(_, talkable)| talkable)) {
             return false;
         }
         let level = &world.resource::<Static>().0;
