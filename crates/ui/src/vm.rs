@@ -1311,6 +1311,8 @@ pub struct DialogView {
     pub replies: Vec<Vec<u8>>,
     /// The reply highlighted.
     pub focus: u8,
+    /// First visible reply row when the replies overflow the bottom bar.
+    pub scroll: usize,
     /// In a session of more than one seat, who points at which reply (its
     /// place, the seats' names); none alone.
     pub marks: Option<Vec<(u8, Vec<u8>)>>,

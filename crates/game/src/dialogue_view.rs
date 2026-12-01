@@ -48,6 +48,7 @@ use asset_odyssey::anim::AnimationIr;
 use asset_odyssey::model::ModelIr;
 use audio::{Channel, Clip};
 use bevy::input::gamepad::GamepadButton;
+use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use fmt_odyssey::ResType;
@@ -105,7 +106,10 @@ pub(crate) fn reads(key: KeyCode) -> bool {
 pub(crate) struct ReplyInput {
     pub active: bool,
     pub focus: u8,
+    pub scroll: usize,
     pub pick: Option<Pick>,
+    line: Option<Line>,
+    wheel_accum: f32,
     pointed: Option<(Line, u8)>,
     answered: Option<Line>,
     host_only: Option<(Line, Vec<bool>)>,
@@ -773,6 +777,7 @@ fn show(
             said,
             replies: if answering(talk) { offered } else { Vec::new() },
             focus: input.focus,
+            scroll: input.scroll,
             marks,
             host_only: input.host_only(talk).to_vec(),
             leave: leaves,
@@ -1057,6 +1062,7 @@ fn answer(
         Option<Res<crate::reshade::Overlay>>,
     ),
     mut swallowed: ResMut<crate::swallow::Swallowed>,
+    mut wheel: MessageReader<MouseWheel>,
     mut last: Local<Option<Vec2>>,
     pad: Res<PadPresses>,
 ) {
@@ -1077,6 +1083,11 @@ fn answer(
     if active != input.active {
         input.active = active;
         input.focus = 0;
+        input.scroll = 0;
+        input.wheel_accum = 0.0;
+        if !active {
+            input.line = None;
+        }
         // A conversation that ends while ReShade's overlay is open leaves the
         // cursor free. `grab_cursor` takes it again once the overlay closes.
         let overlay = overlay.is_some_and(|overlay| overlay.0);
@@ -1117,21 +1128,22 @@ fn answer(
             swallowed.key(*code, &keys);
         }
     };
-    // The screen under the pointer, as it was last drawn.
+    // The screen as it was last drawn, and the pointer in window pixels.
+    let window_size = windows.iter().next().map(|(window, _)| window.size());
     let pointer = windows
         .iter()
         .find_map(|(window, _)| Some((window.cursor_position()?, window.size())));
-    let mut placed = pointer.and_then(|(at, size)| {
+    let placed = window_size.and_then(|size| {
         let placed = ui.as_deref_mut()?.dialog_placed((size.x, size.y))?;
-        Some((placed, (size.x, size.y), [at.x, at.y]))
+        Some((placed, (size.x, size.y)))
     });
     // Leave (R6): its key at any time, or a click on its row, while the
     // conversation may be left.
     let map = map.as_deref().unwrap_or(KeyMap::defaults());
     let leave_key = map.key(KeyAction::LeaveTalk);
-    let on_leave = placed
-        .as_ref()
-        .is_some_and(|(placed, window, at)| placed.leave_at(*window, *at));
+    let on_leave = pointer
+        .zip(placed.as_ref())
+        .is_some_and(|((at, _), (placed, window))| placed.leave_at(*window, [at.x, at.y]));
     if snapshot.may_leave(own.0, talk) == Some(true)
         && (map.key_pressed(KeyAction::LeaveTalk, &keys)
             || pad.any(&[GamepadButton::East])
@@ -1146,6 +1158,8 @@ fn answer(
     }
     if !answering(talk) {
         input.focus = 0;
+        input.scroll = 0;
+        input.wheel_accum = 0.0;
         if clicked || confirmed {
             input.pick = Some(Pick::Skip);
             take(&mut swallowed);
@@ -1155,8 +1169,34 @@ fn answer(
     // Answered, the line takes nothing more from this player: a point sent
     // after it would hide the answer from an authority yet to hear it.
     let line = (talk.id, talk.shown_ms);
+    if input.line != Some(line) {
+        input.line = Some(line);
+        input.scroll = 0;
+        input.wheel_accum = 0.0;
+    }
     if input.answered == Some(line) {
         return;
+    }
+    if let Some((placed, _)) = &placed {
+        input.scroll = input.scroll.min(placed.max_scroll);
+        if placed.max_scroll > 0 {
+            for event in wheel.read() {
+                input.wheel_accum += match event.unit {
+                    MouseScrollUnit::Line => event.y,
+                    MouseScrollUnit::Pixel => event.y / 40.0,
+                };
+            }
+            let notches = input.wheel_accum.trunc();
+            input.wheel_accum -= notches;
+            if notches != 0.0 {
+                let delta = -notches as i32;
+                input.scroll =
+                    (input.scroll as i32 + delta).clamp(0, placed.max_scroll as i32) as usize;
+            }
+        } else {
+            wheel.clear();
+            input.wheel_accum = 0.0;
+        }
     }
     let offered = talk.replies.len() as u8;
     let step =
@@ -1164,11 +1204,16 @@ fn answer(
             - i32::from(keys.just_pressed(KeyCode::ArrowUp) || pad.any(&[GamepadButton::DPadUp]))
             - pad.flick.y;
     input.focus = (i32::from(input.focus) + step).rem_euclid(i32::from(offered)) as u8;
+    if step != 0
+        && let Some((placed, _)) = &placed
+    {
+        input.scroll = placed.scroll_to(usize::from(input.focus));
+    }
     // The reply under the pointer; it takes the highlight when the pointer
     // moves.
-    let pointed = placed
-        .take()
-        .and_then(|(placed, window, at)| placed.row_at(window, at));
+    let pointed = pointer
+        .zip(placed.as_ref())
+        .and_then(|((at, _), (placed, window))| placed.row_at(*window, [at.x, at.y]));
     let moved = pointer.map(|(at, _)| at) != *last;
     *last = pointer.map(|(at, _)| at);
     if let Some(nth) = pointed.filter(|nth| *nth < offered && moved) {
