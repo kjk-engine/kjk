@@ -1619,7 +1619,12 @@ fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
             let floor = level_edit::nav::edited(built.collision.nav_faces(), &boxes);
             let radius = sim::walk::CLEARANCE * collision::UNIT;
             let mut nav = if ja {
-                asset_ja::level_collision::joined_nav(&floor, &built.collision.level, radius)
+                asset_ja::level_collision::joined_nav(
+                    &floor,
+                    &built.collision.level,
+                    radius,
+                    collision::nav::DEFAULT_WALK_RADIUS_M,
+                )
             } else {
                 collision::nav::NavMesh::build(&floor, radius)
             };

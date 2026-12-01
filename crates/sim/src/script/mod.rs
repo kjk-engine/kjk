@@ -2226,6 +2226,9 @@ pub struct Character {
     /// a seat's own character or is on the move, so it will clear the way
     /// (`walk::Walker::bumped_stuck`).
     pub bumped_stuck: bool,
+    /// Stopped beside an unpushable body within `arrive_beside_m` of a
+    /// non-trigger goal (or inside a trigger goal's outline).
+    pub arrived_beside: bool,
     /// Its walk carries it on now: not stalled, its body moving.
     pub walking: bool,
     /// Off the floor: thrown, falling, jumping.
@@ -2949,6 +2952,10 @@ pub struct Report {
     /// Every script move as it ended (`kjk dialogue check`).
     #[cfg(feature = "probes")]
     pub moves: Vec<Moved>,
+    /// Live per-move counters for each scripted `Action::Move` under way,
+    /// keyed by mover id (`world::scripts::MoveMeter`).
+    #[cfg(feature = "probes")]
+    pub active_moves: BTreeMap<u32, MoveStats>,
     /// The objects a conversation's script gave actions to, and when (sim
     /// ms): the ones it directs (`kjk dialogue check`).
     #[cfg(feature = "probes")]
@@ -2992,10 +2999,30 @@ pub struct Jumped {
     pub displaced_by: Option<u32>,
 }
 
+/// Live per-move counters accumulated while a scripted `Action::Move` is
+/// running (`Moved`).
+#[cfg(feature = "probes")]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MoveStats {
+    pub initialized: bool,
+    pub route_mm: u32,
+    pub expected_ms: u32,
+    pub walked_m: f64,
+    pub replans: u16,
+    pub bumps: u16,
+    pub pushes: u16,
+    pub stand_ticks: u16,
+    pub door_ticks: u16,
+    pub fallback_ticks: u16,
+    pub slide_ticks: u16,
+    pub pass_ticks: u16,
+    pub solid_ticks: u16,
+}
+
 /// A script move as it ended: who, when it began and ended (sim ms), how,
 /// where the body stood then and where it was sent (its origin's, units),
-/// and whether it was a party member while a conversation held the world
-/// (it opens no door, S4).
+/// whether it was a party member while a conversation held the world
+/// (it opens no door, S4), and its per-move report card.
 #[cfg(feature = "probes")]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Moved {
@@ -3006,16 +3033,31 @@ pub struct Moved {
     pub at: [f32; 3],
     pub to: [f32; 3],
     pub held_party: bool,
+    pub route_mm: u32,
+    pub walked_mm: u32,
+    pub expected_ms: u32,
+    pub replans: u16,
+    pub bumps: u16,
+    pub pushes: u16,
+    pub stand_ticks: u16,
+    pub door_ticks: u16,
+    pub fallback_ticks: u16,
+    pub slide_ticks: u16,
+    pub pass_ticks: u16,
+    pub solid_ticks: u16,
+    pub end_gap_mm: u32,
 }
 
-/// How a script move ended: there; no way leading there; its walk given
-/// up short of it; or, forced, jumped there at its timeout, its walk
-/// held (`TimedOut`) or still carrying it on (`TimedOutWalking`: the
-/// script's timeout is shorter than the walk, as KOTOR's walkways make a
-/// long leg's, and the jump is the script's own plan).
+/// How a script move ended: there; beside an unpushable body near a
+/// non-trigger mark; no way leading there; its walk given up short of it;
+/// or, forced, jumped there at its timeout, its walk held (`TimedOut`) or
+/// still carrying it on (`TimedOutWalking`: the script's timeout is shorter
+/// than the walk, as KOTOR's walkways make a long leg's, and the jump is
+/// the script's own plan).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ended {
     Arrived,
+    ArrivedBeside,
     NoWay,
     GaveUp,
     TimedOut,
@@ -3523,6 +3565,8 @@ impl Step<'_> {
                     }
                 };
                 if starting && matches!(action, Action::Move { .. }) {
+                    #[cfg(feature = "probes")]
+                    self.report.active_moves.remove(&id);
                     self.out.changes.push(Change::Walk { who, anew: true });
                 }
                 let done = match &action {
@@ -3606,6 +3650,13 @@ impl Step<'_> {
                                     .max(rules::scripts::moves::ARRIVAL_FLOOR) =>
                         {
                             self.moved(thing, started, Ended::Arrived, at);
+                            true
+                        }
+                        Some((at, _))
+                            if !starting
+                                && thing.character.as_ref().is_some_and(|c| c.arrived_beside) =>
+                        {
+                            self.moved(thing, started, Ended::ArrivedBeside, at);
                             true
                         }
                         Some((at, yaw))
@@ -4575,6 +4626,17 @@ impl Step<'_> {
         #[cfg(feature = "probes")]
         {
             let who = thing.id;
+            let stats = self
+                .report
+                .active_moves
+                .remove(&who.0)
+                .unwrap_or_else(MoveStats::default);
+            let walked_mm = (stats.walked_m * 1000.0)
+                .round()
+                .clamp(0.0, f64::from(u32::MAX)) as u32;
+            let end_gap_mm = (f64::from(flat(thing.position, to)) * 1000.0)
+                .round()
+                .clamp(0.0, f64::from(u32::MAX)) as u32;
             self.report.moves.push(Moved {
                 who,
                 from_ms: started,
@@ -4583,6 +4645,19 @@ impl Step<'_> {
                 at: thing.position.map(|v| v / collision::UNIT),
                 to: standing(to),
                 held_party: self.held_party(thing),
+                route_mm: stats.route_mm,
+                walked_mm,
+                expected_ms: stats.expected_ms,
+                replans: stats.replans,
+                bumps: stats.bumps,
+                pushes: stats.pushes,
+                stand_ticks: stats.stand_ticks,
+                door_ticks: stats.door_ticks,
+                fallback_ticks: stats.fallback_ticks,
+                slide_ticks: stats.slide_ticks,
+                pass_ticks: stats.pass_ticks,
+                solid_ticks: stats.solid_ticks,
+                end_gap_mm,
             });
         }
     }

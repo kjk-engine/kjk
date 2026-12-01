@@ -75,8 +75,9 @@ JA's traces through KOTOR's levels, in the sim's space (KOTOR world, metres,
   No triangle of any of the thirteen stands over another room's floor
   within a body's height, so none is laid over, and all stay solid.
 - Doors: `<model>0/1/2.dwk` in states 0 (closed), 1, 2 (open), less open
-  ones that are a sheet edge-on in the doorway, which KOTOR's point walker
-  never meets (`placeholder`). Placeables: `<model>.pwk`, state 0.
+  ones that are a sheet edge-on in the doorway or made only of vertical
+  faces with no horizontal projection (like `dor_nar071.dwk`), which
+  KOTOR's point walker never meets (`placeholder`). Placeables: `<model>.pwk`, state 0.
 - Placeables' footprints (`footprints.rs`): KOTOR's walker never steps
   onto a non-walkable face of a placeable's walkmesh, and every K1
   placeable walkmesh with faces is only that, a footprint flat on the

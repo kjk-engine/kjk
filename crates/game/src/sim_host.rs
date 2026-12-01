@@ -2666,8 +2666,12 @@ fn advance(
     let mut held_up = initial_ingest.held_up;
     if authority.is_checked_in() && authority.in_flight() > 0 {
         authority.saturated_frames = authority.saturated_frames.saturating_add(1);
-        authority.landed_per_frame_ema +=
-            (initial_ingest.stepped as f64 - authority.landed_per_frame_ema) * 0.2;
+        if authority.saturated_frames == 1 {
+            authority.landed_per_frame_ema = (initial_ingest.stepped as f64).max(1.0);
+        } else {
+            authority.landed_per_frame_ema +=
+                (initial_ingest.stepped as f64 - authority.landed_per_frame_ema) * 0.2;
+        }
     } else {
         authority.saturated_frames = 0;
     }
@@ -3106,9 +3110,14 @@ fn advance(
             sim::MAX_CATCH_UP
         };
         let room = queue_cap.saturating_sub(authority.in_flight() as u32);
+        // Under saturation, drop unsteppable catch-up time instead of banking
+        // multi-frame debt in `residual_ns` (which keeps `in_flight` stuffed
+        // and adds tens of milliseconds of input lag). When unsaturated, carry
+        // at most one tick across brief frame jitter.
+        let max_carry = if saturated { 0 } else { 1 };
         authority
             .clock
-            .advance_budget(time.delta().mul_f32(scale), room, queue_cap)
+            .advance_budget(time.delta().mul_f32(scale), room, max_carry)
     } else {
         let due = match held_target {
             Some(target) => {
@@ -3476,8 +3485,14 @@ fn advance(
         .and_then(Stepper::issued_tick)
         .unwrap_or(authority.last.tick)
         .max(authority.last.tick);
-    let issued_ms = rate.time_ms(issued_tick) as f64
-        + f64::from(authority.clock.alpha().clamp(0.0, 1.0)) * tick_ms;
+    let paused_view = waiting || installing || !playing;
+    let issued_ms = crate::view_clock::issued_sim_ms(
+        rate,
+        &authority.last,
+        issued_tick,
+        authority.clock.alpha(),
+        paused_view,
+    );
     let (previous, newest) = match &presented.1[fresh..] {
         [] => (None, None),
         [only] => (None, Some(only.clone())),
@@ -3519,7 +3534,7 @@ fn advance(
         newest_landed: &authority.last,
         queued,
         saturated,
-        paused: waiting || installing || !playing,
+        paused: paused_view,
         snap_to_sync: held_ms.is_some() || authority.job.is_some(),
         current_view_ms: view_ms(&presented.0),
     });

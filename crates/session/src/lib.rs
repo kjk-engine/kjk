@@ -238,7 +238,7 @@ pub struct Bakes {
 /// Bump when what an area's bake holds changes (with the builders' own
 /// hash, `collision_odyssey::BUILDER`, and the collision formats). It names
 /// the bakes' folder too, so `kjk store gc` drops the older ones.
-const AREA_FORMAT: &str = "area-v6";
+const AREA_FORMAT: &str = "area-v7";
 
 /// The bytes a game's area bakes may take, the least recently used going
 /// past it: every rulebook edition and data change bakes a whole new set
@@ -825,20 +825,28 @@ fn build_area(
     // A level editor project's changes to the navigation mesh.
     let walkable = level_edit::active::nav_faces(&request.game, &request.module, built.nav_faces());
     let radius = sim::walk::CLEARANCE * collision::UNIT;
+    let walk_radius = rules::walking::walkmesh::RADIUS_M;
     // Rooms cut from a Jedi Academy level have floors that meet as that
     // level's do, and are joined as its are.
     let rooms = area.rooms.iter().map(|room| room.model.as_str());
     let ja = level_edit::ja_rooms::holds_made(&request.game, rooms);
     let mut nav = if ja {
-        asset_ja::level_collision::joined_nav(&walkable, &built.level, radius)
+        asset_ja::level_collision::joined_nav(&walkable, &built.level, radius, walk_radius)
     } else {
-        collision::nav::NavMesh::build(&walkable, radius)
+        collision::nav::NavMesh::build_with_walk_radius(&walkable, radius, walk_radius)
     };
     progress(PLAN_NAV);
+    let is_placeable = |idx: u32| {
+        area.instances
+            .get(idx as usize)
+            .is_some_and(|inst| inst.kind == asset_odyssey::module::Kind::Placeable)
+    };
     if ja {
         asset_ja::level_collision::mark_joined(&mut nav, &built.level);
+        asset_ja::level_collision::clearance_joined(&mut nav, &is_placeable);
     } else {
         nav.mark(&built.level);
+        nav.compute_clearance(&is_placeable);
     }
     // Its links between floors. One over no floor, or between floors
     // joined already, is left out; the level editor says why.

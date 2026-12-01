@@ -236,7 +236,8 @@ impl LevelCollision {
     /// [`BRIDGE`] metres across or less, are joined where a body steps over
     /// the gap (`NavMesh::bridge`).
     pub fn nav(&self, radius: f32) -> collision::nav::NavMesh {
-        let mut mesh = joined_nav(&self.floor, &self.level, radius);
+        let walk_radius = collision::nav::DEFAULT_WALK_RADIUS_M;
+        let mut mesh = joined_nav(&self.floor, &self.level, radius, walk_radius);
         mark_joined(&mut mesh, &self.level);
         mesh
     }
@@ -248,14 +249,16 @@ impl LevelCollision {
 /// joined (`NavMesh::build_stepped`), and so are floors that a narrow gap
 /// of [`BRIDGE`] metres or less parts (`NavMesh::bridge`). A KOTOR area
 /// that holds rooms cut from a Jedi Academy level is joined so too. What
-/// stands on the floor is not marked yet.
+/// stands on the floor is not marked yet. `walk_radius` is the corner
+/// inset of scripted walkers (`NavProfile::Walkmesh`), metres.
 pub fn joined_nav(
     floor: &[[[f32; 3]; 3]],
     level: &collision::Level,
     radius: f32,
+    walk_radius: f32,
 ) -> collision::nav::NavMesh {
     let step = collision::player::STEP_HEIGHT * UNIT;
-    let mut mesh = collision::nav::NavMesh::build_stepped(floor, radius, step);
+    let mut mesh = collision::nav::NavMesh::build_stepped(floor, radius, walk_radius, step);
     mesh.bridge(level, BRIDGE, step);
     mesh
 }
@@ -265,6 +268,14 @@ pub fn joined_nav(
 /// How many faces it marked.
 pub fn mark_joined(mesh: &mut collision::nav::NavMesh, level: &collision::Level) -> usize {
     mesh.mark_stepped(level, collision::player::STEP_HEIGHT * UNIT)
+}
+
+/// Finds each face's clearance on a mesh that `joined_nav` made, with the
+/// step's height its floors were joined by
+/// (`NavMesh::compute_clearance_stepped`). `is_placeable` says which
+/// entities are placeables, whose footprints count as walls.
+pub fn clearance_joined(mesh: &mut collision::nav::NavMesh, is_placeable: &dyn Fn(u32) -> bool) {
+    mesh.compute_clearance_stepped(is_placeable, collision::player::STEP_HEIGHT * UNIT);
 }
 
 /// `bsp`'s collision and floor.

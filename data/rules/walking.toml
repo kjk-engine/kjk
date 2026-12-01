@@ -290,6 +290,15 @@ summary = "If the first spot is blocked, a pushed character is placed in the nea
 source = "ours"
 see = "sim::walk::pushed_aside"
 
+[walker.arrive_beside_m]
+name = "Arriving Beside a Taken Spot"
+value = 1.2
+unit = "m"
+range = [0.5, 3.0]
+summary = "A character sent to a spot where another character already stands stops beside that character when it comes within {walking.walker.arrive_beside_m:bare} meters of the spot."
+source = "ours"
+see = "sim::walk::kotor_step"
+
 [jam]
 title = "Getting Unstuck"
 applies = ["kind:creature", "kind:companion", "kind:player"]
@@ -429,3 +438,167 @@ range = [1.0, 128.0]
 summary = "A straight walk is checked for floor every {walking.searches.straight_step:m}."
 source = "JA: a Jedi NPC's path checks"
 see = "sim::walk::straight"
+
+[walkmesh]
+title = "Scripted Walkmesh Paths"
+summary = """
+A character walking a script's path plans its route on the walkmesh itself,
+keeping {walking.walkmesh.radius_m:bare} meters off boundary walls and
+preferring open aisles at least twice {walking.walkmesh.preferred_clear_mm}
+wide over narrow gaps between walls or placeable furniture.
+"""
+
+[walkmesh.radius_m]
+name = "Walkmesh Corner Clearance"
+value = 0.35
+unit = "m"
+range = [0.1, 1.0]
+summary = "At each corner of a scripted walkmesh path, the center of the character stays {walking.walkmesh.radius_m:bare} meters off boundary walls."
+source = "ours"
+see = "collision::nav::NavMesh::build_with_walk_radius"
+
+[walkmesh.preferred_clear_mm]
+name = "Preferred Aisle Clearance"
+type = "u32"
+value = 900
+unit = "mm"
+range = [0, 3000]
+summary = "A scripted path pays no narrow-gap penalty where the walkmesh stays at least {walking.walkmesh.preferred_clear_mm} clear of boundary walls and placeable footprints."
+source = "ours"
+see = "collision::nav::NavMesh::route_round_profile"
+
+[walkmesh.narrow_max_pct]
+name = "Narrow Gap Cost"
+type = "u32"
+value = 200
+unit = "%"
+range = [0, 1000]
+summary = "At zero clearance from a boundary wall or placeable footprint, a scripted walkmesh step costs {walking.walkmesh.narrow_max_pct:bare} percent more than in an open aisle."
+source = "ours"
+see = "collision::nav::NavMesh::route_round_profile"
+
+[avoid]
+title = "Avoiding Blocking Bodies"
+summary = """
+When a scripted walker bumps into a character it cannot push or step beside,
+it remembers up to two blocking characters and replans with a one-time
+{walking.avoid.blocker_penalty_mm} entry cost across faces within
+{walking.avoid.radius_m:bare} meters plus personal space of those blockers
+and any still, unpushable bystanders. Body-triggered replans wait at least
+{walking.avoid.replan_gap_ms:s} apart and reset the route-progress baseline
+at most {walking.avoid.reroute_limit:bare} times per move.
+"""
+
+[avoid.radius_m]
+name = "Blocker Avoidance Margin"
+value = 0.55
+unit = "m"
+range = [0.0, 3.0]
+summary = "A scripted replan marks walkmesh faces within {walking.avoid.radius_m:bare} meters plus personal space of an avoided or still unpushable character."
+source = "ours"
+see = "sim::walk::kotor_step"
+
+[avoid.blocker_penalty_mm]
+name = "Blocker Entry Penalty"
+type = "u32"
+value = 15000
+unit = "mm"
+range = [0, 50000]
+summary = "Stepping from an unmasked walkmesh face into a blocker's avoidance mask adds a one-time {walking.avoid.blocker_penalty_mm} cost."
+source = "ours"
+see = "collision::nav::NavMesh::route_round_avoid"
+
+[avoid.replan_gap_ms]
+name = "Body Replan Cooldown"
+type = "u64"
+value = 400
+unit = "ms"
+range = [0, 5000]
+summary = "A walker waits at least {walking.avoid.replan_gap_ms:s} between body-triggered route replans."
+source = "ours"
+see = "sim::walk::kotor_step"
+
+[avoid.reroute_limit]
+name = "Maximum Detour Resets"
+type = "u8"
+value = 3
+range = [0, 20]
+summary = "Newly avoided blockers may reset a walker's route-remaining baseline at most {walking.avoid.reroute_limit:bare} times on one move."
+source = "ours"
+see = "sim::walk::kotor_step"
+
+[escalation]
+title = "Crowd Pass-Through"
+summary = """
+When a scripted non-combat walker has a valid static walkmesh route (and is
+not wandering at random) yet makes no route progress for
+{walking.escalation.pass_through_stall_ms:s}, it enters non-hostile
+pass-through until it clears all overlapping characters and advances past the
+bottleneck. If it bumps another unpushable non-hostile character within
+{walking.escalation.reenter_ms:s} of leaving pass-through, it re-enters
+pass-through at once.
+"""
+
+[escalation.pass_through_stall_ms]
+name = "Pass-Through Stall Time"
+type = "u64"
+value = 2500
+unit = "ms"
+range = [500, 30000]
+summary = "A scripted non-combat walker with a valid static walkmesh route enters non-hostile pass-through after {walking.escalation.pass_through_stall_ms:s} without route progress."
+source = "ours"
+see = "sim::walk::kotor_step"
+
+[escalation.reenter_ms]
+name = "Crowd Re-Entry Window"
+type = "u64"
+value = 2000
+unit = "ms"
+range = [0, 10000]
+summary = "After leaving pass-through, bumping another non-hostile blocker within {walking.escalation.reenter_ms:s} re-enters pass-through immediately."
+source = "ours"
+see = "sim::walk::kotor_step"
+
+[yield]
+title = "Stepping Aside"
+summary = """
+When a scripted walker pushes an idle non-hostile bystander out of its way,
+the bystander steps onto the clear spot at {walking.yield.speed_m_s} for up to
+{walking.yield.duration_ms:s} while the walker passes without stopping.
+"""
+
+[yield.speed_m_s]
+name = "Bystander Step-Aside Speed"
+value = 1.5
+unit = "m/s"
+range = [0.2, 6.0]
+summary = "An idle bystander pushed aside by a walker steps toward its clear spot at {walking.yield.speed_m_s}."
+source = "ours"
+see = "sim::world::move_actors"
+
+[yield.duration_ms]
+name = "Bystander Step-Aside Duration"
+type = "u64"
+value = 750
+unit = "ms"
+range = [50, 2000]
+summary = "A pushed bystander steps toward its clear spot for at most {walking.yield.duration_ms:s}, and the walker ignores contact with that bystander meanwhile."
+source = "ours"
+see = "sim::world::move_actors"
+
+[steering]
+title = "Corner Blending"
+summary = """
+As a scripted walker approaches an intermediate corner of its walkmesh route,
+it steers smoothly onto the outgoing leg within {walking.steering.corner_blend_m:bare}
+meters whenever the blended chord stays clear on the walkmesh.
+"""
+
+[steering.corner_blend_m]
+name = "Corner Blend Distance"
+value = 0.45
+unit = "m"
+range = [0.0, 2.0]
+summary = "Within {walking.steering.corner_blend_m:bare} meters of an intermediate route corner, a scripted walker aims {walking.steering.corner_blend_m:bare} meters along the next leg when the chord keeps to passable walkmesh floor."
+source = "ours"
+see = "sim::walk::kotor_step"

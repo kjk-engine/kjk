@@ -33,6 +33,7 @@ use crate::combat::{grenades, items};
 use crate::input::{Seat, buttons};
 use crate::math::Vec3;
 use crate::script::{Menu, Talent};
+use crate::snapshot::SimId;
 use crate::walk::Walker;
 use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
 use rules::minds::powers;
@@ -80,6 +81,22 @@ pub enum Task {
 
 const TASKS: [Task; 4] = [Task::Idle, Task::Engage, Task::Chase, Task::Follow];
 
+/// Smooth step-aside target for an idle bystander nudged out of a walker's way.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct YieldStep {
+    pub to: Vec3,
+    pub by: SimId,
+    pub until_ms: u64,
+}
+
+impl YieldStep {
+    pub(crate) const BLANK: YieldStep = YieldStep {
+        to: [0.0; 3],
+        by: SimId(0),
+        until_ms: 0,
+    };
+}
+
 /// A mind's state (see the module documentation).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Mind {
@@ -101,8 +118,15 @@ pub struct Mind {
     /// A script's move is under way for it (`script::actions::Goal`), as
     /// the authority's scripts left it: it walks at KOTOR's pace.
     pub moving: bool,
+    /// Its front queued action is `ActionRandomWalk`, so a stalled walk picks
+    /// a new wander destination rather than entering pass-through.
+    pub wandering: bool,
+    /// Its front queued move waits before locked doors (`ActionMoveToObject`).
+    pub waits_at_shut: bool,
     /// Where it is walking to, if anywhere.
     pub walker: Option<Walker>,
+    /// Active step-aside glide when a walker nudges this idle bystander aside.
+    pub yield_step: Option<YieldStep>,
     /// Where it last saw its target, and when (sim ms).
     pub last_seen: Option<(Vec3, u64)>,
     /// No new power before this (sim ms).
@@ -132,14 +156,30 @@ impl Mind {
     }
 
     /// Walks to `goal`: a new walk if it had none or the goal moved more
-    /// than `moved` units (seen from above) from the one it had.
+    /// than `moved` units (seen from above) from the one it had. When a
+    /// walk is rebuilt because its moving target shifted, its bump and
+    /// blocker memory carries over while resetting the route-progress
+    /// baseline for the new goal without counting against `reroutes`.
     pub fn walk_to(&mut self, goal: Vec3, moved: f32) -> &mut Walker {
-        let stale = self.walker.is_none_or(|walker| {
+        self.yield_step = None;
+        let carry = self.walker.filter(|walker| {
             let d = [walker.goal[0] - goal[0], walker.goal[1] - goal[1]];
             d[0] * d[0] + d[1] * d[1] > moved * moved
         });
-        if stale {
-            self.walker = Some(Walker::new(goal));
+        if self.walker.is_none() || carry.is_some() {
+            let mut next = Walker::new(goal);
+            if let Some(prev) = carry.filter(|prev| !prev.stuck()) {
+                next.bumps = prev.bumps;
+                next.bumped = prev.bumped;
+                next.avoid = prev.avoid;
+                next.progress_ms = prev.progress_ms;
+                next.stage2_start_mm = if prev.stage == 2 { u32::MAX } else { 0 };
+                next.reroutes = prev.reroutes;
+                next.stage = prev.stage;
+                next.replanned_ms = prev.replanned_ms;
+                next.stage2_left_ms = prev.stage2_left_ms;
+            }
+            self.walker = Some(next);
         }
         self.walker.as_mut().expect("set above")
     }
@@ -149,8 +189,12 @@ impl Mind {
         for seat in [self.leader, self.driver] {
             write_fixed(out, seat.as_ref(), &Seat(0), |seat, out| out.u8(seat.0));
         }
-        // Its flags in one byte: steered, queued, moving.
-        out.u8(u8::from(self.steered) | u8::from(self.queued) << 1 | u8::from(self.moving) << 2);
+        // Its flags in one byte: steered, queued, moving, wandering, waits_at_shut.
+        out.u8(u8::from(self.steered)
+            | u8::from(self.queued) << 1
+            | u8::from(self.moving) << 2
+            | u8::from(self.wandering) << 3
+            | u8::from(self.waits_at_shut) << 4);
         write_fixed(out, self.walker.as_ref(), &Walker::BLANK, Walker::encode);
         write_fixed(
             out,
@@ -170,6 +214,18 @@ impl Mind {
         out.u64(self.aware_at);
         self.pace.encode(out);
         self.troop.encode(out);
+        write_fixed(
+            out,
+            self.yield_step.as_ref(),
+            &YieldStep::BLANK,
+            |ys, out| {
+                for value in ys.to {
+                    out.f32(value);
+                }
+                out.u32(ys.by.0);
+                out.u64(ys.until_ms);
+            },
+        );
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<Mind, DecodeError> {
@@ -184,10 +240,21 @@ impl Mind {
         let (leader, driver) = (seat(input, "leader flag")?, seat(input, "driver flag")?);
         let at = input.at();
         let flags = input.u8()?;
-        if flags > 7 {
+        let max_flags = if input.since(crate::since::snapshot::SCRIPTED_NAVIGATION_OVERHAUL) {
+            31
+        } else {
+            7
+        };
+        if flags > max_flags {
             return Err(input.invalid("mind flags", at));
         }
-        let (steered, queued, moving) = (flags & 1 != 0, flags & 2 != 0, flags & 4 != 0);
+        let (steered, queued, moving, wandering, waits_at_shut) = (
+            flags & 1 != 0,
+            flags & 2 != 0,
+            flags & 4 != 0,
+            flags & 8 != 0,
+            flags & 16 != 0,
+        );
         Ok(Mind {
             task,
             leader,
@@ -195,6 +262,8 @@ impl Mind {
             steered,
             queued,
             moving,
+            wandering,
+            waits_at_shut,
             walker: read_fixed(input, &Walker::BLANK, Walker::decode, "walker flag")?,
             last_seen: read_fixed(
                 input,
@@ -209,6 +278,22 @@ impl Mind {
             aware_at: input.u64()?,
             pace: Pace::decode(input)?,
             troop: Troop::decode(input)?,
+            yield_step: if input.since(crate::since::snapshot::SCRIPTED_NAVIGATION_OVERHAUL) {
+                read_fixed(
+                    input,
+                    &YieldStep::BLANK,
+                    |input| {
+                        Ok(YieldStep {
+                            to: [input.f32()?, input.f32()?, input.f32()?],
+                            by: SimId(input.u32()?),
+                            until_ms: input.u64()?,
+                        })
+                    },
+                    "yield step flag",
+                )?
+            } else {
+                None
+            },
         })
     }
 }

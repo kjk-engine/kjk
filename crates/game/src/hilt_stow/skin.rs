@@ -14,7 +14,7 @@ use crate::scene::to_mat4;
 
 /// A body's triangles, either all but its arms' or its arms' alone, in one
 /// pose.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Surface {
     triangles: Vec<[Vec3; 3]>,
     /// For each triangle, the way its outside faces.

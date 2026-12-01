@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `ac93c9b02a1df9f0`.
+Edition `617d4bf4f84fed24`.
 
 ## Contents
 
@@ -279,6 +279,11 @@ Edition `ac93c9b02a1df9f0`.
   - [Walking in Conversations](#walking-walker)
   - [Getting Unstuck](#walking-jam)
   - [Finding the Floor](#walking-searches)
+  - [Scripted Walkmesh Paths](#walking-walkmesh)
+  - [Avoiding Blocking Bodies](#walking-avoid)
+  - [Crowd Pass-Through](#walking-escalation)
+  - [Stepping Aside](#walking-yield)
+  - [Corner Blending](#walking-steering)
 - [Targeting](#targeting)
   - [Selecting a Target](#targeting-pick)
   - [Target Size](#targeting-volumes)
@@ -11337,6 +11342,12 @@ If the first spot is blocked, a pushed character is placed in the nearest free s
 
 <sub>Source: ours. Code: `sim::walk::pushed_aside`.</sub>
 
+<a id="walking-walker-arrive-beside-m"></a>**Arriving Beside a Taken Spot** = **1.2 m** · `walking.walker.arrive_beside_m`
+
+A character sent to a spot where another character already stands stops beside that character when it comes within 1.2 meters of the spot.
+
+<sub>Source: ours. Code: `sim::walk::kotor_step`.</sub>
+
 ### <a id="walking-jam"></a>Getting Unstuck
 
 All characters are solid to each other. This includes the player's
@@ -11434,6 +11445,117 @@ Sometimes a character does not fit at a corner of its path, for example at a pil
 A straight walk is checked for floor every 0.61 meters.
 
 <sub>Source: JA: a Jedi NPC's path checks. Code: `sim::walk::straight`.</sub>
+
+### <a id="walking-walkmesh"></a>Scripted Walkmesh Paths
+
+A character walking a script's path plans its route on the walkmesh itself,
+keeping 0.35 meters off boundary walls and
+preferring open aisles at least twice 900 mm
+wide over narrow gaps between walls or placeable furniture.
+
+<a id="walking-walkmesh-radius-m"></a>**Walkmesh Corner Clearance** = **0.35 m** · `walking.walkmesh.radius_m`
+
+At each corner of a scripted walkmesh path, the center of the character stays 0.35 meters off boundary walls.
+
+<sub>Source: ours. Code: `collision::nav::NavMesh::build_with_walk_radius`.</sub>
+
+<a id="walking-walkmesh-preferred-clear-mm"></a>**Preferred Aisle Clearance** = **900 mm** · `walking.walkmesh.preferred_clear_mm`
+
+A scripted path pays no narrow-gap penalty where the walkmesh stays at least 900 mm clear of boundary walls and placeable footprints.
+
+<sub>Source: ours. Code: `collision::nav::NavMesh::route_round_profile`.</sub>
+
+<a id="walking-walkmesh-narrow-max-pct"></a>**Narrow Gap Cost** = **200%** · `walking.walkmesh.narrow_max_pct`
+
+At zero clearance from a boundary wall or placeable footprint, a scripted walkmesh step costs 200 percent more than in an open aisle.
+
+<sub>Source: ours. Code: `collision::nav::NavMesh::route_round_profile`.</sub>
+
+### <a id="walking-avoid"></a>Avoiding Blocking Bodies
+
+When a scripted walker bumps into a character it cannot push or step beside,
+it remembers up to two blocking characters and replans with a one-time
+15000 mm entry cost across faces within
+0.55 meters plus personal space of those blockers
+and any still, unpushable bystanders. Body-triggered replans wait at least
+0.4 seconds apart and reset the route-progress baseline
+at most 3 times per move.
+
+<a id="walking-avoid-radius-m"></a>**Blocker Avoidance Margin** = **0.55 m** · `walking.avoid.radius_m`
+
+A scripted replan marks walkmesh faces within 0.55 meters plus personal space of an avoided or still unpushable character.
+
+<sub>Source: ours. Code: `sim::walk::kotor_step`.</sub>
+
+<a id="walking-avoid-blocker-penalty-mm"></a>**Blocker Entry Penalty** = **15000 mm** · `walking.avoid.blocker_penalty_mm`
+
+Stepping from an unmasked walkmesh face into a blocker's avoidance mask adds a one-time 15000 mm cost.
+
+<sub>Source: ours. Code: `collision::nav::NavMesh::route_round_avoid`.</sub>
+
+<a id="walking-avoid-replan-gap-ms"></a>**Body Replan Cooldown** = **0.4 seconds** (`400 ms`) · `walking.avoid.replan_gap_ms`
+
+A walker waits at least 0.4 seconds between body-triggered route replans.
+
+<sub>Source: ours. Code: `sim::walk::kotor_step`.</sub>
+
+<a id="walking-avoid-reroute-limit"></a>**Maximum Detour Resets** = **3** · `walking.avoid.reroute_limit`
+
+Newly avoided blockers may reset a walker's route-remaining baseline at most 3 times on one move.
+
+<sub>Source: ours. Code: `sim::walk::kotor_step`.</sub>
+
+### <a id="walking-escalation"></a>Crowd Pass-Through
+
+When a scripted non-combat walker has a valid static walkmesh route (and is
+not wandering at random) yet makes no route progress for
+2.5 seconds, it enters non-hostile
+pass-through until it clears all overlapping characters and advances past the
+bottleneck. If it bumps another unpushable non-hostile character within
+2 seconds of leaving pass-through, it re-enters
+pass-through at once.
+
+<a id="walking-escalation-pass-through-stall-ms"></a>**Pass-Through Stall Time** = **2.5 seconds** (`2500 ms`) · `walking.escalation.pass_through_stall_ms`
+
+A scripted non-combat walker with a valid static walkmesh route enters non-hostile pass-through after 2.5 seconds without route progress.
+
+<sub>Source: ours. Code: `sim::walk::kotor_step`.</sub>
+
+<a id="walking-escalation-reenter-ms"></a>**Crowd Re-Entry Window** = **2 seconds** (`2000 ms`) · `walking.escalation.reenter_ms`
+
+After leaving pass-through, bumping another non-hostile blocker within 2 seconds re-enters pass-through immediately.
+
+<sub>Source: ours. Code: `sim::walk::kotor_step`.</sub>
+
+### <a id="walking-yield"></a>Stepping Aside
+
+When a scripted walker pushes an idle non-hostile bystander out of its way,
+the bystander steps onto the clear spot at 1.5 m/s for up to
+0.75 seconds while the walker passes without stopping.
+
+<a id="walking-yield-speed-m-s"></a>**Bystander Step-Aside Speed** = **1.5 m/s** · `walking.yield.speed_m_s`
+
+An idle bystander pushed aside by a walker steps toward its clear spot at 1.5 m/s.
+
+<sub>Source: ours. Code: `sim::world::move_actors`.</sub>
+
+<a id="walking-yield-duration-ms"></a>**Bystander Step-Aside Duration** = **0.75 seconds** (`750 ms`) · `walking.yield.duration_ms`
+
+A pushed bystander steps toward its clear spot for at most 0.75 seconds, and the walker ignores contact with that bystander meanwhile.
+
+<sub>Source: ours. Code: `sim::world::move_actors`.</sub>
+
+### <a id="walking-steering"></a>Corner Blending
+
+As a scripted walker approaches an intermediate corner of its walkmesh route,
+it steers smoothly onto the outgoing leg within 0.45
+meters whenever the blended chord stays clear on the walkmesh.
+
+<a id="walking-steering-corner-blend-m"></a>**Corner Blend Distance** = **0.45 m** · `walking.steering.corner_blend_m`
+
+Within 0.45 meters of an intermediate route corner, a scripted walker aims 0.45 meters along the next leg when the chord keeps to passable walkmesh floor.
+
+<sub>Source: ours. Code: `sim::walk::kotor_step`.</sub>
 
 ## <a id="targeting"></a>Targeting
 

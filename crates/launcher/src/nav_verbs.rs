@@ -126,24 +126,45 @@ pub fn nav(
         }
     };
     let walkable = loaded.nav_faces();
+    let is_placeable = |idx: u32| {
+        loaded
+            .area()
+            .instances
+            .get(idx as usize)
+            .is_some_and(|inst| inst.kind == asset_odyssey::module::Kind::Placeable)
+    };
     let started = Instant::now();
-    let mut mesh = NavMesh::build(&walkable, sim::walk::CLEARANCE * UNIT);
+    let mut mesh = NavMesh::build_with_walk_radius(
+        &walkable,
+        sim::walk::CLEARANCE * UNIT,
+        rules::walking::walkmesh::RADIUS_M,
+    );
     let tagged = mesh.mark(&loaded.collision.level);
+    mesh.compute_clearance(&is_placeable);
     let bake_ms = started.elapsed().as_secs_f64() * 1000.0;
-    let mut again = NavMesh::build(&walkable, sim::walk::CLEARANCE * UNIT);
+    let mut again = NavMesh::build_with_walk_radius(
+        &walkable,
+        sim::walk::CLEARANCE * UNIT,
+        rules::walking::walkmesh::RADIUS_M,
+    );
     again.mark(&loaded.collision.level);
+    again.compute_clearance(&is_placeable);
     let again = again.digest();
     let digest = mesh.digest();
     let same = digest == again;
-    let mut sizes = vec![0usize; mesh.islands];
+    let mut ja_ref = NavMesh::build_ja_only(&walkable, sim::walk::CLEARANCE * UNIT);
+    ja_ref.mark(&loaded.collision.level);
+    let mut sizes = vec![0usize; mesh.ja_islands];
     for face in &mesh.faces {
-        sizes[face.island as usize] += 1;
+        if !face.steep {
+            sizes[face.ja_island as usize] += 1;
+        }
     }
     let largest = (0..sizes.len()).max_by_key(|&island| (sizes[island], usize::MAX - island));
     let mut by_size = sizes.clone();
     by_size.sort_unstable_by(|a, b| b.cmp(a));
     outln!(
-        "{} {}: {} walkable faces ({} too steep to walk) -> {} faces, {} portals ({} shared edges, {} seams), {} islands (largest {:?}), baked in {bake_ms:.1} ms",
+        "{} {}: {} walkable faces ({} steep kept for Walkmesh) -> {} faces, {} portals ({} shared edges, {} seams), {} JaBox islands / {} Walkmesh islands (largest {:?}), baked in {bake_ms:.1} ms",
         loaded.game.key(),
         loaded.module.name,
         walkable.len(),
@@ -152,10 +173,48 @@ pub fn nav(
         mesh.portals(),
         mesh.shared,
         mesh.seams,
+        mesh.ja_islands,
         mesh.islands,
         &by_size[..by_size.len().min(8)]
     );
     outln!("  {tagged} faces under a door or placeable (every route below passes them)");
+    let mut wok_boundary_edges = 0usize;
+    let mut wok_boundary_m = 0.0f64;
+    let mut pwk_footprint_edges = 0usize;
+    let mut pwk_footprint_m = 0.0f64;
+    for face in &mesh.faces {
+        let own_placeable = face.entity.filter(|&e| is_placeable(e));
+        for k in 0..3 {
+            let (a, b) = (face.corners[k], face.corners[(k + 1) % 3]);
+            let len_m = f64::from(collision::nav::flat_length(a, b));
+            let portal = face.portals.iter().find(|p| {
+                (collision::nav::flat_length(p.a, a) < 0.02 && collision::nav::flat_length(p.b, b) < 0.02)
+                    || (collision::nav::flat_length(p.a, b) < 0.02 && collision::nav::flat_length(p.b, a) < 0.02)
+            });
+            match portal {
+                None if own_placeable.is_none() => {
+                    wok_boundary_edges += 1;
+                    wok_boundary_m += len_m;
+                }
+                Some(p) => {
+                    let other_placeable = mesh.faces[p.to as usize]
+                        .entity
+                        .filter(|&e| is_placeable(e));
+                    if own_placeable.is_none() && other_placeable.is_some() {
+                        pwk_footprint_edges += 1;
+                        pwk_footprint_m += len_m;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let total_wall_m = (wok_boundary_m + pwk_footprint_m).max(1e-6);
+    outln!(
+        "  clearance walls: .wok boundary {wok_boundary_edges} edges ({wok_boundary_m:.1} m, {:.1}%), .pwk placeable footprints {pwk_footprint_edges} edges ({pwk_footprint_m:.1} m, {:.1}%)",
+        100.0 * wok_boundary_m / total_wall_m,
+        100.0 * pwk_footprint_m / total_wall_m,
+    );
     // Where each smaller island lies (a piece of floor no way leads to or
     // from: what stands there cannot be walked up to).
     for (island, size) in sizes.iter().enumerate() {
@@ -165,7 +224,7 @@ pub fn nav(
         let centres: Vec<String> = mesh
             .faces
             .iter()
-            .filter(|face| face.island as usize == island)
+            .filter(|face| !face.steep && face.ja_island as usize == island)
             .map(|face| {
                 format!(
                     "({:.2}, {:.2}, {:.2})",
@@ -192,13 +251,14 @@ pub fn nav(
         return ExitCode::FAILURE;
     };
     let pool: Vec<usize> = (0..mesh.faces.len())
-        .filter(|&face| mesh.faces[face].island as usize == island)
+        .filter(|&face| !mesh.faces[face].steep && mesh.faces[face].ja_island as usize == island)
         .collect();
     let mut state = seed;
     let mut legs = Legs::default();
     let (mut found, mut missed, mut wrong_end) = (0usize, 0usize, 0usize);
     let (mut corners, mut ratio, mut worst_us) = (0usize, 0.0f64, 0.0f64);
     let (mut tight, mut total_us) = (0usize, 0.0f64);
+    let mut ja_mismatches = 0usize;
     let started = Instant::now();
     for _ in 0..routes {
         let from = mesh.faces[pool[(draw(&mut state) % pool.len() as u64) as usize]].centre;
@@ -208,6 +268,10 @@ pub fn nav(
         let took = one.elapsed().as_secs_f64() * 1e6;
         worst_us = worst_us.max(took);
         total_us += took;
+        let ref_route = ja_ref.route(from, to, false, &|_| true);
+        if route != ref_route {
+            ja_mismatches += 1;
+        }
         let Some(route) = route else {
             missed += 1;
             continue;
@@ -228,9 +292,55 @@ pub fn nav(
             ratio += length / straight;
         }
         check_legs(&mesh, &loaded.collision.level, from, &route, &mut legs);
-        tight += mesh
-            .route(from, to, true, &|_| true)
-            .map_or(0, |route| route.len());
+        let tight_route = mesh.route(from, to, true, &|_| true);
+        if tight_route != ja_ref.route(from, to, true, &|_| true) {
+            ja_mismatches += 1;
+        }
+        tight += tight_route.map_or(0, |route| route.len());
+    }
+    // Verify Walkmesh profile routes stay strictly on .wok (`keeps_route_profile`).
+    let mut walk_sizes = vec![0usize; mesh.islands];
+    for face in &mesh.faces {
+        if face.entity.is_none_or(|e| !is_placeable(e)) {
+            walk_sizes[face.island as usize] += 1;
+        }
+    }
+    let walk_largest = (0..walk_sizes.len())
+        .max_by_key(|&isl| (walk_sizes[isl], usize::MAX - isl))
+        .unwrap_or(0);
+    let walk_pool: Vec<usize> = (0..mesh.faces.len())
+        .filter(|&face| {
+            mesh.faces[face].island as usize == walk_largest
+                && mesh.faces[face].entity.is_none_or(|e| !is_placeable(e))
+        })
+        .collect();
+    let mut walk_state = seed ^ 0xA5A5_5A5A_C3C3_3C3C;
+    let (mut walk_found, mut walk_legs, mut walk_off_mesh) = (0usize, 0usize, 0usize);
+    let costs = sim::walk::walkmesh_costs();
+    for _ in 0..routes {
+        if walk_pool.is_empty() {
+            break;
+        }
+        let from =
+            mesh.faces[walk_pool[(draw(&mut walk_state) % walk_pool.len() as u64) as usize]].centre;
+        let to =
+            mesh.faces[walk_pool[(draw(&mut walk_state) % walk_pool.len() as u64) as usize]].centre;
+        let Some(route) = mesh.route_round_profile(
+            from,
+            to,
+            false,
+            &|e| !is_placeable(e),
+            &|_| false,
+            collision::nav::NavProfile::Walkmesh,
+            costs,
+        ) else {
+            continue;
+        };
+        walk_found += 1;
+        walk_legs += route.len();
+        if !mesh.keeps_route_profile(from, &route, collision::nav::NavProfile::Walkmesh) {
+            walk_off_mesh += 1;
+        }
     }
     let mean_us = total_us / routes.max(1) as f64;
     outln!(
@@ -240,6 +350,9 @@ pub fn nav(
         tight as f64 / found.max(1) as f64,
         ratio / found.max(1) as f64,
         started.elapsed().as_secs_f64()
+    );
+    outln!(
+        "  profile checks: JaBox bit-identical mismatches={ja_mismatches}/{routes}; Walkmesh routes={walk_found}/{routes}, legs={walk_legs}, keeps_to failures={walk_off_mesh}"
     );
     outln!(
         "  legs: {} ({} leave the mesh, {} meet the level with a body lifted a step: doors and props on the floor)",
@@ -257,13 +370,21 @@ pub fn nav(
         "verb": "collision nav", "game": game, "module": module,
         "walkable": walkable.len(), "faces": mesh.faces.len(), "portals": mesh.portals(),
         "shared": mesh.shared, "seams": mesh.seams, "islands": mesh.islands,
+        "ja_islands": mesh.ja_islands,
         "largest_islands": &by_size[..by_size.len().min(8)],
         "bake_ms": bake_ms, "digest_same": same,
         "routes": routes, "found": found, "missed": missed, "wrong_end": wrong_end,
+        "ja_mismatches": ja_mismatches,
+        "walkmesh_found": walk_found, "walkmesh_legs": walk_legs, "walkmesh_off_mesh": walk_off_mesh,
         "legs": legs.legs, "off_mesh": legs.off_mesh, "blocked": legs.blocked,
         "mean_us": mean_us, "worst_us": worst_us,
     }));
-    let pass = same && missed == 0 && wrong_end == 0 && legs.off_mesh == 0;
+    let pass = same
+        && missed == 0
+        && wrong_end == 0
+        && legs.off_mesh == 0
+        && ja_mismatches == 0
+        && walk_off_mesh == 0;
     if pass {
         ExitCode::SUCCESS
     } else {
@@ -315,11 +436,11 @@ pub fn walk(
         let [x, y, z] = sim::math::scale(floor, 1.0 / UNIT);
         [x, y, z - motion::SOLE_Z + 0.125]
     };
-    let island = (0..mesh.islands)
+    let island = (0..mesh.ja_islands)
         .max_by_key(|&island| {
             mesh.faces
                 .iter()
-                .filter(|face| face.island as usize == island)
+                .filter(|face| !face.steep && face.ja_island as usize == island)
                 .count()
         })
         .unwrap_or(0);
@@ -327,7 +448,7 @@ pub fn walk(
     let pool: Vec<usize> = (0..mesh.faces.len())
         .filter(|&face| {
             let face = &mesh.faces[face];
-            face.island as usize == island && face.entity.is_none() && {
+            !face.steep && face.ja_island as usize == island && face.entity.is_none() && {
                 let half = motion::HALF_WIDTH * UNIT;
                 let extents = Extents {
                     mins: [-half, -half, motion::SOLE_Z * UNIT],

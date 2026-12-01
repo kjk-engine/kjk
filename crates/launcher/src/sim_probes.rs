@@ -20,6 +20,7 @@ const GROUPS: &[Group] = &[
     ("speeds", speeds),
     ("creature_blades", creature_blades),
     ("scene", sim::scene_probes::all),
+    ("cantina", sim::cantina_probes::probes),
     ("dialog camera", crate::play_view::shot_probes),
     ("clip events", kjk_game::clip_events::probes),
     ("grunts", kjk_game::grunts::probes),

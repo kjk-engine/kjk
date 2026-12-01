@@ -193,12 +193,13 @@ pub(super) fn think(
     clock: Res<Clock>,
     level: Res<Static>,
     scripts: Res<super::scripts::Scripts>,
-    (mut driven, mut item_talents, mut feat_talents, mut rounds, mut swaps): (
+    (mut driven, mut item_talents, mut feat_talents, mut rounds, mut swaps, mut move_meter): (
         ResMut<super::Driven>,
         ResMut<super::scripts::ItemTalents>,
         ResMut<super::scripts::FeatTalents>,
         ResMut<super::scripts::Rounds>,
         ResMut<super::scripts::WeaponSwaps>,
+        ResMut<super::scripts::MoveMeter>,
     ),
     (talking, world_held, made_walls, rules): (
         Res<super::Talking>,
@@ -243,23 +244,44 @@ pub(super) fn think(
     // (`world::move_actors`), carried by the snapshot to the clients, which
     // run no scripts.
     let state = &scripts.state;
-    for (id, avatar, object, .., mut fighting) in &mut actors {
+    for (id, avatar, object, _, _, mut fighting) in &mut actors {
         let steered = avatar.is_some() && object.is_some() && steers(id.0);
         let who = id.0.0;
         let moving = state.goals.contains_key(&who);
+        let actions = state.actions.get(&who);
         let queued = moving
             || state.intents.contains_key(&who)
-            || state
-                .actions
-                .get(&who)
-                .is_some_and(|queue| !queue.is_empty());
+            || actions.is_some_and(|queue| !queue.is_empty());
+        let wandering = actions
+            .and_then(|queue| queue.first())
+            .is_some_and(|front| {
+                matches!(
+                    front.action,
+                    crate::script::actions::Action::RandomWalk { .. }
+                )
+            });
+        let waits_at_shut = crate::script::actions::waits_at_doors(actions);
         let mind = &fighting.0.mind;
-        if (mind.steered, mind.queued, mind.moving) != (steered, queued, moving) {
+        if (
+            mind.steered,
+            mind.queued,
+            mind.moving,
+            mind.wandering,
+            mind.waits_at_shut,
+        ) != (steered, queued, moving, wandering, waits_at_shut)
+        {
             let mind = &mut fighting.0.mind;
-            (mind.steered, mind.queued, mind.moving) = (steered, queued, moving);
+            (
+                mind.steered,
+                mind.queued,
+                mind.moving,
+                mind.wandering,
+                mind.waits_at_shut,
+            ) = (steered, queued, moving, wandering, waits_at_shut);
         }
     }
     item_talents.0.clear();
+    let _ = &mut move_meter;
     feat_talents.0.clear();
     rounds.0.clear();
     swaps.0.clear();
@@ -267,6 +289,50 @@ pub(super) fn think(
         return;
     };
     let now = clock.time_ms;
+    let walkers_push = super::movement::pushes_aside(&module);
+    let mut avoid_raw: Vec<(SimId, Vec3, f32, bool, Option<crate::module::Side>)> = actors
+        .iter()
+        .filter(|(.., fighting)| fighting.0.alive())
+        .map(|(id, avatar, object, sheet, player, fighting)| {
+            let fighter = &fighting.0;
+            let active_yield = fighter.mind.yield_step.filter(|ys| now < ys.until_ms);
+            let still = fighter.mind.walker.is_none()
+                && active_yield.is_none()
+                && player.0.velocity == [0.0; 3];
+            let idle = avatar.is_none()
+                && object.is_some()
+                && !super::in_party(avatar, fighter)
+                && fighter.mind.walker.is_none()
+                && active_yield.is_none()
+                && fighter.mind.task == Task::Idle
+                && !fighter.acting.is_some_and(|a| a.playing(now))
+                && fighter.combat_until <= now
+                && !fighter.mind.queued
+                && talking
+                    .0
+                    .holding(script_ncs::vm::ObjectId(id.0.0))
+                    .is_none()
+                && !object
+                    .and_then(|o| o.facts.as_ref()?.body)
+                    .is_some_and(|b| b.immobile());
+            let idle_side = idle.then(|| {
+                let s = sheet_of(sheet, object);
+                crate::module::Side {
+                    id: id.0.0,
+                    faction: faction_of(fighter, &s),
+                    party: super::in_party(avatar, fighter),
+                }
+            });
+            (
+                id.0,
+                player.0.origin,
+                super::movement::personal_space(object),
+                still,
+                idle_side,
+            )
+        })
+        .collect();
+    avoid_raw.sort_by_key(|(id, ..)| *id);
     let states = door_states(&level.0, &objects);
     let doors: BTreeMap<u32, ObjectState> = objects
         .iter()
@@ -423,7 +489,25 @@ pub(super) fn think(
         }
         let waits = crate::script::actions::waits_at_doors(scripts.state.actions.get(&id.0.0));
         let ways = crate::walk::ThroughShut(&party_ways, waits);
-        let command = scripted_walk(mind, &level.0, &player.0, goal, now, &ways);
+        let player_avoid: Vec<crate::walk::AvoidBody> = avoid_raw
+            .iter()
+            .map(|&(who, at, space, still, _)| crate::walk::AvoidBody {
+                who,
+                at,
+                space,
+                still_unpushable: still,
+            })
+            .collect();
+        let command = scripted_walk(
+            mind,
+            &level.0,
+            &player.0,
+            goal,
+            now,
+            &ways,
+            id.0,
+            &player_avoid,
+        );
         fighting.0.last_command = command;
         driven.0.push(id.0);
     }
@@ -856,7 +940,38 @@ pub(super) fn think(
                 let waits =
                     crate::script::actions::waits_at_doors(scripts.state.actions.get(&id.0.0));
                 let ways = crate::walk::ThroughShut(opening, waits);
-                scripted_walk(mind, &level.0, ps, goal, now, &ways)
+                let leader =
+                    avatar.is_some_and(|a| a.0 == super::LEADER_SEAT) || lent == Some(id.0);
+                let pusher = walkers_push && !leader && (avatar.is_none() || object.is_some());
+                let mind_avoid: Vec<crate::walk::AvoidBody> = avoid_raw
+                    .iter()
+                    .map(|&(who, at, space, still, idle_side)| {
+                        let pushable_body = pusher
+                            && idle_side.is_some_and(|their| {
+                                crate::module::relation(None, me_side, their)
+                                    != super::Relation::Hostile
+                            });
+                        crate::walk::AvoidBody {
+                            who,
+                            at,
+                            space,
+                            still_unpushable: still && !pushable_body,
+                        }
+                    })
+                    .collect();
+                #[cfg(feature = "probes")]
+                let tracks_move =
+                    super::scripts::MoveMeter::active_move(&scripts.state, id.0.0).is_some();
+                #[cfg(feature = "probes")]
+                if tracks_move {
+                    crate::walk::reset_replans();
+                }
+                let out = scripted_walk(mind, &level.0, ps, goal, now, &ways, id.0, &mind_avoid);
+                #[cfg(feature = "probes")]
+                if tracks_move {
+                    move_meter.add_replans(id.0.0, crate::walk::take_replans());
+                }
+                out
             }
             Task::Engage => {
                 let entry = target.expect("engaging a target");
@@ -1167,32 +1282,37 @@ pub(super) fn think(
         // In a scene its script moves it, by JA's rules (`saber_rules`).
         let saber_rules = scene_held.saber_rules(&talking.0, id.0, rules.0);
         let talent = intent.and_then(|intent| intent.talent);
+        let grenade_target = intent
+            .map(|intent| SimId(intent.target.0))
+            .filter(|on| *on != id.0)
+            .and_then(
+                |on| match seen.binary_search_by_key(&on, |entry| entry.id) {
+                    Ok(at) => Some((seen[at].ps.origin, seen[at].chest())),
+                    Err(_) => object_aims.get(&on).map(|aim| (*aim, *aim)),
+                },
+            );
         // Under the Advanced rules a paced fighter starts a Force power only
         // between exchanges.
         let spaced = paced_fight && saber_rules.duel();
         if let Some(talent) = talent.filter(|_| ready) {
             let fighter_now = *fighter;
-            let on = intent
-                .map(|intent| SimId(intent.target.0))
-                .filter(|on| *on != id.0)
-                .and_then(|on| seen.binary_search_by_key(&on, |entry| entry.id).ok());
             match talent {
-                // A grenade it carries, at another: thrown at it as its
-                // button throws one, the row chosen, once it faces it (its
-                // fight turns it there meanwhile; the talent lasts its
-                // round); its burst casts the row's impact script. Once a
+                // A grenade it carries, at another (creature or placeable):
+                // thrown at it as its button throws one, the row chosen, once
+                // it faces it; its burst casts the row's impact script. Once a
                 // round.
                 Use::Power(row)
-                    if on.is_some()
+                    if grenade_target.is_some()
                         && items::use_of(row) == Some(items::Use::Grenade)
                         && fighter.pack.left_of(&me.items, row).is_some() =>
                 {
-                    let them = on.map(|at| &seen[at]);
-                    let far = them.map_or(0.0, |them| distance(&them.ps));
-                    let facing = them.is_some_and(|them| {
-                        let (_, yaw) = mind::aim(eye, them.chest());
-                        mind::turn(yaw, ps.view[1]).abs() <= ai::THROW_FACING
-                    });
+                    let (at_pos, aim_pos) = grenade_target.expect("checked above");
+                    let far = math::flat_distance(ps.origin, at_pos);
+                    let (_, yaw) = mind::aim(eye, aim_pos);
+                    if world_held || fighter_now.mind.task == Task::Idle {
+                        command.angles[1] = mind::looking(ps, 0.0, yaw).angles[1];
+                    }
+                    let facing = mind::turn(yaw, ps.view[1]).abs() <= ai::THROW_FACING;
                     if facing
                         && cast_into(
                             &mut fighter.mind,
@@ -1362,7 +1482,12 @@ pub(super) fn think(
             && (fighter.mind.hold_until > now || fighter.pack.charging_from.is_some())
         {
             let up = -crate::combat::grenades::LOB_DEGREES;
-            command.angles[0] = mind::looking(ps, up, 0.0).angles[0];
+            if let Some((_, aim_pos)) = grenade_target {
+                let (_, yaw) = mind::aim(eye, aim_pos);
+                command.angles = mind::looking(ps, up, yaw).angles;
+            } else {
+                command.angles[0] = mind::looking(ps, up, 0.0).angles[0];
+            }
         }
         // Caught in a saber lock it hammers attack, a press every two
         // `LOCK_TAP_MS` (JA's NPCs push their locks; the rate is a stand-in).
@@ -1528,6 +1653,7 @@ fn immobilized(fighter: &super::Fighter, ps: &MotionState, now: u64) -> bool {
         || ps.flags & crate::motion::motion_flags::KNOCKBACK_HOLD != 0
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scripted_walk(
     mind: &mut Mind,
     level: &super::Level,
@@ -1535,14 +1661,16 @@ fn scripted_walk(
     goal: &crate::script::actions::Goal,
     now: u64,
     state: &dyn crate::walk::Ways,
+    me: SimId,
+    avoid_bodies: &[crate::walk::AvoidBody],
 ) -> Command {
-    let point = crate::walk::on_floor(level, goal.point);
+    let point = crate::walk::on_floor_walkmesh(level, goal.point);
     let short = math::flat_distance(point, ps.origin) > goal.range.max(tasks::SCRIPT_SPOT_M / UNIT);
     let walker = mind.walk_to(point, SCRIPT_GOAL_MOVED);
     let mut command = if short && walker.arrived(ps) {
         crate::walk::toward(ps, point)
     } else {
-        walker.command(level, ps, now, state)
+        walker.command_walkmesh_avoid(level, ps, now, state, me, avoid_bodies)
     };
     // A script's move without its run flag walks, as in KOTOR
     // (`ActionMoveToObject(.., FALSE)`, `ActionRandomWalk`).
@@ -1808,8 +1936,13 @@ fn engage(
     // lately or not: a route's walker would carry it into its target.
     let standing = scene && apart <= mind::STRIKE;
     if apart > ai::ROUTE_BEYOND || (!seen_lately && !standing) {
+        let profile = if held {
+            collision::nav::NavProfile::Walkmesh
+        } else {
+            collision::nav::NavProfile::JaBox
+        };
         mind.walk_to(stand_at.unwrap_or(target.ps.origin), replan_for(stand_at))
-            .command(level, ps, now, doors)
+            .command_profile(level, ps, now, doors, profile)
     } else {
         mind.walker = None;
         let at = mind::look_at(&target.ps, close);
