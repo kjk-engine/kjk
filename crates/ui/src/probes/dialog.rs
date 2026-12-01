@@ -511,10 +511,7 @@ fn long_replies_scroll(fake: &mut Fake) -> Result<String, String> {
     let tall_f = at_last.gui.extent.height as f32;
     let scale = NARROW.1 / tall_f;
     let mid_y = (last_span[0] + last_span[1]) * 0.5;
-    let hit = at_last.row_at(
-        NARROW,
-        [(at_last.across[0] + 20.0) * scale, mid_y * scale],
-    );
+    let hit = at_last.row_at(NARROW, [(at_last.across[0] + 20.0) * scale, mid_y * scale]);
     expect(
         &format!(
             "row 29 visible and picked at {mid_y}: hit={hit:?} first={}",
@@ -530,7 +527,10 @@ fn long_replies_scroll(fake: &mut Fake) -> Result<String, String> {
     .list
     .ok_or("no list view")?;
     expect(
-        &format!("ListView first={} focused={:?}", list_state.first, list_state.focused),
+        &format!(
+            "ListView first={} focused={:?}",
+            list_state.first, list_state.focused
+        ),
         list_state.first == scrolled && list_state.focused == Some(29),
     )?;
 

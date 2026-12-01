@@ -253,7 +253,9 @@ impl Dialog {
             spans.push([at, at + height as f32]);
             at += height as f32;
         }
-        let leave = leave.filter(|_| end == rows.len()).and_then(|_| spans.pop());
+        let leave = leave
+            .filter(|_| end == rows.len())
+            .and_then(|_| spans.pop());
         let across = [
             proto.extent.left as f32,
             (proto.extent.left + proto.extent.width) as f32,

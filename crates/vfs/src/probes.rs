@@ -964,12 +964,7 @@ fn workshop_subscriptions() -> Result<String, String> {
         ("steamapps/workshop/appworkshop_208580.acf", acf.to_vec()),
         (
             "userdata/2/ugc/208580_subscriptions.vdf",
-            list(&[
-                (33, 0, None),
-                (44, 0, None),
-                (22, 1, None),
-                (11, 0, None),
-            ]),
+            list(&[(33, 0, None), (44, 0, None), (22, 1, None), (11, 0, None)]),
         ),
         (
             "userdata/9/ugc/208580_subscriptions.vdf",
@@ -980,11 +975,7 @@ fn workshop_subscriptions() -> Result<String, String> {
         ("steamapps/workshop/appworkshop_208580.acf", acf.to_vec()),
         (
             "userdata/2/ugc/208580_subscriptions.vdf",
-            list(&[
-                (11, 0, Some(100)),
-                (33, 0, Some(300)),
-                (22, 0, Some(200)),
-            ]),
+            list(&[(11, 0, Some(100)), (33, 0, Some(300)), (22, 0, Some(200))]),
         ),
     ];
     let unlisted = [("userdata/9/config/localconfig.vdf", Vec::new())];
@@ -1086,10 +1077,7 @@ fn workshop_subscriptions() -> Result<String, String> {
         let mut files: Vec<(String, Vec<u8>)> = vec![
             (format!("{rel}/chitin.key"), empty_key()),
             (format!("{rel}/dialog.tlk"), Vec::new()),
-            (
-                format!("{rel}/modules/m01.rim"),
-                archive(b"RIM V1.0", &[]),
-            ),
+            (format!("{rel}/modules/m01.rim"), archive(b"RIM V1.0", &[])),
             (format!("{rel}/{exe}"), Vec::new()),
         ];
         for id in [11, 22, 33] {
