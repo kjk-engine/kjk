@@ -4440,7 +4440,8 @@ fn shade(in: VertexOutput) -> vec4<f32> {
 #endif
 #endif
         // Particles whose vertex colours hold the room's light already
-        // (`particle_light.rs`) skip the area's flat ambient.
+        // (`particle_light.rs`) skip the area's flat ambient. The numbers
+        // of this tint are copied in `particle_light::old_tint`.
         if (params.flags & VERTEX_ALPHA) != 0u && (params.flags & UNLIT) != 0u && params.glow.x <= 1.0
             && params.glow.z < 0.5
         {
