@@ -13,8 +13,6 @@ use crate::rng::SimRng;
 use super::moves::{self, Quad};
 use super::power::{self, deflecting};
 use super::{Blocked, Move, SaberState, Style, defence};
-use rules::saber_throw::down;
-use rules::sabers::clash;
 
 /// One side of a clash, as the tree reads and writes it.
 #[derive(Debug, Clone, Copy)]
@@ -286,27 +284,34 @@ impl Clash {
     /// D knocks A's attack away: by luck (more often against a weak
     /// attack) or by power, when D is steady, has power or defence
     /// enough, and A is not in a special.
-    fn knocks_away(&self, a: &Fencer, d: &Fencer, rng: &mut SimRng) -> bool {
+    fn knocks_away(
+        &self,
+        a: &Fencer,
+        d: &Fencer,
+        rng: &mut SimRng,
+        book: &rules::RuleBook,
+    ) -> bool {
+        let clash = &book.sabers.clash;
         let (am, dm) = (a.saber.current_move, d.saber.current_move);
-        ((a.power < clash::STRONG && d10(rng) <= clash::KNOCK_LATE)
-            || (d10(rng) <= clash::KNOCK_STRONG && d.power >= clash::STRONG))
+        ((a.power < clash.strong && d10(rng) <= clash.knock_late)
+            || (d10(rng) <= clash.knock_strong && d.power >= clash.strong))
             && !am.bounce()
             && !dm.broken()
             && !self.d_special
             && !dm.bounce()
             && !deflecting(dm)
             && !dm.reflect()
-            && (d.power >= clash::STRONG
-                || (d.defence >= clash::KNOCK_DEFENCE && roll_between(rng, 0, d.power) != 0))
+            && (d.power >= clash.strong
+                || (d.defence >= clash.knock_defence && roll_between(rng, 0, d.power) != 0))
             && !self.a_special
     }
 
-    fn knock_away(&mut self, a: &mut Fencer, d: &mut Fencer) {
+    fn knock_away(&mut self, a: &mut Fencer, d: &mut Fencer, book: &rules::RuleBook) {
         self.result.disarm_a = true;
         let guard = if d.saber.current_move.parry() {
             guard_of_parry(d.saber.current_move)
         } else {
-            d.saber.blocked = defence::parry_for(&d.ps, self.point, false);
+            d.saber.blocked = defence::parry_for_with_rules(&d.ps, self.point, false, book);
             guard_of_block(d.saber.blocked)
         };
         d.saber.current_move = guard.map_or(Move::K1_T_, knockaway_at);
@@ -318,12 +323,19 @@ impl Clash {
 
     /// A strong attack (or a special) breaks D's parry when D's defence
     /// is lower, or equal and a roll beats D's power.
-    fn breaks_parry(&self, a: &Fencer, d: &Fencer, rng: &mut SimRng) -> bool {
+    fn breaks_parry(
+        &self,
+        a: &Fencer,
+        d: &Fencer,
+        rng: &mut SimRng,
+        book: &rules::RuleBook,
+    ) -> bool {
+        let clash = &book.sabers.clash;
         let (am, dm) = (a.saber.current_move, d.saber.current_move);
-        (a.power >= clash::STRONG || self.a_special)
+        (a.power >= clash.strong || self.a_special)
             && (d.defence < a.power
                 || (d.defence == a.power
-                    && (d10(rng) as f32 >= d.power as f32 * clash::PARRY_BREAK || self.a_special)))
+                    && (d10(rng) as f32 >= d.power as f32 * clash.parry_break || self.a_special)))
             && dm.parry()
             && !dm.broken()
             && !am.parry()
@@ -340,10 +352,11 @@ impl Clash {
     }
 
     /// Two strong sides, D parrying and A swinging cleanly.
-    fn strong_parry(&self, a: &Fencer, d: &Fencer) -> bool {
+    fn strong_parry(&self, a: &Fencer, d: &Fencer, book: &rules::RuleBook) -> bool {
+        let clash = &book.sabers.clash;
         let (am, dm) = (a.saber.current_move, d.saber.current_move);
-        a.power >= clash::STRONG
-            && d.power >= clash::STRONG
+        a.power >= clash.strong
+            && d.power >= clash.strong
             && dm.parry()
             && !dm.broken()
             && !am.parry()
@@ -357,12 +370,12 @@ impl Clash {
     /// Two attacks: the side with the clear advantage (animation power
     /// and offence) breaks the other's; a slight one only bounces D; a
     /// tie goes to D.
-    fn contest(&mut self, a: &mut Fencer, d: &mut Fencer) {
+    fn contest(&mut self, a: &mut Fencer, d: &mut Fencer, book: &rules::RuleBook) {
         if shaken(a.saber.current_move) || shaken(d.saber.current_move) {
             return;
         }
         let advantage = (a.anim_power + a.offence) - (d.anim_power + d.offence);
-        if advantage > clash::CONTEST_MARGIN {
+        if advantage > book.sabers.clash.contest_margin {
             d.saber.current_move = broken_attack(d.saber.current_move);
             d.saber.blocked = Blocked::BounceMove;
         } else if advantage > 0 {
@@ -376,14 +389,16 @@ impl Clash {
 
     /// D blocks: it parries where A came in, and either the parry is
     /// crushed, or A is turned aside, or the two attacks bounce.
-    fn block(&mut self, a: &mut Fencer, d: &mut Fencer, rng: &mut SimRng) {
+    fn block(&mut self, a: &mut Fencer, d: &mut Fencer, rng: &mut SimRng, book: &rules::RuleBook) {
         let mut crush = self.a_special;
         let mut retry = false;
-        let parry =
-            |d: &mut Fencer, point| d.saber.blocked = defence::parry_for(&d.ps, point, false);
+        let parry = |d: &mut Fencer, point| {
+            d.saber.blocked = defence::parry_for_with_rules(&d.ps, point, false, book);
+        };
         if !d.attacking {
             parry(d, self.point);
-            let overwhelms = a.anim_power + a.offence > power::style_level(d.style) + d.defence;
+            let overwhelms =
+                a.anim_power + a.offence > power::style_level_with_rules(d.style, book) + d.defence;
             if self.met && overwhelms {
                 crush = true;
             } else {
@@ -394,7 +409,7 @@ impl Clash {
             crush = true;
             self.result.disarm_d = true;
         } else if a.power == d.power {
-            if d10(rng) <= clash::CRUSH_TIE {
+            if d10(rng) <= book.sabers.clash.crush_tie {
                 parry(d, self.point);
                 crush = true;
                 self.result.disarm_d = true;
@@ -433,6 +448,18 @@ impl Clash {
 /// first that holds alone runs), then D blocks unless that settled D's
 /// part. A roll is drawn only when its test is reached.
 pub fn resolve(a: &mut Fencer, d: &mut Fencer, point: Vec3, met: bool, rng: &mut SimRng) -> Result {
+    resolve_with_rules(a, d, point, met, rng, &rules::DEFAULTS)
+}
+
+/// [`resolve`] reading a live [`rules::RuleBook`].
+pub fn resolve_with_rules(
+    a: &mut Fencer,
+    d: &mut Fencer,
+    point: Vec3,
+    met: bool,
+    rng: &mut SimRng,
+    book: &rules::RuleBook,
+) -> Result {
     let mut tree = Clash {
         point,
         met,
@@ -446,19 +473,19 @@ pub fn resolve(a: &mut Fencer, d: &mut Fencer, point: Vec3, met: bool, rng: &mut
         d.saber.blocked = Blocked::None;
     }
 
-    if tree.knocks_away(a, d, rng) {
-        tree.knock_away(a, d);
-    } else if tree.breaks_parry(a, d, rng) {
+    if tree.knocks_away(a, d, rng, book) {
+        tree.knock_away(a, d, book);
+    } else if tree.breaks_parry(a, d, rng, book) {
         tree.break_parry(d, rng);
-    } else if tree.strong_parry(a, d) {
+    } else if tree.strong_parry(a, d, book) {
         deflect(a, d, rng);
         tree.offence_decided = true;
     } else if d.attacking && !tree.d_special {
-        tree.contest(a, d);
+        tree.contest(a, d, book);
     }
 
     if !tree.defence_decided && !tree.d_special && !reeling(d.saber.current_move) {
-        tree.block(a, d, rng);
+        tree.block(a, d, rng, book);
     }
     tree.result
 }
@@ -466,11 +493,25 @@ pub fn resolve(a: &mut Fencer, d: &mut Fencer, point: Vec3, met: bool, rng: &mut
 /// Whether the loser of a clash drops its saber: likelier the more the
 /// winner's style outweighs the loser's, never when it does not.
 pub fn disarm(loser: Style, winner: Style, rng: &mut SimRng) -> bool {
-    let (lost, won) = (power::style_power(loser), power::style_power(winner));
+    disarm_with_rules(loser, winner, rng, &rules::DEFAULTS)
+}
+
+/// [`disarm`] reading a live [`rules::RuleBook`].
+pub fn disarm_with_rules(
+    loser: Style,
+    winner: Style,
+    rng: &mut SimRng,
+    book: &rules::RuleBook,
+) -> bool {
+    let (lost, won) = (
+        power::style_power_with_rules(loser, book),
+        power::style_power_with_rules(winner, book),
+    );
+    let disarm_odds = book.saber_throw.down.disarm_odds;
     let odds = if won > lost + 1 {
-        down::DISARM_ODDS[0]
+        disarm_odds[0]
     } else if won > lost {
-        down::DISARM_ODDS[1]
+        disarm_odds[1]
     } else {
         return false;
     };

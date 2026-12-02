@@ -66,26 +66,26 @@ use collision::{Contents, Extents, UNIT};
 
 use super::{
     Avatar, Clock, Fighting, Hit, Hits, Id, Object, Player, PlayerSheet, Static, StepReason,
-    Streams, door_states, held, in_party, object_bulk, sheet_of, side_of, strikes,
+    Streams, door_states, held_with_rules, in_party, object_bulk, sheet_of, side_of, strikes,
 };
-use crate::combat::damage::{self, ROUND_MS, Source};
-use crate::combat::grab::{Grapple, grab_roll};
-use crate::combat::saber::{Move, blades, kick, sweep};
+use crate::combat::damage::{self, Source};
+use crate::combat::grab::{Grapple, grab_roll_with_rules};
+use crate::combat::saber::{Move, blades, sweep};
 use crate::combat::sheet::{Delivery, Sheet, flags};
 use crate::combat::{Fighter, Weapon, effects, items, mind};
 use crate::math;
 use crate::motion::{self, Anim, MotionState};
 use crate::rng::SimRng;
 use crate::snapshot::SimId;
-use rules::duel::grab;
 
 /// Finisher `finisher`'s clips (1 to 3), the grabber's and the victim's,
 /// and when its blows land (ms of the victim's clip left).
-fn clips(finisher: u8) -> (Anim, Anim, &'static [i32]) {
+fn clips(finisher: u8, book: &rules::RuleBook) -> (Anim, Anim, &[i32]) {
+    let grab = &book.duel.grab;
     match finisher {
-        1 => (Anim::BOTH_KYLE_PA_1, Anim::BOTH_PLAYER_PA_1, &grab::BLOWS_1),
-        2 => (Anim::BOTH_KYLE_PA_2, Anim::BOTH_PLAYER_PA_2, &grab::BLOWS_2),
-        _ => (Anim::BOTH_KYLE_PA_3, Anim::BOTH_PLAYER_PA_3, &grab::BLOWS_3),
+        1 => (Anim::BOTH_KYLE_PA_1, Anim::BOTH_PLAYER_PA_1, &grab.blows_1),
+        2 => (Anim::BOTH_KYLE_PA_2, Anim::BOTH_PLAYER_PA_2, &grab.blows_2),
+        _ => (Anim::BOTH_KYLE_PA_3, Anim::BOTH_PLAYER_PA_3, &grab.blows_3),
     }
 }
 
@@ -113,14 +113,27 @@ pub(crate) fn finisher(forward: i8, right: i8, began: u8) -> u8 {
 /// the grabber: JA's `grab::HEIGHT_UNITS`, plus what a slope of
 /// `grab::SLOPE_DEG` rises over that distance, so a grab works on KOTOR's
 /// hills as on JA's flat floors.
+#[cfg_attr(not(feature = "probes"), allow(dead_code))]
 pub(crate) fn level_within(distance: f32) -> f32 {
-    let (sin, cos) = collision::trig::sin_cos_deg(grab::SLOPE_DEG);
-    grab::HEIGHT_UNITS + distance * sin / cos
+    level_within_with_rules(distance, &rules::DEFAULTS)
+}
+
+/// [`level_within`] reading a live [`rules::RuleBook`].
+pub(crate) fn level_within_with_rules(distance: f32, book: &rules::RuleBook) -> f32 {
+    let grab = &book.duel.grab;
+    let (sin, cos) = collision::trig::sin_cos_deg(grab.slope_deg);
+    grab.height_units + distance * sin / cos
 }
 
 /// How far apart (units) the finisher `finisher` (1 to 3) stands its pair.
+#[cfg_attr(not(feature = "probes"), allow(dead_code))]
 pub fn gap_units(finisher: u8) -> f32 {
-    grab::GAP_M[usize::from(finisher.clamp(1, 3) - 1)] / UNIT
+    gap_units_with_rules(finisher, &rules::DEFAULTS)
+}
+
+/// [`gap_units`] reading a live [`rules::RuleBook`].
+pub fn gap_units_with_rules(finisher: u8, book: &rules::RuleBook) -> f32 {
+    book.duel.grab.gap_m[usize::from(finisher.clamp(1, 3) - 1)] / UNIT
 }
 
 /// A character as the grabs see it, copied out for the step and written
@@ -146,13 +159,14 @@ struct Step<'a> {
     msec: i32,
     rng: &'a mut SimRng,
     hits: &'a mut Vec<Hit>,
+    book: &'a rules::RuleBook,
 }
 
 /// The grapples system (see the module documentation).
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(super) fn grapples(
     clock: Res<Clock>,
-    level: Res<Static>,
+    (level, rulebook): (Res<Static>, Res<super::RuleBookRes>),
     mut hits: ResMut<Hits>,
     mut streams: ResMut<Streams>,
     scripts: Res<super::scripts::Scripts>,
@@ -176,6 +190,7 @@ pub(super) fn grapples(
     if !grabbing {
         return;
     }
+    let book = &rulebook.0;
     let now = clock.time_ms;
     let lent = super::lent(&scripts.state.party);
     let mut rows: Vec<_> = actors.iter_mut().collect();
@@ -184,7 +199,8 @@ pub(super) fn grapples(
         .iter()
         .map(|(id, avatar, object, sheet, player, fighting)| {
             let facts = object.and_then(|object| object.facts.as_ref());
-            let sheet = effects::sheet_now(sheet_of(*sheet, *object), &fighting.0, now);
+            let sheet =
+                effects::sheet_now_with_rules(sheet_of(*sheet, *object), &fighting.0, now, book);
             let mut side = side_of(id.0, *avatar, &fighting.0, &sheet);
             side.party = in_party(*avatar, &fighting.0) || lent == Some(id.0);
             Man {
@@ -213,6 +229,7 @@ pub(super) fn grapples(
         msec: clock.msec as i32,
         rng: &mut streams.authority,
         hits: &mut hits.0,
+        book,
     };
     step.reaches();
     step.victims();
@@ -234,7 +251,7 @@ impl Step<'_> {
 
     /// Each grab whose reach comes this step: its victim and its roll.
     fn reaches(&mut self) {
-        let left = grab::REACH_LEFT_MS[1];
+        let left = self.book.duel.grab.reach_left_ms[1];
         for g in 0..self.men.len() {
             let man = &self.men[g];
             let timer = man.ps.torso.timer;
@@ -245,9 +262,9 @@ impl Step<'_> {
                 continue;
             }
             let held = self.victim(g).filter(|&v| {
-                let d20 = i64::from(self.rng.below(rules::interaction::checks::DIE)) + 1;
+                let d20 = i64::from(self.rng.below(self.book.interaction.checks.die)) + 1;
                 let (grabber, victim) = (&self.men[g], &self.men[v]);
-                grab_roll(d20, &grabber.sheet, &victim.sheet, victim.f.hp)
+                grab_roll_with_rules(d20, &grabber.sheet, &victim.sheet, victim.f.hp, self.book)
             });
             match held {
                 Some(v) => self.begin(g, v),
@@ -265,7 +282,7 @@ impl Step<'_> {
             damage::strike_relation(self.standing, grabber.side, grabber.f.target, victim.side);
         let source = Source::Weapon {
             weapon: Weapon::UNARMED,
-            cadence_ms: ROUND_MS as u32,
+            cadence_ms: self.book.combat.timing.round_ms as u32,
             share: 1000,
             area: false,
             second: None,
@@ -276,9 +293,10 @@ impl Step<'_> {
 
     /// Whom `g`'s grab takes, if anyone (see the module documentation).
     fn victim(&self, g: usize) -> Option<usize> {
+        let book = self.book;
         let grabber = &self.men[g];
         let ps = &grabber.ps;
-        let reach = strikes::punch_reach(grabber.personal_space);
+        let reach = strikes::punch_reach_with_rules(grabber.personal_space, book);
         let (forward, ..) = math::angle_vectors([0.0, ps.view[1], 0.0]);
         let flat = |man: &Man| math::sub(man.ps.origin, ps.origin);
         let takes = |man: &Man| {
@@ -295,8 +313,9 @@ impl Step<'_> {
                 && f.saber.lock.is_none()
                 && man.ps.ground.is_some()
                 && distance <= reach
-                && (man.ps.origin[2] - ps.origin[2]).abs() <= level_within(distance)
-                && (distance == 0.0 || math::dot(way, forward) >= rules::creatures::fists::FRONT)
+                && (man.ps.origin[2] - ps.origin[2]).abs()
+                    <= level_within_with_rules(distance, book)
+                && (distance == 0.0 || math::dot(way, forward) >= book.creatures.fists.front)
         };
         let near = |at: &usize| math::flat_length(flat(&self.men[*at]));
         let found: Vec<usize> = (0..self.men.len())
@@ -327,12 +346,13 @@ impl Step<'_> {
     /// both.
     fn begin(&mut self, g: usize, v: usize) {
         let now = self.now;
+        let book = self.book;
         let grabber = &self.men[g].f;
         let keys = grabber.last_command;
         let finisher = finisher(keys.forward, keys.right, grabber.grab_pick);
-        let (grabber_anim, victim_anim, _) = clips(finisher);
+        let (grabber_anim, victim_anim, _) = clips(finisher, book);
         self.face(g, v);
-        self.close_in(g, v, gap_units(finisher));
+        self.close_in(g, v, gap_units_with_rules(finisher, book));
         let anims = &self.level.anims;
         let ids = (self.men[g].id, self.men[v].id);
         for (at, anim, partner, grabber) in [
@@ -342,8 +362,8 @@ impl Step<'_> {
             let man = &mut self.men[at];
             motion::react_anew(&mut man.ps, anims, anim);
             if !grabber {
-                man.ps.legs.timer += grab::VICTIM_EXTRA_MS;
-                man.ps.torso.timer += grab::VICTIM_EXTRA_MS;
+                man.ps.legs.timer += book.duel.grab.victim_extra_ms;
+                man.ps.torso.timer += book.duel.grab.victim_extra_ms;
             }
             man.ps.velocity = [0.0; 3];
             let f = &mut man.f;
@@ -352,7 +372,7 @@ impl Step<'_> {
             // (wp_saber.cpp:3168-3169).
             f.saber.on = false;
             f.saber.current_move = Move::NONE;
-            f.combat_until = now + super::COMBAT_MS;
+            f.combat_until = now + book.combat.timing.combat_ms;
             f.grapple = Some(Grapple {
                 partner,
                 finisher,
@@ -418,8 +438,9 @@ impl Step<'_> {
             let Some(held) = self.men[v].f.grapple.filter(|held| !held.grabber) else {
                 continue;
             };
-            let (grabber_anim, victim_anim, blows) = clips(held.finisher);
-            let length = self.length(victim_anim) + grab::VICTIM_EXTRA_MS;
+            let grab = &self.book.duel.grab;
+            let (grabber_anim, victim_anim, blows) = clips(held.finisher, self.book);
+            let length = self.length(victim_anim) + grab.victim_extra_ms;
             let t = self.now.saturating_sub(held.since) as i32;
             let partner = self.find(held.partner);
             let broken = if held.flying {
@@ -438,9 +459,10 @@ impl Step<'_> {
                 }
                 self.blow(v, &mut held);
             }
-            let thrown = length - grab::END_MS;
+            let end_ms = grab.end_ms;
+            let thrown = length - end_ms;
             // The second lets go as the grabber's hands leave the foot.
-            if held.finisher == 2 && t >= grab::LET_GO_MS.min(thrown) {
+            if held.finisher == 2 && t >= grab.let_go_ms.min(thrown) {
                 self.let_go(v, partner, held);
                 continue;
             }
@@ -469,7 +491,7 @@ impl Step<'_> {
             }
             if held.flying {
                 let flight = self.length(Anim::BOTH_PLAYER_PA_3_FLY);
-                if t - thrown >= flight - grab::END_MS {
+                if t - thrown >= flight - end_ms {
                     self.blow(v, &mut held);
                     self.release(v, held);
                     continue;
@@ -500,7 +522,8 @@ impl Step<'_> {
         let mut apart = math::sub(grabber.ps.origin, victim.ps.origin);
         apart[2] = 0.0;
         let finisher = victim.f.grapple.map_or(1, |held| held.finisher);
-        let most = gap_units(finisher) * grab::BREAK_DIST[1] / grab::BREAK_DIST[0];
+        let break_dist = self.book.duel.grab.break_dist;
+        let most = gap_units_with_rules(finisher, self.book) * break_dist[1] / break_dist[0];
         !ours || !grabber.f.alive() || grabber.f.saber.floored() || math::length(apart) > most
     }
 
@@ -515,7 +538,10 @@ impl Step<'_> {
         victim.f.grapple = None;
         victim.f.weapon_wait_ms = 0;
         if victim.f.alive() {
-            victim.f.saber.knock_down(now, kick::DOWN_MS);
+            victim
+                .f
+                .saber
+                .knock_down(now, self.book.saber_moves.kicks.down_ms);
         }
         if let Some(held) = held.filter(|held| held.dead) {
             self.finish(v, held);
@@ -542,12 +568,14 @@ impl Step<'_> {
         }
         let victim = &self.men[v];
         let grabber = self.find(held.partner).map(|p| &self.men[p]);
+        let book = self.book;
         let weapon = grabber.map_or(Weapon::UNARMED, |grabber| {
-            let (kit, line) = strikes::feat_line(&grabber.sheet, false);
-            let mut weapon = kit.carry(
+            let (kit, line) = strikes::feat_line_with_rules(&grabber.sheet, false, book);
+            let mut weapon = kit.carry_with_rules(
                 line,
-                held_weapon(&grabber.sheet, &grabber.f),
+                held_weapon(&grabber.sheet, &grabber.f, book),
                 self.level.game(),
+                book,
             );
             weapon.damage_bonus = weapon
                 .damage_bonus
@@ -563,7 +591,7 @@ impl Step<'_> {
             target: victim.id,
             source: Source::Weapon {
                 weapon,
-                cadence_ms: ROUND_MS as u32,
+                cadence_ms: book.combat.timing.round_ms as u32,
                 share: 1000,
                 area: false,
                 second: None,
@@ -590,8 +618,9 @@ impl Step<'_> {
         };
         away[2] = 0.0;
         math::normalize(&mut away);
-        let back = grab::THROW_SPEED;
-        let [lift, tip] = grab::THROW;
+        let grab = &self.book.duel.grab;
+        let back = grab.throw_speed;
+        let [lift, tip] = grab.throw;
         let (sin, cos) = collision::trig::sin_cos_deg(tip);
         let mut velocity = math::scale(away, back * cos);
         velocity[2] = lift * sin;
@@ -603,10 +632,11 @@ impl Step<'_> {
     /// The finisher lets `v` go: knocked down, and killed now if a blow
     /// marked it (`held.dead`).
     fn release(&mut self, v: usize, held: Grapple) {
+        let down_ms = self.book.saber_moves.kicks.down_ms;
         let victim = &mut self.men[v];
         victim.f.grapple = None;
         if victim.f.alive() {
-            victim.f.saber.knock_down(self.now, kick::DOWN_MS);
+            victim.f.saber.knock_down(self.now, down_ms);
         }
         if held.dead {
             self.finish(v, held);
@@ -693,7 +723,7 @@ impl Step<'_> {
             let Some(held) = self.men[g].f.grapple.filter(|held| held.grabber) else {
                 continue;
             };
-            let (grabber_anim, ..) = clips(held.finisher);
+            let (grabber_anim, ..) = clips(held.finisher, self.book);
             let t = self.now.saturating_sub(held.since) as i32;
             let man = &self.men[g];
             if t >= self.length(grabber_anim) || !man.f.alive() || man.f.saber.floored() {
@@ -705,8 +735,8 @@ impl Step<'_> {
 
 /// What `fighter` strikes with by `sheet`: its fists, or a creature's own
 /// unarmed weapon.
-fn held_weapon(sheet: &Sheet, fighter: &Fighter) -> Weapon {
-    let weapon = held(sheet, fighter);
+fn held_weapon(sheet: &Sheet, fighter: &Fighter, book: &rules::RuleBook) -> Weapon {
+    let weapon = held_with_rules(sheet, fighter, book);
     if weapon.delivery == Delivery::Unarmed {
         weapon
     } else {

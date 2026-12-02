@@ -81,6 +81,7 @@ pub(super) fn launch(world: &mut World) {
         )
     };
     let states = states.as_deref();
+    let book = std::sync::Arc::clone(&world.resource::<super::RuleBookRes>().0);
     let mut remotes = std::mem::take(&mut world.resource_mut::<Remotes>().0);
     remotes.retain(|remote| flies(&remote.seat));
     for seat in spoke.iter().filter(|seat| flies(seat) && !holds) {
@@ -93,10 +94,16 @@ pub(super) fn launch(world: &mut World) {
             .map(|(_, at)| *at);
         let Some((at, yaw)) = from
             .map(|at| {
-                let up = flight::cleared(&level, states, at, lifted(at));
+                let up = flight::cleared_with_rules(
+                    &level,
+                    states,
+                    at,
+                    lifted_with_rules(at, &book),
+                    &book,
+                );
                 (up, leader.map_or(0.0, |(_, yaw)| yaw))
             })
-            .or_else(|| leader.map(|lead| flight::behind(&level, states, lead)))
+            .or_else(|| leader.map(|lead| flight::behind_with_rules(&level, states, lead, &book)))
         else {
             continue;
         };
@@ -115,11 +122,6 @@ pub(super) fn launch(world: &mut World) {
 pub(super) fn holds(held: &super::scene::Held, fade: Option<&crate::snapshot::Fade>) -> bool {
     held.world || fade.is_some_and(|fade| fade.out)
 }
-
-/// How far above a body's origin a droid launches (m).
-const LIFT: f32 = rules::remote::launch::LIFT_M;
-/// How far behind the leader a droid with no body to launch from appears (m).
-const BEHIND: f32 = rules::remote::launch::BEHIND_M;
 
 /// Where the party's leader is (m) and which way it looks (degrees).
 fn leader(world: &mut World) -> Option<([f32; 3], f32)> {
@@ -167,18 +169,21 @@ impl super::SimWorld {
     }
 }
 
-/// A droid's place `BEHIND` and `LIFT` above the leader at `at`, looking
-/// along its `yaw`.
-pub(super) fn placed_behind((at, yaw): ([f32; 3], f32)) -> ([f32; 3], f32) {
+/// [`placed_behind`] reading a live [`rules::RuleBook`].
+pub(super) fn placed_behind_with_rules(
+    (at, yaw): ([f32; 3], f32),
+    book: &rules::RuleBook,
+) -> ([f32; 3], f32) {
     let (sin, cos) = crate::math::sin_cos_deg(yaw);
+    let behind = book.remote.launch.behind_m;
     (
-        lifted([at[0] - BEHIND * cos, at[1] - BEHIND * sin, at[2]]),
+        lifted_with_rules([at[0] - behind * cos, at[1] - behind * sin, at[2]], book),
         yaw,
     )
 }
 
-fn lifted(at: [f32; 3]) -> [f32; 3] {
-    [at[0], at[1], at[2] + LIFT]
+fn lifted_with_rules(at: [f32; 3], book: &rules::RuleBook) -> [f32; 3] {
+    [at[0], at[1], at[2] + book.remote.launch.lift_m]
 }
 
 pub(crate) mod flight;

@@ -1,8 +1,21 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use collision::{Contents, LevelBuilder, Tag};
 use fmt_odyssey::ResType;
 use rules::RuleBook;
+use sim::action::{Action, CheatOrder};
+use sim::combat::Sheet;
+use sim::combat::sheet::factions;
+use sim::determinism::{Setup, pilot};
+use sim::module::{ObjectKind, Opens, Placement};
+use sim::motion::AnimTable;
+use sim::{
+    Command, Kind, Level, Seat, SimWorld, StepReason, TickInput, TickRate, WorldConfig, buttons,
+    step,
+};
 use vfs::profile::{
     CleanManifest, InstallPurity, LayerKind, Profile, ProfileLayer, ProfileMount, blake3_file,
     check_install_purity,
@@ -306,4 +319,367 @@ fn vfs_profile_staging_and_dirty_install_detection() {
     assert!(dirty_mount.purity.is_dirty());
 
     std::fs::remove_dir_all(&root).expect("cleanup temp vfs fixtures");
+}
+
+fn proving_with_hostile_target() -> Level {
+    let proving = sim::determinism::proving_ground();
+    let mut module = (**proving.module().expect("proving ground module")).clone();
+    module.entry.position = [0.0, 0.0, 0.0];
+    module.entry.yaw = 90.0;
+
+    let mut builder = LevelBuilder::new();
+    let floor = Tag::level(Contents::SOLID, 1);
+    let a = [-10.0f32, -10.0, 0.0];
+    let b = [10.0f32, -10.0, 0.0];
+    let c = [10.0f32, 10.0, 0.0];
+    let d = [-10.0f32, 10.0, 0.0];
+    builder.triangle([a, b, c], floor);
+    builder.triangle([a, c, d], floor);
+
+    let mut target = match &module.placements[0] {
+        Placement::Own(gate) => gate.clone(),
+        _ => panic!("expected own gate placement in proving ground"),
+    };
+    target.kind = ObjectKind::Creature;
+    target.tag = "phase0_target".into();
+    target.opens = Opens::Never;
+    target.position = [0.0, 3.0, 0.0];
+    target.faction = factions::HOSTILE_1;
+    let mut target_sheet = Sheet::dev_soldier();
+    target_sheet.faction = factions::HOSTILE_1;
+    target_sheet.max_hp = 200;
+    target_sheet.defence = 0;
+    target.sheet = Some(target_sheet);
+    module.placements = vec![Placement::Own(target)];
+    module.repute.rows = vec![vec![100, 0], vec![0, 100]];
+
+    let mut rebuilt = Level::new(
+        "phase0_combat",
+        Arc::new(builder.build()),
+        Arc::new(AnimTable::stand_in()),
+    );
+    rebuilt = rebuilt.with_module(module);
+    rebuilt
+}
+
+fn actor_position(world: &mut SimWorld, seat: Seat) -> [f32; 3] {
+    let snap = world.snapshot();
+    snap.entities
+        .iter()
+        .find(|e| e.kind == Kind::Avatar(seat))
+        .expect("seat entity exists")
+        .position
+}
+
+fn target_hp(world: &mut SimWorld) -> i32 {
+    let snap = world.snapshot();
+    snap.entities
+        .iter()
+        .find(|e| matches!(e.kind, Kind::Object(ObjectKind::Creature, 0)))
+        .and_then(|e| e.fighter.as_ref())
+        .expect("phase0_target fighter exists")
+        .hp
+}
+
+#[test]
+fn live_simworld_rulebook_overrides_movement_and_combat() {
+    let rate = TickRate::default();
+
+    // 1) Movement speed override: identical custom RuleBooks remain deterministic,
+    // while raising movement.ground.base_speed visibly increases travel distance.
+    let base_rules = Arc::new(RuleBook::defaults());
+    let mut fast_book = RuleBook::defaults();
+    let fast_patch = format!(
+        "[movement.ground]\nbase_speed = {}\n",
+        fast_book.movement.ground.base_speed * 2.0
+    );
+    fast_book
+        .apply_toml(&fast_patch)
+        .expect("valid speed patch");
+    let fast_rules = Arc::new(fast_book);
+
+    let cfg = WorldConfig {
+        seed: 7,
+        seats: 1,
+        wanderers: 0,
+        spawn: [0.0; 3],
+        yaw: 90.0,
+        sheet: Sheet::dev_soldier(),
+        guests: sim::Guests::Avatars,
+    };
+
+    let run_walk = |rules: Arc<RuleBook>| {
+        let mut world = SimWorld::new_with_rules(cfg, Level::arena(), rules).expect("arena world");
+        let mut input = TickInput::default();
+        input.insert(
+            Seat(0),
+            Command {
+                angles: sim::moves::view_angles(0.0, 90.0),
+                forward: 127,
+                ..Command::default()
+            },
+        );
+        for tick in 1..=60 {
+            step(
+                &mut world,
+                tick,
+                &input,
+                rate.msec(tick),
+                StepReason::Authority,
+            );
+        }
+        (world.snapshot().hash(), actor_position(&mut world, Seat(0)))
+    };
+
+    let (base_hash, base_pos) = run_walk(Arc::clone(&base_rules));
+    let (fast_hash_1, fast_pos_1) = run_walk(Arc::clone(&fast_rules));
+    let (fast_hash_2, fast_pos_2) = run_walk(Arc::clone(&fast_rules));
+
+    assert_eq!(
+        fast_hash_1, fast_hash_2,
+        "custom RuleBook must stay deterministic"
+    );
+    assert_eq!(fast_pos_1, fast_pos_2);
+    assert_ne!(
+        base_hash, fast_hash_1,
+        "movement override must affect world state"
+    );
+    assert!(
+        fast_pos_1[1] > base_pos[1] * 1.4,
+        "2x base_speed moved farther along +Y: base={}, fast={}",
+        base_pos[1],
+        fast_pos_1[1]
+    );
+
+    // 2) Combat damage override in live SimWorld: shoot a stationary hostile creature
+    // with combat.damage.pace tripled and verify strictly greater HP loss + determinism.
+    let mut high_dmg_book = RuleBook::defaults();
+    let triple_pace = high_dmg_book.combat.damage.pace * 3;
+    high_dmg_book
+        .apply_toml(&format!("[combat.damage]\npace = {triple_pace}\n"))
+        .expect("valid damage pace patch");
+    let high_dmg_rules = Arc::new(high_dmg_book);
+
+    let level = proving_with_hostile_target();
+    let combat_cfg = WorldConfig {
+        seed: 11,
+        seats: 1,
+        wanderers: 0,
+        spawn: [0.0; 3],
+        yaw: 90.0,
+        sheet: Sheet::dev_soldier(),
+        guests: sim::Guests::Avatars,
+    };
+
+    let run_shoot = |rules: Arc<RuleBook>| {
+        let mut world =
+            SimWorld::new_with_rules(combat_cfg, level.clone(), rules).expect("combat world");
+        let start_hp = target_hp(&mut world);
+        let mut input = TickInput::default();
+        input.insert(
+            Seat(0),
+            Command {
+                angles: sim::moves::view_angles(0.0, 90.0),
+                buttons: buttons::ATTACK,
+                ..Command::default()
+            },
+        );
+        for tick in 1..=120 {
+            step(
+                &mut world,
+                tick,
+                &input,
+                rate.msec(tick),
+                StepReason::Authority,
+            );
+        }
+        let end_hp = target_hp(&mut world);
+        (world.snapshot().hash(), start_hp, end_hp)
+    };
+
+    let (base_c_hash, start_hp, base_end_hp) = run_shoot(base_rules);
+    let (high_c_hash_1, high_start_hp, high_end_hp_1) = run_shoot(Arc::clone(&high_dmg_rules));
+    let (high_c_hash_2, _, high_end_hp_2) = run_shoot(high_dmg_rules);
+
+    assert_eq!(start_hp, high_start_hp);
+    assert_eq!(
+        high_c_hash_1, high_c_hash_2,
+        "combat with custom RuleBook is deterministic"
+    );
+    assert_ne!(base_c_hash, high_c_hash_1);
+    let base_dealt = start_hp - base_end_hp;
+    let high_dealt = high_start_hp - high_end_hp_1;
+    assert_eq!(high_end_hp_1, high_end_hp_2);
+    assert!(
+        base_dealt > 0,
+        "baseline shot must damage target (dealt={base_dealt})"
+    );
+    assert!(
+        high_dealt > base_dealt,
+        "3x combat.damage.pace must deal strictly more damage in live SimWorld: base={base_dealt}, high={high_dealt}"
+    );
+}
+
+#[test]
+fn live_simworld_phase0b_rulebook_overrides() {
+    let rate = TickRate::default();
+
+    // 1) Phase 0B combat location multiplier override (`Location::per_mille_with_rules`):
+    // raising `[combat.location]` body/head multipliers from 1000‰ to 2500‰ strictly increases
+    // damage dealt to the stationary target while preserving determinism.
+    let base_rules = Arc::new(RuleBook::defaults());
+    let mut loc_book = RuleBook::defaults();
+    let changed = loc_book
+        .apply_toml("[combat.location]\nbody = 2500\nhead = 2500\n")
+        .expect("valid combat.location patch");
+    assert_eq!(changed, 2);
+    let loc_rules = Arc::new(loc_book);
+
+    let level = proving_with_hostile_target();
+    let combat_cfg = WorldConfig {
+        seed: 19,
+        seats: 1,
+        wanderers: 0,
+        spawn: [0.0; 3],
+        yaw: 90.0,
+        sheet: Sheet::dev_soldier(),
+        guests: sim::Guests::Avatars,
+    };
+
+    let run_shoot = |rules: Arc<RuleBook>| {
+        let mut world =
+            SimWorld::new_with_rules(combat_cfg, level.clone(), rules).expect("combat world");
+        let start_hp = target_hp(&mut world);
+        let mut input = TickInput::default();
+        input.insert(
+            Seat(0),
+            Command {
+                angles: sim::moves::view_angles(0.0, 90.0),
+                buttons: buttons::ATTACK,
+                ..Command::default()
+            },
+        );
+        for tick in 1..=120 {
+            step(
+                &mut world,
+                tick,
+                &input,
+                rate.msec(tick),
+                StepReason::Authority,
+            );
+        }
+        let end_hp = target_hp(&mut world);
+        (world.snapshot().hash(), start_hp - end_hp)
+    };
+
+    let (base_hash, base_dealt) = run_shoot(Arc::clone(&base_rules));
+    let (loc_hash_1, loc_dealt_1) = run_shoot(Arc::clone(&loc_rules));
+    let (loc_hash_2, loc_dealt_2) = run_shoot(loc_rules);
+    assert_eq!(loc_hash_1, loc_hash_2);
+    assert_eq!(loc_dealt_1, loc_dealt_2);
+    assert_ne!(base_hash, loc_hash_1);
+    assert!(base_dealt > 0);
+    assert!(
+        loc_dealt_1 > base_dealt,
+        "2500‰ combat.location multiplier must deal strictly more damage: base={base_dealt}, loc={loc_dealt_1}"
+    );
+
+    // 2) Phase 0B arena console limit override (`world::cheats`):
+    // capping `world.console.credits_most = 250` via TOML clamps a 1000-credit grant cleanly.
+    let mut cap_book = RuleBook::defaults();
+    cap_book
+        .apply_toml("[world.console]\ncredits_most = 250\n")
+        .expect("valid world.console patch");
+    let cap_rules = Arc::new(cap_book);
+
+    let grant_credits = |rules: Arc<RuleBook>| {
+        let level = sim::determinism::proving_ground().with_scripts(sim::probe::library_of(
+            std::iter::empty(),
+            Default::default(),
+        ));
+        let mut world = SimWorld::new_with_rules(
+            WorldConfig {
+                seed: 23,
+                seats: 1,
+                wanderers: 0,
+                spawn: [0.0; 3],
+                yaw: 0.0,
+                sheet: Sheet::dev_soldier(),
+                guests: sim::Guests::Avatars,
+            },
+            level,
+            rules,
+        )
+        .expect("proving ground world");
+        let mut policy = TickInput::default();
+        policy.act(
+            Seat(0),
+            Action::Cheat(CheatOrder::Policy(sim::cheats::Rule::Host)),
+        );
+        step(&mut world, 1, &policy, rate.msec(1), StepReason::Authority);
+        let mut credits = TickInput::default();
+        credits.act(Seat(0), Action::Cheat(CheatOrder::Credits(1000)));
+        let snap = step(&mut world, 2, &credits, rate.msec(2), StepReason::Authority);
+        snap.goods.gold
+    };
+
+    assert_eq!(grant_credits(base_rules), 1000);
+    assert_eq!(grant_credits(cap_rules), 250);
+}
+
+fn bench_config(label: &str, seats: u8, wanderers: u32) -> (f64, f64) {
+    let mut base = Setup::pinned();
+    base.world.seats = seats;
+    base.world.wanderers = wanderers;
+    let level = Level::arena();
+
+    // Warmup
+    let mut warm = SimWorld::new(base.world, level.clone()).expect("warmup world");
+    for tick in 1..=60 {
+        let input = pilot(base.pilot, tick, seats);
+        step(
+            &mut warm,
+            tick,
+            &input,
+            base.rate.msec(tick),
+            StepReason::Authority,
+        );
+    }
+
+    let mut samples_us_per_tick = Vec::with_capacity(7);
+    let ticks_per_rep = 300u64;
+    for rep in 0..7 {
+        let mut world = SimWorld::new(base.world, level.clone()).expect("bench world");
+        let start = Instant::now();
+        for tick in 1..=ticks_per_rep {
+            let input = pilot(base.pilot + rep, tick, seats);
+            step(
+                &mut world,
+                tick,
+                &input,
+                base.rate.msec(tick),
+                StepReason::Authority,
+            );
+        }
+        let elapsed: Duration = start.elapsed();
+        let us_per_tick = elapsed.as_secs_f64() * 1_000_000.0 / ticks_per_rep as f64;
+        samples_us_per_tick.push(us_per_tick);
+    }
+
+    samples_us_per_tick.sort_by(f64::total_cmp);
+    let median = samples_us_per_tick[samples_us_per_tick.len() / 2];
+    let p95 = samples_us_per_tick[samples_us_per_tick.len() - 1];
+    println!(
+        "BENCH {label}: median={median:.2} us/tick, p95={p95:.2} us/tick, all={samples_us_per_tick:.2?}"
+    );
+    (median, p95)
+}
+
+#[test]
+fn arena_step_end_to_end_benchmark() {
+    let (m40, _) = bench_config("arena 4 seats + 36 wanderers (40 actors)", 4, 36);
+    let (m160, _) = bench_config("arena 4 seats + 156 wanderers (160 actors)", 4, 156);
+    let _ = bench_config("arena 40 seats (40 actors)", 40, 0);
+    let _ = bench_config("arena 64 seats (64 actors)", 64, 0);
+    assert!(m40 > 0.0 && m160 > 0.0);
 }

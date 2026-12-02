@@ -67,6 +67,7 @@ use crate::snapshot::{ObjectState, SimId, lock, look};
 /// the owner's pace for JA-style bashing, over KOTOR's own rule, which the
 /// rest keeps: the object's `HP` and `Hardness` from its template, the
 /// weapon's damage through the pipeline.
+#[cfg(feature = "probes")]
 pub(crate) const BASH_TIMES: i32 = rules::interaction::bashing::TIMES;
 
 /// What a blow on an object found: the object by its id (a hit that found
@@ -315,9 +316,9 @@ pub(crate) struct BlowTaken {
 /// How a blow on an object is resolved: a body of defence
 /// `bashing::OBJECT_DEFENCE` over the base, `hardness` resisted of every
 /// damage type, `most` hit points (what a push is weighed against).
-fn stand_in(hardness: u8, most: i32) -> Sheet {
+fn stand_in(hardness: u8, most: i32, book: &rules::RuleBook) -> Sheet {
     Sheet {
-        defence: rules::interaction::bashing::OBJECT_DEFENCE,
+        defence: book.interaction.bashing.object_defence,
         max_hp: most.clamp(1, i32::from(u16::MAX)) as u16,
         guards: Guards {
             immunity: [0; DAMAGE_TYPES],
@@ -395,7 +396,7 @@ fn break_open(
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(super) fn objects(
     clock: Res<Clock>,
-    level: Res<Static>,
+    (level, rulebook): (Res<Static>, Res<super::RuleBookRes>),
     mut streams: ResMut<Streams>,
     mut battering: ResMut<Battering>,
     mut battered: ResMut<Battered>,
@@ -453,11 +454,13 @@ pub(super) fn objects(
         let attacker = actors.iter().find(|(id, ..)| id.0 == by);
         let party = attacker
             .is_some_and(|(_, avatar, _, _, _, fighting)| super::in_party(avatar, &fighting.0));
+        let book = &rulebook.0;
         let sheet = attacker.map(|(_, _, object, sheet, _, fighting)| {
-            crate::combat::effects::sheet_now(
+            crate::combat::effects::sheet_now_with_rules(
                 super::sheet_of(sheet, object),
                 &fighting.0,
                 clock.time_ms,
+                book,
             )
         });
         // A script's bash: one KOTOR attack of what is in hand (a round's,
@@ -465,11 +468,11 @@ pub(super) fn objects(
         let ordered = source.is_none();
         let weapon = (attacker.zip(sheet.as_ref()))
             .map_or(crate::combat::Weapon::UNARMED, |((.., fighting), sheet)| {
-                super::held(sheet, &fighting.0)
+                super::held_with_rules(sheet, &fighting.0, book)
             });
         let source = source.unwrap_or(Source::Weapon {
             weapon,
-            cadence_ms: damage::WHOLE_CADENCE_MS,
+            cadence_ms: damage::whole_cadence_ms(book),
             share: 1000,
             area: false,
             second: None,
@@ -522,13 +525,14 @@ pub(super) fn objects(
                     || weapon.traits & weapon_traits::DOOR_SABERING != 0
         );
         let hardness = if saber { 0 } else { facts.toughness.hardness };
-        let assessed = damage::assess(
+        let assessed = damage::assess_with_rules(
             &blow,
             sheet.as_ref(),
-            &stand_in(hardness, most),
+            &stand_in(hardness, most, book),
             level.0.friendly_fire,
             level.0.game(),
             &mut streams.authority,
+            book,
         );
         let worth = match source {
             // TSL's Door Cutting (the plasma torch): a hit takes all its
@@ -540,9 +544,9 @@ pub(super) fn objects(
                     .map_or(0, |(now, _)| now.max(0))
                     * 100
             }
-            Source::Weapon { .. } | Source::Blast { .. } => {
-                assessed.damage.saturating_mul(BASH_TIMES)
-            }
+            Source::Weapon { .. } | Source::Blast { .. } => assessed
+                .damage
+                .saturating_mul(book.interaction.bashing.times),
             _ => assessed.damage,
         };
         let (lost, broke) = land(&facts, &mut object.state, worth);

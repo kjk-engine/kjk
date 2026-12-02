@@ -210,7 +210,6 @@ crates/sim/src/combat/saber/moves.rs BROKEN_PARRY_AT  # the quadrants of the bro
 crates/sim/src/combat/saber/moves.rs GUARDS  # the five guard quadrants, in move order (the table's enumeration)
 crates/sim/src/combat/saber/moves.rs RING  # the seven ring quadrants (an enum's values)
 crates/sim/src/combat/saber/moves.rs SWINGS  # the seven swings' quadrants, in move order (the table's enumeration)
-crates/sim/src/combat/saber/power.rs WIN_GATES  # a table: which window gates each super-break win, by lock block (the windows are rules)
 crates/sim/src/combat/saber/sweep.rs CONTACTS  # a buffer size: the bodies a swing keeps count of, in the snapshot
 crates/sim/src/combat/saber/throw.rs FLIGHTS  # a table of the flights (an enum's values, wire order)
 crates/sim/src/combat/sheet.rs ALL  # every Ability, a list
@@ -671,7 +670,6 @@ crates/sim/src/traps.rs SET  # KOTOR's animation id
 crates/sim/src/visuals/mod.rs SEEN_MS  # transport: how long a fleeting visual waits for every view
 crates/sim/src/walk.rs CONTACT  # derived: two bodies' widths
 crates/sim/src/module.rs NOMOVE  # creaturespeed.2da row: NOMOVE
-crates/sim/src/walk.rs PASS  # derived: a body's width and the passing room
 crates/sim/src/world.rs ARENA  # the placeholder world's wanderers (no module), a test bed
 crates/sim/src/world.rs BODY  # a bit flag on entity numbers
 crates/sim/src/world.rs LIFE_MS  # the placeholder world's wanderers (no module), a test bed

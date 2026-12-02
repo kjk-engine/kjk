@@ -48,7 +48,7 @@ const QUIT: &str = "GBL_QUIT_SWOOP";
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(super) fn steer(
-    clock: Res<Clock>,
+    (clock, rulebook): (Res<Clock>, Res<super::RuleBookRes>),
     level: Res<Static>,
     mut inputs: ResMut<Inputs>,
     mut game: ResMut<Minigame>,
@@ -102,7 +102,7 @@ pub(super) fn steer(
     for ((seat, command), _) in commands.iter_mut().zip(held).filter(|(_, held)| *held) {
         *command = course.hold(rules, *seat, command);
     }
-    let raised = course.step(rules, &commands, clock.msec, clock.tick);
+    let raised = course.step_with_rules(rules, &commands, clock.msec, clock.tick, &rulebook.0);
     if world_turret(&level.0, rules) {
         let states = super::door_states(&level.0, &doors);
         let area = Area {

@@ -6,7 +6,6 @@ use crate::combat::Fighter;
 use crate::combat::saber::Kit;
 use crate::math::{self, Vec3};
 use crate::rng::SimRng;
-use rules::duel::bolts;
 
 /// The blocker as a deflection's cost reads it.
 #[derive(Debug, Clone, Copy, Default)]
@@ -43,9 +42,15 @@ pub fn deflects(kit: &Kit, fighter: &Fighter) -> bool {
 /// by how the blocker moves, then multiplied; twice that aimed back at its
 /// shooter; rounded down.
 pub fn cost(blocker: &Blocker, aimed: bool) -> i32 {
-    let [speed, run, air, walk] = bolts::ADDS;
-    let [broken, kicking, running, airborne, air_pair, held] = bolts::TIMES;
-    let mut cost = bolts::BASE;
+    cost_with_rules(blocker, aimed, &rules::DEFAULTS)
+}
+
+/// [`cost`] reading a live [`rules::RuleBook`].
+pub fn cost_with_rules(blocker: &Blocker, aimed: bool, book: &rules::RuleBook) -> i32 {
+    let b = &book.duel.bolts;
+    let [speed, run, air, walk] = b.adds;
+    let [broken, kicking, running, airborne, air_pair, held] = b.times;
+    let mut cost = b.base;
     for (on, add) in [
         (blocker.speeding, speed),
         (blocker.running, run),
@@ -69,7 +74,7 @@ pub fn cost(blocker: &Blocker, aimed: bool) -> i32 {
         }
     }
     if aimed {
-        cost *= bolts::AIMED;
+        cost *= b.aimed;
     }
     cost as i32
 }
@@ -84,9 +89,20 @@ const EDGE_SLACK: f32 = 8.0 * f32::EPSILON;
 /// covers nothing, and a shooter straight above or below has no way across
 /// the floor, so it is outside.
 pub fn in_arc(tier: u8, facing: Vec3, from_shooter: Vec3) -> bool {
+    in_arc_with_rules(tier, facing, from_shooter, &rules::DEFAULTS)
+}
+
+/// [`in_arc`] reading a live [`rules::RuleBook`].
+pub fn in_arc_with_rules(
+    tier: u8,
+    facing: Vec3,
+    from_shooter: Vec3,
+    book: &rules::RuleBook,
+) -> bool {
+    let arc_cos = &book.duel.bolts.arc_cos;
     let Some(&cos) = usize::from(tier)
         .checked_sub(1)
-        .and_then(|row| bolts::ARC_COS.get(row.min(bolts::ARC_COS.len() - 1)))
+        .and_then(|row| arc_cos.get(row.min(arc_cos.len() - 1)))
     else {
         return false;
     };
@@ -114,9 +130,14 @@ pub fn to_shooter(origin: Vec3, shooter: Option<Vec3>, velocity: Vec3) -> Vec3 {
 /// bonus, never under `bolts::PRICE_LEAST` percent of it, rounded, and at
 /// least 1.
 pub fn bolt_price(cost: i32, tier: u8, deflect: i8) -> i32 {
-    let percent =
-        (100 - bolts::TIER_OFF * i32::from(tier) - bolts::DEFLECT_OFF * i32::from(deflect))
-            .max(bolts::PRICE_LEAST);
+    bolt_price_with_rules(cost, tier, deflect, &rules::DEFAULTS)
+}
+
+/// [`bolt_price`] reading a live [`rules::RuleBook`].
+pub fn bolt_price_with_rules(cost: i32, tier: u8, deflect: i8, book: &rules::RuleBook) -> i32 {
+    let b = &book.duel.bolts;
+    let percent = (100 - b.tier_off * i32::from(tier) - b.deflect_off * i32::from(deflect))
+        .max(b.price_least);
     ((cost * percent + 50) / 100).max(1)
 }
 
@@ -159,17 +180,30 @@ fn spread(rng: &mut SimRng, mut way: Vec3, spread: f32) -> Vec3 {
 /// or not (`swinging`).
 pub fn aim(
     aim: Aim,
-    (at, shooter): (Vec3, Vec3),
+    at_shooter: (Vec3, Vec3),
     meter: i32,
     swinging: bool,
     rng: &mut SimRng,
 ) -> Vec3 {
-    let [spent, full] = bolts::BANDS_SCATTER;
+    aim_with_rules(aim, at_shooter, meter, swinging, rng, &rules::DEFAULTS)
+}
+
+/// [`aim`] reading a live [`rules::RuleBook`].
+pub fn aim_with_rules(
+    aim: Aim,
+    (at, shooter): (Vec3, Vec3),
+    meter: i32,
+    swinging: bool,
+    rng: &mut SimRng,
+    book: &rules::RuleBook,
+) -> Vec3 {
+    let b = &book.duel.bolts;
+    let [spent, full] = b.bands_scatter;
     match aim {
         Aim::Crosshair { forward, back } => {
-            let [least, most, low_least, low_most] = bolts::SCATTER;
+            let [least, most, low_least, low_most] = b.scatter;
             let range = match () {
-                _ if back && meter >= full => [0.0, bolts::BACK_SCATTER],
+                _ if back && meter >= full => [0.0, b.back_scatter],
                 _ if meter < spent => [low_least, low_most],
                 _ => [least, most],
             };
@@ -178,26 +212,26 @@ pub fn aim(
             math::angle_vectors(turned).0
         }
         Aim::Shooter { head } => {
-            let [side, below, above] = bolts::HEAD;
+            let [side, below, above] = b.head;
             let mut target = shooter;
             if head {
                 let (_, yaw) = crate::combat::mind::aim(at, shooter);
                 let (_, right, _) = math::angle_vectors([0.0, yaw, 0.0]);
                 target = math::mad(target, rng.range(-side, side), right);
-                target[2] += bolts::HEAD_HEIGHT + rng.range(-below, above);
+                target[2] += b.head_height + rng.range(-below, above);
             } else {
-                target[2] += bolts::HEAD_HEIGHT * bolts::CHEST;
+                target[2] += b.head_height * b.chest;
             }
             let mut way = math::sub(target, at);
             math::normalize(&mut way);
-            let [plain, wide] = bolts::AIMED_SPREAD;
+            let [plain, wide] = b.aimed_spread;
             let by = match () {
                 _ if meter < spent => wide,
-                _ if swinging || meter < bolts::AIMED_FROM => plain,
+                _ if swinging || meter < b.aimed_from => plain,
                 _ => return way,
             };
             spread(rng, way, by)
         }
-        Aim::Wild { way } => spread(rng, way, bolts::WILD_SPREAD),
+        Aim::Wild { way } => spread(rng, way, b.wild_spread),
     }
 }

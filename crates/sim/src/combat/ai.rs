@@ -30,7 +30,7 @@ use crate::combat::grenades;
 use crate::combat::pace::Pace;
 use crate::combat::saber::Style;
 use crate::combat::sheet::{Sheet, feats};
-use crate::combat::specials::{self, Special};
+use crate::combat::specials::Special;
 use crate::combat::troop::Troop;
 use crate::input::{Seat, buttons};
 use crate::math::Vec3;
@@ -38,19 +38,17 @@ use crate::script::{Menu, Talent};
 use crate::snapshot::SimId;
 use crate::walk::Walker;
 use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
-use rules::minds::powers;
-use rules::minds::tasks;
 
 /// How long a mind chases the last place it saw its target (ms): as long
 /// as a fight lasts past its last blow (`COMBAT_MS`) [verify].
 pub const CHASE_MS: u64 = crate::combat::COMBAT_MS;
 /// How far a companion strays from its leader before it goes back (units),
 /// and how near it keeps when following.
-pub const LEASH: f32 = tasks::LEASH;
+pub const LEASH: f32 = rules::minds::tasks::LEASH;
 /// How near its leader (units) a companion that is going back comes before
 /// it fights again.
-pub const LEASH_BACK: f32 = tasks::LEASH_BACK;
-pub const FOLLOW_NEAR: f32 = tasks::FOLLOW_NEAR;
+pub const LEASH_BACK: f32 = rules::minds::tasks::LEASH_BACK;
+pub const FOLLOW_NEAR: f32 = rules::minds::tasks::FOLLOW_NEAR;
 
 /// Whether a companion `distance` units from its leader, whose task last
 /// step was `task`, goes back to its leader rather than fighting. One that
@@ -58,18 +56,24 @@ pub const FOLLOW_NEAR: f32 = tasks::FOLLOW_NEAR;
 /// until it is within `LEASH_BACK`. A companion standing at the edge of the
 /// leash so no longer turns between its foe and its leader on every step.
 pub fn leashed(task: Task, distance: f32) -> bool {
+    leashed_with_rules(task, distance, &rules::DEFAULTS)
+}
+
+/// [`leashed`] reading a live [`rules::RuleBook`].
+pub fn leashed_with_rules(task: Task, distance: f32, book: &rules::RuleBook) -> bool {
+    let tasks = &book.minds.tasks;
     let reach = if task == Task::Follow {
-        LEASH_BACK
+        tasks.leash_back
     } else {
-        LEASH
+        tasks.leash
     };
     distance > reach
 }
 /// A melee fighter routes (rather than walking straight) beyond this.
-pub const ROUTE_BEYOND: f32 = tasks::ROUTE_BEYOND;
+pub const ROUTE_BEYOND: f32 = rules::minds::tasks::ROUTE_BEYOND;
 /// A melee fighter closing in farther than this (units) bears off to a
 /// flank (`world::minds`).
-pub const FLANK_FROM: f32 = tasks::FLANK_FROM;
+pub const FLANK_FROM: f32 = rules::minds::tasks::FLANK_FROM;
 
 /// What a mind is doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -407,8 +411,15 @@ fn intense_until_kept() -> Result<String, String> {
 /// `minds.looking.reaction_ms`) [verify: KOTOR's AI starts on its
 /// perception event, with no delay of its own the references show].
 pub fn reaction_ms(awareness: u8) -> u64 {
-    use rules::minds::looking;
-    looking::REACTION_MS.saturating_sub(looking::REACTION_PER_RANK_MS * u64::from(awareness))
+    reaction_ms_with_rules(awareness, &rules::DEFAULTS)
+}
+
+/// [`reaction_ms`] reading a live [`rules::RuleBook`].
+pub fn reaction_ms_with_rules(awareness: u8, book: &rules::RuleBook) -> u64 {
+    let looking = &book.minds.looking;
+    looking
+        .reaction_ms
+        .saturating_sub(looking.reaction_per_rank_ms * u64::from(awareness))
 }
 
 /// A power a mind uses: pressed once with its row selected, or a channel's
@@ -418,14 +429,6 @@ pub enum Cast {
     Press(u16),
     Hold(u16, u64),
 }
-
-/// How near a mind casts (units): grip's reach; lightning's line and drain
-/// within drain's area's reach (well inside the line's); the level-3
-/// lightning's cone; the crowd-control rows' aimed reach for the aimed.
-const GRIP_REACH: f32 = force::ja::GRIP_RANGE;
-const CHANNEL_REACH: f32 = force::ja::DRAIN_RADIUS;
-const STORM_REACH: f32 = force::ja::LIGHTNING_RADIUS;
-const AIMED_REACH: f32 = force::ja::STUN_RANGE;
 
 /// What a mind reads of a power only its impact script casts
 /// (`force::scripted`): its row's talent facts, or `None` for any other row.
@@ -442,8 +445,14 @@ pub fn no_scripted(_: u16) -> Option<Talent> {
 /// strength times `level` over the shove's fall-off per unit, capped at the
 /// power's own reach (`force::push_pull_reach`).
 pub fn pull_reach(level: u8) -> f32 {
-    let shoves = force::ja::PUSH_PULL_STRENGTH * f32::from(level) / force::ja::SHOVE_FALLOFF;
-    shoves.min(force::push_pull_reach(level))
+    pull_reach_with_rules(level, &rules::DEFAULTS)
+}
+
+/// [`pull_reach`] reading a live [`rules::RuleBook`].
+pub fn pull_reach_with_rules(level: u8, book: &rules::RuleBook) -> f32 {
+    let push = &book.force.push;
+    let shoves = push.strength * f32::from(level) / push.falloff;
+    shoves.min(force::push_pull_reach_with_rules(level, book))
 }
 
 /// How near its target a mind casts `row` (units). A mind casts grip
@@ -456,35 +465,34 @@ pub fn pull_reach(level: u8) -> f32 {
 /// scripted power from a foe's menu within the row's range
 /// (`force::scripted_reach`).
 pub fn power_reach(row: u16, scripted: Scripted) -> f32 {
+    power_reach_with_rules(row, scripted, &rules::DEFAULTS)
+}
+
+/// [`power_reach`] reading a live [`rules::RuleBook`].
+pub fn power_reach_with_rules(row: u16, scripted: Scripted, book: &rules::RuleBook) -> f32 {
     if crate::combat::saber::throw::is_throw(row) {
         let ranks: u8 = if row == crate::combat::spells::FORCE_POWER_LIGHT_SABER_THROW_ADVANCED {
             2
         } else {
             1
         };
-        return crate::combat::saber::throw::RANGE_PER_LEVEL * f32::from(ranks);
+        return book.saber_throw.out.range_per_level * f32::from(ranks);
     }
     if let Some(talent) = scripted(row) {
         return match talent.menu {
             Menu::Friendly => f32::MAX,
-            _ => force::scripted_reach(talent),
+            _ => force::scripted_reach_with_rules(talent, book),
         };
     }
     match force::of_row(row) {
-        Some((Power::Grip, _)) => GRIP_REACH,
-        Some((Power::Lightning, 3)) => STORM_REACH,
-        Some((Power::Lightning | Power::Drain, _)) => CHANNEL_REACH,
-        Some((Power::Push | Power::Pull, level)) => pull_reach(level),
+        Some((Power::Grip, _)) => book.force.grip.range,
+        Some((Power::Lightning, 3)) => book.force.lightning.radius,
+        Some((Power::Lightning | Power::Drain, _)) => book.force.drain.radius,
+        Some((Power::Push | Power::Pull, level)) => pull_reach_with_rules(level, book),
         Some((power, _)) if force::on_own_side(power) => f32::MAX,
-        _ => AIMED_REACH,
+        _ => book.force.crowd.reach,
     }
 }
-
-/// How long a mind holds grip, and how long it holds lightning or drain
-/// (ms). It holds grip for as long as KOTOR 1's choke ticks. The grip lets
-/// go by itself once the ticks are done (`powers::Cast::squeeze`).
-const SCRIPTED_GRIP_HOLD_MS: u64 = powers::SCRIPTED_GRIP_HOLD_MS;
-const CHANNEL_HOLD_MS: u64 = powers::CHANNEL_HOLD_MS;
 
 /// The power button with `row` selected; `None` for pull's value, which
 /// no row of the table is.
@@ -507,13 +515,25 @@ pub fn power_cast(
     cost: &dyn Fn(u16) -> Option<i32>,
     scripted: Scripted,
 ) -> Option<Cast> {
+    power_cast_with_rules(row, sheet, fighter, cost, scripted, &rules::DEFAULTS)
+}
+
+/// [`power_cast`] reading a live [`rules::RuleBook`].
+pub fn power_cast_with_rules(
+    row: u16,
+    sheet: &Sheet,
+    fighter: &Fighter,
+    cost: &dyn Fn(u16) -> Option<i32>,
+    scripted: Scripted,
+    book: &rules::RuleBook,
+) -> Option<Cast> {
     if row == force::PULL {
         let _ = force::best(&sheet.powers, Power::Pull)?;
         let affords = cost(force::data_row(row)).is_some_and(|cost| fighter.fp >= cost);
         return affords.then_some(Cast::Press(force::PULL));
     }
     if crate::combat::saber::throw::is_throw(row) {
-        let kit = crate::combat::saber::Kit::of(sheet);
+        let kit = crate::combat::saber::Kit::of_with_rules(sheet, book);
         let known = kit.throw.filter(|known| known.row == row)?;
         let ready = kit.blade(fighter.hand).is_some_and(|blade| blade.saber)
             && fighter.saber.on
@@ -530,10 +550,14 @@ pub fn power_cast(
     if scripted(row).is_some() {
         return press(row);
     }
+    let powers = &book.minds.powers;
     match force::of_row(row)?.0 {
-        Power::Grip => Some(Cast::Hold(buttons::FORCE_GRIP, SCRIPTED_GRIP_HOLD_MS)),
-        Power::Lightning => Some(Cast::Hold(buttons::FORCE_LIGHTNING, CHANNEL_HOLD_MS)),
-        Power::Drain => Some(Cast::Hold(buttons::FORCE_DRAIN, CHANNEL_HOLD_MS)),
+        Power::Grip => Some(Cast::Hold(
+            buttons::FORCE_GRIP,
+            powers.scripted_grip_hold_ms,
+        )),
+        Power::Lightning => Some(Cast::Hold(buttons::FORCE_LIGHTNING, powers.channel_hold_ms)),
+        Power::Drain => Some(Cast::Hold(buttons::FORCE_DRAIN, powers.channel_hold_ms)),
         _ => press(row),
     }
 }
@@ -547,13 +571,24 @@ pub fn push_cast(
     cost: &dyn Fn(u16) -> Option<i32>,
     now: u64,
 ) -> Option<(Cast, f32)> {
+    push_cast_with_rules(sheet, fighter, cost, now, &rules::DEFAULTS)
+}
+
+/// [`push_cast`] reading a live [`rules::RuleBook`].
+pub fn push_cast_with_rules(
+    sheet: &Sheet,
+    fighter: &Fighter,
+    cost: &dyn Fn(u16) -> Option<i32>,
+    now: u64,
+    book: &rules::RuleBook,
+) -> Option<(Cast, f32)> {
     let (row, _) = force::best(&sheet.powers, Power::Push)?;
     if fighter.force.push_pull_ready > now {
         return None;
     }
     Some((
-        power_cast(row, sheet, fighter, cost, &no_scripted)?,
-        power_reach(row, &no_scripted),
+        power_cast_with_rules(row, sheet, fighter, cost, &no_scripted, book)?,
+        power_reach_with_rules(row, &no_scripted, book),
     ))
 }
 
@@ -574,6 +609,18 @@ pub fn feat_use(
     special: Option<Special>,
     duel: bool,
 ) -> Option<FeatUse> {
+    feat_use_with_rules(row, sheet, fighter, special, duel, &rules::DEFAULTS)
+}
+
+/// [`feat_use`] reading a live [`rules::RuleBook`].
+pub fn feat_use_with_rules(
+    row: u16,
+    sheet: &Sheet,
+    fighter: &Fighter,
+    special: Option<Special>,
+    duel: bool,
+    book: &rules::RuleBook,
+) -> Option<FeatUse> {
     let styles: [(&[u16], Style); 3] = [
         (&feats::POWER_ATTACK, Style::Strong),
         (&feats::CRITICAL_STRIKE, Style::Medium),
@@ -586,39 +633,55 @@ pub fn feat_use(
     if !ranged.iter().any(|rows| rows.contains(&row)) {
         return None;
     }
-    choose_special(special, specials::Bar::of(sheet, fighter, duel)).map(FeatUse::Cast)
+    let bar = crate::combat::specials::Bar::of_with_rules(sheet, fighter, duel, book);
+    choose_special_with_rules(special, bar, book).map(FeatUse::Cast)
 }
 
 /// A gunner's feat special (`combat::specials`) when its `bar` can pay:
 /// the weapon's other mode (`Command::other_mode`, the feat attack with a
 /// blaster) held for a full Power Blast charge or for the steadying of a
 /// Sniper Shot from the hip, or pressed once for a Rapid Shot's burst.
-pub fn choose_special(special: Option<Special>, bar: specials::Bar) -> Option<Cast> {
+pub fn choose_special(special: Option<Special>, bar: crate::combat::specials::Bar) -> Option<Cast> {
+    choose_special_with_rules(special, bar, &rules::DEFAULTS)
+}
+
+/// [`choose_special`] reading a live [`rules::RuleBook`].
+pub fn choose_special_with_rules(
+    special: Option<Special>,
+    bar: crate::combat::specials::Bar,
+    book: &rules::RuleBook,
+) -> Option<Cast> {
     let special = special.filter(|_| bar.affordable())?;
+    let past = book.minds.items.charge_past_ms;
     let ms = match special {
         // A tick past the last charge step.
         Special::PowerBlast(_) => {
-            specials::CHARGE_STEP_MS * specials::CHARGE_STEPS + rules::minds::items::CHARGE_PAST_MS
+            let pb = &book.feats.specials.power_blast;
+            pb.step_ms * pb.steps + past
         }
         Special::RapidShot(_) => 1,
-        Special::SniperShot(_) => {
-            rules::feats::specials::sniper_shot::STEADY_MS[0] + rules::minds::items::CHARGE_PAST_MS
-        }
+        Special::SniperShot(_) => book.feats.specials.sniper_shot.steady_ms[0] + past,
     };
     Some(Cast::Hold(buttons::ALT_ATTACK, ms))
 }
 
 /// How far off its view a target may stand for a mind to begin a throw at
 /// it (degrees) [verify: the engine's own; KOTOR's thrower turns to face].
-pub const THROW_FACING: f32 = powers::THROW_FACING;
+pub const THROW_FACING: f32 = rules::minds::powers::THROW_FACING;
 
 /// A grenade thrown at a target `distance` units away: the button held for
 /// a charge that grows with the distance, full at the farthest a mind
 /// throws.
 pub fn throw(distance: f32) -> Cast {
-    let far = rules::minds::items::GRENADE_FARTHEST_M / collision::UNIT;
-    let charge = (distance / far * grenades::CHARGE_MS as f32) as u64;
-    Cast::Hold(buttons::GRENADE, charge.clamp(1, grenades::CHARGE_MS))
+    throw_with_rules(distance, &rules::DEFAULTS)
+}
+
+/// [`throw`] reading a live [`rules::RuleBook`].
+pub fn throw_with_rules(distance: f32, book: &rules::RuleBook) -> Cast {
+    let far = book.minds.items.grenade_farthest_m / collision::UNIT;
+    let charge_ms = book.grenades.throw.charge_ms;
+    let charge = (distance / far * charge_ms as f32) as u64;
+    Cast::Hold(buttons::GRENADE, charge.clamp(1, charge_ms))
 }
 
 /// A grenade thrown in a held scene at a target `distance` units away, however
@@ -626,9 +689,12 @@ pub fn throw(distance: f32) -> Cast {
 /// charge that lobs it there (`grenades::lob_strength`), looking up as it
 /// charges.
 pub fn scripted_throw(distance: f32) -> Cast {
-    let charge = grenades::lob_strength(distance) * grenades::CHARGE_MS as f32;
-    Cast::Hold(
-        buttons::GRENADE,
-        (charge as u64).clamp(1, grenades::CHARGE_MS),
-    )
+    scripted_throw_with_rules(distance, &rules::DEFAULTS)
+}
+
+/// [`scripted_throw`] reading a live [`rules::RuleBook`].
+pub fn scripted_throw_with_rules(distance: f32, book: &rules::RuleBook) -> Cast {
+    let charge_ms = book.grenades.throw.charge_ms;
+    let charge = grenades::lob_strength_with_rules(distance, book) * charge_ms as f32;
+    Cast::Hold(buttons::GRENADE, (charge as u64).clamp(1, charge_ms))
 }

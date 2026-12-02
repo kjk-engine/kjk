@@ -20,22 +20,12 @@ use crate::wire::{DecodeError, Reader, Writer};
 /// gears, about a hundred): a gear's hold (`gear2l`) must outlast the
 /// digits played after it, or the base `gear0` under it shows again.
 const ANIMS_KEPT: usize = 128;
-/// How fast a TSL swoop must be held back by its tunnel's wall to lose its
-/// drift (metres a second: TSL's executable's metre in one frame, at 60
-/// frames a second).
-const WALL_STOP: f32 = rules::minigames::swoop::WALL_STOP;
 /// The most hits kept for the hooks that hear of them: one that runs a step
 /// or more late still finds its own.
 const FACTS_KEPT: usize = 64;
 /// What pulls a TSL swoop's jump down (metres a second, a second: its
 /// executable's constant).
 pub const JUMP_GRAVITY: f32 = rules::minigames::swoop::JUMP_GRAVITY;
-/// How far past touching a bump pushes the player out (metres: TSL's
-/// executable adds it to the two radii).
-const BUMP_ROOM: f32 = rules::minigames::bumps::ROOM;
-/// The most times a step's bumps are pushed out, the first raising the
-/// hooks (TSL's executable: again while a pass still finds one).
-const BUMP_PASSES: usize = rules::minigames::bumps::PASSES;
 
 /// An animation a script plays on a thing (`SWMG_PlayAnimation`): the views
 /// play its clip on every one of the thing's models that has one.
@@ -216,6 +206,7 @@ pub const LEAVE_WAIT_MS: u64 = rules::minigames::coop::LEAVE_WAIT_MS;
 
 /// The speed TSL's executable starts a minigame's player at, until a
 /// script sets it (every race does as it begins; no turret does).
+#[cfg(feature = "probes")]
 pub(super) const START_SPEED: f32 = rules::minigames::speed::START;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -269,6 +260,11 @@ pub struct Course {
 impl Course {
     /// The minigame `rules` describe, at its start.
     pub fn new(rules: &Rules) -> Course {
+        Self::new_with_rules(rules, &rules::DEFAULTS)
+    }
+
+    /// [`Self::new`] reading a live [`rules::RuleBook`].
+    pub fn new_with_rules(rules: &Rules, book: &rules::RuleBook) -> Course {
         let movers = std::iter::once(&rules.player)
             .chain(&rules.enemies)
             .enumerate()
@@ -278,7 +274,7 @@ impl Course {
                 offset: follower.start_offset,
                 drift: [0.0; 3],
                 speed: if n == 0 && rules.tsl {
-                    START_SPEED
+                    book.minigames.speed.start
                 } else {
                     0.0
                 },
@@ -390,13 +386,19 @@ impl Course {
     }
 
     /// The module a co-op race leaves for, once every run has finished or
-    /// `LEAVE_WAIT_MS` has passed since the first did: taken (M10).
+    /// `leave_wait_ms` has passed since the first did: taken (M10).
+    #[cfg(feature = "probes")]
     pub fn leave_due(&mut self) -> Option<Leaving> {
+        self.leave_due_with_rules(&rules::DEFAULTS)
+    }
+
+    /// [`Self::leave_due`] reading a live [`rules::RuleBook`].
+    pub fn leave_due_with_rules(&mut self, book: &rules::RuleBook) -> Option<Leaving> {
         let since = self.leaving.as_ref()?.since;
         let all = std::iter::once(&*self)
             .chain(&self.runs)
             .all(|run| run.finished.is_some());
-        if all || self.time_ms >= since + LEAVE_WAIT_MS {
+        if all || self.time_ms >= since + book.minigames.coop.leave_wait_ms {
             self.leaving.take()
         } else {
             None
@@ -773,12 +775,25 @@ impl Course {
     /// run from its own start) and a gun on the hull at the turret (M11);
     /// the fighters are scaled for the gunners there at the start
     /// (`Rules::per_player_hp`).
+    #[cfg_attr(not(feature = "probes"), allow(dead_code))]
     pub fn step(
         &mut self,
         rules: &Rules,
         commands: &[(u8, Command)],
         msec: u32,
         tick: u64,
+    ) -> Vec<Raised> {
+        self.step_with_rules(rules, commands, msec, tick, &rules::DEFAULTS)
+    }
+
+    /// [`Self::step`] reading a live [`rules::RuleBook`].
+    pub fn step_with_rules(
+        &mut self,
+        rules: &Rules,
+        commands: &[(u8, Command)],
+        msec: u32,
+        tick: u64,
+        book: &rules::RuleBook,
     ) -> Vec<Raised> {
         let others = commands.iter().filter(|(seat, _)| *seat != self.seat);
         match rules.kind {
@@ -791,7 +806,7 @@ impl Course {
                     {
                         self.runs.push(Course {
                             seat,
-                            ..Course::new(rules)
+                            ..Course::new_with_rules(rules, book)
                         });
                     }
                 }
@@ -829,7 +844,7 @@ impl Course {
             .enumerate()
             .filter_map(|(k, gunner)| Some((k, own(gunner.seat)?)))
             .collect();
-        let mut raised = self.step_run(rules, own(self.seat).as_ref(), &gunning, msec, tick);
+        let mut raised = self.step_run(rules, own(self.seat).as_ref(), &gunning, msec, tick, book);
         // Each gunner's lens runs the player's heartbeat too: its own
         // compass from its own aim.
         let beating = raised
@@ -846,7 +861,7 @@ impl Course {
         for (k, run) in self.runs.iter_mut().enumerate() {
             let command = own(run.seat);
             raised.extend(
-                run.step_run(rules, command.as_ref(), &[], msec, tick)
+                run.step_run(rules, command.as_ref(), &[], msec, tick, book)
                     .into_iter()
                     .map(|raised| Raised {
                         span: k as u8 + 1,
@@ -887,6 +902,7 @@ impl Course {
         gunning: &[(usize, Command)],
         msec: u32,
         tick: u64,
+        book: &rules::RuleBook,
     ) -> Vec<Raised> {
         let mut raised = Vec::new();
         self.time_ms += u64::from(msec);
@@ -922,7 +938,7 @@ impl Course {
         let before: Vec<Option<Vec3>> = (0..self.movers.len())
             .map(|n| self.position(rules, n))
             .collect();
-        self.steer(rules, &command, dt);
+        self.steer(rules, &command, dt, book);
         for &(k, command) in gunning {
             let gunner = &mut self.gunners[k];
             turn_turret(rules, &mut gunner.aim_from, &mut gunner.offset, &command);
@@ -933,8 +949,8 @@ impl Course {
         self.fly(rules, &mut raised);
         self.touch(rules, &before, &mut raised);
         if rules.do_bumping {
-            for pass in 0..BUMP_PASSES {
-                if !self.bump(rules, &before, pass == 0, &mut raised) {
+            for pass in 0..book.minigames.bumps.passes {
+                if !self.bump(rules, &before, pass == 0, &mut raised, book) {
                     break;
                 }
             }
@@ -960,16 +976,16 @@ impl Course {
 
     /// The player's offset as `command` moves it: a swoop drifts across its
     /// track (`slide`) and, in a TSL race, rises at its jump speed as
-    /// `JUMP_GRAVITY` pulls it down (TSL's executable: the speed is not
+    /// `jump_gravity` pulls it down (TSL's executable: the speed is not
     /// stopped on landing); a turret turns as the view does.
     ///
     /// A swoop's tunnel walls hold its offset. In K1 the drift is kept at a
     /// wall, so a swoop pushed into it stays there until the drift turns.
     /// TSL's executable stops the drift when a wall held the offset back by
     /// a metre or more in one frame. Here that is a wall holding it back at
-    /// `WALL_STOP` metres a second or more, the same at every step rate (a
+    /// `wall_stop` metres a second or more, the same at every step rate (a
     /// metre a frame at 60 frames a second).
-    fn steer(&mut self, rules: &Rules, command: &Command, dt: f32) {
+    fn steer(&mut self, rules: &Rules, command: &Command, dt: f32, book: &rules::RuleBook) {
         let jump = self.jump;
         let slid = self.movers.first().map(|mover| {
             let push = f32::from(command.right) / 127.0;
@@ -988,11 +1004,13 @@ impl Course {
                 }
                 if rules.tsl {
                     mover.offset[2] += jump * dt;
-                    self.jump += JUMP_GRAVITY * dt;
+                    self.jump += book.minigames.swoop.jump_gravity * dt;
                 }
                 let across = mover.offset[0];
                 mover.keep_in_tunnel(rules);
-                if rules.tsl && (across - mover.offset[0]).abs() >= WALL_STOP * dt {
+                if rules.tsl
+                    && (across - mover.offset[0]).abs() >= book.minigames.swoop.wall_stop * dt
+                {
                     mover.drift[0] = 0.0;
                 }
             }
@@ -1410,6 +1428,7 @@ impl Course {
         before: &[Option<Vec3>],
         hooks: bool,
         raised: &mut Vec<Raised>,
+        book: &rules::RuleBook,
     ) -> bool {
         let Some(now) = self.position(rules, 0).filter(|_| self.movers[0].alive) else {
             return false;
@@ -1454,7 +1473,10 @@ impl Course {
             math::normalize(&mut away);
             push = math::add(
                 push,
-                math::sub(math::mad(there, reach + BUMP_ROOM, away), now),
+                math::sub(
+                    math::mad(there, reach + book.minigames.bumps.room, away),
+                    now,
+                ),
             );
             met += 1;
         }
@@ -1467,7 +1489,7 @@ impl Course {
         player.keep_in_tunnel(rules);
         if player.invulnerable_until <= now_ms {
             player.invulnerable_until = now_ms
-                + rules::minigames::bumps::INVULNERABLE_TIMES * u64::from(rules.player.invince_ms);
+                + book.minigames.bumps.invulnerable_times * u64::from(rules.player.invince_ms);
             if let Some((by, damage)) = worst {
                 let fact = self.fact(Fact {
                     damage,

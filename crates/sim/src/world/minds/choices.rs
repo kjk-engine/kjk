@@ -24,11 +24,9 @@ use crate::combat::{grenades, items, pace};
 use crate::math::{self, Vec3};
 use crate::snapshot::SimId;
 
-/// The farthest a mind throws a grenade (units).
-const THROW_FARTHEST: f32 = rules::minds::items::GRENADE_FARTHEST_M / UNIT;
-
 /// What a mind reads of itself to list its options.
 pub(super) struct Chooser<'a> {
+    pub book: &'a rules::RuleBook,
     pub sheet: &'a Sheet,
     pub fighter: &'a Fighter,
     /// A party member the AI controls.
@@ -72,22 +70,25 @@ impl Chooser<'_> {
     /// member of its party is within the power's reach.
     fn powers(&self) -> Vec<(Option_, Cast)> {
         let powers = force::known_powers(self.sheet);
-        let throw_clear = crate::combat::saber::throw::CLEAR_AHEAD
-            + crate::combat::saber::throw::HALF_SIZE
+        let throw_clear = self.book.saber_throw.out.clear_ahead
+            + self.book.saber_throw.hits.half_size
             + crate::motion::HALF_WIDTH;
         let mut listed: Vec<(Option_, Cast)> = powers
             .rows()
             .filter(|&row| choose::highest_known(row, &powers, self.prerequisites))
             .filter(|&row| force::of_row(row).is_none_or(|(power, _)| self.power_ready(power)))
-            .filter(|&row| choose::wise_for(row, health(self.fighter, self.sheet)))
+            .filter(|&row| {
+                choose::wise_for_with_rules(row, health(self.fighter, self.sheet), self.book)
+            })
             .filter_map(|row| {
-                let (kind, droids_only) = choose::kind_of(row, (self.spell_facts)(row))?;
+                let (kind, droids_only) =
+                    choose::kind_of_with_rules(row, (self.spell_facts)(row), self.book)?;
                 let at_enemy = matches!(kind, Kind::Disable | Kind::Damage | Kind::AreaDamage);
                 let reach = match force::of_row(row) {
                     Some((Power::Push | Power::Pull, _)) if (self.scripted)(row).is_none() => {
-                        0.5 * ai::power_reach(row, self.scripted)
+                        0.5 * ai::power_reach_with_rules(row, self.scripted, self.book)
                     }
-                    _ => ai::power_reach(row, self.scripted),
+                    _ => ai::power_reach_with_rules(row, self.scripted, self.book),
                 };
                 let is_throw = crate::combat::saber::throw::is_throw(row);
                 let works = |&(distance, mark): &(f32, choose::Mark)| {
@@ -102,7 +103,14 @@ impl Chooser<'_> {
                 if raises && !self.fallen.is_some_and(|distance| distance <= reach) {
                     return None;
                 }
-                let cast = ai::power_cast(row, self.sheet, self.fighter, self.cost, self.scripted)?;
+                let cast = ai::power_cast_with_rules(
+                    row,
+                    self.sheet,
+                    self.fighter,
+                    self.cost,
+                    self.scripted,
+                    self.book,
+                )?;
                 let option = Option_ {
                     choice: Choice::Power(row),
                     kind,
@@ -115,18 +123,19 @@ impl Chooser<'_> {
         if let Some((_, level)) = force::best(&powers, Power::Pull)
             && self.power_ready(Power::Pull)
         {
-            let reach = ai::pull_reach(level);
+            let reach = ai::pull_reach_with_rules(level, self.book);
             let within = self
                 .target
                 .as_ref()
                 .is_some_and(|&(distance, _)| distance <= reach);
             if within
-                && let Some(cast) = ai::power_cast(
+                && let Some(cast) = ai::power_cast_with_rules(
                     force::PULL,
                     self.sheet,
                     self.fighter,
                     self.cost,
                     self.scripted,
+                    self.book,
                 )
             {
                 listed.push((
@@ -223,10 +232,10 @@ impl Chooser<'_> {
                 // left, though the party's inventory still counts them.
                 let own = pack.not_yet_taken(self.sheet, carried.row, self.now);
                 let left = carried.count.saturating_sub(own);
-                let used = items::use_of(carried.row)?;
+                let used = items::use_of_with_rules(carried.row, self.book)?;
                 let grenade = used == items::Use::Grenade;
                 let unthrown = left.saturating_sub((self.untaken)(carried.row));
-                let spendable = choose::may_spend(u32::from(unthrown));
+                let spendable = choose::may_spend_with_rules(u32::from(unthrown), self.book);
                 let allowed = if self.companion {
                     grenade && spendable
                 } else {
@@ -235,16 +244,20 @@ impl Chooser<'_> {
                 if !allowed {
                     return None;
                 }
+                let farthest = self.book.minds.items.grenade_farthest_m / UNIT;
                 let cast = if grenade {
-                    let (distance, _) = self.target.filter(|(far, _)| *far <= THROW_FARTHEST)?;
-                    ai::throw(distance)
+                    let (distance, _) = self.target.filter(|(far, _)| *far <= farthest)?;
+                    ai::throw_with_rules(distance, self.book)
                 } else if busy {
                     return None;
                 } else {
                     Cast::Hold(used.button(), 1)
                 };
-                let (kind, droids_only) =
-                    choose::kind_of(carried.row, (self.spell_facts)(carried.row))?;
+                let (kind, droids_only) = choose::kind_of_with_rules(
+                    carried.row,
+                    (self.spell_facts)(carried.row),
+                    self.book,
+                )?;
                 let option = Option_ {
                     choice: if grenade {
                         Choice::Grenade(carried.row)
@@ -357,11 +370,12 @@ pub(super) fn lowest_ally_health(
     (at, own): (Vec3, f32),
     seen: &[Seen],
     ally: &dyn Fn(&Seen) -> bool,
+    book: &rules::RuleBook,
 ) -> f32 {
     let Some((_, level)) = force::best(&sheet.powers, Power::Heal) else {
         return own;
     };
-    let reach = force::ja::HEAL_RANGE[usize::from(level.clamp(1, 3) - 1)];
+    let reach = book.force.heal.reach[usize::from(level.clamp(1, 3) - 1)];
     seen.iter()
         .filter(|entry| ally(entry) && apart(entry.ps.origin, at) <= reach)
         .map(|entry| entry.health)
@@ -370,7 +384,11 @@ pub(super) fn lowest_ally_health(
 
 /// What the hostiles in its fight fight with (`choose::Foes`). `in_fight`
 /// says whether a creature it sees is a living hostile in its fight.
-pub(super) fn foes(seen: &[Seen], in_fight: &dyn Fn(&Seen) -> bool) -> Foes {
+pub(super) fn foes(
+    seen: &[Seen],
+    in_fight: &dyn Fn(&Seen) -> bool,
+    book: &rules::RuleBook,
+) -> Foes {
     use crate::combat::effects::RESIST_TYPES;
     use crate::combat::sheet::damage_types::{BLUDGEONING, PIERCING, SLASHING};
     use crate::combat::sheet::type_rows;
@@ -382,7 +400,7 @@ pub(super) fn foes(seen: &[Seen], in_fight: &dyn Fn(&Seen) -> bool) -> Foes {
     let knows = |entry: &Seen, power: &dyn Fn(u16) -> bool| entry.sheet.powers.rows().any(power);
     let lightning = |row: u16| matches!(force::of_row(row), Some((Power::Lightning, _)));
     let at_foes = |row: u16| {
-        let kind = choose::kind_of(row, None).map(|(kind, _)| kind);
+        let kind = choose::kind_of_with_rules(row, None, book).map(|(kind, _)| kind);
         matches!(kind, Some(Kind::Disable | Kind::Damage | Kind::AreaDamage))
     };
     (seen.iter().filter(|entry| in_fight(entry))).fold(Foes::default(), |foes, entry| Foes {
@@ -441,23 +459,25 @@ pub(super) fn feat_change(
     sheet: &Sheet,
     fighter: &Fighter,
     sight: &FeatSight,
+    book: &rules::RuleBook,
 ) -> Option<(FeatLine, FeatWhy, FeatChange)> {
     let hand = fighter.hand;
     if Picks::player_picked(sheet, hand) {
         return None;
     }
-    let kit = Kit::of(sheet);
+    let kit = Kit::of_with_rules(sheet, book);
     if let Some(blade) = kit.blade(hand).filter(|_| kit.forced_style(hand).is_none()) {
         let singles = kit.singles(blade);
         let has = |line| choose::style_of(line).is_some_and(|style| singles.contains(&style));
-        let (line, why) = choose::feat_line(sight, false, has)?;
+        let (line, why) = choose::feat_line_with_rules(sight, false, has, book)?;
         let style = choose::style_of(line)?;
         let saber = &fighter.saber;
         let in_use = saber.queued.or(saber.style);
         return (in_use != Some(style)).then_some((line, why, FeatChange::Style(style)));
     }
     let melee = picks::chooses_melee(sheet, hand)?;
-    let (line, why) = choose::feat_line(sight, !melee, |line| line.known(sheet).is_some())?;
+    let (line, why) =
+        choose::feat_line_with_rules(sight, !melee, |line| line.known(sheet).is_some(), book)?;
     let row = line.known(sheet)?;
     (Picks::in_use(sheet, hand) != Some(line)).then_some((line, why, FeatChange::Line(row)))
 }
@@ -538,7 +558,9 @@ pub(super) fn log(tag: &str, option: &Option_, scene: &Scene) {
 
 #[cfg(feature = "probes")]
 pub(in crate::world) fn probe_choice(sheet: &Sheet, fighter: &Fighter, now: u64) -> Option<Choice> {
+    let book = &rules::DEFAULTS;
     let chooser = Chooser {
+        book,
         sheet,
         fighter,
         companion: true,

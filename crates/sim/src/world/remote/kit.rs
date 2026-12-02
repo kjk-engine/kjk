@@ -20,19 +20,11 @@ use crate::math::{self, Vec3, scale, short_to_degrees};
 use crate::remote::{KIT_BOLT, KIT_DART, KIT_SONIC};
 use crate::snapshot::SimId;
 
+#[allow(dead_code)]
 pub(crate) const BOLT_DAMAGE: u16 = rules::remote::bolt::DAMAGE;
-const BOLT_CADENCE_MS: u64 = rules::remote::bolt::CADENCE_MS;
-const BOLT_RANGE_M: f32 = rules::remote::bolt::RANGE_M;
-const SONIC_REACH_M: f32 = rules::remote::sonic::REACH_M;
-const SONIC_CONE_DEG: f32 = rules::remote::sonic::CONE_DEG;
-const SONIC_STRENGTH: f32 = rules::remote::sonic::STRENGTH;
-const SONIC_KNOCKDOWN_MS: u64 = rules::remote::sonic::KNOCKDOWN_MS;
-const SONIC_KNOCKDOWN_SIZE: u8 = rules::remote::sonic::KNOCKDOWN_SIZE;
-const SONIC_COOLDOWN_MS: u64 = rules::remote::sonic::COOLDOWN_MS;
-const DART_RANGE_M: f32 = rules::remote::dart::RANGE_M;
-const DART_REVIVE_COOLDOWN_MS: u64 = rules::remote::dart::REVIVE_COOLDOWN_MS;
-const DART_HEAL_COOLDOWN_MS: u64 = rules::remote::dart::HEAL_COOLDOWN_MS;
+#[cfg(feature = "probes")]
 pub(crate) const HEAL_PERMILLE: i32 = rules::remote::dart::HEAL_PERMILLE;
+#[cfg(feature = "probes")]
 pub(crate) const REVIVE_PERMILLE: i32 = rules::remote::dart::REVIVE_PERMILLE;
 /// The `visualeffects.2da` rows a stim dart shows on its patient: KOTOR's
 /// medpac's (`VFX_IMP_HEALING_SMALL`), and its full heal's for one got up
@@ -42,9 +34,15 @@ pub(crate) const REVIVED_VISUAL: u16 = 1019;
 
 /// What a shock bolt strikes with: its fixed points, untyped, the sim's
 /// own (not a story's staged blow).
+#[cfg(feature = "probes")]
 pub(crate) fn bolt_source() -> Source {
+    bolt_source_with_rules(&rules::DEFAULTS)
+}
+
+/// [`bolt_source`] reading a live [`rules::RuleBook`].
+pub(crate) fn bolt_source_with_rules(book: &rules::RuleBook) -> Source {
     Source::Script {
-        damage: BOLT_DAMAGE,
+        damage: book.remote.bolt.damage,
         damage_type: None,
         cast: false,
         shot: None,
@@ -118,6 +116,7 @@ pub(crate) fn kit(world: &mut World) {
         )
     };
     let bodies = bodies(world);
+    let book = world.resource::<super::super::RuleBookRes>().0.clone();
     let mut remotes = world.resource::<Remotes>().0.clone();
     let inputs = world.resource::<Inputs>().0.clone();
     let deeds = {
@@ -131,6 +130,9 @@ pub(crate) fn kit(world: &mut World) {
             states: states.as_deref(),
             bodies: &bodies,
         };
+        let bolt = &book.remote.bolt;
+        let sonic = &book.remote.sonic;
+        let dart = &book.remote.dart;
         for remote in remotes.iter_mut().filter(|remote| !remote.hidden) {
             let Some(command) = inputs.get(remote.seat) else {
                 continue;
@@ -140,10 +142,10 @@ pub(crate) fn kit(world: &mut World) {
             let pressed =
                 |button: u16, kit: usize| command.buttons & button != 0 && now >= ready[kit];
             if pressed(buttons::ATTACK, KIT_BOLT) {
-                remote.ready_ms[KIT_BOLT] = now + BOLT_CADENCE_MS;
-                let met = scene.first(remote.at, aim, BOLT_RANGE_M, |_| true);
+                remote.ready_ms[KIT_BOLT] = now + bolt.cadence_ms;
+                let met = scene.first(remote.at, aim, bolt.range_m, |_| true);
                 remote.bolt_to = met.map_or_else(
-                    || math::mad(remote.at, scene.open(remote.at, aim, BOLT_RANGE_M), aim),
+                    || math::mad(remote.at, scene.open(remote.at, aim, bolt.range_m), aim),
                     |(_, point)| point,
                 );
                 if let (Some((at, point)), Some(credit)) = (met, credit)
@@ -152,26 +154,26 @@ pub(crate) fn kit(world: &mut World) {
                     deeds.hits.push(Hit {
                         attacker: credit,
                         target: bodies[at].id,
-                        source: bolt_source(),
+                        source: bolt_source_with_rules(&book),
                         point: Some(scale(point, 1.0 / UNIT)),
                         direction: Some(aim),
                     });
                 }
             }
             if pressed(buttons::ALT_ATTACK, KIT_SONIC) {
-                remote.ready_ms[KIT_SONIC] = now + SONIC_COOLDOWN_MS;
-                for at in scene.cone(remote.at, aim) {
+                remote.ready_ms[KIT_SONIC] = now + sonic.cooldown_ms;
+                for at in scene.cone(remote.at, aim, &book) {
                     let body = &bodies[at];
                     if gate.fair(body.id) == gate::Fair::Yes {
                         let from = scale(remote.at, 1.0 / UNIT);
                         deeds
                             .thrown
-                            .push((body.id, from, body.size <= SONIC_KNOCKDOWN_SIZE));
+                            .push((body.id, from, body.size <= sonic.knockdown_size));
                     }
                 }
             }
             if pressed(buttons::MEDPAC, KIT_DART) && !lost && !whole_party_down {
-                let Some(at) = scene.dart(remote.at, aim) else {
+                let Some(at) = scene.dart(remote.at, aim, &book) else {
                     continue;
                 };
                 let body = &bodies[at];
@@ -188,13 +190,13 @@ pub(crate) fn kit(world: &mut World) {
                 if body.downed {
                     deeds
                         .revived
-                        .push((body.id, body.max_hp * REVIVE_PERMILLE / 1000));
-                    remote.ready_ms[KIT_DART] = now + DART_REVIVE_COOLDOWN_MS;
+                        .push((body.id, body.max_hp * dart.revive_permille / 1000));
+                    remote.ready_ms[KIT_DART] = now + dart.revive_cooldown_ms;
                 } else {
                     deeds
                         .heals
-                        .push((body.id, body.max_hp * HEAL_PERMILLE / 1000));
-                    remote.ready_ms[KIT_DART] = now + DART_HEAL_COOLDOWN_MS;
+                        .push((body.id, body.max_hp * dart.heal_permille / 1000));
+                    remote.ready_ms[KIT_DART] = now + dart.heal_cooldown_ms;
                 }
             }
         }
@@ -302,8 +304,9 @@ impl Scene<'_> {
     /// The living a Sonic Blast from `from` (m) along `aim` reaches: within
     /// `SONIC_REACH_M` (to the nearest point of its box), within half the
     /// cone of the aim and in clear sight.
-    fn cone(&self, from: Vec3, aim: Vec3) -> Vec<usize> {
-        let half = crate::math::sin_cos_deg(SONIC_CONE_DEG * 0.5).1;
+    fn cone(&self, from: Vec3, aim: Vec3, book: &rules::RuleBook) -> Vec<usize> {
+        let sonic = &book.remote.sonic;
+        let half = crate::math::sin_cos_deg(sonic.cone_deg * 0.5).1;
         (0..self.bodies.len())
             .filter(|&at| self.bodies[at].alive)
             .filter(|&at| {
@@ -314,7 +317,7 @@ impl Scene<'_> {
                 let (min, max) = body.bounds();
                 let nearest: Vec3 = std::array::from_fn(|i| from[i].clamp(min[i], max[i]));
                 math::dot(toward, aim) >= half
-                    && math::length(math::sub(nearest, from)) <= SONIC_REACH_M
+                    && math::length(math::sub(nearest, from)) <= sonic.reach_m
                     && self.clear(from, centre)
             })
             .collect()
@@ -323,16 +326,17 @@ impl Scene<'_> {
     /// A stim dart's party member: the one under the crosshair if it needs
     /// one, else the nearest downed, else the nearest hurt, in range and
     /// in clear sight.
-    fn dart(&self, from: Vec3, aim: Vec3) -> Option<usize> {
+    fn dart(&self, from: Vec3, aim: Vec3, book: &rules::RuleBook) -> Option<usize> {
+        let range = book.remote.dart.range_m;
         let aimed = self
-            .first(from, aim, DART_RANGE_M, |_| true)
+            .first(from, aim, range, |_| true)
             .map(|(at, _)| at)
             .filter(|&at| self.bodies[at].party && self.bodies[at].needs());
         aimed.or_else(|| {
             let away = |body: &Body| math::length(math::sub(body.centre(), from));
             (self.bodies.iter().enumerate())
                 .filter(|(_, body)| body.party && body.needs())
-                .filter(|(_, body)| away(body) <= DART_RANGE_M)
+                .filter(|(_, body)| away(body) <= range)
                 .filter(|(_, body)| self.clear(from, body.centre()))
                 .min_by(|(_, a), (_, b)| {
                     (!a.downed, away(a))
@@ -371,11 +375,12 @@ fn apply(world: &mut World, deeds: Deeds, now: u64, tick: u64) {
         return;
     }
     let anims = world.resource::<Static>().0.anims.clone();
-    let strength = crate::combat::force::ja::PUSH_PULL_STRENGTH * SONIC_STRENGTH;
+    let book = world.resource::<super::super::RuleBookRes>().0.clone();
+    let strength = book.force.push.strength * book.remote.sonic.strength;
     let mut query = world.query::<(&Id, &mut Player, &mut Fighting)>();
     for (id, mut player, mut fighting) in query.iter_mut(world) {
         for (_, from, knocks) in deeds.thrown.iter().filter(|(of, ..)| *of == id.0) {
-            let knockdown = knocks.then_some(SONIC_KNOCKDOWN_MS);
+            let knockdown = knocks.then_some(book.remote.sonic.knockdown_ms);
             super::super::thrown(
                 &mut player.0,
                 &mut fighting.0,
@@ -383,6 +388,7 @@ fn apply(world: &mut World, deeds: Deeds, now: u64, tick: u64) {
                 now,
                 strength,
                 knockdown,
+                &book,
             );
         }
         for (_, hp) in deeds.revived.iter().filter(|(of, _)| *of == id.0) {

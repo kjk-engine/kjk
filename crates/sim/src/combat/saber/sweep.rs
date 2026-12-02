@@ -35,9 +35,6 @@ use super::blades::normalize_180;
 pub const STEP: f32 = rules::sabers::sweep::STEP;
 /// The clash test's reach past the blade.
 pub const EXTRAPOLATE: f32 = rules::sabers::sweep::EXTRAPOLATE;
-/// A turn with a dot of the directions below 1 less this is cut into
-/// chunks.
-const ARC_STEP: f32 = rules::sabers::sweep::ARC_STEP;
 /// The sweep through a body a whole budget is delivered for (units of
 /// `Segment::worth` summed).
 pub const NOMINAL: f32 = rules::sabers::sweep::NOMINAL;
@@ -98,13 +95,27 @@ fn toward(a: f32, mut b: f32, t: f32) -> f32 {
 /// into chunks of at most `ARC_STEP` each; a blade that did not move
 /// sweeps nothing.
 pub fn segments(b0: Vec3, d0: Vec3, b1: Vec3, d1: Vec3, length: f32, arcs: bool) -> Vec<Segment> {
+    segments_with_rules(b0, d0, b1, d1, length, arcs, &rules::DEFAULTS)
+}
+
+/// [`segments`] reading a live [`rules::RuleBook`].
+pub fn segments_with_rules(
+    b0: Vec3,
+    d0: Vec3,
+    b1: Vec3,
+    d1: Vec3,
+    length: f32,
+    arcs: bool,
+    book: &rules::RuleBook,
+) -> Vec<Segment> {
+    let sweep = &book.sabers.sweep;
     let mut traces = Vec::new();
     if b0 == b1 && d0 == d1 {
         return traces;
     }
     let dot = if arcs { math::dot(d0, d1) } else { 1.0 };
-    let (step, mut at) = if dot < 1.0 - ARC_STEP {
-        let step = ARC_STEP / (1.0 - dot);
+    let (step, mut at) = if dot < 1.0 - sweep.arc_step {
+        let step = sweep.arc_step / (1.0 - dot);
         (step, step)
     } else {
         (0.0, 1.0)
@@ -121,7 +132,7 @@ pub fn segments(b0: Vec3, d0: Vec3, b1: Vec3, d1: Vec3, length: f32, arcs: bool)
                 angle_vectors(turned).0,
             )
         };
-        let mut up = STEP;
+        let mut up = sweep.step;
         while up <= length {
             let from = math::mad(base, up, direction);
             let to = math::mad(far_base, up, far_direction);
@@ -130,7 +141,7 @@ pub fn segments(b0: Vec3, d0: Vec3, b1: Vec3, d1: Vec3, length: f32, arcs: bool)
                 to,
                 length: math::length(math::sub(to, from)),
             });
-            up += STEP;
+            up += sweep.step;
         }
         if at >= 1.0 {
             return traces;
@@ -166,12 +177,25 @@ pub fn enters(segment: &Segment, body: &Body, half: f32) -> Option<f32> {
 /// the new tip and the new muzzle, each pushed `EXTRAPOLATE` further along
 /// its own motion.
 pub fn sweep_quad(b0: Vec3, d0: Vec3, b1: Vec3, d1: Vec3, length: f32) -> [[Vec3; 3]; 2] {
-    let reach = length + EXTRAPOLATE;
+    sweep_quad_with_rules(b0, d0, b1, d1, length, &rules::DEFAULTS)
+}
+
+/// [`sweep_quad`] reading a live [`rules::RuleBook`].
+pub fn sweep_quad_with_rules(
+    b0: Vec3,
+    d0: Vec3,
+    b1: Vec3,
+    d1: Vec3,
+    length: f32,
+    book: &rules::RuleBook,
+) -> [[Vec3; 3]; 2] {
+    let extrapolate = book.sabers.sweep.extrapolate;
+    let reach = length + extrapolate;
     let old_tip = math::mad(b0, reach, d0);
     let pushed = |old: Vec3, new: Vec3| {
         let mut way = math::sub(new, old);
         math::normalize(&mut way);
-        math::mad(new, EXTRAPOLATE, way)
+        math::mad(new, extrapolate, way)
     };
     let new_base = pushed(b0, b1);
     let new_tip = pushed(math::mad(b0, length, d0), math::mad(b1, length, d1));
@@ -244,16 +268,22 @@ impl Contact {
     /// several swings), one after, no more than a pass nor what is left of
     /// the budget; if any.
     pub fn due_share(&self, pay: Pay) -> Option<u16> {
+        self.due_share_with_rules(pay, &rules::DEFAULTS)
+    }
+
+    /// [`Contact::due_share`] reading a live [`rules::RuleBook`].
+    pub fn due_share_with_rules(&self, pay: Pay, book: &rules::RuleBook) -> Option<u16> {
         if self.pending <= 0.0 {
             return None;
         }
+        let sweep = &book.sabers.sweep;
         let pass = u32::from(pay.pass);
         let least = if self.delivered == 0 || pay.several {
-            (LEAST_SHARE * pass / 1000).max(1)
+            (sweep.least_share * pass / 1000).max(1)
         } else {
             1
         };
-        let share = ((self.pending / NOMINAL * pass as f32) as u32)
+        let share = ((self.pending / sweep.nominal * pass as f32) as u32)
             .clamp(least, pass)
             .min(u32::from(pay.budget.saturating_sub(self.delivered))) as u16;
         (share > 0).then_some(share)
@@ -379,18 +409,29 @@ impl Swing {
     /// of its cadence in a move of several swings (`several_swings`), so
     /// each swing that lands pays as a blow; all of it in any other.
     pub fn pass_share(&self) -> u16 {
+        self.pass_share_with_rules(&rules::DEFAULTS)
+    }
+
+    /// [`Swing::pass_share`] reading a live [`rules::RuleBook`].
+    pub fn pass_share_with_rules(&self, book: &rules::RuleBook) -> u16 {
         if !several_swings(self.saber_move) {
             return 1000;
         }
-        let whole = u64::from(damage::WHOLE_CADENCE_MS) * u64::from(PASS_BLOWS);
+        let whole =
+            u64::from(damage::whole_cadence_ms(book)) * u64::from(book.sabers.sweep.pass_blows);
         (whole / u64::from(self.cadence_ms.max(1))).min(1000) as u16
     }
 
     /// What it may deliver a body in all (thousandths of a roll):
     /// `SEVERAL_BUDGET` in a move of several swings, one roll in any other.
     pub fn budget(&self) -> u16 {
+        self.budget_with_rules(&rules::DEFAULTS)
+    }
+
+    /// [`Swing::budget`] reading a live [`rules::RuleBook`].
+    pub fn budget_with_rules(&self, book: &rules::RuleBook) -> u16 {
         if several_swings(self.saber_move) {
-            SEVERAL_BUDGET as u16
+            book.sabers.sweep.several_budget as u16
         } else {
             1000
         }
@@ -398,19 +439,29 @@ impl Swing {
 
     /// What it pays a body (`Pay`).
     pub fn pay(&self) -> Pay {
+        self.pay_with_rules(&rules::DEFAULTS)
+    }
+
+    /// [`Swing::pay`] reading a live [`rules::RuleBook`].
+    pub fn pay_with_rules(&self, book: &rules::RuleBook) -> Pay {
         if !several_swings(self.saber_move) {
             return Pay::ONE;
         }
         Pay {
-            pass: self.pass_share(),
-            budget: self.budget(),
+            pass: self.pass_share_with_rules(book),
+            budget: self.budget_with_rules(book),
             several: true,
         }
     }
 
     /// `contact`'s share due now (`Contact::due_share`).
     pub fn due_share(&self, contact: &Contact) -> Option<u16> {
-        contact.due_share(self.pay())
+        self.due_share_with_rules(contact, &rules::DEFAULTS)
+    }
+
+    /// [`Swing::due_share`] reading a live [`rules::RuleBook`].
+    pub fn due_share_with_rules(&self, contact: &Contact, book: &rules::RuleBook) -> Option<u16> {
+        contact.due_share_with_rules(self.pay_with_rules(book), book)
     }
 
     /// Whether this is the swing of `saber_move` begun with the torso's
@@ -505,14 +556,28 @@ impl Swing {
     /// of them when `ending`), at the share its sweep is of `NOMINAL`, up to
     /// what is left of one budget.
     pub fn due(&mut self, now: u64, ending: bool) -> Vec<Delivery> {
-        let (cadence_ms, pay) = (self.cadence_ms, self.pay());
-        let gap_ms = if pay.several { PASS_GAP_MS } else { 0 };
+        self.due_with_rules(now, ending, &rules::DEFAULTS)
+    }
+
+    /// [`Swing::due`] reading a live [`rules::RuleBook`].
+    pub fn due_with_rules(
+        &mut self,
+        now: u64,
+        ending: bool,
+        book: &rules::RuleBook,
+    ) -> Vec<Delivery> {
+        let (cadence_ms, pay) = (self.cadence_ms, self.pay_with_rules(book));
+        let gap_ms = if pay.several {
+            book.sabers.sweep.pass_gap_ms
+        } else {
+            0
+        };
         let mut out = Vec::new();
         for contact in self.contacts.iter_mut().flatten() {
             if !ending && contact.touched_ms + gap_ms >= now {
                 continue;
             }
-            let due = contact.due_share(pay);
+            let due = contact.due_share_with_rules(pay, book);
             contact.pending = 0.0;
             let Some(share) = due else {
                 continue;

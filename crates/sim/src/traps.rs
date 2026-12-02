@@ -4,12 +4,6 @@
 //! applies them (`world::traps`).
 
 use crate::module::ObjectData;
-use rules::interaction::checks;
-use rules::traps::detect;
-use rules::traps::disarm;
-use rules::traps::door_mines;
-use rules::traps::lay;
-use rules::traps::recover;
 
 #[cfg(feature = "probes")]
 mod probes;
@@ -149,26 +143,50 @@ pub struct Laid {
 /// (`detect::DIE`) + `detect::BASE`, `detect::RUNNING` less while running,
 /// reaching its detect DC.
 pub fn detects(awareness: i16, d10: u8, running: bool, dc: u8) -> bool {
-    awareness + i16::from(d10) + detect::BASE - if running { detect::RUNNING } else { 0 }
+    detects_with_rules(awareness, d10, running, dc, &rules::DEFAULTS)
+}
+
+/// [`detects`] reading a live [`rules::RuleBook`].
+pub fn detects_with_rules(
+    awareness: i16,
+    d10: u8,
+    running: bool,
+    dc: u8,
+    book: &rules::RuleBook,
+) -> bool {
+    let detect = &book.traps.detect;
+    awareness + i16::from(d10) + detect.base - if running { detect.running } else { 0 }
         >= i16::from(dc)
 }
 
 /// The sum of a check: the die rolled (in combat), else `checks::TAKEN`.
-fn sum(total: i16, roll: Option<u8>) -> i16 {
-    i16::from(roll.unwrap_or(checks::TAKEN)) + total
+fn sum(total: i16, roll: Option<u8>, book: &rules::RuleBook) -> i16 {
+    i16::from(roll.unwrap_or(book.interaction.checks.taken)) + total
 }
 
 /// Disarming: a trap the party made yields; else the sum against the DC
 /// (0 counts as 1), never past `HOPELESS_DC`; short by more than
 /// `disarm::SPRINGS_SHORT_BY`, it springs.
 pub fn disarm(total: i16, roll: Option<u8>, dc: u8, own: bool) -> Outcome {
+    disarm_with_rules(total, roll, dc, own, &rules::DEFAULTS)
+}
+
+/// [`disarm`] reading a live [`rules::RuleBook`].
+pub fn disarm_with_rules(
+    total: i16,
+    roll: Option<u8>,
+    dc: u8,
+    own: bool,
+    book: &rules::RuleBook,
+) -> Outcome {
     if own {
         return Outcome::Done;
     }
-    let (got, dc) = (sum(total, roll), i16::from(dc.max(1)));
-    if dc <= HOPELESS_DC && got >= dc {
+    let disarm = &book.traps.disarm;
+    let (got, dc) = (sum(total, roll, book), i16::from(dc.max(1)));
+    if dc <= disarm.hopeless_dc && got >= dc {
         Outcome::Done
-    } else if got < dc - disarm::SPRINGS_SHORT_BY {
+    } else if got < dc - disarm.springs_short_by {
         Outcome::Sprung
     } else {
         Outcome::Failed
@@ -178,16 +196,28 @@ pub fn disarm(total: i16, roll: Option<u8>, dc: u8, own: bool) -> Outcome {
 /// Recovering: as disarming against `recover::HARDER` more; short by more
 /// than `recover::SPRINGS_SHORT_BY`, it springs.
 pub fn recover(total: i16, roll: Option<u8>, dc: u8, own: bool) -> Outcome {
+    recover_with_rules(total, roll, dc, own, &rules::DEFAULTS)
+}
+
+/// [`recover`] reading a live [`rules::RuleBook`].
+pub fn recover_with_rules(
+    total: i16,
+    roll: Option<u8>,
+    dc: u8,
+    own: bool,
+    book: &rules::RuleBook,
+) -> Outcome {
     if own {
         return Outcome::Done;
     }
+    let recover = &book.traps.recover;
     let (got, dc) = (
-        sum(total, roll),
-        i16::from(dc.max(1)) + i16::from(recover::HARDER),
+        sum(total, roll, book),
+        i16::from(dc.max(1)) + i16::from(recover.harder),
     );
     if got >= dc {
         Outcome::Done
-    } else if got < dc - recover::SPRINGS_SHORT_BY {
+    } else if got < dc - recover.springs_short_by {
         Outcome::Sprung
     } else {
         Outcome::Failed
@@ -200,14 +230,26 @@ pub fn recover(total: i16, roll: Option<u8>, dc: u8, own: bool) -> Outcome {
 /// roll) a failure by more than `lay::LAYS_ANYWAY_SHORT_BY` lays it all the
 /// same (KOTOR's, Q-0142).
 pub fn lay(total: i16, base_ranks: u8, roll: Option<u8>, row: &TrapRow) -> (i16, Option<Laid>) {
-    let got = sum(total, roll)
-        + if base_ranks >= lay::RANKS_FOR_BONUS {
-            lay::RANKS_BONUS
+    lay_with_rules(total, base_ranks, roll, row, &rules::DEFAULTS)
+}
+
+/// [`lay`] reading a live [`rules::RuleBook`].
+pub fn lay_with_rules(
+    total: i16,
+    base_ranks: u8,
+    roll: Option<u8>,
+    row: &TrapRow,
+    book: &rules::RuleBook,
+) -> (i16, Option<Laid>) {
+    let lay = &book.traps.lay;
+    let got = sum(total, roll, book)
+        + if base_ranks >= lay.ranks_for_bonus {
+            lay.ranks_bonus
         } else {
             0
         };
     let set = i16::from(row.set_dc);
-    let laid = got >= set || (roll.is_some() && got < set - lay::LAYS_ANYWAY_SHORT_BY);
+    let laid = got >= set || (roll.is_some() && got < set - lay.lays_anyway_short_by);
     let dc = |modifier: u8| (i16::from(modifier) + got).clamp(0, 255) as u8;
     (
         got,
@@ -222,7 +264,17 @@ pub fn lay(total: i16, base_ranks: u8, roll: Option<u8>, row: &TrapRow) -> (i16,
 /// toward its creator, else its faction, `HOSTILE_AT_MOST` or less), not
 /// of its faction, not immune to traps.
 pub fn springs(standing: u8, same_faction: bool, immune: bool) -> bool {
-    standing <= rules::world::factions::HOSTILE_AT_MOST && !same_faction && !immune
+    springs_with_rules(standing, same_faction, immune, &rules::DEFAULTS)
+}
+
+/// [`springs`] reading a live [`rules::RuleBook`].
+pub fn springs_with_rules(
+    standing: u8,
+    same_faction: bool,
+    immune: bool,
+    book: &rules::RuleBook,
+) -> bool {
+    standing <= book.world.factions.hostile_at_most && !same_faction && !immune
 }
 
 /// Of kits' `traps.2da` rows, the one laid first: the deadliest tier (a
@@ -256,8 +308,13 @@ pub fn blastable(facts: &crate::module::ObjectData, locked: bool) -> bool {
 /// exe's table for rows 4 to 26 (`door_mines::STRENGTH`), none for the
 /// rest.
 pub fn blast_strength(row: u8) -> u8 {
+    blast_strength_with_rules(row, &rules::DEFAULTS)
+}
+
+/// [`blast_strength`] reading a live [`rules::RuleBook`].
+pub fn blast_strength_with_rules(row: u8, book: &rules::RuleBook) -> u8 {
     row.checked_sub(4)
-        .and_then(|at| door_mines::STRENGTH.get(usize::from(at)))
+        .and_then(|at| book.traps.door_mines.strength.get(usize::from(at)))
         .copied()
         .unwrap_or(0)
 }
@@ -268,12 +325,24 @@ pub fn blast_strength(row: u8) -> u8 {
 /// and the mine's strength) and whether it reaches the lock's open DC
 /// (TSL's line 128535 shows a door's).
 pub fn blasts(demolitions: i16, strength: u8, dc: u8, door: bool) -> (i16, bool) {
+    blasts_with_rules(demolitions, strength, dc, door, &rules::DEFAULTS)
+}
+
+/// [`blasts`] reading a live [`rules::RuleBook`].
+pub fn blasts_with_rules(
+    demolitions: i16,
+    strength: u8,
+    dc: u8,
+    door: bool,
+    book: &rules::RuleBook,
+) -> (i16, bool) {
+    let door_mines = &book.traps.door_mines;
     let divisor = if door {
-        door_mines::DEMOLITIONS_DIVISOR
+        door_mines.demolitions_divisor
     } else {
-        door_mines::PLACEABLE_DIVISOR
+        door_mines.placeable_divisor
     };
-    let sum = door_mines::BLAST_BASE + demolitions / divisor + i16::from(strength);
+    let sum = door_mines.blast_base + demolitions / divisor + i16::from(strength);
     (sum, sum >= i16::from(dc))
 }
 
@@ -286,11 +355,31 @@ pub fn lock_kit(
     door: bool,
     rows: impl IntoIterator<Item = u8>,
 ) -> Option<u8> {
+    lock_kit_with_rules(demolitions, dc, door, rows, &rules::DEFAULTS)
+}
+
+/// [`lock_kit`] reading a live [`rules::RuleBook`].
+pub fn lock_kit_with_rules(
+    demolitions: i16,
+    dc: u8,
+    door: bool,
+    rows: impl IntoIterator<Item = u8>,
+    book: &rules::RuleBook,
+) -> Option<u8> {
     let rows: Vec<u8> = rows.into_iter().collect();
-    let key = |row: &u8| (blast_strength(*row), *row);
+    let key = |row: &u8| (blast_strength_with_rules(*row, book), *row);
     let opens = rows
         .iter()
-        .filter(|row| blasts(demolitions, blast_strength(**row), dc, door).1)
+        .filter(|row| {
+            blasts_with_rules(
+                demolitions,
+                blast_strength_with_rules(**row, book),
+                dc,
+                door,
+                book,
+            )
+            .1
+        })
         .min_by_key(|row| key(row));
     opens
         .or_else(|| rows.iter().max_by_key(|row| key(row)))
@@ -324,8 +413,14 @@ pub fn shootable(bits: u8, on_lock: bool, own_script: Option<&str>, row: Option<
 /// lowest and its highest corner. It reaches `SHOT_RADIUS_M` each way
 /// across the floor and `SHOT_HEIGHT_M` up.
 pub fn shot_box(middle: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    shot_box_with_rules(middle, &rules::DEFAULTS)
+}
+
+/// [`shot_box`] reading a live [`rules::RuleBook`].
+pub fn shot_box_with_rules(middle: [f32; 3], book: &rules::RuleBook) -> ([f32; 3], [f32; 3]) {
     let [x, y, z] = middle;
-    let (half, height) = (SHOT_RADIUS_M, SHOT_HEIGHT_M);
+    let shooting = &book.traps.shooting;
+    let (half, height) = (shooting.radius_m, shooting.height_m);
     ([x - half, y - half, z], [x + half, y + half, z + height])
 }
 
