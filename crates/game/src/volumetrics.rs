@@ -122,7 +122,7 @@ impl Plugin for VolumetricsPlugin {
                 (
                     mark.in_set(DeclarePrepassNeeds)
                         .after(crate::temporal::Applied),
-                    gather_volumetric_lights.after(crate::temporal::Applied),
+                    gather_volumetric_lights.after(mark),
                 ),
             );
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
@@ -440,49 +440,13 @@ fn init(mut commands: Commands, cache: Res<PipelineCache>, fullscreen: Res<Fulls
         }),
         ..default()
     });
-    let (march_rt_layout, march_rt_id) = if crate::ray_structures::available() {
-        let rt_layout = BindGroupLayoutDescriptor::new(
-            "volumetrics_march_rt",
-            &BindGroupLayoutEntries::sequential(
-                ShaderStages::FRAGMENT,
-                (
-                    texture_depth_2d(),
-                    uniform_buffer::<ViewUniform>(true),
-                    uniform_buffer::<[Vec4; 103]>(false),
-                    acceleration_structure(),
-                ),
-            ),
-        );
-        let rt_id = cache.queue_render_pipeline(RenderPipelineDescriptor {
-            label: Some("volumetrics_march_rt".into()),
-            layout: vec![rt_layout.clone()],
-            vertex: fullscreen.to_vertex_state(),
-            fragment: Some(FragmentState {
-                shader: SHADER_RT,
-                shader_defs: vec![
-                    ShaderDefVal::from("VOL_MARCH"),
-                    ShaderDefVal::from("VOL_RT_OCCLUSION"),
-                ],
-                entry_point: Some("march_half".into()),
-                targets: vec![Some(ColorTargetState {
-                    format: TextureFormat::Rgba16Float,
-                    blend: None,
-                    write_mask: ColorWrites::ALL,
-                })],
-            }),
-            ..default()
-        });
-        (Some(rt_layout), Some(rt_id))
-    } else {
-        (None, None)
-    };
     commands.insert_resource(Pipeline {
         march_layout,
-        march_rt_layout,
+        march_rt_layout: None,
         composite_layout,
         fullscreen: fullscreen.clone(),
         march_id,
-        march_rt_id,
+        march_rt_id: None,
         composite_ids: HashMap::new(),
     });
 }
@@ -496,6 +460,44 @@ fn prepare(
     let pipeline = &mut *pipeline;
     let debug = debug_mode() != 0;
     for (entity, view) in &views {
+        if pipeline.march_rt_id.is_none()
+            && crate::ray_structures::available()
+            && crate::rolloff::enhanced_in_shaders()
+        {
+            let rt_layout = BindGroupLayoutDescriptor::new(
+                "volumetrics_march_rt",
+                &BindGroupLayoutEntries::sequential(
+                    ShaderStages::FRAGMENT,
+                    (
+                        texture_depth_2d(),
+                        uniform_buffer::<ViewUniform>(true),
+                        uniform_buffer::<[Vec4; 103]>(false),
+                        acceleration_structure(),
+                    ),
+                ),
+            );
+            let rt_id = cache.queue_render_pipeline(RenderPipelineDescriptor {
+                label: Some("volumetrics_march_rt".into()),
+                layout: vec![rt_layout.clone()],
+                vertex: pipeline.fullscreen.to_vertex_state(),
+                fragment: Some(FragmentState {
+                    shader: SHADER_RT,
+                    shader_defs: vec![
+                        ShaderDefVal::from("VOL_MARCH"),
+                        ShaderDefVal::from("VOL_RT_OCCLUSION"),
+                    ],
+                    entry_point: Some("march_half".into()),
+                    targets: vec![Some(ColorTargetState {
+                        format: TextureFormat::Rgba16Float,
+                        blend: None,
+                        write_mask: ColorWrites::ALL,
+                    })],
+                }),
+                ..default()
+            });
+            pipeline.march_rt_layout = Some(rt_layout);
+            pipeline.march_rt_id = Some(rt_id);
+        }
         let format = view.target_format;
         let composite = *pipeline
             .composite_ids
@@ -632,12 +634,14 @@ fn pass(
     mut view_cache: Local<HashMap<RetainedViewEntity, ViewVolumetricsCache>>,
     mut ctx: RenderContext,
 ) {
+    let (extracted, camera, target, view_offset, prepass, resolution, id) = view.into_inner();
+    let march_rt_render = id.march_rt.and_then(|rid| compiled.render(&cache, rid));
+    let march_render = compiled.render(&cache, id.march);
+    let comp_render = compiled.render(&cache, id.composite);
     let has_suns = state.sun_dir.w > 0.5 || state.sun2_dir.w > 0.5;
     if !has_suns && state.light_count == 0 {
         return;
     }
-    let (extracted, camera, target, view_offset, prepass, resolution, id) = view.into_inner();
-    let march_rt_render = id.march_rt.and_then(|rid| compiled.render(&cache, rid));
     let (
         Some(pipeline),
         Some(march_render),
@@ -647,8 +651,8 @@ fn pass(
         Some(depth),
     ) = (
         pipeline,
-        compiled.render(&cache, id.march),
-        compiled.render(&cache, id.composite),
+        march_render,
+        comp_render,
         view_uniforms.uniforms.binding(),
         view_uniforms.uniforms.buffer(),
         &prepass.depth,

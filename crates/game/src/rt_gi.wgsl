@@ -150,11 +150,12 @@ fn eval_fitted_at(pos: vec3<f32>, surf_n: vec3<f32>) -> vec3<f32> {
     }
     let first = head.z + 2u * (listed >> 12u);
     let n_eval = min(count, 18u);
-    let stride = max(count / n_eval, 1u);
+    let stride = f32(count) / f32(n_eval);
+    let jitter = fract(sin(dot(pos, vec3<f32>(12.9898, 78.233, 37.719)) + gi_params.header.spacing_frame.w * 0.61803399) * 43758.5453);
     let max_idx = len_words - 1u;
     var sum = vec3<f32>(0.0);
     for (var i = 0u; i < n_eval; i++) {
-        let entry_idx = min(i * stride, count - 1u);
+        let entry_idx = min(u32((f32(i) + jitter) * stride), count - 1u);
         let base_word = first + 2u * entry_idx;
         if base_word + 1u > max_idx {
             break;
@@ -285,7 +286,10 @@ fn sample_prev_ddgi(pos: vec3<f32>, surf_n: vec3<f32>, use_dyn: bool) -> vec3<f3
                 }
                 let slot = probe_slot_of_cell(cell);
                 let p = ddgi.probes[min(slot, DDGI_COUNT - 1u)];
-                if p.cell_state.w <= 0 || any(p.cell_state.xyz != cell) {
+                if p.cell_state.w <= 0
+                    || any(p.cell_state.xyz != cell)
+                    || abs(p.reloc.w - gi_params.header.bounce_params.w) >= 0.5
+                {
                     continue;
                 }
                 let trilinear = select(1.0 - frac.x, frac.x, dx == 1)
@@ -345,7 +349,7 @@ fn update(
 
     var hit_rad = vec3<f32>(0.0);
     var dyn_rad = vec3<f32>(0.0);
-    var hit_dist = 24.0;
+    var hit_dist = 32.0;
     var is_back = 0.0;
     var is_sky = 0.0;
 
@@ -408,10 +412,12 @@ fn update(
         ddgi.header = gi_params.header;
     }
 
-    var closest_dist = 100.0;
-    var closest_dir = vec3<f32>(0.0);
-    var farthest_dist = -1.0;
-    var farthest_dir = vec3<f32>(0.0);
+    var closest_back_dist = 100.0;
+    var closest_back_dir = vec3<f32>(0.0);
+    var closest_front_dist = 100.0;
+    var closest_front_dir = vec3<f32>(0.0);
+    var farthest_front_dist = -1.0;
+    var farthest_front_dir = vec3<f32>(0.0);
     var back_count = 0.0;
 
     for (var k = 0u; k < RAYS_PER_PROBE; k++) {
@@ -419,18 +425,18 @@ fn update(
         let back = w_rad[k].w;
         back_count = back_count + back;
         if back > 0.5 {
-            if d_vec.w < closest_dist {
-                closest_dist = d_vec.w;
-                closest_dir = d_vec.xyz;
+            if d_vec.w < closest_back_dist {
+                closest_back_dist = d_vec.w;
+                closest_back_dir = d_vec.xyz;
             }
         } else {
-            if d_vec.w < closest_dist {
-                closest_dist = d_vec.w;
-                closest_dir = d_vec.xyz;
+            if d_vec.w < closest_front_dist {
+                closest_front_dist = d_vec.w;
+                closest_front_dir = d_vec.xyz;
             }
-            if d_vec.w > farthest_dist {
-                farthest_dist = d_vec.w;
-                farthest_dir = d_vec.xyz;
+            if d_vec.w > farthest_front_dist {
+                farthest_front_dist = d_vec.w;
+                farthest_front_dir = d_vec.xyz;
             }
         }
     }
@@ -438,13 +444,14 @@ fn update(
     let back_ratio = back_count / f32(RAYS_PER_PROBE);
     var new_reloc = prev_reloc;
     if back_ratio > 0.25 {
-        if farthest_dist > 0.6 {
-            new_reloc = new_reloc + farthest_dir * 0.14;
-        } else {
-            new_reloc = new_reloc - closest_dir * 0.12;
+        if closest_back_dist < 100.0 {
+            // Move through the nearest backface back into open space.
+            new_reloc = new_reloc + closest_back_dir * (closest_back_dist + 0.14);
+        } else if farthest_front_dist > 0.6 {
+            new_reloc = new_reloc + farthest_front_dir * 0.14;
         }
-    } else if closest_dist < 0.22 {
-        new_reloc = new_reloc - closest_dir * (0.22 - closest_dist) * 0.45;
+    } else if closest_front_dist < 0.22 {
+        new_reloc = new_reloc - closest_front_dir * (0.22 - closest_front_dist) * 0.45;
     }
     let reloc_lim = spacing * 0.42;
     new_reloc = clamp(new_reloc, -reloc_lim, reloc_lim);

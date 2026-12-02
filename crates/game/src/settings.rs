@@ -1528,14 +1528,14 @@ impl Settings {
     /// a temporal anti-aliasing mode, so they set TAA unless the player has
     /// already chosen a temporal mode. Classic and Low turn on nothing that
     /// needs one, so they keep the player's anti-aliasing.
-    fn apply_graphics_preset(&mut self, preset: &str) {
+    fn apply_graphics_preset(&mut self, preset: &str) -> bool {
         let rays = crate::ray_structures::available();
         let (ultra_shadows, ultra_rt_direct, ultra_rt) = if rays {
             ("ultra", "auto", "true")
         } else {
             ("high", "off", "false")
         };
-        let enhanced_lighting = if self.lightmaps_picked() || crate::lighting_bakes::chosen() {
+        let enhanced_lighting = if self.lightmaps_picked() || crate::lighting_bakes::next_area() {
             crate::lighting_bakes::SETTING_VALUE
         } else {
             "enhanced"
@@ -1636,7 +1636,7 @@ impl Settings {
                 ("display.grass", "true"),
                 (ANISOTROPY, "16"),
             ],
-            _ => return,
+            _ => return false,
         };
         for (name, val) in bundle {
             self.values.insert(name.into(), val.into());
@@ -1646,6 +1646,7 @@ impl Settings {
             let taa = crate::temporal::Antialias::Taa.name();
             self.values.insert("display.msaa".into(), taa.into());
         }
+        true
     }
 
     /// `key` set to `value`; `reset` puts a page's settings (or `keys`, or
@@ -1653,9 +1654,10 @@ impl Settings {
     /// use, chords a chord (or `none`).
     pub fn apply(&mut self, key: &str, value: &str) {
         if key == "display.preset" {
-            self.apply_graphics_preset(value);
-            self.values.insert(key.into(), value.into());
-            self.save();
+            if self.apply_graphics_preset(value) || value == "custom" {
+                self.values.insert(key.into(), value.into());
+                self.save();
+            }
             return;
         }
         // A camera's preset sets its sliders (Custom, the cycle's last, and
@@ -2047,10 +2049,15 @@ impl Settings {
             BLOOM_BASE, OverlayKey, SsrQuality, TonemapMode, VisualSettings, VolumetricsQuality,
         };
         let get = |key: &str| self.values.get(key).map(String::as_str);
-        let bool_or = |key: &str, default: bool| match get(key).map(str::trim) {
-            Some("false" | "off" | "0") => false,
-            Some("true" | "on" | "1") => true,
-            _ => default,
+        let bool_or = |key: &str, default: bool| {
+            let Some(v) = get(key).map(|s| s.trim().to_ascii_lowercase()) else {
+                return default;
+            };
+            match v.as_str() {
+                "false" | "off" | "0" => false,
+                "true" | "on" | "1" => true,
+                _ => default,
+            }
         };
         let f32_or = |key: &str, default: f32, min: f32, max: f32| -> f32 {
             get(key)

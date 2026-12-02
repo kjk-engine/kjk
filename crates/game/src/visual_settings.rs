@@ -358,6 +358,8 @@ impl EnvOverrides {
 
         Self {
             tonemap: get("KJK_TONEMAP").as_deref().map(TonemapMode::named),
+            // Raw Bevy `Bloom::intensity` in `[0.0, 0.30]` (unlike `display.bloom`,
+            // which is a `[0.0, 2.5]` multiplier on `BLOOM_BASE`).
             bloom_strength: float_var("KJK_BLOOM", 0.0, 0.30),
             exposure_bias: float_var("KJK_EXPOSURE_BIAS", -1.0, 1.0),
             pbr: bool_var("KJK_PBR"),

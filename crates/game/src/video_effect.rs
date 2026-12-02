@@ -473,6 +473,7 @@ struct ViewVideoEffectCache {
 fn pass(
     view: ViewQuery<(&ExtractedView, &ViewTarget, &VideoGrade, &PipelineId)>,
     pipeline: Res<Pipeline>,
+    compiled: Res<crate::warmup::Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
@@ -480,7 +481,7 @@ fn pass(
     mut ctx: RenderContext,
 ) {
     let (extracted, target, grade, id) = view.into_inner();
-    let Some(render) = cache.get_render_pipeline(id.0) else {
+    let Some(render) = compiled.render(&cache, id.0) else {
         return;
     };
     let post = target.post_process_write();

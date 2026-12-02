@@ -977,9 +977,10 @@ fn probe_light(owner: u32, normal: vec3<f32>) -> vec4<f32> {
     if light[0].w < 0.5 {
         return vec4<f32>(0.0);
     }
+    let use_sun_curve = probe_sun() && !(probe_list.sun_colour.w > 0.5 && light[5].w < 0.5);
     if dot(normal, normal) < 1e-8 {
         let mean = (light[0].rgb + light[1].rgb + light[2].rgb + light[3].rgb + light[4].rgb + light[5].rgb) / 6.0;
-        if probe_sun() {
+        if use_sun_curve {
             // The mean of how squarely the six sides face the sun.
             let facing = dot(abs(probe_list.sun_way.xyz), vec3<f32>(1.0)) / 6.0;
             return vec4<f32>(probe_sun_curve(mean + probe_list.sun_colour.rgb * facing * light[1].w), 1.0);
@@ -992,7 +993,7 @@ fn probe_light(owner: u32, normal: vec3<f32>) -> vec4<f32> {
     let y = select(light[3].rgb, light[2].rgb, n.y > 0.0);
     let z = select(light[5].rgb, light[4].rgb, n.z > 0.0);
     let blended = x * w.x + y * w.y + z * w.z;
-    if probe_sun() {
+    if use_sun_curve {
         let facing = max(0.0, dot(n, probe_list.sun_way.xyz));
         return vec4<f32>(probe_sun_curve(blended + probe_list.sun_colour.rgb * facing * light[1].w), 1.0);
     }
@@ -1060,7 +1061,7 @@ fn probe_light_above(owner: u32, normal: vec3<f32>) -> vec3<f32> {
         return vec3<f32>(0.0);
     }
     var up = light[2].rgb;
-    if probe_sun() {
+    if probe_sun() && !(probe_list.sun_colour.w > 0.5 && light[5].w < 0.5) {
         // Under the live sun the up colour is linear and without the sun.
         up = probe_sun_curve(up + probe_list.sun_colour.rgb * max(0.0, probe_list.sun_way.y) * light[1].w);
     }
@@ -2696,7 +2697,7 @@ fn screen_contact_shadow(
         if delta > min_thick && delta < max_thick {
             let edge_fade = smoothstep(0.0, 0.08, min(frame_uv.x, 1.0 - frame_uv.x))
                 * smoothstep(0.0, 0.08, min(frame_uv.y, 1.0 - frame_uv.y));
-            let weight = (1.0 - march_t / max_len) * smoothstep(max_thick, min_thick, delta) * edge_fade;
+            let weight = (1.0 - march_t / max_len) * (1.0 - smoothstep(min_thick, max_thick, delta)) * edge_fade;
             occluded = max(occluded, weight);
             if occluded > 0.85 {
                 break;
@@ -2783,7 +2784,7 @@ fn sample_water_spectrum(
     let c2 = sample_water_cascade(coord, 12.7, CASCADE2_CS, vec2<f32>(0.032, -0.015), t, lod2);
 
     // Cascade 3: Fine sparkle ripples (~4.1 m tile, 221 deg, skipped at distance)
-    let fine_fade = smoothstep(140.0, 18.0, cam_dist);
+    let fine_fade = 1.0 - smoothstep(18.0, 140.0, cam_dist);
     var c3 = vec4<f32>(0.0, 0.0, 0.5, 0.25);
     if fine_fade > 0.002 {
         let lod3 = clamp(log2(max(cam_dist / 5.5, 1.0)), 0.0, 6.5);
@@ -2980,8 +2981,8 @@ fn water_modern_core(
             h2_u = textureSampleLevel(bump_normal_texture, base_sampler, uv2 + vec2<f32>(tex_step.x, 0.0), 0.0).r - h2;
             h2_v = textureSampleLevel(bump_normal_texture, base_sampler, uv2 + vec2<f32>(0.0, tex_step.y), 0.0).r - h2;
         }
-        let dp2perp = cross(dp2, normal);
-        let dp1perp = cross(normal, dp1);
+        let dp2perp = cross(normal, dp2);
+        let dp1perp = cross(dp1, normal);
         let tangent = dp2perp * duv1.x + dp1perp * duv2.x;
         let bitangent = dp2perp * duv1.y + dp1perp * duv2.y;
         let scale = inverseSqrt(max(max(dot(tangent, tangent), dot(bitangent, bitangent)), 1e-20));
@@ -3023,15 +3024,15 @@ fn water_modern_core(
                     let wave_u = fract(d_shoal * 0.135 + globals.time * 0.111);
                     let front_tilt = smoothstep(0.0, 0.16, wave_u) * (1.0 - smoothstep(0.16, 0.34, wave_u));
                     let back_tilt = smoothstep(0.28, 0.55, wave_u) * (1.0 - smoothstep(0.55, 0.96, wave_u));
-                    let shoal_amp = smoothstep(17.5, 2.4, sdf.shore_dist) * smoothstep(-1.8, 0.4, sdf.shore_dist);
+                    let shoal_amp = (1.0 - smoothstep(2.4, 17.5, sdf.shore_dist)) * smoothstep(-1.8, 0.4, sdf.shore_dist);
                     shore_slope = sdf.shore_dir * ((front_tilt * 0.48 - back_tilt * 0.20) * shoal_amp);
                     foam_crest_lift = front_tilt * shoal_amp;
 
                     // Coherent breaking whitewater bore with physically advected cellular foam webbing.
                     if sdf.shore_dist < 6.5 {
                         let bore_env = smoothstep(0.07, 0.18, wave_u)
-                            * smoothstep(0.68, 0.20, wave_u)
-                            * smoothstep(6.5, 1.5, sdf.shore_dist)
+                            * (1.0 - smoothstep(0.20, 0.68, wave_u))
+                            * (1.0 - smoothstep(1.5, 6.5, sdf.shore_dist))
                             * smoothstep(-1.8, -0.1, sdf.shore_dist);
                         if bore_env > 0.005 {
                             let cf = sample_cellular_foam(in.world_position.xz, sdf.shore_dir, 0.95, globals.time, cam_dist);
@@ -3046,22 +3047,22 @@ fn water_modern_core(
 
                 // 2. Cliff, boulder, seawall, and crashed starship hull impact waves & waterline collar.
                 if near_cliff {
-                    let cliff_near = smoothstep(4.8, 0.15, sdf.cliff_dist);
+                    let cliff_near = 1.0 - smoothstep(0.15, 4.8, sdf.cliff_dist);
                     let lap_phase = sdf.cliff_dist * 2.1 - globals.time * 0.92 + warp_m * 0.65;
                     cliff_slope = sdf.cliff_away * (cos(lap_phase) * 0.24 * cliff_near);
 
                     let cf_c = sample_cellular_foam(in.world_position.xz, sdf.cliff_away, 0.52, globals.time, cam_dist);
-                    let collar = smoothstep(1.15, 0.08, sdf.cliff_dist)
-                        * smoothstep(0.15, 0.54, cf_c.z + 0.36 * smoothstep(0.55, 0.0, sdf.cliff_dist));
+                    let collar = (1.0 - smoothstep(0.08, 1.15, sdf.cliff_dist))
+                        * smoothstep(0.15, 0.54, cf_c.z + 0.36 * (1.0 - smoothstep(0.0, 0.55, sdf.cliff_dist)));
                     let c_u = fract(globals.time * 0.133 - sdf.cliff_dist * 0.24 + warp_m * 0.18);
-                    let c_wave = smoothstep(0.0, 0.15, c_u) * smoothstep(0.62, 0.18, c_u);
-                    let c_ring = c_wave * smoothstep(4.2, 0.25, sdf.cliff_dist)
+                    let c_wave = smoothstep(0.0, 0.15, c_u) * (1.0 - smoothstep(0.18, 0.62, c_u));
+                    let c_ring = c_wave * (1.0 - smoothstep(0.25, 4.2, sdf.cliff_dist))
                         * smoothstep(0.24, 0.66, cf_c.x * 0.62 + cf_c.y * 0.52) * 0.88;
                     foam = clamp(max(foam, max(collar * 0.96, c_ring)), 0.0, 0.96);
                 }
 
                 shallow_t = clamp(
-                    max(smoothstep(7.8, 0.2, sdf.shore_dist), smoothstep(4.4, 0.25, sdf.cliff_dist)),
+                    max(1.0 - smoothstep(0.2, 7.8, sdf.shore_dist), 1.0 - smoothstep(0.25, 4.4, sdf.cliff_dist)),
                     0.0,
                     1.0,
                 );
@@ -3120,7 +3121,7 @@ fn water_modern_core(
             let surf_dist = view_distance(in.position.z);
             water_depth = max(view_distance(bg_depth) - surf_dist, 0.0);
             shore_alpha = smoothstep(0.0, 0.16, water_depth);
-            let edge_band = smoothstep(0.58, 0.04, water_depth) * smoothstep(0.0, 0.04, water_depth);
+            let edge_band = (1.0 - smoothstep(0.04, 0.58, water_depth)) * smoothstep(0.0, 0.04, water_depth);
             if edge_band > 0.005 {
                 let cf_pool = sample_cellular_foam(in.world_position.xz, vec2<f32>(0.6, 0.8), 0.35, globals.time, cam_dist);
                 foam = clamp(edge_band * smoothstep(0.24, 0.68, cf_pool.x * 0.65 + cf_pool.y * 0.55) * 0.82, 0.0, 0.90);
@@ -3222,7 +3223,7 @@ fn water_modern_core(
     if shallow_t > 0.001 {
         let shelf_turq = vec3<f32>(0.055, 0.30, 0.32) * max(water_amb, 0.48);
         var obs_caus = 0.0;
-        let caus_fade = smoothstep(48.0, 24.0, cam_dist);
+        let caus_fade = 1.0 - smoothstep(24.0, 48.0, cam_dist);
         if caus_fade > 0.005 {
             obs_caus = water_caustics(in.world_position.xz, globals.time) * shallow_t * 0.14 * max(water_amb, 0.45) * caus_fade;
         }
@@ -3943,7 +3944,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             if sun_vis > 0.01 && probe_list.sun_way.w > 0.5 && probe_list.sun_curve.w < 0.5 {
                 pbr_spec = pbr_spec + probe_list.sun_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun_way.xyz, pbr.roughness, pbr.f0) * sun_vis;
             }
-            if sun_vis > 0.01 && probe_list.sun2_way.w > 0.5 {
+            if sun_vis > 0.01 && probe_list.sun2_way.w > 0.5 && probe_list.sun_curve.w < 0.5 {
                 pbr_spec = pbr_spec + probe_list.sun2_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun2_way.xyz, pbr.roughness, pbr.f0) * sun_vis;
             }
             if !is_room_emissive && (params.flags & HAS_DIR_LIGHTMAP) != 0u && dir_str > 0.01 {
@@ -4341,7 +4342,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
 
                     let swash_depth = max(sdf.shore_dist - swash_reach_m, 0.0);
                     let water_cover = smoothstep(swash_reach_m - 0.18, swash_reach_m + 0.24, sdf.shore_dist) * shore_active;
-                    let lip_band = smoothstep(0.34, 0.02, swash_depth) * smoothstep(-0.14, 0.02, sdf.shore_dist - swash_reach_m);
+                    let lip_band = (1.0 - smoothstep(0.02, 0.34, swash_depth)) * smoothstep(-0.14, 0.02, sdf.shore_dist - swash_reach_m);
 
                     var shore_out_lin = wet_sand_lin;
                     if water_cover > 0.002 || lip_band > 0.002 {
@@ -4404,7 +4405,9 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         }
         return vec4<f32>(shown, 1.0);
     }
-    if (params.flags & FOG) != 0u {
+    let fog_active = (params.flags & FOG) != 0u
+        && (enhanced || (params.flags & (OPAQUE_SURFACE | DISCARD_ZERO_ALPHA)) != 0u);
+    if fog_active {
         let fog_col = select(params.fog_color.rgb, decode_22(params.fog_color.rgb), linear_output);
         colour = fog(colour, in.world_position.xyz, params.fog_range, fog_col);
     }

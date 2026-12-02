@@ -984,6 +984,18 @@ pub fn surface(
     mesh_alpha: f32,
     (diffuse, loaded): (Option<&TextureFacts>, &[&TextureFacts]),
 ) -> Surface {
+    surface_for_lighting((hint, skinned), mesh_alpha, (diffuse, loaded), true)
+}
+
+/// Like [`surface`], choosing water blending by lighting mode: under Classic,
+/// `wateralpha >= 1.0` textures draw as blended water (matching `main`), while
+/// under Enhanced they remain opaque so reflections and shore SDFs work.
+pub fn surface_for_lighting(
+    (hint, skinned): (u32, bool),
+    mesh_alpha: f32,
+    (diffuse, loaded): (Option<&TextureFacts>, &[&TextureFacts]),
+    enhanced: bool,
+) -> Surface {
     if loaded.is_empty() {
         return if mesh_alpha < 1.0 {
             Surface::Blend
@@ -1000,7 +1012,7 @@ pub fn surface(
         .any(|facts| facts.blending == Blending::Additive);
     let envmap = loaded.iter().any(|facts| facts.envmap.is_some());
     let bumpmap = loaded.iter().any(|facts| facts.bumpmap.is_some());
-    let water = water(diffuse).is_some();
+    let water = water_for_lighting(diffuse, enhanced).is_some();
     if additive {
         Surface::Additive
     } else if water || decal || mesh_alpha < 1.0 || (hint > 1 && !skinned && alpha) {
@@ -1036,6 +1048,18 @@ pub fn water(diffuse: Option<&TextureFacts>) -> Option<(f32, &str)> {
     let facts = diffuse.filter(|facts| facts.envmap.is_some())?;
     let alpha = facts.water_alpha.filter(|alpha| *alpha < 1.0)?;
     Some((alpha, facts.bumpmap.as_deref()?))
+}
+
+/// Like [`water`], accepting `wateralpha >= 1.0` under Classic lighting so
+/// ocean/water surfaces (`LMA_ocean`, `LUN_water01..03`, `LUZ_water02`,
+/// `TEL_water01`) keep their bump-map ripples exactly as on `main`.
+pub fn water_for_lighting(diffuse: Option<&TextureFacts>, enhanced: bool) -> Option<(f32, &str)> {
+    if enhanced {
+        water(diffuse)
+    } else {
+        let facts = diffuse.filter(|facts| facts.envmap.is_some())?;
+        facts.water_alpha.zip(facts.bumpmap.as_deref())
+    }
 }
 
 /// Painted ocean/sea texture names that ship without `wateralpha` TXIs
@@ -2602,7 +2626,42 @@ pub fn phase5_probes() -> sim::probe::Checks {
             && !is_legacy_wave_emitter("LUN_droplets")
             && !is_legacy_wave_emitter("fx_smoke")
             && !is_legacy_wave_emitter("LUN_sea01");
-        sim::probe::check(ok, format!("water_tex_check={ok}"))
+        let classic_w = water_for_lighting(Some(&txi_ocean), false);
+        let enhanced_w = water_for_lighting(Some(&txi_ocean), true);
+        let classic_surf =
+            surface_for_lighting((0, false), 1.0, (Some(&txi_ocean), &[&txi_ocean]), false);
+        let enhanced_surf =
+            surface_for_lighting((0, false), 1.0, (Some(&txi_ocean), &[&txi_ocean]), true);
+        let bump_h = Handle::<Image>::default();
+        let classic_mat = OdysseyMaterial::new(
+            Vec4::ONE,
+            None,
+            None,
+            None,
+            classic_surf,
+            &Lighting {
+                self_illum: [0.0; 3],
+                ambient: [1.0; 3],
+                diffuse: [1.0; 3],
+                alpha: 1.0,
+                is_static: true,
+                is_room: true,
+                room_flat: false,
+                fogged: true,
+            },
+            &AreaLight::ambient([0.0; 3]),
+        )
+        .water_if(classic_w.map(|(a, _)| (Some(bump_h.clone()), a)));
+        let classic_ok = classic_w == Some((1.0, "LUN_Water01B"))
+            && enhanced_w.is_none()
+            && classic_surf == Surface::Blend
+            && enhanced_surf == Surface::Opaque
+            && classic_mat.surface == Surface::Blend
+            && (classic_mat.params.flags & WATER) != 0
+            && (classic_mat.params.flags & OPAQUE_WATER) == 0
+            && classic_mat.base.is_some();
+        let ok = ok && classic_ok;
+        sim::probe::check(ok, format!("water_tex_check={ok} classic_ok={classic_ok}"))
     };
 
     let mut checks = vec![
@@ -2786,6 +2845,9 @@ pub struct OdysseyKey {
     /// The shaders hold the fitted lights (`fitted_lights::in_shaders`) as
     /// the material is prepared.
     fitted: bool,
+    /// Enhanced lighting is active (`rolloff::enhanced_in_shaders`), gating
+    /// the ray-query shader variant so Classic + TAA stays on the main shader.
+    enhanced: bool,
 }
 
 impl From<&OdysseyMaterial> for OdysseyKey {
@@ -2812,6 +2874,7 @@ impl From<&OdysseyMaterial> for OdysseyKey {
             water: material.params.flags & WATER != 0,
             ocean_shore: material.params.flags & (OPAQUE_WATER | SHORE_WATER) != 0,
             fitted: crate::fitted_lights::in_shaders(),
+            enhanced: crate::rolloff::enhanced_in_shaders(),
         }
     }
 }
@@ -3032,7 +3095,8 @@ impl Material for OdysseyMaterial {
             // Ultra. A view under MSAA never does, and keeps the shader
             // without ray queries, as on a card that has none.
             let jittered = mesh_key.contains(bevy::pbr::MeshPipelineKey::TEMPORAL_JITTER);
-            if crate::ray_structures::available() && jittered {
+            let use_rays = crate::ray_structures::available() && jittered && key.enhanced;
+            if use_rays {
                 fragment.shader = RAYS_SHADER;
                 fragment.shader_defs.push("RAY_QUERIES".into());
             }
@@ -3046,7 +3110,7 @@ impl Material for OdysseyMaterial {
             // surface that is not a room's. Their code still made the
             // particles cost more: under Enhanced Lightmaps the crowd
             // brawl's 930 particles took 0.75 ms of GPU time against 0.15 ms.
-            if (key.fitted || (crate::ray_structures::available() && jittered)) && !key.particles {
+            if (key.fitted || use_rays) && !key.particles {
                 fragment.shader_defs.push("FITTED_LIGHTS".into());
             }
             if key.glowing {

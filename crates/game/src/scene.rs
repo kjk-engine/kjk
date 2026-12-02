@@ -421,6 +421,7 @@ impl Plugin for ScenePlugin {
                         .in_set(LightsPicked)
                         .before(console::ConsoleQueue),
                     scroll_uvs,
+                    sync_lighting_mode_materials,
                     cycle_flipbooks,
                     animate,
                 )
@@ -986,12 +987,25 @@ type MaterialKey<'a> = (
 /// every model made into it later (placeables, creatures, effects). Held by
 /// id, not owned: a material goes when the meshes drawing it do, and its
 /// entry with it (`prune`).
+/// A `wateralpha >= 1.0` material that swaps between Classic's bump-ripple
+/// `Surface::Blend` water (matching `main`) and Enhanced's `OPAQUE_WATER`
+/// material when `LightingMode` changes.
+struct ModeWater {
+    id: AssetId<OdysseyMaterial>,
+    classic: OdysseyMaterial,
+    enhanced: OdysseyMaterial,
+    classic_flipbook: Option<(Vec<Handle<Image>>, f32)>,
+    enhanced_flipbook: Option<(Vec<Handle<Image>>, f32)>,
+}
+
 #[derive(Resource, Default)]
 pub(crate) struct AnimatedMaterials {
     /// Diffuse UVs that scroll, with their direction.
     scrolling: Vec<(AssetId<OdysseyMaterial>, Vec2)>,
     /// Flip-books: each frame's image, and frames per second.
     flipbooks: Vec<(AssetId<OdysseyMaterial>, Vec<Handle<Image>>, f32)>,
+    /// `wateralpha >= 1.0` materials rebuilt/swapped on lighting mode change.
+    mode_water: Vec<ModeWater>,
 }
 
 impl AnimatedMaterials {
@@ -1003,6 +1017,8 @@ impl AnimatedMaterials {
         let flipbooks = spawner.flipbooks.drain(..);
         self.flipbooks
             .extend(flipbooks.map(|(handle, frames, fps)| (handle.id(), frames, fps)));
+        let mode_water = spawner.mode_water.drain(..);
+        self.mode_water.extend(mode_water);
     }
 
     /// `copy` of material `from` (a model's own, its clips keying it:
@@ -1022,6 +1038,7 @@ impl AnimatedMaterials {
     fn prune(&mut self, materials: &Assets<OdysseyMaterial>) {
         self.scrolling.retain(|(id, _)| materials.contains(*id));
         self.flipbooks.retain(|(id, ..)| materials.contains(*id));
+        self.mode_water.retain(|entry| materials.contains(entry.id));
     }
 
     /// How many materials scroll and flip (`facts`).
@@ -1166,6 +1183,8 @@ pub(crate) struct Spawner<'t> {
     cache: BTreeMap<MaterialKey<'t>, Handle<OdysseyMaterial>>,
     pub flipbooks: Vec<(Handle<OdysseyMaterial>, Vec<Handle<Image>>, f32)>,
     pub scrolling: Vec<(Handle<OdysseyMaterial>, Vec2)>,
+    mode_water: Vec<ModeWater>,
+    enhanced: bool,
     pub tally: Tally,
     /// The room whose model is spawned now. Its meshes carry the room as
     /// their `MeshTag` (the room's index plus 1), which tells the shader
@@ -1282,6 +1301,8 @@ impl<'t> Spawner<'t> {
             cache: BTreeMap::new(),
             flipbooks: Vec::new(),
             scrolling: Vec::new(),
+            mode_water: Vec::new(),
+            enhanced: crate::rolloff::enhanced_in_shaders(),
             tally: Tally::default(),
             room: None,
             walled: false,
@@ -1516,12 +1537,13 @@ impl<'t> Spawner<'t> {
             .into_iter()
             .flatten()
             .collect();
-        let surface_at = |alpha: f32| {
+        let surface_at = |alpha: f32, enhanced: bool| {
             let surface = material::weapon_surface(
-                material::surface(
+                material::surface_for_lighting(
                     (part.transparency_hint, part.skin.is_some()),
                     alpha,
                     (diffuse, &facts),
+                    enhanced,
                 ),
                 &facts,
                 material::is_weapon_model(&placed.ir.name),
@@ -1533,24 +1555,34 @@ impl<'t> Spawner<'t> {
                 part.transparency_hint,
             )
         };
-        let surface = surface_at(part.alpha);
+        let surface = surface_at(part.alpha, self.enhanced);
         // Water draws its bump map where the diffuse would be
         // (`OdysseyMaterial::water`), when its env map is a cube that loaded.
-        let water = material::water(diffuse)
-            .filter(|_| {
-                let envmap = diffuse.and_then(|facts| facts.envmap.as_deref());
-                envmap
-                    .and_then(|name| self.irs.get(name))
-                    .is_some_and(|texture| texture.faces.len() == 6)
-            })
-            .map(|(alpha, bump)| {
-                let bump = textures.get_key_value(bump).map(|(name, _)| *name);
-                (alpha, bump)
-            });
+        let water_for = |enhanced: bool| {
+            material::water_for_lighting(diffuse, enhanced)
+                .filter(|_| {
+                    let envmap = diffuse.and_then(|facts| facts.envmap.as_deref());
+                    envmap
+                        .and_then(|name| self.irs.get(name))
+                        .is_some_and(|texture| texture.faces.len() == 6)
+                })
+                .map(|(alpha, bump)| {
+                    let bump = textures.get_key_value(bump).map(|(name, _)| *name);
+                    (alpha, bump)
+                })
+        };
+        let classic_water = water_for(false);
+        let enhanced_water = water_for(true);
+        let water = if self.enhanced {
+            enhanced_water
+        } else {
+            classic_water
+        };
+        let mode_swapped_water = classic_water.is_some() && enhanced_water.is_none();
         // A mesh blended by its own alpha alone is drawn with this surface
         // once a clip keys its alpha up to 1 (`OdysseyMaterial::whole_as`).
         let whole = (part.alpha < 1.0)
-            .then(|| surface_at(1.0))
+            .then(|| surface_at(1.0, self.enhanced))
             .filter(|whole| whole.is_opaque());
         // Its back faces are culled, as reone and xoreos draw every KOTOR
         // mesh; a decal's are drawn (a textured window or grate seen from
@@ -1625,6 +1657,11 @@ impl<'t> Spawner<'t> {
         let mut bits = lighting.bits();
         bits[10] |= u32::from(light.is_some()) << 4;
         bits[10] |= u32::from(part.background) << 5;
+        let mut new_mode_water: Option<(
+            Handle<OdysseyMaterial>,
+            OdysseyMaterial,
+            OdysseyMaterial,
+        )> = None;
         let material = self
             .cache
             .entry((
@@ -1644,11 +1681,11 @@ impl<'t> Spawner<'t> {
                 let opaque = texture
                     .and_then(|name| self.irs.get(name))
                     .is_some_and(|texture| !texture.facts.alpha);
-                let made = |surface| {
+                let made_with = |surface: Surface, water_opt: Option<(f32, Option<&str>)>| {
                     let linear_lightmap = lightmap
                         .and_then(|name| self.irs.get(name))
                         .is_some_and(|texture| texture.encoding == Encoding::Rgba16Float);
-                    let (bump_handle, bump_is_normal, bump_scale) = if water.is_none() {
+                    let (bump_handle, bump_is_normal, bump_scale) = if water_opt.is_none() {
                         let scale = diffuse.and_then(|facts| facts.bump_scale);
                         if let Some((normal_handle, normal_ir)) = texture.and_then(|name| {
                             let companion = format!("{}_n", name.to_ascii_lowercase());
@@ -1678,7 +1715,7 @@ impl<'t> Spawner<'t> {
                     } else {
                         (None, false, 1.0)
                     };
-                    let rm_handle = if water.is_none() {
+                    let rm_handle = if water_opt.is_none() {
                         texture.and_then(|name| {
                             let companion = format!("{}_rm", name.to_ascii_lowercase());
                             textures.get(companion.as_str()).cloned()
@@ -1705,9 +1742,11 @@ impl<'t> Spawner<'t> {
                     .bump_map(bump_handle, bump_is_normal, bump_scale)
                     .pbr_rm(rm_handle)
                     .dir_lightmap(dir_handle)
-                    .water_if(water.map(|(alpha, bump)| (handle(bump), alpha)))
-                    .opaque_water(water.is_none() && material::is_opaque_water(texture, diffuse))
-                    .shore_water(water.is_none() && material::is_shore_water(texture, diffuse))
+                    .water_if(water_opt.map(|(alpha, bump)| (handle(bump), alpha)))
+                    .opaque_water(
+                        water_opt.is_none() && material::is_opaque_water(texture, diffuse),
+                    )
+                    .shore_water(water_opt.is_none() && material::is_shore_water(texture, diffuse))
                     .lamp_texels(switched > 0.0)
                     .vertex_light(light.is_some())
                     .background(part.background)
@@ -1720,13 +1759,55 @@ impl<'t> Spawner<'t> {
                         _ => 0.0,
                     })
                 };
-                let material = match whole {
-                    Some(whole) => made(surface).whole_as(&made(whole)),
-                    None => made(surface),
+                let build_variant = |enhanced: bool| {
+                    let surf = surface_at(part.alpha, enhanced);
+                    let w = if enhanced {
+                        enhanced_water
+                    } else {
+                        classic_water
+                    };
+                    let w_whole = (part.alpha < 1.0)
+                        .then(|| surface_at(1.0, enhanced))
+                        .filter(|whole| whole.is_opaque());
+                    match w_whole {
+                        Some(whole) => made_with(surf, w).whole_as(&made_with(whole, w)),
+                        None => made_with(surf, w),
+                    }
                 };
-                stores.materials.add(material)
+                if mode_swapped_water {
+                    let classic_mat = build_variant(false);
+                    let enhanced_mat = build_variant(true);
+                    let active = if self.enhanced {
+                        enhanced_mat.clone()
+                    } else {
+                        classic_mat.clone()
+                    };
+                    let mat_handle = stores.materials.add(active);
+                    new_mode_water = Some((mat_handle.clone(), classic_mat, enhanced_mat));
+                    mat_handle
+                } else {
+                    let material = match whole {
+                        Some(whole) => made_with(surface, water).whole_as(&made_with(whole, water)),
+                        None => made_with(surface, water),
+                    };
+                    stores.materials.add(material)
+                }
             })
             .clone();
+        if let Some((mat_handle, classic_mat, enhanced_mat)) = new_mode_water {
+            let classic_flipbook = classic_water
+                .and_then(|(_, bump)| bump)
+                .and_then(|name| self.frames.get(name))
+                .cloned();
+            let enhanced_flipbook = texture.and_then(|name| self.frames.get(name)).cloned();
+            self.mode_water.push(ModeWater {
+                id: mat_handle.id(),
+                classic: classic_mat,
+                enhanced: enhanced_mat,
+                classic_flipbook,
+                enhanced_flipbook,
+            });
+        }
         let shown = match water {
             Some((_, bump)) => bump,
             None => texture,
@@ -2134,10 +2215,8 @@ fn retire_blades(
 #[derive(Resource, Default, Clone, Copy, Debug)]
 pub(crate) struct AreaFogColor(pub [f32; 3]);
 
-/// The world is cleared to its area's fog colour, black where it has none,
-/// as KOTOR sets its clear colour with the fog's: what no room draws (a
-/// room the VIS leaves out beyond an open door, a gap in a wall) shows as
-/// the far fog does.
+/// Builds and uploads the shoreline/cliff signed-distance field (`WATER_SDF`)
+/// for the loaded scene so modern ocean water can render shoaling waves and foam.
 fn update_water_sdf(
     scene: Option<Res<SceneContent>>,
     mut images: ResMut<Assets<Image>>,
@@ -2151,15 +2230,21 @@ fn update_water_sdf(
     }
 }
 
+/// The world is cleared to its area's fog colour, black where it has none,
+/// as KOTOR sets its clear colour with the fog's: what no room draws (a
+/// room the VIS leaves out beyond an open door, a gap in a wall) shows as
+/// the far fog does.
 fn clear_to_fog(scene: Res<SceneContent>, mut commands: Commands) {
     let rgb = scene.0.fog.as_ref().map_or([0.0; 3], |fog| fog.color);
     commands.insert_resource(AreaFogColor(rgb));
     commands.insert_resource(ClearColor(Color::srgb(rgb[0], rgb[1], rgb[2])));
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_scene(
     mut commands: Commands,
     scene: Option<Res<SceneContent>>,
+    lighting: Option<Res<crate::rolloff::LightingMode>>,
     old: Query<Entity, With<SceneEntity>>,
     (mut culling, mut queries): (ResMut<Culling>, ResMut<crate::room_queries::RoomQueries>),
     mut assets: ModelAssets,
@@ -2193,6 +2278,7 @@ pub(crate) fn spawn_scene(
         images,
         &loaded.images,
     );
+    spawner.enhanced = lighting.is_some_and(|l| l.enhanced());
     spawner.stored = &loaded.stored_lightmaps;
     // Lights in Bevy world space: model offset and bearing, then the
     // light node's rest-pose position.
@@ -3148,6 +3234,54 @@ fn scroll_uvs(
 /// A new scene's materials take their slots afresh (`material::Animated`).
 fn forget_animated(mut animated: ResMut<material::Animated>) {
     animated.forget();
+}
+
+/// Rebuilds `wateralpha >= 1.0` materials and re-specializes shader keys when
+/// `LightingMode` changes between Classic and Enhanced.
+fn sync_lighting_mode_materials(
+    lighting: Option<Res<crate::rolloff::LightingMode>>,
+    mut moving: ResMut<AnimatedMaterials>,
+    mut materials: ResMut<Assets<OdysseyMaterial>>,
+    mut last_enhanced: Local<Option<bool>>,
+) {
+    let Some(lighting) = lighting else { return };
+    let enhanced = lighting.enhanced();
+    if *last_enhanced == Some(enhanced) {
+        return;
+    }
+    *last_enhanced = Some(enhanced);
+    crate::rolloff::set_enhanced_in_shaders(enhanced);
+    for entry in &moving.mode_water {
+        let wanted = if enhanced {
+            &entry.enhanced
+        } else {
+            &entry.classic
+        };
+        if let Some(mut mat) = materials.get_mut(entry.id) {
+            *mat = wanted.clone();
+        }
+    }
+    let updates: Vec<_> = moving
+        .mode_water
+        .iter()
+        .map(|entry| {
+            let fb = if enhanced {
+                entry.enhanced_flipbook.clone()
+            } else {
+                entry.classic_flipbook.clone()
+            };
+            (entry.id, fb)
+        })
+        .collect();
+    for (id, fb) in updates {
+        moving.flipbooks.retain(|(fid, ..)| *fid != id);
+        if let Some((frames, fps)) = fb {
+            moving.flipbooks.push((id, frames, fps));
+        }
+    }
+    // Touch materials so `OdysseyKey::enhanced` re-specializes (e.g. Classic+TAA
+    // switching to/from `RAYS_SHADER`).
+    for (_, _) in materials.iter_mut() {}
 }
 
 /// Diffuse flip-books. Neither reference animates a diffuse flip-book;

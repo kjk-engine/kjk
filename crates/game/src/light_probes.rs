@@ -629,7 +629,7 @@ pub fn particle_light(
 ) -> Option<Vec3> {
     let sample = probes.layer_light_at(rooms, room, at).ok()?;
     let mean = sample.light.iter().copied().sum::<Vec3>() / AXES.len() as f32;
-    let level = if probes.hybrid {
+    let level = if probes.hybrid && sample.hybrid {
         let (fallback, fallback2) = match probes.sun {
             Some(_) => (None, None),
             None => fallback_suns(lamps),
@@ -644,7 +644,10 @@ pub fn particle_light(
                 sun_on_particle(way, colour, sample.sun2)
             });
         linear.min(Vec3::ONE).powf(1.0 / crate::stored_fill::GAMMA)
-    } else if let Some(sun) = probes.sun.filter(|sun| sun.curve.x > 0.01) {
+    } else if let Some(sun) = probes
+        .sun
+        .filter(|sun| sun.curve.x > 0.01 && !(probes.hybrid && !sample.hybrid))
+    {
         crate::stored_fill::level_of(mean + sun_on_particle(sun.way, sun.colour, sample.sun))
     } else if baked {
         mean * crate::stored_fill::GAIN
@@ -1260,12 +1263,7 @@ pub fn bake(
                     .map(|&i| &rooms[i].floor[..])
                     .collect();
                 let mut rebuilt = bake_rooms(&fallback_floors, &surfaces, &maps);
-                for (&room_idx, mut rp) in fallback_indices.iter().zip(rebuilt.drain(..)) {
-                    for probe in &mut rp.probes {
-                        for side in &mut probe.light {
-                            *side /= crate::stored_fill::GAIN;
-                        }
-                    }
+                for (&room_idx, rp) in fallback_indices.iter().zip(rebuilt.drain(..)) {
                     result[room_idx] = rp.with_hybrid(false);
                 }
             }

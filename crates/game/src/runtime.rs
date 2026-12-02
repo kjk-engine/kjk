@@ -85,7 +85,7 @@ fn configure_vulkan_extra_exts(app: &mut App) {
     if exts.is_empty() {
         return;
     }
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(all(feature = "dlss", any(windows, target_os = "linux")))]
     {
         let leaked: Vec<&'static std::ffi::CStr> = exts
             .into_iter()
@@ -125,12 +125,12 @@ fn configure_vulkan_extra_exts(app: &mut App) {
             });
         }
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(all(feature = "dlss", any(windows, target_os = "linux"))))]
     {
         let _ = app;
         bevy::log::info!(
             ?exts,
-            "KJK_VULKAN_EXTRA_EXTS ignored on platforms without raw Vulkan init"
+            "KJK_VULKAN_EXTRA_EXTS ignored on builds without raw Vulkan init"
         );
     }
 }

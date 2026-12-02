@@ -30,7 +30,59 @@ pub fn probes() -> Checks {
         ("lamp_share_taken_out", lamp_share_taken_out()),
         ("outside_keeps_flat_ambient", outside_keeps_flat_ambient()),
         ("room_light_direction", room_light_direction()),
+        ("fallback_room_brightness", fallback_room_brightness()),
     ]
+}
+
+/// A fallback room in a hybrid baked area keeps its stored half-level probes
+/// (not divided by `GAIN` a second time) and skips `probe_sun_curve` in sunlit
+/// areas so both indoor and sunlit fallback rooms render at full brightness.
+fn fallback_room_brightness() -> Result<String, String> {
+    let make_rp =
+        || probes_over(Vec2::ZERO, Vec2::new(2.0, 2.0), Vec3::splat(0.4)).with_hybrid(false);
+    let rooms = [room("fallback", &[])];
+    let at = Vec3::new(1.0, 1.0, 1.0);
+    // Indoor hybrid baked area (no sun)
+    let indoor = AreaProbes {
+        rooms: vec![make_rp()],
+        hybrid: true,
+        ..AreaProbes::default()
+    };
+    let indoor_sample = indoor
+        .light_at(&rooms, Some(0), at)
+        .map_err(|e| format!("indoor fallback: {e:?}"))?;
+    let indoor_particle = super::particle_light(&indoor, (&rooms, Some(0)), at, &[], true)
+        .ok_or("indoor fallback particle light missing")?;
+    // Sunlit hybrid baked area (`curve: Vec3::ONE`, `sun.colour` set)
+    let sunlit = AreaProbes {
+        rooms: vec![make_rp()],
+        sun: Some(super::ProbeSun {
+            way: Vec3::Y,
+            colour: Vec3::splat(2.0),
+            curve: Vec3::ONE,
+        }),
+        hybrid: true,
+        ..AreaProbes::default()
+    };
+    let sunlit_sample = sunlit
+        .light_at(&rooms, Some(0), at)
+        .map_err(|e| format!("sunlit fallback: {e:?}"))?;
+    let sunlit_particle = super::particle_light(&sunlit, (&rooms, Some(0)), at, &[], true)
+        .ok_or("sunlit fallback particle light missing")?;
+    // Stored half-level 0.4 * GAIN (2.0) = 0.8 in both indoor and sunlit fallback rooms.
+    let ok = !indoor_sample.hybrid
+        && (indoor_sample.light[0].x - 0.4).abs() < 1e-4
+        && (indoor_particle.x - 0.8).abs() < 1e-4
+        && !sunlit_sample.hybrid
+        && (sunlit_sample.light[0].x - 0.4).abs() < 1e-4
+        && (sunlit_particle.x - 0.8).abs() < 1e-4;
+    check(
+        ok,
+        format!(
+            "indoor={:?} particle={indoor_particle:?}; sunlit={:?} particle={sunlit_particle:?}",
+            indoor_sample.light[0], sunlit_sample.light[0]
+        ),
+    )
 }
 
 /// The source of the room's light a shadow takes (`room_light`). Light alike

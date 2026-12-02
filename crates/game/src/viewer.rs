@@ -1350,7 +1350,7 @@ fn baked_probes(
         let mut probes = Vec::new();
         let mut sun = None;
         let mut sun2 = None;
-        for Used { folder, .. } in used {
+        for Used { folder, .. } in used.iter().rev() {
             if let Ok(bytes) = std::fs::read(folder.path.join(crate::light_probes::HYBRID_BIN_FILE))
                 && let Some(bin) = asset_odyssey::lightmap::decode_hybrid_probes(&bytes)
             {
@@ -1411,7 +1411,7 @@ fn baked_probes(
                     });
                 }
                 fills.report("probes-hybrid");
-                continue;
+                break;
             }
             let Ok(text) =
                 std::fs::read_to_string(folder.path.join(crate::light_probes::HYBRID_FILE))
@@ -1506,6 +1506,7 @@ fn baked_probes(
                 });
             }
             fills.report("probes-hybrid");
+            break;
         }
         if !probes.is_empty() {
             return LoadedBakedProbes {
@@ -2366,11 +2367,13 @@ pub(crate) fn textures<'m>(
     for name in &envmaps {
         load(name, &mut textures);
     }
-    // The bump maps water draws (`material::water`).
+    // The bump maps water draws (`material::water_for_lighting`), including
+    // `wateralpha >= 1.0` textures that use the classic bump-ripple path.
     let bumps: Vec<String> = textures
         .values()
         .filter_map(|texture: &TextureIr| {
-            crate::material::water(Some(&texture.facts)).map(|(_, bump)| bump.to_string())
+            crate::material::water_for_lighting(Some(&texture.facts), false)
+                .map(|(_, bump)| bump.to_string())
         })
         .collect();
     for name in &bumps {

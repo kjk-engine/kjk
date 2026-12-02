@@ -134,7 +134,7 @@ fn screen_sun_tap_vis(
     }
     let ray_dist = view_distance(clip_probe.z / clip_probe.w);
     if ray_dist > occ_dist + 0.25 && ray_dist - occ_dist < 35.0 {
-        return smoothstep(0.65, -0.15, ray_dist - occ_dist);
+        return 1.0 - smoothstep(-0.15, 0.65, ray_dist - occ_dist);
     }
     return 1.0;
 }

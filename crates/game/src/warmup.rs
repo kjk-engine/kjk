@@ -136,6 +136,9 @@ struct Counts {
     /// The pipelines (by their place in the cache) that a pass found had
     /// failed to compile, so that each is logged once.
     failed: Mutex<Vec<usize>>,
+    /// The pipelines (by their place in the cache) that `watch` declared stuck,
+    /// so `Compiled::ask` stops counting them as pending.
+    stuck: Mutex<std::collections::HashSet<usize>>,
 }
 
 impl Compiled {
@@ -190,7 +193,15 @@ impl Compiled {
             )
             | CachedPipelineState::Queued
             | CachedPipelineState::Creating(_) => {
-                self.0.asked.fetch_add(1, Ordering::Relaxed);
+                if !self
+                    .0
+                    .stuck
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .contains(&n)
+                {
+                    self.0.asked.fetch_add(1, Ordering::Relaxed);
+                }
                 return;
             }
             CachedPipelineState::Err(err) => err,
@@ -575,7 +586,18 @@ pub(crate) fn start(
 /// a few frames on, two in a row that compiled nothing and left nothing
 /// waiting (a material or shader not ready yet holds its pipeline back a
 /// frame or more).
-fn finish(mut commands: Commands, warmup: Res<Warmup>, compiled: Res<Compiled>) {
+fn finish(
+    mut commands: Commands,
+    warmup: Res<Warmup>,
+    compiled: Res<Compiled>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+) {
+    if windows
+        .iter()
+        .any(|w| w.physical_width() == 0 || w.physical_height() == 0)
+    {
+        return;
+    }
     let counts = &compiled.0;
     let frames = counts.frames.load(Ordering::Relaxed);
     if frames < warmup.frame + 4 || counts.quiet.load(Ordering::Relaxed) < 2 {
@@ -632,10 +654,16 @@ struct Stall {
 fn watch(
     cache: Res<PipelineCache>,
     compiled: Res<Compiled>,
+    windows: Option<Res<bevy::render::view::ExtractedWindows>>,
     mut ready: Local<Vec<bool>>,
     mut stall: Local<Stall>,
 ) {
     let counts = &compiled.0;
+    let minimized = windows.as_deref().is_some_and(|ws| {
+        ws.primary
+            .and_then(|id| ws.windows.get(&id))
+            .is_some_and(|w| w.physical_width == 0 || w.physical_height == 0)
+    });
     let warm = counts.stage.load(Ordering::Relaxed) == WARM;
     let stall = &mut *stall;
     let waiting: Vec<usize> = (cache.waiting_pipelines())
@@ -659,7 +687,13 @@ fn watch(
         }
         ready[n] = true;
         new += 1;
-        stall.stuck.remove(&n);
+        if stall.stuck.remove(&n) {
+            counts
+                .stuck
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&n);
+        }
         if warm {
             counts.late.fetch_add(1, Ordering::Relaxed);
             warn!(
@@ -689,7 +723,12 @@ fn watch(
             ?stuck,
             "pipelines stuck, nothing compiled for {stalled:.1} s: no picture waits for them"
         );
-        stall.stuck.extend(waiting);
+        stall.stuck.extend(waiting.iter().copied());
+        counts
+            .stuck
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(waiting);
         stall.since = None;
     }
     counts.frames.fetch_add(1, Ordering::Relaxed);
@@ -699,8 +738,13 @@ fn watch(
     } else {
         counts.quiet.store(0, Ordering::Relaxed);
     }
-    // The passes have asked for this frame's pipelines by now.
-    if counts.asked.swap(0, Ordering::Relaxed) == 0 {
+    // The passes have asked for this frame's pipelines by now. While the
+    // window is minimized (0x0), render passes do not run so `asked` stays 0;
+    // do not advance `passes_ready` until a real frame draws.
+    if minimized {
+        counts.asked.store(0, Ordering::Relaxed);
+        counts.passes_ready.store(0, Ordering::Relaxed);
+    } else if counts.asked.swap(0, Ordering::Relaxed) == 0 {
         counts.passes_ready.fetch_add(1, Ordering::Relaxed);
     } else {
         counts.passes_ready.store(0, Ordering::Relaxed);

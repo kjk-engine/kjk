@@ -72,6 +72,7 @@ const WAIT_FRAMES: u64 = 4;
 /// or `LONGEST_COMPILE` while a warm-up or full-screen pass still waits.
 pub(crate) struct PictureWait {
     since: Instant,
+    settled_since: Option<Instant>,
     frame: u64,
 }
 
@@ -79,25 +80,28 @@ impl PictureWait {
     pub(crate) fn begin(compiled: Option<&Compiled>) -> PictureWait {
         PictureWait {
             since: Instant::now(),
+            settled_since: None,
             frame: compiled.map_or(0, Compiled::frames),
         }
     }
 
     /// Whether the picture can be shown. `warming`: a warm-up is under way.
     /// Without a renderer there is nothing to wait for.
-    pub(crate) fn ready(&self, compiled: Option<&Compiled>, warming: bool) -> bool {
+    pub(crate) fn ready(&mut self, compiled: Option<&Compiled>, warming: bool) -> bool {
         let Some(compiled) = compiled else {
             return true;
         };
         let passes = compiled.passes_ready();
         let drawn =
             !warming && passes && compiled.frames() >= self.frame + WAIT_FRAMES && compiled.quiet();
-        let longest = if passes && !warming {
-            LONGEST_WAIT
+        let settled_timeout = if passes && !warming {
+            let since = self.settled_since.get_or_insert_with(Instant::now);
+            since.elapsed().as_secs_f32() >= LONGEST_WAIT
         } else {
-            LONGEST_COMPILE
+            self.settled_since = None;
+            false
         };
-        drawn || self.waited() >= longest
+        drawn || settled_timeout || self.waited() >= LONGEST_COMPILE
     }
 
     /// Whether `LONGEST_WAIT` has passed since the wait began.
@@ -151,7 +155,7 @@ impl Picture {
         if warming && let Some(wait) = &mut self.wait {
             wait.frame = compiled.map_or(0, Compiled::frames);
         }
-        if let (Some(wait), Some(committed)) = (&self.wait, committed)
+        if let (Some(wait), Some(committed)) = (&mut self.wait, committed)
             && !self.ready
         {
             let held = compiled.is_none() || committed.elapsed().as_secs_f32() >= HOLD;

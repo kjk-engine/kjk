@@ -52,6 +52,19 @@ use crate::warmup::Compiled;
 
 const SHADER: Handle<Shader> = uuid_handle!("b47d0e92-5a1c-4f38-8e6b-91c3d2a7f054");
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static ENHANCED_IN_SHADERS: AtomicBool = AtomicBool::new(false);
+
+/// Whether Enhanced lighting is currently active for shader pipeline selection.
+pub(crate) fn enhanced_in_shaders() -> bool {
+    ENHANCED_IN_SHADERS.load(Ordering::Relaxed)
+}
+
+pub(crate) fn set_enhanced_in_shaders(enhanced: bool) {
+    ENHANCED_IN_SHADERS.store(enhanced, Ordering::Relaxed);
+}
+
 /// The options' Lighting (`settings`, `display.lighting`).
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LightingMode {
@@ -329,7 +342,11 @@ fn tell_shader(
     area: Option<ResMut<AreaLights>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) {
-    let Some(mut area) = area else { return };
+    let Some(mut area) = area else {
+        ENHANCED_IN_SHADERS.store(lighting.enhanced(), Ordering::Relaxed);
+        return;
+    };
+    ENHANCED_IN_SHADERS.store(lighting.enhanced(), Ordering::Relaxed);
     let visual = crate::visual_settings::active(visual.as_deref());
     let visual_scales =
         crate::visual_settings::pack_visual_scales(visual.pbr_specular, visual.ao_strength);
