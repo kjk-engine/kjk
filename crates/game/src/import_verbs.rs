@@ -65,32 +65,56 @@ pub(crate) fn area_cache(install: &Install, from_store: bool) -> session::AreaCa
         return session::AreaCache::default();
     }
     let game = install.game;
-    let opened = || Some((Store::open()?, install.fingerprint()?));
-    let Some((store, print)) = opened() else {
+    let Some(store) = Store::open() else {
         return session::AreaCache::default();
     };
-    let (templates, voices) = keys(print);
+    let (templates, voices, world) = match install.fingerprint() {
+        Some(print) => {
+            let (templates, voices) = keys(print);
+            (templates, Some(voices), install.world(print).digest)
+        }
+        None => {
+            let Some(world) = install.fast_world_digest() else {
+                return session::AreaCache::default();
+            };
+            let edition = rules::EDITION.to_le_bytes();
+            let templates = Key::of(
+                &format!(
+                    "{}/{}/meta-v1",
+                    imported::TEMPLATES_FORMAT,
+                    sim::pack::VERSION
+                ),
+                &[&world, &edition],
+            );
+            (templates, None, world)
+        }
+    };
     let loaded = || {
         let base = install.base().ok()?;
         let (_, templates) = product(&store, game, "templates", &templates, false, || {
             templates_of(base)
         })
         .ok()?;
-        let (_, voices) =
-            product(&store, game, "voices", &voices, false, || voices_of(base)).ok()?;
+        let voices = match voices {
+            Some(voices_key) => {
+                let (_, bytes) = product(&store, game, "voices", &voices_key, false, || {
+                    voices_of(base)
+                })
+                .ok()?;
+                imported::decode_voices(&bytes)?
+            }
+            None => BTreeMap::new(),
+        };
         Some(Imported {
             templates: sim::pack::Templates::decode(&templates).ok()?,
-            voices: imported::decode_voices(&voices)?,
+            voices,
         })
     };
     let cache = match loaded() {
         Some(imported) => session::AreaCache::with_imported(Arc::new(imported)),
         None => session::AreaCache::default(),
     };
-    cache.with_bakes(session::Bakes {
-        store,
-        world: install.world(print).digest,
-    })
+    cache.with_bakes(session::Bakes { store, world })
 }
 
 /// The install's `name` product from the store, made and kept there first

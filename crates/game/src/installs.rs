@@ -349,6 +349,19 @@ impl Install {
         print.world().with_lent(lent)
     }
 
+    /// Fast metadata-only world digest for local disk caching when
+    /// `fingerprint()` is unavailable (never imported or files changed).
+    pub fn fast_world_digest(&self) -> Option<[u8; 32]> {
+        let mut world = vfs::fingerprint::fast_world_digest(self.game, &self.index).ok()?;
+        if let Some(lent) = self.base().ok().and_then(Resolver::lent_digest) {
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(&world);
+            hasher.update(&lent);
+            world = *hasher.finalize().as_bytes();
+        }
+        Some(world)
+    }
+
     /// The resolver without a module, opened once.
     pub fn base(&self) -> Result<&Resolver, String> {
         self.opened_base().0.as_ref().map_err(Clone::clone)
