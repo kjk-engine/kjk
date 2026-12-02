@@ -1567,9 +1567,13 @@ KOTOR's click on a door, container or creature, made for the JA camera:
   square with a gap in each side (`friendlyreticle`). With the option
   on, a hostile target takes the red one of each (`hostilereticle2`,
   `hostilereticle`). The reticle is drawn adding, as
-  the textures' TXI asks. It is centred on the middle of the target's pick
-  volume, half its height over its feet, and is half as wide as the
-  volume looks at that distance on the screen. An open door has no pick
+  the textures' TXI asks. A creature's is centred on the middle of its
+  drawn body: the middle of the box around its model's meshes as they
+  rest, where the model stands (`target_view::body_middle`), so a Hutt's
+  sits on its chest and a child's on its own middle. Any other target's,
+  and a creature's whose body is not drawn, is centred on the middle of
+  the target's pick volume, half its height over its feet. The reticle is
+  half as wide as the pick volume looks at that distance on the screen. An open door has no pick
   volume of its own, so it is measured as 0.8 metres wide, as a creature is
   (`target_view::RETICLE_LEAST_WIDTH`). Its side is kept between 20 and
   120 pixels of a 1080-high layout (`hud::INTERACTION_RETICLE`), so a far

@@ -90,6 +90,9 @@ pub struct Targeted {
     /// volume's width (metres, `reticle_body`), which `project` puts on
     /// the screen for the reticle round the target.
     body: Option<([f32; 3], f32)>,
+    /// The target when it is a creature: `project` centres the reticle on
+    /// its drawn body (`body_middle`) in the pick volume's place.
+    creature: Option<sim::SimId>,
 }
 
 /// The narrowest the reticle round a target is measured as, in metres: a
@@ -433,7 +436,11 @@ pub fn menu_node_probes() -> sim::probe::Checks {
 fn project(
     targeted: Res<Targeted>,
     cameras: Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
-    (scene, made): (Option<Res<SceneContent>>, Option<Res<crate::made::Made>>),
+    (scene, made, roots): (
+        Option<Res<SceneContent>>,
+        Option<Res<crate::made::Made>>,
+        Option<Res<crate::cast::BodyRoots>>,
+    ),
     (models, children, globals): (
         Query<(Entity, &SceneModel)>,
         Query<&Children>,
@@ -463,9 +470,22 @@ fn project(
     // "Interaction reticle on non-enemies" is on (it is unless set off).
     // A foe has one only while "Interaction reticle on enemies" is on.
     let shown = if target.hostile { on_foes } else { on_others };
+    // A creature's reticle is centred on its drawn body (`body_middle`),
+    // a Hutt's on its middle and a child's on its own, not on the pick
+    // volume, which is a person's size for every creature.
+    let drawn_body = targeted
+        .creature
+        .zip(roots.as_deref())
+        .zip(scene.as_deref())
+        .and_then(|((id, roots), scene)| {
+            body_middle(id, roots, scene, (&models, &children, &globals))
+        });
+    let body = targeted
+        .body
+        .map(|(middle, width)| (drawn_body.map_or(middle, game), width));
     target.reticle = targeted
         .object
-        .and(targeted.body)
+        .and(body)
         .filter(|_| shown)
         .and_then(|body| reticle_on_screen(body, &cameras));
     if dump_due.0 {
@@ -475,7 +495,8 @@ fn project(
                 "model": targeted.menu_model.map(|menu| [menu.object, u32::from(menu.corpse)]),
                 "from_model": drawn.map(game),
                 "menu": targeted.menu,
-                "body": targeted.body,
+                "body": body,
+                "from_body": drawn_body.map(game),
                 "reticle": target.reticle.map(|reticle| {
                     serde_json::json!({ "at": reticle.at, "tall": reticle.tall })
                 }),
@@ -487,6 +508,28 @@ fn project(
         *last = projected;
     }
     target.point = *last;
+}
+
+/// The middle of creature `id`'s drawn body (Bevy's space): the middle of
+/// the box around its model's meshes as they rest, where the model stands
+/// now. `None` while the body is not drawn.
+fn body_middle(
+    id: sim::SimId,
+    roots: &crate::cast::BodyRoots,
+    scene: &SceneContent,
+    (models, children, globals): (
+        &Query<(Entity, &SceneModel)>,
+        &Query<&Children>,
+        &Query<&GlobalTransform>,
+    ),
+) -> Option<Vec3> {
+    let root = *roots.0.get(&id)?;
+    let (entity, model) = std::iter::once(root)
+        .chain(children.iter_descendants(root))
+        .find_map(|entity| models.get(entity).ok())?;
+    let bounds = scene.0.models.get(model.index)?.ir.rest_bounds()?;
+    let middle = (Vec3::from_slice(&bounds[..3]) + Vec3::from_slice(&bounds[3..])) / 2.0;
+    Some(globals.get(entity).ok()?.transform_point(middle))
 }
 
 /// The middle of the target's pick volume on the screen as the scene's
@@ -1150,6 +1193,9 @@ fn target(
     targeted.menu =
         entity_of(index).map(|entity| menu_point(entity, instances.of_entity(entity), candidate));
     targeted.body = entity_of(index).and(candidate).map(reticle_body);
+    targeted.creature = entity_of(index)
+        .filter(|entity| entity.fighter.is_some())
+        .map(|entity| entity.id);
     targeted.menu_model =
         entity_of(index).and_then(|entity| menu_model(entity, instances.of_entity(entity), level));
     // The worn items' icons and names, by id.
