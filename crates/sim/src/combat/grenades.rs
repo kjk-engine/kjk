@@ -19,7 +19,6 @@
 //! own time, a Reflex save each round, a second of immunity after.
 
 use crate::combat::Fighter;
-use crate::combat::force::ja;
 use crate::combat::items::{self, Carried, Course, KINDS, Pack, Poisoned, Use};
 use crate::combat::passive;
 use crate::combat::sheet::{Ability, Sheet};
@@ -91,6 +90,11 @@ pub struct Effect {
 /// launched rows and its two stronger sonic rows taken as theirs, by
 /// label); `None` for a row that is not a grenade.
 pub fn effect(row: u16) -> Option<Effect> {
+    effect_with_rules(row, &rules::DEFAULTS)
+}
+
+/// [`effect`] reading a live [`rules::RuleBook`].
+pub fn effect_with_rules(row: u16, book: &rules::RuleBook) -> Option<Effect> {
     use crate::combat::spells::*;
     let row = match row {
         ITEM_ABILITY_GRENADE_LAUNCHED_FRAGMENTATION => ITEM_ABILITY_GRENADE_FRAGMENTATION,
@@ -108,77 +112,82 @@ pub fn effect(row: u16) -> Option<Effect> {
         | ITEM_ABILITY_GRENADE_LAUNCHED_SONIC_3 => ITEM_ABILITY_GRENADE_SONIC,
         row => row,
     };
-    use rules::grenades::adhesive;
-    use rules::grenades::cryoban;
-    use rules::grenades::fire;
-    use rules::grenades::fragmentation;
-    use rules::grenades::ion;
-    use rules::grenades::poison;
-    use rules::grenades::sonic;
-    use rules::grenades::stun;
-    use rules::grenades::thermal_detonator;
     let blast = |points: u16, damage_type: u8, secondary: Secondary| Effect {
         points,
         droid_points: points,
         damage_type,
-        dc: Some(rules::grenades::blast::DC),
+        dc: Some(book.grenades.blast.dc),
         save_halves: true,
         secondary,
         save_spares: true,
     };
     Some(match row {
         // Piercing.
-        ITEM_ABILITY_GRENADE_FRAGMENTATION => blast(fragmentation::POINTS, 1, Secondary::None),
+        ITEM_ABILITY_GRENADE_FRAGMENTATION => {
+            blast(book.grenades.fragmentation.points, 1, Secondary::None)
+        }
         // Stunned, a save spares it.
         ITEM_ABILITY_GRENADE_STUN => Effect {
             save_halves: false,
-            ..blast(0, 0, Secondary::Held(stun::HOLD_MS))
+            ..blast(0, 0, Secondary::Held(book.grenades.stun.hold_ms))
         },
         // Energy, and a knockdown.
-        ITEM_ABILITY_GRENADE_THERMAL_DETONATOR => {
-            blast(thermal_detonator::POINTS, 12, Secondary::Knockdown)
-        }
+        ITEM_ABILITY_GRENADE_THERMAL_DETONATOR => blast(
+            book.grenades.thermal_detonator.points,
+            12,
+            Secondary::Knockdown,
+        ),
         // Poisoned, a harder save spares it.
-        ITEM_ABILITY_GRENADE_POISON => Effect {
-            dc: Some(poison::DC),
-            save_halves: false,
-            ..blast(
-                0,
-                0,
-                Secondary::Poison {
-                    points: poison::POINTS,
-                    every_ms: poison::EVERY_MS,
-                    for_ms: poison::FOR_MS,
+        ITEM_ABILITY_GRENADE_POISON => {
+            let p = &book.grenades.poison;
+            Effect {
+                dc: Some(p.dc),
+                save_halves: false,
+                ..blast(
+                    0,
+                    0,
+                    Secondary::Poison {
+                        points: p.points,
+                        every_ms: p.every_ms,
+                        for_ms: p.for_ms,
+                    },
+                )
+            }
+        }
+        // Sonic, and DEX lowered for a while.
+        ITEM_ABILITY_GRENADE_SONIC => {
+            let s = &book.grenades.sonic;
+            blast(
+                s.points,
+                10,
+                Secondary::Weaken {
+                    points: s.dex,
+                    for_ms: s.for_ms,
                 },
             )
-        },
-        // Sonic, and DEX lowered for a while.
-        ITEM_ABILITY_GRENADE_SONIC => blast(
-            sonic::POINTS,
-            10,
-            Secondary::Weaken {
-                points: sonic::DEX,
-                for_ms: sonic::FOR_MS,
-            },
-        ),
+        }
         // Entangled, no save.
         ITEM_ABILITY_GRENADE_ADHESIVE => Effect {
             dc: None,
             save_halves: false,
             save_spares: false,
-            ..blast(0, 0, Secondary::Held(adhesive::HOLD_MS))
+            ..blast(0, 0, Secondary::Held(book.grenades.adhesive.hold_ms))
         },
         // Cold, and paralysed.
         ITEM_ABILITY_GRENADE_CRYOBAN => {
-            blast(cryoban::POINTS, 5, Secondary::Held(cryoban::HOLD_MS))
+            let c = &book.grenades.cryoban;
+            blast(c.points, 5, Secondary::Held(c.hold_ms))
         }
         // Fire.
-        ITEM_ABILITY_GRENADE_FIRE => blast(fire::POINTS, 8, Secondary::None),
+        ITEM_ABILITY_GRENADE_FIRE => blast(book.grenades.fire.points, 8, Secondary::None),
         // Ion, worse on droids.
-        ITEM_ABILITY_GRENADE_ION => Effect {
-            droid_points: ion::DROID_POINTS,
-            ..blast(ion::POINTS, 11, Secondary::None)
-        },
+        ITEM_ABILITY_GRENADE_ION => {
+            let i = &book.grenades.ion;
+            Effect {
+                droid_points: i.droid_points,
+                ..blast(i.points, 11, Secondary::None)
+            }
+        }
         _ => return None,
     })
 }
@@ -264,7 +273,12 @@ pub fn needs_launcher(row: u16) -> bool {
 /// Whether row `row` is thrown or fired by the grenade button: a grenade
 /// (`effect`), a rocket or a dart.
 pub fn is_grenade(row: u16) -> bool {
-    effect(row).is_some() || needs_launcher(row)
+    is_grenade_with_rules(row, &rules::DEFAULTS)
+}
+
+/// [`is_grenade`] reading a live [`rules::RuleBook`].
+pub fn is_grenade_with_rules(row: u16, book: &rules::RuleBook) -> bool {
+    effect_with_rules(row, book).is_some() || needs_launcher(row)
 }
 
 /// Whether row `row` flies as `spells.2da`'s `projtype` `homing` (the
@@ -283,22 +297,30 @@ pub fn usable(items: &[Option<Carried>; KINDS], launcher: bool) -> [Option<Carri
 /// A homing shot's speed to a target `distance` units away (units/s): the
 /// executable's `3 ln d + 2` m/s, doubled for homing.
 pub fn homing_speed(distance: f32) -> f32 {
-    let metres = (distance * collision::UNIT).max(1.0);
-    (HOMING_PER_LOG * collision::trig::ln(metres) + HOMING_BASE) * HOMING_TIMES / collision::UNIT
+    homing_speed_with_rules(distance, &rules::DEFAULTS)
 }
 
-/// The speed rule's parts: m/s for each natural log of the metres, m/s
-/// more, and how many times that a homing shot flies.
-const HOMING_PER_LOG: f32 = rules::grenades::launched::SPEED_PER_LOG;
-const HOMING_BASE: f32 = rules::grenades::launched::SPEED_BASE;
-const HOMING_TIMES: f32 = rules::grenades::launched::HOMING_TIMES;
+/// [`homing_speed`] reading a live [`rules::RuleBook`].
+pub fn homing_speed_with_rules(distance: f32, book: &rules::RuleBook) -> f32 {
+    let metres = (distance * collision::UNIT).max(1.0);
+    let launched = &book.grenades.launched;
+    (launched.speed_per_log * collision::trig::ln(metres) + launched.speed_base)
+        * launched.homing_times
+        / collision::UNIT
+}
 
 /// How far a launched shot is aimed (units).
 pub const LAUNCH_REACH: f32 = rules::grenades::launched::REACH_M / collision::UNIT;
 
 /// How strong a throw held `held_ms` is (JA's thermal).
 pub fn strength(held_ms: u64) -> f32 {
-    (held_ms.min(CHARGE_MS) as f32 / CHARGE_MS as f32).max(MIN_STRENGTH)
+    strength_with_rules(held_ms, &rules::DEFAULTS)
+}
+
+/// [`strength`] reading a live [`rules::RuleBook`].
+pub fn strength_with_rules(held_ms: u64, book: &rules::RuleBook) -> f32 {
+    let t = &book.grenades.throw;
+    (held_ms.min(t.charge_ms) as f32 / t.charge_ms as f32).max(t.min_strength)
 }
 
 /// How strong a lob (`LOB_DEGREES` up, with `LIFT`) carries `distance` units
@@ -306,20 +328,31 @@ pub fn strength(held_ms: u64) -> f32 {
 /// farthest throw (`AIActionItemCastSpell` only plays its long throw past
 /// 10 m), and a scene's may be far (end_m01aa's, 18 m).
 pub fn lob_strength(distance: f32) -> f32 {
-    let (forward, ..) = crate::math::angle_vectors([-LOB_DEGREES, 0.0, 0.0]);
+    lob_strength_with_rules(distance, &rules::DEFAULTS)
+}
+
+/// [`lob_strength`] reading a live [`rules::RuleBook`].
+pub fn lob_strength_with_rules(distance: f32, book: &rules::RuleBook) -> f32 {
+    let t = &book.grenades.throw;
+    let (forward, ..) = crate::math::angle_vectors([-t.lob_degrees, 0.0, 0.0]);
     let steep = forward[2] / forward[0];
-    let g = crate::motion::GRAVITY;
+    let g = book.movement.air.gravity;
     let d = distance.max(1.0);
     // Flat speed a: d × steep + LIFT × d / a − g/2 × (d / a)² = 0, in 1 / a.
-    let root = (LIFT * LIFT * d * d + 2.0 * g * d * d * d * steep).sqrt();
-    let flat = g * d * d / (LIFT * d + root);
-    (flat / (SPEED * forward[0])).clamp(MIN_STRENGTH, 1.0)
+    let root = (t.lift * t.lift * d * d + 2.0 * g * d * d * d * steep).sqrt();
+    let flat = g * d * d / (t.lift * d + root);
+    (flat / (t.speed * forward[0])).clamp(t.min_strength, 1.0)
 }
 
 /// From a lob's release to its landing where it was thrown from (seconds):
 /// `velocity` up, `drop` units above the floor.
 pub fn lob_seconds(velocity_up: f32, drop: f32) -> f32 {
-    let g = crate::motion::GRAVITY;
+    lob_seconds_with_rules(velocity_up, drop, &rules::DEFAULTS)
+}
+
+/// [`lob_seconds`] reading a live [`rules::RuleBook`].
+pub fn lob_seconds_with_rules(velocity_up: f32, drop: f32, book: &rules::RuleBook) -> f32 {
+    let g = book.movement.air.gravity;
     (velocity_up + (velocity_up * velocity_up + 2.0 * g * drop.max(0.0)).sqrt()) / g
 }
 
@@ -327,20 +360,29 @@ pub fn lob_seconds(velocity_up: f32, drop: f32) -> f32 {
 /// 20): a natural 20 always, a natural 1 never, else d20 + its Reflex
 /// (`Sheet::save`) + Uncanny Dodge's ≥ DC.
 pub fn reflex(target: &Sheet, dc: u8, d20: i32) -> bool {
-    let bonus = target.save(1) + passive::grenade_save_bonus(&target.feats);
+    reflex_with_rules(target, dc, d20, &rules::DEFAULTS)
+}
+
+/// [`reflex`] reading a live [`rules::RuleBook`].
+pub fn reflex_with_rules(target: &Sheet, dc: u8, d20: i32, book: &rules::RuleBook) -> bool {
+    let bonus = target.save(1) + passive::grenade_save_bonus_with_rules(&target.feats, book);
     crate::combat::check(d20, bonus, i32::from(dc))
 }
 
 /// The velocity after a bounce off a surface with `normal`: reflected,
 /// keeping `BOUNCE` of it; `None` when it comes to rest there.
 pub fn bounce(velocity: [f32; 3], normal: [f32; 3]) -> Option<[f32; 3]> {
-    crate::math::bounce(
-        velocity,
-        normal,
-        BOUNCE,
-        REST_SPEED,
-        rules::grenades::flight::FLOOR,
-    )
+    bounce_with_rules(velocity, normal, &rules::DEFAULTS)
+}
+
+/// [`bounce`] reading a live [`rules::RuleBook`].
+pub fn bounce_with_rules(
+    velocity: [f32; 3],
+    normal: [f32; 3],
+    book: &rules::RuleBook,
+) -> Option<[f32; 3]> {
+    let f = &book.grenades.flight;
+    crate::math::bounce(velocity, normal, f.bounce, f.rest_speed, f.floor)
 }
 
 /// A grenade in flight (a `Missile` carries one): its row, and whether it
@@ -388,13 +430,27 @@ pub fn pull(
     held: bool,
     now: u64,
 ) -> Option<(Carried, f32)> {
+    pull_with_rules(pack, (items, picked), timer_ms, held, now, &rules::DEFAULTS)
+}
+
+/// [`pull`] reading a live [`rules::RuleBook`].
+pub fn pull_with_rules(
+    pack: &mut Pack,
+    (items, picked): (&[Option<Carried>; KINDS], Option<u16>),
+    timer_ms: i32,
+    held: bool,
+    now: u64,
+    book: &rules::RuleBook,
+) -> Option<(Carried, f32)> {
     let grenade = |u| u == Use::Grenade;
     // A queued grenade row that cannot be thrown is forgotten. Otherwise it
     // would stay queued and count as a coming throw forever
     // (`Pack::not_yet_taken`). A rocket without a wrist launcher is such a
     // row, and so is a kind that has run out.
-    let unthrowable =
-        |row: u16| items::use_of(row) == Some(Use::Grenade) && pack.left_of(items, row).is_none();
+    let unthrowable = |row: u16| {
+        items::use_of_with_rules(row, book) == Some(Use::Grenade)
+            && pack.left_of(items, row).is_none()
+    };
     if pack.queued.is_some_and(unthrowable) {
         pack.queued = None;
     }
@@ -408,7 +464,7 @@ pub fn pull(
             pack.charging_from = None;
             let chosen = pack
                 .queued
-                .filter(|row| items::use_of(*row) == Some(Use::Grenade))
+                .filter(|row| items::use_of_with_rules(*row, book) == Some(Use::Grenade))
                 .and_then(|row| pack.left_of(items, row));
             if chosen.is_some() {
                 pack.queued = None;
@@ -417,7 +473,7 @@ pub fn pull(
                 .or_else(|| picked.and_then(|row| pack.left_of(items, row)))
                 .or_else(|| pack.next(items, grenade))?;
             pack.spend(at, kind.row, now);
-            Some((kind, strength(now.saturating_sub(from))))
+            Some((kind, strength_with_rules(now.saturating_sub(from), book)))
         }
         None => {
             if held && timer_ms <= 0 && pack.next(items, grenade).is_some() {
@@ -439,6 +495,18 @@ pub fn afflict(
     by: SimId,
     now: u64,
 ) -> bool {
+    afflict_with_rules(fighter, secondary, dc, by, now, &rules::DEFAULTS)
+}
+
+/// [`afflict`] reading a live [`rules::RuleBook`].
+pub fn afflict_with_rules(
+    fighter: &mut Fighter,
+    secondary: Secondary,
+    dc: Option<u8>,
+    by: SimId,
+    now: u64,
+    book: &rules::RuleBook,
+) -> bool {
     match secondary {
         Secondary::None => {}
         Secondary::Held(ms) => {
@@ -447,11 +515,11 @@ pub fn afflict(
                 dc: i32::from(dc),
             });
             let kind = crate::combat::force::HoldKind::Combat(save);
-            if !fighter.force.hold(now, ms, kind) {
-                return fighter.force.weary(now);
+            if !fighter.force.hold_with_rules(now, ms, kind, book) {
+                return fighter.force.weary_with_rules(now, book);
             }
         }
-        Secondary::Knockdown => fighter.knock_down(now, ja::KNOCKDOWN_MS),
+        Secondary::Knockdown => fighter.knock_down(now, book.force.push.knockdown_ms),
         // Knight and Master Valor and the improved Energy Resistance keep
         // poison off, and so does one already running.
         Secondary::Poison { .. }

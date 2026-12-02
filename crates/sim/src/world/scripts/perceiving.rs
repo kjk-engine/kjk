@@ -5,8 +5,14 @@ use super::*;
 /// How often a creature whose AI is active perceives (ms; KOTOR's
 /// cadence, drawn each time: the least and the spread), and one whose is
 /// not.
+#[cfg(feature = "probes")]
+#[allow(dead_code)]
 pub(super) const PERCEIVE_LEAST_MS: u64 = rules::stealth::perception::ACTIVE_LEAST_MS;
+#[cfg(feature = "probes")]
+#[allow(dead_code)]
 pub(super) const PERCEIVE_SPREAD_MS: u32 = rules::stealth::perception::ACTIVE_SPREAD_MS;
+#[cfg(feature = "probes")]
+#[allow(dead_code)]
 pub(super) const PERCEIVE_IDLE_MS: u64 = rules::stealth::perception::IDLE_MS;
 
 /// Each creature's perception when its moment comes this step (see the
@@ -30,7 +36,9 @@ pub(super) fn perceive(
     sight: &dyn Fn(Vec3, Vec3) -> bool,
     walls: &dyn Fn(Vec3, Vec3) -> f32,
     rng: &mut crate::rng::SimRng,
+    book: &rules::RuleBook,
 ) {
+    let perception = &book.stealth.perception;
     let now_ms = view.now_ms;
     let held = |id: u32| {
         state
@@ -58,11 +66,11 @@ pub(super) fn perceive(
             continue;
         }
         let wait = if held.contains(&body.id) {
-            PERCEIVE_IDLE_MS
+            perception.idle_ms
         } else {
-            PERCEIVE_LEAST_MS + u64::from(rng.below(PERCEIVE_SPREAD_MS))
+            perception.active_least_ms + u64::from(rng.below(perception.active_spread_ms))
         };
-        let mine = rolls(state, rng, body.id, now_ms);
+        let mine = rolls(state, rng, body.id, now_ms, book);
         state.perception.insert(body.id, (now_ms + wait, mine));
         let watcher = crate::stealth::Watcher {
             awareness: body.awareness,
@@ -90,7 +98,7 @@ pub(super) fn perceive(
             let metres = math::length(d) * collision::UNIT;
             let sneaker = other.stealth.map(|stealth| crate::stealth::Sneaker {
                 stealth,
-                rolls: rolls(state, rng, other.id, now_ms),
+                rolls: rolls(state, rng, other.id, now_ms, book),
                 still: other.still,
                 player: !other.npc,
                 size: other.size,
@@ -99,7 +107,9 @@ pub(super) fn perceive(
             if metres <= senses.hearing
                 && sneaker.is_none_or(|sneaker| {
                     let wall = walls(body.eye, other.chest);
-                    crate::stealth::listen_score(&watcher, &sneaker, metres, mod_listen, wall) > 0
+                    crate::stealth::listen_score_with_rules(
+                        &watcher, &sneaker, metres, mod_listen, wall, book,
+                    ) > 0
                 })
             {
                 now.heard.push(other.id);
@@ -109,7 +119,7 @@ pub(super) fn perceive(
                 && sight(body.eye, other.chest)
                 && sneaker.is_none_or(|sneaker| {
                     let toward = [d[0] * collision::UNIT, d[1] * collision::UNIT];
-                    crate::stealth::spot_score(&watcher, &sneaker, toward) > 0
+                    crate::stealth::spot_score_with_rules(&watcher, &sneaker, toward, book) > 0
                 })
             {
                 now.seen.push(other.id);
@@ -150,7 +160,7 @@ pub(super) fn perceive(
                     state
                         .stealth_loss
                         .entry(body.id)
-                        .or_insert(now_ms + STEALTH_LOSS_MS);
+                        .or_insert(now_ms + book.stealth.stealth_xp.loss_after_ms);
                 }
                 raise_with(view, state, me, Hook::Notice, Some(ObjectId(id)), kind);
             }
@@ -185,6 +195,8 @@ pub(super) fn foe_of_party(
 
 /// How long after a creature newly sees a party member the area's stealth
 /// XP loses its loss (ms).
+#[cfg(feature = "probes")]
+#[allow(dead_code)]
 pub(super) const STEALTH_LOSS_MS: u64 = rules::stealth::stealth_xp::LOSS_AFTER_MS;
 
 /// The creatures that saw the party: once their time is up, or at once
@@ -230,10 +242,11 @@ pub(super) fn rolls(
     rng: &mut crate::rng::SimRng,
     id: u32,
     now_ms: u64,
+    book: &rules::RuleBook,
 ) -> crate::stealth::Rolls {
     let entry = state.perception.entry(id).or_default();
-    if entry.1.due(now_ms) {
-        entry.1 = crate::stealth::Rolls::draw(rng, now_ms);
+    if entry.1.due_with_rules(now_ms, book) {
+        entry.1 = crate::stealth::Rolls::draw_with_rules(rng, now_ms, book);
     }
     entry.1
 }

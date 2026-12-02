@@ -13,9 +13,6 @@ use crate::combat::pace::Dice;
 use crate::combat::sheet::Blaster;
 use crate::math::Vec3;
 use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
-use rules::ai::gunners;
-use rules::ai::gunners::aim;
-use rules::ai::gunners::spread;
 
 /// How near its enemy a spot it moves to may be (units).
 pub const AVOID: f32 = rules::ai::gunners::spots::AVOID;
@@ -45,8 +42,14 @@ pub struct Troop {
 /// the gap between shots (ms), and for a burst weapon the shots in a
 /// burst, fired at the gun's own rate before the gap.
 pub fn spacing(blaster: Blaster) -> (u64, Option<(u8, u8)>) {
-    let [pistol, rifle, repeater, rest] = gunners::SPACING_MS;
-    let [least, most] = gunners::BURST;
+    spacing_with_rules(blaster, &rules::DEFAULTS)
+}
+
+/// [`spacing`] reading a live [`rules::RuleBook`].
+pub fn spacing_with_rules(blaster: Blaster, book: &rules::RuleBook) -> (u64, Option<(u8, u8)>) {
+    let gunners = &book.ai.gunners;
+    let [pistol, rifle, repeater, rest] = gunners.spacing_ms;
+    let [least, most] = gunners.burst;
     match blaster {
         Blaster::Pistol => (pistol, None),
         Blaster::Rifle | Blaster::Bowcaster => (rifle, None),
@@ -55,21 +58,23 @@ pub fn spacing(blaster: Blaster) -> (u64, Option<(u8, u8)>) {
     }
 }
 
-/// The share (thousandths) of a KOTOR round's damage a second a creature's
-/// shots deal (C2's pace factor takes the rest; `ai.gunners.damage_share`).
-const DAMAGE_SHARE: u64 = gunners::DAMAGE_SHARE;
-
 /// The pace (ms) a creature's shots fired every `every_ms` take for their
-/// damage (C2), at `DAMAGE_SHARE`.
-fn paced(every_ms: u64) -> u32 {
-    (every_ms * DAMAGE_SHARE / 1000) as u32
+/// damage (C2), at `ai.gunners.damage_share`.
+fn paced_with_rules(every_ms: u64, book: &rules::RuleBook) -> u32 {
+    (every_ms * book.ai.gunners.damage_share / 1000) as u32
 }
 
 /// A shot's spread at `aim`, degrees each way on pitch and yaw
 /// (`BLASTER_NPC_SPREAD` and the aim's share), no less than
 /// `ai.gunners.spread.floor`.
 pub fn spread(aim: i8) -> f32 {
-    (spread::BASE + f32::from(spread::PAR - aim) * spread::PER_AIM).max(spread::FLOOR)
+    spread_with_rules(aim, &rules::DEFAULTS)
+}
+
+/// [`spread`] reading a live [`rules::RuleBook`].
+pub fn spread_with_rules(aim: i8, book: &rules::RuleBook) -> f32 {
+    let s = &book.ai.gunners.spread;
+    (s.base + f32::from(s.par - aim) * s.per_aim).max(s.floor)
 }
 
 impl Troop {
@@ -77,17 +82,29 @@ impl Troop {
     /// starts worse twice over (medium, `ai.gunners.aim.foe_start`), an
     /// ally's a little (`ai.gunners.aim.ally_start`).
     pub fn rate(&mut self, foe: u32, ally: bool, dice: &mut Dice) {
+        self.rate_with_rules(foe, ally, dice, &rules::DEFAULTS)
+    }
+
+    /// [`Troop::rate`] reading a live [`rules::RuleBook`].
+    pub fn rate_with_rules(
+        &mut self,
+        foe: u32,
+        ally: bool,
+        dice: &mut Dice,
+        book: &rules::RuleBook,
+    ) {
         if self.rated == foe + 1 {
             return;
         }
         self.rated = foe + 1;
-        let best = i64::from(aim::BEST);
+        let a = &book.ai.gunners.aim;
+        let best = i64::from(a.best);
         self.aim = if ally {
-            let [worst, least] = aim::ALLY_START;
+            let [worst, least] = a.ally_start;
             dice.roll_between(best - worst, best - least)
         } else {
-            let [worst, least] = aim::FOE_START;
-            dice.roll_between(best - worst * aim::FOE_TIMES, best - least * aim::FOE_TIMES)
+            let [worst, least] = a.foe_start;
+            dice.roll_between(best - worst * a.foe_times, best - least * a.foe_times)
         } as i8;
         self.aim_at = 0;
     }
@@ -96,11 +113,23 @@ impl Troop {
     /// `ai.gunners.aim.every_ms` (as JA's NPCs adjust it; the first call only
     /// starts the wait).
     pub fn adjust_aim(&mut self, change: i8, now: u64, dice: &mut Dice) {
+        self.adjust_aim_with_rules(change, now, dice, &rules::DEFAULTS)
+    }
+
+    /// [`Troop::adjust_aim`] reading a live [`rules::RuleBook`].
+    pub fn adjust_aim_with_rules(
+        &mut self,
+        change: i8,
+        now: u64,
+        dice: &mut Dice,
+        book: &rules::RuleBook,
+    ) {
+        let a = &book.ai.gunners.aim;
         if self.aim_at != 0 && now >= self.aim_at {
-            self.aim = self.aim.saturating_add(change).clamp(aim::WORST, aim::BEST);
+            self.aim = self.aim.saturating_add(change).clamp(a.worst, a.best);
         }
         if self.aim_at == 0 || now >= self.aim_at {
-            let [low, high] = aim::EVERY_MS;
+            let [low, high] = a.every_ms;
             self.aim_at = now + dice.ms(low, high);
         }
     }
@@ -117,19 +146,33 @@ impl Troop {
         now: u64,
         dice: &mut Dice,
     ) -> bool {
+        self.fire_with_rules((blaster, pair), refire_ms, now, dice, &rules::DEFAULTS)
+    }
+
+    /// [`Troop::fire`] reading a live [`rules::RuleBook`].
+    pub fn fire_with_rules(
+        &mut self,
+        (blaster, pair): (Blaster, bool),
+        refire_ms: u32,
+        now: u64,
+        dice: &mut Dice,
+        book: &rules::RuleBook,
+    ) -> bool {
         if now < self.shot_at {
             return false;
         }
-        let (gap, burst) = spacing(blaster);
-        let jitter = gunners::JITTER_MS;
+        let gunners = &book.ai.gunners;
+        let (gap, burst) = spacing_with_rules(blaster, book);
+        let jitter = gunners.jitter_ms;
         let gap = gap.saturating_add_signed(dice.roll_between(-jitter, jitter));
         match burst {
             Some((low, high)) => {
                 if self.burst == 0 {
                     self.burst = dice.roll_between(i64::from(low), i64::from(high)) as u8;
-                    self.pace_ms = paced(
+                    self.pace_ms = paced_with_rules(
                         (u64::from(self.burst) * u64::from(refire_ms) + gap)
                             / u64::from(self.burst),
+                        book,
                     );
                 }
                 self.burst -= 1;
@@ -142,10 +185,10 @@ impl Troop {
             // A pistol in each hand: the guns take turns, each shot a
             // pistol's (`combat::pair`), so they come oftener at its pace.
             None => {
-                self.pace_ms = paced(gap);
+                self.pace_ms = paced_with_rules(gap, book);
                 self.shot_at = now
                     + if pair {
-                        gap * gunners::PAIR_SPACING / 1000
+                        gap * gunners.pair_spacing / 1000
                     } else {
                         gap
                     };

@@ -75,6 +75,7 @@ use crate::traps::Outcome;
 
 /// How far a skill's user may move from where it began (metres) before
 /// the use breaks off.
+#[cfg(feature = "probes")]
 const STAY_M: f32 = rules::interaction::skill_uses::STAY_M;
 
 #[cfg(feature = "probes")]
@@ -93,12 +94,18 @@ pub(crate) fn armed(thing: &Thing) -> bool {
 /// Whether a body at `point` (metres) is in a trap's area: a laid mine's is
 /// the square round where it stands (`at`), as high as a trigger reaches;
 /// any other trigger's its outline.
-pub(crate) fn holds(level: &Level, facts: &ObjectData, at: [f32; 3], point: [f32; 3]) -> bool {
+pub(crate) fn holds(
+    level: &Level,
+    facts: &ObjectData,
+    at: [f32; 3],
+    point: [f32; 3],
+    book: &rules::RuleBook,
+) -> bool {
     if !facts.geometry.is_empty() || crate::traps::laid_row(&facts.template).is_none() {
         return level.in_trigger(facts, point);
     }
     let feet = point[2] + crate::motion::SOLE_Z * collision::UNIT;
-    let half = crate::traps::LAID_HALF_M;
+    let half = book.traps.lay.half_m;
     (point[0] - at[0]).abs() <= half
         && (point[1] - at[1]).abs() <= half
         && (feet - at[2]).abs() <= crate::module::TRIGGER_REACH_M
@@ -208,13 +215,13 @@ fn immune(view: &View, trap: &Thing, character: &crate::script::Character) -> bo
 /// coming into it, or opening or using it; `forced` (a failed disarm) asks
 /// no faction, but an immunity still spares it (`immune`).
 pub(crate) fn spring(
-    view: &View,
-    catalog: &Catalog,
+    (view, catalog): (&View, &Catalog),
     state: &mut State,
     out: &mut Out,
     trap: &Thing,
     creature: &Thing,
     forced: bool,
+    book: &rules::RuleBook,
 ) {
     let (Some(facts), Some(character)) = (trap.facts.as_deref(), creature.character) else {
         return;
@@ -236,7 +243,7 @@ pub(crate) fn spring(
     let spared = if forced {
         immune
     } else {
-        !crate::traps::springs(standing, character.faction == faction, immune)
+        !crate::traps::springs_with_rules(standing, character.faction == faction, immune, book)
     };
     if spared {
         return;
@@ -309,10 +316,21 @@ pub(crate) fn shootable(
 
 /// The boxes (`traps::shot_box`) of the mines in `mines` that a player's shot
 /// can set off now (`shootable`), in entity order.
+#[allow(dead_code)]
 pub(super) fn shootable_bodies<'a>(
     level: &Level,
     state: &State,
     mines: impl Iterator<Item = (&'a super::Id, &'a super::Object, &'a super::Placed)>,
+) -> Vec<collision::Body> {
+    shootable_bodies_with_rules(level, state, mines, &rules::DEFAULTS)
+}
+
+/// [`shootable_bodies`] reading a live [`rules::RuleBook`].
+pub(super) fn shootable_bodies_with_rules<'a>(
+    level: &Level,
+    state: &State,
+    mines: impl Iterator<Item = (&'a super::Id, &'a super::Object, &'a super::Placed)>,
+    book: &rules::RuleBook,
 ) -> Vec<collision::Body> {
     use crate::module::ObjectKind;
     use collision::{Body, Contents};
@@ -323,7 +341,7 @@ pub(super) fn shootable_bodies<'a>(
             let facts = object.facts.as_deref()?;
             shootable(table, state, id.0.0, facts, object.state.trap).then_some(())?;
             let middle = crate::traps::floor_middle(level, &facts.geometry, placed.0);
-            let (min, max) = crate::traps::shot_box(middle);
+            let (min, max) = crate::traps::shot_box_with_rules(middle, book);
             Some(Body {
                 entity: id.0.0 | super::BODY,
                 min,
@@ -373,6 +391,7 @@ pub(crate) fn opened_and_used(
     out: &mut Out,
     opened: &[(crate::SimId, Option<crate::SimId>, bool)],
     used: &[(crate::SimId, crate::SimId)],
+    book: &rules::RuleBook,
 ) {
     let doors = opened
         .iter()
@@ -389,7 +408,7 @@ pub(crate) fn opened_and_used(
             (view.thing(ObjectId(object.0)), view.thing(ObjectId(by.0)))
             && armed(trap)
         {
-            spring(view, catalog, state, out, trap, creature, false);
+            spring((view, catalog), state, out, trap, creature, false, book);
         }
     }
 }
@@ -427,6 +446,7 @@ pub(crate) fn detect(
     state: &mut State,
     out: &mut Out,
     rng: &mut SimRng,
+    book: &rules::RuleBook,
 ) {
     let msec =
         (view.now_ms - state.last_detect_ms.min(view.now_ms)).min(u64::from(u32::MAX)) as u32;
@@ -447,7 +467,7 @@ pub(crate) fn detect(
         if !super::scripts::moment(
             view.now_ms,
             msec.max(1),
-            crate::traps::DETECT_EVERY_MS,
+            book.traps.detect.every_ms,
             u64::from(looker.id.0) * 37,
         ) {
             continue;
@@ -464,18 +484,19 @@ pub(crate) fn detect(
             let faction = faction(state, id, facts);
             if kept.is_some_and(|kept| kept.detected_by.contains(&looker.id.0))
                 || faction == character.faction
-                || standing.of(character.faction, faction)
-                    >= rules::world::factions::FRIENDLY_AT_LEAST
+                || standing.of(character.faction, faction) >= book.world.factions.friendly_at_least
                 || distance(middle(found), looker.position) - view.module.ranges.trap_radius_m
-                    > crate::traps::DETECT_RANGE_M
+                    > book.traps.detect.range_m
             {
                 continue;
             }
             let dc = kept
                 .and_then(|kept| kept.laid)
                 .map_or(kind.detect_dc, |laid| laid.detect_dc);
-            let d10 = 1 + rng.below(rules::traps::detect::DIE) as u8;
-            if !(kind.flagged || crate::traps::detects(awareness, d10, character.running, dc)) {
+            let d10 = 1 + rng.below(book.traps.detect.die) as u8;
+            if !(kind.flagged
+                || crate::traps::detects_with_rules(awareness, d10, character.running, dc, book))
+            {
                 continue;
             }
             state.last.insert((looker.id.0, last::TRAP_DETECTED), id.0);
@@ -571,6 +592,7 @@ fn begin_laying(
     presses: &[(Seat, crate::SimId, u16)],
     seats: &[(Seat, ObjectId)],
     out: &mut Out,
+    book: &rules::RuleBook,
 ) {
     for (seat, body, pressed) in presses {
         if pressed & crate::input::buttons::LAY_MINE == 0 {
@@ -592,11 +614,12 @@ fn begin_laying(
             continue;
         };
         if state.skill_uses.contains_key(&seat.0)
-            || laid_standing(view, state) >= crate::traps::LAID_MOST
+            || laid_standing(view, state) >= book.traps.lay.most
         {
             refuse(out, tell);
             continue;
         }
+        let lay_ms = book.traps.lay.ms;
         state.skill_uses.insert(
             seat.0,
             SkillUse {
@@ -605,20 +628,14 @@ fn begin_laying(
                 object: item,
                 tool: None,
                 from: user.position,
-                until: view.now_ms + crate::traps::LAY_MS,
+                until: view.now_ms + lay_ms,
             },
         );
         // A character that was running stops at once, so what is left of
         // its run does not carry it further than `STAY_M` and break the lay
         // off.
         out.changes.push(Change::Halt { who: user.id });
-        act(
-            out,
-            user,
-            None,
-            crate::traps::animations::SET,
-            crate::traps::LAY_MS,
-        );
+        act(out, user, None, crate::traps::animations::SET, lay_ms);
     }
 }
 
@@ -634,6 +651,7 @@ fn lay(
     rng: &mut SimRng,
     (user, tell): (&Thing, ObjectId),
     item: u32,
+    book: &rules::RuleBook,
 ) {
     let (Some(character), Some(total)) =
         (user.character, total(library, user, skills::DEMOLITIONS))
@@ -653,9 +671,9 @@ fn lay(
     };
     let roll = character
         .in_combat
-        .then(|| 1 + rng.below(rules::interaction::checks::DIE) as u8);
+        .then(|| 1 + rng.below(book.interaction.checks.die) as u8);
     let ranks = character.worn.skills[skills::DEMOLITIONS];
-    let (got, laid) = crate::traps::lay(total, ranks, roll, &trap_row);
+    let (got, laid) = crate::traps::lay_with_rules(total, ranks, roll, &trap_row, book);
     if laid.is_some() {
         state.use_one(item);
     }
@@ -664,7 +682,7 @@ fn lay(
         Notice::Check {
             skill: lines::SET_MINE,
             roll,
-            total: got - i16::from(roll.unwrap_or(rules::interaction::checks::TAKEN)),
+            total: got - i16::from(roll.unwrap_or(book.interaction.checks.taken)),
             dc: trap_row.set_dc,
             success: got >= i16::from(trap_row.set_dc),
         },
@@ -750,6 +768,7 @@ fn begin_lock_mine(
     user: &Thing,
     tell: ObjectId,
     (index, chosen): (u32, Option<u32>),
+    book: &rules::RuleBook,
 ) {
     let target = super::locks::lock_of(view, index)
         .filter(|(target, facts)| crate::traps::blastable(facts, target.locked == Some(true)));
@@ -762,8 +781,14 @@ fn begin_lock_mine(
     let door = facts.kind == crate::module::ObjectKind::Door;
     let kit = match chosen {
         Some(chosen) => kits.iter().find(|(item, _)| *item == chosen),
-        None => crate::traps::lock_kit(demolitions, dc, door, kits.iter().map(|(_, row)| *row))
-            .and_then(|best| kits.iter().find(|(_, row)| *row == best)),
+        None => crate::traps::lock_kit_with_rules(
+            demolitions,
+            dc,
+            door,
+            kits.iter().map(|(_, row)| *row),
+            book,
+        )
+        .and_then(|best| kits.iter().find(|(_, row)| *row == best)),
     };
     let Some(&(item, _)) = kit.filter(|_| {
         view.module.game == "tsl"
@@ -773,10 +798,11 @@ fn begin_lock_mine(
     }) else {
         return refuse(out, tell);
     };
-    if across(facts.position, user.position) > super::containers::REACH {
+    if across(facts.position, user.position) > book.items.containers.reach {
         out.notices.push((Some(tell), Notice::OutOfReach));
         return;
     }
+    let lay_ms = book.traps.lay.ms;
     state.skill_uses.insert(
         seat.0,
         SkillUse {
@@ -785,7 +811,7 @@ fn begin_lock_mine(
             object: target.id.0,
             tool: Some(item),
             from: user.position,
-            until: view.now_ms + crate::traps::LAY_MS,
+            until: view.now_ms + lay_ms,
         },
     );
     act(
@@ -793,7 +819,7 @@ fn begin_lock_mine(
         user,
         Some(facts.position),
         crate::traps::animations::SET,
-        crate::traps::LAY_MS,
+        lay_ms,
     );
 }
 
@@ -810,6 +836,7 @@ fn mine_door(
     user: &Thing,
     tell: ObjectId,
     used: &SkillUse,
+    book: &rules::RuleBook,
 ) -> bool {
     let door = view.thing(ObjectId(used.object));
     let (Some(door), Some(item), Some(character), Some(total)) = (
@@ -835,13 +862,13 @@ fn mine_door(
         return false;
     }
     let ranks = character.worn.skills[skills::DEMOLITIONS];
-    let (got, laid) = crate::traps::lay(total, ranks, None, &trap_row);
+    let (got, laid) = crate::traps::lay_with_rules(total, ranks, None, &trap_row, book);
     out.notices.push((
         Some(tell),
         Notice::Check {
             skill: lines::SET_MINE,
             roll: None,
-            total: got - i16::from(rules::interaction::checks::TAKEN),
+            total: got - i16::from(book.interaction.checks.taken),
             dc: trap_row.set_dc,
             success: laid.is_some(),
         },
@@ -857,8 +884,8 @@ fn mine_door(
             crate::script::DoorMine {
                 setter: user.id.0,
                 mine: mine.0,
-                strength: crate::traps::blast_strength(row),
-                blast_at: view.now_ms + crate::traps::BLAST_MS,
+                strength: crate::traps::blast_strength_with_rules(row, book),
+                blast_at: view.now_ms + book.traps.door_mines.blast_ms,
                 open_at: None,
             },
         );
@@ -874,7 +901,7 @@ fn mine_door(
 /// its last unlocker; a placeable's lock is undone then, a door's
 /// `traps::OPEN_AFTER_MS` later, as it opens by itself (no opener). A mine no longer
 /// there when its time comes (recovered, disarmed, set off) blasts nothing.
-fn blasts(view: &View, state: &mut State, out: &mut Out) {
+fn blasts(view: &View, state: &mut State, out: &mut Out, book: &rules::RuleBook) {
     let due: Vec<(u32, crate::script::DoorMine)> = state
         .door_mines
         .iter()
@@ -913,7 +940,8 @@ fn blasts(view: &View, state: &mut State, out: &mut Out) {
             .map_or(0, |kept| i16::from(kept.owner_demolitions));
         let dc = state.lock_dc(facts);
         let door = facts.kind == crate::module::ObjectKind::Door;
-        let (sum, success) = crate::traps::blasts(demolitions, mine.strength, dc, door);
+        let (sum, success) =
+            crate::traps::blasts_with_rules(demolitions, mine.strength, dc, door, book);
         let setter = ObjectId(mine.setter);
         let told = if door {
             Notice::Blast {
@@ -937,7 +965,7 @@ fn blasts(view: &View, state: &mut State, out: &mut Out) {
             .insert((target.id.0, last::UNLOCKED), mine.setter);
         super::scripts::raise(view, state, target.id, crate::script::Hook::Unlock, None);
         if door {
-            let open_at = Some(view.now_ms + crate::traps::OPEN_AFTER_MS);
+            let open_at = Some(view.now_ms + book.traps.door_mines.open_after_ms);
             state
                 .door_mines
                 .insert(id, crate::script::DoorMine { open_at, ..mine });
@@ -965,9 +993,10 @@ pub(crate) fn skill_uses(
     seats: &[(Seat, ObjectId)],
     out: &mut Out,
     rng: &mut SimRng,
+    book: &rules::RuleBook,
 ) -> bool {
-    begin_laying(view, library, state, presses, seats, out);
-    blasts(view, state, out);
+    begin_laying(view, library, state, presses, seats, out, book);
+    blasts(view, state, out, book);
     let lent = super::lent(&state.party);
     let body_of = |seat: Seat| {
         let &(_, own) = seats.iter().find(|(of, _)| *of == seat)?;
@@ -995,7 +1024,7 @@ pub(crate) fn skill_uses(
             Action::Recover(index) => (UseKind::Recover, index),
             Action::Mine { object, kit } => {
                 let asked = (object, kit);
-                begin_lock_mine(view, library, state, out, *seat, user, tell, asked);
+                begin_lock_mine(view, library, state, out, *seat, user, tell, asked, book);
                 continue;
             }
             Action::Unlock { object, spike } => {
@@ -1003,7 +1032,7 @@ pub(crate) fn skill_uses(
                 if busy(state, lock.map(|(lock, _)| lock.id)) {
                     refuse(out, tell);
                 } else if let Some(used) =
-                    super::locks::begin(view, library, state, out, user, tell, object, spike)
+                    super::locks::begin(view, library, state, out, user, tell, object, spike, book)
                 {
                     state.skill_uses.insert(seat.0, used);
                 }
@@ -1030,10 +1059,11 @@ pub(crate) fn skill_uses(
             refuse(out, tell);
             continue;
         }
-        if across(middle(target), user.position) > crate::traps::REACH_M {
+        if across(middle(target), user.position) > book.traps.disarm.reach_m {
             out.notices.push((Some(tell), Notice::OutOfReach));
             continue;
         }
+        let disarm_ms = book.traps.disarm.ms;
         state.skill_uses.insert(
             seat.0,
             SkillUse {
@@ -1042,20 +1072,14 @@ pub(crate) fn skill_uses(
                 object: target.id.0,
                 tool: None,
                 from: user.position,
-                until: view.now_ms + crate::traps::DISARM_MS,
+                until: view.now_ms + disarm_ms,
             },
         );
         let animation = match kind {
             UseKind::Recover => crate::traps::animations::RECOVER,
             _ => crate::traps::animations::DISARM,
         };
-        act(
-            out,
-            user,
-            Some(middle(target)),
-            animation,
-            crate::traps::DISARM_MS,
-        );
+        act(out, user, Some(middle(target)), animation, disarm_ms);
     }
     let mut goods = false;
     let uses: Vec<(u8, SkillUse)> = state
@@ -1068,7 +1092,7 @@ pub(crate) fn skill_uses(
         let stays = user.is_some_and(|user| {
             user.hp.is_some_and(|(hp, _)| hp > 0)
                 && user.character.is_some_and(|c| !c.downed && !c.attacking)
-                && across(user.position, used.from) <= STAY_M
+                && across(user.position, used.from) <= book.interaction.skill_uses.stay_m
         });
         if !stays {
             state.skill_uses.remove(&seat);
@@ -1094,16 +1118,18 @@ pub(crate) fn skill_uses(
                     rng,
                     (user, tell),
                     used.object,
+                    book,
                 );
                 goods = true;
                 continue;
             }
             (UseKind::Unlock, Some(user)) => {
-                goods |= super::locks::unlock(view, library, state, out, rng, user, tell, &used);
+                goods |=
+                    super::locks::unlock(view, library, state, out, rng, user, tell, &used, book);
                 continue;
             }
             (UseKind::MineDoor, Some(user)) => {
-                goods |= mine_door(view, level, library, state, out, user, tell, &used);
+                goods |= mine_door(view, level, library, state, out, user, tell, &used, book);
                 continue;
             }
             (UseKind::Lay | UseKind::Unlock | UseKind::MineDoor, None) => continue,
@@ -1127,7 +1153,7 @@ pub(crate) fn skill_uses(
         }
         let roll = character
             .in_combat
-            .then(|| 1 + rng.below(rules::interaction::checks::DIE) as u8);
+            .then(|| 1 + rng.below(book.interaction.checks.die) as u8);
         let dc = state
             .traps
             .get(&target.id.0)
@@ -1136,12 +1162,12 @@ pub(crate) fn skill_uses(
         let own = own(view, state, target.id);
         let (outcome, skill, shown) = match used.kind {
             UseKind::Recover => (
-                crate::traps::recover(total, roll, dc, own),
+                crate::traps::recover_with_rules(total, roll, dc, own, book),
                 lines::RECOVER_MINE,
-                dc.max(1).saturating_add(rules::traps::recover::HARDER),
+                dc.max(1).saturating_add(book.traps.recover.harder),
             ),
             _ => (
-                crate::traps::disarm(total, roll, dc, own),
+                crate::traps::disarm_with_rules(total, roll, dc, own, book),
                 lines::DISARM_MINE,
                 dc.max(1),
             ),
@@ -1158,17 +1184,25 @@ pub(crate) fn skill_uses(
         ));
         let sprung = outcome == Outcome::Sprung;
         out.feedback.extend(
-            crate::locks::floats(skill, roll, shown, outcome == Outcome::Done, sprung)
-                .map(|words| (user.id, words)),
+            crate::locks::floats_with_rules(
+                skill,
+                roll,
+                shown,
+                outcome == Outcome::Done,
+                sprung,
+                book,
+            )
+            .map(|words| (user.id, words)),
         );
         if outcome == Outcome::Done {
-            crate::script::xp::reward_skill(
+            crate::script::xp::reward_skill_with_rules(
                 library,
                 view,
                 state,
                 out,
                 crate::script::xp::SkillXp::Mine,
                 i16::from(shown),
+                book,
             );
         }
         match (outcome, used.kind) {
@@ -1182,7 +1216,15 @@ pub(crate) fn skill_uses(
                 gone(out, target.id);
             }
             (Outcome::Done, _) => disarmed(view, state, out, target.id, user.id),
-            (Outcome::Sprung, _) => spring(view, library.items(), state, out, target, user, true),
+            (Outcome::Sprung, _) => spring(
+                (view, library.items()),
+                state,
+                out,
+                target,
+                user,
+                true,
+                book,
+            ),
             (Outcome::Failed, _) => {}
         }
     }

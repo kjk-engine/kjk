@@ -25,9 +25,6 @@ use crate::script::{Hook, Library, Out, State, View};
 use crate::spawner::{self, Body, Ground, Link, Point};
 use crate::{Level, math};
 
-/// The executables' heartbeat test: more than this since the last stamp (ms).
-const HEARTBEAT_AFTER_MS: u64 = rules::encounters::running::HEARTBEAT_AFTER_MS;
-
 /// A body without a personal space of its own is as wide as the movement
 /// box (metres either side).
 const BODY_RADIUS_M: f32 = collision::player::HALF_WIDTH * collision::UNIT;
@@ -40,6 +37,7 @@ pub(super) fn step(
     state: &mut State,
     out: &mut Out,
     rng: &mut SimRng,
+    book: &rules::RuleBook,
 ) {
     count_losses(view, state, out);
     let encounters: Vec<ObjectId> = view
@@ -50,10 +48,10 @@ pub(super) fn step(
         .filter(|id| spawner::of(view, *id).is_some_and(|(facts, _)| !facts.geometry.is_empty()))
         .collect();
     for id in encounters {
-        make_one(view, level, library, state, out, id);
-        reset(view, state, rng, id);
-        heartbeat(view, state, id);
-        comings(view, state, rng, id);
+        make_one(view, level, library, state, out, id, book);
+        reset(view, state, rng, id, book);
+        heartbeat(view, state, id, book);
+        comings(view, state, rng, id, book);
     }
 }
 
@@ -152,6 +150,7 @@ fn make_one(
     state: &mut State,
     out: &mut Out,
     id: ObjectId,
+    book: &rules::RuleBook,
 ) {
     let Some((facts, encounter)) = spawner::of(view, id) else {
         return;
@@ -204,8 +203,8 @@ fn make_one(
         sees: view.sees,
     };
     let place = point
-        .and_then(|(at, _)| ground.safe_location(at, radius))
-        .or_else(|| ground.out_of_sight(facts.position, radius));
+        .and_then(|(at, _)| ground.safe_location_with_rules(at, radius, book))
+        .or_else(|| ground.out_of_sight_with_rules(facts.position, radius, book));
     let Some(place) = place else {
         return;
     };
@@ -232,7 +231,7 @@ fn make_one(
 /// `ResetTime` (or a game day) up since it exhausted, while resets remain
 /// (`Respawns` -1: always), it counts one, turns active and starts at once
 /// if a qualifying creature stands in it; K1's pool is emptied after.
-fn reset(view: &View, state: &mut State, rng: &mut SimRng, id: ObjectId) {
+fn reset(view: &View, state: &mut State, rng: &mut SimRng, id: ObjectId, book: &rules::RuleBook) {
     let Some((_, encounter)) = spawner::of(view, id) else {
         return;
     };
@@ -246,7 +245,7 @@ fn reset(view: &View, state: &mut State, rng: &mut SimRng, id: ObjectId) {
     let elapsed = view.now_ms.saturating_sub(since);
     let wait = u64::try_from(encounter.reset_time_s).map_or(u64::MAX, |seconds| seconds * 1000);
     let per_hour = u64::from(match view.module.minutes_per_hour {
-        0 => rules::scripts::clock::MINUTES_PER_HOUR,
+        0 => book.scripts.clock.minutes_per_hour,
         minutes => minutes,
     });
     let day = 24 * per_hour * 60_000;
@@ -259,22 +258,25 @@ fn reset(view: &View, state: &mut State, rng: &mut SimRng, id: ObjectId) {
     spawn.current_spawns += 1;
     spawn.last_spawn_ms = None;
     spawn.active = true;
-    spawner::spawn_if_appropriate(view, state, rng, id, None);
+    spawner::spawn_if_appropriate_with_rules(view, state, rng, id, None, book);
     if let Some(spawn) = state.encounters.get_mut(&id.0) {
         spawn.pool = 0.0;
     }
 }
 
-/// Encounter `id`'s heartbeat while active: more than `HEARTBEAT_AFTER_MS` since its last
+/// Encounter `id`'s heartbeat while active: more than `heartbeat_after_ms` since its last
 /// stamp runs `OnHeartbeat` (not the first time, with no stamp yet) and
 /// stamps it again.
-fn heartbeat(view: &View, state: &mut State, id: ObjectId) {
+fn heartbeat(view: &View, state: &mut State, id: ObjectId, book: &rules::RuleBook) {
     let Some((_, encounter)) = spawner::of(view, id) else {
         return;
     };
     let spawn = spawner::spawn_of(state, id, encounter);
     let since = spawn.heartbeat_ms;
-    if !spawn.active || view.now_ms.saturating_sub(since.unwrap_or(0)) <= HEARTBEAT_AFTER_MS {
+    if !spawn.active
+        || view.now_ms.saturating_sub(since.unwrap_or(0))
+            <= book.encounters.running.heartbeat_after_ms
+    {
         return;
     }
     spawn.heartbeat_ms = Some(view.now_ms);
@@ -286,7 +288,7 @@ fn heartbeat(view: &View, state: &mut State, id: ObjectId) {
 /// Characters coming into and leaving encounter `id`'s outline, alive or
 /// dead: one coming in is its last entered, may start it, and runs its
 /// `OnEntered`; one leaving its last left, and runs its `OnExit`.
-fn comings(view: &View, state: &mut State, rng: &mut SimRng, id: ObjectId) {
+fn comings(view: &View, state: &mut State, rng: &mut SimRng, id: ObjectId, book: &rules::RuleBook) {
     let Some((facts, encounter)) = spawner::of(view, id) else {
         return;
     };
@@ -299,7 +301,7 @@ fn comings(view: &View, state: &mut State, rng: &mut SimRng, id: ObjectId) {
     let before = state.occupants.get(&id.0).cloned().unwrap_or_else(Vec::new);
     for &who in inside.iter().filter(|who| !before.contains(who)) {
         spawner::spawn_of(state, id, encounter).last_entered = Some(who);
-        spawner::spawn_if_appropriate(view, state, rng, id, Some(ObjectId(who)));
+        spawner::spawn_if_appropriate_with_rules(view, state, rng, id, Some(ObjectId(who)), book);
         raise(view, state, id, Hook::Enter, Some(ObjectId(who)));
     }
     for &who in before.iter().filter(|who| !inside.contains(who)) {

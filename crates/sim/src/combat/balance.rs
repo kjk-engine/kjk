@@ -11,8 +11,6 @@
 //! count at the scaled creatures' own pace (`cadence`). A party member is
 //! never scaled.
 
-use rules::encounters::balance;
-
 use super::{Sheet, Weapon};
 
 /// A scaling set: `autobalance.2da`'s `vpmult`, `tohitmult`, `armormult`,
@@ -54,13 +52,24 @@ impl Balance {
 
     /// `sheet` as this set scales it for a main character of `pc_level`
     /// (0: no script has told it yet).
-    pub fn scaled(&self, mut sheet: Sheet, pc_level: i32) -> Sheet {
+    pub fn scaled(&self, sheet: Sheet, pc_level: i32) -> Sheet {
+        self.scaled_with_rules(sheet, pc_level, &rules::DEFAULTS)
+    }
+
+    /// [`Self::scaled`] reading a live [`rules::RuleBook`].
+    pub fn scaled_with_rules(
+        &self,
+        mut sheet: Sheet,
+        pc_level: i32,
+        book: &rules::RuleBook,
+    ) -> Sheet {
+        let balance = &book.encounters.balance;
         let told = if pc_level > 0 {
             pc_level
         } else {
-            balance::UNSET_LEVEL
+            balance.unset_level
         };
-        let times = 1 + share((pc_level - balance::VITALITY_FROM).max(0), self.vitality);
+        let times = 1 + share((pc_level - balance.vitality_from).max(0), self.vitality);
         let most = i32::from(sheet.max_hp).saturating_mul(times);
         sheet.max_hp = most.clamp(1, i32::from(u16::MAX)) as u16;
         sheet.bab = grown(sheet.bab, share(told, self.to_hit), (u8::MIN, u8::MAX));
@@ -68,9 +77,9 @@ impl Balance {
         for save in &mut sheet.saves {
             *save = grown(*save, share(told, self.save), (i8::MIN, i8::MAX));
         }
-        let level = i32::from(sheet.level) + share(told, self.level) - balance::LEVEL_LESS;
+        let level = i32::from(sheet.level) + share(told, self.level) - balance.level_less;
         let level = if level < 0 {
-            balance::LEAST_LEVEL
+            balance.least_level
         } else {
             level
         };
@@ -81,14 +90,35 @@ impl Balance {
     /// How many times over the dice of a weapon hit count for a main
     /// character of `pc_level`.
     pub fn damage_times(&self, pc_level: i32) -> u8 {
-        let times = 1 + share((pc_level - balance::DAMAGE_FROM).max(0), self.damage);
+        self.damage_times_with_rules(pc_level, &rules::DEFAULTS)
+    }
+
+    /// [`Self::damage_times`] reading a live [`rules::RuleBook`].
+    pub fn damage_times_with_rules(&self, pc_level: i32, book: &rules::RuleBook) -> u8 {
+        let times = 1 + share(
+            (pc_level - book.encounters.balance.damage_from).max(0),
+            self.damage,
+        );
         times.clamp(1, i32::from(u8::MAX)) as u8
     }
 
     /// `weapon` as a scaled creature hits with it: its own dice so many
     /// times over (`damage_times`), its bonus dice and bonuses as they were.
-    pub fn weapon(&self, mut weapon: Weapon, pc_level: i32) -> Weapon {
-        weapon.dice = weapon.dice.saturating_mul(self.damage_times(pc_level));
+    #[cfg_attr(not(feature = "probes"), allow(dead_code))]
+    pub fn weapon(&self, weapon: Weapon, pc_level: i32) -> Weapon {
+        self.weapon_with_rules(weapon, pc_level, &rules::DEFAULTS)
+    }
+
+    /// [`Self::weapon`] reading a live [`rules::RuleBook`].
+    pub fn weapon_with_rules(
+        &self,
+        mut weapon: Weapon,
+        pc_level: i32,
+        book: &rules::RuleBook,
+    ) -> Weapon {
+        weapon.dice = weapon
+            .dice
+            .saturating_mul(self.damage_times_with_rules(pc_level, book));
         weapon
     }
 }
@@ -97,7 +127,14 @@ impl Balance {
 /// shortened so that the creature's round of attacks deals `balance::PACE`
 /// rounds' worth of damage where every other attacker's deals
 /// `damage::PACE` (`damage::pace` reads the cadence).
+#[cfg_attr(not(feature = "probes"), allow(dead_code))]
 pub fn cadence(cadence_ms: u32) -> u32 {
-    let paced = u64::from(cadence_ms) * balance::PACE as u64 / super::damage::PACE as u64;
+    cadence_with_rules(cadence_ms, &rules::DEFAULTS)
+}
+
+/// [`cadence`] reading a live [`rules::RuleBook`].
+pub fn cadence_with_rules(cadence_ms: u32, book: &rules::RuleBook) -> u32 {
+    let paced = u64::from(cadence_ms) * book.encounters.balance.pace as u64
+        / book.combat.damage.pace as u64;
     u32::try_from(paced).unwrap_or(u32::MAX)
 }

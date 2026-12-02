@@ -3,9 +3,13 @@
 use super::super::covert::probes::Armed;
 use super::*;
 use crate::combat::Sheath;
+use crate::combat::damage::ROUND_MS;
 use crate::combat::saber::Move as SaberMove;
 use crate::combat::sheet::damage_types;
 use crate::world::COMBAT_MS;
+use rules::creatures::beasts;
+
+const CADENCE_MS: i32 = ROUND_MS as i32;
 
 /// The probe's routines (`probes`).
 const CATALOG: &str = r#"
@@ -1112,7 +1116,7 @@ pub fn baton_probes() -> Vec<(&'static str, Result<String, String>)> {
     let cadences: Vec<(u32, u16)> = (0..2)
         .map(|chain| {
             (
-                blow_cadence_ms(Some(baton_swing(chain))),
+                blow_cadence_ms(Some(baton_swing(chain)), &rules::DEFAULTS),
                 baton_swing(chain).interval_ms,
             )
         })
@@ -1144,7 +1148,7 @@ pub fn baton_probes() -> Vec<(&'static str, Result<String, String>)> {
                 cadences
                     .iter()
                     .all(|(cadence, interval)| *cadence == u32::from(*interval))
-                    && blow_cadence_ms(None) == CADENCE_MS as u32,
+                    && blow_cadence_ms(None, &rules::DEFAULTS) == CADENCE_MS as u32,
                 format!("baton cadences and intervals {cadences:?}"),
             ),
         ),
@@ -1430,7 +1434,8 @@ fn doorway_punch() -> Result<String, String> {
         .map(|yaw| {
             let ps = motion::MotionState::standing(origin, yaw);
             let body = nearest(&door, ps.origin);
-            in_front(&ps, &[body], SimId(1), None, |_| true).is_some_and(|met| met.id == SimId(7))
+            in_front(&ps, &[body], SimId(1), None, |_| true, &rules::DEFAULTS)
+                .is_some_and(|met| met.id == SimId(7))
         })
         .collect();
     let detail = format!("met facing 0, 90, 175.3, 270 degrees: {faced:?}");

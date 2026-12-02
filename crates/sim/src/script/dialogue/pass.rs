@@ -67,10 +67,11 @@ pub(in crate::script) fn advance(step: &mut Step) {
         // Any player in the conversation skips it once it has shown for
         // `SKIP_AFTER_MS`, its lines skippable or not: it has no voice and
         // shows only for the other players.
+        let skip_after_ms = step.book.dialogue.lines.skip_after_ms;
         if let Some(chosen) = c.chosen {
             if answer.pick == Pick::Skip
                 && answer.by != ObjectId::INVALID
-                && now >= chosen.from_ms + SKIP_AFTER_MS
+                && now >= chosen.from_ms + skip_after_ms
             {
                 answered.push(id);
                 step.run_chosen(id);
@@ -78,7 +79,7 @@ pub(in crate::script) fn advance(step: &mut Step) {
             continue;
         }
         let library = step.library;
-        let skippable = now >= c.shown_ms + SKIP_AFTER_MS
+        let skippable = now >= c.shown_ms + skip_after_ms
             && library
                 .dialogue(&c.dialog)
                 .is_some_and(|dlg| skippable(dlg, c.entry));
@@ -86,7 +87,7 @@ pub(in crate::script) fn advance(step: &mut Step) {
         // played, `offer_replies`); another once the replies are up
         // (one sent for the line before, arriving late, takes nothing).
         let may =
-            own || (answer.by != ObjectId::INVALID && waiting && now >= c.shown_ms + SKIP_AFTER_MS);
+            own || (answer.by != ObjectId::INVALID && waiting && now >= c.shown_ms + skip_after_ms);
         match answer.pick {
             Pick::Reply(nth) => {
                 let Some(&reply) = c.replies.get(usize::from(nth)) else {
@@ -97,7 +98,7 @@ pub(in crate::script) fn advance(step: &mut Step) {
                 let moves = || {
                     library
                         .dialogue(&c.dialog)
-                        .is_some_and(|dlg| story(library, dlg, reply))
+                        .is_some_and(|dlg| story_with_rules(library, dlg, reply, step.book))
                 };
                 if !auto && may {
                     if pc(answer.by) || !moves() {
@@ -407,6 +408,7 @@ impl Engine<'_> {
                         self.report,
                         view.now_ms,
                         (object(args, 0), strref),
+                        self.book,
                     );
                 }
                 Value::Int(0)

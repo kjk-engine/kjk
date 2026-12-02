@@ -22,11 +22,12 @@ pub(super) fn fly(
     clock: Res<Clock>,
     level: Res<Static>,
     inputs: Res<Inputs>,
-    (blades, rules, scene, talking): (
+    (blades, rules, scene, talking, rulebook): (
         Res<sabers::Blades>,
         Res<super::Rules>,
         Res<super::scene::Held>,
         Res<super::Talking>,
+        Res<super::RuleBookRes>,
     ),
     mut streams: ResMut<Streams>,
     (mut hits, mut battering, mut shot): (
@@ -50,6 +51,7 @@ pub(super) fn fly(
     mut bolts: Query<(Entity, &Id, &mut Bolt)>,
     mut commands: Commands,
 ) {
+    let rulebook = &rulebook.0;
     let now = clock.time_ms;
     let authority = clock.reason != StepReason::Predict;
     let states = door_states(&level.0, &objects);
@@ -108,7 +110,8 @@ pub(super) fn fly(
     );
     // The mines a player's own bolt sets off (`traps::shootable`): their
     // boxes (`traps::shot_box`) by id, in id order. Other bolts fly through.
-    let mines = traps::shootable_bodies(&level.0, &scripts.state, mines.iter());
+    let mines =
+        traps::shootable_bodies_with_rules(&level.0, &scripts.state, mines.iter(), rulebook);
     let mut bolts: Vec<_> = bolts.iter_mut().collect();
     bolts.sort_by_key(|(_, id, _)| id.0);
     for (entity, _, mut bolt) in bolts {
@@ -121,6 +124,7 @@ pub(super) fn fly(
                 &shots.met(bolt.owner, targets.met_by(bolt.owner)),
                 now,
                 clock.msec,
+                rulebook,
             );
             if let Some((at, struck)) = burst {
                 // A grenade whose row has an impact script (`k_sup_grenade`)
@@ -158,18 +162,18 @@ pub(super) fn fly(
                                     script_ncs::vm::ObjectId(id.0)
                                 }),
                             at: scale(at, UNIT),
-                            caught: caught_by_blast(&level.0, states, &chests, at)
+                            caught: caught_by_blast(&level.0, states, &chests, at, rulebook)
                                 .into_iter()
                                 .map(|(id, _)| script_ncs::vm::ObjectId(id.0))
                                 .collect(),
                             rolled: Vec::new(),
                         });
-                        blast(&level.0, states, &bashed, bolt, at, &mut hits.0);
+                        blast(&level.0, states, &bashed, bolt, at, &mut hits.0, rulebook);
                     }
                     Some(_) => {}
                     None => {
                         let caught: Vec<Reached> = chests.iter().chain(&bashed).copied().collect();
-                        blast(&level.0, states, &caught, bolt, at, &mut hits.0);
+                        blast(&level.0, states, &caught, bolt, at, &mut hits.0, rulebook);
                     }
                 }
                 commands.entity(entity).despawn();
@@ -185,8 +189,9 @@ pub(super) fn fly(
                 continue;
             };
             let shooter = find(bolt.owner).map(|by| origins[by].1);
-            let penalty = find(bolt.owner)
-                .map_or(0, |by| precise(sheet_of(actors[by].3, actors[by].2), bolt));
+            let penalty = find(bolt.owner).map_or(0, |by| {
+                precise(sheet_of(actors[by].3, actors[by].2), bolt, rulebook)
+            });
             let (_, avatar, object, sheet, player, fighting) = &mut actors[at_target];
             let sheet = sheet_of(*sheet, *object);
             let at = bolt.base;
@@ -203,7 +208,7 @@ pub(super) fn fly(
             let rules = scene.saber_rules(&talking.0, hold.target, rules.0);
             let fate = saw
                 .then(|| {
-                    sabers::bolt_block(
+                    sabers::bolt_block_with_rules(
                         (rules, played[at_target]),
                         &mut fighting.0,
                         &player.0,
@@ -214,12 +219,13 @@ pub(super) fn fly(
                         (shooter, penalty),
                         (now, clock.tick),
                         &mut streams.authority,
+                        rulebook,
                     )
                 })
                 .flatten();
             if let Some(fate) = fate {
                 bolt.held = None;
-                if turn(bolt, fate, at, hold.target, now) {
+                if turn(bolt, fate, at, hold.target, now, rulebook) {
                     commands.entity(entity).despawn();
                 }
             } else if clock.tick >= hold.until() {
@@ -311,8 +317,9 @@ pub(super) fn fly(
             // A saber may turn it: the server's call (C20).
             if authority && let Some(at_target) = find(target) {
                 let shooter = find(bolt.owner).map(|by| origins[by].1);
-                let penalty = find(bolt.owner)
-                    .map_or(0, |by| precise(sheet_of(actors[by].3, actors[by].2), bolt));
+                let penalty = find(bolt.owner).map_or(0, |by| {
+                    precise(sheet_of(actors[by].3, actors[by].2), bolt, rulebook)
+                });
                 let (_, avatar, object, sheet, player, fighting) = &mut actors[at_target];
                 let sheet = sheet_of(*sheet, *object);
                 let rules = scene.saber_rules(&talking.0, target, rules.0);
@@ -323,12 +330,18 @@ pub(super) fn fly(
                 // through, onto its body, under either rule set.
                 let npc = !played[at_target];
                 let rng = &mut streams.authority;
-                let overwhelmed =
-                    npc && sabers::overwhelmed(&fighting.0, &sheet, (clock.tick, clock.msec), rng);
+                let overwhelmed = npc
+                    && sabers::overwhelmed_with_rules(
+                        &fighting.0,
+                        &sheet,
+                        (clock.tick, clock.msec),
+                        rng,
+                        rulebook,
+                    );
                 lands_through_blade = rules.duel() || overwhelmed || !fighting.0.can_defend(now);
                 let fate = (!overwhelmed)
                     .then(|| {
-                        sabers::bolt_block(
+                        sabers::bolt_block_with_rules(
                             (rules, played[at_target]),
                             &mut fighting.0,
                             &player.0,
@@ -339,18 +352,19 @@ pub(super) fn fly(
                             (shooter, penalty),
                             (now, clock.tick),
                             rng,
+                            rulebook,
                         )
                     })
                     .flatten()
                     .map(|fate| {
                         if npc {
-                            sabers::creature_fate(fate, &sheet, rng)
+                            sabers::creature_fate_with_rules(fate, &sheet, rng, rulebook)
                         } else {
                             fate
                         }
                     });
                 if let Some(fate) = fate {
-                    if turn(bolt, fate, at, target, now) {
+                    if turn(bolt, fate, at, target, now, rulebook) {
                         commands.entity(entity).despawn();
                     }
                     continue;
@@ -362,7 +376,14 @@ pub(super) fn fly(
                 });
                 if !on_blade
                     && wait > 0
-                    && sabers::could_turn(rules, &fighting.0, &sheet, bolt, now)
+                    && sabers::could_turn_with_rules(
+                        rules,
+                        &fighting.0,
+                        &sheet,
+                        bolt,
+                        now,
+                        rulebook,
+                    )
                 {
                     bolt.base = at;
                     bolt.from_ms = now;
@@ -386,8 +407,8 @@ pub(super) fn fly(
 
 /// What the shooter with `sheet` takes off the deflection bonus of whoever
 /// tries to turn its `bolt`: its Precise Shot's (`passive::deflect_penalty`).
-fn precise(sheet: Sheet, bolt: &Missile) -> i8 {
-    crate::combat::passive::deflect_penalty(&sheet.feats, &bolt.weapon)
+fn precise(sheet: Sheet, bolt: &Missile, book: &rules::RuleBook) -> i8 {
+    crate::combat::passive::deflect_penalty_with_rules(&sheet.feats, &bolt.weapon, book)
 }
 
 /// `bolt` turned at `at` by `blocker` at `now` (`sabers::bolt_block`'s
@@ -398,6 +419,7 @@ pub(super) fn turn(
     at: [f32; 3],
     blocker: SimId,
     now: u64,
+    book: &rules::RuleBook,
 ) -> bool {
     match fate {
         BoltFate::Absorbed => true,
@@ -407,7 +429,7 @@ pub(super) fn turn(
             bolt.from_ms = now;
             bolt.velocity = scale(direction, speed).map(f32::round_ties_even);
             bolt.owner = blocker;
-            bolt.until_ms = now + weapons::BOLT_LIFE_MS;
+            bolt.until_ms = now + book.weapons.flight.life_ms;
             false
         }
     }
@@ -483,6 +505,7 @@ pub(super) fn lob(
     bodies: &[Body],
     now: u64,
     msec: u32,
+    book: &rules::RuleBook,
 ) -> Option<([f32; 3], Option<SimId>)> {
     let resting = bolt.lob.is_some_and(|lob| lob.resting);
     // A scene's flies to where it was thrown, as KOTOR's projectile moves to
@@ -522,7 +545,7 @@ pub(super) fn lob(
         if met.hit() {
             // Off the surface a little, so the next trace starts clear.
             let normal = met.plane.normal;
-            let bounced = grenades::bounce(bolt.velocity_at(now), normal);
+            let bounced = grenades::bounce_with_rules(bolt.velocity_at(now), normal, book);
             bolt.base = math::mad(at, 0.25, normal);
             bolt.from_ms = now;
             bolt.velocity = bounced.unwrap_or([0.0; 3]);
@@ -580,9 +603,11 @@ pub(super) fn caught_by_blast(
     states: Option<&[u8]>,
     reached: &[Reached],
     at: [f32; 3],
+    book: &rules::RuleBook,
 ) -> Vec<(SimId, [f32; 3])> {
     // From a little above where it lies, so a floor does not hide it.
     let centre = [at[0], at[1], at[2] + 8.0];
+    let radius = book.grenades.blast.radius_m / collision::UNIT;
     reached
         .iter()
         .filter_map(
@@ -592,7 +617,7 @@ pub(super) fn caught_by_blast(
                  bottom,
              }| {
                 let nearest = [chest[0], chest[1], centre[2].clamp(bottom, chest[2])];
-                if math::length(math::sub(nearest, centre)) > grenades::RADIUS {
+                if math::length(math::sub(nearest, centre)) > radius {
                     return None;
                 }
                 let mut away = math::sub(chest, centre);
@@ -623,11 +648,12 @@ pub(super) fn blast(
     bolt: &Missile,
     at: [f32; 3],
     hits: &mut Vec<Hit>,
+    book: &rules::RuleBook,
 ) {
     let Some(lob) = bolt.lob else {
         return;
     };
-    for (target, direction) in caught_by_blast(level, states, reached, at) {
+    for (target, direction) in caught_by_blast(level, states, reached, at, book) {
         hits.push(Hit {
             attacker: bolt.owner,
             target,

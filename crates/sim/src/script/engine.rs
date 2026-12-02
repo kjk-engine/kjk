@@ -258,9 +258,6 @@ pub(super) const TSL: &str = "tsl";
 /// K1's Yavin Station: its live content package (`LIVE_CONTENT_PKG1`).
 const LIVE_YAVIN: i32 = 1;
 
-/// The least range `ActionFollowOwner` follows at (metres).
-const FOLLOW_LEAST: f32 = rules::scripts::moves::FOLLOW_LEAST;
-
 /// `EffectInvisibility`'s types (`INVISIBILITY_TYPE_…`).
 const INVISIBILITY_TYPES: [&str; 3] = [
     "INVISIBILITY_TYPE_NORMAL",
@@ -268,27 +265,12 @@ const INVISIBILITY_TYPES: [&str; 3] = [
     "INVISIBILITY_TYPE_IMPROVED",
 ];
 
-/// `EffectDamageShield`'s most points, its last bonus (`DAMAGE_BONUS_2d6`:
-/// those below `FLAT_BELOW` and a pair of dice each after), and the last
-/// damage type it takes as it is.
-const SHIELD_MOST: i32 = rules::force_effects::damage_shield::MOST_POINTS;
-const SHIELD_BONUS_MOST: i32 = rules::force_effects::damage_shield::FLAT_BELOW as i32 - 1
-    + rules::force_effects::damage_shield::BONUS_DICE.len() as i32 / 2;
-const SHIELD_LAST_FLAG: i32 = rules::force_effects::damage_shield::LAST_TYPE;
-
 /// The Remote's tag (TSL's puppet 0, `RebuildPartyTable`).
 const REMOTE: &str = "remote";
 
 /// The player's own character as the party routines name it
 /// (`SwitchPlayerCharacter`'s switch back).
 const NPC_PLAYER: i32 = -1;
-
-/// How far a surrender reaches (metres; `SurrenderToEnemies`).
-const SURRENDER_REACH: f32 = rules::scripts::fights::SURRENDER_REACH;
-
-/// How far above the places `HasLineOfSight` is given its line runs
-/// (metres): clear of the floor they stand on.
-const SIGHT_CLEAR_M: f32 = rules::scripts::sight::CLEAR_M;
 
 /// Who did what last to an object (`State::last`), for `GetLast…`; what
 /// it last perceived, and how (a `perception` kind).
@@ -503,8 +485,8 @@ const VOLUMES: [&str; 5] = [
     "TALKVOLUME_SILENT_SHOUT",
 ];
 
-fn volume_reach(library: &Library, volume: i32) -> f32 {
-    let reaches = rules::scripts::talk::VOLUME_REACH;
+fn volume_reach_with_rules(library: &Library, volume: i32, book: &rules::RuleBook) -> f32 {
+    let reaches = book.scripts.talk.volume_reach;
     VOLUMES
         .iter()
         .zip(reaches)
@@ -651,6 +633,7 @@ pub(super) fn surrender(
     out: &mut Out,
     caller: ObjectId,
     keeps: bool,
+    book: &rules::RuleBook,
 ) {
     let Some(from) = view
         .thing(caller)
@@ -667,11 +650,12 @@ pub(super) fn surrender(
         faction: crate::combat::sheet::factions::NEUTRAL,
     });
     let after = state.applied.len() as u32;
+    let reach = book.scripts.fights.surrender_reach;
     for thing in view.things {
         let Some(c) = &thing.character else {
             continue;
         };
-        if thing.id != caller && distance(from, thing.position) > SURRENDER_REACH {
+        if thing.id != caller && distance(from, thing.position) > reach {
             continue;
         }
         stop(state, out, view, thing.id);
@@ -818,19 +802,14 @@ pub(super) const REGARDS: [(&str, Regard); 3] = [
 pub const CONVERSATION_RANGE: f32 = rules::scripts::talk::CONVERSATION_RANGE;
 /// How near `ActionMoveToLocation` comes to its place (metres): it takes
 /// no range; `ActionMoveToObject`'s default `fRange`.
+#[allow(dead_code)]
 pub(crate) const MOVE_TO_LOCATION_RANGE: f32 = rules::scripts::moves::MOVE_TO_LOCATION_RANGE;
-/// One play of an animation whose clip the body's model has no length for
-/// (ms).
-pub(super) const ANIMATION_MS: u32 = rules::scripts::animations::UNKNOWN_MS;
 /// The looping `ANIMATION_…` constants (the low range) a negative duration
 /// plays at once, outside the queue, until something else plays: each
 /// executable's own range, TSL's the longer (its chair sits, meditations
 /// and choke).
 const LOOPS_AT_ONCE: u16 = 32;
 const LOOPS_AT_ONCE_TSL: u16 = 46;
-/// A queued animation's time from which the same one queued after it is
-/// dropped (ms, `queued_long`).
-const LONG_ANIMATION_MS: u32 = rules::scripts::animations::LONG_MS;
 
 /// The host scripts run against: the library, the view, the state.
 pub(super) struct Engine<'a> {
@@ -840,6 +819,7 @@ pub(super) struct Engine<'a> {
     pub(super) rng: &'a mut SimRng,
     pub(super) report: &'a mut Report,
     pub(super) out: &'a mut Out,
+    pub(super) book: &'a rules::RuleBook,
     pub(super) iterators: &'a mut super::Iterators,
     /// The cast whose impact runs, if this is one.
     pub(super) spell: Option<&'a super::Cast>,
@@ -940,18 +920,19 @@ pub(super) fn truth(value: bool) -> Value {
 /// delay until the fade, in ms, then queues its destroy event after
 /// `fDelay`; the server removes it then, and the client fades the model it
 /// holds): a creature or placeable is drawn whole for `fDelayUntilFade`,
-/// then fades out over the engine's fade (`remains::FADE_MS`), unless
+/// then fades out over the engine's fade (`remains.fade_ms`), unless
 /// `bNoFade`; anything else is not drawn after.
 pub(super) fn destroy_going(
     kind: Option<ObjectKind>,
     no_fade: bool,
     until_fade: f32,
+    book: &rules::RuleBook,
 ) -> Option<Going> {
     let fades = matches!(kind, Some(ObjectKind::Creature | ObjectKind::Placeable));
     (fades && !no_fade).then(|| {
         Going::Departs(Departure {
             whole_ms: seconds_ms(until_fade),
-            fade_ms: crate::world::remains::FADE_MS,
+            fade_ms: book.items.remains.fade_ms,
         })
     })
 }
@@ -994,7 +975,13 @@ fn loops_on(animation: u16, seconds: f32, tsl: bool) -> bool {
 /// `loops_on` until replaced; any other one play of its clip at the speed
 /// (a fire-and-forget clip, or a duration of 0 or less), `ANIMATION_MS`
 /// with no length. A speed of 0 plays at 1 [verify].
-fn animation_ms(animation: u16, (speed, seconds): (f32, f32), clip: Option<u32>, tsl: bool) -> u32 {
+fn animation_ms(
+    animation: u16,
+    (speed, seconds): (f32, f32),
+    clip: Option<u32>,
+    tsl: bool,
+    book: &rules::RuleBook,
+) -> u32 {
     use crate::combat::idle::{FIRE_AND_FORGET, LOOPED_ROWS};
     let looping = !(FIRE_AND_FORGET..LOOPED_ROWS).contains(&animation);
     if looping && seconds > 0.0 {
@@ -1003,7 +990,9 @@ fn animation_ms(animation: u16, (speed, seconds): (f32, f32), clip: Option<u32>,
         u32::MAX
     } else {
         let speed = if speed == 0.0 { 1.0 } else { speed.abs() };
-        clip.map_or(ANIMATION_MS, |ms| (ms as f32 / speed).round() as u32)
+        clip.map_or(book.scripts.animations.unknown_ms, |ms| {
+            (ms as f32 / speed).round() as u32
+        })
     }
 }
 
@@ -1661,7 +1650,7 @@ impl Engine<'_> {
         let bonus =
             i32::from(by.sheet.bab) + i32::from(by.sheet.attack) + by.sheet.modifier(ability);
         let defence = on.sheet.defence();
-        let d20 = self.rng.below(rules::interaction::checks::DIE) as i32 + 1;
+        let d20 = self.rng.below(self.book.interaction.checks.die) as i32 + 1;
         match d20 {
             1 => 0,
             20 => 2,
@@ -1722,7 +1711,7 @@ impl Engine<'_> {
         let Some(from) = self.position(speaker) else {
             return;
         };
-        let reach = volume_reach(self.library, volume);
+        let reach = volume_reach_with_rules(self.library, volume, self.book);
         let listeners: Vec<(ObjectId, i32)> = self
             .state
             .listening
@@ -1855,7 +1844,7 @@ impl Engine<'_> {
     /// drops a copy queued while that one plays, as here [verify].
     fn queued_long(&self, who: ObjectId, (animation, ms): (u16, u32)) -> bool {
         let same = Action::Animate { animation, ms };
-        ms >= LONG_ANIMATION_MS
+        ms >= self.book.scripts.animations.long_ms
             && (self.state.actions.get(&who.0))
                 .is_some_and(|queue| queue.iter().any(|queued| queued.action == same))
     }
@@ -2004,17 +1993,17 @@ impl Engine<'_> {
     /// shorter or the farthest reachable step away; none when it is that far
     /// already or no way leads anywhere further.
     fn away(&self, from: [f32; 3], threat: [f32; 3], range: f32) -> Option<([f32; 3], f32)> {
-        use rules::scripts::moves::ARRIVAL_FLOOR;
-        use rules::scripts::moves::away;
+        let arrival_floor = self.book.scripts.moves.arrival_floor;
+        let away = &self.book.scripts.moves.away;
         let here = flat(from, threat);
         if here >= range {
             return None;
         }
-        let goal = range + 2.0 * ARRIVAL_FLOOR;
-        let clear = range + ARRIVAL_FLOOR;
+        let goal = range + 2.0 * arrival_floor;
+        let clear = range + arrival_floor;
         let ahead = crate::math::atan2_deg(from[1] - threat[1], from[0] - threat[0]);
-        let turns = (0..away::TURNS)
-            .map(|step: i32| (step + 1) / 2 * away::TURN_STEP * if step % 2 == 0 { 1 } else { -1 });
+        let turns = (0..away.turns)
+            .map(|step: i32| (step + 1) / 2 * away.turn_step * if step % 2 == 0 { 1 } else { -1 });
         let candidate = |far: f32, turn: i32| {
             let yaw = ahead + turn as f32;
             let (sin, cos) = crate::math::sin_cos_deg(yaw);
@@ -2026,7 +2015,7 @@ impl Engine<'_> {
             .map(|turn| candidate(goal, turn))
             .find(|(at, _)| flat(*at, threat) >= clear && (self.view.leads)(from, *at));
         escaped.or_else(|| {
-            [goal, goal / away::SHORT_DIVISOR]
+            [goal, goal / away.short_divisor]
                 .into_iter()
                 .filter(|far| *far > here)
                 .flat_map(|far| turns.clone().map(move |turn| candidate(far, turn)))
@@ -2248,22 +2237,24 @@ impl Engine<'_> {
             // A local boolean is a bit of the game's slots (`local_boolean`):
             // nothing kept past the last, which reads false. A true one reads
             // as its bit lies in its 32-bit word (`local_boolean_read`).
-            GetLocalBoolean => Value::Int(local(
+            GetLocalBoolean => Value::Int(local_with_rules(
                 state,
                 (&view.module.game, &self.view.module.name),
                 object(args, 0),
                 true,
                 int(args, 1),
+                self.book,
             )),
             // A local number is a byte in one of the game's slots
             // (`local_number`): read back unsigned, set only from -128 to
             // 127, nothing kept past the last slot.
-            GetLocalNumber => Value::Int(local(
+            GetLocalNumber => Value::Int(local_with_rules(
                 state,
                 (&view.module.game, &self.view.module.name),
                 object(args, 0),
                 false,
                 int(args, 1),
+                self.book,
             )),
             SetLocalNumber => {
                 let key = (
@@ -2273,7 +2264,12 @@ impl Engine<'_> {
                 );
                 let value = int(args, 2);
                 if (-128..=127).contains(&value)
-                    && let Some(byte) = local_number(&self.view.module.game, int(args, 1), value)
+                    && let Some(byte) = local_number_with_rules(
+                        &self.view.module.game,
+                        int(args, 1),
+                        value,
+                        self.book,
+                    )
                 {
                     state.locals.insert(key, byte);
                 }
@@ -2285,7 +2281,7 @@ impl Engine<'_> {
                     0,
                     int(args, 1),
                 );
-                if local_boolean(&view.module.game, int(args, 1)) {
+                if local_boolean_with_rules(&view.module.game, int(args, 1), self.book) {
                     state.locals.insert(key, i32::from(int(args, 2) != 0));
                 }
                 Value::Int(0)
@@ -2879,7 +2875,8 @@ impl Engine<'_> {
             // walkmesh faces, its rooms' line-of-sight surfaces) is what our
             // solid geometry is.
             HasLineOfSight => {
-                let lift = |at: [f32; 3]| [at[0], at[1], at[2] + SIGHT_CLEAR_M];
+                let clear = self.book.scripts.sight.clear_m;
+                let lift = |at: [f32; 3]| [at[0], at[1], at[2] + clear];
                 truth((view.sees)(lift(vector(args, 0)), lift(vector(args, 1))))
             }
             // TSL's (`GetRandomDestination`): a place up to `range` metres
@@ -2888,11 +2885,12 @@ impl Engine<'_> {
             GetRandomDestination => {
                 let who = object(args, 0);
                 match self.character(who).and(self.position(who)) {
-                    Some(from) => Value::Vector(super::force::random_destination(
+                    Some(from) => Value::Vector(super::force::random_destination_with_rules(
                         from,
                         int(args, 1),
                         &mut |below| self.rng.below(below),
                         (view.floor, view.walks),
+                        self.book,
                     )),
                     None => Value::Vector([0.0; 3]),
                 }
@@ -3694,7 +3692,14 @@ impl Engine<'_> {
             // already stands in it.
             SetEncounterActive => {
                 let on = int(args, 0) != 0;
-                crate::spawner::set_active(view, state, &mut *self.rng, object(args, 1), on);
+                crate::spawner::set_active_with_rules(
+                    view,
+                    state,
+                    &mut *self.rng,
+                    object(args, 1),
+                    on,
+                    self.book,
+                );
                 Value::Int(0)
             }
             SetEncounterSpawnsMax | SetEncounterSpawnsCurrent | SetEncounterDifficulty => {
@@ -3943,12 +3948,12 @@ impl Engine<'_> {
                     },
                     Effect::Modifier {
                         modifies: Modifies::Speed,
-                        amount: rules::force_effects::haste::SPEED as i16,
+                        amount: self.book.force_effects.haste.speed as i16,
                         of: 0,
                     },
                     Effect::Modifier {
                         modifies: Modifies::Defence,
-                        amount: i16::from(rules::force_effects::haste::DEFENCE),
+                        amount: i16::from(self.book.force_effects.haste.defence),
                         of: 0,
                     },
                 ];
@@ -4001,18 +4006,31 @@ impl Engine<'_> {
             // `DAMAGE_BONUS_1` to `DAMAGE_BONUS_2d6` none; a type past the
             // executable's last damage flag (or below 0) universal.
             EffectDamageShield => {
-                let amount = match int(args, 0) {
-                    points @ 0..=SHIELD_MOST => points,
-                    _ => 1,
+                let shield = &self.book.force_effects.damage_shield;
+                let shield_most = shield.most_points;
+                let shield_bonus_most =
+                    shield.flat_below as i32 - 1 + shield.bonus_dice.len() as i32 / 2;
+                let shield_last_flag = shield.last_type;
+                let amount = {
+                    let v = int(args, 0);
+                    if (0..=shield_most).contains(&v) { v } else { 1 }
                 };
-                let bonus = match int(args, 1) {
-                    bonus @ 1..=SHIELD_BONUS_MOST => bonus,
-                    _ => 0,
+                let bonus = {
+                    let v = int(args, 1);
+                    if (1..=shield_bonus_most).contains(&v) {
+                        v
+                    } else {
+                        0
+                    }
                 };
                 let universal = self.library.constant("DAMAGE_TYPE_UNIVERSAL").unwrap_or(0);
-                let kind = match int(args, 2) {
-                    kind @ 0..=SHIELD_LAST_FLAG => kind,
-                    _ => universal,
+                let kind = {
+                    let v = int(args, 2);
+                    if (0..=shield_last_flag).contains(&v) {
+                        v
+                    } else {
+                        universal
+                    }
                 };
                 self.effect_value(Effect::Ints {
                     modifies: Modifies::DamageShield,
@@ -4353,7 +4371,7 @@ impl Engine<'_> {
             }
             GetSpellSaveDC => Value::Int(
                 self.character(caller)
-                    .map_or(rules::scripts::answers::NO_CASTER_DC, |c| {
+                    .map_or(self.book.scripts.answers.no_caster_dc, |c| {
                         crate::combat::force::save_dc(&c.sheet)
                     }),
             ),
@@ -4462,7 +4480,7 @@ impl Engine<'_> {
                     d20 + them.sheet.save(1) >= int(args, 2)
                 });
                 Value::Int(if saved {
-                    damage / rules::scripts::answers::REFLEX_DIVISOR
+                    damage / self.book.scripts.answers.reflex_divisor
                 } else {
                     damage
                 })
@@ -5072,7 +5090,7 @@ impl Engine<'_> {
                         Action::Move {
                             to: Target::Point(at, yaw),
                             run: int(args, 1) != 0,
-                            range: MOVE_TO_LOCATION_RANGE,
+                            range: self.book.scripts.moves.move_to_location_range,
                             force_ms,
                         },
                     )
@@ -5117,7 +5135,7 @@ impl Engine<'_> {
                             Action::Move {
                                 to: Target::Object(leader),
                                 run: true,
-                                range: crate::combat::ai::FOLLOW_NEAR * collision::UNIT,
+                                range: self.book.minds.tasks.follow_near * collision::UNIT,
                                 force_ms: None,
                             },
                         ),
@@ -5133,7 +5151,7 @@ impl Engine<'_> {
                     caller,
                     Action::Follow {
                         object: followed,
-                        range: float(args, 1).max(FOLLOW_LEAST),
+                        range: float(args, 1).max(self.book.scripts.moves.follow_least),
                     },
                 ),
             },
@@ -5270,7 +5288,7 @@ impl Engine<'_> {
                     .or(transition);
                 let ms = match bound == PlayAnimation && seconds < 0.0 {
                     true => u32::MAX,
-                    false => animation_ms(animation, (speed, seconds), clip, tsl),
+                    false => animation_ms(animation, (speed, seconds), clip, tsl, self.book),
                 };
                 let action = Action::Animate { animation, ms };
                 let at_once = bound == PlayAnimation || loops_on(animation, seconds, tsl);
@@ -5304,7 +5322,7 @@ impl Engine<'_> {
             // The caller gives up (`surrender`).
             SurrenderToEnemies | SurrenderRetainBuffs => {
                 let keeps = bound == SurrenderRetainBuffs;
-                surrender(view, self.state, self.out, caller, keeps);
+                surrender(view, self.state, self.out, caller, keeps, self.book);
                 Value::Int(0)
             }
             // Queued: the surrender comes when it is reached.
@@ -5930,6 +5948,7 @@ impl Engine<'_> {
             rng: &mut *self.rng,
             report: &mut *self.report,
             out: &mut *self.out,
+            book: self.book,
             iterators: &mut *self.iterators,
             spell: self.spell,
             script,
@@ -6251,7 +6270,12 @@ impl Engine<'_> {
                     self.out.changes.push(Change::Destroy {
                         who: item,
                         ms,
-                        going: destroy_going(thing.kind, int(args, 2) != 0, float(args, 3)),
+                        going: destroy_going(
+                            thing.kind,
+                            int(args, 2) != 0,
+                            float(args, 3),
+                            self.book,
+                        ),
                     });
                 }
                 Value::Int(0)
@@ -6773,7 +6797,7 @@ impl Engine<'_> {
                 (made.at, made.yaw)
             }
         };
-        let side = rules::scripts::moves::BESIDE_M;
+        let side = self.book.scripts.moves.beside_m;
         Some((super::beside(at, yaw, side), yaw))
     }
 
@@ -6821,7 +6845,7 @@ impl Engine<'_> {
     /// sign), and the companion's creature here follows it
     /// (`influence::moved`).
     fn influence_call(&mut self, bound: Bound, args: &[Value]) -> Value {
-        use super::party::{INFLUENCE_SLOTS, MAX_INFLUENCE, START_INFLUENCE};
+        use super::party::INFLUENCE_SLOTS;
         use Bound::*;
         let Some(npc) = u8::try_from(int(args, 0))
             .ok()
@@ -6829,6 +6853,7 @@ impl Engine<'_> {
         else {
             return Value::Int(0);
         };
+        let influence = &self.book.progression.influence;
         let party = &mut self.state.party;
         let mut now = party.influence(npc);
         let by = int(args, 1);
@@ -6836,14 +6861,14 @@ impl Engine<'_> {
             SetInfluence => by,
             ModifyInfluence => {
                 if now < 0 {
-                    now = i32::from(START_INFLUENCE);
-                    party.influence.insert(npc, START_INFLUENCE);
+                    now = i32::from(influence.start);
+                    party.influence.insert(npc, influence.start);
                 }
                 now + by
             }
             _ => return Value::Int(now),
         }
-        .clamp(0, i32::from(MAX_INFLUENCE));
+        .clamp(0, i32::from(influence.most));
         party.influence.insert(npc, to as u8);
         if to != now {
             let gained = match bound {
@@ -6953,7 +6978,7 @@ impl Engine<'_> {
         super::keep_npc(self.view, self.state, self.out, npc);
         let left = self.state.party.leave(npc).map(ObjectId)?;
         self.out.changes.push(Change::Leave { who: left });
-        super::puppet_leaves(self.view, self.state, self.out, npc);
+        super::puppet_leaves(self.view, self.state, self.out, npc, self.book);
         if self.view.module.game == TSL {
             let after = self.state.applied.len() as u32;
             self.state.removed.push((left.0, None, after));
@@ -6982,7 +7007,9 @@ impl Engine<'_> {
             // the strike on the tomb: `SpawnAvailableNPC` where
             // `GetObjectByTag` finds none).
             self.out.deleted.push(who);
-            self.out.changes.push(Change::fade_away(who, kind));
+            self.out
+                .changes
+                .push(Change::fade_away_with_rules(who, kind, self.book));
         }
         sent.is_some()
     }
@@ -7101,7 +7128,8 @@ impl Engine<'_> {
             AddPartyPuppet => {
                 let who = object(args, 1);
                 let party = &self.state.party;
-                let room = party.puppet_creatures().count() < party::PUPPETS_JOINED;
+                let room =
+                    party.puppet_creatures().count() < self.book.progression.party.puppets_joined;
                 let another = party
                     .puppets
                     .iter()
@@ -7143,7 +7171,7 @@ impl Engine<'_> {
                 Some(_) => self.queue(
                     caller,
                     Action::FollowOwner {
-                        range: float(args, 0).max(FOLLOW_LEAST),
+                        range: float(args, 0).max(self.book.scripts.moves.follow_least),
                     },
                 ),
                 None => Value::Int(0),
@@ -7487,24 +7515,25 @@ impl Host for Engine<'_> {
 /// keeps a wider number, read as its byte too); `None` past the last slot
 /// (K1 keeps `rules::scripts::locals::K1_NUMBERS`, TSL `TSL_NUMBERS`), where
 /// nothing is kept and 0 is read.
-pub(crate) fn local_number(game: &str, index: i32, value: i32) -> Option<i32> {
+pub(crate) fn local_number_with_rules(
+    game: &str,
+    index: i32,
+    value: i32,
+    book: &rules::RuleBook,
+) -> Option<i32> {
     let slots = if game == TSL {
-        rules::scripts::locals::TSL_NUMBERS
+        book.scripts.locals.tsl_numbers
     } else {
-        rules::scripts::locals::K1_NUMBERS
+        book.scripts.locals.k1_numbers
     };
     (0..slots).contains(&index).then_some(value & 0xff)
 }
 
-/// Whether `game`'s objects keep local boolean `index`: K1's
-/// `rules::scripts::locals::K1_BOOLEANS` slots, TSL's `TSL_BOOLEANS` (both
-/// executables' var tables test the index unsigned, so one below 0 is past
-/// them too).
-pub(crate) fn local_boolean(game: &str, index: i32) -> bool {
+pub(crate) fn local_boolean_with_rules(game: &str, index: i32, book: &rules::RuleBook) -> bool {
     let slots = if game == TSL {
-        rules::scripts::locals::TSL_BOOLEANS
+        book.scripts.locals.tsl_booleans
     } else {
-        rules::scripts::locals::K1_BOOLEANS
+        book.scripts.locals.k1_booleans
     };
     (0..slots).contains(&index)
 }
@@ -7527,14 +7556,30 @@ pub(crate) fn local_boolean_read(index: i32, set: bool) -> i32 {
 /// object `id` reads of its local `index` now, in a module of a game
 /// (`place`: the game, the module): a number as its byte, unsigned
 /// (`local_number`); a boolean as its bit in its word (`local_boolean_read`).
+#[cfg_attr(not(feature = "probes"), allow(dead_code))]
 pub fn local(state: &State, place: (&str, &str), id: ObjectId, boolean: bool, index: i32) -> i32 {
+    local_with_rules(state, place, id, boolean, index, &rules::DEFAULTS)
+}
+
+/// [`local`] reading a live [`rules::RuleBook`].
+pub fn local_with_rules(
+    state: &State,
+    place: (&str, &str),
+    id: ObjectId,
+    boolean: bool,
+    index: i32,
+    book: &rules::RuleBook,
+) -> i32 {
     let (game, module) = place;
     let key = (local_owner(module, id), u8::from(!boolean), index);
     let kept = state.locals.get(&key).copied().unwrap_or(0);
     if boolean {
-        local_boolean_read(index, local_boolean(game, index) && kept != 0)
+        local_boolean_read(
+            index,
+            local_boolean_with_rules(game, index, book) && kept != 0,
+        )
     } else {
-        local_number(game, index, kept).unwrap_or(0)
+        local_number_with_rules(game, index, kept, book).unwrap_or(0)
     }
 }
 
