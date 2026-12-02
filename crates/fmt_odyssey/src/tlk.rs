@@ -93,6 +93,63 @@ impl Tlk {
         };
         (entry.flags & TEXT_PRESENT != 0).then_some(entry.text.as_slice())
     }
+
+    /// Appends `entry` to the end of `self.entries` and returns its assigned
+    /// 0-based `u32` strref.
+    pub fn append(&mut self, entry: TlkEntry) -> u32 {
+        let strref = self.entries.len() as u32;
+        self.entries.push(entry);
+        strref
+    }
+
+    /// Serializes this talk table in binary `TLK V3.0` format (`self.lent`
+    /// is runtime-only and not written).
+    pub fn write(&self) -> Vec<u8> {
+        let count = self.entries.len();
+        let strings_offset = HEADER_LEN + count * ENTRY_LEN;
+        let string_bytes: usize = self
+            .entries
+            .iter()
+            .filter(|e| e.flags & TEXT_PRESENT != 0)
+            .map(|e| e.text.len())
+            .sum();
+
+        let mut out = Vec::with_capacity(strings_offset + string_bytes);
+        out.extend_from_slice(b"TLK V3.0");
+        out.extend_from_slice(&self.language.to_le_bytes());
+        out.extend_from_slice(&(count as u32).to_le_bytes());
+        out.extend_from_slice(&(strings_offset as u32).to_le_bytes());
+
+        let mut offset = 0u32;
+        for entry in &self.entries {
+            out.extend_from_slice(&entry.flags.to_le_bytes());
+            let mut sound = [0u8; 16];
+            let lower = entry.sound.to_ascii_lowercase();
+            let raw = lower.as_bytes();
+            let copy_len = raw.len().min(sound.len());
+            sound[..copy_len].copy_from_slice(&raw[..copy_len]);
+            out.extend_from_slice(&sound);
+            out.extend_from_slice(&entry.volume_variance.to_le_bytes());
+            out.extend_from_slice(&entry.pitch_variance.to_le_bytes());
+            if entry.flags & TEXT_PRESENT != 0 {
+                let size = entry.text.len() as u32;
+                out.extend_from_slice(&offset.to_le_bytes());
+                out.extend_from_slice(&size.to_le_bytes());
+                offset += size;
+            } else {
+                out.extend_from_slice(&0u32.to_le_bytes());
+                out.extend_from_slice(&0u32.to_le_bytes());
+            }
+            out.extend_from_slice(&entry.sound_length.to_le_bytes());
+        }
+
+        for entry in &self.entries {
+            if entry.flags & TEXT_PRESENT != 0 {
+                out.extend_from_slice(&entry.text);
+            }
+        }
+        out
+    }
 }
 
 /// A talk-table string as the games show it: what it holds in braces out
