@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `859733fb898e3a82`.
+Edition `944df8f76f57f61f`.
 
 ## Contents
 
@@ -347,6 +347,8 @@ Edition `859733fb898e3a82`.
   - [Game Time](#scripts-clock)
   - [Placing Characters](#scripts-jumps)
   - [Events the Engine Raises](#scripts-hooks)
+- [Lighting](#lighting)
+  - [Room Light on Smoke and Dust](#lighting-particles)
 - [Time and Messages](#engine)
   - [Game Steps](#engine-tick)
   - [Messages](#engine-shown)
@@ -14409,6 +14411,53 @@ while the door stays closed.
 When a closed door stops a creature, its OnBlocked event runs again every 1 second.
 
 <sub>Source: ours [verify the executable's retry]. Code: `sim::world::scripts::scripts`.</sub>
+
+## <a id="lighting"></a>Lighting
+
+Under the options' Enhanced lighting, smoke, dust and steam take the light
+of the room they are in. A cloud of smoke is dark in a dark corridor and
+light in a bright hangar.
+
+### <a id="lighting-particles"></a>Room Light on Smoke and Dust
+
+Under Enhanced lighting, the particles of smoke, dust, steam, blowing sand
+and falling debris are as bright as the room around them. Fire, sparks,
+energy and the Force's effects shine by their own light and do not change.
+Classic lighting draws every particle as the game does.
+
+Once in each frame the game reads the room's light at each emitter, the
+point that gives birth to the particles. The six sides of that light are
+averaged into one colour, since a particle faces no side. The colour then
+multiplies the colour of every particle of that emitter, on top of any
+colour a script gave it. The game's lamps stay in that light, because the
+particles take no lamp light of their own. A particle's light is never
+lower than 0.04 and never higher than
+1. When an emitter moves into a room with
+other light, its particles' light changes over at most
+0.3 seconds. An emitter with no room light near it keeps
+the area's own light, as before.
+
+<a id="lighting-particles-least"></a>**Darkest Particle Light** = **0.04** · `lighting.particles.least`
+
+The particles of smoke and dust are never darker than 0.04 of their own colour, even in a black room.
+
+The value is on the scale of the game's light levels, the same scale the rooms' lightmaps store. A higher value keeps smoke visible in very dark rooms, and is less true to the room.
+
+<sub>Source: ours, the starting value of the room-lit particles plan (2026-11-30), to be tuned by eye. Code: `game::light_probes::particle_light`.</sub>
+
+<a id="lighting-particles-most"></a>**Brightest Particle Light** = **1** · `lighting.particles.most`
+
+The particles of smoke and dust are never brighter than 1 of their own colour, so smoke is never brighter than a white wall in the same light.
+
+<sub>Source: ours, the starting value of the room-lit particles plan (2026-11-30), to be tuned by eye. Code: `game::light_probes::particle_light`.</sub>
+
+<a id="lighting-particles-ease-ms"></a>**Particle Light Change** = **0.3 seconds** (`300 ms`) · `lighting.particles.ease_ms`
+
+When an emitter of smoke or dust moves into a room with other light, its particles take at most 0.3 seconds to change from black to full light.
+
+The light changes at a steady rate, so a smaller change takes less time. The light does not jump in a single frame.
+
+<sub>Source: ours, the starting value of the room-lit particles plan (2026-11-30), to be tuned by eye. Code: `game::particle_light::eased`.</sub>
 
 ## <a id="engine"></a>Time and Messages
 

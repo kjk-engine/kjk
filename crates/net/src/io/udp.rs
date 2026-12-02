@@ -647,7 +647,7 @@ mod sys {
         for s in sockets {
             fds.push(WSAPOLLFD {
                 fd: s.as_raw_socket() as SOCKET,
-                events: POLLRDNORM as i16,
+                events: POLLRDNORM,
                 revents: 0,
             });
         }
@@ -655,7 +655,7 @@ mod sys {
             let idx = fds.len();
             fds.push(WSAPOLLFD {
                 fd: w.recv_socket.as_raw_socket() as SOCKET,
-                events: POLLRDNORM as i16,
+                events: POLLRDNORM,
                 revents: 0,
             });
             idx
@@ -668,7 +668,7 @@ mod sys {
         let ready = unsafe { WSAPoll(fds.as_mut_ptr(), fds.len() as u32, timeout_ms) };
         if ready > 0
             && let Some(idx) = wake_idx
-            && (fds[idx].revents & POLLRDNORM as i16) != 0
+            && (fds[idx].revents & POLLRDNORM) != 0
             && let Some(w) = waker
         {
             w.drain();

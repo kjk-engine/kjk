@@ -355,6 +355,8 @@ name = "asset_odyssey"
 version = "0.0.0"
 dependencies = [
  "fmt_odyssey",
+ "lz4_flex",
+ "miniz_oxide 0.9.1",
 ]
 
 [[package]]
@@ -3058,11 +3060,13 @@ dependencies = [
  "bevy",
  "bevy_internal",
  "bevy_post_process",
+ "bevy_render",
  "blake3",
  "collision",
  "collision_odyssey",
  "commands",
  "console",
+ "dlss_wgpu",
  "fmt_ja",
  "fmt_odyssey",
  "image",

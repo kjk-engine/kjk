@@ -105,6 +105,13 @@ pub const FORMATS: &[Format] = &[
         constant: "VERSION",
         stored: false,
     },
+    Format {
+        name: "bake",
+        tag: "KLM",
+        file: "crates/game/src/bake_fingerprint.rs",
+        constant: "FORMAT",
+        stored: false,
+    },
 ];
 
 pub fn format(name: &str) -> Option<&'static Format> {

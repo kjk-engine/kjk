@@ -14,11 +14,11 @@
 //! lighting's frame goes above 1. It may also run after bloom and sharpen
 //! the glow.
 //!
-//! This pass runs after the temporal resolve and after the encoding pass of
-//! `linear_frame`, since it expects encoded values. It runs before bloom,
-//! the roll-off, the HUD and the screens, which all draw after it at the
-//! window's size. So neither the interface nor the glow is sharpened. It
-//! reads its range on values brought into 0 to 1.
+//! Under Enhanced lighting this pass runs in `PostProcess` after
+//! `rolloff::RollOffPass` (bloom and filmic tonemapping to sRGB) and before
+//! `video_effect` and the HUD/screens, so it always operates on `[0, 1]`
+//! perceptual values without HDR ringing halos. Under Classic lighting it runs
+//! in the same slot after temporal resolve.
 //!
 //! `KJK_SHARPEN` (0 to 1) overrides the setting for a run, for tuning.
 
@@ -32,13 +32,13 @@ use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::binding_types::{texture_2d, uniform_buffer_sized};
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferInitDescriptor,
-    BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites, FragmentState, Operations,
-    PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor,
-    ShaderStages, TextureFormat, TextureSampleType,
+    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer,
+    BufferDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
+    FragmentState, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
+    RenderPipelineDescriptor, ShaderStages, TextureFormat, TextureSampleType, TextureViewId,
 };
-use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
-use bevy::render::view::{ExtractedView, ViewTarget};
+use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
+use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 
 use crate::display::Display;
@@ -95,9 +95,9 @@ impl Plugin for SharpenPlugin {
             .add_systems(
                 Core3d,
                 sharpen
-                    .after(Core3dSystems::EarlyPostProcess)
-                    .after(crate::linear_frame::Encoded)
-                    .before(Core3dSystems::PostProcess),
+                    .in_set(Core3dSystems::PostProcess)
+                    .after(crate::rolloff::RollOffPass)
+                    .before(crate::video_effect::VideoEffectPass),
             );
     }
 }
@@ -163,36 +163,67 @@ fn prepare(
     }
 }
 
+struct ViewSharpenCache {
+    uniform_buf: Buffer,
+    bind_groups: Vec<(TextureViewId, BindGroup)>,
+}
+
 /// The sharpening pass over the resolved frame. It does nothing at a
 /// strength of 0.
+#[allow(clippy::too_many_arguments)]
 fn sharpen(
-    view: ViewQuery<(&ViewTarget, &Sharpen, &PipelineId)>,
+    view: ViewQuery<(&ExtractedView, &ViewTarget, &Sharpen, &PipelineId)>,
     pipeline: Option<Res<Pipeline>>,
+    compiled: Res<crate::warmup::Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+    mut view_cache: Local<HashMap<RetainedViewEntity, ViewSharpenCache>>,
     mut ctx: RenderContext,
 ) {
-    let (target, sharpen, id) = view.into_inner();
-    let (Some(pipeline), Some(render)) = (pipeline, cache.get_render_pipeline(id.0)) else {
-        return;
-    };
+    let (extracted, target, sharpen, id) = view.into_inner();
     if sharpen.strength <= 0.0 {
         return;
     }
+    let (Some(pipeline), Some(render)) = (pipeline, compiled.render(&cache, id.0)) else {
+        return;
+    };
     let post = target.post_process_write();
-    let strength = device.create_buffer_with_data(&BufferInitDescriptor {
-        label: Some("sharpen"),
-        contents: &[sharpen.strength, 0.0, 0.0, 0.0]
-            .iter()
-            .flat_map(|value: &f32| value.to_le_bytes())
-            .collect::<Vec<u8>>(),
-        usage: BufferUsages::UNIFORM,
-    });
-    let bindings = device.create_bind_group(
-        "sharpen",
-        &cache.get_bind_group_layout(&pipeline.layout),
-        &BindGroupEntries::sequential((post.source, strength.as_entire_binding())),
-    );
+    let mut param_bytes = [0u8; 16];
+    param_bytes[0..4].copy_from_slice(&sharpen.strength.to_le_bytes());
+    let entry = view_cache
+        .entry(extracted.retained_view_entity)
+        .or_insert_with(|| ViewSharpenCache {
+            uniform_buf: device.create_buffer(&BufferDescriptor {
+                label: Some("sharpen"),
+                size: 16,
+                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            bind_groups: Vec::with_capacity(4),
+        });
+    queue.write_buffer(&entry.uniform_buf, 0, &param_bytes);
+    let source_id = post.source.id();
+    let bindings = if let Some(pos) = entry.bind_groups.iter().position(|(k, _)| *k == source_id) {
+        let last = entry.bind_groups.len() - 1;
+        if pos != last {
+            entry.bind_groups.swap(pos, last);
+        }
+        &entry.bind_groups[last].1
+    } else {
+        if entry.bind_groups.len() >= 4 {
+            entry.bind_groups.remove(0);
+        }
+        entry.bind_groups.push((
+            source_id,
+            device.create_bind_group(
+                "sharpen",
+                &cache.get_bind_group_layout(&pipeline.layout),
+                &BindGroupEntries::sequential((post.source, entry.uniform_buf.as_entire_binding())),
+            ),
+        ));
+        &entry.bind_groups[entry.bind_groups.len() - 1].1
+    };
     // The pass's time on the GPU, where a run measures it
     // (`console::gpu_times`).
     let diagnostics = ctx.diagnostic_recorder();
@@ -215,7 +246,7 @@ fn sharpen(
                 multiview_mask: None,
             });
         pass.set_pipeline(render);
-        pass.set_bind_group(0, &bindings, &[]);
+        pass.set_bind_group(0, bindings, &[]);
         pass.draw(0..3, 0..1);
     }
     time_span.end(ctx.command_encoder());

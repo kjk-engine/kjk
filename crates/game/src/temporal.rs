@@ -182,9 +182,13 @@ pub const CHOICES: [(Antialias, &str); 13] = [
 impl Antialias {
     /// The choice a setting names: 4 samples when it names none.
     pub fn named(name: &str) -> Antialias {
+        let trimmed = name.trim();
+        if trimmed.eq_ignore_ascii_case("off") {
+            return Antialias::Msaa(1);
+        }
         CHOICES
             .iter()
-            .find(|(_, value)| *value == name.trim())
+            .find(|(_, value)| *value == trimmed)
             .map_or(Antialias::Msaa(4), |(choice, _)| *choice)
     }
 

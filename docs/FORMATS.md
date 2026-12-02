@@ -78,3 +78,43 @@ A broken or modded file is an error, never an abort, hang or panic:
   (QUIRKS Q-0565); the rest of the model is read;
 - in `fmt_ja`, a GLA needs at least one frame and every bone's parent chain
   must end at a root, and `{ … }` blocks nest at most 64 deep.
+
+## Baked lighting containers (`asset_odyssey::lightmap`)
+
+All multi-byte integers and floats are little-endian. Both decoders treat
+buffers as untrusted and reject oversized dimensions, non-finite floats,
+unknown flags, or truncated/trailing bytes without panicking.
+
+### `.klm` linear HDR lightmaps (`KJK2` / legacy `KJK1`)
+
+Each texel is 8 bytes of `Rgba16Float` (four IEEE 754 `binary16` channels:
+linear HDR `R, G, B` and sunlit visibility `A` in `[0, 1]`). Maximum declared
+width or height is `4096` (`KLM_MAX_SIDE`).
+
+- **`KJK2` (current):** 16-byte header (`"KJK2"`, `width: u32`, `height: u32`,
+  `flags: u32` = `0`) followed by a raw deflate stream of mip 0 (`width * height * 8`
+  bytes), stored as 8 byte-shuffled horizontal-delta planes after 2-bit FP16
+  mantissa rounding. Mips `1..N` are box-filtered on load (`halve_rgba16f`).
+- **`KJK1` (legacy):** 16-byte header (`"KJK1"`, `width: u32`, `height: u32`,
+  `mip_count: u32` in `1..=ilog2(max(w, h)) + 1`), followed by `mip_count`
+  chunks of `(comp_len: u32, lz4_block[comp_len])`.
+
+### `probes-hybrid.bin` indirect 3D probes (`KJP1`)
+
+8-byte header (`"KJP1"`, `format: u32`) followed by a raw deflate stream
+(capped at 128 MiB inflated) containing:
+
+1. `sun_flags: u8` (only bits `0` and `1` allowed); if bit 0 is set, `sun1`
+   (`way: [f32; 3]`, `colour: [f32; 3]`); if bit 1 is set, `sun2`
+   (`way: [f32; 3]`, `colour: [f32; 3]`).
+2. `room_count: u16`, then `room_count` UTF-8 strings (`len: u8`, `bytes[len]`).
+3. `map_count: u16`, then `map_count` entries (`len: u8`, `name[len]`,
+   `width: u16`, `height: u16`).
+4. `probe_count: u32`, then `probe_count` fixed **62-byte** records:
+   - `room_idx: u16` (2)
+   - `at: [f32; 3]` (12)
+   - `direct_scale: f16`, `sun1_vis: f16`, `sun2_vis: f16` (6)
+   - `indirect: [[f16; 3]; 6]` (36)
+   - `map_idx: u16` (`u16::MAX` = none) + `texel: u32` (6)
+
+No trailing bytes are permitted after the final probe record.

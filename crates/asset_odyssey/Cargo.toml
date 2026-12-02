@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 fmt_odyssey.workspace = true
+lz4_flex.workspace = true
+miniz_oxide.workspace = true
 
 [lints]
 workspace = true
