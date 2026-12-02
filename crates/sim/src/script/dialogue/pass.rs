@@ -435,21 +435,32 @@ impl Engine<'_> {
                 }
                 Value::Int(0)
             }
-            // An object put on (true) or taken off a lock list (S2) of the
-            // conversation whose script runs it, else of the one the
-            // caller takes part in; outside a conversation it does nothing.
+            // An object put on (true) or taken off the persistent dialog
+            // orientation/head lock lists (mirrored onto all active
+            // conversations so they take effect immediately and across calls).
             SetLockOrientationInDialog | SetLockHeadFollowInDialog => {
                 let (who, on) = (object(args, 0), int(args, 1) != 0);
-                if let Some(at) = self.acted_on(caller) {
-                    let c = &mut self.state.talk.conversations[at];
-                    let list = if bound == SetLockOrientationInDialog {
-                        &mut c.lock_turn
+                if who != ObjectId::INVALID {
+                    let state_list = if bound == SetLockOrientationInDialog {
+                        &mut self.state.lock_turn
                     } else {
-                        &mut c.lock_head
+                        &mut self.state.lock_head
                     };
-                    list.retain(|id| *id != who);
                     if on {
-                        list.push(who);
+                        state_list.insert(who.0);
+                    } else {
+                        state_list.remove(&who.0);
+                    }
+                    for c in &mut self.state.talk.conversations {
+                        let list = if bound == SetLockOrientationInDialog {
+                            &mut c.lock_turn
+                        } else {
+                            &mut c.lock_head
+                        };
+                        list.retain(|id| *id != who);
+                        if on {
+                            list.push(who);
+                        }
                     }
                 }
                 Value::Int(0)

@@ -215,6 +215,8 @@ impl Step<'_> {
             listener,
             party,
             locked: party || story_abort(library, dlg),
+            lock_turn: self.state.lock_turn.iter().copied().map(ObjectId).collect(),
+            lock_head: self.state.lock_head.iter().copied().map(ObjectId).collect(),
             ..Conversation::default()
         });
         if let Some(who) = gathers {
