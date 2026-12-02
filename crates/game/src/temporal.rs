@@ -216,7 +216,7 @@ impl Antialias {
     }
 
     /// The samples a pixel of the world's target takes.
-    fn msaa(self) -> Msaa {
+    pub(crate) fn msaa(self) -> Msaa {
         match self {
             Antialias::Msaa(1) | Antialias::Taa | Antialias::Upscale(..) => Msaa::Off,
             Antialias::Msaa(2) => Msaa::Sample2,
@@ -298,6 +298,7 @@ impl Plugin for TemporalPlugin {
         ))
         .init_resource::<Temporal>()
         .init_resource::<TemporalCut>()
+        .add_systems(PreStartup, choose)
         .add_systems(
             Last,
             (
@@ -305,6 +306,7 @@ impl Plugin for TemporalPlugin {
                 apply
                     .in_set(Applied)
                     .in_set(crate::prepasses::DeclarePrepassNeeds),
+                ApplyDeferred.in_set(Applied),
                 cut,
             )
                 .chain(),
@@ -635,6 +637,60 @@ fn apply(
             });
         }
     }
+}
+
+/// Attaches initial temporal, MSAA, HDR, and sharpening components to a newly
+/// spawned 3D scene camera so render frame 1 already uses its final pipeline key.
+/// Returns `(msaa, hdr)`.
+pub(crate) fn apply_initial_to_camera(
+    camera: &mut EntityCommands,
+    temporal: &Temporal,
+    display: Option<&Display>,
+    lighting: Option<&crate::rolloff::LightingMode>,
+) -> (Msaa, bool) {
+    let used = temporal.used;
+    let dlss = matches!(used, Antialias::Upscale(Upscaler::Dlss, _));
+    let hdr = dlss || lighting.is_some_and(|lighting| lighting.enhanced());
+    let msaa = used.msaa();
+    let usages = if dlss {
+        CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING)
+    } else {
+        CameraMainTextureUsages::default()
+    };
+    camera.insert((msaa, usages, DerivedPrepasses));
+    if hdr {
+        camera.insert(Hdr);
+    }
+    if used == Antialias::Taa {
+        camera.insert((TemporalAntiAliasing::default(), MipBias::default()));
+    }
+    if let Antialias::Upscale(Upscaler::Dlss, scale) = used {
+        insert_dlss(camera, scale);
+        camera.insert(scale.mip_bias());
+    }
+    if let Antialias::Upscale(Upscaler::Taa, scale) = used {
+        camera.insert((
+            Upscale {
+                scale: scale.share(),
+                reset: true,
+            },
+            TemporalJitter::default(),
+            scale.mip_bias(),
+        ));
+    }
+    if let Some(sharpen) = crate::sharpen::wanted(used, display.unwrap_or(&Display::default())) {
+        camera.insert(sharpen);
+    }
+    if used.temporal() {
+        camera.insert(LastPose {
+            at: Vec3::ZERO,
+            step: 0.0,
+            facing: Quat::IDENTITY,
+            fov: 0.0,
+            drew: false,
+        });
+    }
+    (msaa, hdr)
 }
 
 /// A scene camera DLSS draws for, at its size.

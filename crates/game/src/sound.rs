@@ -272,11 +272,16 @@ fn install_menu(app: &mut World) {
     if app.contains_resource::<Mixing>() {
         return;
     }
-    let mixer = (!app.resource::<Headless>().0)
-        .then(|| open_mixer(Output::Device))
-        .flatten();
+    let opening = (!app.resource::<Headless>().0).then(|| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(open_mixer(Output::Device));
+        });
+        std::sync::Mutex::new(rx)
+    });
     app.insert_resource(Mixing {
-        mixer,
+        mixer: None,
+        opening,
         bank: Bank::default(),
         capture: None,
         asked: BTreeMap::new(),
@@ -301,9 +306,70 @@ fn open_mixer(output: Output) -> Option<Mixer> {
 }
 
 /// A session's sounds, put into `app`: the mixer opens on the window's
-/// device (headless: captured to the run's `audio.wav`).
+/// device (headless: captured to the run's `audio.wav`). Reuses an open or
+/// in-flight menu device stream on windowed runs so switching sessions does
+/// not block on re-opening CoreAudio.
 pub fn install(app: &mut World, bank: Bank) {
     let headless = app.resource::<Headless>().0;
+    if !headless
+        && let Some(mut existing) = app.get_resource_mut::<Mixing>()
+        && existing.capture.is_none()
+        && (existing.mixer.is_some() || existing.opening.is_some())
+    {
+        if let Some(mixer) = &mut existing.mixer {
+            mixer.reset();
+        }
+        existing.bank = bank;
+        existing.asked.clear();
+        existing.unknown.clear();
+        existing.cued.clear();
+        existing.started = Started::default();
+        for res in [
+            |w: &mut World| {
+                if let Some(mut r) = w.get_resource_mut::<Cues>() {
+                    r.0.clear();
+                }
+            },
+            |w: &mut World| {
+                if let Some(mut r) = w.get_resource_mut::<Loops>() {
+                    r.0.clear();
+                }
+            },
+            |w: &mut World| {
+                if let Some(mut r) = w.get_resource_mut::<Beds>() {
+                    r.0.clear();
+                }
+            },
+            |w: &mut World| {
+                if let Some(mut r) = w.get_resource_mut::<Forget>() {
+                    r.0.clear();
+                }
+            },
+            |w: &mut World| {
+                if let Some(mut r) = w.get_resource_mut::<Added>() {
+                    r.0.clear();
+                }
+            },
+            |w: &mut World| {
+                if let Some(mut r) = w.get_resource_mut::<Hush>() {
+                    r.0.clear();
+                }
+            },
+            |w: &mut World| {
+                if let Some(mut r) = w.get_resource_mut::<Now>() {
+                    r.0.clear();
+                }
+            },
+            |w: &mut World| {
+                if let Some(mut r) = w.get_resource_mut::<Sounding>() {
+                    r.0.clear();
+                }
+            },
+        ] {
+            res(app);
+        }
+        return;
+    }
     let folder = app.resource::<RunFolder>().0.clone();
     let output = if headless {
         Output::Capture
@@ -329,6 +395,7 @@ pub fn install(app: &mut World, bank: Bank) {
     }
     app.insert_resource(Mixing {
         mixer,
+        opening: None,
         bank,
         capture,
         asked: BTreeMap::new(),
@@ -342,6 +409,7 @@ pub fn install(app: &mut World, bank: Bank) {
 struct Mixing {
     /// `None` when no sound can be made (no device).
     mixer: Option<Mixer>,
+    opening: Option<std::sync::Mutex<std::sync::mpsc::Receiver<Option<Mixer>>>>,
     bank: Bank,
     capture: Option<WavFile>,
     /// Sounds the views asked for, by name without its number.
@@ -455,6 +523,21 @@ fn mix(
     ),
 ) {
     let mixing = &mut *mixing;
+    if mixing.mixer.is_none()
+        && let Some(opening) = mixing.opening.as_ref()
+    {
+        let polled = opening.lock().ok().map(|rx| rx.try_recv());
+        match polled {
+            Some(Ok(opened)) => {
+                mixing.mixer = opened;
+                mixing.opening = None;
+            }
+            Some(Err(std::sync::mpsc::TryRecvError::Empty)) => return,
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) | None => {
+                mixing.opening = None;
+            }
+        }
+    }
     for name in forget.0.drain(..) {
         mixing.bank.clips.remove(&name);
     }

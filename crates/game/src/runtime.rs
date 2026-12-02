@@ -395,10 +395,26 @@ pub fn run(options: RunOptions) -> AppExit {
         if black {
             app.insert_resource(ClearColor(Color::BLACK));
         }
-        let assets = crate::launch_times::timed("app/game plugins/game screens", screen_assets)
-            .inspect_err(|error| warn!("the game's screens: {error}"))
-            .ok();
-        app.add_plugins(crate::ui_view::UiViewPlugin::new(assets, start));
+        let non_blocking_screens = menu && !options.headless && options.commands.is_empty();
+        if non_blocking_screens {
+            let pending =
+                crate::launch_times::timed("app/game plugins/game screens", take_or_start_screens);
+            let plugin = match pending {
+                Ok(ready) => crate::ui_view::UiViewPlugin::new(
+                    ready
+                        .inspect_err(|error| warn!("the game's screens: {error}"))
+                        .ok(),
+                    start,
+                ),
+                Err(handle) => crate::ui_view::UiViewPlugin::pending(handle, start),
+            };
+            app.add_plugins(plugin);
+        } else {
+            let assets = crate::launch_times::timed("app/game plugins/game screens", screen_assets)
+                .inspect_err(|error| warn!("the game's screens: {error}"))
+                .ok();
+            app.add_plugins(crate::ui_view::UiViewPlugin::new(assets, start));
+        }
     }
     app.insert_resource(crate::console_view::Scripted(!options.commands.is_empty()));
     let exit_when_done = options.headless && !options.commands.is_empty();
@@ -462,25 +478,55 @@ pub fn open_screens(campaign: vfs::Game) {
     *SCREENS.lock().unwrap_or_else(PoisonError::into_inner) = Some(opening);
 }
 
+fn spawn_default_screens() -> JoinHandle<Result<GuiAssets, String>> {
+    std::thread::spawn(move || {
+        let first = crate::menu_figure::newest_campaign().unwrap_or(vfs::Game::Kotor1);
+        let other = match first {
+            vfs::Game::Kotor2 => vfs::Game::Kotor1,
+            _ => vfs::Game::Kotor2,
+        };
+        campaign_screens(first).or_else(|_| campaign_screens(other))
+    })
+}
+
+/// Starts opening the default campaign's screens' assets (the newest save's
+/// game, else KOTOR 1, falling back to KOTOR 2) on a background thread so
+/// desktop launches warm them during startup.
+pub fn open_screens_default() {
+    let mut guard = SCREENS.lock().unwrap_or_else(PoisonError::into_inner);
+    if guard.is_none() {
+        *guard = Some(spawn_default_screens());
+    }
+}
+
+/// Returns either an already-finished `GuiAssets` result (`Ok`) or the
+/// in-flight background `JoinHandle` (`Err`) for non-blocking windowed startup.
+fn take_or_start_screens()
+-> Result<Result<GuiAssets, String>, JoinHandle<Result<GuiAssets, String>>> {
+    let handle = SCREENS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .unwrap_or_else(spawn_default_screens);
+    if handle.is_finished() {
+        Ok(handle
+            .join()
+            .unwrap_or_else(|_| Err("the game's screens thread panicked".into())))
+    } else {
+        Err(handle)
+    }
+}
+
 /// The screens' assets: those `open_screens` started, else opened now.
 fn screen_assets() -> Result<GuiAssets, String> {
     let opening = SCREENS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .take();
-    match opening.map(JoinHandle::join) {
-        Some(Ok(opened)) => opened,
-        // The main menu in the newest save's game (`menu_figure`), else
-        // KOTOR 1's.
-        _ => {
-            let first = crate::menu_figure::newest_campaign().unwrap_or(vfs::Game::Kotor1);
-            let other = match first {
-                vfs::Game::Kotor2 => vfs::Game::Kotor1,
-                _ => vfs::Game::Kotor2,
-            };
-            campaign_screens(first).or_else(|_| campaign_screens(other))
-        }
-    }
+        .take()
+        .unwrap_or_else(spawn_default_screens);
+    opening
+        .join()
+        .unwrap_or_else(|_| Err("the game's screens thread panicked".into()))
 }
 
 /// The screens moved to `campaign`'s data (`GuiAssets::set_campaign`, on

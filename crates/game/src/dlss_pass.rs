@@ -7,7 +7,7 @@
 //! textures computed in [`crate::exposure::PreNeuralSlot`] directly to NGX /
 //! OptiScaler.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use bevy::anti_alias::dlss::{
     Dlss, DlssFeature, DlssPerfQualityMode, DlssProjectId, DlssRayReconstructionFeature,
@@ -35,8 +35,31 @@ use dlss_wgpu::super_resolution::{
 
 use crate::exposure::{ExposureCaches, ExposureFrame, MeteredExposureEnabled, PreNeuralInputs};
 
+type SharedDlssSdk = Arc<OnceLock<Option<Arc<Mutex<dlss_wgpu::DlssSdk>>>>>;
+
 #[derive(Resource)]
-struct DlssSdk(Arc<Mutex<dlss_wgpu::DlssSdk>>);
+struct DlssSdk(SharedDlssSdk);
+
+#[derive(Resource)]
+struct PendingDlssInit {
+    slot: SharedDlssSdk,
+    ray_reconstruction_supported: bool,
+}
+
+fn poll_dlss_init(mut commands: Commands, pending: Res<PendingDlssInit>) {
+    let Some(result) = pending.slot.get() else {
+        return;
+    };
+    if result.is_some() {
+        commands.insert_resource(DlssSuperResolutionSupported);
+        if pending.ray_reconstruction_supported {
+            commands.insert_resource(DlssRayReconstructionSupported);
+        }
+    } else {
+        info!("DLSS is not supported on this system");
+    }
+    commands.remove_resource::<PendingDlssInit>();
+}
 
 #[derive(Component)]
 pub(crate) struct KjkDlssRenderContext {
@@ -83,18 +106,46 @@ impl Plugin for KjkDlssPlugin {
             .get_resource::<DlssProjectId>()
             .expect("The `dlss` feature is enabled, but DlssProjectId was not added before KjkDlssPlugin.")
             .0;
-        let Ok(dlss_sdk) = dlss_wgpu::DlssSdk::new(project_id, wgpu_device) else {
-            info!("DLSS is not supported on this system");
-            return;
-        };
-
-        app.insert_resource(DlssSuperResolutionSupported);
-        if ray_reconstruction_supported {
-            app.insert_resource(DlssRayReconstructionSupported);
+        let wants_dlss = app
+            .world()
+            .get_resource::<crate::temporal::Temporal>()
+            .is_some_and(|t| {
+                matches!(
+                    t.asked,
+                    crate::temporal::Antialias::Upscale(crate::temporal::Upscaler::Dlss, _)
+                )
+            });
+        let slot: SharedDlssSdk = Arc::new(OnceLock::new());
+        if wants_dlss {
+            let Ok(dlss_sdk) = crate::launch_times::timed("app/dlss sdk", || {
+                dlss_wgpu::DlssSdk::new(project_id, wgpu_device)
+            }) else {
+                info!("DLSS is not supported on this system");
+                return;
+            };
+            let _ = slot.set(Some(dlss_sdk));
+            app.insert_resource(DlssSuperResolutionSupported);
+            if ray_reconstruction_supported {
+                app.insert_resource(DlssRayReconstructionSupported);
+            }
+        } else {
+            let bg_slot = Arc::clone(&slot);
+            std::thread::spawn(move || {
+                let sdk = dlss_wgpu::DlssSdk::new(project_id, wgpu_device).ok();
+                let _ = bg_slot.set(sdk);
+            });
+            app.insert_resource(PendingDlssInit {
+                slot: Arc::clone(&slot),
+                ray_reconstruction_supported,
+            })
+            .add_systems(
+                Update,
+                poll_dlss_init.run_if(resource_exists::<PendingDlssInit>),
+            );
         }
 
         app.sub_app_mut(RenderApp)
-            .insert_resource(DlssSdk(dlss_sdk))
+            .insert_resource(DlssSdk(slot))
             .add_systems(ExtractSchedule, extract_dlss)
             .add_systems(
                 Render,
@@ -183,6 +234,9 @@ fn prepare_dlss(
     frame_count: Res<FrameCount>,
     mut commands: Commands,
 ) {
+    let Some(sdk) = dlss_sdk.0.get().and_then(Option::as_ref) else {
+        return;
+    };
     let metered = exposure_frame.is_some_and(|frame| frame.metered);
     for (
         entity,
@@ -228,7 +282,7 @@ fn prepare_dlss(
                     upscaled_resolution,
                     dlss.perf_quality_mode,
                     dlss_feature_flags,
-                    Arc::clone(&dlss_sdk.0),
+                    Arc::clone(sdk),
                     &render_device,
                     &render_queue,
                 )

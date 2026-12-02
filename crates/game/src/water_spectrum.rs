@@ -279,7 +279,12 @@ pub fn build_ocean_spectrum_image() -> Image {
     );
     image.data = Some(all_mips);
     image.texture_descriptor.mip_level_count = mip_count;
-    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+    image.sampler = spectrum_sampler();
+    image
+}
+
+fn spectrum_sampler() -> ImageSampler {
+    ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::Repeat,
         address_mode_v: ImageAddressMode::Repeat,
         address_mode_w: ImageAddressMode::Repeat,
@@ -288,7 +293,39 @@ pub fn build_ocean_spectrum_image() -> Image {
         mipmap_filter: ImageFilterMode::Linear,
         anisotropy_clamp: 8,
         ..default()
-    });
+    })
+}
+
+/// Loads the deterministic `WATER_SPECTRUM` mip chain from `store` when
+/// cached, or builds and caches it on first run.
+pub fn load_or_build_ocean_spectrum_image() -> Image {
+    let expected_bytes: usize = (0..9).map(|m| (N >> m) * (N >> m) * 4).sum();
+    let store = store::Store::open();
+    let key = store::Key::of("water-spectrum-256-v1", &[]);
+    if let Some(store) = &store
+        && let Some(bytes) = store.get("cache/water-textures-v1", &key)
+        && bytes.len() == expected_bytes
+    {
+        let size = Extent3d {
+            width: N as u32,
+            height: N as u32,
+            depth_or_array_layers: 1,
+        };
+        let mut image = Image::new_uninit(
+            size,
+            TextureDimension::D2,
+            TextureFormat::Rgba8Unorm,
+            RenderAssetUsages::default(),
+        );
+        image.data = Some(bytes);
+        image.texture_descriptor.mip_level_count = 9;
+        image.sampler = spectrum_sampler();
+        return image;
+    }
+    let image = build_ocean_spectrum_image();
+    if let (Some(store), Some(data)) = (&store, image.data.as_deref()) {
+        let _ = store.put("cache/water-textures-v1", &key, data);
+    }
     image
 }
 

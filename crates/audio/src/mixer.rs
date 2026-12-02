@@ -529,6 +529,25 @@ impl Mixer {
         self.clock = Some(ms);
     }
 
+    /// Stops every active voice, loop and bed and clears queued audio and the
+    /// clock so the live device stream can be reused across session switches.
+    pub fn reset(&mut self) {
+        self.queue.clear();
+        self.held.clear();
+        self.held_beds.clear();
+        for mut voice in self.voices.drain(..) {
+            voice.handle.stop(Tween::default());
+        }
+        for (_, mut handle) in std::mem::take(&mut self.loops) {
+            handle.stop(Tween::default());
+        }
+        for (_, playing) in std::mem::take(&mut self.beds) {
+            playing.handle.stop(Tween::default());
+        }
+        self.clock = None;
+        self.hushed = None;
+    }
+
     /// Moves the clock to `ms`: the sounds due start at their times, and
     /// every voice is placed for the listener. A capture gives back the
     /// mix made on the way (interleaved left and right, `CAPTURE_RATE`).

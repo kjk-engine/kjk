@@ -59,14 +59,15 @@
 //! earlier. The game computes the fingerprint when an area loads under the
 //! bake and compares the two (`verdict`, and `fit` for the exact lines).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::path::Path;
 
 use asset_odyssey::model::{Matrix, ModelIr};
 use asset_odyssey::module::{AreaIr, Direction, Instance, Kind, RoomIr};
 use fmt_odyssey::ResType;
-use vfs::resolver::Resolver;
+use serde::{Deserialize, Serialize};
+use vfs::resolver::{Rank, Resolver};
 
 /// The file in a bake's set that holds its fingerprint.
 pub const FILE: &str = "fingerprint.txt";
@@ -91,7 +92,7 @@ pub const EXACT: u32 = 1;
 
 /// The fingerprint of one area's files, or of the files a bake was made
 /// from. The digests are hexadecimal.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fingerprint {
     /// The area's name (its ARE), in lower case.
     pub area: String,
@@ -116,7 +117,7 @@ impl Fingerprint {
 
 /// What a set records of each baked lightmap and each lit placeable, so
 /// that the game can judge them one by one (`fit`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Exact {
     /// The lightmaps the set holds a PNG or KLM of, by name in lower case, each
     /// with the exact digest of the room triangles that draw it.
@@ -138,7 +139,7 @@ pub struct Exact {
 /// A lit placeable as the area places it. The numbers are kept as their
 /// bits, with -0 written as 0, so that two places are the same only when
 /// every number is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Placed {
     /// Its number among the area's instances, as `placeables.txt` names it.
     pub instance: usize,
@@ -149,7 +150,7 @@ pub struct Placed {
 }
 
 /// A placeable's direction as the area stores it, as bits (`Placed`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Facing {
     /// Radians about Z.
     Bearing(u32),
@@ -707,7 +708,7 @@ pub fn model_digest(ir: &ModelIr) -> String {
 
 /// The player's files as the exact lines judge them, beside their
 /// fingerprint.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Current {
     /// The fingerprint, with no exact lines.
     pub print: Fingerprint,
@@ -746,9 +747,146 @@ impl Current {
     }
 }
 
+const FINGERPRINT_CACHE_KIND: &str = "cache/bake-fingerprint-v2";
+
+fn path_stamp<'a>(
+    cache: &mut HashMap<&'a Path, (bool, u64, u128)>,
+    path: &'a Path,
+) -> (bool, u64, u128) {
+    if let Some(&stamp) = cache.get(path) {
+        return stamp;
+    }
+    let stamp = match std::fs::metadata(path) {
+        Ok(meta) => {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            (true, meta.len(), mtime)
+        }
+        Err(_) => (false, 0, 0),
+    };
+    cache.insert(path, stamp);
+    stamp
+}
+
+fn cache_key(resolver: &Resolver, area: &AreaIr) -> store::Key {
+    let mut hasher = blake3::Hasher::new();
+    let feed_str = |h: &mut blake3::Hasher, s: &str| {
+        h.update(&(s.len() as u64).to_le_bytes());
+        h.update(s.as_bytes());
+    };
+    let feed_f32s = |h: &mut blake3::Hasher, nums: &[f32]| {
+        for n in nums {
+            h.update(&n.to_bits().to_le_bytes());
+        }
+    };
+    feed_str(&mut hasher, &format!("{:?}", resolver.game));
+    feed_str(&mut hasher, &area.resref.to_ascii_lowercase());
+    hasher.update(&FORMAT.to_le_bytes());
+    hasher.update(&EXACT.to_le_bytes());
+
+    hasher.update(&(area.rooms.len() as u64).to_le_bytes());
+    for room in &area.rooms {
+        feed_str(&mut hasher, &room.model.to_ascii_lowercase());
+        feed_f32s(&mut hasher, &room.position);
+    }
+
+    for (object, instance) in area.instances.iter().enumerate() {
+        if instance.kind != Kind::Placeable {
+            continue;
+        }
+        hasher.update(&(object as u64).to_le_bytes());
+        feed_str(
+            &mut hasher,
+            instance
+                .model
+                .as_deref()
+                .map(str::to_ascii_lowercase)
+                .as_deref()
+                .unwrap_or(""),
+        );
+        feed_f32s(&mut hasher, &instance.position);
+        match instance.direction {
+            Direction::Bearing(bearing) => {
+                hasher.update(&[0]);
+                feed_f32s(&mut hasher, &[bearing]);
+            }
+            Direction::Vector(vector) => {
+                hasher.update(&[1]);
+                feed_f32s(&mut hasher, &vector);
+            }
+        }
+    }
+
+    let mut stat_cache: HashMap<&Path, (bool, u64, u128)> = HashMap::new();
+    hasher.update(&(resolver.layers.len() as u64).to_le_bytes());
+    for layer in &resolver.layers {
+        feed_str(&mut hasher, &layer.name);
+        hasher.update(&[layer.rank as u8]);
+        let mut paths = BTreeSet::new();
+        for ((resname, restype), loc) in &layer.resources {
+            let relevant = matches!(
+                *restype,
+                ResType::MDL | ResType::MDX | ResType::TPC | ResType::TGA | ResType::TXI
+            );
+            if layer.rank == Rank::Directory {
+                if !relevant {
+                    continue;
+                }
+                feed_str(&mut hasher, resname);
+                hasher.update(&restype.0.to_le_bytes());
+            } else if !relevant {
+                continue;
+            }
+            paths.insert(loc.path.as_path());
+            if let Some(held) = loc.held.as_deref() {
+                hasher.update(&[1]);
+                hasher.update(&(held.len() as u64).to_le_bytes());
+                hasher.update(blake3::hash(held).as_bytes());
+            }
+        }
+        hasher.update(&(paths.len() as u64).to_le_bytes());
+        for path in paths {
+            let path_str = path.to_string_lossy();
+            feed_str(&mut hasher, path_str.as_ref());
+            let (exists, len, mtime) = path_stamp(&mut stat_cache, path);
+            hasher.update(&[u8::from(exists)]);
+            hasher.update(&len.to_le_bytes());
+            hasher.update(&mtime.to_le_bytes());
+        }
+    }
+
+    store::Key::of(FINGERPRINT_CACHE_KIND, &[hasher.finalize().as_bytes()])
+}
+
 /// Area `area` in the files that `resolver` reads: its fingerprint and the
-/// numbers the exact lines compare. Each model is read once.
+/// numbers the exact lines compare. Each model is read once (cached in store).
 pub fn current(resolver: &Resolver, area: &AreaIr) -> Current {
+    let store = store::Store::open();
+    let key = store.as_ref().map(|_| cache_key(resolver, area));
+    if let (Some(store), Some(key)) = (&store, &key)
+        && let Some(compressed) = store.get(FINGERPRINT_CACHE_KIND, key)
+        && let Ok(raw) = lz4_flex::decompress_size_prepended(&compressed)
+        && let Ok(cached) = serde_json::from_slice::<Current>(&raw)
+    {
+        return cached;
+    }
+
+    let computed = compute_current(resolver, area);
+
+    if let (Some(store), Some(key)) = (&store, &key)
+        && let Ok(raw) = serde_json::to_vec(&computed)
+    {
+        let compressed = lz4_flex::compress_prepend_size(&raw);
+        let _ = store.put(FINGERPRINT_CACHE_KIND, key, &compressed);
+    }
+
+    computed
+}
+
+fn compute_current(resolver: &Resolver, area: &AreaIr) -> Current {
     let models = room_models(resolver, area);
     let (lit, lit_models) = lit_placeables(resolver, area);
     let print = Fingerprint {

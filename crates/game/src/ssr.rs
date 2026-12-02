@@ -62,7 +62,7 @@ pub(crate) struct SsrPass;
 
 /// Marks a single-sample linear HDR scene camera eligible for Screen-Space Reflections.
 #[derive(Component, ExtractComponent, Clone, Copy)]
-struct SsrEnabled;
+pub(crate) struct SsrEnabled;
 
 #[derive(Clone, Copy, ShaderType)]
 struct SsrParams {

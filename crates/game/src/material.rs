@@ -59,6 +59,8 @@ const BACKGROUND_SHADER: Handle<Shader> = uuid_handle!("8c3f1a4b-6e29-4d70-9a12-
 /// A motion proxy's vertex stage outside the prepass: every vertex off the
 /// screen, so it draws nothing there (`motion_proxy`).
 const NOWHERE_SHADER: Handle<Shader> = uuid_handle!("d93a0f57-2b6e-4c18-a7d4-85e1b3c6f209");
+const NOWHERE_FRAGMENT_SHADER: Handle<Shader> =
+    uuid_handle!("e47b2c91-6f3a-4d8e-b1c5-9a2d7e4f8013");
 /// An emitter's particles' vertex stage: their places, texture coordinates
 /// and colours read from its own list (`OdysseyMaterial::particles`).
 pub(crate) const PARTICLES_SHADER: Handle<Shader> =
@@ -755,6 +757,12 @@ impl Plugin for OdysseyMaterialPlugin {
             "nowhere.wgsl",
             crate::shader_checks::wgsl
         );
+        load_internal_asset!(
+            app,
+            NOWHERE_FRAGMENT_SHADER,
+            "nowhere_fragment.wgsl",
+            crate::shader_checks::wgsl
+        );
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
@@ -789,11 +797,11 @@ impl Plugin for OdysseyMaterialPlugin {
             );
         let _ = app.world_mut().resource_mut::<Assets<Image>>().insert(
             &crate::water_spectrum::WATER_SPECTRUM,
-            crate::water_spectrum::build_ocean_spectrum_image(),
+            crate::water_spectrum::load_or_build_ocean_spectrum_image(),
         );
         let _ = app.world_mut().resource_mut::<Assets<Image>>().insert(
             &crate::water_sdf::WATER_FOAM,
-            crate::water_sdf::build_cellular_foam_image(),
+            crate::water_sdf::load_or_build_cellular_foam_image(),
         );
         let _ = app.world_mut().resource_mut::<Assets<Image>>().insert(
             &crate::water_sdf::WATER_SDF,
@@ -948,6 +956,10 @@ impl Surface {
             Surface::Lighten => "lighten",
             Surface::Modulate => "modulate",
         }
+    }
+
+    pub fn from_name(name: &str) -> Option<Surface> {
+        Surface::ALL.into_iter().find(|s| s.name() == name)
     }
 }
 
@@ -1999,6 +2011,66 @@ impl OdysseyMaterial {
         self.params.flags & UNLIT != 0 && self.params.flags & (SHADOWED | PROBED | EVEN_LIGHT) == 0
     }
 
+    /// The fields of this material that affect render pipeline specialization:
+    /// `(surface, culled, particles, listed_quads, cut, motion_only, on_top, background, glowing, water, ocean_shore)`.
+    pub(crate) fn warmup_spec(&self) -> WarmupSpec {
+        let particles = self.particles.id() != NO_PARTICLES.id();
+        let cut = (self.params.flags & DISCARD_ZERO_ALPHA != 0)
+            && matches!(self.alpha_mode(), AlphaMode::Opaque | AlphaMode::Mask(_));
+        let glowing = self.params.glow.x > 1.0;
+        let water = self.params.flags & WATER != 0;
+        let ocean_shore = self.params.flags & (OPAQUE_WATER | SHORE_WATER) != 0;
+        WarmupSpec {
+            surface: self.surface,
+            culled: self.culled,
+            particles,
+            listed_quads: self.listed_quads,
+            cut,
+            motion_only: self.motion_only,
+            on_top: self.on_top,
+            background: self.background,
+            glowing,
+            water,
+            ocean_shore,
+        }
+    }
+
+    pub(crate) fn has_discard_zero_alpha(&self) -> bool {
+        self.params.flags & DISCARD_ZERO_ALPHA != 0
+    }
+
+    /// Stand-in material matching a `WarmupSpec` for pipeline warm-up.
+    pub(crate) fn warmup_stand_in(spec: WarmupSpec) -> OdysseyMaterial {
+        let mut mat = crate::lifecycle_view::unlit(Vec4::ZERO, None)
+            .as_surface(spec.surface)
+            .cutting(spec.cut)
+            .opaque_water(spec.ocean_shore);
+        mat.culled = spec.culled;
+        mat.particles = if spec.particles {
+            STAND_IN_PARTICLES
+        } else {
+            NO_PARTICLES
+        };
+        mat.listed_quads = spec.listed_quads;
+        mat.on_top = spec.on_top;
+        if !spec.on_top {
+            mat.params.flags &= !ON_TOP;
+        }
+        if spec.background {
+            mat = mat.background(true);
+        }
+        if spec.glowing {
+            mat = mat.glowing(2.0);
+        }
+        if spec.water {
+            mat.params.flags |= WATER | UNLIT;
+        }
+        if spec.motion_only {
+            mat = mat.motion_only();
+        }
+        mat
+    }
+
     /// Whether its texture's alpha is its coverage: a surface cut out by
     /// its alpha (leaves, a grate, hair), whose alpha is not an env map's
     /// mask and whose texture has alpha at all. Its shadow tile is cut by
@@ -2823,6 +2895,23 @@ pub const EMITTERS_LAST: f32 = 1.0e5;
 /// How far apart two ranks of emitters sort (`EMITTERS_LAST`).
 const EMITTER_STEP: f32 = 1.0e3;
 
+/// Material fields that affect `OdysseyKey` pipeline specialization, used by
+/// `warmup` to spawn exact stand-in pipelines.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct WarmupSpec {
+    pub surface: Surface,
+    pub culled: bool,
+    pub particles: bool,
+    pub listed_quads: bool,
+    pub cut: bool,
+    pub motion_only: bool,
+    pub on_top: bool,
+    pub background: bool,
+    pub glowing: bool,
+    pub water: bool,
+    pub ocean_shore: bool,
+}
+
 /// What a material's pipeline depends on: its blend and whether it writes
 /// depth. Surfaces that agree on both (opaque and env-masked opaque; blend
 /// and vertex-alpha blend) share a pipeline rather than each compiling one.
@@ -2958,6 +3047,38 @@ fn list_shader(key: OdysseyKey) -> Handle<Shader> {
     }
 }
 
+/// Strips vertex-only and unused Bevy PBR defs from the fragment stage so
+/// meshes with different skinning, blend-mode, or unused PBR flags share one
+/// compiled fragment shader variant.
+fn prune_fragment_defs(defs: &mut Vec<ShaderDefVal>) {
+    defs.retain(|def| {
+        !matches!(
+            def,
+            ShaderDefVal::Bool(name, _)
+                if matches!(
+                    name.as_str(),
+                    "SKINNED"
+                        | "HAS_PREVIOUS_SKIN"
+                        | "SKINS_USE_UNIFORM_BUFFERS"
+                        | "MORPH_TARGETS"
+                        | "HAS_PREVIOUS_MORPH"
+                        | "LOAD_PREPASS_NORMALS"
+                        | "MAY_DISCARD"
+                        | "PREMULTIPLY_ALPHA"
+                        | "BLEND_PREMULTIPLIED_ALPHA"
+                        | "BLEND_MULTIPLY"
+                        | "ALPHA_TO_COVERAGE"
+                        | "PBR_TRANSMISSION_TEXTURES_SUPPORTED"
+                        | "PBR_MULTI_LAYER_MATERIAL_TEXTURES_SUPPORTED"
+                        | "PBR_ANISOTROPY_TEXTURE_SUPPORTED"
+                        | "PBR_SPECULAR_TEXTURES_SUPPORTED"
+                        | "BLUE_NOISE_TEXTURE"
+                        | "DFG_LUT"
+                )
+        )
+    });
+}
+
 impl Material for OdysseyMaterial {
     fn fragment_shader() -> ShaderRef {
         ShaderRef::Handle(SHADER)
@@ -3055,6 +3176,7 @@ impl Material for OdysseyMaterial {
                 swayed(descriptor, layout)?;
             }
             if let Some(fragment) = descriptor.fragment.as_mut() {
+                prune_fragment_defs(&mut fragment.shader_defs);
                 if key.cut {
                     fragment.shader_defs.push("CUT_ZERO_ALPHA".into());
                 }
@@ -3072,6 +3194,8 @@ impl Material for OdysseyMaterial {
             // The main pass is the mesh's own: its proxy draws nothing here.
             descriptor.vertex.shader = NOWHERE_SHADER;
             if let Some(fragment) = descriptor.fragment.as_mut() {
+                fragment.shader = NOWHERE_FRAGMENT_SHADER;
+                fragment.shader_defs.clear();
                 for target in fragment.targets.iter_mut().flatten() {
                     target.write_mask = ColorWrites::empty();
                 }
@@ -3090,6 +3214,7 @@ impl Material for OdysseyMaterial {
         }
         descriptor.primitive.cull_mode = cull_mode;
         if let Some(fragment) = descriptor.fragment.as_mut() {
+            prune_fragment_defs(&mut fragment.shader_defs);
             // With the structures available, a view that blends its frames
             // (TAA or DLSS, which jitter) traces rays against them under
             // Ultra. A view under MSAA never does, and keeps the shader

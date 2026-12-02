@@ -131,7 +131,7 @@ pub struct Prepasses {
 }
 
 #[derive(Resource)]
-struct Forced(Option<DepthCoverage>);
+pub(crate) struct Forced(pub(crate) Option<DepthCoverage>);
 
 fn forced() -> Option<DepthCoverage> {
     let name = std::env::var("KJK_DEPTH_PREPASS").ok()?;
@@ -205,8 +205,8 @@ impl Window {
 }
 
 #[derive(Resource)]
-struct LoadCheck {
-    full: bool,
+pub(crate) struct LoadCheck {
+    pub(crate) full: bool,
     /// The check's answer decided the coverage when it last took in a
     /// measurement. A window that spans a change is thrown away.
     decides: bool,
@@ -386,7 +386,7 @@ impl Plugin for PrepassesPlugin {
             Last,
             (
                 check_gpu_load.in_set(DeclarePrepassNeeds),
-                (derive, facts)
+                (ApplyDeferred, derive, facts)
                     .chain()
                     .after(DeclarePrepassNeeds)
                     .after(crate::temporal::Applied),
@@ -427,6 +427,33 @@ fn check_gpu_load(
         quiet,
         scene,
     );
+}
+
+pub(crate) fn apply_initial_to_camera(
+    camera: &mut EntityCommands,
+    forced: &Forced,
+    check: &LoadCheck,
+    depth_needed: bool,
+    normals: bool,
+    motion: bool,
+) -> (DepthCoverage, bool, bool) {
+    let load_depth = match forced.0 {
+        Some(coverage) => coverage,
+        None if check.full => DepthCoverage::Full,
+        None => DepthCoverage::None,
+    };
+    let mut depth = load_depth;
+    if depth_needed || normals || motion {
+        depth = DepthCoverage::Full;
+    }
+    camera.insert((DepthPrepass, depth));
+    if normals {
+        camera.insert(NormalPrepass);
+    }
+    if motion {
+        camera.insert(MotionVectorPrepass);
+    }
+    (depth, normals, motion)
 }
 
 #[allow(clippy::type_complexity)]

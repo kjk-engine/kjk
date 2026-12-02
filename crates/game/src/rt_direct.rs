@@ -66,7 +66,7 @@ fn debug_mode() -> u32 {
 }
 
 #[derive(Component, ExtractComponent, Clone, Copy)]
-struct RtDirectEnabled;
+pub(crate) struct RtDirectEnabled;
 
 type RtDirectBindKey = (usize, [TextureViewId; 3], [BufferId; 2]);
 

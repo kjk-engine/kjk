@@ -490,6 +490,48 @@ pub fn room_floors(loader: &Loader, area: &AreaIr, surfaces: &Surfaces) -> Vec<V
         .collect()
 }
 
+fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    if items.len() <= 1 {
+        return items.iter().map(f).collect();
+    }
+    let workers = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(4)
+        .min(items.len())
+        .min(12);
+    if workers <= 1 {
+        return items.iter().map(f).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut out: Vec<Option<R>> = std::iter::repeat_with(|| None).take(items.len()).collect();
+    std::thread::scope(|scope| {
+        let f = &f;
+        let next = &next;
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            handles.push(scope.spawn(move || {
+                let mut local = Vec::new();
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if i >= items.len() {
+                        break;
+                    }
+                    local.push((i, f(&items[i])));
+                }
+                local
+            }));
+        }
+        for handle in handles {
+            for (i, value) in handle.join().expect("par_map worker panicked") {
+                out[i] = Some(value);
+            }
+        }
+    });
+    out.into_iter()
+        .map(|slot| slot.expect("par_map filled every slot"))
+        .collect()
+}
+
 /// Builds an area's collision. `clip` adds the module's clip brushes.
 pub fn build_area(
     loader: &Loader,
@@ -541,19 +583,22 @@ pub fn build_area(
         .map(|(&(corners, _), &room)| (corners, room))
         .collect();
     let laid_over = laid_over(&area.rooms, &floors, &drawn);
-    let drawn: Vec<([[f32; 3]; 3], Option<u32>, collision::Ground)> = drawn
+    let mut kept_drawn = Vec::with_capacity(drawn.len());
+    for (room, corners, texture) in drawn {
+        if laid_over[room] {
+            *stats
+                .render_skipped
+                .entry("room laid over another".into())
+                .or_insert(0) += 1;
+        } else {
+            kept_drawn.push((corners, texture));
+        }
+    }
+    let classified = par_map(&kept_drawn, |(corners, _)| classify(&walk_level, corners));
+    let drawn: Vec<([[f32; 3]; 3], Option<u32>, collision::Ground)> = kept_drawn
         .into_iter()
-        .filter(|&(room, ..)| {
-            if laid_over[room] {
-                *stats
-                    .render_skipped
-                    .entry("room laid over another".into())
-                    .or_insert(0) += 1;
-            }
-            !laid_over[room]
-        })
-        .map(|(_, corners, texture)| {
-            let material = classify(&walk_level, &corners);
+        .zip(classified)
+        .map(|((corners, texture), material)| {
             let ground = material.map_or(collision::Ground::Unknown, |material| {
                 stats.render_classified += 1;
                 let ground = ground::of(material, &texture);
@@ -574,15 +619,19 @@ pub fn build_area(
         }
     }
     let look_level = look_builder.build();
-    for (&(corners, material), &room) in walk_faces.iter().zip(&face_rooms) {
+    let face_grounds = par_map(&walk_faces, |(corners, _)| {
+        lies_on(&look_level, corners)
+            .map(|surface| surface.ground)
+            .filter(|&ground| ground != collision::Ground::Unknown)
+    });
+    for ((&(corners, material), &room), face_ground) in
+        walk_faces.iter().zip(&face_rooms).zip(face_grounds)
+    {
         if surfaces.walkable(material) {
             walkable.push((corners, material));
             walkable_rooms.push(room);
         }
-        let ground = lies_on(&look_level, &corners)
-            .map(|surface| surface.ground)
-            .filter(|&ground| ground != collision::Ground::Unknown)
-            .unwrap_or_else(|| ground::of(material, ""));
+        let ground = face_ground.unwrap_or_else(|| ground::of(material, ""));
         let tag = Tag::level(surfaces.contents(material), material as u16).on(ground);
         if clip.is_some_and(|clip| left_out(clip, &corners, surfaces.walkable(material))) {
             stats.walkmesh_left += 1;
@@ -598,8 +647,11 @@ pub fn build_area(
             stats.degenerate += 1;
         }
     }
-    for (corners, material, ground) in drawn {
-        if material.is_none() && floor_clutter(&walk_level, surfaces, &corners) {
+    let clutter = par_map(&drawn, |(corners, material, _)| {
+        material.is_none() && floor_clutter(&walk_level, surfaces, corners)
+    });
+    for ((corners, material, ground), is_clutter) in drawn.into_iter().zip(clutter) {
+        if is_clutter {
             *stats
                 .render_skipped
                 .entry("floor clutter".into())
@@ -631,10 +683,13 @@ pub fn build_area(
     let indoors: Vec<bool> = rooms.as_ref().map_or_else(Vec::new, |rooms| {
         let mut floor = vec![0.0f32; area.rooms.len()];
         let mut roofed = vec![0.0f32; area.rooms.len()];
-        for ((corners, _), &room) in walkable.iter().zip(&walkable_rooms) {
+        let roofed_faces = par_map(&walkable, |(corners, _)| edges::roofed(rooms, corners));
+        for (((corners, _), &room), is_roofed) in
+            walkable.iter().zip(&walkable_rooms).zip(roofed_faces)
+        {
             let size = flat_area(corners);
             floor[room] += size;
-            if edges::roofed(rooms, corners) {
+            if is_roofed {
                 roofed[room] += size;
             }
         }
