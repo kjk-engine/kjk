@@ -683,3 +683,469 @@ fn arena_step_end_to_end_benchmark() {
     let _ = bench_config("arena 64 seats (64 actors)", 64, 0);
     assert!(m40 > 0.0 && m160 > 0.0);
 }
+
+#[test]
+fn net_client_handshake_and_prediction_with_runtime_rulebook() {
+    use net::NetTime;
+    use net::handshake::{Credentials, Refusal};
+    use net::link::Config as LinkConfig;
+    use net::session::{Client, ClientConfig, ClientEvent, LevelRequest, Server, ServerConfig};
+
+    let mut custom_book = RuleBook::defaults();
+    let double_speed = custom_book.movement.ground.base_speed * 2.0;
+    let changed = custom_book
+        .apply_toml(&format!("[movement.ground]\nbase_speed = {double_speed}\n"))
+        .expect("patch movement base_speed");
+    assert_eq!(changed, 1);
+    assert!(!custom_book.is_default());
+    assert_ne!(custom_book.handshake_edition(), rules::EDITION);
+    let custom_rules = Arc::new(custom_book);
+    let default_rules = Arc::new(RuleBook::defaults());
+
+    let net_creds = |name: &str, book: &RuleBook| Credentials {
+        build: format!("phase0-net-test:rules-{:016x}", book.handshake_edition()),
+        games: Vec::new(),
+        name: name.to_string(),
+        reconnect: None,
+    };
+
+    let host_peer = net::Peer::Local(0);
+    let ok_peer = net::Peer::Local(1);
+    let bad_peer = net::Peer::Local(2);
+    let rate = TickRate::default();
+    let level = Level::arena();
+
+    let world_cfg = WorldConfig {
+        seed: 42,
+        seats: 1,
+        wanderers: 0,
+        spawn: [0.0; 3],
+        yaw: 90.0,
+        sheet: Sheet::dev_soldier(),
+        guests: sim::Guests::Avatars,
+    };
+    let mut host_world =
+        SimWorld::new_with_rules(world_cfg, level.clone(), Arc::clone(&custom_rules))
+            .expect("host arena");
+    let snap0 = host_world.snapshot();
+
+    let mut server = Server::new(
+        ServerConfig {
+            seats: 2,
+            rate,
+            every: 1,
+            link: LinkConfig::loopback(),
+            load_wait_us: 1_000_000,
+            secret: [0x5a; 32],
+            join_key: None,
+            credentials: net_creds("host", &custom_rules),
+            stances: Vec::new(),
+            collision: 1,
+            quorum_percent: 100,
+        },
+        LevelRequest::Stage(level.id()),
+    );
+    server.in_process(ok_peer);
+    let mut now = NetTime(0);
+    server.stepped_shared(now, &TickInput::default(), Arc::new(snap0));
+
+    // 1) Client with default RuleBook handshake_edition must be refused with Refusal::Build.
+    let mut bad_client = Client::connect(
+        net_creds("mismatch", &default_rules),
+        host_peer,
+        101,
+        now,
+        ClientConfig {
+            link: LinkConfig::loopback(),
+            rules: Arc::clone(&default_rules),
+            ..ClientConfig::default()
+        },
+    )
+    .expect("bad client connect");
+    let mut refused = None;
+    for _ in 0..64 {
+        server.can_step(now);
+        while let Some((to, bytes)) = server.poll_transmit(now) {
+            if to == bad_peer {
+                bad_client.receive(now, host_peer, &bytes);
+            }
+        }
+        while let Some((_, bytes)) = bad_client.poll_transmit(now) {
+            server.receive(now, bad_peer, &bytes);
+        }
+        while let Some(ev) = bad_client.poll_event() {
+            if let ClientEvent::Ended(why) = ev {
+                refused = Some(why);
+            }
+        }
+        if refused.is_some() {
+            break;
+        }
+        now = now.plus(1_000);
+    }
+    assert!(
+        matches!(refused, Some(Refusal::Build { .. })),
+        "mismatched RuleBook edition must be refused with Refusal::Build, got {refused:?}"
+    );
+
+    // 2) Client with matching custom RuleBook joins, steps, and predicts identically to host.
+    let mut ok_client = Client::connect(
+        net_creds("ok", &custom_rules),
+        host_peer,
+        202,
+        now,
+        ClientConfig {
+            link: LinkConfig::loopback(),
+            audit: true,
+            nonce_key: [7; 32],
+            rebase_every_us: 100_000,
+            rules: Arc::clone(&custom_rules),
+            ..ClientConfig::default()
+        },
+    )
+    .expect("ok client connect");
+    ok_client.in_process();
+
+    for _ in 0..128 {
+        server.can_step(now);
+        while let Some((to, bytes)) = server.poll_transmit(now) {
+            if to == ok_peer {
+                ok_client.receive(now, host_peer, &bytes);
+            }
+        }
+        while let Some((_, bytes)) = ok_client.poll_transmit(now) {
+            server.receive(now, ok_peer, &bytes);
+        }
+        while let Some(ev) = ok_client.poll_event() {
+            if matches!(ev, ClientEvent::NeedLevel(_)) {
+                ok_client.provide_level(now, Ok(level.clone()));
+            }
+        }
+        if ok_client.awaits_level() {
+            ok_client.provide_level(now, Ok(level.clone()));
+        }
+        if ok_client.running() && ok_client.next_tick().is_some() {
+            break;
+        }
+        now = now.plus(1_000);
+    }
+    assert!(ok_client.running(), "matching client must reach Running");
+    assert_eq!(ok_client.seat(), Some(Seat(0)));
+
+    let move_cmd = Command {
+        angles: sim::moves::view_angles(0.0, 90.0),
+        forward: 127,
+        ..Command::default()
+    };
+    let step_us = u64::from(rate.msec(1)) * 1_000;
+    let mut host_tick = 0u64;
+    let mut host_hashes = BTreeMap::new();
+
+    for _ in 0..24 {
+        now = now.plus(step_us);
+        let _ = ok_client.frame(now, move_cmd);
+        while let Some((_, bytes)) = ok_client.poll_transmit(now) {
+            server.receive(now, ok_peer, &bytes);
+        }
+        if server.can_step(now) {
+            host_tick += 1;
+            let input = server.commands_for(host_tick);
+            step(
+                &mut host_world,
+                host_tick,
+                &input,
+                rate.msec(host_tick),
+                StepReason::Authority,
+            );
+            let snap = Arc::new(host_world.snapshot());
+            host_hashes.insert(host_tick, snap.hash());
+            server.stepped_shared(now, &input, snap);
+        }
+        while let Some((to, bytes)) = server.poll_transmit(now) {
+            if to == ok_peer {
+                ok_client.receive(now, host_peer, &bytes);
+            }
+        }
+        while ok_client.poll_event().is_some() {}
+    }
+
+    let cstats = ok_client.stats();
+    assert_eq!(cstats.check_failures, 0);
+    assert!(
+        cstats.rebuilt > 0,
+        "client must rebuild authority frames, stats={cstats:?}"
+    );
+    let audits = ok_client.take_audit();
+    assert!(!audits.is_empty(), "client audit must record rebuilt ticks");
+    for (_epoch, tick, hash) in audits {
+        if let Some(expected) = host_hashes.get(&tick) {
+            assert_eq!(hash, *expected, "authority mismatch at tick {tick}");
+        }
+    }
+
+    // 3) Advance client prediction strictly locally (without delivering server datagrams)
+    // and verify Client's predicted SimWorld uses custom_rules rather than RuleBook::defaults().
+    let pred_base = ok_client
+        .predicted()
+        .expect("baseline predicted snapshot")
+        .clone();
+    let pred_ticks = 12u64;
+    for _ in 0..pred_ticks {
+        now = now.plus(step_us);
+        let _ = ok_client.frame(now, move_cmd);
+    }
+    let client_pred = ok_client
+        .predicted()
+        .expect("post-step predicted snapshot")
+        .clone();
+    assert!(client_pred.tick > pred_base.tick);
+
+    let mut replay_custom =
+        SimWorld::from_snapshot_with_rules(&pred_base, level.clone(), Arc::clone(&custom_rules))
+            .expect("custom prediction replay");
+    let mut replay_default = SimWorld::from_snapshot_with_rules(&pred_base, level, default_rules)
+        .expect("default prediction replay");
+    let mut solo_input = TickInput::default();
+    solo_input.insert(Seat(0), move_cmd);
+    for t in (pred_base.tick + 1)..=client_pred.tick {
+        step(
+            &mut replay_custom,
+            t,
+            &solo_input,
+            rate.msec(t),
+            StepReason::Predict,
+        );
+        step(
+            &mut replay_default,
+            t,
+            &solo_input,
+            rate.msec(t),
+            StepReason::Predict,
+        );
+    }
+    assert_eq!(
+        client_pred.hash(),
+        replay_custom.snapshot().hash(),
+        "Client prediction must match custom RuleBook bit-for-bit"
+    );
+    assert_ne!(
+        client_pred.hash(),
+        replay_default.snapshot().hash(),
+        "Client prediction must diverge from default RuleBook"
+    );
+}
+
+#[cfg(feature = "rig")]
+#[test]
+fn game_loaded_profile_rules_and_install_isolation() {
+    let root = std::env::temp_dir().join(format!("kjk-phase0-game-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let install_dir = root.join("kotor1");
+    let dirty_install_dir = root.join("kotor1-dirty");
+    let mod_a_dir = root.join("mods/01_base");
+    let mod_b_dir = root.join("mods/02_balance");
+
+    let k1_files: &[(&str, &[u8])] = &[
+        ("chitin.key", &empty_chitin_key()),
+        ("dialog.tlk", b"TLK V3.0"),
+        ("modules/placeholder.txt", b"module-data"),
+        ("override/base.dlg", b"BASE_DLG"),
+    ];
+    write_fixture_files(&install_dir, k1_files);
+    write_fixture_files(&dirty_install_dir, k1_files);
+    let clean_manifest =
+        CleanManifest::from_dir(Game::Kotor1, &install_dir, vec!["override/".into()])
+            .expect("capture clean manifest");
+    // Dirty the second install copy after capturing the clean manifest.
+    write_fixture_files(
+        &dirty_install_dir,
+        &[("override/untracked_dirty.dlg", b"DIRTY")],
+    );
+
+    write_fixture_files(
+        &mod_a_dir,
+        &[
+            (
+                "rules/01_move.toml",
+                b"[movement.ground]\nbase_speed = 350.0\n",
+            ),
+            ("override/mod_file.dlg", b"MOD_01"),
+        ],
+    );
+    write_fixture_files(
+        &mod_b_dir,
+        &[
+            (
+                "rules/02_move.toml",
+                b"[movement.ground]\nbase_speed = 450.0\n",
+            ),
+            ("override/mod_file.dlg", b"MOD_02"),
+            ("override/base.dlg", b"OVERRIDE_BY_MOD_02"),
+        ],
+    );
+    write_fixture_files(
+        &root,
+        &[
+            (
+                "rules_final.toml",
+                b"[movement.ground]\nbase_speed = 550.0\n",
+            ),
+            (
+                "bad_override.toml",
+                b"[nonexistent_section]\nbad_field = 1\n",
+            ),
+        ],
+    );
+
+    let mod_layers = vec![
+        ProfileLayer {
+            name: "base".into(),
+            kind: LayerKind::Install,
+            path: None,
+            enabled: true,
+        },
+        ProfileLayer {
+            name: "override".into(),
+            kind: LayerKind::Override,
+            path: None,
+            enabled: true,
+        },
+        ProfileLayer {
+            name: "mod-01".into(),
+            kind: LayerKind::ModFolder,
+            path: Some(PathBuf::from("mods/01_base")),
+            enabled: true,
+        },
+        ProfileLayer {
+            name: "mod-02".into(),
+            kind: LayerKind::ModFolder,
+            path: Some(PathBuf::from("mods/02_balance")),
+            enabled: true,
+        },
+    ];
+
+    // Without rules_override: mod-02's 02_move.toml wins over mod-01's 01_move.toml.
+    let mods_only_profile = Profile {
+        schema_version: Profile::SCHEMA_VERSION,
+        name: "mods-only".into(),
+        game: Game::Kotor1,
+        rules_override: None,
+        layers: mod_layers.clone(),
+    };
+    let mods_only_path = root.join("mods_only.toml");
+    std::fs::write(&mods_only_path, mods_only_profile.to_toml()).expect("write mods_only");
+    let mods_only_loaded =
+        kjk_game::profile::LoadedProfile::from_file(&mods_only_path).expect("load mods_only");
+    assert!((mods_only_loaded.rules.movement.ground.base_speed - 450.0).abs() < 1e-6);
+    assert_eq!(mods_only_loaded.applied_rule_files.len(), 2);
+
+    // With rules_override: rules_final.toml wins last over both mod folders.
+    let full_profile = Profile {
+        schema_version: Profile::SCHEMA_VERSION,
+        name: "full-profile".into(),
+        game: Game::Kotor1,
+        rules_override: Some(PathBuf::from("rules_final.toml")),
+        layers: mod_layers.clone(),
+    };
+    let full_path = root.join("full.toml");
+    std::fs::write(&full_path, full_profile.to_toml()).expect("write full profile");
+    let loaded = kjk_game::profile::LoadedProfile::from_file(&full_path).expect("load full");
+    assert!((loaded.rules.movement.ground.base_speed - 550.0).abs() < 1e-6);
+    assert_eq!(loaded.applied_rule_files.len(), 3);
+    assert_eq!(loaded.applied_rule_count, 3);
+
+    // Invalid override file fails with path context.
+    let bad_profile = Profile {
+        schema_version: Profile::SCHEMA_VERSION,
+        name: "bad-profile".into(),
+        game: Game::Kotor1,
+        rules_override: Some(PathBuf::from("bad_override.toml")),
+        layers: mod_layers,
+    };
+    let bad_path = root.join("bad.toml");
+    std::fs::write(&bad_path, bad_profile.to_toml()).expect("write bad profile");
+    let err = kjk_game::profile::LoadedProfile::from_file(&bad_path)
+        .expect_err("invalid override must fail");
+    assert!(
+        err.contains("bad_override.toml"),
+        "error should name failing file, got: {err}"
+    );
+
+    // Open clean install both vanilla and with profile; check cache isolation and zero disk writes.
+    let before_digests = snapshot_digests(&install_dir);
+    let clean_install = vfs::install_at(Game::Kotor1, &install_dir).expect("synthetic kotor1");
+    let clean_discovery = vfs::Discovery {
+        installs: vec![clean_install],
+        refusals: Vec::new(),
+    };
+
+    let vanilla = kjk_game::installs::open(&clean_discovery, Game::Kotor1).expect("open vanilla");
+    let profiled = kjk_game::installs::open_with_profile(
+        &clean_discovery,
+        Game::Kotor1,
+        &loaded,
+        Some(&clean_manifest),
+    )
+    .expect("open profiled");
+
+    let read_dlg = |r: &Resolver, name: &str| {
+        r.find(name, ResType::DLG)
+            .expect("resource found")
+            .location
+            .read()
+            .expect("resource bytes")
+    };
+    assert_eq!(
+        read_dlg(vanilla.base().expect("vanilla base"), "base"),
+        b"BASE_DLG"
+    );
+    assert!(
+        vanilla
+            .base()
+            .expect("vanilla base")
+            .find("mod_file", ResType::DLG)
+            .is_none()
+    );
+    assert_eq!(
+        read_dlg(profiled.base().expect("profiled base"), "base"),
+        b"OVERRIDE_BY_MOD_02"
+    );
+    assert_eq!(
+        read_dlg(profiled.base().expect("profiled base"), "mod_file"),
+        b"MOD_02"
+    );
+    assert_eq!(profiled.purity(), InstallPurity::Clean);
+    assert_eq!(snapshot_digests(&install_dir), before_digests);
+
+    // Dirty install still opens (non-blocking) and surfaces InstallPurity::Dirty via purity().
+    let dirty_install =
+        vfs::install_at(Game::Kotor1, &dirty_install_dir).expect("synthetic dirty kotor1");
+    let dirty_discovery = vfs::Discovery {
+        installs: vec![dirty_install],
+        refusals: Vec::new(),
+    };
+    let dirty_opened = kjk_game::installs::open_with_profile(
+        &dirty_discovery,
+        Game::Kotor1,
+        &mods_only_loaded,
+        Some(&clean_manifest),
+    )
+    .expect("dirty install opens non-blockingly");
+    assert!(
+        matches!(dirty_opened.purity(), InstallPurity::Dirty { .. }),
+        "expected Dirty purity, got {:?}",
+        dirty_opened.purity()
+    );
+
+    // solo::credentials_with_rules stamps the customized RuleBook handshake_edition().
+    let vanilla_creds = kjk_game::solo::credentials("tester", Vec::new());
+    let mod_creds = kjk_game::solo::credentials_with_rules("tester", Vec::new(), &loaded.rules);
+    assert_ne!(vanilla_creds.build, mod_creds.build);
+    assert!(
+        mod_creds
+            .build
+            .contains(&format!("{:016x}", loaded.rules.handshake_edition()))
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}

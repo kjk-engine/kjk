@@ -500,6 +500,7 @@ impl CoopSession {
                 key: None,
                 nonce_key: [7; 32],
                 rebuild_beside: false,
+                ..ClientConfig::default()
             },
         )
         .map_err(|e| format!("coop guest connect: {e:?}"))?;
