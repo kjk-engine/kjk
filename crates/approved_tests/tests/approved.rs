@@ -10822,3 +10822,18 @@ fn lent_powers_deduplicate_master_force_barrier_by_display_name() {
         Some(k1_master_row.to_string().as_str())
     );
 }
+
+#[test]
+fn cut_clip_separates_body_29_from_camera_39() {
+    use fmt_odyssey::dlg::{camera_cut_clip, cut_clip};
+    assert_eq!(cut_clip(1028), Some(("cut029".into(), false)));
+    assert_eq!(cut_clip(1228), Some(("cut029w".into(), false)));
+    assert_eq!(cut_clip(1428), Some(("cut029l".into(), true)));
+    assert_eq!(cut_clip(1628), Some(("cut029wl".into(), true)));
+    assert_eq!(camera_cut_clip(1028), Some(("cut039".into(), false)));
+    assert_eq!(camera_cut_clip(1228), Some(("cut039w".into(), false)));
+    assert_eq!(camera_cut_clip(1428), Some(("cut039l".into(), true)));
+    assert_eq!(camera_cut_clip(1628), Some(("cut039wl".into(), true)));
+    assert_eq!(cut_clip(1038), Some(("cut039".into(), false)));
+    assert_eq!(camera_cut_clip(1038), Some(("cut039".into(), false)));
+}

@@ -2011,17 +2011,19 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   --only reputation`): 80 one way, 20 the other, a change of 5 leaves 25
   and 20.
 
-### Q-0360 — the 29th cutscene clip of each run is the 39th
+### Q-0360 — the 29th cutscene camera clip of each run is the 39th
 
-- Reference:  K1 and TSL (both executables' tables of animation numbers to
-  clip names)
-- Behaviour:  1028, 1228, 1428 and 1628 name `cut039`, `cut039w`,
-  `cut039l` and `cut039wl`, the clips 1038, 1238, 1438 and 1638 name;
-  neither executable holds a `cut029` string. TSL's lines that ask for
-  1428 (`attonend`, `atrend2`) play `cut039l`.
-- Expected:   `cut029` and its endings.
-- Status:     reproduced.
-- Ours:       `fmt_odyssey::dlg::cut_clip`
+- Reference:  K1 and TSL (`CGuiInGame::GetCameraAnimationName` vs `CSWCAnimBase::GetAnimationName`)
+- Behaviour:  `CGuiInGame::GetCameraAnimationName` maps 1028, 1228, 1428 and
+  1628 to `cut039`, `cut039w`, `cut039l` and `cut039wl` (the same clips as
+  1038–1638), whereas creature/body animations go through
+  `CSWCAnimBase::GetAnimationName` (`cut%03d%s` -> `cut029` / `cut029l`, used
+  e.g. for TSL `304nar` `visenter.dlg` collapsing and `s_male01.mdl`).
+- Expected:   `cut039*` only for camera animations (`CameraAnimation`); `cut029*`
+  for creature `AnimList` animations.
+- Status:     fixed (`camera_cut_clip` keeps `29 => 39` for camera clips;
+  `cut_clip` returns `cut029*` for creature/stunt clips).
+- Ours:       `fmt_odyssey::dlg::cut_clip`, `fmt_odyssey::dlg::camera_cut_clip`
 
 ### Q-0361 — Multiplayer roots the fast kata and the spin attacks
 

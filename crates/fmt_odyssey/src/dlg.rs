@@ -78,19 +78,29 @@ const CUT_CLIPS: u16 = 128;
 /// two looped.
 const CUT_ENDINGS: [&str; 4] = ["", "w", "l", "wl"];
 
-/// The clip an animation from 1000 to 1799 names on a body or a stunt
-/// model, as both executables' animation tables name it: four runs of 200
-/// numbers, the first 128 of each a clip, `cut001` up from 1000 played
-/// once, `cut001w` from 1200 once, `cut001l` from 1400 looped, `cut001wl`
-/// from 1600 looped. Its name (lowercase) and whether it loops. Both tables
-/// name each run's 29th clip as its 39th (`cut039`, `cut039l`; neither
-/// executable holds a `cut029`; QUIRKS Q-0360).
+/// The clip an animation from 1000 to 1799 names on a creature body or
+/// stunt model (`CSWCAnimBase::GetAnimationName`): four runs of 200 numbers,
+/// the first 128 of each a clip, `cut001` up from 1000 played once, `cut001w`
+/// from 1200 once, `cut001l` from 1400 looped, `cut001wl` from 1600 looped.
+/// Its name (lowercase) and whether it loops.
 pub fn cut_clip(animation: u16) -> Option<(String, bool)> {
+    cut_clip_named(animation, false)
+}
+
+/// The clip a camera model plays for a DLG `CameraAnimation`
+/// (`CGuiInGame::GetCameraAnimationName`): same table as [`cut_clip`], except
+/// both executables map each run's 29th clip (e.g. 1028, 1228, 1428, 1628)
+/// to its 39th (`cut039*`; `QUIRKS.md` Q-0360).
+pub fn camera_cut_clip(animation: u16) -> Option<(String, bool)> {
+    cut_clip_named(animation, true)
+}
+
+fn cut_clip_named(animation: u16, camera_29_as_39: bool) -> Option<(String, bool)> {
     let from = animation.checked_sub(FIRST_CUT)?;
     let (run, n) = (usize::from(from / CUT_RUN), from % CUT_RUN);
     let ending = CUT_ENDINGS.get(run)?;
     let number = match n + 1 {
-        29 => 39,
+        29 if camera_29_as_39 => 39,
         n if n <= CUT_CLIPS => n,
         _ => return None,
     };

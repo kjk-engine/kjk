@@ -102,10 +102,14 @@ const PROBES: &[Probe] = &[
     ("head_arc_turns_less", head_arc_turns_less),
     ("facing_holds_mid_line", facing_holds_mid_line),
     ("lock_orientation", lock_orientation),
+    (
+        "lock_orientation_before_dialog",
+        lock_orientation_before_dialog,
+    ),
     ("within_arc_no_turn", within_arc_no_turn),
     ("player_head_arc", player_head_arc),
     ("lock_head_turns_fully", lock_head_turns_fully),
-    ("locks_cleared", locks_cleared),
+    ("locks_persist", locks_persist),
     ("animated_cut_no_turn", animated_cut_no_turn),
     ("listener_tag", listener_tag),
     ("listener_tag_missing", listener_tag_missing),
@@ -524,8 +528,8 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
         ops.extend([Op::Const(Const::Int(duration)), call(14, 4)]);
         program(&ops)
     };
-    let lock = |routine| {
-        let mut ops = vec![Op::Const(Const::Int(1))];
+    let lock = |routine, on| {
+        let mut ops = vec![Op::Const(Const::Int(on))];
         ops.extend(tagged("talker"));
         ops.push(call(routine, 2));
         program(&ops)
@@ -767,8 +771,9 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
             ("probe_push_dummy", push(false)),
             ("probe_hold_push_dummy", push(true)),
             ("probe_face_zero", face_zero),
-            ("probe_lock_turn", lock(7)),
-            ("probe_lock_head", lock(8)),
+            ("probe_lock_turn", lock(7, 1)),
+            ("probe_unlock_turn", lock(7, 0)),
+            ("probe_lock_head", lock(8, 1)),
             ("probe_pause", pause),
             ("probe_pause_late", pause_late),
             ("probe_pause_cleared", pause_cleared),
@@ -4194,6 +4199,21 @@ fn lock_orientation() -> Found {
     )
 }
 
+/// S2: `SetLockOrientationInDialog(talker, TRUE)` called before a
+/// conversation begins stops the talker from turning on its first line,
+/// while the host still turns toward the talker.
+fn lock_orientation_before_dialog() -> Found {
+    let (mut ground, [talker, host, _]) = placed(Stage::default(), FACING_SOUTH)?;
+    ground.run_script("probe_lock_turn", TALKER)?;
+    begin(&mut ground)?;
+    let turned = apart(ground.yaw(talker), east());
+    let off = ground.off(host, talker);
+    check(
+        turned < 1.0 && off < 1.0,
+        format!("the talker turned {turned:.1}°, the host {off:.1}° off it"),
+    )
+}
+
 /// S2: with a head arc of 30° but on the head-follow lock list
 /// (`SetLockHeadFollowInDialog`), the talker turns the full 90°.
 fn lock_head_turns_fully() -> Found {
@@ -4209,8 +4229,9 @@ fn lock_head_turns_fully() -> Found {
 }
 
 /// S2: the talker locked in one conversation (`SetLockOrientationInDialog`)
-/// is on no list in the next, and its first line turns it.
-fn locks_cleared() -> Found {
+/// stays locked in the next conversation without turning, until explicitly
+/// unlocked (`SetLockOrientationInDialog(..., FALSE)`).
+fn locks_persist() -> Found {
     let (mut ground, [talker, host, _]) = facing(Stage::default(), FACING_SOUTH)?;
     ground.run_script("probe_lock_turn", TALKER)?;
     let locked = |ground: &Ground| {
@@ -4221,10 +4242,23 @@ fn locks_cleared() -> Found {
     ground.turn(talker, east());
     begin(&mut ground)?;
     let second = locked(&ground);
+    let stayed_locked = apart(ground.yaw(talker), east());
+    ground.goodbye()?;
+    ground.run_script("probe_unlock_turn", TALKER)?;
+    ground.turn(talker, east());
+    begin(&mut ground)?;
+    let third = locked(&ground);
     let off = ground.off(talker, host);
     check(
-        first == Some(true) && second == Some(false) && off < 1.0,
-        format!("locked in the first {first:?}, the second {second:?}; {off:.1}° off the host"),
+        first == Some(true)
+            && second == Some(true)
+            && stayed_locked < 1.0
+            && third == Some(false)
+            && off < 1.0,
+        format!(
+            "locked first {first:?}, second {second:?} (turned {stayed_locked:.1}°), \
+             third {third:?} ({off:.1}° off the host)"
+        ),
     )
 }
 
