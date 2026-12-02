@@ -162,21 +162,27 @@ pub(crate) struct ParticlesDrawn;
 /// camera is added.
 fn mark(
     quality: Res<EffectsQuality>,
-    mut cameras: Query<(Entity, &mut Camera3d, Has<HalfSizeParticles>)>,
+    lighting: Option<Res<crate::rolloff::LightingMode>>,
+    mut cameras: Query<(Entity, &mut Camera3d, Ref<Msaa>, Has<HalfSizeParticles>)>,
     mut commands: Commands,
 ) {
-    let changed = quality.is_changed();
+    let enhanced = lighting.as_deref().is_some_and(|l| l.enhanced());
+    let changed = quality.is_changed() || lighting.as_ref().is_some_and(|l| l.is_changed());
     let low = *quality == EffectsQuality::Low;
-    for (entity, mut camera, marked) in &mut cameras {
-        if !changed && !camera.is_added() {
+    for (entity, mut camera, msaa, marked) in &mut cameras {
+        if !changed && !camera.is_added() && !msaa.is_changed() {
             continue;
         }
+        // Under Enhanced lighting without MSAA, the half-size particle pass
+        // does not run (until it is built into the blended pass or the menu
+        // row is greyed).
+        let want_half = low && !(enhanced && *msaa == Msaa::Off);
         let usages = TextureUsages::from(camera.depth_texture_usages);
-        if low && !marked {
+        if want_half && !marked {
             camera.depth_texture_usages = (usages | TextureUsages::TEXTURE_BINDING).into();
             commands.entity(entity).try_insert(HalfSizeParticles);
         }
-        if !low && marked {
+        if !want_half && marked {
             camera.depth_texture_usages = (usages - TextureUsages::TEXTURE_BINDING).into();
             commands.entity(entity).try_remove::<HalfSizeParticles>();
         }
@@ -191,14 +197,17 @@ fn mark(
 /// kjk's upscaler draws it, when the upscaler is on), the samples each
 /// pixel takes, the Effects Quality, and the pixels the particles are drawn
 /// over at it (a quarter of those they cover at Low).
+#[allow(clippy::type_complexity)]
 fn level_particle_facts(
     quality: Res<EffectsQuality>,
+    lighting: Option<Res<crate::rolloff::LightingMode>>,
     cameras: Query<
         (
             &Camera,
             &GlobalTransform,
             &Msaa,
             Option<&crate::upscale::Upscale>,
+            Has<HalfSizeParticles>,
         ),
         crate::lifecycle_view::SceneCamera,
     >,
@@ -213,8 +222,9 @@ fn level_particle_facts(
     if !facts.wanted() {
         return;
     }
+    let enhanced = lighting.as_deref().is_some_and(|l| l.enhanced());
     let mut views = Vec::new();
-    for (camera, eye, msaa, upscale) in &cameras {
+    for (camera, eye, msaa, upscale, half_marked) in &cameras {
         if !camera.is_active {
             continue;
         }
@@ -256,13 +266,18 @@ fn level_particle_facts(
                 }
             }
         }
+        let pixel_part = if half_marked && !(enhanced && *msaa == Msaa::Off) {
+            quality.pixel_part()
+        } else {
+            1.0
+        };
         views.push(serde_json::json!({
             "quads": quads,
             "pixels": pixels.round(),
             "view_pixels": size.x * size.y,
             "samples": msaa.samples(),
             "effects": quality.name(),
-            "shaded": (pixels * quality.pixel_part()).round(),
+            "shaded": (pixels * pixel_part).round(),
         }));
     }
     facts

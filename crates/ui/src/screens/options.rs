@@ -145,6 +145,9 @@ fn choice_index(vm: &ViewModel, key: &str, choices: &[(&str, &str)], default: &s
         if key == AO_KEY && trimmed.eq_ignore_ascii_case("on") {
             return choices.iter().position(|(c, _)| *c == "high");
         }
+        if key == ANTIALIAS && trimmed.eq_ignore_ascii_case("off") {
+            return choices.iter().position(|(c, _)| *c == "1");
+        }
         if let Ok(num) = trimmed.parse::<f32>()
             && num.is_finite()
         {
@@ -1471,17 +1474,31 @@ fn classic_lighting(vm: &ViewModel) -> bool {
     !matches!(setting(vm, LIGHTING_KEY), "enhanced" | BAKED)
 }
 
+/// Parses `display.msaa` the same way `game::temporal::Antialias::named` does:
+/// trims whitespace, maps case-insensitive `"off"` to `"1"`, and falls back to
+/// `"4"` for unknown values.
+fn antialias_value(vm: &ViewModel) -> &'static str {
+    let trimmed = setting(vm, ANTIALIAS).trim();
+    if trimmed.eq_ignore_ascii_case("off") {
+        return "1";
+    }
+    SAMPLES
+        .iter()
+        .find(|(value, _)| *value == trimmed)
+        .map_or("4", |(value, _)| *value)
+}
+
 /// Whether the anti-aliasing blends frames together: TAA, a TAA upscaling
 /// mode, DLAA or DLSS.
 fn temporal_antialiasing(vm: &ViewModel) -> bool {
-    !matches!(setting(vm, ANTIALIAS), "" | "1" | "2" | "4")
+    !matches!(antialias_value(vm), "1" | "2" | "4")
 }
 
 /// Whether the world is drawn with one sample a pixel, as screen-space
-/// reflections and volumetrics need. Anti-aliasing at Off or a temporal mode
-/// draws it so, and 2x or 4x does not.
+/// reflections, contact shadows and volumetrics need. Anti-aliasing at Off or
+/// a temporal mode draws it so, and 2x or 4x does not.
 fn single_sample(vm: &ViewModel) -> bool {
-    !matches!(setting(vm, ANTIALIAS), "" | "2" | "4")
+    !matches!(antialias_value(vm), "2" | "4")
 }
 
 /// Whether ambient occlusion can run: Enhanced lighting and a temporal
@@ -1542,14 +1559,13 @@ fn graphics_greyed(vm: &ViewModel, key: &str) -> bool {
         | "display.bloom"
         | "display.exposure_bias"
         | "display.pbr"
-        | "display.contact_shadows"
         | "display.water"
         | "display.soft_particles" => classic,
         "display.pbr_specular" => classic || !set_or(vm, "display.pbr", true),
         SHARPENING => !temporal_antialiasing(vm),
         AO_KEY => !ao,
         "display.ao_strength" => !ao || ao_is_off(vm),
-        "display.ssr" | "display.volumetrics" => !screen_space,
+        "display.contact_shadows" | "display.ssr" | "display.volumetrics" => !screen_space,
         "display.ssr_strength" => !screen_space || ssr_is_off(vm),
         "display.volumetrics_strength" => !screen_space || volumetrics_is_off(vm),
         "display.rt_direct" | "display.rt_gi" => !rays,

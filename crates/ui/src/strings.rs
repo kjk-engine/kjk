@@ -276,8 +276,7 @@ pub const VOLUMETRICS_HELP: &str = "Volumetric light shafts and fog scattering.\
 pub const VOLUMETRICS_STRENGTH: &str = "Volumetric Strength";
 pub const VOLUMETRICS_STRENGTH_HELP: &str = "Scales the intensity of volumetric light shafts. It has an effect only while Volumetrics are on and can run.";
 pub const SOFT_PARTICLES: &str = "Soft Particles";
-pub const SOFT_PARTICLES_HELP: &str =
-    "Fades particles smoothly where they intersect solid geometry under Enhanced lighting.";
+pub const SOFT_PARTICLES_HELP: &str = "Fades particles smoothly where they intersect solid geometry under Enhanced lighting. Depth fading requires anti-aliasing set to Off, TAA, DLAA or DLSS.";
 pub const GRASS: &str = "Grass";
 pub const GRASS_HELP: &str = "Draws grass tufts in outdoor areas.";
 pub const ANISOTROPY: &str = "Anisotropic Filtering";

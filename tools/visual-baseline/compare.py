@@ -56,6 +56,9 @@ def main() -> int:
     parser.add_argument("--up-to", type=int, default=255, help="Compare channels at or below this value (0..255)")
     parser.add_argument("--exe", default=None, help="Path to kjk binary")
     parser.add_argument("--out", default=None, help="Folder for diff PNGs and comparison report")
+    parser.add_argument("--max-mean", type=float, default=None, help="Fail if any scene's mean difference (0..255) exceeds this value")
+    parser.add_argument("--max-largest", type=int, default=None, help="Fail if any scene's largest difference (0..255) exceeds this value")
+    parser.add_argument("--max-changed-pct", type=float, default=None, help="Fail if any scene's changed-pixel percentage exceeds this value")
     parser.add_argument("--dry-run", action="store_true", help="Print planned compare-pictures calls without running kjk")
     args = parser.parse_args()
 
@@ -119,7 +122,24 @@ def main() -> int:
         pct = f"{row['changed_pct']:.3f}%" if row["changed_pct"] is not None else "n/a"
         print(f"| {row['mode']} | {row['scene']} | {mean} | {largest} | {pct} |")
 
+    failures: list[str] = []
+    for row in rows:
+        label = f"{row['mode']}/{row['scene']}"
+        if row["exit_code"] != 0:
+            failures.append(f"{label}: compare-pictures exited with {row['exit_code']}")
+        if args.max_mean is not None and (row["mean"] is None or row["mean"] > args.max_mean):
+            failures.append(f"{label}: mean {row['mean']} > {args.max_mean}")
+        if args.max_largest is not None and (row["largest"] is None or row["largest"] > args.max_largest):
+            failures.append(f"{label}: largest {row['largest']} > {args.max_largest}")
+        if args.max_changed_pct is not None and (row["changed_pct"] is None or row["changed_pct"] > args.max_changed_pct):
+            failures.append(f"{label}: changed_pct {row['changed_pct']} > {args.max_changed_pct}")
+
     (out_dir / "compare.json").write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
+    if failures:
+        print("\nThreshold failures:", file=sys.stderr)
+        for msg in failures:
+            print(f"  - {msg}", file=sys.stderr)
+        return 1
     return 0
 
 
