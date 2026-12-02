@@ -253,7 +253,7 @@ pub fn bound(name: &str) -> bool {
 }
 
 /// TSL's game key (`ModuleData::game`), for its executable's own rules.
-const TSL: &str = "tsl";
+pub(super) const TSL: &str = "tsl";
 
 /// K1's Yavin Station: its live content package (`LIVE_CONTENT_PKG1`).
 const LIVE_YAVIN: i32 = 1;
