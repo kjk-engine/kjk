@@ -422,6 +422,9 @@ impl GunShape {
                     .filter_map(move |&[a, b, c]| Some([corner(a)?, corner(b)?, corner(c)?]))
             })
             .collect();
+        if triangles.is_empty() {
+            return None;
+        }
         let (lo, hi) = triangles.iter().flatten().fold(
             (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
             |(lo, hi), p| (lo.min(*p), hi.max(*p)),
@@ -1357,18 +1360,79 @@ pub fn sheet_models(
     let source = viewer::ResolverSource(resolver);
     let mut models = [None, None];
     for (slot, weapon) in sheet.weapons.iter().enumerate() {
-        let name = weapon.and_then(|weapon| {
-            worn[slot]
-                .as_deref()
-                .and_then(|template| asset_odyssey::creature::item_model(&source, template))
-                .or_else(|| {
-                    let base = i64::from(weapon.base_item);
-                    asset_odyssey::creature::weapon_model(&source, base, 1)
-                })
-        });
-        if let Some(name) = name {
-            models[slot] = viewer::cached(cache, resolver, &name)?;
+        let Some(weapon) = weapon else {
+            continue;
+        };
+        let base = i64::from(weapon.base_item);
+        let template = worn[slot].as_deref();
+        let explicit_null =
+            template.is_some_and(|t| t.to_ascii_lowercase().starts_with("g_w_null"));
+        let preferred =
+            template.and_then(|template| asset_odyssey::creature::item_model(&source, template));
+        let fallback = || asset_odyssey::creature::weapon_model(&source, base, 1);
+
+        let mut loaded = None;
+        if let Some(name) = &preferred {
+            match viewer::cached(cache, resolver, name) {
+                Ok(Some(ir)) if !ir.meshes.is_empty() || explicit_null => loaded = Some(ir),
+                Ok(Some(_)) => {
+                    warn!(
+                        target: "armory",
+                        slot,
+                        template = ?template,
+                        model = %name,
+                        "weapon model has no meshes; falling back to default variation"
+                    );
+                }
+                Ok(None) => {
+                    warn!(
+                        target: "armory",
+                        slot,
+                        template = ?template,
+                        model = %name,
+                        "weapon model not found; falling back to default variation"
+                    );
+                }
+                Err(error) => {
+                    warn!(
+                        target: "armory",
+                        slot,
+                        template = ?template,
+                        model = %name,
+                        %error,
+                        "weapon model failed to load; falling back to default variation"
+                    );
+                }
+            }
         }
+        if loaded.is_none()
+            && let Some(default_name) = fallback()
+            && preferred.as_deref() != Some(default_name.as_str())
+        {
+            match viewer::cached(cache, resolver, &default_name) {
+                Ok(Some(ir)) => loaded = Some(ir),
+                Ok(None) => {
+                    warn!(
+                        target: "armory",
+                        slot,
+                        base_item = weapon.base_item,
+                        model = %default_name,
+                        "fallback weapon model not found"
+                    );
+                }
+                Err(error) => {
+                    warn!(
+                        target: "armory",
+                        slot,
+                        base_item = weapon.base_item,
+                        model = %default_name,
+                        %error,
+                        "fallback weapon model failed to load"
+                    );
+                }
+            }
+        }
+        models[slot] = loaded;
     }
     Ok(models)
 }

@@ -12,7 +12,7 @@ use fmt_odyssey::vis::Visibility;
 use crate::map::{AreaMap, MapNote};
 
 /// Where a module's files come from (the resolver, with the module loaded).
-pub trait Source {
+pub trait Source: Sync {
     fn read(&self, resref: &str, restype: ResType) -> Option<Vec<u8>>;
     fn exists(&self, resref: &str, restype: ResType) -> bool;
     /// Every resource of `restype` it holds, lowercase, where it can list

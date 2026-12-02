@@ -12,6 +12,7 @@
 use std::path::PathBuf;
 
 use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use ui::intent::{Intent, SessionIntent};
 use ui::vm::SaveView;
 
@@ -136,22 +137,22 @@ fn game_of(root: &std::path::Path, id: &str, meta: &saves::Meta) -> vfs::Game {
         .unwrap_or_else(|| crate::menu_figure::game_of(meta, saves::read_story(root, id).as_ref()))
 }
 
-/// The saves on disk, read again into `Ui::all_saves`, and the list of the
-/// campaign's saves shown (`show`).
-pub(crate) fn refresh(ui: &mut Ui) {
+struct SavesLoaded {
+    unread: Vec<String>,
+    all_saves: Vec<(vfs::Game, SaveView)>,
+}
+
+#[derive(Resource)]
+struct PendingSaves(Task<SavesLoaded>);
+
+fn read_all_saves() -> SavesLoaded {
     let root = folder();
     let listing = root
         .as_deref()
         .map_or_else(saves::Listing::default, saves::list);
-    for why in &listing.unread {
-        warn!(target: "saves", "{why}");
-    }
-    if let Some(assets) = ui.assets.as_mut() {
-        ui.vm.new_game = new_game(assets);
-    }
     let mut received = listing.received;
     let damaged = listing.damaged;
-    ui.all_saves = listing
+    let all_saves = listing
         .saves
         .into_iter()
         .map(|(id, meta)| {
@@ -175,6 +176,23 @@ pub(crate) fn refresh(ui: &mut Ui) {
             (game, view)
         })
         .collect();
+    SavesLoaded {
+        unread: listing.unread,
+        all_saves,
+    }
+}
+
+/// The saves on disk, read again into `Ui::all_saves`, and the list of the
+/// campaign's saves shown (`show`).
+pub(crate) fn refresh(ui: &mut Ui) {
+    let loaded = read_all_saves();
+    for why in &loaded.unread {
+        warn!(target: "saves", "{why}");
+    }
+    if let Some(assets) = ui.assets.as_mut() {
+        ui.vm.new_game = new_game(assets);
+    }
+    ui.all_saves = loaded.all_saves;
     show(ui);
 }
 
@@ -232,15 +250,45 @@ pub struct Acted;
 
 pub struct SaveViewPlugin;
 
+fn start_saves(
+    mut commands: Commands,
+    mut ui: ResMut<Ui>,
+    headless: Option<Res<crate::scene::Headless>>,
+    scripted: Option<Res<crate::console_view::Scripted>>,
+) {
+    if headless.is_some_and(|h| h.0) || scripted.is_some_and(|s| s.0) {
+        refresh(&mut ui);
+        return;
+    }
+    let task = AsyncComputeTaskPool::get().spawn(async move { read_all_saves() });
+    commands.insert_resource(PendingSaves(task));
+}
+
+fn poll_saves(mut commands: Commands, mut ui: ResMut<Ui>, pending: Option<ResMut<PendingSaves>>) {
+    let Some(mut pending) = pending else {
+        return;
+    };
+    let Some(loaded) = block_on(poll_once(&mut pending.0)) else {
+        return;
+    };
+    for why in &loaded.unread {
+        warn!(target: "saves", "{why}");
+    }
+    let ui = &mut *ui;
+    ui.all_saves = loaded.all_saves;
+    show(ui);
+    commands.remove_resource::<PendingSaves>();
+}
+
 impl Plugin for SaveViewPlugin {
     fn build(&self, app: &mut App) {
         // `SaveRequest`, `SaveOutcome` and `Autosaved` are the host's
         // (`SimHostPlugin`).
         app.init_resource::<Received>()
-            .add_systems(Startup, |mut ui: ResMut<Ui>| refresh(&mut ui))
+            .add_systems(Startup, start_saves)
             .add_systems(
                 Update,
-                (here, act, told)
+                (poll_saves, here, act, told)
                     .chain()
                     .in_set(Acted)
                     .after(crate::ui_view::Stepped),

@@ -7834,10 +7834,12 @@ fn item_properties() {
 /// its facts in both (TSL's B-4D4 through the docks, added 2026-11-17,
 /// awaiting approval); the experience gained while switched left behind
 /// when switching back (TSL's prologue, added 2026-11-24, awaiting
-/// approval); the sim alone.
+/// approval); a creature added by object without joining the party keeps
+/// its own experience instead of inheriting the party's pool (TSL's B-4D4
+/// and Bao-Dur's Remote, added 2026-12-02); the sim alone.
 #[test]
 fn switch_player_character() {
-    probed("switch", &sim::switch::probes(), 30);
+    probed("switch", &sim::switch::probes(), 31);
 }
 
 /// Encounters count the drivers (I31): `sim::scaling::probes`, and
@@ -10118,18 +10120,38 @@ fn program_image(bytes: &[u8]) -> Result<(original_find::Image<'_>, bool), Strin
     }
 }
 
-const PREPASS_READERS: [(&str, &str); 3] = [
+const PREPASS_READERS: [(&str, &str); 8] = [
+    (
+        "dlss_pass.rs",
+        "kjk's DLSS pass reads the depth and the motion. `temporal::apply` declares `Need::TEMPORAL` for it.",
+    ),
     (
         "upscale.rs",
         "kjk's upscaler reads the depth and the motion. `temporal::apply` declares `Need::TEMPORAL` for it.",
     ),
     (
+        "reshade.rs",
+        "ReShade depth rescaling reads the sub-viewport prepass depth only while upscaling is active (`drawn != full`), for which `temporal::apply` declares `Need::TEMPORAL`.",
+    ),
+    (
         "odyssey.wgsl",
-        "Ambient occlusion reads the depth, and its debug view of the normals reads the normals. `ambient_occlusion::mark` declares `Need::AMBIENT_OCCLUSION` for both.",
+        "Ambient occlusion reads the depth, and its debug view of the normals reads the normals (`ambient_occlusion::mark` declares `Need::AMBIENT_OCCLUSION` for both); `rolloff::mark` also declares the depth prepass for contact shadows, modern water, and soft particles.",
     ),
     (
         "motion_debug.wgsl",
         "The motion debug view reads the motion. `temporal::motion_debug` declares `Need::TEMPORAL` for it.",
+    ),
+    (
+        "rt_direct.rs",
+        "ReSTIR DI reads full depth, normals, and motion. `rolloff::mark` declares `phase6 rt` (`PrepassNeeds`) for it.",
+    ),
+    (
+        "ssr.rs",
+        "SSR reads full depth and normals. `ssr::mark` declares `ssr` (`PrepassNeeds`) for it.",
+    ),
+    (
+        "volumetrics.rs",
+        "Volumetrics reads full depth. `volumetrics::mark` declares `volumetrics` (`PrepassNeeds`) for it.",
     ),
 ];
 

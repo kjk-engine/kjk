@@ -114,10 +114,10 @@ pub fn warm(discovery: &Discovery) {
         let found = found.clone();
         std::thread::spawn(move || {
             if let Ok(install) = opened(&found) {
-                install.fingerprint();
                 if matches!(install.game, Game::Kotor1 | Game::Kotor2) {
                     let _ = install.base();
                 }
+                install.fingerprint();
             }
         });
     }
@@ -203,21 +203,13 @@ fn log_texture_packs(game: Game, base: &Resolver) {
 /// Workshop item's) and the copies it hides.
 fn log_story_files(game: Game, base: &Resolver) {
     use fmt_odyssey::ResType;
-    /// Whether a file's bytes read, else why not.
-    type Reads = fn(&[u8]) -> Result<(), String>;
-    let checks: [(&str, &str, ResType, Reads); 2] = [
-        ("global.jrl", "global", ResType::JRL, |bytes| {
-            fmt_odyssey::gff::Gff::parse(bytes)
-                .map(drop)
-                .map_err(|error| error.to_string())
-        }),
-        ("globalcat.2da", "globalcat", ResType::TWO_DA, |bytes| {
-            fmt_odyssey::twoda::TwoDa::parse(bytes)
-                .map(drop)
-                .map_err(|error| error.to_string())
-        }),
-    ];
-    for (file, name, restype, parse) in checks {
+    for (file, name, restype) in [
+        ("global.jrl", "global", ResType::JRL),
+        ("globalcat.2da", "globalcat", ResType::TWO_DA),
+        ("appearance.2da", "appearance", ResType::TWO_DA),
+        ("heads.2da", "heads", ResType::TWO_DA),
+        ("baseitems.2da", "baseitems", ResType::TWO_DA),
+    ] {
         let Some(found) = base.find(name, restype) else {
             bevy::log::warn!(target: "installs", game = game.key(), "{file}: the install has none");
             continue;
@@ -227,36 +219,86 @@ fn log_story_files(game: Game, base: &Resolver) {
             .iter()
             .map(|(layer, _)| layer.name.as_str())
             .collect();
-        let read = found
-            .location
-            .read()
-            .map_err(|error| error.to_string())
-            .and_then(|bytes| parse(&bytes));
         let source = &found.layer.name;
-        match read {
-            Ok(()) => bevy::log::info!(
-                target: "installs",
-                game = game.key(),
-                "{file} is read from {source}; it hides {hidden:?}"
-            ),
-            Err(error) => bevy::log::warn!(
-                target: "installs",
-                game = game.key(),
-                "{file} from {source} does not read: {error}; it hides {hidden:?}"
-            ),
-        }
+        bevy::log::info!(
+            target: "installs",
+            game = game.key(),
+            "{file} is read from {source}; it hides {hidden:?}"
+        );
     }
-    let talk = base.talk.path().map(|path| path.display().to_string());
-    match (talk, base.talk.get()) {
-        (Some(path), Some(_)) => {
-            bevy::log::info!(target: "installs", game = game.key(), "dialog.tlk is read from {path}");
+    warn_wrong_game_appearance(game, base);
+    match base.talk.path() {
+        Some(path) if path.is_file() => {
+            bevy::log::info!(
+                target: "installs",
+                game = game.key(),
+                "dialog.tlk is read from {}",
+                path.display()
+            );
         }
-        (Some(path), None) => {
-            bevy::log::warn!(target: "installs", game = game.key(), "dialog.tlk from {path} does not read");
+        Some(path) => {
+            bevy::log::warn!(
+                target: "installs",
+                game = game.key(),
+                "dialog.tlk from {} is missing",
+                path.display()
+            );
         }
-        (None, _) => {
+        None => {
             bevy::log::warn!(target: "installs", game = game.key(), "dialog.tlk: the install has none");
         }
+    }
+}
+
+/// Checks whether a KOTOR 1 install has a KOTOR 2 (`TSL`) `appearance.2da`
+/// sitting in an override/mod layer (e.g. a TSL companion mod installed into
+/// K1's `Override/`), which replaces K1 NPC rows such as 455 (Kebla Yurt) with
+/// missing TSL models like `p_kreiabb`.
+pub(crate) fn appearance_2da_mismatch(
+    game: Game,
+    source: &str,
+    table: &fmt_odyssey::twoda::TwoDa,
+    has_p_kreiabb: bool,
+) -> Option<String> {
+    if game != Game::Kotor1 || source == "chitin.key" {
+        return None;
+    }
+    let has_tsl_cols = ["modelk", "modelm", "modeln"]
+        .iter()
+        .any(|col| table.column(col).is_some());
+    let row455_kreia = table
+        .text(455, "label")
+        .is_some_and(|l| l.eq_ignore_ascii_case("Party_NPC_Kreia"))
+        || table
+            .resref(455, "race")
+            .is_some_and(|r| r.eq_ignore_ascii_case("p_kreiabb"));
+    if (has_tsl_cols || row455_kreia) && !has_p_kreiabb {
+        return Some(format!(
+            "appearance.2da from {source} looks like a KOTOR 2 (TSL) table installed into KOTOR 1 \
+             (row 455 references missing TSL model p_kreiabb / TSL columns); vanilla K1 NPCs such \
+             as Kebla Yurt (row 455) will be invisible until the TSL mod is removed from K1 Override"
+        ));
+    }
+    None
+}
+
+fn warn_wrong_game_appearance(game: Game, base: &Resolver) {
+    use fmt_odyssey::ResType;
+    if game != Game::Kotor1 {
+        return;
+    }
+    let Some(found) = base.find("appearance", ResType::TWO_DA) else {
+        return;
+    };
+    let Ok(bytes) = found.location.read() else {
+        return;
+    };
+    let Ok(table) = fmt_odyssey::twoda::TwoDa::parse(&bytes) else {
+        return;
+    };
+    let has_p_kreiabb = base.find("p_kreiabb", ResType::MDL).is_some();
+    if let Some(msg) = appearance_2da_mismatch(game, &found.layer.name, &table, has_p_kreiabb) {
+        bevy::log::warn!(target: "installs", game = game.key(), "{msg}");
     }
 }
 
@@ -305,6 +347,19 @@ impl Install {
     pub fn world(&self, print: &Fingerprint) -> vfs::fingerprint::WorldData {
         let lent = self.base().ok().and_then(Resolver::lent_digest);
         print.world().with_lent(lent)
+    }
+
+    /// Fast metadata-only world digest for local disk caching when
+    /// `fingerprint()` is unavailable (never imported or files changed).
+    pub fn fast_world_digest(&self) -> Option<[u8; 32]> {
+        let mut world = vfs::fingerprint::fast_world_digest(self.game, &self.index).ok()?;
+        if let Some(lent) = self.base().ok().and_then(Resolver::lent_digest) {
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(&world);
+            hasher.update(&lent);
+            world = *hasher.finalize().as_bytes();
+        }
+        Some(world)
     }
 
     /// The resolver without a module, opened once.

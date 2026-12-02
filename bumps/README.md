@@ -25,7 +25,7 @@ snapshot = "a fighter carries its blaster's bolt model (`Fighter::bolt`)."
 save = "a queued shot carries its bolt (`Action::Shoot::bolt`)."
 ```
 
-The formats: `snapshot`, `save`, `replay`, `pack`, `gathered`, `install`
+The formats: `snapshot`, `save`, `replay`, `pack`, `gathered`, `install`, `bake`
 (`crates/bumps/src/lib.rs`). Change a file's text as the branch goes on;
 remove the file if the branch no longer changes anything.
 

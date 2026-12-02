@@ -1,5 +1,0 @@
-# The sim's hash moves on purpose: a scripted lightning or drain power
-# strikes once per use, a scripted grip is charged once, Force powers reach
-# 15 m and cones and grips 10 m, an extra attack adds half a weapon hit, and
-# a scripted Force Armor prevents no damage.
-sim = "the Force rebalance's powers: single scripted lightning and drain strikes, one charge for a scripted grip, 15 m and 10 m ranges, half damage per extra attack, no damage prevention under a scripted Force Armor"

@@ -36,19 +36,30 @@ use crate::sim_host::{Loading, PresentedSnapshot};
 use crate::ui_view::Ui;
 use crate::warmup::{Compiled, Warmup};
 
-/// The loading screen's layer, and how long it holds and fades once the
-/// module is in (seconds).
+/// The loading screen's layer, how long an in-game transition waits before
+/// showing the full loading screen, and how long the fallback overlay fades.
 const LAYER: usize = 7;
-const HOLD: f32 = 0.35;
-const FADE: f32 = 0.35;
+const HOLD: f32 = 0.0;
+const LOADING_SCREEN_DELAY: f32 = 0.15;
+const OVERLAY_FADE: f32 = 0.10;
 /// `PB_PROGRESS` in `loadscreen.gui` (left, top, width, height).
 const BAR: [f32; 4] = [238.0, 279.0, 164.0, 22.0];
 /// The longest a new picture is waited for (seconds). A pipeline that
 /// never compiles must not hold the loading screen up for ever.
 const LONGEST_WAIT: f32 = 30.0;
+/// The longest a new picture is waited for while a pass's pipeline is still
+/// compiling (seconds). On a cold shader cache, with ray tracing on, one
+/// can take about a minute.
+const LONGEST_COMPILE: f32 = 120.0;
+/// Seconds a new picture is waited for before the loading screen says that
+/// shaders are being prepared. With a warm shader cache the picture is
+/// ready well before that, so the line does not flash up.
+const SHADER_NOTE: f32 = 1.0;
 /// Render frames a new picture's meshes take to reach the render world and
-/// ask for their pipelines.
+/// ask for their pipelines when pipelines are still compiling, and when the
+/// pipeline cache is already warm.
 const WAIT_FRAMES: u64 = 4;
+const WAIT_FRAMES_WARM: u64 = 1;
 
 /// Waits until the render world can draw a new picture whole. Bevy
 /// compiles a render pipeline in the background the first time a mesh
@@ -57,10 +68,14 @@ const WAIT_FRAMES: u64 = 4;
 /// seconds: a player saw a Taris area black but for a few doors and the
 /// party for about 10 seconds after its loading screen had gone (162
 /// pipelines compiled in 11.5 s). The picture is ready once a few render
-/// frames have gone by, no pipeline warm-up (`warmup`) is under way and
-/// every pipeline asked for is compiled, or once `LONGEST_WAIT` has passed.
+/// frames have gone by, no pipeline warm-up (`warmup`) is under way, every
+/// every pipeline asked for is compiled and no full-screen pass waits for
+/// its pipeline (`Compiled::passes_ready`). It is also ready once
+/// `LONGEST_WAIT` has passed after warm-up finishes with all passes settled,
+/// or `LONGEST_COMPILE` while a warm-up or full-screen pass still waits.
 pub(crate) struct PictureWait {
     since: Instant,
+    settled_since: Option<Instant>,
     frame: u64,
 }
 
@@ -68,18 +83,30 @@ impl PictureWait {
     pub(crate) fn begin(compiled: Option<&Compiled>) -> PictureWait {
         PictureWait {
             since: Instant::now(),
+            settled_since: None,
             frame: compiled.map_or(0, Compiled::frames),
         }
     }
 
     /// Whether the picture can be shown. `warming`: a warm-up is under way.
     /// Without a renderer there is nothing to wait for.
-    pub(crate) fn ready(&self, compiled: Option<&Compiled>, warming: bool) -> bool {
+    pub(crate) fn ready(&mut self, compiled: Option<&Compiled>, warming: bool) -> bool {
         let Some(compiled) = compiled else {
             return true;
         };
-        let drawn = !warming && compiled.frames() >= self.frame + WAIT_FRAMES && compiled.quiet();
-        drawn || self.timed_out()
+        let passes = compiled.passes_ready();
+        if warming || !passes {
+            self.settled_since = None;
+            return self.waited() >= LONGEST_COMPILE;
+        }
+        let since = self.settled_since.get_or_insert_with(Instant::now);
+        let settled_timeout = since.elapsed().as_secs_f32() >= LONGEST_WAIT;
+        let drawn = if compiled.waiting() == 0 {
+            compiled.frames() >= self.frame + WAIT_FRAMES_WARM && compiled.quiet_now()
+        } else {
+            compiled.frames() >= self.frame + WAIT_FRAMES && compiled.quiet()
+        };
+        drawn || settled_timeout || self.waited() >= LONGEST_COMPILE
     }
 
     /// Whether `LONGEST_WAIT` has passed since the wait began.
@@ -133,7 +160,7 @@ impl Picture {
         if warming && let Some(wait) = &mut self.wait {
             wait.frame = compiled.map_or(0, Compiled::frames);
         }
-        if let (Some(wait), Some(committed)) = (&self.wait, committed)
+        if let (Some(wait), Some(committed)) = (&mut self.wait, committed)
             && !self.ready
         {
             let held = compiled.is_none() || committed.elapsed().as_secs_f32() >= HOLD;
@@ -145,43 +172,78 @@ impl Picture {
     fn ready(&self, committed: Instant) -> bool {
         self.commit == Some(committed) && self.ready
     }
+
+    /// Whether the loading screen says that shaders are being prepared: the
+    /// picture after the install `committed` is not ready and has been
+    /// waited for `SHADER_NOTE` seconds or more.
+    fn preparing(&self, committed: Option<Instant>) -> bool {
+        committed.is_some()
+            && self.commit == committed
+            && !self.ready
+            && (self.wait.as_ref()).is_some_and(|wait| wait.waited() >= SHADER_NOTE)
+    }
 }
 
 /// What the picture waits for: the warm-up under way, and what the render
 /// world has compiled.
 type Drawing<'w> = (Option<Res<'w, Warmup>>, Option<Res<'w, Compiled>>);
 
-/// Looks at the picture after the last install, every frame.
-fn watch_picture(loading: Res<Loading>, mut picture: ResMut<Picture>, (warmup, compiled): Drawing) {
-    picture.observe(loading.committed, compiled.as_deref(), warmup.is_some());
+/// Whether the render world is still compiling what a new scene draws
+/// with: a warm-up is under way (`warmup`), or a full-screen pass that the
+/// settings use found its pipeline still compiling
+/// (`Compiled::passes_ready`).
+fn compiling((warmup, compiled): &Drawing) -> bool {
+    warmup.is_some() || (compiled.as_ref()).is_some_and(|compiled| !compiled.passes_ready())
 }
+
+/// Looks at the picture after the last install, every frame.
+fn watch_picture(loading: Res<Loading>, mut picture: ResMut<Picture>, drawing: Drawing) {
+    let warming = compiling(&drawing);
+    picture.observe(loading.committed, drawing.1.as_deref(), warming);
+}
+
+/// Whether the scene's cameras are currently held on `warmup::LAYER` while
+/// pipelines compile (`hold_scene`). Other systems (such as `ray_structures`)
+/// skip building per-frame acceleration structures while held.
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SceneHold(pub bool);
 
 /// A scene camera that sees only the warm-up's stand-ins, and the layers it
 /// saw before (none: the scene's own).
 #[derive(Component)]
 struct Held(Option<RenderLayers>);
 
+fn holding_scene(warming: bool, committed: Option<Instant>, picture: &Picture) -> bool {
+    warming && committed.is_some_and(|committed| !picture.ready(committed))
+}
+
 /// While the loading screen waits for a new area and the area's pipeline
-/// warm-up is under way (`warmup`), the scene's cameras see only the
-/// warm-up's layer (`warmup::LAYER`). They draw only the stand-ins, so the
-/// warm-up still compiles every pipeline the area needs, and they draw
-/// nothing of the area itself. On an RTX 4070 Ti SUPER under Vulkan, with
-/// an empty shader cache, the graphics device was lost in 5 of 30 loads
+/// warm-up is under way (`warmup`), or a full-screen pass's pipeline still
+/// compiles (`compiling`), the scene's cameras see only the warm-up's layer
+/// (`warmup::LAYER`). They draw only the stand-ins, so the warm-up still
+/// compiles every pipeline the area needs, and they draw nothing of the
+/// area itself. The passes still run on them and ask for their pipelines.
+/// On an RTX 4070 Ti SUPER under Vulkan, with an empty shader cache, the
+/// graphics device was lost in 5 of 30 loads
 /// when the cameras drew the area while 200 to 340 pipelines were still
-/// compiling. The cameras see the area again once the warm-up is done, or
-/// once the loading screen has waited its longest (`LONGEST_WAIT`). The
+/// compiling. The cameras see the area again once the warm-up is done and
+/// the passes' pipelines are compiled, or once the loading screen has
+/// waited its longest (`LONGEST_WAIT`, `LONGEST_COMPILE`). The
 /// resolve then forgets the frames before (`temporal::TemporalCut`). A
 /// camera that does not see the scene's layer, such as the screens' or the
 /// HUD's, is left as it is.
 fn hold_scene(
     mut commands: Commands,
-    (loading, picture, warmup): (Res<Loading>, Res<Picture>, Option<Res<Warmup>>),
+    (loading, picture, drawing): (Res<Loading>, Res<Picture>, Drawing),
+    mut scene_hold: Option<ResMut<SceneHold>>,
     cameras: Query<(Entity, Option<&RenderLayers>, Has<Held>), SceneCamera>,
     held: Query<(Entity, &Held)>,
     cut: Option<ResMut<crate::temporal::TemporalCut>>,
 ) {
-    let hold =
-        warmup.is_some() && (loading.committed).is_some_and(|committed| !picture.ready(committed));
+    let hold = holding_scene(compiling(&drawing), loading.committed, &picture);
+    if let Some(scene_hold) = scene_hold.as_deref_mut() {
+        scene_hold.0 = hold;
+    }
     if hold {
         let scene = RenderLayers::default();
         for (entity, layers, held) in &cameras {
@@ -235,13 +297,29 @@ pub fn picture_probes() -> sim::probe::Checks {
     let mut drawing = Picture::default();
     drawing.observe(committed, Some(&compiled), false);
     let waits = drawing.holds(committed);
-    // Never drawn, it waits its longest and no more.
-    drawing.wait = drawing.wait.take().map(|wait| PictureWait {
-        since: wait.since - std::time::Duration::from_secs_f32(LONGEST_WAIT),
-        ..wait
-    });
+    // Never drawn, it waits its longest and no more: `LONGEST_WAIT` once
+    // warm-up is done and no pass waits for its pipeline, `LONGEST_COMPILE`
+    // while a warm-up or pass still compiles.
+    let settled = Compiled::passes_compiled();
+    let mut stalled = Picture::default();
+    stalled.observe(committed, Some(&settled), false);
+    aged(&mut stalled, LONGEST_WAIT);
+    stalled.observe(committed, Some(&settled), false);
+    let capped = !stalled.holds(committed);
+    let mut warming_settled = Picture::default();
+    warming_settled.observe(committed, Some(&settled), true);
+    aged(&mut warming_settled, LONGEST_WAIT);
+    warming_settled.observe(committed, Some(&settled), true);
+    let warming_waits = warming_settled.holds(committed);
+    aged(&mut warming_settled, LONGEST_COMPILE - LONGEST_WAIT);
+    warming_settled.observe(committed, Some(&settled), true);
+    let warming_capped = !warming_settled.holds(committed);
+    aged(&mut drawing, LONGEST_WAIT);
     drawing.observe(committed, Some(&compiled), true);
-    let capped = !drawing.holds(committed);
+    let compiling_waits = drawing.holds(committed);
+    aged(&mut drawing, LONGEST_COMPILE - LONGEST_WAIT);
+    drawing.observe(committed, Some(&compiled), true);
+    let compiling_capped = !drawing.holds(committed);
     vec![
         (
             "picture_holds_the_world",
@@ -255,13 +333,30 @@ pub fn picture_probes() -> sim::probe::Checks {
         (
             "picture_waits_within_bounds",
             sim::probe::check(
-                headless && capped,
+                headless
+                    && capped
+                    && warming_waits
+                    && warming_capped
+                    && compiling_waits
+                    && compiling_capped,
                 format!(
-                    "no renderer goes on at once {headless}, the longest wait goes on {capped}"
+                    "no renderer goes on at once {headless}, the longest wait goes on {capped}, a warm-up with settled passes holds past it {warming_waits} and caps at {warming_capped}, a pass compiling holds past it {compiling_waits} and goes on after its own longest wait {compiling_capped}"
                 ),
             ),
         ),
     ]
+}
+
+/// Moves the start of a picture's wait `seconds` back, as if it had been
+/// waited for that much longer.
+#[cfg(feature = "probes")]
+fn aged(picture: &mut Picture, seconds: f32) {
+    picture.wait = picture.wait.take().map(|wait| PictureWait {
+        since: (wait.since)
+            .checked_sub(std::time::Duration::from_secs_f32(seconds))
+            .unwrap_or(wait.since),
+        ..wait
+    });
 }
 
 pub struct LifecycleViewPlugin;
@@ -271,6 +366,7 @@ impl Plugin for LifecycleViewPlugin {
         app.init_resource::<Overlay>()
             .init_resource::<GameScreen>()
             .init_resource::<Picture>()
+            .init_resource::<SceneHold>()
             .add_systems(
                 Update,
                 (
@@ -344,7 +440,7 @@ pub(crate) fn unlit(tint: Vec4, texture: Option<Handle<Image>>) -> OdysseyMateri
         },
         &AreaLight::ambient([1.0; 3]),
     );
-    material.on_top = true;
+    material.set_on_top();
     material
 }
 
@@ -369,12 +465,17 @@ fn bar_fill(done: f32) -> Transform {
     )
 }
 
-/// Whether the loading screen shows: it comes up with its image, at most a
-/// moment after the install starts (the paused scene shows until then, not
-/// black).
-fn up(loading: &Loading) -> bool {
+/// Whether the loading screen shows: it comes up with its image once the
+/// load exceeds `LOADING_SCREEN_DELAY` (so sub-150 ms in-game transitions
+/// never flash the full screen), or immediately when handed over from the
+/// menu/session loading screen.
+fn up(loading: &Loading, already_open: bool) -> bool {
     loading.active
-        && (loading.screen
+        && ((loading.screen
+            && (already_open
+                || loading.started.is_none_or(|started| {
+                    started.elapsed().as_secs_f32() >= LOADING_SCREEN_DELAY
+                })))
             || loading
                 .started
                 .is_none_or(|started| started.elapsed().as_secs_f32() >= 0.3))
@@ -412,14 +513,21 @@ pub(crate) fn hand_over(world: &mut World) {
 }
 
 /// The game's own loading screen while a module installs, where the
-/// screens are drawn (a session's start shows its own already).
-fn game_screen(loading: Res<Loading>, ui: Option<ResMut<Ui>>, mut ours: ResMut<GameScreen>) {
+/// screens are drawn (a session's start shows its own already). Its hint
+/// line says that shaders are being prepared while the new area waits for
+/// its pipelines (`Picture::preparing`).
+fn game_screen(
+    loading: Res<Loading>,
+    ui: Option<ResMut<Ui>>,
+    mut ours: ResMut<GameScreen>,
+    picture: Res<Picture>,
+) {
     let ours = &mut ours.0;
     let Some(mut ui) = ui.filter(|ui| ui.assets.is_some()) else {
         return;
     };
     let ui = &mut *ui;
-    if !up(&loading) {
+    if !up(&loading, *ours) {
         if std::mem::take(&mut *ours) {
             ui.stack.close("loading");
         }
@@ -428,8 +536,13 @@ fn game_screen(loading: Res<Loading>, ui: Option<ResMut<Ui>>, mut ours: ResMut<G
     if !*ours && ui.stack.has("loading") {
         return;
     }
+    let status = if picture.preparing(loading.committed) {
+        ui::strings::PREPARING_SHADERS.to_string()
+    } else {
+        loading.title.clone().unwrap_or(String::new())
+    };
     ui.vm.session = ui::vm::SessionView {
-        status: loading.title.clone().unwrap_or(String::new()),
+        status,
         image: loading.image_name.clone(),
         progress: Some(loading.progress),
         error: None,
@@ -447,10 +560,15 @@ fn game_screen(loading: Res<Loading>, ui: Option<ResMut<Ui>>, mut ours: ResMut<G
 /// drawn whole (`Picture`), then the fade; the screen's alpha. A scene
 /// already ready fades after the moment, as it always did. The world's
 /// first tick in the new area comes as the fade begins.
-fn settle(loading: &mut Loading, overlay: &mut Overlay, picture: &Picture) -> f32 {
+fn settle(loading: &mut Loading, overlay: &mut Overlay, picture: &Picture, game: bool) -> f32 {
     let Some(committed) = loading.committed else {
         overlay.fading = None;
         return 1.0;
+    };
+    let fade = if !game && overlay.camera.is_some() {
+        OVERLAY_FADE
+    } else {
+        0.0
     };
     let fading = match overlay.fading.filter(|(of, _)| *of == committed) {
         Some((_, fading)) => fading,
@@ -467,12 +585,13 @@ fn settle(loading: &mut Loading, overlay: &mut Overlay, picture: &Picture) -> f3
         }
     };
     let since = fading.elapsed().as_secs_f32();
-    if since >= FADE {
+    if since >= fade {
         loading.active = false;
         loading.committed = None;
         overlay.fading = None;
+        return 0.0;
     }
-    (1.0 - since / FADE).clamp(0.0, 1.0)
+    (1.0 - since / fade).clamp(0.0, 1.0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -480,6 +599,7 @@ fn loading_screen(
     mut commands: Commands,
     mut loading: ResMut<Loading>,
     ui: Option<Res<Ui>>,
+    ours: Res<GameScreen>,
     mut overlay: ResMut<Overlay>,
     cameras: Query<(Entity, Option<&bevy::camera::RenderTarget>), SceneCamera>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -493,14 +613,14 @@ fn loading_screen(
     let game = ui.as_ref().is_some_and(|ui| ui.assets.is_some());
     // `wait loading_screen`: up, with the module's image.
     let drawn = if game {
-        up(&loading)
+        up(&loading, ours.0)
     } else {
         overlay.images == loading.images
     };
     let shown = loading.active && drawn && loading.image.is_some();
     states.0.insert("loading_screen".into(), shown);
     if game {
-        settle(&mut loading, overlay, &picture);
+        settle(&mut loading, overlay, &picture, true);
     }
     if !loading.active || game {
         if overlay.camera.is_some() {
@@ -512,7 +632,7 @@ fn loading_screen(
         }
         return;
     }
-    if overlay.camera.is_none() && !up(&loading) {
+    if overlay.camera.is_none() && !up(&loading, false) {
         return;
     }
     if overlay.camera.is_none() {
@@ -618,7 +738,7 @@ fn loading_screen(
         *transform = bar_fill(loading.progress);
     }
     if loading.committed.is_some() {
-        let alpha = settle(&mut loading, overlay, &picture);
+        let alpha = settle(&mut loading, overlay, &picture, false);
         for handle in &overlay.materials {
             if let Some(mut material) = materials.get_mut(handle) {
                 material.params.tint.w = alpha;
@@ -848,4 +968,57 @@ fn doors(
             lit.show(&mut materials, animated.as_deref_mut());
         }
     }
+}
+
+#[cfg(feature = "probes")]
+pub fn scene_hold_probes() -> sim::probe::Checks {
+    use sim::probe::check;
+    let now = Instant::now();
+    let committed = Some(
+        now.checked_sub(std::time::Duration::from_secs(1))
+            .unwrap_or(now),
+    );
+    let mut picture = Picture::default();
+    let initial_false = !SceneHold::default().0;
+    let uncommitted_false = !holding_scene(true, None, &picture);
+    let committed_warming_true = holding_scene(true, committed, &picture);
+    let stopped_warming_false = !holding_scene(false, committed, &picture);
+    picture.observe(committed, None, false);
+    let ready_false = !holding_scene(true, committed, &picture);
+    let ok = initial_false
+        && uncommitted_false
+        && committed_warming_true
+        && stopped_warming_false
+        && ready_false;
+    // The loading screen's line about shaders: not at first, after
+    // `SHADER_NOTE` seconds of waiting, and not once the picture is ready.
+    let compiled = Compiled::default();
+    let mut waiting = Picture::default();
+    waiting.observe(committed, Some(&compiled), true);
+    let silent_at_first = !waiting.preparing(committed);
+    aged(&mut waiting, SHADER_NOTE);
+    let told = waiting.preparing(committed);
+    aged(&mut waiting, LONGEST_COMPILE);
+    waiting.observe(committed, Some(&compiled), true);
+    let silent_when_ready = !waiting.preparing(committed);
+    vec![
+        (
+            "scene_hold_follows_warmup_and_picture_ready",
+            check(
+                ok,
+                format!(
+                    "initial={initial_false} uncommitted={uncommitted_false} warming={committed_warming_true} stopped={stopped_warming_false} ready={ready_false}"
+                ),
+            ),
+        ),
+        (
+            "loading_screen_tells_of_shaders_after_a_second",
+            check(
+                silent_at_first && told && silent_when_ready,
+                format!(
+                    "silent at first {silent_at_first}, told after {SHADER_NOTE} s {told}, silent once ready {silent_when_ready}"
+                ),
+            ),
+        ),
+    ]
 }

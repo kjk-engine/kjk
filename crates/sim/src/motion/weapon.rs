@@ -130,10 +130,16 @@ pub(super) fn gait_overrides(legs: Anim, running: bool) -> bool {
                 | BOTH_A1_SPECIAL
                 | BOTH_SABERFAST_STANCE
                 | BOTH_SABERSLOW_STANCE
+                | BOTH_SABERDUAL_STANCE
+                | BOTH_SABERSTAFF_STANCE
                 | BOTH_STAND1
                 | BOTH_STAND1TO2
                 | BOTH_STAND2
                 | BOTH_STAND2TO1
+                | BOTH_S1_S6
+                | BOTH_S6_S1
+                | BOTH_S1_S7
+                | BOTH_S7_S1
         )
         || (running && matches!(legs, BOTH_PAIN1 | BOTH_PAIN2 | BOTH_PAIN3))
         || anim::is_landing(legs)

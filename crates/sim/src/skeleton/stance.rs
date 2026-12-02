@@ -605,7 +605,15 @@ fn resolve_in(
 fn guarded(anim: Anim) -> bool {
     SWAPPED.contains(&anim)
         || moves(anim)
-        || matches!(anim, Anim::BOTH_STAND2TO1 | Anim::BOTH_STAND1TO2)
+        || matches!(
+            anim,
+            Anim::BOTH_STAND2TO1
+                | Anim::BOTH_STAND1TO2
+                | Anim::BOTH_S1_S6
+                | Anim::BOTH_S6_S1
+                | Anim::BOTH_S1_S7
+                | Anim::BOTH_S7_S1
+        )
 }
 
 /// The blades `anim` holds, as an index of `STANDING` and `PARRIES`. The

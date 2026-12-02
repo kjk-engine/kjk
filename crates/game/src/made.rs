@@ -531,11 +531,12 @@ impl Made {
                 ),
                 None => prop_model(resolver, &template)?,
             };
-            let parsed =
-                viewer::parsed(resolver, &model)?.ok_or(format!("{template}: no model {model}"))?;
+            let parsed = viewer::parsed_arc(resolver, &model)?
+                .ok_or(format!("{template}: no model {model}"))?;
             let ir = asset_odyssey::model::ModelIr::from_model(&parsed);
             let own = viewer::placeable_fx(
                 (&mut BTreeMap::new(), resolver, installer.game),
+                &model,
                 &parsed,
                 &ir,
                 (index, placed),
@@ -1189,6 +1190,21 @@ fn guise<'s>(
     }
     // A player's own body is the wardrobe's to dress (`wardrobe`).
     let index = creature?;
+    // On the arrival frame or tick 0 before the scripts have gathered the new
+    // module's creatures into `snapshot.goods`, `snapshot.worn` is still empty
+    // for every non-party NPC. Skip comparing against `composed` until `goods`
+    // reflects this module so we don't fire spurious `wearing None` disguise
+    // reloads for every clothed NPC on module entry.
+    let awaiting_goods = snapshot.world_fade_in == sim::WorldFadeIn::AfterArrival
+        || (snapshot.tick == 0
+            && !snapshot
+                .goods
+                .items
+                .iter()
+                .any(|(_, item)| item.holder == entity.id.0));
+    if awaiting_goods {
+        return None;
+    }
     let redressed = !same_item(worn(body), composed(slots::BODY))
         || !same_item(worn(headgear), composed(slots::HEAD))
         || drawn(index).is_some_and(|was| was != aligned);

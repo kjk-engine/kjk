@@ -166,7 +166,7 @@ pub(crate) fn script_library(
     };
     let place = bakes.map(|(bakes, request)| {
         let key = store::Key::of(
-            &format!("library/{}/{GATHERER}", sim::pack::GATHERED_VERSION),
+            &format!("library-lz4/{}/{GATHERER}", sim::pack::GATHERED_VERSION),
             &[
                 &bakes.world,
                 request.game.as_bytes(),
@@ -181,10 +181,14 @@ pub(crate) fn script_library(
         );
         (bakes, kind, key)
     });
-    // Deflated: a tenth of the size (about 0.3 MB a module), a millisecond
-    // or two to read back.
+    // LZ4-compressed: fast readback even for large modules.
     let baked = place.as_ref().and_then(|(bakes, kind, key)| {
-        let bytes = miniz_oxide::inflate::decompress_to_vec(&bakes.store.get(kind, key)?).ok()?;
+        let raw = bakes.store.get(kind, key)?;
+        let (size, _) = raw.split_first_chunk::<4>()?;
+        if u32::from_le_bytes(*size) as usize > raw.len().saturating_mul(255) {
+            return None;
+        }
+        let bytes = lz4_flex::decompress_size_prepended(&raw).ok()?;
         Gathered::decode(&bytes).ok()
     });
     let stored = baked.is_some();
@@ -193,7 +197,7 @@ pub(crate) fn script_library(
         None => {
             let gathered = gather(source, seeds);
             if let Some((bakes, kind, key)) = &place {
-                let bytes = miniz_oxide::deflate::compress_to_vec(&gathered.encode(), 1);
+                let bytes = lz4_flex::compress_prepend_size(&gathered.encode());
                 let _ = bakes.store.put(kind, key, &bytes);
             }
             gathered
@@ -282,6 +286,7 @@ pub(crate) fn script_library(
         .with_move_rates(move_rates(source))
         .with_drive_walks(drive_walks(source))
         .with_footsteps(footsteps(source))
+        .with_grounded(grounded(source))
         .with_appearance_rates(appearance_rates(source))
         .with_regeneration(regeneration(source))
         .with_health_regeneration(health_regeneration(source))
@@ -499,6 +504,34 @@ fn footsteps(source: &dyn Source) -> Vec<u8> {
             (table.int(row, "footsteptype"))
                 .and_then(|row| u8::try_from(row).ok())
                 .unwrap_or(sim::script::NO_FOOTSTEPS)
+        })
+        .collect()
+}
+
+/// Each `appearance.2da` row whose droid body stays grounded without
+/// rolling or floating footsteps (`Library::legless`): creature-model (`L`)
+/// walking droids such as B-4D4 and silent small droids such as Bao-Dur's
+/// Remote.
+fn grounded(source: &dyn Source) -> Vec<bool> {
+    let Some(table) = appearance_table(source) else {
+        return Vec::new();
+    };
+    (0..table.cells.len())
+        .map(|row| {
+            let footstep = table
+                .int(row, "footsteptype")
+                .and_then(|value| u8::try_from(value).ok());
+            let modeltype = table.text(row, "modeltype");
+            let sound = table
+                .int(row, "soundapptype")
+                .and_then(|value| u8::try_from(value).ok());
+            let creature_droid = modeltype.is_some_and(|kind| kind.eq_ignore_ascii_case("L"))
+                && footstep.is_some_and(|step| {
+                    rules::movement::body::GROUNDED_DROID_FOOTSTEPS.contains(&step)
+                });
+            let silent_droid =
+                footstep.is_none() && sound == Some(rules::movement::body::SILENT_DROID_SOUND);
+            creature_droid || silent_droid
         })
         .collect()
 }

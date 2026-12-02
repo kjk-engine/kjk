@@ -418,7 +418,7 @@ struct SplashState {
     skip_at: Option<f32>,
     warmup_frames: u8,
     started: bool,
-    clip: Option<Clip>,
+    clip_rx: Option<std::sync::Mutex<std::sync::mpsc::Receiver<Clip>>>,
     image: Handle<Image>,
     camera: Entity,
     root: Entity,
@@ -556,12 +556,17 @@ fn setup(
         })
         .id();
 
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(synth_splash_clip());
+    });
+
     commands.insert_resource(SplashState {
         elapsed: 0.0,
         skip_at: None,
         warmup_frames: 0,
         started: false,
-        clip: Some(synth_splash_clip()),
+        clip_rx: Some(std::sync::Mutex::new(rx)),
         image,
         camera,
         root,
@@ -623,22 +628,34 @@ fn step(
             return;
         }
         state.started = true;
-        if let (Some(clip), Some(added), Some(now)) =
-            (state.clip.take(), added.as_deref_mut(), now.as_deref_mut())
-        {
-            added.0.push((SOUND_NAME.into(), clip));
-            now.0.push(SOUND_NAME.into());
+    }
+
+    if state.started
+        && let Some(rx) = state.clip_rx.as_ref()
+    {
+        let polled = rx.lock().ok().map(|rx| rx.try_recv());
+        match polled {
+            Some(Ok(clip)) => {
+                state.clip_rx = None;
+                if let (Some(added), Some(now)) = (added.as_deref_mut(), now.as_deref_mut()) {
+                    added.0.push((SOUND_NAME.into(), clip));
+                    now.0.push(SOUND_NAME.into());
+                }
+            }
+            Some(Err(std::sync::mpsc::TryRecvError::Empty)) => {}
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) | None => {
+                state.clip_rx = None;
+            }
         }
     }
 
-    // Any skip input starts a fast 0.22s fade-out rather than a hard cut.
-    let skip_pressed = keys.as_deref().is_some_and(|keys| {
-        keys.just_pressed(KeyCode::Escape)
-            || keys.just_pressed(KeyCode::Space)
-            || keys.just_pressed(KeyCode::Enter)
-    }) || mouse
+    // Any key, click, or gamepad button starts a fast 0.22s fade-out.
+    let skip_pressed = keys
         .as_deref()
-        .is_some_and(|mouse| mouse.just_pressed(MouseButton::Left))
+        .is_some_and(|keys| keys.get_just_pressed().next().is_some())
+        || mouse
+            .as_deref()
+            .is_some_and(|mouse| mouse.just_pressed(MouseButton::Left))
         || gamepads.iter().any(|pad| {
             pad.just_pressed(GamepadButton::South)
                 || pad.just_pressed(GamepadButton::East)

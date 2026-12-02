@@ -101,27 +101,27 @@ pub const CONTACT_SHARE: f32 = 1.0;
 /// own default.
 const THICKNESS: f32 = 0.25;
 
-/// The quality the pass runs at: Bevy's High, 3 directions a pixel with 3
-/// steps each way.
-const QUALITY: ScreenSpaceAmbientOcclusionQualityLevel =
-    ScreenSpaceAmbientOcclusionQualityLevel::High;
-
 /// The options' Ambient Occlusion (`settings`, `display.ambient_occlusion`).
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AmbientOcclusion {
-    /// No ambient occlusion. The default until the owner has looked.
+    /// No ambient occlusion.
     #[default]
     Off,
-    /// Ambient occlusion under Enhanced lighting and TAA, DLSS or the
-    /// upscaler.
-    On,
+    /// Low quality (1 direction, 2 steps).
+    Low,
+    /// Medium quality (2 directions, 2 steps).
+    Medium,
+    /// High quality (3 directions, 3 steps). Migrated from legacy `"on"`.
+    High,
 }
 
 impl AmbientOcclusion {
-    /// The value named by a value from the settings file.
+    /// The value named by a value from the settings file (`"on"` migrates to `High`).
     pub fn named(value: &str) -> AmbientOcclusion {
-        match value {
-            "on" => AmbientOcclusion::On,
+        match value.trim().to_ascii_lowercase().as_str() {
+            "low" => AmbientOcclusion::Low,
+            "medium" => AmbientOcclusion::Medium,
+            "high" | "on" | "1" | "true" => AmbientOcclusion::High,
             _ => AmbientOcclusion::Off,
         }
     }
@@ -130,15 +130,28 @@ impl AmbientOcclusion {
     pub fn name(self) -> &'static str {
         match self {
             AmbientOcclusion::Off => "off",
-            AmbientOcclusion::On => "on",
+            AmbientOcclusion::Low => "low",
+            AmbientOcclusion::Medium => "medium",
+            AmbientOcclusion::High => "high",
+        }
+    }
+
+    /// Bevy's SSAO quality level for this setting, or `None` when off.
+    pub const fn quality_level(self) -> Option<ScreenSpaceAmbientOcclusionQualityLevel> {
+        match self {
+            AmbientOcclusion::Off => None,
+            AmbientOcclusion::Low => Some(ScreenSpaceAmbientOcclusionQualityLevel::Low),
+            AmbientOcclusion::Medium => Some(ScreenSpaceAmbientOcclusionQualityLevel::Medium),
+            AmbientOcclusion::High => Some(ScreenSpaceAmbientOcclusionQualityLevel::High),
         }
     }
 }
 
-/// The setting this run uses: `KJK_AO`'s (`on` or `off`), else the
-/// options'.
+/// The setting this run uses: `KJK_AO`'s, else the options'.
 fn chosen(setting: AmbientOcclusion) -> AmbientOcclusion {
-    std::env::var("KJK_AO").map_or(setting, |value| AmbientOcclusion::named(value.trim()))
+    crate::visual_settings::EnvOverrides::global()
+        .ao_quality
+        .unwrap_or(setting)
 }
 
 /// A share from 0 to 1 read from an environment variable, else `default`.
@@ -188,7 +201,36 @@ fn debug() -> u32 {
 /// Whether the card can run the pass: Bevy's own pass needs 5 storage
 /// textures in one shader, and Bevy leaves it out on a card without them.
 #[derive(Resource, Clone, Copy, Default)]
-struct Supported(bool);
+pub(crate) struct Supported(pub(crate) bool);
+
+pub(crate) fn active_level(
+    setting: AmbientOcclusion,
+    visual: Option<&crate::visual_settings::VisualSettings>,
+    lighting: Option<LightingMode>,
+    temporal: &Temporal,
+    supported: bool,
+    msaa: Msaa,
+) -> Option<ScreenSpaceAmbientOcclusionQualityLevel> {
+    if msaa != Msaa::Off {
+        return None;
+    }
+    let ao = active_ao(&setting, visual);
+    let lighting = lighting.unwrap_or_else(LightingMode::default);
+    if why_not(ao, lighting, temporal, supported).is_none() {
+        ao.quality_level()
+    } else {
+        None
+    }
+}
+
+pub(crate) fn component(
+    quality_level: ScreenSpaceAmbientOcclusionQualityLevel,
+) -> ScreenSpaceAmbientOcclusion {
+    ScreenSpaceAmbientOcclusion {
+        quality_level,
+        constant_object_thickness: THICKNESS,
+    }
+}
 
 /// What the render world tells the dumps: the frames the pass ran in since
 /// the run began, and the size of the frame it last ran over.
@@ -264,7 +306,7 @@ fn why_not(
     temporal: &Temporal,
     supported: bool,
 ) -> Option<&'static str> {
-    if chosen(setting) == AmbientOcclusion::Off {
+    if setting == AmbientOcclusion::Off {
         Some("off")
     } else if !lighting.enhanced() {
         Some("classic")
@@ -277,39 +319,63 @@ fn why_not(
     }
 }
 
-#[allow(clippy::type_complexity)]
+fn active_ao(
+    setting: &AmbientOcclusion,
+    visual: Option<&crate::visual_settings::VisualSettings>,
+) -> AmbientOcclusion {
+    visual.map_or_else(|| chosen(*setting), |v| v.ao_quality)
+}
+
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn mark(
     setting: Res<AmbientOcclusion>,
+    visual: Option<Res<crate::visual_settings::VisualSettings>>,
     lighting: Option<Res<LightingMode>>,
     temporal: Res<Temporal>,
     supported: Res<Supported>,
     mut needs: ResMut<PrepassNeeds>,
     cameras: Query<
-        (Entity, &Msaa, Has<ScreenSpaceAmbientOcclusion>),
+        (Entity, &Msaa, Option<&ScreenSpaceAmbientOcclusion>),
         (SceneCamera, With<DerivedPrepasses>),
     >,
     mut commands: Commands,
 ) {
     let lighting = lighting.map_or_else(LightingMode::default, |lighting| *lighting);
-    let wanted = why_not(*setting, lighting, &temporal, supported.0).is_none();
-    for (camera, msaa, has) in &cameras {
-        let on = wanted && *msaa == Msaa::Off;
-        if on {
+    let ao = active_ao(&setting, visual.as_deref());
+    let quality = if why_not(ao, lighting, &temporal, supported.0).is_none() {
+        ao.quality_level()
+    } else {
+        None
+    };
+    for (camera, msaa, existing) in &cameras {
+        let wanted = if *msaa == Msaa::Off { quality } else { None };
+        if wanted.is_some() {
             needs.declare("ambient occlusion", Need::AMBIENT_OCCLUSION);
         }
         // A camera may be gone by the time this is applied.
-        if on && !has {
-            commands
-                .entity(camera)
-                .try_insert(ScreenSpaceAmbientOcclusion {
-                    quality_level: QUALITY,
-                    constant_object_thickness: THICKNESS,
-                });
-        }
-        if !on && has {
-            commands
-                .entity(camera)
-                .try_remove::<ScreenSpaceAmbientOcclusion>();
+        match (wanted, existing) {
+            (Some(level), None) => {
+                commands
+                    .entity(camera)
+                    .try_insert(ScreenSpaceAmbientOcclusion {
+                        quality_level: level,
+                        constant_object_thickness: THICKNESS,
+                    });
+            }
+            (Some(level), Some(cur)) if cur.quality_level != level => {
+                commands
+                    .entity(camera)
+                    .try_insert(ScreenSpaceAmbientOcclusion {
+                        quality_level: level,
+                        constant_object_thickness: THICKNESS,
+                    });
+            }
+            (None, Some(_)) => {
+                commands
+                    .entity(camera)
+                    .try_remove::<ScreenSpaceAmbientOcclusion>();
+            }
+            _ => {}
         }
     }
 }
@@ -317,8 +383,10 @@ fn mark(
 /// For a dump, `ambient_occlusion`: the setting, whether the scene camera
 /// has the pass and why not, the frames the pass ran in since the run
 /// began, the size it last ran over, its samples a pixel, and the shares.
+#[allow(clippy::too_many_arguments)]
 fn facts(
     setting: Res<AmbientOcclusion>,
+    visual: Option<Res<crate::visual_settings::VisualSettings>>,
     lighting: Option<Res<LightingMode>>,
     temporal: Res<Temporal>,
     supported: Res<Supported>,
@@ -330,14 +398,17 @@ fn facts(
         return;
     }
     let lighting = lighting.map_or_else(LightingMode::default, |lighting| *lighting);
+    let ao = active_ao(&setting, visual.as_deref());
+    let strength = visual.as_deref().map_or(1.0, |v| v.ao_strength);
     let size = ran.0.size.load(Ordering::Relaxed);
-    let (slices, steps) = samples(QUALITY);
+    let (slices, steps) = ao.quality_level().map_or((0, 0), samples);
     facts.0.insert(
         "ambient_occlusion".into(),
         serde_json::json!({
-            "setting": chosen(*setting).name(),
+            "setting": ao.name(),
+            "strength": strength,
             "on": cameras.iter().any(|has| has),
-            "why_not": why_not(*setting, lighting, &temporal, supported.0),
+            "why_not": why_not(ao, lighting, &temporal, supported.0),
             "frames_run": ran.0.frames.load(Ordering::Relaxed),
             "size": [size >> 32, size & 0xffff_ffff],
             "samples": slices * steps * 2,
@@ -542,6 +613,7 @@ fn occlude(
         Option<&MainPassResolutionOverride>,
     )>,
     pipelines: Option<Res<Pipelines>>,
+    compiled: Res<crate::warmup::Compiled>,
     cache: Res<PipelineCache>,
     ran: Res<Ran>,
     mut ctx: RenderContext,
@@ -552,9 +624,9 @@ fn occlude(
     };
     let (Some(window), Some(depth), Some(occlusion), Some(denoise)) = (
         camera.physical_viewport_size,
-        cache.get_compute_pipeline(pipelines.depth),
-        cache.get_compute_pipeline(occlusion.0),
-        cache.get_compute_pipeline(pipelines.denoise),
+        compiled.compute(&cache, pipelines.depth),
+        compiled.compute(&cache, occlusion.0),
+        compiled.compute(&cache, pipelines.denoise),
     ) else {
         return;
     };

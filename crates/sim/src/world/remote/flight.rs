@@ -21,13 +21,22 @@ const RESPONSE: f32 = rules::remote::flight::RESPONSE;
 pub(crate) const FLOOR_MIN_M: f32 = rules::remote::flight::FLOOR_MIN_M;
 pub(crate) const FLOOR_MAX_M: f32 = rules::remote::flight::FLOOR_MAX_M;
 const FLOOR_SEARCH_M: f32 = rules::remote::flight::FLOOR_SEARCH_M;
-const HALF_SIZE_M: f32 = rules::remote::flight::HALF_SIZE_M;
+pub(crate) const HALF_SIZE_M: f32 = rules::remote::flight::HALF_SIZE_M;
 pub(crate) const LEASH_M: f32 = rules::remote::flight::LEASH_M;
 
 const BOX: Extents = Extents {
     mins: [-HALF_SIZE_M; 3],
     maxs: [HALF_SIZE_M; 3],
 };
+
+/// What stops a droid: everything a character cannot pass through except
+/// creatures' bodies (level geometry, doors, placeables' drawn shapes,
+/// audit clips and open-edge walkmesh walls).
+const DROID_SOLID: Contents = Contents(Contents::PLAYER_SOLID.0 & !Contents::BODY.0);
+
+/// Solid surfaces a droid hovers above (level geometry, doors and
+/// placeables' drawn shapes, not invisible vertical clip walls).
+const FLOOR_SOLID: Contents = Contents(Contents::SOLID.0 | Contents::SHAPE.0);
 
 /// The floor's height beneath `at` (m), within the floor search.
 #[cfg(feature = "probes")]
@@ -37,21 +46,20 @@ pub(crate) fn floor(level: &Level, at: [f32; 3]) -> Option<f32> {
 
 fn floor_with(level: &Level, states: Option<&[u8]>, at: [f32; 3]) -> Option<f32> {
     let below = [at[0], at[1], at[2] - FLOOR_SEARCH_M];
-    let trace = level.with(states, |world| {
-        world.trace(at, below, &Extents::POINT, Contents::SOLID)
-    });
-    (!trace.start_solid && trace.fraction < 1.0).then_some(trace.end[2])
+    let trace = level.with(states, |world| world.trace(at, below, &BOX, FLOOR_SOLID));
+    (!trace.start_solid && trace.fraction < 1.0).then_some(trace.end[2] - HALF_SIZE_M)
 }
 
-/// As far from `from` toward `to` (m) as a droid's box goes before what is
-/// solid (doors as `states` has them): `from` itself if it starts inside.
+/// As far from `from` toward `to` (m) as a droid's box goes before what
+/// stops a droid (doors as `states` has them): `from` itself if it starts
+/// inside.
 pub(crate) fn cleared(
     level: &Level,
     states: Option<&[u8]>,
     from: [f32; 3],
     to: [f32; 3],
 ) -> [f32; 3] {
-    let trace = level.with(states, |world| world.trace(from, to, &BOX, Contents::SOLID));
+    let trace = level.with(states, |world| world.trace(from, to, &BOX, DROID_SOLID));
     if trace.start_solid { from } else { trace.end }
 }
 
@@ -70,7 +78,7 @@ pub(crate) fn behind(
 #[cfg(feature = "probes")]
 pub(crate) fn inside(level: &Level, at: [f32; 3]) -> bool {
     level.with(None, |world| {
-        world.trace(at, at, &BOX, Contents::SOLID).start_solid
+        world.trace(at, at, &BOX, DROID_SOLID).start_solid
     })
 }
 
@@ -145,51 +153,65 @@ pub(in crate::world) fn fly(
         for (v, want) in remote.velocity.iter_mut().zip(wanted) {
             *v += (want - *v) * closing;
         }
-        let mut next: [f32; 3] = std::array::from_fn(|i| remote.at[i] + remote.velocity[i] * dt);
-        let lost = match floor_with(level, states, next) {
-            Some(floor) => {
-                // Under a low ceiling it hovers a box's height below it, so
-                // it never scrapes along it.
-                let low = floor + FLOOR_MIN_M;
-                let (from, to) = (
-                    [next[0], next[1], low],
-                    [next[0], next[1], floor + FLOOR_MAX_M + HALF_SIZE_M],
-                );
-                let up = level.with(states, |world| {
-                    world.trace(from, to, &Extents::POINT, Contents::SOLID)
-                });
-                let high = (up.end[2] - 2.0 * HALF_SIZE_M).max(low);
-                next[2] = next[2].clamp(low, high.min(floor + FLOOR_MAX_M));
-                false
-            }
-            None => true,
-        };
+        let next: [f32; 3] = std::array::from_fn(|i| remote.at[i] + remote.velocity[i] * dt);
         let next = leashed(&party, next);
+        // Move horizontally first against everything a character meets
+        // (including walkmesh open-edge walls) so the floor check beneath
+        // the droid runs inside the walkable boundary.
+        let horiz = [next[0], next[1], remote.at[2]];
         let trace = level.with(states, |world| {
-            world.trace(remote.at, next, &BOX, Contents::SOLID)
+            world.trace(remote.at, horiz, &BOX, DROID_SOLID)
         });
-        if lost || trace.start_solid {
+        if trace.start_solid {
             back(remote);
             continue;
         }
         if trace.fraction >= 1.0 {
             remote.at = trace.end;
-            continue;
+        } else {
+            for axis in 0..2 {
+                let mut to = remote.at;
+                to[axis] = horiz[axis];
+                let part = level.with(states, |world| {
+                    world.trace(remote.at, to, &BOX, DROID_SOLID)
+                });
+                if !part.start_solid {
+                    remote.at = part.end;
+                }
+                if part.fraction < 1.0 {
+                    remote.velocity[axis] = 0.0;
+                }
+            }
         }
-        // Stopped: it slides, each axis on its own, losing only the speed
-        // into what stopped it.
-        for axis in 0..3 {
-            let mut to = remote.at;
-            to[axis] = next[axis];
-            let part = level.with(states, |world| {
-                world.trace(remote.at, to, &BOX, Contents::SOLID)
-            });
-            if !part.start_solid {
-                remote.at = part.end;
-            }
-            if part.fraction < 1.0 {
-                remote.velocity[axis] = 0.0;
-            }
+        let Some(floor) = floor_with(level, states, remote.at) else {
+            back(remote);
+            continue;
+        };
+        // Under a low ceiling it hovers a box's height below it, so it
+        // never scrapes along it.
+        let low = floor + FLOOR_MIN_M;
+        let (from, to) = (
+            [remote.at[0], remote.at[1], low],
+            [
+                remote.at[0],
+                remote.at[1],
+                floor + FLOOR_MAX_M + HALF_SIZE_M,
+            ],
+        );
+        let up = level.with(states, |world| {
+            world.trace(from, to, &Extents::POINT, Contents::SOLID)
+        });
+        let high = (up.end[2] - 2.0 * HALF_SIZE_M).max(low);
+        let target_z = next[2].clamp(low, high.min(floor + FLOOR_MAX_M));
+        let vert = [remote.at[0], remote.at[1], target_z];
+        let part = level.with(states, |world| {
+            world.trace(remote.at, vert, &BOX, DROID_SOLID)
+        });
+        if !part.start_solid {
+            remote.at = part.end;
+        }
+        if part.fraction < 1.0 {
+            remote.velocity[2] = 0.0;
         }
     }
 }

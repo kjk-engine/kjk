@@ -725,6 +725,10 @@ pub struct Library {
     /// `footstepsounds.2da` (`NO_FOOTSTEPS` where blank). A body that rolls
     /// or floats has no legs to jump with (`legless`).
     footsteps: Vec<u8>,
+    /// Each `appearance.2da` row whose droid body stays on the ground even
+    /// without rolling or floating footsteps (protocol droids such as B-4D4
+    /// and Bao-Dur's Remote; `legless`).
+    grounded: Vec<bool>,
     /// Each `appearance.2da` row's walk and run rates (m/s): the
     /// `creaturespeed.2da` row its `moverate` names, none where it names
     /// none. A disguise moves its wearer at its body's (`appearance_rates`).
@@ -932,6 +936,7 @@ impl Library {
             move_rates: MoveRates::default(),
             drive_walks: Vec::new(),
             footsteps: Vec::new(),
+            grounded: Vec::new(),
             appearance_rates: Vec::new(),
             regeneration: None,
             health_regeneration: None,
@@ -1274,13 +1279,34 @@ impl Library {
 
     /// Whether a body of `appearance.2da` row `appearance` has no legs: its
     /// footsteps are a rolling or a floating droid's
-    /// (`movement.body.legless_footsteps`). Such a body cannot jump, crouch
-    /// or roll. T3-M4 and the astromechs roll. G0-T0, the probe droids, the
-    /// sentry droids, the mouse droids and the floating mines float.
+    /// (`movement.body.legless_footsteps`), or it is a grounded droid body
+    /// (`with_grounded`). Such a body cannot jump, crouch or roll. T3-M4
+    /// and the astromechs roll. G0-T0, the probe droids, the sentry droids,
+    /// the mouse droids and the floating mines float. B-4D4, the other
+    /// protocol droids and Bao-Dur's Remote stay grounded too.
     pub fn legless(&self, appearance: u16) -> bool {
+        let index = usize::from(appearance);
         self.footsteps
-            .get(usize::from(appearance))
+            .get(index)
             .is_some_and(|row| rules::movement::body::LEGLESS_FOOTSTEPS.contains(row))
+            || self.grounded.get(index).copied().unwrap_or(false)
+    }
+
+    /// Each `appearance.2da` row that is a grounded droid body (`legless`),
+    /// in the digest when any row is true.
+    pub fn with_grounded(mut self, grounded: Vec<bool>) -> Library {
+        if grounded.iter().all(|row| !*row) {
+            return self;
+        }
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&self.digest);
+        hasher.update(b"grounded");
+        for row in &grounded {
+            hasher.update(&[u8::from(*row)]);
+        }
+        self.grounded = grounded;
+        self.digest = *hasher.finalize().as_bytes();
+        self
     }
 
     /// Each `appearance.2da` row's `creaturespeed.2da` rates (its

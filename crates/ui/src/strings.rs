@@ -83,19 +83,20 @@ pub const FACE_FORWARD_OFF: &str = "Always Face Forward: Off";
 pub const FACE_FORWARD_HELP: &str = "When this is on, your character always turns to face where the camera looks.\n\nWhen it is off and your weapons are put away, your character faces the direction they are moving. This emulates the original KOTOR movement.";
 pub const BODY_FADE_ON: &str = "Body Fade Up Close: On";
 pub const BODY_FADE_OFF: &str = "Body Fade Up Close: Off";
-pub const ANTI_ALIASING_OFF: &str = "Anti-Aliasing: Off";
-pub const ANTI_ALIASING_2X: &str = "Anti-Aliasing: 2x";
-pub const ANTI_ALIASING_4X: &str = "Anti-Aliasing: 4x";
-pub const ANTI_ALIASING_TAA: &str = "Anti-Aliasing: TAA";
-pub const ANTI_ALIASING_TAA_QUALITY: &str = "TAA: Quality";
-pub const ANTI_ALIASING_TAA_BALANCED: &str = "TAA: Balanced";
-pub const ANTI_ALIASING_TAA_PERFORMANCE: &str = "TAA: Performance";
-pub const ANTI_ALIASING_TAA_ULTRA_PERFORMANCE: &str = "TAA: Ultra Performance";
-pub const ANTI_ALIASING_DLAA: &str = "Anti-Aliasing: DLAA";
-pub const ANTI_ALIASING_DLSS_QUALITY: &str = "DLSS: Quality";
-pub const ANTI_ALIASING_DLSS_BALANCED: &str = "DLSS: Balanced";
-pub const ANTI_ALIASING_DLSS_PERFORMANCE: &str = "DLSS: Performance";
-pub const ANTI_ALIASING_DLSS_ULTRA_PERFORMANCE: &str = "DLSS: Ultra Performance";
+pub const ANTI_ALIASING: &str = "Anti-Aliasing";
+pub const ANTI_ALIASING_OFF: &str = "Off";
+pub const ANTI_ALIASING_2X: &str = "2x";
+pub const ANTI_ALIASING_4X: &str = "4x";
+pub const ANTI_ALIASING_TAA: &str = "TAA";
+pub const ANTI_ALIASING_TAA_QUALITY: &str = "TAA Quality";
+pub const ANTI_ALIASING_TAA_BALANCED: &str = "TAA Balanced";
+pub const ANTI_ALIASING_TAA_PERFORMANCE: &str = "TAA Performance";
+pub const ANTI_ALIASING_TAA_ULTRA_PERFORMANCE: &str = "TAA Ultra Performance";
+pub const ANTI_ALIASING_DLAA: &str = "DLAA";
+pub const ANTI_ALIASING_DLSS_QUALITY: &str = "DLSS Quality";
+pub const ANTI_ALIASING_DLSS_BALANCED: &str = "DLSS Balanced";
+pub const ANTI_ALIASING_DLSS_PERFORMANCE: &str = "DLSS Performance";
+pub const ANTI_ALIASING_DLSS_ULTRA_PERFORMANCE: &str = "DLSS Ultra Performance";
 /// kjk's combat page, which KOTOR 2's options do not have. These are the
 /// gameplay page's button that opens it, its title, the names of its rows
 /// and the words of their values. A stepped row shows its name and its
@@ -154,15 +155,37 @@ pub const COLLISION_HELP: &str = "Restricted: Characters collide with the world 
 pub const CONTROLLER_HELP: &str = "Controller settings.";
 pub const LOOK_SPEED_HELP: &str = "How fast the right stick looks around.";
 pub const DEAD_ZONE_HELP: &str = "How far a stick must move before it registers.\n\nA worn stick that drifts on its own needs a larger dead zone.";
+pub const GRAPHICS: &str = "Graphics";
+pub const SECTION_DISPLAY: &str = "Display";
+pub const SECTION_QUALITY_LIGHTING: &str = "Quality Preset & Lighting";
+pub const SECTION_AA_UPSCALING: &str = "Anti-Aliasing & Upscaling";
+pub const SECTION_MATERIALS_RT: &str = "Materials, Shadows & Ray Tracing";
+pub const SECTION_WATER_EFFECTS: &str = "Water, Reflections & Effects";
+pub const SECTION_EXTERNAL_TOOLS: &str = "External Tools";
+pub const DISPLAY_RESOLUTION: &str = "Display & Resolution";
+pub const DISPLAY_RESOLUTION_HELP: &str =
+    "Choose windowed, borderless, or fullscreen mode and screen resolution.";
+pub const GAMMA: &str = "Gamma";
+pub const GAMMA_HELP: &str =
+    "Adjusts overall display brightness from 50% to 150%. 100% is the default.";
+pub const GRAPHICS_PRESET: &str = "Graphics Preset";
+pub const GRAPHICS_PRESET_HELP: &str = "Applies a curated bundle of lighting, shadow, material, and post-processing settings. Changing any bundled setting switches the preset to Custom.\n\nMedium, High and Ultra set anti-aliasing to TAA, unless it is already set to TAA, DLAA or DLSS. Ultra uses ray tracing only on a graphics card that supports it.";
+pub const PRESET_CLASSIC: &str = "Classic";
+pub const PRESET_LOW: &str = "Low";
+pub const PRESET_MEDIUM: &str = "Medium";
+pub const PRESET_HIGH: &str = "High";
+pub const PRESET_ULTRA: &str = "Ultra";
+pub const PRESET_CUSTOM: &str = "Custom";
 pub const ANTI_ALIASING_HELP: &str = "Smooths jagged edges.\n\nQuality, Balanced, Performance and Ultra Performance draw the game smaller and enlarge it to fit the screen. The game runs faster, and looks softer.";
-pub const ADVANCED_GRAPHICS_HELP: &str =
-    "Anti-aliasing, Ambient Occlusion, Lighting, V-Sync and Effects Quality.";
 pub const V_SYNC: &str = "V-Sync";
-pub const SHADOWS_OFF: &str = "Shadows: Off";
-pub const SHADOWS_LOW: &str = "Shadows: Low";
-pub const SHADOWS_HIGH: &str = "Shadows: High";
-pub const SHADOWS_ULTRA: &str = "Shadows: Ultra";
-pub const SHADOWS_HELP: &str = "Shadows cast by characters and objects.\n\nLow draws only the nearest characters' shadows, with hard edges.\n\nUltra shows the full shape of every character and object in its shadow. Ultra needs a graphics card with ray tracing, and TAA or DLSS anti-aliasing. With other anti-aliasing, Ultra looks the same as High.";
+pub const V_SYNC_HELP: &str =
+    "Synchronizes frames with your display refresh rate to prevent tearing.";
+pub const SHADOWS: &str = "Shadows";
+pub const SHADOWS_OFF: &str = "Off";
+pub const SHADOWS_LOW: &str = "Low";
+pub const SHADOWS_HIGH: &str = "High";
+pub const SHADOWS_ULTRA: &str = "Ultra (RT)";
+pub const SHADOWS_HELP: &str = "Shadows cast by characters and objects.\n\nLow draws only the nearest characters' shadows, with hard edges.\n\nUltra (RT) shows the full shape of every character and object in its shadow. Ultra needs a graphics card with ray tracing, and TAA or DLSS anti-aliasing. With other anti-aliasing, Ultra looks the same as High.";
 pub const DAMAGE_PARTY_HELP: &str = "The damage you, your companions and other players take, as a percentage of the normal damage.\n\nA change applies when you next start or load a game. In co-op, the host's setting applies.";
 pub const DAMAGE_ENEMIES_HELP: &str = "The damage enemies and other characters outside your party take, as a percentage of the normal damage.\n\nA change applies when you next start or load a game. In co-op, the host's setting applies.";
 /// The combat page's descriptions. `{block}` and `{attack}` are the keys
@@ -191,36 +214,101 @@ pub const MOVIE_DUELS_INCOMPLETE: &str =
 pub const STANCE_SETS_HELP: &str = "Characters use Movie Duels stances and guards. In co-op, every player needs Movie Duels when this is on.";
 pub const HILT_HELP: &str = "The hilt model for single-bladed lightsabers.";
 pub const STAFF_HELP: &str = "The hilt model for double-bladed lightsabers.";
-pub const LIGHTING_CLASSIC: &str = "Lighting: Classic";
-pub const LIGHTING_ENHANCED: &str = "Lighting: Enhanced";
-pub const LIGHTING_HELP: &str = "Classic uses the original game's lighting.\n\nEnhanced adds glow to lightsabers, blaster bolts and muzzle flashes.";
-pub const LIGHTING_BAKED: &str = "Lighting: Enhanced Lightmaps";
+pub const LIGHTING: &str = "Lighting";
+pub const LIGHTING_CLASSIC: &str = "Classic";
+pub const LIGHTING_ENHANCED: &str = "Enhanced";
+pub const LIGHTING_HELP: &str = "Classic uses the original game's lighting.\n\nEnhanced adds linear HDR lighting, bloom, tonemapping, and glow to lightsabers, blaster bolts and muzzle flashes.";
+pub const LIGHTING_BAKED: &str = "Enhanced Lightmaps";
 /// The Lighting help where Enhanced Lightmaps is offered: a lighting
 /// download is installed for the game being played.
 pub const LIGHTING_BAKED_HELP: &str = "Classic uses the original game's lighting.\n\nEnhanced adds glow to lightsabers, blaster bolts and muzzle flashes.\n\nEnhanced Lightmaps adds kjk's new lightmaps, made from each room's own lamps, to Enhanced lighting. It needs the lighting download for this game.
 
-A change to or from Enhanced Lightmaps takes effect the next time kjk starts.";
-pub const EFFECTS_LOW: &str = "Effects Quality: Low";
-pub const EFFECTS_HIGH: &str = "Effects Quality: High";
+A change to or from Enhanced Lightmaps applies when you next start or load a game, or when you enter a new area.";
+pub const TONEMAP: &str = "Tonemapper";
+pub const TONEMAP_AGX: &str = "AgX";
+pub const TONEMAP_AGX_PUNCHY: &str = "AgX Punchy";
+pub const TONEMAP_ACES: &str = "ACES";
+pub const TONEMAP_ROLLOFF: &str = "Classic Roll-Off";
+pub const TONEMAP_HELP: &str = "Filmic tonemapping curve used under Enhanced lighting.";
+pub const BLOOM: &str = "Bloom Strength";
+pub const BLOOM_OFF: &str = "Off";
+pub const BLOOM_HELP: &str = "Intensity of linear HDR bloom around bright lights, lasers, and sabers under Enhanced lighting.";
+pub const EXPOSURE_BIAS: &str = "Exposure Bias";
+pub const EXPOSURE_BIAS_HELP: &str =
+    "Adjusts scene exposure under Enhanced lighting in EV stops (-1.0 EV to +1.0 EV).";
+pub const PBR: &str = "PBR & Normal Maps";
+pub const PBR_HELP: &str =
+    "Enables physically-based specular response and normal mapping under Enhanced lighting.";
+pub const PBR_SPECULAR: &str = "PBR Specular";
+pub const PBR_SPECULAR_HELP: &str = "Scales specular reflection intensity on PBR materials.";
+pub const CONTACT_SHADOWS: &str = "Contact Shadows";
+pub const CONTACT_SHADOWS_HELP: &str = "Adds fine screen-space contact shadowing where geometry meets surfaces under Enhanced lighting.";
+pub const EFFECTS: &str = "Effects Quality";
+pub const EFFECTS_LOW: &str = "Low";
+pub const EFFECTS_HIGH: &str = "High";
 pub const EFFECTS_HELP: &str = "Low draws smoke and mist at half resolution, which raises the frame rate on slower graphics cards.";
-pub const AMBIENT_OCCLUSION_OFF: &str = "Ambient Occlusion: Off";
-pub const AMBIENT_OCCLUSION_ON: &str = "Ambient Occlusion: On";
-pub const AMBIENT_OCCLUSION_HELP: &str = "Adds soft shade in corners, and where characters and objects stand close to each other, to walls or to the floor.
-
-Ambient Occlusion needs Enhanced lighting, and TAA or DLSS anti-aliasing. With other settings it has no effect.";
-pub const ANISOTROPY_OFF: &str = "Anisotropic Filtering: Off";
-pub const ANISOTROPY_2X: &str = "Anisotropic Filtering: 2x";
-pub const ANISOTROPY_4X: &str = "Anisotropic Filtering: 4x";
-pub const ANISOTROPY_8X: &str = "Anisotropic Filtering: 8x";
-pub const ANISOTROPY_16X: &str = "Anisotropic Filtering: 16x";
+pub const AMBIENT_OCCLUSION: &str = "Ambient Occlusion";
+pub const AMBIENT_OCCLUSION_OFF: &str = "Off";
+pub const AMBIENT_OCCLUSION_LOW: &str = "Low";
+pub const AMBIENT_OCCLUSION_MEDIUM: &str = "Medium";
+pub const AMBIENT_OCCLUSION_HIGH: &str = "High";
+pub const AMBIENT_OCCLUSION_HELP: &str = "Adds soft shade in corners, and where characters and objects stand close to each other, to walls or to the floor.\n\nAmbient Occlusion needs Enhanced lighting, and anti-aliasing set to TAA, DLAA or DLSS.";
+pub const AO_STRENGTH: &str = "AO Strength";
+pub const AO_STRENGTH_HELP: &str = "Scales the darkening intensity of Ambient Occlusion. It has an effect only while Ambient Occlusion is on.";
+pub const RT_DIRECT: &str = "RT Direct Lighting";
+pub const RT_DIRECT_OFF: &str = "Off";
+pub const RT_DIRECT_AUTO: &str = "Auto (Unbaked)";
+pub const RT_DIRECT_ALL: &str = "All Areas";
+pub const RT_DIRECT_HELP: &str = "Ray-traced direct lighting (ReSTIR DI).\n\nNeeds a graphics card that supports ray tracing, Enhanced lighting, Shadows set to Ultra, and anti-aliasing set to TAA, DLAA or DLSS.";
+pub const RT_GI: &str = "RT Global Illumination";
+pub const RT_GI_HELP: &str = "Ray-traced dynamic bounce global illumination (DDGI).\n\nNeeds a graphics card that supports ray tracing, Enhanced lighting, Shadows set to Ultra, and anti-aliasing set to TAA, DLAA or DLSS.";
+pub const RT_GI_STRENGTH: &str = "RT GI Strength";
+pub const RT_GI_STRENGTH_HELP: &str = "Scales the intensity of ray-traced bounce lighting. It has an effect only while RT Global Illumination is on and can run.";
+pub const RT_REFLECTIONS: &str = "RT Reflections";
+pub const RT_REFLECTIONS_HELP: &str = "Traces a ray for a reflection where Screen-Space Reflections find nothing.\n\nNeeds a graphics card that supports ray tracing, Enhanced lighting, Shadows set to Ultra, anti-aliasing set to TAA, DLAA or DLSS, and Screen-Space Reflections turned on.";
+pub const MODERN_WATER: &str = "Modern Water";
+pub const WATER_CLASSIC: &str = "Classic";
+pub const WATER_ENHANCED: &str = "Enhanced";
+pub const MODERN_WATER_HELP: &str = "Enhanced renders animated water ripples, Fresnel reflections, and depth tinting under Enhanced lighting.";
+pub const SSR: &str = "Screen-Space Reflections";
+pub const SSR_OFF: &str = "Off";
+pub const SSR_HALF: &str = "Half-Res";
+pub const SSR_FULL: &str = "Full-Res";
+pub const SSR_HELP: &str = "Screen-space reflections on glossy floors and water.\n\nNeeds Enhanced lighting, and anti-aliasing set to Off, TAA, DLAA or DLSS. Anti-aliasing at 2x or 4x turns Screen-Space Reflections off.";
+pub const SSR_STRENGTH: &str = "SSR Intensity";
+pub const SSR_STRENGTH_HELP: &str = "Scales the brightness of Screen-Space Reflections. It has an effect only while Screen-Space Reflections are on and can run.";
+pub const VOLUMETRICS: &str = "Volumetrics";
+pub const VOLUMETRICS_OFF: &str = "Off";
+pub const VOLUMETRICS_LOW: &str = "Low";
+pub const VOLUMETRICS_HIGH: &str = "High";
+pub const VOLUMETRICS_HELP: &str = "Volumetric light shafts and fog scattering.\n\nNeeds Enhanced lighting, and anti-aliasing set to Off, TAA, DLAA or DLSS. Anti-aliasing at 2x or 4x turns Volumetrics off.";
+pub const VOLUMETRICS_STRENGTH: &str = "Volumetric Strength";
+pub const VOLUMETRICS_STRENGTH_HELP: &str = "Scales the intensity of volumetric light shafts. It has an effect only while Volumetrics are on and can run.";
+pub const SOFT_PARTICLES: &str = "Soft Particles";
+pub const SOFT_PARTICLES_HELP: &str = "Fades particles smoothly where they intersect solid geometry under Enhanced lighting. Depth fading requires anti-aliasing set to Off, TAA, DLAA or DLSS.";
+pub const GRASS: &str = "Grass";
+pub const GRASS_HELP: &str = "Draws grass tufts in outdoor areas.";
+pub const ANISOTROPY: &str = "Anisotropic Filtering";
+pub const ANISOTROPY_OFF: &str = "Off";
+pub const ANISOTROPY_2X: &str = "2x";
+pub const ANISOTROPY_4X: &str = "4x";
+pub const ANISOTROPY_8X: &str = "8x";
+pub const ANISOTROPY_16X: &str = "16x";
 pub const ANISOTROPY_HELP: &str = "Keeps floors and walls sharp when the camera sees them at a shallow angle. Higher values are sharper. Lower values can raise the frame rate on slower graphics cards.
 
 A change applies when the next area loads.";
+pub const OVERLAY_KEY: &str = "External Overlay Key";
+pub const OVERLAY_OFF: &str = "Off";
+pub const OVERLAY_INSERT: &str = "Insert";
+pub const OVERLAY_HOME: &str = "Home";
+pub const OVERLAY_F11: &str = "F11";
+pub const OVERLAY_KEY_HELP: &str =
+    "Key that manually releases the cursor for external overlays such as OptiScaler.";
 /// kjk's Interface page, which KOTOR 2's options do not have. These are
 /// its title, the names of its stepped rows and the words of their values,
 /// the names of its check boxes, and its descriptions.
 pub const INTERFACE: &str = "Interface";
-pub const INTERFACE_HELP: &str = "Sets how wide the menus are drawn, whether their pictures keep their shape and how large their text is. It also turns on kjk's own changes to the original game's notifications and target block, and sets a frame rate limit and the sharpening.";
+pub const INTERFACE_HELP: &str = "Sets how wide the menus are drawn, whether their pictures keep their shape and how large their text is. It also turns on kjk's own changes to the original game's notifications and target block.";
 pub const MENU_WIDTH: &str = "Menu width";
 pub const MENU_WIDTH_FILL: &str = "Fill the screen";
 pub const MENU_WIDTH_16X9: &str = "Up to 16:9";
@@ -311,6 +399,9 @@ pub const LOAD: &str = "Load";
 pub const RESTORE: &str = "Restore";
 pub const DELETE: &str = "Delete";
 pub const NO_SAVES: &str = "No saved games";
+/// The loading screen's hint line while a new area waits for its shaders to
+/// compile for more than a second.
+pub const PREPARING_SHADERS: &str = "Preparing shaders. This takes longer the first time.";
 /// Why the host's answer to a join request waits: a ready check is up, the
 /// host is down, the party fights, or the host's own conversation is locked.
 pub const ANSWER_AFTER_READY: &str = "Answer after the ready check";
