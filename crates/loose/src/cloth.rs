@@ -1948,8 +1948,11 @@ impl Cloth {
                 self.positions[k] -= (at - goal) * (w / (w + untangle));
             }
         }
+        // Temporary switch for the audit's step 4: `far_pull=0` leaves the
+        // far half to the push in `collide`.
+        let far_pull = crate::switches::value_or("far_pull", 1.0) != 0.0;
         for (index, &w) in weights.iter().enumerate() {
-            if w == 0.0 {
+            if w == 0.0 || !far_pull {
                 continue;
             }
             let at = self.positions[index];
@@ -2248,6 +2251,9 @@ impl Cloth {
     /// With `held_only`, only the particles that `held_pinned` pinned, and
     /// not the triangles.
     fn collide(&mut self, floor: Option<(Vec3, f32)>, held_only: bool) {
+        // Temporary switch for the audit's step 6: `cape_through` lets a
+        // garment kept off the body on one side pass the backstop too.
+        let one_sided_through = crate::switches::on("cape_through");
         self.uncollided.clone_from(&self.positions);
         self.touched.fill(None);
         if !held_only {
@@ -2279,6 +2285,7 @@ impl Cloth {
                 }
             }
             if let Some(contact) = collision.backstops[index]
+                && !(one_sided_through && self.pattern.values(index).one_sided_body)
                 && let Some(capsule) = self.capsules_now.get(contact.capsule)
             {
                 let was = at;

@@ -41,11 +41,14 @@ impl Class {
     pub fn values(self) -> Values {
         let (cape, flap) = (self == Class::Cape, self == Class::Flap);
         let legs = self == Class::LegsSkirt;
+        // Temporary switch for the audit's step 7: `skirt_apart` takes the
+        // untangle pull off a robe skirt and keeps its edges apart instead.
+        let apart = self == Class::RobeSkirt && crate::switches::on("skirt_apart");
         Values {
             lift: if flap { FLAP_LIFT } else { 1.0 },
             self_collision: !flap,
-            edge_separation: cape || flap,
-            untangle_pull: self == Class::RobeSkirt,
+            edge_separation: cape || flap || apart,
+            untangle_pull: self == Class::RobeSkirt && !apart,
             fold_damping: if legs { FOLD_DAMPING } else { 0.0 },
             floor_follows_skin: legs,
             one_sided_body: cape || flap,
