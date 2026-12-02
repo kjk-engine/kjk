@@ -1214,7 +1214,7 @@ pub fn floor_model(source: &dyn Source, template: &str) -> Option<(String, i64)>
     let model = weapon_model_in(
         &base_items,
         base,
-        uti.root.int("ModelVariation").unwrap_or(0),
+        uti.root.int("ModelVariation").unwrap_or(1).max(1),
     )?;
     let turn = usize::try_from(base)
         .ok()
@@ -1239,7 +1239,7 @@ fn item_model_in(source: &dyn Source, base_items: &TwoDa, template: &str) -> Opt
     weapon_model_in(
         base_items,
         uti.root.int("BaseItem")?,
-        uti.root.int("ModelVariation").unwrap_or(0),
+        uti.root.int("ModelVariation").unwrap_or(1).max(1),
     )
 }
 

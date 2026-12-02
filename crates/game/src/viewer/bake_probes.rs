@@ -199,6 +199,7 @@ fn folder_of(pngs: &[&str], stored: &[&str]) -> BakeFolder {
         lightmaps: (pngs.iter())
             .map(|name| ((*name).to_string(), path.join(format!("{name}.png"))))
             .collect(),
+        dir_lightmaps: BTreeMap::new(),
         fills: names().map(|name| (name, 0.5)).collect(),
         floors: BTreeMap::new(),
         unlit: false,
@@ -293,7 +294,7 @@ fn a_room_lightmap_without_a_fitting_png_shows_its_stored_light() -> Result<Stri
     let stored = one_texel(200);
     let backdrop = crate::stored_fill::backdrop(&stored).ok_or("the backdrop does not decode")?;
     for name in ["lm1", "added"] {
-        let drawn = detail_baked(&with_fit, &rooms, name, &stored).map(|texture| texture.mips);
+        let drawn = detail_baked(&with_fit, &rooms, name, &stored).map(|(texture, _)| texture.mips);
         if drawn.as_ref() != Some(&vec![backdrop.clone()]) {
             wrong.push(format!("{name} is drawn as {drawn:?}, not {backdrop:?}"));
         }
@@ -331,6 +332,7 @@ fn files(lightmaps: &[(&str, &str)], placed: Vec<Placed>) -> Current {
         lightmaps: (lightmaps.iter())
             .map(|(name, digest)| ((*name).to_string(), (*digest).to_string()))
             .collect(),
+        lightmaps_approx: BTreeMap::new(),
         rooms_of: BTreeMap::new(),
         named: lightmaps
             .iter()
@@ -340,6 +342,7 @@ fn files(lightmaps: &[(&str, &str)], placed: Vec<Placed>) -> Current {
         models: [("crate01", "c"), ("table01", "t")]
             .map(|(name, digest)| (name.to_string(), digest.to_string()))
             .into(),
+        models_approx: BTreeMap::new(),
     }
 }
 

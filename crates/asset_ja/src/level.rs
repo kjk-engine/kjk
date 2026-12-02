@@ -1106,6 +1106,7 @@ fn draw(
                 transparency_hint: 0,
                 skinned: false,
                 shadow: true,
+                background: false,
                 self_illum: [0.0; 3],
                 alpha: 1.0,
                 ambient: [1.0; 3],

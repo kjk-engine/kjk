@@ -68,6 +68,7 @@ pub fn model(level: &str, pictures: [String; 6], half: f32) -> ModelIr {
                 transparency_hint: 0,
                 skinned: false,
                 shadow: false,
+                background: false,
                 self_illum: [1.0; 3],
                 alpha: 1.0,
                 ambient: [1.0; 3],

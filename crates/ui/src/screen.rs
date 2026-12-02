@@ -1721,9 +1721,11 @@ impl Entry {
             self.lists.clear();
         }
         self.sync_lists(&gui, vm);
+        self.normalize_list_cursors(&gui, vm);
         if let Some((tag, row)) = self.screen.cursor_to(vm)
             && let Some((count, shown)) = self.rows(&gui, vm, tag)
             && row < count
+            && !self.is_section(&gui, vm, tag, row)
         {
             self.focus = Some(tag.to_string());
             self.nav = true;
@@ -2122,7 +2124,7 @@ impl Entry {
         let Some((count, shown)) = self.rows(gui, vm, tag) else {
             return;
         };
-        if row >= count {
+        if row >= count || self.is_section(gui, vm, tag, row) {
             return;
         }
         self.focus = Some(tag.to_string());
@@ -2212,6 +2214,39 @@ impl Entry {
         Some((control.clone(), self.state(control, vm).list))
     }
 
+    /// A list box's `ListView` as the screen shows it.
+    fn list_view(&self, gui: &Gui, vm: &ViewModel, tag: &str) -> Option<ListView> {
+        self.view(gui, vm, tag).and_then(|(_, view)| view)
+    }
+
+    /// Whether row `row` of list `tag` is a non-interactive section header.
+    fn is_section(&self, gui: &Gui, vm: &ViewModel, tag: &str, row: usize) -> bool {
+        self.list_view(gui, vm, tag)
+            .and_then(|view| view.rows.get(row).map(|row| row.section))
+            .unwrap_or(false)
+    }
+
+    /// Ensures no list cursor rests on a non-interactive section header row.
+    fn normalize_list_cursors(&mut self, gui: &Gui, vm: &ViewModel) {
+        for control in gui.walk().filter(|control| control.kind == Kind::ListBox) {
+            let Some(view) = self.state(control, vm).list else {
+                continue;
+            };
+            if view.fit && !view.pick {
+                continue;
+            }
+            let current = self.lists.get(&control.tag).map_or(0, |cursor| cursor.row);
+            if view.rows.get(current).is_none_or(|row| row.section)
+                && let Some(first_row) = view.rows.iter().position(|row| !row.section)
+            {
+                let shown = rows_that_fit(control, Some(&view)).max(1);
+                let cursor = self.lists.entry(control.tag.clone()).or_default();
+                cursor.row = first_row;
+                Entry::keep_in_view(cursor, shown);
+            }
+        }
+    }
+
     /// Synchronizes list cursors with the screen's selection state. Non-empty
     /// `Select` lists (excluding chain-cell charts) default to row `0` when
     /// nothing valid is selected, and keep their cursor on the selected row.
@@ -2298,6 +2333,12 @@ impl Entry {
         let Some((count, shown)) = self.rows(gui, vm, &tag) else {
             return false;
         };
+        let view = self.list_view(gui, vm, &tag);
+        let is_section = |row: usize| {
+            view.as_ref()
+                .and_then(|view| view.rows.get(row))
+                .is_some_and(|row| row.section)
+        };
         let fitted = self.fitted(gui, textures, vm, &tag);
         // A cursor the list has shrunk under (its rows changed since it
         // moved) steps from the list's last row.
@@ -2307,9 +2348,17 @@ impl Entry {
         let cells = self.cells(gui, vm, &tag, at.row);
         let next_cells = |row: usize| self.cells(gui, vm, &tag, row);
         let (next, cell) = match key {
-            Key::Up if at.row > 0 => (at.row - 1, at.cell.min(next_cells(at.row - 1).max(1) - 1)),
-            Key::Down if at.row + 1 < count => {
-                (at.row + 1, at.cell.min(next_cells(at.row + 1).max(1) - 1))
+            Key::Up => {
+                let Some(prev) = (0..at.row).rev().find(|&row| !is_section(row)) else {
+                    return false;
+                };
+                (prev, at.cell.min(next_cells(prev).max(1) - 1))
+            }
+            Key::Down => {
+                let Some(next) = (at.row + 1..count).find(|&row| !is_section(row)) else {
+                    return false;
+                };
+                (next, at.cell.min(next_cells(next).max(1) - 1))
             }
             Key::Left if at.cell > 0 => (at.row, at.cell - 1),
             Key::Right if at.cell + 1 < cells => (at.row, at.cell + 1),
@@ -2330,7 +2379,17 @@ impl Entry {
                     cursor.first += 1;
                 }
             }
-            None => Entry::keep_in_view(cursor, shown),
+            None => {
+                Entry::keep_in_view(cursor, shown);
+                if cursor.first > 0
+                    && cursor.row < shown
+                    && view
+                        .as_ref()
+                        .is_some_and(|view| (0..cursor.row).all(|i| view.rows[i].section))
+                {
+                    cursor.first = 0;
+                }
+            }
         }
         if self.screen.list_mode(&tag) != ListMode::Scroll {
             if has_cells {
@@ -2752,8 +2811,8 @@ impl Entry {
     }
 
     /// Pure hit-test returning `(row, cell)` at layout coordinate `at` inside
-    /// list `tag`, excluding the scrollbar and empty space below existing or
-    /// visible rows.
+    /// list `tag`, excluding section headers, the scrollbar, and empty space
+    /// below existing or visible rows.
     fn row_at(
         &self,
         gui: &Gui,
@@ -2812,6 +2871,9 @@ impl Entry {
             return None;
         }
         let shown_row = view.as_ref().and_then(|view| view.rows.get(row));
+        if shown_row.is_some_and(|row| row.section) {
+            return None;
+        }
         let cells = shown_row.map_or(0, |row| row.cells.len());
         let cell = if cells > 0 {
             flow_cell_at(proto, at[0], cells)
@@ -2869,7 +2931,10 @@ impl Entry {
         match self.rows(gui, vm, &tag) {
             Some((count, _)) => {
                 let row = self.lists.get(&tag).map_or(0, |cursor| cursor.row);
-                if row < count && self.screen.list_mode(&tag) != ListMode::Scroll {
+                if row < count
+                    && !self.is_section(gui, vm, &tag, row)
+                    && self.screen.list_mode(&tag) != ListMode::Scroll
+                {
                     // The screen knows the cell before it hears the row.
                     let cell = self.lists.get(&tag).map_or(0, |cursor| cursor.cell);
                     self.screen.select(&tag, row, vm);
@@ -2930,18 +2995,24 @@ impl Entry {
                     .unwrap_or(Cursor::default());
                 list.first = cursor.first.min(list.rows.len().saturating_sub(1));
                 list.follow &= !cursor.pinned;
+                let safe_row = if list.rows.get(cursor.row).is_some_and(|row| row.section) {
+                    list.rows.iter().position(|row| !row.section)
+                } else {
+                    (!list.rows.is_empty()).then_some(cursor.row)
+                };
                 let hover_at = if top && !self.nav {
                     self.hovered
                         .as_ref()
                         .filter(|hover| hover.tag == control.tag)
                         .and_then(|hover| hover.row)
+                        .filter(|(row, _)| list.rows.get(*row).is_none_or(|r| !r.section))
                 } else {
                     None
                 };
                 match self.screen.list_mode(&control.tag) {
                     ListMode::Instant => {
                         list.focused = if self.nav {
-                            focused.then_some(cursor.row)
+                            focused.then_some(safe_row).flatten()
                         } else {
                             hover_at.map(|(row, _)| row)
                         };

@@ -61,7 +61,7 @@ fn room_glow(scene: &LoadedScene, at: [f32; 3]) -> Option<[f32; 3]> {
         .probes
         .light_at(&scene.rooms, Some(room), sample)
         .ok()?
-        .0;
+        .light;
     use crate::fitted_lights::Mode;
     // A baked lightmap is stored at half its level (`BAKED_GAIN` in
     // `odyssey.wgsl`), and the probes read it as stored.
@@ -365,13 +365,15 @@ struct BakedProps {
 /// once for all the props of a level. The last folder comes first, as the
 /// rooms' lightmaps are taken (`viewer::detail_baked`): a project's bake
 /// wins over an earlier one.
-fn baked_props(game: vfs::Game, module: &str) -> Vec<BakedProps> {
-    (crate::viewer::bake_folders(game, module).into_iter().rev())
-        .filter_map(|folder| {
-            let text = std::fs::read_to_string(folder.join(BAKED_PROPS)).ok()?;
-            Some(BakedProps { folder, text })
-        })
-        .collect()
+fn baked_props(game: vfs::Game, module: &str, lightmaps: bool) -> Vec<BakedProps> {
+    (crate::viewer::used_bake_folders(game, module, lightmaps)
+        .into_iter()
+        .rev())
+    .filter_map(|folder| {
+        let text = std::fs::read_to_string(folder.join(BAKED_PROPS)).ok()?;
+        Some(BakedProps { folder, text })
+    })
+    .collect()
 }
 
 /// The lightmap a bake gives `prop`, when a folder of baked lightmaps
@@ -487,6 +489,7 @@ pub fn model(name: &str, md3: &fmt_ja::md3::Md3) -> ModelIr {
             transparency_hint: 0,
             skinned: false,
             shadow: true,
+            background: false,
             self_illum: [PROP_GLOW; 3],
             alpha: 1.0,
             ambient: [1.0; 3],
@@ -565,7 +568,7 @@ pub fn add(
         crate::fitted_lights::mode_of_area(scene.baked) == crate::fitted_lights::Mode::Baked;
     // The bakes' lists of props, read once here and not once for each prop.
     let bakes = match scene.game {
-        Some(game) if under_bake && !props.is_empty() => baked_props(game, module),
+        Some(game) if under_bake && !props.is_empty() => baked_props(game, module, scene.lightmaps),
         _ => Vec::new(),
     };
     for prop in props {
@@ -612,7 +615,7 @@ pub fn add(
                         .probes
                         .light_at(&scene.rooms, Some(room), sample)
                         .ok()
-                        .map(|(light, _)| light)
+                        .map(|probe| probe.light)
                 });
                 if let Some(lightmap) = from_bake {
                     let name = baked_name(prop);
@@ -642,7 +645,7 @@ pub fn add(
                                 .probes
                                 .light_at(&scene.rooms, Some(room), at)
                                 .ok()
-                                .map(|(light, _)| light)
+                                .map(|probe| probe.light)
                         };
                         let lightmap = lit_by_probes(&mut made, &light, &light_near, &name);
                         scene.textures.insert(name, lightmap);

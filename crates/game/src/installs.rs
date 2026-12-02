@@ -205,13 +205,28 @@ fn log_story_files(game: Game, base: &Resolver) {
     use fmt_odyssey::ResType;
     /// Whether a file's bytes read, else why not.
     type Reads = fn(&[u8]) -> Result<(), String>;
-    let checks: [(&str, &str, ResType, Reads); 2] = [
+    let checks: [(&str, &str, ResType, Reads); 5] = [
         ("global.jrl", "global", ResType::JRL, |bytes| {
             fmt_odyssey::gff::Gff::parse(bytes)
                 .map(drop)
                 .map_err(|error| error.to_string())
         }),
         ("globalcat.2da", "globalcat", ResType::TWO_DA, |bytes| {
+            fmt_odyssey::twoda::TwoDa::parse(bytes)
+                .map(drop)
+                .map_err(|error| error.to_string())
+        }),
+        ("appearance.2da", "appearance", ResType::TWO_DA, |bytes| {
+            fmt_odyssey::twoda::TwoDa::parse(bytes)
+                .map(drop)
+                .map_err(|error| error.to_string())
+        }),
+        ("heads.2da", "heads", ResType::TWO_DA, |bytes| {
+            fmt_odyssey::twoda::TwoDa::parse(bytes)
+                .map(drop)
+                .map_err(|error| error.to_string())
+        }),
+        ("baseitems.2da", "baseitems", ResType::TWO_DA, |bytes| {
             fmt_odyssey::twoda::TwoDa::parse(bytes)
                 .map(drop)
                 .map_err(|error| error.to_string())
@@ -246,6 +261,7 @@ fn log_story_files(game: Game, base: &Resolver) {
             ),
         }
     }
+    warn_wrong_game_appearance(game, base);
     let talk = base.talk.path().map(|path| path.display().to_string());
     match (talk, base.talk.get()) {
         (Some(path), Some(_)) => {
@@ -257,6 +273,58 @@ fn log_story_files(game: Game, base: &Resolver) {
         (None, _) => {
             bevy::log::warn!(target: "installs", game = game.key(), "dialog.tlk: the install has none");
         }
+    }
+}
+
+/// Checks whether a KOTOR 1 install has a KOTOR 2 (`TSL`) `appearance.2da`
+/// sitting in an override/mod layer (e.g. a TSL companion mod installed into
+/// K1's `Override/`), which replaces K1 NPC rows such as 455 (Kebla Yurt) with
+/// missing TSL models like `p_kreiabb`.
+pub(crate) fn appearance_2da_mismatch(
+    game: Game,
+    source: &str,
+    table: &fmt_odyssey::twoda::TwoDa,
+    has_p_kreiabb: bool,
+) -> Option<String> {
+    if game != Game::Kotor1 || source == "chitin.key" {
+        return None;
+    }
+    let has_tsl_cols = ["modelk", "modelm", "modeln"]
+        .iter()
+        .any(|col| table.column(col).is_some());
+    let row455_kreia = table
+        .text(455, "label")
+        .is_some_and(|l| l.eq_ignore_ascii_case("Party_NPC_Kreia"))
+        || table
+            .resref(455, "race")
+            .is_some_and(|r| r.eq_ignore_ascii_case("p_kreiabb"));
+    if (has_tsl_cols || row455_kreia) && !has_p_kreiabb {
+        return Some(format!(
+            "appearance.2da from {source} looks like a KOTOR 2 (TSL) table installed into KOTOR 1 \
+             (row 455 references missing TSL model p_kreiabb / TSL columns); vanilla K1 NPCs such \
+             as Kebla Yurt (row 455) will be invisible until the TSL mod is removed from K1 Override"
+        ));
+    }
+    None
+}
+
+fn warn_wrong_game_appearance(game: Game, base: &Resolver) {
+    use fmt_odyssey::ResType;
+    if game != Game::Kotor1 {
+        return;
+    }
+    let Some(found) = base.find("appearance", ResType::TWO_DA) else {
+        return;
+    };
+    let Ok(bytes) = found.location.read() else {
+        return;
+    };
+    let Ok(table) = fmt_odyssey::twoda::TwoDa::parse(&bytes) else {
+        return;
+    };
+    let has_p_kreiabb = base.find("p_kreiabb", ResType::MDL).is_some();
+    if let Some(msg) = appearance_2da_mismatch(game, &found.layer.name, &table, has_p_kreiabb) {
+        bevy::log::warn!(target: "installs", game = game.key(), "{msg}");
     }
 }
 

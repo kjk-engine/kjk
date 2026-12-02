@@ -212,8 +212,10 @@ pub fn baked() -> bool {
     chosen() == Some(Mode::Baked)
 }
 
-/// Whether an area is drawn under the baked trial, where `has_bake` says
-/// whether it has a bake the game shows (`viewer::takes_bake`). The rooms
+/// Whether an area is drawn under the baked trial, where `lightmaps` says
+/// whether it loads with Enhanced Lightmaps (`lighting_bakes::next_area`)
+/// and `has_bake` whether it has a bake the game shows
+/// (`viewer::takes_bake`). The rooms
 /// then show a bake of the fitted lights in place of their live light. The
 /// rooms' lightmapped surfaces show the baked lightmap whole and take no
 /// fitted light. Doors, placeables and characters are lit as under `on`.
@@ -221,15 +223,14 @@ pub fn baked() -> bool {
 /// A chosen mode (`chosen`) decides for every area. `Baked` puts each one
 /// under it, with the baked lightmaps that `KJK_DETAIL_BAKE` names
 /// (`kjk detail-bake --lights`), or that the level editor or the level's
-/// project gives. Without a chosen mode, an area is under it when the
-/// player chose Enhanced Lightmaps in the options, a download of them is
-/// installed (`lighting_bakes::chosen`), and the area has a bake the game
-/// shows. Any other area, one the download lacks, one of the other game, or
-/// one whose files differ from the bake's, is drawn as under Enhanced.
-pub fn baked_area(has_bake: bool) -> bool {
+/// project gives. Without a chosen mode, an area is under it when it loads
+/// with Enhanced Lightmaps and has a bake the game shows. Any other area,
+/// one the download lacks, one of the other game, or one whose files differ
+/// from the bake's, is drawn as under Enhanced.
+pub fn baked_area(lightmaps: bool, has_bake: bool) -> bool {
     match chosen() {
         Some(mode) => mode == Mode::Baked,
-        None => crate::lighting_bakes::chosen() && has_bake,
+        None => lightmaps && has_bake,
     }
 }
 
@@ -244,14 +245,20 @@ pub fn wanted_in(baked: bool) -> bool {
     }
 }
 
-/// Whether any area of this run may show a bake from the lighting
-/// download: `KJK_FITTED_LIGHTS=baked`, or the options' Enhanced Lightmaps
-/// without the variable. The bakes' folders are read then
-/// (`viewer::baked_folders`).
-pub fn baked_anywhere() -> bool {
+/// Whether the fitted lights grid should be built for an area, including unbaked
+/// areas running under Phase 6 HW RT (`RayStructures` available so live toggles work).
+pub fn wanted_in_rt(baked: bool) -> bool {
+    wanted_in(baked) || (!baked && crate::ray_structures::available())
+}
+
+/// Whether an area may show a bake: under `KJK_FITTED_LIGHTS=baked`, or,
+/// without the variable, when the area loads with Enhanced Lightmaps
+/// (`lightmaps`). The download's folders are read then
+/// (`viewer::bake_folders`).
+pub fn baked_anywhere(lightmaps: bool) -> bool {
     match variable() {
         Some(value) => value == "baked",
-        None => crate::lighting_bakes::chosen(),
+        None => lightmaps,
     }
 }
 
@@ -267,35 +274,36 @@ pub fn keep_in_shaders() {
     KEPT_IN_SHADERS.store(true, Ordering::Relaxed);
 }
 
-/// Whether this run's shaders hold the fitted lights and the trials that
-/// use them (`odyssey.wgsl`'s `FITTED_LIGHTS`). They do when
-/// `KJK_FITTED_LIGHTS` is set to anything but `off`, when the player chose
-/// Enhanced Lightmaps and a download of them is installed
-/// (`baked_anywhere`), under `KJK_SHADOW_DEBUG=7` (the light kinds' trial),
-/// under `KJK_FOUND_LIGHTS` (whose lights may shine in a cone), and under
-/// `KJK_MODEL_LIGHT`. They also do when a program asked for them
+/// Whether the shaders hold the fitted lights and the trials that use them
+/// (`odyssey.wgsl`'s `FITTED_LIGHTS`). They do for the whole run when
+/// `KJK_FITTED_LIGHTS` is set to anything but `off`, under
+/// `KJK_SHADOW_DEBUG=7` (the light kinds' trial), under `KJK_FOUND_LIGHTS`
+/// (whose lights may shine in a cone), and under `KJK_MODEL_LIGHT`. They
+/// also do for the whole run when a program asked for them
 /// (`keep_in_shaders`, the level editor), and when an active level editor
-/// project lights a level itself (`level_edit::active::lights_any`).
-/// Otherwise the shaders leave that code out.
+/// project lights a level itself (`level_edit::active::lights_any`). Without
+/// any of these, they do while the area drawn loaded with Enhanced
+/// Lightmaps (`lighting_bakes::chosen`). Otherwise the shaders leave that
+/// code out.
 ///
 /// Left in, that code cost GPU time under Classic and Enhanced lighting,
 /// although none of it ran there. Under Classic on an RTX 4070 Ti SUPER, the
 /// Harbinger's medbay took 1.80 ms of GPU time against 1.41 ms without it.
 /// The crowd brawl's particles took 0.71 ms against 0.14 ms. The calls to
 /// `fitted_lights` and the trials' code each cost about as much alone.
-/// The choice is made once, as kjk starts. A change of the Lighting option
-/// takes effect at the next start in any case.
+/// Each material asks this as it is prepared (`material::OdysseyKey`). When
+/// the answer changes, the game prepares every material again
+/// (`settings::follow_area`).
 pub fn in_shaders() -> bool {
-    static IN: OnceLock<bool> = OnceLock::new();
-    *IN.get_or_init(|| {
+    static ALWAYS: OnceLock<bool> = OnceLock::new();
+    *ALWAYS.get_or_init(|| {
         variable().is_some_and(|value| value != "off")
-            || baked_anywhere()
             || KEPT_IN_SHADERS.load(Ordering::Relaxed)
             || level_edit::active::lights_any()
             || std::env::var("KJK_SHADOW_DEBUG").is_ok_and(|value| value == "7")
             || std::env::var_os("KJK_FOUND_LIGHTS").is_some()
             || crate::light_probes::term_mode() != 0
-    })
+    }) || baked_anywhere(crate::lighting_bakes::chosen())
 }
 
 /// The shaders' trial for an area, where `baked` says whether it is drawn
@@ -909,6 +917,7 @@ fn texels(texture: &TextureIr, side: usize) -> Option<(usize, usize, Vec<[f32; 3
     let data = &texture.mips[level];
     let rgba = match texture.encoding {
         Encoding::Rgba8 => (data.len() >= width * height * 4).then(|| data.clone())?,
+        Encoding::Rgba16Float => asset_odyssey::lightmap::decode_rgba16f(data, width, height)?,
         Encoding::Bc1 | Encoding::Bc1Holes => dxt::decode(data, width, height, false)?,
         Encoding::Bc3 => dxt::decode(data, width, height, true)?,
     };
@@ -1701,7 +1710,7 @@ fn fill(loaded: &LoadedScene, lit_rooms: &BTreeSet<usize>) -> Vec<Light> {
             .collect();
         let (mut sum, mut count) = (0.0, 0usize);
         for name in names {
-            let read = (loaded.textures.get(name)).and_then(|ir| texels(ir, BRIGHTNESS_SIDE));
+            let read = (loaded.stored_lightmap(name)).and_then(|ir| texels(ir, BRIGHTNESS_SIDE));
             if let Some((_, _, map)) = read {
                 sum += map.iter().map(brightness).sum::<f32>();
                 count += map.len();

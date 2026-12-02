@@ -12,3 +12,14 @@ THIRD-PARTY-LICENSES.html
 
 # Python's compiled files, made when the level editor's benchmarks import each other.
 __pycache__/
+
+# Proprietary NVIDIA NGX / DLSS / Streamline binaries (do not commit or redistribute)
+nvngx*.dll
+nvngx*.so
+nvngx*.lib
+libnvidia-ngx*.so*
+sl.*.dll
+sl.*.so
+sl.*.lib
+dlss_*.dll
+dlss_*.so

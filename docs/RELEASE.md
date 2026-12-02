@@ -109,14 +109,17 @@ crates of the feature (`dlss_wgpu`, `ash`, ...). NVIDIA's library must keep
 its own signature: nothing re-signs or strips it (`dist` signs only the
 macOS app, which has no DLSS). The macOS package is as before.
 
-What a DLSS build changes for every player, card or not: Bevy makes the
-renderer through a Vulkan instance alone (so it can add NVIDIA's
-extensions), where wgpu would otherwise pick among Vulkan and DX12 (on
-Windows, Vulkan first when the driver has it). When no Vulkan instance
-can be made (no Vulkan driver), it falls back to wgpu's own choice, DX12
-on Windows; `WGPU_BACKEND` is then read as before. Without an RTX card, or
-a driver without DLSS, the DLSS choices are hidden and a saved one plays as
-TAA (`temporal::choose`).
+What a DLSS build changes for every player, card or not: enabling the `dlss`
+feature turns on Bevy's `raw_vulkan_init`, so Bevy makes the renderer through a
+Vulkan instance alone (to add NVIDIA's extensions) and ignores `WGPU_BACKEND`
+while a Vulkan driver loads. Non-DLSS builds do not enable `raw_vulkan_init`, so
+wgpu picks among Vulkan and DX12 and honours `WGPU_BACKEND` (including DX12
+fallback when Vulkan has no usable adapter). In a DLSS build, when no Vulkan
+instance can be made at all (no Vulkan driver), Bevy falls back to wgpu's own
+choice; if a Vulkan driver loads but exposes no usable adapter, a DLSS build
+stops with "GPU not found" rather than falling back to DX12. Without an RTX
+card, or a driver without DLSS, the DLSS choices are hidden and a saved one
+plays as TAA (`temporal::choose`).
 
 NVIDIA's licence, as it bears on kjk (the NVIDIA RTX SDKs licence and its
 supplement, v. 14 March 2024, in the SDK's `LICENSE.txt`): the SDK's

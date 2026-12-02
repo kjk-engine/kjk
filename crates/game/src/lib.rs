@@ -19,6 +19,8 @@ macro_rules! outln {
     }};
 }
 
+pub(crate) use sim::pending;
+
 pub mod acting;
 mod aim_fx;
 mod aim_pose;
@@ -54,6 +56,8 @@ pub mod dangly;
 pub mod debug_terminal;
 pub mod dialogue_view;
 pub mod display;
+#[cfg(dlss)]
+mod dlss_pass;
 mod dotenv;
 pub mod draw_anim;
 pub mod drawn_floor;
@@ -61,6 +65,7 @@ pub mod duel_view;
 pub mod effects_quality;
 mod emitter_view;
 mod executors;
+pub mod exposure;
 mod extract_gates;
 mod face;
 mod fade_view;
@@ -109,9 +114,13 @@ pub mod launch_times;
 pub mod leader_view;
 pub mod lifecycle;
 mod lifecycle_view;
+#[cfg(feature = "probes")]
+pub use lifecycle_view::scene_hold_probes;
+mod legacy_blend;
+#[cfg(feature = "probes")]
+pub use legacy_blend::probes as legacy_blend_probes;
 pub mod light_probes;
 pub mod lighting_bakes;
-pub mod linear_frame;
 pub mod lobby_guest;
 pub mod lobby_host;
 mod lock_view;
@@ -155,9 +164,15 @@ mod ragdolls;
 pub mod recoil;
 pub mod report;
 pub mod reticle_view;
+pub mod rt_direct;
+pub mod rt_gi;
 mod rulebook_text;
 pub mod splash;
+pub mod ssr;
 pub mod sun;
+pub mod volumetrics;
+pub mod water_sdf;
+pub mod water_spectrum;
 pub use minigame_view::takes_view;
 #[cfg(feature = "probes")]
 pub use prepasses::load_check_probes;
@@ -166,6 +181,7 @@ pub use ragdolls::doll_fits;
 pub use ui_view::hide_probes;
 #[cfg(feature = "probes")]
 pub mod held_probes;
+pub mod particle_light;
 mod particle_surfaces;
 pub mod project_props;
 pub mod ray_structures;
@@ -243,6 +259,7 @@ mod view_rng;
 pub mod viewer;
 pub mod viewer_ja;
 pub mod viewer_rig;
+pub mod visual_settings;
 pub mod walk;
 mod wardrobe;
 mod warmup;

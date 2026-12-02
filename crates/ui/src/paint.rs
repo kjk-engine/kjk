@@ -184,6 +184,9 @@ pub struct Row {
     /// Drawn without a check box's mark, in a list whose rows are check
     /// boxes: an options row that steps a choice or opens a page.
     pub unmarked: bool,
+    /// Non-interactive section header: rendered as a dimmed/accented label,
+    /// with no checkbox, no arrows, and no hover/focus selection highlight.
+    pub section: bool,
     pub icon: Option<String>,
     /// An image at the row's right end, as tall as the row and as wide as
     /// its own shape (a pad's buttons, `icons`).
@@ -1170,16 +1173,18 @@ impl<'a> Painter<'a> {
                 && !is_selected
                 && view.hover.is_some_and(|(hovered, _)| hovered == index);
             let row_state = ControlState {
-                focused: is_focused,
+                focused: !row.section && is_focused,
                 disabled: state.disabled,
-                selected: if proto.kind == Kind::CheckBox {
+                selected: if row.section {
+                    false
+                } else if proto.kind == Kind::CheckBox {
                     row.checked
                 } else {
                     row.checked || is_selected
                 },
-                hovered: is_hovered,
-                greyed: row.greyed,
-                unmarked: row.unmarked,
+                hovered: !row.section && is_hovered,
+                greyed: row.greyed || row.section,
+                unmarked: row.unmarked || row.section,
                 text: row.told.is_none().then(|| row.text.clone()),
                 strref: row.told,
                 skin_strref: row.told.is_some(),
@@ -1189,7 +1194,7 @@ impl<'a> Painter<'a> {
             let start = out.quads.len();
             if row.cells.is_empty() {
                 self.row(&placed, row, &row_state, out);
-                if row.arrows {
+                if row.arrows && !row.section {
                     // KOTOR 2's own arrow colour, lit and greyed as the row.
                     let tint = if row_state.focused || row.greyed {
                         self.text_color(&placed, &row_state, None)
