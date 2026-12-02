@@ -4405,12 +4405,6 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         }
         return vec4<f32>(shown, 1.0);
     }
-    let fog_active = (params.flags & FOG) != 0u
-        && (enhanced || (params.flags & (OPAQUE_SURFACE | DISCARD_ZERO_ALPHA)) != 0u);
-    if fog_active {
-        let fog_col = select(params.fog_color.rgb, decode_22(params.fog_color.rgb), linear_output);
-        colour = fog(colour, in.world_position.xyz, params.fog_range, fog_col);
-    }
     // An env-mapped texture's alpha is the shine's mask, not coverage: a
     // see-through mesh takes only its own alpha (reone's OIT model does the
     // same), so Dantooine's crystals (alpha 0.9, DXT5 masks) stay solid.
@@ -4435,6 +4429,12 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         colour = colour * vcol * in.color.a;
     }
 #endif
+    let fog_active = (params.flags & FOG) != 0u
+        && (enhanced || (params.flags & (OPAQUE_SURFACE | DISCARD_ZERO_ALPHA)) != 0u);
+    if fog_active {
+        let fog_col = select(params.fog_color.rgb, decode_22(params.fog_color.rgb), linear_output);
+        colour = fog(colour, in.world_position.xyz, params.fog_range, fog_col);
+    }
     // Alpha 0 (the vertex's included: a punch-through particle faded out)
     // hides nothing behind it.
     if (params.flags & DISCARD_ZERO_ALPHA) != 0u && alpha == 0.0 {

@@ -1654,9 +1654,14 @@ impl<'t> Spawner<'t> {
         let area = self.area;
         // A mesh with baked light draws with a material of its own, which
         // reads the light from its vertex colours.
+        // `backgroundgeometry` skybox depth-pinning (#938) applies only to
+        // room/skybox models, never to doors, placeables, or creatures (e.g.
+        // TSL's `dor_per03` accidentally has `backgroundgeometry` set on its
+        // `door1`/`door2` panels).
+        let is_background = is_room && !hung && part.background;
         let mut bits = lighting.bits();
         bits[10] |= u32::from(light.is_some()) << 4;
-        bits[10] |= u32::from(part.background) << 5;
+        bits[10] |= u32::from(is_background) << 5;
         let mut new_mode_water: Option<(
             Handle<OdysseyMaterial>,
             OdysseyMaterial,
@@ -1749,7 +1754,7 @@ impl<'t> Spawner<'t> {
                     .shore_water(water_opt.is_none() && material::is_shore_water(texture, diffuse))
                     .lamp_texels(switched > 0.0)
                     .vertex_light(light.is_some())
-                    .background(part.background)
+                    .background(is_background)
                     .culled(culled)
                     .ranked(match (is_room, surface) {
                         (true, Surface::OpaqueAlpha) => texture

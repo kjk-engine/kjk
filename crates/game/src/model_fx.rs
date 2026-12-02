@@ -1790,7 +1790,7 @@ pub(crate) fn sprays(
                     is_static: false,
                     is_room: false,
                     room_flat: false,
-                    fogged: false,
+                    fogged: surface == material::Surface::BlendVertex,
                 };
                 let made = OdysseyMaterial::new(
                     Vec4::ONE,
