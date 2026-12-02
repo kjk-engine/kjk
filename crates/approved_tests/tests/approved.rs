@@ -7834,10 +7834,12 @@ fn item_properties() {
 /// its facts in both (TSL's B-4D4 through the docks, added 2026-11-17,
 /// awaiting approval); the experience gained while switched left behind
 /// when switching back (TSL's prologue, added 2026-11-24, awaiting
-/// approval); the sim alone.
+/// approval); a creature added by object without joining the party keeps
+/// its own experience instead of inheriting the party's pool (TSL's B-4D4
+/// and Bao-Dur's Remote, added 2026-12-02); the sim alone.
 #[test]
 fn switch_player_character() {
-    probed("switch", &sim::switch::probes(), 30);
+    probed("switch", &sim::switch::probes(), 31);
 }
 
 /// Encounters count the drivers (I31): `sim::scaling::probes`, and

@@ -282,6 +282,7 @@ pub(crate) fn script_library(
         .with_move_rates(move_rates(source))
         .with_drive_walks(drive_walks(source))
         .with_footsteps(footsteps(source))
+        .with_grounded(grounded(source))
         .with_appearance_rates(appearance_rates(source))
         .with_regeneration(regeneration(source))
         .with_health_regeneration(health_regeneration(source))
@@ -499,6 +500,34 @@ fn footsteps(source: &dyn Source) -> Vec<u8> {
             (table.int(row, "footsteptype"))
                 .and_then(|row| u8::try_from(row).ok())
                 .unwrap_or(sim::script::NO_FOOTSTEPS)
+        })
+        .collect()
+}
+
+/// Each `appearance.2da` row whose droid body stays grounded without
+/// rolling or floating footsteps (`Library::legless`): creature-model (`L`)
+/// walking droids such as B-4D4 and silent small droids such as Bao-Dur's
+/// Remote.
+fn grounded(source: &dyn Source) -> Vec<bool> {
+    let Some(table) = appearance_table(source) else {
+        return Vec::new();
+    };
+    (0..table.cells.len())
+        .map(|row| {
+            let footstep = table
+                .int(row, "footsteptype")
+                .and_then(|value| u8::try_from(value).ok());
+            let modeltype = table.text(row, "modeltype");
+            let sound = table
+                .int(row, "soundapptype")
+                .and_then(|value| u8::try_from(value).ok());
+            let creature_droid = modeltype.is_some_and(|kind| kind.eq_ignore_ascii_case("L"))
+                && footstep.is_some_and(|step| {
+                    rules::movement::body::GROUNDED_DROID_FOOTSTEPS.contains(&step)
+                });
+            let silent_droid =
+                footstep.is_none() && sound == Some(rules::movement::body::SILENT_DROID_SOUND);
+            creature_droid || silent_droid
         })
         .collect()
 }
