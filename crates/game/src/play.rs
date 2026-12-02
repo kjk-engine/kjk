@@ -107,6 +107,8 @@ pub struct Options<'a> {
     /// The character the first seat plays as, when one was made (a new
     /// world's only: a save's players are its own).
     pub made: Option<crate::persona::Made<'a>>,
+    /// Optional validated mod staging profile and runtime rulebook overlay.
+    pub profile: Option<Arc<crate::profile::LoadedProfile>>,
 }
 
 /// Everything a play run needs: the scene to draw, the sim to host, the
@@ -743,17 +745,25 @@ pub fn load_for(
             .or(story_seats)
             .unwrap_or(1)
     });
+    let active_rules = options
+        .profile
+        .as_ref()
+        .map(|loaded| Arc::clone(&loaded.rules))
+        .unwrap_or_else(|| Arc::new(rules::RuleBook::defaults()));
     let (stage, ja) = std::thread::scope(|scope| {
-        let stage = scope.spawn(|| {
+        let profile = options.profile.as_deref();
+        let stage_anims = Arc::new(anims.clone());
+        let stage = scope.spawn(move || {
             timed("kotor stage", || {
-                Stage::named(
+                Stage::named_with_profile(
                     discovery,
                     stage_name,
                     arrive,
-                    Arc::new(anims.clone()),
+                    stage_anims,
                     true,
                     seats,
                     players,
+                    profile,
                 )
             })
         });
@@ -791,7 +801,17 @@ pub fn load_for(
     // The module stage's installer has the base layers open already.
     let base = timed("kotor resolver", || match &stage.installer {
         Some(installer) => installer.base_resolver().cloned(),
-        None => viewer::resolver(discovery, Game::Kotor1, None),
+        None => match options
+            .profile
+            .as_deref()
+            .filter(|loaded| loaded.profile.game == Game::Kotor1)
+        {
+            Some(loaded) => {
+                crate::installs::open_with_profile(discovery, Game::Kotor1, loaded, None)
+                    .and_then(|install| install.base().cloned())
+            }
+            None => viewer::resolver(discovery, Game::Kotor1, None),
+        },
     });
     // Through the first module's archives, as the armory and the wardrobe
     // read later (a module's own armour, body or weapon).
@@ -850,7 +870,7 @@ pub fn load_for(
             }
             let at_entry =
                 (options.at).is_some() && stage.plan.is_none() && stage.level.module().is_some();
-            let (world, first) = stage.world(1)?;
+            let (world, first) = stage.world_with_rules(1, Arc::clone(&active_rules))?;
             let mut world =
                 stage::with_followers(world, options.followers, stage.installer.as_deref())?;
             crate::by_hand::set_globals(&mut world, options.globals);
@@ -925,6 +945,9 @@ pub fn load_for(
             (world, first)
         }
     };
+    if options.profile.is_some() {
+        world.set_rules(Arc::clone(&active_rules));
+    }
     let bodies_started = std::time::Instant::now();
     let tsl = world.level().game() == sim::combat::passive::Game::Tsl;
     let wears = wears(
@@ -1068,6 +1091,7 @@ pub fn load_for(
         net: crate::sim_host::Net::Solo,
         seat: sim::Seat(options.seat),
         step_policy: crate::sim_host::StepPolicy::from_env(),
+        rules: active_rules,
     };
     let view = PlayViewSetup {
         bodies,

@@ -193,9 +193,25 @@ impl Stage {
         seats: u8,
         players: u8,
     ) -> Result<Stage, String> {
+        Self::module_with_profile(
+            discovery, module, arrival, anims, scene, seats, players, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn module_with_profile(
+        discovery: &Discovery,
+        module: &str,
+        arrival: Option<&str>,
+        anims: Arc<AnimTable>,
+        scene: bool,
+        seats: u8,
+        players: u8,
+        profile: Option<&crate::profile::LoadedProfile>,
+    ) -> Result<Stage, String> {
         let installer = crate::launch_times::timed("kotor stage/installer", || {
             let game = crate::installs::game_of_module(discovery, module);
-            Installer::new(discovery, game, anims)
+            Installer::open_with_profile(discovery, game, anims, true, profile)
         })?;
         let installer = Arc::new(installer);
         let request = installer
@@ -233,9 +249,25 @@ impl Stage {
         anims: Arc<AnimTable>,
         seats: u8,
     ) -> Result<Stage, String> {
+        Self::arena_with_profile(discovery, module, anims, seats, None)
+    }
+
+    fn arena_with_profile(
+        discovery: &Discovery,
+        module: &str,
+        anims: Arc<AnimTable>,
+        seats: u8,
+        profile: Option<&crate::profile::LoadedProfile>,
+    ) -> Result<Stage, String> {
         use crate::arena;
         let game = crate::installs::game_of_module(discovery, module);
-        let installer = Arc::new(Installer::new(discovery, game, anims.clone())?);
+        let installer = Arc::new(Installer::open_with_profile(
+            discovery,
+            game,
+            anims.clone(),
+            true,
+            profile,
+        )?);
         let prepared = installer.prepare(&installer.request(module, None, seats), false)?;
         let level = arena::level(&prepared.plan.level, anims)?;
         let sheet = arena::sheet_for(&level);
@@ -263,10 +295,25 @@ impl Stage {
         anims: Arc<AnimTable>,
         seats: u8,
     ) -> Result<Stage, String> {
+        Self::floors_with_profile(discovery, anims, seats, None)
+    }
+
+    fn floors_with_profile(
+        discovery: &Discovery,
+        anims: Arc<AnimTable>,
+        seats: u8,
+        profile: Option<&crate::profile::LoadedProfile>,
+    ) -> Result<Stage, String> {
         use crate::{arena, floor_arena};
         let module = arena::BASE_MODULE;
         let game = crate::installs::game_of_module(discovery, module);
-        let installer = Arc::new(Installer::new(discovery, game, anims.clone())?);
+        let installer = Arc::new(Installer::open_with_profile(
+            discovery,
+            game,
+            anims.clone(),
+            true,
+            profile,
+        )?);
         let prepared = installer.prepare(&installer.request(module, None, seats), false)?;
         let world = floor_arena::collision();
         let mut notes = Vec::new();
@@ -310,7 +357,21 @@ impl Stage {
         scene: bool,
         seats: u8,
     ) -> Result<Stage, String> {
-        let mut stage = Stage::module(discovery, module, arrival, anims, scene, seats, 1)?;
+        Self::module_arena_with_profile(discovery, module, arrival, anims, scene, seats, None)
+    }
+
+    fn module_arena_with_profile(
+        discovery: &Discovery,
+        module: &str,
+        arrival: Option<&str>,
+        anims: Arc<AnimTable>,
+        scene: bool,
+        seats: u8,
+        profile: Option<&crate::profile::LoadedProfile>,
+    ) -> Result<Stage, String> {
+        let mut stage = Stage::module_with_profile(
+            discovery, module, arrival, anims, scene, seats, 1, profile,
+        )?;
         let mut data = stage
             .level
             .module()
@@ -347,32 +408,61 @@ impl Stage {
         seats: u8,
         players: u8,
     ) -> Result<Stage, String> {
+        Self::named_with_profile(discovery, name, arrival, anims, scene, seats, players, None)
+    }
+
+    /// [`Self::named`] using `profile` (when provided) to mount virtual
+    /// mod layers for KOTOR module installs.
+    #[allow(clippy::too_many_arguments)]
+    pub fn named_with_profile(
+        discovery: &Discovery,
+        name: &str,
+        arrival: Option<&str>,
+        anims: Arc<AnimTable>,
+        scene: bool,
+        seats: u8,
+        players: u8,
+        profile: Option<&crate::profile::LoadedProfile>,
+    ) -> Result<Stage, String> {
         match name {
             "course" => Ok(Stage::course(anims, seats)),
             "duel" => Ok(Stage::duel(anims, seats)),
             "ring" => Ok(Stage::ring(anims, seats)),
-            "arena" => Stage::arena(discovery, crate::arena::BASE_MODULE, anims, seats),
-            crate::floor_arena::NAME => Stage::floors(discovery, anims, seats),
-            crate::arena::SANDBOX => Stage::module_arena(
+            "arena" => Stage::arena_with_profile(
+                discovery,
+                crate::arena::BASE_MODULE,
+                anims,
+                seats,
+                profile,
+            ),
+            crate::floor_arena::NAME => {
+                Stage::floors_with_profile(discovery, anims, seats, profile)
+            }
+            crate::arena::SANDBOX => Stage::module_arena_with_profile(
                 discovery,
                 crate::arena::SANDBOX_MODULE,
                 arrival.or(Some(crate::arena::SANDBOX_ARRIVAL)),
                 anims,
                 scene,
                 seats,
+                profile,
             )
             .map(Stage::without_creatures)
-            .and_then(|stage| stage.with_debug_terminal(discovery)),
+            .and_then(|stage| stage.with_debug_terminal_with_profile(discovery, profile)),
             _ if let Some(level) = name.strip_prefix("ja:") => {
                 Stage::ja_level(discovery, level, anims, seats)
             }
             _ if let Some(base) = name.strip_prefix("arena:") => {
-                Stage::arena(discovery, base, anims, seats)
+                Stage::arena_with_profile(discovery, base, anims, seats, profile)
             }
             _ if let Some(module) = name.strip_prefix("arena@") => {
-                Stage::module_arena(discovery, module, arrival, anims, scene, seats)
+                Stage::module_arena_with_profile(
+                    discovery, module, arrival, anims, scene, seats, profile,
+                )
             }
-            module => Stage::module(discovery, module, arrival, anims, scene, seats, players),
+            module => Stage::module_with_profile(
+                discovery, module, arrival, anims, scene, seats, players, profile,
+            ),
         }
     }
 
@@ -410,14 +500,23 @@ impl Stage {
     /// scripts, conversation, lock, items or hit points of its own, so that
     /// a use of it opens the character page and nothing else. The arena's
     /// step makes it beside the arrival (`Rules::terminal`).
-    fn with_debug_terminal(mut self, discovery: &Discovery) -> Result<Stage, String> {
+    fn with_debug_terminal_with_profile(
+        mut self,
+        discovery: &Discovery,
+        profile: Option<&crate::profile::LoadedProfile>,
+    ) -> Result<Stage, String> {
         let rules = self
             .level
             .arena_rules()
             .cloned()
             .ok_or("the stage has no arena rules")?;
         let template = sim::arena::TERMINAL_TEMPLATE;
-        let install = crate::installs::open(discovery, vfs::Game::Kotor1)?;
+        let install = match profile.filter(|loaded| loaded.profile.game == vfs::Game::Kotor1) {
+            Some(loaded) => {
+                crate::installs::open_with_profile(discovery, vfs::Game::Kotor1, loaded, None)?
+            }
+            None => crate::installs::open(discovery, vfs::Game::Kotor1)?,
+        };
         let source = crate::modules::ResolverSource(install.base()?);
         let facts = session::placeable_facts(&source, template)
             .ok_or(format!("the KOTOR 1 install has no {template}"))?;
@@ -476,6 +575,15 @@ impl Stage {
     /// the duel floor facing off), in a module committed from its plan
     /// (the first install).
     pub fn world(&self, seed: u64) -> Result<(SimWorld, Option<Announcement>), String> {
+        self.world_with_rules(seed, Arc::new(rules::RuleBook::defaults()))
+    }
+
+    /// [`Self::world`] constructed with a runtime [`rules::RuleBook`].
+    pub fn world_with_rules(
+        &self,
+        seed: u64,
+        rulebook: Arc<rules::RuleBook>,
+    ) -> Result<(SimWorld, Option<Announcement>), String> {
         let config = WorldConfig {
             seed,
             seats: self.seats,
@@ -489,22 +597,22 @@ impl Stage {
             // A Jedi Academy level's doors are a module's objects: the world
             // installs the module, as a plan's commit would.
             None if self.level.module().is_some() => {
-                let mut world =
-                    SimWorld::new(config, sim::Level::arena()).map_err(|e| e.to_string())?;
+                let mut world = SimWorld::new_with_rules(config, sim::Level::arena(), rulebook)
+                    .map_err(|e| e.to_string())?;
                 (world.install(self.level.clone(), None)).map_err(|e| e.to_string())?;
                 Ok((world, None))
             }
             None => {
-                let mut world =
-                    SimWorld::new(config, self.level.clone()).map_err(|e| e.to_string())?;
+                let mut world = SimWorld::new_with_rules(config, self.level.clone(), rulebook)
+                    .map_err(|e| e.to_string())?;
                 if let Some(apart) = self.face_off {
                     world = face_off(&mut world, apart)?;
                 }
                 Ok((world, None))
             }
             Some(plan) => {
-                let mut world =
-                    SimWorld::new(config, sim::Level::arena()).map_err(|e| e.to_string())?;
+                let mut world = SimWorld::new_with_rules(config, sim::Level::arena(), rulebook)
+                    .map_err(|e| e.to_string())?;
                 let announcement = plan.commit(&mut world).map_err(|e| e.to_string())?;
                 Ok((world, Some(announcement)))
             }
@@ -599,7 +707,12 @@ fn face_off(world: &mut SimWorld, apart: f32) -> Result<SimWorld, String> {
             me.view[1] + 180.0,
         ));
     }
-    SimWorld::from_snapshot(&start, world.level().clone()).map_err(|e| e.to_string())
+    SimWorld::from_snapshot_with_rules(
+        &start,
+        world.level().clone(),
+        Arc::new(world.rules().clone()),
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// `world` with its module's creatures tagged in `tags` in the party, as

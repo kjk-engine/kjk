@@ -83,7 +83,9 @@ pub const FILE: &str = "fingerprint.txt";
 /// a set without `fingerprint.txt` is checked as well.
 /// Format 3 (29 November 2026): linear HDR `.klm` lightmaps, `.dir.png`
 /// dominant directional maps, and `probes-hybrid.bin` indirect probes.
-pub const FORMAT: u32 = 2 + crate::pending::BAKE;
+/// 3: linear HDR .klm lightmaps, .dir.png dominant directional maps, and
+/// probes-hybrid.bin indirect probes.
+pub const FORMAT: u32 = 3 + crate::pending::BAKE;
 
 /// The version of the exact lines (`Exact`), written in their `exact` line.
 /// A set whose exact lines are of another version is judged by `rooms` and

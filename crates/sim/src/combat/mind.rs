@@ -197,7 +197,12 @@ pub enum Attack {
 /// How near (units, centre to centre) a creature whose blows reach `reach`
 /// comes before it attacks (`ai.hands.blow_share` of it).
 pub fn blow_from(reach: f32) -> f32 {
-    reach * hands::BLOW_SHARE
+    blow_from_with_rules(reach, &rules::DEFAULTS)
+}
+
+/// [`blow_from`] reading a live [`rules::RuleBook`].
+pub fn blow_from_with_rules(reach: f32, book: &rules::RuleBook) -> f32 {
+    reach * book.ai.hands.blow_share
 }
 
 /// What a creature does this tick about `target` (looked at `at`, units:
@@ -214,23 +219,48 @@ pub fn engage(
     time_ms: u64,
     steady: bool,
 ) -> Command {
+    engage_with_rules(
+        me,
+        player,
+        from,
+        at,
+        attack,
+        time_ms,
+        steady,
+        &rules::DEFAULTS,
+    )
+}
+
+/// [`engage`] reading a live [`rules::RuleBook`].
+#[allow(clippy::too_many_arguments)]
+pub fn engage_with_rules(
+    me: SimId,
+    player: &MotionState,
+    from: Vec3,
+    at: Vec3,
+    attack: Attack,
+    time_ms: u64,
+    steady: bool,
+    book: &rules::RuleBook,
+) -> Command {
+    let hands = &book.ai.hands;
     let (pitch, yaw) = aim(from, at);
-    let off = if steady { 0.0 } else { AIM_ERROR };
-    let pitch = pitch + wander(time_ms, me, 1) * off * hands::PITCH_SHARE;
+    let off = if steady { 0.0 } else { hands.aim_error };
+    let pitch = pitch + wander(time_ms, me, 1) * off * hands.pitch_share;
     let yaw = yaw + wander(time_ms, me, 2) * off;
     let mut command = looking(player, pitch, yaw);
-    if turn(player.view[1], yaw).abs() >= FIRE_CONE {
+    if turn(player.view[1], yaw).abs() >= hands.fire_cone {
         return command;
     }
     let flat = math::flat_distance(at, player.origin);
     match attack {
         Attack::Ranged => command.buttons |= buttons::ATTACK,
         Attack::Swing => {
-            if flat > REACH {
+            if flat > hands.reach {
                 command.forward = 127;
             }
-            if flat <= STRIKE {
-                let pick = (hash(time_ms / SWING_EVERY_MS, me, 3) + 1.0) * 0.5;
+            if flat <= hands.strike {
+                let pick = (hash(time_ms / hands.swing_every_ms, me, 3) + 1.0) * 0.5;
                 let (forward, right) =
                     SWINGS[((pick * SWINGS.len() as f32) as usize).min(SWINGS.len() - 1)];
                 command.buttons |= buttons::ATTACK;
@@ -239,7 +269,7 @@ pub fn engage(
             }
         }
         Attack::Blow(reach) => {
-            if flat > blow_from(reach) {
+            if flat > blow_from_with_rules(reach, book) {
                 command.forward = 127;
             } else {
                 command.buttons |= buttons::ATTACK;

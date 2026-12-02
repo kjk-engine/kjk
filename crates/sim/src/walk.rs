@@ -10,7 +10,6 @@
 use std::sync::Arc;
 
 use collision::UNIT;
-use rules::walking::pace;
 
 use crate::combat::mind;
 use crate::input::Command;
@@ -27,40 +26,46 @@ use crate::world::{Level, near_door};
 /// under the walls' feet. The navigation mesh is baked for it.
 pub const CLEARANCE: f32 = rules::walking::route::CLEARANCE;
 
-/// How far (metres) over or under a scripted move's goal its floor is
-/// looked for (`on_floor`).
-const GOAL_COLUMN_M: f32 = rules::walking::searches::GOAL_COLUMN_M;
-
 /// A character this close to a corner (units, seen from above) has
 /// reached it; so has one this close to the way on from it.
 pub const REACHED: f32 = rules::walking::route::REACHED;
 
+fn pass_units(book: &rules::RuleBook) -> f32 {
+    2.0 * motion::HALF_WIDTH + book.walking.route.pass_margin
+}
+
 /// The navigation mesh's face under a point (metres): its floor within
-/// `FLOOR_BELOW_M` under it or `FLOOR_ABOVE_M` over it (`JaBox`).
-fn face_under(nav: &collision::nav::NavMesh, point: Vec3) -> Option<u32> {
-    face_under_profile(nav, point, collision::nav::NavProfile::JaBox)
+/// `floor_below_m` under it or `floor_above_m` over it (`JaBox`).
+fn face_under(nav: &collision::nav::NavMesh, point: Vec3, book: &rules::RuleBook) -> Option<u32> {
+    face_under_profile(nav, point, collision::nav::NavProfile::JaBox, book)
 }
 
 fn face_under_profile(
     nav: &collision::nav::NavMesh,
     point: Vec3,
     profile: collision::nav::NavProfile,
+    book: &rules::RuleBook,
 ) -> Option<u32> {
-    nav.locate_profile(point, FLOOR_BELOW_M, FLOOR_ABOVE_M, profile)
+    nav.locate_profile(
+        point,
+        book.walking.searches.floor_below_m,
+        book.walking.searches.floor_above_m,
+        profile,
+    )
 }
 
 /// Narrow-gap cost parameters for [`collision::nav::NavProfile::Walkmesh`].
 pub fn walkmesh_costs() -> collision::nav::WalkmeshCosts {
-    collision::nav::WalkmeshCosts {
-        preferred_clear_mm: rules::walking::walkmesh::PREFERRED_CLEAR_MM,
-        narrow_max_pct: rules::walking::walkmesh::NARROW_MAX_PCT,
-    }
+    walkmesh_costs_with_rules(&rules::DEFAULTS)
 }
 
-/// How far (metres) under and over a point its floor on the mesh is
-/// looked for (`face_under`).
-const FLOOR_BELOW_M: f32 = rules::walking::searches::FLOOR_BELOW_M;
-const FLOOR_ABOVE_M: f32 = rules::walking::searches::FLOOR_ABOVE_M;
+/// [`walkmesh_costs`] reading a live [`rules::RuleBook`].
+pub fn walkmesh_costs_with_rules(book: &rules::RuleBook) -> collision::nav::WalkmeshCosts {
+    collision::nav::WalkmeshCosts {
+        preferred_clear_mm: book.walking.walkmesh.preferred_clear_mm,
+        narrow_max_pct: book.walking.walkmesh.narrow_max_pct,
+    }
+}
 
 #[cfg(feature = "probes")]
 std::thread_local! {
@@ -160,7 +165,18 @@ pub fn route(
     to: Vec3,
     state: &dyn Fn(u32) -> ObjectState,
 ) -> Option<Vec<Vec3>> {
-    route_round(level, from, to, state, &|_| false)
+    route_with_rules(level, from, to, state, &rules::DEFAULTS)
+}
+
+/// [`route`] reading a live [`rules::RuleBook`].
+pub fn route_with_rules(
+    level: &Level,
+    from: Vec3,
+    to: Vec3,
+    state: &dyn Fn(u32) -> ObjectState,
+    book: &rules::RuleBook,
+) -> Option<Vec<Vec3>> {
+    route_round_with_rules(level, from, to, state, &|_| false, book)
 }
 
 /// Whether a way leads a walker standing at `from` (its origin, units) to
@@ -170,17 +186,54 @@ pub fn route(
 /// farther off has no way (a Vulkar patrol droid told otherwise walked on
 /// and on and never came to its fight). A level with no mesh is open.
 pub fn leads(level: &Level, from: Vec3, to: Vec3, state: &dyn Fn(u32) -> ObjectState) -> bool {
-    leads_profile(level, from, to, state, collision::nav::NavProfile::JaBox)
+    leads_with_rules(level, from, to, state, &rules::DEFAULTS)
+}
+
+/// [`leads`] reading a live [`rules::RuleBook`].
+pub fn leads_with_rules(
+    level: &Level,
+    from: Vec3,
+    to: Vec3,
+    state: &dyn Fn(u32) -> ObjectState,
+    book: &rules::RuleBook,
+) -> bool {
+    leads_profile(
+        level,
+        from,
+        to,
+        state,
+        collision::nav::NavProfile::JaBox,
+        book,
+    )
 }
 
 /// [`leads`] on [`collision::nav::NavProfile::Walkmesh`].
+#[cfg_attr(not(feature = "probes"), allow(dead_code))]
 pub fn leads_walkmesh(
     level: &Level,
     from: Vec3,
     to: Vec3,
     state: &dyn Fn(u32) -> ObjectState,
 ) -> bool {
-    leads_profile(level, from, to, state, collision::nav::NavProfile::Walkmesh)
+    leads_walkmesh_with_rules(level, from, to, state, &rules::DEFAULTS)
+}
+
+/// [`leads_walkmesh`] reading a live [`rules::RuleBook`].
+pub fn leads_walkmesh_with_rules(
+    level: &Level,
+    from: Vec3,
+    to: Vec3,
+    state: &dyn Fn(u32) -> ObjectState,
+    book: &rules::RuleBook,
+) -> bool {
+    leads_profile(
+        level,
+        from,
+        to,
+        state,
+        collision::nav::NavProfile::Walkmesh,
+        book,
+    )
 }
 
 fn leads_profile(
@@ -189,13 +242,16 @@ fn leads_profile(
     to: Vec3,
     state: &dyn Fn(u32) -> ObjectState,
     profile: collision::nav::NavProfile,
+    book: &rules::RuleBook,
 ) -> bool {
     level.nav().is_none()
-        || route_round_profile(level, from, to, state, &|_| false, profile).is_some()
-        || back_on_profile(level, from, profile)
+        || route_round_profile_with_rules(level, from, to, state, &|_| false, profile, book)
+            .is_some()
+        || back_on_profile(level, from, profile, book)
             .filter(|on| math::flat_distance(*on, from) <= REACHED)
             .is_some_and(|on| {
-                route_round_profile(level, on, to, state, &|_| false, profile).is_some()
+                route_round_profile_with_rules(level, on, to, state, &|_| false, profile, book)
+                    .is_some()
             })
 }
 
@@ -209,13 +265,26 @@ pub fn route_round(
     state: &dyn Fn(u32) -> ObjectState,
     walled: &dyn Fn(u32) -> bool,
 ) -> Option<Vec<Vec3>> {
-    route_round_profile(
+    route_round_with_rules(level, from, to, state, walled, &rules::DEFAULTS)
+}
+
+/// [`route_round`] reading a live [`rules::RuleBook`].
+pub fn route_round_with_rules(
+    level: &Level,
+    from: Vec3,
+    to: Vec3,
+    state: &dyn Fn(u32) -> ObjectState,
+    walled: &dyn Fn(u32) -> bool,
+    book: &rules::RuleBook,
+) -> Option<Vec<Vec3>> {
+    route_round_profile_with_rules(
         level,
         from,
         to,
         state,
         walled,
         collision::nav::NavProfile::JaBox,
+        book,
     )
 }
 
@@ -230,7 +299,20 @@ pub fn route_round_profile(
     walled: &dyn Fn(u32) -> bool,
     profile: collision::nav::NavProfile,
 ) -> Option<Vec<Vec3>> {
-    route_round_avoid(level, from, to, state, walled, profile, 0, &[])
+    route_round_profile_with_rules(level, from, to, state, walled, profile, &rules::DEFAULTS)
+}
+
+/// [`route_round_profile`] reading a live [`rules::RuleBook`].
+pub fn route_round_profile_with_rules(
+    level: &Level,
+    from: Vec3,
+    to: Vec3,
+    state: &dyn Fn(u32) -> ObjectState,
+    walled: &dyn Fn(u32) -> bool,
+    profile: collision::nav::NavProfile,
+    book: &rules::RuleBook,
+) -> Option<Vec<Vec3>> {
+    route_round_avoid_with_rules(level, from, to, state, walled, profile, 0, &[], book)
 }
 
 /// `route_round_profile` with optional entry-charged [`collision::nav::BlockerDisk`]
@@ -246,9 +328,35 @@ pub fn route_round_avoid(
     blocker_penalty_mm: u32,
     blockers: &[collision::nav::BlockerDisk],
 ) -> Option<Vec<Vec3>> {
+    route_round_avoid_with_rules(
+        level,
+        from,
+        to,
+        state,
+        walled,
+        profile,
+        blocker_penalty_mm,
+        blockers,
+        &rules::DEFAULTS,
+    )
+}
+
+/// [`route_round_avoid`] reading a live [`rules::RuleBook`].
+#[allow(clippy::too_many_arguments)]
+pub fn route_round_avoid_with_rules(
+    level: &Level,
+    from: Vec3,
+    to: Vec3,
+    state: &dyn Fn(u32) -> ObjectState,
+    walled: &dyn Fn(u32) -> bool,
+    profile: collision::nav::NavProfile,
+    blocker_penalty_mm: u32,
+    blockers: &[collision::nav::BlockerDisk],
+    book: &rules::RuleBook,
+) -> Option<Vec<Vec3>> {
     let nav = level.nav()?;
     let start = soles(from);
-    let shut = face_under_profile(nav, start, profile)
+    let shut = face_under_profile(nav, start, profile, book)
         .and_then(|face| nav.faces[face as usize].entity)
         .filter(|index| {
             level.placed().get(*index as usize).is_some_and(|object| {
@@ -256,11 +364,13 @@ pub fn route_round_avoid(
                     || object.kind == ObjectKind::Door && !passable(level, *index, state(*index))
             })
         });
-    let mut starts = shut.map_or_else(Vec::new, |door| outside_profile(nav, start, door, profile));
+    let mut starts = shut.map_or_else(Vec::new, |door| {
+        outside_profile(nav, start, door, profile, book)
+    });
     starts.push(start);
     let costs = match profile {
         collision::nav::NavProfile::JaBox => collision::nav::WalkmeshCosts::NONE,
-        collision::nav::NavProfile::Walkmesh => walkmesh_costs(),
+        collision::nav::NavProfile::Walkmesh => walkmesh_costs_with_rules(book),
     };
     let finished = |raw: &[Vec3]| {
         let last = raw.len().saturating_sub(1);
@@ -273,12 +383,12 @@ pub fn route_round_avoid(
                 if profile == collision::nav::NavProfile::Walkmesh || at == last {
                     origin
                 } else {
-                    clear(level, origin)
+                    clear_with_rules(level, origin, book)
                 }
             })
             .collect();
         if profile == collision::nav::NavProfile::JaBox {
-            fit_legs(level, from, &mut corners);
+            fit_legs(level, from, &mut corners, book);
         }
         corners
     };
@@ -287,10 +397,10 @@ pub fn route_round_avoid(
     // placeable's own faces do not cover. A route over that floor sent a
     // player in Taris's Lower City into a rubble pile again and again. The
     // faces under such a corner are kept off and the route is planned again,
-    // at most `PLACEABLE_TRIES` times. `Walkmesh` already bakes placeable
+    // at most `placeable_tries` times. `Walkmesh` already bakes placeable
     // footprint clearance into its portals and plans once.
     let tries = match profile {
-        collision::nav::NavProfile::JaBox => PLACEABLE_TRIES,
+        collision::nav::NavProfile::JaBox => book.walking.searches.placeable_tries,
         collision::nav::NavProfile::Walkmesh => 0,
     };
     starts.into_iter().find_map(|start| {
@@ -316,7 +426,7 @@ pub fn route_round_avoid(
                 return Some(corners);
             }
             let turns = corners.len().saturating_sub(1);
-            let inside = (0..turns).find(|at| level.in_placeable(corners[*at]));
+            let inside = (0..turns).find(|at| level.in_placeable_with_rules(corners[*at], book));
             let faces: Vec<u32> = inside
                 .into_iter()
                 .flat_map(|at| faces_round(nav, soles(corners[at])))
@@ -346,7 +456,7 @@ pub fn route_round_avoid(
 /// a point, and a doorway's walkable floor may run on under the wall beside
 /// it: Nar Shaddaa's refugee quad routed its upper level's doors at their
 /// far ends, where the body met the wall and never touched the door.
-fn fit_legs(level: &Level, from: Vec3, corners: &mut [Vec3]) {
+fn fit_legs(level: &Level, from: Vec3, corners: &mut [Vec3], book: &rules::RuleBook) {
     let Some(nav) = level.nav() else {
         return;
     };
@@ -380,7 +490,10 @@ fn fit_legs(level: &Level, from: Vec3, corners: &mut [Vec3]) {
         let fits =
             |corner: Vec3, to: Vec3| level.fits_level(to) && nav.keeps_to(soles(corner), soles(to));
         let into = point(corners, before.and_then(|i| i.checked_sub(1)));
-        let shifted = CLEAR_RINGS
+        let shifted = book
+            .walking
+            .searches
+            .clear_rings
             .iter()
             .flat_map(|&far| [far, -far])
             .map(|far| {
@@ -610,51 +723,86 @@ impl Ways for Walled<'_> {
 /// `route` through `ways`: off the faces it keeps off where a way round
 /// them leads, else through them.
 pub fn route_ways(level: &Level, from: Vec3, to: Vec3, ways: &dyn Ways) -> Option<Vec<Vec3>> {
-    route_round(level, from, to, &|index| ways.door(index), &|face| {
-        ways.walls(face)
-    })
-    .or_else(|| route(level, from, to, &|index| ways.door(index)))
+    route_ways_with_rules(level, from, to, ways, &rules::DEFAULTS)
+}
+
+/// [`route_ways`] reading a live [`rules::RuleBook`].
+pub fn route_ways_with_rules(
+    level: &Level,
+    from: Vec3,
+    to: Vec3,
+    ways: &dyn Ways,
+    book: &rules::RuleBook,
+) -> Option<Vec<Vec3>> {
+    route_round_with_rules(
+        level,
+        from,
+        to,
+        &|index| ways.door(index),
+        &|face| ways.walls(face),
+        book,
+    )
+    .or_else(|| route_with_rules(level, from, to, &|index| ways.door(index), book))
 }
 
 /// [`route_ways`] on [`collision::nav::NavProfile::Walkmesh`].
+#[cfg_attr(not(feature = "probes"), allow(dead_code))]
 pub fn route_ways_walkmesh(
     level: &Level,
     from: Vec3,
     to: Vec3,
     ways: &dyn Ways,
 ) -> Option<Vec<Vec3>> {
+    route_ways_walkmesh_with_rules(level, from, to, ways, &rules::DEFAULTS)
+}
+
+/// [`route_ways_walkmesh`] reading a live [`rules::RuleBook`].
+pub fn route_ways_walkmesh_with_rules(
+    level: &Level,
+    from: Vec3,
+    to: Vec3,
+    ways: &dyn Ways,
+    book: &rules::RuleBook,
+) -> Option<Vec<Vec3>> {
     let profile = collision::nav::NavProfile::Walkmesh;
-    route_round_profile(
+    route_round_profile_with_rules(
         level,
         from,
         to,
         &|index| ways.door(index),
         &|face| ways.walls(face),
         profile,
+        book,
     )
     .or_else(|| {
-        route_round_profile(
+        route_round_profile_with_rules(
             level,
             from,
             to,
             &|index| ways.door(index),
             &|_| false,
             profile,
+            book,
         )
     })
 }
 
 /// The faces of the navigation mesh a body standing at `at` (its origin,
-/// units) keeps a walker off: those within `PASS` of it, seen from above, on
+/// units) keeps a walker off: those within `pass` of it, seen from above, on
 /// its floor. KOTOR's planner tests each line of a way for creatures on it
 /// (`CSWSArea::PathPointDFSGenerateSuccessors` calls `NoCreaturesOnLine`),
 /// so a way is planned past one standing in a gap, not through it.
 pub fn faces_under_body(level: &Level, at: Vec3) -> Vec<bool> {
+    faces_under_body_with_rules(level, at, &rules::DEFAULTS)
+}
+
+/// [`faces_under_body`] reading a live [`rules::RuleBook`].
+pub fn faces_under_body_with_rules(level: &Level, at: Vec3, book: &rules::RuleBook) -> Vec<bool> {
     let Some(nav) = level.nav() else {
         return Vec::new();
     };
     let [x, y, z] = soles(at);
-    let radius = PASS * UNIT;
+    let radius = pass_units(book) * UNIT;
     let outline: Vec<[f32; 2]> = (0..8)
         .map(|k| {
             let (sin, cos) = math::sin_cos_deg(k as f32 * 45.0);
@@ -667,12 +815,25 @@ pub fn faces_under_body(level: &Level, at: Vec3) -> Vec<bool> {
         nav,
         &[outline],
         &inside,
-        (z - FLOOR_BELOW_M, z + FLOOR_ABOVE_M),
+        (
+            z - book.walking.searches.floor_below_m,
+            z + book.walking.searches.floor_above_m,
+        ),
     )
 }
 
 /// `faces_under_made` on `nav`.
 pub fn made_faces(nav: &collision::nav::NavMesh, facts: &ObjectData, at: Vec3) -> Vec<bool> {
+    made_faces_with_rules(nav, facts, at, &rules::DEFAULTS)
+}
+
+/// [`made_faces`] reading a live [`rules::RuleBook`].
+pub fn made_faces_with_rules(
+    nav: &collision::nav::NavMesh,
+    facts: &ObjectData,
+    at: Vec3,
+    book: &rules::RuleBook,
+) -> Vec<bool> {
     let (sin, cos) = math::sin_cos_deg(facts.yaw);
     let place = |x: f32, y: f32| [at[0] + x * cos - y * sin, at[1] + x * sin + y * cos];
     let outlines: Vec<Vec<[f32; 2]>> = facts
@@ -706,12 +867,8 @@ pub fn made_faces(nav: &collision::nav::NavMesh, facts: &ObjectData, at: Vec3) -
         .map(|outline| outline.iter().map(|p| [p[0], p[1], 0.0]).collect())
         .collect();
     let inside = |cell: usize, p: [f32; 2]| inside_outline(&cells[cell], p);
-    faces_under_outlines(
-        nav,
-        &outlines,
-        &inside,
-        (at[2] - FLOOR_BELOW_M, at[2] + FLOOR_BELOW_M),
-    )
+    let below = book.walking.searches.floor_below_m;
+    faces_under_outlines(nav, &outlines, &inside, (at[2] - below, at[2] + below))
 }
 
 /// The faces of `nav` with a corner within `low..=high` (metres) that any of
@@ -772,12 +929,15 @@ fn outside_profile(
     at: Vec3,
     door: u32,
     profile: collision::nav::NavProfile,
+    book: &rules::RuleBook,
 ) -> Vec<Vec3> {
     let mut faces = std::collections::BTreeSet::new();
-    (1..=(DOORWAY_REACH / DOORWAY_STEP) as u32)
-        .flat_map(|ring| ring_round(at, ring as f32 * DOORWAY_STEP))
+    let doorway_reach = book.walking.searches.doorway_reach;
+    let doorway_step = book.walking.searches.doorway_step;
+    (1..=(doorway_reach / doorway_step) as u32)
+        .flat_map(|ring| ring_round(at, ring as f32 * doorway_step))
         .filter(|p| {
-            face_under_profile(nav, *p, profile)
+            face_under_profile(nav, *p, profile, book)
                 .filter(|face| nav.faces[*face as usize].entity != Some(door))
                 .is_some_and(|face| faces.insert(face))
         })
@@ -800,50 +960,78 @@ fn ring_round(at: Vec3, far: f32) -> impl Iterator<Item = Vec3> {
 fn faces_round(nav: &collision::nav::NavMesh, at: Vec3) -> Vec<u32> {
     let mut faces: Vec<u32> = std::iter::once(at)
         .chain(ring_round(at, motion::HALF_WIDTH * UNIT))
-        .filter_map(|point| face_under(nav, point))
+        .filter_map(|point| face_under(nav, point, &rules::DEFAULTS))
         .collect();
     faces.sort_unstable();
     faces.dedup();
     faces
 }
 
-/// How many times a route with a corner in a placeable is planned again.
-const PLACEABLE_TRIES: u32 = rules::walking::searches::PLACEABLE_TRIES;
-
-/// How far (metres) out of a doorway `outside` looks, and in what steps.
-const DOORWAY_REACH: f32 = rules::walking::searches::DOORWAY_REACH;
-const DOORWAY_STEP: f32 = rules::walking::searches::DOORWAY_STEP;
-
 /// Where a character's origin (units) would be to stand at `to` on the
 /// floor (`JaBox`).
 pub fn on_floor(level: &Level, to: Vec3) -> Vec3 {
-    floor_within(level, to, GOAL_COLUMN_M, collision::nav::NavProfile::JaBox)
+    on_floor_with_rules(level, to, &rules::DEFAULTS)
+}
+
+/// [`on_floor`] reading a live [`rules::RuleBook`].
+pub fn on_floor_with_rules(level: &Level, to: Vec3, book: &rules::RuleBook) -> Vec3 {
+    floor_within(
+        level,
+        to,
+        book.walking.searches.goal_column_m,
+        collision::nav::NavProfile::JaBox,
+        book,
+    )
 }
 
 /// [`on_floor`] on [`collision::nav::NavProfile::Walkmesh`].
 pub fn on_floor_walkmesh(level: &Level, to: Vec3) -> Vec3 {
+    on_floor_walkmesh_with_rules(level, to, &rules::DEFAULTS)
+}
+
+/// [`on_floor_walkmesh`] reading a live [`rules::RuleBook`].
+pub fn on_floor_walkmesh_with_rules(level: &Level, to: Vec3, book: &rules::RuleBook) -> Vec3 {
     floor_within(
         level,
         to,
-        GOAL_COLUMN_M,
+        book.walking.searches.goal_column_m,
         collision::nav::NavProfile::Walkmesh,
+        book,
     )
 }
 
 /// Where a body in the air at `to` comes down (`JaBox`).
+#[cfg_attr(not(feature = "probes"), allow(dead_code))]
 pub fn floor_under(level: &Level, to: Vec3) -> Vec3 {
-    floor_within(level, to, FLOOR_ABOVE_M, collision::nav::NavProfile::JaBox)
+    floor_under_with_rules(level, to, &rules::DEFAULTS)
 }
 
-fn floor_within(level: &Level, to: Vec3, above: f32, profile: collision::nav::NavProfile) -> Vec3 {
+/// [`floor_under`] reading a live [`rules::RuleBook`].
+pub fn floor_under_with_rules(level: &Level, to: Vec3, book: &rules::RuleBook) -> Vec3 {
+    floor_within(
+        level,
+        to,
+        book.walking.searches.floor_above_m,
+        collision::nav::NavProfile::JaBox,
+        book,
+    )
+}
+
+fn floor_within(
+    level: &Level,
+    to: Vec3,
+    above: f32,
+    profile: collision::nav::NavProfile,
+    book: &rules::RuleBook,
+) -> Vec3 {
     let Some(nav) = level.nav() else {
         return to;
     };
     let goal = soles(to);
-    if face_under_profile(nav, goal, profile).is_some() {
+    if face_under_profile(nav, goal, profile, book).is_some() {
         return to;
     }
-    match nav.height_profile(goal, GOAL_COLUMN_M, above, profile) {
+    match nav.height_profile(goal, book.walking.searches.goal_column_m, above, profile) {
         Some(height) => [to[0], to[1], height / UNIT - motion::SOLE_Z],
         None => to,
     }
@@ -851,12 +1039,29 @@ fn floor_within(level: &Level, to: Vec3, above: f32, profile: collision::nav::Na
 
 /// Safe spot near `to` on [`collision::nav::NavProfile::JaBox`].
 pub fn safe_spot(level: &Level, from: Vec3, to: Vec3) -> Option<Vec3> {
-    safe_spot_profile(level, from, to, collision::nav::NavProfile::JaBox)
+    safe_spot_profile(
+        level,
+        from,
+        to,
+        collision::nav::NavProfile::JaBox,
+        &rules::DEFAULTS,
+    )
 }
 
 /// [`safe_spot`] on [`collision::nav::NavProfile::Walkmesh`].
+#[cfg_attr(not(feature = "probes"), allow(dead_code))]
 pub fn safe_spot_walkmesh(level: &Level, from: Vec3, to: Vec3) -> Option<Vec3> {
-    safe_spot_profile(level, from, to, collision::nav::NavProfile::Walkmesh)
+    safe_spot_walkmesh_with_rules(level, from, to, &rules::DEFAULTS)
+}
+
+/// [`safe_spot_walkmesh`] reading a live [`rules::RuleBook`].
+pub fn safe_spot_walkmesh_with_rules(
+    level: &Level,
+    from: Vec3,
+    to: Vec3,
+    book: &rules::RuleBook,
+) -> Option<Vec3> {
+    safe_spot_profile(level, from, to, collision::nav::NavProfile::Walkmesh, book)
 }
 
 fn safe_spot_profile(
@@ -864,40 +1069,58 @@ fn safe_spot_profile(
     from: Vec3,
     to: Vec3,
     profile: collision::nav::NavProfile,
+    book: &rules::RuleBook,
 ) -> Option<Vec3> {
     let nav = level.nav()?;
     let goal = soles(to);
+    let goal_column = book.walking.searches.goal_column_m;
     if nav
-        .locate_profile(goal, GOAL_COLUMN_M, GOAL_COLUMN_M, profile)
+        .locate_profile(goal, goal_column, goal_column, profile)
         .is_some()
     {
         return None;
     }
-    let island = nav.island_at_profile(soles(from), FLOOR_BELOW_M, FLOOR_ABOVE_M, profile);
-    let window = (FLOOR_BELOW_M, FLOOR_ABOVE_M);
-    let [x, y, z] = nav.nearest_point_profile(goal, window, SAFE_SPOT_M, island, profile)?;
+    let window = (
+        book.walking.searches.floor_below_m,
+        book.walking.searches.floor_above_m,
+    );
+    let island = nav.island_at_profile(soles(from), window.0, window.1, profile);
+    let [x, y, z] = nav.nearest_point_profile(
+        goal,
+        window,
+        book.walking.searches.safe_spot_m,
+        island,
+        profile,
+    )?;
     Some(math::scale([x, y, z], 1.0 / UNIT)).map(|[x, y, z]| [x, y, z - motion::SOLE_Z])
 }
-
-/// How far (metres) a script's destination off the floor looks for it
-/// (`safe_spot`).
-const SAFE_SPOT_M: f32 = rules::walking::searches::SAFE_SPOT_M;
 
 /// Where a character standing at `from` (its origin, units) off the
 /// navigation mesh steps back to (`JaBox`).
 pub fn back_on(level: &Level, from: Vec3) -> Option<Vec3> {
-    back_on_profile(level, from, collision::nav::NavProfile::JaBox)
+    back_on_with_rules(level, from, &rules::DEFAULTS)
 }
 
-fn back_on_profile(level: &Level, from: Vec3, profile: collision::nav::NavProfile) -> Option<Vec3> {
+/// [`back_on`] reading a live [`rules::RuleBook`].
+pub fn back_on_with_rules(level: &Level, from: Vec3, book: &rules::RuleBook) -> Option<Vec3> {
+    back_on_profile(level, from, collision::nav::NavProfile::JaBox, book)
+}
+
+fn back_on_profile(
+    level: &Level,
+    from: Vec3,
+    profile: collision::nav::NavProfile,
+    book: &rules::RuleBook,
+) -> Option<Vec3> {
     if level
         .nav()
-        .is_none_or(|nav| face_under_profile(nav, soles(from), profile).is_some())
+        .is_none_or(|nav| face_under_profile(nav, soles(from), profile, book).is_some())
     {
         return None;
     }
     let nav = level.nav()?;
-    let [x, y, z] = nav.nearest_profile(soles(from), BACK_ON_M, BACK_ON_M, BACK_ON_M, profile)?;
+    let back_on_m = book.walking.searches.back_on_m;
+    let [x, y, z] = nav.nearest_profile(soles(from), back_on_m, back_on_m, back_on_m, profile)?;
     Some(math::scale([x, y, z], 1.0 / UNIT)).map(|[x, y, z]| [x, y, z - motion::SOLE_Z])
 }
 
@@ -905,19 +1128,21 @@ fn back_on_profile(level: &Level, from: Vec3, profile: collision::nav::NavProfil
 /// of the navigation mesh its `goal` (an origin, units) is not on steps
 /// down to (`JaBox`).
 pub fn down_to(level: &Level, from: Vec3, goal: Vec3) -> Option<Vec3> {
+    let book = &rules::DEFAULTS;
     let nav = level.nav()?;
     let (here, there) = (soles(from), soles(goal));
     let island =
-        |point: Vec3| face_under(nav, point).map(|face| nav.faces[face as usize].ja_island);
+        |point: Vec3| face_under(nav, point, book).map(|face| nav.faces[face as usize].ja_island);
     let goal_island = island(there)?;
     if island(here)? == goal_island {
         return None;
     }
+    let back_on_m = book.walking.searches.back_on_m;
     let origin = |[x, y, z]: Vec3| [x / UNIT, y / UNIT, z / UNIT - motion::SOLE_Z];
     nav.faces
         .iter()
         .filter(|face| !face.steep && face.ja_island == goal_island && !face.covered)
-        .filter(|face| collision::nav::flat_length(face.centre, here) <= BACK_ON_M)
+        .filter(|face| collision::nav::flat_length(face.centre, here) <= back_on_m)
         .map(|face| {
             let spot = origin(face.centre);
             (
@@ -933,18 +1158,39 @@ pub fn down_to(level: &Level, from: Vec3, goal: Vec3) -> Option<Vec3> {
 /// Where a character standing at `from` (its origin, units) stands to be as
 /// near as it can to `perch` (an origin, units) that is off the navigation
 /// mesh, on a crate or a piece of furniture: the origin over the point of the
-/// mesh nearest it within `BACK_ON_M`, on the character's own island and not
+/// mesh nearest it within `back_on_m`, on the character's own island and not
 /// under furniture. None with no mesh, or when none is that near.
+#[cfg_attr(not(feature = "probes"), allow(dead_code))]
 pub fn below_perch(level: &Level, from: Vec3, perch: Vec3) -> Option<Vec3> {
+    below_perch_with_rules(level, from, perch, &rules::DEFAULTS)
+}
+
+/// [`below_perch`] reading a live [`rules::RuleBook`].
+pub fn below_perch_with_rules(
+    level: &Level,
+    from: Vec3,
+    perch: Vec3,
+    book: &rules::RuleBook,
+) -> Option<Vec3> {
     let nav = level.nav()?;
-    let island = nav.island_at(soles(from), FLOOR_BELOW_M, FLOOR_ABOVE_M);
+    let island = nav.island_at(
+        soles(from),
+        book.walking.searches.floor_below_m,
+        book.walking.searches.floor_above_m,
+    );
     // The point asked about lies a little toward the character, so that of
     // the edges alike in distance the character's own side is found.
     let mut toward = math::sub(soles(from), soles(perch));
     toward[2] = 0.0;
     math::normalize(&mut toward);
     let asked = math::mad(soles(perch), BESIDE_SHIFT_M, toward);
-    let [x, y, z] = nav.nearest_point(asked, (BACK_ON_M, FLOOR_ABOVE_M), BACK_ON_M, island)?;
+    let back_on_m = book.walking.searches.back_on_m;
+    let [x, y, z] = nav.nearest_point(
+        asked,
+        (back_on_m, book.walking.searches.floor_above_m),
+        back_on_m,
+        island,
+    )?;
     Some(math::scale([x, y, z], 1.0 / UNIT)).map(|[x, y, z]| [x, y, z - motion::SOLE_Z])
 }
 
@@ -952,17 +1198,19 @@ pub fn below_perch(level: &Level, from: Vec3, perch: Vec3) -> Option<Vec3> {
 /// looks for the nearest floor to.
 const BESIDE_SHIFT_M: f32 = 0.5;
 
-/// How far (metres) one off the navigation mesh looks for it (`back_on`).
-const BACK_ON_M: f32 = rules::walking::searches::BACK_ON_M;
-
 /// Whether a character standing at `from` (its origin, units) is on the
 /// navigation mesh: off it, no route leads anywhere from where it stands,
 /// and `back_on` finds none to step back to beyond `BACK_ON_M`. A level
 /// with no mesh has nothing to be off.
 pub fn on_mesh(level: &Level, from: Vec3) -> bool {
+    on_mesh_with_rules(level, from, &rules::DEFAULTS)
+}
+
+/// [`on_mesh`] reading a live [`rules::RuleBook`].
+pub fn on_mesh_with_rules(level: &Level, from: Vec3, book: &rules::RuleBook) -> bool {
     level
         .nav()
-        .is_none_or(|nav| face_under(nav, soles(from)).is_some())
+        .is_none_or(|nav| face_under(nav, soles(from), book).is_some())
 }
 
 /// What shuts in the faces a character standing at `from` (its origin,
@@ -978,20 +1226,22 @@ pub fn frontier(
     })
 }
 
-/// How far (units) a corner a body does not fit at is moved to one it
-/// does, in rings of eight.
-const CLEAR_RINGS: [f32; 9] = rules::walking::searches::CLEAR_RINGS;
-
 /// `corner`, or, where a body standing there would be inside the level's
 /// solid (a pillar or pipe drawn over walkable floor, or the foot of a wall
 /// leaning out over it, which KOTOR's walker passes under and move_body
-/// does not), the nearest spot within `CLEAR_RINGS` where it fits and a
+/// does not), the nearest spot within `clear_rings` where it fits and a
 /// straight leg over the mesh leads from the corner (not across a gap or
 /// a wall to the floor beyond); else as it is. Nar Shaddaa's landing pad
 /// (301NAR): the mesh runs on 1.3 m under a slanting wall west of the
 /// docks, and a corner there, stepped off the mesh's edge, held the walk
 /// west against a lamp post on the wall's foot.
+#[cfg_attr(not(feature = "probes"), allow(dead_code))]
 pub(crate) fn clear(level: &Level, corner: Vec3) -> Vec3 {
+    clear_with_rules(level, corner, &rules::DEFAULTS)
+}
+
+/// [`clear`] reading a live [`rules::RuleBook`].
+pub(crate) fn clear_with_rules(level: &Level, corner: Vec3, book: &rules::RuleBook) -> Vec3 {
     if level.fits_level(corner) {
         return corner;
     }
@@ -1000,7 +1250,9 @@ pub(crate) fn clear(level: &Level, corner: Vec3) -> Vec3 {
             .nav()
             .is_some_and(|nav| nav.keeps_to(soles(corner), soles(at)))
     };
-    CLEAR_RINGS
+    book.walking
+        .searches
+        .clear_rings
         .iter()
         .flat_map(|&far| {
             (0..8).map(move |k| {
@@ -1016,19 +1268,23 @@ pub(crate) fn clear(level: &Level, corner: Vec3) -> Vec3 {
 /// mesh, on different islands (each face's, the mesh's count), or every
 /// way shut (doors, exits).
 pub fn why_none(level: &Level, from: Vec3, to: Vec3) -> String {
+    let book = &rules::DEFAULTS;
     let Some(nav) = level.nav() else {
         return "no navigation mesh".into();
     };
-    let face = |at: Vec3| face_under(nav, soles(at));
+    let face = |at: Vec3| face_under(nav, soles(at), book);
     match (face(from), face(to)) {
-        (None, _) => match back_on(level, from) {
+        (None, _) => match back_on_with_rules(level, from, book) {
             Some([x, y, z]) => format!(
                 "the start is off the mesh (back on at ({:.2}, {:.2}, {:.2}))",
                 x * UNIT,
                 y * UNIT,
                 z * UNIT
             ),
-            None => format!("the start is off the mesh (no face within {BACK_ON_M} m)"),
+            None => format!(
+                "the start is off the mesh (no face within {} m)",
+                book.walking.searches.back_on_m
+            ),
         },
         (_, None) => "the goal is off the mesh".into(),
         (Some(a), Some(b)) => {
@@ -1063,9 +1319,10 @@ fn next_corner_index_profile(
     state: &dyn Fn(u32) -> ObjectState,
     walled: &dyn Fn(u32) -> bool,
     profile: collision::nav::NavProfile,
+    book: &rules::RuleBook,
 ) -> Option<usize> {
     let near = if skip {
-        rules::walking::route::SKIP_PASSES * PASS
+        book.walking.route.skip_passes * pass_units(book)
     } else {
         REACHED
     };
@@ -1122,13 +1379,15 @@ fn origin_at(feet: Vec3) -> Vec3 {
 const TAKE_OFF: f32 = rules::walking::route::TAKE_OFF;
 
 /// Whether a walker at `at` (its origin) stands on the floor a link leaves
-/// from at `leave` (an origin too): no more than `FLOOR_BELOW_M` over it
-/// and `FLOOR_ABOVE_M` under it, as far as a character finds its floor.
+/// from at `leave` (an origin too): no more than `floor_below_m` over it
+/// and `floor_above_m` under it (`book`), as far as a character finds its
+/// floor.
 /// Seen from above alone, a walker on a storey right under where a link
 /// leaves stood there too, and jumped from the wrong floor.
-fn on_floor_of(at: Vec3, leave: Vec3) -> bool {
+fn on_floor_of(at: Vec3, leave: Vec3, book: &rules::RuleBook) -> bool {
     let over = (at[2] - leave[2]) * UNIT;
-    (-FLOOR_ABOVE_M..=FLOOR_BELOW_M).contains(&over)
+    let searches = &book.walking.searches;
+    (-searches.floor_above_m..=searches.floor_below_m).contains(&over)
 }
 
 /// The link a walker at `at` (its origin) crosses making for `corner`: one
@@ -1179,21 +1438,44 @@ pub fn toward(player: &MotionState, corner: Vec3) -> Command {
 /// along must hold a standing body and lie over the navigation mesh within
 /// such a drop. Other bodies are not looked at [verify].
 pub fn way_clear(level: &Level, player: &MotionState, forward: i8, right: i8) -> bool {
-    forward == 0 && right == 0 || stands(level, ahead_of(player, forward, right))
+    way_clear_with_rules(level, player, forward, right, &rules::DEFAULTS)
+}
+
+/// [`way_clear`] reading a live [`rules::RuleBook`].
+pub fn way_clear_with_rules(
+    level: &Level,
+    player: &MotionState,
+    forward: i8,
+    right: i8,
+    book: &rules::RuleBook,
+) -> bool {
+    forward == 0 && right == 0
+        || stands_with_rules(level, ahead_of(player, forward, right, book), book)
 }
 
 /// Whether a character standing on a perch (a crate no mesh covers) stays on
 /// it when it takes the keys `forward` and `right`: the point `way_clear`
 /// looks at has a solid or a shape under it.
 pub fn way_aloft(level: &Level, player: &MotionState, forward: i8, right: i8) -> bool {
-    forward == 0 && right == 0 || level.supports(ahead_of(player, forward, right))
+    way_aloft_with_rules(level, player, forward, right, &rules::DEFAULTS)
+}
+
+/// [`way_aloft`] reading a live [`rules::RuleBook`].
+pub fn way_aloft_with_rules(
+    level: &Level,
+    player: &MotionState,
+    forward: i8,
+    right: i8,
+    book: &rules::RuleBook,
+) -> bool {
+    forward == 0 && right == 0 || level.supports(ahead_of(player, forward, right, book))
 }
 
 /// The point (an origin, units) a character looks at to see whether the way
 /// of the keys `forward` and `right` is clear.
-fn ahead_of(player: &MotionState, forward: i8, right: i8) -> Vec3 {
+fn ahead_of(player: &MotionState, forward: i8, right: i8, book: &rules::RuleBook) -> Vec3 {
     let (ahead, side, _) = math::angle_vectors([0.0, player.view[1], 0.0]);
-    let [share, looked] = rules::walking::route::PROBE;
+    let [share, looked] = book.walking.route.probe;
     let along = |key: i8| f32::from(key) * share * looked;
     math::mad(
         math::mad(player.origin, along(forward), ahead),
@@ -1203,9 +1485,14 @@ fn ahead_of(player: &MotionState, forward: i8, right: i8) -> Vec3 {
 }
 
 /// Whether a standing body fits at `at` (an origin, units) over the
-/// navigation mesh within `rules::walking::route::DROP_STEPS` steps' drop.
+/// navigation mesh within `drop_steps` steps' drop.
 pub fn stands(level: &Level, at: Vec3) -> bool {
-    let drop = (rules::walking::route::DROP_STEPS * motion::STEP_HEIGHT + 1.0) * UNIT;
+    stands_with_rules(level, at, &rules::DEFAULTS)
+}
+
+/// [`stands`] reading a live [`rules::RuleBook`].
+pub fn stands_with_rules(level: &Level, at: Vec3, book: &rules::RuleBook) -> bool {
+    let drop = (book.walking.route.drop_steps * motion::STEP_HEIGHT + 1.0) * UNIT;
     level.fits_level(at)
         && level
             .nav()
@@ -1214,17 +1501,27 @@ pub fn stands(level: &Level, at: Vec3) -> bool {
 
 /// Whether a character standing at `from` can walk straight to `to`
 /// (origins, units; `Jedi_ClearPathToSpot`): a standing body fits, over the
-/// navigation mesh within a drop (`stands`), at every `STRAIGHT_STEP` along
+/// navigation mesh within a drop (`stands`), at every `straight_step` along
 /// the line.
 pub fn straight(level: &Level, from: Vec3, to: Vec3) -> bool {
-    let way = math::sub(to, from);
-    let length = (way[0] * way[0] + way[1] * way[1]).sqrt();
-    let steps = (length / STRAIGHT_STEP).ceil().max(1.0) as u32;
-    (1..=steps).all(|step| stands(level, math::mad(from, step as f32 / steps as f32, way)))
+    straight_with_rules(level, from, to, &rules::DEFAULTS)
 }
 
-/// How far apart `straight` looks along its line (units).
-const STRAIGHT_STEP: f32 = rules::walking::searches::STRAIGHT_STEP;
+/// [`straight`] reading a live [`rules::RuleBook`].
+pub fn straight_with_rules(level: &Level, from: Vec3, to: Vec3, book: &rules::RuleBook) -> bool {
+    let way = math::sub(to, from);
+    let length = (way[0] * way[0] + way[1] * way[1]).sqrt();
+    let steps = (length / book.walking.searches.straight_step)
+        .ceil()
+        .max(1.0) as u32;
+    (1..=steps).all(|step| {
+        stands_with_rules(
+            level,
+            math::mad(from, step as f32 / steps as f32, way),
+            book,
+        )
+    })
+}
 
 /// The keys (forward, right) that move a character looking along `yaw`
 /// (degrees) toward `dir` (flat), each the share of a full key the way has
@@ -1265,19 +1562,12 @@ pub const SIDESTEP_MS: u64 = rules::walking::route::SIDESTEP_MS;
 /// `CSWSCreature::AIActionMoveToPoint`, `AddPathfindingWaitActionToFront`;
 /// its `HandlePathfindError` only logs, so it waits and looks on and on).
 /// Its roll is the walk's own: the step's time and the goal.
-fn pathfind_wait_ms(now_ms: u64, goal: Vec3) -> u64 {
+fn pathfind_wait_ms(now_ms: u64, goal: Vec3, book: &rules::RuleBook) -> u64 {
     let stream = (u64::from(goal[0].to_bits()) << 32) | u64::from(goal[1].to_bits());
     let steps = crate::rng::SimRng::new(now_ms, stream).below(100);
-    rules::walking::walker::PATHFIND_WAIT_MS
-        + u64::from(steps) * rules::walking::walker::PATHFIND_WAIT_STEP_MS
+    book.walking.walker.pathfind_wait_ms
+        + u64::from(steps) * book.walking.walker.pathfind_wait_step_ms
 }
-
-/// How far apart two standing bodies' centres pass (units): a body's width
-/// and a hand.
-const PASS: f32 = 2.0 * motion::HALF_WIDTH + rules::walking::route::PASS_MARGIN;
-/// How far beside a body (in `PASS`es) a walker goes round it: the nearer,
-/// else the wider when a crowd takes both.
-const SIDES: [f32; 2] = rules::walking::route::SIDES;
 
 /// A walk under way: where to, the corner it is making for, the nearest
 /// it has been to that corner and since when, how often it has stalled on
@@ -1355,15 +1645,20 @@ impl Walker {
         }
     }
 
-    /// Whether `player` stands at the goal (within `REACHED` twice over).
+    /// Whether `player` stands at the goal (within `REACHED` `arrived` times over).
     pub fn arrived(&self, player: &MotionState) -> bool {
-        math::flat_distance(self.goal, player.origin) <= rules::walking::route::ARRIVED * REACHED
+        self.arrived_with_rules(player, &rules::DEFAULTS)
+    }
+
+    /// [`Self::arrived`] reading a live [`rules::RuleBook`].
+    pub fn arrived_with_rules(&self, player: &MotionState, book: &rules::RuleBook) -> bool {
+        math::flat_distance(self.goal, player.origin) <= book.walking.route.arrived * REACHED
     }
 
     /// Whether a body at `at` (its origin) has reached the corner it makes
     /// for short of the goal, where the walk plans on.
-    fn turns_at(&self, at: Vec3) -> bool {
-        math::flat_distance(self.goal, at) > rules::walking::route::ARRIVED * REACHED
+    fn turns_at(&self, at: Vec3, book: &rules::RuleBook) -> bool {
+        math::flat_distance(self.goal, at) > book.walking.route.arrived * REACHED
             && self
                 .waypoint
                 .is_some_and(|corner| math::flat_distance(corner, at) <= REACHED)
@@ -1436,10 +1731,20 @@ impl Walker {
     /// taken before the stall is judged), so a walk going nowhere, whatever
     /// moves it, still stalls.
     pub fn keep_headway(&mut self, now_ms: u64, player: &MotionState) {
+        self.keep_headway_with_rules(now_ms, player, &rules::DEFAULTS);
+    }
+
+    /// [`Self::keep_headway`] reading a live [`rules::RuleBook`].
+    pub fn keep_headway_with_rules(
+        &mut self,
+        now_ms: u64,
+        player: &MotionState,
+        book: &rules::RuleBook,
+    ) {
         self.aside_until_ms = 0;
         if let Some(corner) = self.waypoint {
             let distance = math::flat_distance(corner, player.origin);
-            if distance < self.best - rules::walking::route::HEADWAY {
+            if distance < self.best - book.walking.route.headway {
                 self.best = distance;
                 self.since_ms = now_ms;
             }
@@ -1466,16 +1771,30 @@ impl Walker {
         now_ms: u64,
         ways: &dyn Ways,
     ) -> Command {
-        self.command_profile(
+        self.command_with_rules(level, player, now_ms, ways, &rules::DEFAULTS)
+    }
+
+    /// [`Self::command`] reading a live [`rules::RuleBook`].
+    pub fn command_with_rules(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        now_ms: u64,
+        ways: &dyn Ways,
+        book: &rules::RuleBook,
+    ) -> Command {
+        self.command_profile_with_rules(
             level,
             player,
             now_ms,
             ways,
             collision::nav::NavProfile::JaBox,
+            book,
         )
     }
 
     /// [`Walker::command`] on [`collision::nav::NavProfile::Walkmesh`].
+    #[cfg_attr(not(feature = "probes"), allow(dead_code))]
     pub fn command_walkmesh(
         &mut self,
         level: &Level,
@@ -1483,11 +1802,20 @@ impl Walker {
         now_ms: u64,
         ways: &dyn Ways,
     ) -> Command {
-        self.command_walkmesh_avoid(level, player, now_ms, ways, SimId(0), &[])
+        self.command_walkmesh_avoid_with_rules(
+            level,
+            player,
+            now_ms,
+            ways,
+            SimId(0),
+            &[],
+            &rules::DEFAULTS,
+        )
     }
 
     /// [`Walker::command_walkmesh`] preserving blocker avoidance disks when a
     /// moving target rebuilds `Walker` (`Mind::walk_to`).
+    #[cfg_attr(not(feature = "probes"), allow(dead_code))]
     pub fn command_walkmesh_avoid(
         &mut self,
         level: &Level,
@@ -1497,17 +1825,41 @@ impl Walker {
         me: SimId,
         avoid_bodies: &[AvoidBody],
     ) -> Command {
+        self.command_walkmesh_avoid_with_rules(
+            level,
+            player,
+            now_ms,
+            ways,
+            me,
+            avoid_bodies,
+            &rules::DEFAULTS,
+        )
+    }
+
+    /// [`Self::command_walkmesh_avoid`] reading a live [`rules::RuleBook`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn command_walkmesh_avoid_with_rules(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        now_ms: u64,
+        ways: &dyn Ways,
+        me: SimId,
+        avoid_bodies: &[AvoidBody],
+        book: &rules::RuleBook,
+    ) -> Command {
         let mut blockers = Vec::new();
         if self.stage == 1 && self.avoid != [SimId(0); 2] {
             let (_, unentered_at) = trigger_goal_state(level, ways, player.origin, self.goal);
-            let avoid_r = rules::walking::avoid::RADIUS_M;
+            let avoid_r = book.walking.avoid.radius_m;
+            let pass = pass_units(book);
             for b in avoid_bodies {
                 if b.who == me {
                     continue;
                 }
                 let in_avoid = b.who != SimId(0) && self.avoid.contains(&b.who);
                 let still_blocker = b.still_unpushable
-                    && (unentered_at || math::flat_distance(b.at, self.goal) >= PASS);
+                    && (unentered_at || math::flat_distance(b.at, self.goal) >= pass);
                 if in_avoid || still_blocker {
                     blockers.push(collision::nav::BlockerDisk {
                         centre: soles(b.at),
@@ -1520,7 +1872,7 @@ impl Walker {
         let penalty = if blockers.is_empty() {
             0
         } else {
-            rules::walking::avoid::BLOCKER_PENALTY_MM
+            book.walking.avoid.blocker_penalty_mm
         };
         self.command_round_avoid(
             level,
@@ -1532,6 +1884,7 @@ impl Walker {
             collision::nav::NavProfile::Walkmesh,
             penalty,
             &blockers,
+            book,
         )
     }
 
@@ -1544,7 +1897,20 @@ impl Walker {
         ways: &dyn Ways,
         profile: collision::nav::NavProfile,
     ) -> Command {
-        self.command_round_profile(
+        self.command_profile_with_rules(level, player, now_ms, ways, profile, &rules::DEFAULTS)
+    }
+
+    /// [`Self::command_profile`] reading a live [`rules::RuleBook`].
+    pub fn command_profile_with_rules(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        now_ms: u64,
+        ways: &dyn Ways,
+        profile: collision::nav::NavProfile,
+        book: &rules::RuleBook,
+    ) -> Command {
+        self.command_round_profile_with_rules(
             level,
             player,
             now_ms,
@@ -1552,6 +1918,7 @@ impl Walker {
             &|face| ways.walls(face),
             (true, ways.waits_at_shut()),
             profile,
+            book,
         )
     }
 
@@ -1611,6 +1978,30 @@ impl Walker {
         (waits, through_shut): (bool, bool),
         profile: collision::nav::NavProfile,
     ) -> Command {
+        self.command_round_profile_with_rules(
+            level,
+            player,
+            now_ms,
+            state,
+            walled,
+            (waits, through_shut),
+            profile,
+            &rules::DEFAULTS,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn command_round_profile_with_rules(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        now_ms: u64,
+        state: &dyn Fn(u32) -> ObjectState,
+        walled: &dyn Fn(u32) -> bool,
+        (waits, through_shut): (bool, bool),
+        profile: collision::nav::NavProfile,
+        book: &rules::RuleBook,
+    ) -> Command {
         self.command_round_avoid(
             level,
             player,
@@ -1621,6 +2012,7 @@ impl Walker {
             profile,
             0,
             &[],
+            book,
         )
     }
 
@@ -1636,24 +2028,25 @@ impl Walker {
         profile: collision::nav::NavProfile,
         blocker_penalty_mm: u32,
         blockers: &[collision::nav::BlockerDisk],
+        book: &rules::RuleBook,
     ) -> Command {
         let idle = mind::looking(player, player.view[0], player.view[1]);
-        if self.arrived(player) || self.arrived_beside {
+        if self.arrived_with_rules(player, book) || self.arrived_beside {
             self.waypoint = None;
             self.next = None;
             return idle;
         }
         let flat = |corner: Vec3| math::flat_distance(corner, player.origin);
         let kotor_escalating = profile == collision::nav::NavProfile::Walkmesh && self.stage >= 1;
-        let stalled = !kotor_escalating && now_ms >= self.since_ms + STALL_MS;
-        let reached = self.turns_at(player.origin);
+        let stalled = !kotor_escalating && now_ms >= self.since_ms + book.walking.route.stall_ms;
+        let reached = self.turns_at(player.origin, book);
         if reached && !self.rounding {
             self.stalls = 0;
         }
         if stalled && self.waypoint.is_some() {
             self.stalls = self.stalls.saturating_add(1).min(127);
             if self.stalls % 2 == 1 {
-                self.aside_until_ms = now_ms + SIDESTEP_MS;
+                self.aside_until_ms = now_ms + book.walking.route.sidestep_ms;
             }
         }
         let waiting = self.waypoint.is_none() && now_ms < self.since_ms;
@@ -1667,9 +2060,10 @@ impl Walker {
                 profile,
                 blocker_penalty_mm,
                 blockers,
+                book,
             );
             self.since_ms = match self.waypoint {
-                None if waits => now_ms + pathfind_wait_ms(now_ms, self.goal),
+                None if waits => now_ms + pathfind_wait_ms(now_ms, self.goal, book),
                 _ => now_ms,
             };
         }
@@ -1677,7 +2071,7 @@ impl Walker {
             return idle;
         };
         let distance = flat(corner);
-        if distance < self.best - rules::walking::route::HEADWAY {
+        if distance < self.best - book.walking.route.headway {
             self.best = distance;
             self.since_ms = now_ms;
         }
@@ -1690,7 +2084,7 @@ impl Walker {
         // floor (`on_floor_of`).
         if player.ground.is_some()
             && crossing(level, player.origin, corner).is_some_and(|(kind, leave)| {
-                kind == collision::nav::LinkKind::Jump && on_floor_of(player.origin, leave)
+                kind == collision::nav::LinkKind::Jump && on_floor_of(player.origin, leave, book)
             })
         {
             command.up = i8::MAX;
@@ -1709,12 +2103,13 @@ impl Walker {
         profile: collision::nav::NavProfile,
         blocker_penalty_mm: u32,
         blockers: &[collision::nav::BlockerDisk],
+        book: &rules::RuleBook,
     ) -> bool {
         self.rounding = false;
-        let back = back_on_profile(level, at, profile);
+        let back = back_on_profile(level, at, profile, book);
         let under = back.filter(|on| math::flat_distance(*on, at) <= REACHED);
         let route = |state: &dyn Fn(u32) -> ObjectState| {
-            route_round_avoid(
+            route_round_avoid_with_rules(
                 level,
                 at,
                 self.goal,
@@ -1723,9 +2118,10 @@ impl Walker {
                 profile,
                 blocker_penalty_mm,
                 blockers,
+                book,
             )
             .or_else(|| {
-                route_round_avoid(
+                route_round_avoid_with_rules(
                     level,
                     under?,
                     self.goal,
@@ -1734,6 +2130,7 @@ impl Walker {
                     profile,
                     blocker_penalty_mm,
                     blockers,
+                    book,
                 )
             })
         };
@@ -1757,6 +2154,7 @@ impl Walker {
                 active_state,
                 walled,
                 profile,
+                book,
             ) {
                 self.waypoint = Some(corners[idx]);
                 self.next = (profile == collision::nav::NavProfile::Walkmesh)
@@ -1782,10 +2180,19 @@ impl Walker {
                     skip,
                     profile,
                     (back, under),
+                    book,
                 )
             }
         } else {
-            self.off_route(level, at, (state, walled), skip, profile, (back, under))
+            self.off_route(
+                level,
+                at,
+                (state, walled),
+                skip,
+                profile,
+                (back, under),
+                book,
+            )
         };
         self.best = f32::MAX;
         has_route
@@ -1794,6 +2201,7 @@ impl Walker {
     /// The waypoint where no way leads on foot: across a project's link
     /// between floors (`across_link`), else back onto the mesh (`back`,
     /// unless the walker stands on it, `under`). Whether a link leads on.
+    #[allow(clippy::too_many_arguments)]
     fn off_route(
         &mut self,
         level: &Level,
@@ -1802,8 +2210,9 @@ impl Walker {
         skip: bool,
         profile: collision::nav::NavProfile,
         (back, under): (Option<Vec3>, Option<Vec3>),
+        book: &rules::RuleBook,
     ) -> bool {
-        let link = self.across_link(level, at, state, walled, skip, profile);
+        let link = self.across_link(level, at, state, walled, skip, profile, book);
         self.waypoint = link.or(back.filter(|_| under.is_none()));
         self.next = None;
         self.route_left_mm = 0;
@@ -1816,6 +2225,7 @@ impl Walker {
     /// on a level without links, so every other walk is as it was. The
     /// links join the `JaBox` islands. The way to where a link leaves is
     /// found with the walker's own `profile`.
+    #[allow(clippy::too_many_arguments)]
     fn across_link(
         &self,
         level: &Level,
@@ -1824,24 +2234,32 @@ impl Walker {
         walled: &dyn Fn(u32) -> bool,
         skip: bool,
         profile: collision::nav::NavProfile,
+        book: &rules::RuleBook,
     ) -> Option<Vec3> {
         let nav = level.nav()?;
         if nav.links.is_empty() {
             return None;
         }
-        let here = nav.island_at(soles(at), FLOOR_BELOW_M, FLOOR_ABOVE_M)?;
-        let there = nav.island_at(soles(self.goal), FLOOR_BELOW_M, FLOOR_ABOVE_M)?;
+        let (below, above) = (
+            book.walking.searches.floor_below_m,
+            book.walking.searches.floor_above_m,
+        );
+        let here = nav.island_at(soles(at), below, above)?;
+        let there = nav.island_at(soles(self.goal), below, above)?;
         let (leave, land) = nav.first_link(here, there)?;
         let (leave, land) = (origin_at(leave), origin_at(land));
         // Standing where the link leaves, on its floor (`on_floor_of`). A
         // walker under it, on a lower storey of the same island, walks up
         // to it first.
-        if math::flat_distance(leave, at) <= REACHED && on_floor_of(at, leave) {
+        if math::flat_distance(leave, at) <= REACHED && on_floor_of(at, leave, book) {
             return Some(land);
         }
-        let corners = route_round_profile(level, at, leave, state, walled, profile)?;
-        next_corner_index_profile(level, &corners, at, skip, false, state, walled, profile)
-            .map(|index| corners[index])
+        let corners =
+            route_round_profile_with_rules(level, at, leave, state, walled, profile, book)?;
+        next_corner_index_profile(
+            level, &corners, at, skip, false, state, walled, profile, book,
+        )
+        .map(|index| corners[index])
     }
 
     /// After a stall, a body standing in the way to the corner (`bodies`:
@@ -1853,6 +2271,17 @@ impl Walker {
     /// walkers step round a creature in their way. The body gone round, if
     /// any.
     pub fn around(&mut self, level: &Level, player: &MotionState, bodies: &[Vec3]) -> Option<Vec3> {
+        self.around_with_rules(level, player, bodies, &rules::DEFAULTS)
+    }
+
+    /// [`Self::around`] reading a live [`rules::RuleBook`].
+    pub fn around_with_rules(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        bodies: &[Vec3],
+        book: &rules::RuleBook,
+    ) -> Option<Vec3> {
         let corner = self.waypoint.filter(|_| self.stalls > 0)?;
         let at = player.origin;
         let way = [corner[0] - at[0], corner[1] - at[1]];
@@ -1861,32 +2290,25 @@ impl Walker {
             return None;
         }
         let dir = [way[0] / length, way[1] / length];
-        // The nearest body ahead, within a pass of the way; or one it
-        // touches, slid along it past its middle (IT-31 on 301NAR's way out
-        // of Geeda's nook, met head-on and slid round into the pocket
-        // between it and a wall's end, already behind the stalled walk,
-        // which then made for a corner through the wall four times over)
-        // [verify in the exe: KOTOR's walker checks the line ahead for
-        // creatures, `NoCreaturesOnLine`, and goes round a blocker,
-        // `CAvoidCreature`, before it meets one; ours after a stall].
+        let pass = pass_units(book);
         let blocking = bodies
             .iter()
             .filter_map(|body| {
                 let rel = [body[0] - at[0], body[1] - at[1]];
                 let ahead = rel[0] * dir[0] + rel[1] * dir[1];
                 let side = rel[0] * dir[1] - rel[1] * dir[0];
-                let at_goal = math::flat_distance(*body, self.goal) < PASS;
-                let touching = math::flat_distance(*body, at) < PASS;
+                let at_goal = math::flat_distance(*body, self.goal) < pass;
+                let touching = math::flat_distance(*body, at) < pass;
                 ((ahead > 0.0 || touching)
-                    && ahead < (length + PASS).min(rules::walking::route::AHEAD_PASSES * PASS)
-                    && side.abs() < PASS
+                    && ahead < (length + pass).min(book.walking.route.ahead_passes * pass)
+                    && side.abs() < pass
                     && !at_goal)
                     .then_some((ahead, *body))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0));
         // Not while already making for a side of one.
         let (_, body) = blocking.filter(|_| !self.rounding)?;
-        let beside = beside(level, at, corner, body, bodies)?;
+        let beside = beside(level, at, corner, body, bodies, book)?;
         self.round(beside);
         Some(body)
     }
@@ -1904,6 +2326,7 @@ impl Walker {
     /// metres) running into `met`, the others standing as `bodies` (`met`
     /// among them): one it may push it puts aside (`pushed_aside`) and walks
     /// on, giving where; any other it bumps into (`bump`).
+    #[cfg_attr(not(feature = "probes"), allow(dead_code))]
     pub fn meet(
         &mut self,
         level: &Level,
@@ -1913,6 +2336,21 @@ impl Walker {
         bodies: &[Met],
         ways: &dyn Ways,
     ) -> Option<Vec3> {
+        self.meet_with_rules(level, player, space, met, bodies, ways, &rules::DEFAULTS)
+    }
+
+    /// [`Self::meet`] reading a live [`rules::RuleBook`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn meet_with_rules(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        space: f32,
+        met: &Met,
+        bodies: &[Met],
+        ways: &dyn Ways,
+        book: &rules::RuleBook,
+    ) -> Option<Vec3> {
         let toward = self.heading();
         let pushed = met.push.and_then(|theirs| {
             let rest: Vec<Vec3> = bodies
@@ -1921,10 +2359,18 @@ impl Walker {
                 .map(|other| other.at)
                 .chain(std::iter::once(player.origin))
                 .collect();
-            pushed_aside(level, player.origin, toward, met.at, space + theirs, &rest)
+            pushed_aside_with_rules(
+                level,
+                player.origin,
+                toward,
+                met.at,
+                space + theirs,
+                &rest,
+                book,
+            )
         });
         if pushed.is_none() {
-            self.bump(level, player, space, met, bodies, ways);
+            self.bump(level, player, space, met, bodies, ways, book);
         }
         pushed
     }
@@ -1946,10 +2392,16 @@ impl Walker {
     }
 
     /// Whether `met` is one this walk does not bump into: the body at its
-    /// goal (whom it follows or fights, `PASS` from it), or the one it is
+    /// goal (whom it follows or fights, `pass` from it), or the one it is
     /// going round.
+    #[cfg_attr(not(feature = "probes"), allow(dead_code))]
     pub fn passes(&self, met: &Met) -> bool {
-        math::flat_distance(met.at, self.goal) < PASS
+        self.passes_with_rules(met, &rules::DEFAULTS)
+    }
+
+    /// [`Self::passes`] reading a live [`rules::RuleBook`].
+    pub fn passes_with_rules(&self, met: &Met, book: &rules::RuleBook) -> bool {
+        math::flat_distance(met.at, self.goal) < pass_units(book)
             || (self.rounding && self.bumped.is_some_and(|(was, _)| was == met.who))
     }
 
@@ -1958,6 +2410,7 @@ impl Walker {
     /// up on its 6th bump, on meeting the same body where it met it last
     /// unless that one `walks` on, or with no side to go round by. It never
     /// waits for a body to clear (TSL's `CSWSCreature::WalkUpdateLocationDistance`).
+    #[allow(clippy::too_many_arguments)]
     fn bump(
         &mut self,
         level: &Level,
@@ -1966,6 +2419,7 @@ impl Walker {
         met: &Met,
         bodies: &[Met],
         ways: &dyn Ways,
+        book: &rules::RuleBook,
     ) {
         let spot = [player.origin[0], player.origin[1]];
         let again = !met.walks
@@ -1980,7 +2434,7 @@ impl Walker {
             .filter(|_| !self.rounding)
             .unwrap_or(self.goal);
         let side = (!again && self.bumps < STUCK_STALLS)
-            .then(|| beside_kotor(level, player.origin, corner, space, met, bodies, ways))
+            .then(|| beside_kotor(level, player.origin, corner, space, met, bodies, ways, book))
             .flatten();
         match side {
             Some(side) => self.round(side),
@@ -1992,7 +2446,7 @@ impl Walker {
 /// The side of a body standing at `body` (its origin, units) in the way
 /// of one at `at` making for `corner` that it goes round by: a spot a body
 /// fits on (`Level::fits_put_down`, standing on the mesh's floor there as
-/// KOTOR's walker holds it, `LIFT` over it) over the navigation mesh, clear
+/// KOTOR's walker holds it, `lift` over it) over the navigation mesh, clear
 /// of every body at `bodies`, beside the body across the way, one the
 /// corner lies straight on from (`straight`) before one a wall stands
 /// between, then the nearer the corner; the wider when a crowd takes both near
@@ -2001,8 +2455,14 @@ impl Walker {
 /// is. Tested at the walker's own height, a floor a few millimetres
 /// higher beside it (Chuundar's wooden throne room) had put every side in
 /// the floor, and the player stood pressed into Freyyr for good.
-fn beside(level: &Level, at: Vec3, corner: Vec3, body: Vec3, bodies: &[Vec3]) -> Option<Vec3> {
-    // Across the way to the corner, or to the body when it stands on it.
+fn beside(
+    level: &Level,
+    at: Vec3,
+    corner: Vec3,
+    body: Vec3,
+    bodies: &[Vec3],
+    book: &rules::RuleBook,
+) -> Option<Vec3> {
     let way = [corner[0] - at[0], corner[1] - at[1]];
     let way = if math::flat_length([way[0], way[1], 0.0]) < 1.0 {
         [body[0] - at[0], body[1] - at[1]]
@@ -2012,20 +2472,22 @@ fn beside(level: &Level, at: Vec3, corner: Vec3, body: Vec3, bodies: &[Vec3]) ->
     let length = math::flat_length([way[0], way[1], 0.0]).max(f32::EPSILON);
     let across = [-way[1] / length, way[0] / length];
     let flat_to = |p: Vec3| ((p[0] - corner[0]).powi(2) + (p[1] - corner[1]).powi(2)).sqrt();
-    let walled = |p: Vec3| !straight(level, p, corner);
-    // A side clear of every body (in a crowd, a listener to Gorton Colu's
-    // speech beside the one ahead): the nearer, else one wider.
+    let walled = |p: Vec3| !straight_with_rules(level, p, corner, book);
+    let pass = pass_units(book);
     let clear = |p: &Vec3| {
         bodies
             .iter()
-            .all(|b| math::flat_length([b[0] - p[0], b[1] - p[1], 0.0]) >= PASS)
+            .all(|b| math::flat_length([b[0] - p[0], b[1] - p[1], 0.0]) >= pass)
     };
-    SIDES.into_iter().find_map(|wide| {
+    let floor_below = book.walking.searches.floor_below_m;
+    let floor_above = book.walking.searches.floor_above_m;
+    let lift = book.walking.walker.lift;
+    book.walking.route.sides.into_iter().find_map(|wide| {
         [1.0, -1.0]
             .map(|side| {
                 [
-                    body[0] + across[0] * side * PASS * wide,
-                    body[1] + across[1] * side * PASS * wide,
+                    body[0] + across[0] * side * pass * wide,
+                    body[1] + across[1] * side * pass * wide,
                     at[2],
                 ]
             })
@@ -2037,11 +2499,11 @@ fn beside(level: &Level, at: Vec3, corner: Vec3, body: Vec3, bodies: &[Vec3]) ->
                     if !nav.keeps_to(soles(at), soles(p)) {
                         return None;
                     }
-                    let floor = nav.height(soles(p), FLOOR_BELOW_M, FLOOR_ABOVE_M)?;
-                    Some([p[0], p[1], floor / UNIT + LIFT - motion::SOLE_Z])
+                    let floor = nav.height(soles(p), floor_below, floor_above)?;
+                    Some([p[0], p[1], floor / UNIT + lift - motion::SOLE_Z])
                 }
             })
-            .filter(|p| clear(p) && level.fits_put_down(*p))
+            .filter(|p| clear(p) && level.fits_put_down_with_rules(*p, book))
             .min_by(|a, b| {
                 walled(*a)
                     .cmp(&walled(*b))
@@ -2053,10 +2515,11 @@ fn beside(level: &Level, at: Vec3, corner: Vec3, body: Vec3, bodies: &[Vec3]) ->
 /// Validated side target for KOTOR's walkmesh walker (`kotor_step`): rejects
 /// any candidate whose straight leg from `at` crosses a `.wok` hole, a
 /// `.pwk` placeable footprint, a shut unopenable door, or a `MadeWalls` face
-/// (`NavMesh::keeps_to_through`). In narrow hallways where `SIDES` lie past the
+/// (`NavMesh::keeps_to_through`). In narrow hallways where `sides` lie past the
 /// corridor walls, tries circular personal-space passing (`tight_pass`, and
 /// `half_pass` when `met.walks` is oncoming so both walkers take opposite
 /// lanes).
+#[allow(clippy::too_many_arguments)]
 fn beside_kotor(
     level: &Level,
     at: Vec3,
@@ -2065,6 +2528,7 @@ fn beside_kotor(
     met: &Met,
     bodies: &[Met],
     ways: &dyn Ways,
+    book: &rules::RuleBook,
 ) -> Option<Vec3> {
     let body = met.at;
     let way = [corner[0] - at[0], corner[1] - at[1]];
@@ -2076,11 +2540,13 @@ fn beside_kotor(
     let length = math::flat_length([way[0], way[1], 0.0]).max(f32::EPSILON);
     let across = [-way[1] / length, way[0] / length];
     let flat_to = |p: Vec3| ((p[0] - corner[0]).powi(2) + (p[1] - corner[1]).powi(2)).sqrt();
-    let walled_to_corner = |p: Vec3| !straight(level, p, corner);
-    let tight_pass = (space + met.space + PUSH_MARGIN_M) / UNIT;
+    let walled_to_corner = |p: Vec3| !straight_with_rules(level, p, corner, book);
+    let tight_pass = (space + met.space + book.walking.walker.push_margin_m) / UNIT;
+    let pass = pass_units(book);
+    let sides = book.walking.route.sides;
     let mut offsets: Vec<(f32, bool, bool)> = vec![
-        (PASS * SIDES[0], true, false),
-        (PASS * SIDES[1], true, false),
+        (pass * sides[0], true, false),
+        (pass * sides[1], true, false),
         (tight_pass, false, false),
     ];
     if met.walks {
@@ -2088,6 +2554,9 @@ fn beside_kotor(
     }
     let can_pass = |index: u32| passable(level, index, ways.door(index));
     let face_walled = |face: u32| ways.walls(face);
+    let floor_below = book.walking.searches.floor_below_m;
+    let floor_above = book.walking.searches.floor_above_m;
+    let lift = book.walking.walker.lift;
     offsets
         .into_iter()
         .find_map(|(offset, check_box, oncoming_lane)| {
@@ -2115,8 +2584,8 @@ fn beside_kotor(
                             return None;
                         }
                         let floor =
-                            nav.height_profile(soles(p), FLOOR_BELOW_M, FLOOR_ABOVE_M, profile)?;
-                        Some([p[0], p[1], floor / UNIT + LIFT - motion::SOLE_Z])
+                            nav.height_profile(soles(p), floor_below, floor_above, profile)?;
+                        Some([p[0], p[1], floor / UNIT + lift - motion::SOLE_Z])
                     }
                 })
                 .filter(|p| {
@@ -2126,7 +2595,7 @@ fn beside_kotor(
                         }
                         math::flat_distance(*p, other.at) >= (space + other.space) / UNIT
                     });
-                    clear_bodies && (!check_box || level.fits_put_down(*p))
+                    clear_bodies && (!check_box || level.fits_put_down_with_rules(*p, book))
                 })
                 .min_by(|a, b| {
                     walled_to_corner(*a)
@@ -2136,13 +2605,18 @@ fn beside_kotor(
         })
 }
 
-/// How far (units) the navigation mesh's floor rises under the corners of a
-/// standing body's box at `at` (its origin, units), over the floor at `at`.
-pub(crate) fn floor_rise(level: &Level, at: Vec3) -> f32 {
+/// [`floor_rise`] reading a live [`rules::RuleBook`].
+pub(crate) fn floor_rise_with_rules(level: &Level, at: Vec3, book: &rules::RuleBook) -> f32 {
     let Some(nav) = level.nav() else {
         return 0.0;
     };
-    let floor = |p: Vec3| nav.height(soles(p), FLOOR_BELOW_M, FLOOR_ABOVE_M);
+    let floor = |p: Vec3| {
+        nav.height(
+            soles(p),
+            book.walking.searches.floor_below_m,
+            book.walking.searches.floor_above_m,
+        )
+    };
     let Some(here) = floor(at) else {
         return 0.0;
     };
@@ -2169,25 +2643,6 @@ pub struct Met {
     pub still: bool,
 }
 
-/// How far past the two bodies' personal spaces (metres) KOTOR puts a
-/// creature a walker pushes aside, out from the walker's way.
-const PUSH_MARGIN_M: f32 = rules::walking::walker::PUSH_MARGIN_M;
-
-/// The rings (units) round the first spot where a pushed creature's place
-/// is looked for when that one is taken, eight ways round each.
-const PUSH_RINGS: [f32; 4] = rules::walking::walker::PUSH_RINGS;
-
-/// Where KOTOR's walker standing at `at`, making for `toward`, puts a
-/// creature standing at `body` (origins, units) it pushes aside: out from
-/// the nearest point of its way, on the side the creature stands (the
-/// right when on the line), `spaces` (the two personal spaces, metres) and
-/// a margin from the way, never nearer than the bodies' widths; else the
-/// first free spot round that one. A spot a body stands on over the
-/// navigation mesh (`stands`), clear of the others at `bodies`, out of the
-/// walker's way and walked to straight from where the creature stood, its
-/// feet on the mesh. `None` when there is none: the walker bumps into it.
-/// The creature is put there at once, as KOTOR's bump sets its position
-/// rather than queueing it a move.
 pub fn pushed_aside(
     level: &Level,
     at: Vec3,
@@ -2195,6 +2650,19 @@ pub fn pushed_aside(
     body: Vec3,
     spaces: f32,
     bodies: &[Vec3],
+) -> Option<Vec3> {
+    pushed_aside_with_rules(level, at, toward, body, spaces, bodies, &rules::DEFAULTS)
+}
+
+/// [`pushed_aside`] reading a live [`rules::RuleBook`].
+pub fn pushed_aside_with_rules(
+    level: &Level,
+    at: Vec3,
+    toward: Vec3,
+    body: Vec3,
+    spaces: f32,
+    bodies: &[Vec3],
+    book: &rules::RuleBook,
 ) -> Option<Vec3> {
     let way = [toward[0] - at[0], toward[1] - at[1]];
     let length = math::flat_length([way[0], way[1], 0.0]).max(f32::EPSILON);
@@ -2213,29 +2681,32 @@ pub fn pushed_aside(
     } else {
         [out[0] / off, out[1] / off]
     };
-    let apart = ((spaces + PUSH_MARGIN_M) / UNIT).max(CONTACT);
+    let apart = ((spaces + book.walking.walker.push_margin_m) / UNIT).max(CONTACT);
     let near = [body[0] - out[0] * off, body[1] - out[1] * off];
     let first = [near[0] + out[0] * apart, near[1] + out[1] * apart, body[2]];
     let facing = math::atan2_deg(out[1], out[0]);
-    let rings = PUSH_RINGS.into_iter().flat_map(|ring| {
+    let rings = book.walking.walker.push_rings.into_iter().flat_map(|ring| {
         (0..8).map(move |k| {
             let (sin, cos) = math::sin_cos_deg(facing + k as f32 * 45.0);
             [first[0] + ring * cos, first[1] + ring * sin, first[2]]
         })
     });
     let nav = level.nav()?;
+    let floor_below = book.walking.searches.floor_below_m;
+    let floor_above = book.walking.searches.floor_above_m;
+    let lift = book.walking.walker.lift;
     std::iter::once(first)
         .chain(rings)
         .filter(|p| {
             let off = off_way(*p);
             math::flat_length([off[0], off[1], 0.0]) >= CONTACT
                 && bodies.iter().all(|other| box_apart(*p, *other) >= CONTACT)
-                && stands(level, *p)
-                && straight(level, body, *p)
+                && stands_with_rules(level, *p, book)
+                && straight_with_rules(level, body, *p, book)
         })
         .find_map(|p| {
-            let height = nav.height(soles(p), FLOOR_BELOW_M, FLOOR_ABOVE_M)?;
-            Some([p[0], p[1], height / UNIT + LIFT - motion::SOLE_Z])
+            let height = nav.height(soles(p), floor_below, floor_above)?;
+            Some([p[0], p[1], height / UNIT + lift - motion::SOLE_Z])
         })
 }
 
@@ -2286,8 +2757,13 @@ pub fn heads_through(
     let across = |p: Vec3| side(p) != side(origin);
     let corner = walker.waypoint.unwrap_or(walker.goal);
     let in_doorway = level.nav().is_some_and(|nav| {
-        face_under_profile(nav, soles(corner), collision::nav::NavProfile::Walkmesh)
-            .and_then(|face| nav.faces[face as usize].entity)
+        face_under_profile(
+            nav,
+            soles(corner),
+            collision::nav::NavProfile::Walkmesh,
+            &rules::DEFAULTS,
+        )
+        .and_then(|face| nav.faces[face as usize].entity)
             == Some(door)
     });
     across(corner) || in_doorway && across(walker.goal)
@@ -2303,28 +2779,6 @@ fn box_apart(a: Vec3, b: Vec3) -> f32 {
     (a[0] - b[0]).abs().max((a[1] - b[1]).abs())
 }
 
-/// How far over its floor (units) KOTOR's walker holds a body's soles, as
-/// a body is put down standing, so move_body's ground trace finds it on the
-/// floor rather than in it.
-const LIFT: f32 = rules::walking::walker::LIFT;
-
-/// One step of KOTOR's walker for a body standing as `player` on `route`,
-/// at `speed_mps` (`kotor_speed`; 0 when its command does not walk) for
-/// `msec`, running or walking, its personal space `space` (metres), the
-/// other bodies standing as `bodies` and the objects as `state` says:
-/// toward the walk's corner (its goal once it is there), never past it; its
-/// feet on the navigation mesh (`NavMesh::height`, no collision traced);
-/// its yaw snapped to the step, as KOTOR's mover has no turn rate. A body
-/// it would walk into (not one it passes, `Walker::passes`) it pushes aside
-/// and walks on, or it stops: a bump, which the walk goes round or gives up
-/// on (`Walker::meet`). A closed door whose shape the step's body would
-/// touch stops it short of the panel until the door opens, and gives the
-/// walk up where the door
-/// will not open for it (`passable` by `state`, which shuts every closed
-/// door to the held party). A walk with no route there (its walker
-/// found none) stands until its walker looks again (KOTOR's pathfinding
-/// wait, `pathfind_wait_ms`). `None` where the mesh has no floor ahead (a face too steep for
-/// move_body is left out of it), and the caller steps it through move_body.
 /// Whether `goal` (origin, units) lies inside any active `OnEnter` / linked
 /// trigger of `level` (`has_goal_trigger`), and whether `at` (origin, units)
 /// has not yet entered all such triggers (`any_unentered`).
@@ -2379,15 +2833,17 @@ fn build_blocker_disks(
     route: &Walker,
     bodies: &[Met],
     unentered_at: bool,
+    book: &rules::RuleBook,
 ) -> Vec<collision::nav::BlockerDisk> {
-    let avoid_r = rules::walking::avoid::RADIUS_M;
+    let avoid_r = book.walking.avoid.radius_m;
+    let pass = pass_units(book);
     bodies
         .iter()
         .filter(|b| {
             let in_avoid = b.who != SimId(0) && route.avoid.contains(&b.who);
             let still_blocker = b.still
                 && b.push.is_none()
-                && (unentered_at || math::flat_distance(b.at, route.goal) >= PASS);
+                && (unentered_at || math::flat_distance(b.at, route.goal) >= pass);
             in_avoid || still_blocker
         })
         .map(|b| collision::nav::BlockerDisk {
@@ -2398,6 +2854,7 @@ fn build_blocker_disks(
         .collect()
 }
 
+#[cfg_attr(not(feature = "probes"), allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
 pub fn kotor_step(
     level: &Level,
@@ -2410,7 +2867,7 @@ pub fn kotor_step(
     bodies: &[Met],
     ways: &dyn Ways,
 ) -> Option<Stepped> {
-    kotor_step_at(
+    kotor_step_at_with_rules(
         level,
         player,
         route,
@@ -2421,9 +2878,11 @@ pub fn kotor_step(
         bodies,
         ways,
         KotorStepCtx::default(),
+        &rules::DEFAULTS,
     )
 }
 
+#[cfg_attr(not(feature = "probes"), allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
 pub fn kotor_step_at(
     level: &Level,
@@ -2437,14 +2896,48 @@ pub fn kotor_step_at(
     ways: &dyn Ways,
     ctx: KotorStepCtx,
 ) -> Option<Stepped> {
-    let headway_mm = (f64::from(rules::walking::route::HEADWAY * UNIT) * 1000.0).round() as u32;
-    let pass_mm = (f64::from(PASS * UNIT) * 1000.0).round() as u32;
+    kotor_step_at_with_rules(
+        level,
+        player,
+        route,
+        speed_mps,
+        msec,
+        run,
+        space,
+        bodies,
+        ways,
+        ctx,
+        &rules::DEFAULTS,
+    )
+}
+
+/// [`kotor_step_at`] reading a live [`rules::RuleBook`].
+#[allow(clippy::too_many_arguments)]
+pub fn kotor_step_at_with_rules(
+    level: &Level,
+    player: &MotionState,
+    route: &mut Walker,
+    speed_mps: f32,
+    msec: u32,
+    run: bool,
+    space: f32,
+    bodies: &[Met],
+    ways: &dyn Ways,
+    ctx: KotorStepCtx,
+    book: &rules::RuleBook,
+) -> Option<Stepped> {
+    let pass = pass_units(book);
+    let headway_mm = (f64::from(book.walking.route.headway * UNIT) * 1000.0).round() as u32;
+    let pass_mm = (f64::from(pass * UNIT) * 1000.0).round() as u32;
+    let floor_below = book.walking.searches.floor_below_m;
+    let floor_above = book.walking.searches.floor_above_m;
+    let lift = book.walking.walker.lift;
     let at = player.origin;
     let nav = level.nav()?;
     nav.locate_profile(
         soles(at),
-        FLOOR_BELOW_M,
-        FLOOR_ABOVE_M,
+        floor_below,
+        floor_above,
         collision::nav::NavProfile::Walkmesh,
     )?;
     let stand = |bumped: Option<SimId>, door: Option<u32>, pass_through: bool| Stepped {
@@ -2461,7 +2954,7 @@ pub fn kotor_step_at(
     if route.arrived_beside {
         return Some(stand(None, None, false));
     }
-    let arrive_beside_units = rules::walking::walker::ARRIVE_BESIDE_M / UNIT;
+    let arrive_beside_units = book.walking.walker.arrive_beside_m / UNIT;
     let goal_pt = route.goal;
     let occupies_goal =
         |met: &Met| math::flat_distance(met.at, goal_pt) < (space + met.space) / UNIT;
@@ -2501,7 +2994,7 @@ pub fn kotor_step_at(
     if ctx.allow_stage2
         && route.stage < 2
         && route.progress_ms > 0
-        && ctx.now_ms >= route.progress_ms + rules::walking::escalation::PASS_THROUGH_STALL_MS
+        && ctx.now_ms >= route.progress_ms + book.walking.escalation.pass_through_stall_ms
         && speed_mps > 0.0
     {
         let has_static = route.plan_avoid(
@@ -2513,6 +3006,7 @@ pub fn kotor_step_at(
             collision::nav::NavProfile::Walkmesh,
             0,
             &[],
+            book,
         );
         if has_static && let Some(wp) = route.waypoint {
             let cur_left = flat_distance_mm(at, wp).saturating_add(route.route_left_mm);
@@ -2528,13 +3022,13 @@ pub fn kotor_step_at(
     // closer), give up so queued script actions behind this move can run.
     if route.stage > 0
         && route.progress_ms > 0
-        && ctx.now_ms >= route.progress_ms + STALL_MS * u64::from(STUCK_STALLS)
+        && ctx.now_ms >= route.progress_ms + book.walking.route.stall_ms * u64::from(STUCK_STALLS)
         && speed_mps > 0.0
     {
         route.give_up();
         return Some(stand(None, None, false));
     }
-    let arrived = route.arrived(player);
+    let arrived = route.arrived_with_rules(player, book);
     // No way found (`Walker::command_round` looks again after KOTOR's
     // pathfinding wait): it stands, its walk kept.
     if route.waypoint.is_none() && !arrived {
@@ -2543,7 +3037,7 @@ pub fn kotor_step_at(
     let can_step_face =
         |index: u32| is_door(level, index) || passable(level, index, ways.door(index));
     let is_walled_face = |face: u32| ways.walls(face);
-    let blend_units = rules::walking::steering::CORNER_BLEND_M / UNIT;
+    let blend_units = book.walking.steering.corner_blend_m / UNIT;
     #[derive(Clone, Copy)]
     struct SteeredStep {
         raw_target: Vec3,
@@ -2581,11 +3075,11 @@ pub fn kotor_step_at(
                 ];
                 if let Some(cand_h) = nav.height_profile(
                     soles(cand),
-                    FLOOR_BELOW_M,
-                    FLOOR_ABOVE_M,
+                    floor_below,
+                    floor_above,
                     collision::nav::NavProfile::Walkmesh,
                 ) {
-                    let cand_origin = [cand[0], cand[1], cand_h / UNIT + LIFT - motion::SOLE_Z];
+                    let cand_origin = [cand[0], cand[1], cand_h / UNIT + lift - motion::SOLE_Z];
                     if nav.keeps_to_through_profile(
                         soles(at),
                         soles(cand_origin),
@@ -2619,7 +3113,7 @@ pub fn kotor_step_at(
             .clamp_step_profile(
                 soles(at),
                 soles([x, y, at[2]]),
-                (FLOOR_BELOW_M, FLOOR_ABOVE_M),
+                (floor_below, floor_above),
                 &can_step_face,
                 &is_walled_face,
                 collision::nav::NavProfile::Walkmesh,
@@ -2628,7 +3122,7 @@ pub fn kotor_step_at(
         let origin = [
             stepped_soles[0] / UNIT,
             stepped_soles[1] / UNIT,
-            stepped_soles[2] / UNIT + LIFT - motion::SOLE_Z,
+            stepped_soles[2] / UNIT + lift - motion::SOLE_Z,
         ];
         Ok(SteeredStep {
             raw_target,
@@ -2684,7 +3178,15 @@ pub fn kotor_step_at(
                 .map(|other| other.at)
                 .chain(std::iter::once(player.origin))
                 .collect();
-            pushed_aside(level, player.origin, toward, met.at, space + theirs, &rest)
+            pushed_aside_with_rules(
+                level,
+                player.origin,
+                toward,
+                met.at,
+                space + theirs,
+                &rest,
+                book,
+            )
         });
         if let Some(spot) = pushed {
             return Some(Some((met.who, spot)));
@@ -2696,7 +3198,7 @@ pub fn kotor_step_at(
             && !met.hostile
             && non_goal_or_unentered
             && route.stage2_left_ms > 0
-            && ctx.now_ms <= route.stage2_left_ms + rules::walking::escalation::REENTER_MS
+            && ctx.now_ms <= route.stage2_left_ms + book.walking.escalation.reenter_ms
         {
             let has_static = route.plan_avoid(
                 level,
@@ -2707,6 +3209,7 @@ pub fn kotor_step_at(
                 collision::nav::NavProfile::Walkmesh,
                 0,
                 &[],
+                book,
             );
             if has_static && let Some(wp) = route.waypoint {
                 let cur_left = flat_distance_mm(at, wp).saturating_add(route.route_left_mm);
@@ -2729,7 +3232,7 @@ pub fn kotor_step_at(
             .filter(|_| !route.rounding)
             .unwrap_or(route.goal);
         let side = (!again && route.bumps < STUCK_STALLS && !route.avoid.contains(&met.who))
-            .then(|| beside_kotor(level, at, corner, space, met, bodies, ways))
+            .then(|| beside_kotor(level, at, corner, space, met, bodies, ways, book))
             .flatten();
         if let Some(side) = side {
             route.round(side);
@@ -2746,14 +3249,14 @@ pub fn kotor_step_at(
             false
         };
         let can_replan = (route.stage == 0 && route.replanned_ms == 0)
-            || ctx.now_ms >= route.replanned_ms + rules::walking::avoid::REPLAN_GAP_MS;
+            || ctx.now_ms >= route.replanned_ms + book.walking.avoid.replan_gap_ms;
         let can_hold_for_stage2 = ctx.allow_stage2 && !met.hostile;
         if can_replan {
             if route.stage == 0 {
                 route.stage = 1;
             }
             route.replanned_ms = ctx.now_ms;
-            let blockers = build_blocker_disks(route, bodies, unentered_at);
+            let blockers = build_blocker_disks(route, bodies, unentered_at, book);
             let has_route = route.plan_avoid(
                 level,
                 at,
@@ -2761,15 +3264,16 @@ pub fn kotor_step_at(
                 &|face| ways.walls(face),
                 false,
                 collision::nav::NavProfile::Walkmesh,
-                rules::walking::avoid::BLOCKER_PENALTY_MM,
+                book.walking.avoid.blocker_penalty_mm,
                 &blockers,
+                book,
             );
             match route.waypoint.filter(|_| has_route) {
                 None => {
                     route.give_up();
                 }
                 Some(new_wp) => {
-                    if added_new && route.reroutes < rules::walking::avoid::REROUTE_LIMIT {
+                    if added_new && route.reroutes < book.walking.avoid.reroute_limit {
                         route.reroutes += 1;
                         route.left_best_mm =
                             flat_distance_mm(at, new_wp).saturating_add(route.route_left_mm);
@@ -2930,19 +3434,19 @@ pub fn kotor_step_at(
             route.progress_ms = ctx.now_ms;
         }
     }
-    if !entered_occupied_trigger && route.turns_at(origin) {
+    if !entered_occupied_trigger && route.turns_at(origin, book) {
         if !route.rounding {
             route.stalls = 0;
         }
         let blockers = if route.stage == 1 && ctx.allow_reroute {
-            build_blocker_disks(route, bodies, unentered_at)
+            build_blocker_disks(route, bodies, unentered_at, book)
         } else {
             Vec::new()
         };
         let penalty = if blockers.is_empty() {
             0
         } else {
-            rules::walking::avoid::BLOCKER_PENALTY_MM
+            book.walking.avoid.blocker_penalty_mm
         };
         let _ = route.plan_avoid(
             level,
@@ -2953,6 +3457,7 @@ pub fn kotor_step_at(
             collision::nav::NavProfile::Walkmesh,
             penalty,
             &blockers,
+            book,
         );
     }
     if route.stage == 2 {
@@ -3001,6 +3506,7 @@ pub fn kotor_step_at(
 /// at `speed_mps` over `msec`, clamped to [`collision::nav::NavProfile::Walkmesh`]
 /// and preserving its facing (`player.view[1]`) so conversation listeners do
 /// not spin away from speakers. Returns `(stepped, done)`.
+#[cfg_attr(not(feature = "probes"), allow(dead_code))]
 pub fn yield_step_walkmesh(
     level: &Level,
     player: &MotionState,
@@ -3008,6 +3514,19 @@ pub fn yield_step_walkmesh(
     speed_mps: f32,
     msec: u32,
     ways: &dyn Ways,
+) -> (Stepped, bool) {
+    yield_step_walkmesh_with_rules(level, player, to, speed_mps, msec, ways, &rules::DEFAULTS)
+}
+
+/// [`yield_step_walkmesh`] reading a live [`rules::RuleBook`].
+pub fn yield_step_walkmesh_with_rules(
+    level: &Level,
+    player: &MotionState,
+    to: Vec3,
+    speed_mps: f32,
+    msec: u32,
+    ways: &dyn Ways,
+    book: &rules::RuleBook,
 ) -> (Stepped, bool) {
     let at = player.origin;
     let way = [to[0] - at[0], to[1] - at[1]];
@@ -3034,7 +3553,10 @@ pub fn yield_step_walkmesh(
         Some(nav) => match nav.clamp_step_profile(
             soles(at),
             soles([next_xy[0], next_xy[1], at[2]]),
-            (FLOOR_BELOW_M, FLOOR_ABOVE_M),
+            (
+                book.walking.searches.floor_below_m,
+                book.walking.searches.floor_above_m,
+            ),
             &|index| is_door(level, index) || passable(level, index, ways.door(index)),
             &|face| ways.walls(face),
             collision::nav::NavProfile::Walkmesh,
@@ -3043,7 +3565,7 @@ pub fn yield_step_walkmesh(
                 [
                     stepped_soles[0] / UNIT,
                     stepped_soles[1] / UNIT,
-                    stepped_soles[2] / UNIT + LIFT - motion::SOLE_Z,
+                    stepped_soles[2] / UNIT + book.walking.walker.lift - motion::SOLE_Z,
                 ],
                 slid,
             ),
@@ -3121,13 +3643,24 @@ pub fn rates(
 /// running or walking: too slow a walk is none, a run has a floor. An
 /// immobile body (both rates none) moves not at all [verify: the exe marks
 /// rate 1 apart, and what a walk of one does was not read].
-pub fn kotor_speed((walk, run): (f32, f32), multiplier: f32, running: bool) -> f32 {
-    let multiplier = multiplier.clamp(pace::LEAST_MULTIPLIER, pace::MOST_MULTIPLIER);
+pub fn kotor_speed(rates: (f32, f32), multiplier: f32, running: bool) -> f32 {
+    kotor_speed_with_rules(rates, multiplier, running, &rules::DEFAULTS)
+}
+
+/// [`kotor_speed`] reading a live [`rules::RuleBook`].
+pub fn kotor_speed_with_rules(
+    (walk, run): (f32, f32),
+    multiplier: f32,
+    running: bool,
+    book: &rules::RuleBook,
+) -> f32 {
+    let p = &book.walking.pace;
+    let multiplier = multiplier.clamp(p.least_multiplier, p.most_multiplier);
     match (walk, run) {
         (0.0, 0.0) => 0.0,
-        _ if running => (run * multiplier).max(pace::LEAST_RUN),
+        _ if running => (run * multiplier).max(p.least_run),
         _ => Some(walk * multiplier)
-            .filter(|walk| *walk >= pace::LEAST_WALK)
+            .filter(|walk| *walk >= p.least_walk)
             .unwrap_or(0.0),
     }
 }
@@ -3159,7 +3692,13 @@ pub fn paced(command: &Command, ps: &MotionState, speed_mps: f32, keep: f32) -> 
 /// How much of JA's pace a body that left its fight `since_ms` ago keeps
 /// (`paced`): all of it at once, none `PACE_EASE_MS` after, falling evenly.
 pub fn pace_kept(since_ms: u64) -> f32 {
-    1.0 - since_ms.min(PACE_EASE_MS) as f32 / PACE_EASE_MS as f32
+    pace_kept_with_rules(since_ms, &rules::DEFAULTS)
+}
+
+/// [`pace_kept`] reading a live [`rules::RuleBook`].
+pub fn pace_kept_with_rules(since_ms: u64, book: &rules::RuleBook) -> f32 {
+    let ease = book.walking.pace.ease_ms;
+    1.0 - since_ms.min(ease) as f32 / ease as f32
 }
 
 impl Walker {

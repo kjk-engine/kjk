@@ -10,6 +10,9 @@ publish.workspace = true
 # game's rules use, compiled into constants by `build.rs`, so the sim pays
 # nothing to read one and a rule's value can never differ from its page.
 
+[dependencies]
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
+
 [build-dependencies]
 toml_edit.workspace = true
 

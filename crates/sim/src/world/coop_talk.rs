@@ -85,6 +85,7 @@ pub(super) fn gather(
     around: SimId,
     members: &[SimId],
     players: &mut Query<(&Id, &mut Player)>,
+    book: &rules::RuleBook,
 ) {
     let mut bodies: Vec<(SimId, MotionState)> = players
         .iter()
@@ -98,7 +99,7 @@ pub(super) fn gather(
     else {
         return;
     };
-    let beyond = GATHER_BEYOND_M / UNIT;
+    let beyond = book.dialogue.coop.gather_beyond_m / UNIT;
     let coming: Vec<SimId> = bodies
         .iter()
         .filter(|(id, at)| {

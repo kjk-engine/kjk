@@ -305,7 +305,22 @@ impl Installer {
         anims: Arc<AnimTable>,
         imported: bool,
     ) -> Result<Self, String> {
-        let install = installs::open(discovery, game)?;
+        Self::open_with_profile(discovery, game, anims, imported, None)
+    }
+
+    /// Opens an installer for `game`, staging `profile` when provided and
+    /// matching `game`.
+    pub fn open_with_profile(
+        discovery: &Discovery,
+        game: Game,
+        anims: Arc<AnimTable>,
+        imported: bool,
+        profile: Option<&crate::profile::LoadedProfile>,
+    ) -> Result<Self, String> {
+        let install = match profile.filter(|loaded| loaded.profile.game == game) {
+            Some(loaded) => installs::open_with_profile(discovery, game, loaded, None)?,
+            None => installs::open(discovery, game)?,
+        };
         let areas = crate::import_verbs::area_cache(&install, imported);
         Ok(Installer {
             game,

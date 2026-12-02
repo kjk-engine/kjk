@@ -75,7 +75,7 @@ use super::{
     in_party, sheet_of,
 };
 use crate::combat::Weapon;
-use crate::combat::damage::{self, FriendlyFire, ROUND_MS, Source};
+use crate::combat::damage::{FriendlyFire, Source};
 use crate::combat::items;
 use crate::combat::mind;
 use crate::combat::picks::Melee;
@@ -87,18 +87,6 @@ use crate::math::{self, Vec3};
 use crate::module::Strike;
 use crate::motion::{self, Anim, AnimTable};
 use crate::snapshot::SimId;
-use rules::creatures::beasts;
-
-/// A humanoid's one punch a round (ms).
-const CADENCE_MS: i32 = ROUND_MS as i32;
-
-/// How far past its personal space a punch lands (metres).
-const FIST_M: f32 = rules::creatures::fists::REACH_M;
-/// A humanoid's personal space where nothing gives one (a player's body,
-/// whose appearance the sim does not hold).
-const HUMAN_SPACE_M: f32 = rules::creatures::fists::HUMAN_SPACE_M;
-/// A punch lands on a body this near where its thrower looks (the cosine).
-const FRONT: f32 = rules::creatures::fists::FRONT;
 
 /// How far `strike`'s blows reach from the striker's centre to the
 /// target's (units): its personal space and `hitdist` (metres), and the
@@ -116,7 +104,15 @@ pub(super) fn strike_reach(strike: &Strike, personal_space: f32) -> f32 {
 /// How far a humanoid's punch reaches (units, as `reach`), from its
 /// personal space (metres; 0 for none known).
 pub(super) fn punch_reach(personal_space: f32) -> f32 {
-    reach(&fists(0), humanoid_space(personal_space))
+    punch_reach_with_rules(personal_space, &rules::DEFAULTS)
+}
+
+/// [`punch_reach`] reading a live [`rules::RuleBook`].
+pub(super) fn punch_reach_with_rules(personal_space: f32, book: &rules::RuleBook) -> f32 {
+    reach(
+        &fists(0, book),
+        humanoid_space_with_rules(personal_space, book),
+    )
 }
 
 /// How far a player's punch reaches (metres, centre to centre): a
@@ -160,18 +156,23 @@ pub fn player_punch_apart_m(
 
 /// A humanoid's personal space: its own, else `HUMAN_SPACE_M`.
 pub(crate) fn humanoid_space(personal_space: f32) -> f32 {
+    humanoid_space_with_rules(personal_space, &rules::DEFAULTS)
+}
+
+/// [`humanoid_space`] reading a live [`rules::RuleBook`].
+pub(crate) fn humanoid_space_with_rules(personal_space: f32, book: &rules::RuleBook) -> f32 {
     if personal_space > 0.0 {
         personal_space
     } else {
-        HUMAN_SPACE_M
+        book.creatures.fists.human_space_m
     }
 }
 
 /// The fists as a strike, its blow `hit_ms` into the punch.
-fn fists(hit_ms: u16) -> Strike {
+fn fists(hit_ms: u16, book: &rules::RuleBook) -> Strike {
     Strike {
         weapon: None,
-        hit_distance: FIST_M,
+        hit_distance: book.creatures.fists.reach_m,
         hit_ms,
     }
 }
@@ -198,29 +199,49 @@ pub struct BatonSwing {
 
 /// The swing thrown after `chain` swings: `g1a1`, then `g1a2`, in turn.
 pub fn baton_swing(chain: u8) -> BatonSwing {
-    use rules::weapons::baton;
+    baton_swing_with_rules(chain, &rules::DEFAULTS)
+}
+
+/// [`baton_swing`] reading a live [`rules::RuleBook`].
+pub fn baton_swing_with_rules(chain: u8, book: &rules::RuleBook) -> BatonSwing {
+    let baton = &book.weapons.baton;
     let (clip, hit_ms) = match chain.is_multiple_of(2) {
-        true => ("g1a1", baton::G1A1_HIT_MS),
-        false => ("g1a2", baton::G1A2_HIT_MS),
+        true => ("g1a1", baton.g1a1_hit_ms),
+        false => ("g1a2", baton.g1a2_hit_ms),
     };
     BatonSwing {
         clip,
         hit_ms,
-        interval_ms: hit_ms + baton::NEXT_AFTER_HIT_MS,
+        interval_ms: hit_ms + baton.next_after_hit_ms,
     }
 }
 
 /// The cadence a humanoid's blow is paced by (`damage::pace`): a baton
 /// swing's interval, else a whole round.
-fn blow_cadence_ms(swing: Option<BatonSwing>) -> u32 {
-    swing.map_or(CADENCE_MS as u32, |swing| u32::from(swing.interval_ms))
+fn blow_cadence_ms(swing: Option<BatonSwing>, book: &rules::RuleBook) -> u32 {
+    swing.map_or(book.combat.timing.round_ms as u32, |swing| {
+        u32::from(swing.interval_ms)
+    })
 }
 
 /// When `anim`'s blow lands (ms into it): halfway, the fist out; half a
 /// round where the table lacks it.
 pub(crate) fn punch_hit_ms(anims: &AnimTable, anim: Anim) -> u16 {
+    punch_hit_ms_with_rules(anims, anim, &rules::DEFAULTS)
+}
+
+/// [`punch_hit_ms`] reading a live [`rules::RuleBook`].
+pub(crate) fn punch_hit_ms_with_rules(
+    anims: &AnimTable,
+    anim: Anim,
+    book: &rules::RuleBook,
+) -> u16 {
     let length = anims.get(anim).length_ms();
-    let length = if length > 0 { length } else { CADENCE_MS };
+    let length = if length > 0 {
+        length
+    } else {
+        book.combat.timing.round_ms as i32
+    };
     (length / 2).clamp(0, i32::from(u16::MAX)) as u16
 }
 
@@ -242,11 +263,12 @@ pub(super) fn strikes(
     clock: Res<Clock>,
     level: Res<Static>,
     mut hits: ResMut<Hits>,
-    (scripts, scene, talking, rules): (
+    (scripts, scene, talking, rules, rulebook): (
         Res<super::scripts::Scripts>,
         Res<super::scene::Held>,
         Res<super::Talking>,
         Res<super::Rules>,
+        Res<super::RuleBookRes>,
     ),
     mut actors: Query<(
         &Id,
@@ -258,6 +280,7 @@ pub(super) fn strikes(
     )>,
     placed: Query<(&Id, &Object), Without<Player>>,
 ) {
+    let book = &rulebook.0;
     let now = clock.time_ms;
     let msec = clock.msec as i32;
     let anims = &level.0.anims;
@@ -311,7 +334,8 @@ pub(super) fn strikes(
         // A stun baton (or TSL's plasma torch) swings KOTOR's own baton
         // swings. The one under way is the one before the chain's next.
         let swings = beast.is_none() && in_hand.delivery == Delivery::Baton;
-        let baton = swings.then(|| baton_swing(fighter.saber.chain.wrapping_add(1)));
+        let baton =
+            swings.then(|| baton_swing_with_rules(fighter.saber.chain.wrapping_add(1), book));
         // Under the Advanced rules bare hands chain their punches
         // (`chained`). Under JA's they throw one a round.
         let chains = beast.is_none()
@@ -327,16 +351,20 @@ pub(super) fn strikes(
             (None, Some(swing)) => (
                 Strike {
                     weapon: Some(in_hand),
-                    ..fists(swing.hit_ms)
+                    ..fists(swing.hit_ms, book)
                 },
-                humanoid_space(personal_space),
+                humanoid_space_with_rules(personal_space, book),
             ),
             (None, None) => (
-                fists(punch_hit_ms(
-                    anims,
-                    punch(fighter.saber.chain.wrapping_add(1)),
-                )),
-                humanoid_space(personal_space),
+                fists(
+                    punch_hit_ms_with_rules(
+                        anims,
+                        punch(fighter.saber.chain.wrapping_add(1)),
+                        book,
+                    ),
+                    book,
+                ),
+                humanoid_space_with_rules(personal_space, book),
             ),
         };
         let ps = &player.0;
@@ -361,10 +389,10 @@ pub(super) fn strikes(
         // A baton swing lasts its interval, and a chained punch its clip.
         let base = match (baton, chains) {
             (Some(swing), _) => i32::from(swing.interval_ms),
-            (None, true) => chained(anims, thrown),
-            (None, false) => CADENCE_MS,
+            (None, true) => chained(anims, thrown, book),
+            (None, false) => book.combat.timing.round_ms as i32,
         };
-        let round = round_ms(&sheet, beast.map(|strike| strike.hit_ms), base);
+        let round = round_ms(&sheet, beast.map(|strike| strike.hit_ms), base, book);
         if wait > 0 {
             // A press during a chained punch throws the next one as it ends.
             if chains && pressed && !keys.held {
@@ -403,17 +431,23 @@ pub(super) fn strikes(
                             .collect(),
                         false => bodies.clone(),
                     };
-                    in_front(ps, &near, id.0, target.map(|body| body.id), |body| {
-                        within(body) && !(apart && body.party)
-                    })
+                    in_front(
+                        ps,
+                        &near,
+                        id.0,
+                        target.map(|body| body.id),
+                        |body| within(body) && !(apart && body.party),
+                        book,
+                    )
                 }
             };
             if let Some(foe) = foe {
-                let (kit, line) = feat_line(&sheet, beast.is_some());
-                let mut weapon = kit.carry(
+                let (kit, line) = feat_line_with_rules(&sheet, beast.is_some(), book);
+                let mut weapon = kit.carry_with_rules(
                     line,
                     strike.weapon.unwrap_or(Weapon::UNARMED),
                     level.0.game(),
+                    book,
                 );
                 weapon.damage_bonus = weapon
                     .damage_bonus
@@ -427,9 +461,9 @@ pub(super) fn strikes(
                     source: Source::Weapon {
                         weapon,
                         cadence_ms: match (beast, baton) {
-                            (Some(_), _) => cadence(round, true),
-                            (None, Some(_)) => blow_cadence_ms(baton),
-                            (None, None) => cadence(base, false),
+                            (Some(_), _) => cadence(round, true, book),
+                            (None, Some(_)) => blow_cadence_ms(baton, book),
+                            (None, None) => cadence(base, false, book),
                         },
                         share: 1000,
                         area: false,
@@ -469,16 +503,16 @@ pub(super) fn strikes(
         // keep their length. A baton's next swing lasts its own interval,
         // and a chained punch as long as its own clip.
         let next = match (swings, chains) {
-            (true, _) => i32::from(baton_swing(fighter.saber.chain).interval_ms),
-            (false, true) => chained(anims, punch(fighter.saber.chain)),
-            (false, false) => base,
+            (true, _) => i32::from(baton_swing_with_rules(fighter.saber.chain, book).interval_ms),
+            (false, true) => chained(anims, punch(fighter.saber.chain), book),
+            (false, false) => book.combat.timing.round_ms as i32,
         };
         fighter.weapon_wait_ms =
-            wait.max(-msec) + round_ms(&sheet, beast.map(|strike| strike.hit_ms), next);
-        fighter.combat_until = now + super::COMBAT_MS;
+            wait.max(-msec) + round_ms(&sheet, beast.map(|strike| strike.hit_ms), next, book);
+        fighter.combat_until = now + book.combat.timing.combat_ms;
         if beast.is_none() {
-            let (kit, line) = feat_line(&sheet, false);
-            let lowered = kit.line_defence(line, level.0.game());
+            let (kit, line) = feat_line_with_rules(&sheet, false, book);
+            let lowered = kit.line_defence_with_rules(line, level.0.game(), book);
             if lowered > 0 {
                 fighter.shooting.lower_defence(lowered, now);
             }
@@ -503,12 +537,16 @@ pub(super) fn strikes(
 
 /// The melee feat line a humanoid's fists or stun baton carry, with the
 /// sheet's kit that shapes it; none for a beast's strike.
-pub(super) fn feat_line(sheet: &crate::combat::Sheet, beast: bool) -> (Kit, Melee) {
+pub(super) fn feat_line_with_rules(
+    sheet: &crate::combat::Sheet,
+    beast: bool,
+    book: &rules::RuleBook,
+) -> (Kit, Melee) {
     let line = match beast {
         true => Melee::None,
         false => sheet.picks.hands(),
     };
-    (Kit::of(sheet), line)
+    (Kit::of_with_rules(sheet, book), line)
 }
 
 /// How long an attack lasts (ms). A beast's (`beast`, its model's hit
@@ -518,15 +556,20 @@ pub(super) fn feat_line(sheet: &crate::combat::Sheet, beast: bool) -> (Kit, Mele
 /// It is shorter by the attack speed the line chosen for the fists or baton
 /// carries (`Kit::line_speed`, Flurry's), and its blow still deals the
 /// damage of `base` (`cadence`).
-fn round_ms(sheet: &crate::combat::Sheet, beast: Option<u16>, base: i32) -> i32 {
+fn round_ms(
+    sheet: &crate::combat::Sheet,
+    beast: Option<u16>,
+    base: i32,
+    book: &rules::RuleBook,
+) -> i32 {
     if let Some(hit_ms) = beast {
-        return beasts::EVERY_MS.max(i32::from(hit_ms));
+        return book.creatures.beasts.every_ms.max(i32::from(hit_ms));
     }
     if sheet.picks.hands() != Melee::Flurry {
         return base;
     }
-    let (kit, line) = feat_line(sheet, false);
-    base * 1000 / i32::from(kit.line_speed(line))
+    let (kit, line) = feat_line_with_rules(sheet, false, book);
+    base * 1000 / i32::from(kit.line_speed_with_rules(line, book))
 }
 
 /// How long a chained punch `anim` lasts (ms): its clip, or a round where
@@ -534,10 +577,10 @@ fn round_ms(sheet: &crate::combat::Sheet, beast: Option<u16>, base: i32) -> i32 
 /// soon as the last punch ends, on each press of attack or while it is
 /// held. A press made during a punch is kept and throws the next one as it
 /// ends.
-fn chained(anims: &AnimTable, anim: Anim) -> i32 {
+fn chained(anims: &AnimTable, anim: Anim, book: &rules::RuleBook) -> i32 {
     match anims.get(anim).length_ms() {
         length if length > 0 => length,
-        _ => CADENCE_MS,
+        _ => book.combat.timing.round_ms as i32,
     }
 }
 
@@ -547,11 +590,12 @@ fn chained(anims: &AnimTable, anim: Anim) -> i32 {
 /// damage. A beast's attack that takes `round` counts as much of it as
 /// makes its attacks deal `beasts::PER_ROUND` KOTOR attacks' damage over a
 /// round where every other attacker's deal `damage::PACE`.
-fn cadence(round: i32, beast: bool) -> u32 {
+fn cadence(round: i32, beast: bool, book: &rules::RuleBook) -> u32 {
     if !beast {
         return round.max(1) as u32;
     }
-    let counted = i64::from(round) * i64::from(beasts::PER_ROUND) / damage::PACE;
+    let counted =
+        i64::from(round) * i64::from(book.creatures.beasts.per_round) / book.combat.damage.pace;
     counted.max(1) as u32
 }
 
@@ -591,7 +635,9 @@ fn in_front(
     own: SimId,
     target: Option<SimId>,
     meets: impl Fn(&Standing) -> bool,
+    book: &rules::RuleBook,
 ) -> Option<Standing> {
+    let front = book.creatures.fists.front;
     let (forward, ..) = math::angle_vectors([0.0, ps.view[1], 0.0]);
     // To the middle of its round, where a blow meets it (`met_round`).
     let flat = |body: &Standing| {
@@ -601,7 +647,7 @@ fn in_front(
     let mut met = bodies.iter().filter(|body| {
         let mut way = flat(body);
         let apart = math::normalize(&mut way);
-        body.id != own && meets(body) && (apart == 0.0 || math::dot(way, forward) >= FRONT)
+        body.id != own && meets(body) && (apart == 0.0 || math::dot(way, forward) >= front)
     });
     let nearest = met
         .clone()

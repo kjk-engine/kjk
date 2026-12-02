@@ -557,6 +557,7 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
         rebase_on: setup.rewinds.on,
         rebase_every_us: setup.rewinds.every_us,
         rebuild_beside: false,
+        ..ClientConfig::default()
     };
     let mut saves: Vec<Vec<u8>> = Vec::new();
     let mut installing_at: Option<NetTime> = None;
@@ -590,7 +591,7 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
                             host_at,
                             setup.seed ^ 0x7e57,
                             now,
-                            client_config,
+                            client_config.clone(),
                         )
                         .ok();
                         player.ended = None;
@@ -825,7 +826,7 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
                     host_at,
                     setup.seed.wrapping_mul(31).wrapping_add(index as u64 + 1),
                     now,
-                    client_config,
+                    client_config.clone(),
                 )
                 .ok();
             }
@@ -2869,7 +2870,8 @@ fn probe_rebuild_beside_install_resumes(probes: &mut crate::probes::Probes) {
         rebuild_beside: true,
         ..ClientConfig::default()
     };
-    let Ok(mut host_client) = Client::connect(credentials("host"), HOST, 21, now, beside_cfg)
+    let Ok(mut host_client) =
+        Client::connect(credentials("host"), HOST, 21, now, beside_cfg.clone())
     else {
         probes.check(
             "rebuild_beside install resumes",

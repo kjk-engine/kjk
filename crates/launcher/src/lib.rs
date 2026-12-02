@@ -18,6 +18,7 @@ pub mod anim_audit;
 mod cli_host;
 mod cli_join;
 mod cli_play;
+mod cli_profile;
 mod cli_project;
 mod commands_verb;
 mod headless_net;
@@ -285,6 +286,11 @@ enum Command {
         /// Check one folder for a game instead: `--check k1 <folder>`
         #[arg(long, num_args = 2, value_names = ["GAME", "FOLDER"])]
         check: Option<Vec<String>>,
+    },
+    /// Inspect and verify mod profiles and install purity. Opens no window.
+    Profile {
+        #[command(subcommand)]
+        cmd: cli_profile::ProfileCommand,
     },
     /// Every console command (`docs/CONSOLE.md`): its usage, the other
     /// names it is accepted by and its help. Opens no window.
@@ -1064,6 +1070,7 @@ pub fn run() -> ExitCode {
         }) => anim_audit::cases::run(&args),
         Some(Command::Games) => games(),
         Some(Command::Installs { json, check }) => installs_report::run(json, check),
+        Some(Command::Profile { cmd }) => cli_profile::run(cmd),
         Some(Command::Modules { game, module }) => {
             modules::run(&discover(), &game, module.as_deref())
         }

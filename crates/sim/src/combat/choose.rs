@@ -8,12 +8,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rules::ai::choices;
-use rules::ai::choices::feats;
-use rules::ai::choices::reasons;
-use rules::ai::choices::scores;
-use rules::ai::choices::wait_ms;
-
 use crate::combat::bar::FeatLine;
 use crate::combat::pace::Tier;
 use crate::combat::saber::Style;
@@ -117,20 +111,36 @@ pub enum Reason {
 /// The rulebook's rows of each reason (`ai.choices.reasons`). A buff in no
 /// list has the reason `Always`.
 pub const ROWS_BY_REASON: [(Reason, &[u16]); 5] = [
-    (Reason::Energy, &reasons::ENERGY),
-    (Reason::Physical, &reasons::PHYSICAL),
-    (Reason::ForceUsers, &reasons::FORCE_USERS),
-    (Reason::Intense, &reasons::INTENSE),
-    (Reason::Blade, &reasons::BLADE),
+    (Reason::Energy, &rules::ai::choices::reasons::ENERGY),
+    (Reason::Physical, &rules::ai::choices::reasons::PHYSICAL),
+    (
+        Reason::ForceUsers,
+        &rules::ai::choices::reasons::FORCE_USERS,
+    ),
+    (Reason::Intense, &rules::ai::choices::reasons::INTENSE),
+    (Reason::Blade, &rules::ai::choices::reasons::BLADE),
 ];
 
 /// The reason of the buff `choice`. An item, a grenade and a power that no
 /// list names have the reason `Always`.
 pub fn reason_of(choice: Choice) -> Reason {
+    reason_of_with_rules(choice, &rules::DEFAULTS)
+}
+
+/// [`reason_of`] reading a live [`rules::RuleBook`].
+pub fn reason_of_with_rules(choice: Choice, book: &rules::RuleBook) -> Reason {
     let Choice::Power(row) = choice else {
         return Reason::Always;
     };
-    ROWS_BY_REASON
+    let reasons = &book.ai.choices.reasons;
+    let table: [(Reason, &[u16]); 5] = [
+        (Reason::Energy, &reasons.energy),
+        (Reason::Physical, &reasons.physical),
+        (Reason::ForceUsers, &reasons.force_users),
+        (Reason::Intense, &reasons.intense),
+        (Reason::Blade, &reasons.blade),
+    ];
+    table
         .iter()
         .find(|(_, rows)| rows.contains(&row))
         .map_or(Reason::Always, |(reason, _)| *reason)
@@ -157,11 +167,11 @@ pub fn fits(reason: Reason, scene: &Scene) -> bool {
 /// are used only while no buff of that reason runs on the character, so the
 /// character keeps one up at a time and does not spend Force points stacking
 /// a second one.
-fn in_time(reason: Reason, scene: &Scene) -> bool {
+fn in_time_with_rules(reason: Reason, scene: &Scene, book: &rules::RuleBook) -> bool {
     match reason {
         Reason::Energy | Reason::Physical | Reason::ForceUsers | Reason::Blade => true,
         Reason::Intense => !scene.intense_buff,
-        Reason::Always => scene.fight_ms < choices::OPENING_MS,
+        Reason::Always => scene.fight_ms < book.ai.choices.opening_ms,
     }
 }
 
@@ -194,10 +204,19 @@ const CAT_DEBUFF: u16 = 0x0010;
 /// `Damage`. `facts` is `None` when there are no talent facts for the row,
 /// and then the row has no kind.
 pub fn kind_of(row: u16, facts: Option<SpellFacts>) -> Option<(Kind, bool)> {
+    kind_of_with_rules(row, facts, &rules::DEFAULTS)
+}
+
+/// [`kind_of`] reading a live [`rules::RuleBook`].
+pub fn kind_of_with_rules(
+    row: u16,
+    facts: Option<SpellFacts>,
+    book: &rules::RuleBook,
+) -> Option<(Kind, bool)> {
     use crate::combat::spells::NAMED;
     kind_of_row(row).or_else(|| {
         let named = NAMED.iter().any(|&(_, named)| named == row);
-        if named || choices::kinds::NEVER.contains(&row) {
+        if named || book.ai.choices.kinds.never.contains(&row) {
             return None;
         }
         facts.map(|SpellFacts { hostile, category }| {
@@ -239,12 +258,28 @@ pub enum ChoiceWhy {
 /// How good `option` is now, from 0 to 1, and why. A score of 0 means the
 /// character has no reason to use it.
 pub fn score(option: &Option_, scene: &Scene) -> f32 {
-    score_with_why(option, scene).map_or(0.0, |(score, _)| score)
+    score_with_rules(option, scene, &rules::DEFAULTS)
+}
+
+/// [`score`] reading a live [`rules::RuleBook`].
+pub fn score_with_rules(option: &Option_, scene: &Scene, book: &rules::RuleBook) -> f32 {
+    score_with_why_with_rules(option, scene, book).map_or(0.0, |(score, _)| score)
 }
 
 /// How good `option` is now (above 0), and why. `None` when the character
 /// has no reason to use it.
 pub fn score_with_why(option: &Option_, scene: &Scene) -> Option<(f32, ChoiceWhy)> {
+    score_with_why_with_rules(option, scene, &rules::DEFAULTS)
+}
+
+/// [`score_with_why`] reading a live [`rules::RuleBook`].
+pub fn score_with_why_with_rules(
+    option: &Option_,
+    scene: &Scene,
+    book: &rules::RuleBook,
+) -> Option<(f32, ChoiceWhy)> {
+    let choices = &book.ai.choices;
+    let scores = &book.ai.choices.scores;
     let item = matches!(option.choice, Choice::Item(_));
     // A companion uses no medpac, stim or shield of its own choice. It uses
     // a medpac only when its own combat script picks one.
@@ -256,7 +291,7 @@ pub fn score_with_why(option: &Option_, scene: &Scene) -> Option<(f32, ChoiceWhy
         // Revitalize is offered only when a party member has fallen. A
         // fallen character has no hit points left.
         Kind::Heal if raises_the_fallen(option.choice) => {
-            let score = heal_score(0.0);
+            let score = heal_score_with_rules(0.0, book);
             (score > 0.0).then_some((score, ChoiceWhy::FallenAlly))
         }
         Kind::Heal => {
@@ -266,16 +301,16 @@ pub fn score_with_why(option: &Option_, scene: &Scene) -> Option<(f32, ChoiceWhy
             } else {
                 (scene.lowest_ally_health, ChoiceWhy::AllyHealth)
             };
-            let score = heal_score(health);
+            let score = heal_score_with_rules(health, book);
             (score > 0.0).then_some((score, why))
         }
         Kind::Buff => {
-            let reason = reason_of(option.choice);
-            if in_time(reason, scene) && fits(reason, scene) && !option.running {
+            let reason = reason_of_with_rules(option.choice, book);
+            if in_time_with_rules(reason, scene, book) && fits(reason, scene) && !option.running {
                 let score = if reason == Reason::Always {
-                    scores::PLAIN_BUFF
+                    scores.plain_buff
                 } else {
-                    scores::COUNTER_BUFF
+                    scores.counter_buff
                 };
                 Some((score, ChoiceWhy::Buff(reason)))
             } else {
@@ -288,7 +323,7 @@ pub fn score_with_why(option: &Option_, scene: &Scene) -> Option<(f32, ChoiceWhy
             // on a standing target outside weapon reach.
             if option.choice == Choice::Power(crate::combat::force::PULL) {
                 return (scene.own_blade && !target.in_reach && !target.disabled)
-                    .then_some((scores::FAR_DAMAGE, ChoiceWhy::OutOfReach));
+                    .then_some((scores.far_damage, ChoiceWhy::OutOfReach));
             }
             // Throw Lightsaber is used only when the target is outside melee
             // reach, rather than point-blank where a swing reaches.
@@ -304,24 +339,24 @@ pub fn score_with_why(option: &Option_, scene: &Scene) -> Option<(f32, ChoiceWhy
                 return None;
             }
             let enemies = u32::from(target.hostiles_near) + 1;
-            let cluster_score = if enemies > choices::CLUSTER_TARGETS {
-                scores::CLUSTER_LARGE
+            let cluster_score = if enemies > choices.cluster_targets {
+                scores.cluster_large
             } else {
-                scores::CLUSTER
+                scores.cluster
             };
             let single_damage = || {
                 if target.staggered {
-                    Some((scores::STAGGER_DAMAGE, ChoiceWhy::Staggered))
+                    Some((scores.stagger_damage, ChoiceWhy::Staggered))
                 } else if !target.in_reach {
-                    Some((scores::FAR_DAMAGE, ChoiceWhy::OutOfReach))
+                    Some((scores.far_damage, ChoiceWhy::OutOfReach))
                 } else {
-                    Some((scores::MELEE_DAMAGE, ChoiceWhy::InReach))
+                    Some((scores.melee_damage, ChoiceWhy::InReach))
                 }
             };
             // A disable that is not made for droids does not work on a droid.
             let disable_allowed = !target.disabled && (option.droids_only || !target.droid);
             if matches!(option.choice, Choice::Grenade(_)) {
-                if !worth_a_grenade(scene, target) {
+                if !worth_a_grenade_with_rules(scene, target, book) {
                     return None;
                 }
                 return match option.kind {
@@ -330,13 +365,13 @@ pub fn score_with_why(option: &Option_, scene: &Scene) -> Option<(f32, ChoiceWhy
                 };
             }
             let base = match option.kind {
-                Kind::Disable => disable_allowed.then_some((scores::DISABLE, ChoiceWhy::Disable)),
+                Kind::Disable => disable_allowed.then_some((scores.disable, ChoiceWhy::Disable)),
                 Kind::Damage => single_damage(),
                 // Area Force powers (Force Storm, Death Field, Force Scream,
                 // Destroy Droid) have no friendly fire, so they do not avoid
                 // allies and also hit a single out-of-reach or staggered target.
                 Kind::AreaDamage => {
-                    if enemies >= choices::CLUSTER_TARGETS {
+                    if enemies >= choices.cluster_targets {
                         Some((cluster_score, ChoiceWhy::Cluster))
                     } else {
                         single_damage()
@@ -352,9 +387,9 @@ pub fn score_with_why(option: &Option_, scene: &Scene) -> Option<(f32, ChoiceWhy
                     crate::combat::spells::FORCE_POWER_DRAIN_LIFE
                         | crate::combat::spells::FORCE_POWER_DEATH_FIELD
                 )
-            ) && scene.own_health < choices::HEAL_BELOW
+            ) && scene.own_health < choices.heal_below
             {
-                let drain_heal = heal_score(scene.own_health);
+                let drain_heal = heal_score_with_rules(scene.own_health, book);
                 return match base {
                     Some((score, why)) if score >= drain_heal => Some((score, why)),
                     Some(_) => Some((drain_heal, ChoiceWhy::OwnHealth)),
@@ -454,20 +489,21 @@ fn fits_own_body(option: &Option_, scene: &Scene) -> bool {
 /// A heal's score for a character at `health`. It is 0 at or above the
 /// heal's cut-off. Just below the cut-off it is just above the threshold,
 /// and it rises in a straight line to 1 at a health of 0.
-fn heal_score(health: f32) -> f32 {
-    if health >= choices::HEAL_BELOW {
+fn heal_score_with_rules(health: f32, book: &rules::RuleBook) -> f32 {
+    let choices = &book.ai.choices;
+    if health >= choices.heal_below {
         return 0.0;
     }
-    let hurt = ((choices::HEAL_BELOW - health) / choices::HEAL_BELOW).clamp(0.0, 1.0);
-    choices::THRESHOLD + (1.0 - choices::THRESHOLD) * hurt
+    let hurt = ((choices.heal_below - health) / choices.heal_below).clamp(0.0, 1.0);
+    choices.threshold + (1.0 - choices.threshold) * hurt
 }
 
 /// Whether a grenade blast around `target` hits enough enemies and none of
 /// the character's allies. A companion throws a grenade only in an intense
 /// fight.
-fn worth_a_grenade(scene: &Scene, target: &Target) -> bool {
+fn worth_a_grenade_with_rules(scene: &Scene, target: &Target, book: &rules::RuleBook) -> bool {
     let enemies = u32::from(target.hostiles_near) + 1;
-    enemies >= choices::CLUSTER_TARGETS
+    enemies >= book.ai.choices.cluster_targets
         && target.allies_near == 0
         && !(scene.companion && !scene.intense)
 }
@@ -477,7 +513,19 @@ fn worth_a_grenade(scene: &Scene, target: &Target) -> bool {
 /// within the tie of the best count as equally good, and `pick` (0 to 1)
 /// selects one of them in the order given.
 pub fn choose(options: &[Option_], scene: &Scene, pick: f32) -> Option<Choice> {
-    ranked(options, scene, pick).first().copied()
+    choose_with_rules(options, scene, pick, &rules::DEFAULTS)
+}
+
+/// [`choose`] reading a live [`rules::RuleBook`].
+pub fn choose_with_rules(
+    options: &[Option_],
+    scene: &Scene,
+    pick: f32,
+    book: &rules::RuleBook,
+) -> Option<Choice> {
+    ranked_with_rules(options, scene, pick, book)
+        .first()
+        .copied()
 }
 
 /// Every option whose score passes the threshold, in the order the
@@ -492,11 +540,22 @@ pub fn choose(options: &[Option_], scene: &Scene, pick: f32) -> Option<Choice> {
 /// the tie of the best. `pick` (0 to 1) selects one of them in the order
 /// given.
 pub fn ranked(options: &[Option_], scene: &Scene, pick: f32) -> Vec<Choice> {
+    ranked_with_rules(options, scene, pick, &rules::DEFAULTS)
+}
+
+/// [`ranked`] reading a live [`rules::RuleBook`].
+pub fn ranked_with_rules(
+    options: &[Option_],
+    scene: &Scene,
+    pick: f32,
+    book: &rules::RuleBook,
+) -> Vec<Choice> {
+    let choices = &book.ai.choices;
     let mut passing: Vec<(usize, &Option_, f32)> = options
         .iter()
         .enumerate()
-        .map(|(at, option)| (at, option, score(option, scene)))
-        .filter(|&(_, _, score)| score >= choices::THRESHOLD)
+        .map(|(at, option)| (at, option, score_with_rules(option, scene, book)))
+        .filter(|&(_, _, score)| score >= choices.threshold)
         .collect();
     let not_heal = |option: &Option_| option.kind != Kind::Heal;
     // A stable sort, so that equal options keep the order given.
@@ -511,7 +570,7 @@ pub fn ranked(options: &[Option_], scene: &Scene, pick: f32) -> Vec<Choice> {
     let mut tied: Vec<usize> = (0..passing.len())
         .filter(|&place| {
             let (_, option, score) = passing[place];
-            not_heal(option) == not_heal(lead) && best - score <= choices::TIE
+            not_heal(option) == not_heal(lead) && best - score <= choices.tie
         })
         .collect();
     tied.sort_by_key(|&place| passing[place].0);
@@ -568,8 +627,14 @@ pub fn does_something(row: u16, mark: Mark) -> bool {
 /// Rage only while it has at least `ai.choices.rage_above` of its hit
 /// points left. Every other row is wise.
 pub fn wise_for(row: u16, own_health: f32) -> bool {
+    wise_for_with_rules(row, own_health, &rules::DEFAULTS)
+}
+
+/// [`wise_for`] reading a live [`rules::RuleBook`].
+pub fn wise_for_with_rules(row: u16, own_health: f32, book: &rules::RuleBook) -> bool {
     use crate::combat::force::{self, Power};
-    !matches!(force::of_row(row), Some((Power::Rage, _))) || own_health >= choices::RAGE_ABOVE
+    !matches!(force::of_row(row), Some((Power::Rage, _)))
+        || own_health >= book.ai.choices.rage_above
 }
 
 /// What a character sees of its target that decides its feat line
@@ -650,6 +715,16 @@ const GUN_FALLBACK: [FeatLine; 3] = [
 /// stands still at least `ai.choices.feats.far_m` (15 meters) away. Power
 /// Blast suits a target that does not block.
 pub fn feat_reason(line: FeatLine, sight: &FeatSight) -> Option<FeatWhy> {
+    feat_reason_with_rules(line, sight, &rules::DEFAULTS)
+}
+
+/// [`feat_reason`] reading a live [`rules::RuleBook`].
+pub fn feat_reason_with_rules(
+    line: FeatLine,
+    sight: &FeatSight,
+    book: &rules::RuleBook,
+) -> Option<FeatWhy> {
+    let feats = &book.ai.choices.feats;
     let when = |holds: bool, why: FeatWhy| holds.then_some(why);
     match line {
         FeatLine::Flurry => {
@@ -658,9 +733,9 @@ pub fn feat_reason(line: FeatLine, sight: &FeatSight) -> Option<FeatWhy> {
         FeatLine::PowerAttack => when(sight.blocks, FeatWhy::Blocks),
         FeatLine::CriticalStrike => Some(FeatWhy::Plain),
         FeatLine::RapidShot => when(sight.charging, FeatWhy::Charging)
-            .or_else(|| when(sight.distance_m <= feats::CLOSE_M, FeatWhy::Close)),
+            .or_else(|| when(sight.distance_m <= feats.close_m, FeatWhy::Close)),
         FeatLine::SniperShot => when(
-            sight.still && sight.distance_m >= feats::FAR_M,
+            sight.still && sight.distance_m >= feats.far_m,
             FeatWhy::FarAndStill,
         ),
         FeatLine::PowerBlast => when(!sight.blocks, FeatWhy::NotBlocking),
@@ -682,11 +757,21 @@ pub fn feat_line(
     gun: bool,
     knows: impl Fn(FeatLine) -> bool,
 ) -> Option<(FeatLine, FeatWhy)> {
+    feat_line_with_rules(sight, gun, knows, &rules::DEFAULTS)
+}
+
+/// [`feat_line`] reading a live [`rules::RuleBook`].
+pub fn feat_line_with_rules(
+    sight: &FeatSight,
+    gun: bool,
+    knows: impl Fn(FeatLine) -> bool,
+    book: &rules::RuleBook,
+) -> Option<(FeatLine, FeatWhy)> {
     let order = if gun { GUN_ORDER } else { MELEE_ORDER };
     let reasoned = order
         .into_iter()
         .filter(|line| knows(*line))
-        .find_map(|line| Some((line, feat_reason(line, sight)?)));
+        .find_map(|line| Some((line, feat_reason_with_rules(line, sight, book)?)));
     let fallback = || {
         (GUN_FALLBACK.into_iter())
             .find(|line| gun && knows(*line))
@@ -704,8 +789,19 @@ pub fn fire_reason(
     sight: &FeatSight,
     knows: impl Fn(FeatLine) -> bool,
 ) -> Option<FeatWhy> {
-    feat_reason(line, sight).or_else(|| {
-        let fallback = feat_line(sight, true, knows) == Some((line, FeatWhy::Plain));
+    fire_reason_with_rules(line, sight, knows, &rules::DEFAULTS)
+}
+
+/// [`fire_reason`] reading a live [`rules::RuleBook`].
+pub fn fire_reason_with_rules(
+    line: FeatLine,
+    sight: &FeatSight,
+    knows: impl Fn(FeatLine) -> bool,
+    book: &rules::RuleBook,
+) -> Option<FeatWhy> {
+    feat_reason_with_rules(line, sight, book).or_else(|| {
+        let fallback =
+            feat_line_with_rules(sight, true, knows, book) == Some((line, FeatWhy::Plain));
         fallback.then_some(FeatWhy::Plain)
     })
 }
@@ -721,7 +817,12 @@ pub fn style_of(line: FeatLine) -> Option<Style> {
 /// ms, 0 for never) is still kept at `now`. It is kept for
 /// `ai.choices.feats.hold_ms` (6 seconds) after the change.
 pub fn feat_kept(now: u64, changed_at: u64) -> bool {
-    changed_at != 0 && now < changed_at.saturating_add(feats::HOLD_MS)
+    feat_kept_with_rules(now, changed_at, &rules::DEFAULTS)
+}
+
+/// [`feat_kept`] reading a live [`rules::RuleBook`].
+pub fn feat_kept_with_rules(now: u64, changed_at: u64, book: &rules::RuleBook) -> bool {
+    changed_at != 0 && now < changed_at.saturating_add(book.ai.choices.feats.hold_ms)
 }
 
 /// A living character on one side of a fight, as the test for an intense
@@ -739,26 +840,38 @@ pub struct Member {
 /// are alive, or when a member of the party is badly hurt. A fight with no
 /// living hostiles is never intense.
 pub fn intense_now(party: &[Member], hostiles: &[Member]) -> bool {
+    intense_now_with_rules(party, hostiles, &rules::DEFAULTS)
+}
+
+/// [`intense_now`] reading a live [`rules::RuleBook`].
+pub fn intense_now_with_rules(
+    party: &[Member],
+    hostiles: &[Member],
+    book: &rules::RuleBook,
+) -> bool {
     if hostiles.is_empty() {
         return false;
     }
-    let outnumbered = hostiles.len() >= choices::INTENSE_HOSTILES as usize;
-    let stronger = strength(hostiles) >= choices::INTENSE_STRENGTH_SHARE * strength(party);
+    let choices = &book.ai.choices;
+    let outnumbered = hostiles.len() >= choices.intense_hostiles as usize;
+    let stronger = strength_with_rules(hostiles, book)
+        >= choices.intense_strength_share * strength_with_rules(party, book);
     let hurt = party
         .iter()
-        .any(|member| member.health < choices::INTENSE_HURT_BELOW);
+        .any(|member| member.health < choices.intense_hurt_below);
     outnumbered || stronger || hurt
 }
 
 /// The strength of one side. Each character's level is multiplied by the
 /// part of its hit points it has left, and the results are added up. A Boss counts
 /// `ai.choices.intense_boss_factor` times (2 times) as much.
-fn strength(side: &[Member]) -> f32 {
+fn strength_with_rules(side: &[Member], book: &rules::RuleBook) -> f32 {
+    let boss_factor = book.ai.choices.intense_boss_factor;
     side.iter()
         .map(|member| {
             let plain = f32::from(member.level) * member.health;
             if member.boss {
-                plain * choices::INTENSE_BOSS_FACTOR
+                plain * boss_factor
             } else {
                 plain
             }
@@ -769,7 +882,12 @@ fn strength(side: &[Member]) -> f32 {
 /// The time until which a fight stays intense after a look at `now` found
 /// it intense.
 pub fn held_until(now: u64) -> u64 {
-    now + choices::INTENSE_HOLD_MS
+    held_until_with_rules(now, &rules::DEFAULTS)
+}
+
+/// [`held_until`] reading a live [`rules::RuleBook`].
+pub fn held_until_with_rules(now: u64, book: &rules::RuleBook) -> u64 {
+    now + book.ai.choices.intense_hold_ms
 }
 
 /// Whether the fight is intense at `now` for a mind whose last intense look
@@ -782,7 +900,12 @@ pub fn intense(now: u64, intense_until: u64) -> bool {
 /// A companion never uses the last `ai.choices.keep_items` items (2 items)
 /// of each kind.
 pub fn may_spend(left: u32) -> bool {
-    left > choices::KEEP_ITEMS
+    may_spend_with_rules(left, &rules::DEFAULTS)
+}
+
+/// [`may_spend`] reading a live [`rules::RuleBook`].
+pub fn may_spend_with_rules(left: u32, book: &rules::RuleBook) -> bool {
+    left > book.ai.choices.keep_items
 }
 
 /// Whether each choice is written to the standard error (`log_choices`).
@@ -831,6 +954,11 @@ impl SideKind {
 /// that damages a single target, and a row the rulebook does not list, such
 /// as a mod's, have none.
 pub fn side_kind(choice: Choice) -> Option<SideKind> {
+    side_kind_with_rules(choice, &rules::DEFAULTS)
+}
+
+/// [`side_kind`] reading a live [`rules::RuleBook`].
+pub fn side_kind_with_rules(choice: Choice, book: &rules::RuleBook) -> Option<SideKind> {
     let row = match choice {
         Choice::Grenade(_) => return Some(SideKind::Grenade),
         Choice::Power(crate::combat::force::PULL) => return None,
@@ -841,7 +969,8 @@ pub fn side_kind(choice: Choice) -> Option<SideKind> {
         Kind::Disable => Some(SideKind::Disable),
         Kind::Heal => Some(SideKind::Heal),
         Kind::Buff
-            if matches!(choice, Choice::Power(_)) && reason_of(choice) == Reason::Intense =>
+            if matches!(choice, Choice::Power(_))
+                && reason_of_with_rules(choice, book) == Reason::Intense =>
         {
             Some(SideKind::Buff)
         }
@@ -852,13 +981,18 @@ pub fn side_kind(choice: Choice) -> Option<SideKind> {
 /// How long a character waits after an ally it can see used `kind`
 /// (`ai.choices.side_wait_ms`).
 pub fn side_wait_ms(kind: SideKind) -> u64 {
-    use rules::ai::choices::side_wait_ms;
+    side_wait_ms_with_rules(kind, &rules::DEFAULTS)
+}
+
+/// [`side_wait_ms`] reading a live [`rules::RuleBook`].
+pub fn side_wait_ms_with_rules(kind: SideKind, book: &rules::RuleBook) -> u64 {
+    let wait = &book.ai.choices.side_wait_ms;
     match kind {
-        SideKind::Grenade => side_wait_ms::GRENADE,
-        SideKind::Area => side_wait_ms::AREA,
-        SideKind::Disable => side_wait_ms::DISABLE,
-        SideKind::Heal => side_wait_ms::HEAL,
-        SideKind::Buff => side_wait_ms::BUFF,
+        SideKind::Grenade => wait.grenade,
+        SideKind::Area => wait.area,
+        SideKind::Disable => wait.disable,
+        SideKind::Heal => wait.heal,
+        SideKind::Buff => wait.buff,
     }
 }
 
@@ -866,16 +1000,32 @@ pub fn side_wait_ms(kind: SideKind) -> u64 {
 /// kind by an ally it can see was at `last_by_an_ally` (sim ms). It may when
 /// no ally used it, or when the kind's wait has passed since.
 pub fn side_allows(kind: SideKind, now: u64, last_by_an_ally: Option<u64>) -> bool {
-    last_by_an_ally.is_none_or(|at| now >= at.saturating_add(side_wait_ms(kind)))
+    side_allows_with_rules(kind, now, last_by_an_ally, &rules::DEFAULTS)
+}
+
+/// [`side_allows`] reading a live [`rules::RuleBook`].
+pub fn side_allows_with_rules(
+    kind: SideKind,
+    now: u64,
+    last_by_an_ally: Option<u64>,
+    book: &rules::RuleBook,
+) -> bool {
+    last_by_an_ally.is_none_or(|at| now >= at.saturating_add(side_wait_ms_with_rules(kind, book)))
 }
 
 /// The wait after a choice for a character of `tier`. `pick` (0 to 1)
 /// places it between the tier's least and most wait.
 pub fn wait_ms(tier: Tier, pick: f32) -> u64 {
+    wait_ms_with_rules(tier, pick, &rules::DEFAULTS)
+}
+
+/// [`wait_ms`] reading a live [`rules::RuleBook`].
+pub fn wait_ms_with_rules(tier: Tier, pick: f32, book: &rules::RuleBook) -> u64 {
+    let wait = &book.ai.choices.wait_ms;
     let [least, most] = match tier {
-        Tier::Ordinary => wait_ms::ORDINARY,
-        Tier::Skilled => wait_ms::SKILLED,
-        Tier::Boss => wait_ms::BOSS,
+        Tier::Ordinary => wait.ordinary,
+        Tier::Skilled => wait.skilled,
+        Tier::Boss => wait.boss,
     };
     least + (most.saturating_sub(least) as f32 * pick.clamp(0.0, 1.0)) as u64
 }

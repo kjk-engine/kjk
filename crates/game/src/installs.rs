@@ -13,6 +13,7 @@ use std::time::Instant;
 
 use fmt_odyssey::tlk::Tlk;
 use vfs::fingerprint::Fingerprint;
+use vfs::profile::{CleanManifest, InstallPurity, ProfileMount};
 use vfs::resolver::{Resolver, TextureQuality};
 use vfs::{DirIndex, Discovery, Game};
 
@@ -27,26 +28,52 @@ pub struct Install {
     /// with the base resolver (`log_streams`): discovery runs before the
     /// log is set up, so a line logged there is lost.
     notes: Vec<String>,
+    profile_mount: Option<ProfileMount>,
+    purity: InstallPurity,
     fingerprint: OnceLock<Fingerprint>,
     base: OnceLock<(Result<Resolver, String>, f64)>,
 }
 
 type Opening = Arc<Mutex<Option<Arc<Install>>>>;
+type OpenKey = (PathBuf, Option<[u8; 32]>);
 
-/// Every install opened (or being opened), by its data folder.
-static OPENED: Mutex<BTreeMap<PathBuf, Opening>> = Mutex::new(BTreeMap::new());
+/// Every install opened (or being opened), by its data folder and optional profile digest.
+static OPENED: Mutex<BTreeMap<OpenKey, Opening>> = Mutex::new(BTreeMap::new());
+
+fn find_install(discovery: &Discovery, game: Game) -> Result<&vfs::Install, String> {
+    discovery
+        .get(game)
+        .ok_or_else(|| match discovery.refusal(game) {
+            Some(refusal) => format!("{}: {}", refusal.path.display(), refusal.reason),
+            None => format!("{}: not found (set {})", game.key(), game.env_var()),
+        })
+}
 
 /// `game`'s install, opened once a process (a caller asking while another
 /// thread opens it waits for that one; one that failed is tried again).
 /// A game not found says why its folder was refused, when one was.
 pub fn open(discovery: &Discovery, game: Game) -> Result<Arc<Install>, String> {
-    let found = discovery
-        .get(game)
-        .ok_or_else(|| match discovery.refusal(game) {
-            Some(refusal) => format!("{}: {}", refusal.path.display(), refusal.reason),
-            None => format!("{}: not found (set {})", game.key(), game.env_var()),
-        })?;
-    opened(found)
+    let found = find_install(discovery, game)?;
+    opened(found, None)
+}
+
+/// Opens `game`'s install with a validated staging profile without mutating
+/// the unprofiled cache entry or base install directory.
+pub fn open_with_profile(
+    discovery: &Discovery,
+    game: Game,
+    loaded: &crate::profile::LoadedProfile,
+    manifest: Option<&CleanManifest>,
+) -> Result<Arc<Install>, String> {
+    let found = find_install(discovery, game)?;
+    let mount = ProfileMount::stage(
+        loaded.profile.clone(),
+        Some(&loaded.base_dir),
+        &found.data_root,
+        manifest,
+    )
+    .map_err(|e| e.to_string())?;
+    opened(found, Some((loaded.profile.digest(), mount)))
 }
 
 /// The campaigns this machine may begin a new game of: the KOTOR games
@@ -76,11 +103,15 @@ pub fn game_of_module(discovery: &Discovery, module: &str) -> Game {
         .unwrap_or(Game::Kotor1)
 }
 
-fn opened(found: &vfs::Install) -> Result<Arc<Install>, String> {
+fn opened(
+    found: &vfs::Install,
+    profile: Option<([u8; 32], ProfileMount)>,
+) -> Result<Arc<Install>, String> {
+    let digest = profile.as_ref().map(|(d, _)| *d);
     let opening = OPENED
         .lock()
         .map_err(|_| "the installs' lock".to_string())?
-        .entry(found.data_root.clone())
+        .entry((found.data_root.clone(), digest))
         .or_default()
         .clone();
     let mut opening = opening
@@ -89,6 +120,13 @@ fn opened(found: &vfs::Install) -> Result<Arc<Install>, String> {
     if let Some(install) = &*opening {
         return Ok(install.clone());
     }
+    let (profile_mount, purity) = match profile {
+        Some((_, mount)) => {
+            let purity = mount.purity.clone();
+            (Some(mount), purity)
+        }
+        None => (None, InstallPurity::Unknown),
+    };
     let started = Instant::now();
     let index = DirIndex::of_install(found).map_err(|error| error.to_string())?;
     let install = Arc::new(Install {
@@ -99,6 +137,8 @@ fn opened(found: &vfs::Install) -> Result<Arc<Install>, String> {
             .into_iter()
             .flatten()
             .collect(),
+        profile_mount,
+        purity,
         fingerprint: OnceLock::new(),
         base: OnceLock::new(),
     });
@@ -113,7 +153,7 @@ pub fn warm(discovery: &Discovery) {
     for found in &discovery.installs {
         let found = found.clone();
         std::thread::spawn(move || {
-            if let Ok(install) = opened(&found) {
+            if let Ok(install) = opened(&found, None) {
                 if matches!(install.game, Game::Kotor1 | Game::Kotor2) {
                     let _ = install.base();
                 }
@@ -390,8 +430,14 @@ impl Install {
     fn opened_base(&self) -> &(Result<Resolver, String>, f64) {
         self.base.get_or_init(|| {
             let started = Instant::now();
-            let mut base = Resolver::base(self.game, &self.index, TextureQuality::High)
-                .map_err(|error| error.to_string());
+            self.log_purity_warning();
+            let mut base = match &self.profile_mount {
+                Some(mount) => {
+                    Resolver::base_with_profile(self.game, &self.index, TextureQuality::High, mount)
+                }
+                None => Resolver::base(self.game, &self.index, TextureQuality::High),
+            }
+            .map_err(|error| error.to_string());
             if let Ok(base) = &mut base {
                 log_streams(self.game, &self.notes, base);
                 if self.game == Game::Kotor1 {
@@ -414,8 +460,27 @@ impl Install {
         }
     }
 
+    /// Purity status captured when staging this install (`Unknown` without a manifest).
+    pub fn purity(&self) -> InstallPurity {
+        self.purity.clone()
+    }
+
     /// `dialog.tlk`, read once for every resolver of the install.
     pub fn talk(&self) -> Option<Arc<Tlk>> {
         self.base().ok()?.talk.get()
+    }
+}
+
+impl Install {
+    fn log_purity_warning(&self) {
+        if let InstallPurity::Dirty { modified, extra } = &self.purity {
+            bevy::log::warn!(
+                target: "installs",
+                game = self.game.key(),
+                "base install has {} modified and {} extra file(s) on disk; virtual staging leaves those untouched",
+                modified.len(),
+                extra.len()
+            );
+        }
     }
 }

@@ -144,14 +144,19 @@ impl Location {
     /// JA's damage multiplier for the location, in thousandths
     /// (`rules::combat::location`).
     pub fn per_mille(self) -> i64 {
-        use rules::combat::location;
+        self.per_mille_with_rules(&rules::DEFAULTS)
+    }
+
+    /// [`Self::per_mille`] reading a live [`rules::RuleBook`].
+    pub fn per_mille_with_rules(self, book: &rules::RuleBook) -> i64 {
+        let location = &book.combat.location;
         match self {
-            Location::Head => location::HEAD,
-            Location::ArmLeft | Location::ArmRight => location::ARM,
-            Location::LegLeft | Location::LegRight => location::LEG,
-            Location::HandLeft | Location::HandRight => location::HAND,
-            Location::FootLeft | Location::FootRight => location::FOOT,
-            _ => location::BODY,
+            Location::Head => location.head,
+            Location::ArmLeft | Location::ArmRight => location.arm,
+            Location::LegLeft | Location::LegRight => location.leg,
+            Location::HandLeft | Location::HandRight => location.hand,
+            Location::FootLeft | Location::FootRight => location.foot,
+            _ => location.body,
         }
     }
 

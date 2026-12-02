@@ -86,7 +86,12 @@ impl Command {
     /// (`minds.tasks.walk_axis`). JA's movement lets the button go with
     /// fuller axes.
     pub fn walk(&mut self) {
-        let most = rules::minds::tasks::WALK_AXIS;
+        self.walk_with_rules(&rules::DEFAULTS);
+    }
+
+    /// [`Self::walk`] reading a live [`rules::RuleBook`].
+    pub fn walk_with_rules(&mut self, book: &rules::RuleBook) {
+        let most = book.minds.tasks.walk_axis;
         self.buttons |= buttons::WALKING;
         self.forward = self.forward.clamp(-most, most);
         self.right = self.right.clamp(-most, most);

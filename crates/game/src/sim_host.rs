@@ -179,6 +179,8 @@ pub struct SimSetup {
     /// another player's in a recording watched (`kjk play --seat`).
     pub seat: Seat,
     pub step_policy: StepPolicy,
+    /// Runtime rulebook used when creating a fresh `SimWorld` or loopback client.
+    pub rules: Arc<rules::RuleBook>,
 }
 
 /// The network role of a run (`kjk play`, `kjk host`, `kjk join`).
@@ -1080,6 +1082,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             net,
             seat,
             step_policy,
+            rules: rulebook,
         } = setup;
         let player = matches!(driver, Driver::Player(_));
         if player {
@@ -1091,9 +1094,11 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             Net::Join(joining) => {
                 let start = match world {
                     Some(mut world) => world.snapshot(),
-                    None => SimWorld::new(setup.world, level.clone())
-                        .map(|mut world| world.snapshot())
-                        .map_err(|error| format!("the stage's world: {error}"))?,
+                    None => {
+                        SimWorld::new_with_rules(setup.world, level.clone(), Arc::clone(&rulebook))
+                            .map(|mut world| world.snapshot())
+                            .map_err(|error| format!("the stage's world: {error}"))?
+                    }
                 };
                 crate::net_join::install(app, *joining, level, start, driver, lifecycle);
                 return Ok(());
@@ -1108,7 +1113,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
         // bounded.
         let mut world = match world {
             Some(world) => world,
-            None => SimWorld::new(setup.world, level.clone())
+            None => SimWorld::new_with_rules(setup.world, level.clone(), Arc::clone(&rulebook))
                 .map_err(|error| format!("a new world: {error}"))?,
         };
         // A live world plays by the saber rules the settings choose (a
@@ -1181,8 +1186,16 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
                 world.script_state(),
             )
         });
-        let solo = Solo::new(world.level(), request, rate, &last, listen, &folder)
-            .map_err(|error| format!("the session: {error}"))?;
+        let solo = Solo::new_with_rules(
+            world.level(),
+            request,
+            rate,
+            &last,
+            listen,
+            &folder,
+            rulebook,
+        )
+        .map_err(|error| format!("the session: {error}"))?;
         let mut states = States::default();
         states.0.insert("world".into(), true);
         states.0.insert("loading".into(), false);
@@ -2323,6 +2336,7 @@ fn probe_host_clock_offset(
             batch: true,
             async_queue: true,
         },
+        rules: Arc::new(rules::RuleBook::defaults()),
     };
     install(app.world_mut(), setup)?;
     app.add_systems(Update, advance);

@@ -23,13 +23,6 @@ use crate::motion::{self, Anim, AnimTable, MotionState};
 use crate::rng::SimRng;
 use crate::wire::{DecodeError, Reader, Writer};
 
-/// How long a character stands at rest before it idles (ms).
-const REST_MS: u64 = rules::combat::idle::REST_MS;
-/// The longest extra wait after an idle before the next (ms).
-const SPREAD_MS: u32 = rules::combat::idle::SPREAD_MS;
-/// How far the view may turn and still be at rest (degrees, over all axes).
-const VIEW_SLACK: f32 = rules::combat::idle::VIEW_SLACK;
-
 /// The buttons that keep a character busy besides an attack
 /// (`Command::attacks`): all but walking, the saber style, stealth and
 /// laying a mine, which change how it stands but are not something it does.
@@ -147,9 +140,34 @@ pub fn check(
     (now, msec): (u64, u32),
     rng: &mut SimRng,
 ) {
+    check_with_rules(
+        ps,
+        fighter,
+        (command, player),
+        kit,
+        anims,
+        (now, msec),
+        rng,
+        &rules::DEFAULTS,
+    )
+}
+
+/// [`check`] reading a live [`rules::RuleBook`].
+#[allow(clippy::too_many_arguments)]
+pub fn check_with_rules(
+    ps: &mut MotionState,
+    fighter: &mut Fighter,
+    (command, player): (&Command, bool),
+    kit: &Kit,
+    anims: &AnimTable,
+    (now, msec): (u64, u32),
+    rng: &mut SimRng,
+    book: &rules::RuleBook,
+) {
     if !fighter.alive() {
         return;
     }
+    let idle_rules = &book.combat.idle;
     let charging = fighter.shooting.charging_from.is_some() || fighter.pack.charging_from.is_some();
     let in_hand = kit.hands[usize::from(fighter.hand.min(1))];
     let saber = &fighter.saber;
@@ -175,8 +193,11 @@ pub fn check(
     let (pitch, yaw, roll) = (turn(0), turn(1), turn(2));
     let turned = (pitch * pitch + yaw * yaw + roll * roll).sqrt();
     let stance = matches!(ps.legs.anim, Anim::BOTH_STAND1 | Anim::BOTH_STAND2);
-    let at_rest =
-        !busy && stance && turned <= VIEW_SLACK && ps.legs.timer <= 0 && ps.torso.timer <= 0;
+    let at_rest = !busy
+        && stance
+        && turned <= idle_rules.view_slack
+        && ps.legs.timer <= 0
+        && ps.torso.timer <= 0;
 
     if !at_rest {
         if busy {
@@ -198,11 +219,11 @@ pub fn check(
         rest.since = now.saturating_sub(u64::from(msec));
     }
     // Still waiting, or an idle still plays out (`since` lies ahead).
-    if now.saturating_sub(rest.since) <= REST_MS {
+    if now.saturating_sub(rest.since) <= idle_rules.rest_ms {
         return;
     }
     let idle = if ps.legs.anim == Anim::BOTH_STAND2 {
-        if rng.below(10) < rules::combat::idle::SECOND_IDLE {
+        if rng.below(10) < idle_rules.second_idle {
             Anim::BOTH_STAND2IDLE2
         } else {
             Anim::BOTH_STAND2IDLE1
@@ -213,7 +234,7 @@ pub fn check(
     motion::react(ps, anims, idle, false);
     // The next idle waits for this one to end, and a little more.
     let held = u64::try_from(ps.legs.timer).unwrap_or(0);
-    let spread = u64::from(rng.below(SPREAD_MS + 1));
+    let spread = u64::from(rng.below(idle_rules.spread_ms + 1));
     rest.since = now + held + spread;
 }
 

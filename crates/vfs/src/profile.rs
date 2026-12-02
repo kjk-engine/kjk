@@ -1,0 +1,598 @@
+//! Scoped virtual mod-profile staging and read-only install purity checks.
+//!
+//! Profiles live in TOML (`profiles/<name>.toml`), order virtual layers
+//! (`Install`, `Override`, `Workshop`, `MovieDuels`, `ModFolder`) lowest-to-highest
+//! precedence, and never mutate game installs. All state lives on [`Profile`] and
+//! [`ProfileMount`] instances with zero process-wide singletons.
+
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+
+use toml_edit::{DocumentMut, Table};
+
+use crate::{DirIndex, Game};
+
+/// Kind of layer in a [`Profile`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LayerKind {
+    /// Base game install archives (`chitin.key`, RIMs, ERFs).
+    Install,
+    /// Stock/direct install `override/` directory.
+    Override,
+    /// Steam Workshop mod directories.
+    Workshop,
+    /// Movie Duels mod archive / directory.
+    MovieDuels,
+    /// Virtual staged mod folder layered over base install & Workshop.
+    ModFolder,
+}
+
+impl LayerKind {
+    /// Canonical TOML string key for this layer kind.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LayerKind::Install => "install",
+            LayerKind::Override => "override",
+            LayerKind::Workshop => "workshop",
+            LayerKind::MovieDuels => "movie_duels",
+            LayerKind::ModFolder => "mod_folder",
+        }
+    }
+
+    /// Parses a layer kind from a profile TOML string.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "install" => Ok(LayerKind::Install),
+            "override" => Ok(LayerKind::Override),
+            "workshop" => Ok(LayerKind::Workshop),
+            "movie_duels" | "movie-duels" | "movieduels" => Ok(LayerKind::MovieDuels),
+            "mod_folder" | "mod-folder" | "modfolder" => Ok(LayerKind::ModFolder),
+            other => Err(format!("unknown layer kind: {other:?}")),
+        }
+    }
+}
+
+/// One ordered entry in a [`Profile`]. Earlier entries are lower precedence;
+/// later enabled entries win resource lookups on collision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileLayer {
+    pub name: String,
+    pub kind: LayerKind,
+    /// Path to a virtual mod folder / archive (required for `ModFolder`).
+    pub path: Option<PathBuf>,
+    pub enabled: bool,
+}
+
+/// Serializable mod-staging profile (`profiles/<name>.toml`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Profile {
+    pub schema_version: u32,
+    pub name: String,
+    pub game: Game,
+    pub layers: Vec<ProfileLayer>,
+    /// Optional path to a runtime `RuleBook` TOML overlay.
+    pub rules_override: Option<PathBuf>,
+}
+
+impl Profile {
+    /// Supported `profile.toml` schema version for Phase 0+.
+    pub const SCHEMA_VERSION: u32 = 1;
+
+    /// Parses a [`Profile`] from TOML text.
+    pub fn from_toml(toml_src: &str) -> Result<Self, String> {
+        let doc: DocumentMut = toml_src
+            .parse()
+            .map_err(|err| format!("invalid profile TOML: {err}"))?;
+
+        let schema_version = match doc.get("schema_version") {
+            None => Self::SCHEMA_VERSION,
+            Some(item) => {
+                let raw = item.as_integer().ok_or_else(|| {
+                    "profile field `schema_version` must be an integer".to_string()
+                })?;
+                let parsed = u32::try_from(raw)
+                    .map_err(|_| format!("profile `schema_version` out of range: {raw}"))?;
+                if parsed != Self::SCHEMA_VERSION {
+                    return Err(format!(
+                        "unsupported profile `schema_version` {parsed} (expected {})",
+                        Self::SCHEMA_VERSION
+                    ));
+                }
+                parsed
+            }
+        };
+
+        let name = doc
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "profile missing non-empty string field `name`".to_string())?
+            .to_string();
+
+        let game_raw = doc
+            .get("game")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "profile missing string field `game`".to_string())?;
+        let game = Game::from_key(game_raw)
+            .ok_or_else(|| format!("profile has unknown game key: {game_raw:?}"))?;
+
+        let rules_override = match doc.get("rules_override") {
+            None => None,
+            Some(item) => {
+                let s = item
+                    .as_str()
+                    .ok_or_else(|| "profile `rules_override` must be a string".to_string())?;
+                Some(PathBuf::from(s))
+            }
+        };
+
+        let mut layers = Vec::new();
+        if let Some(item) = doc.get("layers") {
+            let table_array = item.as_array_of_tables().ok_or_else(|| {
+                "profile `layers` must be an array of tables (`[[layers]]`)".to_string()
+            })?;
+            for (idx, tbl) in table_array.iter().enumerate() {
+                layers.push(parse_layer(idx, tbl)?);
+            }
+        }
+
+        Ok(Profile {
+            schema_version,
+            name,
+            game,
+            layers,
+            rules_override,
+        })
+    }
+
+    /// Reads and parses a [`Profile`] from disk without mutating anything.
+    pub fn from_file(path: &Path) -> Result<Self, String> {
+        let text = fs::read_to_string(path)
+            .map_err(|err| format!("failed reading profile {}: {err}", path.display()))?;
+        Self::from_toml(&text)
+    }
+
+    /// Serializes this [`Profile`] to TOML text.
+    pub fn to_toml(&self) -> String {
+        let mut out = String::new();
+        out.push_str(&format!("schema_version = {}\n", self.schema_version));
+        out.push_str("name = ");
+        push_toml_string(&mut out, &self.name);
+        out.push('\n');
+        out.push_str("game = ");
+        push_toml_string(&mut out, self.game.key());
+        out.push('\n');
+        if let Some(ref rules_path) = self.rules_override {
+            out.push_str("rules_override = ");
+            push_toml_string(&mut out, rules_path.to_string_lossy().as_ref());
+            out.push('\n');
+        }
+        for layer in &self.layers {
+            out.push_str("\n[[layers]]\n");
+            out.push_str("name = ");
+            push_toml_string(&mut out, &layer.name);
+            out.push('\n');
+            out.push_str("kind = ");
+            push_toml_string(&mut out, layer.kind.as_str());
+            out.push('\n');
+            if let Some(ref path) = layer.path {
+                out.push_str("path = ");
+                push_toml_string(&mut out, path.to_string_lossy().as_ref());
+                out.push('\n');
+            }
+            out.push_str("enabled = ");
+            out.push_str(if layer.enabled { "true\n" } else { "false\n" });
+        }
+        out
+    }
+
+    /// Deterministic BLAKE3 digest of this profile's canonical TOML representation.
+    pub fn digest(&self) -> [u8; 32] {
+        *blake3::hash(self.to_toml().as_bytes()).as_bytes()
+    }
+
+    /// Whether this profile enables the last layer matching `kind` (defaulting to `true` when absent).
+    fn uses_layer(&self, kind: LayerKind) -> bool {
+        self.layers
+            .iter()
+            .rfind(|layer| layer.kind == kind)
+            .is_none_or(|layer| layer.enabled)
+    }
+
+    /// Whether this profile allows mounting the game install's `override/`.
+    /// Defaults to `true` unless an explicit `override` layer is disabled.
+    pub fn uses_override(&self) -> bool {
+        self.uses_layer(LayerKind::Override)
+    }
+
+    /// Whether this profile allows mounting Steam Workshop items.
+    /// Defaults to `true` unless an explicit `workshop` layer is disabled.
+    pub fn uses_workshop(&self) -> bool {
+        self.uses_layer(LayerKind::Workshop)
+    }
+}
+
+fn parse_layer(index: usize, tbl: &Table) -> Result<ProfileLayer, String> {
+    let name = tbl
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("profile layer #{index} missing non-empty string `name`"))?
+        .to_string();
+
+    let kind_raw = tbl
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| format!("profile layer {name:?} missing string `kind`"))?;
+    let kind = LayerKind::parse(kind_raw)?;
+
+    let enabled = match tbl.get("enabled") {
+        None => true,
+        Some(item) => item
+            .as_bool()
+            .ok_or_else(|| format!("profile layer {name:?} `enabled` must be a boolean"))?,
+    };
+
+    let path = match tbl.get("path") {
+        None => None,
+        Some(item) => {
+            let s = item
+                .as_str()
+                .ok_or_else(|| format!("profile layer {name:?} `path` must be a string"))?;
+            Some(PathBuf::from(s))
+        }
+    };
+
+    if kind == LayerKind::ModFolder && path.is_none() {
+        return Err(format!(
+            "profile layer {name:?} with kind `mod_folder` requires a `path`"
+        ));
+    }
+
+    Ok(ProfileLayer {
+        name,
+        kind,
+        path,
+        enabled,
+    })
+}
+
+/// Expected clean-install file digest manifest used by [`check_install_purity`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CleanManifest {
+    pub game: Game,
+    /// Lowercased `/`-separated relative paths mapped to expected 32-byte BLAKE3 digests.
+    pub files: BTreeMap<String, [u8; 32]>,
+    /// Lowercased `/`-separated relative prefixes where extra files flag an install
+    /// as dirty (empty checks all extra non-manifest files under the install root).
+    pub watched_prefixes: Vec<String>,
+}
+
+impl CleanManifest {
+    /// Captures a [`CleanManifest`] directly from a clean install directory on disk.
+    pub fn from_dir(
+        game: Game,
+        install_root: &Path,
+        watched_prefixes: Vec<String>,
+    ) -> io::Result<Self> {
+        let index = DirIndex::build(install_root)?;
+        let mut files = BTreeMap::new();
+        for (rel, path) in index.iter() {
+            if let Some(name) = rel.rsplit('/').next()
+                && crate::system_file(name)
+            {
+                continue;
+            }
+            files.insert(rel.to_string(), blake3_file(path)?);
+        }
+        let watched_prefixes = watched_prefixes
+            .into_iter()
+            .map(|p| normalize_rel(&p))
+            .collect();
+        Ok(CleanManifest {
+            game,
+            files,
+            watched_prefixes,
+        })
+    }
+
+    /// Parses a [`CleanManifest`] from TOML text.
+    pub fn from_toml(toml_src: &str) -> Result<Self, String> {
+        let doc: DocumentMut = toml_src
+            .parse()
+            .map_err(|err| format!("invalid clean manifest TOML: {err}"))?;
+        let game_raw = doc
+            .get("game")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "clean manifest missing string `game`".to_string())?;
+        let game = Game::from_key(game_raw)
+            .ok_or_else(|| format!("clean manifest has unknown game key: {game_raw:?}"))?;
+
+        let mut watched_prefixes = Vec::new();
+        if let Some(item) = doc.get("watched_prefixes") {
+            let arr = item
+                .as_array()
+                .ok_or_else(|| "clean manifest `watched_prefixes` must be an array".to_string())?;
+            for elem in arr {
+                let s = elem
+                    .as_str()
+                    .ok_or_else(|| "clean manifest prefix must be a string".to_string())?;
+                watched_prefixes.push(normalize_rel(s));
+            }
+        }
+
+        let mut files = BTreeMap::new();
+        if let Some(item) = doc.get("files") {
+            let tbl = item
+                .as_table()
+                .ok_or_else(|| "clean manifest `files` must be a table".to_string())?;
+            for (rel, hex_item) in tbl {
+                let hex = hex_item
+                    .as_str()
+                    .ok_or_else(|| format!("manifest digest for {rel:?} must be a hex string"))?;
+                let hash = blake3::Hash::from_hex(hex)
+                    .map_err(|err| format!("invalid BLAKE3 digest for {rel:?}: {err}"))?;
+                files.insert(normalize_rel(rel), *hash.as_bytes());
+            }
+        }
+
+        Ok(CleanManifest {
+            game,
+            files,
+            watched_prefixes,
+        })
+    }
+
+    /// Serializes this [`CleanManifest`] to TOML text.
+    pub fn to_toml(&self) -> String {
+        let mut out = String::new();
+        out.push_str("game = ");
+        push_toml_string(&mut out, self.game.key());
+        out.push('\n');
+        if !self.watched_prefixes.is_empty() {
+            out.push_str("watched_prefixes = [");
+            for (idx, prefix) in self.watched_prefixes.iter().enumerate() {
+                if idx > 0 {
+                    out.push_str(", ");
+                }
+                push_toml_string(&mut out, prefix);
+            }
+            out.push_str("]\n");
+        }
+        out.push_str("\n[files]\n");
+        for (rel, bytes) in &self.files {
+            let hex = blake3::Hash::from_bytes(*bytes).to_hex();
+            push_toml_string(&mut out, rel);
+            out.push_str(" = ");
+            push_toml_string(&mut out, hex.as_str());
+            out.push('\n');
+        }
+        out
+    }
+}
+
+/// Purity classification of a game install on disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InstallPurity {
+    /// Every manifest file matches its BLAKE3 digest and no unexpected files are present.
+    Clean,
+    /// Existing files were modified/removed (`modified`) or unexpected files exist (`extra`).
+    Dirty {
+        modified: Vec<String>,
+        extra: Vec<String>,
+    },
+    /// No manifest was available to verify the install against.
+    Unknown,
+}
+
+impl InstallPurity {
+    /// Whether the install matched cleanly without modifications or extra files.
+    pub fn is_clean(&self) -> bool {
+        matches!(self, InstallPurity::Clean)
+    }
+
+    /// Whether the install has detected modifications or extra files.
+    pub fn is_dirty(&self) -> bool {
+        matches!(self, InstallPurity::Dirty { .. })
+    }
+}
+
+/// Computes the BLAKE3 digest of a single file using streaming reads.
+pub fn blake3_file(path: &Path) -> io::Result<[u8; 32]> {
+    let mut file = File::open(path)?;
+    let mut hasher = blake3::Hasher::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(*hasher.finalize().as_bytes())
+}
+
+/// Checks an install directory read-only against an optional [`CleanManifest`].
+pub fn check_install_purity(
+    install_root: &Path,
+    manifest: Option<&CleanManifest>,
+) -> io::Result<InstallPurity> {
+    let Some(manifest) = manifest else {
+        return Ok(InstallPurity::Unknown);
+    };
+    let index = DirIndex::build(install_root)?;
+    let mut modified = Vec::new();
+    let mut extra = Vec::new();
+
+    for (rel, expected_hash) in &manifest.files {
+        match index.get(rel) {
+            None => modified.push(rel.clone()),
+            Some(disk_path) => {
+                if blake3_file(disk_path)? != *expected_hash {
+                    modified.push(rel.clone());
+                }
+            }
+        }
+    }
+
+    for (rel, _) in index.iter() {
+        if let Some(name) = rel.rsplit('/').next()
+            && crate::system_file(name)
+        {
+            continue;
+        }
+        if !manifest.files.contains_key(rel) {
+            let watched = manifest.watched_prefixes.is_empty()
+                || manifest
+                    .watched_prefixes
+                    .iter()
+                    .any(|prefix| rel.starts_with(prefix));
+            if watched {
+                extra.push(rel.to_string());
+            }
+        }
+    }
+
+    modified.sort();
+    extra.sort();
+    if modified.is_empty() && extra.is_empty() {
+        Ok(InstallPurity::Clean)
+    } else {
+        Ok(InstallPurity::Dirty { modified, extra })
+    }
+}
+
+/// One resolved, enabled layer held by [`ProfileMount`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MountedLayer {
+    pub name: String,
+    pub kind: LayerKind,
+    pub path: PathBuf,
+}
+
+/// Scoped virtual mount state for a [`Profile`].
+///
+/// Holds ordered read-only layers and the detected [`InstallPurity`] of the
+/// underlying base install without ever writing to the install directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileMount {
+    pub profile: Profile,
+    pub base_dir: Option<PathBuf>,
+    pub active_layers: Vec<MountedLayer>,
+    pub purity: InstallPurity,
+}
+
+impl ProfileMount {
+    /// Stages a [`Profile`] against `install_root` read-only, verifying enabled
+    /// `ModFolder` directories exist on disk and checking install purity.
+    pub fn stage(
+        profile: Profile,
+        base_dir: Option<&Path>,
+        install_root: &Path,
+        clean_manifest: Option<&CleanManifest>,
+    ) -> io::Result<Self> {
+        if !install_root.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("install root does not exist: {}", install_root.display()),
+            ));
+        }
+
+        let purity = check_install_purity(install_root, clean_manifest)?;
+        let mut active_layers = Vec::new();
+
+        for layer in &profile.layers {
+            if !layer.enabled {
+                continue;
+            }
+            let resolved = match layer.kind {
+                LayerKind::Install | LayerKind::Override | LayerKind::Workshop => {
+                    install_root.to_path_buf()
+                }
+                LayerKind::ModFolder => {
+                    let raw = layer.path.as_ref().ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            format!("mod_folder layer {:?} missing path", layer.name),
+                        )
+                    })?;
+                    let path = resolve_layer_path(base_dir, raw);
+                    if !path.is_dir() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::NotFound,
+                            format!(
+                                "virtual mod folder {:?} not found: {}",
+                                layer.name,
+                                path.display()
+                            ),
+                        ));
+                    }
+                    path
+                }
+                LayerKind::MovieDuels => match &layer.path {
+                    Some(raw) => resolve_layer_path(base_dir, raw),
+                    None => install_root.to_path_buf(),
+                },
+            };
+            active_layers.push(MountedLayer {
+                name: layer.name.clone(),
+                kind: layer.kind,
+                path: resolved,
+            });
+        }
+
+        Ok(ProfileMount {
+            profile,
+            base_dir: base_dir.map(Path::to_path_buf),
+            active_layers,
+            purity,
+        })
+    }
+
+    /// Returns enabled virtual mod folder layers `(name, path)` in ascending precedence.
+    pub fn mod_folders(&self) -> impl Iterator<Item = (&str, &Path)> {
+        self.active_layers
+            .iter()
+            .filter(|layer| layer.kind == LayerKind::ModFolder)
+            .map(|layer| (layer.name.as_str(), layer.path.as_path()))
+    }
+}
+
+fn resolve_layer_path(base_dir: Option<&Path>, raw: &Path) -> PathBuf {
+    if raw.is_absolute() {
+        raw.to_path_buf()
+    } else if let Some(base) = base_dir {
+        base.join(raw)
+    } else {
+        raw.to_path_buf()
+    }
+}
+
+fn normalize_rel(raw: &str) -> String {
+    raw.replace('\\', "/")
+        .trim_start_matches('/')
+        .to_ascii_lowercase()
+}
+
+fn push_toml_string(out: &mut String, s: &str) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ch if (ch as u32) < 0x20 => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "\\u{:04X}", ch as u32);
+            }
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+}

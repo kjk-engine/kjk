@@ -13,26 +13,13 @@
 use crate::combat::Missile;
 use crate::combat::mind;
 use crate::combat::saber::duel::exchange;
-use crate::combat::saber::duel::standing::may_start_special;
-use crate::combat::saber::kick;
+use crate::combat::saber::duel::standing::may_start_special_with_rules;
 use crate::combat::saber::{Move, Style};
 use crate::math::{self, Vec3};
 use crate::motion::HALF_WIDTH;
 use crate::rng::SimRng;
 use crate::snapshot::SimId;
 use crate::wire::{DecodeError, Reader, Writer};
-use rules::ai::blades;
-use rules::ai::blades::aggression;
-use rules::ai::blades::circling;
-use rules::ai::blades::distance;
-use rules::ai::blades::events;
-use rules::ai::blades::holds;
-use rules::ai::blades::parrying;
-use rules::ai::blades::rating;
-use rules::ai::blades::striking;
-use rules::ai::duelling::charge;
-use rules::ai::duelling::powers;
-use rules::ai::duelling::tiers;
 
 /// How often a fencer thinks (ms).
 pub const THINK_MS: u64 = rules::ai::tempo::THINK_MS;
@@ -42,16 +29,16 @@ pub const TURN_RATE: f32 = rules::ai::tempo::TURN_RATE;
 pub const FENCER: u8 = 3;
 /// The game's rank number of a lieutenant, one above a fencer: up to it, a
 /// parrying creature does not close in.
-const LIEUTENANT: u8 = 4;
+pub const LIEUTENANT: u8 = 4;
 /// The rank every blade wielder fences at.
-pub const RANK: u8 = blades::RANK;
+pub const RANK: u8 = rules::ai::blades::RANK;
 /// How far out a blade's tip is, centre to centre (units), summed left to
 /// right.
-pub const TIP: f32 = blades::BLADE_LENGTH + blades::TIP_WIDTHS * HALF_WIDTH + blades::TIP_MARGIN;
+pub const TIP: f32 = rules::ai::blades::BLADE_LENGTH
+    + rules::ai::blades::TIP_WIDTHS * HALF_WIDTH
+    + rules::ai::blades::TIP_MARGIN;
 /// How far ahead a fencer judges where its foe will be (ms).
-pub const LEAD_MS: f32 = blades::LEAD_MS;
-/// Within this gap a swinging foe's blade is parried at once.
-const BLOCK_GAP: f32 = blades::BLOCK_WIDTHS * HALF_WIDTH + blades::BLADE_LENGTH - TIP;
+pub const LEAD_MS: f32 = rules::ai::blades::LEAD_MS;
 /// A key held all the way.
 const FULL: i8 = i8::MAX;
 /// The Stamina a creature keeps after a special move it starts.
@@ -60,31 +47,18 @@ pub const SPECIAL_KEEP: i32 = rules::ai::duelling::SPECIAL_KEEP;
 pub const WALK_WITHIN: f32 = rules::ai::duelling::WALK_WITHIN;
 /// How long (ms) a target moves away before a creature runs after it.
 pub const BACKING_MS: u64 = rules::ai::duelling::BACKING_MS;
-/// How long (ms) a target must stop moving away before the count restarts.
-const BACKING_PAUSE_MS: u64 = rules::ai::duelling::BACKING_PAUSE_MS;
-/// A creature that has not thought for this long (ms) forgets what it saw.
-const STALE_MS: u64 = rules::ai::duelling::STALE_MS;
-/// How long (ms) a sidestep is kept, and a choice to advance, retreat or stand.
-const SIDESTEP_HOLD_MS: [u64; 2] = rules::ai::duelling::SIDESTEP_HOLD_MS;
-const DECISION_HOLD_MS: u64 = rules::ai::duelling::DECISION_HOLD_MS;
-/// How long (ms) a target holds a block before a creature breaks it.
-const BLOCK_LONG_MS: u64 = rules::ai::duelling::BLOCK_LONG_MS;
-/// The kicks it tries against a held block before it swings again, and how
-/// long it waits to start the first (ms).
-const KICK_TRIES: i32 = rules::ai::duelling::KICK_TRIES;
-const KICK_PATIENCE_MS: u64 = rules::ai::duelling::KICK_PATIENCE_MS;
-/// How long (ms) after a shooter's last shot a creature that walks at it
-/// stands with its guard up.
-const GUN_HOLD_MS: u64 = rules::ai::duelling::GUN_HOLD_MS;
-/// How far (units) from a creature a bolt's line passes and still counts as
-/// headed at it.
-const BOLT_LANE: f32 = rules::ai::duelling::BOLT_LANE;
-/// The Stamina a creature that backs off must have again to attack.
-const RECOVER_TO: i32 = rules::ai::duelling::RECOVER_TO;
-/// How long (ms) after a won saber lock a creature attacks and does not circle.
-const LOCK_PRESS_MS: u64 = rules::ai::duelling::LOCK_PRESS_MS;
-/// How close (units, centre to centre) a kata makes a creature step away.
-const STEP_AWAY_WITHIN: f32 = rules::ai::duelling::STEP_AWAY_WITHIN;
+
+/// [`TIP`] reading a live [`rules::RuleBook`].
+pub fn tip_with_rules(book: &rules::RuleBook) -> f32 {
+    let blades = &book.ai.blades;
+    blades.blade_length + blades.tip_widths * HALF_WIDTH + blades.tip_margin
+}
+
+/// Within this gap a swinging foe's blade is parried at once.
+fn block_gap(book: &rules::RuleBook) -> f32 {
+    let blades = &book.ai.blades;
+    blades.block_widths * HALF_WIDTH + blades.blade_length - tip_with_rules(book)
+}
 
 /// What a creature with a melee weapon can start, by who it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -166,7 +140,12 @@ pub fn lifted_tier(found: Tier, forced: Option<Tier>, elite: bool, companion: bo
 /// and the Boss wait after a choice: it is at least
 /// `ai.choices.specials.companion_boss_level`.
 pub fn veteran(companion: bool, level: u8) -> bool {
-    companion && level >= rules::ai::choices::specials::COMPANION_BOSS_LEVEL
+    veteran_with_rules(companion, level, &rules::DEFAULTS)
+}
+
+/// [`veteran`] reading a live [`rules::RuleBook`].
+pub fn veteran_with_rules(companion: bool, level: u8, book: &rules::RuleBook) -> bool {
+    companion && level >= book.ai.choices.specials.companion_boss_level
 }
 
 /// One time in how many attacks a fighter starts a special move, none when
@@ -176,12 +155,23 @@ pub fn veteran(companion: bool, level: u8) -> bool {
 /// An Ordinary fighter never does. A restrained fighter (`Sight::restrained`)
 /// starts one only as a Boss under the Advanced rules (`duel`).
 pub fn special_one_in(tier: Tier, veteran: bool, restrained: bool, duel: bool) -> Option<i64> {
-    let boss = tiers::SPECIAL_ONE_IN;
+    special_one_in_with_rules(tier, veteran, restrained, duel, &rules::DEFAULTS)
+}
+
+/// [`special_one_in`] reading a live [`rules::RuleBook`].
+pub fn special_one_in_with_rules(
+    tier: Tier,
+    veteran: bool,
+    restrained: bool,
+    duel: bool,
+    book: &rules::RuleBook,
+) -> Option<i64> {
+    let boss = book.ai.duelling.tiers.special_one_in;
     match tier {
         _ if restrained => (tier == Tier::Boss && duel).then_some(boss),
         Tier::Boss => Some(boss),
         Tier::Skilled if veteran => Some(boss),
-        Tier::Skilled => Some(rules::ai::choices::specials::SKILLED_ONE_IN),
+        Tier::Skilled => Some(book.ai.choices.specials.skilled_one_in),
         Tier::Ordinary => None,
     }
 }
@@ -245,18 +235,24 @@ impl Skip {
 /// How fast (units a second) a target that leaves or circles a fighter
 /// moves at least (`ai.choices.specials.leaving_m_s`), and how slow one that
 /// stands still moves (`ai.choices.specials.still_m_s`).
-fn leaving_speed() -> f32 {
-    rules::ai::choices::specials::LEAVING_M_S / collision::UNIT
+fn leaving_speed(book: &rules::RuleBook) -> f32 {
+    book.ai.choices.specials.leaving_m_s / collision::UNIT
 }
 
-fn still_speed() -> f32 {
-    rules::ai::choices::specials::STILL_M_S / collision::UNIT
+fn still_speed(book: &rules::RuleBook) -> f32 {
+    book.ai.choices.specials.still_m_s / collision::UNIT
 }
 
 /// Whether a target that moves `drift` (away from the fighter and around it,
 /// units a second, averaged over `ai.choices.specials.drift_ms`) stands still.
 pub fn stands_still(drift: [f32; 2]) -> bool {
-    drift[0].abs() < still_speed() && drift[1] < still_speed()
+    stands_still_with_rules(drift, &rules::DEFAULTS)
+}
+
+/// [`stands_still`] reading a live [`rules::RuleBook`].
+pub fn stands_still_with_rules(drift: [f32; 2], book: &rules::RuleBook) -> bool {
+    let limit = still_speed(book);
+    drift[0].abs() < limit && drift[1] < limit
 }
 
 /// Why a fighter may start a special move at the target it sees as `sight`,
@@ -266,13 +262,23 @@ pub fn stands_still(drift: [f32; 2]) -> bool {
 /// target is stunned or knocked down, is staggered, is tired, swings, holds
 /// its block and stands still, or stands still or comes at the fighter.
 pub fn special_reason(sight: &Sight, drift: [f32; 2]) -> Result<SpecialWhy, Skip> {
-    if drift[0] > leaving_speed() {
+    special_reason_with_rules(sight, drift, &rules::DEFAULTS)
+}
+
+/// [`special_reason`] reading a live [`rules::RuleBook`].
+pub fn special_reason_with_rules(
+    sight: &Sight,
+    drift: [f32; 2],
+    book: &rules::RuleBook,
+) -> Result<SpecialWhy, Skip> {
+    let leaving = leaving_speed(book);
+    if drift[0] > leaving {
         return Err(Skip::Leaving);
     }
-    if drift[1] > leaving_speed() {
+    if drift[1] > leaving {
         return Err(Skip::Circling);
     }
-    let still = stands_still(drift);
+    let still = stands_still_with_rules(drift, book);
     let why = if sight.foe_disabled {
         SpecialWhy::Disabled
     } else if sight.reeling {
@@ -295,7 +301,13 @@ pub fn special_reason(sight: &Sight, drift: [f32; 2]) -> Result<SpecialWhy, Skip
 /// (`Special::long`): its target is stunned or knocked down, or is tired and
 /// stands still (`stands_still`).
 pub fn long_allowed(why: SpecialWhy, drift: [f32; 2]) -> bool {
-    why == SpecialWhy::Disabled || (why == SpecialWhy::Tired && stands_still(drift))
+    long_allowed_with_rules(why, drift, &rules::DEFAULTS)
+}
+
+/// [`long_allowed`] reading a live [`rules::RuleBook`].
+pub fn long_allowed_with_rules(why: SpecialWhy, drift: [f32; 2], book: &rules::RuleBook) -> bool {
+    why == SpecialWhy::Disabled
+        || (why == SpecialWhy::Tired && stands_still_with_rules(drift, book))
 }
 
 /// Whether a special move that began at `began` (sim ms) missed: its target
@@ -376,11 +388,16 @@ pub fn pays_older(older: i32, pool: u16, percent: u16) -> bool {
 /// pays Stamina and keeps `SPECIAL_KEEP` afterwards. Under the Jedi Academy
 /// rules it pays from its older bar (`pays_older`).
 pub fn can_cartwheel(sight: &Sight) -> bool {
+    can_cartwheel_with_rules(sight, &rules::DEFAULTS)
+}
+
+/// [`can_cartwheel`] reading a live [`rules::RuleBook`].
+pub fn can_cartwheel_with_rules(sight: &Sight, book: &rules::RuleBook) -> bool {
     let pays = if sight.duel {
-        ai_may_special(sight.own_points, sight.side_cost)
-            && may_start_special(sight.own_points, sight.side_cost)
+        ai_may_special_with_rules(sight.own_points, sight.side_cost, book)
+            && may_start_special_with_rules(sight.own_points, sight.side_cost, book)
     } else {
-        pays_older(sight.older, sight.pool, rules::saber_moves::costs::SIDE)
+        pays_older(sight.older, sight.pool, book.saber_moves.costs.side)
     };
     sight.style.is_some() && sight.own_drawn && sight.can_jump && pays
 }
@@ -395,21 +412,29 @@ pub fn side_away(right: f32) -> i8 {
 /// presses a tired target, else at most `ai.duelling.tiers.boss_chain_plain`
 /// for a Boss and `ai.duelling.tiers.chain_plain` for other tiers.
 pub fn chain_limit(tier: Tier, pressing: bool) -> u8 {
-    let limit = tiers::CHAIN[tier as usize];
+    chain_limit_with_rules(tier, pressing, &rules::DEFAULTS)
+}
+
+/// [`chain_limit`] reading a live [`rules::RuleBook`].
+pub fn chain_limit_with_rules(tier: Tier, pressing: bool, book: &rules::RuleBook) -> u8 {
+    let tiers = &book.ai.duelling.tiers;
+    let limit = tiers.chain[tier as usize];
     let plain = match tier {
-        Tier::Boss => tiers::BOSS_CHAIN_PLAIN,
-        Tier::Ordinary | Tier::Skilled => tiers::CHAIN_PLAIN,
+        Tier::Boss => tiers.boss_chain_plain,
+        Tier::Ordinary | Tier::Skilled => tiers.chain_plain,
     };
     limit.min(if pressing { limit } else { plain }) as u8
 }
 
 /// How long a creature of `tier` rests after an attack (ms).
 pub fn rest_ms(tier: Tier, dice: &mut Dice) -> u64 {
-    let [low, high] = [
-        rules::ai::duelling::tiers::rest_ms::ORDINARY,
-        rules::ai::duelling::tiers::rest_ms::SKILLED,
-        rules::ai::duelling::tiers::rest_ms::BOSS,
-    ][tier as usize];
+    rest_ms_with_rules(tier, dice, &rules::DEFAULTS)
+}
+
+/// [`rest_ms`] reading a live [`rules::RuleBook`].
+pub fn rest_ms_with_rules(tier: Tier, dice: &mut Dice, book: &rules::RuleBook) -> u64 {
+    let rest = &book.ai.duelling.tiers.rest_ms;
+    let [low, high] = [rest.ordinary, rest.skilled, rest.boss][tier as usize];
     dice.ms(low, high)
 }
 
@@ -417,12 +442,18 @@ pub fn rest_ms(tier: Tier, dice: &mut Dice) -> u64 {
 /// that began (ms): a boss takes half the usual time one time in
 /// `ai.duelling.tiers.boss_quick_one_in`.
 pub fn guard_delay_ms(tier: Tier, rng: &mut SimRng) -> u64 {
+    guard_delay_ms_with_rules(tier, rng, &rules::DEFAULTS)
+}
+
+/// [`guard_delay_ms`] reading a live [`rules::RuleBook`].
+pub fn guard_delay_ms_with_rules(tier: Tier, rng: &mut SimRng, book: &rules::RuleBook) -> u64 {
+    let guard_delay = &book.ai.duelling.tiers.guard_delay_ms;
     let [low, high] = match tier {
-        Tier::Ordinary => rules::ai::duelling::tiers::guard_delay_ms::ORDINARY,
-        Tier::Skilled => rules::ai::duelling::tiers::guard_delay_ms::SKILLED,
+        Tier::Ordinary => guard_delay.ordinary,
+        Tier::Skilled => guard_delay.skilled,
         Tier::Boss => {
-            let usual = rules::ai::duelling::tiers::guard_delay_ms::BOSS;
-            let quick = rng.below(tiers::BOSS_QUICK_ONE_IN as u32) == 0;
+            let usual = guard_delay.boss;
+            let quick = rng.below(book.ai.duelling.tiers.boss_quick_one_in as u32) == 0;
             return if quick { usual / 2 } else { usual };
         }
     };
@@ -431,7 +462,12 @@ pub fn guard_delay_ms(tier: Tier, rng: &mut SimRng) -> u64 {
 
 /// How long a creature of `tier` cannot block after it is hit (ms).
 pub fn hit_lock_ms(tier: Tier) -> u64 {
-    tiers::HIT_LOCK_MS[tier as usize]
+    hit_lock_ms_with_rules(tier, &rules::DEFAULTS)
+}
+
+/// [`hit_lock_ms`] reading a live [`rules::RuleBook`].
+pub fn hit_lock_ms_with_rules(tier: Tier, book: &rules::RuleBook) -> u64 {
+    book.ai.duelling.tiers.hit_lock_ms[tier as usize]
 }
 
 /// Whether a creature's guard is down: it was hit `hit_ms` ago and its tier's
@@ -439,7 +475,18 @@ pub fn hit_lock_ms(tier: Tier) -> u64 {
 /// first number ago (ms) and its second, the delay (`guard_delay_ms`), has not
 /// passed. `None` is no hit and no swing.
 pub fn guard_is_down(tier: Tier, hit_ms: Option<u64>, swing: Option<(u64, u64)>) -> bool {
-    hit_ms.is_some_and(|ms| ms < hit_lock_ms(tier)) || swing.is_some_and(|(ms, delay)| ms < delay)
+    guard_is_down_with_rules(tier, hit_ms, swing, &rules::DEFAULTS)
+}
+
+/// [`guard_is_down`] reading a live [`rules::RuleBook`].
+pub fn guard_is_down_with_rules(
+    tier: Tier,
+    hit_ms: Option<u64>,
+    swing: Option<(u64, u64)>,
+    book: &rules::RuleBook,
+) -> bool {
+    hit_ms.is_some_and(|ms| ms < hit_lock_ms_with_rules(tier, book))
+        || swing.is_some_and(|(ms, delay)| ms < delay)
 }
 
 /// A special move a boss starts by the keys a player presses for it.
@@ -497,54 +544,60 @@ impl Special {
     /// Whether it is a long move for `style`: it plays for
     /// `ai.choices.specials.long_from_ms` or longer.
     pub fn long_for(self, style: Option<Style>) -> bool {
-        use rules::ai::choices::specials;
+        self.long_for_with_rules(style, &rules::DEFAULTS)
+    }
+
+    /// [`Special::long_for`] reading a live [`rules::RuleBook`].
+    pub fn long_for_with_rules(self, style: Option<Style>, book: &rules::RuleBook) -> bool {
+        let specials = &book.ai.choices.specials;
         let ms = match self {
-            Special::Lunge => specials::LENGTH_MS[0],
-            Special::Kata => specials::LENGTH_MS[1],
-            Special::FlipSlash => specials::LENGTH_MS[2],
-            Special::Leap => specials::LENGTH_MS[3],
-            Special::JumpAttack if style == Some(Style::Dual) => specials::DUAL_JUMP_ATTACK_MS,
-            Special::JumpAttack => specials::LENGTH_MS[4],
-            Special::Spin => specials::LENGTH_MS[5],
+            Special::Lunge => specials.length_ms[0],
+            Special::Kata => specials.length_ms[1],
+            Special::FlipSlash => specials.length_ms[2],
+            Special::Leap => specials.length_ms[3],
+            Special::JumpAttack if style == Some(Style::Dual) => specials.dual_jump_attack_ms,
+            Special::JumpAttack => specials.length_ms[4],
+            Special::Spin => specials.length_ms[5],
         };
-        ms >= specials::LONG_FROM_MS
+        ms >= specials.long_from_ms
     }
 
     /// Whether it is a long move: it plays for
     /// `ai.choices.specials.long_from_ms` or longer
     /// (`ai.choices.specials.length_ms`).
     pub fn long(self) -> bool {
-        self.long_for(None)
+        self.long_for_with_rules(None, &rules::DEFAULTS)
     }
 
     /// The part of the bar it uses up (`saber_moves.costs`), in percent.
-    fn percent(self) -> u16 {
+    fn percent(self, book: &rules::RuleBook) -> u16 {
         match self {
-            Special::Kata => rules::saber_moves::costs::KATA,
-            _ => rules::saber_moves::costs::FORWARD_BACK,
+            Special::Kata => book.saber_moves.costs.kata,
+            _ => book.saber_moves.costs.forward_back,
         }
     }
 
     /// Whether the fighter can pay for it now. Under the Advanced rules it
     /// pays Stamina and keeps `SPECIAL_KEEP` afterwards. Under the Jedi
     /// Academy rules it pays from its older bar (`pays_older`).
-    fn affordable(self, sight: &Sight) -> bool {
+    fn affordable(self, sight: &Sight, book: &rules::RuleBook) -> bool {
         if sight.duel {
             self.cost(sight).is_some_and(|cost| {
-                ai_may_special(sight.own_points, cost) && may_start_special(sight.own_points, cost)
+                ai_may_special_with_rules(sight.own_points, cost, book)
+                    && may_start_special_with_rules(sight.own_points, cost, book)
             })
         } else {
-            pays_older(sight.older, sight.pool, self.percent())
+            pays_older(sight.older, sight.pool, self.percent(book))
         }
     }
 
     /// Whether the target is near enough: a kata and a spin cut around the
     /// fighter and need it in reach, the rest carry it forward from a little
     /// further off (`ai.duelling.charge.lunge_from`).
-    fn reaches(self, sight: &Sight) -> bool {
+    fn reaches(self, sight: &Sight, book: &rules::RuleBook) -> bool {
         match self {
-            Special::Kata | Special::Spin => within_reach(sight),
-            _ => sight.gap + TIP <= charge::LUNGE_FROM,
+            Special::Kata | Special::Spin => within_reach_with_rules(sight, book),
+            _ => sight.gap + tip_with_rules(book) <= book.ai.duelling.charge.lunge_from,
         }
     }
 }
@@ -611,19 +664,38 @@ pub fn reach(
     has_force: bool,
     tries: u8,
 ) -> Reach {
+    reach_with_rules(
+        on_floor,
+        gap,
+        rise,
+        can_jump,
+        has_force,
+        tries,
+        &rules::DEFAULTS,
+    )
+}
+
+/// [`reach`] reading a live [`rules::RuleBook`].
+pub fn reach_with_rules(
+    on_floor: bool,
+    gap: f32,
+    rise: f32,
+    can_jump: bool,
+    has_force: bool,
+    tries: u8,
+    book: &rules::RuleBook,
+) -> Reach {
+    let reach = &book.ai.duelling.reach;
     if on_floor {
         Reach::Floor
     } else if gap <= 0.0 {
         Reach::Blade
-    } else if can_jump
-        && i64::from(tries) < rules::ai::duelling::reach::JUMP_TRIES
-        && rise <= rules::ai::duelling::reach::JUMP_RISE
-    {
+    } else if can_jump && i64::from(tries) < reach.jump_tries && rise <= reach.jump_rise {
         Reach::Jump
     } else if can_jump
-        && i64::from(tries) < rules::ai::duelling::reach::JUMP_TRIES
+        && i64::from(tries) < reach.jump_tries
         && has_force
-        && rise <= rules::ai::duelling::reach::FORCE_RISE
+        && rise <= reach.force_rise
     {
         Reach::ForceJump
     } else {
@@ -713,8 +785,35 @@ pub fn react(
     block_ms: u64,
     lock_won_ms: Option<u64>,
 ) -> Reaction {
+    react_with_rules(
+        seen,
+        own_tired,
+        own_points,
+        tier,
+        rested,
+        backing_off,
+        block_ms,
+        lock_won_ms,
+        &rules::DEFAULTS,
+    )
+}
+
+/// [`react`] reading a live [`rules::RuleBook`].
+#[allow(clippy::too_many_arguments)]
+pub fn react_with_rules(
+    seen: &Sight,
+    own_tired: bool,
+    own_points: i32,
+    tier: Tier,
+    rested: bool,
+    backing_off: bool,
+    block_ms: u64,
+    lock_won_ms: Option<u64>,
+    book: &rules::RuleBook,
+) -> Reaction {
+    let duelling = &book.ai.duelling;
     let boss = tier == Tier::Boss;
-    let winding_up = seen.special && seen.gap + TIP < STEP_AWAY_WITHIN;
+    let winding_up = seen.special && seen.gap + tip_with_rules(book) < duelling.step_away_within;
     if winding_up && !boss {
         return Reaction::StepAway;
     }
@@ -724,18 +823,18 @@ pub fn react(
     if seen.foe_bounced && tier != Tier::Ordinary {
         return Reaction::SwingNow;
     }
-    if lock_won_ms.is_some_and(|ms| ms < LOCK_PRESS_MS) {
+    if lock_won_ms.is_some_and(|ms| ms < duelling.lock_press_ms) {
         return Reaction::SwingNow;
     }
     let tires = own_tired && !(boss && rested);
-    let recovering = backing_off && own_points < RECOVER_TO;
+    let recovering = backing_off && own_points < duelling.recover_to;
     if !seen.ranged && (tires || recovering) {
         return Reaction::BackOff;
     }
     if winding_up {
         return Reaction::Guard;
     }
-    if block_ms >= BLOCK_LONG_MS {
+    if block_ms >= duelling.block_long_ms {
         return Reaction::BreakBlock;
     }
     if seen.tired {
@@ -747,7 +846,12 @@ pub fn react(
 /// Whether a creature with `points` Stamina starts a special move that uses
 /// up `cost`: it would still have `SPECIAL_KEEP` Stamina or more afterwards.
 pub fn ai_may_special(points: i32, cost: i32) -> bool {
-    points - cost >= SPECIAL_KEEP
+    ai_may_special_with_rules(points, cost, &rules::DEFAULTS)
+}
+
+/// [`ai_may_special`] reading a live [`rules::RuleBook`].
+pub fn ai_may_special_with_rules(points: i32, cost: i32, book: &rules::RuleBook) -> bool {
+    points - cost >= book.ai.duelling.special_keep
 }
 
 /// Whether a creature starts a charge: it is Skilled (`skilled`), no other
@@ -763,10 +867,32 @@ pub fn may_charge(
     again_at: u64,
     other_charging: bool,
 ) -> bool {
+    may_charge_with_rules(
+        skilled,
+        gap,
+        ranged_target,
+        now,
+        again_at,
+        other_charging,
+        &rules::DEFAULTS,
+    )
+}
+
+/// [`may_charge`] reading a live [`rules::RuleBook`].
+pub fn may_charge_with_rules(
+    skilled: bool,
+    gap: f32,
+    ranged_target: bool,
+    now: u64,
+    again_at: u64,
+    other_charging: bool,
+    book: &rules::RuleBook,
+) -> bool {
+    let charge = &book.ai.duelling.charge;
     let [near, far] = if ranged_target {
-        charge::FROM_GUN
+        charge.from_gun
     } else {
-        charge::FROM
+        charge.from
     };
     skilled && !other_charging && now >= again_at && (near..=far).contains(&gap)
 }
@@ -818,16 +944,36 @@ impl Charge {
 /// faster than `ai.duelling.receding_speed`, and with at least
 /// `ai.duelling.receding_share` of its speed along `toward`.
 pub fn moving_away(velocity: Vec3, toward: Vec3) -> bool {
+    moving_away_with_rules(velocity, toward, &rules::DEFAULTS)
+}
+
+/// [`moving_away`] reading a live [`rules::RuleBook`].
+pub fn moving_away_with_rules(velocity: Vec3, toward: Vec3, book: &rules::RuleBook) -> bool {
+    let duelling = &book.ai.duelling;
     let speed = crate::math::length(velocity);
-    speed > rules::ai::duelling::RECEDING_SPEED
-        && crate::math::dot(velocity, toward) >= rules::ai::duelling::RECEDING_SHARE * speed
+    speed > duelling.receding_speed
+        && crate::math::dot(velocity, toward) >= duelling.receding_share * speed
 }
 
 /// Whether an AI fighter walks: near a target that has no ranged weapon and
 /// is not backing away. A target that has backed away for longer than
 /// `BACKING_MS` is run after, until it is within reach of the weapon.
 pub fn walks(gap: f32, ranged_target: bool, receding_ms: u64, in_reach: bool) -> bool {
-    !ranged_target && gap <= WALK_WITHIN && (receding_ms <= BACKING_MS || in_reach)
+    walks_with_rules(gap, ranged_target, receding_ms, in_reach, &rules::DEFAULTS)
+}
+
+/// [`walks`] reading a live [`rules::RuleBook`].
+pub fn walks_with_rules(
+    gap: f32,
+    ranged_target: bool,
+    receding_ms: u64,
+    in_reach: bool,
+    book: &rules::RuleBook,
+) -> bool {
+    let duelling = &book.ai.duelling;
+    !ranged_target
+        && gap <= duelling.walk_within
+        && (receding_ms <= duelling.backing_ms || in_reach)
 }
 
 /// How a creature with a melee weapon closes on a target with a blaster.
@@ -846,7 +992,18 @@ pub enum Approach {
 /// there. A tired fighter, and one that cannot deflect, charges when it may and
 /// otherwise runs.
 pub fn approach_gun(deflects: bool, tired: bool, gap: f32, may_charge: bool) -> Approach {
-    let near = gap <= charge::FROM[1];
+    approach_gun_with_rules(deflects, tired, gap, may_charge, &rules::DEFAULTS)
+}
+
+/// [`approach_gun`] reading a live [`rules::RuleBook`].
+pub fn approach_gun_with_rules(
+    deflects: bool,
+    tired: bool,
+    gap: f32,
+    may_charge: bool,
+    book: &rules::RuleBook,
+) -> Approach {
+    let near = gap <= book.ai.duelling.charge.from[1];
     match (deflects && !tired, may_charge) {
         (true, true) if near => Approach::Charge,
         (true, _) => Approach::WalkGuarded,
@@ -859,13 +1016,34 @@ pub fn approach_gun(deflects: bool, tired: bool, gap: f32, may_charge: bool) -> 
 /// bolt from the target is on its way to it (`bolt_incoming`), or the target's
 /// last shot at it was `since_last_shot_ms` ago, less than `GUN_HOLD_MS`.
 pub fn holds_for_bolts(bolt_incoming: bool, since_last_shot_ms: u64) -> bool {
-    bolt_incoming || since_last_shot_ms < GUN_HOLD_MS
+    holds_for_bolts_with_rules(bolt_incoming, since_last_shot_ms, &rules::DEFAULTS)
+}
+
+/// [`holds_for_bolts`] reading a live [`rules::RuleBook`].
+pub fn holds_for_bolts_with_rules(
+    bolt_incoming: bool,
+    since_last_shot_ms: u64,
+    book: &rules::RuleBook,
+) -> bool {
+    bolt_incoming || since_last_shot_ms < book.ai.duelling.gun_hold_ms
 }
 
 /// Whether a bolt that left `base` at `from_ms` with `velocity` (units a
 /// second) is headed at a body at `at` at time `now`: it moves toward the
 /// body, and its line passes within `BOLT_LANE` of it, seen from above.
 pub fn bolt_incoming(base: Vec3, velocity: Vec3, from_ms: u64, now: u64, at: Vec3) -> bool {
+    bolt_incoming_with_rules(base, velocity, from_ms, now, at, &rules::DEFAULTS)
+}
+
+/// [`bolt_incoming`] reading a live [`rules::RuleBook`].
+pub fn bolt_incoming_with_rules(
+    base: Vec3,
+    velocity: Vec3,
+    from_ms: u64,
+    now: u64,
+    at: Vec3,
+    book: &rules::RuleBook,
+) -> bool {
     let flat = |v: Vec3| [v[0], v[1], 0.0];
     let travelled = now.saturating_sub(from_ms) as f32 / 1000.0;
     let here = math::mad(flat(base), travelled, flat(velocity));
@@ -876,7 +1054,7 @@ pub fn bolt_incoming(base: Vec3, velocity: Vec3, from_ms: u64, now: u64, at: Vec
     }
     let along = math::dot(to, way);
     let beside = math::sub(to, math::scale(way, along));
-    along > 0.0 && math::length(beside) <= BOLT_LANE
+    along > 0.0 && math::length(beside) <= book.ai.duelling.bolt_lane
 }
 
 /// Whether a bolt of `shooter` that a blade can turn is on its way to a body
@@ -887,18 +1065,41 @@ pub fn bolt_headed_at<'a>(
     now: u64,
     at: Vec3,
 ) -> bool {
+    bolt_headed_at_with_rules(missiles, shooter, now, at, &rules::DEFAULTS)
+}
+
+/// [`bolt_headed_at`] reading a live [`rules::RuleBook`].
+pub fn bolt_headed_at_with_rules<'a>(
+    missiles: impl IntoIterator<Item = &'a Missile>,
+    shooter: SimId,
+    now: u64,
+    at: Vec3,
+    book: &rules::RuleBook,
+) -> bool {
     missiles.into_iter().any(|missile| {
         missile.owner == shooter
             && missile.blockable
             && missile.lob.is_none()
-            && bolt_incoming(missile.base, missile.velocity, missile.from_ms, now, at)
+            && bolt_incoming_with_rules(
+                missile.base,
+                missile.velocity,
+                missile.from_ms,
+                now,
+                at,
+                book,
+            )
     })
 }
 
 /// Whether a shooter at `origin` that aims along `forward` aims at a body at
 /// `at`: a bolt fired now would be headed at it.
 pub fn aimed_at(origin: Vec3, forward: Vec3, at: Vec3) -> bool {
-    bolt_incoming(origin, forward, 0, 0, at)
+    aimed_at_with_rules(origin, forward, at, &rules::DEFAULTS)
+}
+
+/// [`aimed_at`] reading a live [`rules::RuleBook`].
+pub fn aimed_at_with_rules(origin: Vec3, forward: Vec3, at: Vec3, book: &rules::RuleBook) -> bool {
+    bolt_incoming_with_rules(origin, forward, 0, 0, at, book)
 }
 
 /// Where a think means to go relative to its foe.
@@ -1191,22 +1392,26 @@ struct Axis {
 }
 
 /// Forward and back.
-const ALONG: Axis = Axis {
-    plus: FORWARD,
-    minus: BACK,
-    still: NONE,
-    again: [0, 1],
-    range: holds::ALONG_MS,
-};
+fn along(book: &rules::RuleBook) -> Axis {
+    Axis {
+        plus: FORWARD,
+        minus: BACK,
+        still: NONE,
+        again: [0, 1],
+        range: book.ai.blades.holds.along_ms,
+    }
+}
 
 /// Right and left.
-const ACROSS: Axis = Axis {
-    plus: RIGHT,
-    minus: LEFT,
-    still: CENTRE,
-    again: [2, 3],
-    range: holds::ACROSS_MS,
-};
+fn across(book: &rules::RuleBook) -> Axis {
+    Axis {
+        plus: RIGHT,
+        minus: LEFT,
+        still: CENTRE,
+        again: [2, 3],
+        range: book.ai.blades.holds.across_ms,
+    }
+}
 
 /// A think's dice, from a hash.
 pub struct Dice {
@@ -1553,45 +1758,57 @@ impl Pace {
         dice: &mut Dice,
         clear: &dyn Fn(i8, i8) -> bool,
     ) -> (Way, Reaction) {
+        self.decide_with_rules(sight, now, dice, clear, &rules::DEFAULTS)
+    }
+
+    /// [`Pace::decide`] reading a live [`rules::RuleBook`].
+    pub fn decide_with_rules(
+        &mut self,
+        sight: &Sight,
+        now: u64,
+        dice: &mut Dice,
+        clear: &dyn Fn(i8, i8) -> bool,
+        book: &rules::RuleBook,
+    ) -> (Way, Reaction) {
         if sight.duel && self.charge_foe != 0 && self.charge_foe != sight.foe.0.wrapping_add(1) {
-            self.end_charge(now, dice);
+            self.end_charge_with_rules(now, dice, book);
         }
         self.swing_began = sight.saber_move != self.seen_move
             && move_of(sight.saber_move).is_some_and(Move::attack);
-        self.meet(sight);
-        self.note_drift(sight);
-        self.note_special_end(sight, now);
-        self.events(sight, now, dice);
-        self.rise(sight, now, dice);
+        self.meet(sight, book);
+        self.note_drift(sight, book);
+        self.note_special_end(sight, now, book);
+        self.events(sight, now, dice, book);
+        self.rise(sight, now, dice, book);
         if !sight.duel {
-            self.circle(now, dice, clear);
-            self.note_special(sight, Reaction::None, now);
-            if self.escaping(sight, None, now, (dice, clear)) {
+            self.circle(now, dice, clear, book);
+            self.note_special(sight, Reaction::None, now, book);
+            if self.escaping(sight, None, now, (dice, clear), book) {
                 return (Way::Hold, Reaction::None);
             }
-            return (self.way(sight, now), Reaction::None);
+            return (self.way(sight, now, book), Reaction::None);
         }
-        self.forget_when_stale(now);
+        self.forget_when_stale(now, book);
         self.note_lock(sight, now);
-        if self.pressing_lock(now) || self.charge != Charge::None {
+        if self.pressing_lock(now, book) || self.charge != Charge::None {
             self.circle_left_until = 0;
             self.circle_right_until = 0;
         } else {
-            self.circle(now, dice, clear);
+            self.circle(now, dice, clear, book);
         }
-        self.watch_target(sight, now);
+        self.watch_target(sight, now, book);
         let was_backing_off = self.backing_off;
-        let reaction = self.read(sight, now);
+        let reaction = self.read(sight, now, book);
         self.tier = sight.tier;
-        self.chain_limit = chain_limit(sight.tier, reaction == Reaction::Press);
-        self.note_special(sight, reaction, now);
-        self.note_rest(sight, now, dice);
+        self.chain_limit = chain_limit_with_rules(sight.tier, reaction == Reaction::Press, book);
+        self.note_special(sight, reaction, now, book);
+        self.note_rest(sight, now, dice, book);
         let tired = (reaction == Reaction::BackOff && !was_backing_off).then_some(Danger::Tired);
-        if self.escaping(sight, tired, now, (dice, clear)) {
+        if self.escaping(sight, tired, now, (dice, clear), book) {
             self.interrupt();
             return (Way::Hold, reaction);
         }
-        if let Some(way) = self.charging_step(sight, reaction, now, dice) {
+        if let Some(way) = self.charging_step(sight, reaction, now, dice, book) {
             self.interrupt();
             return (way, Reaction::None);
         }
@@ -1614,40 +1831,42 @@ impl Pace {
         let way = if sight.ranged && sight.gap > 0.0 {
             Way::Advance
         } else {
-            self.way(sight, now)
+            self.way(sight, now, book)
         };
-        (self.keep_decision(way, now), reaction)
+        (self.keep_decision(way, now, book), reaction)
     }
 
     /// `may_charge` as this think sees it.
-    fn may_charge_now(&self, sight: &Sight, now: u64) -> bool {
-        may_charge(
+    fn may_charge_now(&self, sight: &Sight, now: u64, book: &rules::RuleBook) -> bool {
+        may_charge_with_rules(
             sight.tier != Tier::Ordinary,
-            sight.gap + TIP,
+            sight.gap + tip_with_rules(book),
             sight.ranged,
             now,
             self.again_at,
             sight.other_charging,
+            book,
         )
     }
 
     /// How it closes on a target with a blaster on this think.
-    fn gun_approach(&self, sight: &Sight, now: u64) -> Approach {
-        approach_gun(
+    fn gun_approach(&self, sight: &Sight, now: u64, book: &rules::RuleBook) -> Approach {
+        approach_gun_with_rules(
             sight.deflects,
             exchange::tired(sight.own_points),
-            sight.gap + TIP,
-            self.may_charge_now(sight, now),
+            sight.gap + tip_with_rules(book),
+            self.may_charge_now(sight, now, book),
+            book,
         )
     }
 
     /// It walks at a target with a blaster with its guard up: no charge is
     /// under way, and `approach_gun` says to walk.
-    fn walks_guarded(&self, sight: &Sight, now: u64) -> bool {
+    fn walks_guarded(&self, sight: &Sight, now: u64, book: &rules::RuleBook) -> bool {
         sight.duel
             && sight.ranged
             && self.charge == Charge::None
-            && self.gun_approach(sight, now) == Approach::WalkGuarded
+            && self.gun_approach(sight, now, book) == Approach::WalkGuarded
     }
 
     /// Lets a choice and a sidestep made under the Advanced rules end early,
@@ -1658,12 +1877,12 @@ impl Pace {
     }
 
     /// A rest between attacks begins when its own swing ends.
-    fn note_rest(&mut self, sight: &Sight, now: u64, dice: &mut Dice) {
+    fn note_rest(&mut self, sight: &Sight, now: u64, dice: &mut Dice, book: &rules::RuleBook) {
         if sight.own_swinging {
             self.swung = true;
         } else if self.swung {
             self.swung = false;
-            self.rest_until = now + rest_ms(sight.tier, dice);
+            self.rest_until = now + rest_ms_with_rules(sight.tier, dice, book);
         }
     }
 
@@ -1681,7 +1900,13 @@ impl Pace {
     /// chain of swings still plays. It lets go of attack, and the special
     /// move begins once its weapon is ready, so its time to begin counts
     /// from then, and only a special move that plays counts as begun.
-    fn note_special(&mut self, sight: &Sight, reaction: Reaction, now: u64) {
+    fn note_special(
+        &mut self,
+        sight: &Sight,
+        reaction: Reaction,
+        now: u64,
+        book: &rules::RuleBook,
+    ) {
         let Some(_) = self.attempt() else {
             return;
         };
@@ -1693,13 +1918,14 @@ impl Pace {
         } else {
             move_of(sight.saber_move).is_some_and(Move::special)
         };
-        let given_up = now >= self.special_since + tiers::SPECIAL_GIVE_UP_MS;
+        let tiers = &book.ai.duelling.tiers;
+        let given_up = now >= self.special_since + tiers.special_give_up_ms;
         let sent_away = matches!(
             reaction,
             Reaction::BackOff | Reaction::StepAway | Reaction::Guard
         );
         if given_up && !sight.own_swinging {
-            self.special_after = now + tiers::SPECIAL_RETRY_MS;
+            self.special_after = now + tiers.special_retry_ms;
         }
         if begun || given_up || sent_away || sight.own_lock {
             self.last_special = self.special;
@@ -1715,16 +1941,22 @@ impl Pace {
     /// Under the Jedi Academy rules a fighter in a chain of swings may
     /// choose one too (`note_special`).
     /// A long move (`Special::long`) is open only when `long` says so.
-    fn specials_open(&self, sight: &Sight, now: u64, long: bool) -> Vec<Special> {
+    fn specials_open(
+        &self,
+        sight: &Sight,
+        now: u64,
+        long: bool,
+        book: &rules::RuleBook,
+    ) -> Vec<Special> {
         let ready = !sight.busy && !sight.own_swinging && sight.own_ready;
         let free = sight.own_free
             && (ready || !sight.duel)
             && !sight.own_lock
             && now >= self.special_after;
         let may = |special: &Special| {
-            free && (long || !special.long_for(sight.style))
-                && special.affordable(sight)
-                && special.reaches(sight)
+            free && (long || !special.long_for_with_rules(sight.style, book))
+                && special.affordable(sight, book)
+                && special.reaches(sight, book)
         };
         let open: Vec<Special> = specials(sight.style).iter().copied().filter(may).collect();
         let others: Vec<Special> = open
@@ -1746,6 +1978,7 @@ impl Pace {
         sight: &Sight,
         crouched: i8,
         clear: &dyn Fn(i8, i8) -> bool,
+        book: &rules::RuleBook,
     ) -> Keys {
         let mut keys = Keys::default();
         match special {
@@ -1767,7 +2000,11 @@ impl Pace {
             }
         }
         let jumps = keys.up > 0;
-        if keys.forward != 0 && !jumps && !within_reach(sight) && !clear(keys.forward, 0) {
+        if keys.forward != 0
+            && !jumps
+            && !within_reach_with_rules(sight, book)
+            && !clear(keys.forward, 0)
+        {
             keys.forward = 0;
         }
         keys
@@ -1788,14 +2025,21 @@ impl Pace {
         attacks: bool,
         (now, dice, clear): (u64, &mut Dice, &dyn Fn(i8, i8) -> bool),
         crouched: i8,
+        book: &rules::RuleBook,
     ) -> Option<Keys> {
         if self.special != 0 || self.escape.is_some() {
             return None;
         }
-        let one_in = special_one_in(sight.tier, sight.veteran, sight.restrained, sight.duel)?;
-        let reason = special_reason(sight, self.drift);
-        let long = reason.is_ok_and(|why| long_allowed(why, self.drift));
-        let open = self.specials_open(sight, now, long);
+        let one_in = special_one_in_with_rules(
+            sight.tier,
+            sight.veteran,
+            sight.restrained,
+            sight.duel,
+            book,
+        )?;
+        let reason = special_reason_with_rules(sight, self.drift, book);
+        let long = reason.is_ok_and(|why| long_allowed_with_rules(why, self.drift, book));
+        let open = self.specials_open(sight, now, long, book);
         let breaks = sight.duel
             && reaction == Reaction::BreakBlock
             && breaker(sight.tier, sight.knows_push, !open.is_empty()) == Breaker::Special;
@@ -1809,8 +2053,8 @@ impl Pace {
             Ok(_) | Err(Skip::NoReason) if breaks => SpecialWhy::BreaksBlock,
             Ok(why) => why,
             Err(skip) => {
-                let window = rules::ai::choices::specials::SKIP_LOG_MS;
-                if skip != Skip::NoReason && now % window < THINK_MS {
+                let window = book.ai.choices.specials.skip_log_ms;
+                if skip != Skip::NoReason && now % window < book.ai.tempo.think_ms {
                     self.told = Some(Told::Skipped(skip));
                 }
                 return None;
@@ -1823,14 +2067,15 @@ impl Pace {
         self.special = special.mark();
         self.special_since = now;
         self.told = Some(Told::Special(special, why));
-        Some(Self::special_keys(special, sight, crouched, clear))
+        Some(Self::special_keys(special, sight, crouched, clear, book))
     }
 
     /// Moves its average of how fast its target moves away from it and
     /// around it (`drift`) toward what it sees on this think, by its share of
     /// `ai.choices.specials.drift_ms`.
-    fn note_drift(&mut self, sight: &Sight) {
-        let share = (THINK_MS as f32 / rules::ai::choices::specials::DRIFT_MS as f32).min(1.0);
+    fn note_drift(&mut self, sight: &Sight, book: &rules::RuleBook) {
+        let share =
+            (book.ai.tempo.think_ms as f32 / book.ai.choices.specials.drift_ms as f32).min(1.0);
         let seen = [sight.foe_away, sight.foe_around.abs()];
         for (kept, now) in self.drift.iter_mut().zip(seen) {
             *kept += share * (now - *kept);
@@ -1842,7 +2087,7 @@ impl Pace {
     /// (`Sight::foe_hit_at`), it starts no other for
     /// `ai.choices.specials.miss_wait_ms`. A cartwheel is an escape, not a
     /// special move.
-    fn note_special_end(&mut self, sight: &Sight, now: u64) {
+    fn note_special_end(&mut self, sight: &Sight, now: u64, book: &rules::RuleBook) {
         let playing = move_of(sight.saber_move)
             .is_some_and(|current| current.special() && !is_cartwheel_move(current));
         if playing {
@@ -1851,7 +2096,7 @@ impl Pace {
             }
         } else if self.special_began != 0 {
             if missed(self.special_began, sight.foe_hit_at) {
-                let wait = now + rules::ai::choices::specials::MISS_WAIT_MS;
+                let wait = now + book.ai.choices.specials.miss_wait_ms;
                 self.special_after = self.special_after.max(wait);
             }
             self.special_began = 0;
@@ -1873,12 +2118,13 @@ impl Pace {
         tired: Option<Danger>,
         now: u64,
         (dice, clear): (&mut Dice, &dyn Fn(i8, i8) -> bool),
+        book: &rules::RuleBook,
     ) -> bool {
-        self.note_escape(sight, now);
+        self.note_escape(sight, now, book);
         if self.escape.is_none()
-            && let Some((danger, side)) = self.escape_reason(sight, tired, now)
+            && let Some((danger, side)) = self.escape_reason(sight, tired, now, book)
         {
-            self.begin_escape(sight, danger, side, (dice, clear), now);
+            self.begin_escape(sight, danger, side, (dice, clear), now, book);
         }
         self.escape.is_some()
     }
@@ -1895,6 +2141,7 @@ impl Pace {
         sight: &Sight,
         tired: Option<Danger>,
         now: u64,
+        book: &rules::RuleBook,
     ) -> Option<(Danger, Option<i8>)> {
         let may = sight.tier != Tier::Ordinary
             && !sight.restrained
@@ -1909,7 +2156,7 @@ impl Pace {
         if let Some(right) = sight.grenade {
             return Some((Danger::Grenade, Some(side_away(right))));
         }
-        if sight.special && sight.gap + TIP < STEP_AWAY_WITHIN {
+        if sight.special && sight.gap + tip_with_rules(book) < book.ai.duelling.step_away_within {
             return Some((Danger::Kata, None));
         }
         tired.map(|danger| (danger, None))
@@ -1928,8 +2175,9 @@ impl Pace {
         side: Option<i8>,
         (dice, clear): (&mut Dice, &dyn Fn(i8, i8) -> bool),
         now: u64,
+        book: &rules::RuleBook,
     ) {
-        let cartwheel = can_cartwheel(sight) && sight.own_ready;
+        let cartwheel = can_cartwheel_with_rules(sight, book) && sight.own_ready;
         if danger == Danger::Tired && !cartwheel {
             return;
         }
@@ -1957,35 +2205,36 @@ impl Pace {
     /// cartwheel has begun (the legs play it), when a roll cannot reach roll
     /// speed shortly after `run_ms`, when a saber lock holds it, or when it
     /// has not begun within `ai.choices.escapes.give_up_ms`.
-    fn note_escape(&mut self, sight: &Sight, now: u64) {
+    fn note_escape(&mut self, sight: &Sight, now: u64, book: &rules::RuleBook) {
         let Some(active) = self.escape else {
             return;
         };
+        let escapes = &book.ai.choices.escapes;
         let begun = sight.own_rolling;
         let slow_roll = active.kind == Escape::Roll
-            && now >= active.since + rules::ai::choices::escapes::RUN_MS + THINK_MS * 2
+            && now >= active.since + escapes.run_ms + book.ai.tempo.think_ms * 2
             && !sight.own_running;
-        let given_up = now >= active.since + rules::ai::choices::escapes::GIVE_UP_MS;
+        let given_up = now >= active.since + escapes.give_up_ms;
         if begun || slow_roll || given_up || sight.own_lock {
-            self.end_escape(now);
+            self.end_escape(now, book);
         }
     }
 
     /// Ends the escape it pressed the keys of, and starts the wait before its
     /// next one (`ai.choices.escapes.wait_ms`).
-    fn end_escape(&mut self, now: u64) {
+    fn end_escape(&mut self, now: u64, book: &rules::RuleBook) {
         self.escape = None;
-        self.escape_after = now + rules::ai::choices::escapes::WAIT_MS;
+        self.escape_after = now + book.ai.choices.escapes.wait_ms;
     }
 
     /// The keys of the escape under way, if any. A roll runs to its side for
     /// `ai.choices.escapes.run_ms` and then crouches once the body runs fast
     /// enough (`Sight::own_running`), as the player rolls. A cartwheel presses jump, its side and attack together
     /// once the weapon is ready, as the player's does.
-    fn escape_keys(&self, sight: &Sight, now: u64) -> Option<Keys> {
+    fn escape_keys(&self, sight: &Sight, now: u64, book: &rules::RuleBook) -> Option<Keys> {
         let active = self.escape?;
         let right = FULL * active.side;
-        let crouch = sight.own_running && now >= active.since + rules::ai::choices::escapes::RUN_MS;
+        let crouch = sight.own_running && now >= active.since + book.ai.choices.escapes.run_ms;
         Some(match active.kind {
             Escape::Roll => Keys {
                 right,
@@ -2010,17 +2259,18 @@ impl Pace {
         reaction: Reaction,
         now: u64,
         dice: &mut Dice,
+        book: &rules::RuleBook,
     ) -> Option<Way> {
         let pushed = std::mem::take(&mut self.push_then_charge);
         if self.charge != Charge::None {
-            self.charge_on(sight, now, dice);
-        } else if self.may_start_charge(sight, reaction, now) {
-            if !pushed && self.may_push_first(sight, now) {
+            self.charge_on(sight, now, dice, book);
+        } else if self.may_start_charge(sight, reaction, now, book) {
+            if !pushed && self.may_push_first(sight, now, book) {
                 self.push_then_charge = true;
-                self.request_push(sight, now, dice);
+                self.request_push(sight, now, dice, book);
                 return Some(Way::Hold);
             }
-            self.begin_charge(sight, now);
+            self.begin_charge(sight, now, book);
         }
         match self.charge {
             Charge::None => None,
@@ -2031,16 +2281,16 @@ impl Pace {
 
     /// Whether a Force Push it can start now (`may_push`) goes before its
     /// charge: only a boss's does.
-    fn may_push_first(&self, sight: &Sight, now: u64) -> bool {
-        sight.tier == Tier::Boss && self.may_push(sight, now)
+    fn may_push_first(&self, sight: &Sight, now: u64, book: &rules::RuleBook) -> bool {
+        sight.tier == Tier::Boss && self.may_push(sight, now, book)
     }
 
     /// It may start a Force Push of its own now: it can cast one, its target
     /// is within the push's reach, its wait since its last power is over and
     /// no swing of its own is playing.
-    fn may_push(&self, sight: &Sight, now: u64) -> bool {
+    fn may_push(&self, sight: &Sight, now: u64, book: &rules::RuleBook) -> bool {
         sight.knows_push
-            && sight.push_reach >= sight.gap + TIP
+            && sight.push_reach >= sight.gap + tip_with_rules(book)
             && power_allowed(
                 false,
                 sight.own_swinging || sight.busy,
@@ -2052,18 +2302,30 @@ impl Pace {
 
     /// Asks the world to start a Force Push, and starts the wait before its
     /// next power.
-    fn request_push(&mut self, sight: &Sight, now: u64, dice: &mut Dice) {
+    fn request_push(&mut self, sight: &Sight, now: u64, dice: &mut Dice, book: &rules::RuleBook) {
         self.push_now = true;
-        self.start_power(sight.tier == Tier::Boss, now, dice);
+        self.start_power_with_rules(sight.tier == Tier::Boss, now, dice, book);
     }
 
     /// A Force power starts now: the next may start after a wait that its
     /// tier sets.
     pub fn start_power(&mut self, boss: bool, now: u64, dice: &mut Dice) {
+        self.start_power_with_rules(boss, now, dice, &rules::DEFAULTS);
+    }
+
+    /// [`Pace::start_power`] reading a live [`rules::RuleBook`].
+    pub fn start_power_with_rules(
+        &mut self,
+        boss: bool,
+        now: u64,
+        dice: &mut Dice,
+        book: &rules::RuleBook,
+    ) {
+        let powers = &book.ai.duelling.powers;
         let wait = if boss {
-            powers::BOSS_WAIT_MS
+            powers.boss_wait_ms
         } else {
-            powers::WAIT_MS
+            powers.wait_ms
         };
         self.power_at = now + roll_ms(dice, wait);
     }
@@ -2110,26 +2372,40 @@ impl Pace {
 
     /// Its target has stood off the walkable floor for `reach.after_ms`.
     pub fn target_perched(&self, now: u64) -> bool {
-        self.off_floor_since != 0
-            && now >= self.off_floor_since + rules::ai::duelling::reach::AFTER_MS
+        self.target_perched_with_rules(now, &rules::DEFAULTS)
+    }
+
+    /// [`Pace::target_perched`] reading a live [`rules::RuleBook`].
+    pub fn target_perched_with_rules(&self, now: u64, book: &rules::RuleBook) -> bool {
+        self.off_floor_since != 0 && now >= self.off_floor_since + book.ai.duelling.reach.after_ms
     }
 
     /// It switched to its ranged weapon and its target has been on the floor
     /// for `reach.swap_back_ms`: it switches back.
     pub fn swaps_back(&self, now: u64) -> bool {
+        self.swaps_back_with_rules(now, &rules::DEFAULTS)
+    }
+
+    /// [`Pace::swaps_back`] reading a live [`rules::RuleBook`].
+    pub fn swaps_back_with_rules(&self, now: u64, book: &rules::RuleBook) -> bool {
         self.swapped
             && self.floor_since != 0
-            && now >= self.floor_since + rules::ai::duelling::reach::SWAP_BACK_MS
+            && now >= self.floor_since + book.ai.duelling.reach.swap_back_ms
     }
 
     /// Whether it may press jump at its target's perch now, and a try is
     /// counted.
     pub fn try_jump(&mut self, now: u64) -> bool {
-        let may = now >= self.jump_at
-            && i64::from(self.jump_tries) < rules::ai::duelling::reach::JUMP_TRIES;
+        self.try_jump_with_rules(now, &rules::DEFAULTS)
+    }
+
+    /// [`Pace::try_jump`] reading a live [`rules::RuleBook`].
+    pub fn try_jump_with_rules(&mut self, now: u64, book: &rules::RuleBook) -> bool {
+        let reach = &book.ai.duelling.reach;
+        let may = now >= self.jump_at && i64::from(self.jump_tries) < reach.jump_tries;
         if may {
             self.jump_tries += 1;
-            self.jump_at = now + rules::ai::duelling::reach::JUMP_EVERY_MS;
+            self.jump_at = now + reach.jump_every_ms;
         }
         may
     }
@@ -2138,11 +2414,17 @@ impl Pace {
     /// is free to move, and it is not backing away from its target or
     /// guarding. Against a target with a melee weapon it is not tired; against
     /// a target with a blaster `approach_gun` says.
-    fn may_start_charge(&self, sight: &Sight, reaction: Reaction, now: u64) -> bool {
+    fn may_start_charge(
+        &self,
+        sight: &Sight,
+        reaction: Reaction,
+        now: u64,
+        book: &rules::RuleBook,
+    ) -> bool {
         let wants = if sight.ranged {
-            self.gun_approach(sight, now) == Approach::Charge
+            self.gun_approach(sight, now, book) == Approach::Charge
         } else {
-            self.may_charge_now(sight, now) && !exchange::tired(sight.own_points)
+            self.may_charge_now(sight, now, book) && !exchange::tired(sight.own_points)
         };
         wants
             && sight.aware
@@ -2156,9 +2438,9 @@ impl Pace {
             && !sight.own_swinging
     }
 
-    fn begin_charge(&mut self, sight: &Sight, now: u64) {
+    fn begin_charge(&mut self, sight: &Sight, now: u64, book: &rules::RuleBook) {
         self.charge = Charge::Windup;
-        self.charge_until = now + charge::WINDUP_MS;
+        self.charge_until = now + book.ai.duelling.charge.windup_ms;
         self.charge_foe = sight.foe.0.wrapping_add(1);
         self.charge_lunge = false;
         self.special = 0;
@@ -2170,50 +2452,56 @@ impl Pace {
     /// A charge that goes on or ends on a think. It ends when the fighter is
     /// locked (pain, stun and death end it in `world::minds`), when it
     /// is not on its feet before the ending attack, and when the run or the ending has gone on for too long.
-    fn charge_on(&mut self, sight: &Sight, now: u64, dice: &mut Dice) {
+    fn charge_on(&mut self, sight: &Sight, now: u64, dice: &mut Dice, book: &rules::RuleBook) {
         let before_ending = matches!(self.charge, Charge::Windup | Charge::Run);
         let lost = sight.own_lock || (before_ending && !sight.own_free);
         let late = self.charge != Charge::Windup && now >= self.charge_until;
         if lost || late {
-            return self.end_charge(now, dice);
+            return self.end_charge_with_rules(now, dice, book);
         }
+        let charge = &book.ai.duelling.charge;
         match self.charge {
             Charge::Windup if now >= self.charge_until => {
                 self.charge = Charge::Run;
-                self.charge_until = now + charge::GIVE_UP_MS;
+                self.charge_until = now + charge.give_up_ms;
             }
             Charge::Run => {
                 let lunges = matches!(
                     ending(
                         sight.style,
-                        ai_may_special(sight.own_points, sight.lunge_cost)
+                        ai_may_special_with_rules(sight.own_points, sight.lunge_cost, book)
                     ),
                     Ending::Lunge
                 );
                 let reaches = if lunges {
-                    sight.gap + TIP <= charge::LUNGE_FROM
+                    sight.gap + tip_with_rules(book) <= charge.lunge_from
                 } else {
-                    striking_range(sight)
+                    striking_range(sight, book)
                 };
                 if reaches {
                     self.charge = Charge::Strike;
                     self.charge_lunge = lunges;
-                    self.charge_until = now + charge::GIVE_UP_MS;
+                    self.charge_until = now + charge.give_up_ms;
                 }
             }
             Charge::Strike if sight.own_swinging => self.charge = Charge::Swing,
-            Charge::Swing if !sight.own_swinging => self.end_charge(now, dice),
+            Charge::Swing if !sight.own_swinging => self.end_charge_with_rules(now, dice, book),
             _ => {}
         }
     }
 
     /// Ends a charge, if one is under way, and starts the wait before the next.
     pub fn end_charge(&mut self, now: u64, dice: &mut Dice) {
+        self.end_charge_with_rules(now, dice, &rules::DEFAULTS);
+    }
+
+    /// [`Pace::end_charge`] reading a live [`rules::RuleBook`].
+    pub fn end_charge_with_rules(&mut self, now: u64, dice: &mut Dice, book: &rules::RuleBook) {
         if self.charge == Charge::None {
             return;
         }
         self.drop_charge();
-        self.again_at = now + roll_ms(dice, charge::AGAIN_MS);
+        self.again_at = now + roll_ms(dice, book.ai.duelling.charge.again_ms);
     }
 
     /// A charge forgotten with no wait: what it knew of its target is gone.
@@ -2286,8 +2574,9 @@ impl Pace {
     }
 
     /// It won a saber lock lately: it attacks and does not circle.
-    fn pressing_lock(&self, now: u64) -> bool {
-        self.lock_won_ms(now).is_some_and(|ms| ms < LOCK_PRESS_MS)
+    fn pressing_lock(&self, now: u64, book: &rules::RuleBook) -> bool {
+        self.lock_won_ms(now)
+            .is_some_and(|ms| ms < book.ai.duelling.lock_press_ms)
     }
 
     /// A lock that has ended with its target beaten was won. The sim records
@@ -2307,7 +2596,7 @@ impl Pace {
 
     /// The reaction to what it sees, with the memory it keeps of a block, a
     /// back off and a rest.
-    fn read(&mut self, sight: &Sight, now: u64) -> Reaction {
+    fn read(&mut self, sight: &Sight, now: u64, book: &rules::RuleBook) -> Reaction {
         if !sight.blocking {
             self.block_since = 0;
             self.kick_tries = 0;
@@ -2317,13 +2606,13 @@ impl Pace {
             self.block_since = now.max(1);
         }
         if sight.duel {
-            self.note_kick(sight, now);
+            self.note_kick(sight, now, book);
         }
         let block_ms = match self.block_since {
             0 => 0,
             since => now.saturating_sub(since),
         };
-        let reaction = react(
+        let reaction = react_with_rules(
             sight,
             exchange::tired(sight.own_points),
             sight.own_points,
@@ -2332,8 +2621,9 @@ impl Pace {
             self.backing_off,
             block_ms,
             self.lock_won_ms(now),
+            book,
         );
-        if sight.own_points >= RECOVER_TO || sight.ranged {
+        if sight.own_points >= book.ai.duelling.recover_to || sight.ranged {
             self.backing_off = false;
         } else if reaction == Reaction::BackOff {
             self.backing_off = true;
@@ -2344,8 +2634,8 @@ impl Pace {
 
     /// A creature that comes back to a fight after a long time away does
     /// not act on what it saw then.
-    fn forget_when_stale(&mut self, now: u64) {
-        if self.last_look != 0 && now > self.last_look + STALE_MS {
+    fn forget_when_stale(&mut self, now: u64, book: &rules::RuleBook) {
+        if self.last_look != 0 && now > self.last_look + book.ai.duelling.stale_ms {
             self.forget_fight();
             self.rested = false;
         }
@@ -2370,20 +2660,20 @@ impl Pace {
 
     /// Notes since when its target has moved away from it. A pause of
     /// less than `BACKING_PAUSE_MS` does not restart the count.
-    fn watch_target(&mut self, sight: &Sight, now: u64) {
+    fn watch_target(&mut self, sight: &Sight, now: u64, book: &rules::RuleBook) {
         if sight.receding {
             self.receding_last = now;
             if self.receding_since == 0 {
                 self.receding_since = now.max(1);
             }
-        } else if now >= self.receding_last + BACKING_PAUSE_MS {
+        } else if now >= self.receding_last + book.ai.duelling.backing_pause_ms {
             self.receding_since = 0;
         }
     }
 
     /// The way it keeps until its choice may change: a new choice is kept
     /// for `DECISION_HOLD_MS`.
-    fn keep_decision(&mut self, way: Way, now: u64) -> Way {
+    fn keep_decision(&mut self, way: Way, now: u64, book: &rules::RuleBook) -> Way {
         if now < self.decided_until {
             return match self.decided_way.signum() {
                 1 => Way::Advance,
@@ -2391,7 +2681,7 @@ impl Pace {
                 _ => Way::Hold,
             };
         }
-        self.decided_until = now + DECISION_HOLD_MS;
+        self.decided_until = now + book.ai.duelling.decision_hold_ms;
         self.decided_way = match way {
             Way::Advance => 1,
             Way::Retreat => -1,
@@ -2404,9 +2694,10 @@ impl Pace {
     /// kick is not counted. A swing still under way when the block turns
     /// long is waited out, and the wait does not use up the time to start
     /// the first kick.
-    fn note_kick(&mut self, sight: &Sight, now: u64) {
+    fn note_kick(&mut self, sight: &Sight, now: u64, book: &rules::RuleBook) {
+        let think_ms = book.ai.tempo.think_ms;
         let pressed_before =
-            self.kick_tries > 0 && now > self.kick_last && now <= self.kick_last + THINK_MS * 3 / 2;
+            self.kick_tries > 0 && now > self.kick_last && now <= self.kick_last + think_ms * 3 / 2;
         if pressed_before && !sight.own_kicking {
             self.kick_tries -= 1;
         }
@@ -2417,19 +2708,20 @@ impl Pace {
 
     /// It has kicked as often as it will against this held block, or has
     /// waited too long to start the first.
-    fn kicks_given_up(&self, now: u64) -> bool {
-        let began = (self.block_since + BLOCK_LONG_MS).max(self.kick_wait);
-        i32::from(self.kick_tries) >= KICK_TRIES
-            || (self.kick_tries == 0 && now >= began + KICK_PATIENCE_MS)
+    fn kicks_given_up(&self, now: u64, book: &rules::RuleBook) -> bool {
+        let duelling = &book.ai.duelling;
+        let began = (self.block_since + duelling.block_long_ms).max(self.kick_wait);
+        i32::from(self.kick_tries) >= duelling.kick_tries
+            || (self.kick_tries == 0 && now >= began + duelling.kick_patience_ms)
     }
 
     /// A kick key may go down now: it is free to kick, its last swing or kick
     /// is over, and the key was up on the think before (a held key makes no
     /// new press).
-    fn may_press_kick(&self, sight: &Sight, now: u64) -> bool {
+    fn may_press_kick(&self, sight: &Sight, now: u64, book: &rules::RuleBook) -> bool {
         sight.own_free
             && !sight.busy
-            && (self.kick_last == 0 || now >= self.kick_last + THINK_MS * 3 / 2)
+            && (self.kick_last == 0 || now >= self.kick_last + book.ai.tempo.think_ms * 3 / 2)
     }
 
     /// The second half: from the keys for the chosen way, the keys held
@@ -2448,8 +2740,35 @@ impl Pace {
         turn: f32,
         from_foe: f32,
     ) -> Keys {
+        self.finish_with_rules(
+            keys,
+            sight,
+            reaction,
+            now,
+            dice,
+            clear,
+            turn,
+            from_foe,
+            &rules::DEFAULTS,
+        )
+    }
+
+    /// [`Pace::finish`] reading a live [`rules::RuleBook`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish_with_rules(
+        &mut self,
+        keys: Keys,
+        sight: &Sight,
+        reaction: Reaction,
+        now: u64,
+        dice: &mut Dice,
+        clear: &dyn Fn(i8, i8) -> bool,
+        turn: f32,
+        from_foe: f32,
+        book: &rules::RuleBook,
+    ) -> Keys {
         let crouched = self.keys.up;
-        if let Some(escape) = self.escape_keys(sight, now) {
+        if let Some(escape) = self.escape_keys(sight, now, book) {
             self.keys = escape;
             return escape;
         }
@@ -2465,7 +2784,7 @@ impl Pace {
             // to end too.
             let free = sight.own_ready && !sight.busy && !sight.own_swinging;
             self.keys = if free {
-                Self::special_keys(special, sight, crouched, clear)
+                Self::special_keys(special, sight, crouched, clear, book)
             } else {
                 Keys::default()
             };
@@ -2474,12 +2793,12 @@ impl Pace {
         // Stepping aside from the foe's blade looks at the forward key given.
         self.keys = keys;
         if matches!(sight.arms, Arms::Saber { .. }) {
-            self.evade(sight, now, dice, clear);
+            self.evade(sight, now, dice, clear, book);
         }
 
         let mut keys = keys;
         let stands = matches!(reaction, Reaction::StepAway | Reaction::Guard);
-        let no_side = sight.duel && (stands || self.pressing_lock(now));
+        let no_side = sight.duel && (stands || self.pressing_lock(now, book));
         if no_side {
             self.circle_left_until = 0;
             self.circle_right_until = 0;
@@ -2496,16 +2815,17 @@ impl Pace {
                 keys.forward = 0;
             }
         }
-        let guarded = self.walks_guarded(sight, now);
+        let think_ms = book.ai.tempo.think_ms;
+        let guarded = self.walks_guarded(sight, now, book);
         if guarded {
             let since_shot = match sight.shot_at {
                 0 => u64::MAX,
                 shot => now.saturating_sub(shot),
             };
-            if !striking_range(sight) {
-                self.guard_until = self.guard_until.max(now + THINK_MS * 2);
+            if !striking_range(sight, book) {
+                self.guard_until = self.guard_until.max(now + think_ms * 2);
             }
-            if holds_for_bolts(sight.bolt_incoming, since_shot) {
+            if holds_for_bolts_with_rules(sight.bolt_incoming, since_shot, book) {
                 self.holds[FORWARD] = 0;
                 self.holds[BACK] = 0;
                 self.holds[NONE] = 0;
@@ -2517,12 +2837,18 @@ impl Pace {
                 0 => 0,
                 since => now.saturating_sub(since),
             };
-            let centres = sight.gap + TIP;
+            let centres = sight.gap + tip_with_rules(book);
             keys.walk = match reaction {
                 Reaction::StepAway => false,
                 Reaction::BackOff => true,
                 _ if guarded => true,
-                _ => walks(centres, sight.ranged, receding_ms, within_reach(sight)),
+                _ => walks_with_rules(
+                    centres,
+                    sight.ranged,
+                    receding_ms,
+                    within_reach_with_rules(sight, book),
+                    book,
+                ),
             };
         } else if keys.forward == 0 && now < self.walk_until {
             keys.walk = true;
@@ -2530,25 +2856,40 @@ impl Pace {
 
         // Circling sets a side only when the way left the right key free.
         if keys.right == 0 {
+            let turn_limit = book.ai.blades.circling.turn_limit;
             if now < self.circle_left_until {
-                if turn <= circling::TURN_LIMIT {
+                if turn <= turn_limit {
                     keys.right = -FULL;
                 }
-            } else if now < self.circle_right_until && turn >= -circling::TURN_LIMIT {
+            } else if now < self.circle_right_until && turn >= -turn_limit {
                 keys.right = FULL;
             }
         }
 
         let boss_still = sight.duel && sight.tier == Tier::Boss;
-        (keys.forward, keys.right) =
-            self.hold(&ALONG, keys.forward, keys.right, boss_still, now, dice);
-        (keys.right, keys.forward) =
-            self.hold(&ACROSS, keys.right, keys.forward, boss_still, now, dice);
+        (keys.forward, keys.right) = self.hold(
+            &along(book),
+            keys.forward,
+            keys.right,
+            boss_still,
+            now,
+            dice,
+            book,
+        );
+        (keys.right, keys.forward) = self.hold(
+            &across(book),
+            keys.right,
+            keys.forward,
+            boss_still,
+            now,
+            dice,
+            book,
+        );
 
         if sight.duel {
             match reaction {
                 Reaction::BackOff | Reaction::Guard => {
-                    self.guard_until = self.guard_until.max(now + THINK_MS * 2);
+                    self.guard_until = self.guard_until.max(now + think_ms * 2);
                 }
                 // A target that swings is still guarded against.
                 Reaction::SwingNow if !sight.swinging => self.guard_until = 0,
@@ -2556,10 +2897,15 @@ impl Pace {
             }
         }
         let rested = now >= self.rest_until || reaction == Reaction::SwingNow;
-        keys.attack = striking_range(sight) && now >= self.guard_until && rested;
-        if let Some(special) =
-            self.begin_special(sight, reaction, keys.attack, (now, dice, clear), crouched)
-        {
+        keys.attack = striking_range(sight, book) && now >= self.guard_until && rested;
+        if let Some(special) = self.begin_special(
+            sight,
+            reaction,
+            keys.attack,
+            (now, dice, clear),
+            crouched,
+            book,
+        ) {
             self.keys = special;
             return special;
         }
@@ -2568,28 +2914,31 @@ impl Pace {
         let pushing = sight.duel
             && reaction == Reaction::BreakBlock
             && breaker(sight.tier, sight.knows_push, false) == Breaker::Push
-            && self.may_push(sight, now);
+            && self.may_push(sight, now, book);
         if pushing {
-            self.request_push(sight, now, dice);
+            self.request_push(sight, now, dice, book);
         }
         let breaking = sight.duel
             && reaction == Reaction::BreakBlock
             && !pushing
             && breaks_by_kick(sight)
-            && kicks_reach(sight)
-            && crate::combat::saber::duel::meter::can_kick(sight.own_points)
-            && !self.kicks_given_up(now);
+            && kicks_reach(sight, book)
+            && crate::combat::saber::duel::meter::can_kick_with_rules(sight.own_points, book)
+            && !self.kicks_given_up(now, book);
         keys.attack &= !(breaking || pushing);
-        keys.kick = breaking && self.may_press_kick(sight, now);
+        keys.kick = breaking && self.may_press_kick(sight, now, book);
         if keys.kick {
             self.kick_tries = self.kick_tries.saturating_add(1);
             self.kick_last = now;
         }
         if sight.duel {
             if !no_side {
-                self.keep_sidestep(&mut keys, now, dice, from_foe);
+                self.keep_sidestep(&mut keys, now, dice, from_foe, book);
             }
-        } else if keys.attack && keys.right == 0 && dice.one_in(striking::SIDESTEP_ODDS) {
+        } else if keys.attack
+            && keys.right == 0
+            && dice.one_in(book.ai.blades.striking.sidestep_odds)
+        {
             keys.right = if from_foe > 0.0 { -FULL } else { FULL };
         }
 
@@ -2613,12 +2962,22 @@ impl Pace {
 
     /// The sidestep of an attack under the Advanced rules: chosen by the
     /// same odds as before, then kept for `SIDESTEP_HOLD_MS` on its side.
-    fn keep_sidestep(&mut self, keys: &mut Keys, now: u64, dice: &mut Dice, from_foe: f32) {
+    fn keep_sidestep(
+        &mut self,
+        keys: &mut Keys,
+        now: u64,
+        dice: &mut Dice,
+        from_foe: f32,
+        book: &rules::RuleBook,
+    ) {
         if keys.right != 0 {
             return;
         }
-        if now >= self.sidestep_until && keys.attack && dice.one_in(striking::SIDESTEP_ODDS) {
-            self.sidestep_until = now + roll_ms(dice, SIDESTEP_HOLD_MS);
+        if now >= self.sidestep_until
+            && keys.attack
+            && dice.one_in(book.ai.blades.striking.sidestep_odds)
+        {
+            self.sidestep_until = now + roll_ms(dice, book.ai.duelling.sidestep_hold_ms);
             self.sidestep_side = if from_foe > 0.0 { -1 } else { 1 };
         }
         if now < self.sidestep_until {
@@ -2628,37 +2987,38 @@ impl Pace {
 
     /// Aggression's bounds on this think: the party's, a hostile Boss's under
     /// the Advanced rules, or its foes'.
-    fn bounds(sight: &Sight) -> [i64; 2] {
+    fn bounds(sight: &Sight, book: &rules::RuleBook) -> [i64; 2] {
+        let aggression = &book.ai.blades.aggression;
         if sight.ally {
-            aggression::ALLY
+            aggression.ally
         } else if sight.duel && sight.tier == Tier::Boss {
-            let [_, high] = aggression::ENEMY;
-            [aggression::BOSS_LEAST.min(high), high]
+            let [_, high] = aggression.enemy;
+            [aggression.boss_least.min(high), high]
         } else {
-            aggression::ENEMY
+            aggression.enemy
         }
     }
 
     /// Sets Aggression to `value`, kept within this think's bounds.
-    fn aggression(&mut self, value: i64, sight: &Sight) {
-        let [low, high] = Self::bounds(sight);
+    fn aggression(&mut self, value: i64, sight: &Sight, book: &rules::RuleBook) {
+        let [low, high] = Self::bounds(sight, book);
         self.aggression = value.clamp(low, high) as i8;
     }
 
     /// Moves Aggression by `change`, kept within this think's bounds.
-    fn shift(&mut self, change: i64, sight: &Sight) {
-        self.aggression(i64::from(self.aggression) + change, sight);
+    fn shift(&mut self, change: i64, sight: &Sight, book: &rules::RuleBook) {
+        self.aggression(i64::from(self.aggression) + change, sight, book);
     }
 
     /// A foe it has not weighed yet: it starts from its first Aggression
     /// when it never had a foe, then rates this one.
-    fn meet(&mut self, sight: &Sight) {
+    fn meet(&mut self, sight: &Sight, book: &rules::RuleBook) {
         let key = sight.foe.0.wrapping_add(1);
         if key == self.weighed {
             return;
         }
         if self.weighed == 0 {
-            self.aggression = aggression::START;
+            self.aggression = book.ai.blades.aggression.start;
         }
         self.weighed = key;
         self.drift = [0.0; 2];
@@ -2668,43 +3028,44 @@ impl Pace {
         if sight.duel {
             self.forget_fight();
         }
-        self.rate(sight);
+        self.rate(sight, book);
     }
 
     /// Aggression becomes the mean, rounded up, of its health and the foe's
     /// weapon (each weighted) and its Aggression so far.
-    fn rate(&mut self, sight: &Sight) {
-        let health = sight.health / rating::HEALTH_FULL;
-        let [against_saber, against_other] = rating::HEALTH_WEIGHT;
-        let [saber, gun_near, gun_far, other] = rating::WEAPON_WEIGHT;
+    fn rate(&mut self, sight: &Sight, book: &rules::RuleBook) {
+        let rating = &book.ai.blades.rating;
+        let health = sight.health / rating.health_full;
+        let [against_saber, against_other] = rating.health_weight;
+        let [saber, gun_near, gun_far, other] = rating.weapon_weight;
+        let gun_near_gap = book.ai.blades.aggression.gun_near;
         let (health, weapon) = match sight.arms {
             Arms::Saber { .. } => (health * against_saber, saber),
-            Arms::Gun { .. } if sight.gap < aggression::GUN_NEAR => {
-                (health * against_other, gun_near)
-            }
+            Arms::Gun { .. } if sight.gap < gun_near_gap => (health * against_other, gun_near),
             // The healthier it is, the more it hangs back from a far gun.
             Arms::Gun { .. } => (against_other - health * against_other, gun_far),
             Arms::Other => (health * against_other, other),
         };
         let mean = (((health + weapon) + f32::from(self.aggression)) / 3.0).ceil();
-        self.aggression(mean as i64, sight);
+        self.aggression(mean as i64, sight, book);
     }
 
     /// What its saber met since the last think: its own move changing (a
     /// parry broken, a swing blocked, a blow parried), then its pain.
-    fn events(&mut self, sight: &Sight, now: u64, dice: &mut Dice) {
+    fn events(&mut self, sight: &Sight, now: u64, dice: &mut Dice, book: &rules::RuleBook) {
+        let events = &book.ai.blades.events;
         if sight.saber_move != self.seen_move {
             self.seen_move = sight.saber_move;
             if sight.broken {
-                self.shift(events::BROKEN, sight);
+                self.shift(events.broken, sight, book);
             } else if sight.bounced {
-                if dice.one_in(events::BLOCKED_ODDS) {
-                    self.shift(events::BLOCKED, sight);
+                if dice.one_in(events.blocked_odds) {
+                    self.shift(events.blocked, sight, book);
                 }
             } else if sight.parried {
                 self.guard_until = 0;
-                if dice.one_in(events::PARRIED_ODDS) {
-                    self.shift(events::PARRIED, sight);
+                if dice.one_in(events.parried_odds) {
+                    self.shift(events.parried, sight, book);
                 }
             }
         }
@@ -2712,84 +3073,91 @@ impl Pace {
         if sight.pain_until != self.seen_pain {
             self.seen_pain = sight.pain_until;
             if matches!(sight.arms, Arms::Saber { .. }) {
-                if dice.one_in(events::CUT_ODDS) {
-                    self.shift(events::CUT, sight);
+                if dice.one_in(events.cut_odds) {
+                    self.shift(events.cut, sight, book);
                 }
                 // A saber's hit drops its guard for a moment.
                 self.guard_until = 0;
                 self.guard_review_until = now
                     + if sight.duel {
-                        hit_lock_ms(sight.tier)
+                        hit_lock_ms_with_rules(sight.tier, book)
                     } else {
-                        parrying::HIT_LOCK_MS
+                        book.ai.blades.parrying.hit_lock_ms
                     };
             } else {
-                self.shift(events::HURT, sight);
+                self.shift(events.hurt, sight, book);
             }
         }
     }
 
     /// Every few seconds Aggression rises by what the foe holds.
-    fn rise(&mut self, sight: &Sight, now: u64, dice: &mut Dice) {
+    fn rise(&mut self, sight: &Sight, now: u64, dice: &mut Dice, book: &rules::RuleBook) {
         if now < self.rise_due {
             return;
         }
-        self.rise_due = now + roll_ms(dice, aggression::RISE_MS);
+        let aggression = &book.ai.blades.aggression;
+        self.rise_due = now + roll_ms(dice, aggression.rise_ms);
         let change = match sight.arms {
-            Arms::Saber { lit: false } => aggression::UNLIT_SABER,
-            Arms::Saber { lit: true } => aggression::LIT_SABER,
-            Arms::Gun { firing } => {
-                i64::from(!firing) + i64::from(sight.gap < aggression::GUN_NEAR)
-            }
+            Arms::Saber { lit: false } => aggression.unlit_saber,
+            Arms::Saber { lit: true } => aggression.lit_saber,
+            Arms::Gun { firing } => i64::from(!firing) + i64::from(sight.gap < aggression.gun_near),
             Arms::Other => 0,
         };
         // No rise leaves Aggression as it is, even outside its bounds.
         if change != 0 {
-            self.shift(change, sight);
+            self.shift(change, sight, book);
         }
     }
 
     /// With no step and no wait running, it may start to circle at a walk;
     /// otherwise it waits before asking again.
-    fn circle(&mut self, now: u64, dice: &mut Dice, clear: &dyn Fn(i8, i8) -> bool) {
+    fn circle(
+        &mut self,
+        now: u64,
+        dice: &mut Dice,
+        clear: &dyn Fn(i8, i8) -> bool,
+        book: &rules::RuleBook,
+    ) {
         let idle = now >= self.circle_pause_until
             && now >= self.circle_left_until
             && now >= self.circle_right_until;
         if !idle {
             return;
         }
-        if dice.one_in(circling::ODDS) {
+        let circling = &book.ai.blades.circling;
+        if dice.one_in(circling.odds) {
             self.step_aside(
                 now,
                 dice,
                 clear,
-                circling::STRAFE_MS,
-                circling::AFTER_MS,
+                circling.strafe_ms,
+                circling.after_ms,
                 true,
             );
         } else {
-            self.circle_pause_until = now + roll_ms(dice, circling::WAIT_MS);
+            self.circle_pause_until = now + roll_ms(dice, circling.wait_ms);
         }
     }
 
     /// The way by the gap to the foe and its Aggression.
-    fn way(&self, sight: &Sight, now: u64) -> Way {
-        let parrying = now < self.guard_until && RANK <= LIEUTENANT;
+    fn way(&self, sight: &Sight, now: u64, book: &rules::RuleBook) -> Way {
+        let distance = &book.ai.blades.distance;
+        let parrying = now < self.guard_until && book.ai.blades.rank <= LIEUTENANT;
         let may_close = !parrying && sight.grounded;
-        let timid = self.aggression < distance::BACK_BELOW;
-        let bold = self.aggression > distance::CLOSE_ABOVE && may_close;
+        let timid = self.aggression < distance.back_below;
+        let bold = self.aggression > distance.close_above && may_close;
         let gap = sight.gap;
-        if gap <= distance::INSIDE {
+        if gap <= distance.inside {
             Way::Retreat
         } else if gap <= 0.0 {
             if timid { Way::Retreat } else { Way::Hold }
-        } else if gap > distance::FAR {
-            if self.aggression > distance::FAR_ABOVE {
+        } else if gap > distance.far {
+            if self.aggression > distance.far_above {
                 Way::Advance
             } else {
                 Way::Hold
             }
-        } else if gap > distance::NEAR {
+        } else if gap > distance.near {
             if bold { Way::Advance } else { Way::Hold }
         } else if timid {
             Way::Retreat
@@ -2840,14 +3208,15 @@ impl Pace {
     /// Raises its blade for the parry time (half of it, rounded up, now and
     /// then), unless it may not choose a parry yet. A running parry is not
     /// made longer.
-    fn parry(&mut self, now: u64, dice: &mut Dice) {
+    fn parry(&mut self, now: u64, dice: &mut Dice, book: &rules::RuleBook) {
         if now < self.guard_review_until {
             return;
         }
-        let time = if dice.one_in(parrying::HALF_ODDS) {
-            parrying::PARRY_MS.div_ceil(2)
+        let parrying = &book.ai.blades.parrying;
+        let time = if dice.one_in(parrying.half_odds) {
+            parrying.parry_ms.div_ceil(2)
         } else {
-            parrying::PARRY_MS
+            parrying.parry_ms
         };
         self.guard_review_until = now + dice.ms(0, time);
         if now >= self.guard_until {
@@ -2858,16 +3227,24 @@ impl Pace {
     /// Against a foe's blade: a parry at once when it swings close, else by
     /// chance a defence roll that does nothing, parries or steps aside at a
     /// run. Changes timers only.
-    fn evade(&mut self, sight: &Sight, now: u64, dice: &mut Dice, clear: &dyn Fn(i8, i8) -> bool) {
-        if sight.swinging && sight.gap <= BLOCK_GAP && !sight.busy {
-            self.parry(now, dice);
+    fn evade(
+        &mut self,
+        sight: &Sight,
+        now: u64,
+        dice: &mut Dice,
+        clear: &dyn Fn(i8, i8) -> bool,
+        book: &rules::RuleBook,
+    ) {
+        if sight.swinging && sight.gap <= block_gap(book) && !sight.busy {
+            self.parry(now, dice, book);
             return;
         }
 
-        let [if_swinging, if_not] = parrying::CHANCE;
+        let parrying = &book.ai.blades.parrying;
+        let [if_swinging, if_not] = parrying.chance;
         let chance = if sight.swinging { if_swinging } else { if_not };
         if dice.roll_between(0, 100) >= chance
-            || dice.real_between(parrying::SQUARENESS, 1.0) >= sight.coming
+            || dice.real_between(parrying.squareness, 1.0) >= sight.coming
         {
             return;
         }
@@ -2875,34 +3252,34 @@ impl Pace {
         // The defence roll; none means it steps aside.
         let aggression = i64::from(self.aggression);
         let defence = if sight.busy {
-            if dice.roll_between(0, parrying::ROLL) < aggression {
+            if dice.roll_between(0, parrying.roll) < aggression {
                 return;
             }
             None
-        } else if sight.gap > parrying::REACH || !sight.swinging {
-            if !sight.moving || dice.roll_between(0, parrying::ROLL) < aggression {
+        } else if sight.gap > parrying.reach || !sight.swinging {
+            if !sight.moving || dice.roll_between(0, parrying.roll) < aggression {
                 return;
             }
             None
-        } else if sight.facing < parrying::FACING {
-            Some(roll(dice, parrying::TURNED_AWAY))
-        } else if sight.gap < parrying::CLOSE {
-            Some(dice.roll_between(aggression, parrying::CLOSE_MOST))
+        } else if sight.facing < parrying.facing {
+            Some(roll(dice, parrying.turned_away))
+        } else if sight.gap < parrying.close {
+            Some(dice.roll_between(aggression, parrying.close_most))
         } else {
-            Some(roll(dice, parrying::OPEN))
+            Some(roll(dice, parrying.open))
         };
 
         match defence {
-            Some(roll) if (0..=parrying::KICK_MOST).contains(&roll) => {}
-            Some(roll) if (0..=parrying::PARRY_MOST).contains(&roll) => self.parry(now, dice),
+            Some(roll) if (0..=parrying.kick_most).contains(&roll) => {}
+            Some(roll) if (0..=parrying.parry_most).contains(&roll) => self.parry(now, dice, book),
             _ => {
-                if !dice.one_in(parrying::STRAFE_ODDS) {
+                if !dice.one_in(parrying.strafe_odds) {
                     self.step_aside(
                         now,
                         dice,
                         clear,
-                        parrying::STRAFE_MS,
-                        parrying::AFTER_MS,
+                        parrying.strafe_ms,
+                        parrying.after_ms,
                         false,
                     );
                 }
@@ -2916,6 +3293,7 @@ impl Pace {
     /// Keeps one axis's key steady: a way once taken is held for a while, a
     /// reversal first stands still on that axis, and a key let go keeps
     /// going while its hold runs. Returns the axis's key and the other one.
+    #[allow(clippy::too_many_arguments)]
     fn hold(
         &mut self,
         axis: &Axis,
@@ -2924,6 +3302,7 @@ impl Pace {
         boss_still: bool,
         now: u64,
         dice: &mut Dice,
+        book: &rules::RuleBook,
     ) -> (i8, i8) {
         if key == 0 {
             let key = if now < self.holds[axis.plus] {
@@ -2942,15 +3321,16 @@ impl Pace {
             (axis.minus, axis.plus, axis.again[1])
         };
 
+        let holds = &book.ai.blades.holds;
         if now < self.holds[opposite] || now < self.holds[axis.still] {
             // Turning back, or pausing: this axis stops and the other one
             // goes on all the way.
             self.holds[opposite] = 0;
             if now >= self.holds[axis.still] {
                 let range = if boss_still {
-                    holds::BOSS_STILL_MS
+                    holds.boss_still_ms
                 } else {
-                    holds::STILL_MS
+                    holds.still_ms
                 };
                 self.holds[axis.still] = now + roll_ms(dice, range);
             }
@@ -2959,7 +3339,7 @@ impl Pace {
             if now >= self.again[again] {
                 let end = now + roll_ms(dice, axis.range);
                 self.holds[own] = end;
-                self.again[again] = end + roll_ms(dice, holds::AGAIN_MS);
+                self.again[again] = end + roll_ms(dice, holds.again_ms);
             }
             (key, other)
         } else {
@@ -2975,20 +3355,29 @@ fn move_of(number: u8) -> Option<Move> {
 
 /// Close enough to swing: touching, in view within reach, or closing fast
 /// from a little way off.
-fn striking_range(sight: &Sight) -> bool {
+fn striking_range(sight: &Sight, book: &rules::RuleBook) -> bool {
     let gap = sight.gap;
-    within_reach(sight)
-        || (gap >= striking::CLOSING_FROM && sight.closing.is_some_and(|closing| closing >= gap))
+    within_reach_with_rules(sight, book)
+        || (gap >= book.ai.blades.striking.closing_from
+            && sight.closing.is_some_and(|closing| closing >= gap))
 }
 
 /// The foe is within reach of a kick.
-fn kicks_reach(sight: &Sight) -> bool {
-    sight.gap + TIP <= kick::REACH
+fn kicks_reach(sight: &Sight, book: &rules::RuleBook) -> bool {
+    let kicks = &book.saber_moves.kicks;
+    let reach = crate::motion::HALF_WIDTH * kicks.reach_times + kicks.staff_range + kicks.reach_pad;
+    sight.gap + tip_with_rules(book) <= reach
 }
 
 /// The foe is touching, or in view within reach of the blade's tip.
+#[allow(dead_code)]
 pub(crate) fn within_reach(sight: &Sight) -> bool {
-    sight.gap <= 0.0 || (sight.gap <= striking::IN_VIEW && sight.in_view)
+    within_reach_with_rules(sight, &rules::DEFAULTS)
+}
+
+/// [`within_reach`] reading a live [`rules::RuleBook`].
+pub(crate) fn within_reach_with_rules(sight: &Sight, book: &rules::RuleBook) -> bool {
+    sight.gap <= 0.0 || (sight.gap <= book.ai.blades.striking.in_view && sight.in_view)
 }
 
 /// A held block is broken by a kick: by `breaker`'s Kick, and by its Push

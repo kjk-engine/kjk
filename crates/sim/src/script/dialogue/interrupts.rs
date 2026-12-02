@@ -73,7 +73,7 @@ impl Step<'_> {
                     c.waits_for = speaker;
                     c.shown_ms = now;
                 }
-                return now >= c.shown_ms + INTERJECTION_WAIT_MS;
+                return now >= c.shown_ms + self.book.dialogue.coop.interjection_wait_ms;
             }
             Some((other, false, true)) => self.cut(vec![other], "an interjection"),
             Some((other, false, false)) => {

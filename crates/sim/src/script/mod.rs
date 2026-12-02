@@ -149,9 +149,7 @@ pub mod perception {
 
 use crate::module::{ModuleData, ObjectData, ObjectKind};
 use crate::rng::SimRng;
-use actions::{
-    ACTIONS_PER_STEP, Action, Goal, Intent, ROUND_MS, Target, Use, WANDER_MS, WANDER_REACH_M,
-};
+use actions::{ACTIONS_PER_STEP, Action, Goal, Intent, ROUND_MS, Target, Use};
 use engine::{Bound, Engine};
 
 /// A resref, tag, quest tag, module or global name as the script layer
@@ -379,16 +377,6 @@ pub const TRAVEL_SCRIPT: &str = "k_sup_galaxymap";
 const MOST_NESTED: u8 = 8;
 /// The most scripts and deferred blocks one step runs; the rest wait.
 const RUNS_PER_STEP: usize = 256;
-/// How long a move is tried before no way there fails it (ms), and the
-/// window that is checked in (the move's first steps after it; later a
-/// way shut is walked into, as before): the grace lets a door a script
-/// opens in the same step stand open first.
-const MOVE_GRACE_MS: u64 = rules::scripts::moves::GRACE_MS;
-const MOVE_CHECK_MS: u64 = rules::scripts::moves::CHECK_MS;
-
-/// How near (metres) a melee attacker's target stands to be in its reach:
-/// an assured blow lands, a scripted attack keeps it in combat.
-const MELEE_REACH_M: f32 = rules::scripts::fights::MELEE_REACH;
 /// Trace lines a report keeps: its first, and its last (a blocker's
 /// lines are the last; heartbeats fill thousands a minute).
 const TRACE_LINES: usize = 4000;
@@ -590,6 +578,17 @@ impl HealthRegeneration {
     /// it: `force.tsl_regeneration.healing_feat_rate` hit points every
     /// `force.k1_regeneration.healing_time_s`.
     pub fn every_ms(&self, max_hp: u16, fighting: bool, feat: bool) -> u64 {
+        self.every_ms_with_rules(max_hp, fighting, feat, &rules::DEFAULTS)
+    }
+
+    /// [`Self::every_ms`] reading a live [`rules::RuleBook`].
+    pub fn every_ms_with_rules(
+        &self,
+        max_hp: u16,
+        fighting: bool,
+        feat: bool,
+        book: &rules::RuleBook,
+    ) -> u64 {
         let percent = if fighting {
             self.in_combat
         } else {
@@ -597,10 +596,10 @@ impl HealthRegeneration {
         };
         let mut rate = percent / 100.0 * f32::from(max_hp);
         if feat {
-            rate += rules::force::tsl_regeneration::HEALING_FEAT_RATE
-                / rules::force::k1_regeneration::HEALING_TIME_S;
+            rate += book.force.tsl_regeneration.healing_feat_rate
+                / book.force.k1_regeneration.healing_time_s;
         }
-        ((1000.0 / rate.max(Self::LEAST)) as u64).max(1)
+        ((1000.0 / rate.max(book.world.healing.least_hp_per_s)) as u64).max(1)
     }
 }
 
@@ -1304,10 +1303,15 @@ impl Library {
     /// the mouse droids and the floating mines float. B-4D4, the other
     /// protocol droids and Bao-Dur's Remote stay grounded too.
     pub fn legless(&self, appearance: u16) -> bool {
+        self.legless_with_rules(appearance, &rules::DEFAULTS)
+    }
+
+    /// [`Self::legless`] reading a live [`rules::RuleBook`].
+    pub fn legless_with_rules(&self, appearance: u16, book: &rules::RuleBook) -> bool {
         let index = usize::from(appearance);
         self.footsteps
             .get(index)
-            .is_some_and(|row| rules::movement::body::LEGLESS_FOOTSTEPS.contains(row))
+            .is_some_and(|row| book.movement.body.legless_footsteps.contains(row))
             || self.grounded.get(index).copied().unwrap_or(false)
     }
 
@@ -2959,11 +2963,21 @@ impl Change {
 
     /// `who`, of `kind`, taken away now, fading as `DestroyObject` fades
     /// one.
+    #[cfg_attr(not(feature = "probes"), allow(dead_code))]
     pub fn fade_away(who: ObjectId, kind: Option<ObjectKind>) -> Self {
+        Self::fade_away_with_rules(who, kind, &rules::DEFAULTS)
+    }
+
+    /// [`Self::fade_away`] reading a live [`rules::RuleBook`].
+    pub fn fade_away_with_rules(
+        who: ObjectId,
+        kind: Option<ObjectKind>,
+        book: &rules::RuleBook,
+    ) -> Self {
         Change::Destroy {
             who,
             ms: 0,
-            going: engine::destroy_going(kind, false, 0.0),
+            going: engine::destroy_going(kind, false, 0.0, book),
         }
     }
 }
@@ -3318,6 +3332,7 @@ struct Step<'a> {
     rng: &'a mut SimRng,
     report: &'a mut Report,
     out: &'a mut Out,
+    book: &'a rules::RuleBook,
     iterators: Iterators,
     runs: usize,
     /// The seats whose Leave stopped their watching this step (R9a,
@@ -3417,7 +3432,7 @@ impl Step<'_> {
                 Some(id) => Some(id),
                 None => {
                     // A step to the player's left, then right.
-                    let step = rules::scripts::moves::BESIDE_M;
+                    let step = self.book.scripts.moves.beside_m;
                     let side = if n == 0 { step } else { -step };
                     make_npc(
                         self.library,
@@ -3479,7 +3494,7 @@ impl Step<'_> {
             return;
         };
         self.out.changes.push(Change::Leave { who });
-        puppet_leaves(self.view, self.state, self.out, npc);
+        puppet_leaves(self.view, self.state, self.out, npc, self.book);
         if self.view.module.game == engine::TSL {
             let after = self.state.applied.len() as u32;
             self.state.removed.push((who.0, None, after));
@@ -3564,6 +3579,7 @@ impl Step<'_> {
             rng: &mut *self.rng,
             report: &mut *self.report,
             out: &mut *self.out,
+            book: self.book,
             iterators: &mut self.iterators,
             spell,
             script,
@@ -3769,7 +3785,7 @@ impl Step<'_> {
                         Some((at, _))
                             if flat(thing.position, at)
                                 <= (self.arrival(thing, to, *range))
-                                    .max(rules::scripts::moves::ARRIVAL_FLOOR) =>
+                                    .max(self.book.scripts.moves.arrival_floor) =>
                         {
                             self.moved(thing, started, Ended::Arrived, at);
                             true
@@ -3826,8 +3842,11 @@ impl Step<'_> {
                         // meditation chamber once its locked door opens
                         // (TSLRCM's `a_262walkatris3`).
                         Some((at, _))
-                            if now >= started + MOVE_GRACE_MS
-                                && now < started + MOVE_GRACE_MS + MOVE_CHECK_MS
+                            if now >= started + self.book.scripts.moves.grace_ms
+                                && now
+                                    < started
+                                        + self.book.scripts.moves.grace_ms
+                                        + self.book.scripts.moves.check_ms
                                 && force_ms.is_none()
                                 && matches!(to, Target::Point(..))
                                 && !(self.view.leads)(thing.position, at) =>
@@ -3869,7 +3888,7 @@ impl Step<'_> {
                         // short of where it cannot reach.
                         Some((at, _))
                             if force_ms.is_none()
-                                && now >= started + MOVE_GRACE_MS
+                                && now >= started + self.book.scripts.moves.grace_ms
                                 && thing.character.as_ref().is_some_and(|c| c.stuck) =>
                         {
                             self.moved(thing, started, Ended::GaveUp, at);
@@ -3936,10 +3955,10 @@ impl Step<'_> {
                     }
                     Action::RandomWalk { .. } if player => true,
                     Action::RandomWalk { from, to } => {
-                        let stale = now >= started + WANDER_MS;
-                        use rules::scripts::wander;
+                        let wander = &self.book.scripts.wander;
+                        let stale = now >= started + wander.repick_ms;
                         let point = match to {
-                            Some(at) if !stale && flat(thing.position, *at) > wander::REACHED_M => {
+                            Some(at) if !stale && flat(thing.position, *at) > wander.reached_m => {
                                 Some(*at)
                             }
                             // No line was clear: it stands until it picks again.
@@ -3960,7 +3979,7 @@ impl Step<'_> {
                             }
                         };
                         if let Some(point) = point {
-                            self.goal(id, point, wander::ARRIVE_M, false);
+                            self.goal(id, point, wander.arrive_m, false);
                         }
                         false
                     }
@@ -3994,7 +4013,8 @@ impl Step<'_> {
                             }
                             let near = match self.view.place(Target::Object(target)) {
                                 Some((at, _)) if player => {
-                                    flat(thing.position, at) <= CONVERSATION_RANGE
+                                    flat(thing.position, at)
+                                        <= self.book.scripts.talk.conversation_range
                                 }
                                 Some(_) => self.within_reach(id, thing, false, target, |_| {}),
                                 None => false,
@@ -4153,7 +4173,7 @@ impl Step<'_> {
                     }
                     Action::Instant { .. } => true,
                     Action::Surrender => {
-                        engine::surrender(self.view, self.state, self.out, who, false);
+                        engine::surrender(self.view, self.state, self.out, who, false, self.book);
                         true
                     }
                     &Action::Cast {
@@ -4163,7 +4183,14 @@ impl Step<'_> {
                         cheat,
                     } => self.cast(thing, (row, target), (fake, cheat), (starting, started)),
                     &Action::Bark { strref } => {
-                        dialogue::bark(self.library, self.state, self.report, now, (who, strref));
+                        dialogue::bark(
+                            self.library,
+                            self.state,
+                            self.report,
+                            now,
+                            (who, strref),
+                            self.book,
+                        );
                         true
                     }
                     Action::Sound { resref } => {
@@ -4225,13 +4252,14 @@ impl Step<'_> {
             let Some(lying) = self.state.lying(&module, item) else {
                 return true;
             };
-            if engine::distance(thing.position, lying.at) > actions::PICK_UP_REACH {
+            let moves = &self.book.scripts.moves;
+            if engine::distance(thing.position, lying.at) > moves.pick_up_reach {
                 let stuck = thing.character.as_ref().is_none_or(|c| c.stuck)
-                    && self.view.now_ms >= started + MOVE_GRACE_MS;
+                    && self.view.now_ms >= started + moves.grace_ms;
                 if player || stuck {
                     return true;
                 }
-                self.goal(who.0, lying.at, actions::PICK_UP_REACH, false);
+                self.goal(who.0, lying.at, moves.pick_up_reach, false);
                 return false;
             }
         } else if held != Some(holder) && held != Some(who.0) {
@@ -4272,7 +4300,7 @@ impl Step<'_> {
         let animation = actions::Queued {
             action: Action::Animate {
                 animation: actions::GET_LOW,
-                ms: actions::PICK_UP_MS,
+                ms: self.book.scripts.moves.pick_up_ms,
             },
             started_ms: None,
         };
@@ -4493,7 +4521,7 @@ impl Step<'_> {
             return;
         };
         let amount =
-            (twice_average(&character.held()) / 2).max(rules::scripts::answers::ASSURED_LEAST);
+            (twice_average(&character.held()) / 2).max(self.book.scripts.answers.assured_least);
         let beast = |id| {
             self.view
                 .facts(id)
@@ -4555,7 +4583,7 @@ impl Step<'_> {
         };
         let weapon = character.held();
         let reach = match weapon.reach_m {
-            _ if !weapon.delivery.ranged() => MELEE_REACH_M,
+            _ if !weapon.delivery.ranged() => self.book.scripts.fights.melee_reach,
             0 => f32::MAX,
             metres => f32::from(metres),
         };
@@ -4611,9 +4639,10 @@ impl Step<'_> {
         let at_point = self
             .door_point(thing, Target::Object(object))
             .is_some_and(|point| flat(thing.position, point) <= use_range(thing));
+        let door_reach = self.book.scripts.moves.door_reach;
         match self.view.place(Target::Object(object)) {
             None => true,
-            Some((at, _)) if at_point || flat(thing.position, at) <= DOOR_REACH => {
+            Some((at, _)) if at_point || flat(thing.position, at) <= door_reach => {
                 act(self);
                 true
             }
@@ -4626,7 +4655,7 @@ impl Step<'_> {
             }
             Some(_) if player => true,
             Some((at, _)) => {
-                self.goal(id, at, DOOR_REACH, false);
+                self.goal(id, at, door_reach, false);
                 false
             }
         }
@@ -4796,18 +4825,20 @@ impl Step<'_> {
     /// shortened and turned (`force::straight_point`). None when no line is
     /// clear.
     fn wander_point(&mut self, from: [f32; 3], at: [f32; 3]) -> Option<[f32; 3]> {
-        use rules::scripts::wander;
-        let mut offset = || self.rng.below(2 * WANDER_REACH_M + 1) as f32 - WANDER_REACH_M as f32;
+        let wander = &self.book.scripts.wander;
+        let reach = wander.reach_m;
+        let mut offset = || self.rng.below(2 * reach + 1) as f32 - reach as f32;
         let (dx, dy) = (offset(), offset());
         let mut to = [from[0] + dx, from[1] + dy, at[2]];
         to[2] = (self.view.floor)(to).unwrap_or(at[2]);
-        let turn = |first: f32| first * wander::TURN_SHARE;
-        force::straight_point(
+        let turn = |first: f32| first * wander.turn_share;
+        force::straight_point_with_rules(
             at,
             to,
-            (&turn, wander::LEAST_M),
+            (&turn, wander.least_m),
             &mut |n| self.rng.below(n),
             self.view.walks,
+            self.book,
         )
     }
 
@@ -4857,6 +4888,7 @@ pub(super) use crate::math::flat_distance as flat;
 /// by when it is due and the order it was deferred in, then each object's
 /// action queue (`RUNS_PER_STEP` script runs at most). What they change
 /// in the world goes to `out`.
+#[allow(dead_code)]
 pub fn run_due(
     library: &Library,
     state: &mut State,
@@ -4865,6 +4897,30 @@ pub fn run_due(
     rng: &mut SimRng,
     report: &mut Report,
     out: &mut Out,
+) {
+    run_due_with_rules(
+        library,
+        state,
+        view,
+        casts,
+        rng,
+        report,
+        out,
+        &rules::DEFAULTS,
+    );
+}
+
+/// [`run_due`] reading a live [`rules::RuleBook`].
+#[allow(clippy::too_many_arguments)]
+pub fn run_due_with_rules(
+    library: &Library,
+    state: &mut State,
+    view: &View,
+    casts: &[Cast],
+    rng: &mut SimRng,
+    report: &mut Report,
+    out: &mut Out,
+    book: &rules::RuleBook,
 ) {
     // Before any script runs, so that only deferred code holds values.
     state.compact();
@@ -4875,6 +4931,7 @@ pub fn run_due(
         rng,
         report,
         out,
+        book,
         iterators: Iterators::new(),
         runs: 0,
         left_watching: Vec::new(),
@@ -4949,7 +5006,7 @@ pub fn run_due(
         .into_iter()
         .partition::<Vec<_>, _>(|strike| {
             let grace = if strike.landed && shot(strike) {
-                effects::SHOT_GRACE_MS
+                step.book.force.routines.shot_grace_ms
             } else {
                 0
             };
@@ -5259,7 +5316,7 @@ fn puppet_joins(
 
 /// TSL: companion `npc` left the party, so the puppet with it leaves too,
 /// its creature fading away (the executable's `RemoveMember`).
-fn puppet_leaves(view: &View, state: &mut State, out: &mut Out, npc: u8) {
+fn puppet_leaves(view: &View, state: &mut State, out: &mut Out, npc: u8, book: &rules::RuleBook) {
     for puppet in state.party.puppets.values_mut() {
         if puppet.owner != Some(npc) || !puppet.joined {
             continue;
@@ -5269,7 +5326,8 @@ fn puppet_leaves(view: &View, state: &mut State, out: &mut Out, npc: u8) {
             && let Some(thing) = view.thing(who)
         {
             out.changes.push(Change::Leave { who });
-            out.changes.push(Change::fade_away(who, thing.kind));
+            out.changes
+                .push(Change::fade_away_with_rules(who, thing.kind, book));
         }
     }
 }

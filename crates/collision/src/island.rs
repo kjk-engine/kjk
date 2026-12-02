@@ -22,10 +22,16 @@ impl Island {
     /// are no lower than a metre under the loop's lowest corner. They are no
     /// higher than a metre over the solid's top, so a wall's top counts.
     pub fn holds(&self, feet: [f32; 3]) -> bool {
+        self.holds_with(feet, HALF_WIDTH)
+    }
+
+    /// [`Self::holds`] with a caller-supplied body `half_width` in JA units
+    /// (from [`rules::RuleBook`]).
+    pub fn holds_with(&self, feet: [f32; 3], half_width: f32) -> bool {
         if feet[2] < self.low - 1.0 || feet[2] > self.top + 1.0 {
             return false;
         }
-        let half = HALF_WIDTH * UNIT;
+        let half = half_width * UNIT;
         [-half, 0.0, half]
             .iter()
             .flat_map(|&dx| [-half, 0.0, half].map(|dy| (dx, dy)))

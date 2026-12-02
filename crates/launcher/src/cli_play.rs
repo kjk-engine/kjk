@@ -93,6 +93,9 @@ pub(crate) struct PlayArgs {
     /// Academy's) or `advanced` (kjk's Advanced rules; docs/SABER-RULES.md)
     #[arg(long, value_parser = parse_saber_rules)]
     saber_rules: Option<sim::combat::saber::SaberRules>,
+    /// Virtual mod-staging and runtime rulebook profile (`profiles/<name>.toml`)
+    #[arg(long)]
+    profile: Option<std::path::PathBuf>,
 }
 
 /// Where a run starts, and the state it starts in, set by hand. `kjk play`
@@ -266,7 +269,12 @@ pub(crate) fn run(args: PlayArgs, size: (u32, u32)) -> ExitCode {
         seat,
         aim,
         saber_rules,
+        profile,
     } = args;
+    let profile = match crate::cli_profile::load_flag(profile.as_deref()) {
+        Ok(loaded) => loaded,
+        Err(code) => return code,
+    };
     let Start {
         stage,
         arrive,
@@ -392,6 +400,7 @@ pub(crate) fn run(args: PlayArgs, size: (u32, u32)) -> ExitCode {
                 portrait,
                 name,
             }),
+        profile,
     };
     runtime::open_screens(installs::game_of_module(&discover(), options.stage));
     launch(

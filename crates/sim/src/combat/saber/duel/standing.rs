@@ -23,16 +23,20 @@
 use crate::combat::damage;
 use crate::combat::forms;
 use crate::combat::sheet::{Sheet, Weapon, feats};
-use rules::duel::meters;
-use rules::duel::sheet;
 
 /// The most block points a character of `level` levels can hold:
 /// `sheet::BASE` and `sheet::PER_LEVEL` for each level, never more than
 /// `meters::POINTS_MAX`. A character with no level reads as level 0 and
 /// holds `sheet::BASE`.
 pub fn cap(level: u8) -> u8 {
-    let most = u32::from(sheet::BASE) + u32::from(sheet::PER_LEVEL) * u32::from(level);
-    most.min(u32::from(meters::POINTS_MAX)) as u8
+    cap_with_rules(level, &rules::DEFAULTS)
+}
+
+/// [`cap`] reading a live [`rules::RuleBook`].
+pub fn cap_with_rules(level: u8, book: &rules::RuleBook) -> u8 {
+    let most =
+        u32::from(book.duel.sheet.base) + u32::from(book.duel.sheet.per_level) * u32::from(level);
+    most.min(u32::from(book.duel.meters.points_max)) as u8
 }
 
 /// Stamina a special move uses up: `percent` of the fighter's maximum
@@ -44,7 +48,12 @@ pub fn special_cost(percent: i32, cap: u8) -> i32 {
 /// Whether a fighter with `points` Stamina may start a special move that
 /// uses up `cost`: it is not tired, and it has at least `cost`.
 pub fn may_start_special(points: i32, cost: i32) -> bool {
-    !super::exchange::tired(points) && points >= cost
+    may_start_special_with_rules(points, cost, &rules::DEFAULTS)
+}
+
+/// [`may_start_special`] reading a live [`rules::RuleBook`].
+pub fn may_start_special_with_rules(points: i32, cost: i32, book: &rules::RuleBook) -> bool {
+    !super::exchange::tired_with_rules(points, book) && points >= cost
 }
 
 /// How long a character whose Constitution modifier is `con_modifier`
@@ -53,8 +62,13 @@ pub fn may_start_special(points: i32, cost: i32) -> bool {
 /// and that much longer for each negative point, held between
 /// `sheet::REFILL_LIMITS`.
 pub fn refill_wait(con_modifier: i32) -> i64 {
-    let [shortest, longest] = sheet::REFILL_LIMITS;
-    (1000 - sheet::CON_REFILL * i64::from(con_modifier)).clamp(shortest, longest)
+    refill_wait_with_rules(con_modifier, &rules::DEFAULTS)
+}
+
+/// [`refill_wait`] reading a live [`rules::RuleBook`].
+pub fn refill_wait_with_rules(con_modifier: i32, book: &rules::RuleBook) -> i64 {
+    let [shortest, longest] = book.duel.sheet.refill_limits;
+    (1000 - book.duel.sheet.con_refill * i64::from(con_modifier)).clamp(shortest, longest)
 }
 
 /// How long the perfect block window stays open for a character whose
@@ -63,8 +77,13 @@ pub fn refill_wait(con_modifier: i32) -> i64 {
 /// much shorter for each negative point, held between
 /// `sheet::WINDOW_LIMITS_MS`.
 pub fn window_ms(base_ms: u64, reflex: i32) -> u64 {
-    let [shortest, longest] = sheet::WINDOW_LIMITS_MS;
-    let open = base_ms as i64 + sheet::REFLEX_WINDOW_MS * i64::from(reflex);
+    window_ms_with_rules(base_ms, reflex, &rules::DEFAULTS)
+}
+
+/// [`window_ms`] reading a live [`rules::RuleBook`].
+pub fn window_ms_with_rules(base_ms: u64, reflex: i32, book: &rules::RuleBook) -> u64 {
+    let [shortest, longest] = book.duel.sheet.window_limits_ms;
+    let open = base_ms as i64 + book.duel.sheet.reflex_window_ms * i64::from(reflex);
     open.clamp(shortest as i64, longest as i64) as u64
 }
 
@@ -92,10 +111,29 @@ pub fn block_chance(
     blocker_weapon: &Weapon,
     game: crate::combat::passive::Game,
 ) -> i64 {
-    let defending = forms::defending(blocker, true);
-    let (attack, mut defence) = damage::odds(attacker, weapon, &defending, game);
+    block_chance_with_rules(
+        attacker,
+        weapon,
+        blocker,
+        blocker_weapon,
+        game,
+        &rules::DEFAULTS,
+    )
+}
+
+/// [`block_chance`] reading a live [`rules::RuleBook`].
+pub fn block_chance_with_rules(
+    attacker: &Sheet,
+    weapon: &Weapon,
+    blocker: &Sheet,
+    blocker_weapon: &Weapon,
+    game: crate::combat::passive::Game,
+    book: &rules::RuleBook,
+) -> i64 {
+    let defending = forms::defending_with_rules(blocker, true, book);
+    let (attack, mut defence) = damage::odds_with_rules(attacker, weapon, &defending, game, book);
     if !proficient(blocker, blocker_weapon) {
-        defence -= sheet::NOT_PROFICIENT;
+        defence -= book.duel.sheet.not_proficient;
     }
-    damage::margin(attack, defence)
+    damage::margin_with_rules(attack, defence, book)
 }

@@ -116,6 +116,9 @@ pub(crate) struct HostArgs {
     /// install when `seats > 4`
     #[arg(long)]
     quorum: Option<u8>,
+    /// Virtual mod-staging and runtime rulebook profile (`profiles/<name>.toml`)
+    #[arg(long)]
+    profile: Option<std::path::PathBuf>,
 }
 
 pub(crate) fn parse_seats(text: &str) -> Result<u8, String> {
@@ -197,6 +200,10 @@ pub(crate) fn run(args: HostArgs, size: (u32, u32)) -> ExitCode {
         eprintln!("--seats: 1 to {}", sim::MAX_SEATS);
         return ExitCode::from(2);
     }
+    let profile = match crate::cli_profile::load_flag(args.profile.as_deref()) {
+        Ok(loaded) => loaded,
+        Err(code) => return code,
+    };
     let spec = HostSpec {
         stage,
         arrive: args.arrive.as_deref(),
@@ -223,6 +230,7 @@ pub(crate) fn run(args: HostArgs, size: (u32, u32)) -> ExitCode {
         status: &|_| {},
         // The command line hosts straight into the game, with no lobby.
         lobby: None,
+        profile,
     };
     if args.lobby.is_some() && args.load.is_none() {
         eprintln!("--lobby: the lobby needs the save --load names");

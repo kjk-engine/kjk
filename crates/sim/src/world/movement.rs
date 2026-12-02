@@ -324,7 +324,7 @@ pub(super) fn move_actors(
         ResMut<TorsoSent>,
         ResMut<scripts::MoveMeter>,
     ),
-    (driven, scripts, held, talking, fight, made_faces, personas, rules): (
+    (driven, scripts, held, talking, fight, made_faces, personas, rules, rulebook): (
         Res<Driven>,
         Res<scripts::Scripts>,
         Res<scene::Held>,
@@ -333,6 +333,7 @@ pub(super) fn move_actors(
         Res<MadeFaces>,
         Res<Personas>,
         Res<super::Rules>,
+        Res<super::RuleBookRes>,
     ),
     (objects, made): (
         Query<&Object>,
@@ -347,6 +348,7 @@ pub(super) fn move_actors(
         &mut Fighting,
     )>,
 ) {
+    let rulebook: &rules::RuleBook = &rulebook.0;
     let states = door_states(&level.0, &objects);
     let lent = lent(&scripts.state.party);
     sent.0 = actors
@@ -370,7 +372,7 @@ pub(super) fn move_actors(
                         }
                     }
             })
-            .map(|(id, _, object, _, player, _)| blocking(id.0, &player.0, *object))
+            .map(|(id, _, object, _, player, _)| blocking(id.0, &player.0, *object, rulebook))
             .collect();
         bodies.sort_by_key(|body| body.entity);
         bodies
@@ -380,7 +382,7 @@ pub(super) fn move_actors(
     let placed = level.0.placed().len();
     let mut props: Vec<Body> = made
         .iter()
-        .flat_map(|(id, object, at)| made_bodies(id.0, object, at.0, placed))
+        .flat_map(|(id, object, at)| made_bodies(id.0, object, at.0, placed, rulebook))
         .collect();
     props.sort_by_key(|body| body.entity);
     // Where each one stands, for a body inside its footprint (made on top
@@ -749,7 +751,7 @@ pub(super) fn move_actors(
             // or the one a creature's equipment changed), and only for a body
             // a seat plays, since a creature never aims.
             let sheet = (!creature).then(|| sheet_of(sheet, object));
-            slowed_to_aim(command, fighter, sheet.as_ref(), now)
+            slowed_to_aim_with_rules(command, fighter, sheet.as_ref(), now, rulebook)
         };
         // The rules this body plays by: JA's in a scene (`saber_rules`).
         let session = *rules;
@@ -775,7 +777,7 @@ pub(super) fn move_actors(
         // A droid that rolls or floats has no legs (`Library::legless`). Its
         // jump and crouch keys do nothing, so it never jumps, rolls, flips
         // or runs along a wall. T3-M4 driven by its player is one.
-        if appearance.is_some_and(|appearance| legless(&level.0, appearance)) {
+        if appearance.is_some_and(|appearance| legless(&level.0, appearance, rulebook)) {
             command.up = 0;
         }
         // KOTOR's stealth disables the run (`world::covert`) unless its
@@ -788,7 +790,7 @@ pub(super) fn move_actors(
                 .feats
                 .has(crate::combat::sheet::feats::STEALTH_RUN);
         if stealth_walk || walk_only {
-            let walk = rules::stealth::mode::WALK_AXIS;
+            let walk = rulebook.stealth.mode.walk_axis;
             command.forward = command.forward.clamp(-walk, walk);
             command.right = command.right.clamp(-walk, walk);
             command.buttons |= buttons::WALKING;
@@ -818,7 +820,7 @@ pub(super) fn move_actors(
                 .and_then(|persona| drive_walk(&level.0, persona.appearance));
             // With `walking.pace.in_combat` a fight keeps KOTOR's pace too,
             // so a body moves no faster in a fight than out of it.
-            let combat_pace = rules::walking::pace::IN_COMBAT;
+            let combat_pace = rulebook.walking.pace.in_combat;
             let rates = (scripted_move || combat_pace || (as_players && !fights))
                 .then(rates)
                 .flatten()
@@ -828,19 +830,26 @@ pub(super) fn move_actors(
                 // In a fight its run speed's own multiplier holds (the speed
                 // powers' combat bonus, `force.speed.scale`); out of one,
                 // KOTOR's effects.
-                let ja = player.0.run_speed / motion::BASE_SPEED;
+                let ja = player.0.run_speed / rulebook.movement.ground.base_speed;
                 let multiplier = if fights && combat_pace {
                     ja
                 } else {
-                    crate::combat::effects::kotor_multiplier(&fighting.0, ja, clock.time_ms)
+                    crate::combat::effects::kotor_multiplier_with_rules(
+                        &fighting.0,
+                        ja,
+                        clock.time_ms,
+                        rulebook,
+                    )
                 };
-                let speed = walk::kotor_speed(rates, multiplier, run);
+                let speed = walk::kotor_speed_with_rules(rates, multiplier, run, rulebook);
                 // Out of its fight lately, it eases down from JA's.
                 let left = fighting.0.combat_until.max(fighting.0.saber.out_until);
                 let keep = match left {
                     _ if combat_pace => 0.0,
                     0 => 0.0,
-                    _ if as_players => walk::pace_kept(clock.time_ms.saturating_sub(left)),
+                    _ if as_players => {
+                        walk::pace_kept_with_rules(clock.time_ms.saturating_sub(left), rulebook)
+                    }
                     _ => 0.0,
                 };
                 paced_base = Some(walk::paced(&command, &player.0, speed, keep));
@@ -866,9 +875,9 @@ pub(super) fn move_actors(
         let passes = !duels && party && (held || script_walk || ordered);
         // Those it has parted from since it walked through them are solid
         // again (`jams`); the dead walk through no one.
-        let my_box = blocking(id.0, &player.0, object);
+        let my_box = blocking(id.0, &player.0, object, rulebook);
         let living: &[Body] = if fighting.0.alive() { &everyone } else { &[] };
-        jams.release(own, &mut player.0.jam, &my_box, living);
+        jams.release_with_rules(own, &mut player.0.jam, &my_box, living, rulebook);
         let bodies = if !fighting.0.alive() {
             lying
         } else if passes && held {
@@ -914,7 +923,7 @@ pub(super) fn move_actors(
                 });
                 Some(walk::Met {
                     who,
-                    at: origin_of(body),
+                    at: origin_of(body, rulebook),
                     space: theirs,
                     push,
                     walks,
@@ -938,16 +947,17 @@ pub(super) fn move_actors(
         let allow_stage2 = fighting.0.mind.moving && !fighting.0.mind.wandering && !in_combat;
         let mind_waits = fighting.0.mind.waits_at_shut;
         let stepped = kotor.and_then(|rates| {
-            let multiplier = crate::combat::effects::kotor_multiplier(
+            let multiplier = crate::combat::effects::kotor_multiplier_with_rules(
                 &fighting.0,
-                player.0.run_speed / motion::BASE_SPEED,
+                player.0.run_speed / rulebook.movement.ground.base_speed,
                 clock.time_ms,
+                rulebook,
             );
             let walker = fighting.0.mind.walker.as_mut()?;
             let moves = command.forward != 0 || command.right != 0;
             let run = command.buttons & buttons::WALKING == 0;
             let speed = if moves {
-                walk::kotor_speed(rates, multiplier, run)
+                walk::kotor_speed_with_rules(rates, multiplier, run, rulebook)
             } else {
                 0.0
             };
@@ -976,8 +986,9 @@ pub(super) fn move_actors(
             if active_move.is_some() {
                 walk::reset_replans();
             }
-            let out = walk::kotor_step_at(
+            let out = walk::kotor_step_at_with_rules(
                 &level.0, &player.0, walker, speed, clock.msec, run, space, &mets, &ways, ctx,
+                rulebook,
             );
             #[cfg(feature = "probes")]
             if active_move.is_some() {
@@ -992,7 +1003,7 @@ pub(super) fn move_actors(
             && command.forward == 0
             && command.right == 0
             && command.up == 0;
-        let kit = Kit::of(&sheet_of(sheet, object));
+        let kit = Kit::of_with_rules(&sheet_of(sheet, object), rulebook);
         let mut rolls = SimRng::new(clock.tick, u64::from(id.0.0));
         let enemy = fighting
             .0
@@ -1015,7 +1026,7 @@ pub(super) fn move_actors(
         };
         // A made box it stands in (made where it stood) holds it not: it
         // walks out of it.
-        let mine = body(id.0, &player.0, None);
+        let mine = body_with(id.0, &player.0, None, rulebook);
         // A seat's player meets a body it touches as one it stands inside:
         // it slides along it, as K1's player slides along a creature
         // (Q-0267), rather than being held by its box's corner. In
@@ -1054,9 +1065,9 @@ pub(super) fn move_actors(
             && level.0.with(states.as_deref(), |world| {
                 let from = scale(player.0.origin, UNIT);
                 let below = [from[0], from[1], from[2] - FLOOR_SEARCH_M];
-                let half = motion::HALF_WIDTH * UNIT;
+                let half = rulebook.movement.body.half_width * UNIT;
                 let feet = Extents {
-                    mins: [-half, -half, motion::SOLE_Z * UNIT],
+                    mins: [-half, -half, rulebook.movement.body.sole_z * UNIT],
                     maxs: [half, half, 0.0],
                 };
                 let trace =
@@ -1082,13 +1093,14 @@ pub(super) fn move_actors(
                         doors: &doors,
                         walled: &made_faces.0,
                     };
-                    let (step, done) = walk::yield_step_walkmesh(
+                    let (step, done) = walk::yield_step_walkmesh_with_rules(
                         &level.0,
                         &player.0,
                         ys.to,
-                        rules::walking::r#yield::SPEED_M_S,
+                        rulebook.walking.r#yield.speed_m_s,
                         clock.msec,
                         &walled,
+                        rulebook,
                     );
                     if done {
                         arms.fighter.mind.yield_step = None;
@@ -1119,7 +1131,7 @@ pub(super) fn move_actors(
             .then(|| walk::Stepped {
                 origin: player.0.origin,
                 velocity: [0.0; 3],
-                yaw: motion::view_of(command.angles, player.0.view_offset)[1],
+                yaw: motion::view_of_with_rules(command.angles, player.0.view_offset, rulebook)[1],
                 legs: motion::Anim::BOTH_STAND1,
                 bumped: None,
                 door: None,
@@ -1145,7 +1157,7 @@ pub(super) fn move_actors(
         let touches = if let Some(stepped) = &stepped {
             level.0.with(states.as_deref(), |world| {
                 let world = Bodies::new(world, bodies).skipping(own);
-                motion::carry(
+                motion::carry_with_rules(
                     &mut player.0,
                     &command,
                     clock.msec,
@@ -1154,6 +1166,7 @@ pub(super) fn move_actors(
                     &level.0.anims,
                     Some(&mut arms),
                     stepped,
+                    rulebook,
                 );
             });
             // A shut door it stopped at is run into, as a move_body walker runs
@@ -1171,7 +1184,13 @@ pub(super) fn move_actors(
                 // creature walked or was pushed through the bike. A body
                 // moved by its keys whose box already stands in a shape
                 // walks out of it, rather than being lifted onto its top.
-                let masked = motion::walker_world(world, routed, player.0.origin, player.0.maxs_z);
+                let masked = motion::walker_world_with_rules(
+                    world,
+                    routed,
+                    player.0.origin,
+                    player.0.maxs_z,
+                    rulebook,
+                );
                 let world = Bodies::new(&masked, bodies).skipping(own);
                 let yielding_entity = pushable
                     .iter()
@@ -1185,7 +1204,7 @@ pub(super) fn move_actors(
                     Some(entity) => world.skipping(entity),
                     None => world,
                 };
-                motion::move_body(
+                motion::move_body_with_rules(
                     &mut player.0,
                     &command,
                     clock.msec,
@@ -1193,6 +1212,7 @@ pub(super) fn move_actors(
                     &world,
                     &level.0.anims,
                     Some(&mut arms),
+                    rulebook,
                 )
             })
         };
@@ -1201,9 +1221,9 @@ pub(super) fn move_actors(
         // round after it, as KOTOR's Flurry does.
         let saber = &fighting.0.saber;
         if saber.current_move != move_before && saber.current_move.attack() {
-            let lowered = saber
-                .style
-                .map_or(0, |style| kit.flurry_defence(style, level.0.game()));
+            let lowered = saber.style.map_or(0, |style| {
+                kit.flurry_defence_with_rules(style, level.0.game(), rulebook)
+            });
             if lowered > 0 {
                 fighting.0.shooting.lower_defence(lowered, clock.time_ms);
             }
@@ -1254,7 +1274,7 @@ pub(super) fn move_actors(
                     .iter()
                     .chain(living.iter())
                     .find(|body| body.entity == *entity)
-                    .map(origin_of)
+                    .map(|body| origin_of(body, rulebook))
                     .is_some_and(|at| {
                         (at[0] - before[0]) * moved[0] + (at[1] - before[1]) * moved[1] >= 0.0
                     })
@@ -1292,7 +1312,7 @@ pub(super) fn move_actors(
                 .filter(|_| math::flat_distance(before, player.0.origin) <= WALKED)
                 .map(|who| who.0 | BODY)
                 .filter(|e| may(*e)),
-            None => jams::blocked_by(
+            None => jams::blocked_by_with_rules(
                 fighting.0.alive() && (command.forward != 0 || command.right != 0),
                 math::flat_distance(before, player.0.origin),
                 clock.msec,
@@ -1303,9 +1323,10 @@ pub(super) fn move_actors(
                     .collect::<Vec<_>>(),
                 player.0.jam.by,
                 may,
+                rulebook,
             ),
         };
-        jams.ran_into(own, &mut player.0.jam, ran_into, clock.msec);
+        jams.ran_into_with_rules(own, &mut player.0.jam, ran_into, clock.msec, rulebook);
         // A body its walk carries on plays its walk or run: KOTOR's movement
         // replaces what a script or a line played on it, as reone's creature
         // takes its move clip and plays no other while it moves. A death's
@@ -1348,7 +1369,7 @@ pub(super) fn move_actors(
                 .iter()
                 .filter(|entity| *entity & BODY != 0)
                 .filter_map(|entity| mets.iter().find(|met| met.who.0 == entity & !BODY))
-                .find(|met| !walker.passes(met) && ahead(met.at));
+                .find(|met| !walker.passes_with_rules(met, rulebook) && ahead(met.at));
             if let Some(met) = met {
                 let doors = |index: u32| match object_state(index) {
                     state if party && held => walk::opening_none(state),
@@ -1358,7 +1379,9 @@ pub(super) fn move_actors(
                     doors: &doors,
                     walled: &made_faces.0,
                 };
-                if let Some(spot) = walker.meet(&level.0, &player.0, space, met, &mets, &walled) {
+                if let Some(spot) = walker
+                    .meet_with_rules(&level.0, &player.0, space, met, &mets, &walled, rulebook)
+                {
                     #[cfg(feature = "probes")]
                     {
                         fallback_push = true;
@@ -1392,7 +1415,13 @@ pub(super) fn move_actors(
                 && math::flat_distance(before, player.0.origin) <= WALKED
                 && !touches.iter().any(|entity| *entity & BODY != 0)
                 && (touches.iter().any(placeable)
-                    || !walk::way_clear(&level.0, &player.0, command.forward, command.right))
+                    || !walk::way_clear_with_rules(
+                        &level.0,
+                        &player.0,
+                        command.forward,
+                        command.right,
+                        rulebook,
+                    ))
             {
                 walker.stalls = 1;
             }
@@ -1403,11 +1432,10 @@ pub(super) fn move_actors(
             if !stats.initialized
                 && let Some(goal) = scripts.state.goals.get(&id.0.0)
             {
-                let goal_point = fighting
-                    .0
-                    .mind
-                    .walker
-                    .map_or_else(|| walk::on_floor_walkmesh(&level.0, goal.point), |w| w.goal);
+                let goal_point = fighting.0.mind.walker.map_or_else(
+                    || walk::on_floor_walkmesh_with_rules(&level.0, goal.point, rulebook),
+                    |w| w.goal,
+                );
                 let doors = |index: u32| match object_state(index) {
                     state if party && held => walk::opening_none(state),
                     state => state,
@@ -1420,7 +1448,9 @@ pub(super) fn move_actors(
                     crate::script::actions::waits_at_doors(scripts.state.actions.get(&id.0.0));
                 let ways = walk::ThroughShut(&walled, waits);
                 let route_mm = walk::without_replans(|| {
-                    walk::route_ways_walkmesh(&level.0, before, goal_point, &ways)
+                    walk::route_ways_walkmesh_with_rules(
+                        &level.0, before, goal_point, &ways, rulebook,
+                    )
                 })
                 .map_or_else(
                     || {
@@ -1430,13 +1460,19 @@ pub(super) fn move_actors(
                     },
                     |corners| walk::polyline_mm(before, &corners),
                 );
-                let multiplier = crate::combat::effects::kotor_multiplier(
+                let multiplier = crate::combat::effects::kotor_multiplier_with_rules(
                     &fighting.0,
-                    run_speed / motion::BASE_SPEED,
+                    run_speed / rulebook.movement.ground.base_speed,
                     clock.time_ms,
+                    rulebook,
                 );
                 let cfg_speed = rates().map_or(0.0, |r| {
-                    walk::kotor_speed(r, multiplier, move_run && !(stealth_walk || walk_only))
+                    walk::kotor_speed_with_rules(
+                        r,
+                        multiplier,
+                        move_run && !(stealth_walk || walk_only),
+                        rulebook,
+                    )
                 });
                 stats.route_mm = route_mm;
                 stats.expected_ms = if cfg_speed > 0.0 {
@@ -1460,8 +1496,8 @@ pub(super) fn move_actors(
             let at_door = stepped.as_ref().is_some_and(|s| s.door.is_some());
             let at_goal = fighting.0.mind.walker.is_some_and(|w| w.arrived_beside)
                 || scripts.state.goals.get(&id.0.0).is_some_and(|goal| {
-                    let target = walk::on_floor(&level.0, goal.point);
-                    let reach = goal.range.max(rules::scripts::moves::ARRIVAL_FLOOR / UNIT);
+                    let target = walk::on_floor_with_rules(&level.0, goal.point, rulebook);
+                    let reach = goal.range.max(rulebook.scripts.moves.arrival_floor / UNIT);
                     math::flat_distance(player.0.origin, target) <= reach
                 });
             if at_door {
@@ -1482,7 +1518,7 @@ pub(super) fn move_actors(
                 &player.0,
                 super::bulk_of(placed_object.and_then(|o| o.facts.as_deref())),
             );
-            let radius = space.min(motion::HALF_WIDTH * UNIT);
+            let radius = space.min(rulebook.movement.body.half_width * UNIT);
             let chest_box = Extents {
                 mins: [-radius, -radius, -0.1],
                 maxs: [radius, radius, 0.1],
@@ -1493,7 +1529,7 @@ pub(super) fn move_actors(
                 stats.solid_ticks = stats.solid_ticks.saturating_add(1);
             }
         }
-        idle::check(
+        idle::check_with_rules(
             &mut player.0,
             &mut fighting.0,
             (&command, plays),
@@ -1501,10 +1537,11 @@ pub(super) fn move_actors(
             &level.0.anims,
             (clock.time_ms, clock.msec),
             &mut rolls,
+            rulebook,
         );
         for bodies in [&mut everyone, &mut outside, &mut beside_players] {
             if let Ok(at) = bodies.binary_search_by_key(&own, |body| body.entity) {
-                bodies[at] = blocking(id.0, &player.0, placed_object);
+                bodies[at] = blocking(id.0, &player.0, placed_object, rulebook);
             }
         }
         if let Ok(at) = others.binary_search_by_key(&own, |other| other.entity) {
@@ -1559,7 +1596,7 @@ pub(super) fn move_actors(
             .filter(|(.., fighting)| fighting.0.alive())
             .map(|(id, .., player, _)| (id.0, player.0.origin))
             .collect();
-        spaced_pushes.extend(spaced(&level.0, &mut scene_party, &rest));
+        spaced_pushes.extend(spaced(&level.0, &mut scene_party, &rest, rulebook));
     }
     // Idle bystanders pushed by a walker step aside smoothly (`Mind::yield_step`);
     // scene party personal-space separation (`spaced`) still places at once.
@@ -1576,7 +1613,7 @@ pub(super) fn move_actors(
     }
     let until_ms = clock
         .time_ms
-        .saturating_add(rules::walking::r#yield::DURATION_MS);
+        .saturating_add(rulebook.walking.r#yield.duration_ms);
     for (by, who, spot) in walker_pushes {
         if moved.contains(&who) {
             continue;
@@ -1930,6 +1967,7 @@ fn spaced(
     level: &Level,
     party: &mut [Spaced],
     rest: &[(SimId, [f32; 3])],
+    book: &rules::RuleBook,
 ) -> Vec<(SimId, [f32; 3])> {
     let mut pushes = Vec::new();
     for i in 0..party.len() {
@@ -1969,7 +2007,9 @@ fn spaced(
                         .map_or(*origin, |spaced| spaced.at)
                 })
                 .collect();
-            if let Some(spot) = walk::pushed_aside(level, at, away, body, spaces, &others) {
+            if let Some(spot) =
+                walk::pushed_aside_with_rules(level, at, away, body, spaces, &others, book)
+            {
                 party[mover].at = spot;
                 pushes.push((who, spot));
             }

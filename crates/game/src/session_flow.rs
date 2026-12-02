@@ -293,6 +293,7 @@ fn solo_options(stage: &str) -> Result<play::Options<'_>, String> {
         inexact: None,
         story: None,
         made: None,
+        profile: None,
     })
 }
 
@@ -420,6 +421,7 @@ fn prepare(intent: SessionIntent, player: bool) -> Receiver<Progress> {
                             trace: None,
                             remember: player,
                             status: &status,
+                            profile: None,
                         },
                     )
                 })
@@ -492,6 +494,7 @@ pub(crate) fn host_from_lobby(
                     steam: true,
                     status: &status,
                     lobby: Some(net),
+                    profile: None,
                 },
             )
         });

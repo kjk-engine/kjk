@@ -10,24 +10,26 @@ use collision::{Contents, Extents, UNIT};
 use super::super::{
     Avatar, Clock, Fighting, Id, Inputs, Object, Player, Static, door_states, in_party,
 };
-use super::{Remotes, lead, placed_behind};
+use super::{Remotes, lead};
 use crate::Level;
 use crate::input::buttons;
 use crate::math::{scale, short_to_degrees, sin_cos_deg};
 
-const SPEED_M: f32 = rules::remote::flight::SPEED_M;
-const CLIMB_M: f32 = rules::remote::flight::CLIMB_M;
-const RESPONSE: f32 = rules::remote::flight::RESPONSE;
+#[cfg(feature = "probes")]
 pub(crate) const FLOOR_MIN_M: f32 = rules::remote::flight::FLOOR_MIN_M;
+#[cfg(feature = "probes")]
 pub(crate) const FLOOR_MAX_M: f32 = rules::remote::flight::FLOOR_MAX_M;
-const FLOOR_SEARCH_M: f32 = rules::remote::flight::FLOOR_SEARCH_M;
+#[cfg(feature = "probes")]
 pub(crate) const HALF_SIZE_M: f32 = rules::remote::flight::HALF_SIZE_M;
+#[cfg(feature = "probes")]
 pub(crate) const LEASH_M: f32 = rules::remote::flight::LEASH_M;
 
-const BOX: Extents = Extents {
-    mins: [-HALF_SIZE_M; 3],
-    maxs: [HALF_SIZE_M; 3],
-};
+fn flight_box(half_size_m: f32) -> Extents {
+    Extents {
+        mins: [-half_size_m; 3],
+        maxs: [half_size_m; 3],
+    }
+}
 
 /// What stops a droid: everything a character cannot pass through except
 /// creatures' bodies (level geometry, doors, placeables' drawn shapes,
@@ -41,44 +43,65 @@ const FLOOR_SOLID: Contents = Contents(Contents::SOLID.0 | Contents::SHAPE.0);
 /// The floor's height beneath `at` (m), within the floor search.
 #[cfg(feature = "probes")]
 pub(crate) fn floor(level: &Level, at: [f32; 3]) -> Option<f32> {
-    floor_with(level, None, at)
+    let flight = &rules::DEFAULTS.remote.flight;
+    floor_with(level, None, at, flight.floor_search_m, flight.half_size_m)
 }
 
-fn floor_with(level: &Level, states: Option<&[u8]>, at: [f32; 3]) -> Option<f32> {
-    let below = [at[0], at[1], at[2] - FLOOR_SEARCH_M];
-    let trace = level.with(states, |world| world.trace(at, below, &BOX, FLOOR_SOLID));
-    (!trace.start_solid && trace.fraction < 1.0).then_some(trace.end[2] - HALF_SIZE_M)
+fn floor_with(
+    level: &Level,
+    states: Option<&[u8]>,
+    at: [f32; 3],
+    search_m: f32,
+    half_size_m: f32,
+) -> Option<f32> {
+    let below = [at[0], at[1], at[2] - search_m];
+    let bounds = flight_box(half_size_m);
+    let trace = level.with(states, |world| world.trace(at, below, &bounds, FLOOR_SOLID));
+    (!trace.start_solid && trace.fraction < 1.0).then_some(trace.end[2] - half_size_m)
 }
 
 /// As far from `from` toward `to` (m) as a droid's box goes before what
 /// stops a droid (doors as `states` has them): `from` itself if it starts
 /// inside.
-pub(crate) fn cleared(
+pub(crate) fn cleared_with_rules(
     level: &Level,
     states: Option<&[u8]>,
     from: [f32; 3],
     to: [f32; 3],
+    book: &rules::RuleBook,
 ) -> [f32; 3] {
-    let trace = level.with(states, |world| world.trace(from, to, &BOX, DROID_SOLID));
+    let bounds = flight_box(book.remote.flight.half_size_m);
+    let trace = level.with(states, |world| world.trace(from, to, &bounds, DROID_SOLID));
     if trace.start_solid { from } else { trace.end }
 }
 
-/// Behind the leader at `lead` (`placed_behind`), but on the leader's side
+/// Behind the leader at `lead`, but on the leader's side
 /// of any wall or door there: traced from over the leader to that spot.
-pub(crate) fn behind(
+pub(crate) fn behind_with_rules(
     level: &Level,
     states: Option<&[u8]>,
     lead: ([f32; 3], f32),
+    book: &rules::RuleBook,
 ) -> ([f32; 3], f32) {
-    let (spot, yaw) = placed_behind(lead);
-    (cleared(level, states, super::lifted(lead.0), spot), yaw)
+    let (spot, yaw) = super::placed_behind_with_rules(lead, book);
+    (
+        cleared_with_rules(
+            level,
+            states,
+            super::lifted_with_rules(lead.0, book),
+            spot,
+            book,
+        ),
+        yaw,
+    )
 }
 
 /// Whether a droid's box at `at` (m) is inside the level.
 #[cfg(feature = "probes")]
 pub(crate) fn inside(level: &Level, at: [f32; 3]) -> bool {
+    let bounds = flight_box(rules::DEFAULTS.remote.flight.half_size_m);
     level.with(None, |world| {
-        world.trace(at, at, &BOX, DROID_SOLID).start_solid
+        world.trace(at, at, &bounds, DROID_SOLID).start_solid
     })
 }
 
@@ -87,7 +110,11 @@ pub(crate) fn inside(level: &Level, at: [f32; 3]) -> bool {
 #[allow(clippy::too_many_arguments)]
 pub(in crate::world) fn fly(
     clock: Res<Clock>,
-    (held, module): (Res<super::super::scene::Held>, Res<super::super::Module>),
+    (held, module, rulebook): (
+        Res<super::super::scene::Held>,
+        Res<super::super::Module>,
+        Res<super::super::RuleBookRes>,
+    ),
     inputs: Res<Inputs>,
     level: Res<Static>,
     objects: Query<&Object>,
@@ -98,6 +125,9 @@ pub(in crate::world) fn fly(
     if remotes.0.is_empty() {
         return;
     }
+    let book = &rulebook.0;
+    let flight_rules = &book.remote.flight;
+    let bounds = flight_box(flight_rules.half_size_m);
     let level = &level.0;
     let states = door_states(level, &objects);
     let states = states.as_deref();
@@ -118,7 +148,8 @@ pub(in crate::world) fn fly(
     let holds = super::holds(&held, module.fade.as_ref());
     for remote in &mut remotes.0 {
         let back = |remote: &mut crate::remote::Remote| {
-            if let Some((at, yaw)) = leader.map(|lead| behind(level, states, lead)) {
+            if let Some((at, yaw)) = leader.map(|lead| behind_with_rules(level, states, lead, book))
+            {
                 remote.at = at;
                 remote.yaw = yaw;
                 remote.velocity = [0.0; 3];
@@ -145,22 +176,22 @@ pub(in crate::world) fn fly(
         let [ahead, right, up] =
             [command.forward, command.right, command.up].map(|axis| f32::from(axis) / 127.0);
         let wanted = [
-            (ahead * cos + right * sin) * SPEED_M,
-            (ahead * sin - right * cos) * SPEED_M,
-            up * CLIMB_M,
+            (ahead * cos + right * sin) * flight_rules.speed_m,
+            (ahead * sin - right * cos) * flight_rules.speed_m,
+            up * flight_rules.climb_m,
         ];
-        let closing = (RESPONSE * dt).min(1.0);
+        let closing = (flight_rules.response * dt).min(1.0);
         for (v, want) in remote.velocity.iter_mut().zip(wanted) {
             *v += (want - *v) * closing;
         }
         let next: [f32; 3] = std::array::from_fn(|i| remote.at[i] + remote.velocity[i] * dt);
-        let next = leashed(&party, next);
+        let next = leashed_with_rules(&party, next, flight_rules.leash_m);
         // Move horizontally first against everything a character meets
         // (including walkmesh open-edge walls) so the floor check beneath
         // the droid runs inside the walkable boundary.
         let horiz = [next[0], next[1], remote.at[2]];
         let trace = level.with(states, |world| {
-            world.trace(remote.at, horiz, &BOX, DROID_SOLID)
+            world.trace(remote.at, horiz, &bounds, DROID_SOLID)
         });
         if trace.start_solid {
             back(remote);
@@ -173,7 +204,7 @@ pub(in crate::world) fn fly(
                 let mut to = remote.at;
                 to[axis] = horiz[axis];
                 let part = level.with(states, |world| {
-                    world.trace(remote.at, to, &BOX, DROID_SOLID)
+                    world.trace(remote.at, to, &bounds, DROID_SOLID)
                 });
                 if !part.start_solid {
                     remote.at = part.end;
@@ -183,29 +214,35 @@ pub(in crate::world) fn fly(
                 }
             }
         }
-        let Some(floor) = floor_with(level, states, remote.at) else {
+        let Some(floor) = floor_with(
+            level,
+            states,
+            remote.at,
+            flight_rules.floor_search_m,
+            flight_rules.half_size_m,
+        ) else {
             back(remote);
             continue;
         };
         // Under a low ceiling it hovers a box's height below it, so it
         // never scrapes along it.
-        let low = floor + FLOOR_MIN_M;
+        let low = floor + flight_rules.floor_min_m;
         let (from, to) = (
             [remote.at[0], remote.at[1], low],
             [
                 remote.at[0],
                 remote.at[1],
-                floor + FLOOR_MAX_M + HALF_SIZE_M,
+                floor + flight_rules.floor_max_m + flight_rules.half_size_m,
             ],
         );
         let up = level.with(states, |world| {
             world.trace(from, to, &Extents::POINT, Contents::SOLID)
         });
-        let high = (up.end[2] - 2.0 * HALF_SIZE_M).max(low);
-        let target_z = next[2].clamp(low, high.min(floor + FLOOR_MAX_M));
+        let high = (up.end[2] - 2.0 * flight_rules.half_size_m).max(low);
+        let target_z = next[2].clamp(low, high.min(floor + flight_rules.floor_max_m));
         let vert = [remote.at[0], remote.at[1], target_z];
         let part = level.with(states, |world| {
-            world.trace(remote.at, vert, &BOX, DROID_SOLID)
+            world.trace(remote.at, vert, &bounds, DROID_SOLID)
         });
         if !part.start_solid {
             remote.at = part.end;
@@ -217,7 +254,13 @@ pub(in crate::world) fn fly(
 }
 
 /// `at`, pulled to within `LEASH_M` of the nearest of `party` (m).
+#[cfg(feature = "probes")]
 pub(crate) fn leashed(party: &[[f32; 3]], at: [f32; 3]) -> [f32; 3] {
+    leashed_with_rules(party, at, LEASH_M)
+}
+
+/// [`leashed`] using a configured leash radius.
+pub(crate) fn leashed_with_rules(party: &[[f32; 3]], at: [f32; 3], leash_m: f32) -> [f32; 3] {
     let apart = |of: &[f32; 3]| (0..3).map(|i| (of[i] - at[i]).powi(2)).sum::<f32>();
     let Some(anchor) = party
         .iter()
@@ -227,8 +270,8 @@ pub(crate) fn leashed(party: &[[f32; 3]], at: [f32; 3]) -> [f32; 3] {
         return at;
     };
     let far = apart(&anchor).sqrt();
-    if far <= LEASH_M {
+    if far <= leash_m {
         return at;
     }
-    std::array::from_fn(|i| anchor[i] + (at[i] - anchor[i]) * LEASH_M / far)
+    std::array::from_fn(|i| anchor[i] + (at[i] - anchor[i]) * leash_m / far)
 }
