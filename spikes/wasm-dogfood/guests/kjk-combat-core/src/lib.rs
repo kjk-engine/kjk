@@ -15,6 +15,9 @@ static mut EVENTS_BUF: [DamageEvent; MAX_EVENTS] = [zeroed_event(); MAX_EVENTS];
 // ticks and across rollback, causing divergence.
 static mut HIDDEN_LEAK_ACCUM: u32 = 0;
 static HIDDEN_LEAK_ATOMIC: AtomicU32 = AtomicU32::new(0);
+// Set once during `init_post_load()` BEFORE the host freezes its post-init
+// reset baseline, proving one-time setup survives per-tick memory reset.
+static mut POST_INIT_MAGIC: u32 = 0;
 
 const fn zeroed_actor() -> ActorCombat {
     ActorCombat {
@@ -129,12 +132,28 @@ pub extern "C" fn max_actors() -> u32 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn init_post_load() -> u32 {
+    unsafe {
+        POST_INIT_MAGIC = 0x4B4A_4B38;
+        POST_INIT_MAGIC
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn post_init_magic() -> u32 {
+    unsafe { POST_INIT_MAGIC }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn hidden_leak_value() -> u32 {
     HIDDEN_LEAK_ATOMIC.load(Ordering::Relaxed)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn step_combat_batch(count: u32, now_ms: u64, tick: u32, leak_mode: u32) -> u32 {
+    if unsafe { POST_INIT_MAGIC } != 0x4B4A_4B38 {
+        return u32::MAX;
+    }
     let n = (count as usize).min(MAX_ACTORS);
     let actors = unsafe {
         core::slice::from_raw_parts_mut(core::ptr::addr_of_mut!(ACTORS_BUF) as *mut ActorCombat, n)

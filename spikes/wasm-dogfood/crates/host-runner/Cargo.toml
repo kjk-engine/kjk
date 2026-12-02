@@ -11,4 +11,6 @@ collision = { path = "../../../../crates/collision" }
 kjk-abi = { path = "../kjk-abi" }
 sim = { path = "../../../../crates/sim" }
 wasmtime = { version = "29", default-features = false, features = ["cranelift", "runtime", "component-model", "pooling-allocator"] }
+wasm-encoder = "0.247"
+wasmparser = "0.247"
 wit-component = "0.247"

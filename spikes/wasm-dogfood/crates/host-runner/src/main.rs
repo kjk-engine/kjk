@@ -1,6 +1,7 @@
 mod mods;
 mod scenarios;
 mod sim_baseline;
+mod validator;
 mod wasm_runtime;
 
 use std::path::{Path, PathBuf};
@@ -52,6 +53,35 @@ fn main() {
     println!();
 
     let core_wasm_bytes = std::fs::read(&core_wasm).expect("read core wasm");
+    let crush_wasm_bytes = std::fs::read(&crush_wasm).expect("read crush wasm");
+    let bleed_wasm_bytes = std::fs::read(&bleed_wasm).expect("read bleed wasm");
+
+    // 0. Load-time wasmparser inspection & validation for in-place reset safety
+    println!("--- 0. Load-Time WASM Section Validation (wasmparser) ---");
+    for (label, bytes) in [
+        ("kjk_combat_core", core_wasm_bytes.as_slice()),
+        ("mod_force_crush", crush_wasm_bytes.as_slice()),
+        ("mod_sith_bleed", bleed_wasm_bytes.as_slice()),
+    ] {
+        let inv = validator::inspect_wasm_module(label, bytes);
+        let strict_ok = validator::validate_for_in_place_reset(&inv, false).is_ok();
+        let rust_g0_ok = validator::validate_for_in_place_reset(&inv, true).is_ok();
+        assert!(rust_g0_ok, "{label} failed Rust g0 stateless validation");
+        println!(
+            "  {:<16}: imp=(g:{},t:{}) globals={:?} (global.set={:?}) | tables={:?} (table.set/grow={:?}) | strict_ok={} | rust_g0_ok={}",
+            inv.name,
+            inv.imported_globals,
+            inv.imported_tables,
+            inv.defined_globals,
+            inv.mutating_global_sets,
+            inv.defined_tables,
+            inv.mutating_table_ops,
+            strict_ok,
+            rust_g0_ok
+        );
+    }
+    println!();
+
     // 1. Compile vs Precompiled .cwasm deserialize
     let (comp_bench, core_cwasm, wit_cwasm) = bench_compile_and_cwasm(&core_wasm, &wit_wasm);
     println!("--- 1. Compile vs .cwasm Precompile Load ---");
@@ -96,6 +126,7 @@ fn main() {
             bench_wasm_batched(&core_wasm_bytes, &core_cwasm, n_actors, ticks, reps, true, false, ResetKind::NoResetReuse, &native.digest),
             bench_wasm_batched(&core_wasm_bytes, &core_cwasm, n_actors, ticks, reps, true, true, ResetKind::NoResetReuse, &native.digest),
             bench_wasm_batched(&core_wasm_bytes, &core_cwasm, n_actors, ticks, reps, true, true, ResetKind::InitialImageMemcpy, &native.digest),
+            bench_wasm_batched(&core_wasm_bytes, &core_cwasm, n_actors, ticks, reps, true, true, ResetKind::CompletePostInitReset, &native.digest),
             bench_wasm_batched(&core_wasm_bytes, &core_cwasm, n_actors, ticks, reps, true, true, ResetKind::MemoryCreatorRecycled, &native.digest),
             bench_wasm_batched(&core_wasm_bytes, &core_cwasm, n_actors, ticks, reps, true, true, ResetKind::FreshInstancePooling, &native.digest),
             bench_wasm_batched(&core_wasm_bytes, &core_cwasm, n_actors, ticks, reps, true, true, ResetKind::FreshInstanceDefault, &native.digest),
@@ -159,6 +190,40 @@ fn main() {
         "WASM No Reset (rollback):            {} [DIVERGED AS EXPECTED]",
         hex_short(&stat_report.rollback_no_reset_digest)
     );
+    println!();
+
+    // 3b. Adversarial Mutable Global + Indirect Funcref Table Leak Proof
+    println!("--- 3b. Negative Global + Table Leak Proof (init_post_load -> 0..25 -> rollback 20 -> 20..70) ---");
+    let gt_report = validator::run_global_table_leak_proof();
+    assert!(gt_report.unexported_rejected && gt_report.exported_accepted);
+    println!(
+        "Validator policy: unexported_mut_global_or_table_rejected={} | exported_accepted={}",
+        gt_report.unexported_rejected, gt_report.exported_accepted
+    );
+    println!(
+        "Complete Post-Init Reset (mem+global+table, ref):      {}",
+        hex_short(&gt_report.complete_reset_ref_digest)
+    );
+    println!(
+        "Complete Post-Init Reset (mem+global+table, rollback): {} [BIT-EXACT CONVERGENCE]",
+        hex_short(&gt_report.complete_reset_rb_digest)
+    );
+    println!(
+        "Memory-Only Reset (globals+table leaked, ref):         {}",
+        hex_short(&gt_report.mem_only_reset_ref_digest)
+    );
+    println!(
+        "Memory-Only Reset (globals+table leaked, rollback):    {} [DIVERGED AS EXPECTED]",
+        hex_short(&gt_report.mem_only_reset_rb_digest)
+    );
+    println!(
+        "No Reset (rollback):                                   {} [DIVERGED AS EXPECTED]",
+        hex_short(&gt_report.no_reset_rb_digest)
+    );
+    digest_lines.push(format!(
+        "global_table_complete_reset_rollback={}",
+        hex_full(&gt_report.complete_reset_rb_digest)
+    ));
     println!();
 
     // 4. Composable Additive Mods (2 simultaneous Rust WASM mods + desync attribution)

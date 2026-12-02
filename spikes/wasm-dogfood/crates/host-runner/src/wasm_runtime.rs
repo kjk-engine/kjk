@@ -6,8 +6,9 @@ use std::time::Instant;
 use kjk_abi::{ActorCombat, DAMAGE_TYPES, DamageEvent, apply_damage_events, step_combat_effects_slice};
 use wasmtime::component::{Component, InstancePre as CompInstancePre, Linker as CompLinker};
 use wasmtime::{
-    Caller, Config, Engine, InstanceAllocationStrategy, InstancePre, LinearMemory, Linker,
-    Memory, MemoryCreator, MemoryType, Module, PoolingAllocationConfig, Store, TypedFunc,
+    Caller, Config, Engine, Extern, Global, InstanceAllocationStrategy, InstancePre, LinearMemory,
+    Linker, Memory, MemoryCreator, MemoryType, Module, Mutability, PoolingAllocationConfig, Ref,
+    Store, Table, TypedFunc, Val,
 };
 
 use crate::scenarios::{as_bytes, digest_actors, hex_short, make_actors, median_p95_us};
@@ -48,6 +49,7 @@ pub struct CompileLoadBench {
 pub enum ResetKind {
     NoResetReuse,
     InitialImageMemcpy,
+    CompletePostInitReset,
     MemoryCreatorRecycled,
     FreshInstancePooling,
     FreshInstanceDefault,
@@ -57,7 +59,8 @@ impl ResetKind {
     pub fn label(self) -> &'static str {
         match self {
             ResetKind::NoResetReuse => "Batched WASM (no reset, reuse instance)",
-            ResetKind::InitialImageMemcpy => "Batched WASM (initial-image memcpy reset)",
+            ResetKind::InitialImageMemcpy => "Batched WASM (post-init memcpy reset only)",
+            ResetKind::CompletePostInitReset => "Batched WASM (post-init mem+global+table)",
             ResetKind::MemoryCreatorRecycled => "Batched WASM (MemoryCreator recycled vec)",
             ResetKind::FreshInstancePooling => "Batched WASM (fresh InstancePre, pooling)",
             ResetKind::FreshInstanceDefault => "Batched WASM (fresh InstancePre, default)",
@@ -349,6 +352,8 @@ struct CoreInstanceHandle {
     step_fn: TypedFunc<(u32, u64, u32, u32), u32>,
     leak_fn: TypedFunc<(), u32>,
     clean_image: Vec<u8>,
+    clean_globals: Vec<(Global, Val)>,
+    clean_tables: Vec<(Table, Vec<Ref>)>,
 }
 
 impl CoreInstanceHandle {
@@ -359,6 +364,13 @@ impl CoreInstanceHandle {
         }
         let inst = pre.instantiate(&mut store).expect("instantiate core");
         let memory = inst.get_memory(&mut store, "memory").expect("memory export");
+        // Run one-time guest initialization BEFORE capturing the reset baseline!
+        let init_magic = inst
+            .get_typed_func::<(), u32>(&mut store, "init_post_load")
+            .expect("init_post_load")
+            .call(&mut store, ())
+            .expect("call init_post_load");
+        assert_eq!(init_magic, 0x4B4A_4B38, "post-init magic mismatch");
         let actors_ptr = inst
             .get_typed_func::<(), u32>(&mut store, "actors_ptr")
             .expect("actors_ptr")
@@ -375,6 +387,34 @@ impl CoreInstanceHandle {
         let leak_fn = inst
             .get_typed_func::<(), u32>(&mut store, "hidden_leak_value")
             .expect("hidden_leak_value");
+
+        let mut clean_globals = Vec::new();
+        let mut clean_tables = Vec::new();
+        let mut exported_items: Vec<(String, Extern)> = inst
+            .exports(&mut store)
+            .map(|e| (e.name().to_string(), e.into_extern()))
+            .collect();
+        exported_items.sort_by(|a, b| a.0.cmp(&b.0));
+        for (_name, ext) in exported_items {
+            match ext {
+                Extern::Global(g) => {
+                    if g.ty(&store).mutability() == Mutability::Var {
+                        let val = g.get(&mut store);
+                        clean_globals.push((g, val));
+                    }
+                }
+                Extern::Table(t) => {
+                    let sz = t.size(&store);
+                    let mut elems = Vec::with_capacity(sz as usize);
+                    for i in 0..sz {
+                        elems.push(t.get(&mut store, i).expect("table get"));
+                    }
+                    clean_tables.push((t, elems));
+                }
+                _ => {}
+            }
+        }
+
         let clean_image = memory.data(&store).to_vec();
         Self {
             store,
@@ -384,13 +424,26 @@ impl CoreInstanceHandle {
             step_fn,
             leak_fn,
             clean_image,
+            clean_globals,
+            clean_tables,
         }
     }
 
-    fn reset_to_clean_image(&mut self) {
+    fn reset_to_clean_image(&mut self, reset_globals_tables: bool) {
         let data = self.memory.data_mut(&mut self.store);
         let len = self.clean_image.len().min(data.len());
         data[..len].copy_from_slice(&self.clean_image[..len]);
+        if reset_globals_tables {
+            for (g, val) in &self.clean_globals {
+                g.set(&mut self.store, *val).expect("restore global");
+            }
+            for (t, elems) in &self.clean_tables {
+                for (idx, elem) in elems.iter().enumerate() {
+                    t.set(&mut self.store, idx as u64, elem.clone())
+                        .expect("restore table slot");
+                }
+            }
+        }
     }
 
     fn step_tick(
@@ -400,10 +453,11 @@ impl CoreInstanceHandle {
         tick: u32,
         consume_fuel: bool,
         reset_image: bool,
+        reset_globals_tables: bool,
         leak_mode: u32,
     ) {
         if reset_image {
-            self.reset_to_clean_image();
+            self.reset_to_clean_image(reset_globals_tables);
         }
         if consume_fuel {
             self.store.set_fuel(10_000_000).expect("refuel");
@@ -463,12 +517,23 @@ pub fn bench_wasm_batched(
     let mut run_once = |n_ticks: usize, actors: &mut [ActorCombat]| -> usize {
         let mut mem_bytes = 0usize;
         match reset_kind {
-            ResetKind::NoResetReuse | ResetKind::InitialImageMemcpy => {
-                let do_reset = matches!(reset_kind, ResetKind::InitialImageMemcpy);
+            ResetKind::NoResetReuse
+            | ResetKind::InitialImageMemcpy
+            | ResetKind::CompletePostInitReset => {
+                let do_reset = !matches!(reset_kind, ResetKind::NoResetReuse);
+                let do_globals_tables = matches!(reset_kind, ResetKind::CompletePostInitReset);
                 let mut handle = CoreInstanceHandle::new(&engine, &pre, consume_fuel);
                 mem_bytes = handle.clean_image.len();
                 for t in 1..=(n_ticks as u32) {
-                    handle.step_tick(actors, &mut events_buf, t, consume_fuel, do_reset, 0);
+                    handle.step_tick(
+                        actors,
+                        &mut events_buf,
+                        t,
+                        consume_fuel,
+                        do_reset,
+                        do_globals_tables,
+                        0,
+                    );
                 }
             }
             ResetKind::FreshInstanceDefault
@@ -477,7 +542,7 @@ pub fn bench_wasm_batched(
                 for t in 1..=(n_ticks as u32) {
                     let mut handle = CoreInstanceHandle::new(&engine, &pre, consume_fuel);
                     mem_bytes = handle.clean_image.len();
-                    handle.step_tick(actors, &mut events_buf, t, consume_fuel, false, 0);
+                    handle.step_tick(actors, &mut events_buf, t, consume_fuel, false, false, 0);
                 }
             }
         }
@@ -550,7 +615,7 @@ pub fn run_negative_statelessness_test(cwasm_bytes: &[u8], actor_count: usize) -
     let mut handle_ref = CoreInstanceHandle::new(&engine, &pre, true);
     let mut actors_ref = make_actors(actor_count);
     for t in 1..=70u32 {
-        handle_ref.step_tick(&mut actors_ref, &mut events_buf, t, true, true, 1);
+        handle_ref.step_tick(&mut actors_ref, &mut events_buf, t, true, true, true, 1);
     }
     let ref_reset_digest = digest_actors(&actors_ref);
 
@@ -559,18 +624,18 @@ pub fn run_negative_statelessness_test(cwasm_bytes: &[u8], actor_count: usize) -
     let mut actors_rb = make_actors(actor_count);
     let mut snap_20 = Vec::new();
     for t in 1..=25u32 {
-        handle_rb.step_tick(&mut actors_rb, &mut events_buf, t, true, true, 1);
+        handle_rb.step_tick(&mut actors_rb, &mut events_buf, t, true, true, true, 1);
         if t == 20 {
             snap_20 = actors_rb.clone();
         }
     }
     actors_rb = snap_20;
     for t in 21..=70u32 {
-        handle_rb.step_tick(&mut actors_rb, &mut events_buf, t, true, true, 1);
+        handle_rb.step_tick(&mut actors_rb, &mut events_buf, t, true, true, true, 1);
     }
     let rollback_reset_digest = digest_actors(&actors_rb);
     // Check leak counter after resetting back to initial image
-    handle_rb.reset_to_clean_image();
+    handle_rb.reset_to_clean_image(true);
     let leak_counter_with_reset = handle_rb
         .leak_fn
         .call(&mut handle_rb.store, ())
@@ -580,7 +645,7 @@ pub fn run_negative_statelessness_test(cwasm_bytes: &[u8], actor_count: usize) -
     let mut handle_no_ref = CoreInstanceHandle::new(&engine, &pre, true);
     let mut actors_no_ref = make_actors(actor_count);
     for t in 1..=70u32 {
-        handle_no_ref.step_tick(&mut actors_no_ref, &mut events_buf, t, true, false, 1);
+        handle_no_ref.step_tick(&mut actors_no_ref, &mut events_buf, t, true, false, false, 1);
     }
     let ref_no_reset_digest = digest_actors(&actors_no_ref);
 
@@ -588,7 +653,7 @@ pub fn run_negative_statelessness_test(cwasm_bytes: &[u8], actor_count: usize) -
     let mut actors_no_rb = make_actors(actor_count);
     let mut snap_no_20 = Vec::new();
     for t in 1..=25u32 {
-        handle_no_rb.step_tick(&mut actors_no_rb, &mut events_buf, t, true, false, 1);
+        handle_no_rb.step_tick(&mut actors_no_rb, &mut events_buf, t, true, false, false, 1);
         if t == 20 {
             snap_no_20 = actors_no_rb.clone();
         }
@@ -599,7 +664,7 @@ pub fn run_negative_statelessness_test(cwasm_bytes: &[u8], actor_count: usize) -
         .expect("leak_fn");
     actors_no_rb = snap_no_20;
     for t in 21..=70u32 {
-        handle_no_rb.step_tick(&mut actors_no_rb, &mut events_buf, t, true, false, 1);
+        handle_no_rb.step_tick(&mut actors_no_rb, &mut events_buf, t, true, false, false, 1);
     }
     let rollback_no_reset_digest = digest_actors(&actors_no_rb);
 

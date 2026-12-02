@@ -6,7 +6,7 @@ use kjk_abi::{
     ActorCombat, BleedEntry, CrushedEntry, DamageEvent, HOOK_AFTER_DAMAGE, HOOK_BEFORE_DAMAGE,
     HookDesc, PowerEffectDesc, apply_damage_events,
 };
-use wasmtime::{Engine, InstancePre, Memory, Module, Store, TypedFunc};
+use wasmtime::{Engine, Extern, Global, Instance, InstancePre, Memory, Module, Mutability, Ref, Store, Table, TypedFunc, Val};
 
 use crate::scenarios::{
     as_bytes, digest_actors, digest_bleed, digest_crushed, digest_world, make_actors,
@@ -68,6 +68,8 @@ struct CoreGuest {
     events_offset: usize,
     step_fn: TypedFunc<(u32, u64, u32, u32), u32>,
     clean_image: Vec<u8>,
+    clean_globals: Vec<(Global, Val)>,
+    clean_tables: Vec<(Table, Vec<Ref>)>,
 }
 
 struct CrushGuest {
@@ -80,6 +82,8 @@ struct CrushGuest {
     reg_hooks_fn: TypedFunc<(u32, u32), u32>,
     step_fn: TypedFunc<(u32, u32, u64, u32), u64>,
     clean_image: Vec<u8>,
+    clean_globals: Vec<(Global, Val)>,
+    clean_tables: Vec<(Table, Vec<Ref>)>,
 }
 
 struct BleedGuest {
@@ -93,6 +97,60 @@ struct BleedGuest {
     before_fn: TypedFunc<(u32, u32), u32>,
     after_fn: TypedFunc<(u32, u32, u32), u64>,
     clean_image: Vec<u8>,
+    clean_globals: Vec<(Global, Val)>,
+    clean_tables: Vec<(Table, Vec<Ref>)>,
+}
+
+fn capture_exports<T>(
+    store: &mut Store<T>,
+    inst: &Instance,
+) -> (Vec<(Global, Val)>, Vec<(Table, Vec<Ref>)>) {
+    let mut exps: Vec<(String, Extern)> = inst
+        .exports(&mut *store)
+        .map(|e| (e.name().to_string(), e.into_extern()))
+        .collect();
+    exps.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut globals = Vec::new();
+    let mut tables = Vec::new();
+    for (_, ext) in exps {
+        match ext {
+            Extern::Global(g) if g.ty(&*store).mutability() == Mutability::Var => {
+                let val = g.get(&mut *store);
+                globals.push((g, val));
+            }
+            Extern::Table(t) => {
+                let sz = t.size(&*store);
+                let mut elems = Vec::with_capacity(sz as usize);
+                for i in 0..sz {
+                    elems.push(t.get(&mut *store, i).expect("table get"));
+                }
+                tables.push((t, elems));
+            }
+            _ => {}
+        }
+    }
+    (globals, tables)
+}
+
+fn restore_state<T>(
+    store: &mut Store<T>,
+    memory: &Memory,
+    clean_image: &[u8],
+    clean_globals: &[(Global, Val)],
+    clean_tables: &[(Table, Vec<Ref>)],
+) {
+    let data = memory.data_mut(&mut *store);
+    let len = clean_image.len().min(data.len());
+    data[..len].copy_from_slice(&clean_image[..len]);
+    for (g, val) in clean_globals {
+        g.set(&mut *store, *val).expect("restore global");
+    }
+    for (t, elems) in clean_tables {
+        for (i, elem) in elems.iter().enumerate() {
+            t.set(&mut *store, i as u64, elem.clone())
+                .expect("restore table");
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -125,6 +183,12 @@ impl CoreGuest {
         store.set_fuel(10_000_000).expect("fuel");
         let inst = pre.instantiate(&mut store).expect("inst core");
         let memory = inst.get_memory(&mut store, "memory").expect("mem");
+        let init_magic = inst
+            .get_typed_func::<(), u32>(&mut store, "init_post_load")
+            .expect("init_post_load")
+            .call(&mut store, ())
+            .expect("call init_post_load");
+        assert_eq!(init_magic, 0x4B4A_4B38, "post-init magic mismatch");
         let actors_offset = inst
             .get_typed_func::<(), u32>(&mut store, "actors_ptr")
             .expect("actors_ptr")
@@ -139,6 +203,7 @@ impl CoreGuest {
             .get_typed_func::<(u32, u64, u32, u32), u32>(&mut store, "step_combat_batch")
             .expect("step_combat_batch");
         let clean_image = memory.data(&store).to_vec();
+        let (clean_globals, clean_tables) = capture_exports(&mut store, &inst);
         Self {
             store,
             memory,
@@ -146,13 +211,19 @@ impl CoreGuest {
             events_offset,
             step_fn,
             clean_image,
+            clean_globals,
+            clean_tables,
         }
     }
 
     fn reset(&mut self) {
-        let data = self.memory.data_mut(&mut self.store);
-        let len = self.clean_image.len().min(data.len());
-        data[..len].copy_from_slice(&self.clean_image[..len]);
+        restore_state(
+            &mut self.store,
+            &self.memory,
+            &self.clean_image,
+            &self.clean_globals,
+            &self.clean_tables,
+        );
         self.store.set_fuel(10_000_000).expect("refuel");
     }
 
@@ -450,6 +521,7 @@ impl CrushGuest {
             .get_typed_func::<(u32, u32, u64, u32), u64>(&mut store, "step_force_crush")
             .expect("step_force_crush");
         let clean_image = memory.data(&store).to_vec();
+        let (clean_globals, clean_tables) = capture_exports(&mut store, &inst);
         Self {
             store,
             memory,
@@ -460,13 +532,19 @@ impl CrushGuest {
             reg_hooks_fn,
             step_fn,
             clean_image,
+            clean_globals,
+            clean_tables,
         }
     }
 
     fn reset(&mut self) {
-        let data = self.memory.data_mut(&mut self.store);
-        let len = self.clean_image.len().min(data.len());
-        data[..len].copy_from_slice(&self.clean_image[..len]);
+        restore_state(
+            &mut self.store,
+            &self.memory,
+            &self.clean_image,
+            &self.clean_globals,
+            &self.clean_tables,
+        );
         self.store.set_fuel(10_000_000).expect("refuel");
     }
 
@@ -556,6 +634,7 @@ impl BleedGuest {
             .get_typed_func::<(u32, u32, u32), u64>(&mut store, "on_after_damage")
             .expect("on_after_damage");
         let clean_image = memory.data(&store).to_vec();
+        let (clean_globals, clean_tables) = capture_exports(&mut store, &inst);
         Self {
             store,
             memory,
@@ -567,13 +646,19 @@ impl BleedGuest {
             before_fn,
             after_fn,
             clean_image,
+            clean_globals,
+            clean_tables,
         }
     }
 
     fn reset(&mut self) {
-        let data = self.memory.data_mut(&mut self.store);
-        let len = self.clean_image.len().min(data.len());
-        data[..len].copy_from_slice(&self.clean_image[..len]);
+        restore_state(
+            &mut self.store,
+            &self.memory,
+            &self.clean_image,
+            &self.clean_globals,
+            &self.clean_tables,
+        );
         self.store.set_fuel(10_000_000).expect("refuel");
     }
 
