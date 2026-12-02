@@ -166,6 +166,36 @@ fn bloom(intensity: f32) -> Bloom {
     }
 }
 
+pub(crate) fn apply_initial_to_camera(
+    camera: &mut EntityCommands,
+    lighting: Option<&LightingMode>,
+    visual: &crate::visual_settings::VisualSettings,
+    hdr: bool,
+    msaa: Msaa,
+    dlss: bool,
+) {
+    let enhanced = lighting.is_some_and(|l| l.enhanced());
+    let wanted = enhanced && hdr;
+    let wanted_legacy = wanted && msaa == Msaa::Off;
+    let wanted_decode = wanted && msaa != Msaa::Off;
+    let wanted_classic_guard = lighting.is_some_and(|l| classic_dlss_guard_active(*l, hdr, dlss));
+    if wanted {
+        camera.insert(RollOff);
+        if visual.bloom_strength > 0.0 {
+            camera.insert(bloom(visual.bloom_strength));
+        }
+    }
+    if wanted_legacy {
+        camera.insert(LinearLegacyBlend);
+    }
+    if wanted_decode {
+        camera.insert(DecodeBeforeBloom);
+    }
+    if wanted_classic_guard {
+        camera.insert(ClassicDlssGuard);
+    }
+}
+
 pub struct RollOffPlugin;
 
 impl Plugin for RollOffPlugin {

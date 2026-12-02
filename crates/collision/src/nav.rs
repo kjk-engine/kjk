@@ -823,7 +823,7 @@ impl NavMesh {
             .fold(0.0_f32, |far, side: f32| far.max(side.abs()));
         let below = (boxes.iter()).fold(0.0_f32, |far, b| far.max(-b.mins[2]));
         let above = (boxes.iter()).fold(0.0_f32, |far, b| far.max(b.maxs[2]));
-        for face in &mut self.faces {
+        let mark_face = |face: &mut Face| {
             let points = [
                 face.centre,
                 lerp(face.centre, face.corners[0], 1.0 / 3.0),
@@ -889,6 +889,32 @@ impl NavMesh {
                 .filter(|&&at| level.level_overlaps(at, &column, false, crate::Contents::SOLID))
                 .count();
             face.covered = face.entity.is_none() && under * 4 >= samples.len() * 3;
+        };
+        if self.faces.len() >= 128 {
+            let workers = std::thread::available_parallelism()
+                .map(std::num::NonZeroUsize::get)
+                .unwrap_or(4)
+                .min(12);
+            if workers > 1 {
+                let chunk_size = (self.faces.len() / workers).max(64);
+                std::thread::scope(|scope| {
+                    for chunk in self.faces.chunks_mut(chunk_size) {
+                        scope.spawn(|| {
+                            for face in chunk {
+                                mark_face(face);
+                            }
+                        });
+                    }
+                });
+            } else {
+                for face in &mut self.faces {
+                    mark_face(face);
+                }
+            }
+        } else {
+            for face in &mut self.faces {
+                mark_face(face);
+            }
         }
         let slivers: Vec<bool> = self.faces.iter().map(Face::sliver).collect();
         let open: Vec<bool> = self

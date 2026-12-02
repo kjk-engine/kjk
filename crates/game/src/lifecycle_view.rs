@@ -36,11 +36,12 @@ use crate::sim_host::{Loading, PresentedSnapshot};
 use crate::ui_view::Ui;
 use crate::warmup::{Compiled, Warmup};
 
-/// The loading screen's layer, and how long it holds and fades once the
-/// module is in (seconds).
+/// The loading screen's layer, how long an in-game transition waits before
+/// showing the full loading screen, and how long the fallback overlay fades.
 const LAYER: usize = 7;
-const HOLD: f32 = 0.35;
-const FADE: f32 = 0.35;
+const HOLD: f32 = 0.0;
+const LOADING_SCREEN_DELAY: f32 = 0.15;
+const OVERLAY_FADE: f32 = 0.10;
 /// `PB_PROGRESS` in `loadscreen.gui` (left, top, width, height).
 const BAR: [f32; 4] = [238.0, 279.0, 164.0, 22.0];
 /// The longest a new picture is waited for (seconds). A pipeline that
@@ -55,8 +56,10 @@ const LONGEST_COMPILE: f32 = 120.0;
 /// ready well before that, so the line does not flash up.
 const SHADER_NOTE: f32 = 1.0;
 /// Render frames a new picture's meshes take to reach the render world and
-/// ask for their pipelines.
+/// ask for their pipelines when pipelines are still compiling, and when the
+/// pipeline cache is already warm.
 const WAIT_FRAMES: u64 = 4;
+const WAIT_FRAMES_WARM: u64 = 1;
 
 /// Waits until the render world can draw a new picture whole. Bevy
 /// compiles a render pipeline in the background the first time a mesh
@@ -92,14 +95,16 @@ impl PictureWait {
             return true;
         };
         let passes = compiled.passes_ready();
-        let drawn =
-            !warming && passes && compiled.frames() >= self.frame + WAIT_FRAMES && compiled.quiet();
-        let settled_timeout = if passes && !warming {
-            let since = self.settled_since.get_or_insert_with(Instant::now);
-            since.elapsed().as_secs_f32() >= LONGEST_WAIT
-        } else {
+        if warming || !passes {
             self.settled_since = None;
-            false
+            return self.waited() >= LONGEST_COMPILE;
+        }
+        let since = self.settled_since.get_or_insert_with(Instant::now);
+        let settled_timeout = since.elapsed().as_secs_f32() >= LONGEST_WAIT;
+        let drawn = if compiled.waiting() == 0 {
+            compiled.frames() >= self.frame + WAIT_FRAMES_WARM && compiled.quiet_now()
+        } else {
+            compiled.frames() >= self.frame + WAIT_FRAMES && compiled.quiet()
         };
         drawn || settled_timeout || self.waited() >= LONGEST_COMPILE
     }
@@ -460,12 +465,17 @@ fn bar_fill(done: f32) -> Transform {
     )
 }
 
-/// Whether the loading screen shows: it comes up with its image, at most a
-/// moment after the install starts (the paused scene shows until then, not
-/// black).
-fn up(loading: &Loading) -> bool {
+/// Whether the loading screen shows: it comes up with its image once the
+/// load exceeds `LOADING_SCREEN_DELAY` (so sub-150 ms in-game transitions
+/// never flash the full screen), or immediately when handed over from the
+/// menu/session loading screen.
+fn up(loading: &Loading, already_open: bool) -> bool {
     loading.active
-        && (loading.screen
+        && ((loading.screen
+            && (already_open
+                || loading.started.is_none_or(|started| {
+                    started.elapsed().as_secs_f32() >= LOADING_SCREEN_DELAY
+                })))
             || loading
                 .started
                 .is_none_or(|started| started.elapsed().as_secs_f32() >= 0.3))
@@ -517,7 +527,7 @@ fn game_screen(
         return;
     };
     let ui = &mut *ui;
-    if !up(&loading) {
+    if !up(&loading, *ours) {
         if std::mem::take(&mut *ours) {
             ui.stack.close("loading");
         }
@@ -550,10 +560,15 @@ fn game_screen(
 /// drawn whole (`Picture`), then the fade; the screen's alpha. A scene
 /// already ready fades after the moment, as it always did. The world's
 /// first tick in the new area comes as the fade begins.
-fn settle(loading: &mut Loading, overlay: &mut Overlay, picture: &Picture) -> f32 {
+fn settle(loading: &mut Loading, overlay: &mut Overlay, picture: &Picture, game: bool) -> f32 {
     let Some(committed) = loading.committed else {
         overlay.fading = None;
         return 1.0;
+    };
+    let fade = if !game && overlay.camera.is_some() {
+        OVERLAY_FADE
+    } else {
+        0.0
     };
     let fading = match overlay.fading.filter(|(of, _)| *of == committed) {
         Some((_, fading)) => fading,
@@ -570,12 +585,13 @@ fn settle(loading: &mut Loading, overlay: &mut Overlay, picture: &Picture) -> f3
         }
     };
     let since = fading.elapsed().as_secs_f32();
-    if since >= FADE {
+    if since >= fade {
         loading.active = false;
         loading.committed = None;
         overlay.fading = None;
+        return 0.0;
     }
-    (1.0 - since / FADE).clamp(0.0, 1.0)
+    (1.0 - since / fade).clamp(0.0, 1.0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -583,6 +599,7 @@ fn loading_screen(
     mut commands: Commands,
     mut loading: ResMut<Loading>,
     ui: Option<Res<Ui>>,
+    ours: Res<GameScreen>,
     mut overlay: ResMut<Overlay>,
     cameras: Query<(Entity, Option<&bevy::camera::RenderTarget>), SceneCamera>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -596,14 +613,14 @@ fn loading_screen(
     let game = ui.as_ref().is_some_and(|ui| ui.assets.is_some());
     // `wait loading_screen`: up, with the module's image.
     let drawn = if game {
-        up(&loading)
+        up(&loading, ours.0)
     } else {
         overlay.images == loading.images
     };
     let shown = loading.active && drawn && loading.image.is_some();
     states.0.insert("loading_screen".into(), shown);
     if game {
-        settle(&mut loading, overlay, &picture);
+        settle(&mut loading, overlay, &picture, true);
     }
     if !loading.active || game {
         if overlay.camera.is_some() {
@@ -615,7 +632,7 @@ fn loading_screen(
         }
         return;
     }
-    if overlay.camera.is_none() && !up(&loading) {
+    if overlay.camera.is_none() && !up(&loading, false) {
         return;
     }
     if overlay.camera.is_none() {
@@ -721,7 +738,7 @@ fn loading_screen(
         *transform = bar_fill(loading.progress);
     }
     if loading.committed.is_some() {
-        let alpha = settle(&mut loading, overlay, &picture);
+        let alpha = settle(&mut loading, overlay, &picture, false);
         for handle in &overlay.materials {
             if let Some(mut material) = materials.get_mut(handle) {
                 material.params.tint.w = alpha;

@@ -436,6 +436,47 @@ pub fn fingerprint_cached(
     compute(game, index, Some(cache), Scope::Cached, &mut |_, _| {})
 }
 
+/// Fast metadata-only digest of an install's world files (`path`, `size`,
+/// `mtime`), reading no file contents and skipping voice/movie/music folders.
+/// Used as a local disk-cache key when the full content-hashed fingerprint
+/// cache is cold or incomplete.
+pub fn fast_world_digest(game: Game, index: &DirIndex) -> io::Result<[u8; 32]> {
+    let items = index.workshop().iter().flat_map(|item| {
+        let label = item.label();
+        item.files
+            .iter()
+            .filter(|(key, _)| covered_in_item(key))
+            .map(move |(key, path)| (format!("{label}/{key}"), path))
+    });
+    let mut entries: Vec<(String, u64, u128)> = Vec::new();
+    for (key, path) in index
+        .iter()
+        .filter(|(key, _)| covered(game, key))
+        .map(|(key, path)| (key.to_string(), path))
+        .chain(items)
+        .filter(|(key, _)| in_world(game, key))
+    {
+        let meta = std::fs::metadata(path)?;
+        let modified = meta
+            .modified()?
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos());
+        entries.push((key, meta.len(), modified));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"kjk-fast-world-v1");
+    hasher.update(game.key().as_bytes());
+    hasher.update(&(entries.len() as u64).to_le_bytes());
+    for (key, size, modified) in entries {
+        hasher.update(&(key.len() as u64).to_le_bytes());
+        hasher.update(key.as_bytes());
+        hasher.update(&size.to_le_bytes());
+        hasher.update(&modified.to_le_bytes());
+    }
+    Ok(*hasher.finalize().as_bytes())
+}
+
 /// Which files a fingerprint reads, and whether it hashes the ones the
 /// cache does not hold.
 #[derive(Clone, Copy, PartialEq, Eq)]

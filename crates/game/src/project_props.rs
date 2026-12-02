@@ -364,9 +364,10 @@ struct BakedProps {
 /// Each folder of baked lightmaps that lists props, with its list read
 /// once for all the props of a level. The last folder comes first, as the
 /// rooms' lightmaps are taken (`viewer::detail_baked`): a project's bake
-/// wins over an earlier one.
-fn baked_props(game: vfs::Game, module: &str, lightmaps: bool) -> Vec<BakedProps> {
-    (crate::viewer::used_bake_folders(game, module, lightmaps)
+/// wins over an earlier one. `area` is the resref of the module's area,
+/// which the lighting download's folders are found by.
+fn baked_props(game: vfs::Game, module: &str, area: &str, lightmaps: bool) -> Vec<BakedProps> {
+    (crate::viewer::used_bake_folders(game, module, area, lightmaps)
         .into_iter()
         .rev())
     .filter_map(|folder| {
@@ -568,7 +569,9 @@ pub fn add(
         crate::fitted_lights::mode_of_area(scene.baked) == crate::fitted_lights::Mode::Baked;
     // The bakes' lists of props, read once here and not once for each prop.
     let bakes = match scene.game {
-        Some(game) if under_bake && !props.is_empty() => baked_props(game, module, scene.lightmaps),
+        Some(game) if under_bake && !props.is_empty() => {
+            baked_props(game, module, &scene.weather.resref, scene.lightmaps)
+        }
         _ => Vec::new(),
     };
     for prop in props {

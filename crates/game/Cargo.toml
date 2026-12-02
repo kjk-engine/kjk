@@ -49,6 +49,7 @@ toml_edit.workspace = true
 wgpu = { version = "29.0.3", default-features = false }
 saves.workspace = true
 image.workspace = true
+lz4_flex.workspace = true
 # The window's icon (`src/window_icon.rs`), on bevy's own winit.
 winit = { version = "0.30", default-features = false }
 tracing-chrome.workspace = true

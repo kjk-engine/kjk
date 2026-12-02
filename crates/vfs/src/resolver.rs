@@ -51,7 +51,7 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use fmt_odyssey::ResType;
 use fmt_odyssey::texture::{Texture, texture_txi};
@@ -179,6 +179,50 @@ pub struct Location {
     pub held: Option<Arc<[u8]>>,
 }
 
+const ARCHIVE_FILES_KEPT: usize = 64;
+
+static ARCHIVE_FILES: Mutex<Vec<(PathBuf, Arc<File>, u64)>> = Mutex::new(Vec::new());
+
+fn is_archive_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("bif")
+                || ext.eq_ignore_ascii_case("erf")
+                || ext.eq_ignore_ascii_case("rim")
+                || ext.eq_ignore_ascii_case("mod")
+                || ext.eq_ignore_ascii_case("sav")
+        })
+}
+
+fn open_archive(path: &Path) -> io::Result<(Arc<File>, u64)> {
+    if let Ok(mut files) = ARCHIVE_FILES.lock()
+        && let Some(pos) = files.iter().position(|(p, ..)| p == path)
+    {
+        let last = files.len() - 1;
+        if pos != last {
+            let entry = files.remove(pos);
+            files.push(entry);
+        }
+        let (_, file, len) = &files[last];
+        return Ok((file.clone(), *len));
+    }
+    let file = File::open(path)?;
+    let len = file.metadata()?.len();
+    let file = Arc::new(file);
+    if let Ok(mut files) = ARCHIVE_FILES.lock() {
+        if let Some(pos) = files.iter().position(|(p, ..)| p == path) {
+            let (_, existing, existing_len) = &files[pos];
+            return Ok((existing.clone(), *existing_len));
+        }
+        if files.len() >= ARCHIVE_FILES_KEPT {
+            files.remove(0);
+        }
+        files.push((path.to_path_buf(), file.clone(), len));
+    }
+    Ok((file, len))
+}
+
 impl Location {
     /// A span of a file on disk.
     pub fn on_disk(path: PathBuf, offset: u64, size: u64) -> Location {
@@ -190,10 +234,52 @@ impl Location {
         }
     }
 
+    /// Physical `(path, offset, size)` key when backed by disk, or `None` when
+    /// backed by an in-memory buffer (`held`).
+    pub fn cache_key(&self) -> Option<(&Path, u64, u64)> {
+        self.held
+            .is_none()
+            .then_some((self.path.as_path(), self.offset, self.size))
+    }
+
     /// Fails without reading when the span runs past the file's end.
     pub fn read(&self) -> io::Result<Vec<u8>> {
         if let Some(held) = &self.held {
             return Ok(held.to_vec());
+        }
+        if (self.offset > 0 || is_archive_path(&self.path)) && cfg!(any(unix, windows)) {
+            let (file, len) = open_archive(&self.path)?;
+            if self.offset.saturating_add(self.size) > len {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    format!(
+                        "{}+{} runs past the {len}-byte file",
+                        self.offset, self.size
+                    ),
+                ));
+            }
+            let mut bytes = vec![0; self.size as usize];
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::FileExt;
+                file.read_exact_at(&mut bytes, self.offset)?;
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::FileExt;
+                let mut filled = 0usize;
+                while filled < bytes.len() {
+                    let read = file.seek_read(&mut bytes[filled..], self.offset + filled as u64)?;
+                    if read == 0 {
+                        return Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "unexpected end of file",
+                        ));
+                    }
+                    filled += read;
+                }
+            }
+            return Ok(bytes);
         }
         let mut file = File::open(&self.path)?;
         let len = file.metadata()?.len();
@@ -1237,6 +1323,25 @@ impl Resolver {
     /// flip-book (`proceduretype cycle`) holds a sheet of its frames
     /// (`Texture::parse_tga_frames`); a sheet that does not divide into
     /// them is read as the one image it is.
+    /// Cache key for the winning image (`TPC`/`TGA`) and optional `TXI` file of
+    /// `name`, or `None` when missing or backed by an in-memory buffer.
+    #[allow(clippy::type_complexity)]
+    pub fn texture_cache_key(
+        &self,
+        name: &str,
+    ) -> Option<((PathBuf, u64, u64), Option<(PathBuf, u64, u64)>)> {
+        let (_, found) = self.find_any(name, &[ResType::TPC, ResType::TGA])?;
+        let (path, offset, size) = found.location.cache_key()?;
+        let txi = match self.find(name, ResType::TXI) {
+            Some(txi) => {
+                let (p, o, s) = txi.location.cache_key()?;
+                Some((p.to_path_buf(), o, s))
+            }
+            None => None,
+        };
+        Some(((path.to_path_buf(), offset, size), txi))
+    }
+
     pub fn read_texture(&self, name: &str) -> Option<Result<Texture, String>> {
         let (restype, found) = self.find_any(name, &[ResType::TPC, ResType::TGA])?;
         let bytes = found.location.read().map_err(|error| error.to_string());

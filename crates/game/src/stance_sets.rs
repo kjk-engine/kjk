@@ -463,6 +463,52 @@ pub struct Loaded {
     pub notes: Vec<String>,
 }
 
+/// Reads and parses every offered skeleton folder in parallel using scoped
+/// threads (capped at 12 workers).
+fn read_lenders_parallel<'a>(
+    files: &Files,
+    folders: &'a [String],
+) -> HashMap<&'a str, Result<Lender, String>> {
+    if folders.len() <= 1 {
+        return folders
+            .iter()
+            .map(|folder| (folder.as_str(), read_lender(files, folder)))
+            .collect();
+    }
+    let workers = std::thread::available_parallelism()
+        .map_or(4, std::num::NonZeroUsize::get)
+        .min(12)
+        .min(folders.len());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut results: Vec<Option<Result<Lender, String>>> =
+        (0..folders.len()).map(|_| None).collect();
+    let slots = std::sync::Mutex::new(&mut results);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                let mut local = Vec::new();
+                loop {
+                    let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if idx >= folders.len() {
+                        break;
+                    }
+                    local.push((idx, read_lender(files, &folders[idx])));
+                }
+                if let Ok(mut guard) = slots.lock() {
+                    for (idx, res) in local {
+                        guard[idx] = Some(res);
+                    }
+                }
+            });
+        }
+    });
+    folders
+        .iter()
+        .zip(results)
+        .filter_map(|(folder, res)| Some((folder.as_str(), res?)))
+        .collect()
+}
+
 /// Reads `data/duel_stances.toml` and every offered skeleton of `files`
 /// (the whole stack's, Movie Duels' among them), in sorted order. `gla`,
 /// `cfg` and `data` are JA's own, from `Files::base`.
@@ -475,10 +521,17 @@ pub fn load(
     let started = std::time::Instant::now();
     let rows = rows(TABLE).map_err(|error| format!("data/duel_stances.toml: {error}"))?;
     let folders = offered(files);
+    // Read and parse every offered skeleton in parallel; `build` still walks
+    // `folders` in sorted order so results, digests and notes are unchanged.
+    let mut preloaded = read_lenders_parallel(files, &folders);
     let mut loaded = build(
         &rows,
         &folders,
-        |folder| read_lender(files, folder),
+        |folder| {
+            preloaded
+                .remove(folder)
+                .unwrap_or_else(|| read_lender(files, folder))
+        },
         (gla, cfg),
         data,
     )?;

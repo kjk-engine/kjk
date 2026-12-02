@@ -181,7 +181,12 @@ pub fn build_cellular_foam_image() -> Image {
     );
     image.data = Some(all_mips);
     image.texture_descriptor.mip_level_count = mip_count;
-    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+    image.sampler = foam_sampler();
+    image
+}
+
+fn foam_sampler() -> ImageSampler {
+    ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::Repeat,
         address_mode_v: ImageAddressMode::Repeat,
         address_mode_w: ImageAddressMode::Repeat,
@@ -190,7 +195,38 @@ pub fn build_cellular_foam_image() -> Image {
         mipmap_filter: ImageFilterMode::Linear,
         anisotropy_clamp: 8,
         ..default()
-    });
+    })
+}
+
+/// Loads the deterministic `WATER_FOAM` mip chain from `store` when cached, or
+/// builds and caches it on first run.
+pub fn load_or_build_cellular_foam_image() -> Image {
+    let expected_bytes: usize = (0..9).map(|m| (FOAM_N >> m) * (FOAM_N >> m) * 4).sum();
+    let store = store::Store::open();
+    let key = store::Key::of("water-foam-256-v1", &[]);
+    if let Some(store) = &store
+        && let Some(bytes) = store.get("cache/water-textures-v1", &key)
+        && bytes.len() == expected_bytes
+    {
+        let mut image = Image::new_uninit(
+            Extent3d {
+                width: FOAM_N as u32,
+                height: FOAM_N as u32,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            TextureFormat::Rgba8Unorm,
+            RenderAssetUsages::default(),
+        );
+        image.data = Some(bytes);
+        image.texture_descriptor.mip_level_count = 9;
+        image.sampler = foam_sampler();
+        return image;
+    }
+    let image = build_cellular_foam_image();
+    if let (Some(store), Some(data)) = (&store, image.data.as_deref()) {
+        let _ = store.put("cache/water-textures-v1", &key, data);
+    }
     image
 }
 

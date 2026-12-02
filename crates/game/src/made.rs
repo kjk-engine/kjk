@@ -531,11 +531,12 @@ impl Made {
                 ),
                 None => prop_model(resolver, &template)?,
             };
-            let parsed =
-                viewer::parsed(resolver, &model)?.ok_or(format!("{template}: no model {model}"))?;
+            let parsed = viewer::parsed_arc(resolver, &model)?
+                .ok_or(format!("{template}: no model {model}"))?;
             let ir = asset_odyssey::model::ModelIr::from_model(&parsed);
             let own = viewer::placeable_fx(
                 (&mut BTreeMap::new(), resolver, installer.game),
+                &model,
                 &parsed,
                 &ir,
                 (index, placed),

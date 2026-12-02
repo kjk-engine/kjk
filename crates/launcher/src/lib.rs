@@ -929,6 +929,9 @@ pub fn run() -> ExitCode {
     ) {
         installs::warm(&discover());
     }
+    if cli.command.is_none() {
+        kjk_game::runtime::open_screens_default();
+    }
     if let Some(id) = cli.load {
         if cli.command.is_some() || !saves::valid_id(&id) {
             eprintln!("--load {id}: a save's id (quick, 0001, k1-03, …), with no other command");

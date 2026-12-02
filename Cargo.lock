@@ -3280,6 +3280,7 @@ dependencies = [
  "image",
  "level_edit",
  "libc",
+ "lz4_flex",
  "movie",
  "net",
  "ragdoll",

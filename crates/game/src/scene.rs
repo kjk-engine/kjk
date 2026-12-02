@@ -261,6 +261,16 @@ fn model_bounds(placed: &crate::viewer::Placed) -> Option<(Vec3, Vec3)> {
     }))
 }
 
+/// The bounds of each room of `loaded` (game space).
+pub(crate) fn room_bounds(loaded: &crate::viewer::LoadedScene) -> Vec<Option<(Vec3, Vec3)>> {
+    (loaded.rooms.iter())
+        .map(|room| {
+            room.model
+                .and_then(|model| model_bounds(&loaded.models[model]))
+        })
+        .collect()
+}
+
 /// The model's corners in its own frame, before it is placed: the lowest
 /// and the highest of its meshes' vertices at rest.
 pub fn local_bounds(placed: &crate::viewer::Placed) -> Option<(Vec3, Vec3)> {
@@ -566,12 +576,241 @@ fn framing(scene: &LoadedScene) -> CameraPose {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CameraPipelineKey {
+    hdr: bool,
+    msaa: u32,
+    motion: bool,
+    ao_level: u8,
+    depth_full: bool,
+    normals: bool,
+    enhanced: bool,
+    bloom: bool,
+    legacy_blend: bool,
+    decode_before_bloom: bool,
+    classic_dlss_guard: bool,
+    ssr: u8,
+    volumetrics: bool,
+    exposure: bool,
+    rt_direct: bool,
+    rt_gi: bool,
+    fitted_in_shaders: bool,
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct SceneCameraFeatures<'w> {
+    temporal: Res<'w, crate::temporal::Temporal>,
+    display: Option<Res<'w, crate::display::Display>>,
+    lighting: Option<Res<'w, crate::rolloff::LightingMode>>,
+    visual: Option<Res<'w, crate::visual_settings::VisualSettings>>,
+    ao: Res<'w, crate::ambient_occlusion::AmbientOcclusion>,
+    ao_supported: Res<'w, crate::ambient_occlusion::Supported>,
+    forced: Res<'w, crate::prepasses::Forced>,
+    load_check: Res<'w, crate::prepasses::LoadCheck>,
+    ray_queries: Option<Res<'w, crate::ray_structures::RayQueries>>,
+    scene: Option<Res<'w, SceneContent>>,
+}
+
+struct DerivedCameraFlags {
+    msaa: Msaa,
+    hdr: bool,
+    dlss: bool,
+    enhanced: bool,
+    visual: crate::visual_settings::VisualSettings,
+    ao_level: Option<bevy::pbr::ScreenSpaceAmbientOcclusionQualityLevel>,
+    depth_needed: bool,
+    normals: bool,
+    motion: bool,
+    ssr_on: bool,
+    vol_on: bool,
+    exposure_on: bool,
+    rt_direct_on: bool,
+    rt_gi_on: bool,
+    legacy_blend: bool,
+    decode_before_bloom: bool,
+    classic_dlss_guard: bool,
+}
+
+impl SceneCameraFeatures<'_> {
+    fn derive(&self) -> DerivedCameraFlags {
+        let used = self.temporal.used;
+        let dlss = matches!(
+            used,
+            crate::temporal::Antialias::Upscale(crate::temporal::Upscaler::Dlss, _)
+        );
+        let enhanced = self.lighting.as_deref().is_some_and(|l| l.enhanced());
+        let hdr = dlss || enhanced;
+        let msaa = used.msaa();
+        let visual = crate::visual_settings::active(self.visual.as_deref());
+        let ao_level = crate::ambient_occlusion::active_level(
+            *self.ao,
+            self.visual.as_deref(),
+            self.lighting.as_deref().copied(),
+            &self.temporal,
+            self.ao_supported.0,
+            msaa,
+        );
+        let traced = self.ray_queries.as_deref().is_some_and(|q| q.traced);
+        let baked = self.scene.as_deref().is_some_and(|s| s.0.baked);
+        let wanted = enhanced && hdr;
+        let legacy_blend = wanted && msaa == Msaa::Off;
+        let decode_before_bloom = wanted && msaa != Msaa::Off;
+        let classic_dlss_guard = !enhanced && hdr && dlss;
+        let ssr_on = enhanced
+            && hdr
+            && msaa == Msaa::Off
+            && visual.ssr_quality != crate::visual_settings::SsrQuality::Off;
+        let vol_on = enhanced
+            && hdr
+            && msaa == Msaa::Off
+            && visual.volumetrics_quality != crate::visual_settings::VolumetricsQuality::Off
+            && visual.volumetrics_strength > 0.0;
+        let exposure_on = (crate::exposure::metered_exposure_requested()
+            || crate::exposure::reactive_mask_requested())
+            && hdr
+            && msaa == Msaa::Off
+            && (enhanced || dlss);
+        let rt_direct_wanted =
+            crate::rolloff::rt_direct_active_for(baked, traced, visual.rt_direct);
+        let rt_direct_on = legacy_blend && rt_direct_wanted;
+        let rt_gi_on =
+            legacy_blend && traced && (visual.rt_gi || rt_direct_wanted || visual.rt_reflections);
+        let rt_needs = traced && (rt_direct_wanted || visual.rt_gi);
+        let motion = used.temporal() || (legacy_blend && rt_needs);
+        let normals = ao_level.is_some() || ssr_on || (legacy_blend && rt_needs);
+        let depth_needed = motion
+            || normals
+            || vol_on
+            || (legacy_blend
+                && (visual.contact_shadows || visual.modern_water || visual.soft_particles));
+        DerivedCameraFlags {
+            msaa,
+            hdr,
+            dlss,
+            enhanced,
+            visual,
+            ao_level,
+            depth_needed,
+            normals,
+            motion,
+            ssr_on,
+            vol_on,
+            exposure_on,
+            rt_direct_on,
+            rt_gi_on,
+            legacy_blend,
+            decode_before_bloom,
+            classic_dlss_guard,
+        }
+    }
+
+    /// Key of the camera configuration that affects render pipeline specialization.
+    pub(crate) fn pipeline_key(&self) -> CameraPipelineKey {
+        let d = self.derive();
+        let msaa_n = match d.msaa {
+            Msaa::Sample2 => 2,
+            Msaa::Sample4 => 4,
+            _ => 1,
+        };
+        let ao_level = match d.ao_level {
+            None => 0,
+            Some(bevy::pbr::ScreenSpaceAmbientOcclusionQualityLevel::Low) => 1,
+            Some(bevy::pbr::ScreenSpaceAmbientOcclusionQualityLevel::Medium) => 2,
+            Some(bevy::pbr::ScreenSpaceAmbientOcclusionQualityLevel::High)
+            | Some(bevy::pbr::ScreenSpaceAmbientOcclusionQualityLevel::Ultra)
+            | Some(bevy::pbr::ScreenSpaceAmbientOcclusionQualityLevel::Custom { .. }) => 3,
+        };
+        let depth_full = d.depth_needed
+            || d.normals
+            || d.motion
+            || self.forced.0 == Some(crate::prepasses::DepthCoverage::Full)
+            || (self.forced.0.is_none() && self.load_check.full);
+        CameraPipelineKey {
+            hdr: d.hdr,
+            msaa: msaa_n,
+            motion: d.motion,
+            ao_level,
+            depth_full,
+            normals: d.normals,
+            enhanced: d.enhanced,
+            bloom: d.enhanced && d.hdr && d.visual.bloom_strength > 0.0,
+            legacy_blend: d.legacy_blend,
+            decode_before_bloom: d.decode_before_bloom,
+            classic_dlss_guard: d.classic_dlss_guard,
+            ssr: if d.ssr_on {
+                d.visual.ssr_quality.as_u32() as u8
+            } else {
+                0
+            },
+            volumetrics: d.vol_on,
+            exposure: d.exposure_on,
+            rt_direct: d.rt_direct_on,
+            rt_gi: d.rt_gi_on,
+            fitted_in_shaders: crate::fitted_lights::in_shaders(),
+        }
+    }
+}
+
+/// Attaches the active temporal, HDR, AO, prepass, and Phase 1–6 pass
+/// components to a newly spawned 3D scene camera so render frame 1 already
+/// compiles the real scene and pass pipelines without multi-frame convergence.
+pub(crate) fn attach_camera_features(camera: &mut EntityCommands, features: &SceneCameraFeatures) {
+    let lighting = features.lighting.as_deref();
+    let (msaa, hdr) = crate::temporal::apply_initial_to_camera(
+        camera,
+        &features.temporal,
+        features.display.as_deref(),
+        lighting,
+    );
+    let d = features.derive();
+    if let Some(level) = d.ao_level {
+        camera.insert(crate::ambient_occlusion::component(level));
+    }
+    crate::prepasses::apply_initial_to_camera(
+        camera,
+        &features.forced,
+        &features.load_check,
+        d.depth_needed,
+        d.normals,
+        d.motion,
+    );
+    crate::rolloff::apply_initial_to_camera(camera, lighting, &d.visual, hdr, msaa, d.dlss);
+    if d.ssr_on {
+        camera.insert(crate::ssr::SsrEnabled);
+    }
+    if d.vol_on {
+        camera.insert(crate::volumetrics::VolumetricsEnabled);
+    }
+    if d.exposure_on {
+        camera.insert(crate::exposure::MeteredExposureEnabled);
+    }
+    if d.rt_direct_on {
+        camera.insert(crate::rt_direct::RtDirectEnabled);
+    }
+    if d.rt_gi_on {
+        camera.insert(crate::rt_gi::RtGiEnabled);
+    }
+}
+
+/// Applies `attach_camera_features` to `entity` directly on `world`.
+pub(crate) fn attach_camera_features_world(world: &mut World, entity: Entity) {
+    let mut state = bevy::ecs::system::SystemState::<(Commands, SceneCameraFeatures)>::new(world);
+    {
+        if let Ok((mut commands, features)) = state.get_mut(world) {
+            let mut camera = commands.entity(entity);
+            attach_camera_features(&mut camera, &features);
+        }
+    }
+    state.apply(world);
+}
+
 fn spawn_camera(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
     headless: Res<Headless>,
     size: Res<FrameSize>,
     scene: Option<Res<SceneContent>>,
+    features: SceneCameraFeatures,
 ) {
     let target = if headless.0 {
         let (width, height) = (size.0, size.1);
@@ -596,6 +835,7 @@ fn spawn_camera(
     if let Some(target) = target {
         camera.insert(target);
     }
+    attach_camera_features(&mut camera, &features);
 }
 
 /// The menu's camera given way to `scene`'s, drawing into what it drew
@@ -610,10 +850,14 @@ pub(crate) fn replace_camera(world: &mut World, scene: &LoadedScene) {
     for (entity, _) in old {
         world.despawn(entity);
     }
-    let mut camera = world.spawn(scene_camera(scene));
-    if let Some(target) = target {
-        camera.insert(target);
-    }
+    let entity = {
+        let mut camera = world.spawn(scene_camera(scene));
+        if let Some(target) = target {
+            camera.insert(target);
+        }
+        camera.id()
+    };
+    attach_camera_features_world(world, entity);
 }
 
 /// A scene's camera, at its entry (or framing it all).
@@ -2320,7 +2564,10 @@ fn update_water_sdf(
     mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) {
     let Some(scene) = scene else { return };
-    let (sdf_img, params) = crate::water_sdf::build_area_water_sdf(&scene.0);
+    let (sdf_img, params) = match &scene.0.water_sdf {
+        Some((img, params)) => (img.clone(), *params),
+        None => crate::water_sdf::build_area_water_sdf(&scene.0),
+    };
     let _ = images.insert(&crate::water_sdf::WATER_SDF, sdf_img);
     if let Some(mut buf) = buffers.get_mut(&crate::water_sdf::WATER_SDF_PARAMS) {
         buf.set_data(params);
@@ -2347,6 +2594,7 @@ pub(crate) fn spawn_scene(
     mut assets: ModelAssets,
     mut refractions: ResMut<Assets<crate::scene_fx::RefractionMaterial>>,
     mut facts: ResMut<DumpFacts>,
+    mut warmup_module: Option<ResMut<crate::warmup::WarmupModule>>,
 ) {
     let Some(scene) = scene else { return };
     let started = std::time::Instant::now();
@@ -2354,12 +2602,12 @@ pub(crate) fn spawn_scene(
         commands.entity(entity).despawn();
     }
     let loaded = &scene.0;
-    let bounds: Vec<Option<(Vec3, Vec3)>> = (loaded.rooms.iter())
-        .map(|room| {
-            room.model
-                .and_then(|model| model_bounds(&loaded.models[model]))
-        })
-        .collect();
+    if let Some(warmup_module) = warmup_module.as_deref_mut()
+        && !loaded.name.is_empty()
+    {
+        warmup_module.0 = Some(loaded.name.to_ascii_lowercase());
+    }
+    let bounds = room_bounds(loaded);
     *culling = Culling {
         fight: crate::fight_rooms::FightRooms::new(&loaded.rooms, &bounds),
         bounds,
@@ -2526,47 +2774,23 @@ pub(crate) fn spawn_scene(
     // (`fitted_lights`). They reach the rooms and every object, as a
     // fight's light does. A trial's switch.
     if crate::fitted_lights::wanted_in_rt(loaded.baked) {
-        let fitted = if loaded.lit {
-            crate::fitted_lights::lights(loaded)
+        let prebuilt = if std::env::var_os("KJK_FITTED_DUMP").is_none()
+            && loaded.lit
+            && let Some(prebuilt) = loaded.fitted_lights.clone()
+        {
+            prebuilt
         } else {
-            Vec::new()
+            let fitted = if loaded.lit {
+                crate::fitted_lights::lights(loaded)
+            } else {
+                Vec::new()
+            };
+            info!("KJK_FITTED_LIGHTS: {} lights", fitted.len());
+            crate::fitted_lights::prebuild_from_lights(loaded, &culling.fight, &fitted)
         };
-        info!("KJK_FITTED_LIGHTS: {} lights", fitted.len());
-        let placed: Vec<crate::fitted_lights::GridLight> = (fitted.iter())
-            .map(|light| crate::fitted_lights::GridLight {
-                position_radius: (game_to_bevy() * light.at).extend(light.radius),
-                colour: light.colour,
-                way: (game_to_bevy() * light.way)
-                    .normalize_or_zero()
-                    .extend(light.half),
-                aim: (game_to_bevy() * light.aim)
-                    .normalize_or_zero()
-                    .extend(light.cone),
-                // It stays out of the rooms not linked with its own.
-                room: culling.fight.room_of(&loaded.rooms, light.at),
-            })
-            .collect();
-        // For each room, the rooms whose lights reach it: those that do
-        // not keep their lights from it.
-        let rooms = loaded.rooms.len().min(crate::material::VIS_ROOMS);
-        let linked: Vec<UVec4> = (0..rooms)
-            .map(|room| {
-                let mut bits = [0u32; 4];
-                for from in 0..rooms {
-                    let unseen = culling.fight.unseen(from).to_array();
-                    if unseen[room / 32] & (1 << (room % 32)) == 0 {
-                        bits[from / 32] |= 1 << (from % 32);
-                    }
-                }
-                UVec4::from_array(bits)
-            })
-            .collect();
-        crate::fitted_lights::fill_grid(
-            stores.buffers,
-            crate::fitted_lights::grid(&placed, &linked),
-        );
+        crate::fitted_lights::fill_grid(stores.buffers, prebuilt.grid);
         crate::fitted_lights::note_grid(true);
-        commands.insert_resource(crate::volumetrics::FittedVolumeLights(placed));
+        commands.insert_resource(crate::volumetrics::FittedVolumeLights(prebuilt.placed));
     } else {
         commands.insert_resource(crate::volumetrics::FittedVolumeLights::default());
         if crate::fitted_lights::note_grid(false)
@@ -3807,6 +4031,7 @@ impl Shipped {
                     .to_array()
             })
             .collect();
+        let count = positions.len();
         let mut mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
@@ -3814,6 +4039,8 @@ impl Shipped {
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs.clone());
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0.0f32; 2]; count]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0f32; 4]; count]);
         mesh.insert_indices(Indices::U32(self.indices.clone()));
         mesh
     }
@@ -3928,17 +4155,29 @@ pub(crate) fn odyssey_mesh(
     fn pick<T: Copy>(values: &[T], vertices: &[u32]) -> Vec<T> {
         vertices.iter().map(|&v| values[v as usize]).collect()
     }
+    let v_count = vertices.len();
     let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, usage);
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pick(&part.positions, &vertices));
     if part.normals.len() == count {
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, pick(&part.normals, &vertices));
     }
-    if part.uv1.len() == count {
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, pick(&part.uv1, &vertices));
-    }
-    if lightmapped {
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, pick(&part.uv2, &vertices));
-    }
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_UV_0,
+        if part.uv1.len() == count {
+            pick(&part.uv1, &vertices)
+        } else {
+            vec![[0.0f32; 2]; v_count]
+        },
+    );
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_UV_1,
+        if lightmapped {
+            pick(&part.uv2, &vertices)
+        } else {
+            vec![[0.0f32; 2]; v_count]
+        },
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0f32; 4]; v_count]);
     mesh.insert_indices(Indices::U32(indices));
     mesh
 }
@@ -4052,7 +4291,8 @@ pub(crate) fn blade_mesh(mut positions: Vec<[f32; 3]>, mut uvs: Vec<[f32; 2]>) -
     let indices: Vec<u32> = (0..quads as u32)
         .flat_map(|q| [0, 1, 2, 0, 2, 3].map(|i| q * 4 + i))
         .collect();
-    let normals = vec![[0.0, 0.0, 1.0]; positions.len()];
+    let count = positions.len();
+    let normals = vec![[0.0, 0.0, 1.0]; count];
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
@@ -4060,6 +4300,8 @@ pub(crate) fn blade_mesh(mut positions: Vec<[f32; 3]>, mut uvs: Vec<[f32; 2]>) -
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0.0f32; 2]; count]);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0f32; 4]; count]);
     mesh.insert_indices(Indices::U32(indices));
     mesh
 }
@@ -4161,7 +4403,8 @@ pub(crate) fn coloured_triangles(
     if indices.is_empty() {
         return coloured_quads(Vec::new(), Vec::new(), Vec::new());
     }
-    let normals = vec![[0.0, 0.0, 1.0]; positions.len()];
+    let count = positions.len();
+    let normals = vec![[0.0, 0.0, 1.0]; count];
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
@@ -4169,6 +4412,7 @@ pub(crate) fn coloured_triangles(
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0.0f32; 2]; count]);
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours);
     mesh.insert_indices(Indices::U32(indices));
     mesh

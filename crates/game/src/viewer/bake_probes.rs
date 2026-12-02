@@ -239,7 +239,7 @@ fn a_room_lightmap_without_a_fitting_png_shows_its_stored_light() -> Result<Stri
     let fitted = Arc::new(fit_of(&["lm0"], &["lm1", "grass0"], &["sky", "stored"]));
     let used = |fit: Option<Arc<Fit>>| {
         vec![Used {
-            folder: folder.clone(),
+            folder: Arc::clone(&folder),
             using: FolderUse::Whole,
             fit,
         }]

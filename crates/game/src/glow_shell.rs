@@ -120,6 +120,17 @@ impl GlowMaterial {
             .collect()
     }
 
+    /// Index into `GlowMaterial::stand_ins()` for pipeline warm-up.
+    pub(crate) fn warmup_index(&self) -> Option<usize> {
+        if self.distorts() {
+            Some(Surface::ALL.len())
+        } else if self.hologram() {
+            Some(Surface::ALL.len() + if self.depth_only { 2 } else { 1 })
+        } else {
+            Surface::ALL.iter().position(|&s| s == self.surface)
+        }
+    }
+
     /// A mark's stage (`body_marks`): `texture` by the mark's own UVs,
     /// `push` metres out of the skin it lies on, blended as `surface`.
     pub fn mark(texture: Handle<Image>, push: f32, surface: Surface) -> GlowMaterial {

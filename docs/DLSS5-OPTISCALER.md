@@ -50,7 +50,7 @@ In Enhanced and Enhanced Lightmaps modes (on single-sample cameras such as TAA, 
 
 ## 4. NVIDIA DLSS 5 Neural Rendering & Extra Vulkan Extensions
 
-When experimenting with newer NVIDIA NGX runtimes (`nvngx_dlssnr.dll`) or custom neural Vulkan layers requiring additional device extensions beyond Bevy's stock set (available on all Windows and Linux Vulkan builds, with or without `--features dlss`):
+When experimenting with newer NVIDIA NGX runtimes (`nvngx_dlssnr.dll`) or custom neural Vulkan layers requiring additional device extensions beyond Bevy's stock set (available on Windows and Linux Vulkan builds compiled with `--features dlss`, which enables `RawVulkanInitSettings`):
 
 - Set `KJK_VULKAN_EXTRA_EXTS` to a comma-separated list of Vulkan device extension names before launch, for example:
   ```powershell
@@ -62,23 +62,20 @@ When experimenting with newer NVIDIA NGX runtimes (`nvngx_dlssnr.dll`) or custom
 
 ---
 
-## 5. Practical DLSS 5 Neural Rendering Paths on Windows Vulkan
+## 5. Third-Party Vulkan Hook & ReShade Compatibility (Personal Use)
 
-Two community paths have been verified on Windows RTX 40 hardware (`2560×1440`):
+> **Note:** `kjk` does not ship, link, or endorse third-party overlays or unofficial/modified NVIDIA DLLs. NVIDIA's DLSS 5 / Neural Rendering has no public SDK, and any NVIDIA runtime files remain subject to NVIDIA's own license terms.
 
-### A. Recommended (Enhanced + DLAA / DLSS): Standalone OptiScaler (`y4my4my4m-v4`+)
-- **When to use:** Any `Enhanced` / `Enhanced Lightmaps` preset with `DLAA` or `DLSS` (`--features dlss`).
-- **Setup:** Copy `OptiScaler.dll` (renamed to `winmm.dll`), `OptiScaler.ini`, `nvngx.dll_dlssnr.dll`, the `OptiScaler/` folder, and `nvngx_dlssnr.dll` (RTX 40 patched build on Ada GPUs) beside `kjk.exe`. Set `VulkanUpscaler=dlss` and `[DlssNr] Enabled=true` in `OptiScaler.ini`.
-- **Why preferred:** Runs DLSS-NR natively on Vulkan directly inside `kjk`'s `Rgba16Float` linear HDR DLSS pass with hardware reverse-Z depth and engine motion vectors, before tonemapping and HUD compositing (~57 fps vs ~39 fps for ReShade Feeder at 1440p, crisp untouched UI, clean exit).
+For users experimenting with third-party upscalers or post-processing layers on Windows Vulkan for personal use, `kjk` exposes two distinct attachment points:
 
-### B. Universal Fallback (Classic / TAA / Off, or non-DLSS builds): ReShade 6.8 + `DLSS5-Feeder` 2.0.0
-- **When to use:** `Classic` lighting, `TAA`, or `Anti-aliasing: Off` (`display.msaa = "1"` / `"off"`), where `kjk` does not invoke NGX (also works alongside `Enhanced + DLAA` if you specifically want ReShade DLSS 5).
-- **Recommended Consumer (No OptiScaler): `renodx-dlss5` (`-Consumer RenoDX`)**
-  1. Install ReShade 6.8+ (Add-on support) for Vulkan.
+### A. Pre-Tonemap Vulkan NGX Hook (Source Build with `--features dlss`)
+- **Requirements:** A personal build compiled from source with `--features dlss` (`docs/BUILD.md`), running `Enhanced` or `Enhanced Lightmaps` with Anti-aliasing set to **DLAA** or **DLSS**.
+- **How it interacts with `kjk`:** Third-party Vulkan NGX hooks (such as OptiScaler) intercept `KjkDlssPlugin`'s native Vulkan NGX pass directly inside `kjk`'s `Rgba16Float` linear HDR pipeline, receiving hardware reverse-Z depth, engine motion vectors, and optional `PreNeuralInputs` exposure/reactive textures **before** tonemapping and HUD compositing. Leave `kjk`'s own AgX/ACES `RollOffPass` + CAS sharpening enabled and keep the external tool's tonemapper disabled to avoid double-tonemapping.
+
+### B. Post-Tonemap ReShade Hook (Non-DLSS or DLSS Builds)
+- **Requirements:** Works on standard non-DLSS builds as well as `--features dlss` builds, in `Classic` or `Enhanced` mode.
+- **Compatible settings:**
+  1. Install ReShade 6.8+ for Vulkan.
   2. Set `Anti-aliasing` in `kjk` to **Off**, **TAA**, or **DLAA** (never 2×/4× MSAA — ReShade Generic Depth cannot read multisampled depth).
-  3. Set `RESHADE_DEPTH_INPUT_IS_REVERSED=1` in ReShade's global preprocessor definitions.
-  4. Install `DLSS5-Feeder` (`-Api Vulkan -Consumer RenoDX`) with `renodx-dlss5.addon64`, `nvngx_dlssnr.dll` (RTX 40 build on Ada GPUs; `310.8.0.0`), and `nvngx_dlss.dll` beside `kjk.exe` (no `winmm.dll` / `OptiScaler.ini` required).
-  5. Enable `DLSS5_Feed@DLSS5_Feed.fx` with `DLSS5_MV_PROVIDER=5` (built-in estimator; no third-party MV shader required). Optionally place `DLSS5_Feed_Restore@DLSS5_Feed.fx` below it to reduce HUD softening during camera movement.
-- **Verified behavior (RTX 4070 Ti SUPER, 2560×1440):** `dlss5-feed.addon64`'s own `vkCreateDevice` hook automatically appends the `VK_KHR_external_*` / `VK_KHR_timeline_semaphore` interop extensions without needing `VK_LAYER_feed_vk` or `KJK_VULKAN_EXTRA_EXTS`. `renodx-dlss5.addon64` (`v10.8.0`) initializes feature 18 inline (`~9.1–9.5 ms` NR GPU cost, `~13.1 ms` Feeder total GPU, `~49.8 fps` Classic+Off / `~47.1 fps` Classic+TAA / `~39.2 fps` Enhanced+TAA / `~38.2 fps` Enhanced+DLAA), `kjk` logs `optiscaler=false dlss_nr=true`, and the process exits cleanly (`ExitCode=0`, avoiding `OptiScaler-NR-v0.8.93`'s `_nvngx.dll` teardown fault).
-- **Alternative Consumer (`-Consumer OptiScaler`, `OptiScaler-NR-v0.8.93`):** Works on the same Feeder 2.0.0 path (~51.9–52.3 fps Classic, ~39.3–40.1 fps Enhanced), but `OptiScaler-NR-v0.8.93` currently faults in `_nvngx.dll` (`0xC0000005`) during process exit.
-- **Shared ReShade caveat:** Processes post-tonemap SDR frames after `UiCamera` draws HUD/menus (so static menus are subtly graded by NR unless mitigated by `DLSS5_Feed_Restore`), and adds ~13 ms Vulkan↔D3D12 interop + NR overhead compared to Standalone OptiScaler v4.
+  3. Set `RESHADE_DEPTH_INPUT_IS_REVERSED=1` in ReShade's global preprocessor definitions so depth-aware shaders read `kjk`'s reverse-Z depth buffer correctly.
+- **Trade-offs:** ReShade runs on post-tonemap SDR frames **after** `UiCamera` composites the HUD and menus, and does not receive `kjk`'s engine motion vectors directly.
