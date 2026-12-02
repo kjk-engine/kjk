@@ -175,6 +175,7 @@ pub fn build_core_engine_with_strategy(
         ResetKind::MemoryCreatorRecycled => {
             cfg.memory_reservation(0);
             cfg.memory_guard_size(0);
+            cfg.memory_init_cow(false);
             cfg.with_host_memory(Arc::new(HostVecMemoryCreator {
                 pool: Arc::new(Mutex::new(Vec::new())),
             }));
