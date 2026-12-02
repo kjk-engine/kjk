@@ -13,7 +13,7 @@ when:
 
 It needs KOTOR 1 installed where kjk finds it, and a built editor:
 
-    cargo build --release -p launcher --bin kjk -p level_editor --bin kjk-level-editor
+    cargo build --release -p launcher --bin kjk -p level_editor --bin kjk-sdk
     python tools/level-editor/tomb-replay/replay.py
 
 The editor runs with a kjk folder of its own, made for the run and removed
@@ -146,7 +146,7 @@ def facts_of(level):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     suffix = ".exe" if os.name == "nt" else ""
-    parser.add_argument("--editor", default=os.path.join(REPO, "target", "release", "kjk-level-editor" + suffix))
+    parser.add_argument("--editor", default=os.path.join(REPO, "target", "release", "kjk-sdk" + suffix))
     parser.add_argument("--keep", action="store_true")
     parser.add_argument("--write-expected", action="store_true")
     parser.add_argument("--export-to")

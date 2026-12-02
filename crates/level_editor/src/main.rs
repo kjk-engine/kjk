@@ -1,9 +1,10 @@
-//! `kjk-level-editor`: kjk's level editor (`docs/LEVEL-EDIT.md`), a program
-//! of its own built on kjk's game crate. It opens a KOTOR module's area
-//! with a toolbar, an outliner, a details panel and an asset picker, and
-//! saves what the user changes into a project, which `kjk play --project
-//! NAME` plays. It never writes into a game install. Started with no
-//! module, it lists the projects and the levels to pick from (`picker`).
+//! `kjk-sdk`: KJK-SDK, kjk's software development kit, a program of its
+//! own built on kjk's game crate. Its level editor (`docs/LEVEL-EDIT.md`)
+//! opens a KOTOR module's area with a toolbar, an outliner, a details
+//! panel and an asset picker, and saves what the user changes into a
+//! project, which `kjk play --project NAME` plays. It never writes into a
+//! game install. Started with no module, KJK-SDK lists the projects and
+//! the levels to pick from (`picker`).
 
 mod agent;
 mod bake;
@@ -40,17 +41,19 @@ use level_edit::Project;
 use vfs::Game;
 use vfs::resolver::{Resolver, TextureQuality};
 
-/// The program's name as its windows show it: in the title bar and in the
-/// picker's top bar.
-pub(crate) const NAME: &str = "kjk level editor";
+/// The program's name as its windows show it: in the picker's title bar
+/// and in its top bar.
+pub(crate) const NAME: &str = "KJK-SDK";
+/// The title of a window that edits a level.
+const LEVEL_EDITOR: &str = "KJK-SDK level editor";
 
-/// kjk's level editor. It changes a KOTOR level, or makes a new map from
-/// the games' rooms. It places objects, lights, collision boxes and Jedi
-/// Academy props and rooms, and it writes conversations, scripts, quests
-/// and items. The work is saved into a project and exported as a mod.
-/// Nothing is written into the game
+/// KJK-SDK, kjk's software development kit. Its level editor changes a
+/// KOTOR level, or makes a new map from the games' rooms. It places
+/// objects, lights, collision boxes and Jedi Academy props and rooms, and
+/// it writes conversations, scripts, quests and items. The work is saved
+/// into a project and exported as a mod. Nothing is written into the game
 #[derive(Parser)]
-#[command(name = "kjk-level-editor")]
+#[command(name = "kjk-sdk")]
 struct Cli {
     /// k1 or tsl; with no game and module, the editor lists the levels to
     /// pick from. `ja` opens a Jedi Academy level to divide it into rooms
@@ -111,7 +114,7 @@ fn main() -> ExitCode {
     // an unknown verb always was.
     for command in &commands {
         if let console::Command::Line(line) = command {
-            eprintln!("kjk-level-editor: unknown command in --cmds: {line:?}");
+            eprintln!("kjk-sdk: unknown command in --cmds: {line:?}");
             return ExitCode::from(2);
         }
     }
@@ -136,7 +139,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "kjk-level-editor: specify both GAME and MODULE, or neither to open the \
+                "kjk-sdk: specify both GAME and MODULE, or neither to open the \
                        picker"
             );
             return ExitCode::from(2);
@@ -147,7 +150,7 @@ fn main() -> ExitCode {
         let (rooms, scene) = match ja_rooms::Rooms::open(&module, cli.project.as_deref()) {
             Ok(opened) => opened,
             Err(error) => {
-                eprintln!("kjk-level-editor: {error}");
+                eprintln!("kjk-sdk: {error}");
                 return ExitCode::FAILURE;
             }
         };
@@ -161,7 +164,7 @@ fn main() -> ExitCode {
             plugins: Some(Box::new(move |app| ja_rooms::install(app, rooms))),
             asks_before_closing: false,
             sound: false,
-            tool_window: Some(NAME),
+            tool_window: Some(LEVEL_EDITOR),
         });
     }
     let new_map = cli
@@ -171,14 +174,14 @@ fn main() -> ExitCode {
     let setup = match setup(&game, &module, cli.project.as_deref(), new_map) {
         Ok(setup) => setup,
         Err(error) => {
-            eprintln!("kjk-level-editor: {error}");
+            eprintln!("kjk-sdk: {error}");
             return ExitCode::FAILURE;
         }
     };
     let (state, scene) = match state::EditorState::new(setup) {
         Ok(drawn) => drawn,
         Err(error) => {
-            eprintln!("kjk-level-editor: failed to render area: {error}");
+            eprintln!("kjk-sdk: failed to render area: {error}");
             return ExitCode::FAILURE;
         }
     };
@@ -193,7 +196,7 @@ fn main() -> ExitCode {
         plugins: Some(Box::new(move |app| ui::install(app, state, headless))),
         asks_before_closing: true,
         sound: true,
-        tool_window: Some(NAME),
+        tool_window: Some(LEVEL_EDITOR),
     })
 }
 
@@ -219,7 +222,7 @@ fn kjk_program() -> Result<PathBuf, String> {
     if beside.is_file() {
         return Ok(beside);
     }
-    // This program is `<folder>/<its app>/Contents/MacOS/kjk-level-editor`.
+    // This program is `<folder>/<its app>/Contents/MacOS/kjk-sdk`.
     let in_app = me
         .ancestors()
         .nth(4)

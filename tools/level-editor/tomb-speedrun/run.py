@@ -14,7 +14,7 @@ the guardian and the reward. It passes when:
 
 It needs KOTOR 1 installed where kjk finds it, and a built editor and kjk:
 
-    cargo build --release -p launcher --bin kjk -p level_editor --bin kjk-level-editor
+    cargo build --release -p launcher --bin kjk -p level_editor --bin kjk-sdk
     python tools/level-editor/tomb-speedrun/run.py
 
 It never writes into the game's own folder. The stand-in holds a hard link

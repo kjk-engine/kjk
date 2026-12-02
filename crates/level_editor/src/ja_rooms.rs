@@ -1,4 +1,4 @@
-//! The editor's rooms tool (`kjk-level-editor ja LEVEL`): a Jedi Academy
+//! The editor's rooms tool (`kjk-sdk ja LEVEL`): a Jedi Academy
 //! level cut into rooms by hand, as a KOTOR area is made of rooms
 //! (`docs/LEVEL-EDIT.md`, "Jedi Academy levels").
 //!

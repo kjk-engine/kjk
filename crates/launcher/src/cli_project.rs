@@ -1,6 +1,6 @@
 //! `--project`: a level editor project opened for play
 //! (`docs/LEVEL-EDIT.md`). The editor itself is its own program,
-//! `kjk-level-editor` (`crates/level_editor`).
+//! `kjk-sdk` (`crates/level_editor`).
 
 use level_edit::Project;
 
@@ -60,7 +60,7 @@ pub(crate) fn activate(name: &str) -> Result<(), String> {
     let folder = level_edit::folder_of(name, |var| std::env::var(var).ok())?;
     if !Project::exists(&folder) {
         return Err(format!(
-            "there is no project {name} in {}: `kjk-level-editor GAME MODULE --project {name}` makes one",
+            "there is no project {name} in {}: `kjk-sdk GAME MODULE --project {name}` makes one",
             folder.display()
         ));
     }

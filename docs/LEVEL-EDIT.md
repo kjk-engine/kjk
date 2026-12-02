@@ -1,4 +1,7 @@
-# The level editor (`kjk-level-editor`, `level_edit`)
+# KJK-SDK's level editor (`kjk-sdk`, `level_edit`)
+
+KJK-SDK is kjk's software development kit. It is one program, `kjk-sdk`,
+for making content that kjk plays. This guide describes its level editor.
 
 The level editor opens an area of KOTOR or The Sith Lords and lets you change
 it in a window laid out like a scene editor's. You can move, turn,
@@ -17,7 +20,7 @@ prototype" lists what else it does not do.
 
 ## The two halves
 
-The editor is a separate program, `kjk-level-editor`, built from
+KJK-SDK is a separate program, `kjk-sdk`, built from
 `crates/level_editor`. It stands on kjk's game crate for the scene, and on
 `crates/level_edit` for the project's data. kjk itself carries only what
 plays a project: the `--project` option, the project's folder in the
@@ -28,16 +31,16 @@ be moved out of kjk's repository without changing how kjk plays projects.
 ## Starting it
 
 ```bash
-cargo build --release -p launcher --bin kjk -p level_editor --bin kjk-level-editor
-kjk-level-editor                                 # lists the projects and the levels to pick from
-kjk-level-editor k1 ebo_m12aa --project hawk     # the Ebon Hawk, project "hawk"
-kjk-level-editor k1 my_map --new-map ebo_m12aa   # a new map, lit as the Ebon Hawk
+cargo build --release -p launcher --bin kjk -p level_editor --bin kjk-sdk
+kjk-sdk                                 # lists the projects and the levels to pick from
+kjk-sdk k1 ebo_m12aa --project hawk     # the Ebon Hawk, project "hawk"
+kjk-sdk k1 my_map --new-map ebo_m12aa   # a new map, lit as the Ebon Hawk
 kjk --project hawk play --stage ebo_m12aa --class jedi
 kjk --project my_map play --stage my_map --class jedi
 kjk --project hawk collision audit k1 ebo_m12aa
 ```
 
-Started with no game and module, `kjk-level-editor` lists what can be
+Started with no game and module, `kjk-sdk` lists what can be
 opened (`picker`). On the left are the projects created so far, the most
 recently changed first, each with its game and level. On the right are
 every module of KOTOR 1 and of KOTOR 2 that is installed, with the in-game
@@ -63,7 +66,7 @@ rooms is listed on the left once for each level, as "Jedi Academy" and the
 level, beside its KOTOR level if it has one. A new map cannot start from a
 Jedi Academy level.
 
-`kjk-level-editor GAME MODULE` opens the module's entry area at once. `--project
+`kjk-sdk GAME MODULE` opens the module's entry area at once. `--project
 NAME` names the project. Without it, the project is named after the
 module. When the project does not exist yet, the editor creates it first: it
 copies the area's `.git` file as the install has it, and the project
@@ -73,12 +76,12 @@ level to the project (below, "Several levels in one project"). The editor also
 takes `--cmds`, `--headless` and `--size`, as `kjk` does (`docs/RUN.md`).
 
 The Play and Audit buttons start the `kjk` program that lies beside
-`kjk-level-editor`, so both are built into the same folder.
+`kjk-sdk`, so both are built into the same folder.
 
-A release has the level editor in its own package,
-`kjk-level-editor-<version>-<os>-<arch>` (`cargo xtask dist
---level-editor`, `docs/RELEASE.md`). The player's package does not hold
-the editor. The level editor's package holds `kjk-level-editor` and a
+A release has KJK-SDK in its own package,
+`kjk-sdk-<version>-<os>-<arch>` (`cargo xtask dist
+--sdk`, `docs/RELEASE.md`). The player's package does not hold
+KJK-SDK. The SDK's package holds `kjk-sdk` and a
 `kjk` beside it for the editor to start. That `kjk` is a player's build,
 without the verbs that check and measure, except the four the editor runs
 (the `editor_tools` feature): `detail-bake` for its Bake buttons,
@@ -99,7 +102,7 @@ kjk's global options, so it may stand before or after the verb.
 ## New maps
 
 A project can also hold a custom map: a new module, built from the
-games' rooms. `kjk-level-editor GAME NAME --new-map BASE` creates one, or
+games' rooms. `kjk-sdk GAME NAME --new-map BASE` creates one, or
 the picker's "New map…" dialog does. `--title` gives the name the game
 shows; the module's name is used when it is left out. The name has
 lowercase letters, digits and underscores, 12 at most, and no module of
@@ -107,7 +110,7 @@ the install may have it.
 
 A new map can also be a further level of a project that exists. **File >
 New map...** adds one to the project being edited, and
-`kjk-level-editor GAME NAME --project PROJECT --new-map BASE` does the
+`kjk-sdk GAME NAME --project PROJECT --new-map BASE` does the
 same. A project can hold several new maps beside levels of the game
 ("Several levels in one project").
 
@@ -450,7 +453,7 @@ bake kept before this version has no note and is never marked.
   dark.
 - **It travels with the project.** A copy of the project's folder has
   the bake, so a player with a release package sees it. A player with the
-  level editor's package can also make a bake, because that package's
+  SDK's package can also make a bake, because that package's
   `kjk` has `detail-bake`.
 - **It is kept at once**, not at the next save, as a bake itself is made
   at once. It is not part of undo.
@@ -750,7 +753,7 @@ install's modules, with a filter. A click on one adds it to the project,
 made from the install's area, and opens it. A level whose doors and
 triggers the project had already changed (`others`, in "Doors and the
 ways between levels") keeps those changes when it becomes a level.
-`kjk-level-editor GAME MODULE --project NAME` does the same: it opens the
+`kjk-sdk GAME MODULE --project NAME` does the same: it opens the
 project on that level, and adds the level first when the project does not
 have it.
 
@@ -984,7 +987,7 @@ the editor.
   **Compile** writes and compiles them all.
 - **Try for** saves the project, compiles, and runs the script once in the
   module installed without a window (`kjk try-script`, in the `kjk` of
-  the level editor's package and in a build from source), for the
+  the SDK's package and in a build from source), for the
   selected object (as `OBJECT_SELF`, by its tag) or, with
   nothing selected, for the player. It then steps on 3 s, for what the
   script delays. The Try tab shows what the script did from the run on:
@@ -2358,13 +2361,13 @@ What to know:
 
 A KOTOR area is made of rooms. A Jedi Academy level is one piece. Before a
 Jedi Academy level can be used as rooms of a map, it has to be cut into
-rooms. `kjk-level-editor ja LEVEL` opens a level for that, and so does
+rooms. `kjk-sdk ja LEVEL` opens a level for that, and so does
 picking the level in the Jedi Academy tab of the editor's start screen.
 
 ```bash
-kjk-level-editor                               # pick a level in the Jedi Academy tab
-kjk-level-editor ja t1_sour                    # the project is named after the level
-kjk-level-editor ja mp/ffa3 --project town     # the rooms are kept in the project "town"
+kjk-sdk                               # pick a level in the Jedi Academy tab
+kjk-sdk ja t1_sour                    # the project is named after the level
+kjk-sdk ja mp/ffa3 --project town     # the rooms are kept in the project "town"
 ```
 
 The level opens as one room, called the rest of the level. It is shown lit
@@ -2497,7 +2500,7 @@ file holds only the shapes and the rooms' names. The map's project then
 keeps everything it needs, and plays without the other project. Later
 changes to the other project's cuts do not reach the map. To change the
 map's rooms, open the level with the map's project named:
-`kjk-level-editor ja t1_sour --project my_map`.
+`kjk-sdk ja t1_sour --project my_map`.
 
 **What the map keeps.** The map keeps a Jedi Academy room as the level's
 path and the room's name (`ja_level` and `ja_room` in `kjk-map.toml`). It

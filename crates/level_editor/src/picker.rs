@@ -1,4 +1,4 @@
-//! What `kjk-level-editor` shows when it is started with no module: the
+//! What `kjk-sdk` shows when it is started with no module: the
 //! projects made so far, and every module of each KOTOR game installed,
 //! with its entry area's name, to pick one to edit. When Jedi Academy is
 //! installed, its levels are listed too, to cut into rooms (`ja_rooms`).
@@ -305,7 +305,7 @@ fn open(
     args.extend(base.map(|base| format!("--new-map={base}")));
     args.extend(["--", game.key(), module].map(str::to_string));
     if picker.headless {
-        let message = format!("would start kjk-level-editor {}", args.join(" "));
+        let message = format!("would start kjk-sdk {}", args.join(" "));
         info!(target: "editor", "{message}");
         picker.message = Some(message);
         return;

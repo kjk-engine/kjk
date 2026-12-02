@@ -110,7 +110,7 @@ pub struct EditSetup {
 
 /// Why the audit and the bake are not there with a player's build of kjk.
 pub(crate) const NO_TOOLS: &str = "Unavailable: adjacent kjk binary lacks editor tools \
-                                   (bake/audit). Use the level editor package or build from \
+                                   (bake/audit). Use the SDK package or build from \
                                    source.";
 
 /// A room of the install that a new map can place: its model, where its

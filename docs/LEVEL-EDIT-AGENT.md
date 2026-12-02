@@ -1,7 +1,7 @@
 # The level editor's agent link
 
 This guide is for an agent, such as Claude, that helps someone build a level
-in kjk's level editor (`kjk-level-editor`). With the editor's agent link on,
+in KJK-SDK's level editor (`kjk-sdk`). With the editor's agent link on,
 the agent can see what the person has selected and change the level while
 the person watches. The editor writes this guide into the link's folder each
 time the link is turned on, with the full list of the editor's commands

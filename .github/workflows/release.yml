@@ -12,8 +12,8 @@
 # newer systems and the Steam Deck too). Nothing is signed (the
 # owner's call; the player's readme says how to open the app).
 #
-# The level editor has a package of its own for each OS
-# (`kjk-level-editor-…`, the `level-editor` job), which goes on the same
+# KJK-SDK has a package of its own for each OS
+# (`kjk-sdk-…`, the `sdk` job), which goes on the same
 # draft. The player's package does not hold it.
 name: release
 
@@ -180,15 +180,15 @@ jobs:
             target/packages/*.zip
           if-no-files-found: error
 
-  # The level editor's package (docs/RELEASE.md, "The level editor's
-  # package"): the level editor, a kjk for it to start and the light rules
+  # The SDK's package (docs/RELEASE.md, "The SDK's package"): KJK-SDK,
+  # a kjk for it to start and the light rules
   # its bake reads. It is apart from the player's package, so that package
   # is the same with or without the editor, and a player who does not edit
   # levels downloads none of it. The launcher can later offer this package
   # as a separate choice to install. A job of its own: the player's package
   # is built as before, and neither build waits for the other.
-  level-editor:
-    name: level editor package (${{ matrix.name }})
+  sdk:
+    name: SDK package (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}
     # The attestation's signing identity and its store.
     permissions:
@@ -220,7 +220,7 @@ jobs:
         with:
           tool: cargo-about@0.9.3
 
-      # The dependencies as built last time, in `target/level-editor`. Main
+      # The dependencies as built last time, in `target/sdk`. Main
       # and hand runs save them; a tag's run only reads.
       - uses: Swatinem/rust-cache@v2
         with:
@@ -230,21 +230,21 @@ jobs:
       - name: no package from the cache
         run: rm -rf target/packages
 
-      # The level editor, then its kjk, one after the other (`xtask dist`).
+      # KJK-SDK, then its kjk, one after the other (`xtask dist`).
       - name: package
         shell: pwsh
-        run: cargo xtask dist --level-editor
+        run: cargo xtask dist --sdk
 
       - name: check the package
         run: |
           cd target/packages
           ls -la
-          stage=$(ls -d kjk-level-editor-*/ | head -n 1)
-          for f in README.txt LICENSE.txt NOTICE.txt THIRD-PARTY-LICENSES.html THIRD-PARTY-LICENSES-level-editor.html data/lights/fittings.toml data/lights/bake.toml; do
+          stage=$(ls -d kjk-sdk-*/ | head -n 1)
+          for f in README.txt LICENSE.txt NOTICE.txt THIRD-PARTY-LICENSES.html THIRD-PARTY-LICENSES-sdk.html data/lights/fittings.toml data/lights/bake.toml; do
             test -f "$stage$f" || { echo "missing $f"; exit 1; }
           done
-          # The level editor and its kjk, each started once.
-          for pair in "kjk Level Editor.app:kjk-level-editor" "kjk.app:kjk"; do
+          # KJK-SDK and its kjk, each started once.
+          for pair in "KJK-SDK.app:kjk-sdk" "kjk.app:kjk"; do
             app="${stage}${pair%%:*}"
             binary="${pair##*:}"
             case "$RUNNER_OS" in
@@ -276,7 +276,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: level-editor-${{ matrix.artifact }}
+          name: sdk-${{ matrix.artifact }}
           path: |
             target/packages/*.tar.gz
             target/packages/*.zip
@@ -330,7 +330,7 @@ jobs:
   # missing; it can be built and added to the draft later (docs/RELEASE.md).
   release:
     name: draft release
-    needs: [package, level-editor, sim]
+    needs: [package, sdk, sim]
     if: always() && (startsWith(github.ref, 'refs/tags/v') || inputs.prerelease)
     runs-on: ubuntu-latest
     permissions:
@@ -351,10 +351,10 @@ jobs:
         run: |
           mkdir packages
           for system in macos-arm64 windows-x86_64 linux-x86_64; do
-            # The player's package of that OS, and the level editor's, which
+            # The player's package of that OS, and the SDK's, which
             # holds a kjk too. Each is taken if it built: neither waits for
             # the other.
-            for built in "$system" "level-editor-$system"; do
+            for built in "$system" "sdk-$system"; do
               [ -d "artifacts/$built" ] || continue
               if [ -d "artifacts/sim-$system" ]; then
                 mv "artifacts/$built"/* packages/
@@ -375,12 +375,12 @@ jobs:
           built="" missing="" no_editor=""
           for pair in "macos-aarch64:macOS (Apple silicon)" "windows-x86_64:Windows (x86-64)" "linux-x86_64:Linux (x86-64)"; do
             label=${pair#*:}
-            # The player's package of that OS. The level editor's has the
+            # The player's package of that OS. The SDK's has the
             # same ending, so it is told apart by its name.
             players=""
             for file in packages/kjk-*-"${pair%%:*}".*; do
               case "$(basename "$file")" in
-                kjk-level-editor-*) ;;
+                kjk-sdk-*) ;;
                 *) if [ -e "$file" ]; then players=yes; fi ;;
               esac
             done
@@ -390,9 +390,9 @@ jobs:
               missing+="${missing:+, }$label"
               echo "::warning::no $label package: it is not on the draft"
             fi
-            if ! compgen -G "packages/kjk-level-editor-*-${pair%%:*}.*" >/dev/null; then
+            if ! compgen -G "packages/kjk-sdk-*-${pair%%:*}.*" >/dev/null; then
               no_editor+="${no_editor:+, }$label"
-              echo "::warning::no $label level editor package: it is not on the draft"
+              echo "::warning::no $label SDK package: it is not on the draft"
             fi
           done
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
@@ -415,8 +415,8 @@ jobs:
           fi
           notes="${intro}Unsigned builds for $built. Read README.txt in the package first; SHA256SUMS lists each file's checksum; \`gh attestation verify <file> --repo $GITHUB_REPOSITORY\` proves a package was built by this repository's release workflow."
           [ -z "$missing" ] || notes+=" The $missing build is not here yet."
-          notes+=" The kjk-level-editor packages hold the level editor, which is apart from the game: unpack one into a folder of its own and read its README.txt."
-          [ -z "$no_editor" ] || notes+=" The $no_editor level editor package is not here yet."
+          notes+=" The kjk-sdk packages hold KJK-SDK, which is apart from the game: unpack one into a folder of its own and read its README.txt."
+          [ -z "$no_editor" ] || notes+=" The $no_editor SDK package is not here yet."
           gh release create "$tag" packages/* \
             --repo "$GITHUB_REPOSITORY" --draft "${how[@]}" \
             --title "$title" --notes "$notes"

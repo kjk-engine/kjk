@@ -15,7 +15,7 @@ editor's own timings (`timings` in the link's live.json) and passes when:
 It needs KOTOR 1 installed where kjk finds it, a built editor, and a
 window: the frame rate of a run without a window says nothing.
 
-    cargo build --release -p level_editor --bin kjk-level-editor
+    cargo build --release -p level_editor --bin kjk-sdk
     python tools/level-editor/big-level/measure.py
 
 The editor runs with a kjk folder of its own, made for the run and removed
@@ -53,7 +53,7 @@ FRAME_MS, SAVE_MS, REDRAW_MS = 17.5, 2000.0, 1000.0
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     suffix = ".exe" if os.name == "nt" else ""
-    parser.add_argument("--editor", default=os.path.join(REPO, "target", "release", "kjk-level-editor" + suffix))
+    parser.add_argument("--editor", default=os.path.join(REPO, "target", "release", "kjk-sdk" + suffix))
     parser.add_argument("--objects", type=int, default=1000)
     parser.add_argument("--lights", type=int, default=200)
     parser.add_argument("--talks", type=int, default=50)

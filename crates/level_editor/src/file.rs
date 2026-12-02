@@ -428,7 +428,7 @@ pub(crate) fn leave(
     crate::recover::clear(&mut state);
     if let Leave::Start(args) = &leave {
         if headless.0 {
-            info!(target: "editor", "would start kjk-level-editor {}", args.join(" "));
+            info!(target: "editor", "would start kjk-sdk {}", args.join(" "));
         } else {
             let me = std::env::current_exe().map_err(|error| error.to_string());
             // The agent link stays as it is here: on in the editor that

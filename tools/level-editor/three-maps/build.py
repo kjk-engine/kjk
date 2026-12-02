@@ -14,7 +14,7 @@ project. The benchmark passes when:
 
 It needs KOTOR 1 installed where kjk finds it, and a built editor and kjk:
 
-    cargo build --release -p launcher --bin kjk -p level_editor --bin kjk-level-editor
+    cargo build --release -p launcher --bin kjk -p level_editor --bin kjk-sdk
     python tools/level-editor/three-maps/build.py --play
 
 The editor runs with a kjk folder of its own, made for the run and removed
@@ -171,7 +171,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     suffix = ".exe" if os.name == "nt" else ""
     release = os.path.join(REPO, "target", "release")
-    parser.add_argument("--editor", default=os.path.join(release, "kjk-level-editor" + suffix))
+    parser.add_argument("--editor", default=os.path.join(release, "kjk-sdk" + suffix))
     parser.add_argument("--kjk", default=os.path.join(release, "kjk" + suffix))
     parser.add_argument("--play", action="store_true")
     parser.add_argument("--keep", action="store_true")

@@ -15,8 +15,8 @@ runs write dumps that say what changed, and screenshots.
    named `demo`.
 
    ```bash
-   cargo build --release -p launcher --bin kjk -p level_editor --bin kjk-level-editor
-   kjk-level-editor k1 ebo_m12aa --project demo
+   cargo build --release -p launcher --bin kjk -p level_editor --bin kjk-sdk
+   kjk-sdk k1 ebo_m12aa --project demo
    ```
 
    The Ebon Hawk opens at its entry, the cockpit, with the toolbar, the
@@ -72,7 +72,7 @@ The edits. The camera stands in the cargo hold, looking at the place of
 the ledge.
 
 ```bash
-kjk-level-editor k1 ebo_m12aa --project demo --headless --cmds 'wait 5f; camera 31.5 29.5 3.6 85 -20; edit select MetalBox; edit nudge 0 0 0.5; edit turn 45; edit prop models/map_objects/factory/s_crate_01.md3 29.2 33.4 1.8; edit turn 90; edit box 31.6 34.8 3.4 2.0 2.0 0.3; wait 20f; screenshot demo-edit; edit audit; wait 2f; dump demo-edit; quit'
+kjk-sdk k1 ebo_m12aa --project demo --headless --cmds 'wait 5f; camera 31.5 29.5 3.6 85 -20; edit select MetalBox; edit nudge 0 0 0.5; edit turn 45; edit prop models/map_objects/factory/s_crate_01.md3 29.2 33.4 1.8; edit turn 90; edit box 31.6 34.8 3.4 2.0 2.0 0.3; wait 20f; screenshot demo-edit; edit audit; wait 2f; dump demo-edit; quit'
 ```
 
 The run folder's `demo-edit.png` shows the crate, the ledge and the
@@ -108,7 +108,7 @@ Four rooms of the Ebon Hawk, put together again as a map of their own,
 with one placed 0.6 m off and moved onto its seam.
 
 ```bash
-kjk-level-editor k1 kjedemo --new-map ebo_m12aa --title "Hawk remix" --headless --cmds 'wait 5f; edit add room m12aa_01b 0 0 0; edit move 0 0 0; edit add room m12aa_01o 0 0 0; edit move -13.0 -4.1 0.2; edit seam; edit add room m12aa_01f 0 0 0; edit move -18 -18 0; edit add room m12aa_01p 0 0 0; edit move -11.7 10.8 0; edit entry -4.8 -3.8 1.8; edit save; quit'
+kjk-sdk k1 kjedemo --new-map ebo_m12aa --title "Hawk remix" --headless --cmds 'wait 5f; edit add room m12aa_01b 0 0 0; edit move 0 0 0; edit add room m12aa_01o 0 0 0; edit move -13.0 -4.1 0.2; edit seam; edit add room m12aa_01f 0 0 0; edit move -18 -18 0; edit add room m12aa_01p 0 0 0; edit move -11.7 10.8 0; edit entry -4.8 -3.8 1.8; edit save; quit'
 kjk --project kjedemo collision nav k1 kjedemo
 kjk --project kjedemo collision walk k1 kjedemo
 kjk --project kjedemo play --stage kjedemo --class jedi

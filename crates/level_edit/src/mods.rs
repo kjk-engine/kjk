@@ -1002,7 +1002,7 @@ pub fn export(
     };
     let readme = format!(
         "{name} (v{version}) — Mod for Star Wars: {game}\n\
-         Created with the kjk Level Editor.\n\
+         Created with KJK-SDK.\n\
          \n\
          Installation\n\
          Copy the folders next to this file into your game install folder:\n\
