@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `842a0c3726dfda1b`.
+Edition `20d4bcfec54081ce`.
 
 ## Contents
 
@@ -11219,6 +11219,28 @@ probe droids and the mouse droids are such droids. HK-47 and the other droids
 that walk on legs can jump.
 
 <sub>Source: kjk (jumping is Jedi Academy's; both games' footstep rows say which droids roll or float). Code: `sim::script::Library::legless`.</sub>
+
+<a id="movement-body-grounded-droid-footsteps"></a>**Grounded Walking Droids** = **2 / 3** · `movement.body.grounded_droid_footsteps`
+
+droid **2** · heavy droid **3**
+
+A droid whose `appearance.2da` row uses creature model type `L` and has the
+footsteps of row 2 or row
+3 of `footstepsounds.2da` cannot
+jump, crouch or roll. It also cannot flip, run along walls or use Force Jump.
+This covers B-4D4 and the other protocol, war and utility droids. Full-body
+walking droids such as HK-47 use model type `F` and can still jump.
+
+<sub>Source: kjk (creature-model droids such as protocol droids do not jump; full-body droids such as HK-47 still can). Code: `session::library::grounded`.</sub>
+
+<a id="movement-body-silent-droid-sound"></a>**Silent Small Droids** = **5** · `movement.body.silent_droid_sound`
+
+A droid whose `appearance.2da` row leaves `footsteptype` blank and sets
+`soundapptype` to row 5 of
+`appearancesndset.2da` (`Droid_Small`) cannot jump, crouch or roll. It also
+cannot flip, run along walls or use Force Jump. This covers Bao-Dur's Remote.
+
+<sub>Source: kjk (TSL leaves Bao-Dur's Remote with a blank footsteptype and soundapptype 5). Code: `session::library::grounded`.</sub>
 
 ### <a id="movement-keys"></a>Controls
 
