@@ -6736,6 +6736,7 @@ dependencies = [
  "fmt_odyssey",
  "rules",
  "script_ncs",
+ "toml_edit",
 ]
 
 [[package]]

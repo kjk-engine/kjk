@@ -356,6 +356,7 @@ pub enum ResolveError {
     NotOdyssey(Game),
     Chitin(String),
     NoSuchModule(String),
+    Profile(String),
 }
 
 impl std::fmt::Display for ResolveError {
@@ -366,6 +367,7 @@ impl std::fmt::Display for ResolveError {
             ResolveError::NoSuchModule(module) => {
                 write!(f, "no module {module}: no modules/{module}.rim or .mod")
             }
+            ResolveError::Profile(error) => write!(f, "profile: {error}"),
         }
     }
 }
@@ -538,12 +540,66 @@ impl Resolver {
         }
     }
 
+    /// The install's layers staged with a scoped [`crate::profile::ProfileMount`],
+    /// layering enabled virtual `ModFolder` layers in profile order over
+    /// `override/` and Workshop without writing to the game install.
+    pub fn open_with_profile(
+        game: Game,
+        index: &DirIndex,
+        module: Option<&str>,
+        quality: TextureQuality,
+        mount: &crate::profile::ProfileMount,
+    ) -> Result<Resolver, ResolveError> {
+        let base = Resolver::base_with_profile(game, index, quality, mount)?;
+        match module {
+            Some(module) => base.with_module(index, module),
+            None => Ok(base),
+        }
+    }
+
     /// The layers every module shares (1 to 7 above) and the stream
     /// folders.
     pub fn base(
         game: Game,
         index: &DirIndex,
         quality: TextureQuality,
+    ) -> Result<Resolver, ResolveError> {
+        Self::base_with_options(game, index, quality, true, true, &[])
+    }
+
+    /// Like [`Resolver::base`], configured from a read-only [`crate::profile::ProfileMount`].
+    pub fn base_with_profile(
+        game: Game,
+        index: &DirIndex,
+        quality: TextureQuality,
+        mount: &crate::profile::ProfileMount,
+    ) -> Result<Resolver, ResolveError> {
+        if mount.profile.game != game {
+            return Err(ResolveError::Profile(format!(
+                "profile {:?} targets {}, expected {}",
+                mount.profile.name,
+                mount.profile.game.key(),
+                game.key()
+            )));
+        }
+        let mod_folders: Vec<(&str, &Path)> = mount.mod_folders().collect();
+        Self::base_with_options(
+            game,
+            index,
+            quality,
+            mount.profile.uses_override(),
+            mount.profile.uses_workshop(),
+            &mod_folders,
+        )
+    }
+
+    fn base_with_options(
+        game: Game,
+        index: &DirIndex,
+        quality: TextureQuality,
+        include_override: bool,
+        include_workshop: bool,
+        mod_folders: &[(&str, &Path)],
     ) -> Result<Resolver, ResolveError> {
         if game == Game::JediAcademy {
             return Err(ResolveError::NotOdyssey(game));
@@ -647,12 +703,29 @@ impl Resolver {
         } else {
             Depth::Top
         };
-        if let Some(layer) = resolver.folder(index, "", "override", depth) {
+        if include_override && let Some(layer) = resolver.folder(index, "", "override", depth) {
             resolver.push(layer);
         }
-        for item in index.workshop() {
-            let label = format!("{}/", item.label());
-            if let Some(layer) = resolver.folder(&item.files, &label, "override", Depth::Top) {
+        if include_workshop {
+            for item in index.workshop() {
+                let label = format!("{}/", item.label());
+                if let Some(layer) = resolver.folder(&item.files, &label, "override", Depth::Top) {
+                    resolver.push(layer);
+                }
+            }
+        }
+        for &(mod_name, mod_path) in mod_folders {
+            let mod_index = DirIndex::build(mod_path).map_err(|err| {
+                ResolveError::Profile(format!(
+                    "failed indexing virtual mod folder {mod_name:?} ({}): {err}",
+                    mod_path.display()
+                ))
+            })?;
+            let label = format!("mod/{mod_name}/");
+            if let Some(layer) = resolver.folder(&mod_index, &label, "override", depth) {
+                resolver.push(layer);
+            }
+            if let Some(layer) = resolver.mod_root_folder(&mod_index, &label) {
                 resolver.push(layer);
             }
         }
@@ -974,6 +1047,45 @@ impl Resolver {
         }
         Some(Layer {
             name: format!("{label}{relative}"),
+            rank: Rank::Directory,
+            resources,
+        })
+    }
+
+    /// Top-level resource files in a virtual `ModFolder` (outside `override/`),
+    /// layered at `Rank::Directory` without mutating the base install.
+    fn mod_root_folder(&mut self, index: &DirIndex, label: &str) -> Option<Layer> {
+        let mut resources = BTreeMap::new();
+        for (rel, path) in index.iter() {
+            if rel.contains('/') {
+                continue;
+            }
+            if !resource_file(rel) {
+                continue;
+            }
+            let Some((resref, extension)) = rel.rsplit_once('.') else {
+                continue;
+            };
+            let Some(restype) = ResType::from_extension(extension) else {
+                continue;
+            };
+            let size = std::fs::metadata(path).map_or(0, |meta| meta.len());
+            let key = (resref.to_string(), restype);
+            if let Some(kept) = resources.get(&key) {
+                let kept: &Location = kept;
+                self.problem(
+                    &format!("{label}{rel}"),
+                    format!("same name as {}, which is kept", kept.path.display()),
+                );
+                continue;
+            }
+            resources.insert(key, Location::on_disk(path.to_path_buf(), 0, size));
+        }
+        if resources.is_empty() {
+            return None;
+        }
+        Some(Layer {
+            name: label.trim_end_matches('/').to_string(),
             rank: Rank::Directory,
             resources,
         })
