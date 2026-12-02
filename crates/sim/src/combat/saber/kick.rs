@@ -23,6 +23,12 @@ pub const DOWN_MS: u64 = kicks::DOWN_MS;
 /// The toss's lift (units/s).
 pub const LIFT: f32 = kicks::LIFT;
 
+/// [`REACH`] reading a live [`rules::RuleBook`].
+pub fn reach(book: &rules::RuleBook) -> f32 {
+    let kicks = &book.saber_moves.kicks;
+    crate::motion::HALF_WIDTH * kicks.reach_times + kicks.staff_range + kicks.reach_pad
+}
+
 /// A kick under way this tick.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Kick {
@@ -55,44 +61,56 @@ fn open([from, left]: [i32; 2], (elapsed, remaining): (i32, i32)) -> bool {
 /// The kick that strikes this tick, if any: the torso's hilt bash, or
 /// what the legs play.
 pub fn kick(ps: &MotionState, anims: &AnimTable, now: u64) -> Option<Kick> {
+    kick_with_rules(ps, anims, now, &rules::DEFAULTS)
+}
+
+/// [`kick`] reading a live [`rules::RuleBook`].
+pub fn kick_with_rules(
+    ps: &MotionState,
+    anims: &AnimTable,
+    now: u64,
+    book: &rules::RuleBook,
+) -> Option<Kick> {
+    let kicks = &book.saber_moves.kicks;
+    let reach = reach(book);
     let yaw = ps.view[1];
     let turned = |turn: f32| math::angle_vectors([0.0, yaw + turn, 0.0]);
     let (ahead, right, _) = turned(0.0);
     let behind = math::scale(ahead, -1.0);
     let left = math::scale(right, -1.0);
-    let plain = (kicks::PUSH[0], kicks::PUSH[1]);
-    let hard = (kicks::HARD_PUSH[0], kicks::HARD_PUSH[1]);
+    let plain = (kicks.push[0], kicks.push[1]);
+    let hard = (kicks.hard_push[0], kicks.hard_push[1]);
 
     if ps.torso.anim == BOTH_A7_HILT {
         let timing = played(anims, ps.torso.anim, ps.torso.timer);
-        return open(kicks::WINDOW_MS, timing).then(|| strike(ahead, REACH, plain));
+        return open(kicks.window_ms, timing).then(|| strike(ahead, reach, plain));
     }
 
     let timing = played(anims, ps.legs.anim, ps.legs.timer);
     let elapsed = timing.0;
     let within = |window: [i32; 2], direction: Vec3| {
-        open(window, timing).then(|| strike(direction, REACH, plain))
+        open(window, timing).then(|| strike(direction, reach, plain))
     };
     match ps.legs.anim {
-        BOTH_GETUP_BROLL_B | BOTH_GETUP_BROLL_F | BOTH_A7_KICK_F => within(kicks::WINDOW_MS, ahead),
-        BOTH_A7_KICK_B => within(kicks::WINDOW_MS, behind),
-        BOTH_A7_KICK_R => within(kicks::WINDOW_MS, right),
-        BOTH_A7_KICK_L => within(kicks::WINDOW_MS, left),
-        BOTH_A7_KICK_F_AIR => within(kicks::AIR_WINDOW_MS, ahead),
-        BOTH_A7_KICK_B_AIR => within(kicks::AIR_WINDOW_MS, behind),
-        BOTH_A7_KICK_R_AIR => within(kicks::AIR_WINDOW_MS, right),
-        BOTH_A7_KICK_L_AIR => within(kicks::AIR_WINDOW_MS, left),
+        BOTH_GETUP_BROLL_B | BOTH_GETUP_BROLL_F | BOTH_A7_KICK_F => within(kicks.window_ms, ahead),
+        BOTH_A7_KICK_B => within(kicks.window_ms, behind),
+        BOTH_A7_KICK_R => within(kicks.window_ms, right),
+        BOTH_A7_KICK_L => within(kicks.window_ms, left),
+        BOTH_A7_KICK_F_AIR => within(kicks.air_window_ms, ahead),
+        BOTH_A7_KICK_B_AIR => within(kicks.air_window_ms, behind),
+        BOTH_A7_KICK_R_AIR => within(kicks.air_window_ms, right),
+        BOTH_A7_KICK_L_AIR => within(kicks.air_window_ms, left),
         BOTH_A7_KICK_S => {
-            let [from, until] = kicks::SPIN_MS;
+            let [from, until] = kicks.spin_ms;
             (from <= elapsed && elapsed < until).then(|| {
                 // The spin turns a step clockwise with every slice played.
-                let slice = (elapsed - from) / kicks::SPIN_SLICE_MS;
-                let (spun, _, _) = turned((-kicks::SPIN_TURN) * slice as f32);
-                strike(spun, REACH, hard)
+                let slice = (elapsed - from) / kicks.spin_slice_ms;
+                let (spun, _, _) = turned((-kicks.spin_turn) * slice as f32);
+                strike(spun, reach, hard)
             })
         }
         BOTH_A7_KICK_BF => {
-            let [front, back, done] = kicks::BACK_FRONT_MS;
+            let [front, back, done] = kicks.back_front_ms;
             let direction = if front <= elapsed && elapsed < back {
                 ahead
             } else if back <= elapsed && elapsed < done {
@@ -100,12 +118,12 @@ pub fn kick(ps: &MotionState, anims: &AnimTable, now: u64) -> Option<Kick> {
             } else {
                 return None;
             };
-            Some(strike(direction, REACH + kicks::BACK_FRONT_REACH, hard))
+            Some(strike(direction, reach + kicks.back_front_reach, hard))
         }
         BOTH_A7_KICK_RL => {
-            let frame = now / u64::from(power::JA_FRAME_MS);
+            let frame = now / u64::from(power::ja_frame_ms(book));
             let direction = if frame % 2 == 1 { right } else { left };
-            Some(strike(direction, REACH + kicks::SPLIT_REACH, hard))
+            Some(strike(direction, reach + kicks.split_reach, hard))
         }
         _ => None,
     }

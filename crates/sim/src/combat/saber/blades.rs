@@ -44,12 +44,6 @@ pub const STAFF: usize = 1;
 pub const MELEE_LENGTH: f32 = rules::sabers::blades::MELEE_LENGTH;
 pub const MELEE_STAFF_LENGTH: f32 = rules::sabers::blades::MELEE_STAFF_LENGTH;
 
-/// How long JA's server blends a part into a new animation (ms).
-const BLEND_MS: u32 = rules::sabers::blades::BLEND_MS;
-
-/// How long a perfect parry blends in over what the torso showed (ms).
-const PARRY_BLEND_MS: u32 = rules::duel::perfect::PARRY_BLEND_MS;
-
 /// A blade's last place older than this counts as none (ms; rulebook 5.1).
 pub const TRAIL_MS: u64 = rules::sabers::blades::TRAIL_MS;
 
@@ -59,7 +53,12 @@ pub const TRAIL_MS: u64 = rules::sabers::blades::TRAIL_MS;
 /// between what the server has and what a client sees, which scales with
 /// the step).
 pub fn push_per_speed(msec: u32) -> f32 {
-    rules::sabers::blades::PUSH_FRAMES * msec as f32 / 1000.0
+    push_per_speed_with_rules(msec, &rules::DEFAULTS)
+}
+
+/// [`push_per_speed`] reading a live [`rules::RuleBook`].
+pub fn push_per_speed_with_rules(msec: u32, book: &rules::RuleBook) -> f32 {
+    book.sabers.blades.push_frames * msec as f32 / 1000.0
 }
 
 /// One part as the server's skeleton plays it: the animation and restart
@@ -160,11 +159,26 @@ impl Posed {
         stance: Option<Stance>,
         now: u64,
     ) {
+        self.follow_with_rules(ps, torso_speed, anims, stance, now, &rules::DEFAULTS);
+    }
+
+    /// [`Posed::follow`] reading a live [`rules::RuleBook`].
+    pub fn follow_with_rules(
+        &mut self,
+        ps: &MotionState,
+        torso_speed: f32,
+        anims: &AnimTable,
+        stance: Option<Stance>,
+        now: u64,
+        book: &rules::RuleBook,
+    ) {
         let wanted = stance.map_or([None; 2], |stance| {
             stance.resolve([ps.legs.anim, ps.torso.anim], anims)
         });
         let parry = stance.and_then(|stance| stance.wield.parry);
         let attempt = stance.and_then(|stance| stance.wield.attempt);
+        let parry_blend_ms = book.duel.perfect.parry_blend_ms;
+        let blend_ms = book.sabers.blades.blend_ms;
         let set = |shown: &mut Option<Shown>,
                    anim: Anim,
                    flip: bool,
@@ -192,8 +206,8 @@ impl Posed {
             // A clip slower than JA's (the split kick) is slowed on the
             // skeleton too, so it lasts as long as the sim holds it.
             let (speed, blend) = match from {
-                Some(_) => (1.0, PARRY_BLEND_MS),
-                None => (speed * crate::motion::clip_speed(anim), BLEND_MS),
+                Some(_) => (1.0, parry_blend_ms),
+                None => (speed * crate::motion::clip_speed(anim), blend_ms),
             };
             let mut playback = Playback::set(old.as_ref(), &played, speed, now as i64, blend, None);
             match (from, same) {
@@ -235,6 +249,18 @@ impl Posed {
     /// Both parts frozen on `frame` of `anim` (a saber lock's frame, set on
     /// the whole body with the server's blend), when it moved.
     pub fn freeze(&mut self, anim: Anim, frame: i32, anims: &AnimTable, now: u64) {
+        self.freeze_with_rules(anim, frame, anims, now, &rules::DEFAULTS);
+    }
+
+    /// [`Posed::freeze`] reading a live [`rules::RuleBook`].
+    pub fn freeze_with_rules(
+        &mut self,
+        anim: Anim,
+        frame: i32,
+        anims: &AnimTable,
+        now: u64,
+        book: &rules::RuleBook,
+    ) {
         let held = |shown: &Option<Shown>| {
             shown.is_some_and(|s| s.anim == anim && s.playback.start_frame == frame)
         };
@@ -248,9 +274,10 @@ impl Posed {
             frame_lerp: info.frame_lerp.abs().max(1),
             looping: false,
         };
+        let blend_ms = book.sabers.blades.blend_ms;
         for part in [&mut self.legs, &mut self.torso] {
             let old = part.map(|s| s.playback);
-            let playback = Playback::set(old.as_ref(), &one, 1.0, now as i64, BLEND_MS, None);
+            let playback = Playback::set(old.as_ref(), &one, 1.0, now as i64, blend_ms, None);
             // The restart bit is left as it was: a lock's parts go back to
             // what the player plays when it ends.
             let flip = part.is_some_and(|s| s.flip);
@@ -274,6 +301,18 @@ impl Posed {
         (saber, alive): (&SaberState, bool),
         now: u64,
     ) -> Option<(Pose, f32)> {
+        self.pose_with_rules(data, ps, (saber, alive), now, &rules::DEFAULTS)
+    }
+
+    /// [`Posed::pose`] reading a live [`rules::RuleBook`].
+    pub fn pose_with_rules(
+        &self,
+        data: &SkeletonData,
+        ps: &MotionState,
+        (saber, alive): (&SaberState, bool),
+        now: u64,
+        book: &rules::RuleBook,
+    ) -> Option<(Pose, f32)> {
         let (legs, torso) = (self.legs?, self.torso?);
         let bare = Pose {
             legs: legs.playback,
@@ -286,7 +325,12 @@ impl Posed {
             locked: saber.locked(now),
             alive,
         };
-        let facing = look::facing(ps, doing, || skeleton::motion(data, &bare, now as i64));
+        let facing = look::facing_with_rules(
+            ps,
+            doing,
+            || skeleton::motion(data, &bare, now as i64),
+            book,
+        );
         Some((
             Pose {
                 look: Some(facing.look),
@@ -510,7 +554,16 @@ impl Slot {
     /// A lightsaber's blade is the data's (`full`), and a short lightsaber's
     /// blade is `SHORT_SABER_SHARE` of that.
     pub fn length(&self, full: Option<f32>) -> Option<f32> {
-        let share = if self.short { SHORT_SABER_SHARE } else { 1.0 };
+        self.length_with_rules(full, &rules::DEFAULTS)
+    }
+
+    /// [`Slot::length`] reading a live [`rules::RuleBook`].
+    pub fn length_with_rules(&self, full: Option<f32>, book: &rules::RuleBook) -> Option<f32> {
+        let share = if self.short {
+            book.sabers.blades.short_saber / 100.0
+        } else {
+            1.0
+        };
         self.stand_in.or(full.map(|full| full * share))
     }
 }
@@ -518,6 +571,17 @@ impl Slot {
 /// The blades of the weapon in `hand` (see the module documentation):
 /// none unlit, none of a saber in flight but the pair's left one.
 pub fn slots(kit: &Kit, saber: &SaberState, hand: u8) -> [Option<Slot>; 2] {
+    slots_with_rules(kit, saber, hand, &rules::DEFAULTS)
+}
+
+/// [`slots`] reading a live [`rules::RuleBook`].
+pub fn slots_with_rules(
+    kit: &Kit,
+    saber: &SaberState,
+    hand: u8,
+    book: &rules::RuleBook,
+) -> [Option<Slot>; 2] {
+    let blades = &book.sabers.blades;
     let Some(blade) = kit.blade(hand) else {
         return [None; 2];
     };
@@ -529,9 +593,9 @@ pub fn slots(kit: &Kit, saber: &SaberState, hand: u8) -> [Option<Slot>; 2] {
     let slot = |hand, saber, which, staff| {
         let blade = if hand == Hand::Left { other } else { blade };
         let stand_in = (!blade.saber).then_some(if staff {
-            MELEE_STAFF_LENGTH
+            blades.melee_staff_length
         } else {
-            MELEE_LENGTH
+            blades.melee_length
         });
         Some(Slot {
             id: BladeId {
@@ -582,7 +646,22 @@ pub fn normalize_180(angle: f32) -> f32 {
 /// Where a character standing as `ps` stands for its blades: its origin
 /// pushed ahead, facing its legs' yaw (`Posed::pose`).
 pub fn placement(ps: &MotionState, msec: u32, legs_yaw: f32) -> Placement {
-    Placement::ahead(ps.origin, ps.velocity, push_per_speed(msec), legs_yaw)
+    placement_with_rules(ps, msec, legs_yaw, &rules::DEFAULTS)
+}
+
+/// [`placement`] reading a live [`rules::RuleBook`].
+pub fn placement_with_rules(
+    ps: &MotionState,
+    msec: u32,
+    legs_yaw: f32,
+    book: &rules::RuleBook,
+) -> Placement {
+    Placement::ahead(
+        ps.origin,
+        ps.velocity,
+        push_per_speed_with_rules(msec, book),
+        legs_yaw,
+    )
 }
 
 /// `slot`'s blade in the world at `now` (units), its length the data's or
@@ -629,7 +708,17 @@ impl Sweep {
 /// The trail of a blade last placed at `trail`, if it is still fresh at
 /// `now_ms`.
 pub fn fresh(trail: Option<Trail>, now_ms: u64) -> Option<Trail> {
-    trail.filter(|t| now_ms.saturating_sub(t.at_ms) <= TRAIL_MS)
+    fresh_with_rules(trail, now_ms, &rules::DEFAULTS)
+}
+
+/// [`fresh`] reading a live [`rules::RuleBook`].
+pub fn fresh_with_rules(
+    trail: Option<Trail>,
+    now_ms: u64,
+    book: &rules::RuleBook,
+) -> Option<Trail> {
+    let trail_ms = book.sabers.blades.trail_ms;
+    trail.filter(|t| now_ms.saturating_sub(t.at_ms) <= trail_ms)
 }
 
 /// The boxes along `blade` (units) that bolts and shots clip against:
@@ -637,7 +726,15 @@ pub fn fresh(trail: Option<Trail>, now_ms: u64) -> Option<Trail> {
 /// muzzle to the tip, close enough that they overlap, so the blade is a
 /// thin rod and not one box around it.
 pub fn bolt_boxes(blade: &Blade) -> impl Iterator<Item = (Vec3, Vec3)> {
-    let reach = rules::sabers::bolts::BLADE_REACH;
+    bolt_boxes_with_rules(blade, &rules::DEFAULTS)
+}
+
+/// [`bolt_boxes`] reading a live [`rules::RuleBook`].
+pub fn bolt_boxes_with_rules(
+    blade: &Blade,
+    book: &rules::RuleBook,
+) -> impl Iterator<Item = (Vec3, Vec3)> {
+    let reach = book.sabers.bolts.blade_reach;
     let along = math::sub(blade.tip, blade.muzzle);
     let pieces = (math::length(along) / reach).ceil().max(1.0) as usize;
     (0..=pieces).map(move |at| {

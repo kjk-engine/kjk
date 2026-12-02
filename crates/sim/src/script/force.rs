@@ -25,14 +25,10 @@ fn save_of(bound: Bound) -> usize {
     }
 }
 
-/// How many lines `GetRandomDestination` tries, how much shorter each
-/// blocked one is tried again, the length below which it turns instead and
-/// the one below which it gives up (metres; TSL's executable's, the book's
-/// `force.routines`).
-const DESTINATION_TRIES: usize = rules::force::routines::DESTINATION_TRIES;
-const DESTINATION_SHORTER: f32 = rules::force::routines::DESTINATION_SHORTER;
-const DESTINATION_TURN_M: f32 = rules::force::routines::DESTINATION_TURN_M;
-const DESTINATION_LEAST_M: f32 = rules::force::routines::DESTINATION_LEAST_M;
+pub(crate) type DestinationChecks<'a> = (
+    &'a dyn Fn([f32; 3]) -> Option<f32>,
+    &'a dyn Fn([f32; 3], [f32; 3]) -> bool,
+);
 
 /// TSL's `GetRandomDestination` from `from` within `range` (its
 /// executable's): a place a whole number of metres off along each axis
@@ -44,15 +40,23 @@ const DESTINATION_LEAST_M: f32 = rules::force::routines::DESTINATION_LEAST_M;
 /// given up under `DESTINATION_LEAST_M` or after `DESTINATION_TRIES` lines:
 /// where it stands. A range of 0 or less (the executable
 /// divides by it) is where it stands.
-#[allow(clippy::type_complexity)]
+#[cfg_attr(not(feature = "probes"), allow(dead_code))]
 pub(crate) fn random_destination(
     from: [f32; 3],
     range: i32,
     below: &mut dyn FnMut(u32) -> u32,
-    (floor, walks): (
-        &dyn Fn([f32; 3]) -> Option<f32>,
-        &dyn Fn([f32; 3], [f32; 3]) -> bool,
-    ),
+    checks: DestinationChecks<'_>,
+) -> [f32; 3] {
+    random_destination_with_rules(from, range, below, checks, &rules::DEFAULTS)
+}
+
+/// [`random_destination`] reading a live [`rules::RuleBook`].
+pub(crate) fn random_destination_with_rules(
+    from: [f32; 3],
+    range: i32,
+    below: &mut dyn FnMut(u32) -> u32,
+    (floor, walks): DestinationChecks<'_>,
+    book: &rules::RuleBook,
 ) -> [f32; 3] {
     let Ok(range) = u32::try_from(range).map(|range| range.min(u32::MAX / 2)) else {
         return from;
@@ -64,8 +68,17 @@ pub(crate) fn random_destination(
     let (dx, dy) = (offset(), offset());
     let mut to = [from[0] + dx, from[1] + dy, from[2]];
     to[2] = floor(to).unwrap_or(from[2]);
-    let turn = |_first: f32| DESTINATION_TURN_M;
-    straight_point(from, to, (&turn, DESTINATION_LEAST_M), below, walks).unwrap_or(from)
+    let routines = &book.force.routines;
+    let turn = |_first: f32| routines.destination_turn_m;
+    straight_point_with_rules(
+        from,
+        to,
+        (&turn, routines.destination_least_m),
+        below,
+        walks,
+        book,
+    )
+    .unwrap_or(from)
 }
 
 /// The first place along the line from `from` toward `to` that a body
@@ -76,22 +89,24 @@ pub(crate) fn random_destination(
 /// quarter right or right round (one in three each) at its first length.
 /// The search gives up when a line is shorter than `least` or after
 /// `DESTINATION_TRIES` lines, and then there is no place.
-pub(crate) fn straight_point(
+pub(crate) fn straight_point_with_rules(
     from: [f32; 3],
     mut to: [f32; 3],
     (turn, least): (&dyn Fn(f32) -> f32, f32),
     below: &mut dyn FnMut(u32) -> u32,
     walks: &dyn Fn([f32; 3], [f32; 3]) -> bool,
+    book: &rules::RuleBook,
 ) -> Option<[f32; 3]> {
+    let routines = &book.force.routines;
     let mut way = crate::math::sub(to, from);
     let first = crate::math::normalize(&mut way);
     let turn_m = turn(first);
     let mut far = first;
-    for _ in 0..DESTINATION_TRIES {
+    for _ in 0..routines.destination_tries {
         if walks(from, to) {
             return Some(to);
         }
-        far *= DESTINATION_SHORTER;
+        far *= routines.destination_shorter;
         if far < turn_m {
             way = match below(3) {
                 1 => [-way[1], way[0], 0.0],

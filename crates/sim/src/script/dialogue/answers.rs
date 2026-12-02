@@ -20,7 +20,8 @@ impl Step<'_> {
         let Some(dlg) = library.dialogue(&dialog) else {
             return;
         };
-        self.state.talk.conversations[at].locked |= story(library, dlg, reply);
+        self.state.talk.conversations[at].locked |=
+            story_with_rules(library, dlg, reply, self.book);
         self.line(Line::Picked {
             ms: now,
             id,
@@ -83,14 +84,16 @@ impl Step<'_> {
             return;
         };
         let node = &dlg.replies[reply as usize];
+        let until_ms = now + chosen_ms_with_rules(library, node, self.book);
+        let locked = story_with_rules(library, dlg, reply, self.book);
         let c = &mut self.state.talk.conversations[at];
-        c.locked |= story(library, dlg, reply);
+        c.locked |= locked;
         c.marks.clear();
         c.chosen = Some(Chosen {
             nth: place,
             by,
             from_ms: now,
-            until_ms: now + chosen_ms(library, node),
+            until_ms,
         });
         let line = Line::Shown {
             ms: now,

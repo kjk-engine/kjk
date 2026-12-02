@@ -181,10 +181,20 @@ fn thrown_at_rancor(off: f32) -> (Vec3, Option<SimId>, bool) {
     let step = 50;
     let (at, struck) = (step..=grenades::FUSE_MS)
         .step_by(step as usize)
-        .find_map(|now| lob(&level, None, &mut grenade, &bodies, now, step as u32))
+        .find_map(|now| {
+            lob(
+                &level,
+                None,
+                &mut grenade,
+                &bodies,
+                now,
+                step as u32,
+                &rules::DEFAULTS,
+            )
+        })
         .expect("the fuse bursts it");
     let reached = [Reached::body(SimId(1), &rancor, Some(&SEWER_RANCOR))];
-    let caught = caught_by_blast(&level, None, &reached, at)
+    let caught = caught_by_blast(&level, None, &reached, at, &rules::DEFAULTS)
         .iter()
         .any(|(id, _)| *id == SimId(1));
     (at, struck, caught)

@@ -23,9 +23,20 @@ pub mod limits {
 /// the limits. A Constitution moved moves the most hit points as effects
 /// move them (`effects::constitution_moved`). `None` for no such ability.
 pub fn ability(sheet: &Sheet, ability: u8, score: u8) -> Option<Sheet> {
+    ability_with_rules(sheet, ability, score, &rules::DEFAULTS)
+}
+
+/// [`ability`] reading a live [`rules::RuleBook`].
+pub fn ability_with_rules(
+    sheet: &Sheet,
+    ability: u8,
+    score: u8,
+    book: &rules::RuleBook,
+) -> Option<Sheet> {
     let mut after = *sheet;
+    let limits = &book.world.arena.terminal;
     *after.abilities.get_mut(usize::from(ability))? =
-        score.clamp(limits::ABILITY_LEAST, limits::ABILITY_MOST);
+        score.clamp(limits.ability_least, limits.ability_most);
     crate::combat::effects::constitution_moved(sheet, &mut after);
     Some(after)
 }
@@ -33,15 +44,30 @@ pub fn ability(sheet: &Sheet, ability: u8, score: u8) -> Option<Sheet> {
 /// `sheet` with `ranks` in skill `skill` (`skills.2da` row), held to the
 /// limit. `None` for no such skill.
 pub fn skill(sheet: &Sheet, skill: u8, ranks: u8) -> Option<Sheet> {
+    skill_with_rules(sheet, skill, ranks, &rules::DEFAULTS)
+}
+
+/// [`skill`] reading a live [`rules::RuleBook`].
+pub fn skill_with_rules(
+    sheet: &Sheet,
+    skill: u8,
+    ranks: u8,
+    book: &rules::RuleBook,
+) -> Option<Sheet> {
     let mut after = *sheet;
-    *after.skills.get_mut(usize::from(skill))? = ranks.min(limits::SKILL_MOST);
+    *after.skills.get_mut(usize::from(skill))? = ranks.min(book.world.arena.terminal.skill_most);
     Some(after)
 }
 
 /// `sheet` at alignment `good_evil`, held to the limit.
 pub fn alignment(sheet: &Sheet, good_evil: u8) -> Sheet {
+    alignment_with_rules(sheet, good_evil, &rules::DEFAULTS)
+}
+
+/// [`alignment`] reading a live [`rules::RuleBook`].
+pub fn alignment_with_rules(sheet: &Sheet, good_evil: u8, book: &rules::RuleBook) -> Sheet {
     Sheet {
-        good_evil: good_evil.min(limits::ALIGNMENT_MOST),
+        good_evil: good_evil.min(book.world.arena.terminal.alignment_most),
         ..*sheet
     }
 }

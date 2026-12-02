@@ -26,21 +26,13 @@ use super::{Block, Move, Style, power};
 use Anim::*;
 use rules::saber_locks::contest;
 use rules::saber_locks::end;
-use rules::saber_locks::start;
 
 /// How long a lock lasts at most (ms).
 pub const LOCK_MS: u64 = contest::LOCK_MS;
 /// How long the loser of a lock with hits left lies (ms), and the shoves.
 pub const LOSS_DOWN_MS: u64 = end::LOSS_DOWN_MS;
-const LOSS_PUSH: f32 = end::LOSS_PUSH;
-const LOSS_LIFT: f32 = end::LOSS_LIFT;
-const APART_PUSH: f32 = end::APART_PUSH;
-const APART_LIFT: f32 = end::APART_LIFT;
 /// A banked hit is spent at most once per JA server frame (ms).
 pub const ADVANCE_MS: u64 = power::JA_FRAME_MS as u64;
-/// The distance a lock keeps (units), compared squared.
-const NEAR: f32 = start::NEAR;
-const FAR: f32 = start::FAR;
 
 /// One side of a lock (see the module documentation).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -172,34 +164,45 @@ pub struct Stance<'a> {
 /// Whether two may lock: level enough, both on the ground and free,
 /// neither ducked, the right distance apart, and each facing the other.
 pub fn can_lock(a: &Stance, b: &Stance) -> bool {
+    can_lock_with_rules(a, b, &rules::DEFAULTS)
+}
+
+/// [`can_lock`] reading a live [`rules::RuleBook`].
+pub fn can_lock_with_rules(a: &Stance, b: &Stance, book: &rules::RuleBook) -> bool {
     let (pa, pb) = (a.ps, b.ps);
     // A height that is not a number does not stop the lock.
     let height = (pa.origin[2] - pb.origin[2]).abs();
-    (height.is_nan() || height <= start::HEIGHT)
+    (height.is_nan() || height <= book.saber_locks.start.height)
         && pa.ground.is_some()
         && pb.ground.is_some()
         && !a.busy
         && !b.busy
         && !pa.ducked()
         && !pb.ducked()
-        && in_reach(pa.origin, pb.origin)
-        && faces(pa, pb.origin)
-        && faces(pb, pa.origin)
+        && in_reach_with_rules(pa.origin, pb.origin, book)
+        && faces(pa, pb.origin, book)
+        && faces(pb, pa.origin, book)
 }
 
 /// The one standing at `ps` faces the point `toward`, seen from above.
-fn faces(ps: &MotionState, toward: Vec3) -> bool {
+fn faces(ps: &MotionState, toward: Vec3, book: &rules::RuleBook) -> bool {
     let (forward, _, _) = math::angle_vectors([0.0, ps.view[1], 0.0]);
     let mut way = math::sub(toward, ps.origin);
     way[2] = 0.0;
     math::normalize(&mut way);
-    math::dot(way, forward) > start::FACING
+    math::dot(way, forward) > book.saber_locks.start.facing
 }
 
 /// The two origins are neither too close nor too far for a lock.
 pub fn in_reach(a: Vec3, b: Vec3) -> bool {
+    in_reach_with_rules(a, b, &rules::DEFAULTS)
+}
+
+/// [`in_reach`] reading a live [`rules::RuleBook`].
+pub fn in_reach_with_rules(a: Vec3, b: Vec3, book: &rules::RuleBook) -> bool {
+    let start = &book.saber_locks.start;
     let apart = math::sub(a, b);
-    (NEAR * NEAR..=FAR * FAR).contains(&math::dot(apart, apart))
+    (start.near * start.near..=start.far * start.far).contains(&math::dot(apart, apart))
 }
 
 /// What the other side must be doing for one of the swing rules to lock.
@@ -311,6 +314,16 @@ impl SwingRule {
 /// swing locks high; else the first swing rule a side's torso swings
 /// decides it, for good or ill; else a lock now and then at random.
 pub fn pick(a: &Stance, b: &Stance, rng: &mut SimRng) -> Option<(bool, Kind)> {
+    pick_with_rules(a, b, rng, &rules::DEFAULTS)
+}
+
+/// [`pick`] reading a live [`rules::RuleBook`].
+pub fn pick_with_rules(
+    a: &Stance,
+    b: &Stance,
+    rng: &mut SimRng,
+    book: &rules::RuleBook,
+) -> Option<(bool, Kind)> {
     let sides = [(true, a, b), (false, b, a)];
     for (a_attacks, me, _) in sides {
         if attack_anim(me.ps.torso.anim, BOTH_A1_T__B_) {
@@ -324,7 +337,7 @@ pub fn pick(a: &Stance, b: &Stance, rng: &mut SimRng) -> Option<(bool, Kind)> {
             }
         }
     }
-    if roll_between(rng, 0, start::RANDOM_ONE_IN - 1) != 0 {
+    if roll_between(rng, 0, book.saber_locks.start.random_one_in - 1) != 0 {
         return None;
     }
     let last = KINDS.len() as i32 - 1;
@@ -503,9 +516,15 @@ pub struct Opening {
 /// How a lock of `kind` opens between an attacker in style `att` and a
 /// defender in `def`.
 pub fn opening(kind: Kind, att: Style, def: Style) -> Opening {
+    opening_with_rules(kind, att, def, &rules::DEFAULTS)
+}
+
+/// [`opening`] reading a live [`rules::RuleBook`].
+pub fn opening_with_rules(kind: Kind, att: Style, def: Style, book: &rules::RuleBook) -> Opening {
+    let start = &book.saber_locks.start;
     let (mine, theirs) = (Class::of(att), Class::of(def));
     if mine == Class::Single && theirs == Class::Single {
-        return old_opening(kind);
+        return old_opening(kind, book);
     }
     let top = kind == Kind::Top;
     let mut attacker = LockBlock { mine, theirs, top }.anim(End::Lock);
@@ -524,35 +543,36 @@ pub fn opening(kind: Kind, att: Style, def: Style) -> Opening {
     }
     let row = kind.row();
     let attacker_at = if rises_to_win(attacker) {
-        start::NEW_FAR[row]
+        start.new_far[row]
     } else {
-        start::NEW_NEAR[row]
+        start.new_near[row]
     };
     let defender_at = if rises_to_win(defender) {
-        start::NEW_NEAR[row]
+        start.new_near[row]
     } else {
-        start::NEW_FAR[row]
+        start.new_far[row]
     };
     Opening {
         attacker: (attacker, attacker_at),
         defender: (defender, defender_at),
-        distance: start::NEW_DISTANCE,
+        distance: start.new_distance,
     }
 }
 
 /// The old locks of two single sabers: high, or circling one way or the
 /// other.
-fn old_opening(kind: Kind) -> Opening {
+fn old_opening(kind: Kind, book: &rules::RuleBook) -> Opening {
+    let start = &book.saber_locks.start;
     let (attacker, defender) = match kind {
         Kind::Top => (BOTH_BF2LOCK, BOTH_BF1LOCK),
         Kind::TopRight | Kind::BottomLeft | Kind::R => (BOTH_CCWCIRCLELOCK, BOTH_CWCIRCLELOCK),
         Kind::TopLeft | Kind::BottomRight | Kind::L => (BOTH_CWCIRCLELOCK, BOTH_CCWCIRCLELOCK),
     };
-    let at = start::OLD_START[kind.row()];
+    let at = start.old_start[kind.row()];
     let distance = if kind == Kind::Top {
-        start::OLD_DISTANCE[0]
+        start.old_distance[0]
     } else {
-        start::OLD_DISTANCE[1]
+        start.old_distance[1]
     };
     Opening {
         attacker: (attacker, at),
@@ -570,11 +590,22 @@ pub fn first_frame(anims: &AnimTable, anim: Anim, fraction: f32) -> i32 {
 /// The hits a press banks: the style's level, more with a strong arm,
 /// and a little luck.
 pub fn press_hits(style: Style, strong_arm: bool, rng: &mut SimRng) -> u8 {
-    let mut hits = power::style_level(style);
+    press_hits_with_rules(style, strong_arm, rng, &rules::DEFAULTS)
+}
+
+/// [`press_hits`] reading a live [`rules::RuleBook`].
+pub fn press_hits_with_rules(
+    style: Style,
+    strong_arm: bool,
+    rng: &mut SimRng,
+    book: &rules::RuleBook,
+) -> u8 {
+    let contest = &book.saber_locks.contest;
+    let mut hits = power::style_level_with_rules(style, book);
     if strong_arm {
-        hits += contest::STRONG_ARM_HITS;
+        hits += contest.strong_arm_hits;
     }
-    hits += roll_between(rng, 0, contest::RANDOM_HITS);
+    hits += roll_between(rng, 0, contest.random_hits);
     hits.clamp(0, i32::from(u8::MAX)) as u8
 }
 
@@ -718,24 +749,45 @@ pub fn breaks(winner: Anim, loser: Anim, victory: bool, super_break: bool) -> (O
 /// Whether a win is a super-break: the winner's strength and banked hits
 /// beat a roll.
 pub fn super_breaks(strength: i32, hits: u8, rng: &mut SimRng) -> bool {
-    let [low, high] = end::SUPER_BREAK_ROLL;
+    super_breaks_with_rules(strength, hits, rng, &rules::DEFAULTS)
+}
+
+/// [`super_breaks`] reading a live [`rules::RuleBook`].
+pub fn super_breaks_with_rules(
+    strength: i32,
+    hits: u8,
+    rng: &mut SimRng,
+    book: &rules::RuleBook,
+) -> bool {
+    let [low, high] = book.saber_locks.end.super_break_roll;
     strength + i32::from(hits) > roll_between(rng, low, high)
 }
 
 /// The push a lock's end gives along the way from `from` to `to`: a
 /// loser's harder and lower than two sides parting.
 pub fn shove(from: Vec3, to: Vec3, lost: bool) -> Vec3 {
+    shove_with_rules(from, to, lost, &rules::DEFAULTS)
+}
+
+/// [`shove`] reading a live [`rules::RuleBook`].
+pub fn shove_with_rules(from: Vec3, to: Vec3, lost: bool, book: &rules::RuleBook) -> Vec3 {
+    let end = &book.saber_locks.end;
     let mut way = math::sub(to, from);
     math::normalize(&mut way);
     let (push, lift) = if lost {
-        (LOSS_PUSH, LOSS_LIFT)
+        (end.loss_push, end.loss_lift)
     } else {
-        (APART_PUSH, APART_LIFT)
+        (end.apart_push, end.apart_lift)
     };
     [way[0] * push, way[1] * push, lift]
 }
 
 /// Whether the loser of a lock dies of it: likelier the weaker it is.
 pub fn loss_kills(hp_percent: i32, rng: &mut SimRng) -> bool {
-    roll_between(rng, 0, end::LOSS_KILL) > hp_percent
+    loss_kills_with_rules(hp_percent, rng, &rules::DEFAULTS)
+}
+
+/// [`loss_kills`] reading a live [`rules::RuleBook`].
+pub fn loss_kills_with_rules(hp_percent: i32, rng: &mut SimRng, book: &rules::RuleBook) -> bool {
+    roll_between(rng, 0, book.saber_locks.end.loss_kill) > hp_percent
 }

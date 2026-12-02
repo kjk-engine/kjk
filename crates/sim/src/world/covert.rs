@@ -60,7 +60,7 @@ pub(crate) struct Presses(pub Vec<(Seat, SimId, u16)>);
 #[allow(clippy::type_complexity)]
 pub(super) fn covert(
     clock: Res<Clock>,
-    level: Res<Static>,
+    (level, rulebook): (Res<Static>, Res<super::RuleBookRes>),
     scripts: Res<scripts::Scripts>,
     mut presses: ResMut<Presses>,
     mut notices: ResMut<Notices>,
@@ -111,7 +111,7 @@ pub(super) fn covert(
         if fighter.covert.stealth {
             let attacked = strikes_now(&sheet, fighter);
             if attacked {
-                fighter.covert.opener_until = now + crate::stealth::OPENER_MS;
+                fighter.covert.opener_until = now + rulebook.0.stealth.mode.opener_ms;
             }
             // A shot or a grenade that left this step ends Stealth Mode
             // here: `firing` set `combat_until` on that step, and opened the

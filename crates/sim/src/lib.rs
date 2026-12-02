@@ -88,6 +88,7 @@ pub use instance::Instances;
 pub use rate::{Accumulator, MAX_CATCH_UP, TICK_HZ, TickRate};
 pub use replay::{Divergence, RecordedTick, Recorder, Recording};
 pub use rng::SimRng;
+pub use rules::RuleBook;
 pub use save::{FORMAT as SAVE_FORMAT, OLDEST as SAVE_OLDEST, Save, ScriptVmState, StoredVersions};
 #[cfg(feature = "probes")]
 pub use script::flee_probes;

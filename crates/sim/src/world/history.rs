@@ -138,10 +138,16 @@ impl History {
     }
 
     /// The tick a view `lag_ms` behind tick `now` saw, in ticks of `msec`,
-    /// at most `REWIND_MS` back and never before the history's start;
-    /// `None` when there is nothing to rewind.
-    pub(super) fn view_tick(&self, now: u64, lag_ms: u16, msec: u32) -> Option<u64> {
-        let back = u64::from(lag_ms).min(REWIND_MS) / u64::from(msec.max(1));
+    /// at most `book.sabers.lag.rewind_ms` back and never before the
+    /// history's start; `None` when there is nothing to rewind.
+    pub(super) fn view_tick(
+        &self,
+        now: u64,
+        lag_ms: u16,
+        msec: u32,
+        book: &rules::RuleBook,
+    ) -> Option<u64> {
+        let back = u64::from(lag_ms).min(book.sabers.lag.rewind_ms) / u64::from(msec.max(1));
         let view = now.saturating_sub(back).max(self.first_tick);
         (view < now).then_some(view)
     }

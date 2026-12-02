@@ -220,6 +220,7 @@ fn side_hit(side: Side, quarter: u8, rng: &mut SimRng) -> Anim {
 /// of one KOTOR attack's damage the hit carries (`damage::pace`, at most
 /// 1000), so a fast gun's many small bolts make a creature flinch about as
 /// often as a slow gun's few large ones.
+#[cfg_attr(not(feature = "probes"), allow(dead_code))]
 pub fn pain_chance(
     damage: i32,
     hp: i32,
@@ -228,6 +229,30 @@ pub fn pain_chance(
     blade: bool,
     droid: bool,
     share: i64,
+) -> i64 {
+    pain_chance_with_rules(
+        damage,
+        hp,
+        max_hp,
+        surprised,
+        blade,
+        droid,
+        share,
+        &rules::DEFAULTS,
+    )
+}
+
+/// [`pain_chance`] reading a live [`rules::RuleBook`].
+#[allow(clippy::too_many_arguments)]
+pub fn pain_chance_with_rules(
+    damage: i32,
+    hp: i32,
+    max_hp: u16,
+    surprised: bool,
+    blade: bool,
+    droid: bool,
+    share: i64,
+    book: &rules::RuleBook,
 ) -> i64 {
     let most = i64::from(max_hp.max(1)) * 100;
     let damage = i64::from(damage);
@@ -243,7 +268,7 @@ pub fn pain_chance(
     }
     let lost = (most - hp).max(0) * 1000 / (2 * most);
     let blow = damage * 2000 / most;
-    let chance = ((lost + blow) / rules::combat::flinch::SKILL_DIVISOR).clamp(0, 1000);
+    let chance = ((lost + blow) / book.combat.flinch.skill_divisor).clamp(0, 1000);
     chance * share.clamp(0, 1000) / 1000
 }
 
@@ -251,10 +276,16 @@ pub fn pain_chance(
 /// flinched) a creature cannot flinch again: a `droid` in KOTOR II's
 /// scaling `set` `flinch::STEADY_SET` or higher keeps its footing
 /// `flinch::STEADY_MS`; any other creature can flinch again at once.
+#[cfg_attr(not(feature = "probes"), allow(dead_code))]
 pub fn footing_ms(droid: bool, set: u8, pain_until: u64) -> u64 {
-    use rules::combat::flinch;
-    if droid && set >= flinch::STEADY_SET && pain_until > 0 {
-        flinch::STEADY_MS
+    footing_ms_with_rules(droid, set, pain_until, &rules::DEFAULTS)
+}
+
+/// [`footing_ms`] reading a live [`rules::RuleBook`].
+pub fn footing_ms_with_rules(droid: bool, set: u8, pain_until: u64, book: &rules::RuleBook) -> u64 {
+    let flinch = &book.combat.flinch;
+    if droid && set >= flinch.steady_set && pain_until > 0 {
+        flinch.steady_ms
     } else {
         0
     }

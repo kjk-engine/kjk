@@ -14,7 +14,6 @@
 
 use crate::combat::fighter::Location;
 use crate::math::{self, Vec3};
-use rules::combat::location;
 
 /// The band, 0 (lowest) to 4 (highest), a `reading` falls in by four
 /// `edges`, highest first: one band lower for each edge, from the first,
@@ -29,7 +28,19 @@ fn band(reading: f32, edges: [f32; 4]) -> u8 {
 /// to `max`, facing `yaw` degrees. `None` for a hit at the box's very
 /// centre, which has no direction.
 pub fn locate(point: Vec3, min: Vec3, max: Vec3, yaw: f32) -> Location {
+    locate_with_rules(point, min, max, yaw, &rules::DEFAULTS)
+}
+
+/// [`locate`] reading a live [`rules::RuleBook`].
+pub fn locate_with_rules(
+    point: Vec3,
+    min: Vec3,
+    max: Vec3,
+    yaw: f32,
+    book: &rules::RuleBook,
+) -> Location {
     use Location::*;
+    let location = &book.combat.location;
     let (forward, right, up) = math::angle_vectors([0.0, yaw, 0.0]);
     let centre = [
         (min[0] + max[0]) * 0.5,
@@ -44,9 +55,9 @@ pub fn locate(point: Vec3, min: Vec3, max: Vec3, yaw: f32) -> Location {
     let front = math::dot(forward, direction);
     let side = math::dot(right, direction);
 
-    let v = band(height, location::VERTICAL_EDGES);
-    let a = band(front, location::WIDE_EDGES);
-    let s = band(side, location::WIDE_EDGES);
+    let v = band(height, location.vertical_edges);
+    let a = band(front, location.wide_edges);
+    let s = band(side, location.wide_edges);
     // A limb is the right one only to the right of the body's middle.
     let limb = |left: Location, right: Location| if side > 0.0 { right } else { left };
 
@@ -66,19 +77,19 @@ pub fn locate(point: Vec3, min: Vec3, max: Vec3, yaw: f32) -> Location {
     if v == 4 && matches!(a, 1..=3) && matches!(s, 2..=4) {
         return Head;
     }
-    if height < location::WAIST_BELOW {
+    if height < location.waist_below {
         Waist
     } else if front < 0.0 {
-        if side > location::BACK_SIDE {
+        if side > location.back_side {
             BackRight
-        } else if side < -location::BACK_SIDE {
+        } else if side < -location.back_side {
             BackLeft
         } else {
             Back
         }
-    } else if side > location::CHEST_SIDE {
+    } else if side > location.chest_side {
         ChestRight
-    } else if side < -location::CHEST_SIDE {
+    } else if side < -location.chest_side {
         ChestLeft
     } else {
         Chest

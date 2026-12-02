@@ -127,6 +127,7 @@ pub(super) fn call(
     }
     let mut raised = Vec::new();
     let dexterity = dexterity_modifier(engine);
+    let lateral_per_dex = engine.book.minigames.swoop.lateral_per_dex;
     let mut value = Value::Int(0);
     {
         let (course, rules) = write(engine, run)?;
@@ -164,7 +165,7 @@ pub(super) fn call(
             // modifier, three tenths a point; K1's keeps it as given.
             "SetLateralAccelerationPerSecond" if rules.tsl => {
                 let given = float(args, 0);
-                course.lateral_accel = given + dexterity as f32 * given * LATERAL_PER_DEX;
+                course.lateral_accel = given + dexterity as f32 * given * lateral_per_dex;
             }
             "SetLateralAccelerationPerSecond" => course.lateral_accel = float(args, 0),
             "SetJumpSpeed" => course.jump = float(args, 0),
@@ -262,10 +263,6 @@ pub(super) fn call(
     queue(engine, span, raised);
     Some(value)
 }
-
-/// How much of a TSL `SWMG_SetLateralAccelerationPerSecond` each point of
-/// the player's Dexterity modifier adds (its executable's constant).
-const LATERAL_PER_DEX: f32 = rules::minigames::swoop::LATERAL_PER_DEX;
 
 /// The main character's Dexterity modifier, as
 /// `SWMG_SetLateralAccelerationPerSecond` reads it.

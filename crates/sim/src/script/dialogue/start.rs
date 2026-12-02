@@ -151,7 +151,7 @@ impl Step<'_> {
             });
             self.state.talk.barks.push(Bark {
                 who: speaker,
-                until_ms: now + bark_ms(library, &text),
+                until_ms: now + bark_ms_with_rules(library, &text, self.book),
                 text,
             });
             // A conversation of one line runs its scripts as a longer one
@@ -252,7 +252,7 @@ impl Step<'_> {
         let near = |body: ObjectId| {
             view.thing(body).is_some_and(|thing| {
                 let apart = crate::math::length(crate::math::sub(thing.position, centre));
-                apart <= crate::world::coop_talk::GATHER_BEYOND_M
+                apart <= self.book.dialogue.coop.gather_beyond_m
                     && (view.sees)(thing.position, centre)
             })
         };
