@@ -24,6 +24,7 @@ mod recover;
 mod script_edit;
 mod script_view;
 mod state;
+mod theme;
 mod thumbs;
 mod ui;
 
@@ -38,6 +39,10 @@ use kjk_game::viewer::ResolverSource;
 use level_edit::Project;
 use vfs::Game;
 use vfs::resolver::{Resolver, TextureQuality};
+
+/// The program's name as its windows show it: in the title bar and in the
+/// picker's top bar.
+pub(crate) const NAME: &str = "kjk level editor";
 
 /// kjk's level editor. It changes a KOTOR level, or makes a new map from
 /// the games' rooms. It places objects, lights, collision boxes and Jedi
@@ -126,6 +131,7 @@ fn main() -> ExitCode {
                 plugins: Some(Box::new(move |app| picker::install(app, headless))),
                 asks_before_closing: false,
                 sound: false,
+                tool_window: Some(NAME),
             });
         }
         _ => {
@@ -155,6 +161,7 @@ fn main() -> ExitCode {
             plugins: Some(Box::new(move |app| ja_rooms::install(app, rooms))),
             asks_before_closing: false,
             sound: false,
+            tool_window: Some(NAME),
         });
     }
     let new_map = cli
@@ -186,6 +193,7 @@ fn main() -> ExitCode {
         plugins: Some(Box::new(move |app| ui::install(app, state, headless))),
         asks_before_closing: true,
         sound: true,
+        tool_window: Some(NAME),
     })
 }
 

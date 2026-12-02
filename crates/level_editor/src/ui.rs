@@ -1147,6 +1147,7 @@ fn panels(
     let ui = &mut *ui_state;
     if !ui.fonts_set {
         ui.fonts_set = true;
+        crate::theme::apply(&ctx);
         match ::fonts::system() {
             Ok(fonts) => use_fonts(&ctx, fonts),
             Err(why) => state.say(format!("the panels' text has no font: {why}")),
@@ -1430,180 +1431,254 @@ pub(crate) fn frame_selection(
 }
 
 fn toolbar(root: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiState) {
-    egui::Panel::top("toolbar").show(root, |ui| {
-        ui.horizontal(|ui| {
-            crate::file::menu(ui, state, ui_state);
-            ui.separator();
-            for (tool, label, key) in [
-                (Tool::Select, "Select", "Q"),
-                (Tool::Move, "Move", "W"),
-                (Tool::Rotate, "Rotate", "E"),
-                (Tool::Scale, "Scale", "R"),
-            ] {
-                ui.selectable_value(&mut ui_state.tool, tool, label)
-                    .on_hover_text(format!("{label} ({key})"));
-            }
-            if ui
-                .selectable_value(&mut ui_state.tool, Tool::Measure, "Measure")
-                .on_hover_text("Click two points to measure distance. Click a third time to reset.")
-                .clicked()
-            {
-                ui_state.measure.clear();
-            }
-            ui.separator();
-            ui.checkbox(&mut ui_state.snapping, "Snap");
-            ui.add_enabled(
-                ui_state.snapping,
-                egui::DragValue::new(&mut ui_state.snap_distance)
-                    .range(0.01..=10.0)
-                    .speed(0.01)
-                    .suffix(" m"),
-            );
-            ui.add_enabled(
-                ui_state.snapping,
-                egui::DragValue::new(&mut ui_state.snap_angle)
-                    .range(1.0..=90.0)
-                    .speed(0.5)
-                    .suffix("°"),
-            );
-            ui.separator();
-            if ui
-                .add_enabled(state.editor.undo_depth() > 0, egui::Button::new("Undo"))
-                .on_hover_text("Ctrl+Z")
-                .clicked()
-            {
-                state.editor.undo();
-                state.quiet = 0;
-            }
-            if ui
-                .add_enabled(state.editor.redo_depth() > 0, egui::Button::new("Redo"))
-                .on_hover_text("Ctrl+Y")
-                .clicked()
-            {
-                state.editor.redo();
-                state.quiet = 0;
-            }
-            ui.separator();
-            for (label, hint, command) in [
-                ("Save", "Ctrl+S", "save"),
-                ("Play", "Save and play the project in kjk (F5)", "play"),
-                (
-                    "Play here",
-                    "Save and play from the floor point under camera center (Shift+F5)",
-                    "play here",
-                ),
-                (
-                    "Audit",
-                    "Save and run containment audit to find collision leaks (F6)",
-                    "audit",
-                ),
-            ] {
-                let there = command != "audit" || state.setup.tools;
+    // The menu bar: the menus, then the project's name and the Agent link
+    // box on the right.
+    egui::Panel::top("menus")
+        .frame(
+            egui::Frame::new()
+                .fill(crate::theme::BACKGROUND)
+                .inner_margin(egui::Margin::symmetric(8, 4)),
+        )
+        .show(root, |ui| {
+            egui::MenuBar::new().ui(ui, |ui| {
+                crate::file::menu(ui, state, ui_state);
+                edit_menu(ui, state, ui_state);
+                view_menu(ui, state, ui_state);
+                lighting_menu(ui, state);
+                markers_menu(ui, state);
+                scripts_menu(ui, state, ui_state);
+                conversations_menu(ui, state, ui_state);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    agent_link_box(ui, state, ui_state);
+                    ui.separator();
+                    let project = &state.editor.project;
+                    // Everything that is not saved (`EditorState::unsaved`):
+                    // the level's edits, a script changed in the viewer, and
+                    // lighting rules a save could not write.
+                    if state.unsaved() {
+                        ui.label(egui::RichText::new("Unsaved").color(crate::theme::WARN));
+                    }
+                    ui.label(
+                        egui::RichText::new(format!("{} {}", project.game, project.module))
+                            .color(crate::theme::TEXT_DIM),
+                    );
+                    ui.label(egui::RichText::new(&project.name).strong());
+                });
+            });
+        });
+    // The tool row: the tools and snapping on the left, then Undo and Redo,
+    // and Save, Audit, the play lighting, Play here and Play on the right.
+    egui::Panel::top("toolbar")
+        .frame(
+            egui::Frame::new()
+                .fill(crate::theme::PANEL)
+                .inner_margin(egui::Margin::symmetric(8, 6)),
+        )
+        .show(root, |ui| {
+            ui.horizontal(|ui| {
+                for (tool, label, key) in [
+                    (Tool::Select, "Select", "Q"),
+                    (Tool::Move, "Move", "W"),
+                    (Tool::Rotate, "Rotate", "E"),
+                    (Tool::Scale, "Scale", "R"),
+                ] {
+                    ui.selectable_value(&mut ui_state.tool, tool, label)
+                        .on_hover_text(format!("{label} ({key})"));
+                }
                 if ui
-                    .add_enabled(there, egui::Button::new(label))
-                    .on_hover_text(hint)
-                    .on_disabled_hover_text(crate::state::NO_TOOLS)
+                    .selectable_value(&mut ui_state.tool, Tool::Measure, "Measure")
+                    .on_hover_text(
+                        "Click two points to measure distance. Click a third time to reset.",
+                    )
                     .clicked()
                 {
-                    state.pending_commands.push(command.to_string());
+                    ui_state.measure.clear();
+                }
+                ui.separator();
+                ui.checkbox(&mut ui_state.snapping, "Snap");
+                ui.add_enabled(
+                    ui_state.snapping,
+                    egui::DragValue::new(&mut ui_state.snap_distance)
+                        .range(0.01..=10.0)
+                        .speed(0.01)
+                        .suffix(" m"),
+                );
+                ui.add_enabled(
+                    ui_state.snapping,
+                    egui::DragValue::new(&mut ui_state.snap_angle)
+                        .range(1.0..=90.0)
+                        .speed(0.5)
+                        .suffix("°"),
+                );
+                ui.separator();
+                if ui
+                    .add_enabled(state.editor.undo_depth() > 0, egui::Button::new("Undo"))
+                    .on_hover_text("Ctrl+Z")
+                    .clicked()
+                {
+                    state.editor.undo();
+                    state.quiet = 0;
+                }
+                if ui
+                    .add_enabled(state.editor.redo_depth() > 0, egui::Button::new("Redo"))
+                    .on_hover_text("Ctrl+Y")
+                    .clicked()
+                {
+                    state.editor.redo();
+                    state.quiet = 0;
+                }
+                if let Some(job) = &state.bake_job {
+                    ui.separator();
+                    ui.spinner();
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Baking {} ({} s): {}",
+                            job.label,
+                            job.started.elapsed().as_secs(),
+                            job.status
+                        ))
+                        .color(crate::theme::TEXT_DIM),
+                    );
+                }
+                if let Some((started, _)) = &state.audit_job {
+                    ui.separator();
+                    ui.spinner();
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Auditing ({} s)",
+                            started.elapsed().as_secs()
+                        ))
+                        .color(crate::theme::TEXT_DIM),
+                    );
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(crate::theme::primary_button("Play"))
+                        .on_hover_text("Save and play the project in kjk (F5)")
+                        .clicked()
+                    {
+                        state.pending_commands.push("play".to_string());
+                    }
+                    if ui
+                        .button("Play here")
+                        .on_hover_text(
+                            "Save and play from the floor point under camera center (Shift+F5)",
+                        )
+                        .clicked()
+                    {
+                        state.pending_commands.push("play here".to_string());
+                    }
+                    play_lighting_menu(ui, state);
+                    ui.separator();
+                    if ui
+                        .add_enabled(state.setup.tools, egui::Button::new("Audit"))
+                        .on_hover_text(
+                            "Save and run containment audit to find collision leaks (F6)",
+                        )
+                        .on_disabled_hover_text(crate::state::NO_TOOLS)
+                        .clicked()
+                    {
+                        state.pending_commands.push("audit".to_string());
+                    }
+                    if ui.button("Save").on_hover_text("Ctrl+S").clicked() {
+                        state.pending_commands.push("save".to_string());
+                    }
+                });
+            });
+        });
+}
+
+/// The Edit menu: Undo, Redo and Copy context.
+fn edit_menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiState) {
+    ui.menu_button("Edit", |ui| {
+        if ui
+            .add_enabled(
+                state.editor.undo_depth() > 0,
+                egui::Button::new("Undo").shortcut_text("Ctrl+Z"),
+            )
+            .clicked()
+        {
+            state.editor.undo();
+            state.quiet = 0;
+            ui.close();
+        }
+        if ui
+            .add_enabled(
+                state.editor.redo_depth() > 0,
+                egui::Button::new("Redo").shortcut_text("Ctrl+Y"),
+            )
+            .clicked()
+        {
+            state.editor.redo();
+            state.quiet = 0;
+            ui.close();
+        }
+        ui.separator();
+        if ui
+            .add(egui::Button::new("Copy context").shortcut_text("Ctrl+Shift+C"))
+            .on_hover_text(
+                "Copy selected object (or level) and camera state as text for an AI agent.",
+            )
+            .clicked()
+        {
+            ui_state.copy_asked = true;
+            ui.close();
+        }
+    });
+}
+
+/// The View menu: the collision and navmesh overlays, and the Items and
+/// quests window.
+fn view_menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiState) {
+    ui.menu_button("View", |ui| {
+        ui.checkbox(&mut state.show_collision, "Collision (F2)")
+            .on_hover_text(
+                "Toggle collision overlay: green = walkable, orange = solid, blue = edge walls.",
+            );
+        ui.checkbox(&mut state.show_nav, "Nav (F3)").on_hover_text(
+            "Toggle navmesh overlay: colors = islands, red = blocked, purple = \
+             doors/placeables.",
+        );
+        ui.separator();
+        ui.checkbox(&mut ui_state.adventure_open, "Items & quests")
+            .on_hover_text("Create and edit custom items and quests for this project.");
+    });
+}
+
+/// The Agent link box, at the menu bar's right end.
+fn agent_link_box(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiState) {
+    let mut on = ui_state.link.is_some();
+    let shown = match &ui_state.link {
+        Some(link) => format!(
+            "Active in {}: writes selection state to live.json and executes commands from \
+             inbox.txt.",
+            link.folder.display()
+        ),
+        None => "Share live editor state with a local AI agent via files and accept live \
+                 commands (see docs/LEVEL-EDIT.md)."
+            .to_string(),
+    };
+    if ui
+        .checkbox(&mut on, "Agent link")
+        .on_hover_text(shown)
+        .changed()
+    {
+        ui_state.link = if on {
+            match crate::agent::Link::open() {
+                Ok(link) => {
+                    state.say(format!("agent link on: {}", link.folder.display()));
+                    Some(link)
+                }
+                Err(why) => {
+                    state.say(format!("the agent link did not open: {why}"));
+                    None
                 }
             }
-            play_lighting_menu(ui, state);
-            ui.checkbox(&mut state.show_collision, "Collision")
-                .on_hover_text(
-                    "Toggle collision overlay: green = walkable, orange = solid, blue \
-                                = edge walls (F2)",
-                );
-            lighting_menu(ui, state);
-            markers_menu(ui, state);
-            scripts_menu(ui, state, ui_state);
-            conversations_menu(ui, state, ui_state);
-            if ui
-                .selectable_label(ui_state.adventure_open, "Items & quests")
-                .on_hover_text("Create and edit custom items and quests for this project.")
-                .clicked()
-            {
-                ui_state.adventure_open = !ui_state.adventure_open;
-            }
-            ui.separator();
-            if ui
-                .button("Copy context")
-                .on_hover_text(
-                    "Copy selected object (or level) and camera state as text for an AI agent \
-                     (Ctrl+Shift+C)",
-                )
-                .clicked()
-            {
-                ui_state.copy_asked = true;
-            }
-            let mut on = ui_state.link.is_some();
-            let shown = match &ui_state.link {
-                Some(link) => format!(
-                    "Active in {}: writes selection state to live.json and executes commands from \
-                     inbox.txt.",
-                    link.folder.display()
-                ),
-                None => "Share live editor state with a local AI agent via files and accept live \
-                         commands (see docs/LEVEL-EDIT.md)."
-                    .to_string(),
-            };
-            if ui
-                .checkbox(&mut on, "Agent link")
-                .on_hover_text(shown)
-                .changed()
-            {
-                ui_state.link = if on {
-                    match crate::agent::Link::open() {
-                        Ok(link) => {
-                            state.say(format!("agent link on: {}", link.folder.display()));
-                            Some(link)
-                        }
-                        Err(why) => {
-                            state.say(format!("the agent link did not open: {why}"));
-                            None
-                        }
-                    }
-                } else {
-                    state.say("agent link off");
-                    None
-                };
-            }
-            if let Some(job) = &state.bake_job {
-                ui.label(
-                    egui::RichText::new(format!(
-                        "Baking {} ({} s): {}",
-                        job.label,
-                        job.started.elapsed().as_secs(),
-                        job.status
-                    ))
-                    .small(),
-                );
-            }
-            if let Some((started, _)) = &state.audit_job {
-                ui.label(
-                    egui::RichText::new(format!("Auditing ({} s)", started.elapsed().as_secs()))
-                        .small(),
-                );
-            }
-            ui.checkbox(&mut state.show_nav, "Nav").on_hover_text(
-                "Toggle navmesh overlay: colors = islands, red = blocked, purple = \
-                 doors/placeables (F3)",
-            );
-            ui.separator();
-            let project = &state.editor.project;
-            ui.label(format!(
-                "{} ({} {}){}",
-                project.name,
-                project.game,
-                project.module,
-                // Everything that is not saved (`EditorState::unsaved`):
-                // the level's edits, a script changed in the viewer, and
-                // lighting rules a save could not write. Only the level's
-                // edits were asked about.
-                if state.unsaved() { " (unsaved)" } else { "" }
-            ));
-        });
-    });
+        } else {
+            state.say("agent link off");
+            None
+        };
+    }
 }
 
 fn outliner(
@@ -2421,7 +2496,7 @@ fn behaviour(
                 || state.project_scripts.contains(typed.as_str())
                 || state.drafts.contains_key(typed.as_str());
             if !known {
-                ui.visuals_mut().override_text_color = Some(egui::Color32::from_rgb(230, 120, 90));
+                ui.visuals_mut().override_text_color = Some(crate::theme::ERROR);
             }
             let field = crate::choose::field(ui, ("script", label), typed, ("none", 150.0), || {
                 crate::choose::scripts(state)
@@ -2902,8 +2977,7 @@ fn creature_lists(
                             .or_insert_with(|| now.clone());
                         let known = typed.is_empty() || crate::choose::item_known(state, typed);
                         if !known {
-                            ui.visuals_mut().override_text_color =
-                                Some(egui::Color32::from_rgb(230, 120, 90));
+                            ui.visuals_mut().override_text_color = Some(crate::theme::ERROR);
                         }
                         let edited = crate::choose::field(ui, &key, typed, ("none", 150.0), || {
                             crate::choose::items(state)
@@ -5634,10 +5708,10 @@ fn nav_links(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiState)
             ui.label(format!("{} {kind}, {rise:+.1} m", at + 1));
             match checks.as_ref().and_then(|checks| checks.get(at)) {
                 Some(Ok(())) => {
-                    ui.colored_label(egui::Color32::from_rgb(120, 220, 120), "Valid");
+                    ui.colored_label(crate::theme::OK, "Valid");
                 }
                 Some(Err(why)) => {
-                    ui.colored_label(egui::Color32::from_rgb(235, 110, 90), "Blocked")
+                    ui.colored_label(crate::theme::ERROR, "Blocked")
                         .on_hover_text(why);
                 }
                 None => {}

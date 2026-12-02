@@ -189,8 +189,8 @@ pub(crate) fn menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut Ui
     let file = &mut ui_state.file;
     ui.menu_button("File", |ui| {
         if ui
-            .button("Open…")
-            .on_hover_text("Open the project and level picker.")
+            .button("Back to picker")
+            .on_hover_text("Close this level and open the project and level picker.")
             .clicked()
         {
             want(state, file, Leave::Start(Vec::new()));

@@ -797,6 +797,7 @@ fn window(
     let rooms = &mut *rooms;
     if !rooms.fonts_set {
         rooms.fonts_set = true;
+        crate::theme::apply(&ctx);
         if let Ok(fonts) = ::fonts::system() {
             crate::ui::use_fonts(&ctx, fonts);
         }

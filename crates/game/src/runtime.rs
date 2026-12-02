@@ -14,7 +14,7 @@ use bevy::app::ScheduleRunnerPlugin;
 use bevy::log::{BoxedLayer, LogPlugin, tracing_subscriber};
 use bevy::prelude::*;
 use bevy::render::renderer::RenderAdapterInfo;
-use bevy::window::ExitCondition;
+use bevy::window::{ExitCondition, WindowMode};
 use bevy::winit::WinitPlugin;
 use console::{CaptureTarget, Command, ConsolePlugin, DumpFacts, RunFolder};
 use ui::assets::GuiAssets;
@@ -45,6 +45,12 @@ pub struct RunOptions {
     /// The level editor plays a level's music, its ambient sound and its
     /// sound objects through it, for its user to hear them.
     pub sound: bool,
+    /// The title of a tool's window (the level editor's picker, its model
+    /// viewer and the editor itself). A tool opens as a normal window,
+    /// maximized, with a title bar and a close button, whatever display
+    /// mode the game is set to. Without a title the run opens as the game
+    /// does, in the player's display mode.
+    pub tool_window: Option<&'static str>,
 }
 
 /// Adds a program's own plugins to the game's app (`RunOptions::plugins`).
@@ -185,11 +191,23 @@ pub fn run(options: RunOptions) -> AppExit {
             },
         ));
     } else {
-        app.add_plugins(DefaultPlugins.set(log).set(render).set(WindowPlugin {
-            primary_window: Some(Window {
+        let window = match options.tool_window {
+            Some(title) => {
+                let mut window = Window {
+                    title: title.into(),
+                    mode: WindowMode::Windowed,
+                    ..game_window()
+                };
+                window.set_maximized(true);
+                window
+            }
+            None => Window {
                 mode: crate::display::opening_mode(),
                 ..game_window()
-            }),
+            },
+        };
+        app.add_plugins(DefaultPlugins.set(log).set(render).set(WindowPlugin {
+            primary_window: Some(window),
             close_when_requested: !options.asks_before_closing,
             ..default()
         }))

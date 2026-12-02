@@ -42,16 +42,18 @@ opened (`picker`). On the left are the projects created so far, the most
 recently changed first, each with its game and level. On the right are
 every module of KOTOR 1 and of KOTOR 2 that is installed, with the in-game
 name of its entry area (its `.are` file's `Name`, else the module's own).
-A search box filters the modules by name or by module. A click on a
+The buttons above the list select the game, and a search box filters the
+modules by name or by module. A click on a
 project opens it. A click on a module selects it, and the project's name below
 starts as the module's; Open (or a double-click on the module) opens it.
 The names are read on a separate thread and fill in within a few
-seconds. Under them, "New map" creates a new map (below) whose light,
-fog and sound start as the selected level's. A project is opened once in a process, before any install is read,
+seconds. In the bottom bar, "New map…" opens a dialog that creates a new
+map (below) whose light, fog and sound start as the selected level's.
+Quit, in the top bar, closes the program (also Ctrl+Q). A project is opened once in a process, before any install is read,
 so the picker starts the editor again as a separate program on what was
 selected, and closes.
 
-When Jedi Academy is installed, the picker has a third tab, Jedi Academy,
+When Jedi Academy is installed, the picker has a third game button, Jedi Academy,
 with every level of the game by its name (`t1_sour`, `mp/ffa3`). A level
 selected there opens in the rooms tool, to be cut into rooms ("Jedi Academy
 levels", below). Its project's name starts as the level's, with `-` where
@@ -98,7 +100,7 @@ kjk's global options, so it may stand before or after the verb.
 
 A project can also hold a custom map: a new module, built from the
 games' rooms. `kjk-level-editor GAME NAME --new-map BASE` creates one, or
-the picker's "New map" row does. `--title` gives the name the game
+the picker's "New map…" dialog does. `--title` gives the name the game
 shows; the module's name is used when it is left out. The name has
 lowercase letters, digits and underscores, 12 at most, and no module of
 the install may have it.
@@ -1731,13 +1733,18 @@ folder can send the editor commands. The editor saves only on
 
 ## The editor's window
 
-- **The toolbar**, along the top, has the File menu, selects the tool
-  (Select, Move, Rotate, Scale), turns snapping on and sets its steps, and
-  has Undo, Redo, Save, Play and Audit, and the Collision and Nav switches.
-  It also names the project and says when it has changes that are not
-  saved.
+- **The menu bar**, along the top, has the File, Edit, View, Lighting,
+  Markers, Scripts and Conversations menus. Edit has Undo, Redo and Copy
+  context. View has the Collision and Nav overlays and the Items & quests
+  window. On the right, the menu bar names the project and its level, says
+  "Unsaved" when the project has changes that are not saved, and has the
+  Agent link box.
+- **The toolbar**, under the menu bar, selects the tool (Select, Move,
+  Rotate, Scale, Measure), turns snapping on and sets its steps, and has
+  Undo and Redo. On the right it has Save, Audit, the lighting that Play
+  uses, Play here and Play. It also says how far a bake or an audit is.
 - **The File menu** opens another level without starting the editor by
-  hand. "Open…" shows the picker, "Open recent" lists the other
+  hand. "Back to picker" shows the picker, "Open recent" lists the other
   projects, newest first, and "New map..." asks for a name and creates a new map
   whose light, fog and sound are this level's (a new map's own base, for a
   new map). It also saves and quits. A project is opened once in a
@@ -2093,7 +2100,8 @@ about 20 frames (`wait 20f`) before a screenshot of the result.
 | `edit ui tab rooms` | shows the Rooms tab of a new map |
 
 The picker takes `edit open GAME MODULE [PROJECT]`, `edit new GAME BASE
-NAME` (a new map), `edit search TEXT` and `edit tab k1`, `tsl` or `ja`.
+NAME` (a new map), `edit search TEXT`, `edit tab k1`, `tsl` or `ja`, and
+`edit close`, which closes the picker.
 `edit open ja t1_sour` opens a Jedi Academy level in the rooms tool.
 
 A dump (`dump NAME`) has an `editor` fact: the project, the counts of each
