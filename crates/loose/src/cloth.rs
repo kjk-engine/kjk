@@ -1798,17 +1798,12 @@ impl Cloth {
             let start = self.positions[index];
             if w == 0.0 {
                 self.previous[index] = start;
-                let target = self.targets_now[index];
-                let pushed = out_of_thighs(
-                    target,
-                    &self.pattern.pinned_thighs[index],
-                    &self.capsules_now,
-                    &mut self.pinned_ways[index],
+                self.positions[index] = slide_out_of_thighs(
+                    self.targets_now[index],
+                    (&self.pattern.pinned_thighs[index], &self.capsules_now),
+                    (&mut self.pinned_ways[index], &mut self.pinned_offsets[index]),
+                    WAIST_SPEED * h,
                 );
-                let was = self.pinned_offsets[index];
-                let offset = was + (pushed - target - was).clamp_length_max(WAIST_SPEED * h);
-                self.pinned_offsets[index] = offset;
-                self.positions[index] = target + offset;
                 continue;
             }
             let mut velocity = (start - self.previous[index]) / self.h_was * keep + gravity * h;
@@ -2573,11 +2568,13 @@ impl Cloth {
                             }
                         }
                     }
-                    let pushed = out_of_thighs(at, &thighs, &self.capsules, ways);
-                    let was = self.drawn_offsets[index];
-                    let offset = was + (pushed - at - was).clamp_length_max(self.waist_slide);
-                    self.drawn_offsets[index] = offset;
-                    (at + offset, Vec3::Z, Vec3::Z)
+                    let at = slide_out_of_thighs(
+                        at,
+                        (&thighs, &self.capsules),
+                        (ways, &mut self.drawn_offsets[index]),
+                        self.waist_slide,
+                    );
+                    (at, Vec3::Z, Vec3::Z)
                 }
             };
             let turn = match (was.try_normalize(), now.try_normalize()) {
@@ -2953,6 +2950,23 @@ fn out_of_thighs(at: Vec3, thighs: &Thighs, posed: &[Capsule], ways: &mut Ways) 
         }
     }
     at
+}
+
+/// The place `at`, which the skin carries, moved out of the thighs
+/// (`out_of_thighs`) by an offset that changes by at most `most` from the
+/// last one (`WAIST_SPEED`). A pinned particle and a vertex drawn by its
+/// skin both keep their waist out of the thighs this way. A held particle
+/// takes its pinned offset at the frame's end.
+fn slide_out_of_thighs(
+    at: Vec3,
+    (thighs, posed): (&Thighs, &[Capsule]),
+    (ways, offset): (&mut Ways, &mut Vec3),
+    most: f32,
+) -> Vec3 {
+    let pushed = out_of_thighs(at, thighs, posed, ways);
+    let was = *offset;
+    *offset = was + (pushed - at - was).clamp_length_max(most);
+    at + *offset
 }
 
 /// How fast a waist place's move out of the thighs may change (metres per
