@@ -147,9 +147,17 @@ fn look_toward(
     Some(turn(pitch, yaw))
 }
 
-/// The fighting keys a run's commands can hold (`ui key hold aim`), by
-/// the word that names each: [Aim] raises a blaster, [Attack] fires it.
-const SCRIPTED_FIGHT: [(&str, Key); 2] = [("aim", Key::Aim), ("attack", Key::Attack)];
+/// The fighting and moving keys a run's commands can hold (`ui key hold
+/// aim`), by the word that names each: [Aim] raises a blaster, [Attack]
+/// fires it, and the movement keys move the character.
+const SCRIPTED_FIGHT: [(&str, Key); 6] = [
+    ("aim", Key::Aim),
+    ("attack", Key::Attack),
+    ("forward", Key::Forward),
+    ("backward", Key::Backward),
+    ("left", Key::Left),
+    ("right", Key::Right),
+];
 
 /// The item key held, the presses due, what the player picked and what the
 /// label says.

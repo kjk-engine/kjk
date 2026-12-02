@@ -704,7 +704,9 @@ fn target(
     // A status summary waiting for its OK covers the view as a screen does.
     let summary = ui.vm.summaries.iter().any(|view| view.ok.is_some());
     let looking = aim.0.filter(|_| !ui.stack.is_open() && !summary);
-    ui.vm.crosshair = looking.is_some();
+    // Free of the character, the camera picks along its line with no dot
+    // (`play_view::Aim`).
+    ui.vm.crosshair = looking.is_some() && !aim.1;
     // With a blaster in hand the crosshair is its reticle, its spread eased
     // (`reticle_view::ease`).
     let dt_ms = time.delta_secs() * 1000.0;

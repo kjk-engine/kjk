@@ -192,6 +192,16 @@ impl ThirdPerson {
 /// time instead (`saber_put_away_ms`), or this when that is unknown.
 const GLIDE_MS: f32 = 500.0;
 
+/// How long the camera holds its heading for the view to arrive there as
+/// the character takes the orbit's turn (`View::pay_owed`, ms): a few
+/// ticks of the snapshots' lag.
+const OWED_MS: f32 = 250.0;
+/// After that, the share of what is still owed eased out each second, as
+/// a let-go orbit comes back (`camera_tune`).
+const OWED_RETURN: f32 = 6.0;
+/// Within this (degrees) the view has arrived, and nothing is owed.
+const OWED_DONE: f32 = 0.5;
+
 /// `blend` (0 to 1) moved toward 1 while `toward` holds, else toward 0,
 /// over `GLIDE_MS`. A frame of no time (a restart) puts it at its end.
 fn glide(blend: f32, toward: bool, frame_ms: f32) -> f32 {
@@ -295,9 +305,12 @@ struct CeilingSearch {
 
 /// Where the crosshair looks this frame (the third-person camera's ray,
 /// metres), none while a conversation or a fixed camera has the view
-/// (`target_view`).
+/// (`target_view`); and whether the crosshair is hidden though it looks:
+/// while the character may stand with Always Face Forward off
+/// (`camera_tune::Orbit::may_stand`), the camera picks what to use along
+/// its own line, wherever it is turned, and shows no dot.
 #[derive(Resource, Default)]
-pub struct Aim(pub Option<sim::target::Look>);
+pub struct Aim(pub Option<sim::target::Look>, pub bool);
 
 /// Whether a conversation, a fixed camera or another player's view has the
 /// camera this frame. The player's own camera modes, a side camera
@@ -528,6 +541,10 @@ struct View {
     render_ms: f64,
     started: bool,
     camera: ThirdPerson,
+    /// The watched character's weapons are put away (none readied, no swap
+    /// under way): the default camera's, where it may stand while the
+    /// camera turns around it (`camera_tune::Orbit::may_stand`).
+    holstered: bool,
     /// The camera the options ask for, and its turn around the watched
     /// character while the orbit key is held (yaw, pitch over the view).
     tune: crate::camera_tune::CameraTune,
@@ -535,6 +552,24 @@ struct View {
     /// or a headless run named a settings file; else JA's camera.
     tuned: bool,
     orbit: [f32; 2],
+    /// The character may stand with Always Face Forward off
+    /// (`camera_tune::Orbit::may_stand`): the camera aims along its own
+    /// line, turned or not, and the crosshair is hidden (`Aim`).
+    loose: bool,
+    /// A turn just handed to the character (`camera_tune::Orbit::hand`)
+    /// and the camera not holding its heading for it yet: the mouse's
+    /// turns since (yaw and pitch), for the heading to take.
+    handed: Option<[f32; 2]>,
+    /// The heading the camera holds (yaw and pitch) while the view it
+    /// follows catches up with the character's turn, and for how long it
+    /// has held it (ms, `pay_owed`).
+    hold: Option<([f32; 2], f32)>,
+    /// What the camera adds to the view this frame (yaw and pitch): the
+    /// way to the heading held, or what is left of it easing out.
+    owed: [f32; 2],
+    /// The view (yaw and pitch) the camera followed last frame, and the
+    /// orbit it added to it.
+    seen_view: Option<([f32; 2], [f32; 2])>,
     /// The shoulder swapped to the other side (`Action::SwapShoulder`).
     swapped: bool,
     /// The third-person camera had the view last frame: the own player's,
@@ -883,8 +918,14 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             tune: crate::camera_tune::CameraTune::default(),
             tuned: windowed,
             orbit: [0.0; 2],
+            loose: false,
+            handed: None,
+            hold: None,
+            owed: [0.0; 2],
+            seen_view: None,
             swapped: false,
             following: false,
+            holstered: true,
             first: FirstPerson::default(),
             fixed: false,
             trace,
@@ -1332,6 +1373,42 @@ impl View {
         }
     }
 
+    /// What the camera adds to the view it follows (`view`, pitch and yaw)
+    /// and the orbit this frame (`owed`). As the character takes a turn
+    /// (`handed`: facing where the camera looks as it moves, or the way it
+    /// was moving as it stops), the camera holds the heading it had last
+    /// frame (last frame's view, orbit and what it owed then), turned by
+    /// the mouse since. It owes the way from the view and the orbit to that
+    /// heading, whichever way the view turns to get there, until the view
+    /// arrives. What is left after `OWED_MS` (a pitch held at its limit)
+    /// eases out as a let-go orbit does.
+    fn pay_owed(&mut self, view: [f32; 3], frame_ms: f32) {
+        let now = [view[1], view[0]];
+        let orbit = self.orbit;
+        let (seen, seen_orbit) = self.seen_view.replace((now, orbit)).unwrap_or((now, orbit));
+        if let Some(turned) = self.handed.take() {
+            let held = std::array::from_fn(|i| seen[i] + seen_orbit[i] + self.owed[i] + turned[i]);
+            self.hold = Some((held, 0.0));
+        }
+        if let Some((held, ms)) = self.hold.as_mut() {
+            *ms += frame_ms;
+            let over = *ms > OWED_MS;
+            self.owed = [
+                crate::camera_tune::around(held[0] - now[0] - orbit[0]),
+                held[1] - now[1] - orbit[1],
+            ];
+            if over || self.owed.iter().all(|owed| owed.abs() < OWED_DONE) {
+                self.hold = None;
+            }
+        } else if self.owed != [0.0; 2] {
+            let back = (frame_ms / 1000.0 * OWED_RETURN).min(1.0);
+            self.owed = self.owed.map(|owed| owed * (1.0 - back));
+        }
+        if self.hold.is_none() && self.owed.iter().all(|owed| owed.abs() < OWED_DONE) {
+            self.owed = [0.0; 2];
+        }
+    }
+
     /// Moves the third-person camera along with the watched player as the
     /// view shows them (`follow_camera`), kept out of the level and its
     /// doors by the camera's box. Nothing happens with no one to watch.
@@ -1340,6 +1417,7 @@ impl View {
         let Some(at) = self.subject(ms, own.as_ref()) else {
             return;
         };
+        self.pay_owed(at.view, frame_ms);
         let walls = (&self.level, self.doors.as_deref());
         let trace = |from, to| stop_short(walls, from, to);
         // A weapon readied in the watched hand (drawn for a fight, not only
@@ -1360,6 +1438,7 @@ impl View {
         let changing = fighter.is_some_and(|f| f.saber.change != sim::combat::saber::Change::None);
         let readied = self.watched.filter(|id| self.cast.readied(*id));
         let armed = readied.is_some() || changing;
+        self.holstered = !armed;
         let holstering = fighter
             .filter(|f| !changing && f.weapon_away(ms as u64))
             .and_then(saber_putting_away);
@@ -1415,9 +1494,10 @@ impl View {
         } else {
             framing.shoulder
         };
+        let orbit = [self.orbit[0] + self.owed[0], self.orbit[1] + self.owed[1]];
         follow_camera(
             &mut self.camera,
-            (&at, &framing, damps, self.orbit),
+            (&at, &framing, damps, orbit),
             shoulder,
             self.cast.rig.quirks,
             frame_ms,
@@ -1701,7 +1781,24 @@ fn view_keys(
     }
     let zoom = orbit.map_or(0.0, |mut orbit| {
         orbit.free = view.following;
+        // The character stands while the camera turns around it only with
+        // its weapons put away, the player's options standing and Always
+        // Face Forward off: the melee and guns cameras always face forward.
+        orbit.may_stand = view.following && view.tuned && view.holstered && !view.tune.face_forward;
         view.orbit = [orbit.yaw, orbit.pitch];
+        view.loose = orbit.may_stand;
+        // A turn just handed to the character: the camera holds its heading
+        // until the view it follows has turned there. The mouse's turns
+        // meanwhile, of the character or the camera around it, turn the
+        // heading held too, so the camera turns with the mouse and nothing
+        // else.
+        let turned = [-orbit.turned.x, orbit.turned.y];
+        if orbit.hand != Vec2::ZERO || view.handed.is_some() {
+            let [yaw, pitch] = view.handed.unwrap_or([0.0; 2]);
+            view.handed = Some([yaw + turned[0], pitch + turned[1]]);
+        } else if let Some((held, _)) = view.hold.as_mut() {
+            *held = [held[0] + turned[0], held[1] + turned[1]];
+        }
         view.swapped = orbit.swapped;
         let zoom = orbit.take_zoom();
         if view.tuned { zoom } else { 0.0 }
@@ -2392,6 +2489,7 @@ fn draw(
     );
     taken_shot.shot = shot;
     aim.0 = aimed.filter(|_| !watching);
+    aim.1 = view.loose;
     // Walk mode starts where play's own camera first stands, behind the
     // player. From then on the fly camera has it, as a `camera` command
     // would.
@@ -2410,10 +2508,12 @@ fn draw(
     }
     // The own commands' crosshair line: the camera's ray off the player's
     // third-person line, while a camera of the player's looks along its
-    // view (its eyes', JA's); none for a conversation's or a fixed one.
+    // view (its eyes', JA's); none for a conversation's or a fixed one, nor
+    // while the camera is free of the character (`View::loose`: no weapon
+    // out, and the camera beside it would skew the line).
     camera_aim.0 = aim
         .0
-        .filter(|_| talk.is_none() && !view.fixed)
+        .filter(|_| talk.is_none() && !view.fixed && !view.loose)
         .map_or([0; 3], |look| {
             let player = sim::motion::MotionState {
                 origin: at.origin,
@@ -2443,6 +2543,8 @@ fn draw(
                 "legs_yaw": view.me.and_then(|me| view.cast.figure(me)?.yaw()),
                 "camera_units": view.camera.location,
                 "camera_target_units": view.camera.target,
+                "camera_looking": view.camera.looking(),
+                "camera_owed": view.owed,
                 "soles_m": soles.to_array(),
                 "watching": view.watched != view.me,
                 "follows": view.watched.map(|id| id.0),
@@ -4582,8 +4684,11 @@ fn place_camera(
     if view.fixed && photo.is_none() {
         return (None, None);
     }
+    // Free of the character (`View::loose`), the camera aims along its own
+    // line however far it is turned around it.
+    let orbit = if view.loose { [0.0; 2] } else { view.orbit };
     let (shot, aim) = camera_shot(
-        (&view.camera, view.orbit, view.camera_mode),
+        (&view.camera, orbit, view.camera_mode),
         (photo, talk, first),
         (soles, fov),
     );

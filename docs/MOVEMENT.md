@@ -204,6 +204,31 @@ walker going round a body it overlapped stopped and started step by step). `moti
   camera uses the default camera's framing, and its sliders and preset are
   grayed. The melee camera uses the default camera's settings by default.
   The guns' camera has its own settings by default, over the shoulder.
+- The default camera's page has an "Always Face Forward" button
+  (`camera.face_forward`, on by default). While it is on, the character
+  always turns with the camera, as in JA. While it is off and the watched
+  character stands still with its weapons put away, the mouse (a pad's
+  right stick, a run's `ui look`) turns the camera around the character,
+  not the character, so the player can look at it from any side. The
+  camera stays where it is turned. As the character moves, it turns to face
+  the way the movement keys or the left stick point from where the camera
+  looks, and runs forward that way: never backward or aside (back runs
+  toward the camera, left runs to the camera's left). It stops facing the
+  way it ran. A walk to a target starts facing where the camera looks.
+  The camera stays put throughout, turning only with the mouse: it holds
+  its heading while the view it follows catches up with each turn
+  (`View::pay_owed`), so it neither flicks back for a frame nor drags.
+  The crosshair is hidden throughout, standing or moving any way, and
+  the camera picks what to use (a door, a creature, a container) along its
+  own line, wherever it is turned.
+  Drawing a weapon turns the character to face where the camera looks:
+  the melee and guns' cameras always face forward, even when
+  they use the default camera's settings. A headless run keeps JA's
+  behaviour unless it names a settings file. `dump` writes an `orbit` fact
+  (its turn, `held`, `may_stand`, `standing`, `running`) and the camera's heading
+  and what it still owes in `play` (`camera_looking`, `camera_owed`),
+  and a run holds the movement keys with `ui key hold forward`
+  (`backward`, `left`, `right`).
 - When the watched character readies a weapon whose camera has its own
   settings, the camera glides to that camera's framing over 0.5 seconds.
   When the weapon is put away, the camera glides back to the default

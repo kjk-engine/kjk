@@ -551,6 +551,15 @@ const CAMERA_GLIDE: &[(&str, &str)] = &[
     ("false", strings::CAMERA_GLIDE_OFF),
 ];
 
+/// Whether the character always faces where the camera looks with its
+/// weapons put away (`camera_tune::FACE_FORWARD`), or stands still while
+/// the camera turns around it until it moves.
+const FACE_FORWARD: &str = "camera.face_forward";
+const FACE_FORWARD_CHOICES: &[(&str, &str)] = &[
+    ("true", strings::FACE_FORWARD_ON),
+    ("false", strings::FACE_FORWARD_OFF),
+];
+
 /// Whether the melee or guns camera uses the default camera's settings.
 const USE_DEFAULT: &[(&str, &str)] = &[
     ("true", strings::USE_DEFAULT_CAMERA_ON),
@@ -635,15 +644,15 @@ enum Reshape {
 
 /// Each page's changes to its layout. The camera page has six buttons
 /// where its layout's sliders stand (the sliders are hidden). The default
-/// camera's page has its preset under its sliders, inside their box. The
-/// melee and guns cameras' pages have the "Use Default Camera Settings"
-/// button above their sliders and their preset under them. The gameplay
-/// page's ways to the camera page and to the sabers' page and the graphics
-/// page's way to the Interface page are framed buttons, as Mouse Settings
-/// and Advanced Options are, not check boxes (first copying `CB_GRASS`
-/// into `CB_FORCESPEED`'s slot when a pre-Aspyr or modded graphics layout
-/// lacks it).
-const RESHAPED: [(&str, Reshape); 18] = [
+/// camera's page has the "Always Face Forward" button above its sliders
+/// and its preset under them. The melee and guns cameras' pages have the
+/// "Use Default Camera Settings" button above their sliders and their
+/// preset under them. The gameplay page's ways to the camera page and to
+/// the sabers' page and the graphics page's way to the Interface page are
+/// framed buttons, as Mouse Settings and Advanced Options are, not check
+/// boxes (first copying `CB_GRASS` into `CB_FORCESPEED`'s slot when a
+/// pre-Aspyr or modded graphics layout lacks it).
+const RESHAPED: [(&str, Reshape); 22] = [
     (
         "options_camera",
         Reshape::Stack(("BTN_ADVANCED", "SLI_MOVIE"), CAMERA_BUTTONS),
@@ -655,8 +664,21 @@ const RESHAPED: [(&str, Reshape); 18] = [
     ("options_camera", Reshape::Unlinked),
     (
         "options_camera_default",
+        Reshape::Stack(("BTN_ADVANCED", "SLI_MOVIE"), &["BTN_SAME"]),
+    ),
+    (
+        "options_camera_default",
+        Reshape::Raise(&["BTN_SAME"], "LBL_MUSIC"),
+    ),
+    (
+        "options_camera_default",
+        Reshape::Lower(CAMERA_SLIDER_TAGS, "BTN_ADVANCED"),
+    ),
+    (
+        "options_camera_default",
         Reshape::Under("BTN_ADVANCED", "SLI_MOVIE"),
     ),
+    ("options_camera_default", Reshape::Unlinked),
     (
         "options_camera_melee",
         Reshape::Stack(("BTN_ADVANCED", "SLI_MOVIE"), &["BTN_SAME"]),
@@ -1009,6 +1031,10 @@ const PAGES: [Spec; 14] = [
         layout: "optsound",
         roles: &[
             ("LBL_TITLE", Text(strings::DEFAULT_CAMERA_OPTIONS)),
+            (
+                "BTN_SAME",
+                Cycle(FACE_FORWARD, FACE_FORWARD_CHOICES, Step::Shown),
+            ),
             ("LBL_MUSIC", Text(strings::CAMERA_DISTANCE)),
             ("SLI_MUSIC", Slider("camera.range")),
             ("LBL_VO", Text(strings::CAMERA_HEIGHT)),
@@ -1024,8 +1050,9 @@ const PAGES: [Spec; 14] = [
             ("BTN_DEFAULT", Defaults),
             ("BTN_BACK", Back),
         ],
-        first: "SLI_MUSIC",
+        first: "BTN_SAME",
         help: &[
+            ("BTN_SAME", Ours(strings::FACE_FORWARD_HELP)),
             ("SLI_MUSIC", Ours(strings::CAMERA_DISTANCE_HELP)),
             ("SLI_VO", Ours(strings::CAMERA_HEIGHT_HELP)),
             ("SLI_FX", Ours(strings::CAMERA_SHOULDER_HELP)),

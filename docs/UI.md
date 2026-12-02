@@ -723,8 +723,9 @@ Running and checking:
   and the body's fade (`MOVEMENT.md`). Each of
   the three cameras' pages is the same layout again: distance, height,
   shoulder and field of view on its sliders and the preset on its
-  Advanced button, moved into the sliders' box. The melee and guns'
-  pages also have a "Use Default Camera Settings" button above the
+  Advanced button, moved into the sliders' box. The default camera's page
+  has an "Always Face Forward" button above the sliders (`MOVEMENT.md`).
+  The melee and guns' pages have a "Use Default Camera Settings" button above the
   sliders, which grays the sliders and the preset while it is on
   (`Role::Unless`). The
   mouse's sensitivity and buttons, key mapping, the
@@ -1243,7 +1244,9 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   hold a bar slot's key with `ui key hold slot N`, where N is the slot from
   1 to 10, and let it go with `ui key up slot N`. They hold [Aim] and
   [Attack] with `ui key hold aim` and `ui key hold attack`, and let them go
-  with `ui key up aim` and `ui key up attack`. `ui look 10 -5` turns the
+  with `ui key up aim` and `ui key up attack`. They hold the movement keys
+  with `ui key hold forward`, `backward`, `left` and `right`, and let them
+  go with `ui key up`. `ui look 10 -5` turns the
   player's view 10° to the right and 5° up. `ui look to 90 0` turns it to a
   yaw of 90° and a level pitch. `ui look at g_sithtroop01` turns it so the
   crosshair's line meets the chest of the nearest living creature with that

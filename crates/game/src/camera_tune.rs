@@ -13,6 +13,10 @@
 //! same presets. Each also has a check box (`camera.melee.same`,
 //! `camera.gun.same`) that makes it use the default camera's settings
 //! instead of its own.
+//! The default camera's page also has Always Face Forward
+//! (`camera.face_forward`, on by default). Off, the character stands
+//! still with its weapons put away while the mouse turns the camera around
+//! it, and turns to face where the camera looks once it moves.
 
 use bevy::prelude::*;
 
@@ -86,6 +90,10 @@ pub(crate) const BODY_FADE: &str = "camera.body_fade";
 /// Whether the camera glides between the default, melee and guns cameras
 /// (`true`), or jumps to the next one at once (`false`).
 pub(crate) const GLIDE: &str = "camera.glide";
+/// Whether the watched character always faces where the camera looks
+/// (`true`, the default), or, with its weapons put away, stands still while
+/// the camera turns around it until it moves (`false`, `Orbit::standing`).
+pub(crate) const FACE_FORWARD: &str = "camera.face_forward";
 /// The guns' camera preset.
 pub(crate) const GUN: &str = "camera.gun";
 /// Whether the guns use the default camera's settings (`true`) or their
@@ -123,10 +131,13 @@ pub(crate) const MELEE_RANGE_KEY: &str = "camera.melee.range";
 
 /// A camera's four sliders, the preset they are named by, and the check
 /// box that makes it use the default camera's settings instead, with that
-/// check box's default (none for the default camera itself).
+/// check box's default (none for the default camera itself); and a setting
+/// of its own page besides, with its default (the default camera's Always
+/// Face Forward).
 pub(crate) struct Profile {
     pub(crate) preset: &'static str,
     same: Option<(&'static str, &'static str)>,
+    own: Option<(&'static str, &'static str)>,
     keys: [&'static str; 4],
     defaults: [&'static str; 4],
 }
@@ -137,6 +148,7 @@ pub(crate) struct Profile {
 pub(crate) const DEFAULT: Profile = Profile {
     preset: PRESET,
     same: None,
+    own: Some((FACE_FORWARD, "true")),
     keys: [RANGE.key, HEIGHT.key, SHOULDER.key, FOV.key],
     defaults: PRESETS[0].1,
 };
@@ -146,6 +158,7 @@ pub(crate) const DEFAULT: Profile = Profile {
 pub(crate) const MELEE: Profile = Profile {
     preset: MELEE_PRESET,
     same: Some((MELEE_SAME, "true")),
+    own: None,
     keys: [
         MELEE_RANGE_KEY,
         "camera.melee.height",
@@ -160,6 +173,7 @@ pub(crate) const MELEE: Profile = Profile {
 pub(crate) const GUNS: Profile = Profile {
     preset: GUN,
     same: Some((GUN_SAME, "false")),
+    own: None,
     keys: [
         GUN_RANGE_KEY,
         "camera.gun.height",
@@ -201,6 +215,7 @@ impl Profile {
         let named = preset.map_or("custom", |(name, _)| name);
         self.same
             .into_iter()
+            .chain(self.own)
             .chain(std::iter::once((self.preset, named)))
             .chain(self.keys.into_iter().zip(self.defaults))
     }
@@ -381,6 +396,10 @@ pub struct CameraTune {
     pub glide: bool,
     pub tracking: Tracking,
     pub body_fade: bool,
+    /// Whether the watched character always faces where the camera looks
+    /// (`FACE_FORWARD`, on unless set); off, it stands still while the camera turns
+    /// around it, with its weapons put away, until it moves.
+    pub face_forward: bool,
 }
 
 impl Default for CameraTune {
@@ -401,6 +420,7 @@ impl CameraTune {
             glide: value(GLIDE).is_none_or(|on| on != "false"),
             tracking: Tracking::named(value(TRACKING).unwrap_or("ja")),
             body_fade: value(BODY_FADE).is_none_or(|on| on != "false"),
+            face_forward: value(FACE_FORWARD) != Some("false"),
         }
     }
 }
@@ -428,8 +448,9 @@ pub(crate) const NEAREST: &str = "0.00";
 
 /// The camera turned around the character while the orbit key is held
 /// (degrees over the view: yaw to the left, pitch down), easing back
-/// behind it once let go; and the zoom asked for and not taken yet (steps,
-/// in above 0).
+/// behind it once let go, or while the character stands (`standing`),
+/// staying where it is turned; and the zoom asked for and not taken yet
+/// (steps, in above 0).
 #[derive(Resource, Debug, Default)]
 pub struct Orbit {
     pub yaw: f32,
@@ -445,6 +466,34 @@ pub struct Orbit {
     /// A run's commands hold the orbit, turning to this yaw and pitch
     /// (`script`).
     scripted: Option<[f32; 2]>,
+    /// The character may stand still while the camera turns around it
+    /// (`play_view` says so each frame): the third-person camera has the
+    /// view, the weapons are put away, and Always Face Forward is off
+    /// (`CameraTune::face_forward`).
+    pub(crate) may_stand: bool,
+    /// The character stands still while the mouse (a pad's right stick, a
+    /// run's `ui look`) turns the camera around it, not the character
+    /// (`PlayerInput::read`). It ends as the character moves.
+    pub(crate) standing: bool,
+    /// The character moves with the keys or the left stick while it may
+    /// stand: it faces the way they point from where the camera looks, and
+    /// runs forward that way, never backward or aside (`PlayerInput::read`
+    /// sends their push as forward only).
+    pub(crate) running: bool,
+    /// The orbit's turn belongs to standing or running (`may_stand`), and
+    /// goes to the character once it may stand no longer.
+    loose: bool,
+    /// The turn the character takes this frame (x to the right, y down, as
+    /// `Look::turn` takes them): as it starts to move, or the keys point
+    /// another way, it faces the way they point from where the camera
+    /// looks; as it may stand no longer, it faces where the camera looks.
+    /// The camera stays where it was either way (`play_view` holds its
+    /// heading while the view catches up).
+    pub(crate) hand: Vec2,
+    /// The mouse's (the right stick's) turn this frame, as `hand`, of the
+    /// character or of the camera around it: the camera holding its
+    /// heading through a hand turns with it (`play_view`).
+    pub(crate) turned: Vec2,
 }
 
 /// How fast a run's commands turn the orbit (degrees a second).
@@ -505,14 +554,46 @@ pub(crate) struct CameraInput<'w, 's> {
     wheel: MessageReader<'w, 's, bevy::input::mouse::MouseWheel>,
     screens: Option<Res<'w, crate::ui_view::UiOpen>>,
     cursors: Query<'w, 's, &'static bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>,
+    autopilot: Option<Res<'w, crate::target_view::Autopilot>>,
+}
+
+/// Whether the player moves the character this frame: a movement key held,
+/// the left stick pushed, or a walk to a target under way (`target_view`).
+fn moving(actions: &crate::pad::Actions, walking: bool) -> bool {
+    use crate::settings::Action;
+    let keys = [
+        Action::Forward,
+        Action::Backward,
+        Action::Left,
+        Action::Right,
+    ];
+    walking || actions.stick != Vec2::ZERO || keys.into_iter().any(|key| actions.held(key))
+}
+
+/// The way the movement keys or the left stick move the character this
+/// frame, degrees from where the camera looks (to the left above 0, back
+/// toward the camera at 180), none while they do not move it.
+fn going(actions: &crate::pad::Actions) -> Option<f32> {
+    use crate::settings::Action;
+    let key = |action| f32::from(u8::from(actions.held(action)));
+    let ahead = key(Action::Forward) - key(Action::Backward) + actions.stick.y;
+    let right = key(Action::Right) - key(Action::Left) + actions.stick.x;
+    (ahead != 0.0 || right != 0.0).then(|| (-right).atan2(ahead).to_degrees())
 }
 
 /// The orbit and the zoom from this frame's input: the zoom keys; with the
 /// orbit held, the mouse turning the camera around (a pad's right stick
-/// across, its push up or down zooming) and the wheel zooming.
+/// across, its push up or down zooming) and the wheel zooming. While the
+/// character may stand (`Orbit::may_stand`) and does not move, the mouse
+/// turns the camera around it too, and the camera stays there; as it moves,
+/// it faces the way the keys point from where the camera looks and runs
+/// forward; once it may stand no longer, it faces where the camera looks
+/// (`Orbit::hand`).
 pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<Orbit>) {
     use crate::settings::Action;
     let wheel = crate::pick_view::turned(&mut input.wheel);
+    orbit.hand = Vec2::ZERO;
+    orbit.turned = Vec2::ZERO;
     if let Some(to) = orbit.scripted {
         let most = SCRIPT_TURN * time.delta_secs();
         orbit.held = true;
@@ -535,15 +616,63 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
         orbit.zoom += wheel;
     }
     orbit.held = orbit.free && key;
-    if orbit.held {
-        let mouse = crate::sim_host::mouse_look(
+    let mouse = || {
+        crate::sim_host::mouse_look(
             input.motion.as_deref(),
             input.feel.as_deref(),
             crate::sim_host::grabbed(input.cursors.iter()),
-        );
+        )
+    };
+    if orbit.held {
+        let mouse = mouse();
+        orbit.turned = Vec2::new(mouse.x + actions.turn.x, mouse.y);
         orbit.yaw = around(orbit.yaw - mouse.x - actions.turn.x);
         orbit.pitch = (orbit.pitch + mouse.y).clamp(-ORBIT_PITCH, ORBIT_PITCH);
         orbit.zoom -= actions.turn.y * PAD_ZOOM;
+        return;
+    }
+    let walking = (input.autopilot.as_deref()).is_some_and(|pilot| pilot.command.is_some());
+    orbit.turned = mouse() + actions.turn;
+    orbit.running = false;
+    if orbit.may_stand {
+        orbit.loose = true;
+        orbit.standing = !moving(actions, walking);
+        if orbit.standing {
+            // Standing, the mouse and the right stick turn the camera
+            // around the character, and it stays where they leave it.
+            let turn = orbit.turned;
+            orbit.yaw = around(orbit.yaw - turn.x);
+            orbit.pitch = (orbit.pitch + turn.y).clamp(-ORBIT_PITCH, ORBIT_PITCH);
+            return;
+        }
+        // Moving, the character faces the way the keys or the stick point
+        // from where the camera looks, and runs forward that way
+        // (`running`, `PlayerInput::read`): never backward or aside. The
+        // camera turns around it as far the other way, so it stays put; the
+        // mouse turns both. A walk to a target faces where the camera looks.
+        let way = going(actions);
+        orbit.running = way.is_some();
+        let way = way.unwrap_or(0.0);
+        let turn = around(way + orbit.yaw);
+        if turn.abs() > ORBIT_DONE || orbit.pitch != 0.0 {
+            orbit.hand = Vec2::new(-turn, orbit.pitch);
+        }
+        orbit.yaw = -way;
+        orbit.pitch = 0.0;
+        return;
+    }
+    orbit.standing = false;
+    if std::mem::take(&mut orbit.loose) {
+        // The character may stand no longer (a weapon drawn, Always Face
+        // Forward on): it turns to face where the camera looks, and the
+        // camera stays put. Once another camera has the view (a
+        // conversation's, the own eyes), the character keeps its facing
+        // and the third-person camera comes back behind it.
+        if orbit.free {
+            orbit.hand = Vec2::new(-orbit.yaw, orbit.pitch);
+        }
+        orbit.yaw = 0.0;
+        orbit.pitch = 0.0;
         return;
     }
     let back = (time.delta_secs() * ORBIT_RETURN).min(1.0);
@@ -636,13 +765,42 @@ pub(crate) fn fade_near(
     }
 }
 
+/// The orbit in a run's `dump`: its turn, and whether the orbit key holds
+/// it, the character may stand and stands (`Orbit`).
+fn orbit_fact(
+    orbit: Res<Orbit>,
+    facts: Option<ResMut<console::DumpFacts>>,
+    due: Option<Res<console::DumpDue>>,
+) {
+    let (Some(mut facts), true) = (facts, due.is_some_and(|due| due.0)) else {
+        return;
+    };
+    facts.0.insert(
+        "orbit".into(),
+        serde_json::json!({
+            "yaw": orbit.yaw,
+            "pitch": orbit.pitch,
+            "held": orbit.held,
+            "may_stand": orbit.may_stand,
+            "standing": orbit.standing,
+            "running": orbit.running,
+        }),
+    );
+}
+
 pub struct CameraTunePlugin;
 
 impl Plugin for CameraTunePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Orbit>()
             .init_resource::<OwnNear>()
-            .add_systems(PreUpdate, steer.after(crate::pad::Sampled))
+            // After the run's commands put their keys and turns in the actions
+            // (`pick_view`), so standing sees them the same frame.
+            .add_systems(
+                PreUpdate,
+                steer.after(crate::pad::Sampled).after(crate::pick_view::Picked),
+            )
+            .add_systems(Update, orbit_fact)
             .add_systems(
                 PostUpdate,
                 fade_near
