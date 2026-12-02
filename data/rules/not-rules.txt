@@ -743,6 +743,7 @@ crates/sim/src/world/movement.rs TOUCH  # the trace's surface epsilon twice over
 crates/sim/src/world/objects.rs DOOR_BODY  # derived from sim::target's pick volumes
 crates/sim/src/world/objects.rs PLACEABLE_BODY  # derived from sim::target's pick volumes
 crates/sim/src/world/powers.rs HELD  # the held powers' list, no number
+crates/sim/src/world/powers.rs THROWS  # the push rows a throw still holds down, spells.2da row numbers
 crates/sim/src/world/remains.rs BACKPACK  # placeables.2da row
 crates/sim/src/world/sabers.rs SABER  # a bit flag on a saber's entity number in bolt traces
 crates/sim/src/world/sabers.rs VIEW_REACH  # a geometric reach, longer than any throw's; not a game number
@@ -788,6 +789,7 @@ crates/sim/src/combat/saber/duel.rs FLAGS  # a format's size: the flags a duel's
 crates/sim/src/combat/saber/duel.rs TIMES  # a format's size: the times a duel's encoding holds
 crates/sim/src/combat/saber/duel.rs OLD_BITS  # a format's layout: where each kept duel flag stood before the one bar
 crates/sim/src/combat/saber/duel.rs OLD_DECAY_AFTER  # a format's layout: which time the one bar dropped, and where it stood
+crates/sim/src/combat/saber/duel.rs OLD_FORCE_AFTER  # a format's layout: where the retired Force refill timers stood before Force regeneration left the duel bar
 crates/sim/src/world/minds.rs MEDITATE_SALT  # a dice salt (a hash constant), no number the game plays by
 crates/sim/src/world/minds.rs CHOICE_SALT  # a dice salt (a hash constant), no number the game plays by
 crates/sim/src/world/sabers/duel.rs ASIDE  # a table of moves (game facts: the knockaways)

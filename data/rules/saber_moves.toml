@@ -206,13 +206,26 @@ see = "sim::motion::play_speed"
 title = "Special Attack Costs"
 summary = """
 Under Jedi Academy's rules, each special attack uses up a percentage of the
-character's maximum Force points. A character without the Force uses up
-stamina instead. Under the Advanced rules, every character uses up the same
+character's maximum Force points. For this cost, a pool larger than
+{saber_moves.costs.force_pool_cap:bare} Force points counts as
+{saber_moves.costs.force_pool_cap:bare}. A character without the Force uses
+up the same percentage of the whole Stamina bar instead. Under the Advanced
+rules, every character uses up the same
 percentage of their maximum Stamina, and no Force points. A character cannot
 make a special attack without enough points left. Under the Advanced rules, a
 tired character cannot make one either.
 """
 applies = ["kind:lightsaber", "kind:melee"]
+
+[costs.force_pool_cap]
+name = "Force Pool Counted for Specials"
+type = "u16"
+value = 40
+unit = "points"
+range = [1, 1000]
+summary = "Under Jedi Academy's rules, a character with Force points is charged for a special attack as if the character's pool were at most {saber_moves.costs.force_pool_cap:bare} Force points. The Stamina bar of a character without the Force is counted whole."
+source = "ours (Force rebalance, rule 13)"
+see = "sim::combat::saber::Kit::charged_pool"
 
 [costs.kata]
 name = "Kata Cost"

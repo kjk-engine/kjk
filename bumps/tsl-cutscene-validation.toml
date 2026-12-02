@@ -1,0 +1,5 @@
+[formats]
+save = "dialog orientation and head-follow locks persist in `script::State` (`lock_turn`, `lock_head`) across conversations instead of living only on active conversations."
+
+[migrations]
+save = "old saves read empty `lock_turn` and `lock_head` sets"

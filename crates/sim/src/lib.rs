@@ -145,6 +145,8 @@ pub use world::feats;
 #[cfg(feature = "probes")]
 pub use world::floor_probes;
 #[cfg(feature = "probes")]
+pub use world::force_points_probes;
+#[cfg(feature = "probes")]
 pub use world::force_probes;
 #[cfg(feature = "probes")]
 pub use world::galaxy;

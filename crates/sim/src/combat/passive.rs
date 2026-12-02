@@ -209,13 +209,18 @@ pub fn skill_bonus(feats: &Feats, skill: usize) -> i32 {
 }
 
 /// Dueling, Improved, Master: +1, +2, +3 to hit and to defence with one
-/// one-handed weapon in the right hand and nothing in the left.
+/// one-handed weapon in the right hand and nothing in the left, and in KOTOR 2
+/// (`flags::TSL`) when fighting unarmed (`[None, None]`).
 pub fn dueling(sheet: &Sheet) -> i32 {
-    match sheet.weapons {
-        [Some(weapon), None] if weapon.build & build::ONE_HANDED != 0 => {
-            tier(&sheet.feats, &feats::DUELING)
-        }
-        _ => 0,
+    let eligible = match sheet.weapons {
+        [Some(weapon), None] => weapon.build & build::ONE_HANDED != 0,
+        [None, None] => sheet.flags & crate::combat::sheet::flags::TSL != 0,
+        _ => false,
+    };
+    if eligible {
+        best_tier(&sheet.feats, &feats::DUELING) as i32
+    } else {
+        0
     }
 }
 

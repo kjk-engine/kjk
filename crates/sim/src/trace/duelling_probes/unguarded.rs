@@ -372,9 +372,9 @@ fn idle_guard_decisions() -> Result<String, String> {
                 [0, unblocked],
             ),
         ),
-        ("plain at an NPC", plain, npc, passed(0)),
+        ("plain at an NPC", plain, npc, passed(unblocked)),
         ("fake at a player", fake, idle, passed(unblocked)),
-        ("fake at an NPC", fake, npc, passed(0)),
+        ("fake at an NPC", fake, npc, passed(unblocked)),
         (
             "unblockable at a player",
             unblockable,
@@ -391,13 +391,7 @@ fn idle_guard_decisions() -> Result<String, String> {
             "plain at a held block",
             plain,
             held,
-            (
-                false,
-                false,
-                true,
-                parried,
-                [-block::BLOCKED, -block::HELD[0]],
-            ),
+            (false, false, true, parried, [-block::BLOCKED, -block::HELD]),
         ),
         (
             "fake at a held block",

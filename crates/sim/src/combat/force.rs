@@ -433,12 +433,26 @@ pub fn scripted_reach(talent: crate::script::Talent) -> f32 {
     }
 }
 
+/// How far a push or pull of `level` reaches (units): Force Push and Force
+/// Pull the one aimed at within `ja::PUSH_PULL_AIMED`, Force Whirlwind and
+/// Force Wave everyone within their rank's `ja::PUSH_PULL_RANGE`.
+pub fn push_pull_reach(level: u8) -> f32 {
+    match level {
+        0 | 1 => ja::PUSH_PULL_AIMED,
+        2 => ja::PUSH_PULL_RANGE[0],
+        _ => ja::PUSH_PULL_RANGE[1],
+    }
+}
+
 /// What the power button casts with `selected` (`Command::force`): the
 /// power, its level and the row whose cost it pays. A player's choice
 /// (`exact`) casts the row chosen, as KOTOR's quickbar casts the power
 /// picked from it (Force Push though Force Wave is known); a creature's
 /// casts the best row of its chain. A known row JA has no shape for is
 /// `Power::Scripted` where `library` offers it (`Library::offered`).
+/// Pull is cast at the level of the best push the character knows, but it
+/// costs what Force Push costs (`data_row`), whichever push that is
+/// (QUIRKS.md Q-0732).
 pub fn selected(
     powers: &Powers,
     selected: u16,
@@ -446,7 +460,7 @@ pub fn selected(
     library: Option<&crate::script::Library>,
 ) -> Option<(Power, u8, u16)> {
     if selected == PULL {
-        return best(powers, Power::Pull).map(|(row, level)| (Power::Pull, level, row));
+        return best(powers, Power::Pull).map(|(_, level)| (Power::Pull, level, data_row(PULL)));
     }
     let row = selected;
     if !powers.has(row) {
@@ -617,8 +631,9 @@ const GESTURES: [Gesture; 4] = [Gesture::Push, Gesture::Pull, Gesture::Choke, Ge
 pub struct ForceState {
     /// Sim ms at which the pool next regains a point.
     pub regen_at: u64,
-    /// TSL's regeneration's part of a hundredth not yet gained, in
-    /// thousandths (`regenerate_tsl`, the executable's accumulator).
+    /// The part of a hundredth not yet gained, in thousandths: TSL's
+    /// regeneration's (`regenerate_tsl`, the executable's accumulator), or
+    /// KOTOR 1's in combat (`regenerate_fighting`).
     pub fp_carry: i32,
     /// The force buttons held last step: instant powers fire on a press.
     pub held: u16,
@@ -691,7 +706,14 @@ pub struct ForceState {
     /// one counts as recent (sim ms).
     pub recent: u8,
     pub recent_until: u64,
+    /// Until when this character's Force points do not regenerate after a
+    /// power it paid for (sim ms; `CAST_PAUSE_MS` after the payment).
+    pub cast_pause_until: u64,
 }
+
+/// How long Force points stop regenerating after a character pays for a
+/// Force power (ms). A Force Jump does not count as a power here.
+pub const CAST_PAUSE_MS: u64 = rules::force::pool::CAST_PAUSE_MS;
 
 /// The saving throw that first allowed a hold: `Sheet::save`'s index (0
 /// Fortitude, 1 Reflex, 2 Will) and its DC.
@@ -869,16 +891,11 @@ impl ForceState {
         self.save_due.saturating_sub(rounds * ja::ROUND_MS)
     }
 
-    /// Whether a power runs that pauses regeneration (JA: any active power
-    /// but drain alone).
+    /// Whether regeneration stops now: for `CAST_PAUSE_MS` after a power
+    /// was paid for, and while a channel other than drain runs. Toggled
+    /// powers and a Force Jump do not stop it.
     pub fn pausing(&self, now: u64) -> bool {
-        self.speed_until > now
-            || self.protect_until > now
-            || self.absorb_until > now
-            || self.trick_until > now
-            || self.rage_until > now
-            || self.sight_until > now
-            || self.jumping
+        self.cast_pause_until > now
             || self
                 .channel
                 .is_some_and(|channel| channel.power != Power::Drain)
@@ -1016,6 +1033,7 @@ impl ForceState {
         out.u8(self.rolls);
         out.u8(self.recent);
         out.u64(self.recent_until);
+        out.u64(self.cast_pause_until);
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<ForceState, DecodeError> {
@@ -1121,6 +1139,9 @@ impl ForceState {
             state.recent = input.u8()?;
             state.recent_until = input.u64()?;
         }
+        if input.since(crate::since::snapshot::FORCE_REBALANCE_POINTS) {
+            state.cast_pause_until = input.u64()?;
+        }
         Ok(state)
     }
 }
@@ -1193,7 +1214,9 @@ pub fn regenerate_tsl(
     let mut rate = if fighting {
         forms::fp_base(sheet, table.out_of_combat, table.in_combat)
     } else {
-        table.out_of_combat
+        table
+            .out_of_combat
+            .max(table.time * 1000.0 / rules::force::pool::REFILL_MS as f32)
     };
     rate += table.wis_bonus * sheet.modifier(Ability::Wisdom) as f32;
     if sheet.feats.has(REGENERATE_FEAT) {
@@ -1271,11 +1294,55 @@ pub fn regenerate(
     }
 }
 
+/// How fast a character with Force points regains them in combat in KOTOR 1,
+/// in hundredths of a point a second. The base is `force.pool.combat_rate`
+/// plus `force.pool.wisdom_rate` for each point of the Wisdom modifier, and
+/// never less than `force.pool.combat_rate`. Regeneration effects then add
+/// their `percent` of that rate. The rate is never below 0.
+pub fn combat_rate(sheet: &crate::combat::Sheet, percent: i32) -> i32 {
+    use crate::combat::sheet::Ability;
+    const COMBAT_RATE: i32 = rules::force::pool::COMBAT_RATE;
+    const WISDOM_RATE: i32 = rules::force::pool::WISDOM_RATE;
+    let base = (COMBAT_RATE + WISDOM_RATE * sheet.modifier(Ability::Wisdom)).max(COMBAT_RATE);
+    (base * (100 + percent) / 100).max(0)
+}
+
+/// One step of `msec` of regeneration in combat in KOTOR 1: `rate`
+/// hundredths of a point a second (`combat_rate`), up to the pool of
+/// `max_fp` whole points. The part of a hundredth not yet gained waits in
+/// `ForceState::fp_carry`, in thousandths, so the step stays exact. While
+/// `paused` (or full) nothing is gained and the carry clears. The
+/// out-of-combat clock (`regen_at`) clears too, so `regenerate` starts a
+/// full period after the fight.
+pub fn regenerate_fighting(
+    state: &mut ForceState,
+    fp: &mut i32,
+    (max_fp, rate): (u16, i32),
+    paused: bool,
+    msec: u32,
+) {
+    if state.regen_at != 0 {
+        state.regen_at = 0;
+    }
+    let max = i32::from(max_fp) * 100;
+    if paused || *fp >= max || rate <= 0 {
+        if state.fp_carry != 0 {
+            state.fp_carry = 0;
+        }
+        return;
+    }
+    let total = rate.saturating_mul(i32::try_from(msec).unwrap_or(i32::MAX)) + state.fp_carry;
+    *fp = (*fp + total / 1000).min(max);
+    state.fp_carry = if *fp >= max { 0 } else { total % 1000 };
+}
+
 /// A channel's cost this step (C12, hundredths of an FP): nothing for its
 /// first run (`ja::CHANNEL_MS`: the cast paid it), then `cost` per second
-/// held.
-pub fn channel_cost(cost: i32, from: u64, now: u64, msec: u32) -> i32 {
-    if now < from + ja::CHANNEL_MS {
+/// held. A channel whose power's script runs (`scripted`) costs nothing
+/// past its start: a scripted lightning or drain strikes once a use, and a
+/// scripted grip is paid once, when it takes hold.
+pub fn channel_cost(cost: i32, from: u64, now: u64, msec: u32, scripted: bool) -> i32 {
+    if scripted || now < from + ja::CHANNEL_MS {
         0
     } else {
         (cost * i32::try_from(msec).unwrap_or(0) / 1000).max(1)
@@ -1328,7 +1395,6 @@ pub mod ja {
     pub const DELAY_MS: [u64; 2] = channel::DELAY_MS;
     pub const LINE_RANGE: f32 = channel::LINE_RANGE;
     pub const CONE_DOT: f32 = channel::CONE_DOT;
-    pub const IMPACT_EVERY_MS: u64 = channel::IMPACT_EVERY_MS;
     pub const LIGHTNING_RADIUS: f32 = lightning::RADIUS;
     pub const LIGHTNING_POINTS: i32 = lightning::POINTS;
     pub const LIGHTNING_EXTRA: u8 = lightning::EXTRA;
@@ -1356,7 +1422,8 @@ pub mod ja {
     pub const GRIPPING_SCALE: f32 = grip::GRIPPING_SCALE;
     pub const GRIPPED_SCALE: [f32; 2] = grip::GRIPPED_SCALE;
     pub const PUSH_PULL_AIMED: f32 = push::AIMED_REACH;
-    pub const PUSH_PULL_RANGE: f32 = push::AREA_REACH;
+    /// The area throws' reach: rank 2's (Force Whirlwind), rank 3's.
+    pub const PUSH_PULL_RANGE: [f32; 2] = push::AREA_REACH;
     pub const PUSH_PULL_FIELD: [f32; 2] = push::FIELD;
     pub const PUSH_PULL_FRONT: f32 = push::FRONT_DOT;
     pub const PUSH_PULL_STRENGTH: f32 = push::STRENGTH;
@@ -1370,6 +1437,7 @@ pub mod ja {
     pub const KNOCKDOWN_MS: u64 = push::KNOCKDOWN_MS;
     pub const KNOCKDOWN_REACH: f32 = push::KNOCKDOWN_REACH;
     pub const COUNTERED: [f32; 3] = push::COUNTERED;
+    pub const SAVED_STRENGTH: f32 = push::SAVED_STRENGTH;
     pub const WHIRLWIND_DIVISOR: u16 = rules::force::push::whirlwind::LEVEL_DIVISOR;
     pub const WHIRLWIND_LEAST: u16 = rules::force::push::whirlwind::LEAST_DAMAGE;
     pub const ABSORB_THROW: i32 = absorb::THROW_GAIN;

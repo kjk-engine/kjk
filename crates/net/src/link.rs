@@ -679,9 +679,12 @@ impl Link {
     /// The peer is in this process (a host's own player over a loopback):
     /// both sides stop together when the process stalls (a long frame, a
     /// pipeline warm-up), so silence never means it is gone; it ends only
-    /// by leaving or breaking the protocol.
+    /// by leaving or breaking the protocol, and its reliable channel has no
+    /// byte budget.
     pub fn set_in_process(&mut self) {
         self.in_process = true;
+        self.config.budget = None;
+        self.budget.rate = None;
     }
 
     /// Our messages not yet wholly acked (with those before them).

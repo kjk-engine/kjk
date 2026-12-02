@@ -510,9 +510,9 @@ pub struct Talents {
 
 /// The clip a camera model plays for a node's `CameraAnimation` (and a
 /// stunt model for a line with no `AnimList` entry for it): from 1200
-/// (`cut001w`) the one the number names (`fmt_odyssey::dlg::cut_clip`).
+/// (`cut001w`) the one the number names (`fmt_odyssey::dlg::camera_cut_clip`).
 pub fn camera_clip_name(animation: u16) -> Option<String> {
-    let named = (animation >= FIRST_CUT_CLIP).then(|| fmt_odyssey::dlg::cut_clip(animation));
+    let named = (animation >= FIRST_CUT_CLIP).then(|| fmt_odyssey::dlg::camera_cut_clip(animation));
     named.flatten().map(|(name, _)| name)
 }
 
@@ -2392,6 +2392,32 @@ pub struct Cast {
     pub target: ObjectId,
     pub at: [f32; 3],
     pub caught: Vec<ObjectId>,
+    /// The caught a throw's delivery already rolled for, and whether each
+    /// made its Reflex save (`world::powers`, QUIRKS.md Q-0734): none of
+    /// them resisted the Force. The impact's own `ResistForce` and
+    /// `ReflexSave` on one of them answer so instead of rolling again. Only
+    /// the impact's own run reads it: code it defers rolls for itself
+    /// (`Cast::deferred`), so it is never written to a snapshot.
+    pub rolled: Vec<(ObjectId, bool)>,
+}
+
+impl Cast {
+    /// The cast as code its impact defers carries it: without the
+    /// delivery's rolls, which a snapshot does not keep.
+    pub fn deferred(&self) -> Cast {
+        Cast {
+            rolled: Vec::new(),
+            ..self.clone()
+        }
+    }
+
+    /// The delivery's roll for `them`, if it made one: whether it saved.
+    pub fn rolled_for(&self, them: ObjectId) -> Option<bool> {
+        self.rolled
+            .iter()
+            .find(|(who, _)| *who == them)
+            .map(|(_, saved)| *saved)
+    }
 }
 
 /// An event `EventSpellCastAt` made, for `SignalEvent`: the caster, the
@@ -3339,15 +3365,7 @@ impl Step<'_> {
         }
         for npc in self.state.party.members.clone() {
             if !wanted.contains(&npc) {
-                keep_npc(self.view, self.state, self.out, npc);
-            }
-            if !wanted.contains(&npc)
-                && let Some(who) = self.state.party.leave(npc)
-            {
-                let who = ObjectId(who);
-                self.out.changes.push(Change::Leave { who });
-                self.out.changes.push(Change::destroy(who));
-                puppet_leaves(self.view, self.state, self.out, npc);
+                self.dismiss_member(npc);
             }
         }
         let (at, yaw) = self
@@ -3425,6 +3443,44 @@ impl Step<'_> {
             })
     }
 
+    /// Benches companion `npc`: keeps its state, takes it out of the party
+    /// (along with its puppet), clears `slot.object` unless the first seat is
+    /// switched to it, moves unequipped items it carries to the party
+    /// inventory, and destroys its creature in the world.
+    fn dismiss_member(&mut self, npc: u8) {
+        keep_npc(self.view, self.state, self.out, npc);
+        let Some(who) = self.state.party.leave(npc).map(ObjectId) else {
+            return;
+        };
+        self.out.changes.push(Change::Leave { who });
+        puppet_leaves(self.view, self.state, self.out, npc);
+        if self.view.module.game == engine::TSL {
+            let after = self.state.applied.len() as u32;
+            self.state.removed.push((who.0, None, after));
+        }
+        if self.state.party.switched == Some(npc) {
+            return;
+        }
+        if let Some(slot) = self.state.party.available.get_mut(&npc) {
+            slot.object = None;
+        }
+        let carried: Vec<u32> = self
+            .state
+            .items
+            .held_by(who.0)
+            .filter(|(_, held)| held.slot.is_none())
+            .map(|(item, _)| item)
+            .collect();
+        for item in carried {
+            self.state
+                .carry(self.out, ObjectId(item), crate::inventory::PARTY);
+        }
+        if self.view.thing(who).is_some() {
+            self.out.deleted.push(who);
+            self.out.changes.push(Change::destroy(who));
+        }
+    }
+
     /// Runs `script` for `caller` from its start (`None`) or deferred code;
     /// the int it returns, if it ran to its end with one.
     fn run(
@@ -3446,6 +3502,12 @@ impl Step<'_> {
         code: Option<&Deferred>,
         spell: Option<&Cast>,
     ) -> Option<i32> {
+        if let Some(npc) = calls::dismissed(script) {
+            self.runs += 1;
+            *self.report.runs.entry(script.to_string()).or_insert(0) += 1;
+            self.dismiss_member(npc);
+            return None;
+        }
         // Calls a tool queued in a save (`calls::QUEUED`): their program
         // assembled from this level's catalogue, as often as they run.
         let routines = self.library.routines();
@@ -4288,6 +4350,7 @@ impl Step<'_> {
                 target: object,
                 at,
                 caught,
+                rolled: Vec::new(),
             });
         }
         now >= started + u64::from(ms)

@@ -5091,11 +5091,14 @@ fn duel_rules() {
 
 /// TSL's Force rules (`kjk sim probes --only "tsl force"`): the Forms, a
 /// power's cost by alignment and the room's Force rating, Force point
-/// regeneration, and the powers each class is granted. The sim alone
-/// (proposed 2026-11-17, awaiting approval).
+/// regeneration, and the powers each class is granted. Five checks of the
+/// Force rebalance's powers join them: single lightning and drain strikes,
+/// one charge for a scripted grip, the ranges, Speed's damage and a scripted
+/// Force Armor. The sim alone (proposed 2026-11-17, awaiting approval; the
+/// rebalance's checks proposed 2026-11-29).
 #[test]
 fn tsl_force() {
-    probed("tsl force", &sim::force_probes::probes(), 19);
+    probed("tsl force", &sim::force_probes::probes(), 24);
 }
 
 /// Force Scream's ear covering (`kjk sim probes --only "force scream"`): a
@@ -6958,7 +6961,7 @@ fn choice_scores() {
     assert_eq!(choose(&[], &enemy, 0.0), None, "no options");
     let tie = [
         offer(Choice::Power(RESIST_ENERGY)),
-        offer(Choice::Power(STUN)),
+        offer(Choice::Power(LIGHTNING)),
     ];
     let energy_opening = Scene {
         foes: Foes {
@@ -6967,6 +6970,7 @@ fn choice_scores() {
         },
         ..opening(1000)
     };
+    let lightning_or_stun = [offer(Choice::Power(LIGHTNING)), offer(Choice::Power(STUN))];
     let stun_or_heal = [offer(Choice::Power(STUN)), heal];
     let picks = [
         (
@@ -6981,7 +6985,14 @@ fn choice_scores() {
             &tie[..],
             energy_opening,
             0.999,
-            Choice::Power(STUN),
+            Choice::Power(LIGHTNING),
+        ),
+        (
+            "far damage before a stun, pick 0.999",
+            &lightning_or_stun[..],
+            enemy,
+            0.999,
+            Choice::Power(LIGHTNING),
         ),
         (
             "a heal before a stun, pick 0.0",
@@ -16048,4 +16059,19 @@ fn lent_powers_deduplicate_master_force_barrier_by_display_name() {
         relinked.as_deref(),
         Some(k1_master_row.to_string().as_str())
     );
+}
+
+#[test]
+fn cut_clip_separates_body_29_from_camera_39() {
+    use fmt_odyssey::dlg::{camera_cut_clip, cut_clip};
+    assert_eq!(cut_clip(1028), Some(("cut029".into(), false)));
+    assert_eq!(cut_clip(1228), Some(("cut029w".into(), false)));
+    assert_eq!(cut_clip(1428), Some(("cut029l".into(), true)));
+    assert_eq!(cut_clip(1628), Some(("cut029wl".into(), true)));
+    assert_eq!(camera_cut_clip(1028), Some(("cut039".into(), false)));
+    assert_eq!(camera_cut_clip(1228), Some(("cut039w".into(), false)));
+    assert_eq!(camera_cut_clip(1428), Some(("cut039l".into(), true)));
+    assert_eq!(camera_cut_clip(1628), Some(("cut039wl".into(), true)));
+    assert_eq!(cut_clip(1038), Some(("cut039".into(), false)));
+    assert_eq!(camera_cut_clip(1038), Some(("cut039".into(), false)));
 }

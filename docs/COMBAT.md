@@ -163,10 +163,11 @@ as KOTOR's attack and damage ask no standing: a script's `ActionAttack` on
 an ally):
 KOTOR's areas take the caster's enemies, Tatooine's 8-HP banthas live
 through the Sand People's grenades and gaffi sticks [verify]) → at least one hundredth when it harms →
-then, in `hurt`: Knight and Master Speed's extra attacks (× 2 or 3 on a
-weapon hit) → an energy shield (by the hit's damage type) → a battle
-stim's vitality → Force protect (JA's 40/60/80% of the hit up to its cap,
-paid from FP; the rest through, Q-0033) → rage (÷ level + 1, and it can
+then, in `hurt`: Knight and Master Speed's extra attacks (each adds 50% of
+a weapon hit, so × 1.5 or 2, Q-0752) → an energy shield (by the hit's
+damage type) → a battle stim's vitality → Force protect (JA's 40/60/80% of
+the hit up to its cap, paid from FP; the rest through, Q-0033; none where
+the power's script applied its bonuses, Q-0753) → rage (÷ level + 1, and it can
 kill, Q-0044) → Min1HP floor. Integer hundredths, saturating;
 dice from the `authority` stream. A death picks JA's death animation
 (`combat::death`) and move_body goes limp; a creature that lives may flinch
@@ -598,9 +599,21 @@ KOTOR crowd control); a character's best row of a chain is its JA level.
 on the press, and grip, lightning and drain run while their buttons are
 held. Costs are `spells.2da` `forcepoints` (`ModuleData::force_costs`; in
 TSL as its executable adjusts them, below), paid at the cast; a held power
-pays it again per second after its first half second. The pool
-refills in 20 s, paused while a power runs; in TSL its own rule
-replaces that for Force points (below), stamina keeping that refill. JA's shapes and physics: push/pull at 256 × level less 0.7 a unit
+with no script pays it again per second after its first half second. Where
+a power's script runs, a lightning or drain use is half a second, paid
+once and striking once, and a grip is paid once when it takes hold
+(Q-0750, Q-0751). Force Push, Force Pull, Force Wave, lightning and drain
+in a line and the crowd control reach 15 m; Force Whirlwind, Force Storm,
+Death Field and the grips reach 10 m (Q-0754). Out of combat
+the pool refills in 20 s. In a K1 fight a character with Force points
+regains 1 FP a second plus 0.5 for each point of its Wisdom modifier, at
+least 1, plus the percentage of its regeneration effects
+(`force::combat_rate`, Q-0740); stamina and stages without scripts keep
+the 20 s refill. Every power that costs FP stops regeneration for 1 s
+after it is paid (`ForceState::cast_pause_until`, Q-0741), and so do a
+running lightning or grip, a saber special and a flying saber; toggled
+powers and a Force Jump do not. In TSL its own rule replaces all of
+that for Force points (below), stamina keeping the 20 s refill. JA's shapes and physics: push/pull at 256 × level less 0.7 a unit
 (counters, absorb); grip's squeeze, lift, carry and crush; lightning's
 50 ms strikes from the eye (JA's from the origin, Q-0032) and forked
 bolts (Q-0015); drain takes FP and heals; speed scales movement (`force.speed.scale`);
@@ -608,6 +621,26 @@ protect and absorb (and TSL's Fury, JA's rage) exclusive; sight (TSL's
 Force Sight) breaks tricks on its user; mind trick confuses creatures and
 hides the caster from players; crowd control holds a target that fails
 its save (Fortitude, the fear chain Will).
+
+**Throws, heals and absorbing (`Cast::push_pull`, `Cast::heal`,
+`Cast::feed`).** Before Force Push, Force Whirlwind, Force Wave or Force
+Pull throws a target, the target rolls against its Force Resistance and
+then makes a Reflex save against the caster's power DC, on the authority.
+A target that resists is not thrown, not knocked down, and is left out of
+the impact script. A target that saves is thrown at
+`force.push.saved_strength` times the speed and is not knocked down. The
+impact script's own `ResistForce`, `ReflexSave` and
+`GetReflexAdjustedDamage` on a target the throw rolled for answer with the
+throw's rolls (`script::Cast::rolled`, Q-0734), so no target rolls twice.
+A target that is still knocked down, held by Force Whirlwind, or held by a
+state that one of these powers' scripts applied is skipped by the next
+throw, which the caster still pays for (Q-0735). Force Pull costs what
+Force Push costs (Q-0732). Cure, Heal and Master Heal need a free hand and
+hold it out for the cast (Q-0731). A character under Force Resistance or
+Force Immunity gains half of what the caster paid for a throw, or for one
+strike of lightning or drain (`force.absorb`, Q-0733). A full Force Jump
+costs about 7, 5 and 3 Force points at ranks 1, 2 and 3, whatever the
+size of the pool (`force.jump.cost_points`, Q-0730).
 
 **Holds (C11, `ForceState::hold`).** A stun, paralysis, fear, sleep, droid
 stun or Force Whirlwind holds its target for the duration that its script,
@@ -661,8 +694,8 @@ step, decides everything else, damage included: `GetSpellId`, `…Target…`,
 `GetSpellSaveDC` (`force::save_dc`), `ResistForce` (`force::resistance`),
 the saves (d20 + `Sheet::save`; immune: 2), its
 `GetFirst/NextObjectInShape` the caught. Push, lightning, drain, grip and
-crowd control so; a held lightning or drain impacts once a second held,
-a grip at its latch. Choke, Kill and Wound tick from code
+crowd control so; a lightning or drain impacts once a use (a held key
+uses it again after its delay, Q-0750), a grip at its latch. Choke, Kill and Wound tick from code
 their impact defers (K1's iterative damage, 1, 3 and 5 s in), and the grip
 is that damage: it holds while the code waits (no level's time limit), and
 let go (released, out of reach or sight, knocked down) its ticks still to
@@ -708,8 +741,8 @@ grace).
 
 ### KOTOR's effects (`combat::effects`)
 What KOTOR's powers add to JA's (K1's descriptions' numbers): speed
-+2/+4/+4 defence, Knight and Master Speed's extra attacks multiplying a
-weapon hit's budget; Aura, Shield and Armor +2/+4/+6 defence and
++2/+4/+4 defence, Knight and Master Speed's extra attacks each adding 50%
+to a weapon hit's budget; Aura, Shield and Armor +2/+4/+6 defence and
 saves; Whirlwind (push's second level) holds (3 s at most) and strikes for a third
 of the caster's level unless a Reflex save. KOTOR's own effect powers:
 **Valor** (+2/+3/+5 STR, DEX, CON and saves, 20 s, the caster's side
@@ -751,7 +784,7 @@ carry its spell row (`GetEffectSpellId`, `GetHasSpellEffect`, dispel).
   target's most HP; Shock, Lightning, Storm level d6 (at most 10 dice, half
   on a Will save; Storm also drains as many FP); Drain Life and Death Field
   level d4 (at most 10); Disable and Destroy Droid level and level d6;
-  Push and Wave knock down 2 s / 6 s (Reflex: none); Whirlwind
+  Push and Wave stun 2 s / 6 s (after `ResistForce` and a Reflex save); Whirlwind
   ⅓ level a second for 9 s; Stun 9 s, Stasis 12 s, Droid Stun 12 s, Fear
   6 s (a hold is capped at 3 s, and the visuals and icon linked to a hold end
   with it; a permanent link keeps its look); Cure 5 and Heal 10 + level + WIS + CHA to
@@ -798,8 +831,9 @@ Where TSL's rules meet our fight, TSL's win (the owner's call,
   outside every room 0, QUIRKS.md Q-0248) a twentieth off for the light (60 or more) or on for the dark (under 50);
   at least 1; × 1.2 under Force Potency or Mastery. The cast pays it,
   `GetHasSpell` and the minds ask it, `GetSpellForcePointCost` reads it
-  (under Force Body the share its Force points pay). K1 keeps the rows' own costs
-  (its executable loads `forceadjust.2da` too [verify whether it uses it]).
+  (under Force Body the share its Force points pay). K1 adjusts a party
+  member's costs by the same table and Charisma rule, with no room ratings
+  (Q-0742; whether its executable does is not mapped).
 - **Force point regeneration** (`HandleFPRegeneration`): only the party's
   Force users regenerate (its other creatures never do), a rate of
   `regeneration.2da`'s out-of-combat base (1.0), or in a real fight (fake
@@ -841,7 +875,10 @@ of its levels, a template's `ForcePoints`) + the Wisdom modifier a level,
 in K1 the Charisma modifier a level too, + TSL's bonus, at least its
 level (Darth Malak's template holds 35 and his most is 175; his script
 drains a captive Jedi once his FP fall to 50 or his HP to 100). Both
-refill alike (20 s). The bar pays the saber specials
+refill alike out of combat (20 s); in a K1 fight Force points come back
+at their own rate (above). A saber special costs its percentage of the
+bar, a Force pool counted as at most 40 points (`Kit::charged_pool`,
+Q-0743). The bar pays the saber specials
 and the blaster feat specials, 15% each (one a 3 s round
 sustained). With a blaster in hand, [Feat attack] fires the special chosen
 for that type of gun (`combat::picks`: the next-feat key, a creature's

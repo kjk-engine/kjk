@@ -115,6 +115,8 @@ pub mod feat_choice_probes;
 #[cfg(feature = "probes")]
 pub mod floor_probes;
 #[cfg(feature = "probes")]
+pub mod force_points_probes;
+#[cfg(feature = "probes")]
 pub mod force_probes;
 #[cfg(feature = "probes")]
 pub mod held_probes;

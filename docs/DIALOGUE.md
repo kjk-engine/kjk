@@ -321,9 +321,10 @@ where they part, the choice is ours and named.
   `HoldWorldFadeInForDialog` (`SCRIPTS.md`, "Fades"),
   `SetDialogPlaceableCamera` (the camera, below),
   `SetLockOrientationInDialog` and `SetLockHeadFollowInDialog` (an object
-  put on or taken off the lock lists, `Conversation::lock_turn` and
-  `lock_head`, of the conversation whose script runs, else the caller's;
-  a conversation starts with both empty). A node's `Quest` moves
+  put on or taken off the persistent dialog lock lists in
+  `script::State`, `lock_turn` and `lock_head`, mirrored onto active
+  conversations; they persist across conversations even when called
+  before one starts, until explicitly cleared with `FALSE`). A node's `Quest` moves
   the journal (`WORLD-STATE.md`, "The journal"). Not yet: the scripts'
   `bPrivateConversation` (a player's own conversation in co-op is
   another thing, below), `bUseLeader`, the ignore list.
@@ -357,8 +358,11 @@ where they part, the choice is ours and named.
   on the participant's own body (`fmt_odyssey::dlg::cut_clip`; the `l`
   runs looped for the line, the others once): TSL's player afloat, sinking,
   lying and getting up in `101awake` (no stunt models), Atton's and
-  Kreia's lines elsewhere. Both executables' tables name each run's 29th
-  clip as its 39th (`cut039`; neither holds a `cut029`), as played here (QUIRKS Q-0360).
+  Kreia's lines elsewhere. Camera animations (`CameraAnimation`) go
+  through `camera_cut_clip`, where both executables'
+  `GetCameraAnimationName` tables map each run's 29th clip to its 39th
+  (`cut039*`; `QUIRKS.md` Q-0360), while creature `AnimList` clips use
+  `CSWCAnimBase::GetAnimationName` (`cut029*`).
 - **Talking** (render only; outside animated cutscenes and staged
   conversations): a conversation's speaker (`Conversation::speaker`, the
   entry's; never the PC for its replies) loops its chain's `tlknorm`

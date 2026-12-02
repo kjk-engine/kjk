@@ -171,6 +171,14 @@ pub struct State {
     /// Creatures `SetOrientOnClick(FALSE)` keeps from turning in their
     /// conversations (TSL).
     pub unoriented: BTreeSet<u32>,
+    /// Objects `SetLockOrientationInDialog(TRUE)` keeps from turning toward
+    /// the listener in conversations; persists across conversations until
+    /// `SetLockOrientationInDialog(FALSE)` removes them.
+    pub lock_turn: BTreeSet<u32>,
+    /// Objects `SetLockHeadFollowInDialog(TRUE)` keeps from tracking the
+    /// listener with their head; persists across conversations until
+    /// `SetLockHeadFollowInDialog(FALSE)` removes them.
+    pub lock_head: BTreeSet<u32>,
     /// Objects `SetForceAlwaysUpdate(TRUE)` flagged (TSL): a conversation
     /// finds one of them as a line's speaker however far it stands from the
     /// owner (`dialogue::Step::speaker_for`).
@@ -886,6 +894,14 @@ impl State {
         for object in &self.always_update {
             out.u32(*object);
         }
+        out.u32(self.lock_turn.len() as u32);
+        for object in &self.lock_turn {
+            out.u32(*object);
+        }
+        out.u32(self.lock_head.len() as u32);
+        for object in &self.lock_head {
+            out.u32(*object);
+        }
         out.u32(self.uncommandable.len() as u32);
         for object in &self.uncommandable {
             out.u32(*object);
@@ -1231,6 +1247,14 @@ impl State {
         if input.since(crate::since::save::CLAUDE_TSL_ONDERON) {
             for _ in 0..input.u32()? {
                 state.always_update.insert(input.u32()?);
+            }
+        }
+        if input.since(crate::since::save::TSL_CUTSCENE_VALIDATION) {
+            for _ in 0..input.u32()? {
+                state.lock_turn.insert(input.u32()?);
+            }
+            for _ in 0..input.u32()? {
+                state.lock_head.insert(input.u32()?);
             }
         }
         for _ in 0..input.u32()? {
@@ -1634,6 +1658,7 @@ fn decode_cast(input: &mut Reader) -> Result<Option<Cast>, DecodeError> {
         target,
         at,
         caught,
+        rolled: Vec::new(),
     }))
 }
 

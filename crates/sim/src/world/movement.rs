@@ -610,7 +610,9 @@ pub(super) fn move_actors(
         // next fight (`SetCombatState`), and the party's goes out once no
         // conversation has it.
         let member = in_party(avatar, &fighting.0);
-        let fights = fighting.0.target.is_some() || fighting.0.combat_until > clock.time_ms;
+        let fights = (member && fight.0)
+            || fighting.0.target.is_some()
+            || fighting.0.combat_until > clock.time_ms;
         if fighting.0.sheath == Sheath::Lit
             && (fights || (member && !scene_held.talks(&talking.0, id.0)))
         {

@@ -296,6 +296,15 @@ summary = "A creature hostile to the party has between {ai.blades.aggression.ene
 source = "JA: a Jedi NPC's aggression"
 see = "sim::combat::pace::Pace::aggression"
 
+[blades.aggression.boss_least]
+name = "Boss Minimum Aggression"
+type = "i64"
+value = 6
+range = [0, 20]
+summary = "Under the Advanced rules, a hostile Boss has at least {ai.blades.aggression.boss_least} Aggression, so it keeps pressing into melee reach instead of hanging back."
+source = "the owner's playtest review, 2026-11-30"
+see = "sim::combat::pace::Pace::aggression"
+
 [blades.aggression.ally]
 name = "Party Member Aggression"
 type = "i64"
@@ -653,6 +662,17 @@ unit = "ms"
 range = [0, 10000]
 summary = "A creature that wants to reverse its direction first stops moving along that line for {ai.blades.holds.still_ms[0]:s} to {ai.blades.holds.still_ms[1]:s}."
 source = "JA: a Jedi NPC's direction changes"
+see = "sim::combat::pace::Pace::hold"
+
+[blades.holds.boss_still_ms]
+name = "Boss Pause Before Reversing"
+type = "u64"
+value = [400, 800]
+labels = ["least", "most"]
+unit = "ms"
+range = [0, 10000]
+summary = "Under the Advanced rules, a Boss that wants to reverse its direction pauses for {ai.blades.holds.boss_still_ms[0]:s} to {ai.blades.holds.boss_still_ms[1]:s}."
+source = "the owner's playtest review, 2026-11-30"
 see = "sim::combat::pace::Pace::hold"
 
 [blades.holds.again_ms]
@@ -1193,11 +1213,11 @@ see = "sim::combat::pace::WALK_WITHIN"
 [duelling.backing_ms]
 name = "Backing Away Before Chasing"
 type = "u64"
-value = 1500
+value = 600
 unit = "ms"
 range = [0, 10000]
 summary = "Under the Advanced rules, a creature whose target has moved away from it for more than {ai.duelling.backing_ms:s} runs after the target, even when it is within {ai.duelling.walk_within:m}. It walks again as soon as the target is within reach of its weapon."
-source = "the owner's call of 13 November 2026, docs/superpowers/specs/2026-11-13-advanced-enemy-pacing-design.md section 2"
+source = "the owner's playtest review, 2026-11-30"
 see = "sim::combat::pace::walks"
 
 [duelling.receding_speed]
@@ -1361,12 +1381,12 @@ see = "sim::combat::pace::may_charge"
 [duelling.charge.again_ms]
 name = "Wait Between Charges"
 type = "u64"
-value = [8000, 15000]
+value = [4000, 8000]
 labels = ["least", "most"]
 unit = "ms"
 range = [0, 120000]
 summary = "Under the Advanced rules, a creature that has charged does not charge again for {ai.duelling.charge.again_ms[0]:s} to {ai.duelling.charge.again_ms[1]:s}."
-source = "the owner's call of 13 November 2026, docs/superpowers/specs/2026-11-13-advanced-enemy-pacing-design.md section 5"
+source = "the owner's playtest review, 2026-11-30"
 see = "sim::combat::pace::Pace::end_charge"
 
 [duelling.charge.give_up_ms]
@@ -1412,12 +1432,12 @@ title = "Force Powers"
 summary = """
 Under the Advanced rules, a creature uses the Force powers its script chooses
 only between exchanges. It waits until no swing of its own is playing and its
-target is outside the reach of its weapon (or, for a chooser-picked power, in
-a lull between exchanges when neither fighter is swinging). It then starts at
-most one power in a wait that its tier sets. Grenades, medpacs and feats are
-not delayed. A creature that knows Force Push also starts one itself to break a
-block that its target has held for a long time, and a Boss starts one before it
-charges.
+target is outside the reach of its weapon (or, for a chooser-picked power, when
+no swing of its own is playing and either it is a Boss or its target is not
+swinging). It then starts at most one power in a wait that its tier sets.
+Grenades, medpacs and feats are not delayed. A creature that knows Force Push
+also starts one itself to break a block that its target has held for a long
+time, and a Boss starts one before it charges.
 """
 applies = ["kind:lightsaber", "kind:melee", "kind:creature"]
 
@@ -1474,8 +1494,18 @@ type = "i32"
 value = 2
 unit = "swings"
 range = [1, 10]
-summary = "Under the Advanced rules, a creature that does not press a tired target chains at most {ai.duelling.tiers.chain_plain:bare} swings, or its tier's number if that is lower."
+summary = "Under the Advanced rules, an Ordinary or Skilled creature that does not press a tired target chains at most {ai.duelling.tiers.chain_plain:bare} swings, or its tier's number if that is lower."
 source = "Claude's call, 14 November 2026: the spec lets a creature chain more swings only against a tired target, up to its tier's limit"
+see = "sim::combat::pace::chain_limit"
+
+[duelling.tiers.boss_chain_plain]
+name = "Boss Swings in a Plain Chain"
+type = "i32"
+value = 3
+unit = "swings"
+range = [1, 10]
+summary = "Under the Advanced rules, a Boss that does not press a tired target chains up to {ai.duelling.tiers.boss_chain_plain:bare} swings."
+source = "the owner's playtest review, 2026-11-30"
 see = "sim::combat::pace::chain_limit"
 
 [duelling.tiers.rest_ms]
@@ -1511,12 +1541,12 @@ see = "sim::combat::pace::rest_ms"
 [duelling.tiers.rest_ms.boss]
 name = "Rest of a Boss"
 type = "u64"
-value = [500, 1500]
+value = [250, 750]
 labels = ["least", "most"]
 unit = "ms"
 range = [0, 20000]
 summary = "A Boss rests for {ai.duelling.tiers.rest_ms.boss[0]:s} to {ai.duelling.tiers.rest_ms.boss[1]:s} between attacks."
-source = "the owner's call of 13 November 2026, docs/superpowers/specs/2026-11-13-advanced-enemy-pacing-design.md section 7"
+source = "the owner's playtest review, 2026-11-30"
 see = "sim::combat::pace::rest_ms"
 
 [duelling.tiers.guard_delay_ms]
@@ -1791,7 +1821,7 @@ name = "Health That Calls for a Heal"
 value = 0.5
 range = [0.0, 1.0]
 summary = "A character uses a healing power or a medpac only when it or one of its allies has less than {ai.choices.heal_below:bare} times its maximum hit points left."
-detail = "The lower that character's hit points are, the higher the heal scores."
+detail = "The lower that character's hit points are, the higher the heal scores. Drain Life and Death Field also score at least as high as a self-heal when the caster is below this fraction of hit points."
 source = "the designer's call of 18 November 2026, docs/superpowers/specs/2026-11-18-combat-ai-choices-design.md section The chooser"
 see = "sim::combat::choose::score"
 
@@ -1821,10 +1851,10 @@ see = "sim::combat::choose::score"
 
 [choices.scores.disable]
 name = "Disable Score"
-value = 0.8
+value = 0.6
 range = [0.0, 1.0]
 summary = "A disabling power on a standing target scores {ai.choices.scores.disable:bare}."
-source = "combat AI review of 27 November 2026"
+source = "the owner's playtest review, 2026-11-30"
 see = "sim::combat::choose::score"
 
 [choices.scores.counter_buff]
@@ -1845,10 +1875,10 @@ see = "sim::combat::choose::score"
 
 [choices.scores.far_damage]
 name = "Out-of-Reach Damage Score"
-value = 0.65
+value = 0.78
 range = [0.0, 1.0]
-summary = "A damage power used on an out-of-reach target scores {ai.choices.scores.far_damage:bare}."
-source = "combat AI review of 27 November 2026"
+summary = "A damage power or Force Pull used on an out-of-reach target scores {ai.choices.scores.far_damage:bare}."
+source = "the owner's playtest review, 2026-11-30"
 see = "sim::combat::choose::score"
 
 [choices.scores.melee_damage]
@@ -1919,11 +1949,11 @@ see = "sim::combat::choose::side_wait_ms"
 [choices.side_wait_ms.disable]
 name = "Wait After an Ally's Disabling Power"
 type = "u64"
-value = 6000
+value = 10000
 unit = "ms"
 range = [0, 120000]
 summary = "A character uses a power that disables only when no ally it can see has used one in the last {ai.choices.side_wait_ms.disable:s}."
-source = "the designer's call of 19 November 2026"
+source = "the owner's playtest review, 2026-11-30"
 see = "sim::combat::choose::side_wait_ms"
 
 [choices.side_wait_ms.heal]

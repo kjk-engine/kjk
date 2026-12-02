@@ -1172,7 +1172,7 @@ mod probes {
                     lobby.choose(1, Pick::Companion(1), true);
                     lobby.choose(2, Pick::Companion(2), false);
                 },
-                &[("RemovePartyMember", 0), ("AddPartyMember", 2)],
+                &[(sim::script::calls::DISMISS, 0), ("AddPartyMember", 2)],
                 &[(1, 1), (2, 2)],
                 3,
             ),
@@ -1188,7 +1188,7 @@ mod probes {
             (
                 "lobby_start_seats_no_guest_who_left",
                 |lobby| lobby.leave(2),
-                &[("RemovePartyMember", 1)],
+                &[(sim::script::calls::DISMISS, 1)],
                 &[(1, 0)],
                 2,
             ),
