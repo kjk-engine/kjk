@@ -6734,11 +6734,15 @@ impl Engine<'_> {
         let Some(body) = here.or(made) else {
             return false;
         };
-        if self.state.party.switched != Some(npc) {
+        let changing = self.state.party.switched != Some(npc);
+        if changing {
             self.leave_switched();
         }
         if self.state.party.switched.is_none() {
             self.state.put_aside_xp();
+        }
+        if changing {
+            self.state.apply_switched_xp(npc);
         }
         let party = &mut self.state.party;
         if let Some(slot) = party.available.get_mut(&npc) {
@@ -7208,6 +7212,8 @@ impl Engine<'_> {
                         // Its items, sheet and points as it stands, for the
                         // creature made of it next.
                         super::keep_creature(self.view, self.state, self.out, npc, who);
+                        let own_xp = self.state.xp(who.0);
+                        self.state.keep_npc_own_xp(npc, own_xp);
                         self.follow_influence(who)
                     }
                     None if added.is_some() && self.library.influences() => {
@@ -7234,6 +7240,9 @@ impl Engine<'_> {
                     let left = party.leave(npc);
                     party.available.remove(&npc).map(|_| left)
                 });
+                if let Some(npc) = npc {
+                    self.state.clear_npc_own_xp(npc);
+                }
                 if let Some(Some(who)) = gone {
                     self.out.changes.push(Change::Leave { who: ObjectId(who) });
                 }
@@ -7247,6 +7256,7 @@ impl Engine<'_> {
                 let party = &mut self.state.party;
                 let joined = exists && npc.is_some_and(|npc| party.join(npc, who.0));
                 if let (true, Some(npc)) = (joined, npc) {
+                    self.state.clear_npc_own_xp(npc);
                     self.state.takes_in(self.library.items(), who.0);
                     self.out.changes.push(Change::Join { who });
                     self.follow_influence(who);

@@ -238,6 +238,37 @@ that walk on legs can jump.
 source = "kjk (jumping is Jedi Academy's; both games' footstep rows say which droids roll or float)"
 see = "sim::script::Library::legless"
 
+[body.grounded_droid_footsteps]
+name = "Grounded Walking Droids"
+type = "u8"
+value = [2, 3]
+labels = ["droid", "heavy droid"]
+range = [0, 254]
+summary = """
+A droid whose `appearance.2da` row uses creature model type `L` and has the
+footsteps of row {movement.body.grounded_droid_footsteps[0]:bare} or row
+{movement.body.grounded_droid_footsteps[1]:bare} of `footstepsounds.2da` cannot
+jump, crouch or roll. It also cannot flip, run along walls or use Force Jump.
+This covers B-4D4 and the other protocol, war and utility droids. Full-body
+walking droids such as HK-47 use model type `F` and can still jump.
+"""
+source = "kjk (creature-model droids such as protocol droids do not jump; full-body droids such as HK-47 still can)"
+see = "session::library::grounded"
+
+[body.silent_droid_sound]
+name = "Silent Small Droids"
+type = "u8"
+value = 5
+range = [0, 254]
+summary = """
+A droid whose `appearance.2da` row leaves `footsteptype` blank and sets
+`soundapptype` to row {movement.body.silent_droid_sound:bare} of
+`appearancesndset.2da` (`Droid_Small`) cannot jump, crouch or roll. It also
+cannot flip, run along walls or use Force Jump. This covers Bao-Dur's Remote.
+"""
+source = "kjk (TSL leaves Bao-Dur's Remote with a blank footsteptype and soundapptype 5)"
+see = "session::library::grounded"
+
 [keys]
 title = "Controls"
 summary = "Each movement control reads a value from 0 to 127 in each direction."
