@@ -548,15 +548,16 @@ fn project(
     target.point = *last;
 }
 
-/// The models whose box around their meshes is far from their chest, and
-/// the node their reticle is centred on instead (`body_middle`): the
-/// Hutt's (Zax, Gorga), whose tail stretches the box to one side.
-const CHEST_NODES: &[(&str, &str)] = &[("c_hutt", "torsoupr")];
+/// The upper torso's node, the chest a creature's reticle is centred on
+/// (`body_middle`), by the names the games' models give it: the people's
+/// (`torsoupr_g`, Carth, Calo Nord) and the Hutt's (`torsoupr`, Zax, whose
+/// tail stretches its box to one side).
+const CHEST_NODES: &[&str] = &["torsoupr_g", "torsoupr"];
 
-/// The middle of creature `id`'s drawn body (Bevy's space): the middle of
-/// the box around its model's meshes as they rest, where the model stands
-/// now, or its chest node as it is posed for a model in `CHEST_NODES`.
-/// `None` while the body is not drawn.
+/// The middle of creature `id`'s drawn body (Bevy's space): its chest node
+/// as it is posed now (`CHEST_NODES`), or, for a model with none (a droid,
+/// a beast), the middle of the box around its meshes as they rest, where
+/// the model stands now. `None` while the body is not drawn.
 fn body_middle(
     id: sim::SimId,
     roots: &crate::cast::BodyRoots,
@@ -572,14 +573,8 @@ fn body_middle(
         .chain(children.iter_descendants(root))
         .find_map(|entity| models.get(entity).ok())?;
     let ir = &scene.0.models.get(model.index)?.ir;
-    // A model whose box is far from its chest takes its chest node, as it
-    // is posed now (`CHEST_NODES`).
-    let chest = ir.nodes.first().and_then(|root| {
-        let (_, node) = CHEST_NODES
-            .iter()
-            .find(|(name, _)| root.name.eq_ignore_ascii_case(name))?;
-        ir.node_index(node)
-    });
+    // The chest node, as it is posed now (`CHEST_NODES`).
+    let chest = CHEST_NODES.iter().find_map(|node| ir.node_index(node));
     if let Some(node) = chest {
         return Some(globals.get(*model.nodes.get(node)?).ok()?.translation());
     }

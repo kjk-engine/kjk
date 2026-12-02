@@ -1569,14 +1569,14 @@ KOTOR's click on a door, container or creature, made for the JA camera:
   square with a gap in each side (`friendlyreticle`). With the option
   on, a hostile target takes the red one of each (`hostilereticle2`,
   `hostilereticle`). The reticle is drawn adding, as
-  the textures' TXI asks. It is centred on the middle of the target's
-  drawn model: the middle of the box around its meshes as they rest,
-  where the model stands, a creature's body (`target_view::body_middle`)
-  and a door's or placeable's model (`target_view::object_middle`), so a
-  child's sits on its own middle and a footlocker's low on the floor. A
-  model whose box is far from its chest takes its chest node as posed
-  instead (`target_view::CHEST_NODES`): the Hutt's (`c_hutt`, Zax), whose
-  tail stretches its box to one side, takes `torsoupr`. A target whose
+  the textures' TXI asks. A creature's is centred on its chest: its
+  model's upper torso node as it is posed now (`torsoupr_g` on people such
+  as Carth and Calo Nord, `torsoupr` on the Hutt, `target_view::CHEST_NODES`,
+  `target_view::body_middle`). A creature whose model has no such node (a
+  droid, a beast), and a door or placeable, is centred on the middle of
+  its drawn model, the box around its meshes as they rest where the model
+  stands (`target_view::object_middle`), so a footlocker's sits low on the
+  box. A target whose
   model is not drawn, or has no meshes, is centred on the middle of its
   pick volume, half its height over its feet. The reticle is
   half as wide as the pick volume looks at that distance on the screen. An open door has no pick
