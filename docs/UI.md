@@ -716,11 +716,12 @@ Running and checking:
 - The options (`ui::screens::options`, a table per page): gameplay's
   inverted camera and its Camera page (ours, on TSL's unused second
   reverse box, drawn as the Mouse Settings button is; `optsound`'s layout
-  with its sliders hidden and six copies of its Advanced button in their
-  place, `screens::stack_under` and `screens::raise_to`). The six buttons
-  open the Default Camera, Melee Camera and Guns Camera pages, and set
+  with its sliders hidden and seven copies of its Advanced button in their
+  place, `screens::stack_under` and `screens::raise_to`). The seven buttons
+  open the Default Camera, Melee Camera and Guns Camera pages, set
   whether the camera glides between them, how closely the camera follows
-  and the body's fade (`MOVEMENT.md`). Each of
+  and the body's fade (`MOVEMENT.md`), and open the Reticle Visibility
+  page (below). Each of
   the three cameras' pages is the same layout again: distance, height,
   shoulder and field of view on its sliders and the preset on its
   Advanced button, moved into the sliders' box. The default camera's page
@@ -830,37 +831,6 @@ Running and checking:
     it.
   - Notifications in the corner (`display.corner_notices`).
   - Target block at the top centre (`display.target_top`).
-  - Reticle: opens the Reticle page, a list of its own on the same
-    layout (`options_reticle`), with a Default button that puts back its
-    defaults. Each row says whether the crosshair shows for what the
-    player's character uses (`play_view::Hands`, `ui::draw::RETICLES`),
-    after the two rows of the interaction reticle:
-    - Interaction reticle on non-enemies (`display.interact_reticle`): the
-      reticle round a target that is not hostile ("Targeting and use",
-      "The reticle"). It starts on, and an unset setting counts as on
-      (`draw::interact_reticle`). Off, no door, container, corpse or
-      character the player may talk to has a reticle. Their target block
-      still shows.
-    - Interaction reticle on enemies (`display.enemy_reticle`): a hostile
-      target has the reticle too, in red. It starts off.
-    - Reticle when weapons are away (`display.reticle.away`, off). A
-      Force power used with the weapons away follows this row too.
-    - Reticle using melee (`display.reticle.melee`, off): a lightsaber,
-      a sword, a stun baton or the fists readied.
-    - Reticle using blaster hipfire (`display.reticle.blaster`, on): the
-      blaster's own reticle while it is not aimed down its sights. Off,
-      no crosshair shows with a blaster.
-    - Reticle using blaster ADS (`display.reticle.blaster_ads`, on): the
-      blaster's reticle while it is aimed down its sights
-      (`Shooting::aiming`).
-    - Reticle using Force powers (`display.reticle.force`, off): with a
-      melee weapon or a blaster readied, while a power is under way (a
-      channel, a busy hand, or the second after a power is paid for:
-      `play_view::casting`).
-    - Reticle using grenades (`display.reticle.grenade`, on): a grenade
-      readied, to aim the throw by.
-    A medpac, a stim, an energy shield or Security on a lock keeps the
-    row of what the character held when it was used, as the camera does.
   - Frame rate limit (`display.frame_limit`): Off, 30, 60, 90, 120, 144,
     165 or 240 frames per second. KOTOR 2 has no frame rate limit, and it
     starts off. A rate written in the settings file by hand, such as 75,
@@ -886,6 +856,38 @@ Running and checking:
 
   The page's Default button puts all seven back to kjk's defaults
   (`settings::page_keys`).
+- The Reticle Visibility page (`options_reticle`) is kjk's own. The camera
+  page's Reticle Visibility button opens it. It is a list on the Feedback
+  page's layout, with a Default button that puts back its defaults. Each
+  row says whether the crosshair shows for what the
+  player's character uses (`play_view::Hands`, `ui::draw::RETICLES`),
+  after the two rows of the interaction reticle:
+  - Interaction reticle on non-enemies (`display.interact_reticle`): the
+    reticle round a target that is not hostile ("Targeting and use",
+    "The reticle"). It starts on, and an unset setting counts as on
+    (`draw::interact_reticle`). Off, no door, container, corpse or
+    character the player may talk to has a reticle. Their target block
+    still shows.
+  - Interaction reticle on enemies (`display.enemy_reticle`): a hostile
+    target has the reticle too, in red. It starts off.
+  - Reticle when weapons are away (`display.reticle.away`, off). A
+    Force power used with the weapons away follows this row too.
+  - Reticle using melee (`display.reticle.melee`, off): a lightsaber,
+    a sword, a stun baton or the fists readied.
+  - Reticle using blaster hipfire (`display.reticle.blaster`, on): the
+    blaster's own reticle while it is not aimed down its sights. Off,
+    no crosshair shows with a blaster.
+  - Reticle using blaster ADS (`display.reticle.blaster_ads`, on): the
+    blaster's reticle while it is aimed down its sights
+    (`Shooting::aiming`).
+  - Reticle using Force powers (`display.reticle.force`, off): with a
+    melee weapon or a blaster readied, while a power is under way (a
+    channel, a busy hand, or the second after a power is paid for:
+    `play_view::casting`).
+  - Reticle using grenades (`display.reticle.grenade`, on): a grenade
+    readied, to aim the throw by.
+  A medpac, a stim, an energy shield or Security on a lock keeps the
+  row of what the character held when it was used, as the camera does.
 - The combat page (`options_sabers`, "Combat Options") is kjk's own. KOTOR
   2 has no such page. It was named "Saber Options" until the damage
   multipliers joined it. The gameplay page opens it from the unused reverse
@@ -1567,12 +1569,16 @@ KOTOR's click on a door, container or creature, made for the JA camera:
   square with a gap in each side (`friendlyreticle`). With the option
   on, a hostile target takes the red one of each (`hostilereticle2`,
   `hostilereticle`). The reticle is drawn adding, as
-  the textures' TXI asks. A creature's is centred on the middle of its
-  drawn body: the middle of the box around its model's meshes as they
-  rest, where the model stands (`target_view::body_middle`), so a Hutt's
-  sits on its chest and a child's on its own middle. Any other target's,
-  and a creature's whose body is not drawn, is centred on the middle of
-  the target's pick volume, half its height over its feet. The reticle is
+  the textures' TXI asks. It is centred on the middle of the target's
+  drawn model: the middle of the box around its meshes as they rest,
+  where the model stands, a creature's body (`target_view::body_middle`)
+  and a door's or placeable's model (`target_view::object_middle`), so a
+  child's sits on its own middle and a footlocker's low on the floor. A
+  model whose box is far from its chest takes its chest node as posed
+  instead (`target_view::CHEST_NODES`): the Hutt's (`c_hutt`, Zax), whose
+  tail stretches its box to one side, takes `torsoupr`. A target whose
+  model is not drawn, or has no meshes, is centred on the middle of its
+  pick volume, half its height over its feet. The reticle is
   half as wide as the pick volume looks at that distance on the screen. An open door has no pick
   volume of its own, so it is measured as 0.8 metres wide, as a creature is
   (`target_view::RETICLE_LEAST_WIDTH`). Its side is kept between 20 and

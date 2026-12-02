@@ -104,8 +104,7 @@ enum LineKind {
     /// has KOTOR 2's minus and plus arrows at its ends, and a click on one
     /// steps back or on.
     Step(&'static str, Values, Arrows),
-    /// A row that opens another page: the Interface page's Reticle row
-    /// opens the Reticle page (`RETICLES`).
+    /// A row that opens another page.
     Open(&'static str),
 }
 
@@ -730,6 +729,7 @@ const CAMERA_BUTTONS: &[&str] = &[
     "BTN_GLIDE",
     "BTN_FOLLOW",
     "BTN_FADE",
+    "BTN_RETICLE",
 ];
 
 /// How wide the menus are drawn (`MenuWidth`).
@@ -777,7 +777,7 @@ enum Reshape {
     Unlinked,
 }
 
-/// Each page's changes to its layout. The camera page has six buttons
+/// Each page's changes to its layout. The camera page has seven buttons
 /// where its layout's sliders stand (the sliders are hidden). The default
 /// camera's page has the "Always Face Forward" button above its sliders
 /// and its preset under them. The melee and guns cameras' pages have the
@@ -977,7 +977,7 @@ const PAGES: [Spec; 14] = [
         help: &[],
     },
     // Ours, a list on the feedback page's layout as well, opened from the
-    // Interface page: when the crosshair shows (`RETICLES`).
+    // camera page: which reticles show (`RETICLES`).
     Spec {
         name: "options_reticle",
         layout: "optfeedback",
@@ -1025,8 +1025,9 @@ const PAGES: [Spec; 14] = [
         ],
     },
     // Ours, on the sound page's layout: the ways to the default, melee and
-    // guns cameras' pages, how closely the camera follows and whether the
-    // body fades near it. The layout's sliders are hidden here.
+    // guns cameras' pages, how closely the camera follows, whether the body
+    // fades near it, and the way to the Reticle Visibility page. The
+    // layout's sliders are hidden here.
     Spec {
         name: "options_camera",
         layout: "optsound",
@@ -1056,6 +1057,7 @@ const PAGES: [Spec; 14] = [
             ("BTN_GLIDE", Cycle("camera.glide", CAMERA_GLIDE)),
             ("BTN_FOLLOW", Cycle("camera.tracking", CAMERA_FOLLOW)),
             ("BTN_FADE", Cycle("camera.body_fade", ON_OFF)),
+            ("BTN_RETICLE", OpenAs("options_reticle", strings::RETICLE)),
             ("BTN_DEFAULT", Defaults),
             ("BTN_BACK", Back),
         ],
@@ -1067,6 +1069,7 @@ const PAGES: [Spec; 14] = [
             ("BTN_GLIDE", Ours(strings::CAMERA_GLIDE_HELP)),
             ("BTN_FOLLOW", Ours(strings::CAMERA_FOLLOW_HELP)),
             ("BTN_FADE", Ours(strings::BODY_FADE_HELP)),
+            ("BTN_RETICLE", Ours(strings::RETICLE_HELP)),
         ],
     },
     // Ours, the same layout: the default camera, while the weapons are
@@ -1200,10 +1203,9 @@ const PAGES: [Spec; 14] = [
 
 /// The Interface page's rows: the menu width, whether pictures keep their
 /// shape, the text size, the text scale, the notifications in the corner,
-/// and the target block at the top centre, then the Reticle row, which
-/// opens the Reticle page (`RETICLES`). Each one is off or at KOTOR 2's
+/// and the target block at the top centre. Each one is off or at KOTOR 2's
 /// value while its setting is unset.
-const INTERFACE: [Line; 7] = [
+const INTERFACE: [Line; 6] = [
     stepped(
         strings::MENU_WIDTH,
         strings::MENU_WIDTH_HELP,
@@ -1233,14 +1235,10 @@ const INTERFACE: [Line; 7] = [
         strings::CORNER_NOTICES_HELP,
     ),
     ticked_by(TARGET_TOP, strings::TARGET_TOP, strings::TARGET_TOP_HELP),
-    Line {
-        name: Ours(strings::RETICLE),
-        help: Ours(strings::RETICLE_HELP),
-        kind: LineKind::Open("options_reticle"),
-    },
 ];
 
-/// The Reticle page's rows, which the Interface page's Reticle row opens:
+/// The Reticle Visibility page's rows, which the camera page's Reticle
+/// Visibility button opens:
 /// first the interaction reticle round a target that is not hostile (on
 /// while unset) and round a hostile one (off while unset); then whether the
 /// crosshair shows with the weapons away, a melee weapon, a blaster, a

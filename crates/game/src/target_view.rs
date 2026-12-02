@@ -340,6 +340,22 @@ fn model_point(
         &Query<&GlobalTransform>,
     ),
 ) -> Option<Vec3> {
+    let (root, model) = object_model(menu, scene, made, (models, children))?;
+    let ir = &scene.0.models.get(model.index)?.ir;
+    match menu_node(ir, menu.corpse) {
+        Ok(node) => Some(globals.get(*model.nodes.get(node)?).ok()?.translation()),
+        Err(middle) => Some(globals.get(root).ok()?.transform_point(middle)),
+    }
+}
+
+/// The drawn model of the door or placeable `menu`: the entity that holds
+/// it and the model. `None` while it is not drawn.
+fn object_model<'a>(
+    menu: MenuModel,
+    scene: &SceneContent,
+    made: Option<&crate::made::Made>,
+    (models, children): (&'a Query<(Entity, &SceneModel)>, &Query<&Children>),
+) -> Option<(Entity, &'a SceneModel)> {
     let root = scene
         .0
         .instance_models
@@ -351,14 +367,29 @@ fn model_point(
                 .map(|(root, _)| root)
         })
         .or_else(|| made?.prop_root(menu.object))?;
-    let (root, model) = std::iter::once(root)
+    std::iter::once(root)
         .chain(children.iter_descendants(root))
-        .find_map(|entity| models.get(entity).ok())?;
-    let ir = &scene.0.models.get(model.index)?.ir;
-    match menu_node(ir, menu.corpse) {
-        Ok(node) => Some(globals.get(*model.nodes.get(node)?).ok()?.translation()),
-        Err(middle) => Some(globals.get(root).ok()?.transform_point(middle)),
-    }
+        .find_map(|entity| models.get(entity).ok())
+}
+
+/// The middle of the door or placeable `menu`'s drawn model (Bevy's
+/// space): the middle of the box around its meshes as they rest, where the
+/// model stands now. `None` while the model is not drawn, or has no
+/// meshes (a corpse's remains, whose body lies under them).
+fn object_middle(
+    menu: MenuModel,
+    scene: &SceneContent,
+    made: Option<&crate::made::Made>,
+    (models, children, globals): (
+        &Query<(Entity, &SceneModel)>,
+        &Query<&Children>,
+        &Query<&GlobalTransform>,
+    ),
+) -> Option<Vec3> {
+    let (entity, model) = object_model(menu, scene, made, (models, children))?;
+    let bounds = scene.0.models.get(model.index)?.ir.rest_bounds()?;
+    let middle = (Vec3::from_slice(&bounds[..3]) + Vec3::from_slice(&bounds[3..])) / 2.0;
+    Some(globals.get(entity).ok()?.transform_point(middle))
 }
 
 /// The node of `ir` KOTOR 2 floats the block over (`model_point`), or,
@@ -470,15 +501,22 @@ fn project(
     // "Interaction reticle on non-enemies" is on (it is unless set off).
     // A foe has one only while "Interaction reticle on enemies" is on.
     let shown = if target.hostile { on_foes } else { on_others };
-    // A creature's reticle is centred on its drawn body (`body_middle`),
-    // a Hutt's on its middle and a child's on its own, not on the pick
-    // volume, which is a person's size for every creature.
+    // The reticle is centred on the target's drawn model: a creature's
+    // body (`body_middle`), a Hutt's on its middle and a child's on its
+    // own, and a door's or placeable's model (`object_middle`), a
+    // footlocker's low on the floor. The pick volume, a person's size for
+    // every creature and its own size for each object, is kept for a
+    // target whose model is not drawn.
     let drawn_body = targeted
         .creature
         .zip(roots.as_deref())
         .zip(scene.as_deref())
         .and_then(|((id, roots), scene)| {
             body_middle(id, roots, scene, (&models, &children, &globals))
+        })
+        .or_else(|| {
+            let (menu, scene) = targeted.menu_model.zip(scene.as_deref())?;
+            object_middle(menu, scene, made.as_deref(), (&models, &children, &globals))
         });
     let body = targeted
         .body
@@ -510,9 +548,15 @@ fn project(
     target.point = *last;
 }
 
+/// The models whose box around their meshes is far from their chest, and
+/// the node their reticle is centred on instead (`body_middle`): the
+/// Hutt's (Zax, Gorga), whose tail stretches the box to one side.
+const CHEST_NODES: &[(&str, &str)] = &[("c_hutt", "torsoupr")];
+
 /// The middle of creature `id`'s drawn body (Bevy's space): the middle of
 /// the box around its model's meshes as they rest, where the model stands
-/// now. `None` while the body is not drawn.
+/// now, or its chest node as it is posed for a model in `CHEST_NODES`.
+/// `None` while the body is not drawn.
 fn body_middle(
     id: sim::SimId,
     roots: &crate::cast::BodyRoots,
@@ -527,7 +571,19 @@ fn body_middle(
     let (entity, model) = std::iter::once(root)
         .chain(children.iter_descendants(root))
         .find_map(|entity| models.get(entity).ok())?;
-    let bounds = scene.0.models.get(model.index)?.ir.rest_bounds()?;
+    let ir = &scene.0.models.get(model.index)?.ir;
+    // A model whose box is far from its chest takes its chest node, as it
+    // is posed now (`CHEST_NODES`).
+    let chest = ir.nodes.first().and_then(|root| {
+        let (_, node) = CHEST_NODES
+            .iter()
+            .find(|(name, _)| root.name.eq_ignore_ascii_case(name))?;
+        ir.node_index(node)
+    });
+    if let Some(node) = chest {
+        return Some(globals.get(*model.nodes.get(node)?).ok()?.translation());
+    }
+    let bounds = ir.rest_bounds()?;
     let middle = (Vec3::from_slice(&bounds[..3]) + Vec3::from_slice(&bounds[3..])) / 2.0;
     Some(globals.get(entity).ok()?.transform_point(middle))
 }

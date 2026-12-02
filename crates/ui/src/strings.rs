@@ -327,24 +327,20 @@ pub const CORNER_NOTICES: &str = "Notifications in the corner";
 pub const CORNER_NOTICES_HELP: &str = "ON: Notifications such as \"Game saved\", experience gained and a journal entry added slide in at the top right of the screen, under the menu buttons. A datapad you pick up gets a notification of its own there, with the key that reads it.\n\nOFF: Notifications show in the middle of the screen, as in the original game. The status summary of experience, credits and journal entries pauses the game until you press its OK button.";
 pub const TARGET_TOP: &str = "Target block at the top centre";
 pub const TARGET_TOP_HELP: &str = "ON: The target's name, health bar and actions stay at the top centre of the screen, and the chosen action is named under them.\n\nOFF: The target's name, health bar and actions float above the target, as in the original game.";
-pub const RETICLE: &str = "Reticle";
+pub const RETICLE: &str = "Reticle Visibility";
 pub const RETICLE_HELP: &str = "Choose which reticles are visible.\n\nThe interaction reticle is drawn around the door, container, corpse or character you are looking at, and can also be drawn around enemies.\n\nThe crosshair can be shown or hidden with your weapons away, with a melee weapon, with a blaster, aiming down a blaster's sights, while using a Force power, and with a grenade. Medpacs, stims and energy shields keep the crosshair of whatever you were holding when you used them.";
 pub const RETICLE_AWAY: &str = "Reticle when weapons are away";
-pub const RETICLE_AWAY_HELP: &str =
-    "When on, the reticle is visible while your weapons are put away.";
+pub const RETICLE_AWAY_HELP: &str = "When on, the reticle is visible while your weapons are put away.\n\nWhen off, no reticle is visible while your weapons are put away.";
 pub const RETICLE_MELEE: &str = "Reticle using melee";
-pub const RETICLE_MELEE_HELP: &str =
-    "When on, the reticle is visible while a lightsaber or another melee weapon is readied.";
+pub const RETICLE_MELEE_HELP: &str = "When on, the reticle is visible while a lightsaber or another melee weapon is readied.\n\nWhen off, no reticle is visible while a lightsaber or another melee weapon is readied.";
 pub const RETICLE_BLASTER: &str = "Reticle using blaster hipfire";
-pub const RETICLE_BLASTER_HELP: &str = "When on, the blaster's reticle is visible while a blaster is readied and not aimed down its sights.";
+pub const RETICLE_BLASTER_HELP: &str = "When on, the blaster's reticle is visible while a blaster is readied and not aimed down its sights.\n\nWhen off, no reticle is visible while a blaster is readied and not aimed down its sights.";
 pub const RETICLE_BLASTER_ADS: &str = "Reticle using blaster ADS";
-pub const RETICLE_BLASTER_ADS_HELP: &str =
-    "When on, the blaster's reticle is visible while you aim down the sights (ADS) of a blaster.";
+pub const RETICLE_BLASTER_ADS_HELP: &str = "When on, the blaster's reticle is visible while you aim down the sights (ADS) of a blaster.\n\nWhen off, no reticle is visible while you aim down a blaster's sights.";
 pub const RETICLE_FORCE: &str = "Reticle using Force powers";
-pub const RETICLE_FORCE_HELP: &str = "When on, the reticle is visible while you use a Force power with a melee weapon or a blaster readied.\n\nWith your weapons away, a Force power follows \"Reticle when weapons are away\" instead.";
+pub const RETICLE_FORCE_HELP: &str = "When on, the reticle is visible while you use a Force power with a melee weapon or a blaster readied.\n\nWhen off, no reticle is visible while you use a Force power with a melee weapon or a blaster readied.\n\nWith your weapons away, a Force power follows \"Reticle when weapons are away\" instead.";
 pub const RETICLE_GRENADE: &str = "Reticle using grenades";
-pub const RETICLE_GRENADE_HELP: &str =
-    "When on, the reticle is visible while a grenade is readied, to aim the throw.";
+pub const RETICLE_GRENADE_HELP: &str = "When on, the reticle is visible while a grenade is readied, to aim the throw.\n\nWhen off, no reticle is visible while a grenade is readied.";
 pub const INTERACT_RETICLE: &str = "Interaction reticle on non-enemies";
 pub const INTERACT_RETICLE_HELP: &str = "ON: A reticle is drawn around the door, container, corpse or character you can talk to that you are looking at, as in the original game.\n\nOFF: A door, a container, a corpse or a character you can talk to has no reticle around it. The target's name and actions still show.";
 pub const ENEMY_RETICLE: &str = "Interaction reticle on enemies";
