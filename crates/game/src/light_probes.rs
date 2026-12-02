@@ -127,7 +127,7 @@ const SAMPLE_HEIGHT: f32 = 1.0;
 /// walking through a doorway does not pop.
 const EASE_SECONDS: f32 = 0.25;
 /// A model that moved less than this (metres) keeps its light.
-const MOVED: f32 = 0.05;
+pub(crate) const MOVED: f32 = 0.05;
 
 /// The six directions a probe holds light for, in Bevy's space, in the
 /// shader's order: east, west, up, down, south, north.
@@ -142,7 +142,7 @@ const AXES: [Vec3; 6] = [
 
 /// A point of Bevy's space in the game's (z up). The inverse of
 /// `scene::game_to_bevy`.
-fn to_game(v: Vec3) -> Vec3 {
+pub(crate) fn to_game(v: Vec3) -> Vec3 {
     Vec3::new(v.x, -v.z, v.y)
 }
 
@@ -415,7 +415,7 @@ fn grid_key(at: Vec3) -> (i32, i32) {
 }
 
 impl RoomProbes {
-    fn new(probes: Vec<Probe>) -> RoomProbes {
+    pub(crate) fn new(probes: Vec<Probe>) -> RoomProbes {
         let mut grid: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
         for (index, probe) in probes.iter().enumerate() {
             grid.entry(grid_key(probe.at))
@@ -438,37 +438,26 @@ impl RoomProbes {
     /// separable 3D interpolation across `BLEND_REACH` (XY) and `BLEND_Z` (Z)
     /// over lit probes within `BLEND_STOREY`. `None` when no such probe is near.
     pub fn blend(&self, at: Vec3) -> Option<ProbeSample> {
-        let (x, y) = grid_key(at);
-        let span = (BLEND_REACH / SPACING).ceil() as i32;
         let mut sum = [Vec3::ZERO; 6];
         let mut direct_scale = 0.0;
         let mut sun = 0.0;
         let mut sun2 = 0.0;
         let mut weight = 0.0;
-        for dx in -span..=span {
-            for dy in -span..=span {
-                let Some(near) = self.grid.get(&(x + dx, y + dy)) else {
-                    continue;
-                };
-                for &index in near {
-                    let probe = &self.probes[index as usize];
-                    let across = probe.at.truncate().distance(at.truncate());
-                    let dz = (probe.at.z - at.z).abs();
-                    if !probe.lit || across >= BLEND_REACH || dz >= BLEND_STOREY {
-                        continue;
-                    }
-                    let w_xy = (1.0 - across / BLEND_REACH).powi(2).max(1e-4);
-                    let w_z = (1.0 - dz / BLEND_Z).clamp(0.0, 1.0);
-                    let w = w_xy * w_z.max(1e-3);
-                    for (sum, light) in sum.iter_mut().zip(probe.light) {
-                        *sum += light * w;
-                    }
-                    direct_scale += probe.direct_scale * w;
-                    sun += probe.sun * w;
-                    sun2 += probe.sun2 * w;
-                    weight += w;
-                }
+        for (probe, across) in self.across(at) {
+            let dz = (probe.at.z - at.z).abs();
+            if dz >= BLEND_STOREY {
+                continue;
             }
+            let w_xy = (1.0 - across / BLEND_REACH).powi(2).max(1e-4);
+            let w_z = (1.0 - dz / BLEND_Z).clamp(0.0, 1.0);
+            let w = w_xy * w_z.max(1e-3);
+            for (sum, light) in sum.iter_mut().zip(probe.light) {
+                *sum += light * w;
+            }
+            direct_scale += probe.direct_scale * w;
+            sun += probe.sun * w;
+            sun2 += probe.sun2 * w;
+            weight += w;
         }
         (weight > 0.0).then(|| ProbeSample {
             light: sum.map(|light| light / weight),
@@ -477,6 +466,36 @@ impl RoomProbes {
             sun2: sun2 / weight,
             hybrid: self.hybrid,
         })
+    }
+
+    /// The lit probes less than `BLEND_REACH` across the floor from `at`
+    /// (game space), at any height, each with that distance.
+    fn across(&self, at: Vec3) -> impl Iterator<Item = (&Probe, f32)> {
+        let (x, y) = grid_key(at);
+        let span = (BLEND_REACH / SPACING).ceil() as i32;
+        (-span..=span)
+            .flat_map(move |dx| (-span..=span).map(move |dy| (x + dx, y + dy)))
+            .filter_map(|cell| self.grid.get(&cell))
+            .flatten()
+            .map(|&index| &self.probes[index as usize])
+            .filter(|probe| probe.lit)
+            .map(move |probe| (probe, probe.at.truncate().distance(at.truncate())))
+            .filter(|&(_, across)| across < BLEND_REACH)
+    }
+
+    /// The light at `at` (game space) as `blend` reads it, with `at`'s
+    /// height first held between the lowest and the highest of the lit
+    /// probes within reach across the floor. Smoke 4 m up in a hall then
+    /// takes the hall's light from the probes under it. `None` when no lit
+    /// probe is within reach across the floor.
+    pub fn blend_in_layer(&self, at: Vec3) -> Option<ProbeSample> {
+        let (low, high) = self.across(at).map(|(probe, _)| probe.at.z).fold(
+            None,
+            |range: Option<(f32, f32)>, z| {
+                Some(range.map_or((z, z), |(low, high)| (low.min(z), high.max(z))))
+            },
+        )?;
+        self.blend(at.with_z(at.z.clamp(low, high)))
     }
 }
 
@@ -531,18 +550,111 @@ impl AreaProbes {
         room: Option<usize>,
         at: Vec3,
     ) -> Result<ProbeSample, Fallback> {
+        self.read(rooms, room, |probes| probes.blend(at))
+    }
+
+    /// The light at `at` (game space) in room `room`, as `light_at` finds
+    /// it, with each room's probes read by `RoomProbes::blend_in_layer`.
+    pub fn layer_light_at(
+        &self,
+        rooms: &[RoomView],
+        room: Option<usize>,
+        at: Vec3,
+    ) -> Result<ProbeSample, Fallback> {
+        self.read(rooms, room, |probes| probes.blend_in_layer(at))
+    }
+
+    /// What `read` reads in room `room`, else in the first room linked with
+    /// it that has an answer (`light_at`).
+    fn read(
+        &self,
+        rooms: &[RoomView],
+        room: Option<usize>,
+        read: impl Fn(&RoomProbes) -> Option<ProbeSample>,
+    ) -> Result<ProbeSample, Fallback> {
         if self.is_empty() {
             return Err(Fallback::NoProbes);
         }
         let room = room.ok_or(Fallback::Outside)?;
-        if let Some(light) = self.rooms.get(room).and_then(|probes| probes.blend(at)) {
+        if let Some(light) = self.rooms.get(room).and_then(&read) {
             return Ok(light);
         }
         (0..rooms.len().min(self.rooms.len()))
             .filter(|&other| other != room && crate::fight_rooms::linked(rooms, room, other))
-            .find_map(|other| self.rooms[other].blend(at))
+            .find_map(|other| read(&self.rooms[other]))
             .ok_or(Fallback::NoneNear)
     }
+}
+
+/// How much of a sun's light reaches a particle: the mean of how squarely
+/// the six sides of `AXES` face the sun's way. The shader takes the same
+/// mean for a surface with no normal (`probe_light`).
+fn sun_on_particle(way: Vec3, colour: Vec3, share: f32) -> Vec3 {
+    colour * (way.abs().element_sum() / 6.0) * share
+}
+
+/// The room's light on a particle at `at` (game space) in room `room`, as
+/// one colour that multiplies the particle's vertex colour. It is `None`
+/// when no probe with light is within reach across the floor, and the
+/// particle then keeps the area's flat ambient (`particle_light`). A
+/// particle above or below the probes takes the light of the probes under
+/// or over it (`RoomProbes::blend_in_layer`).
+///
+/// The colour is a light level, on the scale the shader's `lighting` and
+/// the rooms' lightmaps use, the same scale as a particle's vertex colour.
+/// The shader decodes a vertex colour with a power of 2.2, which turns a
+/// product of levels into the product of their linear lights. So the
+/// level is multiplied into the vertex colour as it is.
+///
+/// The six sides of the probes' light are averaged, since a particle faces
+/// no side. The lamps stay in that light. A character has half of each
+/// lamp taken out (`without_lamps`) because the shader adds the lamps to
+/// it, and the shader adds no lamp to a particle. Probes the game makes
+/// itself hold their level as the lightmaps store it, sun included. Under
+/// the baked trial the shader doubles a probe's stored level
+/// (`stored_fill::GAIN`). Probes that hold linear light without the sun
+/// (`ProbeSun`, and Phase 3 hybrid probes) take the sun's light added as
+/// `odyssey.wgsl` adds it to a surface with no normal. Their sum is turned
+/// into a level by the bake's curve (`stored_fill::level_of`), or for a
+/// hybrid probe by the power 1 / 2.2, as the shader does. A hybrid probe's
+/// light has none of the fitted lights' direct light, which the shader
+/// adds to a character and which a particle does not get. The level is
+/// held between `rules::lighting::particles::LEAST` and `MOST`.
+pub fn particle_light(
+    probes: &AreaProbes,
+    (rooms, room): (&[RoomView], Option<usize>),
+    at: Vec3,
+    lamps: &[GpuLight],
+    baked: bool,
+) -> Option<Vec3> {
+    let sample = probes.layer_light_at(rooms, room, at).ok()?;
+    let mean = sample.light.iter().copied().sum::<Vec3>() / AXES.len() as f32;
+    let level = if probes.hybrid {
+        let (fallback, fallback2) = match probes.sun {
+            Some(_) => (None, None),
+            None => fallback_suns(lamps),
+        };
+        let sun = probes.sun.map(|sun| (sun.way, sun.colour)).or(fallback);
+        let sun2 = probes.sun2.or(fallback2);
+        let linear = mean.max(Vec3::ZERO)
+            + sun.map_or(Vec3::ZERO, |(way, colour)| {
+                sun_on_particle(way, colour, sample.sun)
+            })
+            + sun2.map_or(Vec3::ZERO, |(way, colour)| {
+                sun_on_particle(way, colour, sample.sun2)
+            });
+        linear.min(Vec3::ONE).powf(1.0 / crate::stored_fill::GAMMA)
+    } else if let Some(sun) = probes.sun.filter(|sun| sun.curve.x > 0.01) {
+        crate::stored_fill::level_of(mean + sun_on_particle(sun.way, sun.colour, sample.sun))
+    } else if baked {
+        mean * crate::stored_fill::GAIN
+    } else {
+        mean
+    };
+    Some(level.clamp(
+        Vec3::splat(rules::lighting::particles::LEAST),
+        Vec3::splat(rules::lighting::particles::MOST),
+    ))
 }
 
 /// A lightmap's texels at a small mip level, as stored (gamma-encoded),

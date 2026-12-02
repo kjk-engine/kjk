@@ -35,6 +35,7 @@ use asset_odyssey::texture::{FrameStrip, TextureIr};
 
 use crate::material::{AreaLight, Lighting, OdysseyMaterial, Surface};
 use crate::model_fx::{SprayAssets, SprayStores};
+use crate::particle_light::{ParticleLight, SpriteLight};
 use crate::quad_list::{QuadList, Quads};
 use crate::scene::SceneEntity;
 use crate::viewer::{Effect, EffectBlend, Effects};
@@ -191,13 +192,34 @@ impl ShaderMeshes {
         self.shaders.get(shader).map(|&(_, look)| look)
     }
 
-    pub(crate) fn fill(&mut self, mut batches: BTreeMap<String, Batch>, assets: SprayAssets) {
+    /// Each shader's mesh made of its batch. An alpha-blended batch that
+    /// does not glow takes the room's light (`SpriteLight::light_quads`),
+    /// and its material says whether it did (`OdysseyMaterial::room_lit`).
+    /// Added and modulating batches are drawn as they are.
+    pub(crate) fn fill(
+        &mut self,
+        mut batches: BTreeMap<String, Batch>,
+        light: &mut SpriteLight<impl Fn(Vec3) -> Option<Vec3>>,
+        assets: SprayAssets,
+    ) {
         let (meshes, buffers, materials) = assets;
-        for (name, (list, _)) in &mut self.shaders {
-            let batch = batches.remove(name).unwrap_or_else(Batch::default);
+        for (name, (list, look)) in &mut self.shaders {
+            let mut batch = batches.remove(name).unwrap_or_else(Batch::default);
             let empty = batch.is_empty();
             if empty && self.empty.contains(name) {
                 continue;
+            }
+            let material = list.drawn().1;
+            if let Some(made) = materials.get(&material)
+                && sprite_takes_light(look.blend, made.params.glow.x)
+            {
+                let ambient = made.params.world_ambient.truncate();
+                let lit = light.light_quads(&batch.positions, &mut batch.colours, ambient);
+                if (made.params.glow.z > 0.5) != lit
+                    && let Some(mut made) = materials.get_mut(&material)
+                {
+                    made.room_lit(lit);
+                }
             }
             let quads = Quads {
                 positions: batch.positions,
@@ -568,6 +590,7 @@ fn draw_effects(
     drawn: Option<ResMut<EffectMeshes>>,
     cameras: Query<(&GlobalTransform, &Projection, &Camera), crate::lifecycle_view::SceneCamera>,
     mut stores: SprayStores,
+    room_light: ParticleLight,
 ) {
     let Some(mut drawn) = drawn else { return };
     let Ok((camera, projection, camera_info)) = cameras.single() else {
@@ -653,7 +676,9 @@ fn draw_effects(
             _ => {}
         }
     }
-    drawn.shaders.fill(batches, stores.assets());
+    drawn
+        .shaders
+        .fill(batches, &mut room_light.sprites(), stores.assets());
     let (meshes, ..) = stores.assets();
     let empty = refraction_indices.is_empty();
     if let Some(mesh) = &drawn.refraction
@@ -664,6 +689,16 @@ fn draw_effects(
         }
         drawn.refraction_empty = empty;
     }
+}
+
+/// Whether an effect shader's sprites take the room's light under Enhanced
+/// lighting (`particle_light`): alpha-blended ones that do not glow
+/// (`glow`, the material's `glow.x`, at most 1). Smoke puffs, dust and
+/// scorch marks on walls are alpha-blended. Added sprites (sparks, energy)
+/// shine by their own light. A modulating sprite (a saber's burn mark)
+/// multiplies the lit wall behind it already.
+pub(crate) fn sprite_takes_light(blend: EffectBlend, glow: f32) -> bool {
+    blend == EffectBlend::Alpha && glow <= 1.0
 }
 
 /// A shader's vertex colour from the effect's colour bytes: additive art
