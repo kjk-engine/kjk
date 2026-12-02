@@ -1437,16 +1437,21 @@ pub struct Cloth {
     /// Each particle's normal, from the sheet at the start of the substep.
     normals: Vec<Vec3>,
     grid: Grid,
-    /// The sheet's edges, each as a triangle with its second end twice, for
-    /// `edge_grid`.
+    /// The sheet's edges, each as a triangle with its second end twice.
     segments: Vec<[u32; 3]>,
-    edge_grid: Grid,
-    /// Where each particle was when `edge_grid` was last filled.
-    edge_grid_at: Vec<Vec3>,
-    /// The edges that `separate_edges` tests against one edge, a bit each.
-    edge_marks: Vec<u64>,
+    edge_sweep: Sweep,
+    /// Where each particle was when the edges' pairs were last found.
+    edge_pairs_at: Vec<Vec3>,
+    /// The triangles that `find_tangles` tests against one edge, a bit
+    /// each.
+    tangle_marks: Vec<u64>,
     /// Each edge's box grown by `separate_edges`'s reach, at its start.
     edge_reach: Vec<(Vec3, Vec3)>,
+    /// The edges after each edge that `separate_edges` tests against it,
+    /// as they were last found. Edge `i`'s run of
+    /// `edge_pairs` starts at `edge_pair_starts[i]`.
+    edge_pair_starts: Vec<u32>,
+    edge_pairs: Vec<u32>,
     /// Whether each particle is part of a crossing of the sheet through
     /// itself, found at the start of the frame (`find_tangles`).
     tangled: Vec<bool>,
@@ -1498,10 +1503,12 @@ impl Cloth {
             segments: (pattern.edges.iter())
                 .map(|edge| [edge.a, edge.b, edge.b])
                 .collect(),
-            edge_grid: Grid::default(),
-            edge_grid_at: Vec::new(),
-            edge_marks: Vec::new(),
+            edge_sweep: Sweep::default(),
+            edge_pairs_at: Vec::new(),
+            tangle_marks: Vec::new(),
             edge_reach: Vec::new(),
+            edge_pair_starts: Vec::new(),
+            edge_pairs: Vec::new(),
             tangled: vec![false; count],
             frames: Vec::new(),
             bone_matrices: Vec::with_capacity(pattern.bones.len()),
@@ -2111,45 +2118,52 @@ impl Cloth {
             positions,
             previous,
             segments,
-            edge_grid,
-            edge_grid_at,
-            edge_marks,
+            edge_sweep,
+            edge_pairs_at,
             edge_reach,
+            edge_pair_starts,
+            edge_pairs,
             tangled,
             targets_now,
             ..
         } = self;
         let weights = &pattern.weights;
+        let mut pairing = Pairing {
+            sweep: edge_sweep,
+            at: edge_pairs_at,
+            starts: edge_pair_starts,
+            pairs: edge_pairs,
+        };
         let half = (pattern.edges.iter())
             .map(|edge| positions[edge.a as usize].distance(positions[edge.b as usize]))
             .fold(0.0, f32::max)
             / 2.0;
         // Two edges meet when the middle of the first lies in the box of
-        // the second as it was at the start, grown by `reach`. The grid only
-        // has to find the edges that can come within the fold, so it holds
-        // each box grown by the fold and `EDGE_SLACK`. It is filled again
-        // when a particle has moved farther than the slack since.
+        // the second as it was at the start, grown by `reach`. The pairs
+        // only have to hold the edges that can come within the fold. They
+        // are found again when a particle has moved farther than
+        // `EDGE_SLACK` since they were last found, which a robe at rest
+        // never does.
         let reach = Vec3::splat(half + fabric.fold);
         edge_reach.clear();
         edge_reach.extend(segments.iter().map(|&[p, q, _]| {
             let (p, q) = (positions[p as usize], positions[q as usize]);
             (p.min(q) - reach, p.max(q) + reach)
         }));
-        edge_grid_at.clone_from(positions);
-        edge_grid.fill(segments, edge_grid_at, fabric.fold + EDGE_SLACK);
-        edge_marks.clear();
-        edge_marks.resize(segments.len().div_ceil(64), 0);
-        let slack = Vec3::splat(EDGE_SLACK);
+        if pairing.moved(positions, None) {
+            pairing.find(segments, positions, fabric.fold);
+        }
         for (i, edge) in pattern.edges.iter().enumerate() {
             let (a, b) = (edge.a as usize, edge.b as usize);
             let middle = (positions[a] + positions[b]) / 2.0;
             let mut after = i;
             'gather: loop {
-                let (p, q) = (edge_grid_at[a], edge_grid_at[b]);
-                edge_grid.mark_overlapping((p.min(q) - slack, p.max(q) + slack), edge_marks);
-                let mut next = after + 1;
-                while let Some(j) = take_mark(edge_marks, next) {
-                    next = j + 1;
+                let (first, last) = (pairing.starts[i] as usize, pairing.starts[i + 1] as usize);
+                for index in first..last {
+                    let j = pairing.pairs[index] as usize;
+                    if j <= after {
+                        continue;
+                    }
                     let (low, high) = edge_reach[j];
                     if !(middle.cmpge(low).all() && middle.cmple(high).all()) {
                         continue;
@@ -2210,19 +2224,12 @@ impl Cloth {
                         let share = (w[k] * shares[k] / sum).clamp(-1.0, 1.0);
                         positions[ends[k]] += way * (-gap * share);
                     }
-                    let most = EDGE_SLACK * EDGE_SLACK;
-                    if ends
-                        .iter()
-                        .any(|&k| positions[k].distance_squared(edge_grid_at[k]) > most)
-                    {
-                        edge_marks.fill(0);
-                        edge_grid_at.clone_from(positions);
-                        edge_grid.fill(segments, edge_grid_at, fabric.fold + EDGE_SLACK);
+                    if pairing.moved(positions, Some(&ends)) {
+                        pairing.find(segments, positions, fabric.fold);
                         after = j;
                         continue 'gather;
                     }
                 }
-                edge_marks.fill(0);
                 break;
             }
         }
@@ -2769,7 +2776,7 @@ impl Cloth {
             pattern,
             positions,
             grid,
-            edge_marks,
+            tangle_marks,
             tangled,
             ..
         } = self;
@@ -2783,14 +2790,14 @@ impl Cloth {
         // middle within `half` of the triangle's box, which is kept as the
         // rule it always was.
         grid.fill(&pattern.triangles, positions, TANGLE_MARGIN);
-        edge_marks.clear();
-        edge_marks.resize(pattern.triangles.len().div_ceil(64), 0);
+        tangle_marks.clear();
+        tangle_marks.resize(pattern.triangles.len().div_ceil(64), 0);
         let margin = Vec3::splat(TANGLE_MARGIN);
         for edge in &pattern.edges {
             let (p, q) = (positions[edge.a as usize], positions[edge.b as usize]);
             let middle = (p + q) / 2.0;
-            grid.mark_overlapping((p.min(q) - margin, p.max(q) + margin), edge_marks);
-            while let Some(t) = take_mark(edge_marks, 0) {
+            grid.mark_overlapping((p.min(q) - margin, p.max(q) + margin), tangle_marks);
+            while let Some(t) = take_mark(tangle_marks, 0) {
                 let corners = pattern.triangles[t];
                 if corners.contains(&edge.a) || corners.contains(&edge.b) {
                     continue;
@@ -3337,6 +3344,102 @@ struct Grid {
 /// How far a particle moves in `Cloth::separate_edges` before its grid is
 /// filled again.
 const EDGE_SLACK: f32 = 0.025;
+
+/// The pairs of edges that `Cloth::separate_edges` tests, kept between
+/// substeps.
+struct Pairing<'a> {
+    sweep: &'a mut Sweep,
+    /// Where each particle was when the pairs were found.
+    at: &'a mut Vec<Vec3>,
+    starts: &'a mut Vec<u32>,
+    pairs: &'a mut Vec<u32>,
+}
+
+impl Pairing<'_> {
+    /// Whether a particle, of `only` or of all, has moved farther than
+    /// `EDGE_SLACK` since the pairs were found, or none were found.
+    fn moved(&self, positions: &[Vec3], only: Option<&[usize]>) -> bool {
+        let most = EDGE_SLACK * EDGE_SLACK;
+        let far = |k: usize| positions[k].distance_squared(self.at[k]) > most;
+        match only {
+            _ if self.at.len() != positions.len() => true,
+            Some(only) => only.iter().any(|&k| far(k)),
+            None => (0..positions.len()).any(far),
+        }
+    }
+
+    /// Each edge of `segments` paired with every later edge whose box,
+    /// grown by `fold` and twice `EDGE_SLACK`, overlaps its own. The boxes
+    /// are swept along x in the order of their low ends, and each box is
+    /// tested against those still open there.
+    fn find(&mut self, segments: &[[u32; 3]], positions: &[Vec3], fold: f32) {
+        self.at.clear();
+        self.at.extend_from_slice(positions);
+        let grown = Vec3::splat(fold / 2.0 + EDGE_SLACK);
+        let Sweep {
+            boxes,
+            order,
+            open,
+            found,
+        } = self.sweep;
+        boxes.clear();
+        boxes.extend(segments.iter().map(|&[p, q, _]| {
+            let (p, q) = (self.at[p as usize], self.at[q as usize]);
+            (p.min(q) - grown, p.max(q) + grown)
+        }));
+        if order.len() != segments.len() {
+            order.clear();
+            order.extend(0..segments.len() as u32);
+        }
+        // The order of the last sweep is nearly right, so an insertion sort
+        // takes about one pass.
+        for k in 1..order.len() {
+            let mut at = k;
+            while at > 0 && boxes[order[at - 1] as usize].0.x > boxes[order[at] as usize].0.x {
+                order.swap(at - 1, at);
+                at -= 1;
+            }
+        }
+        open.clear();
+        found.clear();
+        for &k in order.iter() {
+            let (low, high) = boxes[k as usize];
+            open.retain(|&other| boxes[other as usize].1.x >= low.x);
+            for &other in open.iter() {
+                let (l, h) = boxes[other as usize];
+                if low.cmple(h).all() && l.cmple(high).all() {
+                    found.push((k.min(other), k.max(other)));
+                }
+            }
+            open.push(k);
+        }
+        found.sort_unstable();
+        self.starts.clear();
+        self.pairs.clear();
+        self.starts.push(0);
+        let mut next = 0;
+        for i in 0..segments.len() as u32 {
+            while next < found.len() && found[next].0 == i {
+                self.pairs.push(found[next].1);
+                next += 1;
+            }
+            self.starts.push(self.pairs.len() as u32);
+        }
+    }
+}
+
+/// The scratch of `Pairing::find`.
+#[derive(Debug, Clone, Default)]
+struct Sweep {
+    /// Each edge's grown box.
+    boxes: Vec<(Vec3, Vec3)>,
+    /// The edges in the order of their boxes' low x.
+    order: Vec<u32>,
+    /// The edges whose boxes are open at the sweep's place.
+    open: Vec<u32>,
+    /// The pairs found, the lower edge first.
+    found: Vec<(u32, u32)>,
+}
 
 /// The first marked entry from `from` on, cleared.
 fn take_mark(marks: &mut [u64], from: usize) -> Option<usize> {
