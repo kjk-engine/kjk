@@ -256,6 +256,7 @@ impl OpenNet {
         let config = server_config(seats, TickRate::default(), true, join_key, credentials);
         let mut server = Server::lobby(config);
         server.in_process(host_end.remote());
+        server.set_dismemberment(crate::settings::Settings::read().cut_percent());
         let address = socket.inner().udp_end().and_then(|udp| udp.address());
         let recv_buffer = socket.inner().recv_buffer();
         let steam = socket.inner().steam_id();
@@ -471,6 +472,7 @@ impl Solo {
                 // pipeline warm-up) stalls both sides, so neither times the
                 // other out.
                 server.in_process(host_end.remote());
+                server.set_dismemberment(crate::settings::Settings::read().cut_percent());
                 let address =
                     (socket.as_ref()).and_then(|socket| socket.inner().udp_end()?.address());
                 let recv_buffer = (socket.as_ref()).and_then(|socket| socket.inner().recv_buffer());
@@ -791,6 +793,13 @@ impl Solo {
     /// Shows a mine that went off on `seat`'s player's side without pumping.
     pub(crate) fn record_explosion(&mut self, seat: Seat, explosion: sim::notice::Explosion) {
         lock(&self.hosted).server.explosion(seat, explosion);
+    }
+
+    /// Tells every player that this view cuts a part off `percent` of
+    /// killing blows (`game.dismemberment`), so theirs cut alike.
+    pub fn dismemberment(&mut self, percent: u8) {
+        lock(&self.hosted).server.set_dismemberment(percent);
+        self.pump();
     }
 
     /// Shows a mine that went off on `seat`'s player's side.

@@ -279,3 +279,13 @@ kjk chain k1 --coop           # 2-seat co-op chain (Seat 0 host + Seat 1 guest t
 kjk chain tsl --coop          # TSL 2-seat co-op chain with isolated checkpoints in kjk-artifacts/checkpoints/tsl-coop/
 cargo xtask duo --preset race   # the swoop race in co-op, a run per seat (MINIGAMES.md); --preset turret: the Ebon Hawk's guns
 ```
+
+## Dismemberment
+
+The share of killing blows that cut a part off (`game.dismemberment`,
+`docs/RAGDOLLS.md`) is the host's in a joined session, so every player sees
+the same bodies cut. The welcome carries it (`Welcome::dismemberment`, a
+host that named none leaves a guest its own option), and a change the host
+makes in play is sent to every guest at once (`Message::Dismemberment`,
+`Server::set_dismemberment`, protocol 15). A guest's own option comes back
+when it starts a session of its own (`session::set_host_dismemberment`).

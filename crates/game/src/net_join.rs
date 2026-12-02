@@ -282,6 +282,9 @@ fn attempt(
     conditions: Conditions,
 ) -> Result<Joining, Attempt> {
     let joined = attempt_through_lobby(host, credentials, key, conditions);
+    if joined.is_err() {
+        session::set_host_dismemberment(None);
+    }
     crate::lobby_guest::ended();
     joined
 }
@@ -352,12 +355,19 @@ fn attempt_through_lobby(
                     seat = welcome.seat;
                     seats = welcome.seats;
                     stances = welcome.stances;
+                    session::set_host_dismemberment(welcome.dismemberment);
                     let collision =
                         session::Collision::from_code(welcome.collision).ok_or_else(|| {
                             "the host builds its levels with a collision this build does not know"
                                 .to_string()
                         })?;
                     session::set_collision(collision);
+                }
+                // The host may say how often its view cuts a part off
+                // between the welcome and the level. The guest cuts as
+                // often from then on.
+                ClientEvent::Dismemberment(percent) => {
+                    session::set_host_dismemberment(Some(percent));
                 }
                 ClientEvent::NeedLevel(request) => {
                     let recv_buffer = socket.inner().recv_buffer();
@@ -473,6 +483,12 @@ pub(crate) struct Joined {
     feel: crate::net_feel::Feel,
     #[cfg(feature = "steam")]
     steam_info: Option<(Instant, Option<net::io::SteamLinkInfo>)>,
+}
+
+impl Drop for Joined {
+    fn drop(&mut self) {
+        session::set_host_dismemberment(None);
+    }
 }
 
 /// A joined player's session is under way (its systems run).
@@ -724,6 +740,11 @@ pub(crate) fn advance(
                     told.0.push(text);
                 }
             }
+            // The host changed how often its view cuts a part off: this
+            // one cuts as often.
+            ClientEvent::Dismemberment(percent) => {
+                session::set_host_dismemberment(Some(percent));
+            }
             ClientEvent::Screen(screen) => {
                 if let Some(shown) = shown.as_deref_mut() {
                     shown.0.push(screen);
@@ -787,6 +808,7 @@ pub(crate) fn advance(
             // view follow the old seat's body, so the session ends rather
             // than drive someone else's.
             ClientEvent::Welcome(welcome) if welcome.seat != joined.joining.seat => {
+                session::set_host_dismemberment(None);
                 let why = format!(
                     "the host gave this player seat {} on joining again, not its seat {}: join again",
                     welcome.seat.0, joined.joining.seat.0
@@ -802,6 +824,7 @@ pub(crate) fn advance(
                 joined.ended = Some(why);
             }
             ClientEvent::Welcome(welcome) => {
+                session::set_host_dismemberment(welcome.dismemberment);
                 info!(target: "net", seat = welcome.seat.0, "joined again");
                 if let Some(again) = talk_again.as_deref_mut() {
                     again.0 = true;
