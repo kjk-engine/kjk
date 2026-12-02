@@ -16,8 +16,8 @@
 //!     (`KjkArea`), with the level's `module` and `area` named at its top.
 //!   - `kjk-lighting-<project>.toml`: the kinds of fitting and room levels
 //!     the project changed (`lighting::OwnLighting`).
-//!   - `kjk-bake/<module>/<lightmap>.png`: the bake the project keeps of a
-//!     level.
+//!   - `kjk-bake/<module>/`: the bake the project keeps of a level. Its
+//!     lightmaps are `.klm` files, or `.png` files in an older bake.
 //!   - `kjk-journal-<project>.jrl`: the project's own quests
 //!     (`journal::own_quests`). The game's journal, `global.jrl`, is one
 //!     file for the whole game, so a mod does not bring a copy of it: kjk
@@ -446,7 +446,7 @@ pub fn read(files: &[(String, PathBuf)]) -> Found {
                 Err(why) => found.notes.push(format!("{inside}: {why}")),
             }
         } else if let Some(rest) = inside.strip_prefix("kjk-bake/")
-            && rest.ends_with(".png")
+            && (rest.ends_with(".klm") || rest.ends_with(".png"))
             && let Some((module, _)) = rest.split_once('/')
             && let Some(folder) = path.parent()
         {

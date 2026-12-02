@@ -17,8 +17,10 @@
 //! Publish writes these to the light data, and they leave the file.
 //!
 //! A project also keeps a bake of a level's lightmaps (`kjk detail-bake`)
-//! in its folder, as `kjk-bake/<module>/<lightmap>.png` (`keep_bake`). The
-//! game draws the level's rooms with it while the project is played.
+//! in its folder, in `kjk-bake/<module>/` (`keep_bake`). A lightmap is a
+//! `.klm` file, or a `.png` file in a bake made before the baker wrote
+//! `.klm`. The game draws the level's rooms with it while the project is
+//! played.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -40,6 +42,16 @@ pub const FLOOR: &str = "floor.txt";
 /// surfaces with no lightmap dark (`game::viewer`).
 pub const UNLIT: &str = "unlit.txt";
 
+/// The file of a bake's folder that lists the props the bake lit
+/// (`game::project_props::BAKED_PROPS`). The game shows a prop's baked
+/// lightmap only when this file lists the prop as it stands.
+pub const PROPS: &str = "props.txt";
+
+/// The file of a bake's folder that holds its hybrid light probes
+/// (`game::light_probes::HYBRID_BIN_FILE`). They light the characters, the
+/// placeables and the props that the bake did not light.
+pub const HYBRID_PROBES: &str = "probes-hybrid.bin";
+
 /// The folder in a project's folder that holds its kept bakes, one
 /// folder a module.
 pub const BAKES: &str = "kjk-bake";
@@ -49,7 +61,16 @@ pub fn bake_folder(folder: &Path, module: &str) -> std::path::PathBuf {
     folder.join(BAKES).join(module.to_ascii_lowercase())
 }
 
-/// The baked lightmaps (`NAME.png`) in `folder`.
+/// Whether `path` is the picture of a baked lightmap's light directions
+/// (`NAME.dir.png`), which the baker writes beside `NAME.klm`.
+fn is_directions(path: &Path) -> bool {
+    (path.file_name().and_then(|name| name.to_str()))
+        .is_some_and(|name| name.to_ascii_lowercase().ends_with(".dir.png"))
+}
+
+/// The baked lightmaps in `folder` (`NAME.klm`, or `NAME.png` in a bake
+/// made before the baker wrote `.klm`), and the pictures of their light
+/// directions (`is_directions`).
 fn pictures(folder: &Path) -> Vec<std::path::PathBuf> {
     let mut found: Vec<std::path::PathBuf> = std::fs::read_dir(folder)
         .into_iter()
@@ -58,8 +79,9 @@ fn pictures(folder: &Path) -> Vec<std::path::PathBuf> {
         .map(|entry| entry.path())
         .filter(|path| {
             path.is_file()
-                && (path.extension().and_then(|e| e.to_str()))
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
+                && (path.extension().and_then(|e| e.to_str())).is_some_and(|extension| {
+                    extension.eq_ignore_ascii_case("png") || extension.eq_ignore_ascii_case("klm")
+                })
         })
         .collect();
     found.sort();
@@ -70,7 +92,9 @@ fn pictures(folder: &Path) -> Vec<std::path::PathBuf> {
 /// folder, when it holds a baked lightmap.
 pub fn kept_bake(folder: &Path, module: &str) -> Option<std::path::PathBuf> {
     let bake = bake_folder(folder, module);
-    (!pictures(&bake).is_empty()).then_some(bake)
+    (pictures(&bake).iter())
+        .any(|picture| !is_directions(picture))
+        .then_some(bake)
 }
 
 /// The file in a bake's folder that holds a digest of what the bake was
@@ -79,7 +103,7 @@ pub fn kept_bake(folder: &Path, module: &str) -> Option<std::path::PathBuf> {
 /// and marks a kept bake as stale once the level's own digest differs.
 pub const MADE_FROM: &str = "made-from.txt";
 
-/// Keeps the bake in `from` (a folder of baked lightmaps, `NAME.png`) as
+/// Keeps the bake in `from` (a folder of baked lightmaps, `pictures`) as
 /// the bake of the level `module` of the project in `folder`, in place of
 /// the one kept before. How many lightmaps it holds.
 pub fn keep_bake(folder: &Path, module: &str, from: &Path) -> Result<usize, String> {
@@ -89,7 +113,10 @@ pub fn keep_bake(folder: &Path, module: &str, from: &Path) -> Result<usize, Stri
         return Err(why);
     }
     let found = pictures(from);
-    if found.is_empty() {
+    let lightmaps = (found.iter())
+        .filter(|picture| !is_directions(picture))
+        .count();
+    if lightmaps == 0 {
         return Err(format!("{} holds no baked lightmap", from.display()));
     }
     let bake = bake_folder(folder, module);
@@ -104,9 +131,11 @@ pub fn keep_bake(folder: &Path, module: &str, from: &Path) -> Result<usize, Stri
         std::fs::copy(picture, fresh.join(name.to_ascii_lowercase())).map_err(failed)?;
     }
     // The notes the game reads beside the lightmaps (`FILL`, `FLOOR`,
-    // `UNLIT`) and what the bake was made from (`MADE_FROM`), where the
-    // bake has them.
-    for note in [FILL, FLOOR, UNLIT, MADE_FROM] {
+    // `UNLIT`), the props the bake lit (`PROPS`), its hybrid probes
+    // (`HYBRID_PROBES`) and what the bake was made from (`MADE_FROM`),
+    // where the bake has them. Without `PROPS` the game took none of the
+    // props' baked lightmaps from a kept bake.
+    for note in [FILL, FLOOR, UNLIT, PROPS, HYBRID_PROBES, MADE_FROM] {
         let had = from.join(note);
         if had.is_file() {
             std::fs::copy(&had, fresh.join(note)).map_err(failed)?;
@@ -116,7 +145,7 @@ pub fn keep_bake(folder: &Path, module: &str, from: &Path) -> Result<usize, Stri
         std::fs::remove_dir_all(&bake).map_err(failed)?;
     }
     std::fs::rename(&fresh, &bake).map_err(failed)?;
-    Ok(found.len())
+    Ok(lightmaps)
 }
 
 /// Takes the bake of the level `module` out of the project in `folder`.

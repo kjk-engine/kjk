@@ -409,7 +409,11 @@ A bake from the editor is a trial: it lands in the kjk checkout, and the
 next bake stands beside it. **Save active bake to project** (in the
 Lighting menu, `edit bake keep`) makes the bake the Baked view shows the
 project's. It copies the bake's lightmaps into the project's folder,
-as `kjk-bake/<module>/<lightmap>.png`, in place of the bake kept before.
+into `kjk-bake/<module>/`, in place of the bake kept before. A lightmap
+is a `.klm` file, which holds linear light. A bake made before the baker
+wrote `.klm` holds `.png` files, and kjk still shows it. The list of the
+props the bake lit (`props.txt`) and the bake's light probes
+(`probes-hybrid.bin`) are copied with the lightmaps.
 The Dantooine enclave's bake is 110 lightmaps, about 3 MB.
 
 **Play without a bake.** A level whose project keeps no bake of it is
@@ -701,6 +705,12 @@ as bright from above as the prop's other corners read a pocket under an
 overhang or between rocks, and takes the reading at the prop's own place
 instead. A prop read at one place took one reading for all of it, and
 four rocks within 5 meters of each other read 0.81, 0.14, 0.82 and 0.27.
+
+A bake with light probes of its own (`probes-hybrid.bin`) lights such a
+prop another way. Those probes hold the bounced light alone. kjk adds
+the direct light of the lamps and the suns live, as it does for a
+character or a placeable. So the prop gets no lightmap from the probes,
+and kjk lights it as it lights a placeable that the bake did not light.
 
 A prop whose lightmap stands for the room's light, from the bake, the
 probes or a Jedi Academy level's light grid, takes the light a room's
