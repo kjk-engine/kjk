@@ -21,17 +21,48 @@
 //! `include/reshade_events.hpp` (crosire/reshade, BSD 3-Clause or MIT), at
 //! the tags v6.0.0 and v6.8.0.
 
+use std::collections::HashMap;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use bevy::camera::Camera3dDepthLoadOp;
+use bevy::asset::{load_internal_asset, uuid_handle};
+use bevy::camera::{Camera3dDepthLoadOp, MainPassResolutionOverride};
+use bevy::core_pipeline::prepass::ViewPrepassTextures;
+use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
 use bevy::ecs::message::Messages;
 use bevy::input::mouse::{
     AccumulatedMouseMotion, AccumulatedMouseScroll, MouseButtonInput, MouseMotion, MouseWheel,
 };
 use bevy::prelude::*;
+use bevy::render::camera::TemporalJitter;
+use bevy::render::render_resource::binding_types::{texture_depth_2d, uniform_buffer};
+use bevy::render::render_resource::{
+    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer,
+    BufferDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
+    CompareFunction, DepthBiasState, DepthStencilState, FragmentState, LoadOp, MultisampleState,
+    Operations, PipelineCache, RenderPassColorAttachment, RenderPassDepthStencilAttachment,
+    RenderPassDescriptor, RenderPipelineDescriptor, ShaderStages, StencilState, StoreOp,
+    TextureFormat, TextureUsages, TextureViewId,
+};
+use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
+use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewDepthTexture, ViewTarget};
+use bevy::render::{RenderApp, RenderStartup};
 use bevy::window::CursorMoved;
 
-use crate::temporal::{Antialias, Scale, Temporal};
+use crate::lifecycle_view::SceneCamera;
+use crate::temporal::{Antialias, Temporal};
+
+const DEPTH_SHADER: Handle<Shader> = uuid_handle!("6e2b4d91-3a57-4c80-b1f2-8a4d7c9e2b51");
+const DEPTH_DEBUG_SHADER: Handle<Shader> = uuid_handle!("2c8f5e14-7b39-4d62-a0e8-9f1b4c6d3e72");
+
+fn depth_debug_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("KJK_RESHADE_DEPTH_DEBUG")
+            .ok()
+            .is_some_and(|v| matches!(v.trim(), "1" | "true" | "on"))
+    })
+}
 
 /// Finds ReShade once the render device exists, and registers with it.
 pub struct ReshadePlugin {
@@ -91,6 +122,18 @@ static KEEPS_DEPTH: AtomicBool = AtomicBool::new(false);
 
 impl Plugin for ReshadePlugin {
     fn build(&self, app: &mut App) {
+        load_internal_asset!(
+            app,
+            DEPTH_SHADER,
+            "reshade_depth.wgsl",
+            crate::shader_checks::wgsl
+        );
+        load_internal_asset!(
+            app,
+            DEPTH_DEBUG_SHADER,
+            "reshade_depth_debug.wgsl",
+            crate::shader_checks::wgsl
+        );
         app.init_resource::<Reshade>()
             .init_resource::<Overlay>()
             .init_resource::<ExternalUpscalers>()
@@ -108,8 +151,26 @@ impl Plugin for ReshadePlugin {
                     note_depth_limits
                         .after(crate::temporal::Applied)
                         .run_if(resource_exists_and_changed::<Temporal>),
+                    enable_depth_debug_binding,
                     refresh_external_facts,
                     unregister_at_exit,
+                ),
+            );
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+            return;
+        };
+        render_app
+            .add_systems(RenderStartup, init_depth_rescale)
+            .add_systems(
+                Core3d,
+                (
+                    rescale_depth
+                        .in_set(Core3dSystems::PostProcess)
+                        .after(Core3dSystems::EarlyPostProcess),
+                    debug_view_depth
+                        .in_set(Core3dSystems::PostProcess)
+                        .after(rescale_depth)
+                        .after(crate::video_effect::VideoEffectPass),
                 ),
             );
     }
@@ -340,18 +401,313 @@ fn refresh_external_facts(
 
 /// Why ReShade's depth effects cannot use the world's depth under `used`,
 /// or `None` when they can.
+///
+/// Upscaled TAA / DLSS modes rescale `ViewPrepassTextures::depth` into the
+/// full-window `ViewDepthTexture` (`rescale_depth`), so only MSAA > 1 remains
+/// incompatible with ReShade's depth buffer.
 pub(crate) fn depth_limit(used: Antialias) -> Option<&'static str> {
     match used {
         Antialias::Msaa(samples) if samples > 1 => Some(
-            "ReShade cannot read a multisampled depth texture. Set Anti-aliasing to TAA, DLAA \
-             or Off for ReShade's depth effects.",
-        ),
-        Antialias::Upscale(_, scale) if scale != Scale::Full => Some(
-            "The world is drawn smaller than the window, so its depth does not line up with \
-             the picture. Set Anti-aliasing to TAA, DLAA or Off for ReShade's depth effects.",
+            "ReShade cannot read a multisampled depth texture. Set Anti-aliasing to TAA, DLAA, \
+             DLSS or Off for ReShade's depth effects.",
         ),
         _ => None,
     }
+}
+
+/// Whether `rescale_depth` should expand the sub-viewport prepass depth into
+/// the full-window `ViewDepthTexture` for ReShade this frame.
+pub(crate) fn should_rescale_depth(
+    keeps_depth: bool,
+    drawn: UVec2,
+    full: UVec2,
+    msaa: Msaa,
+    has_prepass_depth: bool,
+) -> bool {
+    keeps_depth
+        && has_prepass_depth
+        && msaa == Msaa::Off
+        && drawn.x > 0
+        && drawn.y > 0
+        && full.x > 0
+        && full.y > 0
+        && drawn != full
+}
+
+fn enable_depth_debug_binding(mut cameras: Query<&mut Camera3d, SceneCamera>) {
+    if !depth_debug_enabled() {
+        return;
+    }
+    for mut camera in &mut cameras {
+        let usages = TextureUsages::from(camera.depth_texture_usages);
+        if !usages.contains(TextureUsages::TEXTURE_BINDING) {
+            camera.depth_texture_usages = (usages | TextureUsages::TEXTURE_BINDING).into();
+        }
+    }
+}
+
+#[derive(Resource)]
+struct DepthRescalePipelines {
+    layout: BindGroupLayoutDescriptor,
+    debug_layout: BindGroupLayoutDescriptor,
+    fullscreen: FullscreenShader,
+    by_depth_format: HashMap<TextureFormat, CachedRenderPipelineId>,
+    by_color_format: HashMap<TextureFormat, CachedRenderPipelineId>,
+}
+
+impl DepthRescalePipelines {
+    fn depth_pipeline(
+        &mut self,
+        cache: &PipelineCache,
+        format: TextureFormat,
+    ) -> CachedRenderPipelineId {
+        *self.by_depth_format.entry(format).or_insert_with(|| {
+            cache.queue_render_pipeline(RenderPipelineDescriptor {
+                label: Some("reshade_depth_rescale".into()),
+                layout: vec![self.layout.clone()],
+                vertex: self.fullscreen.to_vertex_state(),
+                fragment: Some(FragmentState {
+                    shader: DEPTH_SHADER,
+                    targets: vec![],
+                    ..default()
+                }),
+                depth_stencil: Some(DepthStencilState {
+                    format,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(CompareFunction::Always),
+                    stencil: StencilState::default(),
+                    bias: DepthBiasState::default(),
+                }),
+                multisample: MultisampleState::default(),
+                ..default()
+            })
+        })
+    }
+
+    fn debug_pipeline(
+        &mut self,
+        cache: &PipelineCache,
+        format: TextureFormat,
+    ) -> CachedRenderPipelineId {
+        *self.by_color_format.entry(format).or_insert_with(|| {
+            cache.queue_render_pipeline(RenderPipelineDescriptor {
+                label: Some("reshade_depth_debug".into()),
+                layout: vec![self.debug_layout.clone()],
+                vertex: self.fullscreen.to_vertex_state(),
+                fragment: Some(FragmentState {
+                    shader: DEPTH_DEBUG_SHADER,
+                    targets: vec![Some(ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: ColorWrites::ALL,
+                    })],
+                    ..default()
+                }),
+                multisample: MultisampleState::default(),
+                ..default()
+            })
+        })
+    }
+}
+
+fn init_depth_rescale(mut commands: Commands, fullscreen: Res<FullscreenShader>) {
+    let layout = BindGroupLayoutDescriptor::new(
+        "reshade_depth_rescale",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::FRAGMENT,
+            (texture_depth_2d(), uniform_buffer::<Vec4>(false)),
+        ),
+    );
+    let debug_layout = BindGroupLayoutDescriptor::new(
+        "reshade_depth_debug",
+        &BindGroupLayoutEntries::single(ShaderStages::FRAGMENT, texture_depth_2d()),
+    );
+    commands.insert_resource(DepthRescalePipelines {
+        layout,
+        debug_layout,
+        fullscreen: fullscreen.clone(),
+        by_depth_format: HashMap::new(),
+        by_color_format: HashMap::new(),
+    });
+}
+
+struct ViewDepthRescaleCache {
+    params_buf: Buffer,
+    bind_groups: Vec<(TextureViewId, BindGroup)>,
+}
+
+type RescaleDepthView = (
+    &'static ExtractedView,
+    &'static ViewDepthTexture,
+    &'static Msaa,
+    Option<&'static ViewPrepassTextures>,
+    Option<&'static MainPassResolutionOverride>,
+    Option<&'static TemporalJitter>,
+);
+
+/// Expands the sub-viewport prepass depth (`0..drawn`) into the full-window
+/// `ViewDepthTexture` (`0..full`) after upscaling completes, so ReShade's
+/// depth effects line up with the fullscreen upscaled image.
+#[allow(clippy::too_many_arguments)]
+fn rescale_depth(
+    view: ViewQuery<RescaleDepthView>,
+    mut pipelines: Option<ResMut<DepthRescalePipelines>>,
+    cache: Res<PipelineCache>,
+    device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+    mut view_cache: Local<HashMap<RetainedViewEntity, ViewDepthRescaleCache>>,
+    mut ctx: RenderContext,
+) {
+    let (extracted, view_depth, msaa, prepass, resolution, jitter) = view.into_inner();
+    let tex_size = view_depth.texture.size();
+    let full = UVec2::new(tex_size.width, tex_size.height);
+    let drawn = resolution.map_or(full, |r| r.0);
+    let prepass_depth = prepass.and_then(|p| p.depth.as_ref());
+    if !should_rescale_depth(
+        KEEPS_DEPTH.load(Ordering::Relaxed),
+        drawn,
+        full,
+        *msaa,
+        prepass_depth.is_some(),
+    ) {
+        return;
+    }
+    let (Some(pipelines), Some(prepass_depth)) = (pipelines.as_deref_mut(), prepass_depth) else {
+        return;
+    };
+    if prepass_depth.texture.texture.id() == view_depth.texture.id() {
+        return;
+    }
+    let pipeline_id = pipelines.depth_pipeline(&cache, view_depth.texture.format());
+    let Some(pipeline) = cache.get_render_pipeline(pipeline_id) else {
+        return;
+    };
+
+    let jitter_offset = jitter.map_or(Vec2::ZERO, |j| j.offset);
+    let params = [
+        drawn.x as f32,
+        drawn.y as f32,
+        jitter_offset.x,
+        jitter_offset.y,
+    ];
+    let mut param_bytes = [0u8; 16];
+    for (idx, value) in params.into_iter().enumerate() {
+        param_bytes[idx * 4..(idx + 1) * 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    let entry = view_cache
+        .entry(extracted.retained_view_entity)
+        .or_insert_with(|| ViewDepthRescaleCache {
+            params_buf: device.create_buffer(&BufferDescriptor {
+                label: Some("reshade_depth_params"),
+                size: 16,
+                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            bind_groups: Vec::with_capacity(4),
+        });
+    queue.write_buffer(&entry.params_buf, 0, &param_bytes);
+
+    let key = prepass_depth.texture.default_view.id();
+    let bind_group = if let Some(pos) = entry.bind_groups.iter().position(|(k, _)| *k == key) {
+        let last = entry.bind_groups.len() - 1;
+        if pos != last {
+            entry.bind_groups.swap(pos, last);
+        }
+        &entry.bind_groups[last].1
+    } else {
+        if entry.bind_groups.len() >= 4 {
+            entry.bind_groups.remove(0);
+        }
+        let layout = cache.get_bind_group_layout(&pipelines.layout);
+        let bg = device.create_bind_group(
+            "reshade_depth_rescale",
+            &layout,
+            &BindGroupEntries::sequential((
+                &prepass_depth.texture.default_view,
+                entry.params_buf.as_entire_binding(),
+            )),
+        );
+        entry.bind_groups.push((key, bg));
+        &entry.bind_groups.last().unwrap().1
+    };
+
+    // LoadOp::Load avoids issuing a depth clear that would reset ReShade's
+    // Generic Depth heuristic, while CompareFunction::Always overwrites every
+    // texel of the full-window depth texture.
+    let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
+        label: Some("reshade_depth_rescale"),
+        color_attachments: &[],
+        depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+            view: view_depth.view(),
+            depth_ops: Some(Operations {
+                load: LoadOp::Load,
+                store: StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_render_pipeline(pipeline);
+    pass.set_bind_group(0, bind_group, &[]);
+    pass.draw(0..3, 0..1);
+}
+
+/// Renders `ViewDepthTexture` onto `ViewTarget` when `KJK_RESHADE_DEPTH_DEBUG=1`.
+fn debug_view_depth(
+    view: ViewQuery<(&ViewDepthTexture, &ViewTarget, &Msaa)>,
+    mut pipelines: Option<ResMut<DepthRescalePipelines>>,
+    cache: Res<PipelineCache>,
+    device: Res<RenderDevice>,
+    mut ctx: RenderContext,
+) {
+    if !depth_debug_enabled() {
+        return;
+    }
+    let (view_depth, target, msaa) = view.into_inner();
+    if *msaa != Msaa::Off
+        || !view_depth
+            .texture
+            .usage()
+            .contains(TextureUsages::TEXTURE_BINDING)
+    {
+        return;
+    }
+    let Some(pipelines) = pipelines.as_deref_mut() else {
+        return;
+    };
+    let pipeline_id = pipelines.debug_pipeline(&cache, target.main_texture_format());
+    let Some(pipeline) = cache.get_render_pipeline(pipeline_id) else {
+        return;
+    };
+    let layout = cache.get_bind_group_layout(&pipelines.debug_layout);
+    let bind_group = device.create_bind_group(
+        "reshade_depth_debug",
+        &layout,
+        &BindGroupEntries::single(view_depth.view()),
+    );
+    let post = target.post_process_write();
+    let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
+        label: Some("reshade_depth_debug"),
+        color_attachments: &[Some(RenderPassColorAttachment {
+            view: post.destination,
+            depth_slice: None,
+            resolve_target: None,
+            ops: Operations {
+                load: LoadOp::Clear(Default::default()),
+                store: StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_render_pipeline(pipeline);
+    pass.set_bind_group(0, &bind_group, &[]);
+    pass.draw(0..3, 0..1);
 }
 
 /// One log line, at startup and when the anti-aliasing changes, when ReShade

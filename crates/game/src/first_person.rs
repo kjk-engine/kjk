@@ -64,25 +64,53 @@ const UNSEEN: usize = 13;
 #[derive(Component)]
 pub(crate) struct Unseen;
 
+/// On the head sub-mesh split out of a mixed head+body skinned mesh
+/// (`split_mixed_head_mesh`, e.g. K1 `n_tusken` or TSL `p_mandalorebb`).
+#[derive(Component)]
+pub(crate) struct SplitHeadMesh;
+
+/// On a body node whose `SplitHeadMesh` descendants are kept from the eye
+/// while its sibling body sub-mesh remains visible.
+#[derive(Component)]
+pub(crate) struct HideSplitHead;
+
 /// On a mesh that `unseen_layers` put on `UNSEEN`.
 #[derive(Component)]
 pub(crate) struct UnseenMesh;
 
-/// Puts the meshes under each `Unseen` part on `UNSEEN`, a mesh spawned
-/// there later too, and takes back the ones no `Unseen` part is over now.
+/// Puts the meshes under each `Unseen` part (and `SplitHeadMesh` meshes under
+/// each `HideSplitHead` node) on `UNSEEN`, a mesh spawned there later too, and
+/// takes back the ones no longer hidden.
 pub(crate) fn unseen_layers(
     mut commands: Commands,
     parts: Query<Entity, With<Unseen>>,
+    split_parents: Query<Entity, With<HideSplitHead>>,
     children: Query<&Children>,
-    meshes: Query<Has<UnseenMesh>, With<Mesh3d>>,
+    meshes: Query<(Has<UnseenMesh>, Has<SplitHeadMesh>), With<Mesh3d>>,
     marked: Query<Entity, With<UnseenMesh>>,
 ) {
     let mut under = HashSet::new();
     for part in &parts {
         for entity in std::iter::once(part).chain(children.iter_descendants(part)) {
-            let Ok(already) = meshes.get(entity) else {
+            let Ok((already, _)) = meshes.get(entity) else {
                 continue;
             };
+            under.insert(entity);
+            if !already {
+                commands
+                    .entity(entity)
+                    .try_insert((UnseenMesh, RenderLayers::layer(UNSEEN)));
+            }
+        }
+    }
+    for parent in &split_parents {
+        for entity in children.iter_descendants(parent) {
+            let Ok((already, is_split_head)) = meshes.get(entity) else {
+                continue;
+            };
+            if !is_split_head {
+                continue;
+            }
             under.insert(entity);
             if !already {
                 commands
@@ -120,6 +148,8 @@ pub(crate) struct FirstPerson {
     step: (f32, f32),
     /// What of the head is hidden.
     hidden: Vec<Entity>,
+    /// Nodes whose split head sub-meshes are hidden (`HideSplitHead`).
+    hidden_splits: Vec<Entity>,
     /// Each head model's eyes in its root's space, by scene model.
     eyes: BTreeMap<usize, Option<HungEyes>>,
     /// Each body's head, by scene model.
@@ -209,14 +239,12 @@ impl Head {
 struct OwnHead {
     bone: usize,
     parts: Vec<usize>,
+    split_nodes: Vec<usize>,
     eyes: Option<Vec3>,
 }
 
-fn own_head(body: &ModelIr) -> Option<OwnHead> {
-    let bone = [hooks::HEAD, "head"]
-        .iter()
-        .find_map(|name| body.node_index(name))?;
-    let under = |mut node: usize, above: usize| loop {
+fn node_under(body: &ModelIr, mut node: usize, above: usize) -> bool {
+    loop {
         if node == above {
             return true;
         }
@@ -224,7 +252,124 @@ fn own_head(body: &ModelIr) -> Option<OwnHead> {
             Some(parent) => node = parent,
             None => return false,
         }
-    };
+    }
+}
+
+/// If `part` is a skinned mesh on `body` that mixes head-weighted triangles
+/// (weighted to `head_g`/`head` or its descendants) with body triangles (e.g.
+/// K1 `n_tusken` `Torso`, `n_darthrevan` `torso`, TSL `p_mandalorebb` `tubes`),
+/// partitions its index buffer into `(body_indices, head_indices)`.
+pub(crate) fn split_mixed_head_mesh(body: &ModelIr, part: &MeshIr) -> Option<(Vec<u32>, Vec<u32>)> {
+    let bone = [hooks::HEAD, "head"]
+        .iter()
+        .find_map(|name| body.node_index(name))?;
+    let skin = part.skin.as_ref()?;
+    if skin.vertex_joints.len() != part.positions.len()
+        || skin.vertex_weights.len() != part.positions.len()
+    {
+        return None;
+    }
+    let head_joint: Vec<bool> = skin
+        .joints
+        .iter()
+        .map(|&joint| node_under(body, joint, bone))
+        .collect();
+    if !head_joint.iter().any(|&h| h) {
+        return None;
+    }
+    let vert_head: Vec<bool> = skin
+        .vertex_joints
+        .iter()
+        .zip(&skin.vertex_weights)
+        .map(|(joints, weights)| {
+            let w: f32 = joints
+                .iter()
+                .zip(weights)
+                .filter_map(|(&slot, &weight)| {
+                    head_joint
+                        .get(usize::from(slot))
+                        .copied()
+                        .unwrap_or(false)
+                        .then_some(weight)
+                })
+                .sum();
+            w > 0.01
+        })
+        .collect();
+    let mut body_tris = Vec::new();
+    let mut head_tris = Vec::new();
+    for tri in part.indices.as_chunks::<3>().0 {
+        let is_head = tri
+            .iter()
+            .any(|&idx| vert_head.get(idx as usize).copied().unwrap_or(false));
+        if is_head {
+            head_tris.extend_from_slice(tri);
+        } else {
+            body_tris.extend_from_slice(tri);
+        }
+    }
+    (!body_tris.is_empty() && !head_tris.is_empty()).then_some((body_tris, head_tris))
+}
+
+fn vertex_head_eyes(body: &ModelIr, bone: usize) -> Option<HungEyes> {
+    let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    for mesh in &body.meshes {
+        let Some(skin) = &mesh.skin else {
+            continue;
+        };
+        if skin.vertex_joints.len() != mesh.positions.len()
+            || skin.vertex_weights.len() != mesh.positions.len()
+        {
+            continue;
+        }
+        let head_joint: Vec<bool> = skin
+            .joints
+            .iter()
+            .map(|&joint| node_under(body, joint, bone))
+            .collect();
+        if !head_joint.iter().any(|&h| h) {
+            continue;
+        }
+        let world = to_mat4(&body.nodes[mesh.node].world);
+        for ((p, joints), weights) in mesh
+            .positions
+            .iter()
+            .zip(&skin.vertex_joints)
+            .zip(&skin.vertex_weights)
+        {
+            let w: f32 = joints
+                .iter()
+                .zip(weights)
+                .filter_map(|(&slot, &weight)| {
+                    head_joint
+                        .get(usize::from(slot))
+                        .copied()
+                        .unwrap_or(false)
+                        .then_some(weight)
+                })
+                .sum();
+            if w > 0.5 {
+                let v = world.transform_point3(Vec3::from_array(*p));
+                min = min.min(v);
+                max = max.max(v);
+            }
+        }
+    }
+    (min.x <= max.x).then(|| HungEyes {
+        at: Vec3::new(
+            (min.x + max.x) / 2.0,
+            max.y - EYES_BEHIND_FRONT,
+            min.z + EYES_UP * (max.z - min.z),
+        ),
+        size: (max - min).length(),
+    })
+}
+
+fn own_head(body: &ModelIr) -> Option<OwnHead> {
+    let bone = [hooks::HEAD, "head"]
+        .iter()
+        .find_map(|name| body.node_index(name))?;
+    let under = |node: usize, above: usize| node_under(body, node, above);
     let draws_head = |mesh: &MeshIr| match &mesh.skin {
         Some(skin) => {
             let (mut head, mut all) = (0.0, 0.0);
@@ -256,11 +401,27 @@ fn own_head(body: &ModelIr) -> Option<OwnHead> {
             parts.push(node);
         }
     }
-    let eyes = box_eyes(body, |mesh| draws_head(mesh)).map(|eyes| {
-        let bone_world = to_mat4(&body.nodes[bone].world);
-        bone_world.inverse().transform_point3(eyes.at)
-    });
-    Some(OwnHead { bone, parts, eyes })
+    let mut split_nodes = Vec::new();
+    for mesh in &body.meshes {
+        if split_mixed_head_mesh(body, mesh).is_some()
+            && !parts.contains(&mesh.node)
+            && !split_nodes.contains(&mesh.node)
+        {
+            split_nodes.push(mesh.node);
+        }
+    }
+    let eyes = box_eyes(body, |mesh| draws_head(mesh))
+        .or_else(|| vertex_head_eyes(body, bone))
+        .map(|eyes| {
+            let bone_world = to_mat4(&body.nodes[bone].world);
+            bone_world.inverse().transform_point3(eyes.at)
+        });
+    Some(OwnHead {
+        bone,
+        parts,
+        split_nodes,
+        eyes,
+    })
 }
 
 /// How far `id` stepped up or down (metres) as drawn between `after` and
@@ -374,7 +535,11 @@ impl FirstPerson {
             own.into_iter()
                 .flat_map(|own| own.parts.iter().filter_map(|&n| node(n))),
         );
-        self.hide(parts, commands);
+        let splits: Vec<Entity> = own
+            .into_iter()
+            .flat_map(|own| own.split_nodes.iter().filter_map(|&n| node(n)))
+            .collect();
+        self.hide(parts, splits, commands);
         let (pitch, yaw) = (angles[0].to_radians(), angles[1].to_radians());
         let ahead = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
         let back = if blade { BLADE_BACK_M } else { 0.0 };
@@ -405,17 +570,21 @@ impl FirstPerson {
         self.shown
     }
 
-    /// Keeps `parts` from the eye (`Unseen`), showing again what was kept
-    /// from it and is not among them.
-    fn hide(&mut self, parts: Vec<Entity>, commands: &mut Commands) {
-        if parts == self.hidden {
+    /// Keeps `parts` (`Unseen`) and `splits` (`HideSplitHead`) from the eye,
+    /// showing again what was kept from it and is not among them.
+    fn hide(&mut self, parts: Vec<Entity>, splits: Vec<Entity>, commands: &mut Commands) {
+        if parts == self.hidden && splits == self.hidden_splits {
             return;
         }
         self.show(commands);
         for &part in &parts {
             commands.entity(part).try_insert(Unseen);
         }
+        for &split in &splits {
+            commands.entity(split).try_insert(HideSplitHead);
+        }
         self.hidden = parts;
+        self.hidden_splits = splits;
     }
 
     /// Starts over in a new world, what it hid still known (a body kept
@@ -423,6 +592,7 @@ impl FirstPerson {
     pub fn restart(&mut self) {
         *self = FirstPerson {
             hidden: std::mem::take(&mut self.hidden),
+            hidden_splits: std::mem::take(&mut self.hidden_splits),
             ..FirstPerson::default()
         };
     }
@@ -432,6 +602,9 @@ impl FirstPerson {
     pub fn show(&mut self, commands: &mut Commands) {
         for part in self.hidden.drain(..) {
             commands.entity(part).try_remove::<Unseen>();
+        }
+        for split in self.hidden_splits.drain(..) {
+            commands.entity(split).try_remove::<HideSplitHead>();
         }
         self.offset = None;
         self.shown = None;

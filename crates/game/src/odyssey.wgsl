@@ -1086,6 +1086,14 @@ fn untagged_owner(origin: vec3<f32>) -> u32 {
     return owner;
 }
 
+// A caster's reach beyond its sphere: `SHADOW_REACH` on the ground, extended
+// proportionally when airborne above its supporting `floor_y` (`tiles.z`).
+fn caster_reach(caster: GpuCaster) -> f32 {
+    let floor_y = bitcast<f32>(caster.tiles.z);
+    let aloft = max((caster.sphere.y - caster.sphere.w) - floor_y, 0.0);
+    return SHADOW_REACH + min(aloft * 2.5, 14.0);
+}
+
 // Whether a caster in sphere `sphere`, kept from the rooms in `unseen`, may
 // shade a surface at `position` of room `room` facing `normal`. Its room
 // must be linked with the surface's. It must not stand a storey above the
@@ -1099,6 +1107,20 @@ fn may_shade(sphere: vec4<f32>, unseen: vec4<u32>, position: vec3<f32>, normal: 
         return false;
     }
     return dot(normal, sphere.xyz - position) >= -sphere.w;
+}
+
+// Character-caster variant of `may_shade`: tests `STOREY` against the caster's
+// supporting floor height (`tiles.z`) rather than its airborne feet, so jumping
+// over outdoor dunes keeps its shadow while upper-storey balconies stay blocked.
+fn may_shade_caster(caster: GpuCaster, position: vec3<f32>, normal: vec3<f32>, room: u32) -> bool {
+    if room < VIS_ROOMS && (caster.unseen[room / 32u] & (1u << (room % 32u))) != 0u {
+        return false;
+    }
+    let floor_y = bitcast<f32>(caster.tiles.z);
+    if floor_y - position.y > STOREY + 0.5 {
+        return false;
+    }
+    return dot(normal, caster.sphere.xyz - position) >= -caster.sphere.w;
 }
 
 // Puts caster `c`, `apart2` from the point (squared), among the nearest
@@ -1153,11 +1175,11 @@ fn near_casters(position: vec3<f32>, normal: vec3<f32>, room: u32, owner: u32) -
         var count = 0u;
         for (var c = 0u; c < min(shadows.count, CASTERS); c++) {
             let caster = caster_at(c);
-            let reach = caster.sphere.w + SHADOW_REACH;
+            let reach = caster.sphere.w + caster_reach(caster);
             let off = position - caster.sphere.xyz;
             let apart2 = dot(off, off);
             if caster.lights.w == owner || apart2 >= reach * reach
-                || !may_shade(caster.sphere, caster.unseen, position, normal, room) {
+                || !may_shade_caster(caster, position, normal, room) {
                 continue;
             }
             // With Shadows at Low a caster shades only what its tiles
@@ -1462,7 +1484,8 @@ fn ray_blocks(number: u32, position: vec3<f32>, near: Near, lights: u32, ease: f
                 return false;
             }
             let gap = max(length(caster.sphere.xyz - position) - caster.sphere.w, 0.0);
-            return 1.0 - smoothstep(SHADOW_REACH - SHADOW_EASE, SHADOW_REACH, gap) > ease;
+            let reach = caster_reach(caster);
+            return 1.0 - smoothstep(reach - SHADOW_EASE, reach, gap) > ease;
         }
         return false;
     }
@@ -1606,7 +1629,8 @@ fn cone_visibility(position: vec3<f32>, direction: vec3<f32>, distance: f32, sou
             }
         }
         let gap = max(length(centre) - caster.sphere.w, 0.0);
-        let ease = 1.0 - smoothstep(SHADOW_REACH - SHADOW_EASE, SHADOW_REACH, gap);
+        let reach = caster_reach(caster);
+        let ease = 1.0 - smoothstep(reach - SHADOW_EASE, reach, gap);
         kept *= 1.0 - (1.0 - lit) * ease;
     }
     var placeables = near.box_at;
@@ -1775,7 +1799,8 @@ fn room_light_visibility(position: vec3<f32>, near: Near) -> f32 {
             lit *= 1.0 - capsule_occlusion(position, direction, ROOM_LIGHT_DISTANCE, room.w, capsule_at(j));
         }
         let gap = max(length(centre) - caster.sphere.w, 0.0);
-        let ease = 1.0 - smoothstep(SHADOW_REACH - SHADOW_EASE, SHADOW_REACH, gap);
+        let reach = caster_reach(caster);
+        let ease = 1.0 - smoothstep(reach - SHADOW_EASE, reach, gap);
         kept *= 1.0 - (1.0 - lit) * ease;
     }
     var placeables = near.box_at;
@@ -2184,7 +2209,8 @@ fn ray_blocks_fitted(number: u32, position: vec3<f32>, direction: vec3<f32>, dis
             }
             let caster = caster_at(slot);
             let gap = max(length(caster.sphere.xyz - position) - caster.sphere.w, 0.0);
-            return 1.0 - smoothstep(SHADOW_REACH - SHADOW_EASE, SHADOW_REACH, gap) > ease;
+            let reach = caster_reach(caster);
+            return 1.0 - smoothstep(reach - SHADOW_EASE, reach, gap) > ease;
         }
         return false;
     }
@@ -2267,7 +2293,8 @@ fn fitted_visibility(position: vec3<f32>, surface_normal: vec3<f32>, direction: 
             lit *= 1.0 - capsule_occlusion(position, direction, distance, source, capsule_at(j));
         }
         let gap = max(length(centre) - caster.sphere.w, 0.0);
-        let ease = 1.0 - smoothstep(SHADOW_REACH - SHADOW_EASE, SHADOW_REACH, gap);
+        let reach = caster_reach(caster);
+        let ease = 1.0 - smoothstep(reach - SHADOW_EASE, reach, gap);
         kept *= 1.0 - (1.0 - lit) * ease;
     }
     var placeables = near.box_at;
@@ -4426,18 +4453,22 @@ fn shade(in: VertexOutput) -> vec4<f32> {
 #ifdef PARTICLE_SURFACE
 #ifdef DEPTH_PREPASS
 #ifndef MULTISAMPLED
-        let sp_max = vec2<i32>(textureDimensions(depth_prepass_texture)) - vec2<i32>(1);
-        let sp_tap = clamp(vec2<i32>(in.position.xy), vec2<i32>(0), sp_max);
-        let bg_depth = textureLoad(depth_prepass_texture, sp_tap, 0i);
-        if bg_depth > 1e-6 {
-            let depth_diff = view_distance(bg_depth) - view_distance(in.position.z);
-            let soft = smoothstep(0.0, 0.42, max(depth_diff, 0.0));
-            alpha = alpha * soft;
+        if params.glow.w <= 0.5 {
+            let sp_max = vec2<i32>(textureDimensions(depth_prepass_texture)) - vec2<i32>(1);
+            let sp_tap = clamp(vec2<i32>(in.position.xy), vec2<i32>(0), sp_max);
+            let bg_depth = textureLoad(depth_prepass_texture, sp_tap, 0i);
+            if bg_depth > 1e-6 {
+                let depth_diff = view_distance(bg_depth) - view_distance(in.position.z);
+                let soft = smoothstep(0.0, 0.42, max(depth_diff, 0.0));
+                alpha = alpha * soft;
+            }
         }
 #endif
 #endif
 #endif
-        if (params.flags & VERTEX_ALPHA) != 0u && (params.flags & UNLIT) != 0u && params.glow.x <= 1.0 {
+        if (params.flags & VERTEX_ALPHA) != 0u && (params.flags & UNLIT) != 0u
+            && params.glow.x <= 1.0 && params.glow.z <= 0.5
+        {
             let amb_src = select(params.world_ambient.rgb, decode_22(params.world_ambient.rgb), linear_output);
             let amb_tint = clamp(amb_src * 1.45 + vec3<f32>(0.22), vec3<f32>(0.24), vec3<f32>(1.0));
             colour = colour * mix(vec3<f32>(1.0), amb_tint, 0.45);

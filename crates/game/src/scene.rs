@@ -1382,7 +1382,7 @@ impl<'t> Spawner<'t> {
                 (Some(_), Some(divided)) => divided,
                 _ => part,
             };
-            if let Some((entity, mesh, material, skinned)) =
+            for (entity, mesh, material, skinned) in
                 self.mesh(commands, stores, (placed, part, is_room), &nodes, light)
             {
                 parts.push(crate::shadow_tiles::SpawnedPart {
@@ -1454,9 +1454,10 @@ impl<'t> Spawner<'t> {
         first
     }
 
-    /// One mesh of a model, hung from its node. Gives the mesh's entity,
-    /// its mesh, its material and whether it has a skin, when it is drawn
-    /// as one whole mesh.
+    /// One mesh of a model, hung from its node. Gives each spawned mesh's
+    /// entity, mesh asset id, material handle and whether it has a skin (usually
+    /// one mesh, or two when a mixed head+body skinned mesh is split for
+    /// first-person hiding).
     fn mesh(
         &mut self,
         commands: &mut Commands,
@@ -1464,7 +1465,7 @@ impl<'t> Spawner<'t> {
         (placed, part, is_room): (&Placed, &asset_odyssey::model::MeshIr, bool),
         nodes: &[Entity],
         light: Option<Vec<[f32; 3]>>,
-    ) -> Option<(Entity, AssetId<Mesh>, Handle<OdysseyMaterial>, bool)> {
+    ) -> Vec<(Entity, AssetId<Mesh>, Handle<OdysseyMaterial>, bool)> {
         let tally = &mut self.tally;
         let textures = &self.textures;
         let usage = mesh_usage(placed, part);
@@ -1490,7 +1491,7 @@ impl<'t> Spawner<'t> {
             (part.lightmap.is_some(), lightmap_loaded),
         ) {
             tally.hidden += 1;
-            return None;
+            return Vec::new();
         }
         let facts_of = |name: Option<&str>| self.irs.get(name?).map(|texture| &texture.facts);
         // The object's own env map (a creature's body and head,
@@ -1614,7 +1615,8 @@ impl<'t> Spawner<'t> {
         // A mesh with baked light draws with a material of its own, which
         // reads the light from its vertex colours.
         let mut bits = lighting.bits();
-        bits[10] |= u32::from(light.is_some()) << 3;
+        bits[10] |= u32::from(light.is_some()) << 4;
+        bits[10] |= u32::from(part.background) << 5;
         let material = self
             .cache
             .entry((
@@ -1700,6 +1702,7 @@ impl<'t> Spawner<'t> {
                     .shore_water(water.is_none() && material::is_shore_water(texture, diffuse))
                     .lamp_texels(switched > 0.0)
                     .vertex_light(light.is_some())
+                    .background(part.background)
                     .culled(culled)
                     .ranked(match (is_room, surface) {
                         (true, Surface::OpaqueAlpha) => texture
@@ -1766,113 +1769,34 @@ impl<'t> Spawner<'t> {
                 tally.drawn += 1;
                 tally.split[0] += 1;
                 tally.split[1] += pieces.len();
-                return None;
+                return Vec::new();
             }
         }
-        let mut mesh = odyssey_mesh(part, usage, lightmap.is_some(), None);
+        // A full-body disguise/creature whose torso and head/mask share one
+        // skinned mesh (e.g. K1 `n_tusken`, `n_darthrevan`, TSL `p_mandalorebb`)
+        // is split into a body sub-mesh and a head sub-mesh so first-person
+        // hiding can move only the head/mask triangles to `UNSEEN` while
+        // keeping the torso visible looking down and the full shadow intact.
+        let split_head = (!is_room && skinned.is_some())
+            .then(|| crate::first_person::split_mixed_head_mesh(&placed.ir, part))
+            .flatten();
+        let mut base_mesh = odyssey_mesh(part, usage, lightmap.is_some(), None);
         if let Some(light) = &light {
             let colours: Vec<[f32; 4]> = light.iter().map(|[r, g, b]| [*r, *g, *b, 1.0]).collect();
-            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours);
+            base_mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours);
             tally.vertex_lit += 1;
         }
-        // Every vertex must be weighted whole, so each one skinned stays near its
-        // bones, and its bones' boxes must be made for its box to follow them.
-        let mut culled = false;
+        let mut whole_skin = false;
         if let Some(skin) = skinned {
-            mesh.insert_attribute(
+            base_mesh.insert_attribute(
                 Mesh::ATTRIBUTE_JOINT_INDEX,
                 VertexAttributeValues::Uint16x4(skin.vertex_joints.clone()),
             );
-            mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, skin.vertex_weights.clone());
-            let whole = skin
+            base_mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, skin.vertex_weights.clone());
+            whole_skin = skin
                 .vertex_weights
                 .iter()
                 .all(|w| (w.iter().sum::<f32>() - 1.0).abs() < WHOLE_WEIGHT);
-            if whole {
-                culled = mesh.generate_skinned_mesh_bounds().is_ok();
-            }
-        }
-        // A skinned danglymesh is left at rest, since the dangly shaders do not
-        // skin. The model reader never makes one (`fmt_odyssey::mdl::NODE_TYPES`).
-        let mut slotted = part
-            .dangly
-            .as_ref()
-            .filter(|_| skinned.is_none())
-            .and_then(|_| crate::dangly::slot(&mut mesh, stores.sway));
-        let mesh = stores.meshes.add(mesh);
-        if let Some(slotted) = &mut slotted {
-            stores.sway.hold(mesh.id(), slotted);
-        }
-        let spawned = (mesh.id(), material.clone());
-        let child = commands
-            .spawn((Mesh3d(mesh), MeshMaterial3d(material), Transform::IDENTITY))
-            .id();
-        if let Some(room) = self.room {
-            commands.entity(child).insert(room_tag(room));
-            // A solid room mesh stops a fight's light under Ultra. A mesh
-            // cut by a texture (a grate, a fence, leaves) is left out, as
-            // a ray cannot read the texture and would be stopped by the
-            // whole mesh. A mesh that a skin or its dangles move is left
-            // out, as its structure would not follow it.
-            if self.walled
-                && material::writes_depth(surface)
-                && surface != Surface::Cutout
-                && skinned.is_none()
-                && part.dangly.is_none()
-            {
-                commands
-                    .entity(child)
-                    .insert(crate::ray_structures::RayRoom(room));
-            }
-        } else if let Some(owner) = self.owner {
-            commands.entity(child).insert(owner_tag(owner));
-        } else if self.unowned {
-            commands.entity(child).insert(crate::light_probes::Unowned);
-        }
-        if let Some(dangly) = &part.dangly {
-            if let Some(slotted) = slotted {
-                commands
-                    .entity(child)
-                    .insert(crate::dangly::Dangly::new(dangly, slotted));
-            }
-            if skinned.is_none()
-                && let Some(bounds) = crate::fixed_bounds::dangly(part)
-            {
-                commands
-                    .entity(child)
-                    .insert((bounds, bevy::camera::visibility::NoAutoAabb));
-            }
-            tally.dangly += 1;
-        }
-        if let Some(skin) = skinned {
-            let binds: Vec<Mat4> = skin.inverse_binds.iter().map(to_mat4).collect();
-            commands.entity(child).insert(SkinnedMesh {
-                inverse_bindposes: stores
-                    .bindposes
-                    .add(SkinnedMeshInverseBindposes::from(binds)),
-                joints: skin.joints.iter().map(|&node| nodes[node]).collect(),
-            });
-            let node_world = to_mat4(&placed.ir.nodes[part.node].world);
-            match self.rest_box.filter(|_| culled) {
-                Some(rest) => {
-                    let fixed_box = crate::fixed_bounds::skinned(rest, node_world);
-                    commands.entity(child).insert((
-                        fixed_box,
-                        crate::fixed_bounds::FixedBox(fixed_box),
-                        bevy::camera::visibility::NoAutoAabb,
-                    ));
-                }
-                None if culled => {
-                    commands
-                        .entity(child)
-                        .insert(bevy::camera::visibility::DynamicSkinnedMeshBounds);
-                }
-                None => {
-                    commands
-                        .entity(child)
-                        .insert(bevy::camera::visibility::NoFrustumCulling);
-                }
-            }
             tally.skinned_meshes += 1;
             let unweighted = skin
                 .vertex_weights
@@ -1888,14 +1812,128 @@ impl<'t> Spawner<'t> {
                 ));
             }
         }
-        // A solid surface of a door or placeable: see-through or glowing
-        // ones cast no shadow.
-        if self.area.shadowed && !is_room && surface.is_opaque() {
-            self.solid = true;
+        let shared_binds = skinned.map(|skin| {
+            let binds: Vec<Mat4> = skin.inverse_binds.iter().map(to_mat4).collect();
+            stores
+                .bindposes
+                .add(SkinnedMeshInverseBindposes::from(binds))
+        });
+        let sub_meshes: Vec<(Mesh, bool)> = match split_head {
+            Some((body_indices, head_indices)) => {
+                let mut body_mesh = base_mesh.clone();
+                body_mesh.insert_indices(Indices::U32(body_indices));
+                let mut head_mesh = base_mesh;
+                head_mesh.insert_indices(Indices::U32(head_indices));
+                vec![(body_mesh, false), (head_mesh, true)]
+            }
+            None => vec![(base_mesh, false)],
+        };
+        let mut out = Vec::with_capacity(sub_meshes.len());
+        for (mut mesh, is_split_head) in sub_meshes {
+            let culled = if whole_skin {
+                mesh.generate_skinned_mesh_bounds().is_ok()
+            } else {
+                false
+            };
+            // A skinned danglymesh is left at rest, since the dangly shaders do not
+            // skin. The model reader never makes one (`fmt_odyssey::mdl::NODE_TYPES`).
+            let mut slotted = part
+                .dangly
+                .as_ref()
+                .filter(|_| skinned.is_none())
+                .and_then(|_| crate::dangly::slot(&mut mesh, stores.sway));
+            let mesh = stores.meshes.add(mesh);
+            if let Some(slotted) = &mut slotted {
+                stores.sway.hold(mesh.id(), slotted);
+            }
+            let spawned = (mesh.id(), material.clone());
+            let child = commands
+                .spawn((
+                    Mesh3d(mesh),
+                    MeshMaterial3d(material.clone()),
+                    Transform::IDENTITY,
+                ))
+                .id();
+            if is_split_head {
+                commands
+                    .entity(child)
+                    .insert(crate::first_person::SplitHeadMesh);
+            }
+            if let Some(room) = self.room {
+                commands.entity(child).insert(room_tag(room));
+                // A solid room mesh stops a fight's light under Ultra. A mesh
+                // cut by a texture (a grate, a fence, leaves) is left out, as
+                // a ray cannot read the texture and would be stopped by the
+                // whole mesh. A mesh that a skin or its dangles move is left
+                // out, as its structure would not follow it.
+                if self.walled
+                    && !part.background
+                    && material::writes_depth(surface)
+                    && surface != Surface::Cutout
+                    && skinned.is_none()
+                    && part.dangly.is_none()
+                {
+                    commands
+                        .entity(child)
+                        .insert(crate::ray_structures::RayRoom(room));
+                }
+            } else if let Some(owner) = self.owner {
+                commands.entity(child).insert(owner_tag(owner));
+            } else if self.unowned {
+                commands.entity(child).insert(crate::light_probes::Unowned);
+            }
+            if let Some(dangly) = &part.dangly {
+                if let Some(slotted) = slotted {
+                    commands
+                        .entity(child)
+                        .insert(crate::dangly::Dangly::new(dangly, slotted));
+                }
+                if skinned.is_none()
+                    && let Some(bounds) = crate::fixed_bounds::dangly(part)
+                {
+                    commands
+                        .entity(child)
+                        .insert((bounds, bevy::camera::visibility::NoAutoAabb));
+                }
+                tally.dangly += 1;
+            }
+            if let (Some(skin), Some(binds)) = (skinned, &shared_binds) {
+                commands.entity(child).insert(SkinnedMesh {
+                    inverse_bindposes: binds.clone(),
+                    joints: skin.joints.iter().map(|&node| nodes[node]).collect(),
+                });
+                let node_world = to_mat4(&placed.ir.nodes[part.node].world);
+                match self.rest_box.filter(|_| culled) {
+                    Some(rest) => {
+                        let fixed_box = crate::fixed_bounds::skinned(rest, node_world);
+                        commands.entity(child).insert((
+                            fixed_box,
+                            crate::fixed_bounds::FixedBox(fixed_box),
+                            bevy::camera::visibility::NoAutoAabb,
+                        ));
+                    }
+                    None if culled => {
+                        commands
+                            .entity(child)
+                            .insert(bevy::camera::visibility::DynamicSkinnedMeshBounds);
+                    }
+                    None => {
+                        commands
+                            .entity(child)
+                            .insert(bevy::camera::visibility::NoFrustumCulling);
+                    }
+                }
+            }
+            // A solid surface of a door or placeable: see-through, glowing, or
+            // background skybox ones cast no shadow.
+            if self.area.shadowed && !is_room && !part.background && surface.is_opaque() {
+                self.solid = true;
+            }
+            commands.entity(nodes[part.node]).add_child(child);
+            out.push((child, spawned.0, spawned.1, skinned.is_some()));
         }
-        commands.entity(nodes[part.node]).add_child(child);
         tally.drawn += 1;
-        Some((child, spawned.0, spawned.1, skinned.is_some()))
+        out
     }
 
     /// The material one mesh of a blade a mod ships is drawn with

@@ -1055,13 +1055,28 @@ impl Particles {
         out: &mut Shape,
     ) {
         let toward = right.cross(up).normalize_or(Vec3::Z);
-        let points: Vec<(Vec3, f32, [f32; 4])> = self
+        let mut points: Vec<(Vec3, f32, [f32; 4])> = self
             .shown(emitter, values, space)
             .map(|(_, centre, f, rgba)| {
                 let size = values.three([emit::SIZE_START, emit::SIZE_MID, emit::SIZE_END], f);
                 (centre, size * self.grown(emitter) / 2.0, rgba)
             })
             .collect();
+        // For point-to-point linked ribbons (e.g. Sniper Shot's LazerSight),
+        // anchor the leading end at the emitter origin so discrete spawn ticks
+        // do not open a periodic gap at the weapon muzzle.
+        if emitter.p2p.is_some()
+            && let Some(&(first, w, rgba)) = points.first()
+        {
+            let origin = if emitter.world {
+                space.w_axis.truncate()
+            } else {
+                Vec3::ZERO
+            };
+            if origin.distance_squared(first) > 1e-6 {
+                points.insert(0, (origin, w, rgba));
+            }
+        }
         let last = points.len().saturating_sub(1).max(1) as f32;
         for (k, pair) in points.windows(2).enumerate() {
             let [(a, wa, ca), (b, wb, cb)] = [pair[0], pair[1]];
@@ -1747,6 +1762,9 @@ pub(crate) fn sprays(
                     (None, Blend::PunchThrough) => made.punch_through(),
                     _ => made,
                 };
+                if e.facing == Facing::Linked || e.update == Update::Lightning {
+                    made = made.no_soft_fade();
+                }
                 let buffer = quads.map(|quads| {
                     stores
                         .buffers

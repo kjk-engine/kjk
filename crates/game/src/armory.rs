@@ -412,6 +412,7 @@ pub fn arm(
         let ready = match block_on(poll_once(task)) {
             Some(Ok(ready)) => ready,
             Some(Err(error)) => {
+                warn!(target: "armory", ?owner, ?holding, %error, "weapon arm load failed");
                 armory.notes.push(format!("{owner:?}: {error}"));
                 armory.failed.insert(owner, holding);
                 continue;
@@ -463,6 +464,7 @@ pub fn arm(
         }
         armory.last_ms = ready.ms;
         for name in &ready.missing {
+            warn!(target: "armory", ?owner, texture = %name, "weapon texture missing");
             armory.notes.push(format!("{owner:?}: no texture {name}"));
         }
         rearms.0.push(Rearm {

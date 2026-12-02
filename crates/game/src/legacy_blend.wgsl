@@ -26,7 +26,7 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let trans = textureLoad(transmittance, pixel, 0).rgb;
     let base_lin = clamp(bg.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
     let over_lin = max(bg.rgb - vec3<f32>(1.0), vec3<f32>(0.0));
-    let blended_gamma = max(trans * encode_22(base_lin) + accum, vec3<f32>(0.0));
+    let blended_gamma = clamp(trans * encode_22(base_lin) + accum, vec3<f32>(0.0), vec3<f32>(1.0));
     let result = decode_22(blended_gamma) + over_lin * max(trans, vec3<f32>(0.0));
     return vec4<f32>(sanitize_hdr(result), bg.a);
 }

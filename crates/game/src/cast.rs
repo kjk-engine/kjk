@@ -5604,6 +5604,28 @@ fn crouches(state: &MotionState) -> bool {
 }
 
 impl Head {
+    /// Undoes the previous frame's head turn, neck weld, and spine leveling
+    /// before clips pose or crossfade, so `pose_over` blends against the
+    /// un-turned pose rather than compounding the prior frame's yaw.
+    fn restore<T: Transforms>(&mut self, bone: &HeadBone, transforms: &mut T) {
+        for set in std::mem::take(&mut self.set) {
+            edit(transforms, set.node, |t| set.undo(t));
+        }
+        let neck = (bone.above.len().checked_sub(1)).map(|at| (at, bone.above[at]));
+        if let (Some((written, from)), Some((_, neck))) = (self.welded.take(), neck)
+            && transforms.read(neck).is_some_and(|t| *t == written)
+        {
+            edit(transforms, neck, |t| *t = from);
+        }
+        if let Some((written, from)) = self.turned.take()
+            && transforms
+                .read(bone.node)
+                .is_some_and(|t| t.rotation == written)
+        {
+            edit(transforms, bone.node, |t| t.rotation = from);
+        }
+    }
+
     /// At `ms`, eases toward `target` (degrees from the body; none: ahead)
     /// at `HEAD_TURN_RAD_S` and turns `bone` so far about the model's up
     /// after the body's pose (`turn_under`), the head first held level
@@ -6260,6 +6282,9 @@ fn place<T: Transforms>(
             if !pose {
                 return None;
             }
+            if let Some(bone) = &body.head {
+                figure.head.restore(bone, transforms);
+            }
             at_rest((&body.nodes, &rig.rest, &rig.held), transforms);
             let face = body.face.as_ref();
             if let Some(face) = face {
@@ -6672,6 +6697,9 @@ fn place<T: Transforms>(
                     .with_rotation(leans * Quat::from_rotation_z(faces.to_radians() - quarter));
             });
             if pose {
+                if let Some(bone) = &body.head {
+                    figure.head.restore(bone, transforms);
+                }
                 at_rest((&body.nodes, &clips.rest, &clips.held), transforms);
                 let playing = body.playing.as_mut();
                 let face = body.face.as_ref();

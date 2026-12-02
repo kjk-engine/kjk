@@ -123,6 +123,7 @@ pub(crate) fn mesh(texture: &str) -> MeshIr {
         uv_scroll: None,
         dangly: None,
         referenced: false,
+        background: false,
         skin: None,
     }
 }

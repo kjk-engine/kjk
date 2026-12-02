@@ -54,6 +54,7 @@ fn field_model() -> ModelIr {
             skin: None,
             dangly: None,
             referenced: false,
+            background: false,
         }],
         lights: Vec::new(),
         emitters: Vec::new(),

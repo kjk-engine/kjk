@@ -74,24 +74,30 @@ pub(crate) struct ExposureFrame {
 }
 
 /// Whether `KJK_DLSS_EXPOSURE` asks for the metered exposure texture.
+/// Enabled by default so DLSS uses kjk's smooth metered exposure instead of
+/// NGX `AutoExposure` reacting to unmasked additive beams (`LazerSight`).
 fn metered_exposure_requested() -> bool {
     static METERED: OnceLock<bool> = OnceLock::new();
     *METERED.get_or_init(|| {
-        std::env::var("KJK_DLSS_EXPOSURE").is_ok_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "metered" | "engine" | "1"
-            )
-        })
+        !matches!(
+            std::env::var("KJK_DLSS_EXPOSURE")
+                .ok()
+                .map(|v| v.trim().to_ascii_lowercase())
+                .as_deref(),
+            Some("auto" | "ngx" | "0" | "false" | "off")
+        )
     })
 }
 
 fn reactive_mask_requested() -> bool {
     static REACTIVE: OnceLock<bool> = OnceLock::new();
     *REACTIVE.get_or_init(|| {
-        matches!(
-            std::env::var("KJK_DLSS_REACTIVE_MASK").as_deref(),
-            Ok("1" | "true" | "on")
+        !matches!(
+            std::env::var("KJK_DLSS_REACTIVE_MASK")
+                .ok()
+                .map(|v| v.trim().to_ascii_lowercase())
+                .as_deref(),
+            Some("0" | "false" | "off")
         )
     })
 }

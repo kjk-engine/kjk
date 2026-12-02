@@ -55,6 +55,7 @@ fn triangle(corners: [[f32; 3]; 3]) -> MeshIr {
         skin: None,
         dangly: None,
         referenced: false,
+        background: false,
     }
 }
 

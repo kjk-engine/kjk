@@ -94,7 +94,8 @@ pub use snapshot::{
     AreaSound, Busy, Census, Departing, Departure, EntityPart, EntityState, Fade, Feedback, Going,
     Kill, Kind, ObjectState, Parts, Place, Presented, PresentedEntity, Progress, ReadyCheck,
     RequestWait, RoomAnim, Screens, SimId, Snapshot, SnapshotHash, Spawned, Stash, Stashed, Status,
-    StatusKind, Track, Transit, Transition, cannot_equip, lock, look, pin, room_key, sound, trap,
+    StatusKind, Track, Transit, Transition, WorldFadeIn, cannot_equip, lock, look, pin, room_key,
+    sound, trap,
 };
 pub use wire::{DecodeError, Since, Stored};
 #[cfg(feature = "probes")]
