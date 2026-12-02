@@ -317,13 +317,65 @@ struct CeilingSearch {
 
 /// Where the crosshair looks this frame (the third-person camera's ray,
 /// metres), none while a conversation or a fixed camera has the view
-/// (`target_view`); and whether the watched character has a grenade
-/// readied, which shows the crosshair to throw by even with the Interface
-/// option "Reticle" off (`ui::draw::reticle_on`). While the character may
-/// stand with Always Face Forward off (`camera_tune::Orbit::may_stand`),
+/// (`target_view`); and what the watched character uses, whose Reticle
+/// option says whether the crosshair shows (`Hands`). While the character
+/// may stand with Always Face Forward off (`camera_tune::Orbit::may_stand`),
 /// the camera picks what to use along its own line, wherever it is turned.
 #[derive(Resource, Default)]
-pub struct Aim(pub Option<sim::target::Look>, pub bool);
+pub struct Aim(pub Option<sim::target::Look>, pub Hands);
+
+/// What the watched character uses, for the crosshair: each has its option
+/// on the Reticle page (`ui::draw::RETICLES`). A medpac, a stim, an energy
+/// shield or Security on a lock keeps what the character held when it was
+/// used, as the camera does (`View::item_kept_ms`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Hands {
+    /// The weapons away.
+    #[default]
+    Away,
+    /// A lightsaber, another melee weapon or the fists readied.
+    Melee,
+    /// A blaster readied, not aimed down its sights.
+    Blaster,
+    /// A blaster aimed down its sights (`Shooting::aiming`).
+    BlasterAds,
+    /// A Force power under way (`casting`) with a weapon's camera: one
+    /// used with the weapons away goes by `Away`.
+    Force,
+    /// A grenade readied.
+    Grenade,
+}
+
+impl Hands {
+    /// The Reticle page's setting that shows or hides the crosshair.
+    pub fn setting(self) -> &'static str {
+        match self {
+            Hands::Away => ui::draw::RETICLE_AWAY,
+            Hands::Melee => ui::draw::RETICLE_MELEE,
+            Hands::Blaster => ui::draw::RETICLE_BLASTER,
+            Hands::BlasterAds => ui::draw::RETICLE_BLASTER_ADS,
+            Hands::Force => ui::draw::RETICLE_FORCE,
+            Hands::Grenade => ui::draw::RETICLE_GRENADE,
+        }
+    }
+}
+
+/// Whether `fighter` is using a Force power at `now` (sim ms): a channel
+/// under way (lightning, drain), its hand busy with a push, a pull, a mind
+/// trick or a scripted power's cast, or a power paid for within the last
+/// second (`ForceState::cast_pause_until`): a buff, a heal or a thrown
+/// lightsaber, which take no time of their own. A grip's victim's hand
+/// (`Choke`) is not its own power.
+fn casting(fighter: &sim::combat::Fighter, now: u64) -> bool {
+    use sim::combat::force::Gesture;
+    let force = &fighter.force;
+    force.channel.is_some()
+        || force
+            .hand
+            .is_some_and(|(gesture, until)| gesture != Gesture::Choke && until > now)
+        || force.cast_loop.is_some_and(|(_, _, ends)| ends > now)
+        || force.cast_pause_until > now
+}
 
 /// Whether a conversation, a fixed camera or another player's view has the
 /// camera this frame. The player's own camera modes, a side camera
@@ -562,9 +614,8 @@ struct View {
     /// How long the camera has kept a weapon's framing for a grenade thrown
     /// over it while the weapon comes out again (ms, `third_person`).
     grenade_kept_ms: Option<f32>,
-    /// A grenade is readied in the watched character's hand: the crosshair
-    /// shows to throw by (`Aim`).
-    grenade_ready: bool,
+    /// What the watched character uses, for the crosshair (`Aim`, `Hands`).
+    hands: Hands,
     /// The camera was a weapon's last frame: an item in use keeps it so.
     was_armed: bool,
     /// How long the camera has kept a weapon's camera since an item use
@@ -952,7 +1003,7 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             following: false,
             holstered: true,
             grenade_kept_ms: None,
-            grenade_ready: false,
+            hands: Hands::Away,
             was_armed: false,
             item_kept_ms: None,
             first: FirstPerson::default(),
@@ -1493,10 +1544,18 @@ impl View {
         let grenade_out = grenade_out || self.grenade_kept_ms.is_some();
         // An item in use (a medpac, a stim, `Pack::busy`) lowers the weapon
         // for the use, but changes no camera: the one in use stays, and so
-        // does standing or facing forward. After the use the weapon's camera
-        // stays until the weapon counts as readied again (`ITEM_KEEP_MS` at
-        // most), so the frame between them does not jump the camera.
-        let using = fighter.is_some_and(|f| f.pack.busy() || f.pack.queued.is_some());
+        // does standing or facing forward. So does a clip that hides the
+        // weapons while it plays (`acting::hides_items`: Security on a lock,
+        // setting, disarming or recovering a mine). After the use the
+        // weapon's camera stays until the weapon counts as readied again
+        // (`ITEM_KEEP_MS` at most), so the frame between them does not jump
+        // the camera.
+        let using = fighter.is_some_and(|f| {
+            f.pack.busy()
+                || f.pack.queued.is_some()
+                || f.acting
+                    .is_some_and(|acting| crate::acting::hides_items(&acting, ms))
+        });
         self.item_kept_ms = match (using && self.was_armed, readied.is_some()) {
             (true, _) => Some(0.0),
             (false, true) => None,
@@ -1508,7 +1567,6 @@ impl View {
         let armed = readied.is_some() || changing || grenade_out || self.item_kept_ms.is_some();
         self.was_armed = armed;
         self.holstered = !armed && !grenade;
-        self.grenade_ready = grenade;
         let holstering = fighter
             .filter(|f| !changing && !grenade_out && f.weapon_away(ms as u64))
             .and_then(saber_putting_away);
@@ -1526,6 +1584,25 @@ impl View {
         } else if grenade_out && self.camera.armed <= 0.0 {
             self.camera.gun = 0.0;
         }
+        // What the crosshair goes by (`Hands`): a grenade readied, else the
+        // weapons away (a Force power used so goes by them too), else a
+        // Force power under way, else the weapon whose camera this is. An
+        // item in use keeps the weapon's camera, and so the weapon's
+        // crosshair, and with the weapons away it keeps none.
+        let gun = readied.map_or(self.camera.gun >= 0.5, |id| self.cast.gun_readied(id));
+        self.hands = if grenade {
+            Hands::Grenade
+        } else if !armed {
+            Hands::Away
+        } else if fighter.is_some_and(|f| casting(f, ms as u64)) {
+            Hands::Force
+        } else if gun && fighter.is_some_and(|f| f.shooting.aiming) {
+            Hands::BlasterAds
+        } else if gun {
+            Hands::Blaster
+        } else {
+            Hands::Melee
+        };
         // Every weapon put away (the weapons away, no swap) takes the camera
         // back over a single-bladed lightsaber's put-away time
         // (`saber_put_away_ms`), not `GLIDE_MS`: a gun, a vibroblade, a
@@ -2534,8 +2611,6 @@ fn draw(
             .filter(|_| !watching && talk.is_none())
             .and_then(|me| own_at(view, me));
         fire.reticle = own.and_then(|(own, ms)| crate::reticle_view::of(own, &objects, ms, fov));
-        fire.melee_out =
-            own.is_some_and(|(own, ms)| crate::reticle_view::melee_out(own, &objects, ms));
     }
     let shaken = camera_turn(
         shaken,
@@ -2573,7 +2648,7 @@ fn draw(
     );
     taken_shot.shot = shot;
     aim.0 = aimed.filter(|_| !watching);
-    aim.1 = view.grenade_ready;
+    aim.1 = view.hands;
     // Walk mode starts where play's own camera first stands, behind the
     // player. From then on the fly camera has it, as a `camera` command
     // would.

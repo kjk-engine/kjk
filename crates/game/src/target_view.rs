@@ -704,16 +704,18 @@ fn target(
     // A status summary waiting for its OK covers the view as a screen does.
     let summary = ui.vm.summaries.iter().any(|view| view.ok.is_some());
     let looking = aim.0.filter(|_| !ui.stack.is_open() && !summary);
-    // The Interface option "Reticle" on shows the crosshair's dot whenever
-    // the camera looks; off, only to throw a readied grenade by
-    // (`play_view::Aim`). A blaster draws its own reticle either way.
-    let reticle = ui::draw::reticle_on(&ui.vm.settings) || aim.1;
+    // The Reticle page says whether the crosshair shows for what the
+    // character uses (`play_view::Hands`): with the weapons away, a melee
+    // weapon, a blaster, a Force power under way or a grenade.
+    let hands = aim.1;
+    let reticle = ui::draw::reticle_on(&ui.vm.settings, hands.setting());
     ui.vm.crosshair = looking.is_some();
     ui.vm.dot_hidden = !reticle;
     // With a blaster in hand the crosshair is its reticle, its spread eased
-    // (`reticle_view::ease`).
+    // (`reticle_view::ease`), and hidden with the dot.
     let dt_ms = time.delta_secs() * 1000.0;
     ui.vm.reticle = looking
+        .filter(|_| reticle)
         .and(fire.as_ref().and_then(|fire| fire.reticle))
         .map(|reticle| ui::vm::ReticleView {
             cone: spread.map_or(reticle.cone, |was| {
@@ -722,17 +724,18 @@ fn target(
             ..reticle
         });
     *spread = ui.vm.reticle.map(|reticle| reticle.cone);
-    ui.vm.melee_out = looking.is_some() && fire.as_ref().is_some_and(|fire| fire.melee_out);
+    ui.vm.melee_out = looking.is_some() && hands == crate::play_view::Hands::Melee && !reticle;
     if dump_due.0 {
         // Whether the camera looks for something to use, whether the HUD
-        // draws its crosshair dot, and whether a grenade is readied
-        // (`play_view::Aim`).
+        // draws its crosshair dot or a blaster's reticle, and what the
+        // character uses (`play_view::Aim`).
         facts.0.insert(
             "crosshair".into(),
             serde_json::json!({
                 "looks": looking.is_some(),
                 "dot": crate::ui_view::dot_shown(&ui.vm),
-                "grenade": aim.1,
+                "blaster": ui.vm.reticle.is_some(),
+                "hands": format!("{hands:?}"),
             }),
         );
     }

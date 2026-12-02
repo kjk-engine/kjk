@@ -405,16 +405,40 @@ pub const CORNER_NOTICES: &str = "display.corner_notices";
 /// to place it. `false` floats it over the target, as KOTOR 2 does.
 pub const TARGET_TOP: &str = "display.target_top";
 
-/// The setting of kjk's Interface option "Reticle": `true` (the default,
-/// also while unset) draws the crosshair whenever the camera looks for
-/// something, in either Always Face Forward setting; `false` draws it only
-/// while a blaster is out or a grenade is readied (`reticle_on`).
-pub const RETICLE: &str = "display.reticle";
+/// The settings of kjk's Reticle page (Interface, then Reticle): whether the
+/// crosshair shows while the character has its weapons away, a melee
+/// weapon readied, a blaster readied or aimed down its sights (the blaster's
+/// own reticle), a Force
+/// power under way, or a grenade readied. Each is `true` or `false`, and its
+/// default while unset (`RETICLES`). A medpac, a stim or an energy shield
+/// in use keeps the setting of what the character held when it was used.
+pub const RETICLE_AWAY: &str = "display.reticle.away";
+pub const RETICLE_MELEE: &str = "display.reticle.melee";
+pub const RETICLE_BLASTER: &str = "display.reticle.blaster";
+pub const RETICLE_BLASTER_ADS: &str = "display.reticle.blaster_ads";
+pub const RETICLE_FORCE: &str = "display.reticle.force";
+pub const RETICLE_GRENADE: &str = "display.reticle.grenade";
 
-/// Whether the Interface option "Reticle" is on in `settings`: on unless
-/// its setting says `false`.
-pub fn reticle_on(settings: &std::collections::BTreeMap<String, String>) -> bool {
-    settings.get(RETICLE).map(String::as_str) != Some("false")
+/// The Reticle page's settings and their defaults, in the page's order: the
+/// crosshair shows with a blaster, aimed or not, or a grenade, and not
+/// otherwise.
+pub const RETICLES: [(&str, bool); 6] = [
+    (RETICLE_AWAY, false),
+    (RETICLE_MELEE, false),
+    (RETICLE_BLASTER, true),
+    (RETICLE_BLASTER_ADS, true),
+    (RETICLE_FORCE, false),
+    (RETICLE_GRENADE, true),
+];
+
+/// Whether the Reticle option `key` is on in `settings`: `true` or `false`
+/// as set, else its default (`RETICLES`).
+pub fn reticle_on(settings: &std::collections::BTreeMap<String, String>, key: &str) -> bool {
+    match settings.get(key).map(String::as_str) {
+        Some("true") => true,
+        Some("false") => false,
+        _ => RETICLES.iter().any(|(reticle, on)| *reticle == key && *on),
+    }
 }
 
 /// Whether kjk's own Interface option `key` is on in `settings`. Each one is

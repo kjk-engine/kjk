@@ -221,10 +221,7 @@ walker going round a body it overlapped stopped and started step by step). `moti
   The camera picks what to use (a door, a creature, a container) along its
   own line, wherever it is turned. A blaster drawn or a grenade readied
   turns the character to face where the camera looks. The crosshair
-  follows the Interface option "Reticle" (`display.reticle`, on by
-  default) in either setting: on, it shows whenever the camera looks; off,
-  only while a blaster is out or a grenade is readied
-  (`ui::draw::reticle_on`, `play_view::Aim`).
+  follows the Reticle page (UI.md) in either setting.
   Drawing a weapon turns the character to face where the camera looks:
   the melee and guns' cameras always face forward, even when
   they use the default camera's settings. A headless run keeps JA's
@@ -252,7 +249,9 @@ walker going round a body it overlapped stopped and started step by step). `moti
   the weapon is out again (`Pack::redraw`). Readied with the weapons away,
   it takes the melee camera, kept while the throw plays out
   (`GRENADE_THROW_MS`). A medpac or a stim in use changes no camera: the
-  one in use stays, and so does standing or facing forward. After the use
+  one in use stays, and so does standing or facing forward. Nor does a
+  clip that hides the weapons while it plays: Security on a lock, or
+  setting, disarming or recovering a mine (`acting::hides_items`). After the use
   the weapon's camera stays until the weapon counts as readied again
   (`ITEM_KEEP_MS`), so the camera does not move at all.
 - When the watched character swaps a melee weapon for a blaster, or a

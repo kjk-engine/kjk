@@ -1575,16 +1575,17 @@ pub struct ViewModel {
     pub transition: Option<Vec<u8>>,
     /// The crosshair shows (the game in play, its camera behind).
     pub crosshair: bool,
-    /// The crosshair's dot is hidden: the Interface option "Reticle" is off
-    /// and no grenade is readied. A blaster's reticle, a landed shot's mark
-    /// and the targeted blocks' arcs show as ever.
+    /// The crosshair is hidden: the Reticle page's option for what the
+    /// character uses is off (`draw::RETICLES`). A blaster's reticle is
+    /// hidden with it. A landed shot's mark and the targeted blocks' arcs
+    /// show as ever.
     pub dot_hidden: bool,
     /// With a blaster in hand, the crosshair is its reticle in place of
     /// the dot (`screens::hud::reticle`).
     pub reticle: Option<ReticleView>,
-    /// The player's character has a melee weapon readied: a lightsaber, a
-    /// sword, a stun baton or bare fists. The crosshair's dot is not drawn
-    /// then.
+    /// The player's character has a melee weapon readied (a lightsaber, a
+    /// sword, a stun baton or bare fists) and the Reticle page's "Reticle
+    /// using melee" is off. The crosshair's dot is not drawn then.
     pub melee_out: bool,
     /// The mark a landed own blaster shot flashes about the crosshair, and
     /// how long ago it came (ms; `screens::hud::hitmarker`).

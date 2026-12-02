@@ -1001,7 +1001,7 @@ pub struct Settings {
 /// KOTOR 2 has none, and it starts off. KOTOR 2's feedback options and
 /// their defaults are listed by the Feedback page (`ui::feedback::defaults`). A settings file that
 /// already holds a value for one keeps it.
-const DEFAULTS: [(&str, &str); 45] = [
+const DEFAULTS: [(&str, &str); 50] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     ("pad.invert", "false"),
@@ -1032,7 +1032,12 @@ const DEFAULTS: [(&str, &str); 45] = [
     (ui::draw::IMAGE_ASPECT, "true"),
     (ui::draw::CORNER_NOTICES, "true"),
     (ui::draw::TARGET_TOP, "true"),
-    (ui::draw::RETICLE, "true"),
+    (ui::draw::RETICLE_AWAY, "false"),
+    (ui::draw::RETICLE_MELEE, "false"),
+    (ui::draw::RETICLE_BLASTER, "true"),
+    (ui::draw::RETICLE_BLASTER_ADS, "true"),
+    (ui::draw::RETICLE_FORCE, "false"),
+    (ui::draw::RETICLE_GRENADE, "true"),
     (AUTOSAVE, "true"),
     (
         ui::screens::options::CHEATS,
@@ -1291,10 +1296,17 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             ui::draw::TextScale::SETTING,
             ui::draw::CORNER_NOTICES,
             ui::draw::TARGET_TOP,
-            ui::draw::RETICLE,
             ui::screens::options::FRAME_LIMIT,
             ui::screens::options::SHARPENING,
             ui::screens::options::JOIN_TALKS,
+        ],
+        "options_reticle" => &[
+            ui::draw::RETICLE_AWAY,
+            ui::draw::RETICLE_MELEE,
+            ui::draw::RETICLE_BLASTER,
+            ui::draw::RETICLE_BLASTER_ADS,
+            ui::draw::RETICLE_FORCE,
+            ui::draw::RETICLE_GRENADE,
         ],
         // The window's mode and size alone: a start that did not get going
         // with them (`display::recover`), `kjk --reset-display`.

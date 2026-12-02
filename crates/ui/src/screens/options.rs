@@ -23,7 +23,8 @@
 use fmt_odyssey::gui::Control;
 
 use crate::draw::{
-    CORNER_NOTICES, IMAGE_ASPECT, MenuWidth, RETICLE, SmallFonts, TARGET_TOP, TextScale, Textures,
+    CORNER_NOTICES, IMAGE_ASPECT, MenuWidth, RETICLE_AWAY, RETICLE_BLASTER, RETICLE_BLASTER_ADS,
+    RETICLE_FORCE, RETICLE_GRENADE, RETICLE_MELEE, SmallFonts, TARGET_TOP, TextScale, Textures,
 };
 use crate::feedback::{self, Choice};
 use crate::input::Key;
@@ -106,9 +107,8 @@ enum LineKind {
     /// has KOTOR 2's minus and plus arrows at its ends, and a click on one
     /// steps back or on.
     Step(&'static str, Values, Arrows),
-    /// A row that opens another page. No page of the game has such a row
-    /// yet, so only the probes' page makes one (`SAMPLE`).
-    #[cfg_attr(not(feature = "probes"), allow(dead_code))]
+    /// A row that opens another page: the Interface page's Reticle row
+    /// opens the Reticle page (`RETICLES`).
     Open(&'static str),
 }
 
@@ -730,7 +730,7 @@ const RESHAPED: [(&str, Reshape); 22] = [
 /// The gap between a moved or added control and the one above it (pixels).
 const RESHAPE_GAP: i32 = 5;
 
-const PAGES: [Spec; 14] = [
+const PAGES: [Spec; 15] = [
     Spec {
         name: "options",
         layout: "optionsmain",
@@ -933,6 +933,20 @@ const PAGES: [Spec; 14] = [
         roles: &[
             ("LBL_TITLE", Text(strings::INTERFACE)),
             ("LB_OPTIONS", List(&INTERFACE)),
+            ("BTN_DEFAULT", Defaults),
+            ("BTN_BACK", Back),
+        ],
+        first: "LB_OPTIONS",
+        help: &[],
+    },
+    // Ours, a list on the feedback page's layout as well, opened from the
+    // Interface page: when the crosshair shows (`RETICLES`).
+    Spec {
+        name: "options_reticle",
+        layout: "optfeedback",
+        roles: &[
+            ("LBL_TITLE", Text(strings::RETICLE)),
+            ("LB_OPTIONS", List(&RETICLES)),
             ("BTN_DEFAULT", Defaults),
             ("BTN_BACK", Back),
         ],
@@ -1200,7 +1214,11 @@ const INTERFACE: [Line; 10] = [
         strings::CORNER_NOTICES_HELP,
     ),
     ticked_by(TARGET_TOP, strings::TARGET_TOP, strings::TARGET_TOP_HELP),
-    ticked_on_by(RETICLE, strings::RETICLE, strings::RETICLE_HELP),
+    Line {
+        name: Ours(strings::RETICLE),
+        help: Ours(strings::RETICLE_HELP),
+        kind: LineKind::Open("options_reticle"),
+    },
     stepped(
         strings::FRAME_LIMIT,
         strings::FRAME_LIMIT_HELP,
@@ -1214,6 +1232,43 @@ const INTERFACE: [Line; 10] = [
         Values::Named(SHARPENINGS),
     ),
     ticked_on_by(JOIN_TALKS, strings::JOIN_TALKS, strings::JOIN_TALKS_HELP),
+];
+
+/// The Reticle page's rows, which the Interface page's Reticle row opens:
+/// whether the crosshair shows with the weapons away, a melee weapon, a
+/// blaster, a blaster aimed down its sights, a Force power under way and a grenade (`draw::RETICLES`, whose
+/// defaults these rows show while unset).
+const RETICLES: [Line; 6] = [
+    ticked_by(
+        RETICLE_AWAY,
+        strings::RETICLE_AWAY,
+        strings::RETICLE_AWAY_HELP,
+    ),
+    ticked_by(
+        RETICLE_MELEE,
+        strings::RETICLE_MELEE,
+        strings::RETICLE_MELEE_HELP,
+    ),
+    ticked_on_by(
+        RETICLE_BLASTER,
+        strings::RETICLE_BLASTER,
+        strings::RETICLE_BLASTER_HELP,
+    ),
+    ticked_on_by(
+        RETICLE_BLASTER_ADS,
+        strings::RETICLE_BLASTER_ADS,
+        strings::RETICLE_BLASTER_ADS_HELP,
+    ),
+    ticked_by(
+        RETICLE_FORCE,
+        strings::RETICLE_FORCE,
+        strings::RETICLE_FORCE_HELP,
+    ),
+    ticked_on_by(
+        RETICLE_GRENADE,
+        strings::RETICLE_GRENADE,
+        strings::RETICLE_GRENADE_HELP,
+    ),
 ];
 
 /// The key of Sharpening (`game::sharpen`): the strength from 0 to 1, 0.35

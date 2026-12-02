@@ -2427,11 +2427,12 @@ fn settings_of(intents: &[Intent]) -> Vec<(String, String)> {
 /// in the unused force speed box's place. It is a list on the Feedback
 /// page's layout under its own title. Its ten rows are the menu width,
 /// the image aspect ratio, the text size, the text scale, the notifications
-/// in the corner, the target block at the top centre, the reticle, the frame
-/// rate limit, the sharpening and "Join nearby conversations". The reticle
-/// and "Join nearby conversations" are ticked while unset. A stepped
-/// row shows its name and its value and has no check box.
-/// Activating each row sets its setting. Left and Right step the cursor's
+/// in the corner, the target block at the top centre, the Reticle row, the
+/// frame rate limit, the sharpening and "Join nearby conversations". "Join
+/// nearby conversations" is ticked while unset. A stepped row shows its name
+/// and its value and has no check box, and so does the Reticle row.
+/// Activating each row sets its setting, and the Reticle row opens the
+/// Reticle page (`reticle_options`). Left and Right step the cursor's
 /// stepped row back and on, and wrap. The frame rate limit's row shows a
 /// rate the list does not have, written in the settings file by hand, as
 /// the game reads it, and steps from it to the nearest listed rate. The
@@ -2441,8 +2442,8 @@ fn settings_of(intents: &[Intent]) -> Vec<(String, String)> {
 /// has no limit.
 pub(super) fn interface_options() -> Vec<Check> {
     use crate::draw::{
-        CORNER_NOTICES, IMAGE_ASPECT, MenuWidth, RETICLE, SmallFonts, TARGET_TOP, TextScale,
-        image_aspect, kjk_option,
+        CORNER_NOTICES, IMAGE_ASPECT, MenuWidth, SmallFonts, TARGET_TOP, TextScale, image_aspect,
+        kjk_option,
     };
     use crate::screens::options::{FRAME_LIMIT, JOIN_TALKS, SHARPENING};
     let mut assets = Fake::new();
@@ -2528,14 +2529,15 @@ pub(super) fn interface_options() -> Vec<Check> {
         ("Text scale: 100%", false, true),
         ("Notifications in the corner", false, false),
         ("Target block at the top centre", true, false),
-        ("Reticle", true, false),
+        ("Reticle", false, true),
         ("Frame rate limit: Off", false, true),
         ("Sharpening: Medium", false, true),
         ("Join nearby conversations", true, false),
     ]
     .map(|(words, checked, unmarked)| (words.to_string(), checked, unmarked));
     // Each row activated once over the settings above, from the first row
-    // down, and what it sets.
+    // down, and what it sets. The Reticle row opens the Reticle page
+    // instead (`reticle_options`).
     let wanted = [
         (MenuWidth::SETTING, "4x3"),
         (IMAGE_ASPECT, "false"),
@@ -2543,22 +2545,29 @@ pub(super) fn interface_options() -> Vec<Check> {
         (TextScale::SETTING, "110"),
         (CORNER_NOTICES, "true"),
         (TARGET_TOP, "false"),
-        (RETICLE, "false"),
         (FRAME_LIMIT, "30"),
         (SHARPENING, "0.6"),
         (JOIN_TALKS, "false"),
     ]
     .map(|(key, value)| (key.to_string(), value.to_string()));
+    // The Reticle row is the seventh. Each row is activated on the page
+    // opened afresh, as the Reticle row leaves its own page on top.
+    const RETICLE_ROW: usize = 6;
     let mut activated = Vec::new();
+    let mut reticle_opened = None;
     let mut scale_help = None;
-    for row in 0..wanted.len() {
-        if row > 0 {
+    for row in 0..=wanted.len() {
+        let mut page = opened("options_interface", &mut assets, &vm);
+        for _ in 0..row {
             page.step(&mut assets, &vm, &keys(&[Key::Down]));
         }
         if row == 3 {
             scale_help = page.state_of("LB_DESC", &vm).and_then(|state| state.text);
         }
         let raised = page.step(&mut assets, &vm, &keys(&[Key::Activate])).intents;
+        if row == RETICLE_ROW {
+            reticle_opened = page.top().map(|screen| screen.0);
+        }
         activated.extend(settings_of(&raised));
     }
     // What Left or Right sets on the row `row` of a page just opened, with
@@ -2679,6 +2688,12 @@ pub(super) fn interface_options() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
+                &format!("the Reticle row opens the Reticle page: {reticle_opened:?}"),
+                reticle_opened == Some("options_reticle"),
+            )
+        })
+        .and_then(|()| {
+            expect(
                 "the text scale's help shows while the cursor is on its row",
                 scale_help == Some(crate::strings::bytes(crate::strings::TEXT_SCALE_HELP)),
             )
@@ -2721,6 +2736,94 @@ pub(super) fn interface_options() -> Vec<Check> {
         .map(|()| {
             "title, ten rows, KOTOR 2 when unset, activate, help, Left and Right, default".into()
         })
+    })]
+}
+
+/// kjk's Reticle page: the Interface page's Reticle row opens it. It is a
+/// list on the Feedback page's layout under its own title. Its six rows are
+/// whether the crosshair shows with the weapons away, a melee weapon, a
+/// blaster, a blaster aimed down its sights, a Force power and a grenade.
+/// With nothing set, the two blaster rows and the grenade's are ticked and the others not (`draw::RETICLES`), and the
+/// game reads them so (`draw::reticle_on`). Activating each row turns its
+/// setting the other way, and Default puts the page back.
+pub(super) fn reticle_options() -> Vec<Check> {
+    use crate::draw::{
+        RETICLE_AWAY, RETICLE_BLASTER, RETICLE_BLASTER_ADS, RETICLE_FORCE, RETICLE_GRENADE,
+        RETICLE_MELEE, RETICLES, reticle_on,
+    };
+    let mut assets = Fake::new();
+    assets.layouts.insert("optfeedback", option_list_layout());
+    let vm = settings_vm(&[]);
+    let mut page = opened("options_reticle", &mut assets, &vm);
+    let title = page
+        .text_of("LBL_TITLE", &vm)
+        .map(|text| String::from_utf8_lossy(&text).into_owned());
+    let shown: Vec<_> = option_rows(&page, &vm)
+        .iter()
+        .map(|row| (String::from_utf8_lossy(&row.text).into_owned(), row.checked))
+        .collect();
+    let rows = [
+        (crate::strings::RETICLE_AWAY, false),
+        (crate::strings::RETICLE_MELEE, false),
+        (crate::strings::RETICLE_BLASTER, true),
+        (crate::strings::RETICLE_BLASTER_ADS, true),
+        (crate::strings::RETICLE_FORCE, false),
+        (crate::strings::RETICLE_GRENADE, true),
+    ]
+    .map(|(words, checked)| (words.to_string(), checked));
+    let unset = std::collections::BTreeMap::new();
+    let read: Vec<bool> = RETICLES
+        .iter()
+        .map(|(key, _)| reticle_on(&unset, key))
+        .collect();
+    let mut activated = Vec::new();
+    for row in 0..rows.len() {
+        if row > 0 {
+            page.step(&mut assets, &vm, &keys(&[Key::Down]));
+        }
+        let raised = page.step(&mut assets, &vm, &keys(&[Key::Activate])).intents;
+        activated.extend(settings_of(&raised));
+    }
+    let wanted = [
+        (RETICLE_AWAY, "true"),
+        (RETICLE_MELEE, "true"),
+        (RETICLE_BLASTER, "false"),
+        (RETICLE_BLASTER_ADS, "false"),
+        (RETICLE_FORCE, "true"),
+        (RETICLE_GRENADE, "false"),
+    ]
+    .map(|(key, value)| (key.to_string(), value.to_string()));
+    let reset = press(&mut page, &mut assets, &vm, "BTN_DEFAULT");
+    vec![check("reticle_options", {
+        expect(
+            &format!("the page's title is its own: {title:?}"),
+            title.as_deref() == Some(crate::strings::RETICLE),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("the six rows, ticked as their defaults: {shown:?}"),
+                shown == rows,
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the game reads the defaults while unset: {read:?}"),
+                read == [false, false, true, true, false, true],
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("each row activated turns its setting the other way: {activated:?}"),
+                activated == wanted,
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Default puts the page back: {reset:?}"),
+                reset == [Intent::Setting("reset".into(), "options_reticle".into())],
+            )
+        })
+        .map(|()| "title, six rows ticked as their defaults, activate, default".into())
     })]
 }
 

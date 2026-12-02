@@ -240,7 +240,23 @@ pub const CORNER_NOTICES_HELP: &str = "ON: Notifications such as \"Game saved\",
 pub const TARGET_TOP: &str = "Target block at the top centre";
 pub const TARGET_TOP_HELP: &str = "ON: The target's name, health bar and actions stay at the top centre of the screen, and the chosen action is named under them.\n\nOFF: The target's name, health bar and actions float above the target, as in the original game.";
 pub const RETICLE: &str = "Reticle";
-pub const RETICLE_HELP: &str = "When on, reticle will always be visible.\n\nWhen off, the reticle is only visible when using a blaster or throwing a grenade.\n\nLightsabers and other melee weapons have no reticle in either mode.";
+pub const RETICLE_HELP: &str = "Choose when the reticle is visible: with your weapons away, with a melee weapon, with a blaster, aiming down a blaster's sights, while using a Force power, and with a grenade.\n\nMedpacs, stims and energy shields keep the reticle of whatever you were holding when you used them.";
+pub const RETICLE_AWAY: &str = "Reticle when weapons are away";
+pub const RETICLE_AWAY_HELP: &str =
+    "When on, the reticle is visible while your weapons are put away.";
+pub const RETICLE_MELEE: &str = "Reticle using melee";
+pub const RETICLE_MELEE_HELP: &str =
+    "When on, the reticle is visible while a lightsaber or another melee weapon is readied.";
+pub const RETICLE_BLASTER: &str = "Reticle using blaster hipfire";
+pub const RETICLE_BLASTER_HELP: &str = "When on, the blaster's reticle is visible while a blaster is readied and not aimed down its sights.";
+pub const RETICLE_BLASTER_ADS: &str = "Reticle using blaster ADS";
+pub const RETICLE_BLASTER_ADS_HELP: &str =
+    "When on, the blaster's reticle is visible while you aim down the sights (ADS) of a blaster.";
+pub const RETICLE_FORCE: &str = "Reticle using Force powers";
+pub const RETICLE_FORCE_HELP: &str = "When on, the reticle is visible while you use a Force power with a melee weapon or a blaster readied.\n\nWith your weapons away, a Force power follows \"Reticle when weapons are away\" instead.";
+pub const RETICLE_GRENADE: &str = "Reticle using grenades";
+pub const RETICLE_GRENADE_HELP: &str =
+    "When on, the reticle is visible while a grenade is readied, to aim the throw.";
 pub const JOIN_TALKS: &str = "Join nearby conversations";
 pub const JOIN_TALKS_HELP: &str = "ON: In co-op, when the main character's player starts a conversation, you join it if you stand within 10 meters and can see it. You do not join while you fight, talk, trade, play pazaak, loot a container or have a menu open. You can press Leave to step out of it.\n\nOFF: You join a conversation only by walking up to someone in it.";
 pub const SHOW_REPLIES: &str = "Show chosen replies";

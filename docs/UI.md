@@ -830,11 +830,28 @@ Running and checking:
     it.
   - Notifications in the corner (`display.corner_notices`).
   - Target block at the top centre (`display.target_top`).
-  - Reticle (`display.reticle`, on by default, also while unset): on, the
-    crosshair shows whenever the camera looks for something to use; off,
-    only while a blaster is out or a grenade is readied (`MOVEMENT.md`).
-    A readied melee weapon (a lightsaber, a sword, a stun baton, the
-    fists) shows none either way (`reticle_view::melee_out`).
+  - Reticle: opens the Reticle page, a list of its own on the same
+    layout (`options_reticle`), with a Default button that puts back its
+    defaults. Each row says whether the crosshair shows for what the
+    player's character uses (`play_view::Hands`, `ui::draw::RETICLES`):
+    - Reticle when weapons are away (`display.reticle.away`, off). A
+      Force power used with the weapons away follows this row too.
+    - Reticle using melee (`display.reticle.melee`, off): a lightsaber,
+      a sword, a stun baton or the fists readied.
+    - Reticle using blaster hipfire (`display.reticle.blaster`, on): the
+      blaster's own reticle while it is not aimed down its sights. Off,
+      no crosshair shows with a blaster.
+    - Reticle using blaster ADS (`display.reticle.blaster_ads`, on): the
+      blaster's reticle while it is aimed down its sights
+      (`Shooting::aiming`).
+    - Reticle using Force powers (`display.reticle.force`, off): with a
+      melee weapon or a blaster readied, while a power is under way (a
+      channel, a busy hand, or the second after a power is paid for:
+      `play_view::casting`).
+    - Reticle using grenades (`display.reticle.grenade`, on): a grenade
+      readied, to aim the throw by.
+    A medpac, a stim, an energy shield or Security on a lock keeps the
+    row of what the character held when it was used, as the camera does.
   - Frame rate limit (`display.frame_limit`): Off, 30, 60, 90, 120, 144,
     165 or 240 frames per second. KOTOR 2 has no frame rate limit, and it
     starts off. A rate written in the settings file by hand, such as 75,
@@ -1453,7 +1470,8 @@ kjk play --stage tar_m02aa --arrive wp_01_03 --headless --moves '1s; 4s w; 3s' \
   stays held and closes after a rest: wider at once, narrower eased
   (`reticle_view::ease`). A gun holstered or lowered out of a fight
   (`reticle_view::drawn`), a melee weapon, and a disruptor's Sniper
-  Shot while it is steadied show the dot alone. It is drawn over the HUD as kept, in the HUD's frame as anchored,
+  Shot while it is steadied show the dot alone, as the Reticle page
+  says. The page's two blaster rows hide the reticle when off. It is drawn over the HUD as kept, in the HUD's frame as anchored,
   so a changing gap never redraws the HUD.
 - **Hit marks** (`hud::hitmarker`, `game::hitmarker_view`): each blaster
   shot of the player's own that lands flashes four strokes on the
