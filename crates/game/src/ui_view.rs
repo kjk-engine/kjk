@@ -147,7 +147,8 @@ pub struct Ui {
 struct Floating {
     /// The window `step` laid the frame's layers out in.
     window: (f32, f32),
-    /// The floating target block as last placed, while there is one.
+    /// The floating target block and the reticle round the target, as last
+    /// placed, while either shows.
     block: Option<DrawList>,
     /// The floating words as last placed, while there are any.
     words: Option<DrawList>,
@@ -1414,6 +1415,31 @@ fn target_block(ui: &mut Ui, window: (f32, f32)) -> Option<DrawList> {
     })
 }
 
+/// The reticle round the target for a window of `window` pixels, in the
+/// HUD's frame as placed for the window (`hud::interaction_reticle`), while
+/// there is a target in sight that is not hostile, or a hostile one while
+/// the Reticle option "Interaction reticle on enemies" is on
+/// (`target_view::project`). It is the campaign's own reticle texture: a
+/// ring in KOTOR 1, a square with a gap in each side in KOTOR 2, red on a
+/// foe. It shows whether the target block floats or stands at the top
+/// centre. `float_layers` places it each frame with the block.
+fn target_reticle(ui: &mut Ui, window: (f32, f32)) -> Option<Quad> {
+    use ui::draw::Textures;
+    let target = ui.vm.target.as_ref()?;
+    let (reticle, hostile) = (target.reticle?, target.hostile);
+    let (gui, ..) = hud_gui(ui, window)?;
+    let assets = ui.assets.as_mut()?;
+    let name = ui::screens::hud::interaction_reticle_texture(assets.game, hostile);
+    let texture = assets.texture(ui::skin::Source::Campaign, name)?;
+    let additive = assets.additive(texture);
+    Some(ui::screens::hud::interaction_reticle(
+        gui.frame(),
+        reticle,
+        texture,
+        additive,
+    ))
+}
+
 /// The power wheel for a window of `window` pixels, in the frame of the
 /// HUD's layout as placed for the window, while the wheel is open
 /// (`ui::screens::wheel`).
@@ -1487,6 +1513,7 @@ fn hud_layer(ui: &mut Ui, window: (f32, f32), banner: bool) -> Option<DrawList> 
         party: vm.party.clone(),
         target: vm.target.clone().map(|target| ui::vm::TargetView {
             point: None,
+            reticle: None,
             ..target
         }),
         target_top: target_top(ui),
@@ -1729,7 +1756,20 @@ fn float_layers(mut ui: ResMut<Ui>) {
     // The block is placed whenever `step` made the HUD, also while a
     // conversation covers it, so that it holds its place as before.
     if let Some(at) = ui.floating.block_at {
-        let block = target_block(ui, window);
+        let floats = target_block(ui, window);
+        let floating = floats.is_some();
+        // The reticle round the target lies under the block.
+        let block = match (target_reticle(ui, window), floats) {
+            (Some(reticle), Some(mut block)) => {
+                block.quads.insert(0, reticle);
+                Some(block)
+            }
+            (Some(reticle), None) => Some(DrawList {
+                quads: vec![reticle],
+                ..DrawList::default()
+            }),
+            (None, block) => block,
+        };
         if shown
             && block != before
             && let Some(hud) = ui.layers.first_mut()
@@ -1739,7 +1779,7 @@ fn float_layers(mut ui: ResMut<Ui>) {
             hud.quads.splice(at..at + was, quads);
             ui.floating.changed = true;
         }
-        if block.is_some() {
+        if floating {
             ui.floating.point = ui.vm.target.as_ref().and_then(|target| target.point);
         }
         ui.floating.block = block;

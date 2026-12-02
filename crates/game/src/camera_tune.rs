@@ -91,8 +91,9 @@ pub(crate) const BODY_FADE: &str = "camera.body_fade";
 /// (`true`), or jumps to the next one at once (`false`).
 pub(crate) const GLIDE: &str = "camera.glide";
 /// Whether the watched character always faces where the camera looks
-/// (`true`, the default), or, with its weapons put away, stands still while
-/// the camera turns around it until it moves (`false`, `Orbit::standing`).
+/// (`true`), or, with its weapons put away, stands still while the camera
+/// turns around it until it moves (`false`, the default, also while unset:
+/// `Orbit::standing`).
 pub(crate) const FACE_FORWARD: &str = "camera.face_forward";
 /// The guns' camera preset.
 pub(crate) const GUN: &str = "camera.gun";
@@ -148,7 +149,7 @@ pub(crate) struct Profile {
 pub(crate) const DEFAULT: Profile = Profile {
     preset: PRESET,
     same: None,
-    own: Some((FACE_FORWARD, "true")),
+    own: Some((FACE_FORWARD, "false")),
     keys: [RANGE.key, HEIGHT.key, SHOULDER.key, FOV.key],
     defaults: PRESETS[0].1,
 };
@@ -397,7 +398,7 @@ pub struct CameraTune {
     pub tracking: Tracking,
     pub body_fade: bool,
     /// Whether the watched character always faces where the camera looks
-    /// (`FACE_FORWARD`, on unless set); off, it stands still while the camera turns
+    /// (`FACE_FORWARD`, off unless set to `true`); off, it stands still while the camera turns
     /// around it, with its weapons put away, until it moves.
     pub face_forward: bool,
 }
@@ -420,7 +421,7 @@ impl CameraTune {
             glide: value(GLIDE).is_none_or(|on| on != "false"),
             tracking: Tracking::named(value(TRACKING).unwrap_or("ja")),
             body_fade: value(BODY_FADE).is_none_or(|on| on != "false"),
-            face_forward: value(FACE_FORWARD) != Some("false"),
+            face_forward: value(FACE_FORWARD) == Some("true"),
         }
     }
 }

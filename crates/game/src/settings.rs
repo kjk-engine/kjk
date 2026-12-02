@@ -1001,7 +1001,7 @@ pub struct Settings {
 /// KOTOR 2 has none, and it starts off. KOTOR 2's feedback options and
 /// their defaults are listed by the Feedback page (`ui::feedback::defaults`). A settings file that
 /// already holds a value for one keeps it.
-const DEFAULTS: [(&str, &str); 50] = [
+const DEFAULTS: [(&str, &str); 52] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     ("pad.invert", "false"),
@@ -1038,6 +1038,8 @@ const DEFAULTS: [(&str, &str); 50] = [
     (ui::draw::RETICLE_BLASTER_ADS, "true"),
     (ui::draw::RETICLE_FORCE, "false"),
     (ui::draw::RETICLE_GRENADE, "true"),
+    (ui::draw::INTERACT_RETICLE, "true"),
+    (ui::draw::ENEMY_RETICLE, "false"),
     (AUTOSAVE, "true"),
     (
         ui::screens::options::CHEATS,
@@ -1301,6 +1303,8 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             ui::screens::options::JOIN_TALKS,
         ],
         "options_reticle" => &[
+            ui::draw::INTERACT_RETICLE,
+            ui::draw::ENEMY_RETICLE,
             ui::draw::RETICLE_AWAY,
             ui::draw::RETICLE_MELEE,
             ui::draw::RETICLE_BLASTER,

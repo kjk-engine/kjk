@@ -23,8 +23,9 @@
 use fmt_odyssey::gui::Control;
 
 use crate::draw::{
-    CORNER_NOTICES, IMAGE_ASPECT, MenuWidth, RETICLE_AWAY, RETICLE_BLASTER, RETICLE_BLASTER_ADS,
-    RETICLE_FORCE, RETICLE_GRENADE, RETICLE_MELEE, SmallFonts, TARGET_TOP, TextScale, Textures,
+    CORNER_NOTICES, ENEMY_RETICLE, IMAGE_ASPECT, INTERACT_RETICLE, MenuWidth, RETICLE_AWAY,
+    RETICLE_BLASTER, RETICLE_BLASTER_ADS, RETICLE_FORCE, RETICLE_GRENADE, RETICLE_MELEE,
+    SmallFonts, TARGET_TOP, TextScale, Textures,
 };
 use crate::feedback::{self, Choice};
 use crate::input::Key;
@@ -556,8 +557,8 @@ const CAMERA_GLIDE: &[(&str, &str)] = &[
 /// the camera turns around it until it moves.
 const FACE_FORWARD: &str = "camera.face_forward";
 const FACE_FORWARD_CHOICES: &[(&str, &str)] = &[
-    ("true", strings::FACE_FORWARD_ON),
     ("false", strings::FACE_FORWARD_OFF),
+    ("true", strings::FACE_FORWARD_ON),
 ];
 
 /// Whether the melee or guns camera uses the default camera's settings.
@@ -1235,10 +1236,22 @@ const INTERFACE: [Line; 10] = [
 ];
 
 /// The Reticle page's rows, which the Interface page's Reticle row opens:
-/// whether the crosshair shows with the weapons away, a melee weapon, a
-/// blaster, a blaster aimed down its sights, a Force power under way and a grenade (`draw::RETICLES`, whose
-/// defaults these rows show while unset).
-const RETICLES: [Line; 6] = [
+/// first the interaction reticle round a target that is not hostile (on
+/// while unset) and round a hostile one (off while unset); then whether the
+/// crosshair shows with the weapons away, a melee weapon, a blaster, a
+/// blaster aimed down its sights, a Force power under way and a grenade
+/// (`draw::RETICLES`, whose defaults these rows show while unset).
+const RETICLES: [Line; 8] = [
+    ticked_on_by(
+        INTERACT_RETICLE,
+        strings::INTERACT_RETICLE,
+        strings::INTERACT_RETICLE_HELP,
+    ),
+    ticked_by(
+        ENEMY_RETICLE,
+        strings::ENEMY_RETICLE,
+        strings::ENEMY_RETICLE_HELP,
+    ),
     ticked_by(
         RETICLE_AWAY,
         strings::RETICLE_AWAY,

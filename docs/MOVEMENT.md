@@ -205,7 +205,7 @@ walker going round a body it overlapped stopped and started step by step). `moti
   grayed. The melee camera uses the default camera's settings by default.
   The guns' camera has its own settings by default, over the shoulder.
 - The default camera's page has an "Always Face Forward" button
-  (`camera.face_forward`, on by default). While it is on, the character
+  (`camera.face_forward`, off by default). While it is on, the character
   always turns with the camera, as in JA. While it is off and the watched
   character stands still with its weapons put away, the mouse (a pad's
   right stick, a run's `ui look`) turns the camera around the character,

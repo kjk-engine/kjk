@@ -2438,8 +2438,9 @@ fn settings_of(intents: &[Intent]) -> Vec<(String, String)> {
 /// the game reads it, and steps from it to the nearest listed rate. The
 /// description box tells the cursor's row. With nothing set, every option is KOTOR 2's way: the menus
 /// fill the screen, pictures stretch, the text is KOTOR 2's size, the
-/// notifications are centred, the target block floats and the frame rate
-/// has no limit.
+/// notifications are centred, the target block floats, a target that is
+/// not hostile has a reticle and an enemy has none, and the frame rate has
+/// no limit.
 pub(super) fn interface_options() -> Vec<Check> {
     use crate::draw::{
         CORNER_NOTICES, IMAGE_ASPECT, MenuWidth, SmallFonts, TARGET_TOP, TextScale, image_aspect,
@@ -2740,16 +2741,19 @@ pub(super) fn interface_options() -> Vec<Check> {
 }
 
 /// kjk's Reticle page: the Interface page's Reticle row opens it. It is a
-/// list on the Feedback page's layout under its own title. Its six rows are
-/// whether the crosshair shows with the weapons away, a melee weapon, a
+/// list on the Feedback page's layout under its own title. Its eight rows are
+/// the interaction reticle on non-enemies and on enemies, then whether the
+/// crosshair shows with the weapons away, a melee weapon, a
 /// blaster, a blaster aimed down its sights, a Force power and a grenade.
-/// With nothing set, the two blaster rows and the grenade's are ticked and the others not (`draw::RETICLES`), and the
+/// With nothing set, the non-enemies reticle, the two blaster rows and
+/// the grenade's are ticked and the others not (`draw::RETICLES`), and the
 /// game reads them so (`draw::reticle_on`). Activating each row turns its
 /// setting the other way, and Default puts the page back.
 pub(super) fn reticle_options() -> Vec<Check> {
     use crate::draw::{
-        RETICLE_AWAY, RETICLE_BLASTER, RETICLE_BLASTER_ADS, RETICLE_FORCE, RETICLE_GRENADE,
-        RETICLE_MELEE, RETICLES, reticle_on,
+        ENEMY_RETICLE, INTERACT_RETICLE, RETICLE_AWAY, RETICLE_BLASTER, RETICLE_BLASTER_ADS,
+        RETICLE_FORCE, RETICLE_GRENADE, RETICLE_MELEE, RETICLES, interact_reticle, kjk_option,
+        reticle_on,
     };
     let mut assets = Fake::new();
     assets.layouts.insert("optfeedback", option_list_layout());
@@ -2763,6 +2767,8 @@ pub(super) fn reticle_options() -> Vec<Check> {
         .map(|row| (String::from_utf8_lossy(&row.text).into_owned(), row.checked))
         .collect();
     let rows = [
+        (crate::strings::INTERACT_RETICLE, true),
+        (crate::strings::ENEMY_RETICLE, false),
         (crate::strings::RETICLE_AWAY, false),
         (crate::strings::RETICLE_MELEE, false),
         (crate::strings::RETICLE_BLASTER, true),
@@ -2776,6 +2782,7 @@ pub(super) fn reticle_options() -> Vec<Check> {
         .iter()
         .map(|(key, _)| reticle_on(&unset, key))
         .collect();
+    let interaction = (interact_reticle(&unset), kjk_option(&unset, ENEMY_RETICLE));
     let mut activated = Vec::new();
     for row in 0..rows.len() {
         if row > 0 {
@@ -2785,6 +2792,8 @@ pub(super) fn reticle_options() -> Vec<Check> {
         activated.extend(settings_of(&raised));
     }
     let wanted = [
+        (INTERACT_RETICLE, "false"),
+        (ENEMY_RETICLE, "true"),
         (RETICLE_AWAY, "true"),
         (RETICLE_MELEE, "true"),
         (RETICLE_BLASTER, "false"),
@@ -2801,7 +2810,7 @@ pub(super) fn reticle_options() -> Vec<Check> {
         )
         .and_then(|()| {
             expect(
-                &format!("the six rows, ticked as their defaults: {shown:?}"),
+                &format!("the eight rows, ticked as their defaults: {shown:?}"),
                 shown == rows,
             )
         })
@@ -2809,6 +2818,12 @@ pub(super) fn reticle_options() -> Vec<Check> {
             expect(
                 &format!("the game reads the defaults while unset: {read:?}"),
                 read == [false, false, true, true, false, true],
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the interaction reticle is on and the enemy reticle off while unset: {interaction:?}"),
+                interaction == (true, false),
             )
         })
         .and_then(|()| {
@@ -2823,7 +2838,7 @@ pub(super) fn reticle_options() -> Vec<Check> {
                 reset == [Intent::Setting("reset".into(), "options_reticle".into())],
             )
         })
-        .map(|()| "title, six rows ticked as their defaults, activate, default".into())
+        .map(|()| "title, eight rows ticked as their defaults, activate, default".into())
     })]
 }
 

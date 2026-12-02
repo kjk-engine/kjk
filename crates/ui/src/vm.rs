@@ -926,6 +926,10 @@ pub struct TargetView {
     /// Where the target's menu point is on the screen (`TargetPoint`), for
     /// KOTOR 2's target block that floats over it (`screens::hud::floated`).
     pub point: Option<TargetPoint>,
+    /// Where the middle of the target is on the screen and how large it
+    /// looks there (`TargetReticle`), for the reticle drawn round it
+    /// (`screens::hud::interaction_reticle`).
+    pub reticle: Option<TargetReticle>,
     /// The pad's buttons that move the chosen action back and on, as two
     /// textures (`icons::pad_texture`). The game fills them only while a pad
     /// plays and the target offers more than one action, and the block
@@ -942,6 +946,17 @@ pub struct TargetView {
 pub struct TargetPoint {
     pub at: [f32; 2],
     pub behind: bool,
+}
+
+/// The target as the reticle round it sees it on the screen. `at` is the
+/// middle of the target's pick volume, in shares of the window across and
+/// down. `tall` is how high the volume's width looks at that distance, as a
+/// share of the window's height. The game leaves the reticle out while the
+/// middle is behind the camera.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct TargetReticle {
+    pub at: [f32; 2],
+    pub tall: f32,
 }
 
 /// One thing that may be done to a target: its icon and its words.

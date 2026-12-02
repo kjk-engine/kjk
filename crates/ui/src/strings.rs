@@ -240,7 +240,7 @@ pub const CORNER_NOTICES_HELP: &str = "ON: Notifications such as \"Game saved\",
 pub const TARGET_TOP: &str = "Target block at the top centre";
 pub const TARGET_TOP_HELP: &str = "ON: The target's name, health bar and actions stay at the top centre of the screen, and the chosen action is named under them.\n\nOFF: The target's name, health bar and actions float above the target, as in the original game.";
 pub const RETICLE: &str = "Reticle";
-pub const RETICLE_HELP: &str = "Choose when the reticle is visible: with your weapons away, with a melee weapon, with a blaster, aiming down a blaster's sights, while using a Force power, and with a grenade.\n\nMedpacs, stims and energy shields keep the reticle of whatever you were holding when you used them.";
+pub const RETICLE_HELP: &str = "Choose which reticles are visible.\n\nThe interaction reticle is drawn around the door, container, corpse or character you are looking at, and can also be drawn around enemies.\n\nThe crosshair can be shown or hidden with your weapons away, with a melee weapon, with a blaster, aiming down a blaster's sights, while using a Force power, and with a grenade. Medpacs, stims and energy shields keep the crosshair of whatever you were holding when you used them.";
 pub const RETICLE_AWAY: &str = "Reticle when weapons are away";
 pub const RETICLE_AWAY_HELP: &str =
     "When on, the reticle is visible while your weapons are put away.";
@@ -257,6 +257,10 @@ pub const RETICLE_FORCE_HELP: &str = "When on, the reticle is visible while you 
 pub const RETICLE_GRENADE: &str = "Reticle using grenades";
 pub const RETICLE_GRENADE_HELP: &str =
     "When on, the reticle is visible while a grenade is readied, to aim the throw.";
+pub const INTERACT_RETICLE: &str = "Interaction reticle on non-enemies";
+pub const INTERACT_RETICLE_HELP: &str = "ON: A reticle is drawn around the door, container, corpse or character you can talk to that you are looking at, as in the original game.\n\nOFF: A door, a container, a corpse or a character you can talk to has no reticle around it. The target's name and actions still show.";
+pub const ENEMY_RETICLE: &str = "Interaction reticle on enemies";
+pub const ENEMY_RETICLE_HELP: &str = "ON: A red reticle is drawn around a hostile target, as the reticle is drawn around a door, a container, a corpse or a character you can talk to.\n\nOFF: Only a door, a container, a corpse or a character you can talk to has a reticle around it. A hostile target has none.";
 pub const JOIN_TALKS: &str = "Join nearby conversations";
 pub const JOIN_TALKS_HELP: &str = "ON: In co-op, when the main character's player starts a conversation, you join it if you stand within 10 meters and can see it. You do not join while you fight, talk, trade, play pazaak, loot a container or have a menu open. You can press Leave to step out of it.\n\nOFF: You join a conversation only by walking up to someone in it.";
 pub const SHOW_REPLIES: &str = "Show chosen replies";
