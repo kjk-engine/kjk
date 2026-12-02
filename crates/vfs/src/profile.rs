@@ -560,6 +560,41 @@ impl ProfileMount {
             .filter(|layer| layer.kind == LayerKind::ModFolder)
             .map(|layer| (layer.name.as_str(), layer.path.as_path()))
     }
+
+    /// Deterministic BLAKE3 digest of all active virtual world overlays (`override`
+    /// / `workshop` toggles and enabled `ModFolder` files in ascending precedence).
+    ///
+    /// Returns `Ok(None)` when the profile is equivalent to an unprofiled stock mount
+    /// (`uses_override() && uses_workshop() && no mod_folders`), so stock-equivalent
+    /// profiles remain wire-compatible with unprofiled sessions.
+    pub fn content_digest(&self) -> io::Result<Option<[u8; 32]>> {
+        let uses_override = self.profile.uses_override();
+        let uses_workshop = self.profile.uses_workshop();
+        let mod_folders: Vec<(&str, &Path)> = self.mod_folders().collect();
+        if uses_override && uses_workshop && mod_folders.is_empty() {
+            return Ok(None);
+        }
+
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"kjk-profile-world-v1\0");
+        hasher.update(&[u8::from(uses_override), u8::from(uses_workshop)]);
+        for (idx, (_, dir)) in mod_folders.iter().enumerate() {
+            hasher.update(b"layer\0");
+            hasher.update(&(idx as u32).to_le_bytes());
+            let index = DirIndex::build(dir)?;
+            for (rel, disk_path) in index.iter() {
+                if let Some(name) = rel.rsplit('/').next()
+                    && crate::system_file(name)
+                {
+                    continue;
+                }
+                hasher.update(&(rel.len() as u64).to_le_bytes());
+                hasher.update(rel.as_bytes());
+                hasher.update(&blake3_file(disk_path)?);
+            }
+        }
+        Ok(Some(*hasher.finalize().as_bytes()))
+    }
 }
 
 fn resolve_layer_path(base_dir: Option<&Path>, raw: &Path) -> PathBuf {

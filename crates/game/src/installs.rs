@@ -29,6 +29,7 @@ pub struct Install {
     /// log is set up, so a line logged there is lost.
     notes: Vec<String>,
     profile_mount: Option<ProfileMount>,
+    profile_digest: Option<[u8; 32]>,
     purity: InstallPurity,
     fingerprint: OnceLock<Fingerprint>,
     base: OnceLock<(Result<Resolver, String>, f64)>,
@@ -120,12 +121,13 @@ fn opened(
     if let Some(install) = &*opening {
         return Ok(install.clone());
     }
-    let (profile_mount, purity) = match profile {
+    let (profile_mount, profile_digest, purity) = match profile {
         Some((_, mount)) => {
             let purity = mount.purity.clone();
-            (Some(mount), purity)
+            let profile_digest = mount.content_digest().map_err(|error| error.to_string())?;
+            (Some(mount), profile_digest, purity)
         }
-        None => (None, InstallPurity::Unknown),
+        None => (None, None, InstallPurity::Unknown),
     };
     let started = Instant::now();
     let index = DirIndex::of_install(found).map_err(|error| error.to_string())?;
@@ -138,6 +140,7 @@ fn opened(
             .flatten()
             .collect(),
         profile_mount,
+        profile_digest,
         purity,
         fingerprint: OnceLock::new(),
         base: OnceLock::new(),
@@ -383,10 +386,14 @@ impl Install {
     }
 
     /// The world data two machines compare (`Fingerprint::world`), with
-    /// what KOTOR 2 lends KOTOR 1's data in it (`WorldData::with_lent`).
+    /// what KOTOR 2 lends KOTOR 1's data (`WorldData::with_lent`) and any
+    /// active virtual profile mod layers (`WorldData::with_profile`).
     pub fn world(&self, print: &Fingerprint) -> vfs::fingerprint::WorldData {
         let lent = self.base().ok().and_then(Resolver::lent_digest);
-        print.world().with_lent(lent)
+        print
+            .world()
+            .with_lent(lent)
+            .with_profile(self.profile_digest)
     }
 
     /// Fast metadata-only world digest for local disk caching when
@@ -397,6 +404,13 @@ impl Install {
             let mut hasher = blake3::Hasher::new();
             hasher.update(&world);
             hasher.update(&lent);
+            world = *hasher.finalize().as_bytes();
+        }
+        if let Some(profile) = self.profile_digest {
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(&world);
+            hasher.update(vfs::fingerprint::PROFILE_GROUP.as_bytes());
+            hasher.update(&profile);
             world = *hasher.finalize().as_bytes();
         }
         Some(world)
