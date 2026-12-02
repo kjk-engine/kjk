@@ -218,11 +218,13 @@ walker going round a body it overlapped stopped and started step by step). `moti
   The camera stays put throughout, turning only with the mouse: it holds
   its heading while the view it follows catches up with each turn
   (`View::pay_owed`), so it neither flicks back for a frame nor drags.
-  The crosshair is hidden throughout, standing or moving any way, until a
-  blaster is drawn or a grenade readied (either also turns the character
-  to face where the camera looks), and
-  the camera picks what to use (a door, a creature, a container) along its
-  own line, wherever it is turned.
+  The camera picks what to use (a door, a creature, a container) along its
+  own line, wherever it is turned. A blaster drawn or a grenade readied
+  turns the character to face where the camera looks. The crosshair
+  follows the Interface option "Reticle" (`display.reticle`, on by
+  default) in either setting: on, it shows whenever the camera looks; off,
+  only while a blaster is out or a grenade is readied
+  (`ui::draw::reticle_on`, `play_view::Aim`).
   Drawing a weapon turns the character to face where the camera looks:
   the melee and guns' cameras always face forward, even when
   they use the default camera's settings. A headless run keeps JA's

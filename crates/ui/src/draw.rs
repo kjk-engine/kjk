@@ -405,6 +405,18 @@ pub const CORNER_NOTICES: &str = "display.corner_notices";
 /// to place it. `false` floats it over the target, as KOTOR 2 does.
 pub const TARGET_TOP: &str = "display.target_top";
 
+/// The setting of kjk's Interface option "Reticle": `true` (the default,
+/// also while unset) draws the crosshair whenever the camera looks for
+/// something, in either Always Face Forward setting; `false` draws it only
+/// while a blaster is out or a grenade is readied (`reticle_on`).
+pub const RETICLE: &str = "display.reticle";
+
+/// Whether the Interface option "Reticle" is on in `settings`: on unless
+/// its setting says `false`.
+pub fn reticle_on(settings: &std::collections::BTreeMap<String, String>) -> bool {
+    settings.get(RETICLE).map(String::as_str) != Some("false")
+}
+
 /// Whether kjk's own Interface option `key` is on in `settings`. Each one is
 /// off unless its setting says `true`, so that an unset setting behaves as
 /// KOTOR 2 does. kjk's settings file starts with all of them on

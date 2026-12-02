@@ -830,6 +830,11 @@ Running and checking:
     it.
   - Notifications in the corner (`display.corner_notices`).
   - Target block at the top centre (`display.target_top`).
+  - Reticle (`display.reticle`, on by default, also while unset): on, the
+    crosshair shows whenever the camera looks for something to use; off,
+    only while a blaster is out or a grenade is readied (`MOVEMENT.md`).
+    A readied melee weapon (a lightsaber, a sword, a stun baton, the
+    fists) shows none either way (`reticle_view::melee_out`).
   - Frame rate limit (`display.frame_limit`): Off, 30, 60, 90, 120, 144,
     165 or 240 frames per second. KOTOR 2 has no frame rate limit, and it
     starts off. A rate written in the settings file by hand, such as 75,

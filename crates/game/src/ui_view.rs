@@ -1699,12 +1699,17 @@ fn draw_hud(ui: &mut Ui, window: (f32, f32), banner: bool) -> Option<HudKept> {
 
 /// Whether the HUD draws its crosshair dot (`ui::screens::hud::crosshair`).
 /// A blaster draws its own crosshair instead. A character with a melee
-/// weapon readied has no crosshair. While the player blocks with targeted
+/// weapon readied has no crosshair. With the Interface option "Reticle" off
+/// it is hidden but to throw a grenade by (`ViewModel::dot_hidden`). While the player blocks with targeted
 /// blocks on, the arcs of targeted blocks take the dot's place. The HUD's
 /// redraw key (`HudDrawn::crosshair`) holds this value, so the HUD is drawn
 /// again when it changes.
 pub(crate) fn dot_shown(vm: &ui::vm::ViewModel) -> bool {
-    vm.crosshair && vm.reticle.is_none() && vm.block_reticle.is_none() && !vm.melee_out
+    vm.crosshair
+        && !vm.dot_hidden
+        && vm.reticle.is_none()
+        && vm.block_reticle.is_none()
+        && !vm.melee_out
 }
 
 /// Places the floating target block and the floating words with the

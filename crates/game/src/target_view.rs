@@ -704,9 +704,12 @@ fn target(
     // A status summary waiting for its OK covers the view as a screen does.
     let summary = ui.vm.summaries.iter().any(|view| view.ok.is_some());
     let looking = aim.0.filter(|_| !ui.stack.is_open() && !summary);
-    // Free of the character, the camera picks along its line with no dot
-    // (`play_view::Aim`).
-    ui.vm.crosshair = looking.is_some() && !aim.1;
+    // The Interface option "Reticle" on shows the crosshair's dot whenever
+    // the camera looks; off, only to throw a readied grenade by
+    // (`play_view::Aim`). A blaster draws its own reticle either way.
+    let reticle = ui::draw::reticle_on(&ui.vm.settings) || aim.1;
+    ui.vm.crosshair = looking.is_some();
+    ui.vm.dot_hidden = !reticle;
     // With a blaster in hand the crosshair is its reticle, its spread eased
     // (`reticle_view::ease`).
     let dt_ms = time.delta_secs() * 1000.0;
@@ -722,14 +725,14 @@ fn target(
     ui.vm.melee_out = looking.is_some() && fire.as_ref().is_some_and(|fire| fire.melee_out);
     if dump_due.0 {
         // Whether the camera looks for something to use, whether the HUD
-        // draws its crosshair dot, and whether the camera is free of the
-        // character, its dot hidden (`play_view::Aim`).
+        // draws its crosshair dot, and whether a grenade is readied
+        // (`play_view::Aim`).
         facts.0.insert(
             "crosshair".into(),
             serde_json::json!({
                 "looks": looking.is_some(),
                 "dot": crate::ui_view::dot_shown(&ui.vm),
-                "free": aim.1,
+                "grenade": aim.1,
             }),
         );
     }

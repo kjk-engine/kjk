@@ -23,7 +23,7 @@
 use fmt_odyssey::gui::Control;
 
 use crate::draw::{
-    CORNER_NOTICES, IMAGE_ASPECT, MenuWidth, SmallFonts, TARGET_TOP, TextScale, Textures,
+    CORNER_NOTICES, IMAGE_ASPECT, MenuWidth, RETICLE, SmallFonts, TARGET_TOP, TextScale, Textures,
 };
 use crate::feedback::{self, Choice};
 use crate::input::Key;
@@ -1170,7 +1170,7 @@ const PAGES: [Spec; 14] = [
 /// unset. The last is on while unset. The sharpening is a graphics setting,
 /// but both graphics pages use every row of their layouts, so it sits here
 /// beside the frame rate limit.
-const INTERFACE: [Line; 9] = [
+const INTERFACE: [Line; 10] = [
     stepped(
         strings::MENU_WIDTH,
         strings::MENU_WIDTH_HELP,
@@ -1200,6 +1200,7 @@ const INTERFACE: [Line; 9] = [
         strings::CORNER_NOTICES_HELP,
     ),
     ticked_by(TARGET_TOP, strings::TARGET_TOP, strings::TARGET_TOP_HELP),
+    ticked_on_by(RETICLE, strings::RETICLE, strings::RETICLE_HELP),
     stepped(
         strings::FRAME_LIMIT,
         strings::FRAME_LIMIT_HELP,

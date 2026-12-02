@@ -317,10 +317,11 @@ struct CeilingSearch {
 
 /// Where the crosshair looks this frame (the third-person camera's ray,
 /// metres), none while a conversation or a fixed camera has the view
-/// (`target_view`); and whether the crosshair is hidden though it looks:
-/// while the character may stand with Always Face Forward off
-/// (`camera_tune::Orbit::may_stand`), the camera picks what to use along
-/// its own line, wherever it is turned, and shows no dot.
+/// (`target_view`); and whether the watched character has a grenade
+/// readied, which shows the crosshair to throw by even with the Interface
+/// option "Reticle" off (`ui::draw::reticle_on`). While the character may
+/// stand with Always Face Forward off (`camera_tune::Orbit::may_stand`),
+/// the camera picks what to use along its own line, wherever it is turned.
 #[derive(Resource, Default)]
 pub struct Aim(pub Option<sim::target::Look>, pub bool);
 
@@ -561,6 +562,9 @@ struct View {
     /// How long the camera has kept a weapon's framing for a grenade thrown
     /// over it while the weapon comes out again (ms, `third_person`).
     grenade_kept_ms: Option<f32>,
+    /// A grenade is readied in the watched character's hand: the crosshair
+    /// shows to throw by (`Aim`).
+    grenade_ready: bool,
     /// The camera was a weapon's last frame: an item in use keeps it so.
     was_armed: bool,
     /// How long the camera has kept a weapon's camera since an item use
@@ -948,6 +952,7 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             following: false,
             holstered: true,
             grenade_kept_ms: None,
+            grenade_ready: false,
             was_armed: false,
             item_kept_ms: None,
             first: FirstPerson::default(),
@@ -1470,19 +1475,20 @@ impl View {
         // weapon's framing, melee or guns, meanwhile: it neither glides back
         // to the default camera nor follows the put-away. Readied with the
         // weapons away, it takes the melee camera. After the throw the
-        // camera keeps that framing while the weapon comes out again, until
-        // it is readied (`GRENADE_KEEP_MS` at most; a weapon the holster key
-        // kept away lets it go), or with no weapon to come back, while the
-        // throw plays out (`GRENADE_THROW_MS`).
+        // camera keeps that framing while the throw plays out
+        // (`GRENADE_THROW_MS`), and while the weapon comes out again
+        // (`GRENADE_KEEP_MS` at most; a weapon the holster key kept away lets
+        // it go). A weapon readied meanwhile has the framing anyway. The
+        // throw itself can count a lightsaber as readied for a frame before
+        // it is out again, so that frame does not end the keeping.
         let grenade_out = grenade || fighter.is_some_and(|f| f.pack.redraw);
         let coming_back = fighter.is_some_and(|f| !f.weapon_away(ms as u64));
-        self.grenade_kept_ms = match (grenade_out, readied.is_some()) {
-            (true, _) => Some(0.0),
-            (false, true) => None,
-            (false, false) => self
-                .grenade_kept_ms
+        self.grenade_kept_ms = if grenade_out {
+            Some(0.0)
+        } else {
+            self.grenade_kept_ms
                 .map(|kept| kept + frame_ms)
-                .filter(|kept| *kept < GRENADE_THROW_MS || coming_back && *kept < GRENADE_KEEP_MS),
+                .filter(|kept| *kept < GRENADE_THROW_MS || coming_back && *kept < GRENADE_KEEP_MS)
         };
         let grenade_out = grenade_out || self.grenade_kept_ms.is_some();
         // An item in use (a medpac, a stim, `Pack::busy`) lowers the weapon
@@ -1502,6 +1508,7 @@ impl View {
         let armed = readied.is_some() || changing || grenade_out || self.item_kept_ms.is_some();
         self.was_armed = armed;
         self.holstered = !armed && !grenade;
+        self.grenade_ready = grenade;
         let holstering = fighter
             .filter(|f| !changing && !grenade_out && f.weapon_away(ms as u64))
             .and_then(saber_putting_away);
@@ -2566,7 +2573,7 @@ fn draw(
     );
     taken_shot.shot = shot;
     aim.0 = aimed.filter(|_| !watching);
-    aim.1 = view.loose;
+    aim.1 = view.grenade_ready;
     // Walk mode starts where play's own camera first stands, behind the
     // player. From then on the fly camera has it, as a `camera` command
     // would.
