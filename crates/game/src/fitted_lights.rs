@@ -912,19 +912,22 @@ pub fn lights(loaded: &LoadedScene) -> Vec<Light> {
             .map_or(1, usize::from)
             .min(glowing.len());
         let next = AtomicUsize::new(0);
-        let slots: Vec<std::sync::Mutex<Option<GlowingOut>>> =
-            (0..glowing.len()).map(|_| std::sync::Mutex::new(None)).collect();
+        let slots: Vec<std::sync::Mutex<Option<GlowingOut>>> = (0..glowing.len())
+            .map(|_| std::sync::Mutex::new(None))
+            .collect();
         std::thread::scope(|scope| {
             for _ in 0..workers {
-                scope.spawn(|| loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    if i >= glowing.len() {
-                        break;
-                    }
-                    if let Some(out) = compute_glowing(&glowing[i])
-                        && let Ok(mut slot) = slots[i].lock()
-                    {
-                        *slot = Some(out);
+                scope.spawn(|| {
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        if i >= glowing.len() {
+                            break;
+                        }
+                        if let Some(out) = compute_glowing(&glowing[i])
+                            && let Ok(mut slot) = slots[i].lock()
+                        {
+                            *slot = Some(out);
+                        }
                     }
                 });
             }
@@ -2103,12 +2106,8 @@ pub(crate) fn prebuild_from_lights(
         .map(|light| GridLight {
             position_radius: (to_bevy * light.at).extend(light.radius),
             colour: light.colour,
-            way: (to_bevy * light.way)
-                .normalize_or_zero()
-                .extend(light.half),
-            aim: (to_bevy * light.aim)
-                .normalize_or_zero()
-                .extend(light.cone),
+            way: (to_bevy * light.way).normalize_or_zero().extend(light.half),
+            aim: (to_bevy * light.aim).normalize_or_zero().extend(light.cone),
             room: fight.room_of(&loaded.rooms, light.at),
         })
         .collect();
@@ -2170,7 +2169,9 @@ fn decode_prebuilt(bytes: &[u8]) -> Option<Prebuilt> {
         return None;
     }
     let read_f32 = |chunk: &[u8], off: usize| -> Option<f32> {
-        Some(f32::from_le_bytes(chunk.get(off..off + 4)?.try_into().ok()?))
+        Some(f32::from_le_bytes(
+            chunk.get(off..off + 4)?.try_into().ok()?,
+        ))
     };
     let mut placed = Vec::with_capacity(count);
     for i in 0..count {

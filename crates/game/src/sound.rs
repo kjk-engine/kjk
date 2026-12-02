@@ -325,14 +325,46 @@ pub fn install(app: &mut World, bank: Bank) {
         existing.cued.clear();
         existing.started = Started::default();
         for res in [
-            |w: &mut World| { if let Some(mut r) = w.get_resource_mut::<Cues>() { r.0.clear(); } },
-            |w: &mut World| { if let Some(mut r) = w.get_resource_mut::<Loops>() { r.0.clear(); } },
-            |w: &mut World| { if let Some(mut r) = w.get_resource_mut::<Beds>() { r.0.clear(); } },
-            |w: &mut World| { if let Some(mut r) = w.get_resource_mut::<Forget>() { r.0.clear(); } },
-            |w: &mut World| { if let Some(mut r) = w.get_resource_mut::<Added>() { r.0.clear(); } },
-            |w: &mut World| { if let Some(mut r) = w.get_resource_mut::<Hush>() { r.0.clear(); } },
-            |w: &mut World| { if let Some(mut r) = w.get_resource_mut::<Now>() { r.0.clear(); } },
-            |w: &mut World| { if let Some(mut r) = w.get_resource_mut::<Sounding>() { r.0.clear(); } },
+            |w: &mut World| {
+                if let Some(mut r) = w.get_resource_mut::<Cues>() {
+                    r.0.clear();
+                }
+            },
+            |w: &mut World| {
+                if let Some(mut r) = w.get_resource_mut::<Loops>() {
+                    r.0.clear();
+                }
+            },
+            |w: &mut World| {
+                if let Some(mut r) = w.get_resource_mut::<Beds>() {
+                    r.0.clear();
+                }
+            },
+            |w: &mut World| {
+                if let Some(mut r) = w.get_resource_mut::<Forget>() {
+                    r.0.clear();
+                }
+            },
+            |w: &mut World| {
+                if let Some(mut r) = w.get_resource_mut::<Added>() {
+                    r.0.clear();
+                }
+            },
+            |w: &mut World| {
+                if let Some(mut r) = w.get_resource_mut::<Hush>() {
+                    r.0.clear();
+                }
+            },
+            |w: &mut World| {
+                if let Some(mut r) = w.get_resource_mut::<Now>() {
+                    r.0.clear();
+                }
+            },
+            |w: &mut World| {
+                if let Some(mut r) = w.get_resource_mut::<Sounding>() {
+                    r.0.clear();
+                }
+            },
         ] {
             res(app);
         }

@@ -397,13 +397,13 @@ pub fn run(options: RunOptions) -> AppExit {
         }
         let non_blocking_screens = menu && !options.headless && options.commands.is_empty();
         if non_blocking_screens {
-            let pending = crate::launch_times::timed(
-                "app/game plugins/game screens",
-                take_or_start_screens,
-            );
+            let pending =
+                crate::launch_times::timed("app/game plugins/game screens", take_or_start_screens);
             let plugin = match pending {
                 Ok(ready) => crate::ui_view::UiViewPlugin::new(
-                    ready.inspect_err(|error| warn!("the game's screens: {error}")).ok(),
+                    ready
+                        .inspect_err(|error| warn!("the game's screens: {error}"))
+                        .ok(),
                     start,
                 ),
                 Err(handle) => crate::ui_view::UiViewPlugin::pending(handle, start),
@@ -501,7 +501,8 @@ pub fn open_screens_default() {
 
 /// Returns either an already-finished `GuiAssets` result (`Ok`) or the
 /// in-flight background `JoinHandle` (`Err`) for non-blocking windowed startup.
-fn take_or_start_screens() -> Result<Result<GuiAssets, String>, JoinHandle<Result<GuiAssets, String>>> {
+fn take_or_start_screens()
+-> Result<Result<GuiAssets, String>, JoinHandle<Result<GuiAssets, String>>> {
     let handle = SCREENS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

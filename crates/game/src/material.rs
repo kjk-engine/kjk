@@ -2012,71 +2012,60 @@ impl OdysseyMaterial {
     }
 
     /// The fields of this material that affect render pipeline specialization:
-    /// `(surface, culled, particles, listed_quads, cut, motion_only, on_top, glowing, water, ocean_shore)`.
-    pub(crate) fn warmup_spec(
-        &self,
-    ) -> (Surface, bool, bool, bool, bool, bool, bool, bool, bool, bool) {
+    /// `(surface, culled, particles, listed_quads, cut, motion_only, on_top, background, glowing, water, ocean_shore)`.
+    pub(crate) fn warmup_spec(&self) -> WarmupSpec {
         let particles = self.particles.id() != NO_PARTICLES.id();
         let cut = (self.params.flags & DISCARD_ZERO_ALPHA != 0)
             && matches!(self.alpha_mode(), AlphaMode::Opaque | AlphaMode::Mask(_));
         let glowing = self.params.glow.x > 1.0;
         let water = self.params.flags & WATER != 0;
         let ocean_shore = self.params.flags & (OPAQUE_WATER | SHORE_WATER) != 0;
-        (
-            self.surface,
-            self.culled,
+        WarmupSpec {
+            surface: self.surface,
+            culled: self.culled,
             particles,
-            self.listed_quads,
+            listed_quads: self.listed_quads,
             cut,
-            self.motion_only,
-            self.on_top,
+            motion_only: self.motion_only,
+            on_top: self.on_top,
+            background: self.background,
             glowing,
             water,
             ocean_shore,
-        )
+        }
     }
 
     pub(crate) fn has_discard_zero_alpha(&self) -> bool {
         self.params.flags & DISCARD_ZERO_ALPHA != 0
     }
 
-    /// Stand-in material matching a `warmup_spec` tuple for pipeline warm-up.
-    pub(crate) fn warmup_stand_in(
-        (surface, culled, particles, listed_quads, cut, motion_only, on_top, glowing, water, ocean_shore): (
-            Surface,
-            bool,
-            bool,
-            bool,
-            bool,
-            bool,
-            bool,
-            bool,
-            bool,
-            bool,
-        ),
-    ) -> OdysseyMaterial {
+    /// Stand-in material matching a `WarmupSpec` for pipeline warm-up.
+    pub(crate) fn warmup_stand_in(spec: WarmupSpec) -> OdysseyMaterial {
         let mut mat = crate::lifecycle_view::unlit(Vec4::ZERO, None)
-            .as_surface(surface)
-            .cutting(cut)
-            .opaque_water(ocean_shore);
-        mat.culled = culled;
-        mat.particles = if particles {
+            .as_surface(spec.surface)
+            .cutting(spec.cut)
+            .opaque_water(spec.ocean_shore);
+        mat.culled = spec.culled;
+        mat.particles = if spec.particles {
             STAND_IN_PARTICLES
         } else {
             NO_PARTICLES
         };
-        mat.listed_quads = listed_quads;
-        mat.on_top = on_top;
-        if !on_top {
+        mat.listed_quads = spec.listed_quads;
+        mat.on_top = spec.on_top;
+        if !spec.on_top {
             mat.params.flags &= !ON_TOP;
         }
-        if glowing {
+        if spec.background {
+            mat = mat.background(true);
+        }
+        if spec.glowing {
             mat = mat.glowing(2.0);
         }
-        if water {
+        if spec.water {
             mat.params.flags |= WATER | UNLIT;
         }
-        if motion_only {
+        if spec.motion_only {
             mat = mat.motion_only();
         }
         mat
@@ -2905,6 +2894,23 @@ pub const BACKGROUND_AFTER_OPAQUE: f32 = -5.0e4;
 pub const EMITTERS_LAST: f32 = 1.0e5;
 /// How far apart two ranks of emitters sort (`EMITTERS_LAST`).
 const EMITTER_STEP: f32 = 1.0e3;
+
+/// Material fields that affect `OdysseyKey` pipeline specialization, used by
+/// `warmup` to spawn exact stand-in pipelines.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct WarmupSpec {
+    pub surface: Surface,
+    pub culled: bool,
+    pub particles: bool,
+    pub listed_quads: bool,
+    pub cut: bool,
+    pub motion_only: bool,
+    pub on_top: bool,
+    pub background: bool,
+    pub glowing: bool,
+    pub water: bool,
+    pub ocean_shore: bool,
+}
 
 /// What a material's pipeline depends on: its blend and whether it writes
 /// depth. Surfaces that agree on both (opaque and env-masked opaque; blend

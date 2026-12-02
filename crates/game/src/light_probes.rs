@@ -1324,7 +1324,15 @@ fn cache_key(
     feed_str(&mut hasher, &area.to_ascii_lowercase());
     feed_f32s(
         &mut hasher,
-        &[SPACING, PROBE_HEIGHT, FLOOR_REACH, SIGHT_REACH, RAY_LEAN, FACING_LEAST, UNSEEN_SHARE],
+        &[
+            SPACING,
+            PROBE_HEIGHT,
+            FLOOR_REACH,
+            SIGHT_REACH,
+            RAY_LEAN,
+            FACING_LEAST,
+            UNSEEN_SHARE,
+        ],
     );
 
     let mut used_textures = BTreeSet::new();
@@ -1460,7 +1468,9 @@ pub fn bake_cached(
     let started = Instant::now();
     let kind = format!("bake/{game_key}/light-probes-v2");
     let store = store::Store::open();
-    let key = store.as_ref().map(|_| cache_key(area, models, rooms, textures));
+    let key = store
+        .as_ref()
+        .map(|_| cache_key(area, models, rooms, textures));
     if let (Some(store), Some(key)) = (&store, &key)
         && let Some(compressed) = store.get(&kind, key)
         && let Ok(raw) = lz4_flex::decompress_size_prepended(&compressed)

@@ -624,10 +624,8 @@ pub fn build_area(
             .map(|surface| surface.ground)
             .filter(|&ground| ground != collision::Ground::Unknown)
     });
-    for ((&(corners, material), &room), face_ground) in walk_faces
-        .iter()
-        .zip(&face_rooms)
-        .zip(face_grounds)
+    for ((&(corners, material), &room), face_ground) in
+        walk_faces.iter().zip(&face_rooms).zip(face_grounds)
     {
         if surfaces.walkable(material) {
             walkable.push((corners, material));

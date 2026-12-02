@@ -1297,15 +1297,18 @@ fn choose_bakes(
     use crate::bake_fingerprint::Verdict;
     let module = module.to_ascii_lowercase();
     let folders = bake_folders_for(lightmaps, &area.resref);
-    let stamped: Vec<(usize, Arc<BakeFolder>, &crate::bake_fingerprint::Fingerprint)> =
-        (folders.iter())
-            .filter_map(|(index, folder)| match &folder.stamp {
-                Some(Ok(stamp)) if stamp.area.eq_ignore_ascii_case(&area.resref) => {
-                    Some((*index, Arc::clone(folder), stamp))
-                }
-                _ => None,
-            })
-            .collect();
+    let stamped: Vec<(
+        usize,
+        Arc<BakeFolder>,
+        &crate::bake_fingerprint::Fingerprint,
+    )> = (folders.iter())
+        .filter_map(|(index, folder)| match &folder.stamp {
+            Some(Ok(stamp)) if stamp.area.eq_ignore_ascii_case(&area.resref) => {
+                Some((*index, Arc::clone(folder), stamp))
+            }
+            _ => None,
+        })
+        .collect();
     let key = |index: usize| (lightmaps, index, module.clone());
     let mut uses = FOLDER_USES
         .lock()
@@ -2093,7 +2096,9 @@ fn baked_lightmaps(
     }
     let entries: Vec<(String, TextureIr)> = textures
         .iter()
-        .filter(|(name, _)| lightmap_source(used, room_lightmaps, &name.to_ascii_lowercase()).is_some())
+        .filter(|(name, _)| {
+            lightmap_source(used, room_lightmaps, &name.to_ascii_lowercase()).is_some()
+        })
         .map(|(name, tex)| (name.clone(), tex.clone()))
         .collect();
     let decoded = par_map(&entries, |(name, tex)| {
@@ -2963,7 +2968,8 @@ pub fn module_scene(
     };
     let without_vis = area.missing.contains(&Missing::Visibility);
     let grass_placing = area.grass.as_ref();
-    let has_grass = grass.as_ref().is_some_and(|drawn| !drawn.missing_texture) && !grassy.is_empty();
+    let has_grass =
+        grass.as_ref().is_some_and(|drawn| !drawn.missing_texture) && !grassy.is_empty();
     let room_results = par_map(&area.rooms, |room| {
         let built = parsed_or_left_out_arc(resolver, &room.model).map(|parsed| {
             let grass_tufts = if let Some(placing) = grass_placing
@@ -3073,7 +3079,11 @@ pub fn module_scene(
         let parsed = parsed_or_left_out_arc(resolver, name);
         let ir = parsed.as_ref().map(|p| ModelIr::from_model(p));
         let door_fx = (*kind == Kind::Door)
-            .then(|| parsed.as_ref().map(|p| fx_through_chain_cached(resolver, name, p)))
+            .then(|| {
+                parsed
+                    .as_ref()
+                    .map(|p| fx_through_chain_cached(resolver, name, p))
+            })
             .flatten();
         let placeable_fx = (*kind == Kind::Placeable)
             .then(|| {
@@ -3087,7 +3097,10 @@ pub fn module_scene(
             })
             .flatten();
         let lit = (*kind == Kind::Placeable && check_lit)
-            .then(|| ir.as_ref().map(|ir| Arc::new(crate::placeable_light::lit_meshes(ir))))
+            .then(|| {
+                ir.as_ref()
+                    .map(|ir| Arc::new(crate::placeable_light::lit_meshes(ir)))
+            })
             .flatten();
         (name.clone(), ir, door_fx, placeable_fx, lit)
     });
@@ -3107,7 +3120,7 @@ pub fn module_scene(
     for (name, (fx, chunks)) in placeable_fx_parts {
         if let Some(Some(ir)) = loaded.get(&name).cloned() {
             let clips = crate::placeable_light::clips(loaded, resolver, game, &ir);
-            let own = (!clips.is_empty() || !fx.emitters.is_empty()).then(|| OwnFx {
+            let own = (!clips.is_empty() || !fx.emitters.is_empty()).then_some(OwnFx {
                 model: 0,
                 plays: Plays::Look {
                     object: 0,
@@ -3214,7 +3227,10 @@ pub fn module_scene(
         .filter(|name| !creatures.models.contains_key(name))
         .collect();
     let decoded_creature_models = par_map(&creature_model_names, |name| {
-        let ir = model_arc(resolver, name).ok().flatten().map(|arc| (*arc).clone());
+        let ir = model_arc(resolver, name)
+            .ok()
+            .flatten()
+            .map(|arc| (*arc).clone());
         let body_fx = if unique_creature_bodies.contains(name) {
             let lit = ir.as_ref().is_some_and(|ir| !ir.lights.is_empty());
             parsed_arc(resolver, name)
@@ -3259,7 +3275,10 @@ pub fn module_scene(
         let decoded_supers = par_map(&frontier_names, |name| {
             (
                 name.clone(),
-                model_arc(resolver, name).ok().flatten().map(|a| (*a).clone()),
+                model_arc(resolver, name)
+                    .ok()
+                    .flatten()
+                    .map(|a| (*a).clone()),
             )
         });
         for (name, ir) in decoded_supers {
@@ -3301,7 +3320,15 @@ pub fn module_scene(
             let humanoid = asset_ja::rig::is_humanoid(body_ir);
             let mut named_entries = Vec::with_capacity(if humanoid { 3 } else { 6 });
             for (own, shared) in [("cpause1", "pause1"), ("cwalk", "walk"), ("crun", "run")] {
-                let found = creature_clip_in(&mut lookup, resolver, game, body_ir, *creature_type, own, shared)?;
+                let found = creature_clip_in(
+                    &mut lookup,
+                    resolver,
+                    game,
+                    body_ir,
+                    *creature_type,
+                    own,
+                    shared,
+                )?;
                 named_entries.push((own, found));
             }
             if !humanoid {
@@ -3310,7 +3337,15 @@ pub fn module_scene(
                     ("cdead", "dead"),
                     ("cgetupdead", "getupdead"),
                 ] {
-                    let found = creature_clip_in(&mut lookup, resolver, game, body_ir, *creature_type, own, shared)?;
+                    let found = creature_clip_in(
+                        &mut lookup,
+                        resolver,
+                        game,
+                        body_ir,
+                        *creature_type,
+                        own,
+                        shared,
+                    )?;
                     named_entries.push((own, found));
                 }
             }
@@ -3325,7 +3360,12 @@ pub fn module_scene(
             } else {
                 None
             };
-            Ok::<_, String>(Some((body_name.clone(), *creature_type, named_entries, acted)))
+            Ok::<_, String>(Some((
+                body_name.clone(),
+                *creature_type,
+                named_entries,
+                acted,
+            )))
         });
         for entry in warmed_clips {
             if let Some((body_name, creature_type, named_entries, acted)) = entry? {
@@ -4228,9 +4268,10 @@ fn shares_rest_pose(body: &ModelIr, parent: &ModelIr, clip: &AnimationIr) -> boo
 
 const MODEL_CLIPS_CAP: usize = 128;
 
+type ModelClipsCache = LruCache<String, Arc<HashMap<String, Arc<AnimationIr>>>>;
+
 /// Per-model animation index shared across every body in a chain for O(1) lookups.
-static MODEL_CLIPS: Mutex<Option<LruCache<String, Arc<HashMap<String, Arc<AnimationIr>>>>>> =
-    Mutex::new(None);
+static MODEL_CLIPS: Mutex<Option<ModelClipsCache>> = Mutex::new(None);
 
 /// A body's clips for what scripts and the engine play on it:
 /// `acting::clips` (with `creature`, a creature model's own `c…` name

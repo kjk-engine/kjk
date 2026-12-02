@@ -52,7 +52,7 @@ use bevy::shader::ShaderCacheError;
 
 use crate::glow_shell::GlowMaterial;
 use crate::grass::{GrassMaterial, GrassParams};
-use crate::material::{OdysseyMaterial, Surface};
+use crate::material::{OdysseyMaterial, Surface, WarmupSpec};
 use crate::scene_fx::RefractionMaterial;
 use crate::ui_material::{UiMaterial, UiParams};
 
@@ -309,8 +309,6 @@ pub(crate) struct WarmMaterials<'w> {
     ui: Option<ResMut<'w, Assets<UiMaterial>>>,
 }
 
-type OdysseySpec = (Surface, bool, bool, bool, bool, bool, bool, bool, bool, bool);
-
 fn canonical_surface(surface: Surface) -> Surface {
     match surface {
         Surface::OpaqueEnvMasked => Surface::Opaque,
@@ -320,34 +318,21 @@ fn canonical_surface(surface: Surface) -> Surface {
     }
 }
 
-fn format_odyssey_pair(
-    (
-        surface,
-        culled,
-        particles,
-        listed,
-        cut,
-        motion_only,
-        on_top,
-        glowing,
-        water,
-        ocean_shore,
-    ): OdysseySpec,
-    shape: &str,
-) -> String {
+fn format_odyssey_pair(spec: WarmupSpec, shape: &str) -> String {
     let b = |v: bool| u8::from(v);
     format!(
-        "odyssey {} {} {} {} {} {} {} {} {} {} {shape}",
-        canonical_surface(surface).name(),
-        b(culled),
-        b(particles),
-        b(listed),
-        b(cut),
-        b(motion_only),
-        b(on_top),
-        b(glowing),
-        b(water),
-        b(ocean_shore),
+        "odyssey {} {} {} {} {} {} {} {} {} {} {} {shape}",
+        canonical_surface(spec.surface).name(),
+        b(spec.culled),
+        b(spec.particles),
+        b(spec.listed_quads),
+        b(spec.cut),
+        b(spec.motion_only),
+        b(spec.on_top),
+        b(spec.background),
+        b(spec.glowing),
+        b(spec.water),
+        b(spec.ocean_shore),
     )
 }
 
@@ -404,7 +389,7 @@ fn spawn_pair_stand_ins(
         shapes.insert(key, sample.clone());
         Some(sample)
     };
-    let mut odyssey_cache: HashMap<OdysseySpec, Handle<OdysseyMaterial>> = HashMap::new();
+    let mut odyssey_cache: HashMap<WarmupSpec, Handle<OdysseyMaterial>> = HashMap::new();
     let mut glow_templates: Option<Vec<GlowMaterial>> = None;
     let mut glow_cache: HashMap<usize, Handle<GlowMaterial>> = HashMap::new();
     let mut refraction_handle: Option<Handle<RefractionMaterial>> = None;
@@ -422,6 +407,7 @@ fn spawn_pair_stand_ins(
                 cut,
                 motion_only,
                 on_top,
+                background,
                 glowing,
                 water,
                 ocean_shore,
@@ -433,10 +419,11 @@ fn spawn_pair_stand_ins(
                     Some(surface),
                     Some(culled),
                     Some(particles),
-                    Some(listed),
+                    Some(listed_quads),
                     Some(cut),
                     Some(motion_only),
                     Some(on_top),
+                    Some(background),
                     Some(glowing),
                     Some(water),
                     Some(ocean_shore),
@@ -449,6 +436,7 @@ fn spawn_pair_stand_ins(
                     parse_bool_flag(cut),
                     parse_bool_flag(motion_only),
                     parse_bool_flag(on_top),
+                    parse_bool_flag(background),
                     parse_bool_flag(glowing),
                     parse_bool_flag(water),
                     parse_bool_flag(ocean_shore),
@@ -457,21 +445,26 @@ fn spawn_pair_stand_ins(
                 else {
                     continue;
                 };
-                let spec = (
+                let spec = WarmupSpec {
                     surface,
                     culled,
                     particles,
-                    listed,
+                    listed_quads,
                     cut,
                     motion_only,
                     on_top,
+                    background,
                     glowing,
                     water,
                     ocean_shore,
-                );
+                };
                 let handle = odyssey_cache
                     .entry(spec)
-                    .or_insert_with(|| materials.odyssey.add(OdysseyMaterial::warmup_stand_in(spec)))
+                    .or_insert_with(|| {
+                        materials
+                            .odyssey
+                            .add(OdysseyMaterial::warmup_stand_in(spec))
+                    })
                     .clone();
                 spawned.push(spawn_one_stand_in(commands, &sample, handle));
             }
@@ -622,31 +615,12 @@ fn collect_pairs<'a>(
         let spec = mat.warmup_spec();
         push(format_odyssey_pair(spec, &shape));
         if mat.wants_proxy() {
-            let (
-                surface,
-                culled,
-                particles,
-                listed,
-                _,
-                _,
-                on_top,
-                glowing,
-                water,
-                ocean_shore,
-            ) = spec;
             push(format_odyssey_pair(
-                (
-                    surface,
-                    culled,
-                    particles,
-                    listed,
-                    mat.has_discard_zero_alpha(),
-                    true,
-                    on_top,
-                    glowing,
-                    water,
-                    ocean_shore,
-                ),
+                WarmupSpec {
+                    cut: mat.has_discard_zero_alpha(),
+                    motion_only: true,
+                    ..spec
+                },
                 &shape,
             ));
         }
@@ -1113,25 +1087,26 @@ const PAIRS: &str = "warmup/pairs";
 
 fn pairs_key(module: &str) -> store::Key {
     let normalized = module.to_ascii_lowercase();
-    store::Key::of("warmup-pairs-v4", &[normalized.as_bytes()])
+    store::Key::of("warmup-pairs-v5", &[normalized.as_bytes()])
 }
 
 /// Small core set used on a completely cold store before any area pairs have
 /// been learned.
-const CORE_PAIRS: [&str; 13] = [
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour,dangly",
-    "odyssey opaque_alpha 1 0 0 1 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque_alpha 1 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey cutout 1 0 0 1 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 0 1 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
-    "odyssey additive 0 1 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
-    "odyssey add_one 0 1 1 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey modulate 0 1 1 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+const CORE_PAIRS: [&str; 14] = [
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour,dangly",
+    "odyssey opaque 1 0 0 0 0 0 1 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque_alpha 1 0 0 1 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque_alpha 1 0 0 1 1 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey cutout 1 0 0 1 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 1 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 0 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey additive 0 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey add_one 0 1 1 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey modulate 0 1 1 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
 ];
 
 /// A triangle with the screens' vertex layout (`ui_view::run_mesh`).
@@ -1435,6 +1410,7 @@ fn made_shape(
 /// While a session loads behind the loading screen: every exact
 /// `(MaterialSpec, MeshLayout)` pair remembered for the game (or `CORE_PAIRS`
 /// on a cold store) drawn through a camera matching the scene's features.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn prewarm(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -1452,7 +1428,7 @@ pub(crate) fn prewarm(
         .as_deref()
         .and_then(|m| m.0.as_deref())
         .and_then(|module| Some(remembered_pairs(&store::Store::open()?, module)))
-        .unwrap_or_default();
+        .unwrap_or_else(Vec::new);
     let pairs = if stored.is_empty() {
         CORE_PAIRS.iter().map(|s| (*s).to_string()).collect()
     } else {

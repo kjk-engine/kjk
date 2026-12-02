@@ -526,9 +526,7 @@ pub struct UiViewPlugin {
 }
 
 #[derive(Resource)]
-struct PendingScreens(
-    std::sync::Mutex<Option<std::thread::JoinHandle<Result<GuiAssets, String>>>>,
-);
+struct PendingScreens(std::sync::Mutex<Option<std::thread::JoinHandle<Result<GuiAssets, String>>>>);
 
 impl UiViewPlugin {
     /// Screens drawn from `assets`, opening `start` first.
@@ -644,7 +642,14 @@ impl Plugin for UiViewPlugin {
         }
         app.add_systems(
             Update,
-            (poll_screens, requests, step, draw, sync_switch, rest_screens)
+            (
+                poll_screens,
+                requests,
+                step,
+                draw,
+                sync_switch,
+                rest_screens,
+            )
                 .chain()
                 .in_set(Stepped)
                 .after(console::ConsoleQueue),

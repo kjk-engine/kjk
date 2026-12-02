@@ -644,7 +644,8 @@ pub fn plan_with(
                 let (built, cached) = match cache.and_then(|cache| cache.get(request)) {
                     Some(built) => (built, true),
                     None => {
-                        let (baked, place) = cache.map_or((None, None), |cache| cache.baked(request));
+                        let (baked, place) =
+                            cache.map_or((None, None), |cache| cache.baked(request));
                         let from_store = baked.is_some();
                         let built = match baked {
                             Some(baked) => baked,

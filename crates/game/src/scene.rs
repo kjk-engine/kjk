@@ -672,9 +672,8 @@ impl SceneCameraFeatures<'_> {
         let rt_direct_wanted =
             crate::rolloff::rt_direct_active_for(baked, traced, visual.rt_direct);
         let rt_direct_on = legacy_blend && rt_direct_wanted;
-        let rt_gi_on = legacy_blend
-            && traced
-            && (visual.rt_gi || rt_direct_wanted || visual.rt_reflections);
+        let rt_gi_on =
+            legacy_blend && traced && (visual.rt_gi || rt_direct_wanted || visual.rt_reflections);
         let rt_needs = traced && (rt_direct_wanted || visual.rt_gi);
         let motion = used.temporal() || (legacy_blend && rt_needs);
         let normals = ao_level.is_some() || ssr_on || (legacy_blend && rt_needs);
@@ -754,10 +753,7 @@ impl SceneCameraFeatures<'_> {
 /// Attaches the active temporal, HDR, AO, prepass, and Phase 1–6 pass
 /// components to a newly spawned 3D scene camera so render frame 1 already
 /// compiles the real scene and pass pipelines without multi-frame convergence.
-pub(crate) fn attach_camera_features(
-    camera: &mut EntityCommands,
-    features: &SceneCameraFeatures,
-) {
+pub(crate) fn attach_camera_features(camera: &mut EntityCommands, features: &SceneCameraFeatures) {
     let lighting = features.lighting.as_deref();
     let (msaa, hdr) = crate::temporal::apply_initial_to_camera(
         camera,
@@ -797,8 +793,7 @@ pub(crate) fn attach_camera_features(
 
 /// Applies `attach_camera_features` to `entity` directly on `world`.
 pub(crate) fn attach_camera_features_world(world: &mut World, entity: Entity) {
-    let mut state =
-        bevy::ecs::system::SystemState::<(Commands, SceneCameraFeatures)>::new(world);
+    let mut state = bevy::ecs::system::SystemState::<(Commands, SceneCameraFeatures)>::new(world);
     {
         if let Ok((mut commands, features)) = state.get_mut(world) {
             let mut camera = commands.entity(entity);

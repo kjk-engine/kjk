@@ -307,7 +307,9 @@ fn flush_verdicts() {
     let mut text = String::new();
     for ((folder, len, mtime, hash), &verdict) in &state.entries {
         if folder.contains(['\t', '\n', '\r'])
-            || hash.as_deref().is_some_and(|h| h.contains(['\t', '\n', '\r']))
+            || hash
+                .as_deref()
+                .is_some_and(|h| h.contains(['\t', '\n', '\r']))
         {
             continue;
         }

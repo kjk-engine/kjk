@@ -215,7 +215,7 @@ pub(crate) fn active_level(
         return None;
     }
     let ao = active_ao(&setting, visual);
-    let lighting = lighting.unwrap_or_default();
+    let lighting = lighting.unwrap_or_else(LightingMode::default);
     if why_not(ao, lighting, temporal, supported).is_none() {
         ao.quality_level()
     } else {

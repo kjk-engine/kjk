@@ -473,9 +473,9 @@ fn up(loading: &Loading, already_open: bool) -> bool {
     loading.active
         && ((loading.screen
             && (already_open
-                || loading
-                    .started
-                    .is_none_or(|started| started.elapsed().as_secs_f32() >= LOADING_SCREEN_DELAY)))
+                || loading.started.is_none_or(|started| {
+                    started.elapsed().as_secs_f32() >= LOADING_SCREEN_DELAY
+                })))
             || loading
                 .started
                 .is_none_or(|started| started.elapsed().as_secs_f32() >= 0.3))
