@@ -543,31 +543,28 @@ impl Save {
     }
 
     /// Queues the routines that make `wanted` the party (by party number) as
-    /// this save loads, for the co-op lobby's choices: the members not
-    /// wanted leave (`RemovePartyMember`), then each wanted companion
-    /// outside the party is made beside the first player and joins
-    /// (`SpawnAvailableNPC`, `AddPartyMember`). These are the routines the
-    /// games' own scripts call, so the story sees an ordinary party change.
+    /// this save loads, for the co-op lobby's choices: the members not wanted
+    /// leave and their creatures are dismissed (`calls::dismiss`, as the party
+    /// selection screen does), then each wanted companion outside the party is
+    /// made beside the first player and joins (`SpawnAvailableNPC`,
+    /// `AddPartyMember`).
     pub fn queue_party(&mut self, wanted: &[u8]) -> Result<(), String> {
         use crate::script::calls::{self, Call, int};
         let members = self.script.party.members.clone();
-        let leave = (members.iter())
-            .filter(|npc| !wanted.contains(npc))
-            .map(|npc| vec![int(i32::from(*npc)), Call::Routine("RemovePartyMember", 1)]);
-        let join = (wanted.iter())
-            .filter(|npc| !members.contains(npc))
-            .map(|npc| {
-                let npc = i32::from(*npc);
-                vec![
-                    Call::Routine("GetFirstPC", 0),
-                    Call::Routine("GetLocation", 1),
-                    int(npc),
-                    Call::Routine("SpawnAvailableNPC", 2),
-                    int(npc),
-                    Call::Routine("AddPartyMember", 2),
-                ]
-            });
-        for step in leave.chain(join).collect::<Vec<_>>() {
+        for npc in members.iter().filter(|npc| !wanted.contains(npc)) {
+            let name = calls::dismiss(*npc)?;
+            (self.script.pending).push(crate::script::Pending::new(&name, crate::script::MODULE));
+        }
+        for npc in wanted.iter().filter(|npc| !members.contains(npc)) {
+            let npc = i32::from(*npc);
+            let step = vec![
+                Call::Routine("GetFirstPC", 0),
+                Call::Routine("GetLocation", 1),
+                int(npc),
+                Call::Routine("SpawnAvailableNPC", 2),
+                int(npc),
+                Call::Routine("AddPartyMember", 2),
+            ];
             let name = calls::queued(&[step])?;
             (self.script.pending).push(crate::script::Pending::new(&name, crate::script::MODULE));
         }

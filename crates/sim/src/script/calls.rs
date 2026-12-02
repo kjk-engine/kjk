@@ -56,6 +56,26 @@ pub fn program(catalog: &Catalog, calls: &[Vec<Call>]) -> Result<Ncs, String> {
 /// The start of a queued run's name.
 pub const QUEUED: &str = "kjk:";
 
+/// The queued call that removes a companion from the party and dismisses its
+/// creature (`Step::dismiss_member`).
+pub const DISMISS: &str = "DismissPartyMember";
+
+/// Queues `DISMISS` for companion `npc` (`Save::queue_party`).
+pub fn dismiss(npc: u8) -> Result<String, String> {
+    queued(&[vec![int(i32::from(npc)), Call::Routine(DISMISS, 1)]])
+}
+
+/// Companion `npc` named by a queued `DISMISS` run; `None` for any other.
+pub fn dismissed(name: &str) -> Option<u8> {
+    let steps = steps(name)?.ok()?;
+    match steps.as_slice() {
+        [Queued::Int(npc), Queued::Routine(routine, 1)] if routine == DISMISS => {
+            u8::try_from(*npc).ok()
+        }
+        _ => None,
+    }
+}
+
 /// A step of a queued run as its name writes it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Queued {
