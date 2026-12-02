@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>KJK Engine — Master Modding Architecture (Spec v2.3)</title>
-<meta name="description" content="Master architectural blueprint (Spec v2.3) separating Core KOTOR+JA Modding from Standalone Extensions: Grounded Phase 0A + Spike #8 empirical data, 3-step Phase 2A split, host-only Tier-2 state, registration-time snapshot limits, and post-init WASM memory/global/table reset.">
+<meta name="description" content="Master architectural blueprint (Spec v2.3) separating Core KOTOR+JA Modding from Standalone Extensions: Grounded Phase 0 (PR #973) + Spike #8 empirical data, 3-step Phase 2A split, host-only Tier-2 state, registration-time snapshot limits, and post-init WASM memory/global/table reset.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Jost:wght@500;600;700&display=swap" rel="stylesheet">
@@ -876,21 +876,21 @@
       <section class="doc-sec" id="exec-summary">
         <div class="sec-head">
           <h2><span class="sec-num">§00</span>Specification Overview &amp; Engineering Summary</h2>
-          <span class="sec-kicker">Spec v2.3 · Grounded in Spike #8, Phase 0A/0B &amp; Peer Review #2</span>
+          <span class="sec-kicker">Spec v2.3 · Phase 0 Merged on main (c95966d16, PR #973) · Spike #8 &amp; Peer Review #2</span>
         </div>
 
         <div class="card" style="margin-bottom:16px;">
           <p>
-            Spec v2.3 cleanly separates the <strong>Core KOTOR + JA Modding Critical Path</strong> (Phase 0A+0B runtime <code>Arc&lt;RuleBook&gt;</code> &amp; virtual staging, Phase 1 <code>RecordDB</code> + clean-room virtual HoloPatcher, 3-step Phase 2A kernel + registries + WASM host evaluation) from the <strong>Standalone / Later Track</strong> (multi-genre open-world/survival/space/VR features, open asset adapter, headless <code>kjk-server</code>, RP affordances, 3D/flexbox UI, sub-125 Hz timer audits, and extra net policies without a real consumer today).
-            Grounded by <strong>Phase 0A+0B</strong> (<code>918</code> live <code>&amp;RuleBook</code> reads across <code>101</code> <code>crates/sim</code> files, real <code>SimWorld::step</code> delta <code>+0.35–+2.59 &mu;s</code> on wanderers, within noise on 40–64 seats) and <strong>Spike #8</strong> (real ported KJK WASM combat at <code>2.04–2.94&times;</code> Native across Linux/Windows/macOS with post-init mem+global+table reset).
+            Spec v2.3 cleanly separates the <strong>Core KOTOR + JA Modding Critical Path</strong> (Phase 0 runtime <code>Arc&lt;RuleBook&gt;</code> &amp; virtual staging — <strong>merged on <code>main</code> @ <code>c95966d16</code>, PR #973</strong>; Phase 1 <code>RecordDB</code> + clean-room virtual HoloPatcher; 3-step Phase 2A kernel + registries + WASM host evaluation) from the <strong>Standalone / Later Track</strong> (multi-genre open-world/survival/space/VR features, open asset adapter, headless <code>kjk-server</code>, RP affordances, 3D/flexbox UI, sub-125 Hz timer audits, and extra net policies without a real consumer today).
+            Grounded by <strong>Phase 0</strong> (<code>0.1</code> + <code>0.2</code> + <code>0.3</code> combined in PR <code>#973</code>: <code>1,525</code>-rule <code>Arc&lt;RuleBook&gt;</code> wired across <code>sim</code>, <code>collision</code>, <code>net</code> prediction/rebase &amp; <code>handshake_edition()</code>, <code>game</code>, and <code>launcher</code>, plus non-destructive <code>vfs::profile</code> staging &amp; <code>kjk profile check|purity</code>; measured <code>183ccc5e5</code> Phase 0A+0B <code>SimWorld::step</code> delta <code>+0.35–+2.59 &mu;s</code> on wanderers, within noise on 40–64 seats) and <strong>Spike #8</strong> (real ported KJK WASM combat at <code>2.04–2.94&times;</code> Native across Linux/Windows/macOS with post-init mem+global+table reset).
           </p>
           <div class="chips" style="margin-top:8px;">
-            <span class="chip"><b>Base Audit:</b> origin/main @ b1e9bd1c3 (Spike #8 + Phase 0A/0B)</span>
+            <span class="chip"><b>Phase 0 Merged:</b> origin/main @ c95966d16 (PR #973; Audit @ b1e9bd1c3)</span>
             <span class="chip"><b>Upfront Kernel:</b> CellId (Dormant = Stash) · Versioned Input</span>
             <span class="chip"><b>Hot WASM ABI:</b> Flat Batched Linear Mem (NOT WIT lists)</span>
             <span class="chip"><b>Reset Surface:</b> Linear Mem + Globals + Tables (Post-Init)</span>
             <span class="chip"><b>Handshake Scope:</b> Sim Mods Only (View/HUD Excluded)</span>
-            <span class="chip"><b>Evidence:</b> App A · 8 Spikes (3-OS CI) + Phase 0A/0B Real Sim</span>
+            <span class="chip"><b>Evidence:</b> App A · 8 Spikes (3-OS CI) + Phase 0 Real Sim (PR #973)</span>
           </div>
         </div>
 
@@ -913,7 +913,7 @@
           <div class="card">
             <span class="badge amber">Principle 04 · Sized for 1 Eng</span>
             <h4>Incremental Phase Splits</h4>
-            <p style="font-size:13px;">Every roadmap estimate assumes <strong>1 full-time engineer</strong>. Phase 0 (<code>1,142</code> <code>rules::</code> refs) splits into 0A/0B; Phase 2A splits into 2A.1 (kernel), 2A.2 (registries), and 2A.3 (WASM).</p>
+            <p style="font-size:13px;">Every roadmap estimate assumes <strong>1 full-time engineer</strong>. Phase 0 (<code>0.1</code> + <code>0.2</code> + <code>0.3</code>, merged on <code>main</code> in PR <code>#973</code>) is complete; Phase 2A splits into 2A.1 (kernel), 2A.2 (registries), and 2A.3 (WASM).</p>
           </div>
         </div>
 
@@ -947,7 +947,7 @@
 
         <div class="callout emerald">
           <div class="callout-title">Metric Discipline: Local Spikes + Verified 3-OS WASM CI</div>
-          <p>Every number carries an explicit provenance tag: <strong><code>[Measured · origin/main]</code></strong> comes from existing benchmarks on <code>origin/main</code>; <strong><code>[Measured · Spike #1–#7]</code></strong> comes from local Apple M4 Pro (<code>arm64</code> macOS) <code>--release</code> runs; <strong><code>[Measured · Spike #8 + PR #964]</code></strong> includes verified <strong>3-OS GitHub Actions CI parity</strong> (<code>ubuntu-latest</code> x86_64, <code>windows-latest</code> x86_64, <code>macos-latest</code> arm64) emitting bit-identical BLAKE3 digests; and <strong><code>[Measured · Phase 0A]</code></strong> measures real <code>SimWorld::step</code> on M4 Pro.</p>
+          <p>Every number carries an explicit provenance tag: <strong><code>[Measured · origin/main]</code></strong> comes from existing benchmarks on <code>origin/main</code>; <strong><code>[Measured · Spike #1–#7]</code></strong> comes from local Apple M4 Pro (<code>arm64</code> macOS) <code>--release</code> runs; <strong><code>[Measured · Spike #8 + PR #964]</code></strong> includes verified <strong>3-OS GitHub Actions CI parity</strong> (<code>ubuntu-latest</code> x86_64, <code>windows-latest</code> x86_64, <code>macos-latest</code> arm64) emitting bit-identical BLAKE3 digests; and <strong><code>[Measured · Phase 0A/0B]</code></strong> measures real <code>SimWorld::step</code> on M4 Pro (<code>183ccc5e5</code>, merged in PR <code>#973</code>).</p>
         </div>
 
         <div class="grid-2">
@@ -1101,7 +1101,7 @@
               <li><strong>Run-Once Content-Hashed Cache:</strong> Patcher instructions (<code>tslpatchdata/changes.ini</code>, <code>namespaces.ini</code>) execute virtually only when a profile's mod list or file hashes change. <code>origin/main</code>'s <code>fmt_odyssey</code> already writes 2DA and GFF (<code>TwoDa::write</code>, <code>GffWrite::write</code>); Phase 1 adds <code>Tlk::write</code>, <code>Erf::write</code>, and <code>.nss &rarr; .ncs</code> compilation for <code>[CompileList]</code> (via PR #767's compiler once landed, or external compiler fallback). <em>Spike #5 caveat:</em> verified on a synthetic 21-directive manifest IR only (real modded installs unavailable in sandbox; APFS <code>reflink_or_copy</code> <code>0.079 ms</code> vs <code>fs::copy</code> <code>0.089 ms</code> both reflect APFS CoW cloning and do not measure CoW vs. plain copy on NTFS/ext4).</li>
               <li><strong>Phase 1 Real-Mod Acceptance Corpus (Chosen by Directive Coverage):</strong> Instead of standalone GUI installers like TSLRCM's custom installer, build the parity corpus from HoloPatcher/TSLPatcher archives selected to cover every directive tier—explicitly including <strong><code>[CompileList]</code></strong> and module ERF injection (e.g., <strong>K1 Community Patch (K1CP)</strong>, <strong>Powers of the Triumvirate</strong>, <strong>High-Level Force Powers (HLFP)</strong>, plus a <code>[CompileList]</code>-heavy quest/module patch), diffing parsed 2DA/GFF/TLK/ERF outputs against black-box HoloPatcher runs.</li>
               <li><strong>Benefits Over In-Place Patching:</strong> Game installs stay pristine and read-only; different profiles can run incompatible TSLPatcher mod stacks; uninstalling any mod is instant.</li>
-              <li><strong>Dirty-Install Detection &amp; Canonical <code>RecordId</code>:</strong> Clean-hash checks (implemented in Phase 0A <code>crates/vfs/src/profile.rs</code>) flag already-patched ("dirty") installs as the profile's Base Layer. Every record has a stable string ID (<code>kotor1:creature/p_bastila</code>) mapped to dense <code>u32</code> <code>InternId</code>s per profile and persisted in <code>KJKV</code>.</li>
+              <li><strong>Dirty-Install Detection &amp; Canonical <code>RecordId</code>:</strong> Clean-hash checks (<code>CleanManifest</code> / <code>InstallPurity</code> in <code>crates/vfs/src/profile.rs</code>, shipped in Phase 0 PR <code>#973</code>) flag already-patched ("dirty") installs as the profile's Base Layer. Every record has a stable string ID (<code>kotor1:creature/p_bastila</code>) mapped to dense <code>u32</code> <code>InternId</code>s per profile and persisted in <code>KJKV</code>.</li>
             </ul>
           </div>
         </div>
@@ -1212,9 +1212,9 @@
 
         <div class="grid-3">
           <div class="card">
-            <span class="badge emerald">Runtime RuleBook · Phase 0A+0B Real Sim</span>
+            <span class="badge emerald">Runtime RuleBook · Phase 0 Shipped (PR #973)</span>
             <h3><code>Arc&lt;RuleBook&gt;</code> End-to-End Cost</h3>
-            <p>Phase 0A+0B (<code>183ccc5e5</code>) wired real <code>RuleBookRes(Arc&lt;RuleBook&gt;)</code> (<code>1,525</code> rules) across <strong><code>101</code> <code>crates/sim</code> files (<code>918</code> subsection reads) + <code>collision</code></strong> (cutting direct non-<code>RuleBook</code> refs from <code>1,027 &rarr; 452</code>, incl. <code>133</code> probe-only &amp; <code>234</code> consts; downstream <code>ui/game/launcher</code> unbroken). Real <code>Level::arena()</code> <code>SimWorld::step</code> delta: <strong>+0.35–+0.71 &mu;s</strong> @ 40A wanderers, <strong>+1.48–+2.59 &mu;s (+2.2–+3.8%)</strong> @ 160A wanderers, within noise on 40–64 seats, <code>SIM_HASH</code> bit-exact.</p>
+            <p>Phase 0 (<code>0.1</code> + <code>0.2</code> + <code>0.3</code>, merged on <code>main</code> @ <code>c95966d16</code>, PR <code>#973</code>; measured on <code>183ccc5e5</code> Phase 0A+0B) wired nested <code>RuleBookRes(Arc&lt;RuleBook&gt;)</code> (<code>crates/rules</code>, <code>1,525</code> rules) across <code>sim</code> (<code>918</code> subsection reads across <code>101</code> files, cutting direct non-<code>RuleBook</code> refs from <code>1,027 &rarr; 452</code>, incl. <code>133</code> probe-only &amp; <code>234</code> consts), <code>collision</code>, <code>net</code> prediction/rebase &amp; handshake (<code>handshake_edition()</code>), <code>game</code>, and <code>launcher</code>. Real <code>Level::arena()</code> <code>SimWorld::step</code> delta: <strong>+0.35–+0.71 &mu;s</strong> @ 40A wanderers, <strong>+1.48–+2.59 &mu;s (+2.2–+3.8%)</strong> @ 160A wanderers, within noise on 40–64 seats, <code>SIM_HASH</code> bit-exact.</p>
           </div>
           <div class="card">
             <span class="badge amber">Tick Rate · Standalone Track</span>
@@ -1323,7 +1323,7 @@
                 <td><code>*.rec.toml</code>, <code>rules/*.toml</code>, <code>ui_patches/</code>, <code>inputs.toml</code>, legacy 2DA/GFF/HoloPatcher</td>
                 <td>Host <code>RecordDB</code> &amp; <code>Arc&lt;RuleBook&gt;</code></td>
                 <td>Parsed at profile mount; validated by strict schema.</td>
-                <td>End-to-end Phase 0A+0B <code>RuleBook</code> in <code>SimWorld::step</code>: <strong><code>+0.7–1.5%</code> @ 40A / <code>+2.2–3.8%</code> @ 160A</strong> wanderers; within noise on 40–64 seats <code>[Measured · Phase 0B]</code>.</td>
+                <td>End-to-end Phase 0 <code>RuleBook</code> (PR <code>#973</code>; <code>183ccc5e5</code>) in <code>SimWorld::step</code>: <strong><code>+0.7–1.5%</code> @ 40A / <code>+2.2–3.8%</code> @ 160A</strong> wanderers; within noise on 40–64 seats <code>[Measured · Phase 0B]</code>.</td>
               </tr>
               <tr>
                 <td><span class="badge cyan">Tier 2 · Scripts</span></td>
@@ -1579,7 +1579,7 @@ kjk mod legacy-parity ./corpus/</pre>
 
         <div class="callout amber">
           <div class="callout-title">Estimation Basis &amp; Core-vs-Standalone Split</div>
-          <p style="font-size:13px;">All roadmap durations assume <strong>1 full-time systems engineer</strong> working sequentially alongside active PRs on <code>main</code>. Per Peer Review #2, <strong>Phase 0</strong> is realistically resized to <code>4–6 eng-weeks</code> (<code>1,142</code> <code>rules::</code> refs across <code>crates/sim</code> + <code>crates/collision</code>, split into PR 0A [Done] + PR 0B [In Progress]), <strong>Phase 2A</strong> is split into three separately gated steps (<code>2A.1</code> kernel, <code>2A.2</code> extension registries, <code>2A.3</code> WASM host + evaluation), and unconsumed standalone deliverables move cleanly off the core KOTOR+JA critical path.</p>
+          <p style="font-size:13px;">All roadmap durations assume <strong>1 full-time systems engineer</strong> working sequentially alongside active PRs on <code>main</code>. Per Peer Review #2, <strong>Phase 0</strong> (<code>0.1</code> + <code>0.2</code> + <code>0.3</code>, combined in PR <code>#973</code> @ <code>c95966d16</code>) is <strong>merged on <code>main</code></strong>, <strong>Phase 2A</strong> is split into three separately gated steps (<code>2A.1</code> kernel, <code>2A.2</code> extension registries, <code>2A.3</code> WASM host + evaluation), and unconsumed standalone deliverables move cleanly off the core KOTOR+JA critical path.</p>
         </div>
 
         <div class="table-wrap">
@@ -1606,7 +1606,7 @@ kjk mod legacy-parity ./corpus/</pre>
               <tr>
                 <td><strong>Phase 0 &amp; Phase 2A Scope</strong></td>
                 <td><code>1,142</code> <code>rules::</code> refs across <code>sim</code>+<code>collision</code>; combining kernel split, registries, and WASM into one PR hides massive risk.</td>
-                <td>Phase 0 split into PR 0A+0B (<code>183ccc5e5</code> complete for world/combat/script/collision, real <code>SimWorld::step</code> <code>+0.7–+3.8%</code> wanderers / noise on seats); split Phase 2A into <strong>2A.1 / 2A.2 / 2A.3</strong> with separate gates.</td>
+                <td><strong>Phase 0 merged on <code>main</code></strong> (<code>c95966d16</code>, PR <code>#973</code> combining <code>0.1</code>+<code>0.2</code>+<code>0.3</code> across <code>rules</code>/<code>vfs</code>/<code>sim</code>/<code>collision</code>/<code>net</code>/<code>game</code>/<code>launcher</code>; measured <code>183ccc5e5</code> <code>SimWorld::step</code> <code>+0.7–+3.8%</code> wanderers / noise on seats); split Phase 2A into <strong>2A.1 / 2A.2 / 2A.3</strong> with separate gates.</td>
               </tr>
               <tr>
                 <td><strong>Unconsumed Standalone Scope Creep</strong></td>
@@ -1641,7 +1641,7 @@ kjk mod legacy-parity ./corpus/</pre>
       <section class="doc-sec" id="decisions">
         <div class="sec-head">
           <h2><span class="sec-num">§12</span>Pre-Phase-2 Kernel Decisions Gate (7 Core Locks)</h2>
-          <span class="sec-kicker">Grounded in Spike #8 &amp; Phase 0A · Standalone / Unconsumed Track Separated</span>
+          <span class="sec-kicker">Grounded in Spike #8 &amp; Phase 0 (PR #973) · Standalone / Unconsumed Track Separated</span>
         </div>
         <p>KJK already upgrades formats routinely (<code>KJKS</code> v125 reads v72; <code>KJKV</code> v99 reads v59). Only these <strong>7 core decisions</strong> lock before Phase 2 starts; all unconsumed features sit on the Deferred / Standalone Track.</p>
 
@@ -1684,18 +1684,18 @@ kjk mod legacy-parity ./corpus/</pre>
       <!-- =============================================================== -->
       <section class="doc-sec" id="appendix-spikes">
         <div class="sec-head">
-          <h2><span class="sec-num">App A</span>Empirical Spikes, Phase 0A &amp; Verification Evidence</h2>
-          <span class="sec-kicker">8 Spikes + Phase 0A+0B Real Sim · PR #964 Verified Bit-Exact Across Linux, Windows &amp; macOS</span>
+          <h2><span class="sec-num">App A</span>Empirical Spikes, Phase 0 &amp; Verification Evidence</h2>
+          <span class="sec-kicker">8 Spikes + Phase 0 Real Sim (PR #973) · PR #964 Verified Bit-Exact Across Linux, Windows &amp; macOS</span>
         </div>
 
-        <p>Before locking Phase 2A traits, every high-uncertainty claim was tested across 8 isolated spike branches and real production <strong>Phase 0A+0B</strong> wiring. <strong>Spike #8</strong> (<code>spike/wasm-dogfood-ci</code> @ <code>966aa0578</code>, Draft PR <code>#964</code>, run <code>46854148862</code>) is <strong>green across all 3 OSes</strong>—<code>ubuntu-latest</code> (<code>linux/x86_64</code>), <code>windows-latest</code> (<code>windows/x86_64</code>), and <code>macos-latest</code> (<code>macos/aarch64</code>)—with 10/10 BLAKE3 digests (including complete post-init <code>mem + global + table</code> rollback) matching bit-for-bit.</p>
+        <p>Before locking Phase 2A traits, every high-uncertainty claim was tested across 8 isolated spike branches and real production <strong>Phase 0</strong> wiring (measured on <code>183ccc5e5</code> Phase 0A+0B, and merged with full <code>net</code>/<code>game</code>/<code>launcher</code> wiring on <code>main</code> @ <code>c95966d16</code>, PR <code>#973</code>). <strong>Spike #8</strong> (<code>spike/wasm-dogfood-ci</code> @ <code>966aa0578</code>, Draft PR <code>#964</code>, run <code>46854148862</code>) is <strong>green across all 3 OSes</strong>—<code>ubuntu-latest</code> (<code>linux/x86_64</code>), <code>windows-latest</code> (<code>windows/x86_64</code>), and <code>macos-latest</code> (<code>macos/aarch64</code>)—with 10/10 BLAKE3 digests (including complete post-init <code>mem + global + table</code> rollback) matching bit-for-bit.</p>
 
         <div class="callout emerald">
           <div class="callout-title">Measurement Environment &amp; Verified Cross-OS Scope</div>
           <p style="font-size:13px;">
             <strong>Local Workstation:</strong> Apple M4 Pro (<code>arm64</code>, macOS APFS, <code>rustc 1.98.1</code>) ·
             <strong>3-OS GitHub Actions Matrix (PR #964, runs <code>46839223619</code> &amp; <code>46854148862</code>):</strong> <code>windows/x86_64</code>, <code>linux/x86_64</code>, <code>macos/aarch64</code> ·
-            <strong>Base Commits:</strong> <code>origin/main @ a32c75faf</code> (#1), <code>7ba651d08</code> (#2–#7), <code>b1e9bd1c3</code> (Spike #8 &amp; Phase 0).
+            <strong>Base Commits:</strong> <code>origin/main @ a32c75faf</code> (#1), <code>7ba651d08</code> (#2–#7), <code>b1e9bd1c3</code> (Spike #8), <code>c95966d16</code> (Phase 0 PR #973; bench @ <code>183ccc5e5</code>).
             Note: 3-OS CI also surfaced a real Wasmtime Linux platform quirk—custom non-mmap <code>MemoryCreator</code> instances panic on Linux unless <code>cfg.memory_init_cow(false)</code> is set.
           </p>
         </div>
@@ -1715,11 +1715,11 @@ kjk mod legacy-parity ./corpus/</pre>
                 <td><span class="badge emerald">3-OS Verified</span> Use batched linear mem on hot 125 Hz ticks (never WIT lists); keep WASM permanent decision data-driven at 2A.3.</td>
               </tr>
               <tr>
-                <td><strong>0A+0B</strong></td>
-                <td><strong>Production <code>RuleBook</code> + <code>vfs::profile</code></strong><br><code>feat/phase0-rulebook-staging</code> (<code>183ccc5e5</code>)</td>
-                <td>True end-to-end <code>&amp;RuleBook</code> delta across <code>sim</code>+<code>collision</code> &amp; scoped <code>vfs::Resolver</code> staging?</td>
-                <td><strong><code>918</code> live reads across <code>101</code> <code>sim</code> files</strong> (<code>1,027&rarr;452</code> direct <code>rules::*</code> refs, incl. 133 probes &amp; 234 consts). Real <code>SimWorld::step</code>: <strong>+0.35–+0.71 &mu;s</strong> @ 40A, <strong>+1.48–+2.59 &mu;s</strong> @ 160A wanderers; within noise @ 40–64 seats. <code>ui/game/launcher</code> compile unchanged; <code>SIM_HASH</code> bit-exact.</td>
-                <td><span class="badge emerald">Phase 0A+0B Complete</span> Ready for PR review alongside launcher CLI profile wiring.</td>
+                <td><strong>Phase 0</strong></td>
+                <td><strong>Production <code>RuleBook</code> + <code>vfs::profile</code> + Wiring</strong><br><code>main @ c95966d16</code> (PR #973; bench <code>183ccc5e5</code>)</td>
+                <td>True end-to-end <code>&amp;RuleBook</code> delta across <code>sim</code>+<code>collision</code>, <code>net</code>/<code>game</code>/<code>launcher</code> wiring &amp; non-destructive <code>vfs::profile</code> staging?</td>
+                <td><strong><code>1,525</code> rules wired across <code>sim</code> (<code>918</code> reads / <code>101</code> files), <code>collision</code>, <code>net</code> (<code>handshake_edition()</code>), <code>game</code> (<code>LoadedProfile</code>, <code>installs::open_with_profile</code>), &amp; <code>launcher</code> (<code>--profile</code>, <code>kjk profile check|purity</code>)</strong>. Real <code>SimWorld::step</code> (<code>183ccc5e5</code>): <strong>+0.35–+0.71 &mu;s</strong> @ 40A, <strong>+1.48–+2.59 &mu;s</strong> @ 160A wanderers; within noise @ 40–64 seats; <code>SIM_HASH</code> bit-exact.</td>
+                <td><span class="badge emerald">Merged on main (PR #973)</span> Phase 0 (<code>0.1</code> + <code>0.2</code> + <code>0.3</code>) shipped on <code>main</code> @ <code>c95966d16</code>.</td>
               </tr>
               <tr>
                 <td><strong>#1</strong></td>
@@ -1739,8 +1739,8 @@ kjk mod legacy-parity ./corpus/</pre>
                 <td><strong>#3</strong></td>
                 <td><strong>Runtime <code>Arc&lt;RuleBook&gt;</code> Micro</strong><br><code>spike/rulebook-bench</code> (<code>a3bc4dfda</code>)</td>
                 <td>L1D cost of generated <code>RuleBook</code> struct vs compile-time <code>const</code> &amp; maps?</td>
-                <td>Confirmed flat struct beats <code>HashMap</code> by <code>4.8&times;</code>; synthetic delta estimate is now superseded by real <strong>Phase 0A</strong> timings above.</td>
-                <td><span class="badge cyan">Superseded by 0A</span> Production <code>RuleBook</code> shipped in Phase 0A.</td>
+                <td>Confirmed flat struct beats <code>HashMap</code> by <code>4.8&times;</code>; synthetic delta estimate is now superseded by real <strong>Phase 0</strong> timings above.</td>
+                <td><span class="badge cyan">Superseded by Phase 0</span> Production <code>RuleBook</code> shipped in Phase 0 (PR #973).</td>
               </tr>
               <tr>
                 <td><strong>#4</strong></td>
@@ -1787,9 +1787,9 @@ kjk mod legacy-parity ./corpus/</pre>
             <p style="font-size:12.8px;">Restoring linear memory alone leaked mutable globals/tables on rollback. Exporting <code>__stack_pointer</code> + <code>__indirect_function_table</code> lets <code>wasmparser</code> reject hidden mutable state at load time, and resetting all three post-<code>init_post_load()</code> adds only <code>+0.05–0.14 &mu;s/tick</code> over the <code>+1.89 &mu;s</code> <code>memcpy</code> reset (bit-exact <code>fc0978be7ee50c35</code>).</p>
           </div>
           <div class="card">
-            <span class="badge emerald">Measured · Phase 0B (183ccc5e5)</span>
+            <span class="badge emerald">Measured · Phase 0A+0B (183ccc5e5 · PR #973)</span>
             <h4>3. Real <code>SimWorld::step</code> RuleBook Cost</h4>
-            <p style="font-size:12.8px;">Wiring <code>918</code> live reads across <code>101</code> files in <code>crates/sim</code> + <code>collision</code> added only <code>+0.35–+0.71 &mu;s</code> at 40A wanderers and <code>+1.48–+2.59 &mu;s</code> (<code>+2.2–+3.8%</code>) at 160A wanderers while keeping 40–64 seat arenas within noise and <code>bumps/SIM_HASH</code> bit-exact.</p>
+            <p style="font-size:12.8px;">Wiring <code>918</code> live reads across <code>101</code> files in <code>crates/sim</code> + <code>collision</code> (merged in Phase 0 PR <code>#973</code> @ <code>c95966d16</code>) added only <code>+0.35–+0.71 &mu;s</code> at 40A wanderers and <code>+1.48–+2.59 &mu;s</code> (<code>+2.2–+3.8%</code>) at 160A wanderers while keeping 40–64 seat arenas within noise and <code>bumps/SIM_HASH</code> bit-exact.</p>
           </div>
           <div class="card">
             <span class="badge cyan">Refinement · §07 Netcode</span>
@@ -1959,7 +1959,7 @@ kjk mod legacy-parity ./corpus/</pre>
         crates: "kjk_math · kjk_vfs (profile staging + CleanManifest) · kjk_record · kjk_cells (CellId + origin_mm) · kjk_collision · kjk_rules_rt · kjk_store",
         summary: "Portable trig, scoped ProfileMount staging (no OnceLock globals), canonical RecordId/InternId DB (w/ tombstones & -remove), CellId + 24 B origin_mm, Layer-0 collision, and production Arc<RuleBook>.",
         solves: [
-          "Phase 0A real SimWorld::step RuleBook overhead measured at +1.7%–+4.2% on wanderer arenas and within noise on 40–64 seats.",
+          "Phase 0 (PR #973 @ c95966d16) merged on main: real SimWorld::step RuleBook overhead measured at +0.35–+0.71 us (40A) / +1.48–+2.59 us (+2.2–+3.8%, 160A) on wanderer arenas and within noise on 40–64 seats (183ccc5e5).",
           "Zero unconsumed Standalone/Deferred mechanisms forced into upfront Phase 2B lock-in."
         ]
       }
@@ -2713,16 +2713,16 @@ kjk mod legacy-parity ./corpus/</pre>
   /* ------------------------------------------------------------------ */
   const roadmapPhases = [
     {
-      phase: "Phase 0 (PR 0A+0B Committed @ 183ccc5e5) · Virtual Staging & Runtime RuleBook",
-      tag: "Core Path · 0A+0B Done (Size L · High Rebase Risk)",
-      crates: "crates/vfs, crates/rules, crates/collision, crates/sim (101 files / 918 runtime reads)",
+      phase: "Phase 0 (Merged on main @ c95966d16, PR #973) · Virtual Staging & Runtime RuleBook",
+      tag: "Core Path · Shipped on main (0.1 + 0.2 + 0.3 Combined in PR #973)",
+      crates: "crates/rules, crates/vfs, crates/collision, crates/sim (101 files / 918 reads), crates/net, crates/game, crates/launcher",
       deliverables: [
-        "PR 0A+0B [Committed @ 183ccc5e5]: Generated nested RuleBook (1,525 rules), wired 918 live subsection reads across 101 files in crates/sim + collision (cutting direct rules::* refs 1,027 -> 452, keeping 133 probes & 234 consts), and shipped scoped crates/vfs/src/profile.rs + CleanManifest/InstallPurity.",
-        "Verified downstream ui, game, and launcher compile with zero API breakage; real SimWorld::step overhead is +0.35–+2.59 us on wanderer arenas and noise on 40–64 seats.",
-        "Remaining wrapper step: Wire ProfileMount into launcher/CLI to mount override/Workshop/MD/mod folders cleanly."
+        "Runtime nested Arc<RuleBook> (crates/rules, 1,525 rules) wired across sim (918 live subsection reads across 101 files), collision, net prediction/rebase & handshake (handshake_edition()), game, and launcher.",
+        "Non-destructive vfs::profile staging (Profile, ProfileMount, CleanManifest, InstallPurity, Resolver::base_with_profile), game::profile::LoadedProfile, profile-scoped installs::open_with_profile, and launcher --profile + kjk profile check|purity.",
+        "Measured on 183ccc5e5 (Phase 0A+0B): real SimWorld::step overhead is +0.35–+0.71 us @ 40A / +1.48–+2.59 us (+2.2–+3.8%) @ 160A on wanderer arenas, within noise on 40–64 seats, and SIM_HASH bit-exact."
       ],
-      value: "Real end-to-end RuleBook speed proven (<0.04% of 8 ms tick); non-destructive read-only profile staging live & battle-tested.",
-      gates: "approved_tests (rulebook + sim_determinism + old_saves_load), phase0_rulebook_staging (5/5), cargo check sim/ui/game/launcher, publish-check (1,713 files, 0)."
+      value: "Real end-to-end RuleBook speed proven (<0.04% of 8 ms tick); non-destructive read-only profile staging and co-op handshake enforcement live on main.",
+      gates: "Merged on main @ c95966d16 (PR #973) · approved_tests (rulebook + sim_determinism + old_saves_load), phase0_rulebook_staging (5/5), cargo check sim/ui/game/launcher, publish-check (0 findings)."
     },
     {
       phase: "Phase 1 · RecordDB, Virtual HoloPatcher (Directive Corpus) & SDK v0.1",
@@ -2909,8 +2909,8 @@ kjk mod legacy-parity ./corpus/</pre>
     },
     {
       id: "k7",
-      title: "7. Exact state.rs Order in 2A.1 + Phase 0 PR 0A/0B Completion",
-      proposal: "Phase 2A.1 preserves exact origin/main state.rs:710–776 order (wander in WorldInteract, fly in ActionCombat, ready_grenades pre-think, party::combat pre-falls) for bit-exact SIM_HASH after Phase 0B finishes."
+      title: "7. Exact state.rs Order in 2A.1 (Post-Phase 0 @ c95966d16)",
+      proposal: "Now that Phase 0 is merged on main (c95966d16, PR #973), Phase 2A.1 preserves exact origin/main state.rs:710–776 order (wander in WorldInteract, fly in ActionCombat, ready_grenades pre-think, party::combat pre-falls) for bit-exact SIM_HASH."
     }
   ];
 
@@ -2990,11 +2990,11 @@ kjk mod legacy-parity ./corpus/</pre>
       checks: "PR #964 runs 46839223619 & 46854148862 (6/6 passed: 10/10 cross-OS bit-exact BLAKE3 diff + ci/clippy + ci/tests) · cargo run --release --offline (ALL_CHECKS_PASSED) · publish-check (0 findings)."
     },
     {
-      title: "Phase 0A+0B · Production Arc<RuleBook> Across Sim & Collision + vfs::profile",
-      badge: "feat/phase0-rulebook-staging · 183ccc5e5 (Complete)",
+      title: "Phase 0 (PR #973) · Production Arc<RuleBook>, vfs::profile & Full Game/Net/Launcher Wiring",
+      badge: "origin/main @ c95966d16 · PR #973 (Merged; Bench 183ccc5e5)",
       badgeClass: "emerald",
-      meta: "Base: origin/main @ b1e9bd1c3 · Test: crates/approved_tests/tests/phase0_rulebook_staging.rs · Report: docs/phase0-findings.md",
-      summary: "Productionized nested RuleBook (1,525 rules) in crates/rules, wired 918 live &RuleBook subsection reads across 101 files in crates/sim + collision (cutting direct non-RuleBook rules::* refs from 1,027 to 452, incl. 133 probes & 234 consts), verified ui/game/launcher compile unchanged, shipped zero-singleton ProfileMount + CleanManifest in crates/vfs, and benchmarked real SimWorld::step.",
+      meta: "Merged: origin/main @ c95966d16 (PR #973 combining 0.1+0.2+0.3) · Bench Base: b1e9bd1c3 / 183ccc5e5 · Test: crates/approved_tests/tests/phase0_rulebook_staging.rs · Report: docs/phase0-findings.md",
+      summary: "Shipped Phase 0 (0.1 + 0.2 + 0.3) in PR #973: nested Arc<RuleBook> (crates/rules, 1,525 rules) wired across sim (918 live &RuleBook reads across 101 files), collision, net prediction/rebase & handshake (handshake_edition()), game, and launcher; plus non-destructive vfs::profile staging (Profile, ProfileMount, CleanManifest, InstallPurity, Resolver::base_with_profile), game::profile::LoadedProfile, installs::open_with_profile, and launcher --profile + kjk profile check|purity. Benchmark table below preserves the 183ccc5e5 Phase 0A+0B SimWorld::step measurements.",
       tableHtml: `
         <div class="table-wrap"><table>
           <thead><tr><th>Scenario (<code>Level::arena()</code>, 7 &times; 300 ticks)</th><th><code>origin/main</code> Med (p95)</th><th>Phase 0B Med (p95)</th><th>Real Delta</th></tr></thead>
@@ -3005,7 +3005,7 @@ kjk mod legacy-parity ./corpus/</pre>
             <tr><td>64 active seats (64 actors)</td><td>245.44 (248.08) &mu;s</td><td>244.61–248.82 &mu;s</td><td>Within run noise</td></tr>
           </tbody>
         </table></div>`,
-      checks: "cargo check -p sim -p ui -p game -p launcher (0) · approved_tests --test phase0_rulebook_staging (5/5) · rulebook (1/1) · sim_determinism (SIM_HASH bit-exact) · old_saves_load (1/1) · publish-check (1,713 files, 0)."
+      checks: "Merged on main @ c95966d16 (PR #973) · cargo check -p sim -p ui -p game -p launcher (0) · approved_tests --test phase0_rulebook_staging (5/5) · rulebook (1/1) · sim_determinism (SIM_HASH bit-exact) · old_saves_load (1/1) · publish-check (1,713 files, 0)."
     },
     {
       title: "Spike #1 · Rough KOTOR RTwP Vertical Slice",
