@@ -510,9 +510,9 @@ pub struct Talents {
 
 /// The clip a camera model plays for a node's `CameraAnimation` (and a
 /// stunt model for a line with no `AnimList` entry for it): from 1200
-/// (`cut001w`) the one the number names (`fmt_odyssey::dlg::cut_clip`).
+/// (`cut001w`) the one the number names (`fmt_odyssey::dlg::camera_cut_clip`).
 pub fn camera_clip_name(animation: u16) -> Option<String> {
-    let named = (animation >= FIRST_CUT_CLIP).then(|| fmt_odyssey::dlg::cut_clip(animation));
+    let named = (animation >= FIRST_CUT_CLIP).then(|| fmt_odyssey::dlg::camera_cut_clip(animation));
     named.flatten().map(|(name, _)| name)
 }
 
