@@ -1,2 +1,0 @@
-[formats]
-bake = "linear HDR .klm lightmaps, .dir.png dominant directional maps, and probes-hybrid.bin indirect probes."

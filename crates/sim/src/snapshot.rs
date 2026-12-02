@@ -438,7 +438,27 @@ const MAGIC: &[u8; 4] = b"KJKS";
 /// (`FeatLine::ShieldBreaker`). Old saves: old saves read `weapon_master_level
 /// = 0`, an empty companion map, and `shield_breaker = false` without Shield
 /// Breaker on the action bar.
-pub const VERSION: u32 = 125 + crate::pending::SNAPSHOT;
+/// 126: a walker keeps its avoided blockers, route-remaining progress, reroute
+/// count, pass-through stage, and lookahead next corner (`Walker`), and a mind
+/// keeps its wandering and door-wait flags and smooth bystander yield step
+/// (`Mind`). Old saves: old saves read empty avoided blockers, fresh
+/// route-progress baselines, stage 0, and no lookahead corner on walkers, and
+/// clear wandering/door-wait flags and no active bystander yield step on minds.
+/// 127: a mind keeps intense fight timing, side waits, feat change timing, and
+/// escape/drift/special state (`Mind::intense_until`, `Mind::used_at`,
+/// `Mind::feat_at`, `Pace::escape`, `Pace::escape_after`, `Pace::drift`,
+/// `Pace::special_began`), and `Picks::player` marks lines the player picked.
+/// Old saves: old saves read `intense_until = 0`, `used_at` all zero, `feat_at
+/// = 0`, no player feat marks, no escape under way, `escape_after = 0`, zero
+/// drift, and `special_began = 0`.
+/// 128: a saber's duel state drops the retired Force refill timers
+/// (`Duel::force_at`, `Duel::tick_at`). Old saves: old saves read and drop
+/// `force_at` and `tick_at`.
+/// 129: a character's Force keeps until when its regeneration stops after a
+/// power it paid for (`ForceState::cast_pause_until`). Old saves: old saves
+/// read `cast_pause_until = 0`: no character in an old save is in the pause
+/// after a power.
+pub const VERSION: u32 = 129 + crate::pending::SNAPSHOT;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 
