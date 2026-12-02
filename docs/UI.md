@@ -1246,7 +1246,7 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   [Attack] with `ui key hold aim` and `ui key hold attack`, and let them go
   with `ui key up aim` and `ui key up attack`. They hold the movement keys
   with `ui key hold forward`, `backward`, `left` and `right`, and let them
-  go with `ui key up`. `ui look 10 -5` turns the
+  go with `ui key up`. `ui key hold switch` exchanges the weapon sets. `ui look 10 -5` turns the
   player's view 10° to the right and 5° up. `ui look to 90 0` turns it to a
   yaw of 90° and a level pitch. `ui look at g_sithtroop01` turns it so the
   crosshair's line meets the chest of the nearest living creature with that

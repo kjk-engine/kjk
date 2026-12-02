@@ -218,15 +218,19 @@ walker going round a body it overlapped stopped and started step by step). `moti
   The camera stays put throughout, turning only with the mouse: it holds
   its heading while the view it follows catches up with each turn
   (`View::pay_owed`), so it neither flicks back for a frame nor drags.
-  The crosshair is hidden throughout, standing or moving any way, and
+  The crosshair is hidden throughout, standing or moving any way, until a
+  blaster is drawn or a grenade readied (either also turns the character
+  to face where the camera looks), and
   the camera picks what to use (a door, a creature, a container) along its
   own line, wherever it is turned.
   Drawing a weapon turns the character to face where the camera looks:
   the melee and guns' cameras always face forward, even when
   they use the default camera's settings. A headless run keeps JA's
   behaviour unless it names a settings file. `dump` writes an `orbit` fact
-  (its turn, `held`, `may_stand`, `standing`, `running`) and the camera's heading
-  and what it still owes in `play` (`camera_looking`, `camera_owed`),
+  (its turn, `held`, `may_stand`, `standing`, `running`) and the camera's heading,
+  what it still owes and its blend in `play` (`camera_looking`,
+  `camera_owed`, `camera_armed`, `camera_gun`) and its framing in
+  `camera_frame`, whether the crosshair looks and shows in `crosshair`,
   and a run holds the movement keys with `ui key hold forward`
   (`backward`, `left`, `right`).
 - When the watched character readies a weapon whose camera has its own
@@ -240,6 +244,15 @@ walker going round a body it overlapped stopped and started step by step). `moti
   it ends. A double-bladed lightsaber's and a pair of lightsabers' glides
   start as their own longer put-away animations start, and take the
   single-bladed lightsaber's time.
+- A grenade in hand takes a weapon's camera. Readied over a drawn weapon,
+  it puts the weapon away until the throw, and the camera keeps that
+  weapon's camera, melee or guns, from readying through the throw until
+  the weapon is out again (`Pack::redraw`). Readied with the weapons away,
+  it takes the melee camera, kept while the throw plays out
+  (`GRENADE_THROW_MS`). A medpac or a stim in use changes no camera: the
+  one in use stays, and so does standing or facing forward. After the use
+  the weapon's camera stays until the weapon counts as readied again
+  (`ITEM_KEEP_MS`), so the camera does not move at all.
 - When the watched character swaps a melee weapon for a blaster, or a
   blaster for a melee weapon, without putting its weapons away, the camera
   glides straight from one camera's framing to the other's over 0.5

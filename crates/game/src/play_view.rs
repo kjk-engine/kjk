@@ -192,6 +192,18 @@ impl ThirdPerson {
 /// time instead (`saber_put_away_ms`), or this when that is unknown.
 const GLIDE_MS: f32 = 500.0;
 
+/// The longest the camera keeps a weapon's framing after a grenade thrown
+/// over it, while the weapon comes out again (ms).
+const GRENADE_KEEP_MS: f32 = 2000.0;
+/// How long the camera keeps the melee camera's framing after a grenade
+/// thrown with the weapons away, while the throw plays out (ms): about as
+/// long as the throw's animation, after which a weapon readying it holstered
+/// comes out again.
+const GRENADE_THROW_MS: f32 = 700.0;
+/// The longest the camera keeps a weapon's camera after a medpac or a
+/// stim used over it, until the weapon counts as readied again (ms).
+const ITEM_KEEP_MS: f32 = 500.0;
+
 /// How long the camera holds its heading for the view to arrive there as
 /// the character takes the orbit's turn (`View::pay_owed`, ms): a few
 /// ticks of the snapshots' lag.
@@ -542,9 +554,18 @@ struct View {
     started: bool,
     camera: ThirdPerson,
     /// The watched character's weapons are put away (none readied, no swap
-    /// under way): the default camera's, where it may stand while the
-    /// camera turns around it (`camera_tune::Orbit::may_stand`).
+    /// under way, no grenade readied): the default camera's, where it may
+    /// stand while the camera turns around it
+    /// (`camera_tune::Orbit::may_stand`).
     holstered: bool,
+    /// How long the camera has kept a weapon's framing for a grenade thrown
+    /// over it while the weapon comes out again (ms, `third_person`).
+    grenade_kept_ms: Option<f32>,
+    /// The camera was a weapon's last frame: an item in use keeps it so.
+    was_armed: bool,
+    /// How long the camera has kept a weapon's camera since an item use
+    /// over it ended, while the weapon counts as readied again (ms).
+    item_kept_ms: Option<f32>,
     /// The camera the options ask for, and its turn around the watched
     /// character while the orbit key is held (yaw, pitch over the view).
     tune: crate::camera_tune::CameraTune,
@@ -926,6 +947,9 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             swapped: false,
             following: false,
             holstered: true,
+            grenade_kept_ms: None,
+            was_armed: false,
+            item_kept_ms: None,
             first: FirstPerson::default(),
             fixed: false,
             trace,
@@ -1437,14 +1461,54 @@ impl View {
         let fighter = at.fighter.as_ref();
         let changing = fighter.is_some_and(|f| f.saber.change != sim::combat::saber::Change::None);
         let readied = self.watched.filter(|id| self.cast.readied(*id));
-        let armed = readied.is_some() || changing;
-        self.holstered = !armed;
+        // A grenade readied counts as a weapon out: the character faces
+        // where the camera looks and the crosshair shows to throw by.
+        let grenade = fighter.is_some_and(|f| f.pack.readied == sim::combat::items::Readied::On);
+        // A grenade in hand takes a weapon's camera. Readied over a drawn
+        // weapon, it holsters the weapon until the throw is done or the
+        // grenade is put away (`Pack::redraw`), and the camera keeps that
+        // weapon's framing, melee or guns, meanwhile: it neither glides back
+        // to the default camera nor follows the put-away. Readied with the
+        // weapons away, it takes the melee camera. After the throw the
+        // camera keeps that framing while the weapon comes out again, until
+        // it is readied (`GRENADE_KEEP_MS` at most; a weapon the holster key
+        // kept away lets it go), or with no weapon to come back, while the
+        // throw plays out (`GRENADE_THROW_MS`).
+        let grenade_out = grenade || fighter.is_some_and(|f| f.pack.redraw);
+        let coming_back = fighter.is_some_and(|f| !f.weapon_away(ms as u64));
+        self.grenade_kept_ms = match (grenade_out, readied.is_some()) {
+            (true, _) => Some(0.0),
+            (false, true) => None,
+            (false, false) => self
+                .grenade_kept_ms
+                .map(|kept| kept + frame_ms)
+                .filter(|kept| *kept < GRENADE_THROW_MS || coming_back && *kept < GRENADE_KEEP_MS),
+        };
+        let grenade_out = grenade_out || self.grenade_kept_ms.is_some();
+        // An item in use (a medpac, a stim, `Pack::busy`) lowers the weapon
+        // for the use, but changes no camera: the one in use stays, and so
+        // does standing or facing forward. After the use the weapon's camera
+        // stays until the weapon counts as readied again (`ITEM_KEEP_MS` at
+        // most), so the frame between them does not jump the camera.
+        let using = fighter.is_some_and(|f| f.pack.busy() || f.pack.queued.is_some());
+        self.item_kept_ms = match (using && self.was_armed, readied.is_some()) {
+            (true, _) => Some(0.0),
+            (false, true) => None,
+            (false, false) => self
+                .item_kept_ms
+                .map(|kept| kept + frame_ms)
+                .filter(|kept| *kept < ITEM_KEEP_MS),
+        };
+        let armed = readied.is_some() || changing || grenade_out || self.item_kept_ms.is_some();
+        self.was_armed = armed;
+        self.holstered = !armed && !grenade;
         let holstering = fighter
-            .filter(|f| !changing && f.weapon_away(ms as u64))
+            .filter(|f| !changing && !grenade_out && f.weapon_away(ms as u64))
             .and_then(saber_putting_away);
         // Which weapon's framing: it follows the weapon in hand while one
         // is readied, keeps the last one's while the camera glides back,
-        // and takes the next one's at once from the default camera.
+        // and takes the next one's at once from the default camera. A
+        // grenade from the default camera takes the melee camera's.
         if let Some(id) = readied {
             let gun = self.cast.gun_readied(id);
             self.camera.gun = if self.camera.armed <= 0.0 {
@@ -1452,6 +1516,8 @@ impl View {
             } else {
                 glide(self.camera.gun, gun, frame_ms)
             };
+        } else if grenade_out && self.camera.armed <= 0.0 {
+            self.camera.gun = 0.0;
         }
         // Every weapon put away (the weapons away, no swap) takes the camera
         // back over a single-bladed lightsaber's put-away time
@@ -2540,6 +2606,20 @@ fn draw(
     let frames = view.frames.len().max(1) as f32;
     let p = at.state;
     if facts.wanted() {
+        let framing = view.camera.framing;
+        facts.0.insert(
+            "camera_frame".into(),
+            serde_json::json!({
+                "range": framing.range,
+                "height": framing.height,
+                "shoulder": framing.shoulder,
+                "fov": framing.fov,
+                "eye_height": at.state.eye_height,
+                "view": at.view,
+            }),
+        );
+    }
+    if facts.wanted() {
         facts.0.insert(
             "play".into(),
             serde_json::json!({
@@ -2556,6 +2636,10 @@ fn draw(
                 "camera_target_units": view.camera.target,
                 "camera_looking": view.camera.looking(),
                 "camera_owed": view.owed,
+                "camera_armed": view.camera.armed,
+                "camera_gun": view.camera.gun,
+                "camera_was_armed": view.was_armed,
+                "camera_holstered": view.holstered,
                 "soles_m": soles.to_array(),
                 "watching": view.watched != view.me,
                 "follows": view.watched.map(|id| id.0),

@@ -720,6 +720,19 @@ fn target(
         });
     *spread = ui.vm.reticle.map(|reticle| reticle.cone);
     ui.vm.melee_out = looking.is_some() && fire.as_ref().is_some_and(|fire| fire.melee_out);
+    if dump_due.0 {
+        // Whether the camera looks for something to use, whether the HUD
+        // draws its crosshair dot, and whether the camera is free of the
+        // character, its dot hidden (`play_view::Aim`).
+        facts.0.insert(
+            "crosshair".into(),
+            serde_json::json!({
+                "looks": looking.is_some(),
+                "dot": crate::ui_view::dot_shown(&ui.vm),
+                "free": aim.1,
+            }),
+        );
+    }
     // The seat's body while it stands (`Snapshot::standing`: its avatar, or
     // the companion it drives, I31).
     let me = presented
