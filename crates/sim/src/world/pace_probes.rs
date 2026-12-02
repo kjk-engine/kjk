@@ -67,21 +67,21 @@ impl Run {
     }
 
     /// `new`'s, the persona's body stepping with `footstepsounds.2da` row
-    /// `footstep`.
-    fn footed(footstep: u8) -> Result<Run, String> {
-        Run::built(((3.2, 5.4), footstep), (1, MAN_WALK), body())
+    /// `footstep` and whether its body stays grounded.
+    fn grounded(footstep: u8, grounded: bool) -> Result<Run, String> {
+        Run::built(((3.2, 5.4), footstep, grounded), (1, MAN_WALK), body())
     }
 
     /// `with`'s (with the persona's body's walk, `drive`), the companions'
     /// bodies `made`.
     fn with_body(player: (f32, f32), count: (usize, f32), made: Body) -> Result<Run, String> {
-        Run::built((player, crate::script::NO_FOOTSTEPS), count, made)
+        Run::built((player, crate::script::NO_FOOTSTEPS, false), count, made)
     }
 
     /// `with_body`'s, the persona's body stepping with `footstepsounds.2da`
-    /// row `footstep`.
+    /// row `footstep` and whether it stays grounded.
     fn built(
-        (player, footstep): ((f32, f32), u8),
+        (player, footstep, grounded): ((f32, f32), u8, bool),
         (count, drive): (usize, f32),
         made: Body,
     ) -> Result<Run, String> {
@@ -114,6 +114,11 @@ impl Run {
                         PLAYER_APPEARANCE => footstep,
                         _ => crate::script::NO_FOOTSTEPS,
                     })
+                    .collect(),
+            )
+            .with_grounded(
+                (0..=PLAYER_APPEARANCE)
+                    .map(|row| row == PLAYER_APPEARANCE && grounded)
                     .collect(),
             );
         // The navigation mesh over the half the player arrives in.
@@ -377,20 +382,23 @@ pub fn probes() -> Checks {
     checks
 }
 
-/// A player driving a droid that rolls (T3-M4, `footstepsounds.2da` row 8)
-/// or floats (a probe droid, row 9) presses jump, then crouch: it never
-/// leaves the ground and never crouches, so it cannot roll either
-/// (`movement.body.legless_footsteps`). A player driving a droid that walks
-/// on legs (HK-47, row 2) jumps and crouches as a man does. The Discord
-/// report "T3 can jump" (Peragus): T3-M4 jumped at the jump key.
+/// A player driving a droid that rolls (T3-M4, `footstepsounds.2da` row 8),
+/// floats (a probe droid, row 9), or walks as a creature-model droid (B-4D4,
+/// row 2 with `grounded`) presses jump, then crouch: it never leaves the
+/// ground and never crouches, so it cannot roll either
+/// (`movement.body.legless_footsteps`, `movement.body.grounded_droid_footsteps`).
+/// A player driving a full-body droid that walks on legs (HK-47, row 2 with
+/// `grounded = false`) jumps and crouches as a man does. The Discord report
+/// "T3 can jump" (Peragus): T3-M4 jumped at the jump key.
 fn legless(put: &mut impl FnMut(&'static str, bool, String)) {
-    const BODIES: [(&str, u8, bool); 3] = [
-        ("rolling_droid_stays_down", 8, false),
-        ("floating_droid_stays_down", 9, false),
-        ("walking_droid_jumps", 2, true),
+    const BODIES: [(&str, u8, bool, bool); 4] = [
+        ("rolling_droid_stays_down", 8, false, false),
+        ("floating_droid_stays_down", 9, false, false),
+        ("grounded_droid_stays_down", 2, true, false),
+        ("walking_droid_jumps", 2, false, true),
     ];
-    for (name, footstep, legs) in BODIES {
-        let mut run = match Run::footed(footstep) {
+    for (name, footstep, grounded, legs) in BODIES {
+        let mut run = match Run::grounded(footstep, grounded) {
             Ok(run) => run,
             Err(error) => return put(name, false, error),
         };
@@ -419,7 +427,7 @@ fn legless(put: &mut impl FnMut(&'static str, bool, String)) {
             name,
             (rise > 8.0) == legs && crouched == legs,
             format!(
-                "footsteps row {footstep}: rose {rise:.1} units at the jump key, crouched {crouched}; wanted both {legs}"
+                "footsteps row {footstep} (grounded {grounded}): rose {rise:.1} units at the jump key, crouched {crouched}; wanted both {legs}"
             ),
         );
     }

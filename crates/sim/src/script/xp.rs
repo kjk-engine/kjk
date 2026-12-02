@@ -299,6 +299,16 @@ pub(crate) fn tell_pc_level(library: &Library, view: &View, state: &mut State) {
 /// T3-M4 experience that the Exile does not have on Peragus.
 pub const SWITCHED_OUT: u32 = 0x7e00_0004;
 
+/// Base holder for the own XP of a creature added to the party table by
+/// `AddAvailableNPCByObject` before it joins the party (`npc` added to
+/// this base). Stored in `State::xp` so saves carry it without a format
+/// bump.
+const OWN_NPC_XP_BASE: u32 = 0x7e00_0100;
+
+fn own_npc_xp_holder(npc: u8) -> u32 {
+    OWN_NPC_XP_BASE + u32::from(npc)
+}
+
 impl State {
     /// The first seat switches to a companion: its own character's XP, the
     /// party's now, is put aside (`SWITCHED_OUT`).
@@ -315,6 +325,29 @@ impl State {
     pub(crate) fn take_back_xp(&mut self) {
         if let Some(xp) = self.xp.remove(&SWITCHED_OUT) {
             self.xp.insert(PARTY, xp);
+        }
+    }
+
+    /// Records the own XP of a creature added by `AddAvailableNPCByObject`
+    /// while it has not joined the party (`AddPartyMember`).
+    pub(crate) fn keep_npc_own_xp(&mut self, npc: u8, xp: i32) {
+        self.xp.insert(own_npc_xp_holder(npc), xp.max(0));
+    }
+
+    /// Drops the recorded own XP for companion `npc` once it joins the
+    /// party or leaves the party table.
+    pub(crate) fn clear_npc_own_xp(&mut self, npc: u8) {
+        self.xp.remove(&own_npc_xp_holder(npc));
+    }
+
+    /// Applies the XP pool when switching to companion `npc`: an unjoined
+    /// creature added by object uses its own XP rather than the party's,
+    /// while a party companion restores the party's XP from `SWITCHED_OUT`.
+    pub(crate) fn apply_switched_xp(&mut self, npc: u8) {
+        if let Some(own) = self.xp.get(&own_npc_xp_holder(npc)).copied() {
+            self.xp.insert(PARTY, own);
+        } else if let Some(stashed) = self.xp.get(&SWITCHED_OUT).copied() {
+            self.xp.insert(PARTY, stashed);
         }
     }
 
