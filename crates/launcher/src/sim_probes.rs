@@ -35,12 +35,22 @@ const GROUPS: &[Group] = &[
     ("pad", kjk_game::pad::probes),
     ("camera sizes", kjk_game::display::probes),
     ("sharpening", kjk_game::sharpen::probes),
+    ("scene hold", kjk_game::scene_hold_probes),
+    ("legacy blend", kjk_game::legacy_blend_probes),
+    ("tonemapping", kjk_game::rolloff::probes),
     ("gpu load check", kjk_game::load_check_probes),
+    ("klm lightmap", klm_lightmap_probes),
+    ("light probes", kjk_game::light_probes::probes::probes),
+    ("particle light", kjk_game::particle_light::probes),
     ("ui material", kjk_game::ui_material::probes),
     ("cut-out surfaces", kjk_game::material::cutout_probes),
     ("texture sort key", kjk_game::material::sort_key_probes),
     ("room objects", kjk_game::material::room_object_probes),
     ("transparency hints", kjk_game::material::hint_probes),
+    ("pbr material", kjk_game::material::pbr_probes),
+    ("phase5 visuals", kjk_game::material::phase5_probes),
+    ("phase6 rt", phase6_rt_probes),
+    ("visual settings", kjk_game::visual_settings::probes),
     ("item_keys", kjk_game::pick_view::probes),
     ("action_bar", kjk_game::bar_view::probes::probes),
     ("power_wheel", kjk_game::wheel_view::probes::probes),
@@ -49,6 +59,7 @@ const GROUPS: &[Group] = &[
     ("console overlay", kjk_game::console_view::probes::probes),
     ("photo mode", kjk_game::photo_mode::probes),
     ("reshade", kjk_game::reshade::probes),
+    ("dlss5 readiness", kjk_game::exposure::probes),
     ("stance sets table", kjk_game::stance_sets::probes),
     ("flinch", kjk_game::acting::flinch_probes),
     ("kept on", kjk_game::acting::kept_probes),
@@ -338,6 +349,29 @@ fn gathering() -> sim::probe::Checks {
     )
 }
 
+/// `.klm` linear HDR lightmap codec, padded mips, and `Encoding::Rgba16Float`.
+fn klm_lightmap_probes() -> sim::probe::Checks {
+    asset_odyssey::lightmap::probes()
+        .into_iter()
+        .map(|(name, passed)| {
+            let result = if passed {
+                Ok("ok".into())
+            } else {
+                Err("klm lightmap probe failed".into())
+            };
+            (name, result)
+        })
+        .collect()
+}
+
+/// Phase 6 real-time RT tier probes (DDGI, ReSTIR DI, and env-var feature bits).
+fn phase6_rt_probes() -> sim::probe::Checks {
+    let mut checks = kjk_game::material::phase6_probes();
+    checks.extend(kjk_game::rt_gi::probes());
+    checks.extend(kjk_game::rt_direct::probes());
+    checks
+}
+
 /// Creatures' speeds and head arc (`session::speed_probes`), with K1's own
 /// table where this machine has the install.
 fn speeds() -> sim::probe::Checks {
@@ -355,10 +389,16 @@ fn speeds() -> sim::probe::Checks {
 pub fn probes(only: Option<&str>) -> ExitCode {
     let wanted: Option<Vec<&str>> = only.map(|only| only.split(',').map(str::trim).collect());
     let picked = |name: &str| wanted.as_ref().is_none_or(|wanted| wanted.contains(&name));
+    let groups_only = wanted.as_ref().is_some_and(|wanted| {
+        !wanted.is_empty() && wanted.iter().all(|name| GROUPS.iter().any(|(g, _)| g == name))
+    });
     let mut failed = 0;
     let mut facts = Vec::new();
     for (group, run) in GROUPS {
         let whole = picked(group);
+        if groups_only && !whole {
+            continue;
+        }
         let cases: Vec<_> = run()
             .into_iter()
             .filter(|(name, _)| whole || picked(name))

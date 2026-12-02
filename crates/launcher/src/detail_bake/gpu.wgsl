@@ -106,9 +106,9 @@ const BACK_SHARE: f32 = 0.4;
 // How far the back of a surface counts for `counts` (metres).
 const WALL_NEAR: f32 = 1.0;
 const TAU: f32 = 6.2831853;
-// The share of a light a surface facing away from it still takes
-// (`COMBAT_WRAP` in `odyssey.wgsl`).
-const WRAP: f32 = 0.3;
+// Lambert cosine falloff with zero back-face wrap (`WRAP = 0.0`) for crisp
+// fixture directionality and relief in linear HDR lightmaps.
+const WRAP: f32 = 0.0;
 // Within `NEAR_LAMP_FROM` of a light nothing shadows it, and beyond
 // `NEAR_LAMP_TO` everything does (metres).
 const NEAR_LAMP_FROM: f32 = 0.5;
@@ -281,6 +281,11 @@ fn field_index(tri: Tri, bary: vec2<f32>) -> i32 {
     return i32(facts.x) + y * w + x;
 }
 
+fn tent_warp(x: f32) -> f32 {
+    let t = 2.0 * x;
+    return select(1.0 - sqrt(max(2.0 - t, 0.0)), sqrt(max(t, 0.0)) - 1.0, t < 1.0);
+}
+
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= params.count {
@@ -297,6 +302,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let has_shading = point.normal.w > 0.5;
         var lit = vec3<f32>(0.0);
         var open = vec3<f32>(0.0);
+        var dir_sum = vec3<f32>(0.0);
         for (var k = 0u; k < cell.y; k++) {
             let listed = cell_lights[cell.x + k];
             let number = listed & ~OWN_LIGHT;
@@ -306,11 +312,20 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             if max(given.x, max(given.y, given.z)) < FAINTEST {
                 continue;
             }
+            let vis = max(soft(number, at), near_lamp(light, at));
+            let contrib = given * vis;
+            let to = nearest(light, at) - at;
+            let dist = length(to);
+            if dist > 1e-4 {
+                let w = 0.2126 * contrib.x + 0.7152 * contrib.y + 0.0722 * contrib.z;
+                dir_sum += (to / dist) * w;
+            }
             open += given;
-            lit += given * max(soft(number, at), near_lamp(light, at));
+            lit += contrib;
         }
-        results[2u * index] = vec4<f32>(lit, select(0.0, 1.0, counts(at, normal)));
-        results[2u * index + 1u] = vec4<f32>(open, 0.0);
+        results[4u * index] = vec4<f32>(lit, select(0.0, 1.0, counts(at, normal)));
+        results[4u * index + 1u] = vec4<f32>(open, 0.0);
+        results[4u * index + 2u] = vec4<f32>(dir_sum, 0.0);
         return;
     }
 
@@ -338,19 +353,23 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             let across = u32(round(sqrt(f32(params.samples))));
             let texel_side = side_of(normal);
             let texel_up = cross(normal, texel_side);
+            let perm_off = u32(random(&seed) * f32(params.samples));
             for (var k = 0u; k < params.samples; k++) {
                 var start = at;
                 if sharp && point.shading.w > 0.0 {
-                    let u = (f32(k % across) + random(&seed)) / f32(across) - 0.5;
-                    let v = (f32(k / across) + random(&seed)) / f32(across) - 0.5;
+                    let u = tent_warp((f32(k % across) + random(&seed)) / f32(across)) * 1.35;
+                    let v = tent_warp((f32(k / across) + random(&seed)) / f32(across)) * 1.35;
                     let shift = (texel_side * u + texel_up * v) * point.shading.w;
                     let gap = length(shift);
                     if gap > 1e-5 && !hit_any(at, shift / gap, gap, BLOCKERS) {
                         start = at + shift;
                     }
                 }
-                let r = width * sqrt(random(&seed));
-                let phi = TAU * random(&seed);
+                let p = (k * 41u + perm_off) % params.samples;
+                let su = (f32(p % across) + random(&seed)) / f32(across);
+                let sv = (f32(p / across) + random(&seed)) / f32(across);
+                let r = width * sqrt(su);
+                let phi = TAU * sv;
                 let direction = normalize(toward + (sun_side * cos(phi) + sun_up * sin(phi)) * r);
                 if !hit_any(start, direction, SKY_REACH, BLOCKERS) {
                     seen += 1u;
@@ -361,6 +380,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         // The sky: the share of `params.rays` rays over the surface that go
         // upward and meet nothing.
         var sky = 0.0;
+        var sky_dir = vec3<f32>(0.0);
         if params.rays > 0u {
             let sky_side = side_of(normal);
             let sky_up = cross(normal, sky_side);
@@ -376,11 +396,14 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 let direction = sky_side * d.x + sky_up * d.y + normal * d.z;
                 if direction.z > 0.0 && !hit_any(at, direction, SKY_REACH, BLOCKERS) {
                     free += 1u;
+                    sky_dir += direction;
                 }
             }
             sky = f32(free) / f32(params.rays);
+            sky_dir = sky_dir / f32(params.rays);
         }
-        results[2u * index] = vec4<f32>(sun, sky, 0.0, 0.0);
+        results[4u * index] = vec4<f32>(sun, sky, 0.0, 0.0);
+        results[4u * index + 1u] = vec4<f32>(sky_dir, 0.0);
         return;
     }
 
@@ -395,6 +418,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     var a = vec3<f32>(0.0);
     var b = vec3<f32>(0.0);
     var glow = vec3<f32>(0.0);
+    var dir_b = vec3<f32>(0.0);
     for (var k = 0u; k < total; k++) {
         let u1 = fract((f32(k / across) + 0.5) / f32(across) + shift.x);
         let u2 = fract((f32(k % across) + 0.5) / f32(across) + shift.y);
@@ -429,11 +453,15 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             }
         }
         a += from_a * tri.albedo.xyz;
-        b += from_b * tri.albedo.xyz;
+        let contrib_b = from_b * tri.albedo.xyz;
+        b += contrib_b;
         glow += tri.glow.xyz;
+        let lum_b = 0.2126 * (contrib_b.x + tri.glow.x) + 0.7152 * (contrib_b.y + tri.glow.y) + 0.0722 * (contrib_b.z + tri.glow.z);
+        dir_b += direction * lum_b;
     }
     let n = f32(max(total, 1u));
-    results[3u * index] = vec4<f32>(a / n, 0.0);
-    results[3u * index + 1u] = vec4<f32>(b / n, 0.0);
-    results[3u * index + 2u] = vec4<f32>(glow / n, 0.0);
+    results[4u * index] = vec4<f32>(a / n, 0.0);
+    results[4u * index + 1u] = vec4<f32>(b / n, 0.0);
+    results[4u * index + 2u] = vec4<f32>(glow / n, 0.0);
+    results[4u * index + 3u] = vec4<f32>(dir_b / n, 0.0);
 }

@@ -377,7 +377,7 @@ pub fn compose(
     let mut weather = viewer::SceneWeather::default();
     let mut sound = None;
     let mut probes = Default::default();
-    let (mut baked, mut dark_unlit) = (false, false);
+    let (mut lightmaps, mut baked, mut dark_unlit) = (false, false, false);
     let mut stored_lightmaps = BTreeMap::new();
     let mut name = body.label.clone();
     // A module's scene comes first: its rooms and doors name their models
@@ -403,6 +403,7 @@ pub fn compose(
         notes.extend(module.creature_notes);
         sound = module.sound;
         probes = module.probes;
+        lightmaps = module.lightmaps;
         baked = module.baked;
         dark_unlit = module.dark_unlit;
         stored_lightmaps = module.stored_lightmaps;
@@ -450,6 +451,7 @@ pub fn compose(
         missing_body_textures: Vec::new(),
         default_envmap: None,
         probes,
+        lightmaps,
         baked,
         dark_unlit,
         stored_lightmaps,

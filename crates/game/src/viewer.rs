@@ -297,6 +297,10 @@ pub struct LoadedScene {
     /// The area's light probes (`light_probes`), made as it loads. Empty
     /// outside a module, and for an area with no lightmapped room mesh.
     pub probes: Arc<crate::light_probes::AreaProbes>,
+    /// Whether the area loaded with the options' Enhanced Lightmaps
+    /// (`lighting_bakes::next_area` as it loaded). When the scene is drawn,
+    /// the game's lighting follows it (`settings::follow_area`).
+    pub lightmaps: bool,
     /// Whether the area is drawn under the baked trial
     /// (`fitted_lights::baked_area` as it loaded). Under the options' Enhanced
     /// Lightmaps this is only an area with a bake the game accepted.
@@ -865,13 +869,19 @@ fn baked_numbers(folder: &std::path::Path, file: &str) -> BTreeMap<String, f32> 
         .collect()
 }
 
-/// One folder of `baked_folders`, read once.
+/// Key suffix used in `textures` for companion directional GI lightmaps
+/// loaded alongside a baked `.klm` or `.png` (`<name>.dir.png`).
+pub const DIR_LIGHTMAP_SUFFIX: &str = ".kjk_dir";
+
+/// One folder of `bake_folders`, read once.
 #[derive(Debug)]
 struct BakeFolder {
     path: std::path::PathBuf,
     /// Its baked lightmaps, by name in lower case. A lightmap's name holds
     /// its area's, so two areas never share one.
     lightmaps: BTreeMap<String, std::path::PathBuf>,
+    /// Optional baked directional GI lightmaps (`<name>.dir.png`), by lightmap name in lower case.
+    dir_lightmaps: BTreeMap<String, std::path::PathBuf>,
     /// How much of its stored light each baked lightmap takes: `fill.txt`,
     /// which `kjk detail-bake --fill-stored` writes.
     fills: BTreeMap<String, f32>,
@@ -893,20 +903,71 @@ struct BakeFolder {
     stamp: Option<Result<crate::bake_fingerprint::Fingerprint, String>>,
 }
 
-/// Every folder of `baked_folders`, in the list's order.
-static BAKE_FOLDERS: std::sync::LazyLock<Vec<BakeFolder>> = std::sync::LazyLock::new(|| {
+/// The installed download's area folders (`lighting_bakes::folders`), read
+/// the first time an area loads with Enhanced Lightmaps. A run that never
+/// uses them never reads them.
+static DOWNLOAD_FOLDERS: std::sync::LazyLock<Vec<BakeFolder>> = std::sync::LazyLock::new(|| {
+    let paths = crate::lighting_bakes::folders();
+    if !paths.is_empty() {
+        bevy::log::info!(
+            "the baked lightmaps of the lighting download: {} areas",
+            paths.len()
+        );
+    }
+    read_bake_folders(paths)
+});
+
+/// The folders that `KJK_DETAIL_BAKE` and `KJK_DETAIL_BAKES` name
+/// (`variable_folders`), read the first time an area loads.
+static VARIABLE_FOLDERS: std::sync::LazyLock<Vec<BakeFolder>> =
+    std::sync::LazyLock::new(|| read_bake_folders(variable_folders()));
+
+/// The folders of baked lightmaps for an area that loads with Enhanced
+/// Lightmaps when `lightmaps`, in the list's order. When `lightmaps` and
+/// `KJK_FITTED_LIGHTS` does not say otherwise (`fitted_lights::baked_anywhere`),
+/// the list starts with the installed download's area folders. The
+/// variables' folders come later in the list, so they win over the
+/// download's for an area both hold (`choose_bakes`).
+fn bake_folders(lightmaps: bool) -> impl Iterator<Item = &'static BakeFolder> {
+    let download = lightmaps && crate::fitted_lights::baked_anywhere(lightmaps);
+    (download
+        .then(|| DOWNLOAD_FOLDERS.iter())
+        .into_iter()
+        .flatten())
+    .chain(VARIABLE_FOLDERS.iter())
+}
+
+/// Each folder of `paths` read, in their order.
+fn read_bake_folders(paths: Vec<std::path::PathBuf>) -> Vec<BakeFolder> {
     let mut folders = Vec::new();
-    for path in baked_folders() {
+    for path in paths {
         let Ok(entries) = std::fs::read_dir(&path) else {
             warn!("no folder of baked lightmaps at {}", path.display());
             continue;
         };
         let mut lightmaps = BTreeMap::new();
+        let mut dir_lightmaps = BTreeMap::new();
         for file in entries.flatten().map(|entry| entry.path()) {
-            if file.extension().is_some_and(|extension| extension == "png")
+            let file_name = file
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_ascii_lowercase);
+            if let Some(stem) = file_name
+                .as_deref()
+                .and_then(|name| name.strip_suffix(".dir.png"))
+                .filter(|stem| !stem.is_empty())
+            {
+                dir_lightmaps.insert(stem.to_string(), file);
+                continue;
+            }
+            let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("");
+            if (ext.eq_ignore_ascii_case("klm") || ext.eq_ignore_ascii_case("png"))
                 && let Some(name) = file.file_stem().and_then(|name| name.to_str())
             {
-                lightmaps.insert(name.to_ascii_lowercase(), file);
+                let key = name.to_ascii_lowercase();
+                if ext.eq_ignore_ascii_case("klm") || !lightmaps.contains_key(&key) {
+                    lightmaps.insert(key, file);
+                }
             }
         }
         let stamp = crate::bake_fingerprint::read(&path);
@@ -924,6 +985,7 @@ static BAKE_FOLDERS: std::sync::LazyLock<Vec<BakeFolder>> = std::sync::LazyLock:
         }
         folders.push(BakeFolder {
             lightmaps,
+            dir_lightmaps,
             fills: baked_numbers(&path, "fill.txt"),
             floors: baked_numbers(&path, "floor.txt"),
             unlit: path.join("unlit.txt").is_file(),
@@ -933,9 +995,9 @@ static BAKE_FOLDERS: std::sync::LazyLock<Vec<BakeFolder>> = std::sync::LazyLock:
         });
     }
     folders
-});
+}
 
-/// How much of a folder of `BAKE_FOLDERS` the game takes.
+/// How much of a folder of `bake_folders` the game takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FolderUse {
     /// The lightmaps, their fills, the probes and the placeables' light.
@@ -956,14 +1018,17 @@ struct Decision {
     fit: Option<Arc<crate::bake_fingerprint::Fit>>,
 }
 
-/// The decision for each folder with a fingerprint, by its number in
-/// `BAKE_FOLDERS` and the module in lower case, made when the module's
-/// area first loads (`choose_bakes`). The module is part of the key because
-/// some modules share an area's name, and their files can differ.
-static FOLDER_USES: std::sync::Mutex<BTreeMap<(usize, String), Decision>> =
+/// The decision for each folder with a fingerprint, made when the module's
+/// area first loads with or without Enhanced Lightmaps (`choose_bakes`).
+/// The key is whether the area loaded with Enhanced Lightmaps, the
+/// folder's number in `bake_folders` of that, and the module in lower case.
+/// The two lists hold different folders, so a folder may win in one and
+/// lose in the other. The module is part of the key because some modules
+/// share an area's name, and their files can differ.
+static FOLDER_USES: std::sync::Mutex<BTreeMap<(bool, usize, String), Decision>> =
     std::sync::Mutex::new(BTreeMap::new());
 
-/// A folder of `BAKE_FOLDERS` that the game takes something of for an area.
+/// A folder of `bake_folders` that the game takes something of for an area.
 #[derive(Debug, Clone)]
 struct Used<'a> {
     folder: &'a BakeFolder,
@@ -972,23 +1037,23 @@ struct Used<'a> {
     fit: Option<Arc<crate::bake_fingerprint::Fit>>,
 }
 
-/// The folders of `BAKE_FOLDERS` the game takes something of in module
-/// `module`, in the list's order, each with its use. A folder without a
-/// fingerprint is taken whole. One with a fingerprint is taken as
+/// The folders of `bake_folders(lightmaps)` the game takes something of in
+/// module `module`, in the list's order, each with its use. A folder
+/// without a fingerprint is taken whole. One with a fingerprint is taken as
 /// `choose_bakes` decided for this module, and not at all before the
 /// module's area has loaded.
-fn used_folders(module: &str) -> Vec<Used<'static>> {
+fn used_folders(module: &str, lightmaps: bool) -> Vec<Used<'static>> {
     let module = module.to_ascii_lowercase();
     let uses = FOLDER_USES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    (BAKE_FOLDERS.iter().enumerate())
+    (bake_folders(lightmaps).enumerate())
         .filter_map(|(index, folder)| {
             let (using, fit) = match &folder.stamp {
                 None => (FolderUse::Whole, None),
                 Some(Err(_)) => return None,
                 Some(Ok(_)) => {
-                    let decision = uses.get(&(index, module.clone()))?;
+                    let decision = uses.get(&(lightmaps, index, module.clone()))?;
                     (decision.using, decision.fit.clone())
                 }
             };
@@ -1060,11 +1125,19 @@ fn judge(
 ///   most, and of two that match as much, the later in the list. An
 ///   unpatched and a patched bake of one area can then ship side by side.
 ///
-/// The fingerprint is computed once for each module's area in a run.
-fn choose_bakes(resolver: &Resolver, area: &asset_odyssey::module::AreaIr, module: &str) {
+/// The area's folders are `bake_folders(lightmaps)`. The fingerprint is
+/// computed once for each module's area in a run, and once more if the
+/// area later loads with the other setting of `lightmaps`.
+fn choose_bakes(
+    resolver: &Resolver,
+    area: &asset_odyssey::module::AreaIr,
+    module: &str,
+    lightmaps: bool,
+) {
     use crate::bake_fingerprint::Verdict;
     let module = module.to_ascii_lowercase();
-    let stamped: Vec<(usize, &crate::bake_fingerprint::Fingerprint)> = (BAKE_FOLDERS.iter())
+    let folders: Vec<&BakeFolder> = bake_folders(lightmaps).collect();
+    let stamped: Vec<(usize, &crate::bake_fingerprint::Fingerprint)> = (folders.iter())
         .enumerate()
         .filter_map(|(index, folder)| match &folder.stamp {
             Some(Ok(stamp)) if stamp.area.eq_ignore_ascii_case(&area.resref) => {
@@ -1073,10 +1146,11 @@ fn choose_bakes(resolver: &Resolver, area: &asset_odyssey::module::AreaIr, modul
             _ => None,
         })
         .collect();
+    let key = |index: usize| (lightmaps, index, module.clone());
     let mut uses = FOLDER_USES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if (stamped.iter()).all(|(index, _)| uses.contains_key(&(*index, module.clone()))) {
+    if (stamped.iter()).all(|(index, _)| uses.contains_key(&key(*index))) {
         return;
     }
     let started = std::time::Instant::now();
@@ -1096,14 +1170,14 @@ fn choose_bakes(resolver: &Resolver, area: &asset_odyssey::module::AreaIr, modul
         .collect();
     let chosen = chosen_bake(&verdicts);
     for (index, Judged { verdict, fit }) in judged {
-        let path = BAKE_FOLDERS[index].path.display();
+        let path = folders[index].path.display();
         if let Some(fit) = fit.filter(|_| Some(index) == chosen) {
             report_fit(name, &path.to_string(), &fit);
             let decision = Decision {
                 using: FolderUse::Whole,
                 fit: Some(Arc::new(fit)),
             };
-            uses.insert((index, module.clone()), decision);
+            uses.insert(key(index), decision);
             continue;
         }
         let using = match (&verdict, Some(index) == chosen) {
@@ -1132,7 +1206,7 @@ fn choose_bakes(resolver: &Resolver, area: &asset_odyssey::module::AreaIr, modul
                 FolderUse::Nothing
             }
         };
-        uses.insert((index, module.clone()), Decision { using, fit: None });
+        uses.insert(key(index), Decision { using, fit: None });
     }
 }
 
@@ -1224,7 +1298,7 @@ fn dark_unlit(used: &[Used], area: &str, module: &str) -> bool {
 }
 
 /// Under the baked trial, the probes the bake wrote for the rooms of
-/// `rooms` (`probes.txt` in a set of `baked_folders`): each one's room, its
+/// `rooms` (`probes.txt` in a set of `bake_folders`): each one's room, its
 /// place (game space) and the light on its six sides. `None` when no set
 /// holds a probe of these rooms. A set baked before the bake wrote probes
 /// has no file, and the game makes its probes from the lightmaps.
@@ -1238,24 +1312,217 @@ fn dark_unlit(used: &[Used], area: &str, module: &str) -> bool {
 /// lightmap (`stored_fill`). A file of an older bake holds that fill from
 /// the games' own lightmaps and has no `format` line. The game takes none
 /// of it and makes its probes from the lightmaps.
+/// Baked probes loaded from `used` folders: either Phase 3 indirect-only
+/// 3D probes (`probes-hybrid.txt`, loaded automatically when present) or legacy
+/// trial probes (`probes-sun.txt` / `probes.txt` under `KJK_BAKED_PROBES=on`).
+struct LoadedBakedProbes {
+    probes: Option<Vec<crate::light_probes::BakedProbe>>,
+    sun: Option<crate::light_probes::ProbeSun>,
+    sun2: Option<(bevy::math::Vec3, bevy::math::Vec3)>,
+    hybrid: bool,
+}
+
 fn baked_probes(
     (stored, used): (Stored, &[Used]),
     rooms: &[RoomView],
     area_baked: bool,
-) -> (
-    Option<Vec<crate::light_probes::BakedProbe>>,
-    Option<crate::light_probes::ProbeSun>,
-) {
-    // The owner preferred the probes made from the lightmaps, so the bake's
-    // probes are read only under `KJK_BAKED_PROBES=on`.
-    if !area_baked || std::env::var("KJK_BAKED_PROBES").map_or(true, |value| value != "on") {
-        return (None, None);
+) -> LoadedBakedProbes {
+    let empty = LoadedBakedProbes {
+        probes: None,
+        sun: None,
+        sun2: None,
+        hybrid: false,
+    };
+    if !area_baked {
+        return empty;
     }
-    let live_sun = std::env::var("KJK_PROBE_SUN").is_ok_and(|value| value == "on");
     let names: std::collections::HashSet<String> = rooms
         .iter()
         .map(|room| room.name.to_ascii_lowercase())
         .collect();
+    let fallen_back: std::collections::HashSet<String> = used
+        .iter()
+        .filter_map(|u| u.fit.as_ref())
+        .flat_map(|fit| fit.differing.values().flatten())
+        .map(|room| room.to_ascii_lowercase())
+        .collect();
+    if crate::light_probes::hybrid_enabled() {
+        let mut probes = Vec::new();
+        let mut sun = None;
+        let mut sun2 = None;
+        for Used { folder, .. } in used.iter().rev() {
+            if let Ok(bytes) = std::fs::read(folder.path.join(crate::light_probes::HYBRID_BIN_FILE))
+                && let Some(bin) = asset_odyssey::lightmap::decode_hybrid_probes(&bytes)
+            {
+                if bin.format != crate::bake_fingerprint::FORMAT {
+                    continue;
+                }
+                if let Some((way, col)) = bin.sun1 {
+                    sun = Some(crate::light_probes::ProbeSun {
+                        way: bevy::math::Vec3::from(way).normalize_or_zero(),
+                        colour: bevy::math::Vec3::from(col),
+                        curve: bevy::math::Vec3::ONE,
+                    });
+                }
+                if let Some((way, col)) = bin.sun2 {
+                    sun2 = Some((
+                        bevy::math::Vec3::from(way).normalize_or_zero(),
+                        bevy::math::Vec3::from(col),
+                    ));
+                }
+                let maps: Vec<crate::stored_fill::StoredMap> = bin
+                    .maps
+                    .into_iter()
+                    .map(|(name, width, height)| crate::stored_fill::StoredMap {
+                        name: name.to_ascii_lowercase(),
+                        width,
+                        height,
+                    })
+                    .collect();
+                let mut fills = StoredFills::new(stored, folder);
+                for p in bin.probes {
+                    let Some(room_name) = bin.rooms.get(usize::from(p.room_idx)) else {
+                        continue;
+                    };
+                    let room = room_name.to_ascii_lowercase();
+                    if !names.contains(&room) || fallen_back.contains(&room) {
+                        continue;
+                    }
+                    let parts = p.stored_ref.and_then(|(m, t)| {
+                        maps.get(usize::from(m))
+                            .and_then(|map| fills.parts(map, t as usize))
+                    });
+                    let light = std::array::from_fn(|side| {
+                        let side_lin = bevy::math::Vec3::from(p.indirect[side]);
+                        match parts {
+                            Some((stored_px, fill, floor)) => crate::stored_fill::with_fill_linear(
+                                side_lin, stored_px, fill, floor,
+                            ),
+                            None => side_lin,
+                        }
+                    });
+                    probes.push(crate::light_probes::BakedProbe {
+                        room,
+                        at: bevy::math::Vec3::from(p.at),
+                        light,
+                        direct_scale: p.direct_scale,
+                        sun: p.sun1_vis,
+                        sun2: p.sun2_vis,
+                    });
+                }
+                fills.report("probes-hybrid");
+                break;
+            }
+            let Ok(text) =
+                std::fs::read_to_string(folder.path.join(crate::light_probes::HYBRID_FILE))
+            else {
+                continue;
+            };
+            let mut lines = text
+                .lines()
+                .filter(|line| !line.starts_with('#'))
+                .peekable();
+            let mut format = None;
+            let mut maps = Vec::new();
+            while let Some(line) = lines.peek() {
+                if let Some(number) = line.strip_prefix("format ") {
+                    format = number.trim().parse::<u32>().ok();
+                } else if let Some(map) = crate::stored_fill::StoredMap::parse(line) {
+                    maps.push(map);
+                } else {
+                    break;
+                }
+                lines.next();
+            }
+            if format != Some(crate::bake_fingerprint::FORMAT) {
+                continue;
+            }
+            let mut fills = StoredFills::new(stored, folder);
+            for line in lines {
+                let mut words = line.split_whitespace();
+                let Some(first) = words.next() else {
+                    continue;
+                };
+                if first == "sun" || first == "sun2" {
+                    let numbers: Vec<f32> = words.filter_map(|word| word.parse().ok()).collect();
+                    if numbers.len() == 6 {
+                        let way = bevy::math::Vec3::from_slice(&numbers[..3]).normalize_or_zero();
+                        let colour = bevy::math::Vec3::from_slice(&numbers[3..6]);
+                        if first == "sun" {
+                            sun = Some(crate::light_probes::ProbeSun {
+                                way,
+                                colour,
+                                curve: bevy::math::Vec3::ONE,
+                            });
+                        } else {
+                            sun2 = Some((way, colour));
+                        }
+                    }
+                    continue;
+                }
+                let room = first.to_ascii_lowercase();
+                if !names.contains(&room) || fallen_back.contains(&room) {
+                    continue;
+                }
+                let words: Vec<&str> = words.collect();
+                let (words, stored_ref) = match words.split_last() {
+                    Some((last, rest)) if last.starts_with('@') => {
+                        let Some((map, texel)) = crate::stored_fill::parse_word(last) else {
+                            continue;
+                        };
+                        let Some(map) = maps.get(map) else {
+                            continue;
+                        };
+                        (rest, Some((map, texel)))
+                    }
+                    _ => (&words[..], None),
+                };
+                let numbers: Vec<f32> = words.iter().filter_map(|word| word.parse().ok()).collect();
+                if numbers.len() != 24 {
+                    continue;
+                }
+                let at = bevy::math::Vec3::from_slice(&numbers[..3]);
+                let direct_scale = numbers[3];
+                let sun1_vis = numbers[4];
+                let sun2_vis = numbers[5];
+                let raw_sides = &numbers[6..];
+                let parts = stored_ref.and_then(|(map, texel)| fills.parts(map, texel));
+                let light = std::array::from_fn(|side| {
+                    let side_lin = bevy::math::Vec3::from_slice(&raw_sides[3 * side..3 * side + 3]);
+                    match parts {
+                        Some((stored_px, fill, floor)) => {
+                            crate::stored_fill::with_fill_linear(side_lin, stored_px, fill, floor)
+                        }
+                        None => side_lin,
+                    }
+                });
+                probes.push(crate::light_probes::BakedProbe {
+                    room,
+                    at,
+                    light,
+                    direct_scale,
+                    sun: sun1_vis,
+                    sun2: sun2_vis,
+                });
+            }
+            fills.report("probes-hybrid");
+            break;
+        }
+        if !probes.is_empty() {
+            return LoadedBakedProbes {
+                probes: Some(probes),
+                sun,
+                sun2,
+                hybrid: true,
+            };
+        }
+    }
+    // The owner preferred the probes made from the lightmaps, so the legacy
+    // bake's probes are read only under `KJK_BAKED_PROBES=on`.
+    if std::env::var("KJK_BAKED_PROBES").map_or(true, |value| value != "on") {
+        return empty;
+    }
+    let live_sun = std::env::var("KJK_PROBE_SUN").is_ok_and(|value| value == "on");
     let mut probes = Vec::new();
     let mut sun = None;
     for Used { folder, .. } in used {
@@ -1310,7 +1577,7 @@ fn baked_probes(
                 continue;
             }
             let room = first.to_ascii_lowercase();
-            if !names.contains(&room) {
+            if !names.contains(&room) || fallen_back.contains(&room) {
                 continue;
             }
             let words: Vec<&str> = words.collect();
@@ -1355,15 +1622,22 @@ fn baked_probes(
                 room,
                 at,
                 light,
+                direct_scale: 0.0,
                 sun: share,
+                sun2: 0.0,
             });
         }
         fills.report("probes");
     }
     if probes.is_empty() {
-        return (None, None);
+        return empty;
     }
-    (Some(probes), sun)
+    LoadedBakedProbes {
+        probes: Some(probes),
+        sun,
+        sun2: None,
+        hybrid: false,
+    }
 }
 
 /// Where an area's load finds its stored lightmaps: the resolver, and the
@@ -1534,26 +1808,12 @@ fn baked_placeables(
     found
 }
 
-/// The folders of baked lightmaps. When the player chose the baked
-/// lightmaps in the options and `KJK_FITTED_LIGHTS` does not say otherwise,
-/// the list starts with the installed download's area folders
-/// (`lighting_bakes::folders`). `KJK_DETAIL_BAKE` names one area's
-/// folder. `KJK_DETAIL_BAKES` names a file with one folder a line, for a
-/// run that goes through many areas (`walk::step`). A line that starts
-/// with `#` is a comment. The variables' folders come later in the list,
-/// so they win over the download's for an area both hold (`choose_bakes`).
-fn baked_folders() -> Vec<std::path::PathBuf> {
-    let mut folders = if crate::lighting_bakes::chosen() && crate::fitted_lights::baked_anywhere() {
-        crate::lighting_bakes::folders()
-    } else {
-        Vec::new()
-    };
-    if !folders.is_empty() {
-        bevy::log::info!(
-            "the baked lightmaps of the lighting download: {} areas",
-            folders.len()
-        );
-    }
+/// The folders of baked lightmaps that developers' variables name.
+/// `KJK_DETAIL_BAKE` names one area's folder. `KJK_DETAIL_BAKES` names a
+/// file with one folder a line, for a run that goes through many areas
+/// (`walk::step`). A line that starts with `#` is a comment.
+fn variable_folders() -> Vec<std::path::PathBuf> {
+    let mut folders = Vec::new();
     folders.extend(
         std::env::var_os("KJK_DETAIL_BAKE")
             .filter(|folder| !folder.is_empty())
@@ -1618,6 +1878,45 @@ fn add_stored_fill(picture: &mut image::RgbaImage, stored: &TextureIr, fill: f32
     }
 }
 
+/// Adds the stored fill and floor to a `.klm` lightmap, on every mip level.
+/// A `.klm` texel is linear light at its whole level, with no 1 / `GAIN` and
+/// no easing, so the fill is added to it directly, as it is to a hybrid
+/// probe's linear light (`stored_fill::with_fill_linear`). The texel then
+/// shows its lamps plus `fill` times the stored light, and at least `floor`
+/// times the stored light. The sunlit share in alpha does not change.
+fn add_stored_fill_klm(
+    klm: &mut TextureIr,
+    stored: &TextureIr,
+    fill: Option<f32>,
+    floor: Option<f32>,
+) {
+    use asset_odyssey::lightmap::{decode_rgba16f_f32, pack_texel};
+    let Some(texels) = crate::stored_fill::StoredTexels::of(stored) else {
+        return;
+    };
+    let (width, height) = (klm.width as usize, klm.height as usize);
+    for (level, mip) in klm.mips.iter_mut().enumerate() {
+        let (w, h) = ((width >> level).max(1), (height >> level).max(1));
+        let Some(pixels) = decode_rgba16f_f32(mip, w, h) else {
+            continue;
+        };
+        let mut out = Vec::with_capacity(mip.len());
+        for (i, [r, g, b, a]) in pixels.into_iter().enumerate() {
+            // The stored level at the middle of this texel of this level.
+            let u = ((i % w) as f32 + 0.5) / w as f32;
+            let v = ((i / w) as f32 + 0.5) / h as f32;
+            let light = crate::stored_fill::with_fill_linear(
+                Vec3::new(r, g, b),
+                texels.at(u, v),
+                fill,
+                floor,
+            );
+            out.extend_from_slice(&pack_texel([light.x, light.y, light.z, a]));
+        }
+        *mip = out;
+    }
+}
+
 /// Puts each baked lightmap of the folders `used` in the place of the
 /// stored lightmap of its name in `textures` (`detail_baked`), and gives
 /// back the stored lightmaps it replaced, by name in lower case.
@@ -1629,22 +1928,62 @@ fn baked_lightmaps(
     textures: &mut BTreeMap<String, TextureIr>,
 ) -> BTreeMap<String, TextureIr> {
     let mut stored = BTreeMap::new();
+    let mut dir_maps = Vec::new();
     if used.is_empty() {
         return stored;
     }
     for (name, texture) in textures.iter_mut() {
-        let Some(baked) = detail_baked(used, room_lightmaps, name, texture) else {
+        let Some((baked, dir_path)) = detail_baked(used, room_lightmaps, name, texture) else {
             continue;
         };
         let baked = crate::scene::fit_to_gpu(&baked, Some(name)).unwrap_or(baked);
         stored.insert(name.to_ascii_lowercase(), std::mem::replace(texture, baked));
+        if let Some(dir_path) = dir_path
+            && let Some(dir_ir) = load_dir_lightmap(dir_path)
+        {
+            let dir_ir = crate::scene::fit_to_gpu(&dir_ir, None).unwrap_or(dir_ir);
+            dir_maps.push((format!("{name}{DIR_LIGHTMAP_SUFFIX}"), dir_ir));
+        }
+    }
+    for (key, dir_ir) in dir_maps {
+        textures.insert(key, dir_ir);
     }
     stored
+}
+
+fn load_dir_lightmap(path: &std::path::Path) -> Option<TextureIr> {
+    let rgba = match image::open(path) {
+        Ok(img) => img.into_rgba8(),
+        Err(error) => {
+            warn!(
+                "directional lightmap {} does not read: {error}",
+                path.display()
+            );
+            return None;
+        }
+    };
+    let (width, height) = (rgba.width(), rgba.height());
+    let mut facts =
+        asset_odyssey::texture::TextureFacts::from_txi(&fmt_odyssey::txi::Txi::default(), true);
+    facts.clamp = true;
+    Some(TextureIr {
+        width,
+        height,
+        encoding: asset_odyssey::texture::Encoding::Rgba8,
+        mips: vec![rgba.into_raw()],
+        cube: false,
+        frames: 1,
+        facts,
+        faces: Vec::new(),
+        frame_mips: Vec::new(),
+    })
 }
 
 /// Where the picture of a lightmap of the area comes from (`lightmap_source`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Picture<'a> {
+    /// A linear HDR `.klm` lightmap made by the Phase 2+ baker.
+    Klm(&'a std::path::Path),
     /// The PNG the bake made of it, with the folder's fill and floor.
     Png(&'a std::path::Path),
     /// The player's stored lightmap at half its light, because the folder
@@ -1681,14 +2020,17 @@ fn lightmap_source<'a>(
         let fit = fit.as_deref().filter(|_| room);
         if let Some(path) = folder.lightmaps.get(key) {
             let fits = fit.is_none_or(|fit| fit.matching.contains(key));
-            return Some((
-                folder,
-                if fits {
-                    Picture::Png(path)
-                } else {
-                    Picture::FallBack
-                },
-            ));
+            let picture = if !fits {
+                Picture::FallBack
+            } else if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("klm"))
+            {
+                Picture::Klm(path)
+            } else {
+                Picture::Png(path)
+            };
+            return Some((folder, picture));
         }
         if folder.stored.contains(key) {
             return Some((folder, Picture::Stored));
@@ -1706,18 +2048,45 @@ fn lightmap_source<'a>(
 /// The picture keeps the stored one's facts and has one level, because a
 /// smaller level would mix the light of faces that lie side by side on the
 /// lightmap.
-fn detail_baked(
-    used: &[Used],
+fn detail_baked<'a>(
+    used: &'a [Used<'a>],
     room_lightmaps: &BTreeSet<String>,
     name: &str,
     texture: &TextureIr,
-) -> Option<TextureIr> {
+) -> Option<(TextureIr, Option<&'a std::path::PathBuf>)> {
     let key = name.to_ascii_lowercase();
     let (folder, source) = lightmap_source(used, room_lightmaps, &key)?;
     if texture.cube || texture.frames > 1 {
         return None;
     }
+    let dir_path = folder.dir_lightmaps.get(&key);
+    if let Picture::Klm(path) = source {
+        return match std::fs::read(path)
+            .ok()
+            .and_then(|bytes| asset_odyssey::lightmap::decode_klm(&bytes))
+        {
+            Some(mut klm) => {
+                let fill = folder.fills.get(&key).copied();
+                let floor = folder.floors.get(&key).copied();
+                if fill.is_some() || floor.is_some() {
+                    add_stored_fill_klm(&mut klm, texture, fill, floor);
+                }
+                Some((
+                    TextureIr {
+                        facts: texture.facts.clone(),
+                        ..klm
+                    },
+                    dir_path,
+                ))
+            }
+            None => {
+                warn!("baked lightmap {} does not read", path.display());
+                None
+            }
+        };
+    }
     let picture = match source {
+        Picture::Klm(_) => unreachable!(),
         Picture::Png(path) => image::open(path)
             .map(image::DynamicImage::into_rgba8)
             .map_err(|error| format!("baked lightmap {} does not read: {error}", path.display())),
@@ -1732,6 +2101,11 @@ fn detail_baked(
     };
     match picture {
         Ok(mut picture) => {
+            let dir = if matches!(source, Picture::Png(_)) {
+                dir_path
+            } else {
+                None
+            };
             if source != Picture::FallBack {
                 if let Some(fill) = folder.fills.get(&key) {
                     add_stored_fill(&mut picture, texture, *fill, false);
@@ -1740,13 +2114,16 @@ fn detail_baked(
                     add_stored_fill(&mut picture, texture, *share, true);
                 }
             }
-            Some(TextureIr {
-                width: picture.width(),
-                height: picture.height(),
-                encoding: asset_odyssey::texture::Encoding::Rgba8,
-                mips: vec![picture.into_raw()],
-                ..texture.clone()
-            })
+            Some((
+                TextureIr {
+                    width: picture.width(),
+                    height: picture.height(),
+                    encoding: asset_odyssey::texture::Encoding::Rgba8,
+                    mips: vec![picture.into_raw()],
+                    ..texture.clone()
+                },
+                dir,
+            ))
         }
         Err(why) => {
             warn!("{why}");
@@ -1945,6 +2322,7 @@ pub(crate) fn textures<'m>(
     // (`BladeSpec::own`). A blade a mod ships is meshes its hilt grows from
     // nothing (`BladeSpec::meshes`).
     let mut names: Vec<String> = Vec::new();
+    let mut companions: Vec<String> = Vec::new();
     let mut objects_envmaps = Vec::new();
     for placed in models {
         objects_envmaps.extend(WornEnvMap::name(placed.envmap.as_ref()).cloned());
@@ -1965,6 +2343,17 @@ pub(crate) fn textures<'m>(
                 .iter()
                 .filter_map(|mesh| mesh.texture.clone()),
         );
+        for name in placed
+            .ir
+            .meshes
+            .iter()
+            .filter_map(|m| m.texture.as_deref())
+            .chain(placed.ir.folded.iter().filter_map(|m| m.texture.as_deref()))
+        {
+            let lower = name.to_ascii_lowercase();
+            companions.push(format!("{lower}_n"));
+            companions.push(format!("{lower}_rm"));
+        }
     }
     for name in &names {
         load(name, &mut textures);
@@ -1978,15 +2367,36 @@ pub(crate) fn textures<'m>(
     for name in &envmaps {
         load(name, &mut textures);
     }
-    // The bump maps water draws (`material::water`).
+    // The bump maps water draws (`material::water_for_lighting`), including
+    // `wateralpha >= 1.0` textures that use the classic bump-ripple path.
     let bumps: Vec<String> = textures
         .values()
         .filter_map(|texture: &TextureIr| {
-            crate::material::water(Some(&texture.facts)).map(|(_, bump)| bump.to_string())
+            crate::material::water_for_lighting(Some(&texture.facts), false)
+                .map(|(_, bump)| bump.to_string())
         })
         .collect();
     for name in &bumps {
         load(name, &mut textures);
+    }
+    // Optional bump/normal maps for non-water surfaces and Override companion PBR textures (`_n`, `_rm`).
+    let load_optional = |name: String, textures: &mut BTreeMap<String, TextureIr>| {
+        if textures.contains_key(&name) || missing.contains(&name) {
+            return;
+        }
+        if let Some(ir) = texture(resolver, &name) {
+            textures.insert(name, ir);
+        }
+    };
+    let all_bumps: Vec<String> = textures
+        .values()
+        .filter_map(|tex: &TextureIr| tex.facts.bumpmap.clone())
+        .collect();
+    for name in all_bumps {
+        load_optional(name, &mut textures);
+    }
+    for name in companions {
+        load_optional(name, &mut textures);
     }
     (textures, missing)
 }
@@ -2224,14 +2634,18 @@ pub fn module_scene(
     let module = ir.name.as_str();
     let area = &ir.areas[area];
     let mut laps = crate::launch_times::Laps::new("kotor stage/scene");
+    // The options' Enhanced Lightmaps as the load begins. The whole load
+    // takes this one answer, and the area drawn until this one replaces it
+    // keeps its own (`lighting_bakes::Choice`).
+    let lightmaps = crate::lighting_bakes::next_area();
     // Which bake of this area, if any, was made from the files the game
     // reads, before its lightmaps load (`detail_baked`).
     crate::lighting_bakes::note_played(game);
-    choose_bakes(resolver, area, module);
-    let used = used_folders(module);
+    choose_bakes(resolver, area, module, lightmaps);
+    let used = used_folders(module, lightmaps);
     // Under Enhanced Lightmaps an area with no accepted bake is drawn as
     // under Enhanced (`fitted_lights::baked_area`).
-    let area_baked = crate::fitted_lights::baked_area(takes_bake(&used, &area.resref));
+    let area_baked = crate::fitted_lights::baked_area(lightmaps, takes_bake(&used, &area.resref));
     let dark = dark_unlit(&used, &area.resref, module);
     let walkable = walkable_surfaces(resolver);
     let mut models = Vec::new();
@@ -2458,14 +2872,18 @@ pub fn module_scene(
         resolver,
         lightmaps: &stored_lightmaps,
     };
-    let (baked, sun) = baked_probes((stored, &used), &rooms, area_baked);
-    let mut probes = crate::light_probes::bake(&models, &rooms, &textures, baked);
-    probes.sun = sun;
+    let baked = baked_probes((stored, &used), &rooms, area_baked);
+    let mut probes =
+        crate::light_probes::bake(&models, &rooms, &textures, baked.probes, baked.hybrid);
+    probes.sun = baked.sun;
+    probes.sun2 = baked.sun2;
+    probes.hybrid = baked.hybrid;
     probes.placeables = baked_placeables((stored, &used), &area.resref, &lit, area_baked);
     laps.lap("light probes");
     missing.extend(creatures.missing_body_textures.iter().cloned());
     Ok(LoadedScene {
         probes: Arc::new(probes),
+        lightmaps,
         baked: area_baked,
         dark_unlit: dark,
         stored_lightmaps,

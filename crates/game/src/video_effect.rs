@@ -31,14 +31,14 @@ use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, uniform_buffer_sized};
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferInitDescriptor,
-    BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites, FilterMode, FragmentState,
-    Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
-    RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
-    TextureFormat, TextureSampleType,
+    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer,
+    BufferDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
+    FilterMode, FragmentState, Operations, PipelineCache, RenderPassColorAttachment,
+    RenderPassDescriptor, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor,
+    ShaderStages, TextureFormat, TextureSampleType, TextureViewId,
 };
-use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
-use bevy::render::view::{ExtractedView, ViewTarget};
+use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
+use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use fmt_odyssey::twoda::TwoDa;
 
@@ -464,36 +464,74 @@ fn prepare(
     }
 }
 
+struct ViewVideoEffectCache {
+    settings_buf: Buffer,
+    bind_groups: Vec<(TextureViewId, BindGroup)>,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn pass(
-    view: ViewQuery<(&ViewTarget, &VideoGrade, &PipelineId)>,
+    view: ViewQuery<(&ExtractedView, &ViewTarget, &VideoGrade, &PipelineId)>,
     pipeline: Res<Pipeline>,
+    compiled: Res<crate::warmup::Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+    mut view_cache: Local<HashMap<RetainedViewEntity, ViewVideoEffectCache>>,
     mut ctx: RenderContext,
 ) {
-    let (target, grade, id) = view.into_inner();
-    let Some(render) = cache.get_render_pipeline(id.0) else {
+    let (extracted, target, grade, id) = view.into_inner();
+    let Some(render) = compiled.render(&cache, id.0) else {
         return;
     };
     let post = target.post_process_write();
-    let settings = device.create_buffer_with_data(&BufferInitDescriptor {
-        label: Some("video_effect"),
-        contents: &[grade.tint.to_array(), grade.noise.to_array()]
-            .concat()
-            .iter()
-            .flat_map(|value| value.to_le_bytes())
-            .collect::<Vec<u8>>(),
-        usage: BufferUsages::UNIFORM,
-    });
-    let bindings = device.create_bind_group(
-        "video_effect",
-        &cache.get_bind_group_layout(&pipeline.layout),
-        &BindGroupEntries::sequential((
-            post.source,
-            &pipeline.sampler,
-            settings.as_entire_binding(),
-        )),
-    );
+    let mut param_bytes = [0u8; 32];
+    for (idx, value) in grade
+        .tint
+        .to_array()
+        .into_iter()
+        .chain(grade.noise.to_array())
+        .enumerate()
+    {
+        param_bytes[idx * 4..(idx + 1) * 4].copy_from_slice(&value.to_le_bytes());
+    }
+    let entry = view_cache
+        .entry(extracted.retained_view_entity)
+        .or_insert_with(|| ViewVideoEffectCache {
+            settings_buf: device.create_buffer(&BufferDescriptor {
+                label: Some("video_effect"),
+                size: 32,
+                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            bind_groups: Vec::with_capacity(4),
+        });
+    queue.write_buffer(&entry.settings_buf, 0, &param_bytes);
+    let source_id = post.source.id();
+    let bindings = if let Some(pos) = entry.bind_groups.iter().position(|(k, _)| *k == source_id) {
+        let last = entry.bind_groups.len() - 1;
+        if pos != last {
+            entry.bind_groups.swap(pos, last);
+        }
+        &entry.bind_groups[last].1
+    } else {
+        if entry.bind_groups.len() >= 4 {
+            entry.bind_groups.remove(0);
+        }
+        entry.bind_groups.push((
+            source_id,
+            device.create_bind_group(
+                "video_effect",
+                &cache.get_bind_group_layout(&pipeline.layout),
+                &BindGroupEntries::sequential((
+                    post.source,
+                    &pipeline.sampler,
+                    entry.settings_buf.as_entire_binding(),
+                )),
+            ),
+        ));
+        &entry.bind_groups[entry.bind_groups.len() - 1].1
+    };
     // The pass's time on the GPU, where a run measures it
     // (`console::gpu_times`).
     let diagnostics = ctx.diagnostic_recorder();
@@ -516,7 +554,7 @@ fn pass(
                 multiview_mask: None,
             });
         pass.set_pipeline(render);
-        pass.set_bind_group(0, &bindings, &[]);
+        pass.set_bind_group(0, bindings, &[]);
         pass.draw(0..3, 0..1);
     }
     time_span.end(ctx.command_encoder());

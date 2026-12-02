@@ -266,6 +266,7 @@ fill = "stored"
 share = 1.0
 of = "lit"
 even = false
+floor = 0.25
 # The owner on 21 November 2026: the buildings and trees beside the walkway
 # were far brighter than the walkway and the fittings on them.
 backdrop = "stored"
@@ -299,7 +300,9 @@ fill = "stored"
 share = 0.5
 of = "lit"
 fill = "stored"
+most = 2.0
 least = 0.2
+floor = 0.2
 
 # The owner saw it without the fill on 22 November 2026 and said it looks
 # perfect.
@@ -313,19 +316,25 @@ least = 0.2
 share = 0.375
 of = "lit"
 fill = "stored"
+most = 2.0
 least = 0.2
+floor = 0.2
 
 [modules.905mal]
 share = 0.375
 of = "lit"
 fill = "stored"
+most = 2.0
 least = 0.2
+floor = 0.2
 
 [modules.906mal]
 share = 0.5
 of = "lit"
 fill = "stored"
+most = 2.0
 least = 0.2
+floor = 0.2
 
 [modules.unk_m42aa]
 share = 1.0
@@ -409,13 +418,20 @@ least = 0.2
 share = 1.0
 of = "lit"
 fill = "stored"
+most = 2.0
+sun = { toward = [-0.641, -0.641, 0.423], colour = [0.38, 0.29, 0.24], sky = [0.34, 0.35, 0.48], width = 0.12 }
 
 # The owner, 21 November 2026: the catwalks must match the buildings, as in
 # tar_m02ac, which is the reference for the upper city.
+# Skybox check: the sunset glow sits low on the southwest horizon (-X, -Y) with
+# twilight-blue sky overhead, so a soft SW sunset sun + dusk sky lights the open
+# catwalks without leaving m02ab_01a dark against the backdrop buildings.
 [modules.tar_m02ab]
 share = 1.0
 of = "lit"
 fill = "stored"
+most = 2.0
+sun = { toward = [-0.641, -0.641, 0.423], colour = [0.38, 0.29, 0.24], sky = [0.34, 0.35, 0.48], width = 0.12 }
 # The owner on 21 November 2026: the buildings and trees beside the walkway
 # were far brighter than the walkway and the fittings on them.
 backdrop = "stored"
@@ -533,25 +549,23 @@ of = "lit"
 even = false
 
 # The owner, walking KOTOR 2 on 21 November 2026. The prison is flat; its light should come
-# from its lamps.
+# from its lamps. No sun: 203tel is Citadel Station interior (TSF holding/entertainment).
 [modules.203tel]
 share = 0.6
 of = "lit"
 fill = "stored"
 most = 2.0
 least = 0.2
-sun = { toward = [0.433, -0.25, 0.866], colour = [0.545, 0.556, 0.571], sky = [0.422, 0.42, 0.426], width = 0.01 }
-even = false
 
 # The owner, walking KOTOR 2 on 21 November 2026. A bit darker.
+# No sun: 222tel is Citadel Station under red alert; a white sun leaked through
+# the observation windows and crushed the red interior lamps down to 0.2x.
 [modules.222tel]
 share = 0.75
 of = "lit"
 fill = "stored"
 most = 2.0
 least = 0.2
-sun = { toward = [-0.354, 0.354, 0.866], colour = [0.459, 0.483, 0.5], sky = [0.235, 0.209, 0.208], width = 0.01 }
-even = false
 
 # The owner, walking KOTOR 2 on 21 November 2026. Jekk'Jekk Tarr darker than the game, lit by
 # its lamps. So there is no fill.

@@ -1562,6 +1562,12 @@ pub(crate) fn standing(anim: Anim) -> bool {
             | BOTH_STAND1TO2
             | BOTH_STAND2
             | BOTH_STAND2TO1
+            | BOTH_S1_S6
+            | BOTH_S6_S1
+            | BOTH_S1_S7
+            | BOTH_S7_S1
+            | BOTH_SABERDUAL_STANCE
+            | BOTH_SABERSTAFF_STANCE
             | TORSO_DROPWEAP1
             | TORSO_RAISEWEAP1
             | TORSO_WEAPONREADY2

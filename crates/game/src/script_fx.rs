@@ -1873,7 +1873,10 @@ fn draw(
         Res<crate::cast::Hitboxes>,
         Res<crate::sim_host::PresentedDoors>,
     ),
-    lighting: Option<Res<crate::rolloff::LightingMode>>,
+    (lighting, room_light): (
+        Option<Res<crate::rolloff::LightingMode>>,
+        crate::particle_light::ParticleLight,
+    ),
     mut commands: Commands,
 ) {
     let view = &mut *view;
@@ -2133,7 +2136,9 @@ fn draw(
             if let Ok(mut visibility) = drawing.visibility.get_mut(live.spawned.root) {
                 visibility.set_if_neq(shown);
             }
-            drawing.begin_effects(&mut live.spawned, (now_ms, dt))
+            let mut begun = drawing.begin_effects(&mut live.spawned, (now_ms, dt));
+            begun.light(&room_light, &globals, dt);
+            begun
         })
         .collect();
     // The effects' particles step on the compute threads and on this
