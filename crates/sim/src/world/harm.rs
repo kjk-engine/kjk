@@ -741,7 +741,8 @@ pub(super) fn hurt(
         let target_saber = matches!(delivery(at), Delivery::Saber(_));
         let attacker_origin = attacker.map(|by| actors[by].4.0.origin);
         // Speed's extra attacks a round scale a weapon hit's budget (C2),
-        // as TSL's Juyo's does (`forms::extra_attacks`).
+        // as TSL's Juyo's do (`forms::extra_attacks`), each by half
+        // (`effects::extra_attack_damage`).
         let extra = attacker.map_or(0, |by| {
             let theirs = &actors[by].5.0;
             effects::extra_attacks(&theirs.force, &theirs.effects, clock.time_ms)
@@ -930,7 +931,7 @@ pub(super) fn hurt(
             // until spent; a battle stim's vitality goes before hit points;
             // protect turns its share of the rest (paid from FP); rage last.
             if extra > 0 && matches!(hit.source, Source::Weapon { .. }) {
-                assessed.damage = assessed.damage.saturating_mul(1 + extra);
+                assessed.damage = effects::extra_attack_damage(assessed.damage, extra);
             }
             if let Source::Weapon { weapon, .. } = hit.source {
                 if !weapon.delivery.ranged()
@@ -958,7 +959,18 @@ pub(super) fn hurt(
             );
             assessed.damage -= fighting.0.pack.soak(assessed.damage);
             let guard = fighting.0.force;
-            if guard.protect_until > clock.time_ms && fighting.0.fp > 0 && assessed.damage > 0 {
+            // JA's damage prevention stands in for Force Aura, Force Shield
+            // and Force Armor only where the power's script did not apply
+            // KOTOR's own bonuses (QUIRKS.md Q-0753).
+            let scripted_guard = fighting
+                .0
+                .effects
+                .scripted(force::Power::Protect, clock.time_ms);
+            if guard.protect_until > clock.time_ms
+                && !scripted_guard
+                && fighting.0.fp > 0
+                && assessed.damage > 0
+            {
                 let (prevented, paid) = force::protect(
                     guard.protect_level,
                     assessed.damage,

@@ -736,6 +736,7 @@ impl State {
             target,
             at,
             caught: Vec::new(),
+            rolled: Vec::new(),
         }))
     }
 

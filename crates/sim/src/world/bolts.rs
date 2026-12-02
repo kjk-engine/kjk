@@ -108,25 +108,7 @@ pub(super) fn fly(
     );
     // The mines a player's own bolt sets off (`traps::shootable`): their
     // boxes (`traps::shot_box`) by id, in id order. Other bolts fly through.
-    let table = level.0.module().map_or(&[][..], |module| &module.traps[..]);
-    let mut mines: Vec<Body> = mines
-        .iter()
-        .filter(|(_, object, _)| object.kind == ObjectKind::Trigger)
-        .filter_map(|(id, object, placed)| {
-            let facts = object.facts.as_deref()?;
-            traps::shootable(table, &scripts.state, id.0.0, facts, object.state.trap)
-                .then_some(())?;
-            let (min, max) =
-                crate::traps::shot_box(crate::traps::centre(&facts.geometry, placed.0));
-            Some(Body {
-                entity: id.0.0 | BODY,
-                min,
-                max,
-                contents: Contents::BODY,
-            })
-        })
-        .collect();
-    mines.sort_by_key(|body| body.entity);
+    let mines = traps::shootable_bodies(&level.0, &scripts.state, mines.iter());
     let mut bolts: Vec<_> = bolts.iter_mut().collect();
     bolts.sort_by_key(|(_, id, _)| id.0);
     for (entity, _, mut bolt) in bolts {
@@ -180,6 +162,7 @@ pub(super) fn fly(
                                 .into_iter()
                                 .map(|(id, _)| script_ncs::vm::ObjectId(id.0))
                                 .collect(),
+                            rolled: Vec::new(),
                         });
                         blast(&level.0, states, &bashed, bolt, at, &mut hits.0);
                     }
@@ -256,18 +239,20 @@ pub(super) fn fly(
             mins: [-half; 3],
             maxs: [half; 3],
         };
-        // The bodies it may hit and the saber boxes that may turn it
-        // (rulebook 5.6), but its owner's.
-        let mut bodies = shots.met(bolt.owner, targets.met_by(bolt.owner));
-        bodies.extend(blades.bodies(bolt.owner));
+        // The bodies it may hit and the hostile saber boxes that may turn it
+        // (rulebook 5.6), plus bashable placeables and shootable mines for a
+        // player's bolt.
+        let creatures = shots.met(bolt.owner, targets.met_by(bolt.owner));
         let player = find(bolt.owner).is_some_and(|at| played[at]);
-        if player {
-            bodies.extend(bashable.iter().cloned());
-            if !bolt.scripted {
-                bodies.extend(mines.iter().copied());
-            }
-        }
-        bodies.sort_by_key(|body| body.entity);
+        let bodies = firing::shot_targets(
+            &creatures,
+            Some(&blades),
+            (&targets, &shots),
+            bolt.owner,
+            (player, bolt.scripted),
+            &bashable,
+            &mines,
+        );
         let trace = |to: [f32; 3]| {
             level.0.with(states.as_deref(), |world| {
                 Bodies::new(world, &bodies)

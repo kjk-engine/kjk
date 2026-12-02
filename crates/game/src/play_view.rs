@@ -3117,6 +3117,11 @@ fn publish_fire(view: &mut View, fire: &mut OwnFire) {
     if let Some(is) = is {
         let ms = view.render_ms;
         fire.bodies = bodies_as_drawn(&view.level, (&view.history, ms), is, |_| true);
+        if let Some(current) = view.history.last() {
+            let objects = Instances::in_snapshot(&view.level, current);
+            fire.bodies
+                .extend(current.shootable_mines((&view.level, &objects)));
+        }
     }
 }
 

@@ -113,8 +113,6 @@ pub struct Exchange {
     pub took: [Took; 2],
     /// Each side's block points moved (paid when negative).
     pub points: [i32; 2],
-    /// Each side's Force moved (a parried fake's reward, in both modes).
-    pub force: [i32; 2],
 }
 
 impl Exchange {
@@ -378,7 +376,6 @@ impl Deal<'_> {
     /// answered.
     fn blocker(&mut self) -> Guarded {
         let d = self.d;
-        let who = usize::from(d.npc);
         if d.guard == Guard::Perfect {
             self.x.took[1] = Took::Knockaway;
             return Guarded::Parried;
@@ -392,25 +389,19 @@ impl Deal<'_> {
         }
         let weary = d.points <= block::WEARY_PARRY || self.a.heavy;
         let cost = match d.guard {
-            Guard::Active => block::HELD[0],
-            Guard::Held => block::HELD[who],
+            Guard::Active | Guard::Held => block::HELD,
             Guard::Npc => {
                 let [weary_to, plain_to] = block::CREATURE_BANDS;
                 let band = match d.points {
-                    _ if self.a.heavy => None,
-                    points if points <= weary_to => Some(0),
-                    points if points <= plain_to => Some(1),
-                    _ => Some(2),
+                    points if self.a.heavy || points <= weary_to => 0,
+                    points if points <= plain_to => 1,
+                    _ => 2,
                 };
-                if band.is_none_or(|band| band == 0) {
+                if band == 0 {
                     self.x.took[1] = Took::WearyParry;
                 }
-                self.x.good = band == Some(2) && d.npc;
-                match band {
-                    None => 0,
-                    Some(2) if !d.npc => block::PLAYER_GOOD,
-                    Some(band) => block::CREATURE_PARRY[band],
-                }
+                self.x.good = band == 2 && d.npc;
+                block::CREATURE_PARRY[band]
             }
             Guard::Perfect | Guard::None => unreachable!("a blocker blocks"),
         };
@@ -465,12 +456,12 @@ impl Deal<'_> {
         } else {
             Took::Bounce(super::Pace::Parried)
         };
-        self.x.force[1] += gains::FAKE_PARRIED;
+        self.x.points[1] += gains::FAKE_PARRIED;
         self.x.took[1] = Took::Parry;
         self.x.stopped = true;
     }
 
-    /// No block (`docs/SABER-RULES.md` 4.1, 4.3 6). The blow is not stopped. A player loses
+    /// No block (`docs/SABER-RULES.md` 4.1, 4.3 6). The blow is not stopped. The defender loses
     /// `block::UNBLOCKED` points for the blade struck, and a tired one is staggered. If the
     /// struck fighter does not guard at all, nobody records a parry. In that case the attacker's
     /// swing goes on to the body, unless the struck fighter's own move is unblockable. When the
@@ -479,9 +470,7 @@ impl Deal<'_> {
     /// blocked swing does.
     fn unguarded(&mut self) {
         let (a, d) = (self.a, self.d);
-        if !d.npc {
-            self.x.points[1] -= block::UNBLOCKED;
-        }
+        self.x.points[1] -= block::UNBLOCKED;
         self.x.took[1] = if tired(d.points) {
             Took::Stagger
         } else {

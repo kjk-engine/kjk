@@ -4379,6 +4379,13 @@ impl Engine<'_> {
                 }) {
                     return Value::Int(2);
                 }
+                // A throw's delivery already rolled this and the target did
+                // not resist (`Cast::rolled`).
+                if self.spell.is_some_and(|cast| {
+                    cast.caster == object(args, 0) && cast.rolled_for(object(args, 1)).is_some()
+                }) {
+                    return Value::Int(0);
+                }
                 let granted: i32 = target
                     .lasting
                     .iter()
@@ -4406,8 +4413,16 @@ impl Engine<'_> {
                 {
                     return Value::Int(2);
                 }
-                let d20 = self.rng.below(20) as i32 + 1;
-                let saved = d20 + them.sheet.save(index) >= int(args, 1);
+                // A throw's delivery already rolled the Reflex save
+                // (`Cast::rolled`): its answer stands.
+                let rolled = self
+                    .spell
+                    .filter(|_| index == 1)
+                    .and_then(|cast| cast.rolled_for(object(args, 0)));
+                let saved = rolled.unwrap_or_else(|| {
+                    let d20 = self.rng.below(20) as i32 + 1;
+                    d20 + them.sheet.save(index) >= int(args, 1)
+                });
                 if !saved {
                     let save = crate::combat::force::HoldSave {
                         index: index as u8,
@@ -4440,8 +4455,12 @@ impl Engine<'_> {
                 let Some(them) = self.character(object(args, 1)) else {
                     return Value::Int(damage);
                 };
-                let d20 = self.rng.below(20) as i32 + 1;
-                let saved = d20 + them.sheet.save(1) >= int(args, 2);
+                // A throw's delivery already rolled it (`Cast::rolled`).
+                let rolled = self.spell.and_then(|cast| cast.rolled_for(object(args, 1)));
+                let saved = rolled.unwrap_or_else(|| {
+                    let d20 = self.rng.below(20) as i32 + 1;
+                    d20 + them.sheet.save(1) >= int(args, 2)
+                });
                 Value::Int(if saved {
                     damage / rules::scripts::answers::REFLEX_DIVISOR
                 } else {
@@ -4947,7 +4966,13 @@ impl Engine<'_> {
                         caller,
                         self.script,
                         code,
-                        (self.spell.cloned(), talk, self.event.cue, run, ai),
+                        (
+                            self.spell.map(super::Cast::deferred),
+                            talk,
+                            self.event.cue,
+                            run,
+                            ai,
+                        ),
                         self.library.script_digest(self.script),
                     );
                     if let Some(deferred) = state.delayed.last_mut() {
@@ -4962,7 +4987,13 @@ impl Engine<'_> {
                     let talk = super::dialogue::running(&state.talk, &self.event);
                     let run = deferring_run(&self.event, caller);
                     let ai = self.event.ai == Some(target);
-                    let carried = (self.spell.cloned(), talk, self.event.cue, run, ai);
+                    let carried = (
+                        self.spell.map(super::Cast::deferred),
+                        talk,
+                        self.event.cue,
+                        run,
+                        ai,
+                    );
                     let digest = self.library.script_digest(self.script);
                     self.out.assigned.push(state.next);
                     state.defer(now, target, self.script, code, carried, digest);

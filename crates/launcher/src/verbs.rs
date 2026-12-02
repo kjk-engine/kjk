@@ -1297,6 +1297,7 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
                 duel_lag_verbs::duel_lag(&discover(), seconds, seeds)
             }
             CombatVerb::Balance(options) => balance_verbs::balance(&discover(), &options),
+            CombatVerb::Bosses { verb } => boss_verbs::bosses(&discover(), &verb),
         },
         Verb::Net { verb } => match verb {
             NetVerb::Probes => net_verbs::probes(),
@@ -1799,6 +1800,13 @@ pub(crate) enum CombatVerb {
     /// to kill, swings, hits, blocks by kind, reactions, kicks, locks and
     /// meters per matchup and rules, and every fight in `facts.json`
     Balance(balance_verbs::Options),
+    /// The boss fight benchmarks (`data/benchmarks/bosses`): the document
+    /// of their parties, each boss staged against its party, and the Force
+    /// measurement of the rebalance plan's step 0
+    Bosses {
+        #[command(subcommand)]
+        verb: boss_verbs::BossVerb,
+    },
 }
 
 #[derive(Subcommand)]

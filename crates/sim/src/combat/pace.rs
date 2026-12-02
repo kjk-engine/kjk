@@ -392,10 +392,15 @@ pub fn side_away(right: f32) -> i8 {
 }
 
 /// The most swings a creature of `tier` chains: its tier's limit while it
-/// presses a tired target, else at most `ai.duelling.tiers.chain_plain`.
+/// presses a tired target, else at most `ai.duelling.tiers.boss_chain_plain`
+/// for a Boss and `ai.duelling.tiers.chain_plain` for other tiers.
 pub fn chain_limit(tier: Tier, pressing: bool) -> u8 {
     let limit = tiers::CHAIN[tier as usize];
-    limit.min(if pressing { limit } else { tiers::CHAIN_PLAIN }) as u8
+    let plain = match tier {
+        Tier::Boss => tiers::BOSS_CHAIN_PLAIN,
+        Tier::Ordinary | Tier::Skilled => tiers::CHAIN_PLAIN,
+    };
+    limit.min(if pressing { limit } else { plain }) as u8
 }
 
 /// How long a creature of `tier` rests after an attack (ms).
@@ -1006,8 +1011,9 @@ pub struct Sight {
     /// holds the world. It starts no escape, and a special move only as a
     /// Boss under the Advanced rules.
     pub restrained: bool,
-    /// Its older bar now (hundredths) and the bar's size (whole points), which
-    /// pay for its special moves under the Jedi Academy rules.
+    /// Its older bar now (hundredths) and the bar's size as its special
+    /// moves are charged from it under the Jedi Academy rules (whole points;
+    /// `Kit::charged_pool`).
     pub older: i32,
     pub pool: u16,
     /// What its cartwheel costs under the Advanced rules (Stamina).
@@ -2533,8 +2539,11 @@ impl Pace {
             }
         }
 
-        (keys.forward, keys.right) = self.hold(&ALONG, keys.forward, keys.right, now, dice);
-        (keys.right, keys.forward) = self.hold(&ACROSS, keys.right, keys.forward, now, dice);
+        let boss_still = sight.duel && sight.tier == Tier::Boss;
+        (keys.forward, keys.right) =
+            self.hold(&ALONG, keys.forward, keys.right, boss_still, now, dice);
+        (keys.right, keys.forward) =
+            self.hold(&ACROSS, keys.right, keys.forward, boss_still, now, dice);
 
         if sight.duel {
             match reaction {
@@ -2617,10 +2626,14 @@ impl Pace {
         }
     }
 
-    /// Aggression's bounds on this think: the party's or its foes'.
+    /// Aggression's bounds on this think: the party's, a hostile Boss's under
+    /// the Advanced rules, or its foes'.
     fn bounds(sight: &Sight) -> [i64; 2] {
         if sight.ally {
             aggression::ALLY
+        } else if sight.duel && sight.tier == Tier::Boss {
+            let [_, high] = aggression::ENEMY;
+            [aggression::BOSS_LEAST.min(high), high]
         } else {
             aggression::ENEMY
         }
@@ -2903,7 +2916,15 @@ impl Pace {
     /// Keeps one axis's key steady: a way once taken is held for a while, a
     /// reversal first stands still on that axis, and a key let go keeps
     /// going while its hold runs. Returns the axis's key and the other one.
-    fn hold(&mut self, axis: &Axis, key: i8, other: i8, now: u64, dice: &mut Dice) -> (i8, i8) {
+    fn hold(
+        &mut self,
+        axis: &Axis,
+        key: i8,
+        other: i8,
+        boss_still: bool,
+        now: u64,
+        dice: &mut Dice,
+    ) -> (i8, i8) {
         if key == 0 {
             let key = if now < self.holds[axis.plus] {
                 FULL
@@ -2926,7 +2947,12 @@ impl Pace {
             // goes on all the way.
             self.holds[opposite] = 0;
             if now >= self.holds[axis.still] {
-                self.holds[axis.still] = now + roll_ms(dice, holds::STILL_MS);
+                let range = if boss_still {
+                    holds::BOSS_STILL_MS
+                } else {
+                    holds::STILL_MS
+                };
+                self.holds[axis.still] = now + roll_ms(dice, range);
             }
             (0, FULL * other.signum())
         } else if now >= self.holds[own] {

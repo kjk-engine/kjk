@@ -81,7 +81,7 @@ pub(crate) fn sighted(
 ) -> Vec3 {
     let objects = Instances::in_snapshot(level, snapshot);
     let shooter = snapshot.entities.iter().find(|e| e.id == me);
-    let bodies: Vec<collision::Body> = (snapshot.entities.iter())
+    let mut bodies: Vec<collision::Body> = (snapshot.entities.iter())
         .filter(|e| e.id != me && e.fighter.is_some_and(|f| f.alive()))
         .filter(|e| {
             shooter.is_none_or(|shooter| snapshot.shot_stops_on((level, &objects), shooter, e))
@@ -91,6 +91,7 @@ pub(crate) fn sighted(
             Some(sim::body(e.id, &ps, sim::bulk_of(objects.of_entity(e))))
         })
         .collect();
+    bodies.extend(snapshot.shootable_mines((level, &objects)));
     let from = Vec3::from_array(sim::combat::mind::crosshair(player));
     let forward = Vec3::from_array(sim::math::angle_vectors(player.view).0);
     let far = from + forward * sim::combat::weapons::HITSCAN_RANGE;

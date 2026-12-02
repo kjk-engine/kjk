@@ -1143,8 +1143,9 @@ pub struct ModuleData {
     /// `script::State::unescapable`), as both executables read the flag
     /// with the area.
     pub unescapable: bool,
-    /// TSL's Force facts (`ForceRules`): its powers' sides and Forms, the
-    /// alignment's cost table, its rooms' Force ratings. Empty in K1.
+    /// The Force facts (`ForceRules`): the powers' sides and TSL's Forms,
+    /// the alignment's cost table, and TSL's rooms' Force ratings. K1 has
+    /// the sides and the cost table but no Forms and no ratings.
     pub force: ForceRules,
 }
 
@@ -1152,9 +1153,10 @@ pub struct ModuleData {
 /// (`context/artifacts/i35/combat-force.md` 2.2, 3): each `spells.2da`
 /// row's side (`goodevil`) and `formmask`, `forceadjust.2da`'s cost
 /// multipliers by alignment tenth (good, evil), and the area's rooms with
-/// their Force ratings (`ForceRoom`). Empty for K1, whose costs are the
-/// rows' own [verify: K1 loads `forceadjust.2da` too; whether its
-/// executable adjusts by it is not mapped].
+/// their Force ratings (`ForceRoom`). K1 loads the sides and
+/// `forceadjust.2da` as well, so a K1 party member's alignment changes
+/// what a power costs (QUIRKS.md Q-0742). Whether K1's executable adjusts
+/// costs by the table is not mapped.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ForceRules {
     pub sides: Vec<crate::combat::sheet::Side>,
@@ -1327,7 +1329,13 @@ impl ModuleData {
         party: bool,
         at: [f32; 3],
     ) -> Option<i32> {
-        let base = *self.force_costs.get(usize::from(row))?;
+        let mut base = *self.force_costs.get(usize::from(row))?;
+        if matches!(
+            crate::combat::force::of_row(row),
+            Some((crate::combat::force::Power::Heal, _))
+        ) {
+            base = (f32::from(base) * rules::force::heal::COST_TIMES).round() as u16;
+        }
         Some(if self.force.adjust.is_empty() {
             i32::from(base)
         } else {

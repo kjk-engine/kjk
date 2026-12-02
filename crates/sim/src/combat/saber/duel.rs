@@ -169,11 +169,16 @@ const OLD_FLAGS: usize = FLAGS + 3;
 const OLD_BITS: [u16; FLAGS] = [1, 2, 3, 5, 6, 7, 8, 10];
 
 /// How many times a duel's encoding holds.
-const TIMES: usize = 13;
+const TIMES: usize = 11;
 
 /// Which time the older layout held that the one bar does not: the time the
 /// mishap count next fell, which stood right after the block points' refill.
 const OLD_DECAY_AFTER: usize = 3;
+
+/// Where the retired Force refill timers (`force_at`, `tick_at`) stood in
+/// snapshots before Force regeneration was decoupled from the duel bar: right
+/// after `aimed_at`.
+const OLD_FORCE_AFTER: usize = 5;
 
 /// What a duel's encoding writes for no late swing (`Duel::late_swing`).
 const NO_SWING: u16 = u16::MAX;
@@ -218,10 +223,6 @@ pub struct Duel {
     pub guard_until: u64,
     /// When the aimed block began.
     pub aimed_at: u64,
-    /// The Force does not refill before then (block held, a busy creature).
-    pub force_at: u64,
-    /// The next of the duel's own refill ticks (fatigue, crouching).
-    pub tick_at: u64,
     /// A creature does not meditate again before then.
     pub meditate_at: u64,
     /// When the hilt last wore.
@@ -279,8 +280,6 @@ impl Duel {
         refill_at: 0,
         guard_until: 0,
         aimed_at: 0,
-        force_at: 0,
-        tick_at: 0,
         meditate_at: 0,
         wear_at: 0,
         kick_guard_until: 0,
@@ -318,8 +317,6 @@ impl Duel {
             self.refill_at,
             self.guard_until,
             self.aimed_at,
-            self.force_at,
-            self.tick_at,
             self.meditate_at,
             self.wear_at,
             self.kick_guard_until,
@@ -370,11 +367,16 @@ impl Duel {
         // and no parry was kept. Both sprint fields are dropped, as the
         // sprint flag is.
         let parries = input.since(crate::since::snapshot::STANCE_PARRIES);
+        let no_force = input.since(crate::since::snapshot::FORCE_REBALANCE_FIXES);
         let mut times = [0u64; TIMES];
         let kept = if parries { TIMES } else { TIMES - 2 };
         for (nth, time) in times.iter_mut().enumerate().take(kept) {
             *time = input.u64()?;
             if !one_bar && nth == OLD_DECAY_AFTER {
+                input.u64()?;
+            }
+            if !no_force && nth == OLD_FORCE_AFTER {
+                input.u64()?;
                 input.u64()?;
             }
         }
@@ -389,8 +391,6 @@ impl Duel {
             refill_at,
             guard_until,
             aimed_at,
-            force_at,
-            tick_at,
             meditate_at,
             wear_at,
             kick_guard_until,
@@ -450,8 +450,6 @@ impl Duel {
             refill_at,
             guard_until,
             aimed_at,
-            force_at,
-            tick_at,
             meditate_at,
             wear_at,
             kick_guard_until,
