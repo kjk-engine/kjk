@@ -132,15 +132,15 @@ at 1920x1080 and MSAA 4. The machine was an RTX 4070 Ti SUPER with a Ryzen 7
    enters a new area.
 5. **The upscaler is a slot.** It takes depth, motion vectors, jitter and HDR
    colour. DLSS is the first thing in it.
-6. **The HDR frame stays gamma-encoded.** Decided with the owner on
-   2026-11-12, before step 3. The frame's values are encoded as before
-   and may now go above 1. The frame does not become linear. Every blend,
-   the fog, the fades, the HUD, the screens and the brightness setting were
-   made for encoded values, and they keep their look with no retuning. The
-   surface shader works out new light in linear and encodes the result, so
-   an opaque surface looks the same as it would in a linear frame. What
-   this gives up is under step 3 and step 6. Step 9 keeps this decision
-   for the main pass. It decodes the frame only around the temporal pass.
+6. **Linear HDR main pass under Enhanced (single-sample).** Updated from
+   the 2026-11-12 decision: under Enhanced lighting with single-sample
+   anti-aliasing (Off, TAA, DLAA, DLSS), the main HDR frame is rendered in
+   linear space so bloom, PBR, SSR, volumetrics, RT, and temporal upscaling
+   operate physically before AgX/ACES tonemapping, while legacy alpha/additive
+   blends are matched via `legacy_blend`. Multi-sample MSAA (`2x`/`4x`)
+   keeps the gamma-encoded main pass and decodes to linear before bloom
+   (`DecodeBeforeBloom`). Classic lighting stays gamma-encoded `[0, 1]` as
+   on `main`.
 7. **No stencil shadow volumes.** wgpu has no geometry shaders, the games'
    meshes are not closed, the edges are hard only, and a third-person camera
    sits inside the volumes all the time.
