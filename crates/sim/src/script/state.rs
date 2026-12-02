@@ -514,6 +514,11 @@ pub struct Watched {
     /// When the last hit it took landed (`Fighter::last_attacker`).
     pub hit_at: u64,
     pub damaged_at: Option<u64>,
+    /// Staged cutscene damage (in hundredths of a hit point) owed since the
+    /// last damaged event (`Source::Script { staged: true, .. }`), which fires
+    /// `Hook::Damaged` even while a conversation holds the world without
+    /// releasing live-combat damage held back in `hp`.
+    pub staged_damage: i32,
 }
 
 /// The galaxy map: the planets scripts made available (shown) and
@@ -1484,9 +1489,14 @@ impl Watch {
         for (id, watched) in &self.seen {
             out.u32(*id);
             out.u32(watched.hp as u32);
-            out.u8(u8::from(watched.alive) | u8::from(watched.dead) << 1);
+            out.u8(u8::from(watched.alive)
+                | u8::from(watched.dead) << 1
+                | u8::from(watched.staged_damage > 0) << 2);
             out.u64(watched.hit_at);
             out.u64(watched.damaged_at.unwrap_or(u64::MAX));
+            if watched.staged_damage > 0 {
+                out.u32(watched.staged_damage as u32);
+            }
         }
         for last in [&self.attacked, &self.spelled] {
             out.u32(last.len() as u32);
@@ -1517,6 +1527,11 @@ impl Watch {
                 dead: life & 2 != 0,
                 hit_at: input.u64()?,
                 damaged_at: Some(input.u64()?).filter(|at| *at != u64::MAX),
+                staged_damage: if life & 4 != 0 {
+                    input.u32()? as i32
+                } else {
+                    0
+                },
             };
             watch.seen.insert(id, watched);
         }
@@ -1777,12 +1792,14 @@ fn encode_action(out: &mut Writer, action: &Action) {
             dialog,
             asker,
             cue,
+            after_talk,
         } => {
             out.u8(10);
             out.u32(with.0);
             out.string(dialog);
             out.u32(asker.map_or(u32::MAX, |id| id.0));
             encode_cue(out, *cue);
+            out.u32(after_talk.unwrap_or(u32::MAX));
         }
         Action::Hold { talk } => {
             out.u8(11);
@@ -1914,6 +1931,11 @@ fn decode_action(input: &mut Reader) -> Result<Action, DecodeError> {
             dialog: input.string()?,
             asker: optional_id(input)?,
             cue: decode_cue(input)?,
+            after_talk: if input.since(crate::since::save::FIX_STORY_BUGS_2026_12_01) {
+                optional_talk(input)?
+            } else {
+                None
+            },
         },
         11 => Action::Hold {
             talk: optional_talk(input)?,

@@ -1916,6 +1916,18 @@ impl Library {
             .unwrap_or(Talent::default())
     }
 
+    /// `spells.2da` `hostile` and `category` facts for `row`, or `None` for a
+    /// row past the table.
+    pub fn spell_facts(&self, row: u16) -> Option<crate::combat::choose::SpellFacts> {
+        self.talents
+            .spells
+            .get(usize::from(row))
+            .map(|talent| crate::combat::choose::SpellFacts {
+                hostile: talent.hostile,
+                category: talent.category,
+            })
+    }
+
     /// The menu that offers power `row`, where its impact script can run:
     /// `Menu::None` for a row no menu offers, or one with no script here.
     pub fn offered(&self, row: u16) -> Menu {
@@ -2190,6 +2202,9 @@ pub struct Character {
     /// a seat's own character or is on the move, so it will clear the way
     /// (`walk::Walker::bumped_stuck`).
     pub bumped_stuck: bool,
+    /// Stopped beside an unpushable body within `arrive_beside_m` of a
+    /// non-trigger goal (or inside a trigger goal's outline).
+    pub arrived_beside: bool,
     /// Its walk carries it on now: not stalled, its body moving.
     pub walking: bool,
     /// Off the floor: thrown, falling, jumping.
@@ -2242,6 +2257,15 @@ pub struct Character {
     /// When it last used an item (sim ms; 0 for never,
     /// `combat::items::Pack::last`).
     pub item_used_ms: u64,
+    /// The `spells.2da` row of an item it is using through an action, while
+    /// the use runs. Such an action is Use Item or an AI's item talent
+    /// (`combat::items::Pack::ordered`). The talent's action leaves the
+    /// queue as the use begins, but scripts still see the use as its current
+    /// action (`GetCurrentAction`) with itself as the spell's target
+    /// (`GetAttemptedSpellTarget`). The games' damaged scripts start a new
+    /// combat round only for a character with no action of that kind, and a
+    /// new round's `ClearAllActions` would break the use off.
+    pub item_use: Option<u16>,
 }
 
 /// The world as scripts read it this step: things in id order, the
@@ -2792,6 +2816,10 @@ pub enum Change {
     /// A player swapped `who`'s weapon sets (`Action::SwitchWeapons`): in a
     /// fight its weapon waits `combat::SWAP_MS` after what it was doing.
     Swapped { who: ObjectId },
+    /// `who`'s weapon sets were exchanged, by anyone (`State::switch_weapons`):
+    /// its mind may choose the feat line of the new weapon at once
+    /// (`Mind::feat_at` cleared).
+    WeaponSetsSwitched { who: ObjectId },
     /// A conversation began around `around`: its PC, or the body whose use
     /// started it; or the host joined one, around its owner (R5). Those
     /// `who` names, far off, come to it
@@ -2913,6 +2941,10 @@ pub struct Report {
     /// Every script move as it ended (`kjk dialogue check`).
     #[cfg(feature = "probes")]
     pub moves: Vec<Moved>,
+    /// Live per-move counters for each scripted `Action::Move` under way,
+    /// keyed by mover id (`world::scripts::MoveMeter`).
+    #[cfg(feature = "probes")]
+    pub active_moves: BTreeMap<u32, MoveStats>,
     /// The objects a conversation's script gave actions to, and when (sim
     /// ms): the ones it directs (`kjk dialogue check`).
     #[cfg(feature = "probes")]
@@ -2956,10 +2988,30 @@ pub struct Jumped {
     pub displaced_by: Option<u32>,
 }
 
+/// Live per-move counters accumulated while a scripted `Action::Move` is
+/// running (`Moved`).
+#[cfg(feature = "probes")]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MoveStats {
+    pub initialized: bool,
+    pub route_mm: u32,
+    pub expected_ms: u32,
+    pub walked_m: f64,
+    pub replans: u16,
+    pub bumps: u16,
+    pub pushes: u16,
+    pub stand_ticks: u16,
+    pub door_ticks: u16,
+    pub fallback_ticks: u16,
+    pub slide_ticks: u16,
+    pub pass_ticks: u16,
+    pub solid_ticks: u16,
+}
+
 /// A script move as it ended: who, when it began and ended (sim ms), how,
 /// where the body stood then and where it was sent (its origin's, units),
-/// and whether it was a party member while a conversation held the world
-/// (it opens no door, S4).
+/// whether it was a party member while a conversation held the world
+/// (it opens no door, S4), and its per-move report card.
 #[cfg(feature = "probes")]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Moved {
@@ -2970,16 +3022,31 @@ pub struct Moved {
     pub at: [f32; 3],
     pub to: [f32; 3],
     pub held_party: bool,
+    pub route_mm: u32,
+    pub walked_mm: u32,
+    pub expected_ms: u32,
+    pub replans: u16,
+    pub bumps: u16,
+    pub pushes: u16,
+    pub stand_ticks: u16,
+    pub door_ticks: u16,
+    pub fallback_ticks: u16,
+    pub slide_ticks: u16,
+    pub pass_ticks: u16,
+    pub solid_ticks: u16,
+    pub end_gap_mm: u32,
 }
 
-/// How a script move ended: there; no way leading there; its walk given
-/// up short of it; or, forced, jumped there at its timeout, its walk
-/// held (`TimedOut`) or still carrying it on (`TimedOutWalking`: the
-/// script's timeout is shorter than the walk, as KOTOR's walkways make a
-/// long leg's, and the jump is the script's own plan).
+/// How a script move ended: there; beside an unpushable body near a
+/// non-trigger mark; no way leading there; its walk given up short of it;
+/// or, forced, jumped there at its timeout, its walk held (`TimedOut`) or
+/// still carrying it on (`TimedOutWalking`: the script's timeout is shorter
+/// than the walk, as KOTOR's walkways make a long leg's, and the jump is
+/// the script's own plan).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ended {
     Arrived,
+    ArrivedBeside,
     NoWay,
     GaveUp,
     TimedOut,
@@ -3106,6 +3173,12 @@ pub(super) struct Event {
     /// through deferred code, which steered a guest's companion into the
     /// fight while its seat played it.
     pub ai: Option<ObjectId>,
+    /// The name of the script that began the creature's own AI run
+    /// (`ai`). For an event on one of its hooks it is the hook's script,
+    /// such as `k_def_combend01`. A script that this run executes keeps the
+    /// name. For deferred code it is the script the code was written in,
+    /// because a deferral keeps no more than that. `run_as` fills it in.
+    pub ai_script: Option<String>,
     /// The companion a guest drives whose own act raised the event
     /// (`Pending::leads`): this run, and what it executes, see it lead the
     /// party, as KOTOR's scripts see the character its player controls
@@ -3357,6 +3430,9 @@ impl Step<'_> {
         };
         *counts.entry(script.to_string()).or_insert(0) += 1;
         let what = if code.is_some() { "deferred" } else { "run" };
+        let ai_script =
+            (event.ai).map(|_| (event.ai_script.clone()).unwrap_or_else(|| script.to_string()));
+        let event = Event { ai_script, ..event };
         let mut engine = Engine {
             library: self.library,
             view: self.view,
@@ -3487,6 +3563,8 @@ impl Step<'_> {
                     }
                 };
                 if starting && matches!(action, Action::Move { .. }) {
+                    #[cfg(feature = "probes")]
+                    self.report.active_moves.remove(&id);
                     self.out.changes.push(Change::Walk { who, anew: true });
                 }
                 let done = match &action {
@@ -3570,6 +3648,13 @@ impl Step<'_> {
                                     .max(rules::scripts::moves::ARRIVAL_FLOOR) =>
                         {
                             self.moved(thing, started, Ended::Arrived, at);
+                            true
+                        }
+                        Some((at, _))
+                            if !starting
+                                && thing.character.as_ref().is_some_and(|c| c.arrived_beside) =>
+                        {
+                            self.moved(thing, started, Ended::ArrivedBeside, at);
                             true
                         }
                         Some((at, yaw))
@@ -3890,9 +3975,11 @@ impl Step<'_> {
                         dialog,
                         asker,
                         cue,
+                        after_talk,
                     } => {
-                        let (with, dialog, asker, cue) = (*with, dialog.clone(), *asker, *cue);
-                        self.converse(who, with, &dialog, (asker, cue));
+                        let (with, dialog, asker, cue, after_talk) =
+                            (*with, dialog.clone(), *asker, *cue, *after_talk);
+                        self.converse(who, with, &dialog, (asker, cue, after_talk));
                         true
                     }
                     &Action::Hold { talk } => {
@@ -4539,6 +4626,17 @@ impl Step<'_> {
         #[cfg(feature = "probes")]
         {
             let who = thing.id;
+            let stats = self
+                .report
+                .active_moves
+                .remove(&who.0)
+                .unwrap_or_else(MoveStats::default);
+            let walked_mm = (stats.walked_m * 1000.0)
+                .round()
+                .clamp(0.0, f64::from(u32::MAX)) as u32;
+            let end_gap_mm = (f64::from(flat(thing.position, to)) * 1000.0)
+                .round()
+                .clamp(0.0, f64::from(u32::MAX)) as u32;
             self.report.moves.push(Moved {
                 who,
                 from_ms: started,
@@ -4547,6 +4645,19 @@ impl Step<'_> {
                 at: thing.position.map(|v| v / collision::UNIT),
                 to: standing(to),
                 held_party: self.held_party(thing),
+                route_mm: stats.route_mm,
+                walked_mm,
+                expected_ms: stats.expected_ms,
+                replans: stats.replans,
+                bumps: stats.bumps,
+                pushes: stats.pushes,
+                stand_ticks: stats.stand_ticks,
+                door_ticks: stats.door_ticks,
+                fallback_ticks: stats.fallback_ticks,
+                slide_ticks: stats.slide_ticks,
+                pass_ticks: stats.pass_ticks,
+                solid_ticks: stats.solid_ticks,
+                end_gap_mm,
             });
         }
     }

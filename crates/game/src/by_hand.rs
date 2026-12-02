@@ -240,6 +240,7 @@ pub fn talk_to(world: &mut sim::SimWorld, talk: &Talk, from: Option<Spot>) -> Re
             dialog,
             bark: false,
             cue: None,
+            after_talk: None,
         }),
     }
     world.set_script_state(state);

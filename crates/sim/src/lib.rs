@@ -112,10 +112,16 @@ pub use world::arrival_probes;
 pub use world::bloom_shot_probes;
 #[cfg(feature = "probes")]
 pub use world::bulk_probes;
+#[cfg(feature = "probes")]
+pub use world::cantina_probes;
 pub use world::charting;
 pub use world::cheats;
 #[cfg(feature = "probes")]
 pub use world::cheats_probes;
+#[cfg(feature = "probes")]
+pub use world::choice_probes;
+#[cfg(feature = "probes")]
+pub use world::companion_talent_probes;
 pub use world::containers;
 #[cfg(feature = "probes")]
 pub use world::coop_items;
@@ -128,8 +134,12 @@ pub use world::drivers;
 #[cfg(feature = "probes")]
 pub use world::effects_probes;
 #[cfg(feature = "probes")]
+pub use world::enemy_choice_probes;
+#[cfg(feature = "probes")]
 pub use world::facing_probes;
 pub use world::falls;
+#[cfg(feature = "probes")]
+pub use world::feat_choice_probes;
 #[cfg(feature = "probes")]
 pub use world::feats;
 #[cfg(feature = "probes")]
@@ -149,7 +159,7 @@ pub use world::locks;
 #[cfg(feature = "probes")]
 pub use world::made_waypoint_probes;
 #[cfg(feature = "probes")]
-pub use world::minds_probes;
+pub use world::medpac_hit_probes;
 pub use world::objects;
 #[cfg(feature = "probes")]
 pub use world::own_item_probes;
@@ -191,6 +201,8 @@ pub use world::scream_probes;
 pub use world::spawner_probes;
 #[cfg(feature = "probes")]
 pub use world::speaker_probes;
+#[cfg(feature = "probes")]
+pub use world::special_choice_probes;
 pub use world::stances::{played_ids, row_set};
 #[cfg(feature = "probes")]
 pub use world::step_down_probes;
@@ -213,3 +225,5 @@ pub use world::{
     SimWorld, StepReason, UseCame, UseHeard, WorkedOut, WorldConfig, bodies_pass, body, bulk_of,
     hand_muzzle, lent, muzzle, party_member, seen_cuts, step,
 };
+#[cfg(feature = "probes")]
+pub use world::{battle_ring_probes, minds_probes};

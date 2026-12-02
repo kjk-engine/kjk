@@ -2066,7 +2066,8 @@ fn draw(
         let ir = &scene.0.models[redress.body].ir;
         let rig = cast::BodyRig::new(ir, &view.cast.rig, redress.hold)
             .walking(redress.gait)
-            .with_acted(redress.acted);
+            .with_acted(redress.acted)
+            .with_head_arc_v(redress.head_arc_v);
         let rig = Arc::new(rig);
         let id = newest.own(seat).map(|entity| entity.id);
         retired.0.extend(
@@ -2329,11 +2330,21 @@ fn draw(
 
     let soles = cast::soles(at.origin);
     taken_shot.soles = soles;
+    // The pose is made from where the body is drawn, lowered for its feet
+    // (`foot_plant`).
+    let drawn_soles = soles - Vec3::Z * view.me.map_or(0.0, |me| view.cast.lowered_by(me));
     if let (Some((file, traced)), Some(posed), Some(rig)) =
         (&mut view.trace, &posed, view.cast.player_rig())
     {
         let correction = Vec3::from_array(view.own.correction).length();
-        write_trace(file, traced, rig, posed, (soles, ms, correction), &at.state);
+        write_trace(
+            file,
+            traced,
+            rig,
+            posed,
+            (drawn_soles, ms, correction),
+            &at.state,
+        );
     }
     if let (Some(audit), Some(posed), Some(rig), Some(id)) = (
         audit.as_deref_mut(),
@@ -2341,7 +2352,7 @@ fn draw(
         view.cast.player_rig(),
         view.me,
     ) {
-        let world = posed_world(rig, posed, soles);
+        let world = posed_world(rig, posed, drawn_soles);
         let drawn: Vec<(&str, Transform)> = anim_audit_log::audited_nodes(&rig.node_names())
             .into_iter()
             .filter_map(|(name, node)| Some((name, *world.get(node)?)))

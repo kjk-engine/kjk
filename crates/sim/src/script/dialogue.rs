@@ -136,6 +136,9 @@ pub struct Start {
     pub bark: bool,
     /// The trigger's `OnEnter` whose run asked for it (`Event::cue`).
     pub cue: Option<super::Cue>,
+    /// The conversation whose script queued it, when chained from an ending
+    /// conversation and waiting for it to finish.
+    pub after_talk: Option<u32>,
 }
 
 /// One conversation under way.
@@ -956,6 +959,7 @@ impl Talk {
             out.string(&start.dialog);
             out.u8(u8::from(start.bark));
             super::state::encode_cue(out, start.cue);
+            out.u32(start.after_talk.unwrap_or(u32::MAX));
         }
         out.u32(self.next);
         out.u32(self.heard.len() as u32);
@@ -992,6 +996,11 @@ impl Talk {
                 dialog: input.string()?,
                 bark: input.u8()? != 0,
                 cue: super::state::decode_cue(input)?,
+                after_talk: if input.since(crate::since::save::FIX_STORY_BUGS_2026_12_01) {
+                    Some(input.u32()?).filter(|id| *id != u32::MAX)
+                } else {
+                    None
+                },
             });
         }
         talk.next = input.u32()?;

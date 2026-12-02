@@ -1487,9 +1487,11 @@ impl<'t> Spawner<'t> {
         // `creature::EnvMap`) is drawn as one its diffuse's TXI names, where
         // that names none: KOTOR's executable draws a mesh env-mapped when
         // its texture or its object has one, the texture's alpha then the
-        // env map's mask.
+        // env map's mask. An all-transparent texture (`all_transparent`)
+        // keeps no fallback env map so invisible creature models stay hidden
+        // even in areas with a `DefaultEnvMap`.
         let own = (facts_of(part.texture.as_deref()))
-            .filter(|facts| facts.envmap.is_none())
+            .filter(|facts| facts.envmap.is_none() && !facts.all_transparent)
             .zip(
                 crate::viewer::WornEnvMap::name(placed.envmap.as_ref())
                     .filter(|name| self.irs.contains_key(*name)),

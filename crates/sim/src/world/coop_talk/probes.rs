@@ -730,6 +730,7 @@ impl Run {
             dialog: dialog.into(),
             bark: false,
             cue: None,
+            after_talk: None,
         });
         self.world.set_script_state(state);
         self.step(&[]);
@@ -2082,6 +2083,7 @@ fn store_for_running_conversation(run: &mut Run) -> Result<Vec<Case>, String> {
         dialog: "probe_shop".into(),
         bark: false,
         cue: None,
+        after_talk: None,
     });
     run.world.set_script_state(state);
     run.step(&[]);

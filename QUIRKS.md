@@ -2336,3 +2336,30 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   `kjk playthrough tsl @now.kjkv` and a `fight 60` goal, has no fight with
   the door locked. With the door unlocked, the party leaves the apartment
   and kills all the ambushers.
+
+### Q-0722 — A forced move to a mark where an unpushable body stands finishes beside it
+
+- Reference:  KOTOR 1 & TSL (`CSWSCreature::WalkUpdateLocationDistance`,
+  `ActionForceMoveToObject`, `ActionForceMoveToLocation`)
+- Behaviour:  When a scripted move's destination is occupied by a body that
+  cannot be pushed aside (such as the player's character or an active party
+  member), a normal move (`ActionMoveTo*`) bumps up to six times and ends
+  short of the mark so the queue continues, whereas a forced move
+  (`ActionForceMoveTo*`) retries until `fTimeout` (30 seconds by default)
+  and then teleports onto the mark. In scenes where the player stands on an
+  NPC's staging waypoint, a forced move freezes or circles against the
+  player for up to 30 seconds before popping onto them.
+- Expected:   a character reaching an occupied non-trigger mark would stop
+  beside the occupant and let the scene continue without stalling for the
+  timeout, while still entering any `OnEnter` trigger polygon around an exit
+  mark.
+- Status:     fixed. When an unpushable body stands within passing room of a
+  goal that is not inside an unentered `OnEnter` trigger, and the walker
+  stops on contact within `walking.walker.arrive_beside_m` (1.2 m) of the
+  goal, both normal and forced moves finish at once as `ArrivedBeside`.
+  Trigger goals still require entering the trigger's outline first, then end
+  inside the trigger rather than walking into the occupant.
+- Ours:       `sim::walk::kotor_step`, `sim::script::State` (`ArrivedBeside`)
+- Evidence:   `cantina_4_two_walkers_one_mark`,
+  `cantina_5a_player_on_nontrigger_mark`, and
+  `cantina_6_forced_move_occupied_mark` in `kjk sim probes --only cantina`.
