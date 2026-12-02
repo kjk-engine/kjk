@@ -1,5 +1,0 @@
-[formats]
-save = "a queued conversation carries the conversation that started it (`Action::Converse::after_talk`, `dialogue::Start::after_talk`)."
-
-[migrations]
-save = "old saves read `after_talk = None`: no queued conversation waits on an ending conversation"

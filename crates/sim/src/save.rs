@@ -245,7 +245,19 @@ const MAGIC: &[u8; 4] = b"KJKV";
 /// 99: a kept companion sheet carries its Jedi Weapon Master class level
 /// (`Sheet::weapon_master_level`). Old saves: old saves read
 /// `weapon_master_level = 0` and recompute it when the sheet is next built.
-pub const VERSION: u32 = 99 + crate::pending::SAVE;
+/// 100: a queued conversation carries the conversation that started it
+/// (`Action::Converse::after_talk`, `dialogue::Start::after_talk`). Old saves:
+/// old saves read `after_talk = None`: no queued conversation waits on an
+/// ending conversation.
+/// 101: a companion kept outside the party keeps the marks of the feat lines
+/// the player picked (`Picks::player`). Old saves: old saves read no player
+/// feat marks: no line of a companion kept outside the party counts as the
+/// player's pick until the player picks again.
+/// 102: dialog orientation and head-follow locks persist in `script::State`
+/// (`lock_turn`, `lock_head`) across conversations instead of living only on
+/// active conversations. Old saves: old saves read empty `lock_turn` and
+/// `lock_head` sets.
+pub const VERSION: u32 = 102 + crate::pending::SAVE;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 
