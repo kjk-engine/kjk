@@ -72,7 +72,10 @@ impl Chooser<'_> {
     /// member of its party is within the power's reach.
     fn powers(&self) -> Vec<(Option_, Cast)> {
         let powers = force::known_powers(self.sheet);
-        powers
+        let throw_clear = crate::combat::saber::throw::CLEAR_AHEAD
+            + crate::combat::saber::throw::HALF_SIZE
+            + crate::motion::HALF_WIDTH;
+        let mut listed: Vec<(Option_, Cast)> = powers
             .rows()
             .filter(|&row| choose::highest_known(row, &powers, self.prerequisites))
             .filter(|&row| force::of_row(row).is_none_or(|(power, _)| self.power_ready(power)))
@@ -86,8 +89,11 @@ impl Chooser<'_> {
                     }
                     _ => ai::power_reach(row, self.scripted),
                 };
+                let is_throw = crate::combat::saber::throw::is_throw(row);
                 let works = |&(distance, mark): &(f32, choose::Mark)| {
-                    distance <= reach && choose::does_something(row, mark)
+                    distance <= reach
+                        && (!is_throw || distance > throw_clear)
+                        && choose::does_something(row, mark)
                 };
                 if at_enemy && !self.target.as_ref().is_some_and(works) {
                     return None;
@@ -105,7 +111,36 @@ impl Chooser<'_> {
                 };
                 Some((option, cast))
             })
-            .collect()
+            .collect();
+        if let Some((_, level)) = force::best(&powers, Power::Pull)
+            && self.power_ready(Power::Pull)
+        {
+            let reach = ai::pull_reach(level);
+            let within = self
+                .target
+                .as_ref()
+                .is_some_and(|&(distance, _)| distance <= reach);
+            if within
+                && let Some(cast) = ai::power_cast(
+                    force::PULL,
+                    self.sheet,
+                    self.fighter,
+                    self.cost,
+                    self.scripted,
+                )
+            {
+                listed.push((
+                    Option_ {
+                        choice: Choice::Power(force::PULL),
+                        kind: Kind::Damage,
+                        droids_only: false,
+                        running: false,
+                    },
+                    cast,
+                ));
+            }
+        }
+        listed
     }
 
     /// Whether the effect of power `row` already runs on it. The engine's

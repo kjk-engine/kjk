@@ -2729,6 +2729,10 @@ pub fn probes() -> Checks {
         ("npc_kick_rolls", npc_kick_rolls()),
         ("guarding_npc_kicked", guarding_npc_kicked()),
         ("npc_kick_guards", npc_kick_guards()),
+        (
+            "npc_heavy_parry_drains_and_holds_refill",
+            super::duelling_probes::stamina::npc_heavy_parry_drains_and_holds_refill(),
+        ),
     ]
     .into_iter()
     .chain(kick_probes())

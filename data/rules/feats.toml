@@ -66,8 +66,8 @@ Improved, {feats.two_weapon.main_hand[3]:bare}/{feats.two_weapon.off_hand[3]:bar
 Master). A balanced off-hand weapon (such as a short sword or short
 lightsaber) or a double weapon reduces the main-hand penalty by
 {feats.two_weapon.balanced:bare}. Fighting with a single one-handed weapon
-and an empty off hand gains Dueling instead: +1 / +2 / +3 to hit and
-Defense.
+and an empty off hand — or fighting unarmed in KOTOR 2 — gains Dueling
+instead: +1 / +2 / +3 to hit and Defense.
 """
 detail = "Double weapons: double-bladed sword, double-bladed vibroblade, double-bladed lightsaber, quarterstaff, gaffi stick, Wookiee warblade, and force pike. The equip page shows main-hand numbers for one end and off-hand for the other; in real-time combat, every swing counts as a main-hand attack."
 applies = ["feat:TWO_WEAPON_FIGHTING", "feat:TWO_WEAPON_ADVANCED", "feat:TWO_WEAPON_MASTERY", "feat:DUELING", "feat:ADVANCED_DUELING", "feat:MASTER_DUELING", "kind:melee", "kind:lightsaber"]

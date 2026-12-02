@@ -1,0 +1,11 @@
+# The sim's hash moves on purpose: KOTOR 1's Force points regenerate at a
+# flat rate in combat, pause for a second after a power, and alignment
+# changes power costs in K1; lightsaber specials charge a Force user's pool
+# as at most 40 points.
+sim = "K1 Force points regenerate 1 a second plus 0.5 per Wisdom modifier in combat, stop for 1 second after a paid power and no longer stop for toggled powers or a Force Jump; K1 loads forceadjust.2da; lightsaber specials count a Force pool as at most 40 points"
+
+[formats]
+snapshot = "a character's Force keeps until when its regeneration stops after a power it paid for (`ForceState::cast_pause_until`)."
+
+[migrations]
+snapshot = "old saves read `cast_pause_until = 0`: no character in an old save is in the pause after a power"

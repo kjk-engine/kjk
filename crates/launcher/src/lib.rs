@@ -46,6 +46,7 @@ probes!(
     ai_verbs,
     balance_verbs,
     bench,
+    boss_verbs,
     brawl_verbs,
     chain,
     check,

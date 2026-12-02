@@ -441,6 +441,16 @@ fn rules() -> Checks {
             sheet.defence() - with(&[], hands).defence(),
         )
     };
+    let duel_tsl = |hands: [Option<Weapon>; 2]| {
+        let mut sheet = with(&[feats::DUELING[2]], hands);
+        sheet.flags |= crate::combat::sheet::flags::TSL;
+        let mut bare = with(&[], hands);
+        bare.flags |= crate::combat::sheet::flags::TSL;
+        (
+            passive::hand_attack(&sheet, 0),
+            sheet.defence() - bare.defence(),
+        )
+    };
     let bonus = |sheet: &Sheet, weapon: &Weapon| damage::attack_bonus(sheet, weapon, Game::K1);
     let plain = with(&[], [Some(blade), None]);
     let trained = with(&[feats::PROFICIENCY_MELEE], [Some(blade), None]);
@@ -488,12 +498,16 @@ fn rules() -> Checks {
             check(
                 duel([Some(pistol), None]) == (3, 3)
                     && duel([Some(rifle), None]) == (0, 0)
-                    && duel([Some(sword), Some(blade)]).1 == 0,
+                    && duel([Some(sword), Some(blade)]).1 == 0
+                    && duel([None, None]) == (0, 0)
+                    && duel_tsl([None, None]) == (3, 3),
                 format!(
-                    "Master Dueling: a pistol {:?}, a rifle {:?}, two blades {:?}",
+                    "Master Dueling: a pistol {:?}, a rifle {:?}, two blades {:?}, unarmed K1 {:?}, unarmed TSL {:?}",
                     duel([Some(pistol), None]),
                     duel([Some(rifle), None]),
-                    duel([Some(sword), Some(blade)])
+                    duel([Some(sword), Some(blade)]),
+                    duel([None, None]),
+                    duel_tsl([None, None]),
                 ),
             ),
         ),

@@ -47,6 +47,10 @@ pub(super) fn probes() -> Checks {
         ("driven_companion_blocks", driven_companion_blocks()),
         ("led_leader_guards_like_a_creature", led_leader_guards()),
         ("creatures_block_each_other", creatures_block_each_other()),
+        (
+            "npc_heavy_parry_drains_and_holds_refill",
+            npc_heavy_parry_drains_and_holds_refill(),
+        ),
     ]
 }
 
@@ -511,6 +515,51 @@ fn creatures_block_each_other() -> Result<String, String> {
         format!(
             "exchanges between the creatures: {}; blows stopped by a creature's guard: {guarded}",
             decided.len()
+        ),
+    )
+}
+
+/// Strong-style blows against an NPC's guard drain Stamina as a player's held
+/// block does, and an NPC that just parried a melee blow regains no Stamina
+/// during `refill::PARRY_HOLD_MS`.
+pub(in crate::trace) fn npc_heavy_parry_drains_and_holds_refill() -> Result<String, String> {
+    let heavy = Side {
+        heavy: true,
+        attacking: true,
+        ..side(100, Guard::None)
+    };
+    let npc = Side {
+        npc: true,
+        ..side(60, Guard::Npc)
+    };
+    let player = side(60, Guard::Held);
+    let (npc_x, player_x) = (resolve(&heavy, &npc, true), resolve(&heavy, &player, true));
+    let hold_ticks = refill::PARRY_HOLD_MS * TICKS_PER_SECOND / 1000 - 10;
+    let text = format!(
+        "scenario probe\nrules advanced\nseed 7\n\
+         fighter 0 strong x=0 defence=2 tiers=2 fp=100 hp=40000\n\
+         creature medium x=45 yaw=180 defence=2 tiers=2 hp=40000\n\
+         begin\ntick 1 b0=attack\ntick 60\nduel c0 points=70\n\
+         tick 90 b0=attack c0=0\ntick {hold_ticks} c0=0\n"
+    );
+    let fighters = creature_fighters(&play(&text)?);
+    let lowest = fighters
+        .iter()
+        .skip(SETTLED)
+        .map(|f| i32::from(f.saber.duel.points))
+        .min()
+        .unwrap_or(70);
+    let ended = fighters
+        .last()
+        .map_or(70, |f| i32::from(f.saber.duel.points));
+    check(
+        npc_x.points[1] < 0
+            && npc_x.points[1] == player_x.points[1]
+            && lowest < 70
+            && ended == lowest,
+        format!(
+            "heavy blow vs NPC guard moved Stamina {} (player held {}), in-world 70 -> {lowest}, after {hold_ticks} idle ticks {ended}",
+            npc_x.points[1], player_x.points[1]
         ),
     )
 }

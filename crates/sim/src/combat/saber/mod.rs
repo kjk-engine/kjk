@@ -850,10 +850,24 @@ impl Kit {
         }
     }
 
+    /// The bar a special's cost is a percentage of (`cost`): the whole
+    /// stamina bar of a character without the Force, and for a character
+    /// with Force points the pool counted as at most
+    /// `saber_moves.costs.force_pool_cap` points.
+    pub fn charged_pool(&self) -> u16 {
+        if self.max_fp > 0 {
+            self.pool.min(rules::saber_moves::costs::FORCE_POOL_CAP)
+        } else {
+            self.pool
+        }
+    }
+
     /// What a special costing `percent` of the bar costs, in hundredths
-    /// (I22 C7: JA's cost as a fraction of the pool, FP or stamina);
-    /// `None` without a bar, which cannot pay for any.
+    /// (I22 C7: JA's cost as a fraction of the pool, FP or stamina, the
+    /// Force pool capped by `charged_pool`); `None` without a bar, which
+    /// cannot pay for any.
     pub fn cost(&self, percent: u16) -> Option<i32> {
-        (self.pool > 0).then(|| i32::from(self.pool) * i32::from(percent))
+        let pool = self.charged_pool();
+        (pool > 0).then(|| i32::from(pool) * i32::from(percent))
     }
 }

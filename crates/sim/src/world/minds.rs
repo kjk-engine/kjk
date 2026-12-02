@@ -888,7 +888,7 @@ pub(super) fn think(
             veteran: pace::veteran(companion, me.level),
             restrained: attacks_only || world_held,
             older: fighter.fp,
-            pool: kit_now.pool,
+            pool: kit_now.charged_pool(),
             side_cost: crate::combat::saber::duel::standing::special_cost(
                 i32::from(rules::saber_moves::costs::SIDE),
                 cap,
@@ -1643,6 +1643,24 @@ pub(super) fn think(
                 command.other_mode();
             }
         }
+        // Keep the Force button pressed while a thrown lightsaber flies out,
+        // so it reaches its full range and steers onto the target at rank 2
+        // instead of returning after `saber_throw.out.hold_ms`.
+        if fighter.saber.thrown.is_some_and(|thrown| {
+            matches!(
+                thrown.flight,
+                crate::combat::saber::throw::Flight::Leaving
+                    | crate::combat::saber::throw::Flight::Out
+            )
+        }) && let Some(known) = Kit::of(&me).throw
+        {
+            command.buttons |= buttons::FORCE_POWER;
+            command.force = known.row;
+            if let Some(entry) = target.as_ref() {
+                let (pitch, yaw) = mind::aim(eye, entry.chest());
+                command.angles = mind::looking(ps, pitch, yaw).angles;
+            }
+        }
         // A held scene's lob looks up as its charge runs, to the step that
         // lets it go (its row queued, `Pack::queued`, until then).
         if world_held
@@ -2068,26 +2086,34 @@ fn run_chooser(
         earlier.chain(this_step).filter(|at| *at > 0).max()
     };
     let eye = mind::eye(ctx.ps);
-    let aimed_at = |them: &Seen| {
+    let aimed_at = |them: &Seen, cone: f32| {
         let (pitch, yaw) = mind::aim(eye, them.chest());
-        mind::turn(yaw, ctx.ps.view[1]).abs() <= ai::THROW_FACING
-            && mind::turn(pitch, ctx.ps.view[0]).abs() <= ai::THROW_FACING
+        mind::turn(yaw, ctx.ps.view[1]).abs() <= cone
+            && mind::turn(pitch, ctx.ps.view[0]).abs() <= cone
     };
     let doable = |option: &choose::Option_| {
         let side_waited = choose::side_kind(option.choice)
             .is_none_or(|kind| choose::side_allows(kind, ctx.now, allies_used(kind)));
         let lull = !ctx.own.swinging
             && ctx.now >= fighter.mind.pace.power_at
-            && ctx.target.is_none_or(|entry| !entry.swinging);
+            && (ctx.own.tier == pace::Tier::Boss || ctx.target.is_none_or(|entry| !entry.swinging));
         let hostile_power = matches!(
             option.kind,
             choose::Kind::Disable | choose::Kind::Damage | choose::Kind::AreaDamage
         );
         side_waited
             && match option.choice {
-                choose::Choice::Power(_) => {
+                choose::Choice::Power(row) => {
+                    let ray_aimed = row == crate::combat::force::PULL
+                        || crate::combat::saber::throw::is_throw(row);
+                    let cone = if ray_aimed {
+                        mind::FIRE_CONE
+                    } else {
+                        ai::THROW_FACING
+                    };
                     fighter_now.hand_free(ctx.now, false)
-                        && (!hostile_power || ctx.target.is_some_and(aimed_at))
+                        && (row != crate::combat::force::PULL || !ctx.out_of_reach)
+                        && (!hostile_power || ctx.target.is_some_and(|them| aimed_at(them, cone)))
                         && fighter.mind.pace.charging_at().is_none()
                         && (waited_for(
                             (ctx.spaced, ctx.out_of_reach),

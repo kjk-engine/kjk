@@ -823,6 +823,10 @@ impl Move<'_, '_> {
             return false;
         }
         arms.fighter.fp -= known.cost;
+        if known.cost > 0 {
+            arms.fighter.force.cast_pause_until =
+                self.time_ms + crate::combat::force::CAST_PAUSE_MS;
+        }
         arms.fighter.saber.thrown = Some(Thrown::leaving(known.level, self.time_ms));
         true
     }

@@ -91,7 +91,6 @@ impl Move<'_, '_> {
             return false;
         };
         let level = jump_level(arms.kit);
-        let max_fp = i32::from(arms.kit.max_fp);
         let fighter = &mut *arms.fighter;
         let now = self.time_ms;
         let ps = &mut *self.ps;
@@ -99,14 +98,18 @@ impl Move<'_, '_> {
         if ps.ground.is_some() || ps.origin[2] < ps.takeoff_z {
             fighter.force.jumping = false;
         }
+        // A flat number of hundredths of a Force point a payment, by how fast
+        // the body rises, divided by the rank's divisor: JA's share of the
+        // pool would charge a large pool far more (QUIRKS.md Q-0730).
         if fighter.force.jumping && fighter.force.jump_paid_at < now {
             let rate = cost_above
                 .iter()
                 .zip(cost_points)
                 .find(|&(&above, _)| ps.velocity[2] > above)
                 .map_or(0, |(_, points)| points);
-            let points = rate / i32::from(level.max(1));
-            fighter.fp = (fighter.fp - points * max_fp).max(0);
+            let points =
+                rate / rules::force::jump::COST_DIVISOR[usize::from(level.clamp(1, 3) - 1)];
+            fighter.fp = (fighter.fp - points).max(0);
             fighter.force.jump_paid_at =
                 now + rules::force::jump::PAY_EVERY_MS[usize::from(level >= 2)];
         }

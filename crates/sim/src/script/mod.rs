@@ -2356,6 +2356,32 @@ pub struct Cast {
     pub target: ObjectId,
     pub at: [f32; 3],
     pub caught: Vec<ObjectId>,
+    /// The caught a throw's delivery already rolled for, and whether each
+    /// made its Reflex save (`world::powers`, QUIRKS.md Q-0734): none of
+    /// them resisted the Force. The impact's own `ResistForce` and
+    /// `ReflexSave` on one of them answer so instead of rolling again. Only
+    /// the impact's own run reads it: code it defers rolls for itself
+    /// (`Cast::deferred`), so it is never written to a snapshot.
+    pub rolled: Vec<(ObjectId, bool)>,
+}
+
+impl Cast {
+    /// The cast as code its impact defers carries it: without the
+    /// delivery's rolls, which a snapshot does not keep.
+    pub fn deferred(&self) -> Cast {
+        Cast {
+            rolled: Vec::new(),
+            ..self.clone()
+        }
+    }
+
+    /// The delivery's roll for `them`, if it made one: whether it saved.
+    pub fn rolled_for(&self, them: ObjectId) -> Option<bool> {
+        self.rolled
+            .iter()
+            .find(|(who, _)| *who == them)
+            .map(|(_, saved)| *saved)
+    }
 }
 
 /// An event `EventSpellCastAt` made, for `SignalEvent`: the caster, the
@@ -4252,6 +4278,7 @@ impl Step<'_> {
                 target: object,
                 at,
                 caught,
+                rolled: Vec::new(),
             });
         }
         now >= started + u64::from(ms)
