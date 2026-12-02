@@ -261,9 +261,9 @@ pub(crate) fn fill(
     module.repute = repute(tables);
     module.force_costs = force_costs(tables);
     module.force_items = force_items(tables);
-    if tables.tsl() {
-        module.force = force_rules(tables);
-    }
+    // Both games ship `forceadjust.2da`, so a party member's alignment
+    // changes what a power costs in K1 too. K1's rooms have no Force rating.
+    module.force = force_rules(tables);
     module.traps = traps(tables);
     module.ranges = ranges(tables);
     module.globals = globals(tables);
@@ -786,6 +786,39 @@ fn creature_blade(strike: &Strike) -> sim::combat::Weapon {
         delivery: Delivery::Melee,
         ..weapon
     }
+}
+
+/// The probe of K1's alignment costs (`kjk sim probes --only "k1 force
+/// costs"`), on K1's data where this machine has the install. A light side
+/// party member is charged more than Force Storm's listed cost. A higher
+/// Charisma lowers that cost, but never below the listed one. A dark side
+/// party member is charged no more than the listed cost.
+pub fn force_cost_probes(k1: Option<&dyn Source>) -> Vec<(&'static str, Result<String, String>)> {
+    const STORM: u16 = sim::combat::spells::FORCE_POWER_FORCE_STORM;
+    let Some(source) = k1 else {
+        return vec![("k1_alignment_costs", Ok("skipped: no K1 install".into()))];
+    };
+    let mut tables = Tables::new(source);
+    let rules = force_rules(&mut tables);
+    let base = force_costs(&mut tables)
+        .get(usize::from(STORM))
+        .copied()
+        .unwrap_or(0);
+    let cost = |good_evil: u8, cha: u8| {
+        let mut sheet = Sheet {
+            good_evil,
+            ..Sheet::dev_jedi()
+        };
+        sheet.abilities[sim::combat::sheet::Ability::Charisma as usize] = cha;
+        rules.cost(STORM, base, &sheet, true, 0)
+    };
+    let (light, charming, dark) = (cost(100, 10), cost(100, 18), cost(0, 10));
+    let base = i32::from(base);
+    let ok = base > 0 && light > base && (base..light).contains(&charming) && dark <= base;
+    let said = format!(
+        "Force Storm lists {base}; light side {light}, with 18 Charisma {charming}; dark side {dark}"
+    );
+    vec![("k1_alignment_costs", if ok { Ok(said) } else { Err(said) })]
 }
 
 /// The JA-skeleton rule's probes (`kjk sim probes --only creature_blades`,
@@ -1440,9 +1473,10 @@ fn force_items(tables: &mut Tables) -> Vec<(u8, u8)> {
         .collect()
 }
 
-/// TSL's Force facts from its tables (`sim::module::ForceRules`, rooms
+/// The Force facts from a game's tables (`sim::module::ForceRules`, rooms
 /// aside): each `spells.2da` row's side (`goodevil` `G`, `E`) and
-/// `formmask`, and `forceadjust.2da`'s `goodcost` and `evilcost` by row.
+/// `formmask` (TSL's alone; 0 in K1), and `forceadjust.2da`'s `goodcost`
+/// and `evilcost` by row.
 fn force_rules(tables: &mut Tables) -> sim::module::ForceRules {
     use sim::combat::sheet::Side;
     let rows = tables.table("spells").map_or(0, |table| table.cells.len());
@@ -1631,6 +1665,7 @@ fn sheet(tables: &mut Tables, root: &GffStruct, held: &[Held]) -> Option<Sheet> 
     let score = |label: &str| root.int(label).unwrap_or(10).clamp(0, 255) as u8;
     let abilities = ["Str", "Dex", "Con", "Int", "Wis", "Cha"].map(score);
     let (mut level, mut bab, mut saves, mut class_ac) = (0i64, 0i64, [0i64; 3], 0i64);
+    let mut weapon_master_level = 0u8;
     let mut has_force = false;
     let mut powers = sim::combat::sheet::Powers::default();
     for class in root.list("ClassList") {
@@ -1639,6 +1674,9 @@ fn sheet(tables: &mut Tables, root: &GffStruct, held: &[Held]) -> Option<Sheet> 
         };
         let (row, levels) = (usize::try_from(row).ok()?, levels.max(0));
         level += levels;
+        if row == usize::from(sim::levels::JEDI_WEAPON_MASTER) {
+            weapon_master_level = weapon_master_level.saturating_add(levels.clamp(0, 255) as u8);
+        }
         has_force |= tables.int("classes", row, "forcedie").unwrap_or(0) > 0;
         let cell = |tables: &mut Tables, table: &str, column: &str| {
             crate::classes::level_cell(tables, table, column, levels).unwrap_or(0)
@@ -1747,6 +1785,7 @@ fn sheet(tables: &mut Tables, root: &GffStruct, held: &[Held]) -> Option<Sheet> 
         save_bonus: ["fortbonus", "refbonus", "willbonus"]
             .map(|label| root.int(label).unwrap_or(0).clamp(-128, 127) as i8),
         form: root.int("CurrentForm").unwrap_or(0).clamp(0, 65535) as u16,
+        weapon_master_level,
         picks: Default::default(),
         bar: Default::default(),
     };

@@ -299,7 +299,8 @@ pub(super) struct Tagged {
 /// made this step, as KOTOR's `CreateObject` makes one at once (Ahto's
 /// module load makes the arbiter its area's enter script then sends to the
 /// party; a DLG's speaker made by the node before); none deleted this step
-/// (`Out::deleted`).
+/// (`Out::deleted`). A KOTOR 1 door answers to the tag in its GIT entry as
+/// well as to its template's (`module::ObjectData::placed_tag`).
 pub(super) fn tagged<'a>(
     view: &'a View,
     out: &'a Out,
@@ -313,7 +314,11 @@ pub(super) fn tagged<'a>(
             kind: thing.kind,
             at: thing.position,
         };
-        (thing.tag(), tagged)
+        let placed_tag = (thing.kind == Some(ObjectKind::Door))
+            .then_some(thing.facts.as_ref())
+            .flatten()
+            .map_or("", |facts| facts.placed_tag.as_str());
+        ((thing.tag(), placed_tag), tagged)
     });
     let made = made.iter().map(|made| {
         let tagged = Tagged {
@@ -321,11 +326,11 @@ pub(super) fn tagged<'a>(
             kind: Some(made.facts.kind),
             at: made.at,
         };
-        (made.facts.tag.as_str(), tagged)
+        ((made.facts.tag.as_str(), ""), tagged)
     });
     placed
         .chain(made)
-        .filter(move |(of, _)| *of == tag)
+        .filter(move |((of, placed), _)| *of == tag || (!placed.is_empty() && *placed == tag))
         .map(|(_, tagged)| tagged)
         .filter(|tagged| !out.deleted.contains(&tagged.id))
 }
@@ -505,9 +510,9 @@ pub struct Talents {
 
 /// The clip a camera model plays for a node's `CameraAnimation` (and a
 /// stunt model for a line with no `AnimList` entry for it): from 1200
-/// (`cut001w`) the one the number names (`fmt_odyssey::dlg::cut_clip`).
+/// (`cut001w`) the one the number names (`fmt_odyssey::dlg::camera_cut_clip`).
 pub fn camera_clip_name(animation: u16) -> Option<String> {
-    let named = (animation >= FIRST_CUT_CLIP).then(|| fmt_odyssey::dlg::cut_clip(animation));
+    let named = (animation >= FIRST_CUT_CLIP).then(|| fmt_odyssey::dlg::camera_cut_clip(animation));
     named.flatten().map(|(name, _)| name)
 }
 
@@ -739,6 +744,10 @@ pub struct Library {
     /// lent to a KOTOR 1 install, by lowercase name. Every other script
     /// speaks install numbers.
     canonical_scripts: std::collections::BTreeSet<String>,
+    /// Canonical-to-install `effecticon.2da` row remapping for lent KOTOR 2
+    /// scripts when a KOTOR 1 mod already occupies row 76+. Empty unless
+    /// `effecticon.2da` was shifted.
+    lent_icons: BTreeMap<u16, u16>,
     /// The item templates scripts may make (I19), and `OBJECT_TYPE_ITEM`.
     items: Arc<crate::inventory::Catalog>,
     item_type: i32,
@@ -930,6 +939,7 @@ impl Library {
             presentation: Presentation::default(),
             rows: rules::rows::RowMaps::default(),
             canonical_scripts: std::collections::BTreeSet::new(),
+            lent_icons: BTreeMap::new(),
             items: Arc::default(),
             creatures: Arc::default(),
             placeables: Arc::default(),
@@ -1458,6 +1468,47 @@ impl Library {
         !self.rows.is_identity() && !self.canonical_scripts.contains(&name.to_ascii_lowercase())
     }
 
+    /// Canonical-to-install `effecticon.2da` row map applied to lent scripts
+    /// when a KOTOR 1 mod shifted KOTOR 2's lent icons past row 76.
+    pub fn with_lent_icons(
+        mut self,
+        icons: BTreeMap<u16, u16>,
+        canonical_scripts: std::collections::BTreeSet<String>,
+    ) -> Library {
+        if icons.is_empty() {
+            return self;
+        }
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&self.digest);
+        hasher.update(b"lent effect icons");
+        hasher.update(&(icons.len() as u32).to_le_bytes());
+        for (&from, &to) in &icons {
+            hasher.update(&from.to_le_bytes());
+            hasher.update(&to.to_le_bytes());
+        }
+        for name in &canonical_scripts {
+            hasher.update(name.as_bytes());
+            hasher.update(b"\n");
+        }
+        self.lent_icons = icons;
+        self.canonical_scripts.extend(canonical_scripts);
+        self.digest = *hasher.finalize().as_bytes();
+        self
+    }
+
+    /// Whether script `name` is one of KOTOR 2's lent impact scripts.
+    pub(crate) fn is_lent_script(&self, name: &str) -> bool {
+        self.canonical_scripts.contains(&name.to_ascii_lowercase())
+    }
+
+    /// Remaps canonical `effecticon.2da` row `row` to the install's shifted row.
+    pub(crate) fn lent_icon(&self, row: i32) -> i32 {
+        u16::try_from(row)
+            .ok()
+            .and_then(|key| self.lent_icons.get(&key).copied())
+            .map_or(row, i32::from)
+    }
+
     /// The tables the presentation routines read.
     pub fn presentation(&self) -> &Presentation {
         &self.presentation
@@ -1865,6 +1916,18 @@ impl Library {
             .unwrap_or(Talent::default())
     }
 
+    /// `spells.2da` `hostile` and `category` facts for `row`, or `None` for a
+    /// row past the table.
+    pub fn spell_facts(&self, row: u16) -> Option<crate::combat::choose::SpellFacts> {
+        self.talents
+            .spells
+            .get(usize::from(row))
+            .map(|talent| crate::combat::choose::SpellFacts {
+                hostile: talent.hostile,
+                category: talent.category,
+            })
+    }
+
     /// The menu that offers power `row`, where its impact script can run:
     /// `Menu::None` for a row no menu offers, or one with no script here.
     pub fn offered(&self, row: u16) -> Menu {
@@ -2139,6 +2202,9 @@ pub struct Character {
     /// a seat's own character or is on the move, so it will clear the way
     /// (`walk::Walker::bumped_stuck`).
     pub bumped_stuck: bool,
+    /// Stopped beside an unpushable body within `arrive_beside_m` of a
+    /// non-trigger goal (or inside a trigger goal's outline).
+    pub arrived_beside: bool,
     /// Its walk carries it on now: not stalled, its body moving.
     pub walking: bool,
     /// Off the floor: thrown, falling, jumping.
@@ -2191,6 +2257,15 @@ pub struct Character {
     /// When it last used an item (sim ms; 0 for never,
     /// `combat::items::Pack::last`).
     pub item_used_ms: u64,
+    /// The `spells.2da` row of an item it is using through an action, while
+    /// the use runs. Such an action is Use Item or an AI's item talent
+    /// (`combat::items::Pack::ordered`). The talent's action leaves the
+    /// queue as the use begins, but scripts still see the use as its current
+    /// action (`GetCurrentAction`) with itself as the spell's target
+    /// (`GetAttemptedSpellTarget`). The games' damaged scripts start a new
+    /// combat round only for a character with no action of that kind, and a
+    /// new round's `ClearAllActions` would break the use off.
+    pub item_use: Option<u16>,
 }
 
 /// The world as scripts read it this step: things in id order, the
@@ -2281,6 +2356,32 @@ pub struct Cast {
     pub target: ObjectId,
     pub at: [f32; 3],
     pub caught: Vec<ObjectId>,
+    /// The caught a throw's delivery already rolled for, and whether each
+    /// made its Reflex save (`world::powers`, QUIRKS.md Q-0734): none of
+    /// them resisted the Force. The impact's own `ResistForce` and
+    /// `ReflexSave` on one of them answer so instead of rolling again. Only
+    /// the impact's own run reads it: code it defers rolls for itself
+    /// (`Cast::deferred`), so it is never written to a snapshot.
+    pub rolled: Vec<(ObjectId, bool)>,
+}
+
+impl Cast {
+    /// The cast as code its impact defers carries it: without the
+    /// delivery's rolls, which a snapshot does not keep.
+    pub fn deferred(&self) -> Cast {
+        Cast {
+            rolled: Vec::new(),
+            ..self.clone()
+        }
+    }
+
+    /// The delivery's roll for `them`, if it made one: whether it saved.
+    pub fn rolled_for(&self, them: ObjectId) -> Option<bool> {
+        self.rolled
+            .iter()
+            .find(|(who, _)| *who == them)
+            .map(|(_, saved)| *saved)
+    }
 }
 
 /// An event `EventSpellCastAt` made, for `SignalEvent`: the caster, the
@@ -2349,10 +2450,14 @@ impl View<'_> {
         let (holder, scripts): (_, &[(String, String)]) = match id {
             MODULE => (Holder::Module, &self.module.module_scripts),
             AREA => (Holder::Area, &self.module.area_scripts),
-            _ => {
-                let facts = self.facts(id)?;
-                (Holder::Object(facts.kind), &facts.scripts)
-            }
+            _ => match self.facts(id) {
+                Some(facts) => (Holder::Object(facts.kind), &facts.scripts),
+                None => {
+                    return (hook == Hook::Heartbeat
+                        && self.thing(id).is_some_and(|t| t.character.is_some()))
+                    .then(|| presentation::PC_HEARTBEAT.to_string());
+                }
+            },
         };
         hook.in_scripts(holder, scripts).map(str::to_string)
     }
@@ -2550,6 +2655,17 @@ pub(crate) fn made_sheet(made: &Made, changes: &[Change]) -> crate::combat::Shee
     })
 }
 
+/// Whether the object `made` starts hidden: the latest `EnableRendering` a
+/// script called on it in the step that made it hid it. The object is put in
+/// the world after the step's changes, so it would miss the change otherwise.
+pub(crate) fn made_hidden(made: &Made, changes: &[Change]) -> bool {
+    last_change(changes, |change| match *change {
+        Change::Render { who, enabled } if who == made.id => Some(!enabled),
+        _ => None,
+    })
+    .unwrap_or(false)
+}
+
 /// A faction set at run time (`None`: the sheet's) after a creature joins
 /// the party (`joins`) or leaves it. One joining takes the party's faction.
 /// One leaving keeps a faction a script gave it (Mission and Zaalbar
@@ -2587,6 +2703,8 @@ pub enum Change {
         to: [f32; 3],
         yaw: f32,
     },
+    /// Show or hide `who` (`EnableRendering`).
+    Render { who: ObjectId, enabled: bool },
     /// `by` opens or closes a door.
     Door {
         door: ObjectId,
@@ -2724,6 +2842,10 @@ pub enum Change {
     /// A player swapped `who`'s weapon sets (`Action::SwitchWeapons`): in a
     /// fight its weapon waits `combat::SWAP_MS` after what it was doing.
     Swapped { who: ObjectId },
+    /// `who`'s weapon sets were exchanged, by anyone (`State::switch_weapons`):
+    /// its mind may choose the feat line of the new weapon at once
+    /// (`Mind::feat_at` cleared).
+    WeaponSetsSwitched { who: ObjectId },
     /// A conversation began around `around`: its PC, or the body whose use
     /// started it; or the host joined one, around its owner (R5). Those
     /// `who` names, far off, come to it
@@ -2845,6 +2967,10 @@ pub struct Report {
     /// Every script move as it ended (`kjk dialogue check`).
     #[cfg(feature = "probes")]
     pub moves: Vec<Moved>,
+    /// Live per-move counters for each scripted `Action::Move` under way,
+    /// keyed by mover id (`world::scripts::MoveMeter`).
+    #[cfg(feature = "probes")]
+    pub active_moves: BTreeMap<u32, MoveStats>,
     /// The objects a conversation's script gave actions to, and when (sim
     /// ms): the ones it directs (`kjk dialogue check`).
     #[cfg(feature = "probes")]
@@ -2888,10 +3014,30 @@ pub struct Jumped {
     pub displaced_by: Option<u32>,
 }
 
+/// Live per-move counters accumulated while a scripted `Action::Move` is
+/// running (`Moved`).
+#[cfg(feature = "probes")]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MoveStats {
+    pub initialized: bool,
+    pub route_mm: u32,
+    pub expected_ms: u32,
+    pub walked_m: f64,
+    pub replans: u16,
+    pub bumps: u16,
+    pub pushes: u16,
+    pub stand_ticks: u16,
+    pub door_ticks: u16,
+    pub fallback_ticks: u16,
+    pub slide_ticks: u16,
+    pub pass_ticks: u16,
+    pub solid_ticks: u16,
+}
+
 /// A script move as it ended: who, when it began and ended (sim ms), how,
 /// where the body stood then and where it was sent (its origin's, units),
-/// and whether it was a party member while a conversation held the world
-/// (it opens no door, S4).
+/// whether it was a party member while a conversation held the world
+/// (it opens no door, S4), and its per-move report card.
 #[cfg(feature = "probes")]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Moved {
@@ -2902,16 +3048,31 @@ pub struct Moved {
     pub at: [f32; 3],
     pub to: [f32; 3],
     pub held_party: bool,
+    pub route_mm: u32,
+    pub walked_mm: u32,
+    pub expected_ms: u32,
+    pub replans: u16,
+    pub bumps: u16,
+    pub pushes: u16,
+    pub stand_ticks: u16,
+    pub door_ticks: u16,
+    pub fallback_ticks: u16,
+    pub slide_ticks: u16,
+    pub pass_ticks: u16,
+    pub solid_ticks: u16,
+    pub end_gap_mm: u32,
 }
 
-/// How a script move ended: there; no way leading there; its walk given
-/// up short of it; or, forced, jumped there at its timeout, its walk
-/// held (`TimedOut`) or still carrying it on (`TimedOutWalking`: the
-/// script's timeout is shorter than the walk, as KOTOR's walkways make a
-/// long leg's, and the jump is the script's own plan).
+/// How a script move ended: there; beside an unpushable body near a
+/// non-trigger mark; no way leading there; its walk given up short of it;
+/// or, forced, jumped there at its timeout, its walk held (`TimedOut`) or
+/// still carrying it on (`TimedOutWalking`: the script's timeout is shorter
+/// than the walk, as KOTOR's walkways make a long leg's, and the jump is
+/// the script's own plan).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ended {
     Arrived,
+    ArrivedBeside,
     NoWay,
     GaveUp,
     TimedOut,
@@ -3038,6 +3199,12 @@ pub(super) struct Event {
     /// through deferred code, which steered a guest's companion into the
     /// fight while its seat played it.
     pub ai: Option<ObjectId>,
+    /// The name of the script that began the creature's own AI run
+    /// (`ai`). For an event on one of its hooks it is the hook's script,
+    /// such as `k_def_combend01`. A script that this run executes keeps the
+    /// name. For deferred code it is the script the code was written in,
+    /// because a deferral keeps no more than that. `run_as` fills it in.
+    pub ai_script: Option<String>,
     /// The companion a guest drives whose own act raised the event
     /// (`Pending::leads`): this run, and what it executes, see it lead the
     /// party, as KOTOR's scripts see the character its player controls
@@ -3162,15 +3329,7 @@ impl Step<'_> {
         }
         for npc in self.state.party.members.clone() {
             if !wanted.contains(&npc) {
-                keep_npc(self.view, self.state, self.out, npc);
-            }
-            if !wanted.contains(&npc)
-                && let Some(who) = self.state.party.leave(npc)
-            {
-                let who = ObjectId(who);
-                self.out.changes.push(Change::Leave { who });
-                self.out.changes.push(Change::destroy(who));
-                puppet_leaves(self.view, self.state, self.out, npc);
+                self.dismiss_member(npc);
             }
         }
         let (at, yaw) = self
@@ -3248,6 +3407,44 @@ impl Step<'_> {
             })
     }
 
+    /// Benches companion `npc`: keeps its state, takes it out of the party
+    /// (along with its puppet), clears `slot.object` unless the first seat is
+    /// switched to it, moves unequipped items it carries to the party
+    /// inventory, and destroys its creature in the world.
+    fn dismiss_member(&mut self, npc: u8) {
+        keep_npc(self.view, self.state, self.out, npc);
+        let Some(who) = self.state.party.leave(npc).map(ObjectId) else {
+            return;
+        };
+        self.out.changes.push(Change::Leave { who });
+        puppet_leaves(self.view, self.state, self.out, npc);
+        if self.view.module.game == engine::TSL {
+            let after = self.state.applied.len() as u32;
+            self.state.removed.push((who.0, None, after));
+        }
+        if self.state.party.switched == Some(npc) {
+            return;
+        }
+        if let Some(slot) = self.state.party.available.get_mut(&npc) {
+            slot.object = None;
+        }
+        let carried: Vec<u32> = self
+            .state
+            .items
+            .held_by(who.0)
+            .filter(|(_, held)| held.slot.is_none())
+            .map(|(item, _)| item)
+            .collect();
+        for item in carried {
+            self.state
+                .carry(self.out, ObjectId(item), crate::inventory::PARTY);
+        }
+        if self.view.thing(who).is_some() {
+            self.out.deleted.push(who);
+            self.out.changes.push(Change::destroy(who));
+        }
+    }
+
     /// Runs `script` for `caller` from its start (`None`) or deferred code;
     /// the int it returns, if it ran to its end with one.
     fn run(
@@ -3269,6 +3466,12 @@ impl Step<'_> {
         code: Option<&Deferred>,
         spell: Option<&Cast>,
     ) -> Option<i32> {
+        if let Some(npc) = calls::dismissed(script) {
+            self.runs += 1;
+            *self.report.runs.entry(script.to_string()).or_insert(0) += 1;
+            self.dismiss_member(npc);
+            return None;
+        }
         // Calls a tool queued in a save (`calls::QUEUED`): their program
         // assembled from this level's catalogue, as often as they run.
         let routines = self.library.routines();
@@ -3289,6 +3492,9 @@ impl Step<'_> {
         };
         *counts.entry(script.to_string()).or_insert(0) += 1;
         let what = if code.is_some() { "deferred" } else { "run" };
+        let ai_script =
+            (event.ai).map(|_| (event.ai_script.clone()).unwrap_or_else(|| script.to_string()));
+        let event = Event { ai_script, ..event };
         let mut engine = Engine {
             library: self.library,
             view: self.view,
@@ -3419,6 +3625,8 @@ impl Step<'_> {
                     }
                 };
                 if starting && matches!(action, Action::Move { .. }) {
+                    #[cfg(feature = "probes")]
+                    self.report.active_moves.remove(&id);
                     self.out.changes.push(Change::Walk { who, anew: true });
                 }
                 let done = match &action {
@@ -3502,6 +3710,13 @@ impl Step<'_> {
                                     .max(rules::scripts::moves::ARRIVAL_FLOOR) =>
                         {
                             self.moved(thing, started, Ended::Arrived, at);
+                            true
+                        }
+                        Some((at, _))
+                            if !starting
+                                && thing.character.as_ref().is_some_and(|c| c.arrived_beside) =>
+                        {
+                            self.moved(thing, started, Ended::ArrivedBeside, at);
                             true
                         }
                         Some((at, yaw))
@@ -3822,9 +4037,11 @@ impl Step<'_> {
                         dialog,
                         asker,
                         cue,
+                        after_talk,
                     } => {
-                        let (with, dialog, asker, cue) = (*with, dialog.clone(), *asker, *cue);
-                        self.converse(who, with, &dialog, (asker, cue));
+                        let (with, dialog, asker, cue, after_talk) =
+                            (*with, dialog.clone(), *asker, *cue, *after_talk);
+                        self.converse(who, with, &dialog, (asker, cue, after_talk));
                         true
                     }
                     &Action::Hold { talk } => {
@@ -4097,6 +4314,7 @@ impl Step<'_> {
                 target: object,
                 at,
                 caught,
+                rolled: Vec::new(),
             });
         }
         now >= started + u64::from(ms)
@@ -4471,6 +4689,17 @@ impl Step<'_> {
         #[cfg(feature = "probes")]
         {
             let who = thing.id;
+            let stats = self
+                .report
+                .active_moves
+                .remove(&who.0)
+                .unwrap_or_else(MoveStats::default);
+            let walked_mm = (stats.walked_m * 1000.0)
+                .round()
+                .clamp(0.0, f64::from(u32::MAX)) as u32;
+            let end_gap_mm = (f64::from(flat(thing.position, to)) * 1000.0)
+                .round()
+                .clamp(0.0, f64::from(u32::MAX)) as u32;
             self.report.moves.push(Moved {
                 who,
                 from_ms: started,
@@ -4479,6 +4708,19 @@ impl Step<'_> {
                 at: thing.position.map(|v| v / collision::UNIT),
                 to: standing(to),
                 held_party: self.held_party(thing),
+                route_mm: stats.route_mm,
+                walked_mm,
+                expected_ms: stats.expected_ms,
+                replans: stats.replans,
+                bumps: stats.bumps,
+                pushes: stats.pushes,
+                stand_ticks: stats.stand_ticks,
+                door_ticks: stats.door_ticks,
+                fallback_ticks: stats.fallback_ticks,
+                slide_ticks: stats.slide_ticks,
+                pass_ticks: stats.pass_ticks,
+                solid_ticks: stats.solid_ticks,
+                end_gap_mm,
             });
         }
     }

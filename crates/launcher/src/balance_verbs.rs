@@ -37,7 +37,7 @@
 //! (position, HP, saber move, meters, mind, command, last event).
 
 pub(crate) mod bot;
-mod fighters;
+pub(crate) mod fighters;
 mod reference;
 pub(crate) mod tally;
 
@@ -181,7 +181,7 @@ const BEHIND_M: f32 = 2.0;
 const ABREAST_M: f32 = 2.0;
 const ASIDE_M: [f32; 2] = [8.0, -12.0];
 /// The creature the AI's player characters ride when side b is no template.
-fn carrier(game: &str) -> &'static str {
+pub(crate) fn carrier(game: &str) -> &'static str {
     if game == "tsl" {
         "g_darkjedi001"
     } else {
@@ -221,7 +221,7 @@ struct Fought {
     recording: Option<Recording>,
 }
 
-fn arena_level(discovery: &Discovery, game: &str, module: &str) -> Result<(Level, Option<fmt_odyssey::twoda::TwoDa>), String> {
+pub(crate) fn arena_level(discovery: &Discovery, game: &str, module: &str) -> Result<(Level, Option<fmt_odyssey::twoda::TwoDa>), String> {
     let installer = crate::scenes::installer(discovery, game)?;
     let prepared = installer.prepare_one(module, None)?;
     let anims = prepared.plan.level.anims().clone();
@@ -280,19 +280,19 @@ fn sides(
 }
 
 /// `sheet` killable on `faction`'s side.
-fn sided(mut sheet: Sheet, faction: u8) -> Sheet {
+pub(crate) fn sided(mut sheet: Sheet, faction: u8) -> Sheet {
     sheet.faction = faction;
     sheet.flags &= !(flags::PLOT | flags::MIN_ONE_HP | flags::IMMORTAL);
     sheet
 }
 
-fn metres(m: f32) -> f32 {
+pub(crate) fn metres(m: f32) -> f32 {
     m / collision::UNIT
 }
 
 /// `world` stepped `ticks` ticks, the seat standing, `called` (templates)
 /// called in on the first; the creatures standing that were not before.
-fn call_in(world: &mut SimWorld, called: Option<&str>, ticks: u32) -> Vec<SimId> {
+pub(crate) fn call_in(world: &mut SimWorld, called: Option<&str>, ticks: u32) -> Vec<SimId> {
     let rate = TickRate::default();
     let creatures = |snapshot: &Snapshot| -> Vec<SimId> {
         snapshot
@@ -320,7 +320,7 @@ fn call_in(world: &mut SimWorld, called: Option<&str>, ticks: u32) -> Vec<SimId>
 
 /// `world` made again from `snapshot` as `edit` leaves it, its scripts'
 /// state and rules kept.
-fn edited(
+pub(crate) fn edited(
     world: &mut SimWorld,
     level: &Level,
     edit: impl FnOnce(&mut Snapshot) -> Result<(), String>,
@@ -336,7 +336,7 @@ fn edited(
 }
 
 /// The entity `id` of `snapshot`, to change.
-fn entity_mut(snapshot: &mut Snapshot, id: SimId) -> Result<&mut sim::EntityState, String> {
+pub(crate) fn entity_mut(snapshot: &mut Snapshot, id: SimId) -> Result<&mut sim::EntityState, String> {
     snapshot
         .entities
         .iter_mut()

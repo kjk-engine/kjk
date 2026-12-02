@@ -258,22 +258,47 @@ enum Node {
 }
 
 impl Node {
-    /// The node of a model named `model` it stands on: a creature's
+    /// The index of the node on `ir` this hook stands on: a creature's
     /// `impact`, `talkdummy` and `handconjure`; a door's or placeable's
-    /// (`rooted`) `<model>_impact`, `_head_hit` and `_hand`; a hook by its
-    /// name; none for the feet.
-    fn name(self, model: &str, rooted: bool) -> Option<String> {
+    /// (`rooted`) `<model>_<suffix>`, `<stem>_<suffix>` (with `plc_`/`dor_`
+    /// stripped, e.g. `PLC_EndCorps` -> `EndCorps_impact`, `PLC_FcCage2` ->
+    /// `FcCage2_impact` / `FcCage2_Hand`), bare creature hook name, or any
+    /// node ending with `_<suffix>`; a hook by its name; none for the feet.
+    fn find(self, ir: &asset_odyssey::model::ModelIr, rooted: bool) -> Option<usize> {
         let (creature, suffix) = match self {
             Node::Root => return None,
-            Node::Hook(name) => return Some(name.to_string()),
+            Node::Hook(name) => return ir.node_index(name),
             Node::Impact => (hooks::IMPACT, "impact"),
             Node::Head => (hooks::TALK_DUMMY, "head_hit"),
             Node::Hand => (hooks::HAND_CONJURE, "hand"),
         };
-        Some(if rooted {
-            format!("{model}_{suffix}")
-        } else {
-            creature.to_string()
+        if !rooted {
+            return ir.node_index(creature);
+        }
+        let model = &ir.name;
+        if let Some(index) = ir.node_index(&format!("{model}_{suffix}")) {
+            return Some(index);
+        }
+        let stem = model
+            .get(..4)
+            .filter(|p| p.eq_ignore_ascii_case("plc_") || p.eq_ignore_ascii_case("dor_"))
+            .map(|_| &model[4..]);
+        if let Some(stem) = stem
+            && let Some(index) = ir.node_index(&format!("{stem}_{suffix}"))
+        {
+            return Some(index);
+        }
+        if let Some(index) = ir.node_index(creature) {
+            return Some(index);
+        }
+        let ending = format!("_{suffix}");
+        ir.nodes.iter().position(|node| {
+            let len = node.name.len();
+            len > ending.len()
+                && node
+                    .name
+                    .get(len - ending.len()..)
+                    .is_some_and(|tail| tail.eq_ignore_ascii_case(&ending))
         })
     }
 
@@ -301,10 +326,12 @@ struct Row {
     flash: Option<String>,
     glow: Option<String>,
     /// The player's view widened as it begins, blurred while it lasts; the
-    /// character a distortion while it lasts.
+    /// character a distortion while it lasts (or for `FLASH_MS` when the row's
+    /// `type_fd` is fire-and-forget, `F`, like `VFX_DUR_CLOAK_REMOVAL`).
     widen: bool,
     blur: bool,
     distort: bool,
+    fire_and_forget: bool,
     /// Its camera shake: after how long, and for how long (ms).
     shake: Option<(u64, u64)>,
     sound: String,
@@ -446,6 +473,9 @@ struct Live {
     hung: bool,
     /// The node of its character's model it stands at, as drawn.
     follows: Option<Entity>,
+    /// The node of its target's model a beam aims at, as drawn (a creature's
+    /// chest or a placeable's `*_impact` node).
+    aims_at: Option<Entity>,
     /// Else it stands this high over its feet (its source's, a beam's), and
     /// a beam aims this high over its target's (metres).
     stands: f32,
@@ -682,6 +712,7 @@ fn rows(table: &fmt_odyssey::twoda::TwoDa) -> BTreeMap<u16, Row> {
             .filter(|cell| !cell.is_empty() && cell != "****")
     };
     let column = |name: &str| table.column(name);
+    let type_fd = column("type_fd");
     let [begins, lasts] = ["progfx_impact", "progfx_duration"].map(column);
     let progfx = |row: usize, column: Option<usize>| text(row, column)?.parse::<u16>().ok();
     let [shakes, delay, duration] = ["shaketype", "shakedelay", "shakeduration"].map(column);
@@ -732,7 +763,9 @@ fn rows(table: &fmt_odyssey::twoda::TwoDa) -> BTreeMap<u16, Row> {
                 .parse::<u16>()
                 .ok()?;
             found.aimed = AIMED.contains(&id);
-            (found != Row::default()).then_some((id, found))
+            let active = found != Row::default();
+            found.fire_and_forget = text(row, type_fd).as_deref() == Some("f");
+            active.then_some((id, found))
         })
         .collect()
 }
@@ -808,23 +841,45 @@ pub fn head_node_probes() -> sim::probe::Checks {
         .and_then(|resolver| resolver.two_da("visualeffects"))
         .and_then(|table| rows(&table).remove(&1045))
         .map(|row| row.models);
-    let node = Node::Head.name("c_rancor", false);
     let rancor = (resolver.as_ref())
         .and_then(|resolver| crate::viewer::model(resolver, "c_rancor").ok().flatten());
     let has = |name: &str| rancor.as_ref().and_then(|ir| ir.node_index(name)).is_some();
-    let held = node.as_deref().is_some_and(has);
-    vec![(
-        "the rancor's death bursts from its mouth",
-        check(
-            death == Some(vec![(Node::Head, "v_rancorexp_imp".to_string())])
-                && held
-                && !has(hooks::HEAD_CONJURE),
-            format!(
-                "row 1045's models {death:?} on {node:?}: c_rancor has it {held}, headconjure {}",
-                has(hooks::HEAD_CONJURE)
+    let found = rancor.as_ref().and_then(|ir| {
+        Node::Head
+            .find(ir, false)
+            .map(|i| ir.nodes[i].name.as_str())
+    });
+    let held = found.is_some();
+    let pod = (resolver.as_ref()).and_then(|resolver| {
+        crate::viewer::model(resolver, "plc_endcorps")
+            .ok()
+            .flatten()
+    });
+    let pod_impact = pod.as_ref().and_then(|ir| {
+        let index = Node::Impact.find(ir, true)?;
+        Some((ir.nodes[index].name.as_str(), ir.nodes[index].world[2][3]))
+    });
+    vec![
+        (
+            "the rancor's death bursts from its mouth",
+            check(
+                death == Some(vec![(Node::Head, "v_rancorexp_imp".to_string())])
+                    && held
+                    && !has(hooks::HEAD_CONJURE),
+                format!(
+                    "row 1045's models {death:?} on {found:?}: c_rancor has it {held}, headconjure {}",
+                    has(hooks::HEAD_CONJURE)
+                ),
             ),
         ),
-    )]
+        (
+            "a placeable's impact hook resolves past its plc_ prefix",
+            check(
+                pod_impact.is_some_and(|(_, z)| z > 1.0),
+                format!("plc_endcorps impact node: {pod_impact:?}"),
+            ),
+        ),
+    ]
 }
 
 /// The aimed visuals' probes (`kjk sim probes --only "effect aim"`): a
@@ -922,10 +977,10 @@ pub(crate) fn feet(snapshot: &Snapshot, id: SimId) -> Option<Vec3> {
     })
 }
 
-/// Whether `id` is a door or placeable: the executable looks for nodes no
-/// placeable model has (`<name>_impact`, `_hand`, `_head`), so what it
-/// carries, and its beams' ends, stand at its root [verify an impact's in
-/// the game: the executable skips one it finds no node for].
+/// Whether `id` is a door or placeable: its position is already its root
+/// (no creature `ORIGIN_M` offset), and when its model lacks a matching
+/// `*_impact` / `*_head_hit` / `*_hand` hook node, effects and beam ends
+/// fall back to its root (`0.0`).
 fn rooted(snapshot: &Snapshot, id: SimId) -> bool {
     snapshot.get(id).is_some_and(
         |entity| matches!(entity.kind, sim::Kind::Object(kind, _) if kind != ObjectKind::Creature),
@@ -1333,10 +1388,11 @@ fn spawn(
         Res<crate::cast::Hitboxes>,
         Res<crate::ambience::Ambience>,
     ),
-    (bodies, children, placed, globals): (
+    (bodies, made, children, placed, globals): (
         Option<Res<BodyRoots>>,
+        Option<Res<crate::made::Made>>,
         Query<&Children>,
-        Query<&SceneModel>,
+        Query<(Entity, &SceneModel)>,
         Query<&GlobalTransform>,
     ),
     (mut requested, mut hooked): (ResMut<console::VfxRequests>, ResMut<HookVisuals>),
@@ -1406,7 +1462,7 @@ fn spawn(
     // The engine's at a node of a character's model, as last drawn.
     let node = |on: SimId, hook: &str| {
         let body = bodies.as_ref()?.0.get(&on).copied()?;
-        let named = |_: &asset_odyssey::model::ModelIr| Some(hook.to_string());
+        let named = |ir: &asset_odyssey::model::ModelIr| ir.node_index(hook);
         let (entity, _) = body_node(body, named, (&children, &placed), &scene)?;
         let drawn = globals.get(entity).ok()?;
         Some(crate::scene::game_to_bevy().inverse() * drawn.translation())
@@ -1532,11 +1588,17 @@ fn spawn(
         // it begins, blurred while it lasts.
         if let Anchor::On(on) = asked.anchor {
             if asked.row.distort {
+                let impact_end = asked.since + FLASH_MS;
+                let until = if asked.row.fire_and_forget {
+                    asked.until.map_or(impact_end, |u| u.min(impact_end))
+                } else {
+                    asked.until.unwrap_or(impact_end)
+                };
                 view.glows.push(LiveGlow {
                     glow: Glow::distortion(&mut glow_materials),
                     on,
                     since: asked.since,
-                    until: asked.until.unwrap_or(asked.since + FLASH_MS),
+                    until,
                     kept: asked.kept,
                 });
             }
@@ -1607,10 +1669,17 @@ fn spawn(
             };
             let on = |id: SimId, node: Node| {
                 let rooted = rooted(current, id);
-                let body = bodies.as_ref()?.0.get(&id).copied()?;
+                let body = object_root(
+                    current,
+                    id,
+                    bodies.as_deref(),
+                    made.as_deref(),
+                    &placed,
+                    &scene,
+                )?;
                 let own = body_node(
                     body,
-                    |ir| node.name(&ir.name, rooted),
+                    |ir| node.find(ir, rooted),
                     (&children, &placed),
                     &scene,
                 );
@@ -1632,8 +1701,16 @@ fn spawn(
                 continue;
             }
             let height = |id: Option<SimId>, node: Node| match id {
-                Some(id) if rooted(current, id) => 0.0,
-                Some(id) => on(id, node).map_or(node.height(), |(_, height)| height),
+                Some(id) => on(id, node).map_or_else(
+                    || {
+                        if rooted(current, id) {
+                            0.0
+                        } else {
+                            node.height()
+                        }
+                    },
+                    |(_, height)| height,
+                ),
                 None => node.height(),
             };
             let target = match asked.anchor {
@@ -1641,6 +1718,10 @@ fn spawn(
                 Anchor::At(_) => None,
             };
             let stands = height(beam.or(target), node);
+            let aims_at = beam
+                .and(target)
+                .and_then(|id| on(id, Node::Impact))
+                .map(|(entity, _)| entity);
             let aims = height(target, Node::Impact);
             let (images, stores) = assets.split();
             let mut spawning = Spawning {
@@ -1662,6 +1743,7 @@ fn spawn(
                 follows: at_node
                     .filter(|_| hooked.is_none())
                     .map(|(entity, _)| entity),
+                aims_at,
                 stands,
                 aims,
                 since: asked.since,
@@ -1818,6 +1900,10 @@ fn draw(
                     "follows": live.follows.and_then(|node| globals.get(node).ok()).map(|node| {
                         (crate::scene::game_to_bevy().inverse() * node.translation()).to_array()
                     }),
+                    "aims_at": live.aims_at.and_then(|node| globals.get(node).ok()).map(|node| {
+                        (crate::scene::game_to_bevy().inverse() * node.translation()).to_array()
+                    }),
+                    "aims": live.aims,
                     "feet": match live.anchor {
                         Anchor::On(id) => feet(presented.0.current(), id).map(|at| at.to_array()),
                         Anchor::At(at) => Some(at.to_array()),
@@ -1891,6 +1977,13 @@ fn draw(
             live.until = Some(live.until.map_or(now, |until| until.min(now)));
         }
     }
+    let target_point = |live: &Live, at: Vec3| {
+        live.aims_at
+            .and_then(|node| globals.get(node).ok())
+            .map_or(at + Vec3::Z * live.aims, |node| {
+                crate::scene::game_to_bevy().inverse() * node.translation()
+            })
+    };
     {
         let mut transforms = posing.p0();
         for live in &mut view.live {
@@ -1914,7 +2007,7 @@ fn draw(
                         (to_game * at, to_game * turn)
                     });
                 let stands = drawn.map_or(from.unwrap_or(at) + Vec3::Z * live.stands, |d| d.0);
-                let target = at + Vec3::Z * live.aims;
+                let target = target_point(live, at);
                 let way = (target - stands).normalize_or(Vec3::Y);
                 // One on a character's feet turns as its character looks,
                 // as the executable's root node turns with the creature:
@@ -1948,7 +2041,7 @@ fn draw(
             if live.source.is_some()
                 && let Some(target) = base(live.anchor)
             {
-                aim_beam(&live.spawned, target + Vec3::Z * live.aims, &mut transforms);
+                aim_beam(&live.spawned, target_point(live, target), &mut transforms);
             }
         }
     }
@@ -2001,7 +2094,7 @@ fn draw(
                         let drawn = globals.get(live.spawned.root).ok()?.translation();
                         let at = match (live.source, base(live.anchor)) {
                             (Some(_), Some(target)) => {
-                                let target = target + Vec3::Z * live.aims;
+                                let target = target_point(live, target);
                                 (drawn + crate::scene::game_to_bevy() * target) / 2.0
                             }
                             _ => drawn,
@@ -2099,14 +2192,19 @@ fn draw(
     });
 }
 
-/// Covers each glowing character's meshes with its glow's shells and plays
-/// its texture; a glow ended, or whose character is gone, takes them off.
+/// Covers each glowing creature, door, or placeable's meshes with its glow's
+/// shells and plays its texture; a glow ended, or whose object is gone, takes
+/// them off.
 #[allow(clippy::too_many_arguments)]
 fn glow(
     mut view: ResMut<ScriptFx>,
     presented: Res<PresentedSnapshot>,
-    roots: Option<Res<BodyRoots>>,
-    (children, meshes): (Query<&Children>, SceneMeshes),
+    (roots, made, scene): (
+        Option<Res<BodyRoots>>,
+        Option<Res<crate::made::Made>>,
+        Res<SceneContent>,
+    ),
+    (children, placed, meshes): (Query<&Children>, Query<(Entity, &SceneModel)>, SceneMeshes),
     (odyssey, mut materials): (Res<Assets<OdysseyMaterial>>, ResMut<Assets<GlowMaterial>>),
     (own, mut screen): (Option<Res<OwnSeat>>, ResMut<OwnScreen>),
     mut commands: Commands,
@@ -2139,9 +2237,14 @@ fn glow(
         *screen = OwnScreen { widen, blur, shake };
     }
     view.glows.retain_mut(|live| {
-        let root = roots
-            .as_ref()
-            .and_then(|roots| roots.0.get(&live.on).copied());
+        let root = object_root(
+            current,
+            live.on,
+            roots.as_deref(),
+            made.as_deref(),
+            &placed,
+            &scene,
+        );
         let Some(root) = root.filter(|_| now < live.until) else {
             live.glow.remove(&mut commands);
             return false;
@@ -2158,6 +2261,39 @@ fn glow(
     });
 }
 
+/// The scene entity rooting `id`'s drawn model: a creature's `BodyRoots`
+/// entry, or a door's / placeable's `SceneModel` root (runtime-spawned
+/// placeables via `Made::prop_root`, module-placed ones via `SceneContent`).
+fn object_root(
+    snapshot: &sim::Snapshot,
+    id: SimId,
+    bodies: Option<&BodyRoots>,
+    made: Option<&crate::made::Made>,
+    placed: &Query<(Entity, &SceneModel)>,
+    scene: &SceneContent,
+) -> Option<Entity> {
+    let entity = snapshot.get(id)?;
+    match entity.kind {
+        sim::Kind::Object(ObjectKind::Door, index) => {
+            let model = *scene.0.instance_models.get(&index)?;
+            placed
+                .iter()
+                .find(|(_, scene_model)| scene_model.index == model)
+                .map(|(root, _)| root)
+        }
+        sim::Kind::Object(ObjectKind::Placeable, index) => {
+            made.and_then(|made| made.prop_root(index)).or_else(|| {
+                let model = *scene.0.instance_models.get(&index)?;
+                placed
+                    .iter()
+                    .find(|(_, scene_model)| scene_model.index == model)
+                    .map(|(root, _)| root)
+            })
+        }
+        _ => bodies?.0.get(&id).copied(),
+    }
+}
+
 /// How a model on a character's feet at `stands` turns for the
 /// character's view (`pitch`, `yaw`; degrees, pitch positive looking down):
 /// its +Y along the yaw, and, `aimed`, down or up by the pitch about the
@@ -2170,21 +2306,21 @@ fn aimed_turn(stands: Vec3, (pitch, yaw): (f32, f32), aimed: bool) -> (Quat, Vec
     (turn, stands + head - turn * head)
 }
 
-/// The entity of the node `name` picks of the model under `root` (its own,
+/// The entity of the node `pick` selects on a model under `root` (its own,
 /// or one hung from it: a head), if it has one, and its rest height over
 /// that model's root (metres).
 fn body_node(
     root: Entity,
-    name: impl Fn(&asset_odyssey::model::ModelIr) -> Option<String>,
-    (children, placed): (&Query<&Children>, &Query<&SceneModel>),
+    pick: impl Fn(&asset_odyssey::model::ModelIr) -> Option<usize>,
+    (children, placed): (&Query<&Children>, &Query<(Entity, &SceneModel)>),
     scene: &SceneContent,
 ) -> Option<(Entity, f32)> {
     std::iter::once(root)
         .chain(children.iter_descendants(root))
         .find_map(|entity| {
-            let model = placed.get(entity).ok()?;
+            let (_, model) = placed.get(entity).ok()?;
             let ir = &scene.0.models.get(model.index)?.ir;
-            let node = ir.node_index(&name(ir)?)?;
+            let node = pick(ir)?;
             Some((*model.nodes.get(node)?, ir.nodes[node].world[2][3]))
         })
 }

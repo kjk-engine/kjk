@@ -293,7 +293,14 @@ impl Armory {
                 Some(models.len() - 1)
             });
             let mut blades = Vec::new();
-            let arms = weapons::arm(&mut models, &mut blades, slots, &sabers, &mut Vec::new());
+            let arms = weapons::arm(
+                &mut models,
+                &mut blades,
+                slots,
+                weapons::sheet_lightsabers(&sheet),
+                &sabers,
+                &mut Vec::new(),
+            );
             let (mut textures, missing) = viewer::textures(&resolver, &models);
             textures.extend(blade_textures);
             Ok(Ready {

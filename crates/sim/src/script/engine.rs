@@ -110,7 +110,7 @@ bound! {
     EffectEntangle, EffectPoison,
     EffectSkillIncrease, EffectSkillDecrease, EffectAssuredHit, EffectForceResistanceIncrease,
     EffectStunned, EffectParalyze, EffectHorrified, EffectDroidStun, EffectChoke, EffectSleep,
-    EffectWhirlWind, EffectDisguise, EffectVisualEffect, EffectBeam, GetFirstEffect, GetNextEffect,
+    EffectWhirlWind, EffectDisguise, EffectVisualEffect, EffectBeam, EffectAssuredDeflection, EffectForceJump, GetFirstEffect, GetNextEffect,
     GetIsEffectValid, GetEffectType, GetEffectCreator, GetEffectSpellId, RemoveEffect, RemoveEffectByID,
     ClearAllEffects, GetHasSpellEffect, GetSpellId, GetSpellTargetObject,
     GetSpellTargetLocation, GetSpellSaveDC, GetCasterLevel, ResistForce, WillSave, FortitudeSave,
@@ -207,7 +207,7 @@ bound! {
     ModifyFortitudeSavingThrowBase, ModifyReflexSavingThrowBase, ModifyWillSavingThrowBase,
     GetSkillRankBase, GetRacialSubType, IsRunning, GetCombatActionsPending, SetFakeCombatState,
     CreatureFlourishWeapon, ForceHeartbeat, GetOwnerDemolitionsSkill, SpawnMine, DetonateMine,
-    RoundsToSeconds, HoursToSeconds, TurnsToSeconds, AngleToVector, GetGameDifficulty,
+    RoundsToSeconds, HoursToSeconds, TurnsToSeconds, AngleToVector, VectorToAngle, GetGameDifficulty,
     IsMoviePlaying, QueueMovie, PlayMovieQueue, SetInputClass, UnlockAllSongs, PauseGame,
     EnableRain, ShowDemoScreen, YavinHackDoorClose, SoundObjectGetPitchVariance,
     SoundObjectSetPosition, NoClicksFor, ActionBarkString, SetKeepStealthInDialog,
@@ -253,7 +253,7 @@ pub fn bound(name: &str) -> bool {
 }
 
 /// TSL's game key (`ModuleData::game`), for its executable's own rules.
-const TSL: &str = "tsl";
+pub(super) const TSL: &str = "tsl";
 
 /// K1's Yavin Station: its live content package (`LIVE_CONTENT_PKG1`).
 const LIVE_YAVIN: i32 = 1;
@@ -449,6 +449,35 @@ pub(super) fn own_ai(view: &View, who: ObjectId, script: &str) -> bool {
         .any(|hook| view.hook(who, *hook).as_deref() == Some(script))
 }
 
+/// The games' generic combat scripts, one name a line
+/// (`data/ai_generic_scripts.txt`).
+const GENERIC_SCRIPTS: &str = include_str!("../../../../data/ai_generic_scripts.txt");
+/// The scripts whose talents an enemy always keeps, one name a line
+/// (`data/ai_kept_scripts.txt`).
+const KEPT_SCRIPTS: &str = include_str!("../../../../data/ai_kept_scripts.txt");
+
+/// Whether `script` is named in `list`, in any case. A name in the list
+/// that ends in `*` matches every script whose name begins with the rest.
+/// Empty lines and lines that begin with `#` are skipped.
+fn listed(list: &str, script: &str) -> bool {
+    let script = script.to_ascii_lowercase();
+    list.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .any(|line| match line.strip_suffix('*') {
+            Some(start) => script.starts_with(start),
+            None => script == line,
+        })
+}
+
+/// Whether `script` is one of the games' generic combat scripts and not one
+/// whose talents are always kept. An enemy's Force powers and items from
+/// such a script are left to the engine's chooser
+/// (`Engine::leaves_talent_to_chooser`).
+pub(super) fn generic_combat_script(script: &str) -> bool {
+    listed(GENERIC_SCRIPTS, script) && !listed(KEPT_SCRIPTS, script)
+}
+
 /// A creature's AI event hooks: what they queue on a companion a guest
 /// drives is skipped (`Engine::own_ai_on_driven`).
 const AI_HOOKS: [Hook; 9] = [
@@ -578,7 +607,11 @@ pub(super) fn cast_cost(view: &View, thing: &Thing, row: u16) -> Option<i32> {
 /// (`effects::can_pay`), as `GetHasSpell` and the check a combat round
 /// makes before it casts have it (one it cannot pay for is not cast).
 pub(super) fn can_cast(view: &View, thing: &Thing, row: u16) -> bool {
-    let Some(c) = thing.character.as_ref().filter(|c| c.powers.has(row)) else {
+    let Some(c) = thing
+        .character
+        .as_ref()
+        .filter(|c| crate::combat::force::with_companion_feats(c.powers, &c.feats).has(row))
+    else {
         return false;
     };
     let hp = thing.hp.map_or(0, |(hp, _)| hp * HUNDREDTHS);
@@ -588,11 +621,14 @@ pub(super) fn can_cast(view: &View, thing: &Thing, row: u16) -> bool {
 }
 
 /// `who` stops what it does and fights no more: its queue cleared (unless
-/// not commandable), out of combat.
+/// not commandable), any combat round not yet begun dropped, out of combat.
 fn stop(state: &mut State, out: &mut Out, view: &View, who: ObjectId) {
     if !state.uncommandable.contains(&who.0) {
         clear_queue(state, view, who);
     }
+    state
+        .strikes
+        .retain(|strike| strike.by != who || strike.began);
     out.changes.push(Change::CancelCombat { who });
 }
 
@@ -645,6 +681,9 @@ pub(super) fn surrender(
             }
         }
     }
+    state
+        .strikes
+        .retain(|strike| strike.target != caller || strike.began);
 }
 
 /// Whether lasting effect `lasting` is the same as `effect` as TSL's
@@ -731,7 +770,7 @@ fn effect_type(modifies: Modifies, amount: i16) -> &'static str {
         // No `EFFECT_TYPE_…` names one in either game's nwscript.nss.
         Modifies::DamageShield => "EFFECT_TYPE_INVALIDEFFECT",
         // Nor does the executables' table (`GetEffectTypeScriptConstant`).
-        Modifies::BlasterDeflection => "EFFECT_TYPE_INVALIDEFFECT",
+        Modifies::BlasterDeflection | Modifies::AssuredDeflection => "EFFECT_TYPE_INVALIDEFFECT",
         Modifies::Skill if up => "EFFECT_TYPE_SKILL_INCREASE",
         Modifies::Skill => "EFFECT_TYPE_SKILL_DECREASE",
         Modifies::AssuredHit => "EFFECT_TYPE_ASSUREDHIT",
@@ -1379,6 +1418,7 @@ impl Engine<'_> {
                     | Effect::Poison { .. }
                     | Effect::Pushed { .. }
                     | Effect::Knockdown
+                    | Effect::ForceJump { .. }
             );
             let lasting = matches!(
                 leaf,
@@ -1843,9 +1883,10 @@ impl Engine<'_> {
     /// module's, an area's or a trigger's, another object's) still steers
     /// it.
     fn own_ai_on_driven(&self, who: ObjectId, action: &Action) -> bool {
-        let driven = self.view.thing(who).is_some_and(|thing| {
-            thing.kind.is_some() && thing.character.is_some_and(|c| c.driver.is_some())
-        });
+        let driven = self
+            .view
+            .thing(who)
+            .is_some_and(|thing| thing.character.is_some_and(|c| c.driver.is_some()));
         let fights = matches!(
             action,
             Action::Attack { .. }
@@ -1854,6 +1895,105 @@ impl Engine<'_> {
                 | Action::SwitchWeapons
         );
         driven && fights && self.event.ai == Some(who)
+    }
+
+    /// Whether a talent that `who`'s own AI queues is left to the engine's
+    /// chooser (`combat::choose`) and dropped. Only a talent that `who`'s
+    /// own AI run queues can be dropped. A talent that another script
+    /// queues, such as a conversation's, is kept. A droid's own weapon
+    /// (`spells::droid_weapon`), custom enemy-only powers (`Menu::None`),
+    /// custom mod item-spells (`items::use_of(row).is_none()`), and any other
+    /// row the chooser cannot classify or cast are kept for scripts so they are
+    /// never silently dropped.
+    ///
+    /// The engine chooses a party member's Force powers, grenades and feat
+    /// lines. So a handled Force power, item spell or feat line of a party
+    /// member is dropped. This is true however the script made the talent,
+    /// by name (`TalentSpell`) or by search (`GetCreatureTalentBest`). A
+    /// party member's healing item (a medpac, or a repair kit for a droid)
+    /// is kept, so the original script still decides when a hurt companion
+    /// heals.
+    ///
+    /// The engine also chooses the Force powers, items and feat lines of
+    /// every other creature. Such a handled talent of such a creature, its
+    /// healing items too, is dropped when the script that began its AI run
+    /// (`Event::ai_script`) is one of the games' generic combat scripts
+    /// (`generic_combat_script`). A boss's own script is not in that list,
+    /// so the boss still casts its set pieces.
+    ///
+    /// A feat is left to the chooser only when it belongs to one of the six
+    /// feat lines the chooser picks (`FeatLine`), such as Flurry or Rapid
+    /// Shot. A creature its scripts set to attack with its weapon only
+    /// (`NPC_AISTYLE_MELEE_ATTACK`) keeps all of its scripted talents because
+    /// it chooses nothing.
+    fn leaves_talent_to_chooser(&self, who: ObjectId, talent: Use) -> bool {
+        use crate::combat::bar::FeatLine;
+        use crate::combat::{choose, force, items, spells};
+        if self.event.ai != Some(who) {
+            return false;
+        }
+        let attacks_only =
+            self.state.party.ai_styles.get(&who.0) == Some(&super::party::NPC_AISTYLE_MELEE_ATTACK);
+        if attacks_only {
+            return false;
+        }
+        let party = self.character(who).is_some_and(|c| c.party);
+        let generic = || (self.event.ai_script.as_deref()).is_some_and(generic_combat_script);
+        match talent {
+            Use::Feat(row) => FeatLine::of(row).is_some() && (party || generic()),
+            Use::Power(row) if spells::droid_weapon(row) => false,
+            Use::Power(row) => {
+                let handled = spells::kind_of_row(row).is_some()
+                    || items::use_of(row).is_some()
+                    || (force::scripted(Some(self.library), row)
+                        && choose::kind_of(row, self.library.spell_facts(row)).is_some());
+                if !handled {
+                    return false;
+                }
+                if party {
+                    !matches!(
+                        items::use_of(row),
+                        Some(items::Use::Heal { .. } | items::Use::Squad { .. })
+                    )
+                } else {
+                    generic()
+                }
+            }
+        }
+    }
+
+    /// Writes one line to the choice log (`combat::choose::logging`) for a
+    /// talent that a creature outside the party queues from its own AI
+    /// event. The line names the creature's tag, the script that began the
+    /// event (`Event::ai_script`), and the power's `spells.2da` row or the
+    /// feat's `feat.2da` row. An item spell's line also names the item's
+    /// use. The line says whether the talent was queued (`queued`) or left
+    /// to the engine's chooser. The log only writes lines. It never changes
+    /// what is queued.
+    fn log_own_talent(&self, who: ObjectId, talent: Use, queued: bool) {
+        use crate::combat::{choose, items};
+        let party = self.character(who).is_some_and(|c| c.party);
+        if !choose::logging() || party || self.event.ai != Some(who) {
+            return;
+        }
+        let tag = self.instance(who).map_or("", |facts| facts.tag.as_str());
+        let script = self.event.ai_script.as_deref().unwrap_or("");
+        let what = match talent {
+            Use::Power(row) => match items::use_of(row) {
+                Some(used) => format!("item spell {row} ({used:?})"),
+                None => format!("power {row}"),
+            },
+            Use::Feat(row) => format!("feat {row}"),
+        };
+        let fate = if queued {
+            "queued"
+        } else {
+            "left to the chooser"
+        };
+        eprintln!(
+            "talent {} ms {tag} from {script}: {what}, {fate}",
+            self.view.now_ms
+        );
     }
 
     /// Where one standing at `from` flees `threat` to, past `range` from it
@@ -2197,11 +2337,11 @@ impl Engine<'_> {
                         || self.exists(id),
                 )
             }
-            // The original walks its list of players and gives each one's
-            // main character (`View::main_characters`). A leader change moves none of
-            // them: with a companion leading, `GetFirstPC` is still the
-            // main character, who then follows.
-            GetFirstPC => self.first(caller, walk::MAIN_CHARACTERS, self.main_characters()),
+            // `GetFirstPC` / `GetNextPC` walk every seat's main character followed
+            // by the party companions (`pcs`). Area scripts such as Dxun's
+            // Mandalorian battle circle iterate the party with `GetNextPC()` to
+            // bench and warp companions before a solo duel begins.
+            GetFirstPC => self.first(caller, walk::MAIN_CHARACTERS, self.pcs()),
             GetNextPC => self.next(caller, walk::MAIN_CHARACTERS),
             // The first seat's main character leads, or the companion made leader
             // (`SetPartyLeader`, `Action::SetLeader`), which the first seat
@@ -2757,16 +2897,14 @@ impl Engine<'_> {
                     None => Value::Vector([0.0; 3]),
                 }
             }
-            // TSL's: an object drawn or not. Every object is drawn here, so
-            // turning it on changes nothing (`k_fab_fade_sp` does, for the
-            // creatures it fades in); turning it off is still a gap.
+            // TSL's: an object drawn or not (`EnableRendering`).
             EnableRendering => {
-                if int(args, 1) == 0 {
-                    *self
-                        .report
-                        .gaps
-                        .entry("EnableRendering (off)".into())
-                        .or_insert(0) += 1;
+                let who = object(args, 0);
+                if who != ObjectId::INVALID {
+                    self.out.changes.push(Change::Render {
+                        who,
+                        enabled: int(args, 1) != 0,
+                    });
                 }
                 Value::Int(0)
             }
@@ -2867,7 +3005,11 @@ impl Engine<'_> {
                 let held =
                     bound == ActionUseTalentOnObject && state.talk.holds_world(&view.seat_bodies());
                 match talent(args, 0) {
-                    Some(Use::Power(row)) if held && view.thing(target).is_some() => {
+                    Some(Use::Power(row))
+                        if held
+                            && !crate::combat::grenades::is_grenade(row)
+                            && view.thing(target).is_some() =>
+                    {
                         let cast = Action::Cast {
                             row,
                             target: Target::Object(target),
@@ -2876,7 +3018,29 @@ impl Engine<'_> {
                         };
                         self.queue(caller, cast)
                     }
+                    // A talent of a creature's own AI is not queued when
+                    // `leaves_talent_to_chooser` says so. A power cast while
+                    // a conversation holds the world (above) is kept. The
+                    // script chose whom a feat is used on, so it attacks
+                    // that target with the line the engine chose. A feat
+                    // used at a location, or on the character itself, is
+                    // used on whom it fights, so it attacks that one.
+                    Some(talent) if self.leaves_talent_to_chooser(caller, talent) => {
+                        self.log_own_talent(caller, talent, false);
+                        let fought = || self.character(caller).and_then(|c| c.target);
+                        let on = Some(target)
+                            .filter(|on| *on != ObjectId::INVALID && *on != caller)
+                            .or_else(fought);
+                        match (talent, on) {
+                            (Use::Feat(_), Some(target)) => {
+                                let passive = false;
+                                self.queue(caller, Action::Attack { target, passive })
+                            }
+                            _ => Value::Int(0),
+                        }
+                    }
                     Some(talent) if target != ObjectId::INVALID => {
+                        self.log_own_talent(caller, talent, true);
                         self.queue(caller, Action::Talent { talent, target })
                     }
                     _ => Value::Int(0),
@@ -2892,6 +3056,7 @@ impl Engine<'_> {
                         && self.has_talent(caller, Use::Feat(feat))
                         && view.thing(object(args, 1)).is_some() =>
                 {
+                    self.log_own_talent(caller, Use::Feat(feat), true);
                     let action = Action::Talent {
                         talent: Use::Feat(feat),
                         target: object(args, 1),
@@ -3047,7 +3212,13 @@ impl Engine<'_> {
             // lasts as the effect does (`Modifies::Icon`, the HUD's arrows).
             SetEffectIcon => match self.effect_arg(args, 0) {
                 Some(effect) => {
-                    let row = int(args, 1).clamp(0, i32::from(i16::MAX)) as i16;
+                    let raw = int(args, 1);
+                    let mapped = if self.library.is_lent_script(self.script) {
+                        self.library.lent_icon(raw)
+                    } else {
+                        raw
+                    };
+                    let row = mapped.clamp(0, i32::from(i16::MAX)) as i16;
                     let icon = Effect::Modifier {
                         modifies: Modifies::Icon,
                         amount: row,
@@ -3262,7 +3433,7 @@ impl Engine<'_> {
                 usize::try_from(int(args, 0))
                     .ok()
                     .zip(self.character(self.skilled(object(args, 1))))
-                    .is_some_and(|(skill, c)| c.sheet.skills.get(skill).is_some_and(|r| *r > 0)),
+                    .is_some_and(|(skill, c)| crate::stealth::has_skill(&c.sheet, skill)),
             ),
             // Both games': the rank with its effects and worn items, feats
             // and the key ability's modifier, as their executables read it
@@ -3372,6 +3543,9 @@ impl Engine<'_> {
                 let who = object(args, 0);
                 if self.character(who).is_some() {
                     self.clear_all(who);
+                    self.state
+                        .strikes
+                        .retain(|strike| strike.by != who || strike.began);
                     self.out.changes.push(Change::CancelCombat { who });
                 }
                 Value::Int(0)
@@ -3547,11 +3721,19 @@ impl Engine<'_> {
                 }
                 Value::Int(0)
             }
+            // An item used through an action is used on its user, while the
+            // use runs (`Character::item_use`).
             GetAttemptedSpellTarget => maybe(
                 view.intents
                     .get(&caller.0)
                     .filter(|intent| intent.talent.is_some())
-                    .map(|intent| intent.target),
+                    .map(|intent| intent.target)
+                    .or_else(|| {
+                        let using = (view.thing(caller)).is_some_and(|thing| {
+                            thing.character.is_some_and(|c| c.item_use.is_some())
+                        });
+                        using.then_some(caller)
+                    }),
             ),
             GetAttemptedMovementTarget => maybe(
                 state
@@ -3855,6 +4037,7 @@ impl Engine<'_> {
                 )
             }
             EffectAssuredHit => self.modifier(Modifies::AssuredHit, 1, 0),
+            EffectAssuredDeflection => self.modifier(Modifies::AssuredDeflection, int(args, 0), 0),
             EffectForceResistanceIncrease => {
                 self.modifier(Modifies::ForceResistance, int(args, 0), 0)
             }
@@ -4196,6 +4379,13 @@ impl Engine<'_> {
                 }) {
                     return Value::Int(2);
                 }
+                // A throw's delivery already rolled this and the target did
+                // not resist (`Cast::rolled`).
+                if self.spell.is_some_and(|cast| {
+                    cast.caster == object(args, 0) && cast.rolled_for(object(args, 1)).is_some()
+                }) {
+                    return Value::Int(0);
+                }
                 let granted: i32 = target
                     .lasting
                     .iter()
@@ -4223,8 +4413,16 @@ impl Engine<'_> {
                 {
                     return Value::Int(2);
                 }
-                let d20 = self.rng.below(20) as i32 + 1;
-                let saved = d20 + them.sheet.save(index) >= int(args, 1);
+                // A throw's delivery already rolled the Reflex save
+                // (`Cast::rolled`): its answer stands.
+                let rolled = self
+                    .spell
+                    .filter(|_| index == 1)
+                    .and_then(|cast| cast.rolled_for(object(args, 0)));
+                let saved = rolled.unwrap_or_else(|| {
+                    let d20 = self.rng.below(20) as i32 + 1;
+                    d20 + them.sheet.save(index) >= int(args, 1)
+                });
                 if !saved {
                     let save = crate::combat::force::HoldSave {
                         index: index as u8,
@@ -4257,8 +4455,12 @@ impl Engine<'_> {
                 let Some(them) = self.character(object(args, 1)) else {
                     return Value::Int(damage);
                 };
-                let d20 = self.rng.below(20) as i32 + 1;
-                let saved = d20 + them.sheet.save(1) >= int(args, 2);
+                // A throw's delivery already rolled it (`Cast::rolled`).
+                let rolled = self.spell.and_then(|cast| cast.rolled_for(object(args, 1)));
+                let saved = rolled.unwrap_or_else(|| {
+                    let d20 = self.rng.below(20) as i32 + 1;
+                    d20 + them.sheet.save(1) >= int(args, 2)
+                });
                 Value::Int(if saved {
                     damage / rules::scripts::answers::REFLEX_DIVISOR
                 } else {
@@ -4308,6 +4510,10 @@ impl Engine<'_> {
                     .flatten();
                 self.effect_value(Effect::Pushed { from })
             }
+            EffectForceJump => self.effect_value(Effect::ForceJump {
+                target: object(args, 0),
+                advanced: int(args, 1),
+            }),
             // A deliberate deviation (I22 C10: JA delivers, KOTOR decides):
             // the shove and the thrown blade are JA's own delivery, so these
             // change nothing here. The fizzle's and the resist's own looks
@@ -4760,7 +4966,13 @@ impl Engine<'_> {
                         caller,
                         self.script,
                         code,
-                        (self.spell.cloned(), talk, self.event.cue, run, ai),
+                        (
+                            self.spell.map(super::Cast::deferred),
+                            talk,
+                            self.event.cue,
+                            run,
+                            ai,
+                        ),
                         self.library.script_digest(self.script),
                     );
                     if let Some(deferred) = state.delayed.last_mut() {
@@ -4775,7 +4987,13 @@ impl Engine<'_> {
                     let talk = super::dialogue::running(&state.talk, &self.event);
                     let run = deferring_run(&self.event, caller);
                     let ai = self.event.ai == Some(target);
-                    let carried = (self.spell.cloned(), talk, self.event.cue, run, ai);
+                    let carried = (
+                        self.spell.map(super::Cast::deferred),
+                        talk,
+                        self.event.cue,
+                        run,
+                        ai,
+                    );
                     let digest = self.library.script_digest(self.script);
                     self.out.assigned.push(state.next);
                     state.defer(now, target, self.script, code, carried, digest);
@@ -4996,6 +5214,7 @@ impl Engine<'_> {
                     self.place(args, 0)
                 };
                 if let Some((to, yaw)) = place {
+                    self.state.end_forced_move(caller);
                     self.out.changes.push(Change::Jump {
                         who: caller,
                         to,
@@ -5217,11 +5436,20 @@ impl Engine<'_> {
                 Value::Int(0)
             }
             GetCurrentAction => {
-                let front = state
-                    .actions
-                    .get(&object(args, 0).0)
-                    .and_then(|queue| queue.first());
-                let name = front.map_or("ACTION_INVALID", |queued| queued.action.constant());
+                let who = object(args, 0);
+                // An item used through an action is its current action
+                // while the use runs (`Character::item_use`).
+                let using = (view.thing(who)).and_then(|thing| thing.character?.item_use);
+                let front = state.actions.get(&who.0).and_then(|queue| queue.first());
+                let name = match (using, front) {
+                    (Some(row), _) => Action::Talent {
+                        talent: Use::Power(row),
+                        target: who,
+                    }
+                    .constant(),
+                    (None, Some(queued)) => queued.action.constant(),
+                    (None, None) => "ACTION_INVALID",
+                };
                 self.action_value(name)
             }
             SetCommandable => {
@@ -5575,6 +5803,7 @@ impl Engine<'_> {
             | HoursToSeconds
             | TurnsToSeconds
             | AngleToVector
+            | VectorToAngle
             | GetGameDifficulty
             | IsMoviePlaying
             | QueueMovie
@@ -6332,6 +6561,19 @@ impl Engine<'_> {
     /// drives. `is_pc` is the question that includes them.
     fn main_characters(&self) -> Vec<ObjectId> {
         self.view.main_characters(&self.state.party)
+    }
+
+    /// Every seat's main character followed by the current party companions
+    /// (deduplicated, preserving order) for `GetFirstPC` / `GetNextPC`.
+    fn pcs(&self) -> Vec<ObjectId> {
+        let mut out = self.main_characters();
+        for creature in self.state.party.creatures() {
+            let id = ObjectId(creature);
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+        out
     }
 
     /// While a companion leads, this is that companion and not the main

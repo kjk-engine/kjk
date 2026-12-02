@@ -89,6 +89,16 @@ const B_MOST: f32 = 6.0;
 /// Where a room's lamps do not reach its level in `b`, an even light shows
 /// this share of the level.
 const B_FILL_SHARE: f32 = 0.4;
+/// A room shows some share of its stored level, and a lightmap of the room
+/// that takes its fill from its stored light aims at that share of its own
+/// stored level. The lightmap takes more of its stored light only when its
+/// mean level is under this share of that aim. A lightmap nearer than that is
+/// left as it is, because the lamps' light varies from one lightmap to the
+/// next by about that much.
+const B_MAP_SHORT: f32 = 0.8;
+/// The least stored level of a texel that counts in a lightmap's share of its
+/// stored light.
+const B_MAP_LIT: f32 = 0.02;
 
 const MODE_DIRECT_SOFT: u32 = 1;
 const MODE_BOUNCE_NEW: u32 = 3;
@@ -1628,23 +1638,97 @@ pub(super) fn bake_lights(
             .map(|map| even_of_room.get(&room_name(map)).copied())
             .collect();
         let floor_lin = Vec3::splat(options.ambient_floor.max(0.0));
+        // Each lightmap's fill. A room's fill is judged by the room's mean
+        // level, and a room whose mean reaches its level can still hold a
+        // lightmap far under its own stored level: in `m02ab_02d` the road
+        // of lightmaps 2 and 3 came out black beside the rest of the room.
+        // A room shows some share of its stored level, over the texels where
+        // the stored lightmap shows light. A lightmap of the room that shows
+        // less than `B_MAP_SHORT` of that share of its own stored level takes
+        // more of its stored light, until it shows the room's share or the
+        // most fill. The share is at most 1, so that no lightmap is lifted
+        // past the stored light of the game's own.
+        let mut fill_of_map: Vec<f32> =
+            even.iter().map(|even| even.map_or(0.0, |(fill, _)| fill)).collect();
+        if options.fill_stored && !options.no_even {
+            for room in &rooms.rooms {
+                if !pattern_mean.contains_key(&room.name) {
+                    continue;
+                }
+                let lit: Vec<usize> = (texels_of_room[&room.name].iter().copied())
+                    .filter(|&i| luma(stored_at(&points[i])) > B_MAP_LIT)
+                    .collect();
+                let mut by_map: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
+                for &i in &lit {
+                    by_map.entry(points[i].map).or_default().push(i);
+                }
+                let mean_of = |group: &[usize], fill: f32| {
+                    group
+                        .iter()
+                        .map(|&i| {
+                            let scale = even[points[i].map].map_or(rooms.scale[points[i].map], |(_, scale)| scale);
+                            luma(stored_level(sun_light[i] + lamps_alone[i] * scale + pattern[i] * fill))
+                        })
+                        .sum::<f32>()
+                        / group.len() as f32
+                };
+                let stored_mean = |group: &[usize]| {
+                    group.iter().map(|&i| luma(stored_at(&points[i]))).sum::<f32>() / group.len() as f32
+                };
+                if lit.is_empty() {
+                    continue;
+                }
+                let room_fill = even_of_room.get(&room.name).map_or(0.0, |(fill, _)| *fill);
+                let share = (mean_of(&lit, room_fill) / stored_mean(&lit)).min(1.0);
+                for (map, group) in by_map {
+                    let target = share * stored_mean(&group);
+                    if mean_of(&group, room_fill) >= B_MAP_SHORT * target {
+                        continue;
+                    }
+                    let (mut low, mut high) = (room_fill, fill_most);
+                    for _ in 0..30 {
+                        let middle = 0.5 * (low + high);
+                        if mean_of(&group, middle) < target {
+                            low = middle;
+                        } else {
+                            high = middle;
+                        }
+                    }
+                    fill_of_map[map] = 0.5 * (low + high);
+                    let n = group.len() as f32;
+                    let at = group.iter().map(|&i| points[i].at).sum::<Vec3>() / n;
+                    let facing = group.iter().map(|&i| points[i].normal).sum::<Vec3>().normalize_or_zero();
+                    outln!(
+                        "    {} takes a fill of {:.4} of its own, under the room's {room_fill:.4}: its level is {:.4} of {target:.4}; its {} texels lie around {:.2} {:.2} {:.2}, facing {:.2} {:.2} {:.2}",
+                        maps[map].name,
+                        fill_of_map[map],
+                        mean_of(&group, fill_of_map[map]),
+                        group.len(),
+                        at.x, at.y, at.z, facing.x, facing.y, facing.z
+                    );
+                }
+            }
+        }
         let shown: Vec<Vec3> = (0..count)
             .map(|i| {
                 let map = points[i].map;
-                let (fill, scale) = even[map].unwrap_or((0.0, rooms.scale[map]));
-                (sun_light[i] + lamps_alone[i] * scale + pattern[i] * fill).max(floor_lin)
+                let scale = even[map].map_or(rooms.scale[map], |(_, scale)| scale);
+                (sun_light[i] + lamps_alone[i] * scale + pattern[i] * fill_of_map[map]).max(floor_lin)
             })
             .collect();
         let mut fills: std::collections::BTreeMap<String, f32> = Default::default();
-        for (room, (fill, _)) in &even_of_room {
-            if let Some(mean) = pattern_mean.get(room) {
-                fills.insert(room.clone(), fill / mean);
+        for (map, name) in maps.iter().map(|map| &map.name).enumerate() {
+            if even[map].is_none() && fill_of_map[map] <= 0.0 {
+                continue;
+            }
+            if let Some(mean) = pattern_mean.get(&room_name(&maps[map])) {
+                fills.insert(name.clone(), fill_of_map[map] / mean);
             }
         }
         let written: Vec<Vec3> = (0..count)
             .map(|i| {
                 let map = points[i].map;
-                if fills.contains_key(&room_name(&maps[map])) {
+                if fills.contains_key(&maps[map].name) {
                     let scale = even[map].map_or(rooms.scale[map], |(_, scale)| scale);
                     (sun_light[i] + lamps_alone[i] * scale).max(floor_lin)
                 } else {
@@ -1654,9 +1738,21 @@ pub(super) fn bake_lights(
             .collect();
         let nearest = nearest_texels(&maps, &points, &counted, &probe_at, &probe_maps);
         let probe_pattern = places_pattern(&pattern, &nearest, options.fill_stored);
+        // A probe or a vertex takes the fill of the lightmap of the texel
+        // nearest it. A place on lightmap 2 of a room then does not take the
+        // fill of lightmap 0. A place with no texel near keeps the room's
+        // first lightmap.
+        let fill_maps: Vec<Option<usize>> = (0..probe_range.1)
+            .map(|j| nearest[j].map(|i| points[i].map).or(probe_maps[j]))
+            .collect();
+        // Each probe's light as its room shows it: the sun and the sky, the
+        // lamps at the room's scale, and the room's even light. The linear
+        // light before the curve is kept for the live sun
+        // (`write_probes_sun`).
         let probe_linear: Vec<Vec3> = (0..probe_range.1)
             .map(|j| {
-                let (fill, scale) = probe_maps[j].map_or((0.0, 1.0), |map| even[map].unwrap_or((0.0, rooms.scale[map])));
+                let fill = fill_maps[j].map_or(0.0, |map| fill_of_map[map]);
+                let scale = probe_maps[j].map_or(1.0, |map| even[map].map_or(rooms.scale[map], |(_, scale)| scale));
                 (probe_sky[j] + probe_lamps[j] * scale + probe_pattern[j] * fill).max(floor_lin)
             })
             .collect();
@@ -1684,8 +1780,10 @@ pub(super) fn bake_lights(
                     }
                     let n = group.len() as f32;
                     let sum = |f: &dyn Fn(usize) -> Vec3| group.iter().map(|&k| f(6 * probes.len() + k)).sum::<Vec3>() / n;
-                    let (fill_scale, room) = (probe_maps[6 * probes.len() + group[0]])
-                        .map_or(((0.0, 1.0), String::new()), |map| (even[map].unwrap_or((0.0, rooms.scale[map])), room_name(&maps[map])));
+                    let first = 6 * probes.len() + group[0];
+                    let (fill_scale, room) = (probe_maps[first]).map_or(((0.0, 1.0), String::new()), |map| {
+                        ((fill_maps[first].map_or(0.0, |fill_map| fill_of_map[fill_map]), even[map].map_or(rooms.scale[map], |(_, scale)| scale)), room_name(&maps[map]))
+                    });
                     outln!(
                         "    vertices {} ({}), room {room}, fill {:.4}, scale {:.3}: direct {}, bounce {}, sky {}, fill part {}, linear {}, after the curve {}",
                         axes[axis], group.len(), fill_scale.0, fill_scale.1,
@@ -1719,7 +1817,10 @@ pub(super) fn bake_lights(
                     for &i in &group {
                         *by_room.entry(room_name(&maps[points[i].map])).or_default() += 1;
                     }
-                    let fs = |i: usize| even[points[i].map].unwrap_or((0.0, rooms.scale[points[i].map]));
+                    let fs = |i: usize| {
+                        let map = points[i].map;
+                        (fill_of_map[map], even[map].map_or(rooms.scale[map], |(_, scale)| scale))
+                    };
                     outln!(
                         "    texels {} ({}, rooms {:?}): direct {}, bounce {}, sky {}, fill part {}, after the curve {}, stored {}",
                         axes[axis], group.len(), by_room,
@@ -1739,17 +1840,17 @@ pub(super) fn bake_lights(
         // hold it to the floor as it holds the room's texels.
         let probe_stored: Vec<Option<usize>> = (0..probe_range.1)
             .map(|j| {
-                let map = probe_maps[j]?;
-                let filled = fills.contains_key(&room_name(&maps[map]));
+                let map = fill_maps[j]?;
+                let filled = fills.contains_key(&maps[map].name);
                 nearest[j].filter(|_| filled || options.floor.is_some())
             })
             .collect();
         let probe_linear: Vec<Vec3> = (0..probe_range.1)
             .map(|j| {
-                let in_files = probe_maps[j].is_some_and(|map| fills.contains_key(&room_name(&maps[map])));
+                let in_files = fill_maps[j].is_some_and(|map| fills.contains_key(&maps[map].name));
                 if in_files && probe_stored[j].is_some() {
                     let scale = probe_maps[j].map_or(1.0, |map| even[map].map_or(rooms.scale[map], |(_, scale)| scale));
-                    probe_sky[j] + probe_lamps[j] * scale
+                    (probe_sky[j] + probe_lamps[j] * scale).max(floor_lin)
                 } else {
                     probe_linear[j]
                 }
@@ -1758,8 +1859,9 @@ pub(super) fn bake_lights(
         let probe_light: Vec<Vec3> = probe_linear.iter().map(|light| stored_level(*light)).collect();
         let probe_indirect_linear: Vec<Vec3> = (0..6 * probes.len())
             .map(|j| {
-                let in_files = probe_maps[j].is_some_and(|map| fills.contains_key(&room_name(&maps[map])));
-                let (fill, scale) = probe_maps[j].map_or((0.0, 1.0), |map| even[map].unwrap_or((0.0, rooms.scale[map])));
+                let in_files = fill_maps[j].is_some_and(|map| fills.contains_key(&maps[map].name));
+                let fill = fill_maps[j].map_or(0.0, |map| fill_of_map[map]);
+                let scale = probe_maps[j].map_or(1.0, |map| even[map].map_or(rooms.scale[map], |(_, scale)| scale));
                 let indirect_sky = (probe_sky[j] - probe_sun[j] - probe_sun2[j]).max(Vec3::ZERO);
                 let base_lin = indirect_sky + probe_bounce_lamps[j] * scale;
                 if in_files && probe_stored[j].is_some() {
@@ -1833,7 +1935,7 @@ pub(super) fn bake_lights(
              # the lightmap's name and the number its stored linear light is times.\n",
         );
         for map in &maps {
-            if let Some(fill) = fills_b.get(&room_name(map)) {
+            if let Some(fill) = fills_b.get(&map.name) {
                 let _ = writeln!(text, "{} {fill:.6}", map.name);
             }
         }

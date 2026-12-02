@@ -46,6 +46,7 @@ probes!(
     ai_verbs,
     balance_verbs,
     bench,
+    boss_verbs,
     brawl_verbs,
     chain,
     check,
@@ -90,6 +91,7 @@ probes!(
     merchant_verbs,
     motion,
     move_verbs,
+    nav_scorecard,
     nav_verbs,
     net_bandwidth_verb,
     net_codec_verb,
@@ -107,6 +109,7 @@ probes!(
     detail_bake,
     light_kinds,
     lighting_pack,
+    lighting_sweep,
     room_light_fit,
     room_lights,
     routines_verbs,
@@ -117,8 +120,10 @@ probes!(
     scene_log,
     scene_sweep,
     scenes,
+    script_feat_probes,
     script_verbs,
     security_verbs,
+    seated_probes,
     sim_probes,
     sim_verbs,
     skeleton_probe,
@@ -656,6 +661,17 @@ enum LightingVerb {
         #[arg(long)]
         round: Option<String>,
     },
+    /// How bright each baked lightmap of an area is on screen, against the
+    /// game's own stored lightmap of the same name (`lighting_sweep`)
+    #[cfg(feature = "probes")]
+    Sweep {
+        /// k1 or tsl
+        game: String,
+        /// The area's module, which holds its stored lightmaps
+        module: String,
+        /// The area's folder of baked lightmaps
+        set: std::path::PathBuf,
+    },
     /// Write the second manifest of a lighting download packed before the
     /// exact lines, stamped over this machine's files (`lighting_pack`)
     #[cfg(feature = "probes")]
@@ -730,6 +746,9 @@ fn linux_environment() {
 /// Parses the command line and runs what it asks for.
 pub fn run() -> ExitCode {
     launch_times::start();
+    sim::combat::choose::log_choices(
+        std::env::var_os("KJK_CHOICE_LOG").is_some_and(|value| value == "1"),
+    );
     let cli = parse_cli();
     let size = cli.size.unwrap_or(scene::HEADLESS_SIZE);
     if cli.playtest_links {
@@ -981,6 +1000,10 @@ pub fn run() -> ExitCode {
                 label,
                 round,
             } => lighting_pack::run(&game, &folder, &out, &label, round.as_deref()),
+            #[cfg(feature = "probes")]
+            LightingVerb::Sweep { game, module, set } => {
+                lighting_sweep::run(&discover(), &game, &module, &set)
+            }
             #[cfg(feature = "probes")]
             LightingVerb::Restamp { manifest, zip, out } => {
                 lighting_pack::restamp(&manifest, &zip, &out)

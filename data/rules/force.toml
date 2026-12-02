@@ -21,33 +21,83 @@ the target's maximum vitality points or Force points.
 [pool]
 title = "Force Points"
 summary = """
-In KOTOR 1, a character's Force points regenerate 1 point at a time. An
-empty pool refills completely in {force.pool.refill_ms:s}, whatever its
-size. Force points do not regenerate while the character has a power
-active. In KOTOR 2, the party regenerates Force points by KOTOR 2's own
-rule, described at the end of this chapter.
+In KOTOR 1, a character regenerates Force points at two rates. Out of
+combat, the points return 1 at a time, and an empty pool refills completely
+in {force.pool.refill_ms:s}, whatever its size. In combat, the character
+regenerates {force.pool.combat_rate:fp} per second, plus
+{force.pool.wisdom_rate:fp} per second for each point of the character's
+Wisdom modifier. A character never regenerates less than
+{force.pool.combat_rate:fp} per second in combat. Items and effects that
+raise Force point regeneration add their percentage to the rate in combat.
+Enemies follow the same rules. After a character uses a Force power that
+costs Force points, the character's Force points do not regenerate for
+{force.pool.cast_pause_ms:s}. In KOTOR 2, the party regenerates Force
+points by KOTOR 2's own rule, described at the end of this chapter.
 """
 detail = """
-Force points also stop regenerating while the character makes a Force Jump,
-makes a lightsaber special attack or has a thrown lightsaber in the air. A
-drain power does not stop regeneration in this way. Each drain strike
-pauses it instead, as described under Drain Life. After a pause, the next
-point returns one full regeneration interval later. A power that the
-character keeps going by keeping its key pressed costs its Force points
-once for the first {force.channel.run_ms:s}. After that, it costs the same
-amount again for every second it continues.
+A party member counts as in combat while a hostile enemy is fighting near the
+party, or during a friendly-fire duel. Any other character counts as in
+combat while targeting, engaging or chasing a foe, and for
+{combat.timing.combat_ms:s} after the character's last attack and after the
+last attack against the character.
+A Force Jump
+and a toggled power, such as Force Speed or Force Armor, do not stop
+regeneration. Force points stop regenerating while the character uses
+lightning or a grip power, makes a lightsaber special attack or has a
+thrown lightsaber in the air. A drain power does not stop regeneration in
+this way. Each drain strike pauses it instead, as described under Drain
+Life. Out of combat, the next point returns one full regeneration interval
+after a pause ends. A power that the character keeps going by keeping its
+key pressed costs its Force points once for the first
+{force.channel.run_ms:s}. After that, it costs the same amount again for
+every second it continues. A character without the Force has a Stamina bar
+instead of Force points. Stamina always refills in
+{force.pool.refill_ms:s}, in combat and out of it.
 """
 applies = ["kind:force"]
 
 [pool.refill_ms]
 name = "Force Point Regeneration"
 type = "u64"
-value = 20_000
+value = 15_000
 unit = "ms"
 range = [1000, 120_000]
-summary = "An empty pool of Force points refills in {force.pool.refill_ms:s}, whatever its size. The points return 1 at a time."
-source = "ours, after JA's 20 s for a full pool"
+summary = "An empty pool of Force points refills in {force.pool.refill_ms:s} out of combat, whatever its size. In KOTOR 1, the points return 1 at a time."
+source = "the owner's decision, 2026-11-30, faster than JA's 20 s and TSL's 90 s"
 see = "sim::combat::force::regen_every"
+applies = ["kind:force"]
+
+[pool.combat_rate]
+name = "Force Point Regeneration in Combat"
+type = "i32"
+value = 100
+unit = "hundredths FP"
+range = [0, 2000]
+summary = "In KOTOR 1, a character with Force points regenerates {force.pool.combat_rate:fp} per second in combat, plus the bonus for Wisdom. A character never regenerates less than this in combat."
+source = "ours (Force rebalance, rule 1)"
+see = "sim::combat::force::combat_rate"
+applies = ["kind:force"]
+
+[pool.wisdom_rate]
+name = "Wisdom Bonus to Regeneration"
+type = "i32"
+value = 50
+unit = "hundredths FP"
+range = [0, 1000]
+summary = "In KOTOR 1, a character in combat regenerates {force.pool.wisdom_rate:fp} more per second for each point of the character's Wisdom modifier. A character with 18 Wisdom has a modifier of +4 and regenerates 3 Force points per second in combat."
+source = "ours (Force rebalance, rule 1)"
+see = "sim::combat::force::combat_rate"
+applies = ["kind:force"]
+
+[pool.cast_pause_ms]
+name = "Pause After a Power"
+type = "u64"
+value = 1000
+unit = "ms"
+range = [0, 10_000]
+summary = "After a character uses a Force power that costs Force points, the character's Force points do not regenerate for {force.pool.cast_pause_ms:s}. A Force Jump does not count as a power for this rule."
+source = "ours (Force rebalance, rule 2: the length of the hand gesture)"
+see = "sim::combat::force::ForceState::pausing"
 applies = ["kind:force"]
 
 [casting]
@@ -95,18 +145,22 @@ applies = ["kind:force"]
 [channel]
 title = "Lightning and Drain"
 summary = """
-Lightning and drain powers strike once every {force.channel.tick_ms:s}
-while they are active. One use lasts {force.channel.run_ms:s}. At ranks 2
-and 3, the Jedi can keep the power going by keeping its key pressed. At
+One use of a lightning or drain power lasts {force.channel.run_ms:s}. At
 ranks 1 and 2, the power strikes the first target in the Jedi's line of
 sight, up to {force.channel.line_range:m} away. At rank 3, it strikes
-everyone in a cone in front of the Jedi.
+everyone in a cone in front of the Jedi. When the power's script runs, one
+use strikes once, runs the script once and costs the listed Force points
+once. A Jedi who keeps the key pressed uses the power again as soon as its
+delay is over.
 """
 detail = """
-Shock, Force Lightning, Force Storm, Drain Life and Death Field run the
-power's own script when it is available. The script then sets the damage.
-The power strikes at once, and then once every
-{force.channel.impact_every_ms:s} for as long as the key stays pressed.
+Shock, Force Lightning, Force Storm, Drain Life, Death Field and Drain
+Force run the power's own script when it is available, and the script sets
+the damage. When the script does not run, the power strikes once every
+{force.channel.tick_ms:s} while it is active. At ranks 2 and 3, the Jedi
+can then keep the power going by keeping its key pressed. It costs its
+Force points once for the first {force.channel.run_ms:s}, and the same
+amount again for every second it continues.
 """
 applies = ["spell:FORCE_POWER_SHOCK", "spell:FORCE_POWER_LIGHTNING", "spell:FORCE_POWER_FORCE_STORM", "spell:FORCE_POWER_DRAIN_LIFE", "spell:FORCE_POWER_DEATH_FIELD", "spell:FORCE_POWER_DRAIN_FORCE", "spell:FORCE_POWER_IMPROVED_DRAIN_FORCE", "spell:FORCE_POWER_MASTER_DRAIN_FORCE"]
 
@@ -116,7 +170,7 @@ type = "u64"
 value = 50
 unit = "ms"
 range = [10, 1000]
-summary = "Hits every {force.channel.tick_ms:s} while active."
+summary = "When the power's script does not run, the power hits every {force.channel.tick_ms:s} while it is active."
 source = "JA"
 see = "sim::world::powers::Cast::run"
 
@@ -127,11 +181,16 @@ value = 500
 unit = "ms"
 range = [50, 5000]
 summary = """
-A tap lasts {force.channel.run_ms:s}. Hold the key to keep channeling — you
-pay the Force cost up front for the first {force.channel.run_ms:s}, then
-again for each second you hold it.
+One use of a lightning or drain power lasts {force.channel.run_ms:s}, and
+the Jedi pays its Force points when it starts. When the power's script
+does not run, the Jedi can keep the power going by keeping the key
+pressed. The Jedi then pays the same amount again for each second the
+power continues.
 """
-detail = "Applies to lightning, drain, and grip powers. If a target resists Choke, it ends after this time."
+detail = """
+This time also applies to grip powers. If a target resists Choke, the grip
+ends after this time.
+"""
 source = "JA"
 see = "sim::combat::force::channel_cost"
 applies = ["spell:FORCE_POWER_SHOCK", "spell:FORCE_POWER_LIGHTNING", "spell:FORCE_POWER_FORCE_STORM", "spell:FORCE_POWER_DRAIN_LIFE", "spell:FORCE_POWER_DEATH_FIELD", "spell:FORCE_POWER_WOUND", "spell:FORCE_POWER_CHOKE", "spell:FORCE_POWER_KILL", "spell:FORCE_POWER_FORCE_CRUSH", "spell:FORCE_POWER_DRAIN_FORCE", "spell:FORCE_POWER_IMPROVED_DRAIN_FORCE", "spell:FORCE_POWER_MASTER_DRAIN_FORCE"]
@@ -144,8 +203,9 @@ unit = "ms"
 labels = ["rank 1", "ranks 2 and 3"]
 range = [0, 20_000]
 summary = """
-Cooldown after ending: {force.channel.delay_ms[0]:s} (rank 1) or
-{force.channel.delay_ms[1]:s} (ranks 2 and 3).
+After a use of a lightning or drain power ends, the Jedi must wait
+{force.channel.delay_ms[0]:s} (rank 1) or {force.channel.delay_ms[1]:s}
+(ranks 2 and 3) before using it again.
 """
 source = "JA"
 see = "sim::world::powers::Cast::end"
@@ -153,11 +213,11 @@ applies = ["spell:FORCE_POWER_SHOCK", "spell:FORCE_POWER_LIGHTNING", "spell:FORC
 
 [channel.line_range]
 name = "Lightning and Drain Range"
-value = 2048.0
+value = 590.0
 unit = "units"
 range = [256, 8192]
 summary = "Reaches up to {force.channel.line_range:m} in line of sight (ranks 1 and 2)."
-source = "JA"
+source = "ours (the Force rebalance's 15 m reach; JA's is 2048 units)"
 see = "sim::world::powers::Cast::caught"
 applies = ["spell:FORCE_POWER_SHOCK", "spell:FORCE_POWER_LIGHTNING", "spell:FORCE_POWER_DRAIN_LIFE", "spell:FORCE_POWER_DRAIN_FORCE", "spell:FORCE_POWER_IMPROVED_DRAIN_FORCE"]
 
@@ -169,24 +229,14 @@ summary = "Rank 3 lightning and drain hit enemies in a front cone (dot-product t
 source = "JA"
 see = "sim::world::powers::Cast::caught"
 
-[channel.impact_every_ms]
-name = "Scripted Strike Interval"
-type = "u64"
-value = 1000
-unit = "ms"
-range = [50, 5000]
-summary = "Deals its scripted hit immediately, then once every {force.channel.impact_every_ms:s} while held."
-source = "ours"
-see = "sim::world::powers::Cast::run"
-applies = ["spell:FORCE_POWER_SHOCK", "spell:FORCE_POWER_LIGHTNING", "spell:FORCE_POWER_FORCE_STORM", "spell:FORCE_POWER_DRAIN_LIFE", "spell:FORCE_POWER_DEATH_FIELD"]
-
 [push]
 title = "Force Push, Force Whirlwind and Force Wave"
 summary = """
 Throws enemies backward and off their feet; closer targets are thrown
 harder. Force Push hits one target up to {force.push.aimed_reach:m} away.
-Force Whirlwind and Force Wave hit every enemy in front of you up to
-{force.push.area_reach:m} away. Force Pull works the same way in reverse,
+Force Whirlwind hits every enemy in front of you up to
+{force.push.area_reach[0]:m} away, and Force Wave every enemy up to
+{force.push.area_reach[1]:m} away. Force Pull works the same way in reverse,
 sharing your Force Push rank and Force cost.
 """
 detail = """
@@ -202,21 +252,25 @@ applies = ["spell:FORCE_POWER_FORCE_PUSH", "spell:FORCE_POWER_FORCE_WHIRLWIND", 
 
 [push.aimed_reach]
 name = "Force Push Range"
-value = 512.0
+value = 590.0
 unit = "units"
 range = [64, 4096]
 summary = "Force Push and Force Pull reach a single target up to {force.push.aimed_reach:m} away in line of sight."
-source = "JA"
+source = "ours (the Force rebalance's 15 m reach; JA's is 512 units)"
 see = "sim::world::powers::Cast::push_pull"
 
 [push.area_reach]
 name = "Area Throw Range"
-value = 1024.0
+value = [394.0, 590.0]
 unit = "units"
+labels = ["rank 2", "rank 3"]
 range = [64, 4096]
-summary = "Force Whirlwind and Force Wave hit enemies up to {force.push.area_reach:m} away."
-detail = "When their impact scripts run, Force Push and Force Whirlwind also pick targets within this range."
-source = "JA"
+summary = """
+Force Whirlwind hits enemies up to {force.push.area_reach[0]:m} away.
+Force Wave hits enemies up to {force.push.area_reach[1]:m} away.
+"""
+detail = "When the impact script of Force Whirlwind runs, the power also picks its main target within its range."
+source = "ours (the Force rebalance's 10 m and 15 m reaches; JA's is 1024 units)"
 see = "sim::world::powers::Cast::push_pull"
 
 [push.field]
@@ -338,6 +392,29 @@ source = "JA: countering a throw"
 see = "sim::world::powers::Cast::countered"
 applies = ["spell:FORCE_POWER_FORCE_PUSH", "spell:FORCE_POWER_FORCE_WHIRLWIND", "spell:FORCE_POWER_FORCE_WAVE"]
 
+[push.saved_strength]
+name = "Saved Throw"
+value = 0.5
+unit = "×"
+range = [0, 1]
+summary = """
+Before Force Push, Force Whirlwind, Force Wave or Force Pull throws a
+target, the target may resist the Force. A target that resists is not
+thrown, not knocked down and not harmed. Otherwise the target makes a
+Reflex save against the Jedi's power DC. A target that succeeds is thrown at
+{force.push.saved_strength:bare} times the normal speed and is not knocked
+down.
+"""
+detail = """
+The rolls are the ones KOTOR's scripts use for Force powers. Force
+Resistance comes from Force Resistance, Force Immunity and items. Where the
+power's script runs, the script gets the result of the same two rolls for
+this target, so the target never rolls twice against one throw.
+"""
+source = "the owner's decision, 2026-11-29"
+see = "sim::world::powers::Cast::push_pull"
+applies = ["spell:FORCE_POWER_FORCE_PUSH", "spell:FORCE_POWER_FORCE_WHIRLWIND", "spell:FORCE_POWER_FORCE_WAVE"]
+
 [push.knockdown_ms]
 name = "Throw Knockdown"
 type = "u64"
@@ -416,11 +493,11 @@ applies = ["spell:FORCE_POWER_SHOCK", "spell:FORCE_POWER_LIGHTNING", "spell:FORC
 
 [lightning.radius]
 name = "Force Storm Range"
-value = 300.0
+value = 394.0
 unit = "units"
 range = [64, 2048]
 summary = "Force Storm reaches {force.lightning.radius:m} in a cone in front of you."
-source = "JA"
+source = "ours (the Force rebalance's 10 m reach; JA's is 300 units)"
 see = "sim::world::powers::Cast::lightning"
 
 [lightning.points]
@@ -462,11 +539,11 @@ applies = ["spell:FORCE_POWER_DRAIN_LIFE", "spell:FORCE_POWER_DEATH_FIELD", "spe
 
 [drain.radius]
 name = "Rank 3 Drain Range"
-value = 512.0
+value = 394.0
 unit = "units"
 range = [64, 2048]
 summary = "Death Field and Master Drain Force reach {force.drain.radius:m} in a cone in front of you."
-source = "JA"
+source = "ours (the Force rebalance's 10 m reach; JA's is 512 units)"
 see = "sim::world::powers::Cast::drain"
 
 [drain.points]
@@ -522,17 +599,18 @@ The grip ends when the target dies, moves out of range, or leaves your line
 of sight (and at ranks 1–2, if they leave your front arc). It also ends if
 the target's Force Resistance cancels it. When the power's script runs, the
 grip lasts until the script deals its last damage; letting go early cancels
-the remaining damage.
+the remaining damage. The Jedi then pays the power's Force points once, when
+the grip takes hold, and nothing more while the grip lasts.
 """
 applies = ["spell:FORCE_POWER_WOUND", "spell:FORCE_POWER_CHOKE", "spell:FORCE_POWER_KILL", "spell:FORCE_POWER_FORCE_CRUSH"]
 
 [grip.range]
 name = "Grip Range"
-value = 256.0
+value = 394.0
 unit = "units"
 range = [64, 2048]
 summary = "Reaches up to {force.grip.range:m} in line of sight and breaks if the target moves farther away."
-source = "JA"
+source = "ours (the Force rebalance's 10 m reach; JA's is 256 units)"
 see = "sim::world::powers::Cast::squeeze"
 
 [grip.points]
@@ -767,11 +845,14 @@ see = "sim::world::powers::toggle_length"
 [protect]
 title = "Force Aura, Force Shield and Force Armor"
 summary = """
-Lasts {force.protect.length_ms:s}. Absorbs part of incoming damage at the
-cost of Force points. Cannot be active at the same time as Force Resistance
-or Fury.
+Lasts {force.protect.length_ms:s}. Cannot be active at the same time as
+Force Resistance or Fury. When the power's script runs, the power adds the
+Defense and saving throw bonuses that its description lists, and nothing
+else. When the script does not run, the power absorbs part of incoming
+damage at the cost of Force points.
 """
 detail = """
+Damage prevention applies only when the power's script does not run.
 Damage above the per-hit cap is not reduced. If you run out of Force points,
 you take the remaining damage as normal.
 """
@@ -857,21 +938,41 @@ applies = ["spell:FORCE_POWER_RESIST_FORCE", "spell:FORCE_POWER_FORCE_IMMUNITY"]
 
 [absorb.throw_gain]
 name = "Force Regained from Throws"
-value = 6
-unit = "points"
-range = [0, 50]
-summary = "Restores {force.absorb.throw_gain:bare}% of your max Force when hit by a push or pull (doubled with Force Immunity)."
-source = "JA"
+value = 50
+unit = "%"
+range = [0, 200]
+summary = """
+A character under Force Resistance or Force Immunity who is caught by a
+Force Push, Force Whirlwind, Force Wave or Force Pull gains
+{force.absorb.throw_gain} of the Force points the caster paid for it.
+"""
+detail = """
+Jedi Academy gave a percentage of the absorbing character's own maximum
+Force points, doubled under Force Immunity. That made a large pool gain far
+more than the throw cost the caster.
+"""
+source = "the owner's decision, 2026-11-29"
 see = "sim::world::powers::Cast::push_pull"
 applies = ["spell:FORCE_POWER_RESIST_FORCE", "spell:FORCE_POWER_FORCE_IMMUNITY"]
 
 [absorb.tick_gain]
 name = "Force Regained from Strikes"
-value = 1
-unit = "points"
-range = [0, 20]
-summary = "Restores {force.absorb.tick_gain:bare}% of your max Force on each lightning or drain tick."
-source = "JA"
+value = 50
+unit = "%"
+range = [0, 200]
+summary = """
+A character under Force Resistance or Force Immunity who is struck by
+lightning or drain gains {force.absorb.tick_gain} of the Force points the
+caster pays to hold the power for each strike.
+"""
+detail = """
+A held lightning or drain power strikes once every
+{force.channel.tick_ms:s}. The cast pays the power's whole cost for its
+first {force.channel.run_ms:s}, so each strike in that time is worth that
+share of the cost. Each strike after that is worth what the caster pays for
+{force.channel.tick_ms:s} held, at the power's cost per second.
+"""
+source = "the owner's decision, 2026-11-29"
 see = "sim::world::powers::Cast::lightning"
 applies = ["spell:FORCE_POWER_RESIST_FORCE", "spell:FORCE_POWER_FORCE_IMMUNITY"]
 
@@ -923,10 +1024,23 @@ Heals you and every wounded party member within {force.heal.reach[0]:m}
 (Cure), {force.heal.reach[1]:m} (Heal), or {force.heal.reach[2]:m} (Master
 Heal). Restores {force.heal.points[0]:bare}% of max Vitality if 1 character
 is healed, {force.heal.points[1]:bare}% if 2 are healed, or
-{force.heal.points[2]:bare}% if 3 or more are healed. Costs no Force points
-if no one in range is wounded.
+{force.heal.points[2]:bare}% if 3 or more are healed. Each use costs
+{force.heal.cost_times:bare} times the Force points its description lists,
+before alignment and room adjustments. Costs no Force points if no one in
+range is wounded.
 """
 detail = "When the power's script runs, the script sets the amount healed."
+applies = ["spell:FORCE_POWER_CURE", "spell:FORCE_POWER_HEAL", "spell:FORCE_POWER_MASTER_HEAL"]
+
+[heal.cost_times]
+name = "Healing Cost Multiplier"
+type = "f32"
+value = 2.0
+unit = "×"
+range = [1.0, 5.0]
+summary = "Cure, Heal and Master Heal cost {force.heal.cost_times:bare} times the Force points their descriptions list, before alignment and room adjustments."
+source = "the owner's decision, 2026-11-30"
+see = "sim::module::ModuleData::power_cost"
 applies = ["spell:FORCE_POWER_CURE", "spell:FORCE_POWER_HEAL", "spell:FORCE_POWER_MASTER_HEAL"]
 
 [heal.reach]
@@ -1045,11 +1159,11 @@ applies = ["spell:FORCE_POWER_STUN", "spell:FORCE_POWER_STASIS", "spell:FORCE_PO
 
 [crowd.reach]
 name = "Force Power Range"
-value = 1024.0
+value = 590.0
 unit = "units"
 range = [64, 8192]
 summary = "Reaches up to {force.crowd.reach:m}."
-source = "ours (push's area reach)"
+source = "ours (the Force rebalance's 15 m reach)"
 see = "sim::world::powers::Cast::crowd_caught"
 applies = ["spell:FORCE_POWER_SLOW", "spell:FORCE_POWER_AFFLICTION", "spell:FORCE_POWER_PLAGUE", "spell:FORCE_POWER_SUPRESS_FORCE", "spell:FORCE_POWER_FORCE_BREACH", "spell:FORCE_POWER_MIND_TRICK", "spell:FORCE_POWER_CONFUSION"]
 
@@ -1396,6 +1510,7 @@ active. The character then flips in the direction of the movement key
 pressed. From rank 2, a character who presses no movement key leaps in the
 direction he or she is already moving. Force points do not regenerate
 during a Force Jump, and the character spends Force points while rising.
+A short hop that stays below the height of a normal jump costs nothing.
 """
 detail = """
 The Force Jump stays active until the character lands or falls below the
@@ -1469,16 +1584,39 @@ applies = ["feat:FORCE_JUMP", "feat:FORCE_JUMP_ADVANCED", "feat:FORCE_JUMP_MASTE
 
 [jump.cost_points]
 name = "Jump Cost"
-value = [20, 16, 12, 8, 6, 4]
-unit = "points"
+value = [350, 280, 210, 140, 105, 70]
+unit = "hundredths FP"
 labels = ["fastest", "faster", "fast", "slow", "slower", "slowest"]
-range = [0, 100]
+range = [0, 2000]
 summary = """
-Each time, a Force Jump spends {force.jump.cost_points:bare}% of the
-character's maximum Force points, from the fastest rise to the slowest.
-The amount is divided by the character's Force Jump rank.
+Each time it charges, a Force Jump costs {force.jump.cost_points[0]:fp} to
+{force.jump.cost_points[5]:fp} Force points, from the fastest rise to the
+slowest. The cost is divided by the Jump Cost Divisor of the character's
+Force Jump rank. A full jump costs about 7 Force points at rank 1, 5 at
+rank 2 and 3 at rank 3, whatever the size of the character's pool.
 """
-source = "JA"
+detail = """
+Jedi Academy charged these amounts as a share of the pool, which is
+always 100 points there. kjk charged them as a share of the character's
+maximum Force points, so a large pool paid far more for the same jump.
+"""
+source = "the owner's decision, 2026-11-29"
+see = "sim::motion::force_jump"
+applies = ["feat:FORCE_JUMP", "feat:FORCE_JUMP_ADVANCED", "feat:FORCE_JUMP_MASTERY"]
+
+[jump.cost_divisor]
+name = "Jump Cost Divisor"
+type = "i32"
+value = [1, 2, 5]
+labels = ["rank 1", "rank 2", "rank 3"]
+range = [1, 20]
+summary = """
+A Force Jump's cost is divided by {force.jump.cost_divisor[0]:bare} at
+rank 1, {force.jump.cost_divisor[1]:bare} at rank 2 and
+{force.jump.cost_divisor[2]:bare} at rank 3. A rank 3 jump rises twice as
+high as a rank 2 jump and charges for longer, so its divisor is larger.
+"""
+source = "the owner's decision, 2026-11-29"
 see = "sim::motion::force_jump"
 applies = ["feat:FORCE_JUMP", "feat:FORCE_JUMP_ADVANCED", "feat:FORCE_JUMP_MASTERY"]
 
@@ -1487,10 +1625,11 @@ title = "Regeneration in KOTOR 2"
 summary = """
 In KOTOR 2, only the party's Force users regenerate Force points. The
 regeneration rate is the sum of several parts. The first part is the base
-rate, which is different in and out of combat. Niman and Force Affinity
-raise the base rate in combat. The Wisdom modifier adds a bonus. Regenerate
-Force Points adds {force.tsl_regeneration.force_feat_rate:bare}. Items and
-effects add their own bonuses. The Force Focus form adds
+rate, which is different in and out of combat. Out of combat, the base rate
+refills an unmodified pool in {force.pool.refill_ms:s}. Niman and Force
+Affinity raise the base rate in combat. The Wisdom modifier adds a bonus.
+Regenerate Force Points adds {force.tsl_regeneration.force_feat_rate:bare}.
+Items and effects add their own bonuses. The Force Focus form adds
 {forms.focus.fp_bonus:bare}. Finally, every area has a Force rating. The
 area's Force rating lowers the rate for a dark side character, whose
 alignment is below {force.tsl_regeneration.dark_below:bare}. It raises the

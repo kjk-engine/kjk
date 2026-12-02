@@ -48,6 +48,8 @@ use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
 
 pub const SPEED_DEFENCE: [i8; 3] = rules::force_effects::speed::DEFENCE;
 pub const SPEED_ATTACKS: [i32; 3] = rules::force_effects::speed::ATTACKS;
+/// What each extra attack a round adds to a weapon hit (percent of it).
+pub const EXTRA_ATTACK_PERCENT: i32 = rules::force_effects::speed::EXTRA_ATTACK_PERCENT;
 pub const PROTECT_BONUS: [i8; 3] = rules::force_effects::protect::BONUS;
 pub const VALOR_BONUS: [u8; 3] = rules::force_effects::valor::BONUS;
 pub const VALOR_MS: u64 = rules::force_effects::valor::LENGTH_MS;
@@ -182,6 +184,9 @@ pub enum Modifies {
     /// these effects' second integer, which only an item's property sets;
     /// the routine sets the first, so it changes no deflection.
     BlasterDeflection,
+    /// `EffectAssuredDeflection`: deflects every blockable blaster bolt;
+    /// when positive (`amount > 0`), reflects them back at the shooter.
+    AssuredDeflection,
 }
 
 /// `INVISIBILITY_TYPE_NORMAL`: the invisibility its bearer's attacks end.
@@ -192,7 +197,7 @@ pub const INVISIBLE_NORMAL: i16 = 1;
 pub const POISON_ID: u32 = u32::MAX - 1;
 
 impl Modifies {
-    const ALL: [Modifies; 38] = [
+    const ALL: [Modifies; 39] = [
         Modifies::Ability,
         Modifies::Defence,
         Modifies::Save,
@@ -231,6 +236,7 @@ impl Modifies {
         Modifies::DamageReduction,
         Modifies::DamageShield,
         Modifies::BlasterDeflection,
+        Modifies::AssuredDeflection,
     ];
 
     pub fn index(self) -> u8 {
@@ -740,6 +746,15 @@ impl Effects {
             .filter(|l| l.modifies == Modifies::Disguise)
             .last()
             .map(|l| l.amount as u16)
+    }
+
+    /// Running `EffectAssuredDeflection` (`Some(reflect)` when active,
+    /// taking the highest `amount` so any positive return flag reflects).
+    pub fn assured_deflection(&self, now: u64) -> Option<i16> {
+        self.running(now)
+            .filter(|l| l.modifies == Modifies::AssuredDeflection)
+            .map(|l| l.amount)
+            .max()
     }
 
     /// The running lasting effects that count: of the bonuses (and of the
@@ -1294,7 +1309,8 @@ pub fn sheet_now(sheet: Sheet, fighter: &Fighter, now: u64) -> Sheet {
             | Modifies::Invisibility
             | Modifies::DamageReduction
             | Modifies::DamageShield
-            | Modifies::BlasterDeflection => {}
+            | Modifies::BlasterDeflection
+            | Modifies::AssuredDeflection => {}
         }
     }
     sheet.defence = sheet.defence.saturating_add(defence);
@@ -1375,7 +1391,8 @@ pub fn constitution_moved(was: &Sheet, now: &mut Sheet) {
 }
 
 /// The extra attacks a round speed gives a fighter at `now` (Knight 1,
-/// Master 2): a weapon hit's budget is multiplied by one more than these.
+/// Master 2): each adds `EXTRA_ATTACK_PERCENT` to a weapon hit's budget
+/// (`extra_attack_damage`).
 pub fn extra_attacks(force: &ForceState, effects: &Effects, now: u64) -> i32 {
     let speed = match running(force.speed_until, force.speed_level, now) {
         _ if effects.scripted(Power::Speed, now) => 0,
@@ -1383,6 +1400,15 @@ pub fn extra_attacks(force: &ForceState, effects: &Effects, now: u64) -> i32 {
         level => SPEED_ATTACKS[level - 1],
     };
     speed + effects.sum(Modifies::Attacks, now)
+}
+
+/// A weapon hit's `damage` (hundredths) with `extra` extra attacks a round
+/// (Speed's, TSL's Forms', scripts'): each adds `EXTRA_ATTACK_PERCENT` of
+/// it, so Knight Speed's one deals 1.5 times the hit and Master Speed's two
+/// twice (QUIRKS.md Q-0752; KOTOR's each add a whole attack).
+pub fn extra_attack_damage(damage: i32, extra: i32) -> i32 {
+    let percent = 100 + EXTRA_ATTACK_PERCENT * extra.max(0);
+    i32::try_from(i64::from(damage) * i64::from(percent) / 100).unwrap_or(i32::MAX)
 }
 
 /// The multiplier KOTOR's pace (out of a fight) moves `fighter` by, from
@@ -1419,11 +1445,21 @@ pub fn weakest_buff(fighter: &Fighter, now: u64) -> Option<u8> {
     .min()
 }
 
-/// Supress Force (`all` false: first- and second-tier powers) or Force
-/// Breach (`all`: every one) on a fighter at `now`: speed, protect, valor,
-/// energy resistance, absorb end.
+/// The highest rank of power Force Suppression ends.
+const SUPRESSED_RANK: u8 = rules::force_effects::dispel::SUPRESSED_RANK;
+
+/// Whether a dispel ends a running power of `level`. Force Breach (`all`)
+/// ends every level. Force Suppression ends levels up to
+/// `force_effects.dispel.supressed_rank`.
+pub fn dispel_ends(all: bool, level: u8) -> bool {
+    all || level <= SUPRESSED_RANK
+}
+
+/// Supress Force (`all` false) or Force Breach (`all`) on a fighter at
+/// `now`: the speed, protect, valor, energy resistance and absorb powers
+/// that the dispel ends (`dispel_ends`) end.
 pub fn dispel(fighter: &mut Fighter, all: bool, now: u64) {
-    let ends = |level: u8| all || level <= 2;
+    let ends = |level: u8| dispel_ends(all, level);
     let force = &mut fighter.force;
     for (until, level) in [
         (&mut force.speed_until, force.speed_level),
@@ -1436,7 +1472,7 @@ pub fn dispel(fighter: &mut Fighter, all: bool, now: u64) {
     }
     let effects = &mut fighter.effects;
     for (level, until) in [&mut effects.valor, &mut effects.resist] {
-        if *until > now && (all || *level <= 2) {
+        if *until > now && ends(*level) {
             *until = now;
         }
     }

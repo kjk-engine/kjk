@@ -83,7 +83,7 @@ pub use history::REWIND_MS;
 pub(crate) mod covert;
 mod minds;
 #[cfg(feature = "probes")]
-pub use minds::probes as minds_probes;
+pub use minds::{battle_ring_probes, probes as minds_probes};
 #[cfg(feature = "probes")]
 #[allow(
     clippy::disallowed_methods,
@@ -103,15 +103,27 @@ pub mod bloom_shot_probes;
 #[cfg(feature = "probes")]
 pub mod bulk_probes;
 #[cfg(feature = "probes")]
+pub mod choice_probes;
+#[cfg(feature = "probes")]
+pub mod companion_talent_probes;
+#[cfg(feature = "probes")]
 pub mod effects_probes;
 #[cfg(feature = "probes")]
+pub mod enemy_choice_probes;
+#[cfg(feature = "probes")]
+pub mod feat_choice_probes;
+#[cfg(feature = "probes")]
 pub mod floor_probes;
+#[cfg(feature = "probes")]
+pub mod force_points_probes;
 #[cfg(feature = "probes")]
 pub mod force_probes;
 #[cfg(feature = "probes")]
 pub mod held_probes;
 #[cfg(feature = "probes")]
 pub mod hold_probes;
+#[cfg(feature = "probes")]
+pub mod medpac_hit_probes;
 mod minigame;
 #[cfg(feature = "probes")]
 pub mod own_item_probes;
@@ -142,12 +154,14 @@ pub mod reputation_probes;
 pub mod routine_probes;
 #[cfg(feature = "probes")]
 pub mod rows_by_label_probes;
-mod sabers;
+pub(crate) mod sabers;
 mod scene;
 #[cfg(feature = "probes")]
 pub mod scream_probes;
 #[cfg(feature = "probes")]
 pub mod speaker_probes;
+#[cfg(feature = "probes")]
+pub mod special_choice_probes;
 pub(crate) mod stances;
 #[cfg(feature = "probes")]
 pub mod talk_end_probes;
@@ -172,6 +186,8 @@ pub(crate) mod traps;
 // The world's own parts, each a file of its own so parallel changes meet
 // less, their names taken here as they were before the split.
 mod bolts;
+#[cfg(feature = "probes")]
+pub mod cantina_probes;
 #[cfg(feature = "probes")]
 pub mod doorway_probes;
 #[cfg(feature = "probes")]
@@ -1131,6 +1147,7 @@ impl SimWorld {
         made.good_evil = was.good_evil;
         made.bonus_fp = was.bonus_fp;
         made.save_bonus = was.save_bonus;
+        made.weapon_master_level = was.weapon_master_level;
         sheet.0 = crate::inventory::dress(made, worn.iter().map(|(slot, facts)| (*slot, facts)));
         fighting.0 = Fighter::of(&sheet.0);
         self.set_script_state(state);
@@ -1180,11 +1197,19 @@ impl SimWorld {
         Ok(())
     }
 
-    /// Sets `flags` on every player's sheet (a test's god mode on a world
-    /// loaded from a save).
+    /// Sets `flags` on every player's own or benched sheet (a test's god mode
+    /// on a world loaded from a save, without tainting driven companions).
     pub fn add_player_flags(&mut self, flags: u8) {
-        let mut players = self.world.query::<(&Avatar, &mut PlayerSheet)>();
-        for (_, mut sheet) in players.iter_mut(&mut self.world) {
+        let mut own = self
+            .world
+            .query_filtered::<(&Avatar, &mut PlayerSheet), Without<Object>>();
+        for (_, mut sheet) in own.iter_mut(&mut self.world) {
+            sheet.0.flags |= flags;
+        }
+        let mut benched = self
+            .world
+            .query_filtered::<(&Benched, &mut PlayerSheet), bevy_ecs::query::Allow<Away>>();
+        for (_, mut sheet) in benched.iter_mut(&mut self.world) {
             sheet.0.flags |= flags;
         }
     }
@@ -1194,6 +1219,12 @@ impl SimWorld {
     pub fn drop_player_flags(&mut self, flags: u8) {
         let mut players = self.world.query::<(&Avatar, &mut PlayerSheet)>();
         for (_, mut sheet) in players.iter_mut(&mut self.world) {
+            sheet.0.flags &= !flags;
+        }
+        let mut benched = self
+            .world
+            .query_filtered::<(&Benched, &mut PlayerSheet), bevy_ecs::query::Allow<Away>>();
+        for (_, mut sheet) in benched.iter_mut(&mut self.world) {
             sheet.0.flags &= !flags;
         }
     }
@@ -1331,11 +1362,17 @@ impl SimWorld {
             return false;
         };
         let placed = facts.position;
+        let time_ms = world.resource::<Clock>().time_ms;
         let body = bodies
             .iter(world)
             .find(|(of, ..)| of.0 == id.0)
-            .map(|(_, player, fighting)| (scale(player.0.origin, UNIT), fighting.0.alive()));
-        if !uses::applies(object, verb, body.is_some_and(|(_, alive)| alive)) {
+            .map(|(_, player, fighting)| {
+                (
+                    scale(player.0.origin, UNIT),
+                    fighting.0.alive() && !fighting.0.force.stunned(time_ms),
+                )
+            });
+        if !uses::applies(object, verb, body.is_some_and(|(_, talkable)| talkable)) {
             return false;
         }
         let level = &world.resource::<Static>().0;

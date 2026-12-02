@@ -90,9 +90,10 @@ pub fn block_chance(
     weapon: &Weapon,
     blocker: &Sheet,
     blocker_weapon: &Weapon,
+    game: crate::combat::passive::Game,
 ) -> i64 {
     let defending = forms::defending(blocker, true);
-    let (attack, mut defence) = damage::odds(attacker, weapon, &defending);
+    let (attack, mut defence) = damage::odds(attacker, weapon, &defending, game);
     if !proficient(blocker, blocker_weapon) {
         defence -= sheet::NOT_PROFICIENT;
     }

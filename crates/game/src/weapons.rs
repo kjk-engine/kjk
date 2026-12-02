@@ -22,7 +22,9 @@
 //!   them. The players' characters carry theirs then (`Stow`), and once
 //!   their player holsters them (H) until they attack; everyone else holds
 //!   theirs in hand all the time, as reone hangs a creature's equipped
-//!   weapons in its hands (`Hands::carries`). They go while an animation
+//!   weapons in its hands (`Hands::carries`). A lightsaber carried at
+//!   the hip hangs from a belt loop and swings on it (`hilt_stow`,
+//!   `Wielded::hang_hilts`). They go while an animation
 //!   that hides equipped items plays (`acting::hides_items`) and as a
 //!   conversation hides them (`Hide`). They appear and go at once.
 //!   A character without a fighter keeps them out.
@@ -92,6 +94,8 @@ use sim::combat::{Fighter, Sheath};
 use sim::skeleton::Hand;
 use vfs::resolver::Resolver;
 
+use crate::hilt_stow::swing::{self, Swing};
+use crate::hilt_stow::{HiltStowShape, HipMount};
 use crate::scene::LiveBlades;
 use crate::viewer::{self, BladeSpec, Placed, SaberColor};
 use crate::viewer_ja::{self, Files};
@@ -121,6 +125,9 @@ pub struct Held {
     /// How the model lies when carried on the back, on the right side and
     /// on the left (`back_lay`).
     pub lay: [Transform; 2],
+    /// A lightsaber hilt's shape, for hanging it from the belt
+    /// (`hilt_stow`).
+    pub stow: Option<HiltStowShape>,
 }
 
 /// Where a blade leaves its hilt and which way it runs, in the hilt's space
@@ -146,6 +153,8 @@ pub struct Armed {
     /// How the model lies when carried on the back, on the right side and
     /// on the left (`back_lay`).
     pub lay: [Transform; 2],
+    /// A lightsaber hilt's shape (`Held::stow`).
+    pub stow: Option<HiltStowShape>,
 }
 
 impl Held {
@@ -172,6 +181,7 @@ impl Held {
             gun: self.gun.clone(),
             power: self.power.as_ref().map(|clips| clips.bind(nodes)),
             lay: self.lay,
+            stow: self.stow,
         }
     }
 }
@@ -391,7 +401,7 @@ fn seat(
 }
 
 impl GunShape {
-    fn of(model: &ModelIr) -> Option<GunShape> {
+    pub(crate) fn of(model: &ModelIr) -> Option<GunShape> {
         let hooked = ["bullethook", "muzzlehook"].iter().find_map(|hook| {
             let node = model.node(hook)?;
             Some(crate::scene::to_mat4(&node.world).w_axis.truncate())
@@ -677,7 +687,7 @@ pub struct JaHilt {
 
 impl JaHilt {
     /// `sab`'s hilt, turned to KOTOR's way.
-    fn load(files: &Files, sab: &str) -> Result<JaHilt, String> {
+    pub(crate) fn load(files: &Files, sab: &str) -> Result<JaHilt, String> {
         let (mut ir, blades, _) = viewer_ja::hilt(files, sab)?;
         let first = blades.first().ok_or(format!("saber {sab}: no blade"))?;
         let turn = Quat::from_rotation_arc(Vec3::from_array(first.dir).normalize(), Vec3::Z);
@@ -1159,7 +1169,7 @@ fn apply(w: &Matrix, p: [f32; 3], point: f32) -> [f32; 3] {
 
 /// `mesh` (one of `ir`'s) with its vertices and normals where its node puts
 /// them in the model's space.
-fn in_model(ir: &ModelIr, mesh: &MeshIr) -> MeshIr {
+pub(crate) fn in_model(ir: &ModelIr, mesh: &MeshIr) -> MeshIr {
     let w = &ir.nodes[mesh.node].world;
     MeshIr {
         positions: mesh.positions.iter().map(|&p| apply(w, p, 1.0)).collect(),
@@ -1176,14 +1186,21 @@ const SHORT_PLANES_BELOW: f32 = 37.0;
 /// Readies one character's weapon models (`slots`, by model index) to be
 /// held: a lightsaber hilt loses its planes and gets a live JA blade for
 /// each (see the module documentation), pushed onto `blades`.
+/// `lightsabers` says whether each slot's item is a lightsaber, `None` when
+/// that is not known. Only an item known not to be one (a vibroblade whose
+/// model carries saber nodes for its slash effect) gets a swing trail in
+/// place of a lit blade. A model with saber nodes whose item is not known
+/// is armed as a lightsaber.
 pub fn arm(
     models: &mut [Placed],
     blades: &mut Vec<BladeSpec>,
     slots: [Option<usize>; 2],
+    lightsabers: [Option<bool>; 2],
     sabers: &Sabers,
     notes: &mut Vec<String>,
 ) -> Arms {
-    slots.map(|model| {
+    [0, 1].map(|hand| {
+        let (model, lightsaber) = (slots[hand], lightsabers[hand]);
         let placed = models.get_mut(model?)?;
         let mut held = Held {
             model: model?,
@@ -1194,16 +1211,45 @@ pub fn arm(
             gun: GunShape::of(&placed.ir),
             power: PowerClips::of(&placed.ir),
             lay: [Transform::IDENTITY; 2],
+            stow: None,
         };
         if let Some((hilt, specs)) = kotor_blades(placed.ir.clone()) {
             let (specs, sides): (Vec<BladeSpec>, Vec<BladeSpec>) =
                 specs.into_iter().partition(|spec| spec.follows.is_none());
+            if lightsaber == Some(false) {
+                // Non-lightsaber melee weapons (e.g. HQ Vibro Weapons + Effects)
+                // carry `FLAG_SABER` slash-effect meshes rather than a lit beam.
+                // Strip the static slash planes and emit a swing-trail-only blade.
+                placed.ir = hilt;
+                for (n, spec) in specs.into_iter().enumerate() {
+                    held.blades.push(blades.len());
+                    held.follows.push(n);
+                    held.ends
+                        .push((Vec3::from_array(spec.origin), Vec3::from_array(spec.dir)));
+                    blades.push(BladeSpec {
+                        model: held.model,
+                        length: spec.length.max(10.0),
+                        radius: spec.radius,
+                        live: true,
+                        trail_only: true,
+                        meshes: Vec::new(),
+                        reach: 0.0,
+                        ..spec
+                    });
+                }
+                held.lay = back_lay(&placed.ir, held.gun.as_ref());
+                return Some(held);
+            }
             // A JA hilt the settings name in its place (`Sabers::hilts`),
             // its blades leaving it where JA's do; it has no side blades.
             let (hilt, specs, sides) = match sabers.hilt_for(&held.name, specs.len()) {
                 Some(ja) => (ja.model(&hilt), ja.blades(&specs), Vec::new()),
                 None => (hilt, specs, sides),
             };
+            // A short lightsaber's single blade has shorter planes.
+            let short = matches!(specs.as_slice(), [one] if one.length < SHORT_PLANES_BELOW);
+            let all: Vec<BladeSpec> = specs.iter().chain(&sides).cloned().collect();
+            held.stow = Some(HiltStowShape::of(&hilt, &all, short));
             placed.ir = hilt;
             // A lightsaber's power is its JA blade, lit as the sim lights it.
             held.power = None;
@@ -1286,6 +1332,18 @@ pub fn arm(
         }
         held.lay = back_lay(&placed.ir, held.gun.as_ref());
         Some(held)
+    })
+}
+
+/// Whether each of `sheet`'s two hands holds a lightsaber, for `arm`. A
+/// hand that holds a melee weapon or a blaster holds none. For a hand that
+/// holds nothing, bare fists or a stun baton, it is not known (`None`).
+pub fn sheet_lightsabers(sheet: &Sheet) -> [Option<bool>; 2] {
+    let kit = Kit::of(sheet);
+    [0, 1].map(|hand| match kit.held(hand) {
+        sim::combat::saber::Held::Blade(blade) => Some(blade.saber),
+        sim::combat::saber::Held::Blaster(_) => Some(false),
+        _ => None,
     })
 }
 
@@ -1428,12 +1486,19 @@ pub struct Hands {
     pub holsters: [Option<(usize, Transform)>; 2],
     pub backs: [Option<(Entity, Transform)>; 2],
     pub staffs: [Option<(Entity, Transform)>; 2],
+    /// Where a hilt on the belt hangs from its loop, on a body that
+    /// carries its weapons and has hips and legs (`hilt_stow`). Without
+    /// it a hilt is carried at its fixed place (`Stow::Hip`).
+    pub hip: Option<HipMount>,
 }
 
 /// Where a KOTOR body carries a weapon not in hand: a lightsaber clipped
 /// to the belt at the hip, a pistol in a holster on the thigh (right, left
 /// for the second hand's), a sword, vibroblade or long gun across the back
 /// (two cross), a double-bladed one across the middle of the back.
+/// A lightsaber on a body with hips and legs (`Hands::hip`) hangs from a
+/// belt loop at the hip instead of its fixed place, its pose worked out
+/// each frame (`hilt_stow`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Stow {
     Hip,
@@ -1704,6 +1769,16 @@ struct Wield {
     /// How it lies when carried on the back, on the right side and on the
     /// left (`back_lay`).
     lay: [Transform; 2],
+    /// A lightsaber hilt's shape (`Held::stow`).
+    stow: Option<HiltStowShape>,
+    /// For a hilt carried on the belt, where it hangs from its loop
+    /// (`Hands::hip`).
+    hip: Option<HipMount>,
+    /// Its swing on the belt loop while it hangs there (`hilt_stow::swing`).
+    swing: Option<Swing>,
+    /// It was just put on the belt from the hand: its swing starts by
+    /// settling against the leg.
+    settle: bool,
 }
 
 /// Where a weapon model hangs: the hand that holds it in a fight, where it
@@ -1865,10 +1940,11 @@ pub fn armed(fighter: &Fighter, ms: f64, targeted: bool, equipped: bool) -> bool
 }
 
 /// What weapons draw with: the transforms (shared with the bodies), the
-/// models' visibility, the live blades, and the scene's root to hang a
-/// saber away from the hand from.
-pub struct Props<'a, 'w, 's, 'v, 'cw, 'cs> {
+/// models' visibility, their parents, the live blades, and the scene's root
+/// to hang a saber away from the hand from.
+pub struct Props<'a, 'w, 's, 'v, 'pw, 'ps, 'cw, 'cs> {
     pub visibility: &'a mut Query<'w, 's, &'v mut Visibility>,
+    pub parents: &'a Query<'pw, 'ps, &'static ChildOf>,
     pub lives: &'a mut LiveBlades,
     pub commands: &'a mut Commands<'cw, 'cs>,
     pub root: Option<Entity>,
@@ -1946,6 +2022,12 @@ impl Wielded {
                 rest,
                 hung: Hung::Hand,
                 lay: armed.lay,
+                stow: armed.stow,
+                hip: hands
+                    .hip
+                    .filter(|_| stow == Some(Stow::Hip) && armed.stow.is_some() && belt.is_some()),
+                swing: None,
+                settle: false,
             })
         });
         Wielded {
@@ -2012,6 +2094,7 @@ impl Wielded {
                 gun: wield.gun,
                 power: wield.power,
                 lay: wield.lay,
+                stow: wield.stow,
             })
         });
         let [right_kept, left_kept] = self.unhung;
@@ -2126,10 +2209,15 @@ impl Wielded {
         let fighter = at.fighter;
         let out = usize::from(fighter.hand.min(1));
         self.out = out;
+        let hidden = fighter.hidden;
         let saber = &fighter.saber;
         // The slot in the right hand, and whose blades a throw takes.
         let right = if self.hold.dual { 0 } else { out };
-        let lit = blades::slots(&self.kit, saber, fighter.hand);
+        let lit = if hidden {
+            [None; 2]
+        } else {
+            blades::slots(&self.kit, saber, fighter.hand)
+        };
         let trail_ms = asset_ja::saber_trail_ms(at.torso);
         let mut drawn = Drawn::default();
         for (slot, wield) in self.slots.iter_mut().enumerate() {
@@ -2145,9 +2233,10 @@ impl Wielded {
                 (held, at.armed, lowering, wield.rest.is_some()),
                 at.hidden,
             );
-            let shown = placed == Place::Hand;
+            let shown = !hidden && placed == Place::Hand;
             // Not in hand, it is carried (`Stow`), a lightsaber unlit.
-            let belted = placed == Place::Carried
+            let belted = !hidden
+                && placed == Place::Carried
                 && at.alive
                 && saber.thrown.is_none()
                 && wield.belt.is_some();
@@ -2165,15 +2254,65 @@ impl Wielded {
             } else {
                 Hung::Hand
             };
-            if hung != wield.hung {
-                let (to, local) = match hung {
-                    Hung::Belt => wield.belt,
-                    Hung::Rest => wield.rest,
-                    Hung::Hand => None,
+            let hand = if slot == right {
+                Hand::Right
+            } else {
+                Hand::Left
+            };
+            let thrown = saber.thrown.filter(|_| slot == right);
+            let flying = thrown.is_some_and(|thrown| thrown.flight.flies());
+            let place = thrown.zip(at.thrown_at);
+            let parent = props.parents.get(wield.root).ok().map(ChildOf::parent);
+            // Away from the hand: hung from the scene where the snapshots
+            // have it; otherwise hung where `hung` says (hand, resting hand,
+            // or belt). One decision owns `ChildOf` so returning from a throw
+            // directly to the belt never leaves a holstered hilt parented to
+            // the hand, and any parent drift heals on the next frame.
+            match (place, props.root) {
+                (Some((thrown, units)), Some(root)) => {
+                    if !wield.away || parent != Some(root) {
+                        hang(props.commands, wield.root, root, None);
+                    }
+                    wield.away = true;
+                    wield.hung = hung;
+                    let turn = away_turn(&thrown, at.origin, at.ms);
+                    if let Ok(mut transform) = transforms.get_mut(wield.root) {
+                        *transform =
+                            Transform::from_translation(Vec3::from_array(units) * asset_ja::UNIT)
+                                .with_rotation(turn)
+                                * Transform::from_translation(-wield.middle);
+                    }
+                    drawn.away = Some(flight_name(thrown.flight));
                 }
-                .unwrap_or((wield.hand, wield.local));
-                hang(props.commands, wield.root, to, Some(local));
-                wield.hung = hung;
+                _ => {
+                    let returned = std::mem::take(&mut wield.away);
+                    let changed = hung != wield.hung;
+                    let (to, local) = match hung {
+                        Hung::Belt => wield.belt,
+                        Hung::Rest => wield.rest,
+                        Hung::Hand => None,
+                    }
+                    .unwrap_or((wield.hand, wield.local));
+                    let drifted = parent != Some(to);
+                    if changed || returned || drifted {
+                        // A hilt hung from its belt loop is placed each frame
+                        // (`hang_hilts`).
+                        let place_local =
+                            (hung != Hung::Belt || wield.hip.is_none()).then_some(local);
+                        hang(props.commands, wield.root, to, place_local);
+                        if returned
+                            && let Some(local) = place_local
+                            && let Ok(mut transform) = transforms.get_mut(wield.root)
+                        {
+                            *transform = local;
+                        }
+                        if changed || returned {
+                            wield.settle =
+                                hung == Hung::Belt && (wield.hung == Hung::Hand || returned);
+                        }
+                        wield.hung = hung;
+                    }
+                }
             }
             if shown {
                 drawn.shown.push(wield.name.clone());
@@ -2184,40 +2323,6 @@ impl Wielded {
             if let Some(power) = &mut wield.power {
                 let on = shown && at.armed;
                 drawn.powered.push(power.show(on, at.ms, transforms));
-            }
-            let hand = if slot == right {
-                Hand::Right
-            } else {
-                Hand::Left
-            };
-            let thrown = saber.thrown.filter(|_| slot == right);
-            let flying = thrown.is_some_and(|thrown| thrown.flight.flies());
-            let place = thrown.zip(at.thrown_at);
-            // Away from the hand: hung from the scene where the snapshots
-            // have it; back in it, hung from the hand again.
-            match (place, wield.away, props.root) {
-                (Some((thrown, units)), _, Some(root)) => {
-                    if !wield.away {
-                        hang(props.commands, wield.root, root, None);
-                        wield.away = true;
-                    }
-                    let turn = away_turn(&thrown, at.origin, at.ms);
-                    if let Ok(mut transform) = transforms.get_mut(wield.root) {
-                        *transform =
-                            Transform::from_translation(Vec3::from_array(units) * asset_ja::UNIT)
-                                .with_rotation(turn)
-                                * Transform::from_translation(-wield.middle);
-                    }
-                    drawn.away = Some(flight_name(thrown.flight));
-                }
-                (None, true, _) => {
-                    hang(props.commands, wield.root, wield.hand, None);
-                    if let Ok(mut transform) = transforms.get_mut(wield.root) {
-                        *transform = wield.local;
-                    }
-                    wield.away = false;
-                }
-                _ => {}
             }
             for (index, (&spec, &n)) in wield.blades.iter().zip(&wield.follows).enumerate() {
                 let sim = lit.iter().position(|lit| {
@@ -2236,13 +2341,80 @@ impl Wielded {
                 if let Some(live) = props.lives.0.get_mut(spec) {
                     *live = crate::scene::LiveBlade {
                         lit: on,
-                        trail_ms: if flying { THROWN_TRAIL_MS } else { trail_ms },
+                        trail_ms: if hidden || !at.alive || !shown {
+                            0.0
+                        } else if flying {
+                            THROWN_TRAIL_MS
+                        } else {
+                            trail_ms
+                        },
                     };
                 }
                 drawn.lit += usize::from(on && main);
             }
         }
         self.drawn = drawn;
+    }
+
+    /// Places each hilt hung from its belt loop at view ms `ms`, the body
+    /// posed as `transforms` have it now: swinging on its loop
+    /// (`hilt_stow::swing`), or at its resting pose
+    /// (`hilt_stow::hang::rest_pose`) when `sways` is false. `globals`
+    /// give the pelvis's place in the world as last drawn, and
+    /// `world_down` the way down in the world.
+    pub fn hang_hilts(
+        &mut self,
+        (ms, sways): (f64, bool),
+        transforms: &mut Query<&mut Transform>,
+        globals: &Query<&GlobalTransform>,
+        world_down: Vec3,
+    ) {
+        for (slot, wield) in self.slots.iter_mut().enumerate() {
+            let Some(wield) = wield else { continue };
+            let (Some(shape), Some(hip)) = (wield.stow, wield.hip) else {
+                continue;
+            };
+            if wield.hung != Hung::Belt || wield.away {
+                wield.swing = None;
+                continue;
+            }
+            let side = usize::from(slot == 1);
+            let pelvis = globals
+                .get(hip.pelvis)
+                .map_or((Vec3::ZERO, Quat::IDENTITY), |global| {
+                    (global.translation(), global.rotation() * hip.rig.turn)
+                });
+            let gravity = hip.down(pelvis.1 * hip.rig.turn.inverse(), world_down);
+            let Some(around) = hip.around(&shape, side, transforms, gravity) else {
+                continue;
+            };
+            let rest = crate::hilt_stow::hang::rest_pose(&shape, hip.rig, side, &around);
+            let at = swing::Moment {
+                shape: &shape,
+                rig: hip.rig,
+                side,
+                around: &around,
+                rest,
+                pelvis,
+                pelvis_ms: wield.swing.as_ref().map_or(ms, Swing::ms),
+                gravity,
+                ms,
+            };
+            let settle = std::mem::take(&mut wield.settle);
+            let pose = match &mut wield.swing {
+                _ if !sways => rest,
+                Some(swing) if !swing.stale(&at) => swing.step(&at),
+                _ => {
+                    let fresh = Swing::new(&at, settle);
+                    let pose = fresh.pose();
+                    wield.swing = Some(fresh);
+                    pose
+                }
+            };
+            if let Ok(mut transform) = transforms.get_mut(wield.root) {
+                *transform = pose.transform(&shape, hip.rig);
+            }
+        }
     }
 }
 
@@ -2368,6 +2540,10 @@ pub fn view_probes() -> sim::probe::Checks {
     checks.push(("crystal blades", crystal_blades()));
     checks.push(("short saber blades", short_saber_blades()));
     checks.push(("back lay", back_lays()));
+    checks.push((
+        "thrown saber returning to belt stays on pelvis",
+        thrown_saber_returning_to_belt_stays_on_pelvis(),
+    ));
     checks.extend(blade_probes());
     checks
 }
@@ -2382,6 +2558,14 @@ pub fn blade_probes() -> sim::probe::Checks {
         ("vanilla double blades renamed", renamed_double_blades()),
         ("a shipped blade's decal core glows", shipped_decal_core()),
         ("a crossguard's side blades", crossguard_blades()),
+        (
+            "vibroweapon slash mesh is trail-only",
+            vibroweapon_slash_is_trail_only(),
+        ),
+        (
+            "shipped 3D blade core is unlit and unshadowed",
+            shipped_blade_unlit_unshadowed(),
+        ),
     ]
 }
 
@@ -2497,6 +2681,137 @@ fn shipped_decal_core() -> Result<String, String> {
     )
 }
 
+/// A vibroblade whose model carries saber nodes for its slash effect, as
+/// HQ Vibro Weapons + Effects ships them. Armed as an item known not to be
+/// a lightsaber, it loses its slash planes and swings a trail alone. Armed
+/// as a lightsaber, or as an item that could not be told, its saber nodes
+/// make a lit blade, as every model with saber nodes did before items were
+/// told apart.
+#[cfg(feature = "probes")]
+fn vibroweapon_slash_is_trail_only() -> Result<String, String> {
+    let mut root = probe_node("w_vbroswd_probe", [0.0; 3], None);
+    let sword = fmt_odyssey::mdl::Mesh {
+        positions: vec![[0.0; 3], [0.02, 0.0, 0.0], [0.0, 0.0, 0.9]],
+        normals: vec![[0.0, -1.0, 0.0]; 3],
+        uv1: vec![[0.0; 2]; 3],
+        faces: vec![fmt_odyssey::mdl::Face {
+            normal: [0.0, -1.0, 0.0],
+            distance: 0.0,
+            material: 0,
+            adjacent: [u16::MAX; 3],
+            vertices: [0, 1, 2],
+        }],
+        indices: vec![0, 1, 2],
+        ..probe_mesh("w_vbroswd_001", false)
+    };
+    root.children
+        .push(probe_node("blade_geo", [0.0; 3], Some(sword)));
+    root.children.push(probe_node(
+        "slash_fx",
+        [0.0, 0.0, 0.1],
+        Some(probe_mesh("w_vbro_slash01", true)),
+    ));
+    let ir = ModelIr::from_model(&probe_model(root));
+    let saber = JaSaber {
+        lengths: vec![40.0],
+        radius: 3.0,
+        ends: vec![([0.0; 3], [0.0, 0.0, 1.0])],
+    };
+    let sabers = Sabers {
+        single: saber.clone(),
+        staff: saber,
+        hilts: BTreeMap::new(),
+    };
+    // Whether the model armed as `lightsaber` swings a trail alone: the
+    // slash planes gone, one trail-only blade with no meshes of its own.
+    let trail_only = |lightsaber: Option<bool>| -> Result<bool, String> {
+        let mut models = vec![Placed::at(ir.clone(), [0.0; 3])];
+        let mut blades = Vec::new();
+        let [held, _] = arm(
+            &mut models,
+            &mut blades,
+            [Some(0), None],
+            [lightsaber, None],
+            &sabers,
+            &mut Vec::new(),
+        );
+        let held = held.ok_or("not armed")?;
+        let trail = models[0].ir.meshes.len() == 1
+            && blades.len() == 1
+            && blades[0].trail_only
+            && blades[0].meshes.is_empty()
+            && blades[0].reach == 0.0
+            && held.blades == vec![0];
+        let lit = !blades.is_empty() && blades.iter().all(|blade| !blade.trail_only);
+        match (trail, lit) {
+            (true, false) => Ok(true),
+            (false, true) => Ok(false),
+            _ => Err(format!(
+                "armed as {lightsaber:?}: neither, blades {blades:?}"
+            )),
+        }
+    };
+    let seen =
+        [Some(false), None, Some(true)].map(|lightsaber| (lightsaber, trail_only(lightsaber)));
+    sim::probe::check(
+        seen.iter()
+            .all(|(lightsaber, trail)| *trail == Ok(*lightsaber == Some(false))),
+        format!("trail only, armed as not a lightsaber, not known and a lightsaber: {seen:?}"),
+    )
+}
+
+#[cfg(feature = "probes")]
+fn shipped_blade_unlit_unshadowed() -> Result<String, String> {
+    let mut root = probe_node("w_lghtsbr_slm", [0.0; 3], None);
+    let core = fmt_odyssey::mdl::Mesh {
+        positions: vec![[0.0; 3], [0.01, 0.0, 0.0], [0.0, 0.0, 0.8]],
+        normals: vec![[0.0, -1.0, 0.0]; 3],
+        uv1: vec![[0.0; 2]; 3],
+        faces: vec![fmt_odyssey::mdl::Face {
+            normal: [0.0, -1.0, 0.0],
+            distance: 0.0,
+            material: 0,
+            adjacent: [u16::MAX; 3],
+            vertices: [0, 1, 2],
+        }],
+        indices: vec![0, 1, 2],
+        ..probe_mesh("w_lsabcrprobe01", false)
+    };
+    root.children
+        .push(probe_node("blade", [0.0, 0.0, 0.1], Some(core)));
+    let ir = ModelIr::from_model(&probe_model(root));
+    let part = ir.meshes.first().ok_or("no core mesh")?;
+    let area = crate::material::AreaLight {
+        shadowed: true,
+        probed: true,
+        ..crate::material::AreaLight::ambient([0.2; 3])
+    };
+    let opaque = crate::scene::shipped_odyssey_material(
+        None,
+        part,
+        &asset_odyssey::texture::TextureFacts::default(),
+        &area,
+    );
+    let blended = crate::scene::shipped_odyssey_material(
+        None,
+        part,
+        &asset_odyssey::texture::TextureFacts {
+            decal: true,
+            alpha: true,
+            ..Default::default()
+        },
+        &area,
+    );
+    sim::probe::check(
+        opaque.is_unlit_unshadowed() && blended.is_unlit_unshadowed(),
+        format!(
+            "opaque {}, blended {}",
+            opaque.is_unlit_unshadowed(),
+            blended.is_unlit_unshadowed()
+        ),
+    )
+}
+
 /// A made-up crossguard hilt: a main saber node 0.1 above the grip with a
 /// blade box 1.0 long running up, and two side saber nodes 0.08 above the
 /// grip and 0.03 to either side, turned so their +Z runs along +Y and −Y,
@@ -2557,6 +2872,7 @@ fn crossguard_blades() -> Result<String, String> {
         &mut models,
         &mut blades,
         [Some(0), None],
+        [Some(true), None],
         &sabers,
         &mut Vec::new(),
     );
@@ -2821,6 +3137,7 @@ fn crystal_blades_in(
                     &mut models,
                     &mut blades,
                     [Some(0), None],
+                    [Some(true), None],
                     &sabers,
                     &mut Vec::new(),
                 );
@@ -2902,6 +3219,7 @@ fn short_saber_blades() -> Result<String, String> {
                     &mut models,
                     &mut blades,
                     [Some(0), None],
+                    [Some(true), None],
                     &sabers,
                     &mut Vec::new(),
                 );
@@ -3146,4 +3464,117 @@ pub fn worn(
     (entity, sheet): (&sim::EntityState, &Sheet),
 ) -> [Option<String>; 2] {
     crate::armory::worn(snapshot, objects, catalog, (entity, sheet))
+}
+
+/// A thrown lightsaber returning on the same frame the character is holstered
+/// must hang from the pelvis, not get overwritten back onto the hand; and any
+/// `ChildOf` drift onto the hand while holstered heals on the next draw.
+#[cfg(feature = "probes")]
+fn thrown_saber_returning_to_belt_stays_on_pelvis() -> Result<String, String> {
+    use bevy::ecs::system::SystemState;
+    use sim::combat::saber::Thrown;
+
+    type DrawState = SystemState<(
+        Query<'static, 'static, &'static mut Transform>,
+        Query<'static, 'static, &'static mut Visibility>,
+        Query<'static, 'static, &'static ChildOf>,
+        Commands<'static, 'static>,
+    )>;
+
+    let mut world = World::new();
+    let scene_root = world.spawn(Transform::IDENTITY).id();
+    let hand = world.spawn(Transform::IDENTITY).id();
+    let pelvis = world.spawn(Transform::IDENTITY).id();
+    let hilt = world
+        .spawn((Transform::IDENTITY, Visibility::Inherited))
+        .id();
+
+    let sheet = Sheet::dev_jedi();
+    let hands = Hands {
+        carries: true,
+        held: [Some((hand, Transform::IDENTITY)), None],
+        hips: [Some((pelvis, Transform::IDENTITY)), None],
+        ..Hands::default()
+    };
+    let armed = Armed {
+        root: hilt,
+        name: "saber".into(),
+        blades: Vec::new(),
+        follows: Vec::new(),
+        ends: Vec::new(),
+        gun: None,
+        power: None,
+        lay: [Transform::IDENTITY; 2],
+        stow: None,
+    };
+    let mut state = DrawState::new(&mut world);
+    let mut wielded = {
+        let (_, _, _, mut commands) = state
+            .get_mut(&mut world)
+            .map_err(|e| format!("state: {e}"))?;
+        Wielded::new(&sheet, [Some(armed), None], &hands, &mut commands)
+    };
+    state.apply(&mut world);
+
+    let mut lives = LiveBlades::default();
+    let mut draw_step = |world: &mut World,
+                         wielded: &mut Wielded,
+                         fighter: &Fighter,
+                         armed: bool,
+                         thrown_at: Option<[f32; 3]>|
+     -> Result<Option<Entity>, String> {
+        let moment = Moment {
+            fighter,
+            alive: true,
+            ms: 1000.0,
+            origin: [0.0; 3],
+            thrown_at,
+            torso: "BOTH_STAND1",
+            armed,
+            hidden: Hide::None,
+            guns_in_hand: None,
+        };
+        let (mut transforms, mut visibility, parents, mut commands) =
+            state.get_mut(world).map_err(|e| format!("state: {e}"))?;
+        let mut props = Props {
+            visibility: &mut visibility,
+            parents: &parents,
+            lives: &mut lives,
+            commands: &mut commands,
+            root: Some(scene_root),
+        };
+        wielded.draw(&moment, &mut transforms, &mut props);
+        state.apply(world);
+        Ok(world.get::<ChildOf>(hilt).map(ChildOf::parent))
+    };
+
+    let mut fighter = Fighter::of(&sheet);
+    fighter.saber.thrown = Some(Thrown {
+        flight: Flight::Out,
+        at: [10.0, 0.0, 0.0],
+        velocity: [1.0, 0.0, 0.0],
+        since: 0,
+        aim_at: 0,
+        hit_until: 0,
+        level: 1,
+    });
+    let flying = draw_step(
+        &mut world,
+        &mut wielded,
+        &fighter,
+        true,
+        Some([10.0, 0.0, 0.0]),
+    )?;
+    fighter.saber.thrown = None;
+    fighter.sheath = Sheath::Holstered;
+    let returned = draw_step(&mut world, &mut wielded, &fighter, false, None)?;
+    world.entity_mut(hilt).insert(ChildOf(hand));
+    let healed = draw_step(&mut world, &mut wielded, &fighter, false, None)?;
+
+    sim::probe::check(
+        flying == Some(scene_root) && returned == Some(pelvis) && healed == Some(pelvis),
+        format!(
+            "flying={flying:?} (want {scene_root:?}), returned={returned:?} (want {pelvis:?}), healed={healed:?} (want {pelvis:?})"
+        ),
+    )
 }

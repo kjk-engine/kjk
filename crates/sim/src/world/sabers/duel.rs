@@ -89,10 +89,6 @@ fn chance(rng: &mut SimRng, percent: i32) -> bool {
 }
 
 impl Man {
-    fn pool(&self) -> u16 {
-        self.kit.pool
-    }
-
     /// A master of the blade: `master::LEVEL` levels or more. It wins saber
     /// locks against a character of a lower level, and its double-bladed
     /// lightsaber never wears down.
@@ -180,7 +176,6 @@ impl Step<'_> {
                 constitution: man.kit.constitution,
                 on_ground: man.ps.ground.is_some(),
                 stance: meter::Stance::of(&man.ps),
-                crouched: man.ps.ducked(),
                 floored: saber.floored(),
                 locked: saber.locked(now),
                 busy: mv.attack() || mv.in_between() || mv.parry() || mv.bounce() || mv.broken(),
@@ -195,8 +190,7 @@ impl Step<'_> {
                     && defence::bolts_turned_lately(&man.f, self.tick, self.msec) > 0,
             };
             let man = &mut self.men[at];
-            let pool = man.pool();
-            meter::refill(&mut man.f, pool, rest, now);
+            meter::refill(&mut man.f, rest, now);
             if man.blade().is_none() {
                 continue;
             }
@@ -482,13 +476,17 @@ impl Step<'_> {
         use crate::combat::damage;
         use crate::world::firing::in_hand;
         let (att, def) = (&self.men[a], &self.men[d]);
+        let game = self.level.game();
         let weapon = att
             .kit
-            .swing(att.style(), in_hand(&att.sheet, &att.f, att.f.hand));
+            .swing(att.style(), in_hand(&att.sheet, &att.f, att.f.hand), game);
         let blocking = in_hand(&def.sheet, &def.f, def.f.hand);
-        let chance = duel::standing::block_chance(&att.sheet, &weapon, &def.sheet, &blocking);
+        let chance = duel::standing::block_chance(&att.sheet, &weapon, &def.sheet, &blocking, game);
         let defending = crate::combat::forms::defending(&def.sheet, def.f.target == Some(att.id));
-        let odds = damage::confirming(&att.sheet, damage::odds(&att.sheet, &weapon, &defending));
+        let odds = damage::confirming(
+            &att.sheet,
+            damage::odds(&att.sheet, &weapon, &defending, game),
+        );
         let die = rules::interaction::checks::DIE;
         let d20 = i64::from(self.rng.below(die)) + 1;
         let rng = &mut *self.rng;
@@ -583,9 +581,7 @@ impl Step<'_> {
         for (i, at) in [a, d].into_iter().enumerate() {
             let cap = self.men[at].cap();
             let man = &mut self.men[at];
-            let pool = man.pool();
             meter::change(&mut man.f, x.points[i], cap);
-            meter::earn_force(&mut man.f, pool, x.force[i]);
         }
         if x.perfect {
             // One press of attack makes at most one perfect block, so the
@@ -606,6 +602,12 @@ impl Step<'_> {
         );
         if x.stopped && !x.perfect && parried {
             self.duel_wear(a, d);
+            if !self.men[d].keyed {
+                let state = &mut self.men[d].f.saber.duel;
+                state.refill_at = state
+                    .refill_at
+                    .max(now + rules::duel::refill::PARRY_HOLD_MS);
+            }
         }
         let mut took = self.duel_parry(d, x, point);
         // An empty block's disarm that the guard refuses (a blade that is not
@@ -1012,7 +1014,7 @@ impl Step<'_> {
 /// shooter's Precise Shot takes `penalty` off the deflection bonus that
 /// lowers the cost.
 #[allow(clippy::too_many_arguments)]
-pub(in crate::world) fn bolt_block(
+pub(crate) fn bolt_block(
     player: bool,
     fighter: &mut Fighter,
     ps: &MotionState,

@@ -461,7 +461,14 @@ impl Made {
                     .ok_or_else(|| format!("{name}: {}", load.why_not_drawn(noted)))?
             };
             let (mut blades, mut notes) = (Vec::new(), Vec::new());
-            let arms = weapons::arm(&mut models, &mut blades, view.weapons, &sabers, &mut notes);
+            let arms = weapons::arm(
+                &mut models,
+                &mut blades,
+                view.weapons,
+                view.weapon_sabers,
+                &sabers,
+                &mut notes,
+            );
             let (mut textures, missing) = viewer::textures(resolver, &models);
             if !blades.is_empty() {
                 textures.extend(blade_textures);

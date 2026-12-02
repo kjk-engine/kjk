@@ -1126,7 +1126,15 @@ pub(crate) fn choices() -> Vec<(&'static str, Result<String, String>)> {
             recover,
             lock_mine: false,
         });
-        choices(ObjectKind::Trigger, &facts, state, true, None, demolitions)
+        choices(
+            ObjectKind::Trigger,
+            &facts,
+            state,
+            true,
+            false,
+            None,
+            demolitions,
+        )
     };
     let offered = offer(seen, Some(true));
     let no_kit = offer(seen, Some(false));
@@ -2788,12 +2796,194 @@ pub(crate) fn shooting() -> Vec<(&'static str, Result<String, String>)> {
             |shot, exploded, _| exploded(shot) && shot.said == ["shot"],
         ),
     ];
-    cases
+    let mut out: Vec<_> = cases
         .into_iter()
         .map(|(name, aim, want)| {
             let checked = shoot(aim)
                 .and_then(|shot| check(want(&shot, &exploded, &stood), format!("{shot:?}")));
             (name, checked)
         })
-        .collect()
+        .collect();
+    out.push((
+        "shot_past_companion_saber_explodes",
+        shot_past_companion_saber(&middle),
+    ));
+    out.push((
+        "shot_disruptor_and_lag_compensated_explode",
+        shot_disruptor_and_lag(&middle),
+    ));
+    out
+}
+
+/// A party companion holding a lit lightsaber directly between the player and
+/// a found mine with friendly fire off neither deflects nor claims the bolt:
+/// the player's bolt flies cleanly into the mine and detonates it.
+fn shot_past_companion_saber(middle: &[f32; 3]) -> Result<String, String> {
+    use crate::world::{Bolt, Fighting, Id, NextId, Player};
+    let (mut world, companion) = led_world_with(skilled(0, 0), Sheet::dev_jedi(), None)?;
+    let mut state = world.script_state().clone();
+    state.party.leader = None;
+    world.set_script_state(state);
+    mark(&mut world, MINE, trap::PARTY_SEES);
+    let first = world.snapshot();
+    let player = (first.entities.iter())
+        .find(|e| matches!(e.kind, crate::Kind::Avatar(_)))
+        .map(|e| e.id)
+        .ok_or("no player")?;
+    // Place the Jedi companion 1 m ahead of the bolt's start on the line to
+    // the mine with its lightsaber lit, then step once so `sabers::Blades`
+    // populates its bolt boxes.
+    let floor = floor_at(SHOT_FROM);
+    let mut way = crate::math::sub(floor_at(MINE_AT), floor);
+    crate::math::normalize(&mut way);
+    let stand = crate::math::mad(floor, 1.0, way);
+    {
+        let mut bodies = world.world.query::<(&Id, &mut Player, &mut Fighting)>();
+        for (id, mut ps, mut f) in bodies.iter_mut(&mut world.world) {
+            if id.0 == crate::SimId(companion) {
+                ps.0.origin = [
+                    stand[0] / collision::UNIT,
+                    stand[1] / collision::UNIT,
+                    stand[2] / collision::UNIT - crate::motion::SOLE_Z,
+                ];
+                f.0.saber.on = true;
+            }
+        }
+    }
+    let settled = crate::step(
+        &mut world,
+        first.tick + 1,
+        &TickInput::default(),
+        8,
+        StepReason::Authority,
+    );
+    let base = [floor[0], floor[1], floor[2] + SHOT_LIFT_M].map(|m| m / collision::UNIT);
+    let id = {
+        let mut next = world.world.resource_mut::<NextId>();
+        next.0 += 1;
+        next.0 - 1
+    };
+    world.world.spawn((
+        Id(crate::SimId(id)),
+        Bolt(crate::combat::missiles::Missile {
+            owner: player,
+            weapon: Sheet::dev_soldier().main_weapon(),
+            cadence_ms: 0,
+            share: 1000,
+            base,
+            from_ms: settled.time_ms,
+            velocity: crate::math::scale(way, SHOT_SPEED),
+            half_size: 2.0,
+            blockable: true,
+            until_ms: settled.time_ms + crate::combat::weapons::BOLT_LIFE_MS,
+            lob: None,
+            held: None,
+            scripted: false,
+            power: false,
+        }),
+    ));
+    let mut notices = Vec::new();
+    let mut hijacked = false;
+    for step in 2..=20 {
+        let snap = crate::step(
+            &mut world,
+            first.tick + step,
+            &TickInput::default(),
+            8,
+            StepReason::Authority,
+        );
+        hijacked |= (snap.entities.iter())
+            .filter_map(|e| e.missile)
+            .any(|m| m.owner == crate::SimId(companion));
+        notices.extend(world.take_notices());
+    }
+    let after = world.snapshot();
+    let gone = trap_bits(&after, MINE).is_none();
+    let boom = explosions(&notices);
+    check(
+        !hijacked && gone && boom.len() == 1 && boom[0].1 == *middle,
+        format!("hijacked by companion blade {hijacked}, mine gone {gone}, explosions {boom:?}"),
+    )
+}
+
+/// Firing at a found mine through `firing::fire` sets it off both with a
+/// hitscan Disruptor and with a lag-compensated blaster shot (`lag_ms > 0`) at
+/// close range without leaving a second bolt in flight.
+fn shot_disruptor_and_lag(middle: &[f32; 3]) -> Result<String, String> {
+    use crate::combat::mind;
+    use crate::combat::sheet::{Blaster, Delivery, Weapon};
+    use crate::input::{Seat, buttons, holds};
+    use crate::world::{Fighting, Id, Player};
+
+    let fire_with = |blaster: Blaster, lag_ms: u16| -> Result<(usize, bool, usize), String> {
+        let mut sheet = Sheet::dev_soldier();
+        sheet.weapons[0] = Some(Weapon {
+            delivery: Delivery::Blaster(blaster),
+            ..sheet.main_weapon()
+        });
+        let mut world = world_shaped("probe_shot", sheet, 1, 15, |_| {})?;
+        mark(&mut world, MINE, trap::PARTY_SEES);
+        let stand = floor_at([-3.6, -2.0]);
+        let target = floor_at(MINE_AT);
+        let target_u = [target[0], target[1], target[2] + 0.1].map(|m| m / collision::UNIT);
+        let player = (world.snapshot().entities.iter())
+            .find(|e| matches!(e.kind, crate::Kind::Avatar(_)))
+            .map(|e| e.id)
+            .ok_or("no player")?;
+        let mut aimed = crate::input::Command::default();
+        {
+            let mut bodies = world.world.query::<(&Id, &mut Player, &mut Fighting)>();
+            for (id, mut ps, mut f) in bodies.iter_mut(&mut world.world) {
+                if id.0 == player {
+                    ps.0.origin = [
+                        stand[0] / collision::UNIT,
+                        stand[1] / collision::UNIT,
+                        stand[2] / collision::UNIT - crate::motion::SOLE_Z,
+                    ];
+                    let (pitch, yaw) = mind::aim(mind::crosshair(&ps.0), target_u);
+                    aimed = mind::looking(&ps.0, pitch, yaw);
+                    aimed.holds = holds::AIM;
+                    f.0.sheath = crate::combat::Sheath::Drawn;
+                }
+            }
+        }
+        // Build history ticks while steadying aim so `view_lag` rewinds cleanly
+        // and hip-fire bloom is settled to zero.
+        for _ in 0..40 {
+            let mut input = TickInput::default();
+            input.insert(Seat(0), aimed);
+            let tick = world.tick() + 1;
+            crate::step(&mut world, tick, &input, 8, StepReason::Authority);
+            let _ = world.take_notices();
+        }
+        let mut fire_input = TickInput::default();
+        fire_input.set_view_lag(Seat(0), lag_ms);
+        let mut shot_cmd = aimed;
+        shot_cmd.buttons = buttons::ATTACK;
+        fire_input.insert(Seat(0), shot_cmd);
+        let mut notices = Vec::new();
+        let tick = world.tick() + 1;
+        let first_after = crate::step(&mut world, tick, &fire_input, 8, StepReason::Authority);
+        let lingering = (first_after.entities.iter())
+            .filter(|e| e.kind == crate::Kind::Missile)
+            .count();
+        notices.extend(world.take_notices());
+        for _ in 0..15 {
+            let mut input = TickInput::default();
+            input.insert(Seat(0), aimed);
+            let tick = world.tick() + 1;
+            crate::step(&mut world, tick, &input, 8, StepReason::Authority);
+            notices.extend(world.take_notices());
+        }
+        let boom = explosions(&notices);
+        let hit = boom == [(3, *middle)] && trap_bits(&world.snapshot(), MINE).is_none();
+        Ok((boom.len(), hit, lingering))
+    };
+
+    let disruptor = fire_with(Blaster::Disruptor, 0)?;
+    let lagged = fire_with(Blaster::Pistol, 80)?;
+    check(
+        disruptor.1 && disruptor.2 == 0 && lagged.1 && lagged.2 == 0,
+        format!("disruptor {disruptor:?}, 80 ms lag-compensated pistol at 1.6 m {lagged:?}"),
+    )
 }

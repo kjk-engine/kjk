@@ -177,7 +177,7 @@ fn old_snapshot_has_empty_bar() -> Result<String, String> {
     };
     let mut old = Writer::default();
     sheet.encode_as(&mut old, versions);
-    sheet.picks.encode(&mut old);
+    sheet.picks.encode_as(&mut old, false);
     let mut input = Reader::new("probe", &old.0).with_versions(versions);
     let read_old = crate::snapshot::decode_sheet(&mut input).map(|sheet| sheet.bar);
     let old_whole = input.finish();
@@ -340,6 +340,7 @@ fn with_rules<R>((mines, devices): (bool, &[u16]), run: impl FnOnce(&Rules) -> R
         .map(|(power, needs)| (power, [Some(needs), None])),
     );
     run(&Rules {
+        game: crate::combat::passive::Game::K1,
         hostile: &hostile,
         prerequisites: &prerequisites,
         library: None,
@@ -701,12 +702,17 @@ fn filled_in_the_world() -> Result<String, String> {
 /// the wheel lists Pull before Heal.
 fn no_library() -> Result<String, String> {
     let mut sheet = jedi();
-    let (bar, listed) = Rules::with(None, (false, &[]), |rules| {
-        let mut bar = sheet.bar;
-        bar.settle(&sheet, rules, 0);
-        sheet.bar = bar;
-        (*bar.slots(), wheel(&sheet, rules, 0, &|_| false))
-    });
+    let (bar, listed) = Rules::with(
+        crate::combat::passive::Game::K1,
+        None,
+        (false, &[]),
+        |rules| {
+            let mut bar = sheet.bar;
+            bar.settle(&sheet, rules, 0);
+            sheet.bar = bar;
+            (*bar.slots(), wheel(&sheet, rules, 0, &|_| false))
+        },
+    );
     let at = |row| {
         listed
             .iter()
@@ -1045,7 +1051,9 @@ fn edit_refused() -> Result<String, String> {
             snapshot
                 .body(Seat(0))
                 .and_then(|body| body.sheet)
-                .map(|sheet| (sheet.bar, sheet.picks))
+                // The mark of a line the player picked changes nothing the
+                // character fights with.
+                .map(|sheet| (sheet.bar, sheet.picks.without_marks()))
         };
         let before = state(&world.snapshot());
         let after = state(&edit_step(&mut world, Some((seat, action(bodies)))));

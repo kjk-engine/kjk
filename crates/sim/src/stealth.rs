@@ -11,7 +11,7 @@ pub use crate::world::covert::probes::{
     unlit_sabers, wind_up_openers,
 };
 #[cfg(feature = "probes")]
-pub use probes::probes;
+pub use probes::{probes, untrained_probes};
 
 use crate::combat::Sheet;
 use crate::combat::sheet::Ability;
@@ -40,6 +40,22 @@ pub fn pace(velocity: [f32; 3]) -> (bool, bool) {
 /// The skills only those with ranks of their own may use (`skills.2da`
 /// `untrained` 0: Demolitions, Stealth, Security, in both games).
 const NEEDS_RANKS: [bool; 8] = [false, true, true, false, false, false, true, false];
+/// The skills a droid may use (`skills.2da` `droidcanuse` 1: Computer Use,
+/// Demolitions, Awareness, Repair, Security).
+const DROID_CAN_USE: [bool; 8] = [true, true, false, true, false, true, true, false];
+
+/// Whether `worn` has `skill` for `GetHasSkill`: any skill that needs no
+/// training (unless it is a droid barred from `skill` by `DROID_CAN_USE`)
+/// or a skill in which `worn` has at least one rank.
+pub fn has_skill(worn: &Sheet, skill: usize) -> bool {
+    if skill >= NEEDS_RANKS.len() {
+        return false;
+    }
+    if worn.race == crate::combat::sheet::races::DROID && !DROID_CAN_USE[skill] {
+        return false;
+    }
+    !NEEDS_RANKS[skill] || worn.skills[skill] > 0
+}
 /// Each skill's key ability where no library says (K1's `keyability`).
 const KEY: [Ability; 8] = [
     Ability::Intelligence,

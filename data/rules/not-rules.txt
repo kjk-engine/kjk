@@ -214,6 +214,7 @@ crates/sim/src/combat/saber/power.rs WIN_GATES  # a table: which window gates ea
 crates/sim/src/combat/saber/sweep.rs CONTACTS  # a buffer size: the bodies a swing keeps count of, in the snapshot
 crates/sim/src/combat/saber/throw.rs FLIGHTS  # a table of the flights (an enum's values, wire order)
 crates/sim/src/combat/sheet.rs ALL  # every Ability, a list
+crates/sim/src/combat/sheet.rs ASSASSIN_PROTOCOLS  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs ASSURED_HIT  # a bit flag
 crates/sim/src/combat/sheet.rs AWARENESS  # skills.2da row
 crates/sim/src/combat/sheet.rs BLUDGEONING  # a damageflags bit; iprp_damagetype.2da row
@@ -223,20 +224,25 @@ crates/sim/src/combat/sheet.rs COMPUTER_USE  # skills.2da row
 crates/sim/src/combat/sheet.rs CONDITIONING  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs CRITICAL_STRIKE  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs DAMAGE_TYPES  # iprp_damagetype.2da's row count
+crates/sim/src/combat/sheet.rs DEFLECT  # feat.2da row (KOTOR 2 Deflect)
 crates/sim/src/combat/sheet.rs DEMOLITIONS  # skills.2da row
 crates/sim/src/combat/sheet.rs DOUBLE  # a bit flag
 crates/sim/src/combat/sheet.rs DROID  # a sheet flag bit; racialtypes.2da row
+crates/sim/src/combat/sheet.rs DROID_INTERFACE  # feat.2da row
+crates/sim/src/combat/sheet.rs DROID_TRICK  # feat.2da row
 crates/sim/src/combat/sheet.rs DUAL_STRIKE  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
 crates/sim/src/combat/sheet.rs DUELING  # feat.2da row(s)
+crates/sim/src/combat/sheet.rs ECHANI_STRIKE  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs ELECTRICAL  # a damageflags bit; iprp_damagetype.2da row
 crates/sim/src/combat/sheet.rs ENERGY  # a damageflags bit; iprp_damagetype.2da row
 crates/sim/src/combat/sheet.rs EVASION  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
 crates/sim/src/combat/sheet.rs EXTRAS  # a weapon's slots (a snapshot array's size)
-crates/sim/src/combat/sheet.rs FINESSE_LIGHTSABERS  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
+crates/sim/src/combat/sheet.rs FINESSE_LIGHTSABERS  # feat.2da row(s): KOTOR 2's
 crates/sim/src/combat/sheet.rs FINESSE_MELEE_WEAPONS  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
 crates/sim/src/combat/sheet.rs FIRE  # a damageflags bit; iprp_damagetype.2da row
 crates/sim/src/combat/sheet.rs FLURRY  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs FLURRY_RANKS  # feat.2da row(s)
+crates/sim/src/combat/sheet.rs FORCE_CAMOUFLAGE  # feat.2da row: KOTOR 1's
 crates/sim/src/combat/sheet.rs FORCE_FOCUS  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs FORCE_IMMUNITY_FEAR  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs FORCE_IMMUNITY_PARALYSIS  # feat.2da row(s)
@@ -248,8 +254,13 @@ crates/sim/src/combat/sheet.rs FRIENDLY_2  # repute.2da row
 crates/sim/src/combat/sheet.rs HOSTILE_1  # repute.2da row
 crates/sim/src/combat/sheet.rs HOSTILE_2  # repute.2da row
 crates/sim/src/combat/sheet.rs HUMAN  # racialtypes.2da row
+crates/sim/src/combat/sheet.rs IGNORE_PAIN  # feat.2da rows (KOTOR 2 Ignore Pain)
 crates/sim/src/combat/sheet.rs IMMORTAL  # a bit flag
+crates/sim/src/combat/sheet.rs IMPLANT_SWITCHING  # feat.2da row
 crates/sim/src/combat/sheet.rs IMPROVED_TOUGHNESS  # feat.2da row(s)
+crates/sim/src/combat/sheet.rs INCREASE_COMBAT_DAMAGE  # feat.2da rows (KOTOR 2 Increase Combat Damage)
+crates/sim/src/combat/sheet.rs INCREASE_MELEE_DAMAGE  # feat.2da rows (KOTOR 2 Increase Melee Damage)
+crates/sim/src/combat/sheet.rs INNER_STRENGTH  # feat.2da rows (KOTOR 2 Inner Strength)
 crates/sim/src/combat/sheet.rs INSANE  # repute.2da row
 crates/sim/src/combat/sheet.rs ION  # a damageflags bit; iprp_damagetype.2da row
 crates/sim/src/combat/sheet.rs JEDI_DEFENSE  # feat.2da row(s)
@@ -263,6 +274,7 @@ crates/sim/src/combat/sheet.rs OLD_FEAT_WORDS  # the size of the feat set in old
 crates/sim/src/combat/sheet.rs OLD_POWER_WORDS  # the size of the power set in older snapshot formats
 crates/sim/src/combat/sheet.rs ONE_HANDED  # a bit flag
 crates/sim/src/combat/sheet.rs ON_HITS  # a weapon's slots (a snapshot array's size)
+crates/sim/src/combat/sheet.rs PERSONAL_CLOAKING_SHIELD  # feat.2da row: KOTOR 2's
 crates/sim/src/combat/sheet.rs PERSUADE  # skills.2da row
 crates/sim/src/combat/sheet.rs PIERCING  # a damageflags bit; iprp_damagetype.2da row
 crates/sim/src/combat/sheet.rs PLAYER  # repute.2da row
@@ -282,7 +294,9 @@ crates/sim/src/combat/sheet.rs RAPID_SHOT  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs REGENERATE_FORCE_POINTS  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
 crates/sim/src/combat/sheet.rs REGENERATE_VITALITY_POINTS  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
 crates/sim/src/combat/sheet.rs REPAIR  # skills.2da row
+crates/sim/src/combat/sheet.rs REPULSOR_STRIKE  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs ROWS  # a row set's size
+crates/sim/src/combat/sheet.rs SCRAMBLE_DROID  # feat.2da row
 crates/sim/src/combat/sheet.rs SECURITY  # skills.2da row
 crates/sim/src/combat/sheet.rs SHIELD_BREAKER  # feat.2da row
 crates/sim/src/combat/sheet.rs SLASHING  # a damageflags bit; iprp_damagetype.2da row
@@ -294,6 +308,7 @@ crates/sim/src/combat/sheet.rs STEALTH  # skills.2da row
 crates/sim/src/combat/sheet.rs STEALTH_RUN  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
 crates/sim/src/combat/sheet.rs STEALTH_UNIT  # a bit flag
 crates/sim/src/combat/sheet.rs SUPERIOR_TWO_WEAPON  # feat.2da row(s): KOTOR 2's
+crates/sim/src/combat/sheet.rs SUPERIOR_WEAPON_FOCUS_LIGHTSABER  # feat.2da rows (KOTOR 2 Superior Weapon Focus Lightsaber)
 crates/sim/src/combat/sheet.rs TARGETING  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
 crates/sim/src/combat/sheet.rs TOUGHNESS  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs TREAT_INJURY  # skills.2da row
@@ -312,6 +327,7 @@ crates/sim/src/combat/sheet.rs WEAPON_SPEC_BLASTER_RIFLE  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs WEAPON_SPEC_HEAVY_WEAPONS  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs WEAPON_SPEC_LIGHTSABER  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs WEAPON_SPEC_MELEE  # feat.2da row(s)
+crates/sim/src/combat/sheet.rs WOOKIEE_RAGE  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs WOOKIEE_TOUGHNESS  # feat.2da row(s)
 crates/sim/src/combat/specials.rs FEAT_LINES  # table of feat.2da rows by line
 crates/sim/src/combat/specials.rs LINES  # table width: the blaster feat lines
@@ -400,6 +416,7 @@ crates/sim/src/inventory/workshop.rs TREAT_INJURY  # skills.2da row
 crates/sim/src/inventory/workshop.rs UNMADE  # chemicalcreate.2da's group
 crates/sim/src/levels.rs BASE_FORMS  # spells.2da rows: TSL's executable's table of Forms by base class
 crates/sim/src/levels.rs CLASS_SKILL_FEATS  # feat.2da rows: TSL's executable's table of Class Skill feats by skill
+crates/sim/src/levels.rs JEDI_WEAPON_MASTER  # classes.2da row (KOTOR 2 Jedi Weapon Master)
 crates/sim/src/levels.rs PRESTIGE  # classes.2da rows: TSL's prestige classes
 crates/sim/src/levels.rs PRESTIGE_POWERS  # classes.2da and spells.2da rows: TSL's executable's table of prestige grants
 crates/sim/src/levels.rs SECOND_CLASSES  # classes.2da rows: the second classes the games' scripts add
@@ -644,6 +661,7 @@ crates/sim/src/spawner.rs LEAST_STEP_M  # a guard on a body of no width
 crates/sim/src/spawner.rs TOP_UP_DRAWS  # a guard on a list the games never have
 crates/sim/src/stealth.rs FORCE_CAMOUFLAGE  # spells.2da row (TSL's FORCE_POWER_FORCE_CAMOUFLAGE)
 crates/sim/src/stealth.rs KEY  # skills.2da keyability, where no library says
+crates/sim/src/stealth.rs DROID_CAN_USE  # skills.2da droidcanuse, where no library says
 crates/sim/src/stealth.rs NEEDS_RANKS  # skills.2da untrained, where no library says
 crates/sim/src/target.rs EXIT_STEP_M  # how finely a walk's look ahead is sampled: a trigger may be thin
 crates/sim/src/traps.rs DISARM  # KOTOR's animation id
@@ -725,6 +743,7 @@ crates/sim/src/world/movement.rs TOUCH  # the trace's surface epsilon twice over
 crates/sim/src/world/objects.rs DOOR_BODY  # derived from sim::target's pick volumes
 crates/sim/src/world/objects.rs PLACEABLE_BODY  # derived from sim::target's pick volumes
 crates/sim/src/world/powers.rs HELD  # the held powers' list, no number
+crates/sim/src/world/powers.rs THROWS  # the push rows a throw still holds down, spells.2da row numbers
 crates/sim/src/world/remains.rs BACKPACK  # placeables.2da row
 crates/sim/src/world/sabers.rs SABER  # a bit flag on a saber's entity number in bolt traces
 crates/sim/src/world/sabers.rs VIEW_REACH  # a geometric reach, longer than any throw's; not a game number
@@ -770,7 +789,9 @@ crates/sim/src/combat/saber/duel.rs FLAGS  # a format's size: the flags a duel's
 crates/sim/src/combat/saber/duel.rs TIMES  # a format's size: the times a duel's encoding holds
 crates/sim/src/combat/saber/duel.rs OLD_BITS  # a format's layout: where each kept duel flag stood before the one bar
 crates/sim/src/combat/saber/duel.rs OLD_DECAY_AFTER  # a format's layout: which time the one bar dropped, and where it stood
+crates/sim/src/combat/saber/duel.rs OLD_FORCE_AFTER  # a format's layout: where the retired Force refill timers stood before Force regeneration left the duel bar
 crates/sim/src/world/minds.rs MEDITATE_SALT  # a dice salt (a hash constant), no number the game plays by
+crates/sim/src/world/minds.rs CHOICE_SALT  # a dice salt (a hash constant), no number the game plays by
 crates/sim/src/world/sabers/duel.rs ASIDE  # a table of moves (game facts: the knockaways)
 crates/sim/src/world/sabers/duel.rs BOUNCES  # a table of moves (game facts: an attack's bounces)
 crates/sim/src/world/sabers/duel.rs STAGGERS  # a table of moves (game facts: the heavy staggers)
@@ -797,6 +818,18 @@ crates/sim/src/world/minds/perch.rs CLEARANCE  # where a creature lets go of jum
 crates/sim/src/world/minds/perch.rs FORCE_RUN  # how much farther back a Force jump takes off, a tolerance of the jump's arc
 crates/sim/src/world/minds/perch.rs RUNNING  # the share of run speed that counts as a run-up, a tolerance of the jump's arc
 crates/sim/src/world/minds/perch.rs RUN_UP  # how far a creature backs off for a run, a tolerance of the jump's arc
+crates/sim/src/combat/spells.rs ROWS_BY_KIND  # the rulebook's spells.2da rows of each kind, a list of rules
+crates/sim/src/combat/choose.rs CAT_AREA  # spells.2da category area-of-effect bit for classifying mod powers
+crates/sim/src/combat/choose.rs CAT_DAMAGE  # spells.2da category damage bit for classifying mod powers
+crates/sim/src/combat/choose.rs CAT_DEBUFF  # spells.2da category debuff bit for classifying mod powers
+crates/sim/src/combat/choose.rs CAT_DISABLE  # spells.2da category disable bit for classifying mod powers
+crates/sim/src/combat/choose.rs CAT_HEAL  # spells.2da category heal bit for classifying mod powers
+crates/sim/src/combat/choose.rs ROWS_BY_REASON  # the rulebook's spells.2da rows of each buff reason, a list of rules
+crates/sim/src/combat/choose.rs MELEE_ORDER  # the melee feat lines in the order of preference, no number
+crates/sim/src/combat/choose.rs GUN_ORDER  # the gun feat lines in the order of preference, no number
+crates/sim/src/combat/choose.rs GUN_FALLBACK  # the gun feat lines in the order a gunner falls back on them, no number
 crates/sim/src/combat/spells.rs RAISES_THE_FALLEN  # Revitalize's spells.2da rows, a list of table rows
 crates/sim/src/action.rs PLAY  # a player action's wire tag
 crates/sim/src/action.rs DIALOG_PICK  # a player action's wire tag
+crates/sim/src/script/party.rs NPC_AISTYLE_MELEE_ATTACK  # the scripts' own constant for an AI style, no number the game plays by
+crates/sim/src/combat/picks.rs SINGLE_BLADE_BIT  # a bit flag in Picks::player for a single blade's style, no number the game plays by

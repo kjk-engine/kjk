@@ -623,6 +623,11 @@ pub struct Lighting {
     /// the bench seats of the Manaan hotel have 0.13 (issue 557). Kashyyyk's
     /// root trunk and its vines have none, and show dark (issues 545 and
     /// 546).
+    ///
+    /// A mesh under the room's animated node (the child named after the
+    /// room's model with an "a" added) is an object of its own in the
+    /// games, lit by the area's ambient light. It is not `room_flat`. The
+    /// Unknown World's palm trunks hang there (issue 850).
     pub room_flat: bool,
     /// The model's header lets the area's fog draw over it.
     pub fogged: bool,
@@ -1136,8 +1141,9 @@ pub fn weapon_surface(surface: Surface, loaded: &[&TextureFacts], weapon: bool) 
 /// motion proxy (`PROXY_SOLID`) from writing depth and motion there, and
 /// under a temporal resolve the world behind showed through the creature
 /// as it moved (Bastila's shoulders in the Taris Sith base). A mesh asking
-/// to be transparent (`hint`, its transparency hint) keeps its surface, as
-/// does any other model.
+/// to be transparent (`hint`, its transparency hint) keeps its surface, a
+/// texture whose alpha is zero everywhere stays invisible, and so does any
+/// other model.
 pub fn worn_surface(surface: Surface, loaded: &[&TextureFacts], worn: bool, hint: u32) -> Surface {
     solid_if_untold(
         surface,
@@ -1148,10 +1154,11 @@ pub fn worn_surface(surface: Surface, loaded: &[&TextureFacts], worn: bool, hint
 
 /// `surface` drawn solid when `solid` and it blends by a texture alpha that
 /// no TXI gives a meaning to (no env map, bump map, blending, decal or
-/// animation).
+/// animation), unless every texel is completely transparent (`all_transparent`).
 fn solid_if_untold(surface: Surface, loaded: &[&TextureFacts], solid: bool) -> Surface {
     let untold = |facts: &&TextureFacts| {
-        facts.blending == Blending::Default
+        !facts.all_transparent
+            && facts.blending == Blending::Default
             && !facts.decal
             && facts.envmap.is_none()
             && facts.bumpmap.is_none()
@@ -1956,6 +1963,18 @@ impl OdysseyMaterial {
         self.params.flags |= ON_TOP;
     }
 
+    /// Unlit and immune to shadow maps, dynamic casters, probe dimming, and
+    /// lamp shading (for self-luminous 3D lightsaber cores).
+    pub fn unlit_unshadowed(mut self) -> OdysseyMaterial {
+        self.params.flags |= UNLIT;
+        self.params.flags &= !(SHADOWED | PROBED | EVEN_LIGHT);
+        self
+    }
+
+    pub fn is_unlit_unshadowed(&self) -> bool {
+        self.params.flags & UNLIT != 0 && self.params.flags & (SHADOWED | PROBED | EVEN_LIGHT) == 0
+    }
+
     /// Whether its texture's alpha is its coverage: a surface cut out by
     /// its alpha (leaves, a grate, hair), whose alpha is not an env map's
     /// mask and whose texture has alpha at all. Its shadow tile is cut by
@@ -2129,6 +2148,100 @@ pub fn cutout_probes() -> sim::probe::Checks {
         "the prepass reads a cut-out texture as the main pass does",
         prepass_reads_as_main(),
     )]
+}
+
+/// Checks which room meshes the games make objects of their own
+/// (`ModelIr::in_room_object`): the ones under the node named after the
+/// room's model with an "a" added (`kjk sim probes --only "room objects"`;
+/// issue 850).
+#[cfg(feature = "probes")]
+pub fn room_object_probes() -> sim::probe::Checks {
+    use asset_odyssey::model::ModelIr;
+    use fmt_odyssey::mdl::{Face, Mesh, Model, Node};
+
+    let node = |name: &str, mesh: bool| Node {
+        flags: 0,
+        number: 0,
+        name: name.into(),
+        position: [0.0; 3],
+        orientation: [1.0, 0.0, 0.0, 0.0],
+        controllers: Vec::new(),
+        light: None,
+        reference: None,
+        emitter: None,
+        mesh: mesh.then(|| Mesh {
+            bounds: [0.0; 6],
+            textures: ["lun_palm01".into(), "".into(), "".into(), "".into()],
+            diffuse: [1.0; 3],
+            ambient: [1.0; 3],
+            transparency_hint: 0,
+            render: true,
+            shadow: false,
+            lightmapped: false,
+            background: false,
+            beaming: false,
+            rotate_texture: false,
+            animate_uv: None,
+            positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            normals: Vec::new(),
+            uv1: Vec::new(),
+            uv2: Vec::new(),
+            faces: vec![Face {
+                normal: [0.0, 0.0, 1.0],
+                distance: 0.0,
+                material: 0,
+                adjacent: [0xffff; 3],
+                vertices: [0, 1, 2],
+            }],
+            indices: Vec::new(),
+            skin: None,
+            dangly: None,
+            aabb: None,
+            saber: false,
+        }),
+        children: Vec::new(),
+        animated: false,
+    };
+    let mut room_node = node("M01aa_01aA", false);
+    room_node.children.push(node("trunk", true));
+    let mut root = node("m01aa_01a", false);
+    root.children.push(node("wall", true));
+    root.children.push(room_node);
+    let model = Model {
+        name: "m01aa_01a".into(),
+        classification: 0,
+        subclassification: 0,
+        affected_by_fog: false,
+        supermodel: None,
+        bounding_box: [0.0; 6],
+        radius: 0.0,
+        animation_scale: 1.0,
+        root,
+        animations: Vec::new(),
+    };
+    let ir = ModelIr::from_model(&model);
+    let in_object = |name: &str| {
+        ir.meshes
+            .iter()
+            .find(|mesh| ir.nodes[mesh.node].name == name)
+            .map(|mesh| ir.in_room_object(mesh))
+    };
+    vec![
+        (
+            "a mesh under the room's \"a\" node is an object, whatever the node's case",
+            sim::probe::check(
+                in_object("trunk") == Some(true),
+                format!("{:?}", in_object("trunk")),
+            ),
+        ),
+        (
+            "a mesh beside that node is part of the room",
+            sim::probe::check(
+                in_object("wall") == Some(false),
+                format!("{:?}", in_object("wall")),
+            ),
+        ),
+    ]
 }
 
 /// Checks `TextureIr::sort_key` (the rule is in `asset_odyssey::texture`)

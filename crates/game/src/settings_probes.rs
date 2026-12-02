@@ -848,16 +848,18 @@ pub(super) fn file_checks() -> sim::probe::Checks {
     checks
 }
 
-/// A saved `advanced` is played with no Movie Duels to look for.
+/// Fresh default settings play by the Advanced combat rules, with no Movie
+/// Duels to look for.
 fn advanced_without_mod() -> Result<String, String> {
-    let mut settings = Settings::defaults();
-    settings
-        .values
-        .insert(SABER_RULES.into(), "advanced".into());
+    let settings = Settings::defaults();
     let rules = settings.saber_rules();
     check(
-        rules == SaberRules::DuelAdvanced,
-        format!("game.saber_rules = advanced played as {}", rules.name()),
+        rules == SaberRules::DuelAdvanced && settings.value(SABER_RULES) == Some("advanced"),
+        format!(
+            "default game.saber_rules = {:?}, played as {}",
+            settings.value(SABER_RULES),
+            rules.name()
+        ),
     )
 }
 

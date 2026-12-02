@@ -435,6 +435,36 @@ pub(super) fn hurt(
                         pushed(&mut player.0, &mut fighting.0, centre, now);
                     }
                 }
+                // `EffectForceJump`: lifts and launches the target along a
+                // ballistic arc so it lands just in front of `target` (or the
+                // caster). Runs even when knocked down (Force Pull links both).
+                ScriptEffect::ForceJump { target: dest, .. } => {
+                    use rules::force_effects::force_jump;
+                    let dest_origin = find(&actors, SimId(dest.0))
+                        .or_else(|| find(&actors, by))
+                        .map(|them| actors[them].4.0.origin);
+                    if let (Some(at), Some(dest_origin)) = (at, dest_origin) {
+                        let (.., player, fighting) = &mut actors[at];
+                        if fighting.0.alive() && fighting.0.grapple.is_none() {
+                            let mut delta = math::sub(dest_origin, player.0.origin);
+                            delta[2] = 0.0;
+                            let distance = math::normalize(&mut delta);
+                            let stop = force_jump::STOP_M / collision::UNIT;
+                            if distance > stop {
+                                let span = distance - stop;
+                                let speed = force_jump::SPEED_MPS / collision::UNIT;
+                                let t = (span / speed).clamp(force_jump::MIN_S, force_jump::MAX_S);
+                                let dz = dest_origin[2] - player.0.origin[2];
+                                let min_lift = force_jump::MIN_LIFT_MPS / collision::UNIT;
+                                let vz = (dz / t + 0.5 * crate::motion::GRAVITY * t).max(min_lift);
+                                player.0.velocity =
+                                    [delta[0] * (span / t), delta[1] * (span / t), vz];
+                                player.0.ground = None;
+                                fighting.0.blasted_ms = now;
+                            }
+                        }
+                    }
+                }
                 // Thrown down for the effect's time and a little more
                 // (`OnApplyKnockdown`), unless immune to knockdown.
                 ScriptEffect::Knockdown => {
@@ -627,9 +657,10 @@ pub(super) fn hurt(
         })
         .collect();
     // Attackers whose opener out of stealth a hit spent; those whose mind
-    // trick a hit broke.
+    // trick a hit broke; those whose Shield Breaker strike landed.
     let mut spent = Vec::new();
     let mut broken = Vec::new();
+    let mut shield_broken = Vec::new();
     // Each hit in turn, a damage shield's blow back (`shields`) after the
     // rest.
     let mut next = 0;
@@ -710,12 +741,14 @@ pub(super) fn hurt(
         let target_saber = matches!(delivery(at), Delivery::Saber(_));
         let attacker_origin = attacker.map(|by| actors[by].4.0.origin);
         // Speed's extra attacks a round scale a weapon hit's budget (C2),
-        // as TSL's Juyo's does (`forms::extra_attacks`).
+        // as TSL's Juyo's do (`forms::extra_attacks`), each by half
+        // (`effects::extra_attack_damage`).
         let extra = attacker.map_or(0, |by| {
             let theirs = &actors[by].5.0;
             effects::extra_attacks(&theirs.force, &theirs.effects, clock.time_ms)
                 + crate::combat::forms::extra_attacks(&who[by].0)
         });
+        let attacker_shield_breaker = attacker.is_some_and(|by| actors[by].5.0.shield_breaker);
         // A tough droid keeps its footing a while after it recovers from a
         // flinch (`death::footing_ms`).
         let footing_ms = death::footing_ms(
@@ -869,7 +902,7 @@ pub(super) fn hurt(
                 stronger: who[by].0.modifier(crate::combat::sheet::Ability::Strength)
                     - target_sheet.modifier(crate::combat::sheet::Ability::Strength),
                 critical: assessed.outcome == crate::combat::Outcome::Critical,
-                chance: damage::chance(&who[by].0, &weapon, &defending),
+                chance: damage::chance(&who[by].0, &weapon, &defending, level.0.game()),
             };
             if super::sabers::strike_block(
                 (rules, played),
@@ -898,9 +931,20 @@ pub(super) fn hurt(
             // until spent; a battle stim's vitality goes before hit points;
             // protect turns its share of the rest (paid from FP); rage last.
             if extra > 0 && matches!(hit.source, Source::Weapon { .. }) {
-                assessed.damage = assessed.damage.saturating_mul(1 + extra);
+                assessed.damage = effects::extra_attack_damage(assessed.damage, extra);
             }
             if let Source::Weapon { weapon, .. } = hit.source {
+                if !weapon.delivery.ranged()
+                    && !parried
+                    && assessed.outcome != crate::combat::Outcome::Refused
+                    && attacker_shield_breaker
+                    && let Some(by) = attacker
+                    && by != at
+                    && !shield_broken.contains(&by)
+                {
+                    shield_broken.push(by);
+                    fighting.0.pack.shield = None;
+                }
                 assessed.damage = reduced(
                     &mut fighting.0,
                     assessed.damage,
@@ -915,7 +959,18 @@ pub(super) fn hurt(
             );
             assessed.damage -= fighting.0.pack.soak(assessed.damage);
             let guard = fighting.0.force;
-            if guard.protect_until > clock.time_ms && fighting.0.fp > 0 && assessed.damage > 0 {
+            // JA's damage prevention stands in for Force Aura, Force Shield
+            // and Force Armor only where the power's script did not apply
+            // KOTOR's own bonuses (QUIRKS.md Q-0753).
+            let scripted_guard = fighting
+                .0
+                .effects
+                .scripted(force::Power::Protect, clock.time_ms);
+            if guard.protect_until > clock.time_ms
+                && !scripted_guard
+                && fighting.0.fp > 0
+                && assessed.damage > 0
+            {
                 let (prevented, paid) = force::protect(
                     guard.protect_level,
                     assessed.damage,
@@ -938,7 +993,10 @@ pub(super) fn hurt(
         // once it has landed.
         let struck = match hit.source {
             Source::Weapon {
-                weapon, cadence_ms, ..
+                weapon,
+                cadence_ms,
+                share: part,
+                ..
             } if attacker.is_some_and(|by| by != at)
                 && !parried
                 && assessed.outcome != crate::combat::Outcome::Refused =>
@@ -951,13 +1009,25 @@ pub(super) fn hurt(
                     }
                     _ => 1000,
                 } as u32;
-                gear::on_hits(
+                let mut struck = gear::on_hits(
                     &weapon,
                     &target_sheet,
                     &fighting.0,
                     (clock.time_ms, share),
                     &mut streams.authority,
-                )
+                );
+                if let Some(by) = attacker {
+                    let feat_share = gear::round_share(cadence_ms, part);
+                    struck.extend(gear::feat_on_hits(
+                        &who[by].0,
+                        &weapon,
+                        &target_sheet,
+                        &fighting.0,
+                        (clock.time_ms, feat_share),
+                        &mut streams.authority,
+                    ));
+                }
+                struck
             }
             _ => Vec::new(),
         };
@@ -982,12 +1052,51 @@ pub(super) fn hurt(
         // this, no later blow took any hit points, so the script never ran
         // again and the fight never ended.
         let held = assessed.damage.saturating_sub(resolved.damage);
-        if held > 0
-            && !death
-            && target_sheet.flags & crate::combat::sheet::flags::MIN_ONE_HP != 0
-            && let Some(watched) = scripts.state.watch.seen.get_mut(&hit.target.0)
+        let min_one_held =
+            held > 0 && !death && target_sheet.flags & crate::combat::sheet::flags::MIN_ONE_HP != 0;
+        if let Some(watched) = scripts.state.watch.seen.get_mut(&hit.target.0) {
+            if min_one_held {
+                watched.hp = watched.hp.max(fighting.0.hp.saturating_add(held));
+            }
+            if matches!(hit.source, Source::Script { staged: true, .. }) {
+                let staged_part =
+                    resolved
+                        .damage
+                        .saturating_add(if min_one_held { held } else { 0 });
+                if staged_part > 0 {
+                    watched.staged_damage = watched.staged_damage.saturating_add(staged_part);
+                }
+            }
+        }
+        if assessed.outcome == crate::combat::Outcome::Critical
+            && fighting.0.alive()
+            && !parried
+            && let (
+                Some(by),
+                Source::Weapon {
+                    cadence_ms,
+                    share: part,
+                    ..
+                },
+            ) = (attacker, hit.source)
+            && by != at
         {
-            watched.hp = watched.hp.max(fighting.0.hp.saturating_add(held));
+            let loss = gear::assassin_protocol_loss(
+                &who[by].0,
+                &target_sheet,
+                fighting.0.hp,
+                gear::round_share(cadence_ms, part),
+                &mut streams.authority,
+            );
+            if loss > 0 {
+                fighting.0.hp = fighting.0.hp.saturating_sub(loss);
+                if target_sheet.flags & crate::combat::sheet::flags::MIN_ONE_HP != 0
+                    && fighting.0.hp == 100
+                    && let Some(watched) = scripts.state.watch.seen.get_mut(&hit.target.0)
+                {
+                    watched.hp = watched.hp.max(fighting.0.hp.saturating_add(loss));
+                }
+            }
         }
         if fighting.0.alive() {
             for effect in struck {
@@ -1211,6 +1320,9 @@ pub(super) fn hurt(
     }
     for by in spent {
         actors[by].5.0.covert.opener_until = 0;
+    }
+    for by in shield_broken {
+        actors[by].5.0.shield_breaker = false;
     }
     for at in broken {
         let (id, .., fighting) = &mut actors[at];

@@ -461,6 +461,9 @@ pub struct CreatureView {
     pub clips: CreatureClips,
     /// The models of the weapons in its right and left weapon slots.
     pub weapons: [Option<usize>; 2],
+    /// Whether each weapon slot holds a lightsaber, `None` when that is not
+    /// known (`weapons::arm`).
+    pub weapon_sabers: [Option<bool>; 2],
     /// Its sound set's death line, by its sound's name, and the clip.
     pub cry: Option<(String, audio::Clip)>,
     /// Its sound set (`soundset.2da` row), whose other lines are read
@@ -470,6 +473,9 @@ pub struct CreatureView {
     pub fx: Option<OwnFx>,
     /// How far its body leans with the floor (`creature::ground_tilt`).
     pub ground_tilt: f32,
+    /// How far its head turns up or down as it looks at someone
+    /// (`creature::head_arc_v`), where its row gives it.
+    pub head_arc_v: Option<f32>,
     /// The alignment it was dressed for (`alignment_look`); none for a
     /// look without a head, which its alignment does not change.
     pub aligned: Option<creature::Aligned>,
@@ -633,6 +639,10 @@ pub struct BladeSpec {
     /// index among the hilt's blades); `None` for a main blade
     /// (`weapons::kotor_blades`).
     pub follows: Option<usize>,
+    /// True for a non-lightsaber melee weapon (e.g. a vibroblade with a slash
+    /// VFX mesh) whose `FLAG_SABER` nodes should emit only a swing trail,
+    /// never a lit lightsaber beam or glow meshes.
+    pub trail_only: bool,
 }
 
 impl BladeSpec {
@@ -664,6 +674,7 @@ impl BladeSpec {
             meshes: Vec::new(),
             reach: 0.0,
             follows: None,
+            trail_only: false,
         }
     }
 }
@@ -785,8 +796,9 @@ pub fn texture_facts(
     let parsed = resolver.texture(name)?;
     let txi = texture_txi(Some(&parsed), |restype| resolver.read(name, restype));
     let alpha = parsed.has_alpha();
-    let facts =
+    let mut facts =
         asset_odyssey::texture::TextureFacts::from_txi(txi.as_ref().unwrap_or(&parsed.txi), alpha);
+    facts.all_transparent = parsed.all_transparent();
     let cube = parsed.cube && parsed.layers.len() == 6;
     let frames = if parsed.cube { 1 } else { parsed.layers.len() };
     Some((facts, cube, frames))
@@ -2498,6 +2510,14 @@ impl Source for ResolverSource<'_> {
         vfs::lent::lent_script(self.0, resref)
     }
 
+    fn door_tag_from_git(&self) -> bool {
+        self.0.game == vfs::Game::Kotor2
+    }
+
+    fn lent_icon_map(&self) -> BTreeMap<u16, u16> {
+        self.0.lent_icon_map()
+    }
+
     fn exists(&self, resref: &str, restype: ResType) -> bool {
         self.0.find(resref, restype).is_some()
     }
@@ -2544,6 +2564,10 @@ impl Source for OwnItems<'_> {
 
     fn lent_script(&self, resref: &str) -> bool {
         self.scene.lent_script(resref)
+    }
+
+    fn door_tag_from_git(&self) -> bool {
+        self.scene.door_tag_from_git()
     }
 
     fn talk(&self) -> Option<std::sync::Arc<fmt_odyssey::tlk::Tlk>> {
@@ -3167,6 +3191,8 @@ impl CreatureLoad {
         look.headgear = model(&kept.headgear);
         look.right_weapon = model(&kept.weapons[0]);
         look.left_weapon = model(&kept.weapons[1]);
+        look.weapon_sabers = (kept.weapons.each_ref())
+            .map(|item| creature::lightsaber(&source, item.as_deref()?, tables));
         let aligned = aligned_of(game, kept.good_evil);
         self.place_look(
             (resolver, game),
@@ -3271,6 +3297,7 @@ impl CreatureLoad {
         let strides = creature::strides(&source, look.appearance, &mut self.tables)
             .unwrap_or(crate::play::STRIDES);
         let ground_tilt = creature::ground_tilt(&source, look.appearance, &mut self.tables);
+        let head_arc_v = creature::head_arc_v(&source, look.appearance, &mut self.tables);
         let clips = if humanoid {
             // Its own clips out of a fight (`gait`).
             CreatureClips {
@@ -3381,10 +3408,12 @@ impl CreatureLoad {
             humanoid,
             clips,
             weapons: held,
+            weapon_sabers: look.weapon_sabers,
             cry,
             sound_set: look.sound_set,
             fx,
             ground_tilt,
+            head_arc_v,
             aligned: look.head_row.map(|_| aligned),
             hologram: look.hologram,
         }))

@@ -654,6 +654,7 @@ impl Client {
 
     /// The next thing that happened.
     pub fn poll_event(&mut self) -> Option<ClientEvent> {
+        self.land_rebuild(false);
         self.events.pop_front()
     }
 
@@ -1343,10 +1344,16 @@ impl Client {
                 let held = tick
                     .and_then(|tick| session.ring.get(tick))
                     .map(|rebuilt| (*rebuilt.snapshot).clone());
+                let needs_start = session.play.is_none();
                 if let (Some(held), Some(play)) = (held, session.play.as_mut()) {
                     play.hold(held);
                 }
-                self.events.push_back(ClientEvent::Held { tick });
+                if needs_start && tick.is_some() {
+                    self.try_start(now);
+                }
+                if matches!(self.state, State::Connected(_)) {
+                    self.events.push_back(ClientEvent::Held { tick });
+                }
             }
             Message::Installed {
                 epoch,
@@ -1891,6 +1898,10 @@ impl Client {
                     self.rejoin_attempt(now, false);
                     return self.poll_transmit(now);
                 }
+                self.land_rebuild(false);
+                let State::Connected(session) = &mut self.state else {
+                    return self.poll_transmit(now);
+                };
                 confirm_idle(session);
                 let bytes = session.link.poll_transmit(now)?;
                 if let Some(newest) = session.pending_newest.take()
@@ -1911,7 +1922,16 @@ impl Client {
         match &self.state {
             State::Ended(_) => None,
             State::Joining(handshake) => handshake.next_deadline(),
-            State::Connected(session) => session.link.next_deadline(),
+            State::Connected(session) => {
+                if session
+                    .rebuilding
+                    .as_ref()
+                    .is_some_and(|rebuilding| rebuilding.thread.is_ready())
+                {
+                    return Some(NetTime(0));
+                }
+                session.link.next_deadline()
+            }
         }
     }
 }

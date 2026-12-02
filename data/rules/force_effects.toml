@@ -21,7 +21,13 @@ Grants +{force_effects.speed.defence[0]:bare} Defense (Burst of Speed) or
 Knight Speed adds {force_effects.speed.attacks[1]:bare} extra attack per
 round, and Master Speed adds {force_effects.speed.attacks[2]:bare}.
 """
-detail = "Each extra attack adds a full extra attack's damage to every weapon hit."
+detail = """
+Each extra attack adds {force_effects.speed.extra_attack_percent:bare}% of
+the normal damage to every weapon hit. A character under Knight Speed deals
+1.5 times the normal weapon damage, and a character under Master Speed
+deals twice the normal weapon damage. Extra attacks from KOTOR 2's
+lightsaber forms and from scripts add damage in the same way.
+"""
 applies = ["spell:FORCE_POWER_SPEED_BURST", "spell:FORCE_POWER_KNIGHT_SPEED", "spell:FORCE_POWER_SPEED_MASTERY"]
 
 [speed.defence]
@@ -47,9 +53,22 @@ summary = """
 Knight Speed adds {force_effects.speed.attacks[1]:bare} extra attack per
 round, and Master Speed adds {force_effects.speed.attacks[2]:bare}.
 """
-detail = "Each extra attack adds a full extra attack's damage to every weapon hit."
+detail = "Each extra attack adds {force_effects.speed.extra_attack_percent:bare}% of the normal damage to every weapon hit."
 source = "K1's descriptions (`spells.2da` `spelldesc`)"
 see = "sim::combat::effects::extra_attacks"
+
+[speed.extra_attack_percent]
+name = "Damage per Extra Attack"
+value = 50
+unit = "%"
+range = [0, 100]
+summary = """
+Each extra attack per round adds {force_effects.speed.extra_attack_percent:bare}%
+of the normal damage to every weapon hit. This applies to extra attacks
+from Force Speed, from KOTOR 2's lightsaber forms and from scripts.
+"""
+source = "ours (the Force rebalance; KOTOR's extra attack adds a whole attack)"
+see = "sim::combat::effects::extra_attack_damage"
 
 [protect]
 title = "Force Aura, Force Shield and Force Armor"
@@ -235,12 +254,26 @@ see = "sim::world::powers::Cast::slow"
 [dispel]
 title = "Force Suppression and Force Breach"
 summary = """
-Single target; cannot be resisted. Force Suppression cancels rank 1 and 2
-buffs; Force Breach cancels buffs of any rank. Affects Force Speed, Force
-Aura/Shield/Armor, Force Resistance/Immunity, Valor, and Energy Resistance.
+These powers affect a single target and cannot be resisted. Force
+Suppression ends the target's active Force powers of rank
+{force_effects.dispel.supressed_rank:bare} or lower. Force Breach ends all of
+them, whatever their rank. The powers they end are the speed powers, Force
+Aura, Force Shield, Force Armor, Force Resistance, Force Immunity, Valor and
+Energy Resistance.
 """
-detail = "Computer-controlled Jedi use these powers on enemies with active Force buffs."
+detail = "Characters controlled by the computer use these powers only on enemies who have an active Force power that the power can end."
 applies = ["spell:FORCE_POWER_SUPRESS_FORCE", "spell:FORCE_POWER_FORCE_BREACH"]
+
+[dispel.supressed_rank]
+name = "Powers Force Suppression Ends"
+type = "u8"
+value = 2
+unit = "rank"
+range = [1, 3]
+summary = "Force Suppression ends the target's active Force powers of rank {force_effects.dispel.supressed_rank:bare} or lower. A character controlled by the computer uses Force Suppression only on a target with such a power."
+source = "KOTOR's Force Suppression description: it ends first- and second-tier powers"
+see = "sim::combat::effects::dispel_ends, sim::combat::choose::does_something"
+applies = ["spell:FORCE_POWER_SUPRESS_FORCE"]
 
 [fury]
 title = "Fury"
@@ -249,7 +282,7 @@ Each kill while Fury is active adds +1 weapon damage (up to
 +{force_effects.fury.most:bare}), stacking above item bonus caps. Resets
 when Fury ends.
 """
-applies = ["spell:FORCE_POWER_FURY", "spell:FORCE_POWER_IMPROVED_FURY", "spell:FORCE_POWER_MASTER_FURY", "spell:WOOKIEE_RAGE_I", "spell:WOOKIEE_RAGE_II", "spell:WOOKIEE_RAGE_III"]
+applies = ["spell:FORCE_POWER_FURY", "spell:FORCE_POWER_IMPROVED_FURY", "spell:FORCE_POWER_MASTER_FURY", "spell:WOOKIEE_RAGE_I", "spell:WOOKIEE_RAGE_II", "spell:WOOKIEE_RAGE_III", "feat:WOOKIEE_RAGE_I", "feat:WOOKIEE_RAGE_II", "feat:WOOKIEE_RAGE_III"]
 
 [fury.most]
 name = "Fury Maximum Bonus"
@@ -300,7 +333,7 @@ damaged, or spots an enemy within about 3.2 m. When multiple hold effects
 overlap, Mind Trick takes priority over horror, and horror over stun.
 """
 detail = "The proximity check compares squared distance against {force_effects.states.fragile_reach_squared} (√10 ≈ 3.2 m)."
-applies = ["spell:FORCE_POWER_MIND_TRICK", "spell:FORCE_POWER_FORCE_CRUSH", "spell:FORCE_POWER_DROID_TRICK"]
+applies = ["spell:FORCE_POWER_MIND_TRICK", "spell:FORCE_POWER_FORCE_CRUSH", "spell:FORCE_POWER_DROID_TRICK", "spell:FORCE_POWER_DROID_CONFUSION", "feat:DROID_TRICK", "feat:DROID_CONFUSION"]
 
 [states.fragile_reach_squared]
 name = "Mind Trick Range"
@@ -428,3 +461,55 @@ range = [1, 65536]
 summary = "If a script sets a damage shield's damage type above {force_effects.damage_shield.last_type:bare}, or below 0, the shield deals universal damage."
 source = "TSL's executable (`EffectDamageShield`: the type against its poison damage flag)"
 see = "sim::script::engine::Engine::call"
+
+[force_jump]
+title = "Force Jump Effect"
+summary = """
+Makes a creature leap toward its target along a ballistic arc, stopping
+{force_effects.force_jump.stop_m:bare} m short of it.
+"""
+
+[force_jump.stop_m]
+name = "Landing Clearance"
+value = 1.2
+unit = "m"
+range = [0.2, 5.0]
+summary = "Minimum horizontal distance ({force_effects.force_jump.stop_m:bare} m) kept in front of the destination object when a scripted `EffectForceJump` pulls a character toward it."
+source = "Original gameplay tuning for High-Level Force Powers Force Pull"
+see = "sim::world::harm"
+
+[force_jump.speed_mps]
+name = "Leap Speed"
+value = 18.0
+unit = "m/s"
+range = [2.0, 60.0]
+summary = "Horizontal travel speed ({force_effects.force_jump.speed_mps:bare} m/s) used to size the ballistic arc of `EffectForceJump`."
+source = "Original gameplay tuning for High-Level Force Powers Force Pull"
+see = "sim::world::harm"
+
+[force_jump.min_s]
+name = "Minimum Flight Time"
+value = 0.25
+unit = "s"
+range = [0.05, 2.0]
+summary = "Shortest arc duration ({force_effects.force_jump.min_s:bare} s) used by `EffectForceJump`."
+source = "Original gameplay tuning"
+see = "sim::world::harm"
+
+[force_jump.max_s]
+name = "Maximum Flight Time"
+value = 0.85
+unit = "s"
+range = [0.1, 3.0]
+summary = "Longest arc duration ({force_effects.force_jump.max_s:bare} s) used by `EffectForceJump`."
+source = "Original gameplay tuning"
+see = "sim::world::harm"
+
+[force_jump.min_lift_mps]
+name = "Minimum Upward Lift"
+value = 4.5
+unit = "m/s"
+range = [0.5, 20.0]
+summary = "Minimum vertical launch velocity ({force_effects.force_jump.min_lift_mps:bare} m/s) applied by `EffectForceJump` so pulled targets lift clear of the floor."
+source = "Original gameplay tuning"
+see = "sim::world::harm"

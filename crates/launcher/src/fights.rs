@@ -98,7 +98,7 @@ fn attack(attacker: &Sheet, weapon: &Weapon, modifier: i32, target: &Sheet, game
         state.set(next);
         ((next >> 33) % u64::from(sides.max(1))) as i64 + 1
     };
-    let odds = damage::odds(attacker, weapon, target);
+    let odds = damage::odds(attacker, weapon, target, game);
     let odds = (odds.0 + modifier, odds.1);
     let confirm = damage::confirming(attacker, odds);
     let total: i64 = (0..SAMPLES)

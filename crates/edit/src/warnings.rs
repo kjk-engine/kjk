@@ -12,8 +12,9 @@ use crate::Character;
 pub fn feat_warning(classes: &Classes, character: &Character, feat: u16) -> Option<String> {
     let known: Vec<u16> = character.sheet.feats.rows().collect();
     let sheet = &character.sheet;
+    let npc = character.who.npc();
     warning(classes, character, "feat", |class| {
-        classes.why_not_feat(class, feat, &known, sheet)
+        classes.why_not_feat_for(class, feat, &known, sheet, npc)
     })
 }
 

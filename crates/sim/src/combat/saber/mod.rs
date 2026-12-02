@@ -35,6 +35,7 @@ pub use moves::{Block, Hold, Move, MoveData, Quad};
 pub use throw::Thrown;
 
 use crate::combat::damage;
+use crate::combat::passive::{self, Game};
 use crate::combat::picks::Melee;
 use crate::combat::sheet::{Blaster, Delivery, SaberShape, Sheet, Weapon, feats};
 use crate::snapshot::SimId;
@@ -489,9 +490,6 @@ pub struct Kit {
     /// (strong), Two-Weapon Fighting (dual or staff) tiers.
     pub critical: u8,
     pub flurry: u8,
-    /// Master Flurry: Flurry's third rank for its penalties, which does not
-    /// raise the fast style's level.
-    pub master_flurry: bool,
     pub power: u8,
     pub two_weapon: u8,
     /// The melee line the dual style, then the staff style, carries
@@ -549,8 +547,7 @@ impl Kit {
             hands: [held(0), held(1)],
             bare: sheet.weapons[0].is_none_or(|weapon| weapon.delivery == Delivery::Unarmed),
             critical: sheet.feats.count(&feats::CRITICAL_STRIKE),
-            flurry: sheet.feats.count(&feats::FLURRY),
-            master_flurry: sheet.feats.has(feats::MASTER_FLURRY),
+            flurry: passive::best_tier(&sheet.feats, &feats::FLURRY_RANKS) as u8,
             power: sheet.feats.count(&feats::POWER_ATTACK),
             two_weapon: sheet.feats.count(&feats::TWO_WEAPON_FIGHTING),
             picks: sheet.picks.blades(),
@@ -696,14 +693,14 @@ impl Kit {
     /// and `attack_speed`).
     /// The dual and staff styles take the line chosen for them
     /// (`combat::picks`); without the feat a style swings `weapon` as it is.
-    pub fn swing(&self, style: Style, weapon: Weapon) -> Weapon {
-        self.carry(self.line(style), weapon)
+    pub fn swing(&self, style: Style, weapon: Weapon, game: Game) -> Weapon {
+        self.carry(self.line(style), weapon, game)
     }
 
     /// `weapon` as a blow carrying melee feat line `line` carries it, as
     /// `swing` shapes a blade's (fists and a stun baton carry the line
     /// chosen for them, `Picks::hands`): `weapon` as it is without the feat.
-    pub fn carry(&self, line: Melee, mut weapon: Weapon) -> Weapon {
+    pub fn carry(&self, line: Melee, mut weapon: Weapon, game: Game) -> Weapon {
         let tier = |held: u8| usize::from(held.min(3)).checked_sub(1);
         match line {
             Melee::Power => {
@@ -725,7 +722,11 @@ impl Kit {
             }
             Melee::Flurry => {
                 if let Some(rank) = self.flurry_rank() {
-                    let penalty = styles::FLURRY_PENALTY[rank];
+                    let penalties = match game {
+                        Game::K1 => styles::FLURRY_PENALTY,
+                        Game::Tsl => styles::FLURRY_PENALTY_TSL,
+                    };
+                    let penalty = penalties[rank];
                     weapon.attack_bonus = weapon.attack_bonus.saturating_sub(penalty);
                 }
             }
@@ -737,21 +738,23 @@ impl Kit {
     /// Flurry's rank for its penalties (0 Flurry, 1 Improved, 2 Master),
     /// or none without the feat.
     fn flurry_rank(&self) -> Option<usize> {
-        let rank = usize::from(self.flurry.min(2)).checked_sub(1)?;
-        Some(rank + usize::from(self.master_flurry && rank == 1))
+        usize::from(self.flurry.min(3)).checked_sub(1)
     }
 
     /// How much an attack in `style` lowers the attacker's Defense for the
-    /// round after it (`styles::FLURRY_DEFENCE`): only an attack that uses
-    /// Flurry does.
-    pub fn flurry_defence(&self, style: Style) -> i8 {
-        self.line_defence(self.line(style))
+    /// round after it (`styles::FLURRY_DEFENCE` / `FLURRY_DEFENCE_TSL`):
+    /// only an attack that uses Flurry does.
+    pub fn flurry_defence(&self, style: Style, game: Game) -> i8 {
+        self.line_defence(self.line(style), game)
     }
 
     /// `flurry_defence` for a blow carrying `line`.
-    pub fn line_defence(&self, line: Melee) -> i8 {
+    pub fn line_defence(&self, line: Melee, game: Game) -> i8 {
         match self.flurry_rank() {
-            Some(rank) if line == Melee::Flurry => styles::FLURRY_DEFENCE[rank],
+            Some(rank) if line == Melee::Flurry => match game {
+                Game::K1 => styles::FLURRY_DEFENCE[rank],
+                Game::Tsl => styles::FLURRY_DEFENCE_TSL[rank],
+            },
             _ => 0,
         }
     }
@@ -847,10 +850,24 @@ impl Kit {
         }
     }
 
+    /// The bar a special's cost is a percentage of (`cost`): the whole
+    /// stamina bar of a character without the Force, and for a character
+    /// with Force points the pool counted as at most
+    /// `saber_moves.costs.force_pool_cap` points.
+    pub fn charged_pool(&self) -> u16 {
+        if self.max_fp > 0 {
+            self.pool.min(rules::saber_moves::costs::FORCE_POOL_CAP)
+        } else {
+            self.pool
+        }
+    }
+
     /// What a special costing `percent` of the bar costs, in hundredths
-    /// (I22 C7: JA's cost as a fraction of the pool, FP or stamina);
-    /// `None` without a bar, which cannot pay for any.
+    /// (I22 C7: JA's cost as a fraction of the pool, FP or stamina, the
+    /// Force pool capped by `charged_pool`); `None` without a bar, which
+    /// cannot pay for any.
     pub fn cost(&self, percent: u16) -> Option<i32> {
-        (self.pool > 0).then(|| i32::from(self.pool) * i32::from(percent))
+        let pool = self.charged_pool();
+        (pool > 0).then(|| i32::from(pool) * i32::from(percent))
     }
 }

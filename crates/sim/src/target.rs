@@ -243,7 +243,11 @@ pub fn candidates(level: &Level, snapshot: &Snapshot, me: Option<SimId>) -> Vec<
     snapshot
         .entities
         .iter()
-        .filter(|entity| Some(entity.id) != me)
+        .filter(|entity| {
+            Some(entity.id) != me
+                && !entity.fighter.is_some_and(|f| f.hidden)
+                && !entity.object.is_some_and(|o| o.hidden)
+        })
         .filter_map(|entity| {
             if revivable(entity) {
                 return Some(Candidate {
@@ -628,16 +632,17 @@ pub struct Demolitions {
 /// (and the spike carried, if any) unless only its key opens it;
 /// a shut door or a container opened; an open door closed where it may be
 /// (`uses::closable`), and used; a useable placeable used; a creature not
-/// hostile that speaks (a conversation or a dialogue hook) talked to; by a
-/// character with `demolitions`, a disarmable trap the party detected
-/// disarmed, or recovered where its row has a kit, and in TSL a mine set on
-/// a locked door or placeable a mine may blast (`traps::blastable`) where
-/// the party carries one. Nothing else.
+/// hostile and not stunned that speaks (a conversation or a dialogue hook)
+/// talked to; by a character with `demolitions`, a disarmable trap the party
+/// detected disarmed, or recovered where its row has a kit, and in TSL a mine
+/// set on a locked door or placeable a mine may blast (`traps::blastable`)
+/// where the party carries one. Nothing else.
 pub fn choices(
     kind: ObjectKind,
     facts: &crate::module::ObjectData,
     state: crate::snapshot::ObjectState,
     hostile: bool,
+    stunned: bool,
     security: Option<Security>,
     demolitions: Option<Demolitions>,
 ) -> Vec<Choice> {
@@ -686,7 +691,7 @@ pub fn choices(
             all
         }
         ObjectKind::Creature => {
-            if crate::script::hooks::speaks(facts) && !hostile {
+            if crate::script::hooks::speaks(facts) && !hostile && !stunned {
                 vec![Choice::Talk]
             } else {
                 Vec::new()
@@ -758,6 +763,25 @@ pub fn door_point_reach() -> f32 {
     DOOR_POINT_REACH + crate::world::strikes::humanoid_space(0.0)
 }
 
+fn floored_point(level: &Level, points: impl IntoIterator<Item = Vec3>) -> Option<Vec3> {
+    let origin = |at: Vec3| {
+        let [x, y, z] = math::scale(at, 1.0 / UNIT);
+        [x, y, z - crate::motion::SOLE_Z]
+    };
+    // A point is on the floor by its x and y, as `walk::on_floor` stands it:
+    // an object's points keep its own height, under a ramp rising to it (Taris'
+    // Upper Sewers door before the rancor, 0.5 m under its floor).
+    let floored: Vec<Vec3> = points
+        .into_iter()
+        .map(|point| crate::walk::on_floor(level, origin(point)))
+        .collect();
+    let point = floored
+        .iter()
+        .find(|point| crate::walk::on_mesh(level, **point))
+        .or(floored.first())?;
+    Some(feet_at(*point))
+}
+
 /// A door's action point for a user at `from` (feet, metres), on the
 /// floor (feet, metres): of its two (`ObjectData::action_points`) the
 /// nearer, unless only the other stands on the walkable floor, as the
@@ -767,23 +791,30 @@ pub fn action_point(level: &Level, facts: &crate::module::ObjectData, from: Vec3
     if facts.kind != ObjectKind::Door {
         return None;
     }
-    let origin = |at: Vec3| {
-        let [x, y, z] = math::scale(at, 1.0 / UNIT);
-        [x, y, z - crate::motion::SOLE_Z]
-    };
-    // A point is on the floor by its x and y, as `walk::on_floor` stands it:
-    // a door's points keep its own height, under a ramp rising to it (Taris'
-    // Upper Sewers door before the rancor, 0.5 m under its floor).
-    let floored: Vec<Vec3> = facts
-        .action_points(from)
+    floored_point(level, facts.action_points(from))
+}
+
+/// A placeable's action point for a user at `from` (feet, metres), on the
+/// floor (feet, metres), translated to where the placeable stands at
+/// `feet` so dynamically spawned placeables keep their action points around
+/// them: of its `ObjectData::action_points` the nearer, unless only another
+/// stands on the walkable floor; `None` without them (or anything else).
+pub fn placeable_point(
+    level: &Level,
+    facts: &crate::module::ObjectData,
+    feet: Vec3,
+    from: Vec3,
+) -> Option<Vec3> {
+    if facts.kind != ObjectKind::Placeable || facts.use_points.is_empty() {
+        return None;
+    }
+    let shift = math::sub(feet, facts.position);
+    let from_in_facts = math::sub(from, shift);
+    let points = facts
+        .action_points(from_in_facts)
         .into_iter()
-        .map(|point| crate::walk::on_floor(level, origin(point)))
-        .collect();
-    let point = floored
-        .iter()
-        .find(|point| crate::walk::on_mesh(level, **point))
-        .or(floored.first())?;
-    Some(feet_at(*point))
+        .map(|point| std::array::from_fn(|axis| point[axis] + shift[axis]));
+    floored_point(level, points)
 }
 
 /// Where a walk to do a choice heads (feet, metres), how near it must
@@ -812,7 +843,9 @@ impl Spot {
     /// at `from` (feet, metres): a door with action points from the one on
     /// the player's side (`action_point`), within `ARRIVE` of
     /// `door_point_reach`, as KOTOR walks a creature to it, never into a
-    /// wide door's face; anything else `plain`.
+    /// wide door's face; a placeable with action points (`placeable_point`)
+    /// when used, opened, or unlocked from the nearest walkable one;
+    /// anything else `plain`.
     pub fn of(
         level: &Level,
         choice: Choice,
@@ -820,18 +853,25 @@ impl Spot {
         feet: Vec3,
         from: Vec3,
     ) -> Spot {
-        match action_point(level, facts, from) {
-            Some(at) => Spot {
+        if let Some(at) = action_point(level, facts, from) {
+            return Spot {
                 at,
                 within: door_point_reach() * ARRIVE,
                 reach: door_point_reach(),
-            },
-            None => Spot::plain(feet, choice, facts.kind),
+            };
         }
+        if matches!(choice, Choice::Use | Choice::Open | Choice::Unlock { .. })
+            && let Some(at) = placeable_point(level, facts, feet, from)
+        {
+            return Spot::plain(at, choice, facts.kind);
+        }
+        Spot::plain(feet, choice, facts.kind)
     }
 
     /// `choice` on target `index` of `snapshot`, of `kind` standing at
-    /// `feet`, by `player`: `of` with its facts, else `plain`.
+    /// `feet`, by `player`: `of` with its facts, else `plain`; for a
+    /// placeable without action points whose drawn shape stands nearer, its
+    /// walk targets the shape's front point (`uses::body_point`).
     pub fn in_snapshot(
         level: &Level,
         snapshot: &Snapshot,
@@ -840,11 +880,22 @@ impl Spot {
         feet: Vec3,
         player: &crate::motion::MotionState,
     ) -> Spot {
+        let from = feet_of(player);
         let instances = Instances::in_snapshot(level, snapshot);
-        match entity(snapshot, index).and_then(|entity| instances.of_entity(entity)) {
-            Some(facts) => Spot::of(level, choice, facts, feet, feet_of(player)),
+        let facts = entity(snapshot, index).and_then(|entity| instances.of_entity(entity));
+        let mut spot = match facts {
+            Some(facts) => Spot::of(level, choice, facts, feet, from),
             None => Spot::plain(feet, choice, kind),
+        };
+        if kind == ObjectKind::Placeable
+            && matches!(choice, Choice::Use | Choice::Open)
+            && facts.is_none_or(|facts| facts.use_points.is_empty())
+            && let Some(body) = crate::uses::body_point(level, index, feet, from)
+            && math::flat_distance(body, from) < math::flat_distance(spot.at, from)
+        {
+            spot.at = body;
         }
+        spot
     }
 
     /// How far from `at` (metres, across the floor) a walk to do `choice`

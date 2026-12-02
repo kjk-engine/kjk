@@ -307,6 +307,35 @@ pub(crate) fn shootable(
     crate::traps::shootable(bits, on_lock, own, traps.get(usize::from(found.row)))
 }
 
+/// The boxes (`traps::shot_box`) of the mines in `mines` that a player's shot
+/// can set off now (`shootable`), in entity order.
+pub(super) fn shootable_bodies<'a>(
+    level: &Level,
+    state: &State,
+    mines: impl Iterator<Item = (&'a super::Id, &'a super::Object, &'a super::Placed)>,
+) -> Vec<collision::Body> {
+    use crate::module::ObjectKind;
+    use collision::{Body, Contents};
+    let table = level.module().map_or(&[][..], |module| &module.traps[..]);
+    let mut out: Vec<Body> = mines
+        .filter(|(_, object, _)| object.kind == ObjectKind::Trigger)
+        .filter_map(|(id, object, placed)| {
+            let facts = object.facts.as_deref()?;
+            shootable(table, state, id.0.0, facts, object.state.trap).then_some(())?;
+            let middle = crate::traps::floor_middle(level, &facts.geometry, placed.0);
+            let (min, max) = crate::traps::shot_box(middle);
+            Some(Body {
+                entity: id.0.0 | super::BODY,
+                min,
+                max,
+                contents: Contents::BODY,
+            })
+        })
+        .collect();
+    out.sort_by_key(|body| body.entity);
+    out
+}
+
 /// The mines that players' bolts met this step go off (`Shot`), as
 /// KOTOR 2's droid powers set off a found mine. The row's script runs as
 /// the mine, with no creature entering it, and decides who is hurt. Then

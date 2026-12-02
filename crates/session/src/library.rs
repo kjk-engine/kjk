@@ -252,17 +252,20 @@ pub(crate) fn script_library(
     // The lent scripts speak canonical row numbers, the rest install rows
     // (`rules::rows`).
     let row_maps = crate::rows::row_maps(source);
-    let lent_scripts = match row_maps.is_identity() {
-        true => std::collections::BTreeSet::new(),
-        false => gathered
+    let lent_icons = source.lent_icon_map();
+    let lent_scripts = if row_maps.is_identity() && lent_icons.is_empty() {
+        std::collections::BTreeSet::new()
+    } else {
+        gathered
             .scripts
             .keys()
             .filter(|name| source.lent_script(name))
             .cloned()
-            .collect(),
+            .collect()
     };
     let library = sim::script::Library::new(catalog, gathered.scripts, talents)
-        .with_rows(row_maps, lent_scripts)
+        .with_rows(row_maps, lent_scripts.clone())
+        .with_lent_icons(lent_icons, lent_scripts)
         .with_dialogues(gathered.dialogues, voices)
         .with_camera_clips(clips)
         .with_clips(stored_body_clips(

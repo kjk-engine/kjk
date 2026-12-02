@@ -125,7 +125,7 @@ fn bestiary(index: &DirIndex, base: &Resolver, game: &str) -> Vec<Module> {
     out
 }
 
-fn creatures_html(codex: &Codex, bestiary: &[Module]) -> String {
+fn creatures_html(codex: &Codex, bestiary: &[Module], game: sim::combat::passive::Game) -> String {
     let class_name = |row: u8| {
         codex
             .classes
@@ -158,8 +158,8 @@ fn creatures_html(codex: &Codex, bestiary: &[Module]) -> String {
                 .map(|(row, levels)| format!("{} {levels}", class_name(*row)))
                 .collect();
             let to_hit = sheet.weapons[0].map_or_else(
-                || sim::combat::damage::attack_bonus(sheet, &Weapon::UNARMED),
-                |weapon| sim::combat::damage::attack_bonus(sheet, &weapon),
+                || sim::combat::damage::attack_bonus(sheet, &Weapon::UNARMED, game),
+                |weapon| sim::combat::damage::attack_bonus(sheet, &weapon, game),
             );
             let mut weapons: Vec<String> = sheet
                 .weapons
@@ -939,7 +939,11 @@ fn page(game: Game, codex: &Codex, changes: &[Changed], bestiary: &[Module]) -> 
         "creatures",
         "Creatures",
         "By module, as placed: vitality points alone and with four players, Force points, Defense, attack bonus, attributes, weapons.",
-        &creatures_html(codex, bestiary),
+        &creatures_html(
+            codex,
+            bestiary,
+            sim::combat::passive::Game::named(game.key()),
+        ),
     );
 
     let mut nav = String::new();

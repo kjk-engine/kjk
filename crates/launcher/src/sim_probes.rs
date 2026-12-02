@@ -19,11 +19,14 @@ const GROUPS: &[Group] = &[
     ("encounter count", session::encounters::probes),
     ("speeds", speeds),
     ("creature_blades", creature_blades),
+    ("k1 force costs", k1_force_costs),
     ("scene", sim::scene_probes::all),
+    ("cantina", sim::cantina_probes::probes),
     ("dialog camera", crate::play_view::shot_probes),
     ("clip events", kjk_game::clip_events::probes),
     ("grunts", kjk_game::grunts::probes),
     ("sound pause", kjk_game::sound::pause_probes),
+    ("event clock", sim::combat::fighter::event_clock_probes),
     ("battle music", kjk_game::battle_music::probes),
     ("destroyed placeables", kjk_game::going_view::probes),
     ("conversation music", kjk_game::ambience::talk_music_probes),
@@ -42,6 +45,7 @@ const GROUPS: &[Group] = &[
     ("ui material", kjk_game::ui_material::probes),
     ("cut-out surfaces", kjk_game::material::cutout_probes),
     ("texture sort key", kjk_game::material::sort_key_probes),
+    ("room objects", kjk_game::material::room_object_probes),
     ("transparency hints", kjk_game::material::hint_probes),
     ("pbr material", kjk_game::material::pbr_probes),
     ("phase5 visuals", kjk_game::material::phase5_probes),
@@ -133,6 +137,7 @@ const GROUPS: &[Group] = &[
     ("tsl party", sim::tsl_probes::party_probes),
     ("mod routines", sim::routine_probes::probes),
     ("regeneration", sim::regen_probes::probes),
+    ("force points", sim::force_points_probes::probes),
     ("min1hp damaged", sim::held_probes::probes),
     ("duel rules", sim::trace::duel_probes::probes),
     ("grab", sim::combat::grab::grab_probes),
@@ -148,6 +153,7 @@ const GROUPS: &[Group] = &[
     ("bloom", sim::combat::bloom_probes::probes),
     ("bloom shots", sim::bloom_shot_probes::probes),
     ("camera kick", crate::play_view::kick_probes),
+    ("shoulder camera", crate::play_view::shoulder_probes),
     ("firing motion", kjk_game::recoil::probes),
     ("bolt hits", kjk_game::bolt_hits::probes),
     ("bolt burns", kjk_game::body_marks::probes),
@@ -175,11 +181,23 @@ const GROUPS: &[Group] = &[
     ("bulks in the games", bulks),
     ("dual pistols", sim::pair_probes::probes),
     ("tsl effects", sim::effects_probes::probes),
+    ("paralyzed talker", sim::uses::paralyzed_talker_probes),
+    ("action point sight", sim::uses::action_point_sight_probes),
+    ("untrained skills", sim::stealth::untrained_probes),
     ("tsl force", sim::force_probes::probes),
+    ("force fixes", sim::force_probes::fixes::probes),
     ("force scream", sim::scream_probes::probes),
     ("holds", sim::hold_probes::probes),
     ("power and feat cycle", sim::power_cycle_probes::probes),
+    ("medpac hits", sim::medpac_hit_probes::probes),
     ("power rows", sim::power_rows_probes::probes),
+    ("companion talents", sim::companion_talent_probes::probes),
+    ("enemy talents", sim::companion_talent_probes::enemy_probes),
+    ("companion choices", sim::choice_probes::probes),
+    ("enemy choices", sim::enemy_choice_probes::probes),
+    ("feat steering", sim::picks_probes::steer_probes),
+    ("feat choices", sim::feat_choice_probes::probes),
+    ("special choices", sim::special_choice_probes::probes),
     ("armour bars powers", sim::armour_force_probes::probes),
     ("ute encounters", sim::spawner_probes::probes),
     (
@@ -187,6 +205,7 @@ const GROUPS: &[Group] = &[
         crate::ute_encounter_probes::probes,
     ),
     ("talk walks in the games", crate::talk_walk_probes::probes),
+    ("seated characters in the games", crate::seated_probes::probes),
     ("influence", sim::script::influence::probes),
     ("presentation", sim::presentation_probes::probes),
     ("sheath", sim::strikes::sheath_probes),
@@ -195,6 +214,7 @@ const GROUPS: &[Group] = &[
     ("fists", sim::strikes::fist_probes),
     ("baton", sim::strikes::baton_probes),
     ("minds", sim::minds_probes),
+    ("battle ring", sim::battle_ring_probes),
     ("pace", sim::pace_probes::probes),
     ("party fights", sim::party_fights_probes::probes),
     ("downed switch", sim::party_fights_probes::passing),
@@ -202,6 +222,7 @@ const GROUPS: &[Group] = &[
     ("prop steps", sim::motion::prop_step_probes::probes),
     ("heap flank", sim::motion::prop_step_probes::heap_probes),
     ("talk ends", sim::talk_end_probes::probes),
+    ("chained dialogue", sim::talk_end_probes::chained_probes),
     ("speakers", sim::speaker_probes::probes),
     ("harness chase", crate::playthrough::probes),
     ("harness walls", crate::playthrough::wall_probes),
@@ -215,10 +236,14 @@ const GROUPS: &[Group] = &[
     ("own items", sim::own_item_probes::probes),
     ("tsl workbench", crate::workbench_probes::probes),
     ("weapons view", crate::weapons::view_probes),
+    ("hilt_stow", kjk_game::hilt_stow::probes),
     ("seat models", kjk_game::play::seat_probes),
     ("held states", kjk_game::held_probes::probes),
     ("up again", kjk_game::rise_probes::probes),
     ("aim pose", kjk_game::aim_pose_probes::probes),
+    ("foot plant", kjk_game::foot_plant_probes::probes),
+    ("head look", kjk_game::head_look_probes::probes),
+    ("transition snaps", kjk_game::transition_probes::probes),
     ("mod apart", kjk_game::stage::mod_probes),
     ("clips", clips),
     ("sound sets", sound_sets),
@@ -226,6 +251,7 @@ const GROUPS: &[Group] = &[
     ("kotor2 powers", crate::kotor2_powers_probes::probes),
     ("kotor2 feats", crate::kotor2_feats_probes::probes),
     ("kotor1 level 50", crate::kotor1_level_50_probes::probes),
+    ("script feats", crate::script_feat_probes::probes),
     ("rows by label", crate::rows_by_label_probes::probes),
     ("real mods", crate::real_mods_probes::probes),
 ];
@@ -274,6 +300,12 @@ fn hologram_templates() -> sim::probe::Checks {
 /// (`session::blade_probes`), on the installs this machine has.
 fn creature_blades() -> sim::probe::Checks {
     on_installs(session::blade_probes)
+}
+
+/// K1's alignment costs (`session::force_cost_probes`), on K1's data where
+/// this machine has the install.
+fn k1_force_costs() -> sim::probe::Checks {
+    on_installs(|k1, _| session::force_cost_probes(k1))
 }
 
 type Installed<'a> = Option<&'a dyn asset_odyssey::module::Source>;

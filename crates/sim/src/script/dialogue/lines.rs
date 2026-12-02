@@ -469,6 +469,7 @@ impl Step<'_> {
         if who == to
             || !body
             || c.lock_turn.contains(&who)
+            || self.state.lock_turn.contains(&who.0)
             || self.state.unoriented.contains(&who.0)
         {
             return None;
@@ -481,15 +482,16 @@ impl Step<'_> {
                 .map_or(0.0, |persona| self.library.head_arc(persona.appearance)),
         }
         .max(0.0);
-        let yaw = if arc == 0.0 || c.lock_head.contains(&who) {
-            aim
-        } else {
-            let off = (aim - from.yaw + 180.0).rem_euclid(360.0) - 180.0;
-            if off.abs() <= arc {
-                return None;
-            }
-            from.yaw + off - off.signum() * (arc + rules::dialogue::cameras::HEAD_MARGIN)
-        };
+        let yaw =
+            if arc == 0.0 || c.lock_head.contains(&who) || self.state.lock_head.contains(&who.0) {
+                aim
+            } else {
+                let off = (aim - from.yaw + 180.0).rem_euclid(360.0) - 180.0;
+                if off.abs() <= arc {
+                    return None;
+                }
+                from.yaw + off - off.signum() * (arc + rules::dialogue::cameras::HEAD_MARGIN)
+            };
         Some(crate::script::Change::Face { who, yaw })
     }
 }

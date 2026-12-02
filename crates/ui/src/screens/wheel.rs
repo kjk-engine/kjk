@@ -453,6 +453,8 @@ pub fn draw(gui: &Gui, wheel: &WheelView, pixel: f32, painter: &mut Painter) -> 
     let groups: Vec<u8> = wheel.entries.iter().map(|entry| entry.group).collect();
     let ring = Ring::shown(&groups, wheel.first);
     let shown = ring.angles.len();
+    let [x, y] = wheel.pointer;
+    let mut pointer = [centre[0] + x * tall, centre[1] - y * tall];
     let lit = wheel.at.and_then(|at| ring_slot(at, wheel.first, entries));
     if let (Some(frame), Some(icon)) = (gui.find("BTN_ACTION0"), gui.find("LBL_ACTION0")) {
         let slot = Slot { frame, icon };
@@ -483,6 +485,9 @@ pub fn draw(gui: &Gui, wheel: &WheelView, pixel: f32, painter: &mut Painter) -> 
                 let item = from + place;
                 let focused = wheel.arc_at == Some(item);
                 let at = point(centre, ring.arc() * tall, angle);
+                if focused && wheel.stick_in_arc {
+                    pointer = at;
+                }
                 slot.draw(
                     &wheel.arc[item],
                     at,
@@ -509,11 +514,8 @@ pub fn draw(gui: &Gui, wheel: &WheelView, pixel: f32, painter: &mut Painter) -> 
     if entries > RING_SHOWN && wheel.arc.is_empty() {
         arrows(gui, wheel, centre[0], (above, below), painter, &mut out);
     }
-    // The pointer is in H with y up, and the frame's y runs down.
-    let [x, y] = wheel.pointer;
-    let at = [centre[0] + x * tall, centre[1] - y * tall];
     let tint = painter.interface_colour();
     out.quads
-        .extend(dot_at(at, tall, POINTER_RADIUS, pixel, tint));
+        .extend(dot_at(pointer, tall, POINTER_RADIUS, pixel, tint));
     out
 }

@@ -1,0 +1,8 @@
+# The sim's hash moves on purpose: Force rebalance and combat bug fixes.
+sim = "15 s out-of-combat Force refill in K1 and TSL, party InCombat gating for Force regen and Speed, 2x Heal cost, Boss melee tempo and pursuit, AI Force Pull and guided Throw Lightsaber, reduced disable spam, symmetric NPC melee Stamina drain and parry recovery hold, Force regeneration decoupled from block and crouch, TSL unarmed Dueling, and unified blaster shot targets for mines and friendly blades"
+
+[formats]
+snapshot = "a saber's duel state drops the retired Force refill timers (`Duel::force_at`, `Duel::tick_at`)."
+
+[migrations]
+snapshot = "old saves read and drop `force_at` and `tick_at`"

@@ -40,7 +40,7 @@
 //! client over its own predictions and the bodies it draws: where its
 //! contact sparks go (I22 C20).
 
-mod duel;
+pub(crate) mod duel;
 
 use bevy_ecs::prelude::*;
 use collision::{Body, Contents, Extents, UNIT};
@@ -94,15 +94,24 @@ const VIEW_REACH: f32 = 4096.0;
 pub(super) struct Blades(pub Vec<(SimId, Vec3, Vec3)>);
 
 impl Blades {
-    /// The saber boxes as bodies (metres), all but `owner`'s.
-    pub(super) fn bodies(&self, owner: SimId) -> impl Iterator<Item = Body> + '_ {
+    /// The saber boxes `owner`'s shots may meet (metres): neither `owner`'s
+    /// own nor an ally's that `Targets` or `Sides` lets the shot pass
+    /// through.
+    pub(super) fn bodies_for<'a>(
+        &'a self,
+        owner: SimId,
+        targets: &'a super::firing::Targets,
+        sides: &'a super::firing::Sides,
+    ) -> impl Iterator<Item = Body> + 'a {
         self.0
             .iter()
-            .filter(move |(id, ..)| *id != owner)
-            .map(|(id, min, max)| Body {
+            .filter(move |&&(id, ..)| {
+                id != owner && targets.meets(owner, id) && sides.meets(owner, id)
+            })
+            .map(|&(id, min, max)| Body {
                 entity: id.0 | BODY | SABER,
-                min: scale(*min, UNIT),
-                max: scale(*max, UNIT),
+                min: scale(min, UNIT),
+                max: scale(max, UNIT),
                 contents: Contents::BODY,
             })
     }
@@ -644,7 +653,11 @@ impl Step<'_> {
             .find(victim)
             .map_or(self.own_rules(at), |d| self.pair_rules(at, d));
         let man = &self.men[at];
-        let swung = |hand: u8| man.kit.swing(blow.style, in_hand(&man.sheet, &man.f, hand));
+        let game = self.level.game();
+        let swung = |hand: u8| {
+            man.kit
+                .swing(blow.style, in_hand(&man.sheet, &man.f, hand), game)
+        };
         // Both blades out under the duel modes: the second's own attack
         // (`damage::Second`), the pair's other hand, the staff's other end.
         let second = (blow.style.second_attack())
@@ -1055,11 +1068,14 @@ impl Step<'_> {
     /// `d` (`damage::chance`).
     fn misses(&mut self, a: usize, d: usize) -> bool {
         let (att, def) = (&self.men[a], &self.men[d]);
-        let weapon = att
-            .kit
-            .swing(att.style(), in_hand(&att.sheet, &att.f, att.f.hand));
+        let weapon = att.kit.swing(
+            att.style(),
+            in_hand(&att.sheet, &att.f, att.f.hand),
+            self.level.game(),
+        );
         let defending = crate::combat::forms::defending(&def.sheet, def.f.target == Some(att.id));
-        i64::from(self.rng.below(1000)) >= damage::chance(&att.sheet, &weapon, &defending)
+        i64::from(self.rng.below(1000))
+            >= damage::chance(&att.sheet, &weapon, &defending, self.level.game())
     }
 
     /// The defence level `d`'s block against a blade plays at. Under the
@@ -1963,7 +1979,7 @@ pub(super) fn could_turn(
         .filter(|_| saber_out(fighter, sheet))
     {
         Some(_) if rules.duel() => kit.jedi_defense > 0,
-        Some(blade) => defence::bolt_level(kit.defence(blade), held(sheet, fighter).deflect) > 0,
+        Some(blade) => defence::can_turn_bolt(kit.defence(blade), held(sheet, fighter).deflect),
         None => bare_level(fighter, sheet, 0) > 0,
     }
 }
@@ -2032,7 +2048,8 @@ fn bare_block(
     (now, tick): (u64, u64),
     rng: &mut SimRng,
 ) -> Option<BoltFate> {
-    let level = bare_level(fighter, sheet, penalty);
+    let deflect = passive::deflect_after(held(sheet, fighter).deflect, penalty);
+    let level = crate::combat::force::deflection::bolt_level_roll(sheet, deflect, rng);
     let now_level = defence::bolt_level_now(ps, fighter.last_command.forward < 0, level);
     let ready = !fighter.saber.floored()
         && fighter.last_command.buttons & buttons::ATTACK == 0
@@ -2089,7 +2106,36 @@ pub(super) fn bolt_block(
     if !bolt.blockable || !fighter.can_defend(now) {
         return None;
     }
-    if !saber_out(fighter, sheet) {
+    let lit_saber = saber_out(fighter, sheet);
+    if let Some(reflect) = fighter.effects.assured_deflection(now)
+        && (lit_saber || !on_blade)
+    {
+        let away = shooter.unwrap_or_else(|| math::sub(math::scale(at, 2.0), ps.origin));
+        let level = if reflect > 0 && shooter.is_some() {
+            3
+        } else {
+            2
+        };
+        let (fate, _) = defence::bolt(ps, level, at, away, rng, now);
+        fighter.saber.bolt_block_until = 0;
+        if lit_saber && (!on_blade || fighter.weapon_wait_ms <= 0) {
+            fighter.saber.blocked = defence::parry_for(ps, at, true);
+        }
+        fighter.record(Event {
+            sequence: 0,
+            tick,
+            by: Some(bolt.owner),
+            result: Outcome::Deflected,
+            location: Location::None,
+            damage: 0,
+            weapon: Some(bolt.weapon.delivery),
+            at: Some(Event::units(at)),
+            visual: None,
+            wild: false,
+        });
+        return Some(fate);
+    }
+    if !lit_saber {
         // Without a lit lightsaber, only on the body (a blade has no box).
         let shot = (shooter, penalty);
         return (!on_blade)
@@ -2099,8 +2145,6 @@ pub(super) fn bolt_block(
     let kit = Kit::of(sheet);
     let blade = kit.blade(fighter.hand)?;
     let deflect = passive::deflect_after(held(sheet, fighter).deflect, penalty);
-    let level = defence::bolt_level(kit.defence(blade), deflect);
-    let now_level = defence::bolt_level_now(ps, fighter.last_command.forward < 0, level);
     if rules.duel() {
         // The Advanced rules decide who turns a bolt (the Jedi Defense feat
         // and its arc, for a player and a creature alike), what it costs,
@@ -2119,10 +2163,14 @@ pub(super) fn bolt_block(
             rng,
         );
         if !player && fate.is_some() {
+            let level = defence::bolt_level_roll(kit.defence(blade), deflect, rng);
+            let now_level = defence::bolt_level_now(ps, fighter.last_command.forward < 0, level);
             fighter.saber.bolt_block_until = defence::cooldown(now_level, now);
         }
         return fate;
     }
+    let level = defence::bolt_level_roll(kit.defence(blade), deflect, rng);
+    let now_level = defence::bolt_level_now(ps, fighter.last_command.forward < 0, level);
     let guard = Guard {
         saber: &fighter.saber,
         ps,

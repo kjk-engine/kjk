@@ -70,7 +70,7 @@ impl Editor<'_> {
         let unspent = &mut self.save.script.unspent;
         let banked = unspent.get(&keeping.holder).copied().unwrap_or(0);
         let (sheet, career, banked) = classes
-            .auto_levels(&keeping.sheet, &career, class, banked, levels)
+            .auto_levels_for(&keeping.sheet, &career, class, banked, levels, who.npc())
             .map_err(|(level, why)| match why {
                 None => format!("class {class} offers no level past {level}"),
                 Some(why) => format!("level {} refused: {why:?}", level + 1),
@@ -139,11 +139,8 @@ impl Editor<'_> {
     /// `who`'s career (`characters::career`), refused when the save does
     /// not record it.
     pub(crate) fn career_of(&self, who: &Who, keeping: &Keeping) -> Result<Career, String> {
-        let npc = match *who {
-            Who::Companion { npc, .. } | Who::Away { npc } => Some(npc),
-            Who::Player(_) => None,
-        };
-        let career = crate::characters::career(self.save, keeping.holder, npc, keeping.sheet.level);
+        let career =
+            crate::characters::career(self.save, keeping.holder, who.npc(), keeping.sheet.level);
         if career.is_empty() {
             return Err("the save does not record this character's class".into());
         }

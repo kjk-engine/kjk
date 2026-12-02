@@ -1182,8 +1182,14 @@ impl Server {
         let name = credentials.name.clone();
         let seat = Seat(index as u8);
         self.seats[index].vacate(Some(peer));
-        let mut link = Link::with_config(session, now, self.config.link);
-        if self.in_process.contains(&peer) {
+        let in_process = self.in_process.contains(&peer);
+        let link_config = if in_process {
+            link::Config::loopback()
+        } else {
+            self.config.link
+        };
+        let mut link = Link::with_config(session, now, link_config);
+        if in_process {
             link.set_in_process();
         }
         // In the lobby the welcome waits for `begin`. A player who joins
@@ -1577,19 +1583,28 @@ impl Server {
         tick.is_multiple_of(u64::from(self.in_process_every))
     }
 
+    fn has_remote(&self) -> bool {
+        self.connections
+            .iter()
+            .flatten()
+            .any(|slot| slot.conn.joined && !self.in_process.contains(&slot.peer))
+    }
+
     fn keep_stepped(&mut self, now: NetTime, input: &TickInput, stepped: Stepped) {
         let tick = stepped.tick;
         let was_idle = self.idle_ticks >= IDLE_TICKS;
-        let prev_input = self.applied.back().map(|(_, prev)| prev.as_ref());
-        let commands_idle = input.iter().all(|(seat, c)| {
-            *c == c.idle() && prev_input.is_some_and(|prev| prev.get(seat) == Some(c))
-        });
-        let is_idle = input.actions().is_empty()
-            && commands_idle
-            && self
-                .ring
-                .newest()
-                .is_some_and(|prev| world_content_eq(prev.parts(), stepped.parts()));
+        let is_idle = self.has_remote() && {
+            let prev_input = self.applied.back().map(|(_, prev)| prev.as_ref());
+            let commands_idle = input.iter().all(|(seat, c)| {
+                *c == c.idle() && prev_input.is_some_and(|prev| prev.get(seat) == Some(c))
+            });
+            input.actions().is_empty()
+                && commands_idle
+                && self
+                    .ring
+                    .newest()
+                    .is_some_and(|prev| world_content_eq(prev.parts(), stepped.parts()))
+        };
         self.idle_ticks = if is_idle {
             self.idle_ticks.saturating_add(1)
         } else {

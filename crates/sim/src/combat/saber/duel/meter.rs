@@ -1,6 +1,5 @@
 //! The Advanced rules' one bar (`docs/SABER-RULES.md` 1, 9.1): what a
-//! fighter pays from (block points, which a player reads as Stamina; the
-//! Force, where a rule names it, counted in points of 1% of the pool),
+//! fighter pays from (block points, which a player reads as Stamina),
 //! what a move costs, what fighting well gives back, the refill, and a
 //! hilt's wear.
 
@@ -22,13 +21,6 @@ pub fn force(f: &Fighter, pool: u16) -> i32 {
 /// What the meter holds: the block points.
 pub fn meter(f: &Fighter) -> i32 {
     i32::from(f.saber.duel.points)
-}
-
-/// `points` of the Force gained, up to the pool (what is over it from a
-/// power's temporary points is kept).
-pub fn earn_force(f: &mut Fighter, pool: u16, points: i32) {
-    let most = (i32::from(pool) * 100).max(f.fp);
-    f.fp = (f.fp + points.max(0) * i32::from(pool)).min(most);
 }
 
 /// Block points moved by `points` (either way), within the bar: never
@@ -172,9 +164,6 @@ pub struct Rest {
     pub constitution: i32,
     pub on_ground: bool,
     pub stance: Stance,
-    /// Ducked, moving or not. Only a player's Force reads it
-    /// (`refill::CROUCH`).
-    pub crouched: bool,
     pub floored: bool,
     pub locked: bool,
     /// Swinging, in a special, a parry, a return, a stab, a bounce or a
@@ -190,30 +179,13 @@ pub struct Rest {
     pub under_fire: bool,
 }
 
-/// One step of a fighter's bar at `now` (`docs/SABER-RULES.md` 1.3, 9.1):
-/// the duel's own tick (`refill::TICK_MS`: a crouching player's Force, the
-/// Force a held block lets through, a busy creature's Force held); the
-/// block points' refill; a hilt mending. Not in a scene
+/// One step of a fighter's Stamina bar at `now` (`docs/SABER-RULES.md` 1.3,
+/// 9.1): the block points' refill and a hilt mending. Not in a scene
 /// (`scene`). Every step holds the bar within what the fighter's level
 /// allows, so one that stands over its maximum is brought down to it.
-pub fn refill(f: &mut Fighter, pool: u16, rest: Rest, now: u64) {
+pub fn refill(f: &mut Fighter, rest: Rest, now: u64) {
     f.saber.duel.scened = false;
     shift_points(&mut f.saber.duel, 0, rest.cap);
-    let calm = rest.on_ground && !rest.floored && !rest.busy && rest.stance != Stance::Running;
-    if now >= f.saber.duel.tick_at {
-        f.saber.duel.tick_at = now + refill::TICK_MS;
-        if rest.player && rest.crouched && calm {
-            earn_force(f, pool, refill::CROUCH);
-        }
-        if rest.player && f.saber.duel.block_held && now >= f.saber.duel.force_at {
-            earn_force(f, pool, refill::GAIN);
-            f.saber.duel.force_at = now + refill::FORCE_HOLD_MS;
-        }
-        if !rest.player && rest.thrown {
-            let duel = &mut f.saber.duel;
-            duel.force_at = duel.force_at.max(now + refill::CREATURE_BUSY_MS);
-        }
-    }
     points(f, rest, now);
     mend(&mut f.saber.duel, now);
 }

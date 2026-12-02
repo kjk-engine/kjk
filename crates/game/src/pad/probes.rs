@@ -6,6 +6,7 @@ use sim::probe::check;
 pub(super) fn checks() -> sim::probe::Checks {
     vec![
         ("stick rest", stick_rest()),
+        ("stick turn while aiming", stick_turn_while_aiming()),
         ("parked axis", parked_axis()),
         ("stick step", stick_step()),
         ("keys over stick", keys_over_stick()),
@@ -267,6 +268,17 @@ fn item_step() -> Result<String, String> {
     check(
         seen == [(1, true, 0), (-1, true, 0)],
         format!("(step, slot 1 held, target cycle) on the right and the left: {seen:?}"),
+    )
+}
+
+fn stick_turn_while_aiming() -> Result<String, String> {
+    let turn = Vec2::new(-8.0, 4.0);
+    let hip = aimed_turn(turn, 0.0);
+    let half = aimed_turn(turn, 0.5);
+    let full = aimed_turn(turn, 1.0);
+    check(
+        hip == turn && half == (hip + full) / 2.0 && full == turn * crate::camera_tune::AIM_FOV,
+        format!("hip {hip}, raising {half}, fully aimed {full}"),
     )
 }
 

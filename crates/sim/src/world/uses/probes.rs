@@ -547,6 +547,393 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
     checks
 }
 
+/// Checks that a living speaking creature paralyzed (as Bastila and Carth
+/// on the Leviathan via `EffectCutSceneParalyze`) cannot be talked to by
+/// the player (`may_use` false, `Action::Use` and `buttons::USE` ignored,
+/// `Choice::Talk` omitted), while scripted `ActionStartConversation`
+/// still runs and lifting paralysis restores player talk.
+pub fn paralyzed_talker_probes() -> Vec<(&'static str, Result<String, String>)> {
+    use crate::input::{Command, buttons};
+    use crate::module::{ObjectData, Placement};
+    use crate::notice::Notice;
+    use crate::target::Choice;
+    use crate::{StepReason, TickInput, WorldConfig};
+    use fmt_odyssey::ncs::{Const, Op};
+    use script_ncs::probes::Asm;
+
+    let check = |ok: bool, what: String| if ok { Ok(what) } else { Err(what) };
+    let mut checks = Vec::new();
+
+    let catalog = r#"
+// 0
+void SendMessageToPC(object oPlayer, string szMessage);
+// 1
+object GetLastSpeaker();
+// 2
+effect EffectCutSceneParalyze();
+// 3
+void ApplyEffectToObject(int nDurationType, effect eEffect, object oTarget, float fDuration = 0.0f);
+// 4
+object GetFirstPC();
+// 5
+void ActionStartConversation(object oObjectToConverse, string sDialogResRef = "", int bPrivateConversation = FALSE, int nConversationType = 0, int bIgnoreStartRange = FALSE, string sNameObjectToIgnore1 = "", string sNameObjectToIgnore2 = "", string sNameObjectToIgnore3 = "", string sNameObjectToIgnore4 = "", string sNameObjectToIgnore5 = "", string sNameObjectToIgnore6 = "", int bUseLeader = FALSE, int nBarkX = -1, int nBarkY = -1, int bDontClearAllActions = 0);
+// 6
+object GetObjectByTag(string sTag, int nNth = 0);
+// 7
+event EventUserDefined(int nUserDefinedEventNumber);
+// 8
+void SignalEvent(object oObject, event evToRun);
+"#;
+    let mut talk = Asm::default();
+    talk.op(Op::Const(Const::String(b"talked".to_vec())))
+        .op(Op::Action {
+            routine: 4,
+            args: 0,
+        })
+        .op(Op::Action {
+            routine: 0,
+            args: 2,
+        })
+        .op(Op::Retn);
+
+    let mut stun = Asm::default();
+    stun.op(Op::Const(Const::Float(3.0)))
+        .op(Op::Const(Const::Object(0)))
+        .op(Op::Action {
+            routine: 2,
+            args: 0,
+        })
+        .op(Op::Const(Const::Int(1)))
+        .op(Op::Action {
+            routine: 3,
+            args: 4,
+        })
+        .op(Op::Retn);
+
+    let mut scripted = Asm::default();
+    scripted
+        .op(Op::Const(Const::Int(0)))
+        .op(Op::Const(Const::Int(-1)))
+        .op(Op::Const(Const::Int(-1)))
+        .op(Op::Const(Const::Int(0)))
+        .op(Op::Const(Const::String(Vec::new())))
+        .op(Op::Const(Const::String(Vec::new())))
+        .op(Op::Const(Const::String(Vec::new())))
+        .op(Op::Const(Const::String(Vec::new())))
+        .op(Op::Const(Const::String(Vec::new())))
+        .op(Op::Const(Const::String(Vec::new())))
+        .op(Op::Const(Const::Int(0)))
+        .op(Op::Const(Const::Int(0)))
+        .op(Op::Const(Const::Int(0)))
+        .op(Op::Const(Const::String(b"cutscene".to_vec())))
+        .op(Op::Action {
+            routine: 4,
+            args: 0,
+        })
+        .op(Op::Action {
+            routine: 5,
+            args: 15,
+        })
+        .op(Op::Retn);
+
+    let mut signal = Asm::default();
+    signal
+        .op(Op::Const(Const::Int(42)))
+        .op(Op::Action {
+            routine: 7,
+            args: 1,
+        })
+        .op(Op::Const(Const::Int(0)))
+        .op(Op::Const(Const::String(b"frozen".to_vec())))
+        .op(Op::Action {
+            routine: 6,
+            args: 2,
+        })
+        .op(Op::Action {
+            routine: 8,
+            args: 2,
+        })
+        .op(Op::Retn);
+
+    let root = fmt_odyssey::gff::GffStruct {
+        id: 0,
+        fields: vec![
+            fmt_odyssey::gff::GffField {
+                label: b"StartingList".to_vec(),
+                value: fmt_odyssey::gff::GffValue::List(vec![fmt_odyssey::gff::GffStruct {
+                    id: 0,
+                    fields: vec![fmt_odyssey::gff::GffField {
+                        label: b"Index".to_vec(),
+                        value: fmt_odyssey::gff::GffValue::Dword(0),
+                    }],
+                }]),
+            },
+            fmt_odyssey::gff::GffField {
+                label: b"EntryList".to_vec(),
+                value: fmt_odyssey::gff::GffValue::List(vec![fmt_odyssey::gff::GffStruct {
+                    id: 0,
+                    fields: vec![
+                        fmt_odyssey::gff::GffField {
+                            label: b"Text".to_vec(),
+                            value: fmt_odyssey::gff::GffValue::LocString(
+                                fmt_odyssey::gff::LocString {
+                                    strref: u32::MAX,
+                                    strings: vec![(0, b"Hello.".to_vec())],
+                                },
+                            ),
+                        },
+                        fmt_odyssey::gff::GffField {
+                            label: b"Script".to_vec(),
+                            value: fmt_odyssey::gff::GffValue::ResRef(b"probe_talk".to_vec()),
+                        },
+                        fmt_odyssey::gff::GffField {
+                            label: b"Delay".to_vec(),
+                            value: fmt_odyssey::gff::GffValue::Dword(0),
+                        },
+                    ],
+                }]),
+            },
+        ],
+    };
+    let dlg = fmt_odyssey::dlg::Dlg::read(&root);
+
+    let library = crate::probe::library(
+        catalog,
+        [
+            ("probe_talk", talk.build()),
+            ("probe_stun", stun.build()),
+            ("probe_scripted", scripted.build()),
+            ("probe_signal", signal.build()),
+        ],
+    )
+    .with_dialogues(
+        [("cutscene".into(), dlg)].into(),
+        std::collections::BTreeMap::new(),
+    );
+
+    let ground = crate::determinism::proving_ground();
+    let mut data = match ground.module() {
+        Some(m) => (**m).clone(),
+        None => return vec![("paralyzed_talker_setup", Err("no module".into()))],
+    };
+    let npc_index = data.placements.len() as u32;
+    let talker_facts = ObjectData {
+        kind: ObjectKind::Creature,
+        tag: "frozen".into(),
+        useable: true,
+        scripts: vec![
+            ("ScriptDialogue".into(), "probe_talk".into()),
+            ("ScriptSpawn".into(), "probe_stun".into()),
+            ("ScriptUserDefine".into(), "probe_scripted".into()),
+        ],
+        ..ObjectData::unknown("frozen", floor_at([-2.0, 0.0]), 0.0)
+    };
+    data.placements.push(Placement::Own(talker_facts.clone()));
+    let panel_index = data.placements.len() as u32;
+    data.placements.push(Placement::Own(ObjectData {
+        kind: ObjectKind::Placeable,
+        tag: "scripted_panel".into(),
+        useable: true,
+        scripts: vec![("OnUsed".into(), "probe_signal".into())],
+        ..ObjectData::unknown("scripted_panel", floor_at([-4.5, 0.0]), 0.0)
+    }));
+    let level = ground.with_module(data).with_scripts(library);
+
+    let mut world = match super::super::SimWorld::new(
+        WorldConfig {
+            seed: 1,
+            seats: 1,
+            wanderers: 0,
+            spawn: floor_at([-3.2, 0.0]),
+            yaw: crate::determinism::TURN_DEGREES,
+            sheet: crate::combat::Sheet::dev_soldier(),
+            guests: crate::Guests::Avatars,
+        },
+        level,
+    ) {
+        Ok(world) => world,
+        Err(error) => return vec![("paralyzed_talker_world", Err(error.to_string()))],
+    };
+
+    // Step 1-2: ScriptSpawn (`probe_stun`) applies EffectCutSceneParalyze.
+    let mut step_num = 1u64;
+    let empty = TickInput::default();
+    let snap1 = crate::step(&mut world, step_num, &empty, 8, StepReason::Authority);
+    let _ = world.take_notices();
+    step_num += 1;
+    let snap2 = crate::step(&mut world, step_num, &empty, 8, StepReason::Authority);
+    let _ = world.take_notices();
+
+    let npc_entity = snap2
+        .entities
+        .iter()
+        .find(|e| matches!(e.kind, crate::Kind::Object(ObjectKind::Creature, i) if i == npc_index));
+    let is_stunned = npc_entity
+        .and_then(|e| e.fighter)
+        .is_some_and(|f| f.force.stunned(snap2.time_ms));
+    let targetable = crate::target::candidates(world.level(), &snap2, None)
+        .iter()
+        .any(|c| c.index == npc_index);
+    checks.push((
+        "paralyzed_npc_still_targetable",
+        check(
+            is_stunned && targetable,
+            format!("stunned={is_stunned}, targetable={targetable}"),
+        ),
+    ));
+
+    let player_motion = snap1
+        .own(Seat(0))
+        .and_then(|e| e.player)
+        .unwrap_or(crate::motion::MotionState::standing([0.0; 3], 0.0));
+    let choices_while_paralyzed = crate::target::choices(
+        ObjectKind::Creature,
+        &talker_facts,
+        crate::snapshot::ObjectState::default(),
+        false,
+        true,
+        None,
+        None,
+    );
+    let may_use_while_paralyzed = world.may_use(&player_motion, npc_index, Verb::Talk);
+    checks.push((
+        "paralyzed_npc_may_use_refused",
+        check(
+            !may_use_while_paralyzed && choices_while_paralyzed.is_empty(),
+            format!("may_use={may_use_while_paralyzed}, choices={choices_while_paralyzed:?}"),
+        ),
+    ));
+
+    // Try Action::Use { Verb::Talk } while paralyzed.
+    step_num += 1;
+    let mut use_input = TickInput::default();
+    use_input.act(
+        Seat(0),
+        Action::Use {
+            object: npc_index,
+            verb: Verb::Talk,
+        },
+    );
+    crate::step(&mut world, step_num, &use_input, 8, StepReason::Authority);
+    let talk_on_action = world
+        .take_notices()
+        .iter()
+        .any(|(_, n)| *n == Notice::Said("talked".into()));
+
+    // Try pressing buttons::USE facing the paralyzed NPC.
+    step_num += 1;
+    let mut key_input = TickInput::default();
+    key_input.insert(
+        Seat(0),
+        Command {
+            angles: [
+                0,
+                crate::math::degrees_to_short(crate::determinism::TURN_DEGREES),
+                0,
+            ],
+            buttons: buttons::USE,
+            ..Command::default()
+        },
+    );
+    crate::step(&mut world, step_num, &key_input, 8, StepReason::Authority);
+    let talk_on_key = world
+        .take_notices()
+        .iter()
+        .any(|(_, n)| *n == Notice::Said("talked".into()));
+    checks.push((
+        "paralyzed_npc_player_talk_blocked",
+        check(
+            !talk_on_action && !talk_on_key,
+            format!("talk_on_action={talk_on_action}, talk_on_key={talk_on_key}"),
+        ),
+    ));
+
+    // Release buttons::USE before testing scripted start and recovery.
+    step_num += 1;
+    crate::step(&mut world, step_num, &empty, 8, StepReason::Authority);
+    let _ = world.take_notices();
+
+    // Scripted ActionStartConversation must still work while paralyzed.
+    step_num += 1;
+    let mut panel_input = TickInput::default();
+    panel_input.act(
+        Seat(0),
+        Action::Use {
+            object: panel_index,
+            verb: Verb::Use,
+        },
+    );
+    crate::step(&mut world, step_num, &panel_input, 8, StepReason::Authority);
+    let mut scripted_ok = world
+        .take_notices()
+        .iter()
+        .any(|(_, n)| *n == Notice::Said("talked".into()));
+    for _ in 0..4 {
+        step_num += 1;
+        crate::step(&mut world, step_num, &empty, 8, StepReason::Authority);
+        scripted_ok |= world
+            .take_notices()
+            .iter()
+            .any(|(_, n)| *n == Notice::Said("talked".into()));
+    }
+    checks.push((
+        "paralyzed_npc_scripted_talk_allowed",
+        check(scripted_ok, format!("scripted_ok={scripted_ok}")),
+    ));
+
+    // Advance past the one-node scripted conversation and the 3.0s temporary
+    // paralysis effect so the NPC recovers naturally.
+    let mut after_wait = None;
+    for _ in 0..50 {
+        step_num += 1;
+        after_wait = Some(crate::step(
+            &mut world,
+            step_num,
+            &empty,
+            100,
+            StepReason::Authority,
+        ));
+        let _ = world.take_notices();
+    }
+    let recovered_stun = after_wait
+        .as_ref()
+        .and_then(|snap| {
+            snap.entities
+                .iter()
+                .find(|e| matches!(e.kind, crate::Kind::Object(ObjectKind::Creature, i) if i == npc_index))
+                .and_then(|e| e.fighter)
+                .map(|f| f.force.stunned(snap.time_ms))
+        })
+        .unwrap_or(true);
+
+    step_num += 1;
+    crate::step(&mut world, step_num, &use_input, 8, StepReason::Authority);
+    let recovered_talk = world
+        .take_notices()
+        .iter()
+        .any(|(_, n)| *n == Notice::Said("talked".into()));
+    let choices_after_recovery = crate::target::choices(
+        ObjectKind::Creature,
+        &talker_facts,
+        crate::snapshot::ObjectState::default(),
+        false,
+        false,
+        None,
+        None,
+    );
+    checks.push((
+        "unparalyzed_npc_player_talk_restored",
+        check(
+            !recovered_stun && recovered_talk && choices_after_recovery == vec![Choice::Talk],
+            format!(
+                "stunned={recovered_stun}, recovered_talk={recovered_talk}, choices={choices_after_recovery:?}"
+            ),
+        ),
+    ));
+
+    checks
+}
+
 /// How far above the player a ledge's speaker stands (metres): Dxun's
 /// Kumus on his ridge, 6.7 m over the path below it.
 const LEDGE_M: f32 = 6.7;
@@ -2670,7 +3057,148 @@ pub fn walk_probes() -> Vec<(&'static str, Result<String, String>)> {
             )
         }),
     ));
+    checks.push((
+        "walk_to_placeable_action_point",
+        placeable_point_scenario().and_then(|(asked, used, off)| {
+            check(
+                asked.is_some() && used && off <= crate::containers::REACH,
+                format!("asked at step {asked:?}, used {used}, {off:.2} m off point"),
+            )
+        }),
+    ));
+    checks.push((
+        "walk_to_placeable_drawn_shape",
+        drawn_walk_scenario().and_then(|(shaped, bare)| {
+            check(
+                shaped && !bare,
+                format!("near with drawn shape {shaped}, without {bare}"),
+            )
+        }),
+    ));
     checks
+}
+
+/// A placeable standing behind the wall (`x = 3`) with an action point on
+/// the player's side (`x = -1`), reached and used on its action point
+/// rather than stalled at the center (`Spot::of`, `placeable_point`).
+fn placeable_point_scenario() -> Result<(Option<usize>, bool, f32), String> {
+    use crate::module::{ObjectData, Placement};
+    use crate::notice::Notice;
+
+    const PANEL_AT: u32 = 2;
+    let placed = floor_at([3.0, BEFORE_COUNTER[1]]);
+    let point = floor_at([-1.0, BEFORE_COUNTER[1]]);
+    let ground = crate::determinism::proving_ground();
+    let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
+    data.placements.push(Placement::Own(ObjectData {
+        kind: ObjectKind::Placeable,
+        tag: "panel".into(),
+        useable: true,
+        use_points: vec![crate::math::sub(point, placed)],
+        scripts: vec![("OnUsed".into(), "probe_used".into())],
+        ..ObjectData::unknown("panel", placed, 0.0)
+    }));
+    let (kept, mut world) =
+        walk_world_over(data, crate::combat::Sheet::dev_soldier(), &COUNTER_FLOORS)?;
+    let how = Choosing {
+        stand: Some([-5.0, BEFORE_COUNTER[1]]),
+        run_in: 0,
+        object: PANEL_AT,
+        kind: ObjectKind::Placeable,
+        choice: crate::target::Choice::Use,
+        cancel_at: None,
+    };
+    let (mut used, mut off) = (false, f32::MAX);
+    let walked = walk_and_choose(&kept, &mut world, &how, |asked, last, notices| {
+        if asked && off == f32::MAX {
+            off = last
+                .entities
+                .iter()
+                .find(|entity| entity.kind == crate::Kind::Avatar(Seat(0)))
+                .map_or(f32::MAX, |entity| {
+                    crate::math::flat_distance(entity.position, point)
+                });
+        }
+        used |= notices
+            .iter()
+            .any(|(_, notice)| *notice == Notice::Said("used".into()));
+        used
+    })?;
+    Ok((walked.asked, used, off))
+}
+
+/// A placeable at the origin without `use_points` whose drawn shape extends
+/// 3 m toward the player standing at 3.5 m: `Spot::in_snapshot` targets the
+/// shape's front face (`body_point`), making `Walk::near` true with the shape
+/// and false without it.
+fn drawn_walk_scenario() -> Result<(bool, bool), String> {
+    use crate::module::{ObjectData, Placement};
+    use collision::{Contents, LevelBuilder, Tag};
+    let near = |shaped: bool| -> Result<bool, String> {
+        let mut builder = LevelBuilder::new();
+        builder.aabb(
+            [-10.0, -10.0, -0.2],
+            [10.0, 10.0, 0.0],
+            Tag::level(Contents::SOLID, 1),
+        );
+        if shaped {
+            builder.aabb(
+                [-0.5, -1.0, 0.0],
+                [3.0, 1.0, 1.5],
+                Tag {
+                    entity: Some(0),
+                    states: 1,
+                    ..Tag::level(Contents::SHAPE | Contents::NONWALK, 0)
+                },
+            );
+        }
+        let ground = crate::determinism::proving_ground();
+        let mut module = (**ground.module().ok_or("the ground has no module")?).clone();
+        module.placements = vec![Placement::Own(ObjectData::bare(
+            ObjectKind::Placeable,
+            "hyperdrive",
+            [0.0; 3],
+        ))];
+        let level = super::super::Level::new(
+            "shaped",
+            std::sync::Arc::new(builder.build()),
+            std::sync::Arc::new(crate::motion::AnimTable::stand_in()),
+        )
+        .with_module(module);
+        let kept = level.clone();
+        let mut world = super::super::SimWorld::new(
+            crate::WorldConfig {
+                seed: 1,
+                seats: 1,
+                wanderers: 0,
+                spawn: [-5.0, 0.0, 0.0],
+                yaw: 0.0,
+                sheet: crate::combat::Sheet::dev_soldier(),
+                guests: crate::Guests::Avatars,
+            },
+            level,
+        )
+        .map_err(|error| error.to_string())?;
+        let snapshot = crate::step(
+            &mut world,
+            1,
+            &crate::TickInput::default(),
+            8,
+            crate::StepReason::Authority,
+        );
+        let me = [3.5, 0.0, 0.0];
+        let player = crate::motion::MotionState::standing(me.map(|v| v / collision::UNIT), 0.0);
+        let spot = crate::target::Spot::in_snapshot(
+            &kept,
+            &snapshot,
+            (0, ObjectKind::Placeable),
+            crate::target::Choice::Use,
+            [0.0; 3],
+            &player,
+        );
+        Ok(crate::target::Walk::near(&player, spot))
+    };
+    Ok((near(true)?, near(false)?))
 }
 
 /// How far off the door's face (metres) the player stands, at least,
@@ -2705,4 +3233,139 @@ pub fn security_walk_probes() -> Vec<(String, Result<String, String>)> {
             (format!("security_one_press_{name}"), ran)
         })
         .collect()
+}
+
+/// Checks placeable line of sight when `use_points` are present:
+/// 1. A placeable whose body is visible within reach succeeds even when its
+///    action point lies behind a solid wall (such as Dxun's `perim_sensor`).
+/// 2. A placeable whose body and action point are both behind a wall is still
+///    refused.
+pub fn action_point_sight_probes() -> Vec<(&'static str, Result<String, String>)> {
+    use crate::action::{Action, Verb};
+    use crate::combat::Sheet;
+    use crate::determinism::TURN_DEGREES;
+    use crate::module::{ObjectData, ObjectKind, Placement};
+    use crate::notice::Notice;
+    use crate::{Seat, StepReason, TickInput, WorldConfig};
+    use fmt_odyssey::ncs::{Const, Op};
+    use script_ncs::probes::Asm;
+
+    let check = |ok: bool, what: String| if ok { Ok(what) } else { Err(what) };
+    let floor_at = |[x, y]: [f32; 2]| crate::determinism::ground_point(x, y, 0.0);
+
+    let catalog = r#"
+// 0
+void SendMessageToPC(object oPlayer, string szMessage);
+// 1
+object GetFirstPC();
+"#;
+    let mut used = Asm::default();
+    used.op(Op::Const(Const::String(b"used".to_vec())))
+        .op(Op::Action {
+            routine: 1,
+            args: 0,
+        })
+        .op(Op::Action {
+            routine: 0,
+            args: 2,
+        })
+        .op(Op::Retn);
+    let library = crate::probe::library(catalog, [("probe_used", used.build())]);
+
+    let ground = crate::determinism::proving_ground();
+    let mut data = (**ground.module().unwrap()).clone();
+    data.entry.position = floor_at([-1.5, 3.0]);
+    data.entry.yaw = TURN_DEGREES;
+    let visible_index = data.placements.len() as u32;
+    data.placements.push(Placement::Own(ObjectData {
+        kind: ObjectKind::Placeable,
+        tag: "sensor_wall".into(),
+        useable: true,
+        yaw: TURN_DEGREES,
+        use_points: vec![[0.6, 0.0, 0.0]],
+        scripts: vec![("OnUsed".into(), "probe_used".into())],
+        ..ObjectData::unknown("sensor_wall", floor_at([-0.3, 3.0]), 0.0)
+    }));
+    let hidden_index = data.placements.len() as u32;
+    data.placements.push(Placement::Own(ObjectData {
+        kind: ObjectKind::Placeable,
+        tag: "behind_wall".into(),
+        useable: true,
+        yaw: TURN_DEGREES,
+        use_points: vec![[0.5, 0.0, 0.0]],
+        scripts: vec![("OnUsed".into(), "probe_used".into())],
+        ..ObjectData::unknown("behind_wall", floor_at([0.3, 3.0]), 0.0)
+    }));
+    let level = ground.with_module(data).with_scripts(library);
+
+    let mut world = match super::super::SimWorld::new(
+        WorldConfig {
+            seed: 1,
+            seats: 1,
+            wanderers: 0,
+            spawn: floor_at([-1.5, 3.0]),
+            yaw: TURN_DEGREES,
+            sheet: Sheet::dev_soldier(),
+            guests: crate::Guests::Avatars,
+        },
+        level,
+    ) {
+        Ok(world) => world,
+        Err(error) => return vec![("action_point_sight_world", Err(error.to_string()))],
+    };
+
+    let empty = TickInput::default();
+    let snap = crate::step(&mut world, 1, &empty, 8, StepReason::Authority);
+    let _ = world.take_notices();
+    let player_motion = snap
+        .own(Seat(0))
+        .and_then(|e| e.player)
+        .unwrap_or(crate::motion::MotionState::standing([0.0; 3], 0.0));
+
+    let visible_may = world.may_use(&player_motion, visible_index, Verb::Use);
+    let mut use_visible = TickInput::default();
+    use_visible.act(
+        Seat(0),
+        Action::Use {
+            object: visible_index,
+            verb: Verb::Use,
+        },
+    );
+    crate::step(&mut world, 2, &use_visible, 8, StepReason::Authority);
+    let visible_used = world
+        .take_notices()
+        .iter()
+        .any(|(_, n)| *n == Notice::Said("used".into()));
+
+    let hidden_may = world.may_use(&player_motion, hidden_index, Verb::Use);
+    let mut use_hidden = TickInput::default();
+    use_hidden.act(
+        Seat(0),
+        Action::Use {
+            object: hidden_index,
+            verb: Verb::Use,
+        },
+    );
+    crate::step(&mut world, 3, &use_hidden, 8, StepReason::Authority);
+    let hidden_used = world
+        .take_notices()
+        .iter()
+        .any(|(_, n)| *n == Notice::Said("used".into()));
+
+    vec![
+        (
+            "visible_body_with_occluded_action_point",
+            check(
+                visible_may && visible_used,
+                format!("may_use={visible_may}, used={visible_used}"),
+            ),
+        ),
+        (
+            "both_body_and_action_point_occluded_refused",
+            check(
+                !hidden_may && !hidden_used,
+                format!("may_use={hidden_may}, used={hidden_used}"),
+            ),
+        ),
+    ]
 }
