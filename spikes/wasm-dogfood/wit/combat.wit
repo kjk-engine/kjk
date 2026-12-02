@@ -1,0 +1,113 @@
+package kjk:combat@0.1.0;
+
+interface host-trig {
+    sin-cos-deg: func(deg: f32) -> tuple<f32, f32>;
+    atan2-deg: func(y: f32, x: f32) -> f32;
+}
+
+interface types {
+    record abilities6 {
+        s: u8,
+        d: u8,
+        c: u8,
+        i: u8,
+        w: u8,
+        ch: u8,
+    }
+
+    record saves3 {
+        fort: s8,
+        refl: s8,
+        will: s8,
+    }
+
+    record effective-saves3 {
+        fort: s32,
+        refl: s32,
+        will: s32,
+    }
+
+    record guards-i8 {
+        t0: s8, t1: s8, t2: s8, t3: s8, t4: s8, t5: s8, t6: s8,
+        t7: s8, t8: s8, t9: s8, t10: s8, t11: s8, t12: s8,
+    }
+
+    record guards-u8 {
+        t0: u8, t1: u8, t2: u8, t3: u8, t4: u8, t5: u8, t6: u8,
+        t7: u8, t8: u8, t9: u8, t10: u8, t11: u8, t12: u8,
+    }
+
+    record actor-combat {
+        id: u32,
+        target-idx: u32,
+        x: f32,
+        y: f32,
+        vx: f32,
+        vy: f32,
+        yaw-deg: f32,
+        move-scale: f32,
+        hp: s32,
+        fp: s32,
+        max-hp: u16,
+        effective-max-hp: u16,
+        party: u8,
+        race: u8,
+        level: u8,
+        actor-flags: u8,
+        base-abilities: abilities6,
+        base-saves: saves3,
+        base-defence: s8,
+        base-attack: s8,
+        bab: s8,
+        force-focus-tier: u8,
+        guards-immunity: guards-i8,
+        guards-resist: guards-u8,
+        speed-level: u8,
+        protect-level: u8,
+        absorb-level: u8,
+        valor-level: u8,
+        resist-level: u8,
+        slow-level: u8,
+        sapped-lost: u8,
+        poison-immune: u8,
+        whirlwind-active: u8,
+        weapon-dice: u8,
+        weapon-die: u8,
+        weapon-bonus: s8,
+        weapon-crit-mult: u8,
+        weapon-damage-types: u16,
+        weapon-cadence-ms: u32,
+        speed-until: u64,
+        protect-until: u64,
+        absorb-until: u64,
+        valor-until: u64,
+        resist-until: u64,
+        slow-until: u64,
+        sapped-next-ms: u64,
+        held-until: u64,
+        attack-cd-ms: s32,
+        effective-defence: s32,
+        effective-attack: s32,
+        effective-saves: effective-saves3,
+        effective-extra-attacks: s32,
+        last-damage-centi: s32,
+        last-damage-type: u8,
+    }
+
+    record damage-event {
+        attacker-id: u32,
+        target-id: u32,
+        raw-centi: s32,
+        final-centi: s32,
+        damage-type: u8,
+        is-force: u8,
+        bypass-guards: u8,
+        cancelled: u8,
+    }
+}
+
+world combat-core {
+    import host-trig;
+    use types.{actor-combat, damage-event};
+    export step-batch: func(actors: list<actor-combat>, now-ms: u64, tick: u32) -> tuple<list<actor-combat>, list<damage-event>>;
+}

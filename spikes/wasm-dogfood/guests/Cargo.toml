@@ -1,0 +1,8 @@
+[workspace]
+resolver = "3"
+members = [
+    "kjk-combat-core",
+    "kjk-combat-wit",
+    "mod-force-crush",
+    "mod-sith-bleed",
+]

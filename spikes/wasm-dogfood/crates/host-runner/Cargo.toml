@@ -1,0 +1,14 @@
+[package]
+name = "host-runner"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+blake3 = "1"
+collision = { path = "../../../../crates/collision" }
+kjk-abi = { path = "../kjk-abi" }
+sim = { path = "../../../../crates/sim" }
+wasmtime = { version = "29", default-features = false, features = ["cranelift", "runtime", "component-model", "pooling-allocator"] }
+wit-component = "0.247"
