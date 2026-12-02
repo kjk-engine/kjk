@@ -41,14 +41,10 @@ impl Class {
     pub fn values(self) -> Values {
         let (cape, flap) = (self == Class::Cape, self == Class::Flap);
         let legs = self == Class::LegsSkirt;
-        // Temporary switch for the audit's step 7: `skirt_apart` takes the
-        // untangle pull off a robe skirt and keeps its edges apart instead.
-        let apart = self == Class::RobeSkirt && crate::switches::on("skirt_apart");
         Values {
             lift: if flap { FLAP_LIFT } else { 1.0 },
             self_collision: !flap,
-            edge_separation: cape || flap || apart,
-            untangle_pull: self == Class::RobeSkirt && !apart,
+            edge_separation: !legs,
             fold_damping: if legs { FOLD_DAMPING } else { 0.0 },
             floor_follows_skin: legs,
             one_sided_body: cape || flap,
@@ -77,17 +73,10 @@ pub struct Values {
     pub self_collision: bool,
     /// Whether the garment's edges keep `Fabric::fold` apart from the
     /// cloth's other edges (`Cloth::separate_edges`). Kept apart, a legs
-    /// skirt's corners sank into the legs far more often.
+    /// skirt's corners sank into the legs far more often. A KOTOR 2 robe's
+    /// skirt keeps them apart, and shakes far less than it did with a pull
+    /// out of its crossings, though its legs show through it more often.
     pub edge_separation: bool,
-    /// Whether the garment's particles in a crossing are pulled toward their
-    /// skinned places (`Fabric::untangle`). Without the pull, the KOTOR 2
-    /// robe's front panel tucked behind the legs. The crossings are found
-    /// once a frame and come undone within the frame, so the pull switched
-    /// on and off at the frame rate and shook Darth Nihilus's cape and
-    /// Revan's front flap. A legs skirt's skinned places blend a leg and a
-    /// place hanging from the anchor and lie far from the flying cloth.
-    /// Pulled, the KOTOR 1 robe shook more and kept no stiller at rest.
-    pub untangle_pull: bool,
     /// The damping of the garment's folds where a corner hangs from the
     /// legs (`Pattern::hangs`).
     pub fold_damping: f32,
@@ -95,9 +84,11 @@ pub struct Values {
     /// to where its leg is, by up to a stair.
     pub floor_follows_skin: bool,
     /// Whether the garment keeps off a part of the body only on the side
-    /// where its skinned place lies (`on_own_side`). A cape thrown over the
-    /// head in a front flip otherwise stayed draped over the head and the
-    /// chest. It now falls back through the body.
+    /// where its skinned place lies (`on_own_side`), and skips the trunk's
+    /// backstop (`Collision::backstops`). A cape thrown over the head in a
+    /// front flip otherwise stayed draped over the head and the chest. It
+    /// now falls back through the body. With the backstop, it was let into
+    /// the trunk at the surface and thrown to the far side at half depth.
     pub one_sided_body: bool,
     /// Whether the garment keeps off the limbs as they are drawn and meets
     /// the hands (`Part::drawn`), and its edges keep off the arms. A cape
@@ -175,11 +166,10 @@ pub(crate) fn print(
         );
         let _ = writeln!(
             out,
-            "    lift {:.2}  self collision {}  edges apart {}  untangle pull {}  fold damping {:.2}  floor follows skin {}  one-sided body {}  drawn limbs {}",
+            "    lift {:.2}  self collision {}  edges apart {}  fold damping {:.2}  floor follows skin {}  one-sided body {}  drawn limbs {}",
             v.lift,
             yes(v.self_collision),
             yes(v.edge_separation),
-            yes(v.untangle_pull),
             v.fold_damping,
             yes(v.floor_follows_skin),
             yes(v.one_sided_body),
