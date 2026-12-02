@@ -337,10 +337,23 @@ pub fn decode_rgba16f(data: &[u8], width: usize, height: usize) -> Option<Vec<u8
     Some(out)
 }
 
-/// Halves raw `Rgba16Float` bytes by box-filtering 2x2 blocks in linear `f32`.
+/// Halves raw `Rgba16Float` bytes by box-filtering 2x2 blocks in linear `f32`
+/// directly from the source byte slice without allocating an intermediate `f32` buffer.
 pub fn halve_rgba16f(data: &[u8], width: usize, height: usize) -> Vec<u8> {
-    let Some(texels) = decode_rgba16f_f32(data, width, height) else {
+    let Some(expected) = width.checked_mul(height).and_then(|n| n.checked_mul(8)) else {
         return Vec::new();
+    };
+    if data.len() < expected || width == 0 || height == 0 {
+        return Vec::new();
+    }
+    let read_px = |x: usize, y: usize| -> [f32; 4] {
+        let off = (y * width + x) * 8;
+        [
+            f16_to_f32(u16::from_le_bytes([data[off], data[off + 1]])),
+            f16_to_f32(u16::from_le_bytes([data[off + 2], data[off + 3]])),
+            f16_to_f32(u16::from_le_bytes([data[off + 4], data[off + 5]])),
+            f16_to_f32(u16::from_le_bytes([data[off + 6], data[off + 7]])),
+        ]
     };
     let nw = (width / 2).max(1);
     let nh = (height / 2).max(1);
@@ -351,10 +364,10 @@ pub fn halve_rgba16f(data: &[u8], width: usize, height: usize) -> Vec<u8> {
         for x in 0..nw {
             let sx0 = (x * 2).min(width - 1);
             let sx1 = (x * 2 + 1).min(width - 1);
-            let p00 = texels[sy0 * width + sx0];
-            let p10 = texels[sy0 * width + sx1];
-            let p01 = texels[sy1 * width + sx0];
-            let p11 = texels[sy1 * width + sx1];
+            let p00 = read_px(sx0, sy0);
+            let p10 = read_px(sx1, sy0);
+            let p01 = read_px(sx0, sy1);
+            let p11 = read_px(sx1, sy1);
             let avg = [
                 (p00[0] + p10[0] + p01[0] + p11[0]) * 0.25,
                 (p00[1] + p10[1] + p01[1] + p11[1]) * 0.25,
@@ -367,9 +380,10 @@ pub fn halve_rgba16f(data: &[u8], width: usize, height: usize) -> Vec<u8> {
     out
 }
 
-/// The largest width or height a `.klm` file may declare. A full 8192 x 8192
-/// level decodes to 512 MiB, which is already far beyond any baked lightmap.
-const KLM_MAX_SIDE: u32 = 8192;
+/// The largest width or height a `.klm` file may declare. The baker writes a
+/// lightmap at up to 4x its stored side (1024 -> 4096), so 4096 x 4096
+/// (128 MiB raw mip 0) is the ceiling.
+const KLM_MAX_SIDE: u32 = 4096;
 
 /// One byte of an LZ4 block decodes to at most about 255 bytes of output.
 /// If a block's length times this ratio, plus this ratio again as a margin,
@@ -417,6 +431,7 @@ pub fn decode_klm(bytes: &[u8]) -> Option<TextureIr> {
             return None;
         }
         let mip0 = unshuffle_delta_8(&inflated);
+        drop(inflated);
         let mut mips = Vec::with_capacity(max_mips);
         mips.push(mip0);
         let mut mw = width as usize;
@@ -518,6 +533,10 @@ pub fn decode_dir_pixel(pixel: [u8; 4]) -> ([f32; 3], f32) {
 /// 4-byte file header magic for compact binary hybrid 3D probes (`probes-hybrid.bin`).
 pub const HYBRID_PROBES_MAGIC: [u8; 4] = *b"KJP1";
 
+/// Serialized size of one `HybridProbeRecord` inside a `KJP1` payload:
+/// `room_idx(2) + at(12) + direct_scale(2) + sun1_vis(2) + sun2_vis(2) + indirect(36) + map_idx(2) + texel(4)`.
+const HYBRID_PROBE_BYTES: usize = 62;
+
 /// One indirect-only 3D hybrid probe record stored in `probes-hybrid.bin`.
 #[derive(Debug, Clone)]
 pub struct HybridProbeRecord {
@@ -543,7 +562,7 @@ pub struct HybridProbeSet {
 
 /// Encodes a `HybridProbeSet` into a compact deflate-compressed `KJP1` binary buffer.
 pub fn encode_hybrid_probes(set: &HybridProbeSet) -> io::Result<Vec<u8>> {
-    let mut raw = Vec::with_capacity(64 + set.probes.len() * 60);
+    let mut raw = Vec::with_capacity(64 + set.probes.len() * HYBRID_PROBE_BYTES);
     let sun_flags = u8::from(set.sun1.is_some()) | (u8::from(set.sun2.is_some()) << 1);
     raw.push(sun_flags);
     if let Some((way, col)) = set.sun1 {
@@ -645,13 +664,21 @@ pub fn decode_hybrid_probes(bytes: &[u8]) -> Option<HybridProbeSet> {
         Some(u32::from_le_bytes(take(cur, 4)?.try_into().ok()?))
     };
     let read_f32 = |cur: &mut usize| -> Option<f32> {
-        Some(f32::from_le_bytes(take(cur, 4)?.try_into().ok()?))
+        let v = f32::from_le_bytes(take(cur, 4)?.try_into().ok()?);
+        v.is_finite().then_some(v)
+    };
+    let read_f16 = |cur: &mut usize| -> Option<f32> {
+        let v = f16_to_f32(read_u16(cur)?);
+        v.is_finite().then_some(v)
     };
     let read_vec3 = |cur: &mut usize| -> Option<[f32; 3]> {
         Some([read_f32(cur)?, read_f32(cur)?, read_f32(cur)?])
     };
 
     let sun_flags = read_u8(&mut cur)?;
+    if (sun_flags & !0b11) != 0 {
+        return None;
+    }
     let sun1 = if (sun_flags & 1) != 0 {
         Some((read_vec3(&mut cur)?, read_vec3(&mut cur)?))
     } else {
@@ -679,21 +706,21 @@ pub fn decode_hybrid_probes(bytes: &[u8]) -> Option<HybridProbeSet> {
         maps.push((name, w, h));
     }
     let probe_count = read_u32(&mut cur)? as usize;
-    if raw.len().saturating_sub(cur) < probe_count.checked_mul(60)? {
+    if raw.len().saturating_sub(cur) != probe_count.checked_mul(HYBRID_PROBE_BYTES)? {
         return None;
     }
     let mut probes = Vec::with_capacity(probe_count);
     for _ in 0..probe_count {
         let room_idx = read_u16(&mut cur)?;
         let at = read_vec3(&mut cur)?;
-        let direct_scale = f16_to_f32(read_u16(&mut cur)?);
-        let sun1_vis = f16_to_f32(read_u16(&mut cur)?);
-        let sun2_vis = f16_to_f32(read_u16(&mut cur)?);
+        let direct_scale = read_f16(&mut cur)?;
+        let sun1_vis = read_f16(&mut cur)?;
+        let sun2_vis = read_f16(&mut cur)?;
         let mut indirect = [[0.0f32; 3]; 6];
         for side in &mut indirect {
-            side[0] = f16_to_f32(read_u16(&mut cur)?);
-            side[1] = f16_to_f32(read_u16(&mut cur)?);
-            side[2] = f16_to_f32(read_u16(&mut cur)?);
+            side[0] = read_f16(&mut cur)?;
+            side[1] = read_f16(&mut cur)?;
+            side[2] = read_f16(&mut cur)?;
         }
         let map_idx = read_u16(&mut cur)?;
         let texel = read_u32(&mut cur)?;
@@ -711,6 +738,9 @@ pub fn decode_hybrid_probes(bytes: &[u8]) -> Option<HybridProbeSet> {
             indirect,
             stored_ref,
         });
+    }
+    if cur != raw.len() {
+        return None;
     }
     Some(HybridProbeSet {
         format,
@@ -779,8 +809,29 @@ pub fn probes() -> Vec<(&'static str, bool)> {
         klm_ok,
     ));
 
-    // Malformed `.klm` files must all be rejected without panicking or
-    // allocating the size their header claims.
+    // Legacy KJK1 multi-mip LZ4 round-trip.
+    let kjk1_m0: Vec<u8> = pixels.iter().flat_map(|&px| pack_texel(px)).collect();
+    let kjk1_m1 = halve_rgba16f(&kjk1_m0, 4, 4);
+    let kjk1_m2 = halve_rgba16f(&kjk1_m1, 2, 2);
+    let mut kjk1_buf = KLM_MAGIC.to_vec();
+    for v in [4u32, 4, 3] {
+        kjk1_buf.extend_from_slice(&v.to_le_bytes());
+    }
+    for raw_mip in [&kjk1_m0, &kjk1_m1, &kjk1_m2] {
+        let comp = lz4_flex::compress(raw_mip);
+        kjk1_buf.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+        kjk1_buf.extend_from_slice(&comp);
+    }
+    let kjk1_ok = decode_klm(&kjk1_buf).is_some_and(|ir| {
+        ir.width == 4
+            && ir.height == 4
+            && ir.mips.len() == 3
+            && decode_rgba16f_f32(&ir.mips[0], 4, 4).is_some_and(|m0| (m0[0][0] - 6.5).abs() < 0.02)
+    });
+    results.push(("klm KJK1 legacy multi-mip LZ4 round-trip", kjk1_ok));
+
+    // Malformed `.klm` files (both KJK1 and KJK2) must all be rejected without
+    // panicking or allocating the size their header claims.
     let header = |w: u32, h: u32, mips: u32| -> Vec<u8> {
         let mut out = KLM_MAGIC.to_vec();
         for v in [w, h, mips] {
@@ -788,22 +839,46 @@ pub fn probes() -> Vec<(&'static str, bool)> {
         }
         out
     };
+    let header_v2 = |w: u32, h: u32, flags: u32, payload: &[u8]| -> Vec<u8> {
+        let mut out = KLM_MAGIC_V2.to_vec();
+        for v in [w, h, flags] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(payload);
+        out
+    };
     let with_mip = |mut head: Vec<u8>, comp_len: u32, data: &[u8]| -> Vec<u8> {
         head.extend_from_slice(&comp_len.to_le_bytes());
         head.extend_from_slice(data);
         head
     };
-    let mut too_many_mips = encoded.clone();
-    if too_many_mips.len() >= 16 {
-        too_many_mips[12..16].copy_from_slice(&16u32.to_le_bytes());
+    let too_many_mips = with_mip(header(4, 4, 16), 4, &[0; 4]);
+    let mut v2_bad_flags = encoded.clone();
+    if v2_bad_flags.len() >= 16 {
+        v2_bad_flags[12..16].copy_from_slice(&1u32.to_le_bytes());
     }
     let short_mip = lz4_flex::compress(&[0u8; 64]);
-    let malformed: [(&str, Vec<u8>); 7] = [
+    let short_deflate = miniz_oxide::deflate::compress_to_vec(&[0u8; 16], 1);
+    let malformed: [(&str, Vec<u8>); 12] = [
         (
             "oversized dimensions",
             with_mip(header(1 << 20, 1 << 20, 1), 4, &[0; 4]),
         ),
+        (
+            "v2 oversized dimensions",
+            header_v2(KLM_MAX_SIDE + 1, 4, 0, &short_deflate),
+        ),
         ("too many mips for the size", too_many_mips),
+        ("v2 non-zero flags", v2_bad_flags),
+        ("v2 empty payload", header_v2(4, 4, 0, &[])),
+        (
+            "v2 corrupt deflate",
+            header_v2(4, 4, 0, &[0xff, 0xfe, 0xfd]),
+        ),
+        (
+            "v2 wrong inflated length",
+            header_v2(4, 4, 0, &short_deflate),
+        ),
         (
             "truncated header",
             encoded[..encoded.len().min(10)].to_vec(),
@@ -832,6 +907,70 @@ pub fn probes() -> Vec<(&'static str, bool)> {
         "klm decoder rejects malformed files without panicking",
         !encoded.is_empty() && all_rejected,
     ));
+
+    // KJP1 hybrid probes round-trip + malformed rejection.
+    let probe_set = HybridProbeSet {
+        format: 3,
+        sun1: Some(([0.0, 1.0, 0.0], [1.5, 1.2, 0.9])),
+        sun2: None,
+        rooms: vec!["room_a".to_string()],
+        maps: vec![("lm0".to_string(), 64, 64)],
+        probes: vec![HybridProbeRecord {
+            room_idx: 0,
+            at: [1.0, 2.0, 3.0],
+            direct_scale: 1.25,
+            sun1_vis: 0.75,
+            sun2_vis: 0.0,
+            indirect: [[0.5, 0.25, 0.125]; 6],
+            stored_ref: Some((0, 42)),
+        }],
+    };
+    let kjp_encoded = encode_hybrid_probes(&probe_set).unwrap_or(Vec::new());
+    let kjp_ok = decode_hybrid_probes(&kjp_encoded).is_some_and(|dec| {
+        dec.format == 3
+            && dec.sun1.is_some()
+            && dec.sun2.is_none()
+            && dec.rooms == probe_set.rooms
+            && dec.maps == probe_set.maps
+            && dec.probes.len() == 1
+            && dec.probes[0].stored_ref == Some((0, 42))
+            && (dec.probes[0].direct_scale - 1.25).abs() < 0.01
+    });
+    results.push(("kjp1 hybrid probes round-trip", kjp_ok));
+
+    let wrap_kjp = |raw_payload: &[u8]| -> Vec<u8> {
+        let mut out = HYBRID_PROBES_MAGIC.to_vec();
+        out.extend_from_slice(&3u32.to_le_bytes());
+        out.extend_from_slice(&miniz_oxide::deflate::compress_to_vec(raw_payload, 1));
+        out
+    };
+    // Unknown sun_flags bit (0b100).
+    let bad_flags = wrap_kjp(&[0b100, 0, 0, 0, 0, 0, 0, 0, 0]);
+    // Trailing byte after valid payload.
+    let mut raw_with_trailing =
+        miniz_oxide::inflate::decompress_to_vec(&kjp_encoded[8..]).unwrap_or(Vec::new());
+    raw_with_trailing.push(0xAA);
+    let trailing = wrap_kjp(&raw_with_trailing);
+    // Non-finite f32 in sun1 direction.
+    let mut raw_nan = vec![1u8];
+    raw_nan.extend_from_slice(&f32::NAN.to_le_bytes());
+    raw_nan.extend_from_slice(&[0u8; 32]);
+    let nan_sun = wrap_kjp(&raw_nan);
+    // Truncated record.
+    let mut raw_trunc =
+        miniz_oxide::inflate::decompress_to_vec(&kjp_encoded[8..]).unwrap_or(Vec::new());
+    raw_trunc.pop();
+    let trunc_rec = wrap_kjp(&raw_trunc);
+    let kjp_malformed_ok = [
+        bad_flags,
+        trailing,
+        nan_sun,
+        trunc_rec,
+        b"NOPE1234".to_vec(),
+    ]
+    .iter()
+    .all(|b| decode_hybrid_probes(b).is_none());
+    results.push(("kjp1 decoder rejects malformed files", kjp_malformed_ok));
 
     results
 }

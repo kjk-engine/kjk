@@ -197,15 +197,17 @@ fn stamp_set(set: &Path, current: &kjk_game::bake_fingerprint::Current) -> Resul
     kjk_game::bake_fingerprint::write(set, &print)
 }
 
-/// Whether folder `set` holds a PNG or `.klm` lightmap, as a baked set does.
+/// Whether folder `set` holds a PNG or `.klm` lightmap (excluding `.dir.png`
+/// directional companion maps), as a baked set does.
 fn holds_lightmaps(set: &Path) -> bool {
     std::fs::read_dir(set).is_ok_and(|entries| {
         entries.flatten().any(|entry| {
-            entry
-                .path()
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("png") || e.eq_ignore_ascii_case("klm"))
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                return false;
+            };
+            let lower = name.to_ascii_lowercase();
+            !lower.ends_with(".dir.png") && (lower.ends_with(".png") || lower.ends_with(".klm"))
         })
     })
 }
@@ -257,10 +259,9 @@ fn print_or_stamp(discovery: &Discovery, module: &str, game: Option<&str>, stamp
         (built.areas.iter()).map(|area| kjk_game::bake_fingerprint::current(&resolver, area)).collect();
     for kjk_game::bake_fingerprint::Current { print, .. } in &prints {
         outln!(
-            "area {} format {} baker {} rooms {} placeables {}",
+            "area {} format {} rooms {} placeables {}",
             print.area,
             print.format,
-            print.baker.unwrap_or(0),
             print.rooms,
             print.placeables
         );
@@ -1425,10 +1426,11 @@ fn field_of(maps: &[Stored], points: &[Point], counts: &[bool], values: &[Vec3])
 }
 
 /// Writes each set into `folder/<name>`. Sets keeping stored texels (`a/`)
-/// write PNGs at `1 / GAIN`; linear sets (`b/`) write `.klm` (`Rgba16Float`,
-/// LZ4-compressed, island-padded mipmaps) holding unclamped linear HDR RGB
-/// and sunlit share alpha, plus optional `<name>.dir.png` dominant incident
-/// light direction companion maps.
+/// write PNGs at `1 / GAIN`; linear sets (`b/`) write `KJK2` `.klm`
+/// (`Rgba16Float`, mip-0 byte-shuffled delta + deflate, island-padded) holding
+/// unclamped linear HDR RGB and sunlit share alpha, plus optional
+/// `<name>.dir.png` half-resolution dominant incident light direction companion
+/// maps.
 #[allow(clippy::type_complexity)]
 fn write_sets(
     resolver: &Resolver,

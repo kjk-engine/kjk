@@ -169,7 +169,6 @@ pub(crate) struct GpuOptions {
     /// `data/lights/bake.toml` with `floor`.
     pub floor: Option<f32>,
     /// `placeable-light`: each vertex is lit as a texel is.
-    /// `ambient_floor`: minimum linear radiance floor for set `b` `.klm` texels.
     pub every_room: bool,
     /// A room with no walkable face shows its stored light in `b`, and not
     /// twice it. Taris's buildings beside a walkway glared at twice their
@@ -1231,7 +1230,6 @@ pub(super) fn bake_lights(
                             |map| roofed[map],
                         )
                     };
-                    let _ = probe_sides;
                     let in_a_courtyard = of_sky * sky_seen;
                     let under_a_roof = on_skylight * (ROOF_GAIN * sky_seen).min(1.0);
                     *light = of_sun * sun_seen + second[j] + in_a_courtyard.lerp(under_a_roof, roof);

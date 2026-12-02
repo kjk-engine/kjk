@@ -466,7 +466,8 @@ fn write_zip(path: &Path, sets: &[Set]) -> Result<(usize, u64), String> {
                 // A backdrop's lightmap the game makes from the player's own.
                 let lower = name.to_ascii_lowercase();
                 !(lower
-                    .strip_suffix(".klm")
+                    .strip_suffix(".dir.png")
+                    .or_else(|| lower.strip_suffix(".klm"))
                     .or_else(|| lower.strip_suffix(".png")))
                     .is_some_and(|stem| backdrop.contains(stem))
             })

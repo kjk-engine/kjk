@@ -79,7 +79,7 @@ const CHECKS: &str = "lighting-check-v4";
 
 /// The files of a bake's set that the game loads, and so the files a
 /// download holds: the lightmaps (PNG / KLM / `.dir.png`), `fill.txt`, `floor.txt`,
-/// `unlit.txt`, `stored.txt`, `placeables.txt`, `probes-hybrid.txt` and
+/// `unlit.txt`, `stored.txt`, `placeables.txt`, `probes-hybrid.bin` and
 /// `fingerprint.txt`. Legacy `probes.txt` / `probes-sun.txt` remain read only
 /// by trial switches, and `detail-bake.txt` is the bake's log.
 pub fn shipped(file: &str) -> bool {
@@ -265,7 +265,6 @@ impl Area {
         Fingerprint {
             area: self.area.clone(),
             format,
-            baker: (format == bake_fingerprint::FORMAT).then_some(bake_fingerprint::BAKER),
             rooms: self.rooms.clone(),
             placeables: self.placeables.clone(),
             exact: self.exact.clone(),

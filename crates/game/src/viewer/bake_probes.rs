@@ -325,7 +325,6 @@ fn files(lightmaps: &[(&str, &str)], placed: Vec<Placed>) -> Current {
         print: Fingerprint {
             area: "101per".into(),
             format: crate::bake_fingerprint::FORMAT,
-            baker: Some(crate::bake_fingerprint::BAKER),
             rooms: "rooms".into(),
             placeables: "placeables".into(),
             exact: None,
