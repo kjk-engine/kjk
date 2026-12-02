@@ -60,11 +60,11 @@ use glam::{Mat4, Quat, Vec3};
 use ragdoll::closest_on_segment;
 
 use crate::air::{Air, Gusts, Puff};
-use crate::profile::{self, Class, Garment, Override, PartRow, Role, Values, Worn};
 use crate::body::{
     Body, Capsule, Collision, Contact, FIT_MOST, INSIDE_MARGIN, Resting, SMALLEST, Touched,
     axis_share, closest_between, contacts, respond,
 };
+use crate::profile::{self, Class, Garment, Override, PartRow, Role, Values, Worn};
 use crate::solver::{
     Before, FLOOR_MARGIN, FRICTION, aerodynamic, backstop, blend, limited, out_along, pushed_out,
     schedule, walk,
@@ -958,8 +958,7 @@ impl Pattern {
         for (&garment, role) in self.garment.iter().zip(&self.roles) {
             counts[usize::from(garment)][*role as usize] += 1;
         }
-        let garments: Vec<(&Garment, [usize; 3])> =
-            self.garments.iter().zip(counts).collect();
+        let garments: Vec<(&Garment, [usize; 3])> = self.garments.iter().zip(counts).collect();
         let sheets: Vec<(String, [usize; 3])> = (self.drawn_of.iter().zip(&self.sheet_names))
             .map(|(&(first, ref list), name)| {
                 let mut kinds = [0usize; 3];
@@ -1442,6 +1441,12 @@ pub struct Cloth {
     /// `edge_grid`.
     segments: Vec<[u32; 3]>,
     edge_grid: Grid,
+    /// Where each particle was when `edge_grid` was last filled.
+    edge_grid_at: Vec<Vec3>,
+    /// The edges that `separate_edges` tests against one edge, a bit each.
+    edge_marks: Vec<u64>,
+    /// Each edge's box grown by `separate_edges`'s reach, at its start.
+    edge_reach: Vec<(Vec3, Vec3)>,
     /// Whether each particle is part of a crossing of the sheet through
     /// itself, found at the start of the frame (`find_tangles`).
     tangled: Vec<bool>,
@@ -1494,6 +1499,9 @@ impl Cloth {
                 .map(|edge| [edge.a, edge.b, edge.b])
                 .collect(),
             edge_grid: Grid::default(),
+            edge_grid_at: Vec::new(),
+            edge_marks: Vec::new(),
+            edge_reach: Vec::new(),
             tangled: vec![false; count],
             frames: Vec::new(),
             bone_matrices: Vec::with_capacity(pattern.bones.len()),
@@ -1801,7 +1809,10 @@ impl Cloth {
                 self.positions[index] = slide_out_of_thighs(
                     self.targets_now[index],
                     (&self.pattern.pinned_thighs[index], &self.capsules_now),
-                    (&mut self.pinned_ways[index], &mut self.pinned_offsets[index]),
+                    (
+                        &mut self.pinned_ways[index],
+                        &mut self.pinned_offsets[index],
+                    ),
                     WAIST_SPEED * h,
                 );
                 continue;
@@ -2101,6 +2112,9 @@ impl Cloth {
             previous,
             segments,
             edge_grid,
+            edge_grid_at,
+            edge_marks,
+            edge_reach,
             tangled,
             targets_now,
             ..
@@ -2110,64 +2124,106 @@ impl Cloth {
             .map(|edge| positions[edge.a as usize].distance(positions[edge.b as usize]))
             .fold(0.0, f32::max)
             / 2.0;
-        edge_grid.fill(segments, positions, half + fabric.fold);
+        // Two edges meet when the middle of the first lies in the box of
+        // the second as it was at the start, grown by `reach`. The grid only
+        // has to find the edges that can come within the fold, so it holds
+        // each box grown by the fold and `EDGE_SLACK`. It is filled again
+        // when a particle has moved farther than the slack since.
+        let reach = Vec3::splat(half + fabric.fold);
+        edge_reach.clear();
+        edge_reach.extend(segments.iter().map(|&[p, q, _]| {
+            let (p, q) = (positions[p as usize], positions[q as usize]);
+            (p.min(q) - reach, p.max(q) + reach)
+        }));
+        edge_grid_at.clone_from(positions);
+        edge_grid.fill(segments, edge_grid_at, fabric.fold + EDGE_SLACK);
+        edge_marks.clear();
+        edge_marks.resize(segments.len().div_ceil(64), 0);
+        let slack = Vec3::splat(EDGE_SLACK);
         for (i, edge) in pattern.edges.iter().enumerate() {
             let (a, b) = (edge.a as usize, edge.b as usize);
             let middle = (positions[a] + positions[b]) / 2.0;
-            for j in edge_grid.near(middle) {
-                if j <= i {
-                    continue;
+            let mut after = i;
+            'gather: loop {
+                let (p, q) = (edge_grid_at[a], edge_grid_at[b]);
+                edge_grid.mark_overlapping((p.min(q) - slack, p.max(q) + slack), edge_marks);
+                let mut next = after + 1;
+                while let Some(j) = take_mark(edge_marks, next) {
+                    next = j + 1;
+                    let (low, high) = edge_reach[j];
+                    if !(middle.cmpge(low).all() && middle.cmple(high).all()) {
+                        continue;
+                    }
+                    let [c, d, _] = segments[j].map(|k| k as usize);
+                    if a == c || a == d || b == c || b == d {
+                        continue;
+                    }
+                    let (pa, pb, pc, pd) = (positions[a], positions[b], positions[c], positions[d]);
+                    let gap =
+                        ((pa.min(pb) - pc.max(pd)).max(pc.min(pd) - pa.max(pb))).max(Vec3::ZERO);
+                    if gap.length_squared() > fabric.fold * fabric.fold * 1.001 {
+                        continue;
+                    }
+                    if (tangled[a] || tangled[b]) && (tangled[c] || tangled[d]) {
+                        continue;
+                    }
+                    let ends = [a, b, c, d];
+                    if !ends.iter().any(|&k| pattern.values(k).edge_separation) {
+                        continue;
+                    }
+                    let w = ends.map(|k| weights[k]);
+                    if w.iter().all(|&w| w == 0.0) {
+                        continue;
+                    }
+                    let (s, on_ab, on_cd) =
+                        closest_between((positions[a], positions[b]), (positions[c], positions[d]));
+                    let apart = on_ab - on_cd;
+                    if apart.length_squared() > fabric.fold * fabric.fold {
+                        continue;
+                    }
+                    let cd = positions[d] - positions[c];
+                    let t = match cd.length_squared() {
+                        0.0 => 0.0,
+                        long => ((on_cd - positions[c]).dot(cd) / long).clamp(0.0, 1.0),
+                    };
+                    let was = previous[a].lerp(previous[b], s) - previous[c].lerp(previous[d], t);
+                    let Some(way) = was.try_normalize().or_else(|| apart.try_normalize()) else {
+                        continue;
+                    };
+                    let skinned = targets_now[a].lerp(targets_now[b], s)
+                        - targets_now[c].lerp(targets_now[d], t);
+                    let fold = fabric.fold.min(skinned.length());
+                    let gap = apart.dot(way) - fold;
+                    if gap >= 0.0 {
+                        continue;
+                    }
+                    let shares = [1.0 - s, s, -(1.0 - t), -t];
+                    let sum: f32 = (0..4).map(|k| shares[k] * shares[k] * w[k]).sum();
+                    if sum < 1e-9 {
+                        continue;
+                    }
+                    // No end moves farther than the edges overlap. Two edges
+                    // meeting next to a pinned end moved the free end by the
+                    // overlap over its share of the meeting: Revan's front flap
+                    // threw one of its particles 3.8 m in his back flip.
+                    for k in 0..4 {
+                        let share = (w[k] * shares[k] / sum).clamp(-1.0, 1.0);
+                        positions[ends[k]] += way * (-gap * share);
+                    }
+                    let most = EDGE_SLACK * EDGE_SLACK;
+                    if ends
+                        .iter()
+                        .any(|&k| positions[k].distance_squared(edge_grid_at[k]) > most)
+                    {
+                        edge_marks.fill(0);
+                        edge_grid_at.clone_from(positions);
+                        edge_grid.fill(segments, edge_grid_at, fabric.fold + EDGE_SLACK);
+                        after = j;
+                        continue 'gather;
+                    }
                 }
-                let [c, d, _] = segments[j].map(|k| k as usize);
-                if a == c || a == d || b == c || b == d {
-                    continue;
-                }
-                if (tangled[a] || tangled[b]) && (tangled[c] || tangled[d]) {
-                    continue;
-                }
-                let ends = [a, b, c, d];
-                if !ends.iter().any(|&k| pattern.values(k).edge_separation) {
-                    continue;
-                }
-                let w = ends.map(|k| weights[k]);
-                if w.iter().all(|&w| w == 0.0) {
-                    continue;
-                }
-                let (s, on_ab, on_cd) =
-                    closest_between((positions[a], positions[b]), (positions[c], positions[d]));
-                let apart = on_ab - on_cd;
-                if apart.length_squared() > fabric.fold * fabric.fold {
-                    continue;
-                }
-                let cd = positions[d] - positions[c];
-                let t = match cd.length_squared() {
-                    0.0 => 0.0,
-                    long => ((on_cd - positions[c]).dot(cd) / long).clamp(0.0, 1.0),
-                };
-                let was = previous[a].lerp(previous[b], s) - previous[c].lerp(previous[d], t);
-                let Some(way) = was.try_normalize().or_else(|| apart.try_normalize()) else {
-                    continue;
-                };
-                let skinned =
-                    targets_now[a].lerp(targets_now[b], s) - targets_now[c].lerp(targets_now[d], t);
-                let fold = fabric.fold.min(skinned.length());
-                let gap = apart.dot(way) - fold;
-                if gap >= 0.0 {
-                    continue;
-                }
-                let shares = [1.0 - s, s, -(1.0 - t), -t];
-                let sum: f32 = (0..4).map(|k| shares[k] * shares[k] * w[k]).sum();
-                if sum < 1e-9 {
-                    continue;
-                }
-                // No end moves farther than the edges overlap. Two edges
-                // meeting next to a pinned end moved the free end by the
-                // overlap over its share of the meeting: Revan's front flap
-                // threw one of its particles 3.8 m in his back flip.
-                for k in 0..4 {
-                    let share = (w[k] * shares[k] / sum).clamp(-1.0, 1.0);
-                    positions[ends[k]] += way * (-gap * share);
-                }
+                edge_marks.fill(0);
+                break;
             }
         }
     }
@@ -2713,6 +2769,7 @@ impl Cloth {
             pattern,
             positions,
             grid,
+            edge_marks,
             tangled,
             ..
         } = self;
@@ -2721,15 +2778,29 @@ impl Cloth {
             .map(|edge| positions[edge.a as usize].distance(positions[edge.b as usize]))
             .fold(0.0, f32::max)
             / 2.0;
-        grid.fill(&pattern.triangles, positions, half);
+        // An edge that crosses a triangle overlaps its box, so the grid
+        // holds the triangles' own boxes. A crossing also has the edge's
+        // middle within `half` of the triangle's box, which is kept as the
+        // rule it always was.
+        grid.fill(&pattern.triangles, positions, TANGLE_MARGIN);
+        edge_marks.clear();
+        edge_marks.resize(pattern.triangles.len().div_ceil(64), 0);
+        let margin = Vec3::splat(TANGLE_MARGIN);
         for edge in &pattern.edges {
             let (p, q) = (positions[edge.a as usize], positions[edge.b as usize]);
-            for t in grid.near((p + q) / 2.0) {
+            let middle = (p + q) / 2.0;
+            grid.mark_overlapping((p.min(q) - margin, p.max(q) + margin), edge_marks);
+            while let Some(t) = take_mark(edge_marks, 0) {
                 let corners = pattern.triangles[t];
                 if corners.contains(&edge.a) || corners.contains(&edge.b) {
                     continue;
                 }
                 let [a, b, c] = corners.map(|k| positions[k as usize]);
+                let low = a.min(b).min(c) - Vec3::splat(half);
+                let high = a.max(b).max(c) + Vec3::splat(half);
+                if !(middle.cmpge(low).all() && middle.cmple(high).all()) {
+                    continue;
+                }
                 if crosses(p, q, a, b, c) {
                     for k in corners.into_iter().chain([edge.a, edge.b]) {
                         tangled[k as usize] = true;
@@ -3263,6 +3334,28 @@ struct Grid {
     boxes: Vec<(Vec3, Vec3)>,
 }
 
+/// How far a particle moves in `Cloth::separate_edges` before its grid is
+/// filled again.
+const EDGE_SLACK: f32 = 0.025;
+
+/// The first marked entry from `from` on, cleared.
+fn take_mark(marks: &mut [u64], from: usize) -> Option<usize> {
+    let mut word = from / 64;
+    let mut bits = marks.get(word)? & (!0u64 << (from % 64));
+    loop {
+        if bits != 0 {
+            let j = word * 64 + bits.trailing_zeros() as usize;
+            marks[word] &= !(1 << (j % 64));
+            return Some(j);
+        }
+        word += 1;
+        bits = *marks.get(word)?;
+    }
+}
+
+/// How much `Cloth::find_tangles` grows each box, against rounding.
+const TANGLE_MARGIN: f32 = 1e-3;
+
 /// The grid's number of buckets.
 const BUCKETS: usize = 1 << 12;
 
@@ -3312,6 +3405,32 @@ impl Grid {
             let at = &mut self.next[bucket as usize];
             self.entries[*at as usize] = triangle;
             *at += 1;
+        }
+    }
+
+    /// Marks in `marks` every entry whose grown box overlaps the box from
+    /// `low` to `high`.
+    fn mark_overlapping(&self, (low, high): (Vec3, Vec3), marks: &mut [u64]) {
+        if self.starts.is_empty() {
+            return;
+        }
+        let (from, to) = (self.cell(low), self.cell(high));
+        for x in from[0]..=to[0] {
+            for y in from[1]..=to[1] {
+                for z in from[2]..=to[2] {
+                    let bucket = hash([x, y, z]) as usize;
+                    let (first, last) = (
+                        self.starts[bucket] as usize,
+                        self.starts[bucket + 1] as usize,
+                    );
+                    for &k in &self.entries[first..last] {
+                        let (l, h) = self.boxes[k as usize];
+                        if high.cmpge(l).all() && low.cmple(h).all() {
+                            marks[k as usize / 64] |= 1 << (k % 64);
+                        }
+                    }
+                }
+            }
         }
     }
 
