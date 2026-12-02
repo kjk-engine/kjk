@@ -13,6 +13,7 @@ use vfs::resolver::{Resolver, TextureQuality};
 /// The models read so far, by name in lower case. A model that is not
 /// there is `None`.
 pub struct Models {
+    pub game: Game,
     resolver: Resolver,
     read: BTreeMap<String, Option<ModelIr>>,
 }
@@ -27,6 +28,7 @@ impl Models {
         let resolver =
             Resolver::base(game, &index, TextureQuality::High).map_err(|why| why.to_string())?;
         Ok(Models {
+            game,
             resolver,
             read: BTreeMap::new(),
         })

@@ -170,6 +170,8 @@ pub(crate) struct Part {
     pub(crate) head: bool,
     /// A hand as it is drawn, which only capes meet (`Body::hand`).
     pub(crate) cape_only: bool,
+    /// What a profiles file added to every radius (`Body::offset`).
+    pub(crate) offset: f32,
 }
 
 /// The body's capsules, each fixed to a node of the skeleton.
@@ -220,6 +222,7 @@ impl Body {
                 leg: matches!(part.group, Group::LegLeft | Group::LegRight),
                 head: part.group == Group::Head,
                 cape_only: false,
+                offset: 0.0,
             });
         }
         for part in parts.iter_mut().filter(|part| part.head) {
@@ -552,6 +555,7 @@ impl Body {
             leg: false,
             head: false,
             cape_only: true,
+            offset: 0.0,
         });
         self.wrap(self.parts.len() - 1, points);
     }
@@ -578,6 +582,28 @@ impl Body {
             .map(|&p| p.distance(closest_on_segment(p, a, b)))
             .fold(part.drawn, f32::max)
             .min(part.drawn.max(WRAP_MOST));
+    }
+
+    /// Every part named `name` (`Part::name`, such as "thigh left") made
+    /// `offset` wider: its ragdoll radius, its fitted and drawn radii and
+    /// its shape. A profiles file sets it for a limb the fit does not find,
+    /// such as armour drawn in another mesh. Returns whether a part has the
+    /// name.
+    pub fn offset(&mut self, name: &str, offset: f32) -> bool {
+        let mut found = false;
+        for part in (self.parts.iter_mut()).filter(|part| part.name.eq_ignore_ascii_case(name)) {
+            found = true;
+            part.offset += offset;
+            part.radius += offset;
+            part.drawn += offset;
+            part.fitted = part.fitted.map(|r| r + offset);
+            if let Some(shape) = &mut part.shape {
+                for cell in shape.radii.iter_mut().flatten() {
+                    *cell += offset;
+                }
+            }
+        }
+        found
     }
 
     /// How many parts the body has.

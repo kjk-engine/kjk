@@ -37,6 +37,13 @@ impl Class {
         }
     }
 
+    /// The class that `name` names, as `Class::name` writes it.
+    pub fn named(name: &str) -> Option<Class> {
+        [Class::Cape, Class::Flap, Class::RobeSkirt, Class::LegsSkirt]
+            .into_iter()
+            .find(|class| class.name().eq_ignore_ascii_case(name.trim()))
+    }
+
     /// The values of a garment of this class.
     pub fn values(self) -> Values {
         let (cape, flap) = (self == Class::Cape, self == Class::Flap);
@@ -104,6 +111,69 @@ pub struct Garment {
     pub name: String,
     pub class: Class,
     pub values: Values,
+    /// The names of the values that a profiles file set (`Override`).
+    pub set: Vec<&'static str>,
+}
+
+/// The values that a profiles file sets for the garments of one name, on
+/// top of what the class gives. The name may end with the class the garment
+/// was found as, in brackets, as the print writes it ("belt01_g (flap)"),
+/// to set only that one. `class` gives the garment another class's values
+/// first.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Override {
+    pub garment: String,
+    pub class: Option<Class>,
+    pub lift: Option<f32>,
+    pub self_collision: Option<bool>,
+    pub edge_separation: Option<bool>,
+    pub fold_damping: Option<f32>,
+    pub floor_follows_skin: Option<bool>,
+    pub one_sided_body: Option<bool>,
+    pub drawn_limbs: Option<bool>,
+}
+
+impl Override {
+    /// `garment`, found as class `found`, with the values this sets, when
+    /// it names the garment.
+    pub(crate) fn apply(&self, garment: &mut Garment, found: Class) {
+        let (name, class) = match self.garment.trim().strip_suffix(')') {
+            Some(named) => match named.rsplit_once('(') {
+                Some((name, class)) => (name.trim(), Class::named(class)),
+                None => (self.garment.trim(), None),
+            },
+            None => (self.garment.trim(), None),
+        };
+        if !name.eq_ignore_ascii_case(&garment.name) || class.is_some_and(|class| class != found) {
+            return;
+        }
+        if let Some(class) = self.class {
+            garment.class = class;
+            garment.values = class.values();
+            garment.set.push("class");
+        }
+        let v = &mut garment.values;
+        let set = &mut garment.set;
+        let mut put = |name: &'static str, value: Option<f32>, field: &mut f32| {
+            if let Some(value) = value {
+                *field = value;
+                set.push(name);
+            }
+        };
+        put("lift", self.lift, &mut v.lift);
+        put("fold damping", self.fold_damping, &mut v.fold_damping);
+        let mut put = |name: &'static str, value: Option<bool>, field: &mut bool| {
+            if let Some(value) = value {
+                *field = value;
+                set.push(name);
+            }
+        };
+        put("self collision", self.self_collision, &mut v.self_collision);
+        put("edges apart", self.edge_separation, &mut v.edge_separation);
+        put("floor follows skin", self.floor_follows_skin, &mut v.floor_follows_skin);
+        put("one-sided body", self.one_sided_body, &mut v.one_sided_body);
+        put("drawn limbs", self.drawn_limbs, &mut v.drawn_limbs);
+    }
 }
 
 /// What places a particle each substep.
@@ -145,6 +215,8 @@ pub(crate) struct PartRow {
     /// The least and the most radius of the part's shape.
     pub(crate) shape: Option<[f32; 2]>,
     pub(crate) cape_only: bool,
+    /// What a profiles file added to every radius (`Body::offset`).
+    pub(crate) offset: f32,
 }
 
 /// The print of a pattern's garments and body (`Pattern::profile`).
@@ -175,6 +247,9 @@ pub(crate) fn print(
             yes(v.one_sided_body),
             yes(v.drawn_limbs),
         );
+        if !garment.set.is_empty() {
+            let _ = writeln!(out, "    set by the profiles file: {}", garment.set.join(", "));
+        }
     }
     let _ = writeln!(out, "sheets (drawn vertices)");
     for (name, [particles, followers, skinned]) in sheets {
@@ -201,6 +276,13 @@ pub(crate) fn print(
             part.drawn * 100.0,
             if part.cape_only { "  (capes only)" } else { "" },
         );
+        if part.offset != 0.0 {
+            let _ = writeln!(
+                out,
+                "    {:+.1} cm on every radius, set by the profiles file",
+                part.offset * 100.0
+            );
+        }
     }
     out
 }

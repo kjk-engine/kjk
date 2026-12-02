@@ -4035,6 +4035,7 @@ dependencies = [
  "loose",
  "ragdoll",
  "serde_json",
+ "toml_edit",
  "tracing",
  "tracing-subscriber",
  "vfs",

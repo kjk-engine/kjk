@@ -41,7 +41,7 @@ mod tress;
 pub use air::{Gusts, Puff};
 pub use body::Body;
 pub use cloth::{Cloth, ClothStep, Fabric, Limb, Pattern, Sheet};
-pub use profile::{Class, Worn};
+pub use profile::{Class, Override, Worn};
 pub use ragdoll::Frame;
 pub use solver::{Settings, Solver, Step, View};
 pub use tress::{Hair, Lock, Tress, Tresses};

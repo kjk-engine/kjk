@@ -259,9 +259,10 @@ fn pictures(
 }
 
 fn profile(game: &str, body: &str, vertices: bool) -> Result<(), String> {
-    let worn = Worn::read(&mut models(game_named(game)?)?, body, None)?;
+    let game = game_named(game)?;
+    let worn = Worn::read(&mut models(game)?, body, None)?;
     let clips: Vec<&AnimationIr> = worn.clips.iter().collect();
-    let model = loose_wear::model::Model::new(&worn.ir, None, &clips)
+    let model = loose_wear::model::Model::new(&worn.ir, None, &clips, Some(game))
         .ok_or(format!("{body}: no robe solver"))?;
     let sheet = model.sheet().ok_or(format!("{body}: no cloth sheet"))?;
     print!("{}", sheet.pattern.profile(vertices));

@@ -1,0 +1,25 @@
+# Robe and cape profiles for KOTOR 2 (loose_wear::profiles).
+#
+# Each table is a body model, by its name in lower case. The cloth works out
+# every garment of a body on its own when the body loads. A table here
+# changes what it found, and `loose-replay profile tsl <body>` prints the
+# result, with each changed value marked. A garment is named as that print
+# names it: the first bone of its tree, or the mesh of a skirt in the legs.
+# A name in quotes may end with the class the print gives, in brackets, such
+# as "belt01_g (flap)", to change only the garment found as that class.
+#
+#   [n_darthrevan.garment.belt01_g]
+#   class = "flap"            # cape, flap, robe skirt or legs skirt
+#   lift = 0.1                # the share of the air's lift it feels
+#   self_collision = false    # whether it keeps off the rest of the cloth
+#   edge_separation = true    # whether its edges keep apart from the others
+#   fold_damping = 0.0        # seconds, for folds that hang from the legs
+#   floor_follows_skin = false
+#   one_sided_body = true     # keeps off the body only on its own side
+#   drawn_limbs = false       # keeps off the arms and hands as drawn
+#
+#   [n_darthrevan.body."thigh left"]
+#   radius_offset = 0.025     # metres added to every radius of the part
+#
+# KJK_LOOSE_PROFILES=<file> reads that file in place of this one, to try a
+# change without building kjk again.

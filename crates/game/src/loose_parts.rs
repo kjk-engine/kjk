@@ -313,7 +313,7 @@ pub(crate) fn worn(
     };
     let chain = crate::viewer::chain_clips(cache, resolver, ir)?;
     let clips: Vec<&AnimationIr> = chain.iter().collect();
-    let model = Model::new(ir, head.as_ref(), &clips).map(Arc::new);
+    let model = Model::new(ir, head.as_ref(), &clips, Some(resolver.game)).map(Arc::new);
     made.insert(name, model.clone());
     Ok(model)
 }

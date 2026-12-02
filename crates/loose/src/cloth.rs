@@ -60,7 +60,7 @@ use glam::{Mat4, Quat, Vec3};
 use ragdoll::closest_on_segment;
 
 use crate::air::{Air, Gusts, Puff};
-use crate::profile::{self, Class, Garment, PartRow, Role, Values, Worn};
+use crate::profile::{self, Class, Garment, Override, PartRow, Role, Values, Worn};
 use crate::body::{
     Body, Capsule, Collision, Contact, FIT_MOST, INSIDE_MARGIN, Resting, SMALLEST, Touched,
     axis_share, closest_between, contacts, respond,
@@ -442,7 +442,7 @@ impl Pattern {
         sheets: &[Sheet],
         skeleton: &Skeleton,
         body: &Body,
-        (trees, hung_from): (&[Worn], &[usize]),
+        (trees, hung_from, overrides): (&[Worn], &[usize], &[Override]),
         fabric: &Fabric,
         settings: &Settings,
     ) -> Result<Pattern, String> {
@@ -653,6 +653,9 @@ impl Pattern {
         let mut hangs = Vec::new();
         let mut capes = Vec::new();
         let mut garments: Vec<Garment> = Vec::new();
+        // Each garment's name and class as derived, before a profiles file
+        // changes its class.
+        let mut derived: Vec<(String, Class)> = Vec::new();
         let mut garment_of = Vec::new();
         let mut used = vec![false; count];
         for corner in outer.iter().flatten() {
@@ -681,14 +684,20 @@ impl Pattern {
                 (false, Some(tree)) => trees[tree].name.clone(),
                 (false, None) => String::from("body"),
             };
-            let index = (garments.iter())
-                .position(|g| g.name == name && g.class == class)
+            let index = (derived.iter())
+                .position(|(n, c)| *n == name && *c == class)
                 .unwrap_or_else(|| {
-                    garments.push(Garment {
+                    derived.push((name.clone(), class));
+                    let mut garment = Garment {
                         name,
                         class,
                         values: class.values(),
-                    });
+                        set: Vec::new(),
+                    };
+                    for one in overrides {
+                        one.apply(&mut garment, class);
+                    }
+                    garments.push(garment);
                     garments.len() - 1
                 });
             garment_of.push(index as u16);
@@ -972,6 +981,7 @@ impl Pattern {
                 drawn: part.drawn,
                 shape: part.shape.as_ref().map(|shape| shape.extent()),
                 cape_only: part.cape_only,
+                offset: part.offset,
             })
             .collect();
         let mut out = profile::print(&garments, &sheets, &parts);

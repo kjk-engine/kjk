@@ -16,7 +16,7 @@ use asset_odyssey::model::ModelIr;
 use glam::{Mat4, Vec3};
 use loose::{
     Body, Class, Fabric, Frame, Link, Pattern, Place, Point, Rig, Settings, Sheet, Skeleton,
-    Solver, Worn,
+    Override, Solver, Worn,
 };
 use ragdoll::Template;
 use std::sync::Arc;
@@ -180,7 +180,18 @@ impl Model {
     /// play on the model. They set how far each point may stray
     /// (`asset_ja::loose::physics`). The points feel the pelvis's movement
     /// through the world only in part, and the rest of the body's in full.
-    pub fn new(ir: &ModelIr, head: Option<&ModelIr>, clips: &[&AnimationIr]) -> Option<Model> {
+    /// `game` chooses the profiles file (`profiles`). Without it, the body
+    /// gets what the cloth finds on its own.
+    pub fn new(
+        ir: &ModelIr,
+        head: Option<&ModelIr>,
+        clips: &[&AnimationIr],
+        game: Option<vfs::Game>,
+    ) -> Option<Model> {
+        let profile = match game {
+            Some(game) => crate::profiles::of(game, &ir.name),
+            None => crate::profiles::Profile::default(),
+        };
         let found = finder::rig(ir, clips);
         let worn = |kinds: &[Kind]| -> Vec<usize> {
             (found.trees.iter())
@@ -276,6 +287,11 @@ impl Model {
                     .collect();
                 body.hand(arm, hand, way, &points);
             }
+            for (name, offset) in &profile.offsets {
+                if !body.offset(name, *offset) {
+                    warn!("{}: the robe profiles name no body part {name:?}", ir.name);
+                }
+            }
             body
         });
         let feet = (body.iter())
@@ -287,7 +303,8 @@ impl Model {
             ..Settings::default()
         };
         let hair = crate::hair::hairdo((ir, head), &skeleton, body.as_ref(), settings);
-        let sheet = (body.as_ref()).and_then(|body| skirt(ir, &found, &skeleton, body));
+        let sheet = (body.as_ref())
+            .and_then(|body| skirt(ir, &found, &skeleton, body, &profile.garments));
         let kinds: &[Kind] = match sheet {
             Some(_) => &BESIDE_SHEET,
             None => &SIMULATED,
@@ -372,7 +389,13 @@ fn has_legs_skirt(name: &str) -> bool {
 /// The garments of `ir` as one cloth sheet: the outer side of the skin
 /// that the bones of its capes, robe panels and flaps carry, or of its legs
 /// skirt (`legs_skirt`). `None` when it has none.
-fn skirt(ir: &ModelIr, found: &finder::Rig, skeleton: &Skeleton, body: &Body) -> Option<Skirt> {
+fn skirt(
+    ir: &ModelIr,
+    found: &finder::Rig,
+    skeleton: &Skeleton,
+    body: &Body,
+    overrides: &[Override],
+) -> Option<Skirt> {
     let trees: Vec<Worn> = (found.trees.iter())
         .filter_map(|tree| {
             let class = match tree.kind {
@@ -468,7 +491,7 @@ fn skirt(ir: &ModelIr, found: &finder::Rig, skeleton: &Skeleton, body: &Body) ->
         &sheets,
         skeleton,
         body,
-        (&trees, &hung_from),
+        (&trees, &hung_from, overrides),
         &fabric(),
         &Settings::default(),
     )
