@@ -108,7 +108,8 @@ pub mod snapshot {
     pub const CONSOLE: crate::Since = crate::Since(crate::Stored::Snapshot, 123);
     pub const MOD_COMPAT_2026_11_28: crate::Since = crate::Since(crate::Stored::Snapshot, 124);
     pub const FEAT_MISSING_FEATS: crate::Since = crate::Since(crate::Stored::Snapshot, 125);
-    pub const SCRIPTED_NAVIGATION_OVERHAUL: crate::Since = crate::Since(crate::Stored::Snapshot, 126);
+    pub const SCRIPTED_NAVIGATION_OVERHAUL: crate::Since =
+        crate::Since(crate::Stored::Snapshot, 126);
     pub const AI_CHOICES: crate::Since = crate::Since(crate::Stored::Snapshot, 127);
     pub const FORCE_REBALANCE_FIXES: crate::Since = crate::Since(crate::Stored::Snapshot, 128);
     pub const FORCE_REBALANCE_POINTS: crate::Since = crate::Since(crate::Stored::Snapshot, 129);
