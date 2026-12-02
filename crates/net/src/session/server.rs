@@ -1182,8 +1182,14 @@ impl Server {
         let name = credentials.name.clone();
         let seat = Seat(index as u8);
         self.seats[index].vacate(Some(peer));
-        let mut link = Link::with_config(session, now, self.config.link);
-        if self.in_process.contains(&peer) {
+        let in_process = self.in_process.contains(&peer);
+        let link_config = if in_process {
+            link::Config::loopback()
+        } else {
+            self.config.link
+        };
+        let mut link = Link::with_config(session, now, link_config);
+        if in_process {
             link.set_in_process();
         }
         // In the lobby the welcome waits for `begin`. A player who joins
