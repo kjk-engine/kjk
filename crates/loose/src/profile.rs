@@ -68,7 +68,8 @@ const FLAP_LIFT: f32 = 0.1;
 /// held between particles on the legs rang against the edges' hard limit.
 const FOLD_DAMPING: f32 = 0.3;
 
-/// What the substep reads about a garment.
+/// What the cloth reads about a garment. `Pattern::new` lays the values out
+/// by particle, edge, hinge and triangle, and the substep reads only those.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Values {
     /// The share of the air's lift that the garment feels.

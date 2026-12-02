@@ -671,8 +671,8 @@ pub(crate) struct Resting {
     pub(crate) at: Vec3,
     pub(crate) parent_at: Option<Vec3>,
     pub(crate) pinned: bool,
-    /// Part of a cape, which keeps off the limbs as they are drawn
-    /// (`Part::drawn`).
+    /// Of a garment that keeps off the limbs as they are drawn and meets
+    /// the hands (`Values::drawn_limbs`, `Part::drawn`), as a cape does.
     pub(crate) cape: bool,
 }
 
