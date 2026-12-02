@@ -737,7 +737,7 @@
 <div class="shell">
   <aside class="rail" id="rail" aria-label="Document Navigation">
     <div class="rail-head">
-      <a class="brand" href="#exec-summary">
+      <a class="brand" href="#introduction">
         <span class="ring" aria-hidden="true">
           <svg viewBox="12 24 88 56" fill="none" stroke-width="0.95" stroke-linecap="round" stroke-linejoin="round">
             <path d="M 21.02 64.27 L 21.02 43.49"/>
@@ -757,7 +757,8 @@
 
     <nav class="rail-nav" id="railNav">
       <div class="rail-group-label">Foundation</div>
-      <a class="rail-link active" href="#exec-summary"><span class="rail-num">§00</span>Executive Summary</a>
+      <a class="rail-link active" href="#introduction"><span class="rail-num">Intro</span>Vision &amp; Overview</a>
+      <a class="rail-link" href="#exec-summary"><span class="rail-num">§00</span>Spec Overview (v2.3)</a>
       <a class="rail-link" href="#audit"><span class="rail-num">§01</span>Verified Audit</a>
       <a class="rail-link" href="#layers"><span class="rail-num">§02</span>6-Layer Firewall</a>
 
@@ -791,15 +792,99 @@
       <!-- =============================================================== -->
       <!-- §00 EXECUTIVE SUMMARY                                           -->
       <!-- =============================================================== -->
-      <section class="doc-sec" id="exec-summary">
+      <!-- =============================================================== -->
+      <!-- INTRO VISION & CONCEPTUAL OVERVIEW                              -->
+      <!-- =============================================================== -->
+      <section class="doc-sec" id="introduction">
         <div class="hero">
-          <div class="eyebrow">Master Architectural Design · Spec v2.3 · Grounded in Spike #8, Phase 0A/0B &amp; Peer Review #2</div>
-          <h1>KJK Engine: Pure Deterministic Runtime, Modular Experiences</h1>
+          <div class="eyebrow">KJK Engine · Modding &amp; Extensibility Architecture</div>
+          <h1>Built to Be Modded, Extended, and Reimagined</h1>
           <p class="hero-lead">
+            Today, KJK brings together classic <em>Knights of the Old Republic</em> worlds and fast, responsive <em>Jedi Academy</em>-inspired combat in a modern, co-op-ready engine. Historically, however, modding engines of that era meant fragile file overwrites, incompatible patches colliding in the game folder, and custom mechanics breaking saves or multiplayer sync.
+          </p>
+          <p class="hero-lead" style="margin-top:10px;">
+            This architecture lays out how KJK evolves from a single hardcoded game into a <strong>clean, modular platform</strong>. A rock-solid core runtime handles graphics, physics, audio, networking, and save determinism underneath, while game rules, classic community mods, and sandboxed gameplay plugins layer safely on top—unlocking effortless mod setups today and expansive total conversions tomorrow.
+          </p>
+          <div class="chips">
+            <span class="chip">Untouched Base Install</span>
+            <span class="chip">One-Click Mod Profiles</span>
+            <span class="chip">Classic KOTOR Mods Compatible</span>
+            <span class="chip">Stackable Gameplay Plugins</span>
+            <span class="chip">Co-op &amp; Rollback Safe</span>
+            <span class="chip">Cross-Platform (Win · Linux · macOS)</span>
+          </div>
+        </div>
+
+        <h3>Why We Are Doing This</h3>
+        <div class="grid-3">
+          <div class="card">
+            <h4>Honor 20 Years of Classic Mods (Without the Fragility)</h4>
+            <p style="font-size:13px;">Players shouldn&rsquo;t have to risk corrupting their original game directory or lose a save because two patches edited the same spreadsheet. Virtual layering and field-level record merging let classic KOTOR mods run cleanly side by side without touching disk files.</p>
+          </div>
+          <div class="card">
+            <h4>Make Deep Gameplay Mods Safe, Stackable &amp; Co-op Ready</h4>
+            <p style="font-size:13px;">Adding a new Force power, lightsaber stance, enemy AI behavior, or quest system shouldn&rsquo;t require forking the engine or breaking co-op. Sandboxed plugins run through strict contracts so multiple mods compose cleanly and stay synchronized across Windows, Linux, and macOS.</p>
+          </div>
+          <div class="card">
+            <h4>Grow Beyond One Game Into a Reusable Platform</h4>
+            <p style="font-size:13px;">We build extraordinary KOTOR and Jedi Academy modding first, where real players feel the benefit immediately. At the same time, clean internal boundaries ensure classic turn-based/RTwP KOTOR combat, ambitious total conversions, and original community games can grow without rewriting the engine.</p>
+          </div>
+        </div>
+
+        <h3>What This Enables</h3>
+        <div class="grid-2">
+          <div class="card">
+            <span class="badge cyan">For Players</span>
+            <h4>Zero-Friction Profiles &amp; Fearless Co-op</h4>
+            <p style="font-size:13px;">Switch between a vanilla playthrough, a heavy mod pack, or a co-op campaign in one click while keeping your base install clean. Personal HUD, camera, or visual tweaks never lock you out of joining a friend&rsquo;s session.</p>
+          </div>
+          <div class="card">
+            <span class="badge emerald">For Mod Authors &amp; Designers</span>
+            <h4>Three Approachable Tiers + Visual Tooling</h4>
+            <p style="font-size:13px;">Edit game balance and items through readable data files, script quests and cutscenes without engine rebuilds, or write fast sandboxed plugins for brand-new powers and rules—backed by visual editors and AI-friendly SDK documentation.</p>
+          </div>
+          <div class="card">
+            <span class="badge violet">For Co-op &amp; Multiplayer Groups</span>
+            <h4>Shared Worlds That Stay in Sync</h4>
+            <p style="font-size:13px;">Modded campaigns stay bit-for-bit identical across all connected machines—even with rollback networking active. If a plugin ever stalls or goes out of sync, the engine identifies exactly which mod misbehaved instead of crashing mysteriously.</p>
+          </div>
+          <div class="card">
+            <span class="badge amber">For Total Conversions &amp; Future Worlds</span>
+            <h4>From Classic RPGs to Original Creations</h4>
+            <p style="font-size:13px;">Both KJK&rsquo;s real-time action combat and classic pause-and-queue KOTOR combat share the same deterministic foundation first, paving the road for sweeping conversions and entirely new worlds as real projects demand them.</p>
+          </div>
+        </div>
+
+        <div class="callout cyan">
+          <div class="callout-title">The Big Picture in Three Layers</div>
+          <ul style="font-size:13px;margin-bottom:0;">
+            <li><strong>1. The Core Engine:</strong> Renders frames, simulates physics and audio, records saves, and keeps multiplayer synchronized—agnostic to which Force powers, weapons, or stories are loaded.</li>
+            <li><strong>2. The Virtual Mod Layer:</strong> Assembles the base game, classic patches, and modern mod packs cleanly in memory at launch, merging overlapping edits automatically and keeping installs pure.</li>
+            <li><strong>3. Experiences &amp; Mods:</strong> Defines how a game actually plays—its rules, powers, quests, AI, UI, and custom modes—plugged into well-defined, sandboxed extension points.</li>
+          </ul>
+        </div>
+
+        <div class="callout emerald">
+          <div class="callout-title">How to Read This Document</div>
+          <p style="font-size:13px;">Everything above sets out the high-level vision and goals. Starting with <strong><a href="#exec-summary">§00 Specification Overview (Spec v2.3)</a></strong> below is the formal engineering blueprint: the current specification revision, codebase audit, crate boundaries, ABI contracts, phased implementation roadmap (<code>§11</code>), and verified benchmark appendix (<code>App A</code>).</p>
+        </div>
+      </section>
+
+      <!-- =============================================================== -->
+      <!-- §00 EXECUTIVE SUMMARY                                           -->
+      <!-- =============================================================== -->
+      <section class="doc-sec" id="exec-summary">
+        <div class="sec-head">
+          <h2><span class="sec-num">§00</span>Specification Overview &amp; Engineering Summary</h2>
+          <span class="sec-kicker">Spec v2.3 · Grounded in Spike #8, Phase 0A/0B &amp; Peer Review #2</span>
+        </div>
+
+        <div class="card" style="margin-bottom:16px;">
+          <p>
             Spec v2.3 cleanly separates the <strong>Core KOTOR + JA Modding Critical Path</strong> (Phase 0A+0B runtime <code>Arc&lt;RuleBook&gt;</code> &amp; virtual staging, Phase 1 <code>RecordDB</code> + clean-room virtual HoloPatcher, 3-step Phase 2A kernel + registries + WASM host evaluation) from the <strong>Standalone / Later Track</strong> (multi-genre open-world/survival/space/VR features, open asset adapter, headless <code>kjk-server</code>, RP affordances, 3D/flexbox UI, sub-125 Hz timer audits, and extra net policies without a real consumer today).
             Grounded by <strong>Phase 0A+0B</strong> (<code>918</code> live <code>&amp;RuleBook</code> reads across <code>101</code> <code>crates/sim</code> files, real <code>SimWorld::step</code> delta <code>+0.35–+2.59 &mu;s</code> on wanderers, within noise on 40–64 seats) and <strong>Spike #8</strong> (real ported KJK WASM combat at <code>2.04–2.94&times;</code> Native across Linux/Windows/macOS with post-init mem+global+table reset).
           </p>
-          <div class="chips">
+          <div class="chips" style="margin-top:8px;">
             <span class="chip"><b>Base Audit:</b> origin/main @ b1e9bd1c3 (Spike #8 + Phase 0A/0B)</span>
             <span class="chip"><b>Upfront Kernel:</b> CellId (Dormant = Stash) · Versioned Input</span>
             <span class="chip"><b>Hot WASM ABI:</b> Flat Batched Linear Mem (NOT WIT lists)</span>
