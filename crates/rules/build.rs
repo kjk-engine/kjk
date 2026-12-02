@@ -868,10 +868,19 @@ fn pascal_ident(path: &str, used: &mut BTreeSet<String>) -> String {
 /// and `set_rule_value()`/`has_rule()` so callers can swap or mod rules
 /// dynamically at runtime while retaining zero-indirection struct field access.
 fn emit_rulebook(chapters: &[Chapter], out: &mut String) {
+    struct FlatRule {
+        path: String,
+        expr: String,
+        ty: String,
+        is_array: bool,
+        len: usize,
+        range: Option<(f64, f64)>,
+    }
+
     let mut used = BTreeSet::new();
     used.insert("RuleBook".to_string());
     let mut struct_names: BTreeMap<String, String> = BTreeMap::new();
-    let mut flat_rules: Vec<(String, String, String, bool, usize, Option<(f64, f64)>)> = Vec::new();
+    let mut flat_rules: Vec<FlatRule> = Vec::new();
 
     fn assign_names(
         node: &Node,
@@ -947,18 +956,18 @@ fn emit_rulebook(chapters: &[Chapter], out: &mut String) {
         path: &str,
         field_expr: &str,
         struct_names: &BTreeMap<String, String>,
-        flat_rules: &mut Vec<(String, String, String, bool, usize, Option<(f64, f64)>)>,
+        flat_rules: &mut Vec<FlatRule>,
         out: &mut String,
     ) {
         if let Some(rule) = &node.rule {
-            flat_rules.push((
-                path.to_string(),
-                field_expr.to_string(),
-                rule.ty.clone(),
-                rule.array,
-                rule.literals.len(),
-                rule.range,
-            ));
+            flat_rules.push(FlatRule {
+                path: path.to_string(),
+                expr: field_expr.to_string(),
+                ty: rule.ty.clone(),
+                is_array: rule.array,
+                len: rule.literals.len(),
+                range: rule.range,
+            });
             let mod_path = parent(path)
                 .split('.')
                 .map(rust_mod_ident)
@@ -1017,7 +1026,14 @@ fn emit_rulebook(chapters: &[Chapter], out: &mut String) {
         out,
         "\n    /// Deterministic FNV-1a digest over all current runtime rule values.\n    pub fn edition(&self) -> u64 {{\n        let mut h: u64 = 0xcbf2_9ce4_8422_2325;\n        let mut mix = |bytes: &[u8]| {{\n            for &b in bytes {{\n                h ^= u64::from(b);\n                h = h.wrapping_mul(0x0100_0000_01b3);\n            }}\n        }};"
     );
-    for (_path, expr, ty, is_array, len, _range) in &flat_rules {
+    for FlatRule {
+        expr,
+        ty,
+        is_array,
+        len,
+        ..
+    } in &flat_rules
+    {
         let hash_elem = |v: &str| -> String {
             match ty.as_str() {
                 "f32" | "f64" => format!("mix(&{v}.to_bits().to_le_bytes());"),
@@ -1043,7 +1059,8 @@ fn emit_rulebook(chapters: &[Chapter], out: &mut String) {
         out,
         "\n    pub fn has_rule(&self, path: &str) -> bool {{\n        matches!(path,"
     );
-    for (idx, (path, ..)) in flat_rules.iter().enumerate() {
+    for (idx, rule) in flat_rules.iter().enumerate() {
+        let path = &rule.path;
         let prefix = if idx == 0 {
             "            "
         } else {
@@ -1057,7 +1074,15 @@ fn emit_rulebook(chapters: &[Chapter], out: &mut String) {
         out,
         "\n    /// Validates `value` against the rule's type, array arity, and `[min, max]` range and applies it.\n    pub fn set_rule_value(&mut self, path: &str, value: &toml_edit::Value) -> Result<(), String> {{\n        match path {{"
     );
-    for (path, expr, ty, is_array, len, range) in &flat_rules {
+    for FlatRule {
+        path,
+        expr,
+        ty,
+        is_array,
+        len,
+        range,
+    } in &flat_rules
+    {
         let range_expr = match range {
             Some((lo, hi)) => format!("Some(({lo:?}_f64, {hi:?}_f64))"),
             None => "None".to_string(),
@@ -1073,12 +1098,17 @@ fn emit_rulebook(chapters: &[Chapter], out: &mut String) {
             if ty == "bool" {
                 let _ = writeln!(
                     out,
-                    "            {path:?} => {{ {expr} = parse_runtime::array::<bool, {len}>(value, {path:?}, |v, p| {parser_fn}(v, p))?; Ok(()) }}"
+                    "            {path:?} => {{ {expr} = parse_runtime::array::<bool, {len}>(value, {path:?}, {parser_fn})?; Ok(()) }}"
                 );
-            } else if ty == "f32" || ty == "f64" {
+            } else if ty == "f64" {
                 let _ = writeln!(
                     out,
-                    "            {path:?} => {{ {expr} = parse_runtime::array::<{ty}, {len}>(value, {path:?}, |v, p| {parser_fn}(v, {range_expr}, p).map(|x| x as {ty}))?; Ok(()) }}"
+                    "            {path:?} => {{ {expr} = parse_runtime::array::<f64, {len}>(value, {path:?}, |v, p| {parser_fn}(v, {range_expr}, p))?; Ok(()) }}"
+                );
+            } else if ty == "f32" {
+                let _ = writeln!(
+                    out,
+                    "            {path:?} => {{ {expr} = parse_runtime::array::<f32, {len}>(value, {path:?}, |v, p| {parser_fn}(v, {range_expr}, p).map(|x| x as f32))?; Ok(()) }}"
                 );
             } else {
                 let fn_name = format!("i64_to_{ty}");
@@ -1092,10 +1122,15 @@ fn emit_rulebook(chapters: &[Chapter], out: &mut String) {
                 out,
                 "            {path:?} => {{ {expr} = {parser_fn}(value, {path:?})?; Ok(()) }}"
             );
-        } else if ty == "f32" || ty == "f64" {
+        } else if ty == "f64" {
             let _ = writeln!(
                 out,
-                "            {path:?} => {{ {expr} = {parser_fn}(value, {range_expr}, {path:?})? as {ty}; Ok(()) }}"
+                "            {path:?} => {{ {expr} = {parser_fn}(value, {range_expr}, {path:?})?; Ok(()) }}"
+            );
+        } else if ty == "f32" {
+            let _ = writeln!(
+                out,
+                "            {path:?} => {{ {expr} = {parser_fn}(value, {range_expr}, {path:?})? as f32; Ok(()) }}"
             );
         } else {
             let fn_name = format!("i64_to_{ty}");

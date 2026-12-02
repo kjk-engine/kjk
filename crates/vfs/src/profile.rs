@@ -194,32 +194,24 @@ impl Profile {
         *blake3::hash(self.to_toml().as_bytes()).as_bytes()
     }
 
+    /// Whether this profile enables the last layer matching `kind` (defaulting to `true` when absent).
+    fn uses_layer(&self, kind: LayerKind) -> bool {
+        self.layers
+            .iter()
+            .rfind(|layer| layer.kind == kind)
+            .is_none_or(|layer| layer.enabled)
+    }
+
     /// Whether this profile allows mounting the game install's `override/`.
     /// Defaults to `true` unless an explicit `override` layer is disabled.
     pub fn uses_override(&self) -> bool {
-        match self
-            .layers
-            .iter()
-            .filter(|layer| layer.kind == LayerKind::Override)
-            .last()
-        {
-            Some(layer) => layer.enabled,
-            None => true,
-        }
+        self.uses_layer(LayerKind::Override)
     }
 
     /// Whether this profile allows mounting Steam Workshop items.
     /// Defaults to `true` unless an explicit `workshop` layer is disabled.
     pub fn uses_workshop(&self) -> bool {
-        match self
-            .layers
-            .iter()
-            .filter(|layer| layer.kind == LayerKind::Workshop)
-            .last()
-        {
-            Some(layer) => layer.enabled,
-            None => true,
-        }
+        self.uses_layer(LayerKind::Workshop)
     }
 }
 

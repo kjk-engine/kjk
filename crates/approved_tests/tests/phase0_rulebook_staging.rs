@@ -19,8 +19,8 @@ fn rulebook_apply_toml_validation_and_edition() {
     assert_eq!(base.handshake_edition(), rules::EDITION);
     let book_rule_count = rules::BOOK.iter().filter(|entry| entry.is_rule()).count();
     assert_eq!(RuleBook::RULE_COUNT, book_rule_count);
-    assert!(RuleBook::RULE_COUNT >= 1525);
-    assert!(rules::BOOK.len() > RuleBook::RULE_COUNT);
+    assert!(book_rule_count >= 1525);
+    assert!(rules::BOOK.len() > book_rule_count);
 
     // Valid overrides via table and dotted keys update fields and change edition.
     let mut customized = base.clone();
