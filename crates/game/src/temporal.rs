@@ -703,7 +703,7 @@ struct DlssOn(Scale);
 
 #[cfg(dlss)]
 fn insert_dlss(camera: &mut EntityCommands, scale: Scale) {
-    use bevy::anti_alias::dlss::{Dlss, DlssPerfQualityMode};
+    use bevy::anti_alias::dlss::{Dlss, DlssPerfQualityMode, DlssSuperResolutionFeature};
     let perf_quality_mode = match scale {
         Scale::Full => DlssPerfQualityMode::Dlaa,
         Scale::Quality => DlssPerfQualityMode::Quality,
@@ -712,7 +712,7 @@ fn insert_dlss(camera: &mut EntityCommands, scale: Scale) {
         Scale::UltraPerformance => DlssPerfQualityMode::UltraPerformance,
     };
     camera.insert((
-        Dlss {
+        Dlss::<DlssSuperResolutionFeature> {
             perf_quality_mode,
             ..default()
         },
