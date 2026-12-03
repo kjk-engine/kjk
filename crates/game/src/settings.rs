@@ -1386,10 +1386,9 @@ pub(crate) fn file() -> Option<PathBuf> {
 
 /// Graphics keys managed by `display.preset`; changing any of them manually
 /// flips `display.preset` to `"custom"`.
-const BUNDLED_GRAPHICS_KEYS: [&str; 18] = [
+const BUNDLED_GRAPHICS_KEYS: [&str; 17] = [
     "display.msaa",
     "display.lighting",
-    "display.tonemap",
     "display.bloom",
     "display.pbr",
     "display.shadows",
@@ -1540,10 +1539,9 @@ impl Settings {
         } else {
             "enhanced"
         };
-        let bundle: [(&str, &str); 17] = match preset {
+        let bundle: [(&str, &str); 16] = match preset {
             "classic" => [
                 ("display.lighting", "classic"),
-                ("display.tonemap", "agx"),
                 ("display.bloom", "1.00"),
                 ("display.pbr", "true"),
                 ("display.shadows", "high"),
@@ -1562,7 +1560,6 @@ impl Settings {
             ],
             "low" => [
                 ("display.lighting", enhanced_lighting),
-                ("display.tonemap", "agx"),
                 ("display.bloom", "1.00"),
                 ("display.pbr", "false"),
                 ("display.shadows", "low"),
@@ -1581,7 +1578,6 @@ impl Settings {
             ],
             "medium" => [
                 ("display.lighting", enhanced_lighting),
-                ("display.tonemap", "agx"),
                 ("display.bloom", "1.00"),
                 ("display.pbr", "true"),
                 ("display.shadows", "high"),
@@ -1600,7 +1596,6 @@ impl Settings {
             ],
             "high" => [
                 ("display.lighting", enhanced_lighting),
-                ("display.tonemap", "agx"),
                 ("display.bloom", "1.00"),
                 ("display.pbr", "true"),
                 ("display.shadows", "high"),
@@ -1619,7 +1614,6 @@ impl Settings {
             ],
             "ultra" => [
                 ("display.lighting", enhanced_lighting),
-                ("display.tonemap", "agx"),
                 ("display.bloom", "1.00"),
                 ("display.pbr", "true"),
                 ("display.shadows", ultra_shadows),
@@ -2750,12 +2744,20 @@ fn graphics_preset_probe() -> Result<String, String> {
         && s.value("display.ssr") == Some("half")
         && s.value(AMBIENT_OCCLUSION) == Some("high");
 
+    // Choosing a tonemapper keeps the preset name and survives preset changes.
+    s.apply("display.preset", "high");
+    s.apply("display.tonemap", "off");
+    let tonemap_no_flip = s.value("display.preset") == Some("high");
+    s.apply("display.preset", "ultra");
+    let tonemap_kept = tonemap_no_flip && s.value("display.tonemap") == Some("off");
+
     // Resetting options_graphics restores defaults without touching display.mode/size.
     s.apply("display.mode", "borderless");
     s.apply("display.size", "1920x1080");
     s.apply("reset", "options_graphics");
     let reset_ok = s.value("display.preset") == Some("custom")
         && s.value("display.lighting") == Some("classic")
+        && s.value("display.tonemap") == Some("agx")
         && s.value("display.mode") == Some("borderless")
         && s.value("display.size") == Some("1920x1080");
 
@@ -2766,9 +2768,10 @@ fn graphics_preset_probe() -> Result<String, String> {
             && custom_flip_ok
             && baked_kept
             && custom_noop
+            && tonemap_kept
             && reset_ok,
         format!(
-            "low={low_ok} ultra={ultra_ok} antialias={antialias_ok} custom_flip={custom_flip_ok} baked={baked_kept} custom_noop={custom_noop} reset={reset_ok}"
+            "low={low_ok} ultra={ultra_ok} antialias={antialias_ok} custom_flip={custom_flip_ok} baked={baked_kept} custom_noop={custom_noop} tonemap_kept={tonemap_kept} reset={reset_ok}"
         ),
     )
 }

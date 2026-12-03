@@ -326,7 +326,7 @@ fn march_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
                 }
                 let near_fade = smoothstep(0.5, 2.2, march_t);
                 let dist_fade = 1.0 - smoothstep(vol.settings.w * 0.6, vol.settings.w, march_t);
-                let phase = hg_phase(dot(ray_dir, l_dir), 0.42);
+                let phase = min(hg_phase(dot(ray_dir, l_dir), 0.62), 0.85);
                 scatter = scatter + light.color_strength.rgb * (atten * cone * phase * step_len * vol.settings.y * near_fade * dist_fade);
             }
         }
