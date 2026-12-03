@@ -3,7 +3,7 @@
 //! the lamps and the sun that light them most (`shadows::tile_lights`). The
 //! placeables get kept tiles under the area's lamps and sun that light them
 //! most (`shadows::kept_lights`). The surface shader reads a tile instead of
-//! tracing a character's capsules or a placeable's box (`odyssey.wgsl`'s
+//! tracing a character's capsules or a placeable's box (`odyssey.wesl`'s
 //! `tile_visibility`). A tile is drawn from the caster's own meshes, so a
 //! character's shadow has hands, a weapon and a robe, and a plant's has
 //! leaves.
@@ -627,7 +627,7 @@ pub struct ShadowTilesPlugin;
 
 impl Plugin for ShadowTilesPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "shadow_tiles.wgsl", crate::shader_checks::wgsl);
+        load_internal_asset!(app, SHADER, "shadow_tiles.wesl", crate::shader_checks::wesl);
         skin_once::build(app);
         let _ = app
             .world_mut()

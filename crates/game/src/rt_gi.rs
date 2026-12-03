@@ -1,4 +1,4 @@
-//! Phase 6 Live Diffuse Global Illumination (DDGI) compute pass (`rt_gi.wgsl`).
+//! Phase 6 Live Diffuse Global Illumination (DDGI) compute pass (`rt_gi.wesl`).
 //!
 //! Dispatches one workgroup per probe across a scrolling 16x8x16 toroidal volume
 //! centered around the camera. Uses HW ray queries (`wgpu_ray_query`) against
@@ -15,7 +15,7 @@
 use std::num::NonZero;
 use std::sync::OnceLock;
 
-use bevy::asset::uuid_handle;
+use bevy::asset::{load_internal_asset, uuid_handle};
 use bevy::core_pipeline::{Core3d, Core3dSystems};
 use bevy::prelude::*;
 use bevy::render::diagnostic::RecordDiagnostics;
@@ -89,7 +89,7 @@ impl RtGiResources {
     }
 }
 
-/// Frame parameters extracted from main world into render world for `rt_gi.wgsl`.
+/// Frame parameters extracted from main world into render world for `rt_gi.wesl`.
 #[derive(Resource, ExtractResource, Clone, Default)]
 #[extract_app(bevy::render::RenderApp)]
 struct RtGiState {
@@ -121,18 +121,7 @@ impl Plugin for RtGiPlugin {
         if !crate::ray_structures::available() {
             return;
         }
-        let shader = crate::shader_checks::wgsl(
-            concat!("enable wgpu_ray_query;\n", include_str!("rt_gi.wgsl")),
-            std::path::Path::new(file!())
-                .parent()
-                .map_or_else(Default::default, |dir| dir.join("rt_gi.wgsl"))
-                .to_string_lossy()
-                .into_owned(),
-        );
-        let _ = app
-            .world_mut()
-            .resource_mut::<Assets<Shader>>()
-            .insert(&SHADER, shader);
+        load_internal_asset!(app, SHADER, "rt_gi.wesl", crate::shader_checks::wesl);
 
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;

@@ -1,4 +1,4 @@
-//! A distortion's material (`heat_haze.wgsl`): what the executable draws
+//! A distortion's material (`heat_haze.wesl`): what the executable draws
 //! for its distortion-class models (`model_fx::Emitter::distorts`; the
 //! swoop's `lmg_distort`, the Force powers' ripples). It draws their nodes
 //! into the stencil alone (colour off; particles where their alpha passes
@@ -6,7 +6,7 @@
 //! the stencil displaced by its procedural `distortiontex` (32 × 32,
 //! `ringtexdistort`) stretched over the screen: each quad here shows the
 //! scene behind it where its art's alpha passes, displaced so
-//! (`ring_distort.wgsl`, which `glow_shell`'s distortions share).
+//! (`ring_distort.wesl`, which `glow_shell`'s distortions share).
 //!
 //! The copy is of the whole scene, as the executable's is: the surfaces
 //! that show it (these, `glow_shell`'s distortion, JA's refraction,
@@ -68,16 +68,16 @@ impl Plugin for HeatHazePlugin {
         load_internal_asset!(
             app,
             SCREEN_COPY,
-            "screen_copy.wgsl",
-            crate::shader_checks::wgsl
+            "screen_copy.wesl",
+            crate::shader_checks::wesl
         );
         load_internal_asset!(
             app,
             RING_DISTORT,
-            "ring_distort.wgsl",
-            crate::shader_checks::wgsl
+            "ring_distort.wesl",
+            crate::shader_checks::wesl
         );
-        load_internal_asset!(app, SHADER, "heat_haze.wgsl", crate::shader_checks::wgsl);
+        load_internal_asset!(app, SHADER, "heat_haze.wesl", crate::shader_checks::wesl);
         app.add_plugins((
             ExtractComponentPlugin::<KeepTransmission>::default(),
             MaterialPlugin::<HeatHazeMaterial>::default(),
@@ -301,7 +301,7 @@ fn draw_after_transparent(
 /// The frame as it stands into the view's transmission texture: all of the
 /// main texture (Bevy makes the copy its size and format), so whatever
 /// rectangle the main pass draws into (the viewport, or under DLSS its
-/// render size, `screen_copy.wgsl`) is in it at the same texels.
+/// render size, `screen_copy.wesl`) is in it at the same texels.
 fn copy_frame(
     ctx: &mut RenderContext,
     camera: &ExtractedCamera,

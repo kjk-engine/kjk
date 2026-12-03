@@ -23,7 +23,7 @@
 //!
 //! The game gives each mesh that has a line its light as a vertex colour,
 //! and the shader takes it in place of the probes' light, at the gain the
-//! lightmaps get (`odyssey.wgsl`'s `VERTEX_LIGHT`).
+//! lightmaps get (`odyssey.wesl`'s `VERTEX_LIGHT`).
 //!
 //! Each mesh of a placeable that has no skin and does not dangle takes the
 //! bake's light (`bends`). A mesh that a clip moves, such as the lid of a

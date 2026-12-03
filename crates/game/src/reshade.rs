@@ -126,14 +126,14 @@ impl Plugin for ReshadePlugin {
         load_internal_asset!(
             app,
             DEPTH_SHADER,
-            "reshade_depth.wgsl",
-            crate::shader_checks::wgsl
+            "reshade_depth.wesl",
+            crate::shader_checks::wesl
         );
         load_internal_asset!(
             app,
             DEPTH_DEBUG_SHADER,
-            "reshade_depth_debug.wgsl",
-            crate::shader_checks::wgsl
+            "reshade_depth_debug.wesl",
+            crate::shader_checks::wesl
         );
         app.init_resource::<Reshade>()
             .init_resource::<Overlay>()

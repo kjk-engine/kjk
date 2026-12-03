@@ -1,4 +1,4 @@
-//! The material for Odyssey meshes (see `odyssey.wgsl`): the diffuse lit
+//! The material for Odyssey meshes (see `odyssey.wesl`): the diffuse lit
 //! by its lightmap, self-illumination, the area's ambient and the nearest
 //! lights, then the area's fog, combined as the games' fixed-function path
 //! does (the texture modulated by the lightmap). A mesh without a lightmap
@@ -45,13 +45,6 @@ use bevy::render::storage::{GpuShaderBuffer, ShaderBuffer};
 use bevy::shader::{ShaderDefVal, ShaderRef};
 
 pub(crate) const SHADER: Handle<Shader> = uuid_handle!("5d0f3b8e-3f7c-4d8e-9a51-0b7c2e61d4a3");
-/// `odyssey.wgsl` with `enable wgpu_ray_query;` put in front of it. That
-/// line must be a shader's first, and Bevy's shader composer reads it
-/// before `#ifdef`, so it cannot be left out of one file for a card
-/// without ray queries. The main pass uses this copy only when the
-/// acceleration structures are available and the view blends its frames
-/// (`specialize`), so a card without ray queries never compiles it.
-pub(crate) const RAYS_SHADER: Handle<Shader> = uuid_handle!("9e3c6a14-58d2-4b7f-a0e9-2d4f81c5b736");
 const PREPASS_SHADER: Handle<Shader> = uuid_handle!("e2a7c5d1-0b84-4f3e-9c26-7d1f8a3b5e90");
 const DANGLY_SHADER: Handle<Shader> = uuid_handle!("41c8e6b2-9d37-4a05-b8f1-6e2a0c7d93b4");
 /// A motion proxy's vertex stage outside the prepass: every vertex off the
@@ -132,7 +125,7 @@ const PROBED: u32 = 32768;
 const LAMP_TEXELS: u32 = 65536;
 /// A room's surface with no lightmap, in an area whose bake asks for its
 /// unlit rooms to be dark (`AreaLight::dark_unlit`). Under the baked trial
-/// it takes `odyssey.wgsl`'s `BAKED_UNLIT_LIGHT` and the fitted lights, not
+/// it takes `odyssey.wesl`'s `BAKED_UNLIT_LIGHT` and the fitted lights, not
 /// half of full light.
 const DARK_UNLIT: u32 = 131072;
 /// A room's surface with a lightmap, opaque or not. Under the baked trial
@@ -157,7 +150,7 @@ const WATER: u32 = 4194304;
 /// stored gamma-encoded values even while the scene camera is linear.
 const ON_TOP: u32 = 1 << 23;
 /// The lightmap is true linear HDR (`Rgba16Float` `.klm`): skip gamma decode
-/// and `BAKED_GAIN` scaling in `odyssey.wgsl`.
+/// and `BAKED_GAIN` scaling in `odyssey.wesl`.
 const LINEAR_LIGHTMAP: u32 = 1 << 24;
 /// A non-water diffuse texture carries a grayscale height bump map (`bumpmaptexture`).
 const HAS_BUMPMAP: u32 = 1 << 25;
@@ -301,8 +294,8 @@ pub fn rt_reflections_enabled() -> bool {
 /// The alpha a punch-through texel must be above to be drawn. Both games'
 /// executables draw a texture whose TXI says `blending punchthrough` with
 /// the alpha test "greater than 0.35", and every other texture with
-/// "greater than 0". The shaders keep the same number (`odyssey.wgsl`,
-/// `odyssey_prepass.wgsl`). At a distance, where the GPU reads a smaller mip
+/// "greater than 0". The shaders keep the same number (`odyssey.wesl`,
+/// `odyssey_prepass.wesl`). At a distance, where the GPU reads a smaller mip
 /// level, the small holes of a cut-out (the gaps in Telos's tree crowns)
 /// average to a faint alpha. Cut at 0, they showed the colours stored in the
 /// holes as dark and blue blotches.
@@ -344,7 +337,7 @@ pub const VIS_ROOMS: usize = 128;
 /// surfaces as well as what moves.
 pub const LIGHT_COMBAT: u32 = 1;
 /// `GpuLight::kind.y` of a light that reaches everything, static meshes too
-/// (`odyssey.wgsl`).
+/// (`odyssey.wesl`).
 pub const LIGHT_DYNAMIC_ALL: u32 = 1;
 
 /// The `GpuLight::kind` of a fight's light. It reaches everything, the
@@ -448,7 +441,7 @@ impl GpuAnimated {
     };
 }
 
-/// A particle quad's vertex as `particles.wgsl` reads it: place (its
+/// A particle quad's vertex as `particles.wesl` reads it: place (its
 /// emitter's parent's space), texture coordinate and colour.
 #[derive(ShaderType, Clone, Copy, Default)]
 pub struct GpuParticle {
@@ -705,55 +698,47 @@ pub struct OdysseyMaterialPlugin;
 
 impl Plugin for OdysseyMaterialPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, LIGHTING, "lighting.wgsl", crate::shader_checks::wgsl);
-        load_internal_asset!(app, SHADER, "odyssey.wgsl", crate::shader_checks::wgsl);
-        let rays = crate::shader_checks::wgsl(
-            concat!("enable wgpu_ray_query;\n", include_str!("odyssey.wgsl")),
-            std::path::Path::new(file!())
-                .parent()
-                .map_or_else(Default::default, |dir| dir.join("odyssey_rays.wgsl"))
-                .to_string_lossy()
-                .into_owned(),
+        load_internal_asset!(app, LIGHTING, "lighting.wesl", crate::shader_checks::wesl);
+        load_internal_asset!(app, SHADER, "odyssey.wesl", crate::shader_checks::wesl);
+        load_internal_asset!(
+            app,
+            PARTICLES_SHADER,
+            "particles.wesl",
+            crate::shader_checks::wesl
+        );
+        // The same source under a second name. A shader registered under
+        // the first name would replace the particles' own.
+        let listed_quads = crate::shader_checks::wesl(
+            include_str!("particles.wesl"),
+            "particles_listed_quads.wesl",
         );
         let _ = app
             .world_mut()
             .resource_mut::<Assets<Shader>>()
-            .insert(&RAYS_SHADER, rays);
-        load_internal_asset!(
-            app,
-            PARTICLES_SHADER,
-            "particles.wgsl",
-            crate::shader_checks::wgsl
-        );
-        load_internal_asset!(
-            app,
-            LISTED_QUADS_SHADER,
-            "particles.wgsl",
-            crate::shader_checks::wgsl
-        );
+            .insert(&LISTED_QUADS_SHADER, listed_quads);
         load_internal_asset!(
             app,
             PREPASS_SHADER,
-            "odyssey_prepass.wgsl",
-            crate::shader_checks::wgsl
+            "odyssey_prepass.wesl",
+            crate::shader_checks::wesl
         );
         load_internal_asset!(
             app,
             DANGLY_SHADER,
-            "dangly.wgsl",
-            crate::shader_checks::wgsl
+            "dangly.wesl",
+            crate::shader_checks::wesl
         );
         load_internal_asset!(
             app,
             NOWHERE_SHADER,
-            "nowhere.wgsl",
-            crate::shader_checks::wgsl
+            "nowhere.wesl",
+            crate::shader_checks::wesl
         );
         load_internal_asset!(
             app,
             NOWHERE_FRAGMENT_SHADER,
-            "nowhere_fragment.wgsl",
-            crate::shader_checks::wgsl
+            "nowhere_fragment.wesl",
+            crate::shader_checks::wesl
         );
         let _ = app
             .world_mut()
@@ -1273,7 +1258,7 @@ pub struct OdysseyMaterial {
     /// comparison sampler.
     pub shadow_tiles: Option<Handle<Image>>,
     /// The light probes' light of each placed model
-    /// (`light_probes::AREA_PROBES`). Only `odyssey.wgsl` reads it.
+    /// (`light_probes::AREA_PROBES`). Only `odyssey.wesl` reads it.
     pub probes: Handle<ShaderBuffer>,
     /// Bump heightmap or RGB tangent normal map (`HAS_BUMPMAP` / `HAS_NORMAL_MAP`).
     pub bump_normal: Option<Handle<Image>>,
@@ -1407,18 +1392,18 @@ pub struct OdysseyBound {
     water_sdf_params: Handle<ShaderBuffer>,
 }
 
-/// The binding of the scene's acceleration structure (`odyssey.wgsl`'s
+/// The binding of the scene's acceleration structure (`odyssey.wesl`'s
 /// `scene_rays`, `ray_structures`).
 const RAYS_BINDING: u32 = 17;
 
 /// The binding of the numbers of the merged placeables' and doors'
-/// geometries (`odyssey.wgsl`'s `ray_numbers`, `RayStructures::numbers`).
+/// geometries (`odyssey.wesl`'s `ray_numbers`, `RayStructures::numbers`).
 const NUMBERS_BINDING: u32 = 18;
 
-/// The binding of Phase 6 live DDGI diffuse GI probe volume (`odyssey.wgsl`'s `ddgi`).
+/// The binding of Phase 6 live DDGI diffuse GI probe volume (`odyssey.wesl`'s `ddgi`).
 const DDGI_BINDING: u32 = 30;
 
-/// The binding of Phase 6 live ReSTIR DI half-res direct lighting grid (`odyssey.wgsl`'s `rt_direct`).
+/// The binding of Phase 6 live ReSTIR DI half-res direct lighting grid (`odyssey.wesl`'s `rt_direct`).
 const RT_DIRECT_BINDING: u32 = 31;
 
 impl OdysseyMaterial {
@@ -1650,7 +1635,7 @@ impl OdysseyMaterial {
 
     /// Whether its particles' vertex colours hold the room's light
     /// (`particle_light`). Such particles skip the shader's tint by the
-    /// area's flat ambient (`odyssey.wgsl`), which would light them a
+    /// area's flat ambient (`odyssey.wesl`), which would light them a
     /// second time. It is the glow's z part, 1 or 0.
     pub fn room_lit(&mut self, on: bool) {
         self.params.glow.z = if on { 1.0 } else { 0.0 };
@@ -2916,8 +2901,8 @@ fn prepass_reads_as_main() -> Result<String, String> {
             })
             .collect()
     }
-    let main = reads(include_str!("odyssey.wgsl"));
-    let prepass = reads(include_str!("odyssey_prepass.wgsl"));
+    let main = reads(include_str!("odyssey.wesl"));
+    let prepass = reads(include_str!("odyssey_prepass.wesl"));
     sim::probe::check(
         !prepass.is_empty() && prepass.iter().all(|read| main.contains(read)),
         format!("main pass {main:?}, prepass {prepass:?}"),
@@ -3242,7 +3227,7 @@ impl Material for OdysseyMaterial {
 
     /// In a camera's prepass a surface covers what its main pass does: an
     /// alpha-tested one (hair, grates) the shape its texture cuts out
-    /// (`odyssey_prepass.wgsl`).
+    /// (`odyssey_prepass.wesl`).
     fn prepass_fragment_shader() -> ShaderRef {
         ShaderRef::Handle(PREPASS_SHADER)
     }
@@ -3313,8 +3298,9 @@ impl Material for OdysseyMaterial {
             // without ray queries, as on a card that has none.
             let jittered = mesh_key.contains(bevy::pbr::MeshPipelineKey::TEMPORAL_JITTER);
             let use_rays = key.traced && jittered && key.enhanced && !key.particles;
+            // `RAY_QUERIES` also turns on the shader's
+            // `enable wgpu_ray_query;` line.
             if use_rays {
-                fragment.shader = RAYS_SHADER;
                 fragment.shader_defs.push("RAY_QUERIES".into());
             }
             for target in fragment.targets.iter_mut().flatten() {

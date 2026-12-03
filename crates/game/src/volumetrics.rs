@@ -1,4 +1,4 @@
-//! Volumetric Fog, Sun Light Shafts & Local Fitted/Saber Light Cones (`volumetrics.wgsl`).
+//! Volumetric Fog, Sun Light Shafts & Local Fitted/Saber Light Cones (`volumetrics.wesl`).
 //!
 //! Runs once per frame in linear HDR after `Core3dSystems::MainPass` and before
 //! temporal resolve / upscaling (`Core3dSystems::EarlyPostProcess`).
@@ -46,7 +46,6 @@ use crate::rolloff::LightingMode;
 use crate::scene::{BladeLights, SceneContent, SceneLights};
 
 const SHADER: Handle<Shader> = uuid_handle!("8c3f1d90-4a2b-4e78-9d12-6f0e3a5b8c74");
-const SHADER_RT: Handle<Shader> = uuid_handle!("8c3f1d91-4a2b-4e78-9d12-6f0e3a5b8c75");
 const MAX_LIGHTS: usize = 32;
 const MAX_DIST: f32 = 36.0;
 const LOCAL_DENSITY: f32 = 0.0065;
@@ -73,7 +72,7 @@ struct VolLight {
     aim_cone: Vec4,
 }
 
-/// Extracted frame parameters consumed by `volumetrics.wgsl`.
+/// Extracted frame parameters consumed by `volumetrics.wesl`.
 #[derive(Resource, ExtractResource, Clone)]
 #[extract_app(bevy::render::RenderApp)]
 struct VolumetricState {
@@ -112,7 +111,7 @@ pub struct VolumetricsPlugin;
 
 impl Plugin for VolumetricsPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "volumetrics.wgsl", crate::shader_checks::wgsl);
+        load_internal_asset!(app, SHADER, "volumetrics.wesl", crate::shader_checks::wesl);
         app.init_resource::<FittedVolumeLights>()
             .init_resource::<VolumetricState>()
             .add_plugins((
@@ -139,24 +138,6 @@ impl Plugin for VolumetricsPlugin {
                     .after(Core3dSystems::MainPass)
                     .before(Core3dSystems::EarlyPostProcess),
             );
-    }
-
-    fn finish(&self, app: &mut App) {
-        if !crate::ray_structures::available() {
-            return;
-        }
-        let shader = crate::shader_checks::wgsl(
-            concat!("enable wgpu_ray_query;\n", include_str!("volumetrics.wgsl")),
-            std::path::Path::new(file!())
-                .parent()
-                .map_or_else(Default::default, |dir| dir.join("volumetrics.wgsl"))
-                .to_string_lossy()
-                .into_owned(),
-        );
-        let _ = app
-            .world_mut()
-            .resource_mut::<Assets<Shader>>()
-            .insert(&SHADER_RT, shader);
     }
 }
 
@@ -489,7 +470,7 @@ fn prepare(
                 vertex: pipeline.fullscreen.to_vertex_state(),
                 fragment: Some(FragmentState {
                     constants: Vec::new(),
-                    shader: SHADER_RT,
+                    shader: SHADER,
                     shader_defs: vec![
                         ShaderDefVal::from("VOL_MARCH"),
                         ShaderDefVal::from("VOL_RT_OCCLUSION"),

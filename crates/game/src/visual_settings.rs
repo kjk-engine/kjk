@@ -17,7 +17,7 @@ pub use crate::material::RtDirectMode;
 /// Baseline Bevy bloom intensity (`1.00` in `display.bloom`).
 pub const BLOOM_BASE: f32 = 0.16;
 
-/// Filmic tonemapping operator (`display.tonemap`, `rolloff.wgsl`).
+/// Filmic tonemapping operator (`display.tonemap`, `rolloff.wesl`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TonemapMode {
     #[default]

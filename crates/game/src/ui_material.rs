@@ -1,4 +1,4 @@
-//! The game's screens' material (`ui.wgsl`): crisp at any window size.
+//! The game's screens' material (`ui.wesl`): crisp at any window size.
 //! A texture is read Catmull-Rom where enlarged and from its mipmaps where
 //! shrunk; a shape (`ui::raster::Pixels::shape`: a font, one-colour line
 //! art) keeps its edge one screen pixel wide. Drawn into the screens' own
@@ -21,7 +21,7 @@ pub struct UiMaterialPlugin;
 
 impl Plugin for UiMaterialPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "ui.wgsl", crate::shader_checks::wgsl);
+        load_internal_asset!(app, SHADER, "ui.wesl", crate::shader_checks::wesl);
         app.add_plugins(MaterialPlugin::<UiMaterial>::default())
             .add_systems(Last, rebind);
     }

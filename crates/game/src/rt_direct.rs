@@ -1,4 +1,4 @@
-//! Phase 6 Live ReSTIR DI compute pass (`rt_direct.wgsl`).
+//! Phase 6 Live ReSTIR DI compute pass (`rt_direct.wesl`).
 //!
 //! Performs half-resolution (960x540) spatiotemporal reservoir resampling over the
 //! fitted-lights grid plus 1-spp HW RT shadow rays for Twin Suns and the chosen
@@ -11,7 +11,7 @@
 use std::num::NonZero;
 use std::sync::OnceLock;
 
-use bevy::asset::uuid_handle;
+use bevy::asset::{load_internal_asset, uuid_handle};
 use bevy::camera::{MainPassResolutionOverride, Viewport};
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::{Core3d, Core3dSystems};
@@ -94,7 +94,7 @@ impl RtDirectResources {
     }
 }
 
-/// Extracted frame state controlling `rt_direct.wgsl`.
+/// Extracted frame state controlling `rt_direct.wesl`.
 #[derive(Resource, ExtractResource, Clone, Default)]
 #[extract_app(bevy::render::RenderApp)]
 struct RtDirectState {
@@ -124,18 +124,7 @@ impl Plugin for RtDirectPlugin {
         if !crate::ray_structures::available() {
             return;
         }
-        let shader = crate::shader_checks::wgsl(
-            concat!("enable wgpu_ray_query;\n", include_str!("rt_direct.wgsl")),
-            std::path::Path::new(file!())
-                .parent()
-                .map_or_else(Default::default, |dir| dir.join("rt_direct.wgsl"))
-                .to_string_lossy()
-                .into_owned(),
-        );
-        let _ = app
-            .world_mut()
-            .resource_mut::<Assets<Shader>>()
-            .insert(&SHADER, shader);
+        load_internal_asset!(app, SHADER, "rt_direct.wesl", crate::shader_checks::wesl);
 
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;

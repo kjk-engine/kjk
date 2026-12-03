@@ -319,7 +319,7 @@ pub struct VideoEffectPlugin;
 
 impl Plugin for VideoEffectPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "video_effect.wgsl", crate::shader_checks::wgsl);
+        load_internal_asset!(app, SHADER, "video_effect.wesl", crate::shader_checks::wesl);
         app.add_plugins(ExtractComponentPlugin::<VideoGrade>::default())
             .add_systems(
                 Update,

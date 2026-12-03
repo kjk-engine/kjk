@@ -153,7 +153,7 @@ impl ParticleLight<'_> {
 /// hundred sprites at one place reads the probes once.
 const SPRITE_CELL: f32 = 0.5;
 
-/// The numbers of `odyssey.wgsl`'s tint of an unlit particle by the area's
+/// The numbers of `odyssey.wesl`'s tint of an unlit particle by the area's
 /// flat ambient (near `SOFT_PARTICLES_BIT`'s particle fade): the ambient is
 /// scaled by `OLD_TINT_SCALE`, raised by `OLD_TINT_LIFT`, held between
 /// `OLD_TINT_LEAST` and 1, and mixed in at `OLD_TINT_MIX`. They must match

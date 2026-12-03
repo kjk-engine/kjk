@@ -5,7 +5,7 @@
 //!
 //! At Low they are drawn into a texture half the frame's width and half its
 //! height, a quarter of its pixels, and that texture is then laid over the
-//! frame (`effects_quality.wgsl`). Smoke and mist are large quads drawn over
+//! frame (`effects_quality.wesl`). Smoke and mist are large quads drawn over
 //! one another many times: the main menu's cover each pixel of the view
 //! about 75 times. On a weak GPU the time goes into blending those pixels,
 //! not into the number of particles, so drawing a quarter of the pixels
@@ -122,8 +122,8 @@ impl Plugin for EffectsQualityPlugin {
         load_internal_asset!(
             app,
             SHADER,
-            "effects_quality.wgsl",
-            crate::shader_checks::wgsl
+            "effects_quality.wesl",
+            crate::shader_checks::wesl
         );
         app.init_resource::<EffectsQuality>()
             .add_plugins(ExtractComponentPlugin::<HalfSizeParticles>::default())

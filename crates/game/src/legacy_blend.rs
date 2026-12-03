@@ -99,7 +99,7 @@ pub(crate) struct LegacyBlendPlugin;
 
 impl Plugin for LegacyBlendPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "legacy_blend.wgsl", crate::shader_checks::wgsl);
+        load_internal_asset!(app, SHADER, "legacy_blend.wesl", crate::shader_checks::wesl);
         app.add_plugins(ExtractComponentPlugin::<LinearLegacyBlend>::default());
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
@@ -191,7 +191,6 @@ fn mrt_copy(original: &RenderPipelineDescriptor) -> Option<RenderPipelineDescrip
     let fragment = original.fragment.as_ref()?;
     let sid = fragment.shader.id();
     let known_shader = sid == crate::material::SHADER.id()
-        || sid == crate::material::RAYS_SHADER.id()
         || sid == crate::glow_shell::SHADER.id()
         || sid == crate::shell::SHADER.id();
     if !known_shader {

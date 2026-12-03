@@ -5,7 +5,7 @@
 //! to a surface: under a chin, in an armpit, where a crate meets a wall or a
 //! floor. The room's light is the area's flat ambient, the light probes'
 //! light (`light_probes`) and the lightmap. A lamp's light, a fight's light
-//! and a surface's own glow are never darkened (`odyssey.wgsl`,
+//! and a surface's own glow are never darkened (`odyssey.wesl`,
 //! `room_light_kept`). A lightmapped surface takes the occlusion at
 //! `LIGHTMAP_SHARE` of its strength, which is all of it.
 //!
@@ -17,7 +17,7 @@
 //! The occlusion is worked out from the scene camera's depth and normal
 //! prepass, before the main pass, by Bevy 0.19.1's own method: its
 //! `ScreenSpaceAmbientOcclusion` pass. Its three compute passes are run here
-//! from a copy of its shaders (`ambient_occlusion.wgsl`), for one reason.
+//! from a copy of its shaders (`ambient_occlusion.wesl`), for one reason.
 //! Bevy's passes measure a place on the frame by the window's size. Under an
 //! upscaler the camera draws a smaller frame, in the top left corner of the
 //! window-sized depth and normal textures. Bevy's passes then work out each
@@ -26,13 +26,13 @@
 //! copy measures places on the drawn frame and runs over it only. The copy
 //! also changes one count. Bevy's method hid a sliver of the horizon on
 //! every flat surface, so a floor in the open kept only 0.83 of the room's
-//! light. The copy keeps about 0.93 there (`ambient_occlusion.wgsl`,
+//! light. The copy keeps about 0.93 there (`ambient_occlusion.wesl`,
 //! `SLIVER`).
 //!
 //! Everything else is Bevy's. The camera carries Bevy's
 //! `ScreenSpaceAmbientOcclusion`, which brings the normal prepass, the
 //! textures and their bindings, and binds the result with the view, where
-//! `odyssey.wgsl` reads it. Bevy's own dispatch is held back each frame
+//! `odyssey.wesl` reads it. Bevy's own dispatch is held back each frame
 //! (`hold_back`), and this module's dispatch (`occlude`) runs in its place,
 //! between the prepass and the main pass, with Bevy's bind groups.
 //!
@@ -92,7 +92,7 @@ const SHADER: Handle<Shader> = uuid_handle!("5d0e8b37-a1c4-4f92-8e6b-3c7a9f2d1b4
 /// owner chose 1 from captures at 0, 0.5 and 1 on 2026-11-14.
 pub const LIGHTMAP_SHARE: f32 = 1.0;
 
-/// The share of step 2's contact darkening (`odyssey.wgsl`, `contact_shade`)
+/// The share of step 2's contact darkening (`odyssey.wesl`, `contact_shade`)
 /// kept while ambient occlusion is on (0 to 1). 1 keeps all of it.
 pub const CONTACT_SHARE: f32 = 1.0;
 
@@ -254,8 +254,8 @@ impl Plugin for AmbientOcclusionPlugin {
         load_internal_asset!(
             app,
             SHADER,
-            "ambient_occlusion.wgsl",
-            crate::shader_checks::wgsl
+            "ambient_occlusion.wesl",
+            crate::shader_checks::wesl
         );
         let ran = Ran::default();
         app.init_resource::<AmbientOcclusion>()

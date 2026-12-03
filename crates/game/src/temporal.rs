@@ -40,7 +40,7 @@
 //! `KJK_AA` overrides the setting for a run (`taa`, `taa_performance`,
 //! `dlss_quality`, …);
 //! `KJK_MOTION_DEBUG=1` draws the motion vectors over the scene instead
-//! (`motion_debug.wgsl`: grey still, red right, green down, 16 pixels a
+//! (`motion_debug.wesl`: grey still, red right, green down, 16 pixels a
 //! frame at the extremes; magenta where the camera has no prepass).
 
 use bevy::anti_alias::taa::TemporalAntiAliasing;
@@ -288,8 +288,8 @@ impl Plugin for TemporalPlugin {
         load_internal_asset!(
             app,
             DEBUG_SHADER,
-            "motion_debug.wgsl",
-            crate::shader_checks::wgsl
+            "motion_debug.wesl",
+            crate::shader_checks::wesl
         );
         app.add_plugins((
             MaterialPlugin::<MotionDebugMaterial>::default(),

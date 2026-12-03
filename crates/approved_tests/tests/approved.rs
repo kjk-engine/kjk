@@ -10220,11 +10220,11 @@ const PREPASS_READERS: [(&str, &str); 8] = [
         "ReShade depth rescaling reads the sub-viewport prepass depth only while upscaling is active (`drawn != full`), for which `temporal::apply` declares `Need::TEMPORAL`.",
     ),
     (
-        "odyssey.wgsl",
+        "odyssey.wesl",
         "Ambient occlusion reads the depth, and its debug view of the normals reads the normals (`ambient_occlusion::mark` declares `Need::AMBIENT_OCCLUSION` for both); `rolloff::mark` also declares the depth prepass for contact shadows, modern water, and soft particles.",
     ),
     (
-        "motion_debug.wgsl",
+        "motion_debug.wesl",
         "The motion debug view reads the motion. `temporal::motion_debug` declares `Need::TEMPORAL` for it.",
     ),
     (
@@ -10259,7 +10259,7 @@ fn prepass_readers_declared() {
                 walk(&path, files);
             } else if path
                 .extension()
-                .is_some_and(|ext| ext == "rs" || ext == "wgsl")
+                .is_some_and(|ext| ext == "rs" || ext == "wesl")
             {
                 files.push(path);
             }

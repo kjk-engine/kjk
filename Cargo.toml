@@ -81,7 +81,7 @@ bevy = { version = "0.20.1", default-features = false, features = [
     "bevy_core_pipeline",
     "bevy_pbr",
     # The shadow maps' depth read through a filtering sampler: the
-    # soft shadows' search for their casters (`odyssey.wgsl`).
+    # soft shadows' search for their casters (`odyssey.wesl`).
     "experimental_pbr_pcss",
     # Temporal anti-aliasing and DLSS (`game::temporal`): the jitter, the
     # motion vectors' resolve; DLSS itself behind the game's `dlss` feature.
