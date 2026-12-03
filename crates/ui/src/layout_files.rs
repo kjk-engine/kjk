@@ -1560,7 +1560,12 @@ fn apply_controls(gui: &mut Gui, specs: &[Spec], context: &mut Context) -> Resul
                 ),
             };
         }
-        let control = find_mut(&mut gui.controls, &tag).expect("it was placed");
+        let Some(control) = find_mut(&mut gui.controls, &tag) else {
+            return Err(format!(
+                "{}: control {tag}: it has a move_to, but a later control removes it or its parent",
+                context.file
+            ));
+        };
         let old = control.moveto.unwrap_or(MoveTo {
             up: -1,
             down: -1,

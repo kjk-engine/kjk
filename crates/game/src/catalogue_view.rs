@@ -174,6 +174,9 @@ struct Catalogue {
     /// How many times the staged screens were replaced by ones with other
     /// assets than the ones before.
     assets_replaced: u32,
+    /// How many times the staged screens were replaced, whatever their
+    /// assets.
+    restaged: u32,
     /// kjk's overrides of KOTOR's layouts are applied (`ui::layout_files`).
     overrides: bool,
     /// The assets of each game shown, kept for the next story of the game.
@@ -219,6 +222,7 @@ impl Catalogue {
             reopen_failed: false,
             listing: start.list,
             assets_replaced: 0,
+            restaged: 0,
             overrides,
             kept: Kept::default(),
         };
@@ -279,6 +283,7 @@ impl Catalogue {
     fn replace(&mut self, staged: Staged) {
         let other_assets = self.staged.game() != staged.game();
         self.staged = staged;
+        self.restaged += 1;
         self.apply_overrides();
         if other_assets {
             self.assets_replaced += 1;
@@ -448,8 +453,18 @@ impl Catalogue {
         info!(target: "catalogue", on, "layout overrides");
     }
 
+    /// `shown` as the layers drawn and the screens they belong to.
+    fn show_frame(&mut self, shown: Vec<ui::over_play::Shown>) {
+        self.names = (shown.iter())
+            .map(|shown| (shown.screen.clone(), shown.layout.clone()))
+            .collect();
+        self.layers = shown.into_iter().map(|shown| shown.list).collect();
+        self.chrome.look_for_font(&self.layers);
+    }
+
     fn set_size(&mut self, size: usize) {
         self.size = size % SIZES.len();
+        self.staged.set_size(self.size());
         info!(target: "catalogue", size = self.size().name, "size");
     }
 
@@ -611,7 +626,6 @@ fn step(
         cat.request(&request);
     }
     let scripted = !cat.scripted.is_empty();
-    let size = cat.size();
     let mut input = gather(
         keys.as_deref(),
         mouse.as_deref(),
@@ -631,22 +645,36 @@ fn step(
         &mut cat.scripted_hold,
     );
 
+    // A pad names each button pressed on its own (`Pad:North`), so a chord
+    // is the button pressed while LB is held. A script may name the chord
+    // whole (`Pad:LB+North`).
+    let lb_held = pads
+        .iter()
+        .any(|(pad, _)| pad.digital().pressed(GamepadButton::LeftTrigger));
     let mut chord = false;
     for (action, key, pad) in KEYS {
+        let button = pad
+            .strip_prefix("LB+")
+            .map(|button| format!("{PAD_RAW}{button}"));
         let pad = format!("{PAD_RAW}{pad}");
-        if let Some(at) = input.raw.iter().position(|raw| raw == key || *raw == pad) {
-            chord |= input.raw[at] == pad;
-            cat.chrome.hints = if input.raw[at] == pad {
+        let is_pad = |raw: &String| *raw == pad || lb_held && button.as_ref() == Some(raw);
+        if let Some(at) = input.raw.iter().position(|raw| raw == key || is_pad(raw)) {
+            let from_pad = is_pad(&input.raw.remove(at));
+            if from_pad {
+                let lb = format!("{PAD_RAW}LeftTrigger");
+                input.raw.retain(|raw| *raw != lb);
+            }
+            chord |= from_pad;
+            cat.chrome.hints = if from_pad {
                 Hints::Pad
             } else {
                 Hints::Keyboard
             };
-            cat.collab.source = match (input.raw[at] == pad, scripted) {
+            cat.collab.source = match (from_pad, scripted) {
                 (true, _) => "pad",
                 (_, true) => "console",
                 _ => "keyboard",
             };
-            input.raw.remove(at);
             cat.act(action);
         }
     }
@@ -654,6 +682,8 @@ fn step(
         input.keys.clear();
     }
 
+    // Read after the keys, since F6 changes the size.
+    let size = cat.size();
     cat.placement = cat.placed();
 
     if let Some(point) = input.pointer {
@@ -663,9 +693,13 @@ fn step(
             .to_image(point)
             .filter(|_| !in_bar)
             .map(|pixel| [pixel[0] / size.factor, pixel[1] / size.factor]);
+        // A click or a turn of the wheel outside the device's screen is
+        // not the screen's, nor a press to record.
         if input.pointer.is_none() {
             input.click = false;
             input.held = false;
+            input.wheel = 0.0;
+            input.raw.retain(|raw| !raw.starts_with("Mouse"));
         }
     }
     input.window = size.window();
@@ -710,17 +744,23 @@ fn step(
             picked = Some((module.clone(), name.clone()));
         }
     }
-    cat.names = (live.shown.iter())
-        .map(|shown| (shown.screen.clone(), shown.layout.clone()))
-        .collect();
-    cat.layers = live.shown.into_iter().map(|shown| shown.list).collect();
-    cat.chrome.look_for_font(&cat.layers);
+    cat.show_frame(live.shown);
     let look = cat.look();
     cat.chrome.watch(look, time.delta_secs());
+    let restaged = cat.restaged;
     if let Some((module, name)) = picked {
         cat.open_story(&module, &name);
     } else if !cat.reopen_failed && !cat.staged.stack().is_open() && !cat.staged.is_play() {
         cat.show_list();
+    }
+    // The layers drawn are the new screens', not the old ones painted with
+    // the new screens' assets.
+    if cat.restaged != restaged {
+        let live = cat.staged.quiet_frame();
+        for why in &live.refusals {
+            debug!(target: "ui", "refused: {why}");
+        }
+        cat.show_frame(live.shown);
     }
     collab::end(cat, &input, time.delta_secs());
     if facts.wanted() {

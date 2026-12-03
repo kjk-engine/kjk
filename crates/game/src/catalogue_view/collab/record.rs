@@ -257,7 +257,9 @@ pub fn append(path: &Path, text: &str) -> Result<(), String> {
 pub fn free_name(base: &str, taken: &[String]) -> String {
     let mut name = base.to_string();
     let mut n = 1;
-    while taken.contains(&name) {
+    // A module's stories may not share a slug (`ui::catalogue::story`).
+    let slug = ui::catalogue::slug;
+    while taken.iter().any(|known| slug(known) == slug(&name)) {
         n += 1;
         name = format!("{base} ({n})");
     }

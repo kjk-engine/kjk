@@ -365,12 +365,30 @@ impl Staged {
     /// The frame as it stands, bottom layer first. What a screen refused
     /// to draw is printed.
     pub fn frame(&mut self) -> Vec<Shown> {
-        let quiet = self.quiet.clone();
-        let frame = self.live(&quiet);
+        let frame = self.quiet_frame();
         for why in &frame.refusals {
             outln!("refused: {why}");
         }
         frame.shown
+    }
+
+    /// The frame after a frame of input with nothing pressed.
+    pub fn quiet_frame(&mut self) -> Live {
+        let quiet = self.quiet.clone();
+        self.live(&quiet)
+    }
+
+    /// The stack's window changed to the one of `size`. The pointer keeps
+    /// its place relative to the window.
+    pub fn set_size(&mut self, size: Size) {
+        let (old, new) = (self.size.window(), size.window());
+        self.pointer = [
+            self.pointer[0] * new.0 / old.0,
+            self.pointer[1] * new.1 / old.1,
+        ];
+        self.quiet.window = new;
+        self.quiet.scale_factor = size.factor;
+        self.size = size;
     }
 
     /// The frame after `input`, which the catalogue in the game gives it

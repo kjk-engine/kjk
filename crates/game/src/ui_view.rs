@@ -1900,7 +1900,9 @@ impl Drawn {
                 colors,
             } = run;
             let geometry = (positions, uvs, colors);
-            if !drawn.materials.contains_key(&key) {
+            let material = if let Some(material) = drawn.materials.get(&key) {
+                material.clone()
+            } else {
                 let scene = assets.scene_of(key.0).is_some();
                 let texture = if key.0 == TextureId::WHITE {
                     None
@@ -1916,6 +1918,9 @@ impl Drawn {
                     }
                     drawn.images.get(&key.0).cloned()
                 };
+                // A texture the assets do not have yet is drawn blank for
+                // now, and looked for again next time.
+                let cached = texture.is_some() || key.0 == TextureId::WHITE;
                 let pixels = (key.0 != TextureId::WHITE)
                     .then(|| assets.pixels(key.0))
                     .flatten();
@@ -1931,9 +1936,11 @@ impl Drawn {
                     texture,
                     additive: key.1,
                 });
-                drawn.materials.insert(key, material);
-            }
-            let material = drawn.materials[&key].clone();
+                if cached {
+                    drawn.materials.insert(key, material.clone());
+                }
+                material
+            };
             match drawn.runs.get_mut(at) {
                 Some(run) => {
                     if run.geometry != geometry
