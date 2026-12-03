@@ -186,7 +186,7 @@ impl Drawn {
 impl Candidate {
     /// How far across the floor (metres) it stands from `feet`: from its
     /// nearest drawn mesh where it has them, else from its own feet.
-    fn flat_distance(&self, feet: Vec3) -> f32 {
+    pub fn flat_distance(&self, feet: Vec3) -> f32 {
         let own = math::flat_distance(self.feet, feet);
         self.drawn
             .as_ref()
@@ -555,6 +555,51 @@ pub fn pick(
         })
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, index)| index)
+}
+
+/// How far either side of the view a target may stand and still be stepped
+/// to (`stepping`), in degrees across the floor.
+pub const STEP_DEGREES: f32 = 70.0;
+
+/// The objects that Swap to previous and next interaction step through once
+/// the target's own interactions run out, left to right as the view sees
+/// them: those within `pick`'s range, clear of the player's body, in sight,
+/// and no more than `STEP_DEGREES` either side of the view.
+pub fn stepping(
+    level: &Level,
+    states: Option<&[u8]>,
+    look: &Look,
+    looker: &Looker,
+    candidates: &[Candidate],
+) -> Vec<u32> {
+    let flat = [look.forward[0], look.forward[1]];
+    let norm = (flat[0] * flat[0] + flat[1] * flat[1]).sqrt().max(1e-6);
+    let (ahead, right) = (
+        [flat[0] / norm, flat[1] / norm],
+        [flat[1] / norm, -flat[0] / norm],
+    );
+    let mut placed: Vec<(f32, u32)> = candidates
+        .iter()
+        .filter(|candidate| candidate.flat_distance(looker.feet) <= RANGE)
+        .filter(|candidate| {
+            let (dx, dy) = (
+                candidate.feet[0] - looker.feet[0],
+                candidate.feet[1] - looker.feet[1],
+            );
+            !candidate.ahead || dx * looker.facing[0] + dy * looker.facing[1] > candidate.radius
+        })
+        .filter_map(|candidate| {
+            let to = math::sub(candidate.middle(), look.from);
+            let along = to[0] * ahead[0] + to[1] * ahead[1];
+            let across = to[0] * right[0] + to[1] * right[1];
+            let bearing = math::atan2_deg(across, along);
+            (bearing.abs() <= STEP_DEGREES
+                && seen(level, states, look.from, looker.feet, candidate))
+            .then_some((bearing, candidate.index))
+        })
+        .collect();
+    placed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    placed.into_iter().map(|(_, index)| index).collect()
 }
 
 /// Those of `candidates` that `pick` may choose for `looker`: within its

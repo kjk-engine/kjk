@@ -1547,7 +1547,12 @@ KOTOR's click on a door, container or creature, made for the JA camera:
   chooses, and so do the keymapping menu's Swap to previous interaction
   and Swap to next interaction (by default the comma and the period, and
   on a pad the D-pad's left and right), on every object alike (a mine's
-  Disarm and Recover too). While a pad plays and the target offers more
+  Disarm and Recover too). Past the first or the last interaction, they step on to
+  the next object along, left to right as the view sees them, within
+  reach, in sight and no more than 70 degrees either side of the view
+  (`sim::target::stepping`): stepping on lands on its first interaction,
+  stepping back on its last. The object stepped to stays the target until
+  the view picks something else (`Targeted::stepped`). While a pad plays and the target offers more
   than one action, those two actions' bound buttons are drawn beside the
   first and the last slot (`pad::cycle_badges`). A locked door or container: Open (its key, else its
   fail-to-open script and "Locked"), Security, Security with the best

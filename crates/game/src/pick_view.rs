@@ -181,6 +181,9 @@ pub struct Picking {
     was_by_script: [bool; SHELVES],
     wheel_by_script: f32,
     feat_by_script: bool,
+    /// Swap to previous (-1) or next (1) interaction pressed by a run's
+    /// commands (`ui key interaction next`).
+    interaction_by_script: i8,
     /// The bar slots a run's commands hold (`ui key hold slot N`), and the
     /// frame before's.
     slots_by_script: [bool; BAR.len()],
@@ -294,6 +297,8 @@ impl Picking {
         };
         match words {
             ["key", "feat"] => self.feat_by_script = true,
+            ["key", "interaction", "next"] => self.interaction_by_script = 1,
+            ["key", "interaction", "previous"] => self.interaction_by_script = -1,
             ["key", verb @ ("hold" | "up"), "slot", number] => match number.parse::<usize>() {
                 Ok(number) if (1..=BAR.len()).contains(&number) => {
                     self.slots_by_script[number - 1] = *verb == "hold";
@@ -353,6 +358,11 @@ impl Picking {
         if std::mem::take(&mut self.feat_by_script) {
             actions.set_held(Key::NextFeat, true);
             actions.set_pressed(Key::NextFeat);
+        }
+        match std::mem::take(&mut self.interaction_by_script) {
+            1 => actions.set_pressed(Key::NextInteraction),
+            -1 => actions.set_pressed(Key::PreviousInteraction),
+            _ => {}
         }
         self.was_by_script = self.held_by_script;
         self.slots_were = self.slots_by_script;

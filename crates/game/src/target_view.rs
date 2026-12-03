@@ -93,6 +93,33 @@ pub struct Targeted {
     /// The target when it is a creature: `project` centres the reticle on
     /// its drawn body (`body_middle`) in the pick volume's place.
     creature: Option<sim::SimId>,
+    /// The object Swap to previous or next interaction stepped to past the
+    /// target's first or last interaction (`sim::target::stepping`), and
+    /// what the view picked then. It stays the target until the view picks
+    /// something else or it leaves the pick's range.
+    stepped: Option<Stepped>,
+    /// The stepped-to target starts on its last interaction (stepped back
+    /// onto it), not its first.
+    enter_last: bool,
+}
+
+/// An object stepped to (`Targeted::stepped`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Stepped {
+    object: u32,
+    from: Option<u32>,
+}
+
+/// The object after (`step` 1) or before (-1) `index` in `order`
+/// (`sim::target::stepping`, left to right), round from the last to the
+/// first and back. `None` when no other object is there to step to.
+fn step_object(order: &[u32], index: u32, step: i64) -> Option<u32> {
+    let next = match order.iter().position(|&object| object == index) {
+        Some(at) => order[(at as i64 + step).rem_euclid(order.len() as i64) as usize],
+        None if step > 0 => *order.first()?,
+        None => *order.last()?,
+    };
+    (next != index).then_some(next)
 }
 
 /// The narrowest the reticle round a target is measured as, in metres: a
@@ -1007,9 +1034,23 @@ fn target(
     // A walk or a revive keeps its target, wherever the view turns.
     let walking = targeted.walk.as_ref().map(|walk| walk.object);
     let reviving = targeted.reviving.as_ref().map(|hold| hold.object);
-    let object = walking
-        .or(reviving)
-        .or_else(|| targeted.hold.update(picked, now));
+    // What the view picks, unless an object stepped to overrides it while
+    // the view still picks what it did then.
+    let mut natural = None;
+    let object = match walking.or(reviving) {
+        Some(object) => Some(object),
+        None => {
+            natural = targeted.hold.update(picked, now);
+            targeted.stepped = targeted.stepped.filter(|stepped| {
+                stepped.from == natural
+                    && candidates.iter().any(|candidate| {
+                        candidate.index == stepped.object
+                            && candidate.flat_distance(feet) <= sim::target::RANGE
+                    })
+            });
+            targeted.stepped.map(|stepped| stepped.object).or(natural)
+        }
+    };
     let retargeted = object != targeted.object;
     if retargeted {
         targeted.object = object;
@@ -1174,10 +1215,29 @@ fn target(
             None => targeted.tried_lock = None,
         }
     }
+    if retargeted && std::mem::take(&mut targeted.enter_last) {
+        targeted.selected = choices.len().saturating_sub(1);
+    }
     if turned != 0.0 && !choices.is_empty() {
         let step = if turned > 0.0 { -1 } else { 1 };
         let count = choices.len() as i64;
-        targeted.selected = (targeted.selected as i64 + step).rem_euclid(count) as usize;
+        let next = targeted.selected as i64 + step;
+        // Past the first or the last interaction, the next object along
+        // (left to right as the view sees them), else round again.
+        let past = !(0..count).contains(&next);
+        let other = (past && walking.is_none() && reviving.is_none())
+            .then(|| sim::target::stepping(level, states.as_deref(), &look, &looker, &candidates))
+            .and_then(|order| step_object(&order, index, step));
+        match other {
+            Some(other) => {
+                targeted.stepped = Some(Stepped {
+                    object: other,
+                    from: natural,
+                });
+                targeted.enter_last = step < 0;
+            }
+            None => targeted.selected = next.rem_euclid(count) as usize,
+        }
     }
     if let Some(chosen) = acted.1.take() {
         targeted.selected = chosen;
