@@ -1,7 +1,12 @@
 //! Bevy's extract systems that have nothing to copy are skipped. The first
 //! run with nothing to copy clears what the system copied before, and later
-//! runs change nothing, so skipping them is safe. An asset system also runs
-//! while its asset messages wait, so it misses no new or changed asset.
+//! runs change nothing, so skipping them is safe. A system that keeps its
+//! data between frames (the UI's and the 2D meshes' on Bevy 0.20) removes an
+//! entity's data when it reads the entity's removal. Bevy holds a removal
+//! for two frames, and a gate stays open for `TAIL` frames after the last
+//! frame that had something to copy, so no removal is missed. An asset
+//! system also runs while its asset messages wait, so it misses no new or
+//! changed asset.
 //! Every `REFRESH` frames every gate opens for one frame, because a system
 //! that never runs for hours could see its change ticks wrap.
 
@@ -277,7 +282,16 @@ fn camera_feature<C: Component>(gates: &mut Gates) {
 
 fn gates() -> Gates {
     let mut gates = Gates::default();
-    let ui = gates.add(any::<With<Node>>(), []);
+    // Bevy 0.20 keeps each camera's UI view in the render world between
+    // frames. The UI view of a removed camera is removed only by
+    // `extract_ui_camera_view`, and only while Bevy still holds the camera's
+    // removal (two frames). So the UI gate also opens when a camera is
+    // removed, or that camera's UI view would stay in the render world.
+    let mut nodes = any::<With<Node>>();
+    let ui = gates.add(
+        Box::new(move |world| world.removed::<Camera>().next().is_some() || nodes(world)),
+        [],
+    );
     debug_assert_eq!(ui, UI);
 
     // A sprite is drawn as a `Mesh2d` with a `SpriteMeshMaterial`, so the
