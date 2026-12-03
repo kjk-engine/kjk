@@ -1480,6 +1480,16 @@
             </div>
           </div>
         </div>
+
+        <div class="callout amber">
+          <div class="callout-title">What PR #843 (UI Design Reference) Already Gives Phase 3, and What Phase 3 Must Change</div>
+          <p style="font-size:13px;margin-bottom:8px;">PR #843 builds the first version of the UI patches as first-party tooling. A layout file in <code>data/ui/layouts</code> is a TOML file that either changes a KOTOR layout or builds a new one from KOTOR's parts. It can change a control, add one, or remove one with <code>remove = true</code>. It is read into the same structure as a <code>.gui</code>, so the painter, the control trees and the UI catalogue treat both the same way. The HUD and every layer drawn over play are built by the ui crate through one call, <code>OverPlay::compose</code>, which is where a <code>replaces = ["ui.hud"]</code> capability would hook in. The control trees, <code>kjk gui list --json</code> and the in-game catalogue with its agent bridge are an early version of the UI workspace of <code>kjk-studio</code> (§10). Phase 3 builds on these instead of starting over. Three parts of PR #843 do not fit this spec yet, and Phase 3 must change them:</p>
+          <ul style="font-size:12.8px;margin-bottom:0;">
+            <li><strong>The palettes are compiled into the game.</strong> <code>crates/ui/build.rs</code> writes the four palettes of <code>data/ui/tokens.json</code> into Rust constants. This is the same pattern as the compile-time rulebook that Phase 0 removed, and it means a mod cannot change the colours by shipping a tokens file. Phase 3 reads the palettes when a profile is mounted, as the newer token types (fonts, textures, nine-slice borders and sounds) are read already.</li>
+            <li><strong>Layout files are read from the checkout, not from the mod layers.</strong> <code>layout_files::folder()</code> is the repository's <code>data/ui/layouts</code>, and one setting, <code>ui.layout_overrides</code>, turns every override on or off. Phase 3 loads layout files through <code>vfs</code> from each mod's <code>ui/</code> folder, in the profile's load order. When two mods change the same field of the same control, the mod loaded last wins and the conflict is reported, as §03 does for records. A layout file with a mistake must give an error that names the file and the control, never a crash.</li>
+            <li><strong>Captures and stand-ins depend on the whole <code>ViewModel</code>.</strong> The 78 captures in <code>data/ui/captures</code> are saved <code>ViewModel</code>s, and the stand-ins of the catalogue build <code>ViewModel</code>s. When Phase 3 splits the <code>ViewModel</code> into what <code>UiDataBus</code> carries, every capture must be converted. <code>kjk gui captures --rewrite</code> already reads and writes every capture, and it is the place to do the conversion.</li>
+          </ul>
+        </div>
       </section>
 
       <!-- =============================================================== -->
@@ -2799,6 +2809,7 @@ kjk mod legacy-parity ./corpus/</pre>
       deliverables: [
         "Decouple kjk_net from session::lobby and KOTOR messages; enforce sim-only handshake digests (view/HUD/audio mods excluded) + per-mod BLAKE3 desync attribution.",
         "Expose concrete read-only View Mod API (PresentedSnapshot + ModNotice -> CameraRig, VfxEmitter, AudioTrigger, UiDataBus) + surgical ui_patches/*.toml for kjk.ui.odyssey.",
+        "Build the UI patches on PR #843's layout files (§08). Read the palettes of data/ui/tokens.json when a profile is mounted instead of compiling them in. Load layout files through vfs from each mod's ui/ folder in load order, with the last mod winning a conflict on a control field and the conflict reported. Convert the 78 captures with kjk gui captures --rewrite when the ViewModel is split for UiDataBus.",
         "[Standalone / Later Track — split out from Core]: headless kjk-server, InputBuffered/PerSeatInterest policies, RP Affordances/OnBodyContact, 3D UI panels, .kjkui.toml (taffy), and 55-file 60/20 Hz timer audit wait for real consumers."
       ],
       value: "Clean multiplayer w/ independent client UI/view mods; core KOTOR+JA experience decoupled from presentation.",
