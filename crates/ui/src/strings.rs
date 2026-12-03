@@ -439,7 +439,7 @@ pub mod terminal {
     pub const ALIGNMENT_HELP: &str = "0 is fully dark side. 100 is fully light side.";
     pub const RESTORE: &str = "Restore";
     /// The panel's row for the terminal.
-    pub const PANEL: &str = "Use the edit terminal";
+    pub const PANEL: &str = "Use terminal";
 
     /// "Ranges from 1 to 50."
     pub fn range(least: u8, most: u8) -> String {
