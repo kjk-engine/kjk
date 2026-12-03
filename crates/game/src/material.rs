@@ -3382,9 +3382,17 @@ impl Material for OdysseyMaterial {
             // A surface of the opaque pass is in the prepass the occlusion
             // is worked out from, so it takes the occlusion. What is truly
             // see-through is not, and takes none (`ambient_occlusion`).
+            // Bevy 0.20 declares the occlusion texture only for a blend mode
+            // that writes depth. kjk's own depth write decides here, as it
+            // did on Bevy 0.19, so the texture is declared for it too. The
+            // view's bind group has the texture whenever the key asks for it.
             if key.depth_write
                 && mesh_key.contains(bevy::pbr::MeshPipelineKey::SCREEN_SPACE_AMBIENT_OCCLUSION)
             {
+                let declared = ShaderDefVal::from("SCREEN_SPACE_AMBIENT_OCCLUSION");
+                if !fragment.shader_defs.contains(&declared) {
+                    fragment.shader_defs.push(declared);
+                }
                 fragment
                     .shader_defs
                     .extend_from_slice(crate::ambient_occlusion::shader_defs());
