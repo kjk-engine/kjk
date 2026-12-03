@@ -74,15 +74,19 @@ fn combat(
         for event in events {
             let target = name(entity.id);
             let by = event.by.map_or_else(|| "Something".to_string(), name);
-            let damage = (event.damage + 50) / 100;
-            let line = match event.result {
-                Outcome::Hit | Outcome::Automatic => format!("{by} hit {target}: {damage} damage"),
-                Outcome::Critical => {
+            let line = match (event.result, event.whole_damage()) {
+                (Outcome::Hit | Outcome::Automatic | Outcome::Critical, None) => {
+                    format!("{target} was struck by a death effect")
+                }
+                (Outcome::Hit | Outcome::Automatic, Some(damage)) => {
+                    format!("{by} hit {target}: {damage} damage")
+                }
+                (Outcome::Critical, Some(damage)) => {
                     format!("{by} scored a critical hit on {target}: {damage} damage")
                 }
-                Outcome::Parried => format!("{target} parried {by}'s attack"),
-                Outcome::Deflected => format!("{target} deflected {by}'s shot"),
-                Outcome::Refused | Outcome::Visual => continue,
+                (Outcome::Parried, _) => format!("{target} parried {by}'s attack"),
+                (Outcome::Deflected, _) => format!("{target} deflected {by}'s shot"),
+                (Outcome::Refused | Outcome::Visual, _) => continue,
             };
             push(&mut ui.vm.combat_log, line);
         }
