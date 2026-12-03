@@ -14,7 +14,7 @@
 //! converts to linear light right before bloom and tonemapping.
 //!
 //! Bevy's bloom runs in linear HDR, followed by `RollOffPass` (AgX default,
-//! selectable via `KJK_TONEMAP=agx|agx_punchy|aces|rolloff`) encoding into
+//! selectable via `KJK_TONEMAP=agx|agx_punchy|aces|rolloff|off`) encoding into
 //! sRGB `[0, 1]`, followed by `sharpen`, `video_effect`, and `ui_composite`.
 
 use std::collections::HashMap;
@@ -124,16 +124,38 @@ pub(crate) fn tonemap_mode_from(value: Option<&str>) -> u32 {
 }
 
 /// The glow around what is brighter than white in linear HDR.
-fn bloom(intensity: f32) -> Bloom {
-    Bloom {
-        intensity,
-        low_frequency_boost: 0.45,
-        composite_mode: BloomCompositeMode::Additive,
-        prefilter: BloomPrefilter {
-            threshold: 1.08,
-            threshold_softness: 0.06,
-        },
-        ..Bloom::OLD_SCHOOL
+///
+/// Un-tonemapped / roll-off modes (`Off`, `RollOff`) pass linear values
+/// straight through `encode_22` (`pow(x, 1/2.2)`), which strongly amplifies tiny
+/// low-frequency bloom tails near 0. Use a tighter threshold and lower
+/// low-frequency spread there to match v0.23's crisp gamma-space bloom.
+fn bloom(intensity: f32, tonemap: crate::visual_settings::TonemapMode) -> Bloom {
+    let classic_curve = matches!(
+        tonemap,
+        crate::visual_settings::TonemapMode::RollOff | crate::visual_settings::TonemapMode::Off
+    );
+    if classic_curve {
+        Bloom {
+            intensity: intensity * 0.72,
+            low_frequency_boost: 0.15,
+            composite_mode: BloomCompositeMode::Additive,
+            prefilter: BloomPrefilter {
+                threshold: 1.15,
+                threshold_softness: 0.01,
+            },
+            ..Bloom::OLD_SCHOOL
+        }
+    } else {
+        Bloom {
+            intensity,
+            low_frequency_boost: 0.32,
+            composite_mode: BloomCompositeMode::Additive,
+            prefilter: BloomPrefilter {
+                threshold: 1.08,
+                threshold_softness: 0.05,
+            },
+            ..Bloom::OLD_SCHOOL
+        }
     }
 }
 
@@ -153,7 +175,7 @@ pub(crate) fn apply_initial_to_camera(
     if wanted {
         camera.insert(RollOff);
         if visual.bloom_strength > 0.0 {
-            camera.insert(bloom(visual.bloom_strength));
+            camera.insert(bloom(visual.bloom_strength, visual.tonemap));
         }
     }
     if wanted_legacy {
@@ -316,14 +338,21 @@ fn mark(
             commands.entity(camera).try_remove::<RollOff>();
         }
         if wanted && bloom_wanted {
+            let target = bloom(visual.bloom_strength, visual.tonemap);
             if let Some(mut existing) = existing_bloom {
-                if (existing.intensity - visual.bloom_strength).abs() > 1e-5 {
-                    existing.intensity = visual.bloom_strength;
+                if (existing.intensity - target.intensity).abs() > 1e-5
+                    || (existing.low_frequency_boost - target.low_frequency_boost).abs() > 1e-5
+                    || (existing.prefilter.threshold - target.prefilter.threshold).abs() > 1e-5
+                    || (existing.prefilter.threshold_softness - target.prefilter.threshold_softness)
+                        .abs()
+                        > 1e-5
+                {
+                    existing.intensity = target.intensity;
+                    existing.low_frequency_boost = target.low_frequency_boost;
+                    existing.prefilter = target.prefilter;
                 }
             } else {
-                commands
-                    .entity(camera)
-                    .try_insert(bloom(visual.bloom_strength));
+                commands.entity(camera).try_insert(target);
             }
         } else if existing_bloom.is_some() {
             commands.entity(camera).try_remove::<Bloom>();
@@ -975,7 +1004,28 @@ pub fn probes() -> sim::probe::Checks {
         && tonemap_mode_from(Some("punchy")) == 1
         && tonemap_mode_from(Some("aces")) == 2
         && tonemap_mode_from(Some("rolloff")) == 3
+        && tonemap_mode_from(Some("off")) == 4
+        && tonemap_mode_from(Some("original")) == 4
+        && tonemap_mode_from(Some("none")) == 4
         && tonemap_mode_from(Some("unknown")) == 0;
+
+    fn roll_off_ref(v: f32) -> f32 {
+        let knee = 0.9_f32;
+        let room = 1.0 - knee;
+        let over = (v - knee).max(0.0);
+        v.min(knee) + room * (1.0 - (-over / room).exp())
+    }
+    let off_identity_ok = [0.0_f32, 0.25, 0.5, 0.75, 1.0].into_iter().all(|srgb| {
+        let lin = srgb.powf(2.2);
+        (encode_22(lin).clamp(0.0, 1.0) - srgb).abs() < 1e-5
+    });
+    let rolloff_ok = [0.0_f32, 0.45, 0.9].into_iter().all(|srgb| {
+        let lin = srgb.powf(2.2);
+        (roll_off_ref(encode_22(lin)) - srgb).abs() < 1e-5
+    }) && {
+        let hi = roll_off_ref(encode_22(4.0));
+        hi > 0.9 && hi < 1.0
+    };
 
     let roundtrip_ok = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
         .into_iter()
@@ -1050,6 +1100,13 @@ pub fn probes() -> sim::probe::Checks {
         (
             "agx_preserves_vivid_saber_saturation",
             check(saber_sat_ok, format!("saber_sat_ok={saber_sat_ok}")),
+        ),
+        (
+            "original_and_rolloff_curves_match_classic_range",
+            check(
+                off_identity_ok && rolloff_ok,
+                format!("off_identity_ok={off_identity_ok} rolloff_ok={rolloff_ok}"),
+            ),
         ),
     ]
 }

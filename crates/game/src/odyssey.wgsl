@@ -344,7 +344,7 @@ const FIGHT_CORE: f32 = 0.45;
 const FIGHT_GAIN: f32 = 1.5;
 // The same under Enhanced lighting. It is lower, because the bolt, the
 // blade or the flash is itself bright there.
-const FIGHT_GAIN_ENHANCED: f32 = 0.8;
+const FIGHT_GAIN_ENHANCED: f32 = 1.0;
 // A lightmap baked from the fitted lights is stored at 1 / `BAKED_GAIN`
 // of its level (`kjk detail-bake --lights`, `GAIN` in `detail_bake.rs`).
 const BAKED_GAIN: f32 = 2.0;
@@ -3539,9 +3539,9 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             let outdoor = select(0.0, smoothstep(0.24, 0.54, sky_lum), (params.flags & FOG) != 0u);
             if outdoor > 0.001 {
                 let lm_luma = dot(lm_rgb, LUMA);
-                let shadow_t = 1.0 - smoothstep(0.04, 0.45, lm_luma);
+                let shadow_t = 1.0 - smoothstep(0.02, 0.22, lm_luma);
                 let hemi = select(0.75, 0.55 + 0.45 * clamp(geom_normal.y * 0.5 + 0.5, 0.0, 1.0), raw_has_normal);
-                let sky_fill = mix(params.world_ambient.rgb, params.fog_color.rgb, 0.50) * (0.48 * outdoor * hemi);
+                let sky_fill = mix(params.world_ambient.rgb, params.fog_color.rgb, 0.50) * (0.18 * outdoor * hemi);
                 lm_rgb = min(lm_rgb + sky_fill * shadow_t, vec3<f32>(1.0));
             }
         }

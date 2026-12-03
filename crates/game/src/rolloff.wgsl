@@ -6,7 +6,7 @@
 
 @group(0) @binding(0) var scene: texture_2d<f32>;
 @group(0) @binding(1) var nearest: sampler;
-// `params.x`: 0 = AgX, 1 = AgX Punchy, 2 = ACES Narkowicz, 3 = legacy KNEE roll-off.
+// `params.x`: 0 = AgX, 1 = AgX Punchy, 2 = ACES Narkowicz, 3 = Classic Roll-Off, 4 = Off (Original).
 // `params.y`: bitcast float exposure scale (`exp2(exposure_bias)`), 0u => 1.0.
 @group(0) @binding(2) var<uniform> params: vec4<u32>;
 
@@ -102,8 +102,10 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         out = agx(linear, true);
     } else if params.x == 2u {
         out = aces(linear);
-    } else {
+    } else if params.x == 3u {
         out = roll_off(encode_22(linear));
+    } else {
+        out = encode_22(linear);
     }
     let valid_out = (out >= vec3<f32>(0.0)) & (out < vec3<f32>(1e20));
     return vec4<f32>(select(vec3<f32>(0.0), clamp(out, vec3<f32>(0.0), vec3<f32>(1.0)), valid_out), drawn.a);

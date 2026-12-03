@@ -525,6 +525,7 @@ const TONEMAPS: &[(&str, &str)] = &[
     ("agx_punchy", strings::TONEMAP_AGX_PUNCHY),
     ("aces", strings::TONEMAP_ACES),
     ("rolloff", strings::TONEMAP_ROLLOFF),
+    ("off", strings::TONEMAP_OFF),
 ];
 
 const BLOOMS: &[(&str, &str)] = &[
