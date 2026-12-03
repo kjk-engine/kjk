@@ -1680,7 +1680,7 @@ const FIRST_QUADS: usize = 16;
 /// A spray's particles laid out (`Spray::build`): a mesh made anew, or its
 /// list's bytes.
 pub enum Laid {
-    Mesh(Mesh),
+    Mesh(Box<Mesh>),
     Pulled(Vec<u8>),
 }
 
@@ -2067,7 +2067,7 @@ impl Spray {
             self.shape = shape;
             return Some(Laid::Pulled(bytes));
         }
-        Some(Laid::Mesh(if shape.indices.is_empty() {
+        Some(Laid::Mesh(Box::new(if shape.indices.is_empty() {
             crate::scene::coloured_quads(shape.positions, shape.uvs, shape.colours)
         } else {
             crate::scene::coloured_triangles(
@@ -2076,7 +2076,7 @@ impl Spray {
                 shape.colours,
                 shape.indices,
             )
-        }))
+        })))
     }
 
     /// `laid` (`build`'s) made its mesh, or written to its list; a list
@@ -2114,7 +2114,7 @@ impl Spray {
             }
             (Laid::Mesh(mesh), _) => {
                 if let Some(mut slot) = meshes.get_mut(&self.mesh) {
-                    *slot = mesh;
+                    *slot = *mesh;
                 }
             }
             (Laid::Pulled(_), None) => {}
