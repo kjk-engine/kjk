@@ -543,9 +543,8 @@ pub mod probes {
     use sim::combat::sheet::feats;
     use sim::combat::spells::{
         FORCE_POWER_DEATH_FIELD as DEATH_FIELD, FORCE_POWER_FORCE_PUSH as PUSH,
-        FORCE_POWER_FORCE_STORM as STORM, FORCE_POWER_HEAL as HEAL,
-        FORCE_POWER_KILL as KILL, FORCE_POWER_LIGHTNING as LIGHTNING,
-        FORCE_POWER_SPEED_BURST as SPEED,
+        FORCE_POWER_FORCE_STORM as STORM, FORCE_POWER_HEAL as HEAL, FORCE_POWER_KILL as KILL,
+        FORCE_POWER_LIGHTNING as LIGHTNING, FORCE_POWER_SPEED_BURST as SPEED,
     };
     use sim::probe::{Checks, check};
 
@@ -562,7 +561,10 @@ pub mod probes {
             ("conversation keys", talk_keys()),
             ("wheel keys use no slot", wheel_keys()),
             ("held powers ignore the start cost", held_powers()),
-            ("channeled powers bypass the queue", channeled_powers_bypass_queue()),
+            (
+                "channeled powers bypass the queue",
+                channeled_powers_bypass_queue(),
+            ),
             ("Force Pull reads Force Push", pull_reads_push()),
             (
                 "power descriptions quote the rulebook",
