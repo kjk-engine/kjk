@@ -886,6 +886,7 @@ fn scene_camera(scene: &LoadedScene) -> impl Bundle {
 pub(crate) fn camera_view() -> impl Bundle {
     (
         Camera3d::default(),
+        crate::heat_haze::KeepTransmission,
         encoded_view(),
         Projection::Perspective(PerspectiveProjection {
             fov: FOV_DEGREES.to_radians(),

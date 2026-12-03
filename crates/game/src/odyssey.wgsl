@@ -2972,6 +2972,10 @@ fn water_modern_core(
     let geom_n = select(vec3<f32>(0.0, 1.0, 0.0), normalize(in.world_normal), raw_has_n);
     let is_shore_mat = (params.flags & SHORE_WATER) != 0u;
     let normal = select(geom_n, vec3<f32>(0.0, 1.0, 0.0), is_shore_mat);
+    // Vertical falling-water sheets (e.g. Manaan fountain waterfall) need
+    // downward aerated cascades instead of horizontal XZ wave stripes or sharp
+    // cubemap mirror reflections.
+    let waterfall_t = select(0.0, 1.0 - smoothstep(0.35, 0.65, abs(normal.y)), !is_opaque_water);
 
     var bump_offset = vec3<f32>(0.0);
     if !is_opaque_water || (params.flags & HAS_BUMPMAP) != 0u {
@@ -3088,7 +3092,15 @@ fn water_modern_core(
         }
     }
 
-    let total_slope_xz = ws.slope + shore_slope + cliff_slope;
+    if !is_opaque_water && waterfall_t > 0.001 {
+        let wf_coord = vec2<f32>(in.world_position.x + in.world_position.z, in.world_position.y) * 1.65;
+        let cf_wf = sample_cellular_foam(wf_coord, vec2<f32>(0.0, -1.0), 1.85, globals.time, cam_dist);
+        let streaks = clamp(cf_wf.x * 0.52 + cf_wf.y * 0.48 + cf_wf.z * 0.35, 0.0, 1.0);
+        let wf_foam = waterfall_t * clamp(0.16 + smoothstep(0.28, 0.80, streaks) * 0.58, 0.0, 0.78);
+        foam = max(foam, wf_foam);
+    }
+
+    let total_slope_xz = ws.slope * (1.0 - waterfall_t) + shore_slope + cliff_slope;
     let wave_slope = vec3<f32>(-total_slope_xz.x, 0.0, -total_slope_xz.y);
     let raw_water_n = normal - bump_offset + wave_slope;
     let w_normal = safe_normalize(mix(normal, safe_normalize(raw_water_n, normal), 0.96), normal);
@@ -3109,7 +3121,16 @@ fn water_modern_core(
     var env_a = 1.0;
     if (params.flags & ENVMAP) != 0u {
         let lookup = vec3<f32>(mirrored.x, -mirrored.z, mirrored.y);
-        let env_sample = textureSampleLevel(envmap_texture, envmap_sampler, lookup, 0.0);
+        let slope_mag = length(total_slope_xz);
+        // Soften pre-baked room cubemap sampling on translucent pools/waterfalls
+        // so static cubemap walls blend naturally with ripples rather than projecting
+        // sharp mismatched architectural features; opaque ocean stays crisp.
+        let env_lod = select(
+            mix(1.4, 2.8, clamp(slope_mag * 2.0 + waterfall_t, 0.0, 1.0)),
+            mix(0.0, 0.8, clamp(slope_mag * 1.2, 0.0, 1.0)),
+            is_opaque_water,
+        );
+        let env_sample = textureSampleLevel(envmap_texture, envmap_sampler, lookup, env_lod);
         env_lin = decode_22(env_sample.rgb) * water_amb;
         env_a = clamp(env_sample.a, 0.35, 1.0);
     } else {
@@ -3138,17 +3159,23 @@ fn water_modern_core(
         if bg_depth > 1e-6 {
             let surf_dist = view_distance(in.position.z);
             water_depth = max(view_distance(bg_depth) - surf_dist, 0.0);
-            shore_alpha = smoothstep(0.0, 0.16, water_depth);
-            let edge_band = (1.0 - smoothstep(0.04, 0.58, water_depth)) * smoothstep(0.0, 0.04, water_depth);
+            shore_alpha = mix(smoothstep(0.0, 0.16, water_depth), 1.0, waterfall_t);
+            let edge_band = (1.0 - smoothstep(0.04, 0.58, water_depth))
+                * smoothstep(0.0, 0.04, water_depth)
+                * (1.0 - waterfall_t);
             if edge_band > 0.005 {
                 let cf_pool = sample_cellular_foam(in.world_position.xz, vec2<f32>(0.6, 0.8), 0.35, globals.time, cam_dist);
-                foam = clamp(edge_band * smoothstep(0.24, 0.68, cf_pool.x * 0.65 + cf_pool.y * 0.55) * 0.82, 0.0, 0.90);
+                foam = clamp(max(foam, edge_band * smoothstep(0.24, 0.68, cf_pool.x * 0.65 + cf_pool.y * 0.55) * 0.82), 0.0, 0.90);
             }
 
 #ifdef MODERN_WATER
             let base_frame_uv = water_frame_uv(in.position.xy);
-            let refr_strength = 0.022 * smoothstep(0.0, 0.35, water_depth) / max(cam_dist * 0.16, 1.0);
-            let refr_uv = clamp(base_frame_uv + vec2<f32>(ws.slope.x, -ws.slope.y) * refr_strength, vec2<f32>(0.001), vec2<f32>(0.999));
+            let refr_strength = 0.022
+                * mix(1.0, 0.25, waterfall_t)
+                * smoothstep(0.0, 0.35, water_depth)
+                / max(cam_dist * 0.16, 1.0);
+            let slope_for_refr = mix(ws.slope, bump_offset.xz * 2.5, waterfall_t);
+            let refr_uv = clamp(base_frame_uv + vec2<f32>(slope_for_refr.x, -slope_for_refr.y) * refr_strength, vec2<f32>(0.001), vec2<f32>(0.999));
             let vp_origin = view.main_pass_viewport.xy;
             let vp_size = max(view.main_pass_viewport.zw, vec2<f32>(1.0));
             let vp_min_i = clamp(vec2<i32>(vp_origin), vec2<i32>(0), tex_max);
@@ -3166,12 +3193,16 @@ fn water_modern_core(
             }
             let raw_under = water_screen_at(use_uv).rgb;
             var under_lin = select(decode_22(max(raw_under, vec3<f32>(0.0))), raw_under, linear_output);
-            let caus_mask = smoothstep(0.02, 0.16, use_depth) * exp(-use_depth * 0.50);
+            let caus_mask = smoothstep(0.02, 0.16, use_depth) * exp(-use_depth * 0.50) * (1.0 - waterfall_t);
             if caus_mask > 0.005 && cam_dist < 48.0 {
                 let caus = water_caustics(in.world_position.xz + ws.slope * 0.32, globals.time);
                 under_lin = under_lin + vec3<f32>(0.72, 0.94, 1.00) * (caus * caus_mask * 0.24 * max(water_amb, 0.45));
             }
-            let transmittance = exp(-use_depth * vec3<f32>(0.55, 0.17, 0.075));
+            // A vertical waterfall is a thin curtain rather than a deep basin, so
+            // horizontal distance to the room wall behind it must not trigger deep
+            // Beer-Lambert darkening.
+            let absorb_depth = mix(use_depth, min(use_depth, 0.10), waterfall_t);
+            let transmittance = exp(-absorb_depth * vec3<f32>(0.55, 0.17, 0.075));
             let deep_scatter = mix(
                 vec3<f32>(0.014, 0.062, 0.088) * max(water_amb, 0.45),
                 env_lin * 0.22 + vec3<f32>(0.012, 0.045, 0.062),
@@ -3248,11 +3279,13 @@ fn water_modern_core(
         ocean_body = mix(ocean_body, shelf_turq, shallow_t * 0.45) + vec3<f32>(0.72, 0.96, 1.00) * obs_caus;
     }
     let legacy_body = mix(vec3<f32>(0.015, 0.045, 0.055), env_lin * 0.22 + vec3<f32>(0.01, 0.035, 0.045), 0.55);
-    let non_opaque_body = select(legacy_body, refr_body + sss_col * 0.5, has_refraction);
+    let non_opaque_body = select(legacy_body, refr_body + sss_col * (0.5 * (1.0 - waterfall_t)), has_refraction);
     let body_tint = select(non_opaque_body, ocean_body, is_opaque_water);
 
+    let pool_env_mix = clamp(fresnel * 0.78 + 0.04, 0.04, 0.72);
+    let wf_env_mix = clamp(fresnel * 0.18 + 0.02, 0.02, 0.20);
     let env_mix = select(
-        clamp(fresnel * 0.96 + 0.06, 0.05, 0.88),
+        mix(pool_env_mix, wf_env_mix, waterfall_t),
         clamp(fresnel * 0.85 + 0.04, 0.04, 0.78),
         is_opaque_water,
     ) * (1.0 - foam * 0.82);
@@ -3272,11 +3305,15 @@ fn water_modern_core(
         return WaterShade(out_lin, 1.0, foam, foam_lit);
     }
     if has_refraction {
-        let final_alpha = clamp(max(shore_alpha, foam * 0.88), 0.0, 1.0);
+        let pool_alpha = clamp(max(shore_alpha, foam * 0.88), 0.0, 1.0);
+        let wf_alpha = clamp(mix(params.tint.a * 0.85, 0.88, foam), 0.28, 0.90);
+        let final_alpha = mix(pool_alpha, wf_alpha, waterfall_t);
         return WaterShade(out_lin, final_alpha, foam, foam_lit);
     }
     let base_alpha = clamp(max(params.tint.a * 0.75, mix(0.28, 0.90, deep)), 0.0, 0.96);
-    let final_alpha = clamp(max(base_alpha * env_a, fresnel * 0.92) + foam * 0.6, 0.0, 0.98) * shore_alpha;
+    let pool_legacy_alpha = clamp(max(base_alpha * env_a, fresnel * 0.92) + foam * 0.6, 0.0, 0.98) * shore_alpha;
+    let wf_legacy_alpha = clamp(mix(params.tint.a * 0.82, 0.86, foam), 0.25, 0.88);
+    let final_alpha = mix(pool_legacy_alpha, wf_legacy_alpha, waterfall_t);
     return WaterShade(out_lin, final_alpha, foam, foam_lit);
 }
 
