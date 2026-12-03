@@ -553,8 +553,28 @@ fn project(
 /// models give it: the people's (`head_g`, Carth, Calo Nord) and the Hutt's
 /// (`head`, Zax). A body whose head is a model of its own, hung on its
 /// `headhook` (the Republic soldier's, Trask), has neither, and takes the
-/// hook, at the head's base.
+/// middle of the head model hung there (`hung_middle`), else the hook.
 const HEAD_NODES: &[&str] = &["head_g", "head", "headhook"];
+
+/// The middle of the box around the first model hung on `node` as it
+/// rests, where it stands now: the head on a body's `headhook`.
+fn hung_middle(
+    node: Entity,
+    scene: &SceneContent,
+    (models, children, globals): (
+        &Query<(Entity, &SceneModel)>,
+        &Query<&Children>,
+        &Query<&GlobalTransform>,
+    ),
+) -> Option<Vec3> {
+    crate::first_person::hung(node, children, models)
+        .into_iter()
+        .find_map(|(entity, index)| {
+            let bounds = scene.0.models.get(index)?.ir.rest_bounds()?;
+            let middle = (Vec3::from_slice(&bounds[..3]) + Vec3::from_slice(&bounds[3..])) / 2.0;
+            Some(globals.get(entity).ok()?.transform_point(middle))
+        })
+}
 
 /// Where creature `id`'s reticle is centred (Bevy's space): its head node
 /// as it is posed now (`HEAD_NODES`), or, for a model with none (a droid,
@@ -578,7 +598,11 @@ fn body_middle(
     // The head node, as it is posed now (`HEAD_NODES`).
     let head = HEAD_NODES.iter().find_map(|node| ir.node_index(node));
     if let Some(node) = head {
-        return Some(globals.get(*model.nodes.get(node)?).ok()?.translation());
+        let node = *model.nodes.get(node)?;
+        if let Some(middle) = hung_middle(node, scene, (models, children, globals)) {
+            return Some(middle);
+        }
+        return Some(globals.get(node).ok()?.translation());
     }
     let bounds = ir.rest_bounds()?;
     let middle = (Vec3::from_slice(&bounds[..3]) + Vec3::from_slice(&bounds[3..])) / 2.0;
