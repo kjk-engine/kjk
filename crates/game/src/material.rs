@@ -49,7 +49,7 @@ pub(crate) const SHADER: Handle<Shader> = uuid_handle!("5d0f3b8e-3f7c-4d8e-9a51-
 /// without ray queries. The main pass uses this copy only when the
 /// acceleration structures are available and the view blends its frames
 /// (`specialize`), so a card without ray queries never compiles it.
-const RAYS_SHADER: Handle<Shader> = uuid_handle!("9e3c6a14-58d2-4b7f-a0e9-2d4f81c5b736");
+pub(crate) const RAYS_SHADER: Handle<Shader> = uuid_handle!("9e3c6a14-58d2-4b7f-a0e9-2d4f81c5b736");
 const PREPASS_SHADER: Handle<Shader> = uuid_handle!("e2a7c5d1-0b84-4f3e-9c26-7d1f8a3b5e90");
 const DANGLY_SHADER: Handle<Shader> = uuid_handle!("41c8e6b2-9d37-4a05-b8f1-6e2a0c7d93b4");
 /// A motion proxy's vertex stage outside the prepass: every vertex off the
@@ -3195,7 +3195,7 @@ impl Material for OdysseyMaterial {
             // Ultra. A view under MSAA never does, and keeps the shader
             // without ray queries, as on a card that has none.
             let jittered = mesh_key.contains(bevy::pbr::MeshPipelineKey::TEMPORAL_JITTER);
-            let use_rays = key.traced && jittered && key.enhanced;
+            let use_rays = key.traced && jittered && key.enhanced && !key.particles;
             if use_rays {
                 fragment.shader = RAYS_SHADER;
                 fragment.shader_defs.push("RAY_QUERIES".into());

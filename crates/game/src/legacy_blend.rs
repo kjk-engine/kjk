@@ -159,6 +159,7 @@ fn mrt_copy(original: &RenderPipelineDescriptor) -> Option<RenderPipelineDescrip
     let fragment = original.fragment.as_ref()?;
     let sid = fragment.shader.id();
     let known_shader = sid == crate::material::SHADER.id()
+        || sid == crate::material::RAYS_SHADER.id()
         || sid == crate::glow_shell::SHADER.id()
         || sid == crate::shell::SHADER.id();
     if !known_shader {
