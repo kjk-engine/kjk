@@ -1552,7 +1552,11 @@ KOTOR's click on a door, container or creature, made for the JA camera:
   reach (10 metres) and in sight, in any direction, a companion beside or
   behind the player too (`sim::target::stepping`): stepping on lands on its first interaction,
   stepping back on its last. The object stepped to stays the target until
-  the view picks something else (`Targeted::stepped`). While a pad plays and the target offers more
+  the view picks something else (`Targeted::stepped`). One the camera does not
+  see turns the view onto it, to the middle of the screen, in the glide
+  camera's half a second (`target_view::LookTurn`), worked out from the
+  camera, with up to three short turns after it to settle a near object
+  in the middle. While a pad plays and the target offers more
   than one action, those two actions' bound buttons are drawn beside the
   first and the last slot (`pad::cycle_badges`). A locked door or container: Open (its key, else its
   fail-to-open script and "Locked"), Security, Security with the best

@@ -190,7 +190,7 @@ impl ThirdPerson {
 /// and to glide between them when it swaps one for the other (ms). The way
 /// back to the default camera takes a single-bladed lightsaber's put-away
 /// time instead (`saber_put_away_ms`), or this when that is unknown.
-const GLIDE_MS: f32 = 500.0;
+pub(crate) const GLIDE_MS: f32 = 500.0;
 
 /// The longest the camera keeps a weapon's framing after a grenade thrown
 /// over it, while the weapon comes out again (ms).

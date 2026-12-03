@@ -101,6 +101,69 @@ pub struct Targeted {
     /// The stepped-to target starts on its last interaction (stepped back
     /// onto it), not its first.
     enter_last: bool,
+    /// Once the object stepped to is the target, `project` checks whether
+    /// the camera sees it, and turns the view onto it if not (`LookTurn`).
+    look_due: bool,
+}
+
+/// The view turning onto an object stepped to off the screen
+/// (`Targeted::look_due`), and, once a turn ends, the number of the short
+/// turn that `project` may make next to settle the object in the middle of
+/// the screen (0 for none). `project`
+/// works out the whole turn from the scene's camera (`camera_turn`) as it
+/// starts, and `pick_view` turns the view by a share of what is left of it
+/// each frame, as a mouse would, in the glide camera's time
+/// (`play_view::GLIDE_MS`). The camera swings round the character rather
+/// than turning where it stands, so a near object may end off the middle:
+/// up to `SETTLES` short turns more (`SETTLE_MS`), each from where the
+/// camera is, bring it there.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
+pub(crate) struct LookTurn(pub Option<Turning>, pub u8);
+
+/// A turn under way (`LookTurn`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Turning {
+    /// How long the turn has left (ms).
+    pub left_ms: f32,
+    /// What is left of the turn (degrees, as `pad::Actions::turn` takes
+    /// them: x to the right, y down).
+    pub rest: Vec2,
+    /// How many short turns that settle the object in the middle came
+    /// before this one, and this one, if it is one (0 for the main turn).
+    pub settles: u8,
+}
+
+/// How long the short turn that settles an object stepped to in the
+/// middle of the screen takes (ms, `LookTurn`).
+const SETTLE_MS: f32 = 120.0;
+
+/// The most short turns that settle an object stepped to in the middle of
+/// the screen (`LookTurn`).
+pub(crate) const SETTLES: u8 = 3;
+
+/// Within how far of the middle of the screen (degrees each way) an object
+/// stepped to counts as there, with no turn to settle it (`LookTurn`).
+const SETTLED_DEGREES: f32 = 1.5;
+
+/// The turn that points the scene's camera at `middle` (the game's space,
+/// metres): degrees to the right and down, as `pad::Actions::turn` takes
+/// them. None without a scene camera.
+fn camera_turn(
+    middle: [f32; 3],
+    cameras: &Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
+) -> Option<Vec2> {
+    use collision::trig::atan2_deg;
+    use sim::combat::mind::turn;
+    let (place, _) = cameras.single().ok()?;
+    let to_game = crate::scene::game_to_bevy().inverse();
+    let angles = |d: Vec3| {
+        let flat = d.truncate().length();
+        (atan2_deg(-d.z, flat), atan2_deg(d.y, d.x))
+    };
+    let (pitch, yaw) = angles(to_game * *place.forward());
+    let from = to_game * place.translation();
+    let (to_pitch, to_yaw) = angles(Vec3::from_array(middle) - from);
+    Some(Vec2::new(turn(yaw, to_yaw), turn(to_pitch, pitch)))
 }
 
 /// An object stepped to (`Targeted::stepped`).
@@ -492,7 +555,7 @@ pub fn menu_node_probes() -> sim::probe::Checks {
 /// KOTOR 2's keeps its place.
 #[allow(clippy::type_complexity)]
 fn project(
-    targeted: Res<Targeted>,
+    (mut targeted, mut look_turn): (ResMut<Targeted>, ResMut<LookTurn>),
     cameras: Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
     (scene, made, roots): (
         Option<Res<SceneContent>>,
@@ -548,6 +611,41 @@ fn project(
     let body = targeted
         .body
         .map(|(middle, width)| (drawn_body.map_or(middle, game), width));
+    // An object just stepped to that the camera does not see: the view
+    // turns to put it in the middle of the screen. One it sees ends a turn
+    // onto another.
+    let stepped_now = targeted
+        .stepped
+        .is_some_and(|stepped| targeted.object == Some(stepped.object));
+    if targeted.look_due
+        && stepped_now
+        && let Some((middle, _)) = body
+    {
+        targeted.look_due = false;
+        look_turn.1 = 0;
+        look_turn.0 = (!seen_on_screen(middle, &cameras))
+            .then(|| camera_turn(middle, &cameras))
+            .flatten()
+            .map(|rest| Turning {
+                left_ms: crate::play_view::GLIDE_MS,
+                rest,
+                settles: 0,
+            });
+    } else if look_turn.1 > 0 && look_turn.0.is_none() {
+        // A turn has ended: a short one more if the object is not yet in
+        // the middle of the screen.
+        let settles = look_turn.1;
+        look_turn.1 = 0;
+        look_turn.0 = body
+            .filter(|_| stepped_now)
+            .and_then(|(middle, _)| camera_turn(middle, &cameras))
+            .filter(|rest| rest.abs().max_element() > SETTLED_DEGREES)
+            .map(|rest| Turning {
+                left_ms: SETTLE_MS,
+                rest,
+                settles,
+            });
+    }
     target.reticle = targeted
         .object
         .and(body)
@@ -642,6 +740,24 @@ fn body_middle(
 /// measured along the camera's up, so it shrinks with distance alone and
 /// not with the angle the target is seen at. None while the middle is
 /// behind the camera, or there is no scene camera.
+/// Whether the scene's camera sees `middle` (the game's space, metres) on
+/// the screen: in front of it and inside the window's edges.
+fn seen_on_screen(
+    middle: [f32; 3],
+    cameras: &Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
+) -> bool {
+    let Ok((place, camera)) = cameras.single() else {
+        return true;
+    };
+    let at = crate::scene::game_to_bevy() * Vec3::from_array(middle);
+    if place.affine().inverse().transform_point3(at).z > 0.0 {
+        return false;
+    }
+    camera
+        .world_to_ndc(place, at)
+        .is_some_and(|ndc| ndc.x.abs() <= 1.0 && ndc.y.abs() <= 1.0)
+}
+
 fn reticle_on_screen(
     (middle, width): ([f32; 3], f32),
     cameras: &Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
@@ -828,6 +944,7 @@ impl Plugin for TargetViewPlugin {
             .init_resource::<Autopilot>()
             .init_resource::<Acted>()
             .init_resource::<Pinned>()
+            .init_resource::<LookTurn>()
             // Photo mode takes the wheel that cycles the targets.
             .add_systems(
                 PostUpdate,
@@ -881,11 +998,12 @@ fn target(
     ),
     time: Res<Time<Real>>,
     mut targeted: ResMut<Targeted>,
-    (mut facts, dump_due, pinned, doors): (
+    (mut facts, dump_due, pinned, doors, look_turn): (
         ResMut<DumpFacts>,
         Res<DumpDue>,
         Res<Pinned>,
         Res<crate::sim_host::PresentedDoors>,
+        Res<LookTurn>,
     ),
     (mut made, mut spread): (Local<sim::walk::MadeWalls>, Local<Option<f32>>),
 ) {
@@ -1041,6 +1159,13 @@ fn target(
         Some(object) => Some(object),
         None => {
             natural = targeted.hold.update(picked, now);
+            // While the view turns onto it, it stays, whatever the view
+            // sweeps past, and counts from what the view picks at the end.
+            if look_turn.0.is_some()
+                && let Some(stepped) = targeted.stepped.as_mut()
+            {
+                stepped.from = natural;
+            }
             targeted.stepped = targeted.stepped.filter(|stepped| {
                 stepped.from == natural
                     && candidates.iter().any(|candidate| {
@@ -1235,6 +1360,7 @@ fn target(
                     from: natural,
                 });
                 targeted.enter_last = step < 0;
+                targeted.look_due = true;
             }
             None => targeted.selected = next.rem_euclid(count) as usize,
         }

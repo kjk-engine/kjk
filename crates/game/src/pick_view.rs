@@ -613,7 +613,11 @@ fn pick(
         Option<ResMut<Outgoing>>,
         Option<ResMut<Ui>>,
     ),
-    (time, power_wheel): (Res<Time<Real>>, Option<Res<crate::wheel_view::Wheel>>),
+    (time, power_wheel, mut look_turn): (
+        Res<Time<Real>>,
+        Option<Res<crate::wheel_view::Wheel>>,
+        ResMut<crate::target_view::LookTurn>,
+    ),
 ) {
     let turned = turned(&mut wheel);
     let busy = busy(ui.as_deref(), replies.as_deref(), showing.as_deref());
@@ -630,6 +634,26 @@ fn pick(
             Some(turn) => picking.look_by_script += turn,
             None => warn!(target: "console", "ui look: nothing to turn to for {at:?}"),
         }
+    }
+    // The view turning onto an object stepped to off the screen
+    // (`target_view::LookTurn`, worked out as it starts): a share of what
+    // is left of it each frame, so that it ends on time. Its end asks
+    // `target_view` for the next short turn that settles the object in the
+    // middle, up to `target_view::SETTLES` of them.
+    if let Some(mut turning) = look_turn.0 {
+        let dt_ms = time.delta_secs() * 1000.0;
+        let share = (dt_ms / turning.left_ms.max(1.0)).min(1.0);
+        picking.look_by_script += turning.rest * share;
+        turning.rest *= 1.0 - share;
+        turning.left_ms -= dt_ms;
+        let done = turning.left_ms <= 0.0;
+        let next = turning.settles + 1;
+        look_turn.1 = if done && next <= crate::target_view::SETTLES {
+            next
+        } else {
+            0
+        };
+        look_turn.0 = (!done).then_some(turning);
     }
     let body = (!busy)
         .then_some(())
