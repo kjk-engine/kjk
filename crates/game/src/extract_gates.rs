@@ -414,6 +414,9 @@ fn gates() -> Gates {
 /// It runs before the extract schedule's first run, so the conditions are
 /// initialised with the systems. A gate that finds none of its systems is
 /// logged, so a system that Bevy renames does not run ungated unnoticed.
+/// Every system that each gate matched is logged on one line, so that the
+/// list can be compared between Bevy versions. A gate that lists two names
+/// and loses one of them to a rename shows only one there.
 fn install(main: &World, render: &mut World, gates: &Gates) {
     let mut schedules = render.resource_mut::<Schedules>();
     let Some(schedule) = schedules.get_mut(ExtractSchedule) else {
@@ -426,14 +429,19 @@ fn install(main: &World, render: &mut World, gates: &Gates) {
     }
     let gated: Vec<_> = systems
         .iter()
-        .filter_map(|(key, system, _)| Some((key, gates.gate_of(&system.name().to_string())?)))
+        .filter_map(|(key, system, _)| {
+            let name = system.name().to_string();
+            let gate = gates.gate_of(&name)?;
+            Some((key, gate, name))
+        })
         .collect();
-    for &(key, gate) in &gated {
+    for &(key, gate, _) in &gated {
         let condition: BoxedCondition = Box::new(IntoSystem::into_system(open(gate)));
         if let Some(conditions) = systems.get_conditions_mut(key) {
             conditions.push(ConditionWithAccess::new(condition));
         }
     }
+    let mut matched = Vec::new();
     for (index, gate) in gates.gates.iter().enumerate() {
         let names: Vec<&str> = gates
             .systems
@@ -441,10 +449,20 @@ fn install(main: &World, render: &mut World, gates: &Gates) {
             .filter(|(_, of)| *of == index)
             .map(|(name, _)| name.as_str())
             .collect();
-        if !names.is_empty() && (gate.expected)(main) && !gated.iter().any(|(_, of)| *of == index) {
+        if names.is_empty() {
+            continue;
+        }
+        let found: Vec<&str> = gated
+            .iter()
+            .filter(|(_, of, _)| *of == index)
+            .map(|(_, _, name)| name.as_str())
+            .collect();
+        if (gate.expected)(main) && found.is_empty() {
             warn!("extract gates: no extract system found for {names:?}");
         }
+        matched.push(format!("{index} {found:?}"));
     }
+    info!("extract gates: matched by gate: {}", matched.join("; "));
     info!(
         "extract gates: {} of {} extract systems gated",
         gated.len(),
