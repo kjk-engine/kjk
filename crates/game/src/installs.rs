@@ -31,6 +31,7 @@ pub struct Install {
     patch_errors: Vec<String>,
     profile_mount: Option<ProfileMount>,
     profile_digest: Option<[u8; 32]>,
+    record_db: Option<Arc<record::RecordDB>>,
     purity: InstallPurity,
     fingerprint: OnceLock<Fingerprint>,
     pre_base: Mutex<Option<Resolver>>,
@@ -94,7 +95,15 @@ pub fn open_with_profile_in_store(
         manifest,
     )
     .map_err(|e| e.to_string())?;
-    opened(found, Some((loaded.profile.digest(), mount, store)))
+    opened(
+        found,
+        Some((
+            loaded.profile.digest(),
+            mount,
+            loaded.solved_mods.as_slice(),
+            store,
+        )),
+    )
 }
 
 /// The campaigns this machine may begin a new game of: the KOTOR games
@@ -126,11 +135,11 @@ pub fn game_of_module(discovery: &Discovery, module: &str) -> Game {
 
 fn opened(
     found: &vfs::Install,
-    profile: Option<([u8; 32], ProfileMount, &store::Store)>,
+    profile: Option<([u8; 32], ProfileMount, &[record::SolvedMod], &store::Store)>,
 ) -> Result<Arc<Install>, String> {
     let key_part = profile
         .as_ref()
-        .map(|(d, _, store)| (*d, store.root().to_path_buf()));
+        .map(|(d, _, _, store)| (*d, store.root().to_path_buf()));
     let opening = OPENED
         .lock()
         .map_err(|_| "the installs' lock".to_string())?
@@ -146,23 +155,42 @@ fn opened(
     let started = Instant::now();
     let index = Arc::new(DirIndex::of_install(found).map_err(|error| error.to_string())?);
     let index_ms = started.elapsed().as_secs_f64() * 1000.0;
-    let (profile_mount, profile_digest, purity, patch_errors, pre_base) = match profile {
-        Some((_, mut mount, store)) => {
+    let (profile_mount, profile_digest, record_db, purity, patch_errors, pre_base) = match profile {
+        Some((_, mut mount, solved_mods, store)) => {
             let materialization =
                 materialize_profile_patches(found.game, &index, &mut mount, store)?;
+            let record_db = materialize_profile_records(
+                found.game,
+                &index,
+                &mount,
+                solved_mods,
+                materialization.reusable_pre_base.as_ref(),
+            )?;
             let purity = mount.purity.clone();
-            let profile_digest = mount
+            let mut profile_digest = mount
                 .content_digest_with(&materialization.built_indices)
                 .map_err(|error| error.to_string())?;
+            if let Some(ref db) = record_db {
+                let rec_digest = db.digest();
+                let mut hasher = blake3::Hasher::new();
+                hasher.update(b"kjk-profile-with-records-v1\n");
+                if let Some(base_digest) = profile_digest {
+                    hasher.update(&base_digest);
+                }
+                hasher.update(b"record_db\n");
+                hasher.update(&rec_digest);
+                profile_digest = Some(*hasher.finalize().as_bytes());
+            }
             (
                 Some(mount),
                 profile_digest,
+                record_db,
                 purity,
                 materialization.errors,
                 materialization.reusable_pre_base,
             )
         }
-        None => (None, None, InstallPurity::Unknown, Vec::new(), None),
+        None => (None, None, None, InstallPurity::Unknown, Vec::new(), None),
     };
     let mut notes: Vec<String> = [found.workshop_note(), found.ja_mod_note()]
         .into_iter()
@@ -177,6 +205,7 @@ fn opened(
         patch_errors,
         profile_mount,
         profile_digest,
+        record_db,
         purity,
         fingerprint: OnceLock::new(),
         pre_base: Mutex::new(pre_base),
@@ -328,6 +357,45 @@ fn materialize_profile_patches(
     }
 
     Ok(out)
+}
+
+fn materialize_profile_records(
+    game: Game,
+    index: &DirIndex,
+    mount: &ProfileMount,
+    solved_mods: &[record::SolvedMod],
+    reusable_pre_base: Option<&Resolver>,
+) -> Result<Option<Arc<record::RecordDB>>, String> {
+    if !matches!(game, Game::Kotor1 | Game::Kotor2) || solved_mods.is_empty() {
+        return Ok(None);
+    }
+    let has_records = solved_mods.iter().any(|m| m.root.join("records").is_dir());
+    if !has_records {
+        return Ok(None);
+    }
+    let owned_pre;
+    let pre_rec = match reusable_pre_base {
+        Some(pre) => pre,
+        None => {
+            owned_pre = Resolver::base_with_profile(game, index, TextureQuality::High, mount)
+                .map_err(|error| error.to_string())?;
+            &owned_pre
+        }
+    };
+    let db = record::RecordDB::build(game, index, pre_rec, solved_mods)
+        .map_err(|error| error.to_string())?;
+    if db.is_empty() {
+        return Ok(None);
+    }
+    if !db.conflicts().is_empty() {
+        bevy::log::warn!(
+            target: "installs",
+            game = game.key(),
+            "record db merged with {} field override conflict(s)",
+            db.conflicts().len()
+        );
+    }
+    Ok(Some(Arc::new(db)))
 }
 
 /// Opens every found install on a thread of its own: its index and its
@@ -657,6 +725,13 @@ impl Install {
                 .map_err(|error| error.to_string()),
             };
             if let Ok(base) = &mut base {
+                if let Some(layer) = self
+                    .record_db
+                    .as_deref()
+                    .and_then(record::RecordDB::global_layer)
+                {
+                    *base = base.with_layer(layer);
+                }
                 log_streams(self.game, &self.notes, base);
                 if self.game == Game::Kotor1 {
                     lend_kotor2_powers(base);
@@ -671,9 +746,19 @@ impl Install {
     pub fn resolver(&self, module: Option<&str>) -> Result<Resolver, String> {
         let base = self.base()?;
         match module {
-            Some(module) => base
-                .with_module(&self.index, module)
-                .map_err(|error| error.to_string()),
+            Some(module) => {
+                let mut res = base
+                    .with_module(&self.index, module)
+                    .map_err(|error| error.to_string())?;
+                if let Some(layer) = self
+                    .record_db
+                    .as_deref()
+                    .and_then(|db| db.module_layer(module))
+                {
+                    res = res.with_layer(layer);
+                }
+                Ok(res)
+            }
             None => Ok(base.clone()),
         }
     }
@@ -687,6 +772,11 @@ impl Install {
     /// opening this profile and were skipped so the game can still start.
     pub fn patch_errors(&self) -> &[String] {
         &self.patch_errors
+    }
+
+    /// Merged Tier-1 [`record::RecordDB`] attached via the active profile, if any.
+    pub fn record_db(&self) -> Option<&record::RecordDB> {
+        self.record_db.as_deref()
     }
 
     /// Materialized virtual overlay directories attached via the active profile

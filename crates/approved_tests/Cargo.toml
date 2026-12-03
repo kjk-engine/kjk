@@ -21,6 +21,7 @@ net = { workspace = true, features = ["probes"] }
 original_find.workspace = true
 patcher.workspace = true
 ragdoll = { workspace = true, features = ["probes"] }
+record.workspace = true
 rules.workspace = true
 saves = { workspace = true, features = ["probes"] }
 script_ncs = { workspace = true, features = ["probes"] }

@@ -27,6 +27,7 @@ bink = { path = "crates/bink" }
 script_ncs = { path = "crates/script_ncs" }
 store = { path = "crates/store" }
 patcher = { path = "crates/patcher" }
+record = { path = "crates/record" }
 ui = { path = "crates/ui" }
 saves = { path = "crates/saves" }
 edit = { path = "crates/edit" }

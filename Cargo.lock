@@ -262,6 +262,7 @@ dependencies = [
  "original_find",
  "patcher",
  "ragdoll",
+ "record",
  "rules",
  "save_editor",
  "saves",
@@ -3077,6 +3078,7 @@ dependencies = [
  "net",
  "patcher",
  "ragdoll",
+ "record",
  "rfd",
  "rules",
  "saves",
@@ -5366,6 +5368,19 @@ dependencies = [
  "bytemuck",
  "font-types 0.12.7",
  "once_cell",
+]
+
+[[package]]
+name = "record"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "fmt_odyssey",
+ "rules",
+ "serde",
+ "serde_json",
+ "toml_edit",
+ "vfs",
 ]
 
 [[package]]
