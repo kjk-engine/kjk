@@ -87,10 +87,17 @@ pub struct Drawn;
 #[derive(Resource, Default)]
 pub struct BodyClips(pub BTreeMap<usize, Vec<(Arc<AnimationIr>, f32)>>);
 
+/// Scene model indices posed by a staged cutscene's stunt clips this frame
+/// (`play_view::stage_stunts`), so `own_fx::pose` does not overwrite their
+/// nodes with their default placeable clips.
+#[derive(Resource, Default)]
+pub struct StagedModels(pub BTreeSet<usize>);
+
 impl Plugin for OwnFxPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Movers>()
             .init_resource::<BodyClips>()
+            .init_resource::<StagedModels>()
             .init_resource::<crate::scene::BodyLights>()
             .configure_sets(
                 PostUpdate,
@@ -461,7 +468,11 @@ type PoseMaterials<'w> = (
 fn pose(
     (time, held): (Res<Time>, Res<AnimationTime>),
     scene: Res<SceneContent>,
-    (presented, bodies): (Option<Res<PresentedSnapshot>>, Res<BodyClips>),
+    (presented, bodies, staged): (
+        Option<Res<PresentedSnapshot>>,
+        Res<BodyClips>,
+        Res<StagedModels>,
+    ),
     mut movers: ResMut<Movers>,
     mut transforms: Query<&mut Transform>,
     (children, mut mesh_materials): (
@@ -536,9 +547,11 @@ fn pose(
             name.push_str(&clip.name);
             name.make_ascii_lowercase();
         }
-        for ((_, at, _), name) in mover.moments.iter().zip(&mover.names) {
-            if let Some(animator) = mover.animators.get(name) {
-                animator.pose(*at, &mut transforms);
+        if !staged.0.contains(&own.model) {
+            for ((_, at, _), name) in mover.moments.iter().zip(&mover.names) {
+                if let Some(animator) = mover.animators.get(name) {
+                    animator.pose(*at, &mut transforms);
+                }
             }
         }
         if mover.lit.is_none() && !matches!(own.plays, Plays::Body) {
