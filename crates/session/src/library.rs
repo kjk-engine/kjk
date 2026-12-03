@@ -215,11 +215,11 @@ pub(crate) fn script_library(
                 if name.is_empty() || voices.contains_key(name) {
                     continue;
                 }
-                // The import's lengths when there are; else the file's.
-                let length = match voiced {
-                    Some(voiced) => voiced.get(&name.to_ascii_lowercase()).copied(),
-                    None => file_ms(name),
-                };
+                // The import's lengths when present; else (or if absent from a
+                // partial/stale table) the file's own length.
+                let length = voiced
+                    .and_then(|voiced| voiced.get(&name.to_ascii_lowercase()).copied())
+                    .or_else(|| file_ms(name));
                 if let Some(ms) = length {
                     voices.insert(name.clone(), ms);
                 }
@@ -1315,4 +1315,207 @@ fn tsl_alien_voices(source: &dyn Source) -> Result<String, String> {
             named.len()
         ),
     )
+}
+
+/// Probes that dialogue voices resolve identically whether precomputed
+/// (`Some(populated)`), uncomputed (`None`), or partially absent (`Some(empty)`),
+/// and that `Imported::default().voices` is `None`.
+pub fn voice_resolution_probes() -> Vec<(&'static str, Result<String, String>)> {
+    use fmt_odyssey::gff::{Gff, GffField, GffStruct, GffValue};
+    use sim::module::{ModuleData, ObjectData, Placement, Spot};
+
+    fn pcm_wav(ms: u32) -> Vec<u8> {
+        let rate = 22_050u32;
+        let data_len = rate * 2 * ms / 1000;
+        let mut out = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
+        out.extend(16u32.to_le_bytes());
+        out.extend(1u16.to_le_bytes());
+        out.extend(1u16.to_le_bytes());
+        out.extend(rate.to_le_bytes());
+        out.extend((rate * 2).to_le_bytes());
+        out.extend(2u16.to_le_bytes());
+        out.extend(16u16.to_le_bytes());
+        out.extend(b"data");
+        out.extend(data_len.to_le_bytes());
+        out.resize(out.len() + data_len as usize, 0);
+        out
+    }
+
+    fn field(label: &str, value: GffValue) -> GffField {
+        GffField {
+            label: label.as_bytes().to_vec(),
+            value,
+        }
+    }
+
+    fn node(fields: Vec<GffField>) -> GffStruct {
+        GffStruct { id: 0, fields }
+    }
+
+    fn link(index: u32) -> GffStruct {
+        node(vec![
+            field("Index", GffValue::Dword(index)),
+            field("Active", GffValue::ResRef(Vec::new())),
+            field("IsChild", GffValue::Byte(0)),
+        ])
+    }
+
+    struct VoiceProbeSource {
+        dlg: Vec<u8>,
+        voices: BTreeMap<String, Vec<u8>>,
+    }
+
+    impl Source for VoiceProbeSource {
+        fn read(&self, resref: &str, restype: ResType) -> Option<Vec<u8>> {
+            match (resref.to_ascii_lowercase().as_str(), restype) {
+                ("nwscript", ResType::NSS) => Some(Vec::new()),
+                ("test_dlg", ResType::DLG) => Some(self.dlg.clone()),
+                _ => None,
+            }
+        }
+
+        fn exists(&self, resref: &str, restype: ResType) -> bool {
+            self.read(resref, restype).is_some()
+        }
+
+        fn voice(&self, resref: &str) -> Option<Vec<u8>> {
+            self.voices.get(&resref.to_ascii_lowercase()).cloned()
+        }
+    }
+
+    let entry_vo = node(vec![
+        field("VO_ResRef", GffValue::ResRef(b"test_vo".to_vec())),
+        field("RepliesList", GffValue::List(Vec::new())),
+    ]);
+    let entry_snd = node(vec![
+        field("Sound", GffValue::ResRef(b"test_snd".to_vec())),
+        field("RepliesList", GffValue::List(Vec::new())),
+    ]);
+    let root = node(vec![
+        field("EntryList", GffValue::List(vec![entry_vo, entry_snd])),
+        field("ReplyList", GffValue::List(Vec::new())),
+        field("StartingList", GffValue::List(vec![link(0), link(1)])),
+    ]);
+    let dlg = Gff {
+        file_type: *b"DLG ",
+        root,
+    }
+    .write();
+
+    let source = VoiceProbeSource {
+        dlg,
+        voices: BTreeMap::from([
+            ("test_vo".into(), pcm_wav(1000)),
+            ("test_snd".into(), pcm_wav(500)),
+        ]),
+    };
+
+    let data = ModuleData {
+        game: "k1".into(),
+        name: "test".into(),
+        title: String::new(),
+        area: "test".into(),
+        area_title: String::new(),
+        area_tag: String::new(),
+        entry: Spot {
+            position: [0.0; 3],
+            yaw: 0.0,
+        },
+        placements: vec![Placement::Own(ObjectData {
+            conversation: "test_dlg".into(),
+            ..ObjectData::unknown("npc", [0.0; 3], 0.0)
+        })],
+        templates: BTreeMap::new(),
+        repute: Default::default(),
+        force_costs: Vec::new(),
+        force_items: Vec::new(),
+        globals: BTreeMap::new(),
+        module_scripts: Vec::new(),
+        area_scripts: Vec::new(),
+        minutes_per_hour: 0,
+        players: 1,
+        map: None,
+        traps: Vec::new(),
+        bags: Vec::new(),
+        area_stealth: Default::default(),
+        ranges: Default::default(),
+        encounter_tables: Default::default(),
+        disable_transit: false,
+        unescapable: false,
+        force: Default::default(),
+    };
+
+    let spoken = BTreeMap::new();
+    let populated = BTreeMap::from([("test_vo".into(), 1000), ("test_snd".into(), 500)]);
+    let empty = BTreeMap::new();
+
+    let build = |voiced: Option<&BTreeMap<String, u32>>| {
+        script_library(&source, &data, Vec::new(), (&spoken, &[]), voiced, None)
+            .map(|built| built.library)
+    };
+
+    let unimported = build(None);
+    let from_empty = build(Some(&empty));
+    let from_populated = build(Some(&populated));
+
+    let voices_of = |lib: &Option<sim::script::Library>| {
+        lib.as_ref().and_then(|lib| {
+            let dlg = lib.dialogue("test_dlg")?;
+            let v0 = lib
+                .entry_voice(dlg, dlg.entries.first()?, None)
+                .map(|(n, ms)| (n.into_owned(), ms))?;
+            let v1 = lib
+                .entry_voice(dlg, dlg.entries.get(1)?, None)
+                .map(|(n, ms)| (n.into_owned(), ms))?;
+            Some((v0, v1))
+        })
+    };
+
+    let want = Some((
+        ("test_vo".to_string(), 1000u32),
+        ("test_snd".to_string(), 500u32),
+    ));
+    let default_is_none = imported::Imported::default().voices.is_none();
+    let unimported_ok = voices_of(&unimported) == want;
+    let digests_match = match (&unimported, &from_empty, &from_populated) {
+        (Some(a), Some(b), Some(c)) => {
+            a.digest() == b.digest()
+                && a.digest() == c.digest()
+                && a.digests().voices == b.digests().voices
+                && a.digests().voices == c.digests().voices
+        }
+        _ => false,
+    };
+
+    vec![
+        (
+            "imported default voices is None",
+            checked(
+                default_is_none,
+                format!(
+                    "default voices = {:?}",
+                    imported::Imported::default().voices
+                ),
+            ),
+        ),
+        (
+            "script_library without imported voices resolves module voices",
+            checked(
+                unimported_ok,
+                format!("resolved {:?}", voices_of(&unimported)),
+            ),
+        ),
+        (
+            "script_library digests match across None, empty, and populated voice tables",
+            checked(
+                digests_match,
+                format!(
+                    "unimported={:?} empty={:?} populated={:?}",
+                    unimported.as_ref().map(|l| l.digests().voices),
+                    from_empty.as_ref().map(|l| l.digests().voices),
+                    from_populated.as_ref().map(|l| l.digests().voices),
+                ),
+            ),
+        ),
+    ]
 }

@@ -396,14 +396,46 @@ impl Install {
             .with_profile(self.profile_digest)
     }
 
+    /// Whether this install was opened with a virtual profile mount.
+    pub fn is_profiled(&self) -> bool {
+        self.profile_mount.is_some()
+    }
+
     /// Fast metadata-only world digest for local disk caching when
     /// `fingerprint()` is unavailable (never imported or files changed).
     pub fn fast_world_digest(&self) -> Option<[u8; 32]> {
         let mut world = vfs::fingerprint::fast_world_digest(self.game, &self.index).ok()?;
-        if let Some(lent) = self.base().ok().and_then(Resolver::lent_digest) {
+        let lent = self.base().ok().and_then(Resolver::lent_digest);
+        if lent.is_some() || self.profile_mount.is_some() {
             let mut hasher = blake3::Hasher::new();
             hasher.update(&world);
-            hasher.update(&lent);
+            if let Some(lent) = lent {
+                hasher.update(&lent);
+            }
+            if let Some(mount) = &self.profile_mount {
+                hasher.update(b"kjk-profile-v1");
+                hasher.update(&mount.profile.digest());
+                for layer in &mount.active_layers {
+                    if layer.kind != vfs::profile::LayerKind::ModFolder {
+                        continue;
+                    }
+                    let index = DirIndex::build(&layer.path).ok()?;
+                    hasher.update(&(layer.name.len() as u64).to_le_bytes());
+                    hasher.update(layer.name.as_bytes());
+                    for (rel, path) in index.iter() {
+                        let meta = std::fs::metadata(path).ok()?;
+                        let modified = meta
+                            .modified()
+                            .ok()?
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |since| since.as_nanos());
+                        hasher.update(&(rel.len() as u64).to_le_bytes());
+                        hasher.update(rel.as_bytes());
+                        hasher.update(&meta.len().to_le_bytes());
+                        hasher.update(&modified.to_le_bytes());
+                    }
+                }
+            }
             world = *hasher.finalize().as_bytes();
         }
         if let Some(profile) = self.profile_digest {

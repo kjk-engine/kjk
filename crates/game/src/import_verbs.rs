@@ -42,7 +42,7 @@ fn keys(print: &Fingerprint) -> (Key, Key) {
         &format!("{}/{}", imported::TEMPLATES_FORMAT, sim::pack::VERSION),
         &[&world, &edition],
     );
-    let voices: Vec<&[u8]> = VOICE_FOLDERS
+    let mut voices: Vec<&[u8]> = VOICE_FOLDERS
         .iter()
         .map(|folder| {
             print
@@ -51,6 +51,15 @@ fn keys(print: &Fingerprint) -> (Key, Key) {
                 .map_or(&b""[..], |(digest, _)| digest.as_bytes())
         })
         .collect();
+    for (group, (digest, _)) in &print.groups {
+        if let Some(rest) = group.strip_prefix("workshop/")
+            && let Some((_, folder)) = rest.split_once('/')
+            && VOICE_FOLDERS.contains(&folder)
+        {
+            voices.push(group.as_bytes());
+            voices.push(digest.as_bytes());
+        }
+    }
     (templates, Key::of(imported::VOICES_FORMAT, &voices))
 }
 
@@ -68,7 +77,10 @@ pub(crate) fn area_cache(install: &Install, from_store: bool) -> session::AreaCa
     let Some(store) = Store::open() else {
         return session::AreaCache::default();
     };
-    let (templates, voices, world) = match install.fingerprint() {
+    let fingerprint = (!install.is_profiled())
+        .then(|| install.fingerprint())
+        .flatten();
+    let (templates, voices, world) = match fingerprint {
         Some(print) => {
             let (templates, voices) = keys(print);
             (templates, Some(voices), install.world(print).digest)
@@ -101,9 +113,9 @@ pub(crate) fn area_cache(install: &Install, from_store: bool) -> session::AreaCa
                     voices_of(base)
                 })
                 .ok()?;
-                imported::decode_voices(&bytes)?
+                Some(imported::decode_voices(&bytes)?)
             }
-            None => BTreeMap::new(),
+            None => None,
         };
         Some(Imported {
             templates: sim::pack::Templates::decode(&templates).ok()?,
@@ -327,4 +339,64 @@ pub fn import(discovery: &Discovery, game: &str, force: bool, module: &str) -> E
             ExitCode::FAILURE
         }
     }
+}
+
+/// Probes that the imported voices cache key stays identical for identical
+/// base-only fingerprints and invalidates when Workshop voice groups are added
+/// or modified.
+#[cfg(feature = "probes")]
+pub fn voices_key_probes() -> sim::probe::Checks {
+    fn test_print(groups: BTreeMap<String, (String, usize)>) -> Fingerprint {
+        Fingerprint {
+            game: Game::Kotor2,
+            workshop: Vec::new(),
+            beneath: BTreeMap::new(),
+            digest: "0".repeat(64),
+            files: 0,
+            bytes: 0,
+            groups,
+            hashed: 0,
+            cached: 0,
+        }
+    }
+
+    let base_only = test_print(BTreeMap::from([("streamvoice".into(), ("aaa".into(), 10))]));
+    let base_copy = test_print(BTreeMap::from([("streamvoice".into(), ("aaa".into(), 10))]));
+    let with_workshop = test_print(BTreeMap::from([
+        ("streamvoice".into(), ("aaa".into(), 10)),
+        ("workshop/485537937/streamvoice".into(), ("bbb".into(), 5)),
+    ]));
+    let modified_workshop = test_print(BTreeMap::from([
+        ("streamvoice".into(), ("aaa".into(), 10)),
+        ("workshop/485537937/streamvoice".into(), ("ccc".into(), 5)),
+    ]));
+
+    let base_k = keys(&base_only).1;
+    let copy_k = keys(&base_copy).1;
+    let workshop_k = keys(&with_workshop).1;
+    let modified_k = keys(&modified_workshop).1;
+
+    vec![
+        (
+            "identical base fingerprints keep voices key",
+            sim::probe::check(
+                base_k == copy_k,
+                format!("base={base_k:?}, copy={copy_k:?}"),
+            ),
+        ),
+        (
+            "adding workshop voice group changes voices key",
+            sim::probe::check(
+                base_k != workshop_k,
+                format!("base={base_k:?}, workshop={workshop_k:?}"),
+            ),
+        ),
+        (
+            "modifying workshop voice group changes voices key",
+            sim::probe::check(
+                workshop_k != modified_k,
+                format!("workshop={workshop_k:?}, modified={modified_k:?}"),
+            ),
+        ),
+    ]
 }
