@@ -61,6 +61,9 @@ pub const CAMERA_FOV_HELP: &str = "The camera's viewing angle.";
 pub const CAMERA_FOLLOW_HELP: &str =
     "Camera smoothing. Loose lags slightly behind your character. Locked has no lag.";
 pub const BODY_FADE_HELP: &str = "Fades your character when a wall pushes the camera up close.";
+pub const LOW_HEALTH_VIGNETTE_ON: &str = "Low Health Vignette: On";
+pub const LOW_HEALTH_VIGNETTE_OFF: &str = "Low Health Vignette: Off";
+pub const LOW_HEALTH_VIGNETTE_HELP: &str = "When on, a red vignette creeps in from the edges of the screen while your health is at a quarter or less, and creeps back out when it rises above a quarter.\n\nWhen off, no vignette is shown at low health.";
 pub const CAMERA_PRESET_HELP: &str =
     "Camera presets. Changing a slider switches the preset to Custom.";
 pub const DEFAULT_CAMERA: &str = "Default Camera";

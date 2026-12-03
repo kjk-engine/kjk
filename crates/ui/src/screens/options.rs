@@ -689,6 +689,12 @@ const CAMERA_GLIDE: &[(&str, &str)] = &[
     ("false", strings::CAMERA_GLIDE_OFF),
 ];
 
+/// Whether the red vignette shows at low health (`draw::LOW_HEALTH_VIGNETTE`).
+const LOW_HEALTH_VIGNETTE: &[(&str, &str)] = &[
+    ("true", strings::LOW_HEALTH_VIGNETTE_ON),
+    ("false", strings::LOW_HEALTH_VIGNETTE_OFF),
+];
+
 /// Whether the character always faces where the camera looks with its
 /// weapons put away (`camera_tune::FACE_FORWARD`), or stands still while
 /// the camera turns around it until it moves.
@@ -730,6 +736,7 @@ const CAMERA_BUTTONS: &[&str] = &[
     "BTN_FOLLOW",
     "BTN_FADE",
     "BTN_RETICLE",
+    "BTN_VIGNETTE",
 ];
 
 /// How wide the menus are drawn (`MenuWidth`).
@@ -777,7 +784,7 @@ enum Reshape {
     Unlinked,
 }
 
-/// Each page's changes to its layout. The camera page has seven buttons
+/// Each page's changes to its layout. The camera page has eight buttons
 /// where its layout's sliders stand (the sliders are hidden). The default
 /// camera's page has the "Always Face Forward" button above its sliders
 /// and its preset under them. The melee and guns cameras' pages have the
@@ -1026,8 +1033,9 @@ const PAGES: [Spec; 14] = [
     },
     // Ours, on the sound page's layout: the ways to the default, melee and
     // guns cameras' pages, how closely the camera follows, whether the body
-    // fades near it, and the way to the Reticle Visibility page. The
-    // layout's sliders are hidden here.
+    // fades near it, the way to the Reticle Visibility page, and whether
+    // the red vignette shows at low health. The layout's sliders are hidden
+    // here.
     Spec {
         name: "options_camera",
         layout: "optsound",
@@ -1058,6 +1066,10 @@ const PAGES: [Spec; 14] = [
             ("BTN_FOLLOW", Cycle("camera.tracking", CAMERA_FOLLOW)),
             ("BTN_FADE", Cycle("camera.body_fade", ON_OFF)),
             ("BTN_RETICLE", OpenAs("options_reticle", strings::RETICLE)),
+            (
+                "BTN_VIGNETTE",
+                Cycle(crate::draw::LOW_HEALTH_VIGNETTE, LOW_HEALTH_VIGNETTE),
+            ),
             ("BTN_DEFAULT", Defaults),
             ("BTN_BACK", Back),
         ],
@@ -1070,6 +1082,7 @@ const PAGES: [Spec; 14] = [
             ("BTN_FOLLOW", Ours(strings::CAMERA_FOLLOW_HELP)),
             ("BTN_FADE", Ours(strings::BODY_FADE_HELP)),
             ("BTN_RETICLE", Ours(strings::RETICLE_HELP)),
+            ("BTN_VIGNETTE", Ours(strings::LOW_HEALTH_VIGNETTE_HELP)),
         ],
     },
     // Ours, the same layout: the default camera, while the weapons are

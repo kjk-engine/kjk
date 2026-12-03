@@ -309,7 +309,7 @@ impl Plugin for DisplayPlugin {
                 PostUpdate,
                 cameras_in_step.before(bevy::camera::CameraUpdateSystems),
             )
-            .add_systems(Last, (show, trial_settles, brightness, facts))
+            .add_systems(Last, (show, trial_settles, brightness, low_health, facts))
             .add_systems(Pace, pace);
         if cfg!(windows) {
             app.add_systems(Last, fill_screen.after(show));
@@ -1514,6 +1514,52 @@ fn brightness(display: Res<Display>, mut composites: Query<&mut UiComposite>) {
     for mut composite in &mut composites {
         if composite.gamma != display.gamma {
             composite.gamma = display.gamma;
+        }
+    }
+}
+
+/// The share of the player's most health at or under which the low health
+/// vignette creeps in.
+const LOW_HEALTH: f32 = 0.25;
+
+/// How long the low health vignette takes to creep in or out (seconds).
+const LOW_HEALTH_CREEP_SECONDS: f32 = 1.0;
+
+/// The low health vignette (`UiComposite::vignette`, drawn by
+/// `ui_composite.wgsl` under every screen): while the HUD shows the player's
+/// health at a quarter of its most or less, and the camera page's "Low
+/// Health Vignette" is on (`ui::draw::low_health_vignette`), it creeps in
+/// from the screen's edges over a second; otherwise it creeps back out over
+/// a second. A run's `dump` writes how far it is in (`low_health`).
+fn low_health(
+    time: Res<Time>,
+    ui: Option<Res<Ui>>,
+    mut composites: Query<&mut UiComposite>,
+    (mut facts, dump_due): (ResMut<console::DumpFacts>, Res<console::DumpDue>),
+) {
+    let low = ui.as_deref().is_some_and(|ui| {
+        ui::draw::low_health_vignette(&ui.vm.settings)
+            && ui.vm.hud.as_ref().is_some_and(|hud| {
+                let (hp, most) = hud.hp;
+                most > 0 && (hp as f32) <= LOW_HEALTH * most as f32
+            })
+    });
+    let step = time.delta_secs() / LOW_HEALTH_CREEP_SECONDS;
+    for mut composite in &mut composites {
+        let toward = if low { 1.0 } else { 0.0 };
+        let now = if low {
+            (composite.vignette + step).min(toward)
+        } else {
+            (composite.vignette - step).max(toward)
+        };
+        if composite.vignette != now {
+            composite.vignette = now;
+        }
+        if dump_due.0 {
+            facts.0.insert(
+                "low_health".into(),
+                serde_json::json!({ "low": low, "vignette": composite.vignette }),
+            );
         }
     }
 }

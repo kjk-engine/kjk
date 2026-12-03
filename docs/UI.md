@@ -716,12 +716,22 @@ Running and checking:
 - The options (`ui::screens::options`, a table per page): gameplay's
   inverted camera and its Camera page (ours, on TSL's unused second
   reverse box, drawn as the Mouse Settings button is; `optsound`'s layout
-  with its sliders hidden and seven copies of its Advanced button in their
-  place, `screens::stack_under` and `screens::raise_to`). The seven buttons
+  with its sliders hidden and eight copies of its Advanced button in their
+  place, `screens::stack_under` and `screens::raise_to`). The eight buttons
   open the Default Camera, Melee Camera and Guns Camera pages, set
   whether the camera glides between them, how closely the camera follows
-  and the body's fade (`MOVEMENT.md`), and open the Reticle Visibility
-  page (below). Each of
+  and the body's fade (`MOVEMENT.md`), open the Reticle Visibility page
+  (below), and turn the Low Health Vignette on or off
+  (`display.low_health_vignette`, on by default). While it is on and the
+  HUD shows the player's health at a quarter of its most or less, a red
+  vignette creeps in from the screen's edges over a second, and creeps
+  back out over a second once the health rises above a quarter
+  (`display::low_health`). The composite pass draws it into the world
+  under every screen and HUD element (`ui_composite.wgsl`): red at the
+  edges, thinning towards the middle, at most 60% opaque, never more than
+  a quarter of the way in, with a clear oval middle as wide as the
+  screen is, wider on an ultrawide screen. A photo mode shot leaves it
+  out. Each of
   the three cameras' pages is the same layout again: distance, height,
   shoulder and field of view on its sliders and the preset on its
   Advanced button, moved into the sliders' box. The default camera's page

@@ -441,6 +441,18 @@ pub fn reticle_on(settings: &std::collections::BTreeMap<String, String>, key: &s
     }
 }
 
+/// The setting of the camera page's "Low Health Vignette": `false` turns
+/// off the red vignette round the screen's edges at a quarter of the
+/// player's health or less (`game::low_health`). It is on unless the
+/// setting says `false`.
+pub const LOW_HEALTH_VIGNETTE: &str = "display.low_health_vignette";
+
+/// Whether "Low Health Vignette" is on in `settings`: on unless its setting
+/// says `false`.
+pub fn low_health_vignette(settings: &std::collections::BTreeMap<String, String>) -> bool {
+    settings.get(LOW_HEALTH_VIGNETTE).map(String::as_str) != Some("false")
+}
+
 /// The setting of kjk's Reticle option "Interaction reticle on enemies":
 /// `true` draws the reticle round a hostile target too, in the games' red
 /// (`screens::hud::interaction_reticle_texture`). `false` draws it only

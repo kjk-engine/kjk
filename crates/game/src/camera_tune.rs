@@ -259,9 +259,14 @@ pub(crate) fn slider_of(key: &str) -> Option<&'static Profile> {
 /// cameras, how it follows, whether the body fades, and all three cameras.
 /// The camera page's Default button puts all of them back.
 pub(crate) fn defaults() -> impl Iterator<Item = (&'static str, &'static str)> {
-    [(GLIDE, "true"), (TRACKING, "ja"), (BODY_FADE, "true")]
-        .into_iter()
-        .chain(PROFILES.into_iter().flat_map(Profile::defaults))
+    [
+        (GLIDE, "true"),
+        (TRACKING, "ja"),
+        (BODY_FADE, "true"),
+        (ui::draw::LOW_HEALTH_VIGNETTE, "true"),
+    ]
+    .into_iter()
+    .chain(PROFILES.into_iter().flat_map(Profile::defaults))
 }
 
 /// An older settings file's guns preset `same` (the guns using the
