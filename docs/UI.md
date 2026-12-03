@@ -1556,8 +1556,10 @@ KOTOR's click on a door, container or creature, made for the JA camera:
   see turns the view onto it, to the middle of the screen, in a time as
   long as the turn is wide: a quarter of a second for a half turn, an
   eighth for a quarter turn (`target_view::LookTurn`), worked out from the
-  camera, with up to three short turns after it to settle a near object
-  in the middle. While a pad plays and the target offers more
+  point the camera swings round (the character's crosshair) so that it
+  heads straight for the object, with up to three short turns after it,
+  each from the camera, to settle a near object in the middle, while each
+  brings it nearer. While a pad plays and the target offers more
   than one action, those two actions' bound buttons are drawn beside the
   first and the last slot (`pad::cycle_badges`). A locked door or container: Open (its key, else its
   fail-to-open script and "Locked"), Security, Security with the best

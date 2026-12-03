@@ -162,11 +162,21 @@ pub(crate) const SETTLES: u8 = 3;
 /// stepped to counts as there, with no turn to settle it (`LookTurn`).
 const SETTLED_DEGREES: f32 = 1.5;
 
+/// How much nearer the middle each short turn that settles an object
+/// stepped to must leave it than the one before (a share of the one
+/// before's turn), or the settling stops (`LookTurn`).
+const SETTLE_NEARER: f32 = 0.8;
+
 /// The turn that points the scene's camera at `middle` (the game's space,
 /// metres): degrees to the right and down, as `pad::Actions::turn` takes
-/// them. None without a scene camera.
+/// them. None without a scene camera. It is measured from `pivot`, the
+/// point the camera swings round as the view turns (the character's
+/// crosshair, `sim::combat::mind::crosshair`), so that the camera heads
+/// straight for the object, or else from the camera itself, for the short
+/// turns that settle it in the middle.
 fn camera_turn(
     middle: [f32; 3],
+    pivot: Option<Vec3>,
     cameras: &Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
 ) -> Option<Vec2> {
     use collision::trig::atan2_deg;
@@ -178,7 +188,7 @@ fn camera_turn(
         (atan2_deg(-d.z, flat), atan2_deg(d.y, d.x))
     };
     let (pitch, yaw) = angles(to_game * *place.forward());
-    let from = to_game * place.translation();
+    let from = pivot.unwrap_or_else(|| to_game * place.translation());
     let (to_pitch, to_yaw) = angles(Vec3::from_array(middle) - from);
     Some(Vec2::new(turn(yaw, to_yaw), turn(to_pitch, pitch)))
 }
@@ -586,8 +596,16 @@ fn project(
     ),
     mut ui: ResMut<Ui>,
     (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
-    mut last: Local<Option<ui::vm::TargetPoint>>,
+    (presented, own): (Option<Res<PresentedSnapshot>>, Option<Res<OwnSeat>>),
+    (mut last, mut settled_off): (Local<Option<ui::vm::TargetPoint>>, Local<f32>),
 ) {
+    // The point the camera swings round as the view turns: the own body's
+    // crosshair (the game's space, metres).
+    let pivot = presented
+        .as_deref()
+        .zip(own.as_deref())
+        .and_then(|(presented, own)| presented.0.current().body(own.0)?.player)
+        .map(|me| Vec3::from_array(sim::combat::mind::crosshair(&me)) * collision::UNIT);
     // The Reticle options "Interaction reticle on enemies" and
     // "Interaction reticle on non-enemies".
     let on_foes = ui::draw::kjk_option(&ui.vm.settings, ui::draw::ENEMY_RETICLE);
@@ -640,8 +658,9 @@ fn project(
     {
         targeted.look_due = false;
         look_turn.1 = 0;
+        *settled_off = f32::INFINITY;
         look_turn.0 = (!seen_on_screen(middle, &cameras))
-            .then(|| camera_turn(middle, &cameras))
+            .then(|| camera_turn(middle, pivot, &cameras))
             .flatten()
             .map(|rest| Turning {
                 left_ms: turn_ms(rest),
@@ -650,18 +669,25 @@ fn project(
             });
     } else if look_turn.1 > 0 && look_turn.0.is_none() {
         // A turn has ended: a short one more if the object is not yet in
-        // the middle of the screen.
+        // the middle of the screen, while each comes nearer. One that came
+        // no nearer met the camera's limit (a near object far below, the
+        // most the view looks down): the camera stays where it is.
         let settles = look_turn.1;
         look_turn.1 = 0;
+        let off = *settled_off;
         look_turn.0 = body
             .filter(|_| stepped_now)
-            .and_then(|(middle, _)| camera_turn(middle, &cameras))
+            .and_then(|(middle, _)| camera_turn(middle, None, &cameras))
             .filter(|rest| rest.abs().max_element() > SETTLED_DEGREES)
+            .filter(|rest| rest.length() < off * SETTLE_NEARER)
             .map(|rest| Turning {
                 left_ms: turn_ms(rest),
                 rest,
                 settles,
             });
+        *settled_off = look_turn
+            .0
+            .map_or(f32::INFINITY, |turning| turning.rest.length());
     }
     target.reticle = targeted
         .object
