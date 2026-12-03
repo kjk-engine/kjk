@@ -177,7 +177,7 @@ pub(crate) fn count_gpu_objects(
         return;
     }
     samples.since_gpu_objects = 0;
-    let Some(report) = instance.and_then(|instance| instance.0.generate_report()) else {
+    let Some(report) = instance.and_then(|instance| instance.generate_report()) else {
         return;
     };
     let hub = &report.hub;
