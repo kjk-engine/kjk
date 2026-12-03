@@ -551,8 +551,10 @@ fn project(
 /// The head's node, which a creature's reticle is centred on
 /// (`body_middle`), as the original games place it, by the names the games'
 /// models give it: the people's (`head_g`, Carth, Calo Nord) and the Hutt's
-/// (`head`, Zax).
-const HEAD_NODES: &[&str] = &["head_g", "head"];
+/// (`head`, Zax). A body whose head is a model of its own, hung on its
+/// `headhook` (the Republic soldier's, Trask), has neither, and takes the
+/// hook, at the head's base.
+const HEAD_NODES: &[&str] = &["head_g", "head", "headhook"];
 
 /// Where creature `id`'s reticle is centred (Bevy's space): its head node
 /// as it is posed now (`HEAD_NODES`), or, for a model with none (a droid,
