@@ -104,19 +104,29 @@ pub struct Targeted {
     /// Once the object stepped to is the target, `project` checks whether
     /// the camera sees it, and turns the view onto it if not (`LookTurn`).
     look_due: bool,
+    /// Until when (ms, real time) the object stepped to counts from what
+    /// the view picks, whatever that is: while the view turns onto it and
+    /// for `TURN_SETTLE_MS` after, while the picks catch up with the camera.
+    anchored_until: u64,
 }
+
+/// How long after the view turns onto an object stepped to it stays the
+/// target whatever the view picks (ms, `Targeted::anchored_until`): the
+/// presented view and the pick's hold (`Hold`) catch up with the camera
+/// in that time.
+const TURN_SETTLE_MS: u64 = 400;
 
 /// The view turning onto an object stepped to off the screen
 /// (`Targeted::look_due`), and, once a turn ends, the number of the short
 /// turn that `project` may make next to settle the object in the middle of
-/// the screen (0 for none). `project`
-/// works out the whole turn from the scene's camera (`camera_turn`) as it
-/// starts, and `pick_view` turns the view by a share of what is left of it
-/// each frame, as a mouse would, in the glide camera's time
-/// (`play_view::GLIDE_MS`). The camera swings round the character rather
-/// than turning where it stands, so a near object may end off the middle:
-/// up to `SETTLES` short turns more (`SETTLE_MS`), each from where the
-/// camera is, bring it there.
+/// the screen (0 for none). `project` works out the whole turn from the
+/// scene's camera (`camera_turn`) as it starts, and `pick_view` turns the
+/// view by a share of what is left of it each frame, as a mouse would, in
+/// a time as long as the turn is wide (`turn_ms`: a half turn in
+/// `HALF_TURN_MS`). The camera swings round the character rather than
+/// turning where it stands, so a near object may end off the middle: up to
+/// `SETTLES` short turns more, each from where the camera is, bring it
+/// there.
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
 pub(crate) struct LookTurn(pub Option<Turning>, pub u8);
 
@@ -133,9 +143,16 @@ pub(crate) struct Turning {
     pub settles: u8,
 }
 
-/// How long the short turn that settles an object stepped to in the
-/// middle of the screen takes (ms, `LookTurn`).
-const SETTLE_MS: f32 = 120.0;
+/// How long the view takes to turn half round onto an object stepped to
+/// off the screen (ms, `LookTurn`). A turn takes as much of it as it is
+/// wide: a quarter turn half of it (`turn_ms`).
+const HALF_TURN_MS: f32 = 250.0;
+
+/// How long the view takes to make `turn` (degrees across and down,
+/// `LookTurn`): `HALF_TURN_MS` for each 180 degrees of it.
+fn turn_ms(turn: Vec2) -> f32 {
+    turn.length() / 180.0 * HALF_TURN_MS
+}
 
 /// The most short turns that settle an object stepped to in the middle of
 /// the screen (`LookTurn`).
@@ -627,7 +644,7 @@ fn project(
             .then(|| camera_turn(middle, &cameras))
             .flatten()
             .map(|rest| Turning {
-                left_ms: crate::play_view::GLIDE_MS,
+                left_ms: turn_ms(rest),
                 rest,
                 settles: 0,
             });
@@ -641,7 +658,7 @@ fn project(
             .and_then(|(middle, _)| camera_turn(middle, &cameras))
             .filter(|rest| rest.abs().max_element() > SETTLED_DEGREES)
             .map(|rest| Turning {
-                left_ms: SETTLE_MS,
+                left_ms: turn_ms(rest),
                 rest,
                 settles,
             });
@@ -1161,7 +1178,10 @@ fn target(
             natural = targeted.hold.update(picked, now);
             // While the view turns onto it, it stays, whatever the view
             // sweeps past, and counts from what the view picks at the end.
-            if look_turn.0.is_some()
+            if look_turn.0.is_some() || look_turn.1 > 0 {
+                targeted.anchored_until = now + TURN_SETTLE_MS;
+            }
+            if now < targeted.anchored_until
                 && let Some(stepped) = targeted.stepped.as_mut()
             {
                 stepped.from = natural;

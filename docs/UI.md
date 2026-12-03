@@ -1553,8 +1553,9 @@ KOTOR's click on a door, container or creature, made for the JA camera:
   behind the player too (`sim::target::stepping`): stepping on lands on its first interaction,
   stepping back on its last. The object stepped to stays the target until
   the view picks something else (`Targeted::stepped`). One the camera does not
-  see turns the view onto it, to the middle of the screen, in the glide
-  camera's half a second (`target_view::LookTurn`), worked out from the
+  see turns the view onto it, to the middle of the screen, in a time as
+  long as the turn is wide: a quarter of a second for a half turn, an
+  eighth for a quarter turn (`target_view::LookTurn`), worked out from the
   camera, with up to three short turns after it to settle a near object
   in the middle. While a pad plays and the target offers more
   than one action, those two actions' bound buttons are drawn beside the
