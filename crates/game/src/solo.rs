@@ -356,12 +356,25 @@ fn server_config(
 }
 
 /// This build, named `name`, with `games`' world data
-/// (`Credentials::check` compares them). The build names the rulebook's
-/// edition too: two builds of one commit whose books were edited apart
-/// (a playtest's change not yet committed) play by different rules.
+/// (`Credentials::check` compares them). Uses compile-time defaults; callers
+/// with an active runtime rulebook should use [`credentials_with_rules`].
 pub fn credentials(name: &str, games: Vec<GameFingerprint>) -> Credentials {
+    credentials_with_rules(name, games, &rules::DEFAULTS)
+}
+
+/// [`credentials`] stamped with `book.handshake_edition()` so co-op peers
+/// running mismatched runtime rule overlays are rejected cleanly at handshake.
+pub fn credentials_with_rules(
+    name: &str,
+    games: Vec<GameFingerprint>,
+    book: &rules::RuleBook,
+) -> Credentials {
     Credentials {
-        build: format!("{} rules {:016x}", env!("KJK_GIT_SHA"), rules::EDITION),
+        build: format!(
+            "{} rules {:016x}",
+            env!("KJK_GIT_SHA"),
+            book.handshake_edition()
+        ),
         games,
         name: name.to_string(),
         reconnect: None,
@@ -419,9 +432,34 @@ impl Solo {
         listen: Option<Box<Listen>>,
         folder: &Path,
     ) -> Result<Solo, String> {
+        Self::new_with_rules(
+            level,
+            request,
+            rate,
+            start,
+            listen,
+            folder,
+            Arc::new(rules::RuleBook::defaults()),
+        )
+    }
+
+    /// [`Self::new`] whose loopback client predicts and rebases with `rules`.
+    pub fn new_with_rules(
+        level: &Level,
+        request: LevelRequest,
+        rate: TickRate,
+        start: &Snapshot,
+        listen: Option<Box<Listen>>,
+        folder: &Path,
+        rules: Arc<rules::RuleBook>,
+    ) -> Result<Solo, String> {
         let (socket, credentials, join_key) = match listen {
             Some(listen) => (Some(listen.socket), listen.credentials, listen.join_key),
-            None => (None, credentials("local", Vec::new()), None),
+            None => (
+                None,
+                credentials_with_rules("local", Vec::new(), &rules),
+                None,
+            ),
         };
         let hosting = socket.is_some();
         // Under MDA a host with stance sets names them, so a guest must
@@ -520,6 +558,7 @@ impl Solo {
                 audit: false,
                 key: join_key,
                 rebuild_beside: true,
+                rules,
                 ..ClientConfig::default()
             },
         )

@@ -33,16 +33,6 @@ use crate::combat::{mind, pace};
 use crate::math::{self, Vec3};
 use crate::motion::{self, MotionState};
 use crate::rng::SimRng;
-use rules::duel::block;
-use rules::duel::bolts;
-use rules::duel::difficulty;
-use rules::duel::disarm;
-use rules::duel::gains;
-use rules::duel::kicks;
-use rules::duel::locks;
-use rules::duel::master;
-use rules::duel::perfect;
-use rules::duel::wear;
 
 /// The heavy staggers a fighter is thrown into, one at random.
 const STAGGERS: [Move; 6] = [
@@ -89,20 +79,16 @@ fn chance(rng: &mut SimRng, percent: i32) -> bool {
 }
 
 impl Man {
-    fn pool(&self) -> u16 {
-        self.kit.pool
-    }
-
     /// A master of the blade: `master::LEVEL` levels or more. It wins saber
     /// locks against a character of a lower level, and its double-bladed
     /// lightsaber never wears down.
-    fn is_master(&self) -> bool {
-        self.sheet.level >= master::LEVEL
+    fn is_master(&self, book: &rules::RuleBook) -> bool {
+        self.sheet.level >= book.duel.master.level
     }
 
-    /// The most block points its level lets it hold (`standing::cap`).
-    fn cap(&self) -> u8 {
-        duel::standing::cap(self.sheet.level)
+    /// The most block points its level lets it hold (`standing::cap_with_rules`).
+    fn cap(&self, book: &rules::RuleBook) -> u8 {
+        duel::standing::cap_with_rules(self.sheet.level, book)
     }
 
     fn running(&self) -> bool {
@@ -155,12 +141,13 @@ impl Step<'_> {
     /// documentation); in a scene, its meters held (`meter::scene`).
     pub(super) fn duel_upkeep(&mut self) {
         let now = self.now;
+        let book = self.book;
         let rewards = self.rewards();
         for (at, killed) in rewards {
-            let cap = self.men[at].cap();
+            let cap = self.men[at].cap(book);
             let man = &mut self.men[at];
             let player = man.keyed;
-            meter::rewarded(&mut man.f, player, killed, cap);
+            meter::rewarded_with_rules(&mut man.f, player, killed, cap, book);
         }
         for at in 0..self.men.len() {
             let man = &self.men[at];
@@ -168,7 +155,7 @@ impl Step<'_> {
                 continue;
             }
             if man.scene {
-                let (player, cap) = (man.keyed, man.cap());
+                let (player, cap) = (man.keyed, man.cap(book));
                 meter::scene(&mut self.men[at].f, player, cap);
                 continue;
             }
@@ -176,11 +163,10 @@ impl Step<'_> {
             let mv = saber.current_move;
             let rest = meter::Rest {
                 player: man.keyed,
-                cap: man.cap(),
+                cap: man.cap(book),
                 constitution: man.kit.constitution,
                 on_ground: man.ps.ground.is_some(),
-                stance: meter::Stance::of(&man.ps),
-                crouched: man.ps.ducked(),
+                stance: meter::Stance::of_with_rules(&man.ps, book),
                 floored: saber.floored(),
                 locked: saber.locked(now),
                 busy: mv.attack() || mv.in_between() || mv.parry() || mv.bounce() || mv.broken(),
@@ -192,11 +178,11 @@ impl Step<'_> {
                     || saber.blocked != Blocked::None,
                 recovering: man.f.force.recover_until > now,
                 under_fire: !man.keyed
-                    && defence::bolts_turned_lately(&man.f, self.tick, self.msec) > 0,
+                    && defence::bolts_turned_lately_with_rules(&man.f, self.tick, self.msec, book)
+                        > 0,
             };
             let man = &mut self.men[at];
-            let pool = man.pool();
-            meter::refill(&mut man.f, pool, rest, now);
+            meter::refill_with_rules(&mut man.f, rest, now, book);
             if man.blade().is_none() {
                 continue;
             }
@@ -214,7 +200,7 @@ impl Step<'_> {
                 saber.duel.wear = 0;
                 saber.second_off = false;
             }
-            let worn = saber.duel.wear >= wear::LEVELS[1];
+            let worn = saber.duel.wear >= book.duel.wear.levels[1];
             if worn && !saber.duel.broken && !saber.current_move.attack() {
                 self.duel_break(at);
             }
@@ -237,6 +223,7 @@ impl Step<'_> {
     /// the ordinary block did.
     fn duel_late_perfect(&mut self, d: usize) {
         let now = self.now;
+        let book = self.book;
         let man = &self.men[d];
         let state = &man.f.saber.duel;
         if !man.keyed || !state.block_held || !state.aimed || man.f.saber.locked(now) {
@@ -251,7 +238,7 @@ impl Step<'_> {
         let ago = self.tick.saturating_sub(blow.tick) * u64::from(self.msec);
         let blow_at = now.saturating_sub(ago);
         let late = state.aimed_at.saturating_sub(blow_at);
-        if state.perfect_at >= blow_at || !exchange::in_late_grace(late) {
+        if state.perfect_at >= blow_at || !exchange::in_late_grace_with_rules(late, book) {
             return;
         }
         let point = blow.at.map_or(man.ps.origin, |at| at.map(|v| v as f32));
@@ -266,7 +253,7 @@ impl Step<'_> {
             return;
         }
         let points = i32::from(self.men[a].f.saber.duel.points);
-        let x = exchange::Exchange::late_perfect(points);
+        let x = exchange::Exchange::late_perfect_with_rules(points, book);
         self.duel_apply(a, d, point, &x);
     }
 
@@ -303,10 +290,11 @@ impl Step<'_> {
     /// with one blade (`Duel::broken`, the weapon step), pushed back and
     /// staggered.
     fn duel_break(&mut self, at: usize) {
+        let push = self.book.duel.wear.push;
         let man = &mut self.men[at];
         man.f.saber.duel.broken = true;
         let (forward, ..) = math::angle_vectors([0.0, man.ps.view[1], 0.0]);
-        man.ps.velocity = math::mad(man.ps.velocity, -wear::PUSH, forward);
+        man.ps.velocity = math::mad(man.ps.velocity, -push, forward);
         self.duel_took(at, Took::Stagger, None);
     }
 
@@ -331,11 +319,12 @@ impl Step<'_> {
         by: Option<(usize, Move)>,
         down: bool,
     ) -> Guard {
+        let book = self.book;
         let man = &self.men[d];
         if man.keyed && !man.saber_out() {
             return Guard::None;
         }
-        let ahead = duel::in_front(man.ps.origin, man.ps.view[1], from);
+        let ahead = duel::in_front_with_rules(man.ps.origin, man.ps.view[1], from, book);
         if man.keyed {
             return match man.f.saber.duel.guard(self.now) {
                 _ if !ahead => Guard::None,
@@ -348,7 +337,7 @@ impl Step<'_> {
         if !man.guards(self.now) || down {
             return Guard::None;
         }
-        let lucky = block::FALLBACK * difficulty::LEVEL as u32;
+        let lucky = book.duel.block.fallback * book.duel.difficulty.level as u32;
         if ahead || self.rng.below(1000) < lucky {
             Guard::Npc
         } else {
@@ -365,7 +354,8 @@ impl Step<'_> {
             return true;
         }
         let (me, them) = (&self.men[d], &self.men[a]);
-        let (swing, turned) = aim::sides(&me.ps, &me.f.saber.turn, &them.ps, mv);
+        let (swing, turned) =
+            aim::sides_with_rules(&me.ps, &me.f.saber.turn, &them.ps, mv, self.book);
         aim::aimed(swing, turned)
     }
 
@@ -480,16 +470,31 @@ impl Step<'_> {
     /// Advanced rules.
     fn duel_odds(&mut self, a: usize, d: usize) -> (i64, bool) {
         use crate::combat::damage;
-        use crate::world::firing::in_hand;
+        use crate::world::firing::in_hand_with_rules;
+        let book = self.book;
         let (att, def) = (&self.men[a], &self.men[d]);
-        let weapon = att
-            .kit
-            .swing(att.style(), in_hand(&att.sheet, &att.f, att.f.hand));
-        let blocking = in_hand(&def.sheet, &def.f, def.f.hand);
-        let chance = duel::standing::block_chance(&att.sheet, &weapon, &def.sheet, &blocking);
-        let defending = crate::combat::forms::defending(&def.sheet, def.f.target == Some(att.id));
-        let odds = damage::confirming(&att.sheet, damage::odds(&att.sheet, &weapon, &defending));
-        let die = rules::interaction::checks::DIE;
+        let game = self.level.game();
+        let weapon = att.kit.swing_with_rules(
+            att.style(),
+            in_hand_with_rules(&att.sheet, &att.f, att.f.hand, book),
+            game,
+            book,
+        );
+        let blocking = in_hand_with_rules(&def.sheet, &def.f, def.f.hand, book);
+        let chance = duel::standing::block_chance_with_rules(
+            &att.sheet, &weapon, &def.sheet, &blocking, game, book,
+        );
+        let defending = crate::combat::forms::defending_with_rules(
+            &def.sheet,
+            def.f.target == Some(att.id),
+            book,
+        );
+        let odds = damage::confirming_with_rules(
+            &att.sheet,
+            damage::odds_with_rules(&att.sheet, &weapon, &defending, game, book),
+            book,
+        );
+        let die = book.interaction.checks.die;
         let d20 = i64::from(self.rng.below(die)) + 1;
         let rng = &mut *self.rng;
         let critical = damage::critical(d20, &weapon, &defending, Some(odds), &mut || {
@@ -541,20 +546,22 @@ impl Step<'_> {
         );
         // A fighter who neither guards nor swings does not lock blades: the
         // swing that strikes its blade goes on.
+        let book = self.book;
         let idle = guard == Guard::None && !side_d.attacking;
         if !idle
             && exchange::lock_chance(&side_a, &side_d)
-            && roll_between(self.rng, 1, locks::ODDS_OF) <= locks::SETTING
+            && roll_between(self.rng, 1, book.duel.locks.odds_of) <= book.duel.locks.setting
             && !self.men[d].player_at_rest()
             && self.try_lock(a, d)
         {
             parried(self);
             return true;
         }
-        let x = exchange::resolve(&side_a, &side_d, met);
+        let x = exchange::resolve_with_rules(&side_a, &side_d, met, book);
         if !x.passed {
             parried(self);
-            let upgradeable = exchange::late_upgradeable(&side_a, &side_d, met, &x);
+            let upgradeable =
+                exchange::late_upgradeable_with_rules(&side_a, &side_d, met, &x, book);
             self.men[d].f.saber.duel.late_swing = upgradeable.then_some(swung);
         }
         #[cfg(feature = "probes")]
@@ -580,12 +587,11 @@ impl Step<'_> {
     /// An exchange's costs, gains, perfect block, wear and moves.
     fn duel_apply(&mut self, a: usize, d: usize, point: Vec3, x: &exchange::Exchange) {
         let now = self.now;
+        let book = self.book;
         for (i, at) in [a, d].into_iter().enumerate() {
-            let cap = self.men[at].cap();
+            let cap = self.men[at].cap(book);
             let man = &mut self.men[at];
-            let pool = man.pool();
             meter::change(&mut man.f, x.points[i], cap);
-            meter::earn_force(&mut man.f, pool, x.force[i]);
         }
         if x.perfect {
             // One press of attack makes at most one perfect block, so the
@@ -595,9 +601,11 @@ impl Step<'_> {
             state.perfect_until = 0;
             if x.riposte {
                 let attacker = &mut self.men[a].f;
-                attacker.weapon_wait_ms = attacker.weapon_wait_ms.max(perfect::RIPOSTE_FREEZE_MS);
+                attacker.weapon_wait_ms = attacker
+                    .weapon_wait_ms
+                    .max(book.duel.perfect.riposte_freeze_ms);
                 attacker.saber.chain = 0;
-                self.men[d].f.saber.duel.riposte_until = now + perfect::RIPOSTE_MS;
+                self.men[d].f.saber.duel.riposte_until = now + book.duel.perfect.riposte_ms;
             }
         }
         let parried = matches!(
@@ -606,13 +614,17 @@ impl Step<'_> {
         );
         if x.stopped && !x.perfect && parried {
             self.duel_wear(a, d);
+            if !self.men[d].keyed {
+                let state = &mut self.men[d].f.saber.duel;
+                state.refill_at = state.refill_at.max(now + book.duel.refill.parry_hold_ms);
+            }
         }
         let mut took = self.duel_parry(d, x, point);
         // An empty block's disarm that the guard refuses (a blade that is not
         // a lightsaber, a lock, a scene, a disarm just made) knocks the
         // blocker down instead: a critical hit is a hard one.
         if x.emptied && took == Took::Disarm {
-            took = if self.duel_disarm(d, gains::DISARMED) {
+            took = if self.duel_disarm(d, book.duel.gains.disarmed) {
                 Took::Nothing
             } else {
                 Took::KnockedDown
@@ -636,6 +648,7 @@ impl Step<'_> {
     /// blow plays no parry. A fighter whose set lacks the parry, and a
     /// skipped good parry, take what the exchange gave.
     fn duel_parry(&mut self, d: usize, x: &exchange::Exchange, point: Vec3) -> Took {
+        let book = self.book;
         let took = x.took[1];
         let perfect = took == Took::Knockaway && x.perfect;
         if !perfect && !(x.good && took == Took::Parry) {
@@ -647,12 +660,13 @@ impl Step<'_> {
         // Jedi Defense feat nor the weapon's proficiency feat changes how a
         // block plays under the Advanced rules, and this path is the
         // Advanced rules' alone.
-        let met = duel::parry_met(
+        let met = duel::parry_met_with_rules(
             man.ps.origin,
             man.ps.eye_height,
             man.ps.view[1],
             point,
             man.blade().is_some(),
+            book,
         );
         let index = met.perfect(duel::parry_blades(saber.style), x.good && !perfect);
         let Some(sequence) =
@@ -676,7 +690,11 @@ impl Step<'_> {
             return if perfect { Took::Nothing } else { took };
         }
         let length = i64::from(sequence.frames) * i64::from(sequence.frame_lerp.abs());
-        let wait = duel::parry_wait(perfect, |low, high| roll_between(self.rng, low, high));
+        let wait = duel::parry_wait_with_rules(
+            perfect,
+            |low, high| roll_between(self.rng, low, high),
+            book,
+        );
         let now = self.now;
         let f = &mut self.men[d].f;
         f.weapon_wait_ms = wait;
@@ -694,11 +712,12 @@ impl Step<'_> {
     /// a double-bladed lightsaber's alone (KOTOR's sabers with a hilt that
     /// can break in two), not a master's, nor thrown or locked.
     fn duel_wear(&mut self, a: usize, d: usize) {
+        let book = self.book;
         let (att, def) = (&self.men[a], &self.men[d]);
         let staff = def.blade().is_some_and(|blade| blade.saber && blade.double);
         if !staff
-            || def.is_master()
-            || !meter::wears(def.keyed)
+            || def.is_master(book)
+            || !meter::wears_with_rules(def.keyed, book)
             || def.f.saber.duel.broken
             || def.f.saber.thrown.is_some()
             || def.f.saber.lock.is_some()
@@ -708,14 +727,15 @@ impl Step<'_> {
         let mv = att.f.saber.current_move;
         let special = mv.special() || duel::unblockable(mv);
         let raging = att.f.force.rage_until > self.now;
-        let worn = meter::wear_of(
+        let worn = meter::wear_of_with_rules(
             att.style(),
             special,
             raging,
             i32::from(def.f.saber.duel.points),
+            book,
         );
         let now = self.now;
-        meter::wear(&mut self.men[d].f.saber.duel, worn, now);
+        meter::wear_with_rules(&mut self.men[d].f.saber.duel, worn, now, book);
     }
 
     /// What `at` plays after an exchange (`exchange::Took`), as the blade's
@@ -725,7 +745,8 @@ impl Step<'_> {
     fn duel_took(&mut self, at: usize, mut took: Took, point: Option<Vec3>) {
         // A disarm the guard refuses cancels the swing: it bounces.
         if took == Took::Disarm {
-            if self.duel_disarm(at, gains::DISARMED) || !self.men[at].f.saber.current_move.attack()
+            if self.duel_disarm(at, self.book.duel.gains.disarmed)
+                || !self.men[at].f.saber.current_move.attack()
             {
                 return;
             }
@@ -733,7 +754,8 @@ impl Step<'_> {
         }
         if took == Took::KnockedDown {
             let now = self.now;
-            self.men[at].f.knock_down(now, kick::DOWN_MS);
+            let down_ms = self.book.saber_moves.kicks.down_ms;
+            self.men[at].f.knock_down(now, down_ms);
             return;
         }
         let man = &self.men[at];
@@ -745,7 +767,9 @@ impl Step<'_> {
         if reeling && (saber.floored() || saber.thrown.is_some()) {
             return;
         }
-        let guard = |man: &Man| point.map(|point| defence::parry_for(&man.ps, point, false));
+        let guard = |man: &Man| {
+            point.map(|point| defence::parry_for_with_rules(&man.ps, point, false, self.book))
+        };
         let (mv, blocked, pace) = match took {
             Took::Nothing | Took::Disarm | Took::KnockedDown => return,
             Took::Bounce(pace) => {
@@ -788,18 +812,19 @@ impl Step<'_> {
     /// points. Whether it was disarmed.
     pub(super) fn duel_disarm(&mut self, at: usize, gain: i32) -> bool {
         let now = self.now;
+        let book = self.book;
         let hilt = self.placed[at][0].map(|blade| blade.now.muzzle);
-        let cap = self.men[at].cap();
+        let cap = self.men[at].cap(book);
         let man = &mut self.men[at];
         let lightsaber = man.blade().is_some_and(|blade| blade.saber);
         if !man.saber_out() || !lightsaber || man.f.saber.lock.is_some() || man.scene {
             return false;
         }
-        if duel::guarded(&mut man.f.saber.duel, now) {
+        if duel::guarded_with_rules(&mut man.f.saber.duel, now, book) {
             return false;
         }
         let from = hilt.unwrap_or_else(|| mind::chest(&man.ps));
-        let knocked = Thrown::knocked(from, [0.0, 0.0, disarm::SPEED], now);
+        let knocked = Thrown::knocked(from, [0.0, 0.0, book.duel.disarm.speed], now);
         man.f.saber.thrown = Some(knocked);
         let state = &mut man.f.saber.duel;
         state.block_held = false;
@@ -813,12 +838,13 @@ impl Step<'_> {
     /// (`docs/SABER-RULES.md` 4.7): spent, it is disarmed; else knocked
     /// aside and charged.
     pub(super) fn duel_thrown_hit(&mut self, d: usize) {
-        let [under, cost] = block::THROWN;
+        let book = self.book;
+        let [under, cost] = book.duel.block.thrown;
         if self.men[d].meter() < under {
-            self.duel_disarm(d, gains::THROWN_DISARM);
+            self.duel_disarm(d, book.duel.gains.thrown_disarm);
             return;
         }
-        let cap = self.men[d].cap();
+        let cap = self.men[d].cap(book);
         meter::spend(&mut self.men[d].f, cost, cap);
         self.duel_took(d, Took::KnockedAside, None);
     }
@@ -845,6 +871,8 @@ impl Step<'_> {
     /// kicker regains `gains::KICK` Stamina in every case, which is 0.
     pub(super) fn duel_kicked(&mut self, a: usize, d: usize, kick: kick::Kick) {
         let now = self.now;
+        let book = self.book;
+        let k = &book.duel.kicks;
         let from = self.men[a].ps.origin;
         let man = &self.men[d];
         let state = man.f.saber.duel;
@@ -852,8 +880,8 @@ impl Step<'_> {
         let kicked = if !npc {
             let held = state.block_held
                 && !man.running()
-                && duel::in_front(man.ps.origin, man.ps.view[1], from)
-                && i32::from(state.points) >= kicks::LEAST
+                && duel::in_front_with_rules(man.ps.origin, man.ps.view[1], from, book)
+                && i32::from(state.points) >= k.least
                 && man.blade().is_some()
                 && man.ps.ground.is_some();
             if held || state.kick_guard_until > now {
@@ -862,17 +890,21 @@ impl Step<'_> {
                 Kicked::Down
             }
         } else {
-            let guards =
-                exchange::guards_kick(man.guards(now), state.tired(), man.f.saber.current_move);
+            let tired = exchange::tired_with_rules(i32::from(state.points), book);
+            let guards = exchange::guards_kick(man.guards(now), tired, man.f.saber.current_move);
             let kick_guard = state.kick_guard_until > now;
             let rng = &mut *self.rng;
-            exchange::npc_kicked(kick_guard, guards, state.tired(), |percent| {
-                chance(rng, percent)
-            })
+            exchange::npc_kicked_with_rules(
+                kick_guard,
+                guards,
+                tired,
+                |percent| chance(rng, percent),
+                book,
+            )
         };
         let (absorbed, guard_broken) = (kicked == Kicked::Absorbed, kicked == Kicked::GuardBroken);
-        let [absorbed_points, taken_points] = kicks::DRAINS;
-        let staggers = man.meter() > kicks::STAGGER_ABOVE;
+        let [absorbed_points, taken_points] = k.drains;
+        let staggers = man.meter() > k.stagger_above;
         if guard_broken {
             self.duel_took(d, Took::HeavyStagger, None);
         } else if absorbed {
@@ -883,20 +915,21 @@ impl Step<'_> {
                 let anims = &self.level.anims;
                 motion::react(&mut self.men[d].ps, anims, anim, false);
             }
-            if npc && chance(self.rng, kicks::SABER_OFF) {
+            if npc && chance(self.rng, k.saber_off) {
                 self.men[d].f.saber.on = false;
             }
         } else {
+            let kicks = &book.saber_moves.kicks;
             let man = &mut self.men[d];
-            let longer = kicks::DOWN_MS[usize::from(npc)];
-            man.f.knock_down(now, kick::DOWN_MS + longer);
+            let longer = k.down_ms[usize::from(npc)];
+            man.f.knock_down(now, kicks.down_ms + longer);
             man.f.saber.on = false;
             man.ps.velocity = math::scale(kick.direction, kick.push.0);
-            man.ps.velocity[2] = kick::LIFT;
-            man.f.saber.duel.kick_guard_until = now + kick_guard_ms(npc);
+            man.ps.velocity[2] = kicks.lift;
+            man.f.saber.duel.kick_guard_until = now + kick_guard_ms(npc, book);
         }
         let kicker = self.men[a].id;
-        let (kicked_cap, kicker_cap) = (self.men[d].cap(), self.men[a].cap());
+        let (kicked_cap, kicker_cap) = (self.men[d].cap(book), self.men[a].cap(book));
         let man = &mut self.men[d];
         let drain = if absorbed {
             absorbed_points
@@ -906,7 +939,7 @@ impl Step<'_> {
         meter::shift_points(&mut man.f.saber.duel, -drain, kicked_cap);
         man.f.last_attacker = Some((kicker, now));
         let kicker = &mut self.men[a];
-        meter::earn(&mut kicker.f, gains::KICK, kicker_cap);
+        meter::earn(&mut kicker.f, book.duel.gains.kick, kicker_cap);
     }
 
     /// A kick under a duel mode at `d`, whose saber is not out, and so is
@@ -914,12 +947,13 @@ impl Step<'_> {
     /// guard still keeps it on its feet. A fighter this kick knocks down
     /// guards against the next kicks from now.
     pub(super) fn duel_kick_guard(&mut self, d: usize, floors: bool) -> bool {
+        let book = self.book;
         let man = &mut self.men[d];
         if man.f.saber.duel.kick_guard_until > self.now {
             return true;
         }
         if floors {
-            man.f.saber.duel.kick_guard_until = self.now + kick_guard_ms(!man.keyed);
+            man.f.saber.duel.kick_guard_until = self.now + kick_guard_ms(!man.keyed, book);
         }
         false
     }
@@ -929,29 +963,33 @@ impl Step<'_> {
     /// strong win and a roll under it; a master holds it to a plain break
     /// `locks::DOWNGRADE`% of the time.
     pub(super) fn duel_super_break(&mut self, l: usize, strength: i32) -> bool {
-        locks::EXECUTIONS
-            && strength > locks::STRENGTH_ABOVE
-            && roll_between(self.rng, 0, locks::ROLLS[0]) < strength
-            && !(self.men[l].is_master() && chance(self.rng, locks::DOWNGRADE))
+        let book = self.book;
+        let dl = &book.duel.locks;
+        dl.executions
+            && strength > dl.strength_above
+            && roll_between(self.rng, 0, dl.rolls[0]) < strength
+            && !(self.men[l].is_master(book) && chance(self.rng, dl.downgrade))
     }
 
     /// A lock won by `w` over `l` with `strength` under a duel mode
     /// (`docs/SABER-RULES.md` 8.3): an execution of a weak loser, else a
     /// disarm tried; the loser held a while either way.
     pub(super) fn duel_lock_won(&mut self, w: usize, l: usize, strength: i32) {
-        let [_, execute_roll, offence_roll, disarm_roll] = locks::ROLLS;
-        let [weak_player, last_player, weak_npc] = locks::WEAK;
+        let book = self.book;
+        let dl = &book.duel.locks;
+        let [_, execute_roll, offence_roll, disarm_roll] = dl.rolls;
+        let [weak_player, last_player, weak_npc] = dl.weak;
         let loser = &self.men[l];
         let health = loser.health();
         let weak = if loser.keyed {
             health <= weak_player
         } else {
-            !loser.is_master() || health <= weak_npc
+            !loser.is_master(book) || health <= weak_npc
         };
-        let executes = locks::EXECUTIONS
-            && strength > locks::STRENGTH_ABOVE
+        let executes = dl.executions
+            && strength > dl.strength_above
             && weak
-            && self.men[w].offence() > roll_between(self.rng, 1, offence_roll)
+            && self.men[w].offence(book) > roll_between(self.rng, 1, offence_roll)
             && roll_between(self.rng, 0, execute_roll) < strength
             && (!self.men[l].keyed || health <= last_player);
         let plot = self.men[l].sheet.flags & flags::PLOT != 0;
@@ -980,7 +1018,7 @@ impl Step<'_> {
             };
             let mut odds = strength + rage;
             if two {
-                odds -= locks::TWO_HANDED;
+                odds -= dl.two_handed;
             }
             if winner.f.force.recover_until > now {
                 odds -= 1;
@@ -991,11 +1029,11 @@ impl Step<'_> {
             let staff = loser.style() == Style::Staff;
             let held = staff && roll_between(self.rng, 0, 1) == 0;
             if roll_between(self.rng, 0, disarm_roll) < odds && !held {
-                self.duel_disarm(l, gains::DISARMED);
+                self.duel_disarm(l, book.duel.gains.disarmed);
             }
         }
         let loser = &mut self.men[l];
-        loser.f.weapon_wait_ms = loser.ps.torso.timer + locks::STUN_MS;
+        loser.f.weapon_wait_ms = loser.ps.torso.timer + dl.stun_ms;
     }
 }
 
@@ -1011,8 +1049,38 @@ impl Step<'_> {
 /// the shooter's chest (strayed further by `world::bolts`, `creature_fate`). Its pose by the meter left (`bolts::BANDS`). The
 /// shooter's Precise Shot takes `penalty` off the deflection bonus that
 /// lowers the cost.
+#[cfg(feature = "probes")]
 #[allow(clippy::too_many_arguments)]
-pub(in crate::world) fn bolt_block(
+pub(crate) fn bolt_block(
+    player: bool,
+    fighter: &mut Fighter,
+    ps: &MotionState,
+    sheet: &Sheet,
+    bolt: &crate::combat::Missile,
+    at: Vec3,
+    on_blade: bool,
+    shot: (Option<Vec3>, i8),
+    step: (u64, u64),
+    rng: &mut SimRng,
+) -> Option<BoltFate> {
+    bolt_block_with_rules(
+        player,
+        fighter,
+        ps,
+        sheet,
+        bolt,
+        at,
+        on_blade,
+        shot,
+        step,
+        rng,
+        &rules::DEFAULTS,
+    )
+}
+
+/// [`bolt_block`] reading a live [`rules::RuleBook`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bolt_block_with_rules(
     player: bool,
     fighter: &mut Fighter,
     ps: &MotionState,
@@ -1023,8 +1091,9 @@ pub(in crate::world) fn bolt_block(
     (shooter, penalty): (Option<Vec3>, i8),
     (now, tick): (u64, u64),
     rng: &mut SimRng,
+    book: &rules::RuleBook,
 ) -> Option<BoltFate> {
-    let kit = Kit::of(sheet);
+    let kit = Kit::of_with_rules(sheet, book);
     if !bolt.blockable || !fighter.alive() || !shots::lit_lightsaber(&kit, fighter) {
         return None;
     }
@@ -1033,7 +1102,7 @@ pub(in crate::world) fn bolt_block(
     let tier = kit.jedi_defense;
     let top = crate::combat::sheet::feats::JEDI_DEFENSE.len() as u8;
     let top_tier = tier >= top;
-    let cap = duel::standing::cap(sheet.level);
+    let cap = duel::standing::cap_with_rules(sheet.level, book);
     let running = motion::anim::is_run(ps.legs.anim);
     let moving = math::flat_length(ps.velocity) > 0.0;
     let blocker = shots::Blocker {
@@ -1045,19 +1114,25 @@ pub(in crate::world) fn bolt_block(
         broken: current.broken(),
         kicking: current.kick(),
         pair: fighter.saber.style == Some(Style::Dual),
-        held_long: state.aimed && now >= state.aimed_at + perfect::HELD_LONG_MS,
+        held_long: state.aimed && now >= state.aimed_at + book.duel.perfect.held_long_ms,
     };
     let aimed = player && state.aimed;
-    let deflect = crate::world::firing::in_hand(sheet, fighter, fighter.hand).deflect;
+    let deflect =
+        crate::world::firing::in_hand_with_rules(sheet, fighter, fighter.hand, book).deflect;
     let deflect = crate::combat::passive::deflect_after(deflect, penalty);
-    let cost = shots::bolt_price(shots::cost(&blocker, aimed), tier, deflect);
+    let cost = shots::bolt_price_with_rules(
+        shots::cost_with_rules(&blocker, aimed, book),
+        tier,
+        deflect,
+        book,
+    );
     let left = meter::meter(fighter);
     let steady = !(current.broken() || current.kick() || fighter.saber.floored())
         && !(running && blocker.speeding);
     let (forward, ..) = math::angle_vectors(ps.view);
     let to_shooter = shots::to_shooter(ps.origin, shooter, bolt.velocity);
-    let covers = shots::in_arc(tier, forward, to_shooter);
-    let from_ahead = shots::in_arc(top, forward, to_shooter);
+    let covers = shots::in_arc_with_rules(tier, forward, to_shooter, book);
+    let from_ahead = shots::in_arc_with_rules(top, forward, to_shooter, book);
     // Neither a player nor a creature turns a bolt with less of the bar
     // than the block takes.
     let blocking = covers && left >= cost && (!player || (state.block_held && steady));
@@ -1080,9 +1155,9 @@ pub(in crate::world) fn bolt_block(
             (true, true, Some(_)) => shots::Aim::Shooter { head: true },
             (false, _, Some(_)) => shots::Aim::Shooter { head: false },
         };
-        shots::aim(aim, (at, toward), left, swinging, rng)
+        shots::aim_with_rules(aim, (at, toward), left, swinging, rng, book)
     } else if on_blade && from_ahead {
-        let [wild, master_wild] = bolts::WILD;
+        let [wild, master_wild] = book.duel.bolts.wild;
         let wild = if top_tier { master_wild } else { wild };
         meter::spend(fighter, wild.min(left), cap);
         let mut way = if player {
@@ -1091,15 +1166,22 @@ pub(in crate::world) fn bolt_block(
             math::sub(toward, at)
         };
         math::normalize(&mut way);
-        shots::aim(shots::Aim::Wild { way }, (at, toward), left, swinging, rng)
+        shots::aim_with_rules(
+            shots::Aim::Wild { way },
+            (at, toward),
+            left,
+            swinging,
+            rng,
+            book,
+        )
     } else {
         return None;
     };
     if blocking && fighter.weapon_wait_ms <= 0 {
-        let [aside, well] = bolts::BANDS;
+        let [aside, well] = book.duel.bolts.bands;
         let left = meter::meter(fighter);
         if left >= aside {
-            fighter.saber.blocked = defence::parry_for(ps, at, left >= well);
+            fighter.saber.blocked = defence::parry_for_with_rules(ps, at, left >= well, book);
         }
     }
     fighter.record(Event {
@@ -1119,10 +1201,10 @@ pub(in crate::world) fn bolt_block(
 
 /// How long a fighter knocked down by a kick guards against the next kicks
 /// under a duel mode (ms): an NPC's guard, or a player's.
-fn kick_guard_ms(npc: bool) -> u64 {
+fn kick_guard_ms(npc: bool, book: &rules::RuleBook) -> u64 {
     if npc {
-        kicks::CREATURE_GUARD_MS
+        book.duel.kicks.creature_guard_ms
     } else {
-        kicks::PLAYER_GUARD_MS
+        book.duel.kicks.player_guard_ms
     }
 }

@@ -237,7 +237,27 @@ const MAGIC: &[u8; 4] = b"KJKV";
 /// (`Talk::quiet`, `Talk::hide_replies`). The seats with a screen open are not
 /// saved. Old saves: an older save reads no reply shown, every seat joining
 /// nearby conversations, and chosen replies shown.
-pub const VERSION: u32 = 96 + crate::pending::SAVE;
+/// 97: a waiting script keeps the parameters a console command gave it
+/// (`Pending::params`). Old saves: old saves read no parameters for every
+/// waiting script, as no script waited with any.
+/// 98: keep `Effect::ForceJump` active and pending script effects in saves. Old
+/// saves: old saves have no pending ForceJump effects.
+/// 99: a kept companion sheet carries its Jedi Weapon Master class level
+/// (`Sheet::weapon_master_level`). Old saves: old saves read
+/// `weapon_master_level = 0` and recompute it when the sheet is next built.
+/// 100: a queued conversation carries the conversation that started it
+/// (`Action::Converse::after_talk`, `dialogue::Start::after_talk`). Old saves:
+/// old saves read `after_talk = None`: no queued conversation waits on an
+/// ending conversation.
+/// 101: a companion kept outside the party keeps the marks of the feat lines
+/// the player picked (`Picks::player`). Old saves: old saves read no player
+/// feat marks: no line of a companion kept outside the party counts as the
+/// player's pick until the player picks again.
+/// 102: dialog orientation and head-follow locks persist in `script::State`
+/// (`lock_turn`, `lock_head`) across conversations instead of living only on
+/// active conversations. Old saves: old saves read empty `lock_turn` and
+/// `lock_head` sets.
+pub const VERSION: u32 = 102 + crate::pending::SAVE;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 
@@ -449,6 +469,22 @@ impl Save {
         if let Some(tick) = tick {
             snapshot.tick = tick;
         }
+        // A fighter's recent events keep the clock of the session that
+        // recorded them. One stamped after the loaded tick would count as
+        // a new blow on every step until the clock caught up. Its held
+        // blows and the held bolts keep that clock too, and would stay held
+        // until it caught up.
+        for entity in &mut snapshot.entities {
+            if let Some(fighter) = entity.fighter.as_mut() {
+                fighter.forget_after(snapshot.tick);
+                for held in fighter.grace.iter_mut().flatten() {
+                    *held = held.restamped(snapshot.tick);
+                }
+            }
+            if let Some(missile) = entity.missile.as_mut() {
+                missile.held = missile.held.map(|held| held.restamped(snapshot.tick));
+            }
+        }
         let mut script = self.script.clone();
         let dropped = match (level.scripts(), level.place()) {
             (Some(library), Some(place)) => {
@@ -462,6 +498,34 @@ impl Save {
             for entity in &mut snapshot.entities {
                 if let Some(sheet) = entity.sheet.as_mut() {
                     *sheet = script.rearmed(library.items(), entity.id.0, *sheet);
+                }
+            }
+            let classes = library.classes();
+            let updates: Vec<(usize, crate::combat::Sheet)> = {
+                let instances = crate::Instances::in_snapshot(&level, &snapshot);
+                script
+                    .party
+                    .available
+                    .iter()
+                    .filter_map(|(&npc, slot)| {
+                        let id = slot.object?;
+                        let at = snapshot.entities.iter().position(|e| e.id.0 == id)?;
+                        let entity = &snapshot.entities[at];
+                        let base = entity
+                            .sheet
+                            .or_else(|| instances.of_entity(entity).and_then(|f| f.sheet))?;
+                        let mut sheet = base;
+                        classes.catch_up_companion(&mut sheet, npc);
+                        (sheet != base).then_some((at, sheet))
+                    })
+                    .collect()
+            };
+            for (at, sheet) in updates {
+                snapshot.entities[at].sheet = Some(sheet);
+            }
+            for (&npc, slot) in &mut script.party.available {
+                if let Some(kept) = slot.kept.as_mut() {
+                    classes.catch_up_companion(&mut kept.sheet, npc);
                 }
             }
         }
@@ -491,31 +555,28 @@ impl Save {
     }
 
     /// Queues the routines that make `wanted` the party (by party number) as
-    /// this save loads, for the co-op lobby's choices: the members not
-    /// wanted leave (`RemovePartyMember`), then each wanted companion
-    /// outside the party is made beside the first player and joins
-    /// (`SpawnAvailableNPC`, `AddPartyMember`). These are the routines the
-    /// games' own scripts call, so the story sees an ordinary party change.
+    /// this save loads, for the co-op lobby's choices: the members not wanted
+    /// leave and their creatures are dismissed (`calls::dismiss`, as the party
+    /// selection screen does), then each wanted companion outside the party is
+    /// made beside the first player and joins (`SpawnAvailableNPC`,
+    /// `AddPartyMember`).
     pub fn queue_party(&mut self, wanted: &[u8]) -> Result<(), String> {
         use crate::script::calls::{self, Call, int};
         let members = self.script.party.members.clone();
-        let leave = (members.iter())
-            .filter(|npc| !wanted.contains(npc))
-            .map(|npc| vec![int(i32::from(*npc)), Call::Routine("RemovePartyMember", 1)]);
-        let join = (wanted.iter())
-            .filter(|npc| !members.contains(npc))
-            .map(|npc| {
-                let npc = i32::from(*npc);
-                vec![
-                    Call::Routine("GetFirstPC", 0),
-                    Call::Routine("GetLocation", 1),
-                    int(npc),
-                    Call::Routine("SpawnAvailableNPC", 2),
-                    int(npc),
-                    Call::Routine("AddPartyMember", 2),
-                ]
-            });
-        for step in leave.chain(join).collect::<Vec<_>>() {
+        for npc in members.iter().filter(|npc| !wanted.contains(npc)) {
+            let name = calls::dismiss(*npc)?;
+            (self.script.pending).push(crate::script::Pending::new(&name, crate::script::MODULE));
+        }
+        for npc in wanted.iter().filter(|npc| !members.contains(npc)) {
+            let npc = i32::from(*npc);
+            let step = vec![
+                Call::Routine("GetFirstPC", 0),
+                Call::Routine("GetLocation", 1),
+                int(npc),
+                Call::Routine("SpawnAvailableNPC", 2),
+                int(npc),
+                Call::Routine("AddPartyMember", 2),
+            ];
             let name = calls::queued(&[step])?;
             (self.script.pending).push(crate::script::Pending::new(&name, crate::script::MODULE));
         }

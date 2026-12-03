@@ -3,14 +3,9 @@
 //! points as it goes, and turns its jump into a flip or a directional leap.
 
 use super::anim::{Parts, is_leap, is_special_move, play_flags};
-use super::{Anim, JUMP_SPEED, Move, motion_flags};
+use super::{Anim, Move, motion_flags};
 use crate::combat::saber::Kit;
 use crate::math;
-
-/// Heights above the start by level (0: a normal jump), and strengths by
-/// level from 1.
-const HEIGHT: [f32; 4] = rules::force::jump::HEIGHTS;
-const STRENGTH: [f32; 3] = rules::force::jump::STRENGTHS;
 
 /// The kit's Force jump level, 0 to 3: anyone with a Force pool jumps at
 /// level 1 at least.
@@ -82,16 +77,14 @@ impl Move<'_, '_> {
     /// The Force jump's part of the jump check: true when it took the step
     /// (the body is rising on the Force), so no plain jump starts.
     pub(super) fn force_jump(&mut self) -> bool {
-        let (cost_above, cost_points) = (
-            rules::force::jump::COST_ABOVE,
-            rules::force::jump::COST_POINTS,
-        );
+        let jump_rules = &self.rules.force.jump;
+        let (cost_above, cost_points) = (jump_rules.cost_above, jump_rules.cost_points);
+        let jump_speed = self.rules.movement.air.jump_speed;
 
         let Some(arms) = self.arms.as_deref_mut() else {
             return false;
         };
         let level = jump_level(arms.kit);
-        let max_fp = i32::from(arms.kit.max_fp);
         let fighter = &mut *arms.fighter;
         let now = self.time_ms;
         let ps = &mut *self.ps;
@@ -99,16 +92,18 @@ impl Move<'_, '_> {
         if ps.ground.is_some() || ps.origin[2] < ps.takeoff_z {
             fighter.force.jumping = false;
         }
+        // A flat number of hundredths of a Force point a payment, by how fast
+        // the body rises, divided by the rank's divisor: JA's share of the
+        // pool would charge a large pool far more (QUIRKS.md Q-0730).
         if fighter.force.jumping && fighter.force.jump_paid_at < now {
             let rate = cost_above
                 .iter()
                 .zip(cost_points)
                 .find(|&(&above, _)| ps.velocity[2] > above)
                 .map_or(0, |(_, points)| points);
-            let points = rate / i32::from(level.max(1));
-            fighter.fp = (fighter.fp - points * max_fp).max(0);
-            fighter.force.jump_paid_at =
-                now + rules::force::jump::PAY_EVERY_MS[usize::from(level >= 2)];
+            let points = rate / jump_rules.cost_divisor[usize::from(level.clamp(1, 3) - 1)];
+            fighter.fp = (fighter.fp - points).max(0);
+            fighter.force.jump_paid_at = now + jump_rules.pay_every_ms[usize::from(level >= 2)];
         }
 
         let legs = ps.legs.anim;
@@ -126,11 +121,11 @@ impl Move<'_, '_> {
         }
 
         let height = ps.origin[2] - ps.takeoff_z;
-        let top = HEIGHT[usize::from(level)];
-        let holding = fighter.fp > 0 && self.cmd.up >= rules::movement::keys::JUMP_AXIS;
+        let top = jump_rules.heights[usize::from(level)];
+        let holding = fighter.fp > 0 && self.cmd.up >= self.rules.movement.keys.jump_axis;
         let armed = fighter.weapon_wait_ms > 0;
-        if (height <= HEIGHT[0] || holding) && height < top && ps.takeoff_z != 0.0 {
-            if height > HEIGHT[0] {
+        if (height <= jump_rules.heights[0] || holding) && height < top && ps.takeoff_z != 0.0 {
+            if height > jump_rules.heights[0] {
                 let anim = if fighter.force.jumping {
                     if ps.legs.timer < 1 {
                         landing_pose(legs)
@@ -158,11 +153,11 @@ impl Move<'_, '_> {
                     );
                 }
             }
-            let strength = STRENGTH[usize::from(level) - 1];
-            ps.velocity[2] = (top - height) / top * strength / 10.0 + JUMP_SPEED;
+            let strength = jump_rules.strengths[usize::from(level) - 1];
+            ps.velocity[2] = (top - height) / top * strength / 10.0 + jump_speed;
             ps.flags |= motion_flags::JUMP_PRESSED;
-        } else if ps.velocity[2] > JUMP_SPEED {
-            ps.velocity[2] = JUMP_SPEED;
+        } else if ps.velocity[2] > jump_speed {
+            ps.velocity[2] = jump_speed;
         }
         self.cmd.up = 0;
         true

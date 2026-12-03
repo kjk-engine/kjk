@@ -20,7 +20,7 @@ pub(super) fn settle(
     // device, because a fill places only powers, feat attacks, grenades
     // and medpacs. The power wheel's list passes the real answer, and the
     // items' step places devices (`item_uses::usable`).
-    Rules::with(library, (false, &[]), |rules| {
+    Rules::with(level.0.game(), library, (false, &[]), |rules| {
         for (mut sheet, fighting, avatar) in &mut members {
             if !in_party(avatar, &fighting.0) {
                 continue;

@@ -18,6 +18,7 @@ pub mod anim_audit;
 mod cli_host;
 mod cli_join;
 mod cli_play;
+mod cli_profile;
 mod commands_verb;
 mod headless_net;
 mod installs_report;
@@ -46,6 +47,7 @@ probes!(
     ai_verbs,
     balance_verbs,
     bench,
+    boss_verbs,
     brawl_verbs,
     chain,
     check,
@@ -90,6 +92,7 @@ probes!(
     merchant_verbs,
     motion,
     move_verbs,
+    nav_scorecard,
     nav_verbs,
     net_bandwidth_verb,
     net_codec_verb,
@@ -107,6 +110,7 @@ probes!(
     detail_bake,
     light_kinds,
     lighting_pack,
+    lighting_sweep,
     room_light_fit,
     room_lights,
     routines_verbs,
@@ -117,8 +121,10 @@ probes!(
     scene_log,
     scene_sweep,
     scenes,
+    script_feat_probes,
     script_verbs,
     security_verbs,
+    seated_probes,
     sim_probes,
     sim_verbs,
     skeleton_probe,
@@ -240,6 +246,11 @@ enum Command {
         /// Check one folder for a game instead: `--check k1 <folder>`
         #[arg(long, num_args = 2, value_names = ["GAME", "FOLDER"])]
         check: Option<Vec<String>>,
+    },
+    /// Inspect and verify mod profiles and install purity. Opens no window.
+    Profile {
+        #[command(subcommand)]
+        cmd: cli_profile::ProfileCommand,
     },
     /// Every console command (`docs/CONSOLE.md`): its usage, the other
     /// names it is accepted by and its help. Opens no window.
@@ -656,6 +667,17 @@ enum LightingVerb {
         #[arg(long)]
         round: Option<String>,
     },
+    /// How bright each baked lightmap of an area is on screen, against the
+    /// game's own stored lightmap of the same name (`lighting_sweep`)
+    #[cfg(feature = "probes")]
+    Sweep {
+        /// k1 or tsl
+        game: String,
+        /// The area's module, which holds its stored lightmaps
+        module: String,
+        /// The area's folder of baked lightmaps
+        set: std::path::PathBuf,
+    },
     /// Write the second manifest of a lighting download packed before the
     /// exact lines, stamped over this machine's files (`lighting_pack`)
     #[cfg(feature = "probes")]
@@ -730,6 +752,9 @@ fn linux_environment() {
 /// Parses the command line and runs what it asks for.
 pub fn run() -> ExitCode {
     launch_times::start();
+    sim::combat::choose::log_choices(
+        std::env::var_os("KJK_CHOICE_LOG").is_some_and(|value| value == "1"),
+    );
     let cli = parse_cli();
     let size = cli.size.unwrap_or(scene::HEADLESS_SIZE);
     if cli.playtest_links {
@@ -760,6 +785,9 @@ pub fn run() -> ExitCode {
         )
     ) {
         installs::warm(&discover());
+    }
+    if cli.command.is_none() {
+        kjk_game::runtime::open_screens_default();
     }
     if let Some(id) = cli.load {
         if cli.command.is_some() || !saves::valid_id(&id) {
@@ -885,6 +913,7 @@ pub fn run() -> ExitCode {
         }) => anim_audit::cases::run(&args),
         Some(Command::Games) => games(),
         Some(Command::Installs { json, check }) => installs_report::run(json, check),
+        Some(Command::Profile { cmd }) => cli_profile::run(cmd),
         Some(Command::Modules { game, module }) => {
             modules::run(&discover(), &game, module.as_deref())
         }
@@ -981,6 +1010,10 @@ pub fn run() -> ExitCode {
                 label,
                 round,
             } => lighting_pack::run(&game, &folder, &out, &label, round.as_deref()),
+            #[cfg(feature = "probes")]
+            LightingVerb::Sweep { game, module, set } => {
+                lighting_sweep::run(&discover(), &game, &module, &set)
+            }
             #[cfg(feature = "probes")]
             LightingVerb::Restamp { manifest, zip, out } => {
                 lighting_pack::restamp(&manifest, &zip, &out)

@@ -169,3 +169,181 @@ pub fn applying(tag: &str) -> impl Iterator<Item = &'static Entry> + '_ {
 }
 
 include!(concat!(env!("OUT_DIR"), "/book.rs"));
+
+impl RuleBook {
+    /// Returns `true` when every field in this book equals [`DEFAULTS`].
+    pub fn is_default(&self) -> bool {
+        self.edition() == DEFAULTS.edition()
+    }
+
+    /// Handshake digest for multiplayer compatibility checks: returns
+    /// [`EDITION`] verbatim when all rules match defaults, or deterministically
+    /// mixes [`EDITION`] with [`Self::edition`] when runtime overrides are active.
+    pub fn handshake_edition(&self) -> u64 {
+        if self.is_default() {
+            return EDITION;
+        }
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for word in [EDITION, self.edition()] {
+            for b in word.to_le_bytes() {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        h
+    }
+
+    /// Applies sparse TOML overrides atomically (`chapter.section.rule = value`
+    /// or `[chapter.section.rule]\nvalue = value`) after verifying type, array
+    /// length, and `[min, max]` range constraints. If any override fails
+    /// validation, `self` is left unchanged.
+    pub fn apply_toml(&mut self, toml_src: &str) -> Result<usize, String> {
+        let doc = toml_edit::Document::parse(toml_src)
+            .map_err(|error| format!("rulebook override parse error: {error}"))?;
+        let mut candidate = self.clone();
+        let mut applied = 0usize;
+        fn walk(
+            book: &mut RuleBook,
+            table: &toml_edit::Table,
+            prefix: &str,
+            applied: &mut usize,
+        ) -> Result<(), String> {
+            for (key, item) in table.iter() {
+                let path = if prefix.is_empty() {
+                    key.to_string()
+                } else {
+                    format!("{prefix}.{key}")
+                };
+                match item {
+                    toml_edit::Item::Table(sub) => {
+                        if let Some(toml_edit::Item::Value(val)) = sub.get("value")
+                            && book.has_rule(&path)
+                        {
+                            for (sub_key, _) in sub.iter() {
+                                if sub_key != "value" && sub_key != "why" {
+                                    return Err(format!(
+                                        "{path}: unexpected override key `{sub_key}`"
+                                    ));
+                                }
+                            }
+                            book.set_rule_value(&path, val)?;
+                            *applied += 1;
+                        } else {
+                            walk(book, sub, &path, applied)?;
+                        }
+                    }
+                    toml_edit::Item::Value(val) => {
+                        if let Some(inline) = val.as_inline_table() {
+                            if let Some(inner) = inline.get("value")
+                                && book.has_rule(&path)
+                            {
+                                for (sub_key, _) in inline.iter() {
+                                    if sub_key != "value" && sub_key != "why" {
+                                        return Err(format!(
+                                            "{path}: unexpected override key `{sub_key}`"
+                                        ));
+                                    }
+                                }
+                                book.set_rule_value(&path, inner)?;
+                                *applied += 1;
+                            } else {
+                                return Err(format!("{path}: inline table has no known rule"));
+                            }
+                        } else {
+                            book.set_rule_value(&path, val)?;
+                            *applied += 1;
+                        }
+                    }
+                    _ => return Err(format!("{path}: unsupported TOML item")),
+                }
+            }
+            Ok(())
+        }
+        walk(&mut candidate, doc.as_table(), "", &mut applied)?;
+        *self = candidate;
+        Ok(applied)
+    }
+}
+
+mod parse_runtime {
+    use toml_edit::Value;
+
+    pub fn as_bool(value: &Value, path: &str) -> Result<bool, String> {
+        value
+            .as_bool()
+            .ok_or_else(|| format!("{path}: expected bool"))
+    }
+
+    pub fn as_float(value: &Value, range: Option<(f64, f64)>, path: &str) -> Result<f64, String> {
+        let number = value
+            .as_float()
+            .or_else(|| value.as_integer().map(|i| i as f64))
+            .ok_or_else(|| format!("{path}: expected number"))?;
+        if !number.is_finite() {
+            return Err(format!("{path}: non-finite number"));
+        }
+        if let Some((least, most)) = range
+            && !(least..=most).contains(&number)
+        {
+            return Err(format!("{path}: {number} outside range [{least}, {most}]"));
+        }
+        Ok(number)
+    }
+
+    pub fn as_int(value: &Value, range: Option<(f64, f64)>, path: &str) -> Result<i64, String> {
+        let int = value
+            .as_integer()
+            .ok_or_else(|| format!("{path}: expected integer"))?;
+        if let Some((least, most)) = range {
+            let number = int as f64;
+            if !(least..=most).contains(&number) {
+                return Err(format!("{path}: {number} outside range [{least}, {most}]"));
+            }
+        }
+        Ok(int)
+    }
+
+    pub fn array<T: Copy, const N: usize>(
+        value: &Value,
+        path: &str,
+        mut parse_one: impl FnMut(&Value, &str) -> Result<T, String>,
+    ) -> Result<[T; N], String> {
+        let items = value
+            .as_array()
+            .ok_or_else(|| format!("{path}: expected array of length {N}"))?;
+        if items.len() != N {
+            return Err(format!(
+                "{path}: expected array of length {N}, got {}",
+                items.len()
+            ));
+        }
+        let mut parsed = Vec::with_capacity(N);
+        for elem in items.iter() {
+            parsed.push(parse_one(elem, path)?);
+        }
+        parsed
+            .try_into()
+            .map_err(|_| format!("{path}: array length mismatch"))
+    }
+
+    macro_rules! int_conv {
+        ($name:ident, $ty:ty) => {
+            #[allow(dead_code)]
+            pub fn $name(raw: i64, path: &str) -> Result<$ty, String> {
+                <$ty>::try_from(raw)
+                    .map_err(|_| format!("{path}: {raw} does not fit `{}`", stringify!($ty)))
+            }
+        };
+    }
+
+    int_conv!(i64_to_i8, i8);
+    int_conv!(i64_to_i16, i16);
+    int_conv!(i64_to_i32, i32);
+    int_conv!(i64_to_i64, i64);
+    int_conv!(i64_to_isize, isize);
+    int_conv!(i64_to_u8, u8);
+    int_conv!(i64_to_u16, u16);
+    int_conv!(i64_to_u32, u32);
+    int_conv!(i64_to_u64, u64);
+    int_conv!(i64_to_usize, usize);
+}

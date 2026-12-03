@@ -35,11 +35,11 @@ pub use moves::{Block, Hold, Move, MoveData, Quad};
 pub use throw::Thrown;
 
 use crate::combat::damage;
+use crate::combat::passive::{self, Game};
 use crate::combat::picks::Melee;
 use crate::combat::sheet::{Blaster, Delivery, SaberShape, Sheet, Weapon, feats};
 use crate::snapshot::SimId;
 use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
-use rules::saber_moves::styles;
 
 /// A saber style (JA's `saberAnimLevel`), numbered as JA numbers them.
 /// Desann's and Tavion's (4 and 5) are left out: JA's multiplayer never
@@ -69,9 +69,15 @@ impl Style {
     /// carries (thousandths, `damage::Second`): the staff's and the pair's
     /// (`styles::SECOND_ATTACK`); none with one blade.
     pub fn second_attack(self) -> Option<u16> {
+        self.second_attack_with_rules(&rules::DEFAULTS)
+    }
+
+    /// [`Style::second_attack`] reading a live [`rules::RuleBook`].
+    pub fn second_attack_with_rules(self, book: &rules::RuleBook) -> Option<u16> {
+        let second_attack = book.saber_moves.styles.second_attack;
         match self {
-            Style::Staff => Some(styles::SECOND_ATTACK[0]),
-            Style::Dual => Some(styles::SECOND_ATTACK[1]),
+            Style::Staff => Some(second_attack[0]),
+            Style::Dual => Some(second_attack[1]),
             _ => None,
         }
     }
@@ -489,9 +495,6 @@ pub struct Kit {
     /// (strong), Two-Weapon Fighting (dual or staff) tiers.
     pub critical: u8,
     pub flurry: u8,
-    /// Master Flurry: Flurry's third rank for its penalties, which does not
-    /// raise the fast style's level.
-    pub master_flurry: bool,
     pub power: u8,
     pub two_weapon: u8,
     /// The melee line the dual style, then the staff style, carries
@@ -534,6 +537,11 @@ pub struct Throw {
 
 impl Kit {
     pub fn of(sheet: &Sheet) -> Kit {
+        Self::of_with_rules(sheet, &rules::DEFAULTS)
+    }
+
+    /// [`Kit::of`] reading a live [`rules::RuleBook`].
+    pub fn of_with_rules(sheet: &Sheet, book: &rules::RuleBook) -> Kit {
         let held = |hand: usize| match (hand, sheet.weapons[hand]) {
             (_, Some(weapon)) => match weapon.delivery {
                 Delivery::Blaster(blaster) => Held::Blaster(Gun {
@@ -549,8 +557,7 @@ impl Kit {
             hands: [held(0), held(1)],
             bare: sheet.weapons[0].is_none_or(|weapon| weapon.delivery == Delivery::Unarmed),
             critical: sheet.feats.count(&feats::CRITICAL_STRIKE),
-            flurry: sheet.feats.count(&feats::FLURRY),
-            master_flurry: sheet.feats.has(feats::MASTER_FLURRY),
+            flurry: passive::best_tier(&sheet.feats, &feats::FLURRY_RANKS) as u8,
             power: sheet.feats.count(&feats::POWER_ATTACK),
             two_weapon: sheet.feats.count(&feats::TWO_WEAPON_FIGHTING),
             picks: sheet.picks.blades(),
@@ -560,7 +567,7 @@ impl Kit {
             throw: throw::level(&sheet.powers).map(|(level, row)| Throw {
                 level,
                 row,
-                cost: rules::saber_throw::out::COST,
+                cost: book.saber_throw.out.cost,
             }),
             max_fp: sheet.force_points(),
             pool: sheet.pool(),
@@ -602,11 +609,16 @@ impl Kit {
     /// The offence level of `style` with `blade` (C8; JA's saber offence
     /// for the style).
     pub fn level(&self, style: Style, blade: Blade) -> u8 {
+        self.level_with_rules(style, blade, &rules::DEFAULTS)
+    }
+
+    /// [`Kit::level`] reading a live [`rules::RuleBook`].
+    pub fn level_with_rules(&self, style: Style, blade: Blade, book: &rules::RuleBook) -> u8 {
         match style {
             Style::Fast => self.flurry,
             Style::Medium => match self.critical.min(3) {
                 0 => u8::from(blade.proficient),
-                tier => styles::MEDIUM_LEVELS[usize::from(tier) - 1],
+                tier => book.saber_moves.styles.medium_levels[usize::from(tier) - 1],
             },
             Style::Strong => self.power,
             Style::Dual | Style::Staff => self.two_weapon,
@@ -678,13 +690,24 @@ impl Kit {
     /// style's level, `styles::DUELING` more with Dueling and one blade
     /// alone (C8).
     pub fn offence(&self, style: Style, blade: Blade, hand: u8) -> u8 {
+        self.offence_with_rules(style, blade, hand, &rules::DEFAULTS)
+    }
+
+    /// [`Kit::offence`] reading a live [`rules::RuleBook`].
+    pub fn offence_with_rules(
+        &self,
+        style: Style,
+        blade: Blade,
+        hand: u8,
+        book: &rules::RuleBook,
+    ) -> u8 {
         let alone = self.forced_style(hand).is_none() && !blade.double;
         let dueling = if self.dueling > 0 && alone {
-            styles::DUELING
+            book.saber_moves.styles.dueling
         } else {
             0
         };
-        self.level(style, blade) + dueling
+        self.level_with_rules(style, blade, book) + dueling
     }
 
     /// `weapon` as a blade swung in `style` carries it (I22 C8): the style's
@@ -696,23 +719,46 @@ impl Kit {
     /// and `attack_speed`).
     /// The dual and staff styles take the line chosen for them
     /// (`combat::picks`); without the feat a style swings `weapon` as it is.
-    pub fn swing(&self, style: Style, weapon: Weapon) -> Weapon {
-        self.carry(self.line(style), weapon)
+    pub fn swing(&self, style: Style, weapon: Weapon, game: Game) -> Weapon {
+        self.swing_with_rules(style, weapon, game, &rules::DEFAULTS)
+    }
+
+    /// [`Kit::swing`] reading a live [`rules::RuleBook`].
+    pub fn swing_with_rules(
+        &self,
+        style: Style,
+        weapon: Weapon,
+        game: Game,
+        book: &rules::RuleBook,
+    ) -> Weapon {
+        self.carry_with_rules(self.line(style), weapon, game, book)
     }
 
     /// `weapon` as a blow carrying melee feat line `line` carries it, as
     /// `swing` shapes a blade's (fists and a stun baton carry the line
     /// chosen for them, `Picks::hands`): `weapon` as it is without the feat.
-    pub fn carry(&self, line: Melee, mut weapon: Weapon) -> Weapon {
+    pub fn carry(&self, line: Melee, weapon: Weapon, game: Game) -> Weapon {
+        self.carry_with_rules(line, weapon, game, &rules::DEFAULTS)
+    }
+
+    /// [`Kit::carry`] reading a live [`rules::RuleBook`].
+    pub fn carry_with_rules(
+        &self,
+        line: Melee,
+        mut weapon: Weapon,
+        game: Game,
+        book: &rules::RuleBook,
+    ) -> Weapon {
+        let styles = &book.saber_moves.styles;
         let tier = |held: u8| usize::from(held.min(3)).checked_sub(1);
         match line {
             Melee::Power => {
                 if let Some(tier) = tier(self.power) {
-                    let bonus = styles::POWER_ATTACK[tier];
+                    let bonus = styles.power_attack[tier];
                     weapon.damage_bonus = weapon.damage_bonus.saturating_add(bonus);
                     weapon.attack_bonus = weapon
                         .attack_bonus
-                        .saturating_sub(styles::POWER_ATTACK_PENALTY);
+                        .saturating_sub(styles.power_attack_penalty);
                 }
             }
             Melee::Critical => {
@@ -720,12 +766,16 @@ impl Kit {
                     weapon.crit_threat = weapon
                         .crit_threat
                         .max(1)
-                        .saturating_mul(tier as u8 + styles::CRITICAL_THREAT);
+                        .saturating_mul(tier as u8 + styles.critical_threat);
                 }
             }
             Melee::Flurry => {
                 if let Some(rank) = self.flurry_rank() {
-                    let penalty = styles::FLURRY_PENALTY[rank];
+                    let penalties = match game {
+                        Game::K1 => styles.flurry_penalty,
+                        Game::Tsl => styles.flurry_penalty_tsl,
+                    };
+                    let penalty = penalties[rank];
                     weapon.attack_bonus = weapon.attack_bonus.saturating_sub(penalty);
                 }
             }
@@ -737,21 +787,39 @@ impl Kit {
     /// Flurry's rank for its penalties (0 Flurry, 1 Improved, 2 Master),
     /// or none without the feat.
     fn flurry_rank(&self) -> Option<usize> {
-        let rank = usize::from(self.flurry.min(2)).checked_sub(1)?;
-        Some(rank + usize::from(self.master_flurry && rank == 1))
+        usize::from(self.flurry.min(3)).checked_sub(1)
     }
 
     /// How much an attack in `style` lowers the attacker's Defense for the
-    /// round after it (`styles::FLURRY_DEFENCE`): only an attack that uses
-    /// Flurry does.
-    pub fn flurry_defence(&self, style: Style) -> i8 {
-        self.line_defence(self.line(style))
+    /// round after it (`styles::FLURRY_DEFENCE` / `FLURRY_DEFENCE_TSL`):
+    /// only an attack that uses Flurry does.
+    pub fn flurry_defence(&self, style: Style, game: Game) -> i8 {
+        self.flurry_defence_with_rules(style, game, &rules::DEFAULTS)
+    }
+
+    /// [`Kit::flurry_defence`] reading a live [`rules::RuleBook`].
+    pub fn flurry_defence_with_rules(
+        &self,
+        style: Style,
+        game: Game,
+        book: &rules::RuleBook,
+    ) -> i8 {
+        self.line_defence_with_rules(self.line(style), game, book)
     }
 
     /// `flurry_defence` for a blow carrying `line`.
-    pub fn line_defence(&self, line: Melee) -> i8 {
+    pub fn line_defence(&self, line: Melee, game: Game) -> i8 {
+        self.line_defence_with_rules(line, game, &rules::DEFAULTS)
+    }
+
+    /// [`Kit::line_defence`] reading a live [`rules::RuleBook`].
+    pub fn line_defence_with_rules(&self, line: Melee, game: Game, book: &rules::RuleBook) -> i8 {
+        let styles = &book.saber_moves.styles;
         match self.flurry_rank() {
-            Some(rank) if line == Melee::Flurry => styles::FLURRY_DEFENCE[rank],
+            Some(rank) if line == Melee::Flurry => match game {
+                Game::K1 => styles.flurry_defence[rank],
+                Game::Tsl => styles.flurry_defence_tsl[rank],
+            },
             _ => 0,
         }
     }
@@ -778,11 +846,17 @@ impl Kit {
     /// than a whole roll's (`damage::WHOLE_CADENCE_MS`), or its own cadence
     /// when that is longer (the strong style's, `whole_ms`).
     pub fn paced(&self, style: Style, cadence_ms: u32) -> u32 {
+        self.paced_with_rules(style, cadence_ms, &rules::DEFAULTS)
+    }
+
+    /// [`Kit::paced`] reading a live [`rules::RuleBook`].
+    pub fn paced_with_rules(&self, style: Style, cadence_ms: u32, book: &rules::RuleBook) -> u32 {
         match (style, self.flurry_rank()) {
             (Style::Fast, Some(rank)) => {
-                (u64::from(cadence_ms) * u64::from(styles::FAST_DAMAGE[rank]) / 1000) as u32
+                (u64::from(cadence_ms) * u64::from(book.saber_moves.styles.fast_damage[rank])
+                    / 1000) as u32
             }
-            _ => Self::sped(cadence_ms, self.attack_speed(style)),
+            _ => Self::sped_with_rules(cadence_ms, self.attack_speed_with_rules(style, book), book),
         }
     }
 
@@ -801,8 +875,13 @@ impl Kit {
     /// it, else as they are. A single blade's fast style is quick already
     /// and deals more with each blow instead (`paced`).
     pub fn attack_speed(&self, style: Style) -> u16 {
+        self.attack_speed_with_rules(style, &rules::DEFAULTS)
+    }
+
+    /// [`Kit::attack_speed`] reading a live [`rules::RuleBook`].
+    pub fn attack_speed_with_rules(&self, style: Style, book: &rules::RuleBook) -> u16 {
         match style {
-            Style::Dual | Style::Staff => self.line_speed(self.line(style)),
+            Style::Dual | Style::Staff => self.line_speed_with_rules(self.line(style), book),
             _ => 1000,
         }
     }
@@ -810,8 +889,13 @@ impl Kit {
     /// `attack_speed` for a blow carrying `line`: fists' and a stun baton's
     /// rounds come that much sooner (`world::strikes`).
     pub fn line_speed(&self, line: Melee) -> u16 {
+        self.line_speed_with_rules(line, &rules::DEFAULTS)
+    }
+
+    /// [`Kit::line_speed`] reading a live [`rules::RuleBook`].
+    pub fn line_speed_with_rules(&self, line: Melee, book: &rules::RuleBook) -> u16 {
         match self.flurry_rank() {
-            Some(rank) if self.flurries(line) => styles::FLURRY_SPEED[rank],
+            Some(rank) if self.flurries(line) => book.saber_moves.styles.flurry_speed[rank],
             _ => 1000,
         }
     }
@@ -820,21 +904,27 @@ impl Kit {
     /// a whole roll's (`damage::WHOLE_CADENCE_MS`), the strong style's
     /// `styles::STRONG_TIME_MS`, as it swings about half as often.
     pub fn whole_ms(style: Option<Style>) -> u32 {
+        Self::whole_ms_with_rules(style, &rules::DEFAULTS)
+    }
+
+    /// [`Kit::whole_ms`] reading a live [`rules::RuleBook`].
+    pub fn whole_ms_with_rules(style: Option<Style>, book: &rules::RuleBook) -> u32 {
+        let whole = damage::whole_cadence_ms(book);
         match style {
-            Some(Style::Strong) => styles::STRONG_TIME_MS.max(damage::WHOLE_CADENCE_MS),
-            _ => damage::WHOLE_CADENCE_MS,
+            Some(Style::Strong) => book.saber_moves.styles.strong_time_ms.max(whole),
+            _ => whole,
         }
     }
 
     /// `cadence_ms` counted `speed` thousandths over, for a blow that
     /// attacks that much faster (`paced`): no more than a whole roll's
     /// cadence, or the blow's own when that is longer.
-    fn sped(cadence_ms: u32, speed: u16) -> u32 {
+    fn sped_with_rules(cadence_ms: u32, speed: u16, book: &rules::RuleBook) -> u32 {
         if speed == 1000 {
             return cadence_ms;
         }
         let counted = u64::from(cadence_ms) * u64::from(speed) / 1000;
-        (counted as u32).min(damage::WHOLE_CADENCE_MS.max(cadence_ms))
+        (counted as u32).min(damage::whole_cadence_ms(book).max(cadence_ms))
     }
 
     /// The parry's defence level (JA's saber defence): Jedi Defense with a
@@ -847,10 +937,34 @@ impl Kit {
         }
     }
 
+    /// The bar a special's cost is a percentage of (`cost`): the whole
+    /// stamina bar of a character without the Force, and for a character
+    /// with Force points the pool counted as at most
+    /// `saber_moves.costs.force_pool_cap` points.
+    pub fn charged_pool(&self) -> u16 {
+        self.charged_pool_with_rules(&rules::DEFAULTS)
+    }
+
+    /// [`Kit::charged_pool`] reading a live [`rules::RuleBook`].
+    pub fn charged_pool_with_rules(&self, book: &rules::RuleBook) -> u16 {
+        if self.max_fp > 0 {
+            self.pool.min(book.saber_moves.costs.force_pool_cap)
+        } else {
+            self.pool
+        }
+    }
+
     /// What a special costing `percent` of the bar costs, in hundredths
-    /// (I22 C7: JA's cost as a fraction of the pool, FP or stamina);
-    /// `None` without a bar, which cannot pay for any.
+    /// (I22 C7: JA's cost as a fraction of the pool, FP or stamina, the
+    /// Force pool capped by `charged_pool`); `None` without a bar, which
+    /// cannot pay for any.
     pub fn cost(&self, percent: u16) -> Option<i32> {
-        (self.pool > 0).then(|| i32::from(self.pool) * i32::from(percent))
+        self.cost_with_rules(percent, &rules::DEFAULTS)
+    }
+
+    /// [`Kit::cost`] reading a live [`rules::RuleBook`].
+    pub fn cost_with_rules(&self, percent: u16, book: &rules::RuleBook) -> Option<i32> {
+        let pool = self.charged_pool_with_rules(book);
+        (pool > 0).then(|| i32::from(pool) * i32::from(percent))
     }
 }

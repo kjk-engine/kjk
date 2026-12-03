@@ -61,7 +61,7 @@ impl Step<'_> {
             return Some(owner);
         }
         let origin = home.position;
-        let reach = rules::dialogue::speakers::REACH_M;
+        let reach = self.book.dialogue.speakers.reach_m;
         let mut bar = reach * reach;
         let mut found = None;
         for tagged in crate::script::tagged(self.view, self.out, tag) {
@@ -171,11 +171,12 @@ impl Step<'_> {
                 gestures.iter().filter_map(played).max()
             })
             .flatten();
-        let timed = line_ms(
+        let timed = line_ms_with_rules(
             library,
             node,
             (voice.as_ref().map(|(_, ms)| *ms), voiced),
             (dlg.animated_cut, clip.is_some()),
+            self.book,
         );
         let length = timed
             .max(clip.unwrap_or(0))
@@ -378,17 +379,22 @@ impl Step<'_> {
                 entry,
             });
             self.out.statuses.push(crate::snapshot::StatusKind::Journal);
-            let xp = crate::script::xp::mentor(
+            let xp = crate::script::xp::mentor_with_rules(
                 self.view,
                 self.state,
                 self.library.quest_xp(&node.quest, entry),
+                self.book,
             );
             self.out.story_xp(self.state, xp);
             crate::script::xp::tell_pc_level(self.library, self.view, self.state);
         }
         if let Some(xp) = self.library.experience().plot(node.plot_index) {
-            let share =
-                crate::script::xp::mentor(self.view, self.state, (xp as f32 * node.plot_xp) as i32);
+            let share = crate::script::xp::mentor_with_rules(
+                self.view,
+                self.state,
+                (xp as f32 * node.plot_xp) as i32,
+                self.book,
+            );
             self.out.story_xp(self.state, share);
             crate::script::xp::tell_pc_level(self.library, self.view, self.state);
         }
@@ -469,6 +475,7 @@ impl Step<'_> {
         if who == to
             || !body
             || c.lock_turn.contains(&who)
+            || self.state.lock_turn.contains(&who.0)
             || self.state.unoriented.contains(&who.0)
         {
             return None;
@@ -481,15 +488,16 @@ impl Step<'_> {
                 .map_or(0.0, |persona| self.library.head_arc(persona.appearance)),
         }
         .max(0.0);
-        let yaw = if arc == 0.0 || c.lock_head.contains(&who) {
-            aim
-        } else {
-            let off = (aim - from.yaw + 180.0).rem_euclid(360.0) - 180.0;
-            if off.abs() <= arc {
-                return None;
-            }
-            from.yaw + off - off.signum() * (arc + rules::dialogue::cameras::HEAD_MARGIN)
-        };
+        let yaw =
+            if arc == 0.0 || c.lock_head.contains(&who) || self.state.lock_head.contains(&who.0) {
+                aim
+            } else {
+                let off = (aim - from.yaw + 180.0).rem_euclid(360.0) - 180.0;
+                if off.abs() <= arc {
+                    return None;
+                }
+                from.yaw + off - off.signum() * (arc + self.book.dialogue.cameras.head_margin)
+            };
         Some(crate::script::Change::Face { who, yaw })
     }
 }

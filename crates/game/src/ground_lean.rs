@@ -31,11 +31,24 @@ pub fn floor_under(
     states: Option<&[u8]>,
     (middle, soles): (Vec3, Vec3),
 ) -> Option<Floor> {
-    let below = Vec3::new(middle.x, middle.y, soles.z - REACH_M);
+    floor_down(level, states, middle, soles.z - REACH_M)
+}
+
+/// The walkable floor straight down from `from` (game space, metres) to the
+/// height `bottom`, through `level` as the sim traces it with `states`: a
+/// point's trace that starts outside the solid and meets a face walkable
+/// by its slope (`WALKABLE_NORMAL_Z`). A foot's floor (`foot_plant`) is
+/// found so too.
+pub fn floor_down(
+    level: &sim::Level,
+    states: Option<&[u8]>,
+    from: Vec3,
+    bottom: f32,
+) -> Option<Floor> {
     let trace = level.with_unremembered(states, |world| {
         world.trace(
-            middle.to_array(),
-            below.to_array(),
+            from.to_array(),
+            from.with_z(bottom).to_array(),
             &Extents::POINT,
             Contents::SOLID,
         )

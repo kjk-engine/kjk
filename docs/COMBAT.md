@@ -163,10 +163,11 @@ as KOTOR's attack and damage ask no standing: a script's `ActionAttack` on
 an ally):
 KOTOR's areas take the caster's enemies, Tatooine's 8-HP banthas live
 through the Sand People's grenades and gaffi sticks [verify]) → at least one hundredth when it harms →
-then, in `hurt`: Knight and Master Speed's extra attacks (× 2 or 3 on a
-weapon hit) → an energy shield (by the hit's damage type) → a battle
-stim's vitality → Force protect (JA's 40/60/80% of the hit up to its cap,
-paid from FP; the rest through, Q-0033) → rage (÷ level + 1, and it can
+then, in `hurt`: Knight and Master Speed's extra attacks (each adds 50% of
+a weapon hit, so × 1.5 or 2, Q-0752) → an energy shield (by the hit's
+damage type) → a battle stim's vitality → Force protect (JA's 40/60/80% of
+the hit up to its cap, paid from FP; the rest through, Q-0033; none where
+the power's script applied its bonuses, Q-0753) → rage (÷ level + 1, and it can
 kill, Q-0044) → Min1HP floor. Integer hundredths, saturating;
 dice from the `authority` stream. A death picks JA's death animation
 (`combat::death`) and move_body goes limp; a creature that lives may flinch
@@ -407,9 +408,44 @@ circles at a walk now and then, holds each way it moves a while before
 turning back, parries when its enemy swings, and swings within striking
 range, its swings chained from where the last ended (move_body, creatures
 only) rather than by its keys;
-Force users cast their scripts' talents (`k_ai_master` chooses every
-power, item, grenade and feat), on a stage without scripts what fits,
-`ai::choose_power`; two creatures outside the party whose scripts attack
+Force users cast their scripts' feats and a boss's own powers. A companion
+the AI controls chooses its own powers and grenades, and every other
+creature that fights chooses its own powers, items and grenades
+(`combat::choose`, the rulebook's Choosing Powers and Items). The powers and
+items that the games' generic combat scripts (`k_ai_master`, the `k_def_`
+and `k_hen_` scripts, `data/ai_generic_scripts.txt`) pick for a creature
+are left to that choice. The characters of one side wait for each other
+before they use the same kind of thing (`ai.choices.side_wait_ms`). The
+same characters choose their own feat line where scripts run
+(`choose::feat_line`, the rulebook's Choosing Feats). A single blade
+fights in the strong style against a target that blocks often, in the
+fast style against a tired or staggered target, and in the medium style
+otherwise. Two blades, a staff, fists and a stun baton take the matching
+feat line through `Picks::steer`. A gun takes Rapid Shot, Sniper Shot or
+Power Blast by its own reasons, and Power Blast when no reason holds. It
+fires the special of the line in use when that line's reason holds or the
+line is its fallback. A single blade's new style is queued. The swing
+under way keeps its style, and a creature takes the new one as its next
+swing begins, in a chain too. A changed line is kept for 6 seconds, until
+the character switches weapon sets. A line the player picked with the
+next-feat key or the action bar stays. A Skilled fighter starts the
+special moves of its saber style itself, under both rule sets, by a
+chance as it attacks, and a Boss by a higher chance (`pace::special_one_in`, the
+rulebook's Special Saber Moves by Tier). It needs a reason first
+(`pace::special_reason`): a stunned, knocked down, staggered or tired target,
+a target that swings, blocks standing still, or stands still or comes at it.
+A target that leaves it or circles it gets none, judged from the target's
+speed averaged over a short time (`Pace::drift`). The long moves, the katas
+and the jump attacks, need a stunned or knocked down target, or a tired one
+that stands still. A special move that hits nothing makes the fighter wait
+longer before the next (`Pace::note_special_end`). A fighter with a melee weapon that
+is not a lightsaber is Skilled when it knows a second or third rank of a
+melee feat attack or its tag is in `data/duel_skilled.txt`, and a companion
+is always Skilled. A Skilled fighter and a Boss roll or cartwheel to a side
+when a grenade lands near, when the target winds up a kata or a spin, or
+when it starts to back off tired (`Pace::escaping`, the rulebook's Rolls and
+Cartwheels Out of Danger). A feat line that a generic combat script
+picks becomes a plain attack on the same target; two creatures outside the party whose scripts attack
 fight in KOTOR's combat rounds (`minds::begin_round`, the hit model every
 weapon hit shares: `damage::odds`, `damage::critical`,
 `damage::weapon_damage`); a gunner beyond its
@@ -563,9 +599,21 @@ KOTOR crowd control); a character's best row of a chain is its JA level.
 on the press, and grip, lightning and drain run while their buttons are
 held. Costs are `spells.2da` `forcepoints` (`ModuleData::force_costs`; in
 TSL as its executable adjusts them, below), paid at the cast; a held power
-pays it again per second after its first half second. The pool
-refills in 20 s, paused while a power runs; in TSL its own rule
-replaces that for Force points (below), stamina keeping that refill. JA's shapes and physics: push/pull at 256 × level less 0.7 a unit
+with no script pays it again per second after its first half second. Where
+a power's script runs, a lightning or drain use is half a second, paid
+once and striking once, and a grip is paid once when it takes hold
+(Q-0750, Q-0751). Force Push, Force Pull, Force Wave, lightning and drain
+in a line and the crowd control reach 15 m; Force Whirlwind, Force Storm,
+Death Field and the grips reach 10 m (Q-0754). Out of combat
+the pool refills in 20 s. In a K1 fight a character with Force points
+regains 1 FP a second plus 0.5 for each point of its Wisdom modifier, at
+least 1, plus the percentage of its regeneration effects
+(`force::combat_rate`, Q-0740); stamina and stages without scripts keep
+the 20 s refill. Every power that costs FP stops regeneration for 1 s
+after it is paid (`ForceState::cast_pause_until`, Q-0741), and so do a
+running lightning or grip, a saber special and a flying saber; toggled
+powers and a Force Jump do not. In TSL its own rule replaces all of
+that for Force points (below), stamina keeping the 20 s refill. JA's shapes and physics: push/pull at 256 × level less 0.7 a unit
 (counters, absorb); grip's squeeze, lift, carry and crush; lightning's
 50 ms strikes from the eye (JA's from the origin, Q-0032) and forked
 bolts (Q-0015); drain takes FP and heals; speed scales movement (`force.speed.scale`);
@@ -573,6 +621,26 @@ protect and absorb (and TSL's Fury, JA's rage) exclusive; sight (TSL's
 Force Sight) breaks tricks on its user; mind trick confuses creatures and
 hides the caster from players; crowd control holds a target that fails
 its save (Fortitude, the fear chain Will).
+
+**Throws, heals and absorbing (`Cast::push_pull`, `Cast::heal`,
+`Cast::feed`).** Before Force Push, Force Whirlwind, Force Wave or Force
+Pull throws a target, the target rolls against its Force Resistance and
+then makes a Reflex save against the caster's power DC, on the authority.
+A target that resists is not thrown, not knocked down, and is left out of
+the impact script. A target that saves is thrown at
+`force.push.saved_strength` times the speed and is not knocked down. The
+impact script's own `ResistForce`, `ReflexSave` and
+`GetReflexAdjustedDamage` on a target the throw rolled for answer with the
+throw's rolls (`script::Cast::rolled`, Q-0734), so no target rolls twice.
+A target that is still knocked down, held by Force Whirlwind, or held by a
+state that one of these powers' scripts applied is skipped by the next
+throw, which the caster still pays for (Q-0735). Force Pull costs what
+Force Push costs (Q-0732). Cure, Heal and Master Heal need a free hand and
+hold it out for the cast (Q-0731). A character under Force Resistance or
+Force Immunity gains half of what the caster paid for a throw, or for one
+strike of lightning or drain (`force.absorb`, Q-0733). A full Force Jump
+costs about 7, 5 and 3 Force points at ranks 1, 2 and 3, whatever the
+size of the pool (`force.jump.cost_points`, Q-0730).
 
 **Holds (C11, `ForceState::hold`).** A stun, paralysis, fear, sleep, droid
 stun or Force Whirlwind holds its target for the duration that its script,
@@ -626,8 +694,8 @@ step, decides everything else, damage included: `GetSpellId`, `…Target…`,
 `GetSpellSaveDC` (`force::save_dc`), `ResistForce` (`force::resistance`),
 the saves (d20 + `Sheet::save`; immune: 2), its
 `GetFirst/NextObjectInShape` the caught. Push, lightning, drain, grip and
-crowd control so; a held lightning or drain impacts once a second held,
-a grip at its latch. Choke, Kill and Wound tick from code
+crowd control so; a lightning or drain impacts once a use (a held key
+uses it again after its delay, Q-0750), a grip at its latch. Choke, Kill and Wound tick from code
 their impact defers (K1's iterative damage, 1, 3 and 5 s in), and the grip
 is that damage: it holds while the code waits (no level's time limit), and
 let go (released, out of reach or sight, knocked down) its ticks still to
@@ -673,8 +741,8 @@ grace).
 
 ### KOTOR's effects (`combat::effects`)
 What KOTOR's powers add to JA's (K1's descriptions' numbers): speed
-+2/+4/+4 defence, Knight and Master Speed's extra attacks multiplying a
-weapon hit's budget; Aura, Shield and Armor +2/+4/+6 defence and
++2/+4/+4 defence, Knight and Master Speed's extra attacks each adding 50%
+to a weapon hit's budget; Aura, Shield and Armor +2/+4/+6 defence and
 saves; Whirlwind (push's second level) holds (3 s at most) and strikes for a third
 of the caster's level unless a Reflex save. KOTOR's own effect powers:
 **Valor** (+2/+3/+5 STR, DEX, CON and saves, 20 s, the caster's side
@@ -716,7 +784,7 @@ carry its spell row (`GetEffectSpellId`, `GetHasSpellEffect`, dispel).
   target's most HP; Shock, Lightning, Storm level d6 (at most 10 dice, half
   on a Will save; Storm also drains as many FP); Drain Life and Death Field
   level d4 (at most 10); Disable and Destroy Droid level and level d6;
-  Push and Wave knock down 2 s / 6 s (Reflex: none); Whirlwind
+  Push and Wave stun 2 s / 6 s (after `ResistForce` and a Reflex save); Whirlwind
   ⅓ level a second for 9 s; Stun 9 s, Stasis 12 s, Droid Stun 12 s, Fear
   6 s (a hold is capped at 3 s, and the visuals and icon linked to a hold end
   with it; a permanent link keeps its look); Cure 5 and Heal 10 + level + WIS + CHA to
@@ -763,8 +831,9 @@ Where TSL's rules meet our fight, TSL's win (the owner's call,
   outside every room 0, QUIRKS.md Q-0248) a twentieth off for the light (60 or more) or on for the dark (under 50);
   at least 1; × 1.2 under Force Potency or Mastery. The cast pays it,
   `GetHasSpell` and the minds ask it, `GetSpellForcePointCost` reads it
-  (under Force Body the share its Force points pay). K1 keeps the rows' own costs
-  (its executable loads `forceadjust.2da` too [verify whether it uses it]).
+  (under Force Body the share its Force points pay). K1 adjusts a party
+  member's costs by the same table and Charisma rule, with no room ratings
+  (Q-0742; whether its executable does is not mapped).
 - **Force point regeneration** (`HandleFPRegeneration`): only the party's
   Force users regenerate (its other creatures never do), a rate of
   `regeneration.2da`'s out-of-combat base (1.0), or in a real fight (fake
@@ -806,7 +875,10 @@ of its levels, a template's `ForcePoints`) + the Wisdom modifier a level,
 in K1 the Charisma modifier a level too, + TSL's bonus, at least its
 level (Darth Malak's template holds 35 and his most is 175; his script
 drains a captive Jedi once his FP fall to 50 or his HP to 100). Both
-refill alike (20 s). The bar pays the saber specials
+refill alike out of combat (20 s); in a K1 fight Force points come back
+at their own rate (above). A saber special costs its percentage of the
+bar, a Force pool counted as at most 40 points (`Kit::charged_pool`,
+Q-0743). The bar pays the saber specials
 and the blaster feat specials, 15% each (one a 3 s round
 sustained). With a blaster in hand, [Feat attack] fires the special chosen
 for that type of gun (`combat::picks`: the next-feat key, a creature's
@@ -1009,15 +1081,27 @@ moving do not break it off; a stun (a grip's choke too), a knockdown or a
 fall does (`items::break_off`), the item gone. A weapon change or a power
 with a hand waits for it (`Pack::busy`), as an action queued after it. A
 use its action began (Use Item, an AI's item talent from `k_ai_master`'s
-`GN_TalentMasterRoutine`) takes its item as it lands instead, and a
-script's `ClearAllActions` before then breaks it off with nothing spent,
-as KOTOR's action queue does: the AI clears and queues its talent again
-when a delayed combat round runs (`Pack::ordered`); the talent's action
+`GN_TalentMasterRoutine`) takes its item as it lands instead
+(`Pack::ordered`). A script's `ClearAllActions` before then breaks it off
+with nothing spent, as KOTOR's action queue does. The talent's action
 ends with its use, one item an action, or with its refusal (no such item
-left, its target out of reach). Minds heal below 35% (an antidote when
-afflicted), raise a shield and take a stim in a fight (`ai::choose_item`),
-never before they are aware. A **poison** (`items::Poisoned`: a script's
-`EffectPoison` by its `poison.2da` row, a trap's, a weapon's on-hit, the
+left, its target out of reach). While such a use runs, the scripts see it
+as the character's current action. `GetCurrentAction` names the talent's
+action, and `GetAttemptedSpellTarget` returns the user
+(`script::Character::item_use`). The games' damaged scripts (`k_ai_master`'s
+events 1006 for a creature and 2006 for a companion) start a new combat
+round only for a character with no attack target and no spell target. So a
+hit no longer starts a round whose `ClearAllActions` would break the use
+off and queue the same medpac again. A character's combat round does not
+end while such a use runs either. It ends on the first step after the use
+is over, because `k_def_combend01`'s round clears the actions without any
+test. Outside story scripts and for enemies, a mind uses a medpac when
+below half its hit points, and a shield or a stim in the first seconds of
+a fight, never before it is aware (`combat::choose`). A companion uses a
+medpac or a repair kit only when its own combat script picks one. A
+companion uses no stim and no shield in a fight, because the engine drops
+every item spell that its combat script picks, other than a medpac, a
+repair kit and a droid's own weapon. A **poison** (`items::Poisoned`: a script's
 poison grenade) runs as KOTOR's executables run it: its first dose lands
 as it takes, then one every `period` while its `duration` lasts (none at
 its very end), and it stays on until then, keeping a second poison off
@@ -1053,9 +1137,13 @@ concussion a stun, adhesive entanglement (no save), poison 4 every 3 s for
 30 s (DC 25); holds last 3 s at most, then a second's immunity. Sheets carry
 two kinds (creatures from their inventory; the dev soldier three frag and
 a thermal, the dev Jedi two frag); fighters count throws and carry poison
-and weakness. Creatures throw at targets 4–12 m off now and then
-(`ai::choose_grenade`; on a module `k_ai_master` picks them, thrown the same
-way). A throw while a conversation holds the world
+and weakness. A companion, and every other creature that fights, throws at
+a target up to 12 m off when at least two enemies and none of its allies
+stand in the blast (`combat::choose`). A companion throws only in an
+intense fight, and never the party's last two of a kind. An enemy throws
+the grenades of its own inventory, its last one too. No two characters of
+one side throw within 10 s of each other (`ai.choices.side_wait_ms`). A
+throw while a conversation holds the world
 (`ActionUseTalentOnObject` in a scene: K1's `k_pend_cut2_3`, the only one in
 either game) goes at any distance: 55° up, charged to land on the target
 (`grenades::lob_strength`), meeting nothing on the way and bursting as it

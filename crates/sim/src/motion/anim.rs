@@ -1451,6 +1451,14 @@ pub(crate) fn is_roll(anim: Anim) -> bool {
     matches!(anim, BOTH_ROLL_B | BOTH_ROLL_F | BOTH_ROLL_L | BOTH_ROLL_R)
 }
 
+/// One of the cartwheels: the arials and the staff's butterflies.
+pub(crate) fn is_cartwheel(anim: Anim) -> bool {
+    matches!(
+        anim,
+        BOTH_ARIAL_LEFT | BOTH_ARIAL_RIGHT | BOTH_BUTTERFLY_LEFT | BOTH_BUTTERFLY_RIGHT
+    )
+}
+
 /// `anim` is a roll and the legs' timer still runs.
 pub(crate) fn roll_playing(ps: &MotionState, anim: Anim) -> bool {
     is_roll(anim) && ps.legs.timer > 0
@@ -1490,8 +1498,13 @@ pub(crate) fn is_kick(anim: Anim) -> bool {
 /// else as authored. The sim holds a slowed clip that much longer, and the
 /// view plays it at this speed.
 pub fn clip_speed(anim: Anim) -> f32 {
+    clip_speed_with_rules(anim, &rules::DEFAULTS)
+}
+
+/// [`clip_speed`] driven by a runtime [`rules::RuleBook`].
+pub fn clip_speed_with_rules(anim: Anim, rules: &rules::RuleBook) -> f32 {
     match anim {
-        Anim::BOTH_A7_KICK_RL => f32::from(rules::duel::kicks::SPLIT_SPEED_PCT) / 100.0,
+        Anim::BOTH_A7_KICK_RL => f32::from(rules.duel.kicks.split_speed_pct) / 100.0,
         _ => 1.0,
     }
 }
@@ -1554,6 +1567,12 @@ pub(crate) fn standing(anim: Anim) -> bool {
             | BOTH_STAND1TO2
             | BOTH_STAND2
             | BOTH_STAND2TO1
+            | BOTH_S1_S6
+            | BOTH_S6_S1
+            | BOTH_S1_S7
+            | BOTH_S7_S1
+            | BOTH_SABERDUAL_STANCE
+            | BOTH_SABERSTAFF_STANCE
             | TORSO_DROPWEAP1
             | TORSO_RAISEWEAP1
             | TORSO_WEAPONREADY2

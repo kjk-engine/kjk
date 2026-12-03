@@ -8,12 +8,6 @@
 //! decision without dice: the world applies it (`world::sabers`), and
 //! nothing here reads a random number.
 
-use rules::duel::block;
-use rules::duel::gains;
-use rules::duel::kicks;
-use rules::duel::meters;
-use rules::duel::perfect;
-
 /// How a blocker blocks, in the order the decision tests them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Guard {
@@ -113,20 +107,18 @@ pub struct Exchange {
     pub took: [Took; 2],
     /// Each side's block points moved (paid when negative).
     pub points: [i32; 2],
-    /// Each side's Force moved (a parried fake's reward, in both modes).
-    pub force: [i32; 2],
 }
 
 impl Exchange {
     /// A perfect block's rewards (`docs/SABER-RULES.md` 3). The blocker
     /// gains `gains::PERFECT` points, and the attacker loses
     /// `perfect::ATTACKER_COST` points.
-    fn reward_perfect(&mut self) {
+    fn reward_perfect(&mut self, book: &rules::RuleBook) {
         self.perfect = true;
         self.riposte = true;
         self.stopped = true;
-        self.points[1] += gains::PERFECT;
-        self.points[0] -= perfect::ATTACKER_COST;
+        self.points[1] += book.duel.gains.perfect;
+        self.points[0] -= book.duel.perfect.attacker_cost;
     }
 
     /// A held block that a late press of attack turned into a perfect block
@@ -137,9 +129,14 @@ impl Exchange {
     /// cost and is heavily staggered, or disarmed when the cost leaves it
     /// with no points.
     pub fn late_perfect(attacker_points: i32) -> Exchange {
+        Exchange::late_perfect_with_rules(attacker_points, &rules::DEFAULTS)
+    }
+
+    /// [`Exchange::late_perfect`] reading a live [`rules::RuleBook`].
+    pub fn late_perfect_with_rules(attacker_points: i32, book: &rules::RuleBook) -> Exchange {
         let mut x = Exchange::default();
-        x.reward_perfect();
-        x.took = [perfectly_blocked(attacker_points), Took::Knockaway];
+        x.reward_perfect(book);
+        x.took = [perfectly_blocked(attacker_points, book), Took::Knockaway];
         x
     }
 }
@@ -147,8 +144,8 @@ impl Exchange {
 /// What an attacker with `points` block points plays when its swing is
 /// blocked perfectly. It is heavily staggered, or disarmed when the
 /// perfect block's cost leaves it with no points.
-fn perfectly_blocked(points: i32) -> Took {
-    if points - perfect::ATTACKER_COST <= 0 {
+fn perfectly_blocked(points: i32, book: &rules::RuleBook) -> Took {
+    if points - book.duel.perfect.attacker_cost <= 0 {
         Took::Disarm
     } else {
         Took::HeavyStagger
@@ -159,7 +156,12 @@ fn perfectly_blocked(points: i32) -> Took {
 /// stopped still makes the block perfect (`perfect::LATE_GRACE_MS`). A
 /// press on the step of the blow, or before it, is not late.
 pub fn in_late_grace(late_ms: u64) -> bool {
-    (1..=perfect::LATE_GRACE_MS).contains(&late_ms)
+    in_late_grace_with_rules(late_ms, &rules::DEFAULTS)
+}
+
+/// [`in_late_grace`] reading a live [`rules::RuleBook`].
+pub fn in_late_grace_with_rules(late_ms: u64, book: &rules::RuleBook) -> bool {
+    (1..=book.duel.perfect.late_grace_ms).contains(&late_ms)
 }
 
 /// Whether a late press of attack may make the block of exchange `x`, the
@@ -169,11 +171,22 @@ pub fn in_late_grace(late_ms: u64) -> bool {
 /// blocker's guard, two swings that meet and an unblockable blow are never
 /// made perfect late.
 pub fn late_upgradeable(a: &Side, d: &Side, met: bool, x: &Exchange) -> bool {
+    late_upgradeable_with_rules(a, d, met, x, &rules::DEFAULTS)
+}
+
+/// [`late_upgradeable`] reading a live [`rules::RuleBook`].
+pub fn late_upgradeable_with_rules(
+    a: &Side,
+    d: &Side,
+    met: bool,
+    x: &Exchange,
+    book: &rules::RuleBook,
+) -> bool {
     let perfect_guard = Side {
         guard: Guard::Perfect,
         ..*d
     };
-    x.stopped && !x.perfect && resolve(a, &perfect_guard, met).perfect
+    x.stopped && !x.perfect && resolve_with_rules(a, &perfect_guard, met, book).perfect
 }
 
 /// How a kick ends for the NPC it strikes under the Advanced rules
@@ -216,10 +229,22 @@ pub fn npc_kicked(
     tired: bool,
     roll: impl FnOnce(i32) -> bool,
 ) -> Kicked {
+    npc_kicked_with_rules(kick_guard, guards, tired, roll, &rules::DEFAULTS)
+}
+
+/// [`npc_kicked`] reading a live [`rules::RuleBook`].
+pub fn npc_kicked_with_rules(
+    kick_guard: bool,
+    guards: bool,
+    tired: bool,
+    roll: impl FnOnce(i32) -> bool,
+    book: &rules::RuleBook,
+) -> Kicked {
+    let k = &book.duel.kicks;
     let (percent, then) = match (kick_guard, guards) {
         (true, _) => return Kicked::Absorbed,
-        (false, true) => (kicks::GUARD_BREAK, Kicked::GuardBroken),
-        (false, false) => (kicks::DOWN_CHANCE[usize::from(tired)], Kicked::Down),
+        (false, true) => (k.guard_break, Kicked::GuardBroken),
+        (false, false) => (k.down_chance[usize::from(tired)], Kicked::Down),
     };
     if roll(percent) {
         then
@@ -232,7 +257,12 @@ pub fn npc_kicked(
 /// (`meters::TIRED`). A tired fighter cannot parry a blow and cannot block
 /// a lunge or a spin. It can still hold a block, which stops a plain blow.
 pub fn tired(points: i32) -> bool {
-    points <= meters::TIRED
+    tired_with_rules(points, &rules::DEFAULTS)
+}
+
+/// [`tired`] reading a live [`rules::RuleBook`].
+pub fn tired_with_rules(points: i32, book: &rules::RuleBook) -> bool {
+    points <= book.duel.meters.tired
 }
 
 /// What a block of `base` block points really costs its blocker: the base
@@ -242,12 +272,22 @@ pub fn tired(points: i32) -> bool {
 /// when the swing is a critical hit. Integer division, so a fraction of a
 /// point is dropped.
 pub fn blocked_cost(base: i32, chance: i64, critical: bool) -> i32 {
+    blocked_cost_with_rules(base, chance, critical, &rules::DEFAULTS)
+}
+
+/// [`blocked_cost`] reading a live [`rules::RuleBook`].
+pub fn blocked_cost_with_rules(
+    base: i32,
+    chance: i64,
+    critical: bool,
+    book: &rules::RuleBook,
+) -> i32 {
     if base <= 0 {
         return base;
     }
     let cost = (i64::from(base) * (500 + chance) / 1000).max(1) as i32;
     if critical {
-        cost * block::CRITICAL_TIMES
+        cost * book.duel.block.critical_times
     } else {
         cost
     }
@@ -259,7 +299,12 @@ pub fn blocked_cost(base: i32, chance: i64, critical: bool) -> i32 {
 /// small bounce in the middle band, and `plain` (the bounce its own
 /// exchange would play) above both.
 pub fn bounce(points: i32, plain: Took) -> Took {
-    let [staggers, small] = block::BOUNCE_BANDS;
+    bounce_with_rules(points, plain, &rules::DEFAULTS)
+}
+
+/// [`bounce`] reading a live [`rules::RuleBook`].
+pub fn bounce_with_rules(points: i32, plain: Took, book: &rules::RuleBook) -> Took {
+    let [staggers, small] = book.duel.block.bounce_bands;
     match points {
         points if points < staggers => Took::HeavyStagger,
         points if points < small => Took::Bounce(super::Pace::Blocked),
@@ -297,6 +342,7 @@ struct Deal<'a> {
     a: &'a Side,
     d: &'a Side,
     x: Exchange,
+    book: &'a rules::RuleBook,
 }
 
 impl Deal<'_> {
@@ -308,14 +354,14 @@ impl Deal<'_> {
     /// `meters::BROKEN_TO` points, above the tired mark, so that the very
     /// next swing does not do the same again.
     fn blocker_pays(&mut self, base: i32) -> Guarded {
-        let cost = blocked_cost(base, self.a.chance, self.a.critical);
+        let cost = blocked_cost_with_rules(base, self.a.chance, self.a.critical, self.book);
         if self.d.points - cost < 0 {
             self.x.took[1] = match (self.a.critical, self.a.heavy) {
                 (true, _) => Took::Disarm,
                 (false, true) => Took::KnockedDown,
                 (false, false) => Took::Stagger,
             };
-            self.x.points[1] = meters::BROKEN_TO - self.d.points;
+            self.x.points[1] = self.book.duel.meters.broken_to - self.d.points;
             self.x.emptied = true;
             return Guarded::Emptied;
         }
@@ -327,7 +373,7 @@ impl Deal<'_> {
     /// blockable or not: the blocker gains `gains::PERFECT` points and the
     /// attacker loses `perfect::ATTACKER_COST`.
     fn perfect(&mut self) {
-        self.x.reward_perfect();
+        self.x.reward_perfect(self.book);
     }
 
     /// An unblockable blow (`docs/SABER-RULES.md` 4.2, 4.3 1): a perfect
@@ -342,7 +388,7 @@ impl Deal<'_> {
             return;
         }
         self.x.took[1] = Took::KnockedAside;
-        self.x.points[1] -= block::UNBLOCKABLE;
+        self.x.points[1] -= self.book.duel.block.unblockable;
         self.x.passed = self.d.guard == Guard::None && !self.d.attacking;
     }
 
@@ -351,6 +397,7 @@ impl Deal<'_> {
     /// spent (`block::KATA_DISARM_UNDER`); a fake on either side simply
     /// stops the blow; two plain swings both bounce by their own points.
     fn both_swing(&mut self) {
+        let b = &self.book.duel.block;
         let (a, d) = (self.a, self.d);
         self.x.stopped = true;
         if a.faking || d.faking {
@@ -359,17 +406,17 @@ impl Deal<'_> {
         if a.kata || d.kata {
             let loser = usize::from(a.kata);
             let points = [a.points, d.points][loser];
-            if points < block::KATA_DISARM_UNDER {
+            if points < b.kata_disarm_under {
                 self.x.took[loser] = Took::Disarm;
             } else {
                 self.x.took[loser] = Took::Stagger;
-                self.x.points[loser] -= block::KATA;
+                self.x.points[loser] -= b.kata;
             }
             return;
         }
         for (at, points) in [a.points, d.points].into_iter().enumerate() {
-            self.x.points[at] -= block::BLOCKED;
-            self.x.took[at] = bounce(points - block::BLOCKED, Took::AttackBounce);
+            self.x.points[at] -= b.blocked;
+            self.x.took[at] = bounce_with_rules(points - b.blocked, Took::AttackBounce, self.book);
         }
     }
 
@@ -377,40 +424,34 @@ impl Deal<'_> {
     /// what its block costs it, which parry it plays, and how its guard
     /// answered.
     fn blocker(&mut self) -> Guarded {
+        let b = &self.book.duel.block;
         let d = self.d;
-        let who = usize::from(d.npc);
         if d.guard == Guard::Perfect {
             self.x.took[1] = Took::Knockaway;
             return Guarded::Parried;
         }
-        if tired(d.points) {
+        if tired_with_rules(d.points, self.book) {
             self.x.took[1] = Took::KnockedAside;
-            return match self.blocker_pays(block::LOW_COST) {
+            return match self.blocker_pays(b.low_cost) {
                 Guarded::Emptied => Guarded::Emptied,
                 _ => Guarded::TooTired,
             };
         }
-        let weary = d.points <= block::WEARY_PARRY || self.a.heavy;
+        let weary = d.points <= b.weary_parry || self.a.heavy;
         let cost = match d.guard {
-            Guard::Active => block::HELD[0],
-            Guard::Held => block::HELD[who],
+            Guard::Active | Guard::Held => b.held,
             Guard::Npc => {
-                let [weary_to, plain_to] = block::CREATURE_BANDS;
+                let [weary_to, plain_to] = b.creature_bands;
                 let band = match d.points {
-                    _ if self.a.heavy => None,
-                    points if points <= weary_to => Some(0),
-                    points if points <= plain_to => Some(1),
-                    _ => Some(2),
+                    points if self.a.heavy || points <= weary_to => 0,
+                    points if points <= plain_to => 1,
+                    _ => 2,
                 };
-                if band.is_none_or(|band| band == 0) {
+                if band == 0 {
                     self.x.took[1] = Took::WearyParry;
                 }
-                self.x.good = band == Some(2) && d.npc;
-                match band {
-                    None => 0,
-                    Some(2) if !d.npc => block::PLAYER_GOOD,
-                    Some(band) => block::CREATURE_PARRY[band],
-                }
+                self.x.good = band == 2 && d.npc;
+                b.creature_parry[band]
             }
             Guard::Perfect | Guard::None => unreachable!("a blocker blocks"),
         };
@@ -430,14 +471,15 @@ impl Deal<'_> {
     /// with no points. Any other block costs it `block::BLOCKED`, and the
     /// points it has left pick what it plays (`bounce`).
     fn blocked(&mut self) {
+        let b = &self.book.duel.block;
         self.x.stopped = true;
         let guarded = self.blocker();
         if self.d.guard == Guard::Perfect {
             self.perfect();
-            self.x.took[0] = perfectly_blocked(self.a.points);
+            self.x.took[0] = perfectly_blocked(self.a.points, self.book);
             return;
         }
-        self.x.points[0] -= block::BLOCKED;
+        self.x.points[0] -= b.blocked;
         if matches!(guarded, Guarded::TooTired | Guarded::Emptied) {
             return;
         }
@@ -445,7 +487,7 @@ impl Deal<'_> {
             Guard::Held => Took::Bounce(super::Pace::Parried),
             _ => Took::Bounce(super::Pace::Blocked),
         };
-        self.x.took[0] = bounce(self.a.points - block::BLOCKED, plain);
+        self.x.took[0] = bounce_with_rules(self.a.points - b.blocked, plain, self.book);
     }
 
     /// A fake met by a guard (`docs/SABER-RULES.md` 4.3 4): parried by a
@@ -455,22 +497,23 @@ impl Deal<'_> {
     /// blade of a fighter who does not guard goes on as a plain swing does
     /// (`unguarded`).
     fn fake(&mut self) {
+        let fake_parried = self.book.duel.block.fake_parried;
         if !matches!(self.d.guard, Guard::Perfect | Guard::Npc) {
             self.x.forced_lock = true;
             return;
         }
-        self.x.points[0] -= block::FAKE_PARRIED;
-        self.x.took[0] = if self.a.points - block::FAKE_PARRIED <= 0 {
+        self.x.points[0] -= fake_parried;
+        self.x.took[0] = if self.a.points - fake_parried <= 0 {
             Took::Disarm
         } else {
             Took::Bounce(super::Pace::Parried)
         };
-        self.x.force[1] += gains::FAKE_PARRIED;
+        self.x.points[1] += self.book.duel.gains.fake_parried;
         self.x.took[1] = Took::Parry;
         self.x.stopped = true;
     }
 
-    /// No block (`docs/SABER-RULES.md` 4.1, 4.3 6). The blow is not stopped. A player loses
+    /// No block (`docs/SABER-RULES.md` 4.1, 4.3 6). The blow is not stopped. The defender loses
     /// `block::UNBLOCKED` points for the blade struck, and a tired one is staggered. If the
     /// struck fighter does not guard at all, nobody records a parry. In that case the attacker's
     /// swing goes on to the body, unless the struck fighter's own move is unblockable. When the
@@ -478,11 +521,10 @@ impl Deal<'_> {
     /// a lunge or a spin passes a tired fighter who holds a guard, the attacker bounces, as a
     /// blocked swing does.
     fn unguarded(&mut self) {
+        let b = &self.book.duel.block;
         let (a, d) = (self.a, self.d);
-        if !d.npc {
-            self.x.points[1] -= block::UNBLOCKED;
-        }
-        self.x.took[1] = if tired(d.points) {
+        self.x.points[1] -= b.unblocked;
+        self.x.took[1] = if tired_with_rules(d.points, self.book) {
             Took::Stagger
         } else {
             Took::Nothing
@@ -495,8 +537,8 @@ impl Deal<'_> {
         if self.x.passed {
             return;
         }
-        self.x.points[0] -= block::BLOCKED;
-        self.x.took[0] = bounce(a.points - block::BLOCKED, Took::AttackBounce);
+        self.x.points[0] -= b.blocked;
+        self.x.took[0] = bounce_with_rules(a.points - b.blocked, Took::AttackBounce, self.book);
     }
 }
 
@@ -506,18 +548,24 @@ impl Deal<'_> {
 /// block; or no block, which a fake against no guard also is. Lunges and
 /// spins pass a tired blocker unblocked.
 pub fn resolve(a: &Side, d: &Side, met: bool) -> Exchange {
+    resolve_with_rules(a, d, met, &rules::DEFAULTS)
+}
+
+/// [`resolve`] reading a live [`rules::RuleBook`].
+pub fn resolve_with_rules(a: &Side, d: &Side, met: bool, book: &rules::RuleBook) -> Exchange {
     let mut deal = Deal {
         a,
         d,
         x: Exchange::default(),
+        book,
     };
-    let unguarded = d.guard == Guard::None || (a.lunge && tired(d.points));
+    let unguarded = d.guard == Guard::None || (a.lunge && tired_with_rules(d.points, book));
     if a.unblockable {
         deal.unblockable();
     } else if met && d.attacking && d.guard != Guard::Npc {
         deal.both_swing();
     } else if a.super_break && !unguarded {
-        deal.x.points[0] -= block::BLOCKED;
+        deal.x.points[0] -= book.duel.block.blocked;
         deal.x.took[0] = Took::HeavyStagger;
         deal.x.stopped = true;
     } else if a.faking && d.guard != Guard::None {

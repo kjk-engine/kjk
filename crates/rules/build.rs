@@ -107,6 +107,7 @@ fn main() {
         panic!("the rulebook:\n  {}", errors.join("\n  "));
     }
     rust.push_str(&book);
+    emit_rulebook(&chapters, &mut rust);
     let (changes, table_files) = read_tables(&root.join("tables"))
         .unwrap_or_else(|error| panic!("the rulebook's tables: {error}"));
     rust.push_str(&changes);
@@ -238,6 +239,7 @@ struct Rule {
     /// Each element's literal as the book writes it.
     literals: Vec<String>,
     array: bool,
+    range: Option<(f64, f64)>,
     unit: String,
     labels: Vec<String>,
     source: String,
@@ -389,6 +391,7 @@ fn read_rule(table: &Table, path: &str, src: &str) -> Result<Rule, String> {
         ty,
         literals,
         array,
+        range,
         unit: text(table, "unit")?.unwrap_or_else(String::new),
         labels,
         source: text(table, "source")?.unwrap_or_else(String::new),
@@ -643,6 +646,54 @@ fn doc_comment(out: &mut String, indent: &str, texts: &[&str]) {
     }
 }
 
+fn rust_mod_ident(key: &str) -> String {
+    if matches!(
+        key,
+        "as" | "box"
+            | "break"
+            | "const"
+            | "continue"
+            | "do"
+            | "else"
+            | "enum"
+            | "extern"
+            | "false"
+            | "fn"
+            | "for"
+            | "if"
+            | "impl"
+            | "in"
+            | "let"
+            | "loop"
+            | "match"
+            | "mod"
+            | "move"
+            | "mut"
+            | "pub"
+            | "ref"
+            | "return"
+            | "static"
+            | "struct"
+            | "trait"
+            | "true"
+            | "type"
+            | "unsafe"
+            | "use"
+            | "where"
+            | "while"
+            | "async"
+            | "await"
+            | "dyn"
+            | "gen"
+            | "try"
+            | "yield"
+    ) {
+        format!("r#{key}")
+    } else {
+        key.to_string()
+    }
+}
+
 fn emit_module(
     node: &Node,
     path: &str,
@@ -675,7 +726,8 @@ fn emit_module(
         return;
     }
     doc_comment(out, &indent, &[&node.title, &summary]);
-    let _ = writeln!(out, "{indent}pub mod {} {{", node.key);
+    let mod_ident = rust_mod_ident(&node.key);
+    let _ = writeln!(out, "{indent}pub mod {mod_ident} {{");
     let mut names = BTreeSet::new();
     for child in &node.children {
         if !names.insert(child.key.clone()) {
@@ -738,7 +790,11 @@ fn emit_book(
                     rule.see,
                     format!(
                         "rules::{}::{}",
-                        parent(path).replace('.', "::"),
+                        parent(path)
+                            .split('.')
+                            .map(rust_mod_ident)
+                            .collect::<Vec<_>>()
+                            .join("::"),
                         node.key.to_uppercase()
                     ),
                 ),
@@ -782,4 +838,319 @@ fn edition(files: &[PathBuf]) -> u64 {
         }
     }
     hash
+}
+
+fn pascal_ident(path: &str, used: &mut BTreeSet<String>) -> String {
+    let mut base = String::new();
+    for seg in path.split('.') {
+        for part in seg.split('_').filter(|p| !p.is_empty()) {
+            let mut chars = part.chars();
+            if let Some(first) = chars.next() {
+                base.push(first.to_ascii_uppercase());
+                base.extend(chars);
+            }
+        }
+    }
+    base.push_str("Rules");
+    if used.insert(base.clone()) {
+        return base;
+    }
+    for i in 2.. {
+        let candidate = format!("{base}{i}");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+/// Emits the runtime `RuleBook` struct hierarchy, `defaults()`, `edition()`,
+/// and `set_rule_value()`/`has_rule()` so callers can swap or mod rules
+/// dynamically at runtime while retaining zero-indirection struct field access.
+fn emit_rulebook(chapters: &[Chapter], out: &mut String) {
+    struct FlatRule {
+        path: String,
+        expr: String,
+        ty: String,
+        is_array: bool,
+        len: usize,
+        range: Option<(f64, f64)>,
+    }
+
+    let mut used = BTreeSet::new();
+    used.insert("RuleBook".to_string());
+    let mut struct_names: BTreeMap<String, String> = BTreeMap::new();
+    let mut flat_rules: Vec<FlatRule> = Vec::new();
+
+    fn assign_names(
+        node: &Node,
+        path: &str,
+        used: &mut BTreeSet<String>,
+        struct_names: &mut BTreeMap<String, String>,
+    ) {
+        if node.rule.is_some() {
+            return;
+        }
+        let sname = pascal_ident(path, used);
+        struct_names.insert(path.to_string(), sname);
+        for child in &node.children {
+            assign_names(child, &format!("{path}.{}", child.key), used, struct_names);
+        }
+    }
+
+    for ch in chapters {
+        assign_names(&ch.root, &ch.key, &mut used, &mut struct_names);
+    }
+
+    fn emit_section_struct(
+        node: &Node,
+        path: &str,
+        struct_names: &BTreeMap<String, String>,
+        out: &mut String,
+    ) {
+        if node.rule.is_some() {
+            return;
+        }
+        for child in &node.children {
+            emit_section_struct(child, &format!("{path}.{}", child.key), struct_names, out);
+        }
+        let sname = &struct_names[path];
+        let _ = writeln!(out, "\n#[derive(Debug, Clone, PartialEq)]");
+        let _ = writeln!(out, "pub struct {sname} {{");
+        for child in &node.children {
+            let field = rust_mod_ident(&child.key);
+            let child_path = format!("{path}.{}", child.key);
+            if let Some(rule) = &child.rule {
+                let ty = &rule.ty;
+                if rule.array {
+                    let n = rule.literals.len();
+                    let _ = writeln!(out, "    pub {field}: [{ty}; {n}],");
+                } else {
+                    let _ = writeln!(out, "    pub {field}: {ty},");
+                }
+            } else {
+                let child_sname = &struct_names[&child_path];
+                let _ = writeln!(out, "    pub {field}: {child_sname},");
+            }
+        }
+        let _ = writeln!(out, "}}");
+    }
+
+    for ch in chapters {
+        emit_section_struct(&ch.root, &ch.key, &struct_names, out);
+    }
+
+    let _ = writeln!(
+        out,
+        "\n/// Runtime copy of every compiled rulebook value, organised as flat nested structs\n/// mirroring the compile-time `rules::*` hierarchy.\n#[derive(Debug, Clone, PartialEq)]\npub struct RuleBook {{"
+    );
+    for ch in chapters {
+        let field = rust_mod_ident(&ch.key);
+        let sname = &struct_names[&ch.key];
+        let _ = writeln!(out, "    pub {field}: {sname},");
+    }
+    let _ = writeln!(out, "}}");
+
+    fn write_default_init(
+        node: &Node,
+        path: &str,
+        field_expr: &str,
+        struct_names: &BTreeMap<String, String>,
+        flat_rules: &mut Vec<FlatRule>,
+        out: &mut String,
+    ) {
+        if let Some(rule) = &node.rule {
+            flat_rules.push(FlatRule {
+                path: path.to_string(),
+                expr: field_expr.to_string(),
+                ty: rule.ty.clone(),
+                is_array: rule.array,
+                len: rule.literals.len(),
+                range: rule.range,
+            });
+            let mod_path = parent(path)
+                .split('.')
+                .map(rust_mod_ident)
+                .collect::<Vec<_>>()
+                .join("::");
+            let const_name = node.key.to_uppercase();
+            let _ = write!(out, "{mod_path}::{const_name}");
+            return;
+        }
+        let sname = &struct_names[path];
+        let _ = writeln!(out, "{sname} {{");
+        for child in &node.children {
+            let field = rust_mod_ident(&child.key);
+            let child_path = format!("{path}.{}", child.key);
+            let child_expr = format!("{field_expr}.{field}");
+            let _ = write!(out, "        {field}: ");
+            write_default_init(
+                child,
+                &child_path,
+                &child_expr,
+                struct_names,
+                flat_rules,
+                out,
+            );
+            let _ = writeln!(out, ",");
+        }
+        let _ = write!(out, "    }}");
+    }
+
+    let _ = writeln!(out, "\nimpl RuleBook {{");
+    let _ = writeln!(
+        out,
+        "    /// Builds a runtime `RuleBook` seeded from all compile-time defaults.\n    pub const fn defaults() -> Self {{\n        Self {{"
+    );
+    for ch in chapters {
+        let field = rust_mod_ident(&ch.key);
+        let field_expr = format!("self.{field}");
+        let _ = write!(out, "            {field}: ");
+        write_default_init(
+            &ch.root,
+            &ch.key,
+            &field_expr,
+            &struct_names,
+            &mut flat_rules,
+            out,
+        );
+        let _ = writeln!(out, ",");
+    }
+    let _ = writeln!(out, "        }}\n    }}");
+
+    let rule_count = flat_rules.len();
+    let _ = writeln!(out, "\n    pub const RULE_COUNT: usize = {rule_count};");
+
+    // Emit edition(&self) -> u64 (FNV-1a over current runtime field values).
+    let _ = writeln!(
+        out,
+        "\n    /// Deterministic FNV-1a digest over all current runtime rule values.\n    pub fn edition(&self) -> u64 {{\n        let mut h: u64 = 0xcbf2_9ce4_8422_2325;\n        let mut mix = |bytes: &[u8]| {{\n            for &b in bytes {{\n                h ^= u64::from(b);\n                h = h.wrapping_mul(0x0100_0000_01b3);\n            }}\n        }};"
+    );
+    for FlatRule {
+        expr,
+        ty,
+        is_array,
+        len,
+        ..
+    } in &flat_rules
+    {
+        let hash_elem = |v: &str| -> String {
+            match ty.as_str() {
+                "f32" | "f64" => format!("mix(&{v}.to_bits().to_le_bytes());"),
+                "usize" => format!("mix(&({v} as u64).to_le_bytes());"),
+                "isize" => format!("mix(&({v} as i64).to_le_bytes());"),
+                "bool" => format!("mix(&[u8::from({v})]);"),
+                _ => format!("mix(&{v}.to_le_bytes());"),
+            }
+        };
+        if *is_array {
+            let _ = writeln!(out, "        for i in 0..{len} {{");
+            let elem_stmt = hash_elem(&format!("{expr}[i]"));
+            let _ = writeln!(out, "            {elem_stmt}");
+            let _ = writeln!(out, "        }}");
+        } else {
+            let elem_stmt = hash_elem(expr);
+            let _ = writeln!(out, "        {elem_stmt}");
+        }
+    }
+    let _ = writeln!(out, "        h\n    }}");
+
+    let _ = writeln!(
+        out,
+        "\n    pub fn has_rule(&self, path: &str) -> bool {{\n        matches!(path,"
+    );
+    for (idx, rule) in flat_rules.iter().enumerate() {
+        let path = &rule.path;
+        let prefix = if idx == 0 {
+            "            "
+        } else {
+            "            | "
+        };
+        let _ = writeln!(out, "{prefix}{path:?}");
+    }
+    let _ = writeln!(out, "        )\n    }}");
+
+    let _ = writeln!(
+        out,
+        "\n    /// Validates `value` against the rule's type, array arity, and `[min, max]` range and applies it.\n    pub fn set_rule_value(&mut self, path: &str, value: &toml_edit::Value) -> Result<(), String> {{\n        match path {{"
+    );
+    for FlatRule {
+        path,
+        expr,
+        ty,
+        is_array,
+        len,
+        range,
+    } in &flat_rules
+    {
+        let range_expr = match range {
+            Some((lo, hi)) => format!("Some(({lo:?}_f64, {hi:?}_f64))"),
+            None => "None".to_string(),
+        };
+        let parser_fn = if ty == "bool" {
+            "parse_runtime::as_bool"
+        } else if FLOATS.contains(&ty.as_str()) {
+            "parse_runtime::as_float"
+        } else {
+            "parse_runtime::as_int"
+        };
+        if *is_array {
+            if ty == "bool" {
+                let _ = writeln!(
+                    out,
+                    "            {path:?} => {{ {expr} = parse_runtime::array::<bool, {len}>(value, {path:?}, {parser_fn})?; Ok(()) }}"
+                );
+            } else if ty == "f64" {
+                let _ = writeln!(
+                    out,
+                    "            {path:?} => {{ {expr} = parse_runtime::array::<f64, {len}>(value, {path:?}, |v, p| {parser_fn}(v, {range_expr}, p))?; Ok(()) }}"
+                );
+            } else if ty == "f32" {
+                let _ = writeln!(
+                    out,
+                    "            {path:?} => {{ {expr} = parse_runtime::array::<f32, {len}>(value, {path:?}, |v, p| {parser_fn}(v, {range_expr}, p).map(|x| x as f32))?; Ok(()) }}"
+                );
+            } else {
+                let fn_name = format!("i64_to_{ty}");
+                let _ = writeln!(
+                    out,
+                    "            {path:?} => {{ {expr} = parse_runtime::array::<{ty}, {len}>(value, {path:?}, |v, p| {{ let raw = {parser_fn}(v, {range_expr}, p)?; parse_runtime::{fn_name}(raw, {path:?}) }})?; Ok(()) }}"
+                );
+            }
+        } else if ty == "bool" {
+            let _ = writeln!(
+                out,
+                "            {path:?} => {{ {expr} = {parser_fn}(value, {path:?})?; Ok(()) }}"
+            );
+        } else if ty == "f64" {
+            let _ = writeln!(
+                out,
+                "            {path:?} => {{ {expr} = {parser_fn}(value, {range_expr}, {path:?})?; Ok(()) }}"
+            );
+        } else if ty == "f32" {
+            let _ = writeln!(
+                out,
+                "            {path:?} => {{ {expr} = {parser_fn}(value, {range_expr}, {path:?})? as f32; Ok(()) }}"
+            );
+        } else {
+            let fn_name = format!("i64_to_{ty}");
+            let _ = writeln!(
+                out,
+                "            {path:?} => {{ let raw = {parser_fn}(value, {range_expr}, {path:?})?; {expr} = parse_runtime::{fn_name}(raw, {path:?})?; Ok(()) }}"
+            );
+        }
+    }
+    let _ = writeln!(
+        out,
+        "            _ => Err(format!(\"unknown rule path `{{path}}`\")),\n        }}\n    }}\n}}"
+    );
+    let _ = writeln!(
+        out,
+        "\nimpl Default for RuleBook {{\n    fn default() -> Self {{\n        Self::defaults()\n    }}\n}}"
+    );
+    let _ = writeln!(
+        out,
+        "\n/// Compile-time seeded default [`RuleBook`] for legacy non-world callers.\npub static DEFAULTS: RuleBook = RuleBook::defaults();"
+    );
+    let _ = writeln!(out, "\npub const RULE_COUNT: usize = {rule_count};");
 }

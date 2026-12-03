@@ -60,7 +60,7 @@ use crate::settings::{Action, MouseFeel};
 use crate::sim_worker::{HostLink, Order, OrderInput, Prepare, Stepper, WorldSlot};
 use crate::solo::Solo;
 #[cfg(feature = "probes")]
-pub use crate::view_clock::probes as view_clock_probes;
+pub use crate::view_clock::probes as view_clock_unit_probes;
 pub use crate::view_clock::view_ms;
 use crate::view_clock::{FrameIn, ViewClock};
 use net::session::LevelRequest;
@@ -145,7 +145,7 @@ impl Default for StepPolicy {
     fn default() -> Self {
         Self {
             batch: true,
-            async_queue: false,
+            async_queue: true,
         }
     }
 }
@@ -153,7 +153,7 @@ impl Default for StepPolicy {
 impl StepPolicy {
     pub fn from_env() -> Self {
         let batch = env_switch("KJK_STEP_BATCH", true);
-        let async_queue = batch && env_switch("KJK_STEP_ASYNC", false);
+        let async_queue = batch && env_switch("KJK_STEP_ASYNC", true);
         Self { batch, async_queue }
     }
 }
@@ -179,6 +179,8 @@ pub struct SimSetup {
     /// another player's in a recording watched (`kjk play --seat`).
     pub seat: Seat,
     pub step_policy: StepPolicy,
+    /// Runtime rulebook used when creating a fresh `SimWorld` or loopback client.
+    pub rules: Arc<rules::RuleBook>,
 }
 
 /// The network role of a run (`kjk play`, `kjk host`, `kjk join`).
@@ -1080,6 +1082,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             net,
             seat,
             step_policy,
+            rules: rulebook,
         } = setup;
         let player = matches!(driver, Driver::Player(_));
         if player {
@@ -1091,9 +1094,11 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             Net::Join(joining) => {
                 let start = match world {
                     Some(mut world) => world.snapshot(),
-                    None => SimWorld::new(setup.world, level.clone())
-                        .map(|mut world| world.snapshot())
-                        .map_err(|error| format!("the stage's world: {error}"))?,
+                    None => {
+                        SimWorld::new_with_rules(setup.world, level.clone(), Arc::clone(&rulebook))
+                            .map(|mut world| world.snapshot())
+                            .map_err(|error| format!("the stage's world: {error}"))?
+                    }
                 };
                 crate::net_join::install(app, *joining, level, start, driver, lifecycle);
                 return Ok(());
@@ -1108,7 +1113,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
         // bounded.
         let mut world = match world {
             Some(world) => world,
-            None => SimWorld::new(setup.world, level.clone())
+            None => SimWorld::new_with_rules(setup.world, level.clone(), Arc::clone(&rulebook))
                 .map_err(|error| format!("a new world: {error}"))?,
         };
         // A live world plays by the saber rules the settings choose (a
@@ -1181,8 +1186,16 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
                 world.script_state(),
             )
         });
-        let solo = Solo::new(world.level(), request, rate, &last, listen, &folder)
-            .map_err(|error| format!("the session: {error}"))?;
+        let solo = Solo::new_with_rules(
+            world.level(),
+            request,
+            rate,
+            &last,
+            listen,
+            &folder,
+            rulebook,
+        )
+        .map_err(|error| format!("the session: {error}"))?;
         let mut states = States::default();
         states.0.insert("world".into(), true);
         states.0.insert("loading".into(), false);
@@ -2255,6 +2268,146 @@ pub fn slow_motion_probes() -> sim::probe::Checks {
     )]
 }
 
+/// `ViewClock` unit probes plus host-level `sim_host::advance` probes verifying
+/// async presentation when `Snapshot::time_ms` diverges from `rate.time_ms(tick)`
+/// (reloaded saves, repeated pauses).
+#[cfg(feature = "probes")]
+pub fn view_clock_probes() -> sim::probe::Checks {
+    let mut checks = view_clock_unit_probes();
+    checks.push((
+        "host_offset_ahead_save_stays_low_latency",
+        probe_host_clock_offset("ahead", 2_763_970, 24_601_536),
+    ));
+    checks.push((
+        "host_offset_behind_pause_or_reload_interpolates_without_holding",
+        probe_host_clock_offset("behind", 2_763_970, 22_000_000),
+    ));
+    checks
+}
+
+#[cfg(feature = "probes")]
+fn probe_host_clock_offset(
+    tag: &str,
+    start_tick: u64,
+    start_time_ms: u64,
+) -> Result<String, String> {
+    let mut world = SimWorld::new(sim::WorldConfig::one_seat(), Level::arena())
+        .map_err(|error| error.to_string())?;
+    let mut snap = world.snapshot();
+    snap.tick = start_tick;
+    snap.time_ms = start_time_ms;
+    let world =
+        SimWorld::from_snapshot(&snap, Level::arena()).map_err(|error| error.to_string())?;
+
+    let dir = std::env::temp_dir().join(format!("kjk-host-clock-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+
+    let mut app = App::new();
+    app.insert_resource(Headless(true))
+        .init_resource::<Time<Real>>()
+        .init_resource::<AnimationTime>()
+        .init_resource::<HeldTick>()
+        .init_resource::<WorldTick>()
+        .init_resource::<DumpFacts>()
+        .init_resource::<ModuleRequest>()
+        .init_resource::<Waited>()
+        .init_resource::<Frozen>()
+        .init_resource::<ReloadRequest>()
+        .init_resource::<CameraAim>()
+        .init_resource::<States>()
+        .insert_resource(RunFolder(dir.clone()));
+
+    let setup = SimSetup {
+        setup: Setup {
+            world: sim::WorldConfig::one_seat(),
+            rate: TickRate::default(),
+            pilot: 1,
+        },
+        level: Level::arena(),
+        driver: Driver::Player(None),
+        aim: None,
+        recording: None,
+        world: Some(world),
+        lifecycle: None,
+        net: Net::Solo,
+        seat: Seat(0),
+        step_policy: StepPolicy {
+            batch: true,
+            async_queue: true,
+        },
+        rules: Arc::new(rules::RuleBook::defaults()),
+    };
+    install(app.world_mut(), setup)?;
+    app.add_systems(Update, advance);
+
+    let mut playing_frames = 0usize;
+    let mut fractional_frames = 0usize;
+    let mut max_lag_behind_newest = 0.0f64;
+    let mut held_before_warmup = 0u64;
+
+    for _ in 0..200 {
+        app.world_mut()
+            .resource_mut::<Time<Real>>()
+            .advance_by(Duration::from_micros(16_667));
+        app.update();
+        // Give the async worker a brief window to finish its ~0.1 ms arena ticks
+        // between frames, matching an unsaturated 60 fps session.
+        std::thread::sleep(Duration::from_millis(2));
+
+        let authority = app.world().resource::<Authority>();
+        if !authority.solo.playing() {
+            continue;
+        }
+        playing_frames += 1;
+        let presented = app.world().resource::<PresentedSnapshot>();
+        if playing_frames <= 25 {
+            held_before_warmup = authority.metrics.view_held_frames;
+        } else {
+            let lag = authority.last.time_ms as f64 - view_ms(&presented.0);
+            max_lag_behind_newest = max_lag_behind_newest.max(lag);
+            let alpha = presented.0.alpha();
+            if alpha > 0.0 && alpha < 1.0 {
+                fractional_frames += 1;
+            }
+        }
+        if playing_frames == 100 {
+            break;
+        }
+    }
+
+    let (held_after_warmup, picture_age_mean) = {
+        let authority = app.world().resource::<Authority>();
+        (
+            authority
+                .metrics
+                .view_held_frames
+                .saturating_sub(held_before_warmup),
+            authority.metrics.picture_age.mean(),
+        )
+    };
+    {
+        let mut authority = app.world_mut().resource_mut::<Authority>();
+        authority.settle();
+        authority.solo.shutdown(&dir);
+    }
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let pass = playing_frames == 100
+        && max_lag_behind_newest <= 40.0
+        && fractional_frames >= 20
+        && held_after_warmup == 0
+        && picture_age_mean > 5.0
+        && picture_age_mean <= 50.0;
+    sim::probe::check(
+        pass,
+        format!(
+            "playing_frames {playing_frames}, max_lag_behind_newest {max_lag_behind_newest:.2}ms, fractional_frames {fractional_frames}, held_after_warmup {held_after_warmup}, picture_age_mean {picture_age_mean:.2}ms"
+        ),
+    )
+}
+
 /// The world held after an install until its area can be drawn
 /// (`lifecycle_view::Picture`, issue 410).
 #[cfg(feature = "probes")]
@@ -2666,8 +2819,12 @@ fn advance(
     let mut held_up = initial_ingest.held_up;
     if authority.is_checked_in() && authority.in_flight() > 0 {
         authority.saturated_frames = authority.saturated_frames.saturating_add(1);
-        authority.landed_per_frame_ema +=
-            (initial_ingest.stepped as f64 - authority.landed_per_frame_ema) * 0.2;
+        if authority.saturated_frames == 1 {
+            authority.landed_per_frame_ema = (initial_ingest.stepped as f64).max(1.0);
+        } else {
+            authority.landed_per_frame_ema +=
+                (initial_ingest.stepped as f64 - authority.landed_per_frame_ema) * 0.2;
+        }
     } else {
         authority.saturated_frames = 0;
     }
@@ -3106,9 +3263,14 @@ fn advance(
             sim::MAX_CATCH_UP
         };
         let room = queue_cap.saturating_sub(authority.in_flight() as u32);
+        // Under saturation, drop unsteppable catch-up time instead of banking
+        // multi-frame debt in `residual_ns` (which keeps `in_flight` stuffed
+        // and adds tens of milliseconds of input lag). When unsaturated, carry
+        // at most one tick across brief frame jitter.
+        let max_carry = if saturated { 0 } else { 1 };
         authority
             .clock
-            .advance_budget(time.delta().mul_f32(scale), room, queue_cap)
+            .advance_budget(time.delta().mul_f32(scale), room, max_carry)
     } else {
         let due = match held_target {
             Some(target) => {
@@ -3476,8 +3638,14 @@ fn advance(
         .and_then(Stepper::issued_tick)
         .unwrap_or(authority.last.tick)
         .max(authority.last.tick);
-    let issued_ms = rate.time_ms(issued_tick) as f64
-        + f64::from(authority.clock.alpha().clamp(0.0, 1.0)) * tick_ms;
+    let paused_view = waiting || installing || !playing;
+    let in_flight_ms = crate::view_clock::in_flight_ms(
+        rate,
+        &authority.last,
+        issued_tick,
+        authority.clock.alpha(),
+        paused_view,
+    );
     let (previous, newest) = match &presented.1[fresh..] {
         [] => (None, None),
         [only] => (None, Some(only.clone())),
@@ -3515,11 +3683,11 @@ fn advance(
         dt_ms,
         scale,
         tick_ms,
-        issued_ms,
+        in_flight_ms,
         newest_landed: &authority.last,
         queued,
         saturated,
-        paused: waiting || installing || !playing,
+        paused: paused_view,
         snap_to_sync: held_ms.is_some() || authority.job.is_some(),
         current_view_ms: view_ms(&presented.0),
     });
@@ -3537,8 +3705,9 @@ fn advance(
         authority.metrics.frames_without_new_tick_while_due += 1;
     }
     let shown_ms = view_ms(&presented.0);
-    let newest_age_ms = (issued_ms - authority.last.time_ms as f64).max(0.0);
-    let picture_age_ms = (issued_ms - shown_ms).max(0.0);
+    let issued_world_ms = authority.last.time_ms as f64 + in_flight_ms;
+    let newest_age_ms = in_flight_ms;
+    let picture_age_ms = (issued_world_ms - shown_ms).max(0.0);
     if queued {
         authority.metrics.record_picture_age(picture_age_ms);
     }

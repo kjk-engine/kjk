@@ -168,6 +168,7 @@ pub(super) fn orders(
     (inputs, seats): (&TickInput, &[SeatBody]),
     (arena, cheats): (bool, &mut Cheats),
     out: &mut Out,
+    book: &rules::RuleBook,
 ) -> bool {
     let mut carried = false;
     for (seat, action) in inputs.actions() {
@@ -182,7 +183,7 @@ pub(super) fn orders(
         };
         let outcome = match cheats.refusal(*seat).filter(|_| !arena) {
             Some(refused) => refused,
-            None => carry(library, view, state, (*seat, acting), order, out),
+            None => carry(library, view, state, (*seat, acting), order, out, book),
         };
         if outcome == Outcome::Done {
             carried = true;
@@ -202,8 +203,10 @@ fn carry(
     (seat, acting): (Seat, ObjectId),
     order: &CheatOrder,
     out: &mut Out,
+    book: &rules::RuleBook,
 ) -> Outcome {
     let party = crate::inventory::PARTY;
+    let console = &book.world.console;
     match order {
         // Set before the step's other orders (`policy`).
         CheatOrder::Policy(_) | CheatOrder::Warped => Outcome::Done,
@@ -212,21 +215,21 @@ fn carry(
             if state.item_facts(catalog, template).is_none() {
                 return Outcome::Unknown;
             }
-            for _ in 0..(*count).clamp(1, limits::ITEMS_MOST) {
+            for _ in 0..(*count).clamp(1, console.items_most) {
                 state.make_item(catalog, template, party, 1, None);
             }
             Outcome::Done
         }
         CheatOrder::Credits(amount) => {
             let total = i64::from(state.gold) + i64::from(*amount);
-            let total = total.clamp(0, i64::from(limits::CREDITS_MOST));
-            state.gold = i32::try_from(total).unwrap_or(limits::CREDITS_MOST);
+            let total = total.clamp(0, i64::from(console.credits_most));
+            state.gold = i32::try_from(total).unwrap_or(console.credits_most);
             Outcome::Done
         }
         CheatOrder::Xp(amount) => {
             let total = i64::from(state.xp(party)) + i64::from(*amount);
-            let total = total.clamp(0, i64::from(limits::XP_MOST));
-            state.set_xp(party, i32::try_from(total).unwrap_or(limits::XP_MOST));
+            let total = total.clamp(0, i64::from(console.xp_most));
+            state.set_xp(party, i32::try_from(total).unwrap_or(console.xp_most));
             Outcome::Done
         }
         CheatOrder::Heal { who } => {

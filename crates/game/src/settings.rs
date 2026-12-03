@@ -1001,7 +1001,7 @@ pub struct Settings {
 /// KOTOR 2 has none, and it starts off. KOTOR 2's feedback options and
 /// their defaults are listed by the Feedback page (`ui::feedback::defaults`). A settings file that
 /// already holds a value for one keeps it.
-const DEFAULTS: [(&str, &str); 44] = [
+const DEFAULTS: [(&str, &str); 63] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     ("pad.invert", "false"),
@@ -1021,10 +1021,29 @@ const DEFAULTS: [(&str, &str); 44] = [
     (ui::screens::options::FRAME_LIMIT, "0"),
     ("display.msaa", "4"),
     (ui::screens::options::SHARPENING, "0.35"),
+    ("display.preset", "custom"),
     ("display.shadows", "high"),
     ("display.lighting", "classic"),
+    ("display.tonemap", "agx"),
+    ("display.bloom", "1.00"),
+    ("display.exposure_bias", "0.0"),
+    ("display.pbr", "true"),
+    ("display.pbr_specular", "1.00"),
     (EFFECTS, "high"),
     (AMBIENT_OCCLUSION, "off"),
+    ("display.ao_strength", "1.00"),
+    ("display.contact_shadows", "true"),
+    ("display.water", "enhanced"),
+    ("display.ssr", "off"),
+    ("display.ssr_strength", "1.00"),
+    ("display.volumetrics", "low"),
+    ("display.volumetrics_strength", "1.00"),
+    ("display.soft_particles", "true"),
+    ("display.rt_direct", "off"),
+    ("display.rt_gi", "false"),
+    ("display.rt_gi_strength", "1.00"),
+    ("display.rt_reflections", "false"),
+    ("display.overlay_key", "off"),
     (ANISOTROPY, "16"),
     (ui::draw::SmallFonts::SETTING, "auto"),
     (ui::draw::TextScale::SETTING, ui::draw::TextScale::DEFAULT),
@@ -1040,7 +1059,7 @@ const DEFAULTS: [(&str, &str); 44] = [
     (COLLISION, "limited"),
     (DAMAGE_PARTY, ui::screens::options::DAMAGE_NORMAL),
     (DAMAGE_ENEMIES, ui::screens::options::DAMAGE_NORMAL),
-    (SABER_RULES, "ja"),
+    (SABER_RULES, "advanced"),
     (STANCE_SETS, "true"),
     (DUEL_BARS, "false"),
     (DUEL_WARNING, "false"),
@@ -1261,6 +1280,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             STANCE_SETS,
             DAMAGE_PARTY,
             DAMAGE_ENEMIES,
+            ui::screens::options::JOIN_TALKS,
         ],
         "options_mouse" => &["mouse.sensitivity"],
         "options_controller" => &[
@@ -1270,14 +1290,37 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             "pad.rumble",
         ],
         "options_sound" => &["sound.music", "sound.voice", "sound.effects", "sound.movie"],
-        "options_graphics" => &["display.gamma", "display.shadows", "display.grass"],
-        "options_graphics_advanced" => &[
+        "options_graphics" => &[
             "display.vsync",
-            "display.msaa",
+            ui::screens::options::FRAME_LIMIT,
+            "display.gamma",
+            "display.preset",
             "display.lighting",
-            EFFECTS,
+            "display.tonemap",
+            "display.bloom",
+            "display.exposure_bias",
+            "display.msaa",
+            ui::screens::options::SHARPENING,
+            "display.pbr",
+            "display.pbr_specular",
+            "display.shadows",
+            "display.contact_shadows",
             AMBIENT_OCCLUSION,
+            "display.ao_strength",
+            "display.rt_direct",
+            "display.rt_gi",
+            "display.rt_gi_strength",
+            "display.rt_reflections",
+            "display.water",
+            "display.ssr",
+            "display.ssr_strength",
+            "display.volumetrics",
+            "display.volumetrics_strength",
+            "display.soft_particles",
+            EFFECTS,
+            "display.grass",
             ANISOTROPY,
+            "display.overlay_key",
         ],
         "options_interface" => &[
             ui::draw::MenuWidth::SETTING,
@@ -1286,9 +1329,6 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             ui::draw::TextScale::SETTING,
             ui::draw::CORNER_NOTICES,
             ui::draw::TARGET_TOP,
-            ui::screens::options::FRAME_LIMIT,
-            ui::screens::options::SHARPENING,
-            ui::screens::options::JOIN_TALKS,
         ],
         // The window's mode and size alone: a start that did not get going
         // with them (`display::recover`), `kjk --reset-display`.
@@ -1344,6 +1384,29 @@ pub(crate) fn file() -> Option<PathBuf> {
         .or_else(|| folder().map(|folder| folder.join("settings.json")))
 }
 
+/// Graphics keys managed by `display.preset`; changing any of them manually
+/// flips `display.preset` to `"custom"`.
+const BUNDLED_GRAPHICS_KEYS: [&str; 18] = [
+    "display.msaa",
+    "display.lighting",
+    "display.tonemap",
+    "display.bloom",
+    "display.pbr",
+    "display.shadows",
+    "display.contact_shadows",
+    AMBIENT_OCCLUSION,
+    "display.rt_direct",
+    "display.rt_gi",
+    "display.rt_reflections",
+    "display.water",
+    "display.ssr",
+    "display.volumetrics",
+    "display.soft_particles",
+    EFFECTS,
+    "display.grass",
+    ANISOTROPY,
+];
+
 impl Settings {
     fn default_values() -> BTreeMap<String, String> {
         let mut values: BTreeMap<String, String> = DEFAULTS
@@ -1390,7 +1453,9 @@ impl Settings {
                     changed = relayout(&mut read)
                         | retire_mda(&mut read, movie_duels_found() != vfs::MovieDuels::Absent)
                         | block_on_alt(&mut read);
-                    changed |= one_shadow_setting(&mut read) | retire_duel_stances(&mut read);
+                    changed |= one_shadow_setting(&mut read)
+                        | retire_duel_stances(&mut read)
+                        | migrate_ambient_occlusion(&mut read);
                     settings.values.extend(read);
                 }
                 // The file is kept aside for the player, and the defaults
@@ -1454,10 +1519,147 @@ impl Settings {
         }
     }
 
+    /// Applies a curated graphics preset (`classic`, `low`, `medium`, `high`,
+    /// `ultra`); `"custom"` changes nothing else.
+    ///
+    /// Ultra traces rays only where the card can. On any other card it sets
+    /// Shadows to High and leaves the ray-traced effects off, as High does.
+    /// Medium, High and Ultra turn on ambient occlusion, which runs only under
+    /// a temporal anti-aliasing mode, so they set TAA unless the player has
+    /// already chosen a temporal mode. Classic and Low turn on nothing that
+    /// needs one, so they keep the player's anti-aliasing.
+    fn apply_graphics_preset(&mut self, preset: &str) -> bool {
+        let rays = crate::ray_structures::available();
+        let (ultra_shadows, ultra_rt_direct, ultra_rt) = if rays {
+            ("ultra", "auto", "true")
+        } else {
+            ("high", "off", "false")
+        };
+        let enhanced_lighting = if self.lightmaps_picked() || crate::lighting_bakes::next_area() {
+            crate::lighting_bakes::SETTING_VALUE
+        } else {
+            "enhanced"
+        };
+        let bundle: [(&str, &str); 17] = match preset {
+            "classic" => [
+                ("display.lighting", "classic"),
+                ("display.tonemap", "agx"),
+                ("display.bloom", "1.00"),
+                ("display.pbr", "true"),
+                ("display.shadows", "high"),
+                ("display.contact_shadows", "true"),
+                (AMBIENT_OCCLUSION, "off"),
+                ("display.rt_direct", "off"),
+                ("display.rt_gi", "false"),
+                ("display.rt_reflections", "false"),
+                ("display.water", "classic"),
+                ("display.ssr", "off"),
+                ("display.volumetrics", "off"),
+                ("display.soft_particles", "true"),
+                (EFFECTS, "high"),
+                ("display.grass", "true"),
+                (ANISOTROPY, "16"),
+            ],
+            "low" => [
+                ("display.lighting", enhanced_lighting),
+                ("display.tonemap", "agx"),
+                ("display.bloom", "1.00"),
+                ("display.pbr", "false"),
+                ("display.shadows", "low"),
+                ("display.contact_shadows", "false"),
+                (AMBIENT_OCCLUSION, "off"),
+                ("display.rt_direct", "off"),
+                ("display.rt_gi", "false"),
+                ("display.rt_reflections", "false"),
+                ("display.water", "classic"),
+                ("display.ssr", "off"),
+                ("display.volumetrics", "off"),
+                ("display.soft_particles", "false"),
+                (EFFECTS, "low"),
+                ("display.grass", "true"),
+                (ANISOTROPY, "8"),
+            ],
+            "medium" => [
+                ("display.lighting", enhanced_lighting),
+                ("display.tonemap", "agx"),
+                ("display.bloom", "1.00"),
+                ("display.pbr", "true"),
+                ("display.shadows", "high"),
+                ("display.contact_shadows", "true"),
+                (AMBIENT_OCCLUSION, "medium"),
+                ("display.rt_direct", "off"),
+                ("display.rt_gi", "false"),
+                ("display.rt_reflections", "false"),
+                ("display.water", "enhanced"),
+                ("display.ssr", "off"),
+                ("display.volumetrics", "low"),
+                ("display.soft_particles", "true"),
+                (EFFECTS, "high"),
+                ("display.grass", "true"),
+                (ANISOTROPY, "16"),
+            ],
+            "high" => [
+                ("display.lighting", enhanced_lighting),
+                ("display.tonemap", "agx"),
+                ("display.bloom", "1.00"),
+                ("display.pbr", "true"),
+                ("display.shadows", "high"),
+                ("display.contact_shadows", "true"),
+                (AMBIENT_OCCLUSION, "high"),
+                ("display.rt_direct", "off"),
+                ("display.rt_gi", "false"),
+                ("display.rt_reflections", "false"),
+                ("display.water", "enhanced"),
+                ("display.ssr", "half"),
+                ("display.volumetrics", "low"),
+                ("display.soft_particles", "true"),
+                (EFFECTS, "high"),
+                ("display.grass", "true"),
+                (ANISOTROPY, "16"),
+            ],
+            "ultra" => [
+                ("display.lighting", enhanced_lighting),
+                ("display.tonemap", "agx"),
+                ("display.bloom", "1.00"),
+                ("display.pbr", "true"),
+                ("display.shadows", ultra_shadows),
+                ("display.contact_shadows", "true"),
+                (AMBIENT_OCCLUSION, "high"),
+                ("display.rt_direct", ultra_rt_direct),
+                ("display.rt_gi", ultra_rt),
+                ("display.rt_reflections", ultra_rt),
+                ("display.water", "enhanced"),
+                ("display.ssr", "full"),
+                ("display.volumetrics", "high"),
+                ("display.soft_particles", "true"),
+                (EFFECTS, "high"),
+                ("display.grass", "true"),
+                (ANISOTROPY, "16"),
+            ],
+            _ => return false,
+        };
+        for (name, val) in bundle {
+            self.values.insert(name.into(), val.into());
+        }
+        let antialias = crate::temporal::Antialias::named(self.value("display.msaa").unwrap_or(""));
+        if !matches!(preset, "classic" | "low") && !antialias.temporal() {
+            let taa = crate::temporal::Antialias::Taa.name();
+            self.values.insert("display.msaa".into(), taa.into());
+        }
+        true
+    }
+
     /// `key` set to `value`; `reset` puts a page's settings (or `keys`, or
     /// the pad's chords, `pad`) back. Keys must name a key a binding may
     /// use, chords a chord (or `none`).
     pub fn apply(&mut self, key: &str, value: &str) {
+        if key == "display.preset" {
+            if self.apply_graphics_preset(value) || value == "custom" {
+                self.values.insert(key.into(), value.into());
+                self.save();
+            }
+            return;
+        }
         // A camera's preset sets its sliders (Custom, the cycle's last, and
         // the guns' Same as Melee move none); a slider moved names its
         // camera's preset again.
@@ -1545,6 +1747,9 @@ impl Settings {
                     self.held_rules = None;
                 }
                 self.values.insert(name.to_string(), value.to_string());
+                if BUNDLED_GRAPHICS_KEYS.contains(&name) {
+                    self.values.insert("display.preset".into(), "custom".into());
+                }
             }
         }
         self.save();
@@ -1679,14 +1884,14 @@ impl Settings {
     }
 
     /// The saber rules a session played here plays by: those held for the
-    /// run (`--saber-rules`), else the setting's: JA's when unset or not a
-    /// name.
+    /// run (`--saber-rules`), else the setting's: Advanced when unset or not
+    /// a name.
     pub fn saber_rules(&self) -> SaberRules {
         self.held_rules.unwrap_or_else(|| {
             self.values
                 .get(SABER_RULES)
                 .and_then(|name| SaberRules::named(name))
-                .unwrap_or(SaberRules::Ja)
+                .unwrap_or(SaberRules::DuelAdvanced)
         })
     }
 
@@ -1807,18 +2012,28 @@ impl Settings {
     }
 
     /// The original game's lighting, or kjk's own with glow (the options'
-    /// Lighting). A run that started with Enhanced Lightmaps and a download
-    /// installed (`lighting_bakes::chosen`) keeps Enhanced Lightmaps until
-    /// kjk starts again, whatever the options say now. Its areas hold the
-    /// baked lightmaps, which Classic or plain Enhanced would show at the
-    /// wrong light. A run that started without them shows a change to
-    /// Enhanced Lightmaps as plain Enhanced until the next start.
+    /// Lighting), for the area drawn now (`lighting_bakes::chosen`).
     pub fn lighting(&self) -> crate::rolloff::LightingMode {
-        if crate::lighting_bakes::chosen() {
+        self.lighting_for(crate::lighting_bakes::chosen())
+    }
+
+    /// The lighting for an area that loaded with Enhanced Lightmaps when
+    /// `lightmaps`. Such an area keeps Enhanced Lightmaps until the next
+    /// area replaces it, whatever the options say now. It holds the baked
+    /// lightmaps, which Classic or plain Enhanced would show at the wrong
+    /// light. An area that loaded without them shows a change to Enhanced
+    /// Lightmaps as plain Enhanced until the next area loads.
+    fn lighting_for(&self, lightmaps: bool) -> crate::rolloff::LightingMode {
+        if lightmaps {
             return crate::rolloff::LightingMode::Baked;
         }
         let value = self.values.get("display.lighting");
         crate::rolloff::LightingMode::named(value.map_or("classic", String::as_str))
+    }
+
+    /// Whether the options' Lighting is at Enhanced Lightmaps.
+    fn lightmaps_picked(&self) -> bool {
+        self.value("display.lighting") == Some(crate::lighting_bakes::SETTING_VALUE)
     }
 
     /// Whether particles are drawn at the frame's size or half of it (the
@@ -1826,6 +2041,65 @@ impl Settings {
     pub fn effects(&self) -> crate::effects_quality::EffectsQuality {
         let value = self.values.get(EFFECTS);
         crate::effects_quality::EffectsQuality::named(value.map_or("high", String::as_str))
+    }
+
+    /// Live reactive visual settings built from the saved values without env overrides.
+    pub(crate) fn visual_settings_without_env(&self) -> crate::visual_settings::VisualSettings {
+        use crate::visual_settings::{
+            BLOOM_BASE, OverlayKey, SsrQuality, TonemapMode, VisualSettings, VolumetricsQuality,
+        };
+        let get = |key: &str| self.values.get(key).map(String::as_str);
+        let bool_or = |key: &str, default: bool| {
+            let Some(v) = get(key).map(|s| s.trim().to_ascii_lowercase()) else {
+                return default;
+            };
+            match v.as_str() {
+                "false" | "off" | "0" => false,
+                "true" | "on" | "1" => true,
+                _ => default,
+            }
+        };
+        let f32_or = |key: &str, default: f32, min: f32, max: f32| -> f32 {
+            get(key)
+                .and_then(|v| v.trim().parse::<f32>().ok())
+                .filter(|v| v.is_finite())
+                .map_or(default, |v| v.clamp(min, max))
+        };
+        let bloom_scale = f32_or("display.bloom", 1.0, 0.0, 2.5);
+        VisualSettings {
+            tonemap: get("display.tonemap").map_or(TonemapMode::AgX, TonemapMode::named),
+            bloom_strength: (BLOOM_BASE * bloom_scale).clamp(0.0, 0.30),
+            exposure_bias: f32_or("display.exposure_bias", 0.0, -1.0, 1.0),
+            pbr: bool_or("display.pbr", true),
+            pbr_specular: f32_or("display.pbr_specular", 1.0, 0.25, 1.50),
+            ao_quality: self.ambient_occlusion(),
+            ao_strength: f32_or("display.ao_strength", 1.0, 0.25, 1.50),
+            contact_shadows: bool_or("display.contact_shadows", true),
+            modern_water: get("display.water").is_none_or(|v| {
+                let v = v.trim();
+                !v.eq_ignore_ascii_case("classic")
+                    && !v.eq_ignore_ascii_case("off")
+                    && !v.eq_ignore_ascii_case("false")
+                    && v != "0"
+            }),
+            ssr_quality: get("display.ssr").map_or(SsrQuality::Full, SsrQuality::named),
+            ssr_strength: f32_or("display.ssr_strength", 1.0, 0.25, 1.50),
+            volumetrics_quality: get("display.volumetrics")
+                .map_or(VolumetricsQuality::High, VolumetricsQuality::named),
+            volumetrics_strength: f32_or("display.volumetrics_strength", 1.0, 0.0, 2.0),
+            soft_particles: bool_or("display.soft_particles", true),
+            rt_direct: crate::material::rt_direct_mode_from(true, get("display.rt_direct")),
+            rt_gi: bool_or("display.rt_gi", true),
+            rt_gi_strength: f32_or("display.rt_gi_strength", 1.0, 0.0, 3.0),
+            rt_reflections: bool_or("display.rt_reflections", true),
+            overlay_key: get("display.overlay_key").map_or(OverlayKey::Off, OverlayKey::named),
+        }
+    }
+
+    /// Live reactive visual settings with startup `KJK_*` overrides applied.
+    pub fn visual_settings(&self) -> crate::visual_settings::VisualSettings {
+        self.visual_settings_without_env()
+            .with_env(crate::visual_settings::EnvOverrides::global())
     }
 
     /// Whether the room's light is darkened where something stands close to
@@ -1997,6 +2271,18 @@ fn one_shadow_setting(read: &mut BTreeMap<String, String>) -> bool {
     };
     read.insert("display.shadows".into(), now.into());
     true
+}
+
+/// Migrates legacy binary `display.ambient_occlusion = "on"` to `"high"`.
+fn migrate_ambient_occlusion(read: &mut BTreeMap<String, String>) -> bool {
+    if read
+        .get(AMBIENT_OCCLUSION)
+        .is_some_and(|v| v.eq_ignore_ascii_case("on"))
+    {
+        read.insert(AMBIENT_OCCLUSION.into(), "high".into());
+        return true;
+    }
+    false
 }
 
 /// Drops a saved `game.duel_stances`. The stances come with MDA, so the
@@ -2276,10 +2562,11 @@ impl Plugin for SettingsPlugin {
             .insert_resource(settings.lighting())
             .insert_resource(settings.effects())
             .insert_resource(settings.ambient_occlusion())
+            .insert_resource(settings.visual_settings())
             .insert_resource(settings.camera())
             .insert_resource(settings)
             .add_systems(Startup, show)
-            .add_systems(Update, apply.after(crate::ui_view::Stepped));
+            .add_systems(Update, (apply.after(crate::ui_view::Stepped), follow_area));
     }
 }
 
@@ -2309,7 +2596,7 @@ impl Settings {
 
 /// The screens' setting changes, applied, saved and shown back.
 fn apply(
-    mut intents: ResMut<UiIntents>,
+    (mut intents, scene): (ResMut<UiIntents>, Option<Res<crate::scene::SceneContent>>),
     mut settings: ResMut<Settings>,
     (mut keys, mut mouse): (ResMut<KeyMap>, ResMut<MouseFeel>),
     (mut pads, mut pad): (ResMut<crate::pad::PadMap>, ResMut<crate::pad::PadFeel>),
@@ -2324,8 +2611,9 @@ fn apply(
         ResMut<crate::effects_quality::EffectsQuality>,
         ResMut<DuelOptions>,
     ),
-    (mut occlusion, ui): (
+    (mut occlusion, mut visual, ui): (
         ResMut<crate::ambient_occlusion::AmbientOcclusion>,
+        ResMut<crate::visual_settings::VisualSettings>,
         Option<ResMut<Ui>>,
     ),
 ) {
@@ -2347,15 +2635,42 @@ fn apply(
         display.set_if_neq(settings.display());
         shadows.set_if_neq(settings.shadows());
         duel.set_if_neq(settings.duel());
+        crate::lighting_bakes::note_picked(settings.lightmaps_picked(), scene.is_some());
         lighting.set_if_neq(settings.lighting());
         effects.set_if_neq(settings.effects());
         occlusion.set_if_neq(settings.ambient_occlusion());
+        visual.set_if_neq(settings.visual_settings());
         crate::scene::set_anisotropy(settings.anisotropy());
         camera.set_if_neq(settings.camera());
         if let Some(mut ui) = ui {
             settings.shown(&mut ui);
         }
     }
+}
+
+/// When a new area is drawn, makes the game's lighting the lighting that
+/// the area loaded with (`LoadedScene::lightmaps`). If that changes whether
+/// the shaders hold the fitted lights (`fitted_lights::in_shaders`), every
+/// material is prepared again, so that each one takes the shaders that
+/// match.
+fn follow_area(
+    scene: Option<Res<crate::scene::SceneContent>>,
+    settings: Res<Settings>,
+    mut lighting: ResMut<crate::rolloff::LightingMode>,
+    materials: Option<ResMut<Assets<crate::material::OdysseyMaterial>>>,
+) {
+    let Some(scene) = scene.filter(|scene| scene.is_changed()) else {
+        return;
+    };
+    let fitted = crate::fitted_lights::in_shaders();
+    crate::lighting_bakes::note_shown(scene.0.lightmaps);
+    if crate::fitted_lights::in_shaders() != fitted
+        && let Some(mut materials) = materials
+    {
+        // Each material borrowed for change is prepared again.
+        for _ in materials.iter_mut() {}
+    }
+    lighting.set_if_neq(settings.lighting());
 }
 
 #[cfg(feature = "probes")]
@@ -2367,7 +2682,165 @@ pub fn binding_probes() -> sim::probe::Checks {
 /// read is kept aside and the defaults are saved in its place.
 #[cfg(feature = "probes")]
 pub fn file_probes() -> sim::probe::Checks {
-    probes::file_checks()
+    let mut checks = probes::file_checks();
+    checks.push(("graphics presets and reset", graphics_preset_probe()));
+    checks.push(("lighting choice follows the areas", lighting_choice_probe()));
+    checks
+}
+
+#[cfg(feature = "probes")]
+fn graphics_preset_probe() -> Result<String, String> {
+    let mut s = Settings::defaults();
+    s.apply("display.preset", "low");
+    // A preset keeps Enhanced Lightmaps on a machine whose saved settings
+    // chose them, so the lighting Low sets depends on the machine.
+    let low_lighting = if crate::lighting_bakes::chosen() {
+        crate::lighting_bakes::SETTING_VALUE
+    } else {
+        "enhanced"
+    };
+    let low_ok = s.value("display.preset") == Some("low")
+        && s.value("display.lighting") == Some(low_lighting)
+        && s.value("display.pbr") == Some("false")
+        && s.value("display.ssr") == Some("off")
+        && s.value("display.volumetrics") == Some("off")
+        && s.value(AMBIENT_OCCLUSION) == Some("off")
+        && s.value("display.contact_shadows") == Some("false")
+        && s.value("display.soft_particles") == Some("false")
+        && s.value("display.shadows") == Some("low")
+        && s.value("display.msaa") == Some("4");
+
+    // Ultra traces rays only where the card can, and turns on TAA in place
+    // of 4x anti-aliasing.
+    s.apply("display.preset", "ultra");
+    let (shadows, rt_direct, rt) = if crate::ray_structures::available() {
+        ("ultra", "auto", "true")
+    } else {
+        ("high", "off", "false")
+    };
+    let ultra_ok = s.value("display.preset") == Some("ultra")
+        && s.value("display.shadows") == Some(shadows)
+        && s.value("display.rt_direct") == Some(rt_direct)
+        && s.value("display.rt_gi") == Some(rt)
+        && s.value("display.rt_reflections") == Some(rt)
+        && s.value("display.msaa") == Some("taa");
+
+    // Anti-aliasing chosen by hand names Custom. A temporal mode is kept by
+    // High, and any choice is kept by Classic.
+    s.apply("display.msaa", "dlaa");
+    let antialias_flip = s.value("display.preset") == Some("custom");
+    s.apply("display.preset", "high");
+    let temporal_kept = s.value("display.msaa") == Some("dlaa");
+    s.apply("display.msaa", "2");
+    s.apply("display.preset", "classic");
+    let classic_kept = s.value("display.msaa") == Some("2");
+    let antialias_ok = antialias_flip && temporal_kept && classic_kept;
+
+    // Respects baked lighting when active.
+    s.apply("display.lighting", crate::lighting_bakes::SETTING_VALUE);
+    let custom_flip_ok = s.value("display.preset") == Some("custom");
+    s.apply("display.preset", "high");
+    let baked_kept = s.value("display.lighting") == Some(crate::lighting_bakes::SETTING_VALUE)
+        && s.value("display.ssr") == Some("half")
+        && s.value(AMBIENT_OCCLUSION) == Some("high");
+
+    // "custom" changes nothing else.
+    s.apply("display.preset", "custom");
+    let custom_noop = s.value("display.preset") == Some("custom")
+        && s.value("display.ssr") == Some("half")
+        && s.value(AMBIENT_OCCLUSION) == Some("high");
+
+    // Resetting options_graphics restores defaults without touching display.mode/size.
+    s.apply("display.mode", "borderless");
+    s.apply("display.size", "1920x1080");
+    s.apply("reset", "options_graphics");
+    let reset_ok = s.value("display.preset") == Some("custom")
+        && s.value("display.lighting") == Some("classic")
+        && s.value("display.mode") == Some("borderless")
+        && s.value("display.size") == Some("1920x1080");
+
+    sim::probe::check(
+        low_ok
+            && ultra_ok
+            && antialias_ok
+            && custom_flip_ok
+            && baked_kept
+            && custom_noop
+            && reset_ok,
+        format!(
+            "low={low_ok} ultra={ultra_ok} antialias={antialias_ok} custom_flip={custom_flip_ok} baked={baked_kept} custom_noop={custom_noop} reset={reset_ok}"
+        ),
+    )
+}
+
+/// A change to or from Enhanced Lightmaps on the main menu applies at
+/// once. During play, the area drawn keeps the lighting it loaded with, and
+/// the next area to load takes the change. Without a download installed,
+/// no area loads with the lightmaps. No game files are read.
+#[cfg(feature = "probes")]
+fn lighting_choice_probe() -> Result<String, String> {
+    use crate::lighting_bakes::{Choice, SETTING_VALUE};
+    use crate::rolloff::LightingMode::{Baked, Classic};
+    /// One step the player takes: the Lighting option set to a value with
+    /// or without an area drawn, or the next area loaded and drawn.
+    enum Step {
+        Set(&'static str, bool),
+        NextArea,
+    }
+    use Step::{NextArea, Set};
+    /// Each step, whether the area drawn has the lightmaps after it, and
+    /// the lighting after it.
+    type Steps = &'static [(Step, bool, crate::rolloff::LightingMode)];
+    // Each run is whether a download is installed, then its steps.
+    let runs: [(bool, Steps); 2] = [
+        (
+            true,
+            &[
+                (Set(SETTING_VALUE, false), true, Baked),
+                (NextArea, true, Baked),
+                (Set("classic", true), true, Baked),
+                (NextArea, false, Classic),
+                (Set(SETTING_VALUE, true), false, Baked),
+                (NextArea, true, Baked),
+                (Set("classic", true), true, Baked),
+                (Set(SETTING_VALUE, true), true, Baked),
+                (NextArea, true, Baked),
+            ],
+        ),
+        (
+            false,
+            &[
+                (Set(SETTING_VALUE, false), false, Baked),
+                (NextArea, false, Baked),
+                (Set("classic", false), false, Classic),
+            ],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (installed, steps) in runs {
+        let mut settings = Settings::defaults();
+        let mut choice = Choice {
+            wanted: false,
+            drawn: false,
+        };
+        for (number, (step, drawn, lighting)) in steps.iter().enumerate() {
+            choice = match step {
+                Set(value, area_drawn) => {
+                    settings.apply("display.lighting", value);
+                    choice.picked(settings.lightmaps_picked(), installed, *area_drawn)
+                }
+                NextArea => choice.shown(choice.wanted),
+            };
+            let now = settings.lighting_for(choice.drawn);
+            if choice.drawn != *drawn || now != *lighting {
+                wrong.push(format!(
+                    "installed {installed}, step {number}: lightmaps {} and {now:?}",
+                    choice.drawn
+                ));
+            }
+        }
+    }
+    sim::probe::check(wrong.is_empty(), format!("wrong steps: {wrong:?}"))
 }
 
 #[cfg(feature = "probes")]

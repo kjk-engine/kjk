@@ -46,8 +46,8 @@ fn panel(
     index: u32,
     from: [f32; 3],
     way: [f32; 2],
+    reach: f32,
 ) -> Option<[f32; 2]> {
-    let reach = rules::scripts::jumps::RING_M;
     let along = |by: f32| [from[0] + way[0] * by, from[1] + way[1] * by, from[2]];
     let hits = |a, b| {
         let trace = world.trace(a, b, &Extents::POINT, Contents::PLAYER_SOLID);
@@ -63,12 +63,14 @@ fn panel(
 /// Moves every living body inside a shut door out of it.
 pub(super) fn free_shut_in(
     level: Res<Static>,
+    rulebook: Res<RuleBookRes>,
     mut shut: ResMut<DoorShut>,
     closed: Res<scripts::Closed>,
     objects: Query<(&Id, &Object)>,
     mut players: Query<(&Id, &mut Player)>,
     fighters: Query<(&Id, &Fighting)>,
 ) {
+    let book = &rulebook.0;
     let look = std::mem::take(&mut shut.0) || !closed.0.is_empty();
     if !look || level.0.collision.level().is_none() {
         return;
@@ -101,12 +103,13 @@ pub(super) fn free_shut_in(
     };
     // Where a line across the door from the middle of a body at `origin`
     // meets it, each way, when it meets it both ways: the body is inside.
+    let ring_m = book.scripts.jumps.ring_m;
     let walls = |world: &dyn CollisionWorld, (index, door): (u32, &ObjectData), origin, maxs_z| {
         let [x, y, z] = soles(origin);
         let middle = [x, y, z + maxs_z * UNIT / 2.0];
         let [ax, ay] = across(door);
-        let ahead = panel(world, index, middle, [ax, ay])?;
-        let behind = panel(world, index, middle, [-ax, -ay])?;
+        let ahead = panel(world, index, middle, [ax, ay], ring_m)?;
+        let behind = panel(world, index, middle, [-ax, -ay], ring_m)?;
         Some((ahead, behind))
     };
     let bodies: Vec<Body> = level.0.with(states.as_deref(), |world| {
@@ -173,7 +176,7 @@ pub(super) fn free_shut_in(
         // anywhere outside the door.
         let free = level.0.with(states.as_deref(), |world| {
             let outside = |place: [f32; 3]| walls(world, (index, door), place, maxs_z).is_none();
-            let steps = (rules::scripts::jumps::PARTY_M / mine) as usize;
+            let steps = (book.scripts.jumps.party_m / mine) as usize;
             let beside = sides.into_iter().find_map(|(sign, [_, far])| {
                 (1..=steps).find_map(|step| {
                     let by = sign * (far + mine * step as f32);

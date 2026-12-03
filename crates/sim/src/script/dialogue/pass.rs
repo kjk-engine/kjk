@@ -67,10 +67,11 @@ pub(in crate::script) fn advance(step: &mut Step) {
         // Any player in the conversation skips it once it has shown for
         // `SKIP_AFTER_MS`, its lines skippable or not: it has no voice and
         // shows only for the other players.
+        let skip_after_ms = step.book.dialogue.lines.skip_after_ms;
         if let Some(chosen) = c.chosen {
             if answer.pick == Pick::Skip
                 && answer.by != ObjectId::INVALID
-                && now >= chosen.from_ms + SKIP_AFTER_MS
+                && now >= chosen.from_ms + skip_after_ms
             {
                 answered.push(id);
                 step.run_chosen(id);
@@ -78,7 +79,7 @@ pub(in crate::script) fn advance(step: &mut Step) {
             continue;
         }
         let library = step.library;
-        let skippable = now >= c.shown_ms + SKIP_AFTER_MS
+        let skippable = now >= c.shown_ms + skip_after_ms
             && library
                 .dialogue(&c.dialog)
                 .is_some_and(|dlg| skippable(dlg, c.entry));
@@ -86,7 +87,7 @@ pub(in crate::script) fn advance(step: &mut Step) {
         // played, `offer_replies`); another once the replies are up
         // (one sent for the line before, arriving late, takes nothing).
         let may =
-            own || (answer.by != ObjectId::INVALID && waiting && now >= c.shown_ms + SKIP_AFTER_MS);
+            own || (answer.by != ObjectId::INVALID && waiting && now >= c.shown_ms + skip_after_ms);
         match answer.pick {
             Pick::Reply(nth) => {
                 let Some(&reply) = c.replies.get(usize::from(nth)) else {
@@ -97,7 +98,7 @@ pub(in crate::script) fn advance(step: &mut Step) {
                 let moves = || {
                     library
                         .dialogue(&c.dialog)
-                        .is_some_and(|dlg| story(library, dlg, reply))
+                        .is_some_and(|dlg| story_with_rules(library, dlg, reply, step.book))
                 };
                 if !auto && may {
                     if pc(answer.by) || !moves() {
@@ -280,19 +281,14 @@ impl Engine<'_> {
             // someone into it is never said. A trigger's call that a guest's
             // body set off is queued, and waits for the scene to end
             // (`View::guest_call`).
-            ActionStartConversation
-                if self.state.talk.holds_world(&view.seat_bodies())
-                    && !view.guest_call(self.event.cue) =>
-            {
-                Value::Int(0)
-            }
-            // Begun where the asker stands, however far: both games'
-            // `ActionStartConversation` set the action's ignore-start-range
-            // flag whatever `bIgnoreStartRange` says (TSL's and K1's Mac
-            // executables), so `AIActionDialogObject` never walks a script's
-            // asker up. Darth Sion, made 18 m from the Exile, talks from
-            // where he was made and walks to `wp_sion` as he speaks.
             ActionStartConversation => {
+                let after_talk = super::running(&self.state.talk, &self.event);
+                if self.state.talk.holds_world(&view.seat_bodies())
+                    && !view.guest_call(self.event.cue)
+                    && after_talk.is_none()
+                {
+                    return Value::Int(0);
+                }
                 let with = object(args, 0);
                 self.queue(
                     caller,
@@ -301,6 +297,7 @@ impl Engine<'_> {
                         dialog: crate::script::resref(text(args, 1)),
                         asker: self.event.asker,
                         cue: self.event.cue,
+                        after_talk,
                     },
                 )
             }
@@ -380,6 +377,7 @@ impl Engine<'_> {
                     dialog,
                     bark: false,
                     cue: self.event.cue,
+                    after_talk: None,
                 });
                 truth(true)
             }
@@ -393,6 +391,7 @@ impl Engine<'_> {
                         dialog,
                         bark: true,
                         cue: None,
+                        after_talk: None,
                     });
                 }
                 Value::Int(0)
@@ -409,6 +408,7 @@ impl Engine<'_> {
                         self.report,
                         view.now_ms,
                         (object(args, 0), strref),
+                        self.book,
                     );
                 }
                 Value::Int(0)
@@ -437,21 +437,32 @@ impl Engine<'_> {
                 }
                 Value::Int(0)
             }
-            // An object put on (true) or taken off a lock list (S2) of the
-            // conversation whose script runs it, else of the one the
-            // caller takes part in; outside a conversation it does nothing.
+            // An object put on (true) or taken off the persistent dialog
+            // orientation/head lock lists (mirrored onto all active
+            // conversations so they take effect immediately and across calls).
             SetLockOrientationInDialog | SetLockHeadFollowInDialog => {
                 let (who, on) = (object(args, 0), int(args, 1) != 0);
-                if let Some(at) = self.acted_on(caller) {
-                    let c = &mut self.state.talk.conversations[at];
-                    let list = if bound == SetLockOrientationInDialog {
-                        &mut c.lock_turn
+                if who != ObjectId::INVALID {
+                    let state_list = if bound == SetLockOrientationInDialog {
+                        &mut self.state.lock_turn
                     } else {
-                        &mut c.lock_head
+                        &mut self.state.lock_head
                     };
-                    list.retain(|id| *id != who);
                     if on {
-                        list.push(who);
+                        state_list.insert(who.0);
+                    } else {
+                        state_list.remove(&who.0);
+                    }
+                    for c in &mut self.state.talk.conversations {
+                        let list = if bound == SetLockOrientationInDialog {
+                            &mut c.lock_turn
+                        } else {
+                            &mut c.lock_head
+                        };
+                        list.retain(|id| *id != who);
+                        if on {
+                            list.push(who);
+                        }
                     }
                 }
                 Value::Int(0)
@@ -542,7 +553,7 @@ impl Step<'_> {
         who: ObjectId,
         with: ObjectId,
         dialog: &str,
-        (asker, cue): (Option<ObjectId>, Option<crate::script::Cue>),
+        (asker, cue, after_talk): (Option<ObjectId>, Option<crate::script::Cue>, Option<u32>),
     ) {
         let view = self.view;
         // The players' side: their characters, and the body each seat acts
@@ -598,6 +609,7 @@ impl Step<'_> {
                 dialog,
                 bark: false,
                 cue,
+                after_talk,
             });
         }
     }

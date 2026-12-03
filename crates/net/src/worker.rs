@@ -23,6 +23,12 @@ impl PendingSignal {
             guard = cv.wait(guard).unwrap_or_else(PoisonError::into_inner);
         }
     }
+
+    /// Whether the signalled job has already finished.
+    pub(crate) fn is_ready(&self) -> bool {
+        let (lock, _) = &*self.inner;
+        *lock.lock().unwrap_or_else(PoisonError::into_inner) >= self.target
+    }
 }
 
 #[derive(Clone, Default, Debug)]
@@ -143,6 +149,10 @@ impl<T> Queued<T> {
             }
         }
         self.landed.is_some()
+    }
+
+    pub(crate) fn is_ready(&self) -> bool {
+        self.landed.is_some() || self.signal.is_ready()
     }
 
     pub(crate) fn pending(&self) -> PendingSignal {

@@ -653,12 +653,13 @@ impl Level {
     /// within a step (the ground trace move_body holds a body by), walkable
     /// as move_body takes it. A body in the air, or in a wall, is not.
     pub fn held_up(&self, at: math::Vec3) -> bool {
+        self.held_up_with_rules(at, &rules::DEFAULTS)
+    }
+
+    /// [`Self::held_up`] reading a live [`rules::RuleBook`].
+    pub fn held_up_with_rules(&self, at: math::Vec3, book: &rules::RuleBook) -> bool {
         let at = scale(at, UNIT);
-        let from = [
-            at[0],
-            at[1],
-            at[2] + rules::walking::walker::FLOOR_GIVE * UNIT,
-        ];
+        let from = [at[0], at[1], at[2] + book.walking.walker.floor_give * UNIT];
         let below = [at[0], at[1], at[2] - crate::motion::STEP_HEIGHT * UNIT];
         self.with(None, |world| {
             let floor = world.trace(from, below, &standing_box(), Contents::PLAYER_SOLID);
@@ -670,7 +671,7 @@ impl Level {
 
     /// Whether a standing body put down at `at` (an origin over the
     /// navigation mesh's floor, units) fits (`fits`), its box also tried a
-    /// little higher (`rules::walking::walker::FLOOR_GIVE`), where the
+    /// little higher (`walking.walker.floor_give`), where the
     /// level's floor rises a few millimetres over the mesh's under a corner
     /// of the box. Beside Dantooine's Khoonda plaza, a floor 9 mm higher
     /// under one corner left no side of a citizen to go round by but the one
@@ -679,8 +680,64 @@ impl Level {
     /// enclave ramp left two walkers meeting there no side at all, where
     /// KOTOR's points on the walkmesh have one).
     pub fn fits_put_down(&self, at: math::Vec3) -> bool {
-        let give = rules::walking::walker::FLOOR_GIVE;
-        self.fits_lifted(at, &[0.0, give, crate::walk::floor_rise(self, at) + give])
+        self.fits_put_down_with_rules(at, &rules::DEFAULTS)
+    }
+
+    /// [`Self::fits_put_down`] reading a live [`rules::RuleBook`].
+    pub fn fits_put_down_with_rules(&self, at: math::Vec3, book: &rules::RuleBook) -> bool {
+        let give = book.walking.walker.floor_give;
+        self.fits_lifted(
+            at,
+            &[
+                0.0,
+                give,
+                crate::walk::floor_rise_with_rules(self, at, book) + give,
+            ],
+        )
+    }
+
+    /// Whether a placeable, as the level is built, leaves a standing body
+    /// put down at `at` (an origin, units) no room. The body's middle is
+    /// over the placeable's footprint, or its box starts inside the
+    /// placeable. The box is also tried a little higher
+    /// (`walking.walker.floor_give`), as `fits_put_down` tries it.
+    /// A door in the way does not count.
+    #[cfg_attr(not(feature = "probes"), allow(dead_code))]
+    pub fn in_placeable(&self, at: math::Vec3) -> bool {
+        self.in_placeable_with_rules(at, &rules::DEFAULTS)
+    }
+
+    /// [`Self::in_placeable`] reading a live [`rules::RuleBook`].
+    pub fn in_placeable_with_rules(&self, at: math::Vec3, book: &rules::RuleBook) -> bool {
+        let extents = standing_box();
+        let at = scale(at, UNIT);
+        let below = [
+            at[0],
+            at[1],
+            at[2] + (crate::motion::SOLE_Z - crate::motion::STEP_HEIGHT) * UNIT,
+        ];
+        let placeable = |entity: Option<u32>| {
+            entity.is_some_and(|index| {
+                self.placed()
+                    .get(index as usize)
+                    .is_some_and(|object| object.kind == ObjectKind::Placeable)
+            })
+        };
+        let give = book.walking.walker.floor_give;
+        self.with(None, |world| {
+            let under = world.trace(at, below, &Extents::POINT, Contents::NONWALK);
+            let inside = [0.0, give].iter().all(|lift| {
+                let up = [at[0], at[1], at[2] + lift * UNIT];
+                let met = world.sweep(
+                    up,
+                    up,
+                    &collision::Shape::Upright(extents),
+                    Contents::PLAYER_SOLID,
+                );
+                met.start_solid && placeable(met.entity)
+            });
+            (under.fraction < 1.0 && placeable(under.entity)) || inside
+        })
     }
 
     /// Whether a standing body fits at `at` (units) among the level's own

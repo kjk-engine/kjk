@@ -49,7 +49,7 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use fmt_odyssey::ResType;
 use fmt_odyssey::texture::{Texture, texture_txi};
@@ -177,6 +177,50 @@ pub struct Location {
     pub held: Option<Arc<[u8]>>,
 }
 
+const ARCHIVE_FILES_KEPT: usize = 64;
+
+static ARCHIVE_FILES: Mutex<Vec<(PathBuf, Arc<File>, u64)>> = Mutex::new(Vec::new());
+
+fn is_archive_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("bif")
+                || ext.eq_ignore_ascii_case("erf")
+                || ext.eq_ignore_ascii_case("rim")
+                || ext.eq_ignore_ascii_case("mod")
+                || ext.eq_ignore_ascii_case("sav")
+        })
+}
+
+fn open_archive(path: &Path) -> io::Result<(Arc<File>, u64)> {
+    if let Ok(mut files) = ARCHIVE_FILES.lock()
+        && let Some(pos) = files.iter().position(|(p, ..)| p == path)
+    {
+        let last = files.len() - 1;
+        if pos != last {
+            let entry = files.remove(pos);
+            files.push(entry);
+        }
+        let (_, file, len) = &files[last];
+        return Ok((file.clone(), *len));
+    }
+    let file = File::open(path)?;
+    let len = file.metadata()?.len();
+    let file = Arc::new(file);
+    if let Ok(mut files) = ARCHIVE_FILES.lock() {
+        if let Some(pos) = files.iter().position(|(p, ..)| p == path) {
+            let (_, existing, existing_len) = &files[pos];
+            return Ok((existing.clone(), *existing_len));
+        }
+        if files.len() >= ARCHIVE_FILES_KEPT {
+            files.remove(0);
+        }
+        files.push((path.to_path_buf(), file.clone(), len));
+    }
+    Ok((file, len))
+}
+
 impl Location {
     /// A span of a file on disk.
     pub fn on_disk(path: PathBuf, offset: u64, size: u64) -> Location {
@@ -188,10 +232,52 @@ impl Location {
         }
     }
 
+    /// Physical `(path, offset, size)` key when backed by disk, or `None` when
+    /// backed by an in-memory buffer (`held`).
+    pub fn cache_key(&self) -> Option<(&Path, u64, u64)> {
+        self.held
+            .is_none()
+            .then_some((self.path.as_path(), self.offset, self.size))
+    }
+
     /// Fails without reading when the span runs past the file's end.
     pub fn read(&self) -> io::Result<Vec<u8>> {
         if let Some(held) = &self.held {
             return Ok(held.to_vec());
+        }
+        if (self.offset > 0 || is_archive_path(&self.path)) && cfg!(any(unix, windows)) {
+            let (file, len) = open_archive(&self.path)?;
+            if self.offset.saturating_add(self.size) > len {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    format!(
+                        "{}+{} runs past the {len}-byte file",
+                        self.offset, self.size
+                    ),
+                ));
+            }
+            let mut bytes = vec![0; self.size as usize];
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::FileExt;
+                file.read_exact_at(&mut bytes, self.offset)?;
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::FileExt;
+                let mut filled = 0usize;
+                while filled < bytes.len() {
+                    let read = file.seek_read(&mut bytes[filled..], self.offset + filled as u64)?;
+                    if read == 0 {
+                        return Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "unexpected end of file",
+                        ));
+                    }
+                    filled += read;
+                }
+            }
+            return Ok(bytes);
         }
         let mut file = File::open(&self.path)?;
         let len = file.metadata()?.len();
@@ -356,6 +442,7 @@ pub enum ResolveError {
     NotOdyssey(Game),
     Chitin(String),
     NoSuchModule(String),
+    Profile(String),
 }
 
 impl std::fmt::Display for ResolveError {
@@ -366,6 +453,7 @@ impl std::fmt::Display for ResolveError {
             ResolveError::NoSuchModule(module) => {
                 write!(f, "no module {module}: no modules/{module}.rim or .mod")
             }
+            ResolveError::Profile(error) => write!(f, "profile: {error}"),
         }
     }
 }
@@ -538,12 +626,66 @@ impl Resolver {
         }
     }
 
+    /// The install's layers staged with a scoped [`crate::profile::ProfileMount`],
+    /// layering enabled virtual `ModFolder` layers in profile order over
+    /// `override/` and Workshop without writing to the game install.
+    pub fn open_with_profile(
+        game: Game,
+        index: &DirIndex,
+        module: Option<&str>,
+        quality: TextureQuality,
+        mount: &crate::profile::ProfileMount,
+    ) -> Result<Resolver, ResolveError> {
+        let base = Resolver::base_with_profile(game, index, quality, mount)?;
+        match module {
+            Some(module) => base.with_module(index, module),
+            None => Ok(base),
+        }
+    }
+
     /// The layers every module shares (1 to 7 above) and the stream
     /// folders.
     pub fn base(
         game: Game,
         index: &DirIndex,
         quality: TextureQuality,
+    ) -> Result<Resolver, ResolveError> {
+        Self::base_with_options(game, index, quality, true, true, &[])
+    }
+
+    /// Like [`Resolver::base`], configured from a read-only [`crate::profile::ProfileMount`].
+    pub fn base_with_profile(
+        game: Game,
+        index: &DirIndex,
+        quality: TextureQuality,
+        mount: &crate::profile::ProfileMount,
+    ) -> Result<Resolver, ResolveError> {
+        if mount.profile.game != game {
+            return Err(ResolveError::Profile(format!(
+                "profile {:?} targets {}, expected {}",
+                mount.profile.name,
+                mount.profile.game.key(),
+                game.key()
+            )));
+        }
+        let mod_folders: Vec<(&str, &Path)> = mount.mod_folders().collect();
+        Self::base_with_options(
+            game,
+            index,
+            quality,
+            mount.profile.uses_override(),
+            mount.profile.uses_workshop(),
+            &mod_folders,
+        )
+    }
+
+    fn base_with_options(
+        game: Game,
+        index: &DirIndex,
+        quality: TextureQuality,
+        include_override: bool,
+        include_workshop: bool,
+        mod_folders: &[(&str, &Path)],
     ) -> Result<Resolver, ResolveError> {
         if game == Game::JediAcademy {
             return Err(ResolveError::NotOdyssey(game));
@@ -647,12 +789,29 @@ impl Resolver {
         } else {
             Depth::Top
         };
-        if let Some(layer) = resolver.folder(index, "", "override", depth) {
+        if include_override && let Some(layer) = resolver.folder(index, "", "override", depth) {
             resolver.push(layer);
         }
-        for item in index.workshop() {
-            let label = format!("{}/", item.label());
-            if let Some(layer) = resolver.folder(&item.files, &label, "override", Depth::Top) {
+        if include_workshop {
+            for item in index.workshop() {
+                let label = format!("{}/", item.label());
+                if let Some(layer) = resolver.folder(&item.files, &label, "override", Depth::Top) {
+                    resolver.push(layer);
+                }
+            }
+        }
+        for &(mod_name, mod_path) in mod_folders {
+            let mod_index = DirIndex::build(mod_path).map_err(|err| {
+                ResolveError::Profile(format!(
+                    "failed indexing virtual mod folder {mod_name:?} ({}): {err}",
+                    mod_path.display()
+                ))
+            })?;
+            let label = format!("mod/{mod_name}/");
+            if let Some(layer) = resolver.folder(&mod_index, &label, "override", depth) {
+                resolver.push(layer);
+            }
+            if let Some(layer) = resolver.mod_root_folder(&mod_index, &label) {
                 resolver.push(layer);
             }
         }
@@ -979,6 +1138,45 @@ impl Resolver {
         })
     }
 
+    /// Top-level resource files in a virtual `ModFolder` (outside `override/`),
+    /// layered at `Rank::Directory` without mutating the base install.
+    fn mod_root_folder(&mut self, index: &DirIndex, label: &str) -> Option<Layer> {
+        let mut resources = BTreeMap::new();
+        for (rel, path) in index.iter() {
+            if rel.contains('/') {
+                continue;
+            }
+            if !resource_file(rel) {
+                continue;
+            }
+            let Some((resref, extension)) = rel.rsplit_once('.') else {
+                continue;
+            };
+            let Some(restype) = ResType::from_extension(extension) else {
+                continue;
+            };
+            let size = std::fs::metadata(path).map_or(0, |meta| meta.len());
+            let key = (resref.to_string(), restype);
+            if let Some(kept) = resources.get(&key) {
+                let kept: &Location = kept;
+                self.problem(
+                    &format!("{label}{rel}"),
+                    format!("same name as {}, which is kept", kept.path.display()),
+                );
+                continue;
+            }
+            resources.insert(key, Location::on_disk(path.to_path_buf(), 0, size));
+        }
+        if resources.is_empty() {
+            return None;
+        }
+        Some(Layer {
+            name: label.trim_end_matches('/').to_string(),
+            rank: Rank::Directory,
+            resources,
+        })
+    }
+
     /// Every module of the install: each `.rim` or `.mod` under `modules/`
     /// by its name (`end_m01aa`), the `_s.rim` halves folded in; the
     /// Workshop items' with the game folder's.
@@ -1150,6 +1348,25 @@ impl Resolver {
     /// flip-book (`proceduretype cycle`) holds a sheet of its frames
     /// (`Texture::parse_tga_frames`); a sheet that does not divide into
     /// them is read as the one image it is.
+    /// Cache key for the winning image (`TPC`/`TGA`) and optional `TXI` file of
+    /// `name`, or `None` when missing or backed by an in-memory buffer.
+    #[allow(clippy::type_complexity)]
+    pub fn texture_cache_key(
+        &self,
+        name: &str,
+    ) -> Option<((PathBuf, u64, u64), Option<(PathBuf, u64, u64)>)> {
+        let (_, found) = self.find_any(name, &[ResType::TPC, ResType::TGA])?;
+        let (path, offset, size) = found.location.cache_key()?;
+        let txi = match self.find(name, ResType::TXI) {
+            Some(txi) => {
+                let (p, o, s) = txi.location.cache_key()?;
+                Some((p.to_path_buf(), o, s))
+            }
+            None => None,
+        };
+        Some(((path.to_path_buf(), offset, size), txi))
+    }
+
     pub fn read_texture(&self, name: &str) -> Option<Result<Texture, String>> {
         let (restype, found) = self.find_any(name, &[ResType::TPC, ResType::TGA])?;
         let bytes = found.location.read().map_err(|error| error.to_string());

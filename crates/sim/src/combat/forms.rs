@@ -20,14 +20,6 @@
 //! powers' own impact script's (`k_sp1_generic` asks `IsFormActive`).
 
 use crate::combat::sheet::{Delivery, Sheet, Weapon};
-use rules::forms::affinity;
-use rules::forms::ataru;
-use rules::forms::juyo;
-use rules::forms::makashi;
-use rules::forms::niman;
-use rules::forms::shien;
-use rules::forms::shii_cho;
-use rules::forms::soresu;
 
 pub const SHII_CHO: u16 = 258;
 pub const MAKASHI: u16 = 259;
@@ -82,11 +74,16 @@ pub fn active(sheet: &Sheet) -> u16 {
 /// What `attacker`'s Form adds to its attack on `target`: Shii-Cho's,
 /// Makashi's against a lightsaber, Shien's, Niman's.
 pub fn to_hit(attacker: &Sheet, target: &Sheet) -> i32 {
+    to_hit_with_rules(attacker, target, &rules::DEFAULTS)
+}
+
+/// [`to_hit`] reading a live [`rules::RuleBook`].
+pub fn to_hit_with_rules(attacker: &Sheet, target: &Sheet, book: &rules::RuleBook) -> i32 {
     match active(attacker) {
-        SHII_CHO => shii_cho::TO_HIT,
-        NIMAN => niman::TO_HIT,
-        MAKASHI if saber(target) => makashi::TO_HIT_SABER,
-        SHIEN => shien::TO_HIT,
+        SHII_CHO => book.forms.shii_cho.to_hit,
+        NIMAN => book.forms.niman.to_hit,
+        MAKASHI if saber(target) => book.forms.makashi.to_hit_saber,
+        SHIEN => book.forms.shien.to_hit,
         _ => 0,
     }
 }
@@ -97,23 +94,33 @@ pub fn to_hit(attacker: &Sheet, target: &Sheet) -> i32 {
 /// others, Shien's against its target, Niman's against anyone, Juyo's
 /// against its target and against others.
 pub fn defence(defender: &Sheet, targeted: bool) -> i32 {
+    defence_with_rules(defender, targeted, &rules::DEFAULTS)
+}
+
+/// [`defence`] reading a live [`rules::RuleBook`].
+pub fn defence_with_rules(defender: &Sheet, targeted: bool, book: &rules::RuleBook) -> i32 {
     match (active(defender), targeted) {
-        (SHII_CHO, false) => shii_cho::DEFENCE_OTHERS,
-        (SORESU, true) => soresu::DEFENCE_TARGET,
-        (ATARU, true) => ataru::DEFENCE_TARGET,
-        (ATARU, false) => ataru::DEFENCE_OTHERS,
-        (SHIEN, true) => shien::DEFENCE_TARGET,
-        (NIMAN, _) => niman::DEFENCE,
-        (JUYO, true) => juyo::DEFENCE_TARGET,
-        (JUYO, false) => juyo::DEFENCE_OTHERS,
+        (SHII_CHO, false) => book.forms.shii_cho.defence_others,
+        (SORESU, true) => book.forms.soresu.defence_target,
+        (ATARU, true) => book.forms.ataru.defence_target,
+        (ATARU, false) => book.forms.ataru.defence_others,
+        (SHIEN, true) => book.forms.shien.defence_target,
+        (NIMAN, _) => book.forms.niman.defence,
+        (JUYO, true) => book.forms.juyo.defence_target,
+        (JUYO, false) => book.forms.juyo.defence_others,
         _ => 0,
     }
 }
 
 /// `defender`'s sheet as it defends against one attacker (`defence`).
 pub fn defending(defender: &Sheet, targeted: bool) -> Sheet {
+    defending_with_rules(defender, targeted, &rules::DEFAULTS)
+}
+
+/// [`defending`] reading a live [`rules::RuleBook`].
+pub fn defending_with_rules(defender: &Sheet, targeted: bool, book: &rules::RuleBook) -> Sheet {
     let mut sheet = *defender;
-    let by = defence(defender, targeted);
+    let by = defence_with_rules(defender, targeted, book);
     sheet.defence = (i32::from(sheet.defence) + by).clamp(-128, 127) as i8;
     sheet
 }
@@ -121,15 +128,30 @@ pub fn defending(defender: &Sheet, targeted: bool) -> Sheet {
 /// `weapon` in the hands of `sheet` as its Form changes it: Makashi's
 /// damage, Shien's critical multiplier, Soresu's threat range narrower and
 /// Ataru's wider (never past a natural 20 alone, nor every roll).
-pub fn weapon(sheet: &Sheet, mut weapon: Weapon) -> Weapon {
+pub fn weapon(sheet: &Sheet, weapon: Weapon) -> Weapon {
+    weapon_with_rules(sheet, weapon, &rules::DEFAULTS)
+}
+
+/// [`weapon`] reading a live [`rules::RuleBook`].
+pub fn weapon_with_rules(sheet: &Sheet, mut weapon: Weapon, book: &rules::RuleBook) -> Weapon {
     match active(sheet) {
-        MAKASHI => weapon.damage_bonus = weapon.damage_bonus.saturating_add(makashi::DAMAGE),
-        SHIEN => weapon.crit_mult = weapon.crit_mult.saturating_add(shien::CRIT_MULT),
+        MAKASHI => {
+            weapon.damage_bonus = weapon
+                .damage_bonus
+                .saturating_add(book.forms.makashi.damage)
+        }
+        SHIEN => weapon.crit_mult = weapon.crit_mult.saturating_add(book.forms.shien.crit_mult),
         SORESU if weapon.crit_threat > 1 => {
-            weapon.crit_threat = weapon.crit_threat.saturating_sub(soresu::THREAT).max(1);
+            weapon.crit_threat = weapon
+                .crit_threat
+                .saturating_sub(book.forms.soresu.threat)
+                .max(1);
         }
         ATARU if weapon.crit_threat < 20 => {
-            weapon.crit_threat = weapon.crit_threat.saturating_add(ataru::THREAT).min(20);
+            weapon.crit_threat = weapon
+                .crit_threat
+                .saturating_add(book.forms.ataru.threat)
+                .min(20);
         }
         _ => {}
     }
@@ -138,8 +160,13 @@ pub fn weapon(sheet: &Sheet, mut weapon: Weapon) -> Weapon {
 
 /// What `sheet`'s Form adds to a critical's confirmation roll: Juyo's.
 pub fn confirm(sheet: &Sheet) -> i32 {
+    confirm_with_rules(sheet, &rules::DEFAULTS)
+}
+
+/// [`confirm`] reading a live [`rules::RuleBook`].
+pub fn confirm_with_rules(sheet: &Sheet, book: &rules::RuleBook) -> i32 {
     if active(sheet) == JUYO {
-        juyo::CONFIRM
+        book.forms.juyo.confirm
     } else {
         0
     }
@@ -147,8 +174,13 @@ pub fn confirm(sheet: &Sheet) -> i32 {
 
 /// The attacks a round `sheet`'s Form adds: Juyo's (on-hand).
 pub fn extra_attacks(sheet: &Sheet) -> i32 {
+    extra_attacks_with_rules(sheet, &rules::DEFAULTS)
+}
+
+/// [`extra_attacks`] reading a live [`rules::RuleBook`].
+pub fn extra_attacks_with_rules(sheet: &Sheet, book: &rules::RuleBook) -> i32 {
     if active(sheet) == JUYO {
-        juyo::EXTRA_ATTACKS
+        book.forms.juyo.extra_attacks
     } else {
         0
     }
@@ -157,12 +189,17 @@ pub fn extra_attacks(sheet: &Sheet) -> i32 {
 /// What `sheet`'s Form adds to a lightsaber's bolt deflection: Makashi's,
 /// Soresu's, Ataru's, Shien's, Niman's.
 pub fn deflection(sheet: &Sheet) -> i8 {
+    deflection_with_rules(sheet, &rules::DEFAULTS)
+}
+
+/// [`deflection`] reading a live [`rules::RuleBook`].
+pub fn deflection_with_rules(sheet: &Sheet, book: &rules::RuleBook) -> i8 {
     match active(sheet) {
-        MAKASHI => makashi::DEFLECTION,
-        SORESU => soresu::DEFLECTION,
-        ATARU => ataru::DEFLECTION,
-        SHIEN => shien::DEFLECTION,
-        NIMAN => niman::DEFLECTION,
+        MAKASHI => book.forms.makashi.deflection,
+        SORESU => book.forms.soresu.deflection,
+        ATARU => book.forms.ataru.deflection,
+        SHIEN => book.forms.shien.deflection,
+        NIMAN => book.forms.niman.deflection,
         _ => 0,
     }
 }
@@ -171,8 +208,13 @@ pub fn deflection(sheet: &Sheet) -> i8 {
 /// Force Mastery multiply it (`rules::forms::costs::MULTIPLIER`), rounded
 /// down.
 pub fn cost(sheet: &Sheet, cost: i32) -> i32 {
+    cost_with_rules(sheet, cost, &rules::DEFAULTS)
+}
+
+/// [`cost`] reading a live [`rules::RuleBook`].
+pub fn cost_with_rules(sheet: &Sheet, cost: i32, book: &rules::RuleBook) -> i32 {
     match active(sheet) {
-        POTENCY | MASTERY => (cost as f32 * rules::forms::costs::MULTIPLIER) as i32,
+        POTENCY | MASTERY => (cost as f32 * book.forms.costs.multiplier) as i32,
         _ => cost,
     }
 }
@@ -182,9 +224,19 @@ pub fn cost(sheet: &Sheet, cost: i32) -> i32 {
 /// and Force Affinity a share of the out-of-combat base, else the in-combat
 /// base.
 pub fn fp_base(sheet: &Sheet, out_of_combat: f32, in_combat: f32) -> f32 {
+    fp_base_with_rules(sheet, out_of_combat, in_combat, &rules::DEFAULTS)
+}
+
+/// [`fp_base`] reading a live [`rules::RuleBook`].
+pub fn fp_base_with_rules(
+    sheet: &Sheet,
+    out_of_combat: f32,
+    in_combat: f32,
+    book: &rules::RuleBook,
+) -> f32 {
     match active(sheet) {
-        NIMAN => out_of_combat * niman::FP_BASE,
-        AFFINITY => out_of_combat * affinity::FP_BASE,
+        NIMAN => out_of_combat * book.forms.niman.fp_base,
+        AFFINITY => out_of_combat * book.forms.affinity.fp_base,
         _ => in_combat,
     }
 }
@@ -192,8 +244,13 @@ pub fn fp_base(sheet: &Sheet, out_of_combat: f32, in_combat: f32) -> f32 {
 /// What `sheet`'s Form adds to the regeneration rate in or out of a
 /// fight: Force Focus's.
 pub fn fp_bonus(sheet: &Sheet) -> f32 {
+    fp_bonus_with_rules(sheet, &rules::DEFAULTS)
+}
+
+/// [`fp_bonus`] reading a live [`rules::RuleBook`].
+pub fn fp_bonus_with_rules(sheet: &Sheet, book: &rules::RuleBook) -> f32 {
     if active(sheet) == FOCUS {
-        rules::forms::focus::FP_BONUS
+        book.forms.focus.fp_bonus
     } else {
         0.0
     }

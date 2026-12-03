@@ -35,16 +35,15 @@ mod pass;
 mod start;
 pub(super) use pass::*;
 
-/// The longest a reply taken is shown before it runs (ms, issue 637).
-const SHOWN_REPLY_MOST_MS: u64 = rules::dialogue::coop::SHOWN_REPLY_MOST_MS;
-
 /// How long reply `node`, taken, is shown before it runs (ms): as long as a
-/// line with no voice lasts (`READ_TENTHS_MS_PER_CHAR` a character of the
-/// text it shows, at least `LEAST_LINE_MS`), and at most
-/// `SHOWN_REPLY_MOST_MS`.
-fn chosen_ms(library: &super::Library, node: &Node) -> u64 {
-    (read_chars(library, node) * READ_TENTHS_MS_PER_CHAR / 10)
-        .clamp(LEAST_LINE_MS, SHOWN_REPLY_MOST_MS)
+/// line with no voice lasts (`read_tenths_ms_per_char` a character of the
+/// text it shows, at least `least_line_ms`), and at most
+/// `shown_reply_most_ms`.
+fn chosen_ms_with_rules(library: &super::Library, node: &Node, book: &rules::RuleBook) -> u64 {
+    (read_chars(library, node) * book.dialogue.lines.read_tenths_ms_per_char / 10).clamp(
+        book.dialogue.lines.least_line_ms,
+        book.dialogue.coop.shown_reply_most_ms,
+    )
 }
 
 /// Whether `dlg` runs on a computer's screen rather than as a conversation.
@@ -54,13 +53,6 @@ fn is_computer(dlg: &fmt_odyssey::dlg::Dlg) -> bool {
     dlg.kind == fmt_odyssey::dlg::Kind::Computer
 }
 
-/// How long a line with no usable voice stays up for each character of its
-/// text, in tenths of a millisecond.
-const READ_TENTHS_MS_PER_CHAR: u64 = rules::dialogue::lines::READ_TENTHS_MS_PER_CHAR;
-/// A voice under this (ms) is not a line's length: its text is.
-const MIN_VOICE_MS: u64 = rules::dialogue::lines::MIN_VOICE_MS;
-/// The least a line lasts (ms), except in an animated cut.
-const LEAST_LINE_MS: u64 = rules::dialogue::lines::LEAST_LINE_MS;
 /// `WaitFlags`: the line waits until its camera model's clip ends.
 const WAIT_ANIMATION: u32 = 1;
 /// `WaitFlags`: the line waits until its voice ends.
@@ -70,11 +62,6 @@ const WAIT_VOICE: u32 = 2;
 const WAIT_ANIMS: u32 = 4;
 /// `WaitFlags`: the line waits until its own fade (`FadeType`) is done.
 const WAIT_FADE: u32 = 8;
-/// How far into its fade a node's fade starts (ms).
-const FADE_STARTS_MS: u64 = rules::dialogue::lines::FADE_STARTS_MS;
-/// How long a bark stays over its speaker without a voice (ms) [verify in
-/// K1's exe].
-const BARK_MS: u64 = rules::dialogue::lines::BARK_MS;
 /// How long a line shows before a skip may end it (ms): a skip meant for
 /// the line before, arriving late, does not end this one unseen.
 pub const SKIP_AFTER_MS: u64 = rules::dialogue::lines::SKIP_AFTER_MS;
@@ -136,6 +123,9 @@ pub struct Start {
     pub bark: bool,
     /// The trigger's `OnEnter` whose run asked for it (`Event::cue`).
     pub cue: Option<super::Cue>,
+    /// The conversation whose script queued it, when chained from an ending
+    /// conversation and waiting for it to finish.
+    pub after_talk: Option<u32>,
 }
 
 /// One conversation under way.
@@ -276,6 +266,11 @@ pub enum Said {
 /// plays, anything else `BARK_MS` (K1's talk table gives its lines' voices
 /// no length: every entry's is 0).
 fn bark_ms(library: &super::Library, text: &Said) -> u64 {
+    bark_ms_with_rules(library, text, &rules::DEFAULTS)
+}
+
+/// [`bark_ms`] reading a live [`rules::RuleBook`].
+fn bark_ms_with_rules(library: &super::Library, text: &Said, book: &rules::RuleBook) -> u64 {
     let voice = match text {
         Said::Entry { dialog, entry } => library
             .dialogue(dialog)
@@ -283,7 +278,7 @@ fn bark_ms(library: &super::Library, text: &Said) -> u64 {
             .and_then(|node| library.voice(node)),
         Said::StrRef(_) => None,
     };
-    voice.map_or(BARK_MS, |(_, ms)| u64::from(ms))
+    voice.map_or(book.dialogue.lines.bark_ms, |(_, ms)| u64::from(ms))
 }
 
 /// `who` barks talk-table line `strref` (`BarkString`, an
@@ -295,11 +290,12 @@ pub(super) fn bark(
     report: &mut super::Report,
     now: u64,
     (who, strref): (ObjectId, u32),
+    book: &rules::RuleBook,
 ) {
     let text = Said::StrRef(strref);
     state.talk.barks.push(Bark {
         who,
-        until_ms: now + bark_ms(library, &text),
+        until_ms: now + bark_ms_with_rules(library, &text, book),
         text,
     });
     report.talk.push(Line::Bark {
@@ -348,20 +344,22 @@ fn holds_world(conversations: &[Conversation], seat_bodies: &[ObjectId]) -> bool
 /// `Delay` alone times it: the minefield vision's "{Mandalorians rush in
 /// the room ready for battle}" lasts its 3 s, not its note's 5.4 s
 /// [verify in K1's exe].
-fn line_ms(
+fn line_ms_with_rules(
     library: &super::Library,
     node: &Node,
     (voice, voiced): (Option<u32>, bool),
     (animated_cut, clip_held): (bool, bool),
+    book: &rules::RuleBook,
 ) -> u64 {
+    let lines = &book.dialogue.lines;
     let voice = u64::from(voice.unwrap_or(0));
     let chars = read_chars(library, node);
     let base = if node.delay.is_some() || clip_held && (animated_cut || voiced) {
         0
-    } else if voice >= MIN_VOICE_MS {
+    } else if voice >= lines.min_voice_ms {
         voice
     } else {
-        chars * READ_TENTHS_MS_PER_CHAR / 10
+        chars * lines.read_tenths_ms_per_char / 10
     };
     let flags = match node.delay {
         None if voiced && node.wait_flags == 0 => WAIT_VOICE,
@@ -372,27 +370,30 @@ fn line_ms(
     }
     let held = if flags & WAIT_VOICE != 0 { voice } else { 0 };
     let faded = if flags & WAIT_FADE != 0 {
-        fade_ms(&node.fade)
+        fade_ms_with_rules(&node.fade, book)
     } else {
         0
     };
     let delay = u64::from(node.delay.unwrap_or(0)) * 1000;
-    base.max(delay).max(held).max(faded).max(LEAST_LINE_MS)
+    base.max(delay)
+        .max(held)
+        .max(faded)
+        .max(lines.least_line_ms)
 }
 
 /// How long a line waiting on its fade (`WAIT_FADE`) is held by it (ms):
-/// until the fade's delay and length have run, from `FADE_STARTS_MS` in,
+/// until the fade's delay and length have run, from `fade_starts_ms` in,
 /// as the K1 and TSL executables hold it (a script's fade holds no line).
 /// A node with no fade holds nothing; one that covers or uncovers at once
 /// (1, 2) has no length, its delay alone holding it.
-fn fade_ms(fade: &NodeFade) -> u64 {
+fn fade_ms_with_rules(fade: &NodeFade, book: &rules::RuleBook) -> u64 {
     let length = match fade.kind {
         0 => return 0,
         NodeFade::COVER | NodeFade::UNCOVER => 0.0,
         _ => fade.length,
     };
     let ms = ((fade.delay + length).max(0.0) * 1000.0) as u64;
-    ms.saturating_sub(FADE_STARTS_MS)
+    ms.saturating_sub(book.dialogue.lines.fade_starts_ms)
 }
 
 /// The text a line shows: its own string, else its talk-table line's.
@@ -887,16 +888,21 @@ impl Talk {
         holds_world(&self.conversations, seat_bodies)
     }
 
-    /// `who` barks the talk table's line `strref` from `now_ms` (ms), for a
-    /// talk-table bark's time; the same line it still barks starts again.
-    pub(crate) fn bark_line(&mut self, who: ObjectId, strref: u32, now_ms: u64) {
+    /// [`Self::bark_line`] reading a live [`rules::RuleBook`].
+    pub(crate) fn bark_line_with_rules(
+        &mut self,
+        who: ObjectId,
+        strref: u32,
+        now_ms: u64,
+        book: &rules::RuleBook,
+    ) {
         let text = Said::StrRef(strref);
         self.barks
             .retain(|bark| bark.who != who || bark.text != text);
         self.barks.push(Bark {
             who,
             text,
-            until_ms: now_ms + BARK_MS,
+            until_ms: now_ms + book.dialogue.lines.bark_ms,
         });
     }
 
@@ -956,6 +962,7 @@ impl Talk {
             out.string(&start.dialog);
             out.u8(u8::from(start.bark));
             super::state::encode_cue(out, start.cue);
+            out.u32(start.after_talk.unwrap_or(u32::MAX));
         }
         out.u32(self.next);
         out.u32(self.heard.len() as u32);
@@ -992,6 +999,11 @@ impl Talk {
                 dialog: input.string()?,
                 bark: input.u8()? != 0,
                 cue: super::state::decode_cue(input)?,
+                after_talk: if input.since(crate::since::save::FIX_STORY_BUGS_2026_12_01) {
+                    Some(input.u32()?).filter(|id| *id != u32::MAX)
+                } else {
+                    None
+                },
             });
         }
         talk.next = input.u32()?;
@@ -1150,6 +1162,16 @@ fn node_moves(library: &super::Library, node: &Node) -> bool {
 /// conditions are not asked: a reply that may move the story is the
 /// host's.
 pub fn story(library: &super::Library, dlg: &Dlg, reply: u32) -> bool {
+    story_with_rules(library, dlg, reply, &rules::DEFAULTS)
+}
+
+/// [`story`] reading a live [`rules::RuleBook`].
+pub fn story_with_rules(
+    library: &super::Library,
+    dlg: &Dlg,
+    reply: u32,
+    book: &rules::RuleBook,
+) -> bool {
     // A node that moves it, or the last before an end script that does.
     let acts = |node: &&Node| {
         node_moves(library, node) || node.links.is_empty() && moves(library, &dlg.on_end)
@@ -1160,7 +1182,7 @@ pub fn story(library: &super::Library, dlg: &Dlg, reply: u32) -> bool {
     // The entries it may lead to, and on through replies taken by
     // themselves: a few deep, as far as the games chain them.
     let mut replies = vec![node];
-    for _ in 0..STORY_DEPTH {
+    for _ in 0..book.dialogue.coop.story_depth {
         if replies.iter().any(acts) {
             return true;
         }
@@ -1189,9 +1211,6 @@ pub fn story(library: &super::Library, dlg: &Dlg, reply: u32) -> bool {
     }
     false
 }
-
-/// How many replies taken by themselves `story` follows.
-const STORY_DEPTH: usize = rules::dialogue::coop::STORY_DEPTH;
 
 /// A line shown that moves the story (R6): its quest, its plot's XP (a plot
 /// index alone moves nothing), or a script of its own that may call one of

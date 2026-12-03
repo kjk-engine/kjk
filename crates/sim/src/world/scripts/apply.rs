@@ -11,7 +11,11 @@ use super::*;
 pub(in crate::world) fn apply(
     mut commands: Commands,
     entities: Query<(Entity, &Id)>,
-    (level, rules): (Res<Static>, Res<crate::world::Rules>),
+    (level, rules, rulebook): (
+        Res<Static>,
+        Res<crate::world::Rules>,
+        Res<crate::world::RuleBookRes>,
+    ),
     clock: Res<Clock>,
     mut scripts: ResMut<Scripts>,
     (mut notices, (avatars, held), mut area, mut lost): (
@@ -113,7 +117,10 @@ pub(in crate::world) fn apply(
                 .find(|(of, _)| of.0 == id.0)
                 .and_then(|(_, object)| object.facts.as_ref())
                 .map_or(0.0, |facts| facts.personal_space);
-            (player.0.origin, crate::world::strikes::humanoid_space(own))
+            (
+                player.0.origin,
+                crate::world::strikes::humanoid_space_with_rules(own, &rulebook.0),
+            )
         })
         .collect();
     for made in std::mem::take(&mut scripts.made) {
@@ -181,7 +188,9 @@ pub(in crate::world) fn apply(
             .scripts()
             .filter(|_| made.kept.is_none() && !joining.contains(&made.id))
             .and_then(|library| library.experience().balance(made.facts.multiplier_set));
-        let sheet = balance.map_or(sheet, |set| set.scaled(sheet, scripts.state.pc_level()));
+        let sheet = balance.map_or(sheet, |set| {
+            set.scaled_with_rules(sheet, scripts.state.pc_level(), &rulebook.0)
+        });
         // Where the safe-location search stands it, as a jump's
         // (`install::jump_place`), clear of the living bodies and of those
         // made before it; none found, where it was put. An arena's foe
@@ -195,13 +204,15 @@ pub(in crate::world) fn apply(
             origin[2] += 0.125 - crate::motion::SOLE_Z;
             origin
         });
-        stood.push((origin, space));
         // A scaled creature stands whole, as TSL's executable leaves it.
         let whole = crate::combat::Fighter::of(&sheet);
         let mut fighter = match balance {
             Some(_) => whole,
-            None => whole.hurt_as(made.facts.hit_points),
+            None => whole.hurt_as(made.facts.hit_points, sheet.flags),
         };
+        if fighter.alive() {
+            stood.push((origin, space));
+        }
         let named = (made.facts.template.as_str(), made.facts.tag.as_str(), false);
         fighter.stance_set = crate::world::stances::made_with(rules.0, &level.0, named);
         if let Some(kept) = made.kept {
@@ -259,7 +270,11 @@ pub(in crate::world) fn apply(
                 facts: Some(made.facts),
             },
             Placed(made.at),
-            Player(crate::motion::MotionState::standing(origin, made.yaw)),
+            Player(if fighter.alive() {
+                crate::motion::MotionState::standing(origin, made.yaw)
+            } else {
+                crate::motion::MotionState::dead(origin, made.yaw)
+            }),
             Fighting(fighter),
             PlayerSheet(sheet),
         ));
@@ -337,13 +352,41 @@ pub(in crate::world) fn apply(
                     .filter(|(id, _)| stands(id.0))
                     .map(|(id, player)| (player.0.origin, mine + space(id.0.0)))
                     .collect();
+                let from = players
+                    .iter()
+                    .find(|(id, _)| id.0.0 == who.0)
+                    .map(|(_, player)| player.0.origin);
+                let object_states: std::collections::HashMap<u32, crate::snapshot::ObjectState> =
+                    objects
+                        .iter()
+                        .filter(|(id, _)| !destroyed_now.contains(&id.0.0))
+                        .map(|(_, object)| (object.index, object.state))
+                        .collect();
+                let state_of = |index: u32| {
+                    object_states
+                        .get(&index)
+                        .copied()
+                        .unwrap_or(crate::snapshot::ObjectState::GONE)
+                };
+                let reachable = |stand: [f32; 3]| {
+                    from.is_none_or(|origin| {
+                        crate::walk::leads_with_rules(
+                            &level.0,
+                            stand,
+                            origin,
+                            &state_of,
+                            &rulebook.0,
+                        )
+                    })
+                };
                 let free = level.0.with(states.as_deref(), |world| {
-                    crate::install::jump_place(
+                    crate::install::jump_place_reachable(
                         &level.0,
                         world,
                         to,
                         &taken,
                         (mine * collision::UNIT, crate::install::JUMP),
+                        &reachable,
                     )
                 });
                 #[cfg(feature = "probes")]
@@ -371,6 +414,11 @@ pub(in crate::world) fn apply(
                     ps.origin = free;
                     ps.velocity = [0.0; 3];
                     ps.face(yaw);
+                    if let Some((_, mut fighting)) =
+                        fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                    {
+                        fighting.0.mind.yield_step = None;
+                    }
                 }
             }
             Change::Halt { who } => {
@@ -479,15 +527,15 @@ pub(in crate::world) fn apply(
                     if fighter.acting.is_some_and(|acting| acting.ms == u32::MAX) {
                         fighter.acting = None;
                     }
-                    // A new move after a walk given up walks anew (its
-                    // stalls too); one sent again while its walk goes on
-                    // keeps its stalls, so a walk re-sent each step (a
-                    // fight's chase) still stalls, steps aside and plans
-                    // round what holds it.
+                    // Only a distinct new move (`anew: true`) resets the
+                    // walker; forced-move retries (`anew: false`) preserve
+                    // bump/blocker/stage state so normal and forced moves
+                    // share the same escalation.
                     if let Some(walker) = fighter.mind.walker.as_mut() {
-                        match anew && walker.stuck() {
-                            true => walker.begin_anew(),
-                            false => walker.count_bumps_afresh(),
+                        if anew {
+                            walker.begin_anew();
+                        } else if walker.stage == 0 {
+                            walker.count_bumps_afresh();
                         }
                     }
                 }
@@ -581,7 +629,11 @@ pub(in crate::world) fn apply(
                         });
                         not_stuck
                             && scripts.state.goals.get(&id.0.0).is_some_and(|goal| {
-                                let target = crate::walk::on_floor(&level.0, goal.point);
+                                let target = crate::walk::on_floor_walkmesh_with_rules(
+                                    &level.0,
+                                    goal.point,
+                                    &rulebook.0,
+                                );
                                 let open_state = |i: u32| {
                                     door_states
                                         .get(&i)
@@ -599,13 +651,19 @@ pub(in crate::world) fn apply(
                                         open_state(i)
                                     }
                                 };
-                                crate::walk::leads(&level.0, player.0.origin, target, &open_state)
-                                    && !crate::walk::leads(
-                                        &level.0,
-                                        player.0.origin,
-                                        target,
-                                        &shut_state,
-                                    )
+                                crate::walk::leads_walkmesh_with_rules(
+                                    &level.0,
+                                    player.0.origin,
+                                    target,
+                                    &open_state,
+                                    &rulebook.0,
+                                ) && !crate::walk::leads_walkmesh_with_rules(
+                                    &level.0,
+                                    player.0.origin,
+                                    target,
+                                    &shut_state,
+                                    &rulebook.0,
+                                )
                             })
                     });
                 if !open && passing {
@@ -704,7 +762,12 @@ pub(in crate::world) fn apply(
             Change::Pay { who, cost } => {
                 if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
                 {
-                    crate::combat::effects::charge(&mut fighting.0, cost, clock.time_ms);
+                    crate::combat::effects::charge_with_rules(
+                        &mut fighting.0,
+                        cost,
+                        clock.time_ms,
+                        &rulebook.0,
+                    );
                 }
             }
             Change::Stealth { who, on } => {
@@ -717,6 +780,9 @@ pub(in crate::world) fn apply(
             // (R1): a player's own its seat's companions no seat drives, a
             // party one every member and the seats' bodies (I30 P7).
             Change::Gather { around, who } => {
+                if scripts.state.party.solo {
+                    continue;
+                }
                 let member = |id: &Id, fighting: &Fighting| {
                     let mind = &fighting.0.mind;
                     fighting.0.alive()
@@ -749,6 +815,17 @@ pub(in crate::world) fn apply(
                     .map(|(id, _)| id.0)
                     .collect();
                 members.sort();
+                let door_states: std::collections::BTreeMap<u32, crate::snapshot::ObjectState> =
+                    objects
+                        .iter()
+                        .map(|(_, object)| (object.index, object.state))
+                        .collect();
+                let door_state = |index: u32| {
+                    door_states
+                        .get(&index)
+                        .copied()
+                        .unwrap_or(crate::snapshot::ObjectState::GONE)
+                };
                 let states = level.0.states(
                     objects
                         .iter()
@@ -757,9 +834,11 @@ pub(in crate::world) fn apply(
                 crate::world::coop_talk::gather(
                     &level.0,
                     states.as_deref(),
+                    &door_state,
                     SimId(around.0),
                     &members,
                     &mut players,
+                    &rulebook.0,
                 );
             }
             Change::HitPoints { who, hp } => {
@@ -774,8 +853,15 @@ pub(in crate::world) fn apply(
                     && fighting.0.alive()
                 {
                     let fighter = &mut fighting.0;
-                    let now =
-                        |sheet| crate::combat::effects::sheet_now(sheet, fighter, clock.time_ms);
+                    let book = &rulebook.0;
+                    let now = |sheet| {
+                        crate::combat::effects::sheet_now_with_rules(
+                            sheet,
+                            fighter,
+                            clock.time_ms,
+                            book,
+                        )
+                    };
                     let (before, after) = (now(before), now(after));
                     let gained = i32::from(after.force_points()) - i32::from(before.force_points());
                     fighter.hp = i32::from(after.max_hp) * script::HUNDREDTHS;
@@ -787,7 +873,12 @@ pub(in crate::world) fn apply(
                     && fighting.0.alive()
                 {
                     let fighter = &mut fighting.0;
-                    let now = crate::combat::effects::sheet_now(sheet, fighter, clock.time_ms);
+                    let now = crate::combat::effects::sheet_now_with_rules(
+                        sheet,
+                        fighter,
+                        clock.time_ms,
+                        &rulebook.0,
+                    );
                     fighter.hp = i32::from(now.max_hp) * script::HUNDREDTHS;
                     fighter.fp = i32::from(now.pool()) * script::HUNDREDTHS;
                 }
@@ -813,7 +904,9 @@ pub(in crate::world) fn apply(
                 if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
                 {
                     let fighter = &mut fighting.0;
-                    fighter.combat_until = fighter.combat_until.max(clock.time_ms + COMBAT_MS);
+                    fighter.combat_until = fighter
+                        .combat_until
+                        .max(clock.time_ms + rulebook.0.combat.timing.combat_ms);
                 }
             }
             // TSL's fake combat: taken only out of a real fight, held until
@@ -842,12 +935,14 @@ pub(in crate::world) fn apply(
                     let fighter = &mut fighting.0;
                     let now = clock.time_ms;
                     if fighter.alive() && fighter.flourish_ready <= now {
-                        fighter.flourish_ready = now + FLOURISH_MS;
+                        fighter.flourish_ready = now + rulebook.0.world.timings.flourish_ms;
                         if !matches!(fighter.sheath, Sheath::Lit | Sheath::Drawn) {
                             fighter.sheath = Sheath::Fight;
                         }
                         if fighter.combat_until <= now {
-                            fighter.fake_until = fighter.fake_until.max(now + COMBAT_MS);
+                            fighter.fake_until = fighter
+                                .fake_until
+                                .max(now + rulebook.0.combat.timing.combat_ms);
                         }
                     }
                 }
@@ -902,6 +997,13 @@ pub(in crate::world) fn apply(
                 {
                     let fighter = &mut fighting.0;
                     fighter.weapon_wait_ms = fighter.weapon_wait_ms.max(0) + crate::combat::SWAP_MS;
+                }
+            }
+            // The hold on a changed feat line was for the weapon put away.
+            Change::WeaponSetsSwitched { who } => {
+                if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                {
+                    fighting.0.mind.feat_at = 0;
                 }
             }
             Change::Usable { who, sheet, used } => {

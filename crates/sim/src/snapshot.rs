@@ -419,7 +419,46 @@ const MAGIC: &[u8; 4] = b"KJKS";
 /// reads nothing added: older builds never raised the current points, so the
 /// first step after the load raises them by what the effects and worn items
 /// add.
-pub const VERSION: u32 = 121 + crate::pending::SNAPSHOT;
+/// 122: omit actor position/velocity duplicated by MotionState, reorder entity
+/// sheet and cold tail blobs for Arc memoization. Old saves: old snapshots
+/// encode explicit actor position/velocity, sheet before missile, and
+/// interleaved tail fields.
+/// 123: the world keeps the session's cheat rule and whether a cheat was ever
+/// carried out outside an arena level (`Snapshot::cheats`). Old saves: old
+/// saves read the cheat rule Off and no cheat used: the host's game sends its
+/// rule when the session starts.
+/// 124: keep EnableRendering visibility across snapshots, a creature's on its
+/// fighter (`Fighter::hidden`) and a door's or placeable's on its object state
+/// (`ObjectState::hidden`). Old saves: old snapshots read hidden = false for
+/// all creatures and objects.
+/// 125: a sheet carries its Jedi Weapon Master class level
+/// (`Sheet::weapon_master_level`), progress carries live companion party
+/// numbers (`Progress::companions`), a fighter tracks armed Shield Breaker
+/// (`Fighter::shield_breaker`), and the action bar holds Shield Breaker
+/// (`FeatLine::ShieldBreaker`). Old saves: old saves read `weapon_master_level
+/// = 0`, an empty companion map, and `shield_breaker = false` without Shield
+/// Breaker on the action bar.
+/// 126: a walker keeps its avoided blockers, route-remaining progress, reroute
+/// count, pass-through stage, and lookahead next corner (`Walker`), and a mind
+/// keeps its wandering and door-wait flags and smooth bystander yield step
+/// (`Mind`). Old saves: old saves read empty avoided blockers, fresh
+/// route-progress baselines, stage 0, and no lookahead corner on walkers, and
+/// clear wandering/door-wait flags and no active bystander yield step on minds.
+/// 127: a mind keeps intense fight timing, side waits, feat change timing, and
+/// escape/drift/special state (`Mind::intense_until`, `Mind::used_at`,
+/// `Mind::feat_at`, `Pace::escape`, `Pace::escape_after`, `Pace::drift`,
+/// `Pace::special_began`), and `Picks::player` marks lines the player picked.
+/// Old saves: old saves read `intense_until = 0`, `used_at` all zero, `feat_at
+/// = 0`, no player feat marks, no escape under way, `escape_after = 0`, zero
+/// drift, and `special_began = 0`.
+/// 128: a saber's duel state drops the retired Force refill timers
+/// (`Duel::force_at`, `Duel::tick_at`). Old saves: old saves read and drop
+/// `force_at` and `tick_at`.
+/// 129: a character's Force keeps until when its regeneration stops after a
+/// power it paid for (`ForceState::cast_pause_until`). Old saves: old saves
+/// read `cast_pause_until = 0`: no character in an old save is in the pause
+/// after a power.
+pub const VERSION: u32 = 129 + crate::pending::SNAPSHOT;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 
@@ -1905,6 +1944,40 @@ impl Snapshot {
             || crate::module::relation(standing, from, to) == Relation::Hostile
     }
 
+    /// The mines in this snapshot that a player's shot stops on
+    /// (`traps::shootable`), as floor-snapped `shot_box` bodies without
+    /// `BODY` set so a view's predicted bolt or aim line stops on them as on
+    /// the level rather than foretelling a creature hit.
+    pub fn shootable_mines(
+        &self,
+        (level, instances): (&crate::Level, &crate::Instances),
+    ) -> Vec<collision::Body> {
+        use crate::module::ObjectKind;
+        use crate::script::{Holder, Hook};
+        let table = level.module().map_or(&[][..], |module| &module.traps[..]);
+        self.entities
+            .iter()
+            .filter(|entity| matches!(entity.kind, Kind::Object(ObjectKind::Trigger, _)))
+            .filter_map(|entity| {
+                let state = entity.object?;
+                let facts = instances.of_entity(entity)?;
+                let found = facts.trap.as_ref()?;
+                let own =
+                    Hook::TrapTriggered.in_scripts(Holder::Object(facts.kind), &facts.scripts);
+                let row = table.get(usize::from(found.row));
+                crate::traps::shootable(state.trap, false, own, row).then_some(())?;
+                let middle = crate::traps::floor_middle(level, &facts.geometry, entity.position);
+                let (min, max) = crate::traps::shot_box(middle);
+                Some(collision::Body {
+                    entity: entity.id.0,
+                    min,
+                    max,
+                    contents: collision::Contents::BODY,
+                })
+            })
+            .collect()
+    }
+
     /// Why the map page's return to the Ebon Hawk is refused now, as K1's
     /// executable checks it each time the page shows (`Transit::refused`):
     /// the area keeps the party from leaving (`barred`: its transit
@@ -2746,6 +2819,10 @@ pub struct Progress {
     /// The feedback floating over objects (`DisplayFeedBackText`) in the
     /// last `Feedback::SHOWN_MS`, oldest first.
     pub feedback: Vec<Feedback>,
+    /// Live companion party numbers (`NPC_*`) by creature id
+    /// (`State::party.available`), so the character and level-up screens know
+    /// which companion column applies without tag matching.
+    pub companions: std::collections::BTreeMap<u32, u8>,
 }
 
 /// A line of feedback floating over an object (`DisplayFeedBackText`: a
@@ -3013,6 +3090,11 @@ impl Progress {
             out.u32(feedback.strref);
             out.u64(feedback.at_ms);
         }
+        out.u32(self.companions.len() as u32);
+        for (id, npc) in &self.companions {
+            out.u32(*id);
+            out.u8(*npc);
+        }
     }
 
     fn decode(input: &mut Reader) -> Result<Progress, DecodeError> {
@@ -3069,6 +3151,20 @@ impl Progress {
                 })
             })
             .collect::<Result<_, DecodeError>>()?;
+        let mut companions = std::collections::BTreeMap::new();
+        if input.since(crate::since::snapshot::FEAT_MISSING_FEATS) {
+            for _ in 0..input.u32()? {
+                let at = input.at();
+                let id = input.u32()?;
+                if companions
+                    .last_key_value()
+                    .is_some_and(|(last, _)| *last >= id)
+                {
+                    return Err(input.invalid("companion id", at));
+                }
+                companions.insert(id, input.u8()?);
+            }
+        }
         Ok(Progress {
             journal,
             xp,
@@ -3077,6 +3173,7 @@ impl Progress {
             kills,
             statuses,
             feedback,
+            companions,
         })
     }
 }
@@ -3599,11 +3696,22 @@ fn decode_entities(input: &mut Reader, next_id: u32) -> Result<Vec<EntityState>,
     Ok(entities)
 }
 
-/// An entity's sheet, then its picks and its action bar.
+/// An entity's sheet, then its picks, action bar, and Weapon Master level.
 pub(crate) fn encode_sheet(sheet: &Sheet, out: &mut Writer) {
-    sheet.encode(out);
-    sheet.picks.encode(out);
-    sheet.bar.encode(out);
+    encode_sheet_as(sheet, out, crate::wire::Versions::THIS_BUILD);
+}
+
+/// `encode_sheet` as `versions` of the stored formats wrote it.
+pub(crate) fn encode_sheet_as(sheet: &Sheet, out: &mut Writer, versions: crate::wire::Versions) {
+    sheet.encode_as(out, versions);
+    let player = versions.snapshot >= crate::since::snapshot::AI_CHOICES.1;
+    sheet.picks.encode_as(out, player);
+    if versions.snapshot >= crate::since::snapshot::FEAT_ACTION_BAR.1 {
+        sheet.bar.encode_as(out, versions);
+    }
+    if versions.snapshot >= crate::since::snapshot::FEAT_MISSING_FEATS.1 {
+        out.u8(sheet.weapon_master_level);
+    }
 }
 
 /// Reads what `encode_sheet` wrote. A snapshot older than a part reads
@@ -3616,10 +3724,14 @@ pub(crate) fn decode_sheet(input: &mut Reader) -> Result<Sheet, DecodeError> {
             input,
             items,
             input.since(crate::since::snapshot::FIX_FORCE_CYCLE),
+            input.since(crate::since::snapshot::AI_CHOICES),
         )?;
     }
     if input.since(crate::since::snapshot::FEAT_ACTION_BAR) {
         sheet.bar = crate::combat::bar::Bar::decode(input)?;
+    }
+    if input.since(crate::since::snapshot::FEAT_MISSING_FEATS) {
+        sheet.weapon_master_level = input.u8()?;
     }
     Ok(sheet)
 }

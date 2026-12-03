@@ -103,6 +103,15 @@ impl SimWorld {
     /// at its entry, with the module's objects. Refused with more seats
     /// than `MAX_SEATS`, or when a module's entry has no room for them.
     pub fn new(config: WorldConfig, level: Level) -> Result<Self, InstallError> {
+        Self::new_with_rules(config, level, Arc::new(rules::RuleBook::defaults()))
+    }
+
+    /// A new world using a custom runtime [`rules::RuleBook`].
+    pub fn new_with_rules(
+        config: WorldConfig,
+        level: Level,
+        rules: Arc<rules::RuleBook>,
+    ) -> Result<Self, InstallError> {
         if config.seats > MAX_SEATS {
             return Err(InstallError::Seat(Seat(config.seats - 1)));
         }
@@ -122,8 +131,12 @@ impl SimWorld {
             // Standing where a landing leaves the box: an eighth of a unit
             // above the floor (`CONTACT_GAP`), not touching it,
             // which traces as inside it.
-            origin[2] += 0.125 - motion::SOLE_Z;
-            let player = MotionState::standing(origin, config.yaw);
+            origin[2] += 0.125 - rules.movement.body.sole_z;
+            let mut player = MotionState::standing(origin, config.yaw);
+            player.maxs_z = rules.movement.body.stand_height;
+            player.eye_height = rules.movement.body.eye_height;
+            player.run_speed = rules.movement.ground.base_speed;
+            player.gravity = rules.movement.air.gravity;
             let sheet = config.sheet;
             entities.push(EntityState {
                 id: SimId(next_id),
@@ -210,7 +223,7 @@ impl SimWorld {
         } else {
             start
         };
-        let mut world = SimWorld::from_snapshot(&start, level)?;
+        let mut world = SimWorld::from_snapshot_with_rules(&start, level, rules)?;
         let carried = world.take_scripts();
         world.enter_module(carried);
         Ok(world)
@@ -227,16 +240,26 @@ impl SimWorld {
     /// Refused when it holds more seats than `MAX_SEATS`, or a player or
     /// driver's seat is past them.
     pub fn from_snapshot(snapshot: &Snapshot, level: Level) -> Result<Self, InstallError> {
+        Self::from_snapshot_with_rules(snapshot, level, Arc::new(rules::RuleBook::defaults()))
+    }
+
+    /// [`Self::from_snapshot`] configured with a custom runtime [`rules::RuleBook`].
+    pub fn from_snapshot_with_rules(
+        snapshot: &Snapshot,
+        level: Level,
+        rules: Arc<rules::RuleBook>,
+    ) -> Result<Self, InstallError> {
         let instances = validate_snapshot(snapshot, &level)?;
         let mut world = World::new();
         world.register_disabling_component::<Away>();
         world.init_resource::<MadeFaces>();
+        world.insert_resource(super::RuleBookRes(rules));
         populate_resources(&mut world, snapshot, &level, &instances);
         world.insert_resource(Static(level));
         let driving = driving_seats(snapshot);
         let game = world.resource::<Static>().0.game();
         let tsl = game == crate::combat::passive::Game::Tsl;
-        let away = switch::leaves_area(game);
+        let away = switch::leaves_area_with_rules(game, &world.resource::<super::RuleBookRes>().0);
         for entity in &snapshot.entities {
             let mut spawned = world.spawn(Id(entity.id));
             sync_entity(&mut spawned, entity, &instances, &driving, tsl, away);
@@ -248,6 +271,22 @@ impl SimWorld {
             schedule,
             rows,
         })
+    }
+
+    /// Builder-style setter replacing the world's runtime [`rules::RuleBook`].
+    pub fn with_rules(mut self, rules: Arc<rules::RuleBook>) -> Self {
+        self.set_rules(rules);
+        self
+    }
+
+    /// Replaces the world's runtime [`rules::RuleBook`].
+    pub fn set_rules(&mut self, rules: Arc<rules::RuleBook>) {
+        self.world.insert_resource(super::RuleBookRes(rules));
+    }
+
+    /// The runtime [`rules::RuleBook`] bound to this world.
+    pub fn rules(&self) -> &rules::RuleBook {
+        &self.world.resource::<super::RuleBookRes>().0
     }
 
     /// Rebuilds the world in place from `snapshot` in `level`, reusing the
@@ -312,7 +351,7 @@ impl SimWorld {
         let driving = driving_seats(snapshot);
         let game = self.world.resource::<Static>().0.game();
         let tsl = game == crate::combat::passive::Game::Tsl;
-        let away = switch::leaves_area(game);
+        let away = switch::leaves_area_with_rules(game, self.rules());
         for entity in &snapshot.entities {
             let new_tag = match entity.kind {
                 Kind::Avatar(_) => 0,
@@ -586,6 +625,7 @@ fn populate_resources(
     world.insert_resource(scripts::WeaponSwaps::default());
     world.insert_resource(scripts::Rounds::default());
     world.insert_resource(scripts::StatesEnded::default());
+    world.insert_resource(scripts::MoveMeter::default());
     world.insert_resource(super::shut_in::DoorShut::default());
     world.insert_resource(Module {
         place: snapshot.place.clone(),

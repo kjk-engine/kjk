@@ -68,7 +68,7 @@ use collision::UNIT;
 use crate::combat::Fighter;
 use crate::combat::saber::duel::{meter, standing};
 use crate::combat::sheet::{Blaster, Sheet, Weapon, feats};
-use crate::combat::{ROUND_MS, weapons};
+use crate::combat::weapons;
 use crate::math;
 use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
 
@@ -175,26 +175,31 @@ impl Special {
     /// `weapon` as this special's shot carries it: Power Blast's damage and
     /// its penalty to hit; Sniper Shot's threat range and bonus to hit. (Rapid Shot's penalty
     /// is the round's, `Shooting::exposed`.)
-    pub fn shot(self, mut weapon: Weapon) -> Weapon {
-        use rules::feats::specials::power_blast;
-        use rules::feats::specials::sniper_shot;
+    pub fn shot(self, weapon: Weapon) -> Weapon {
+        self.shot_with_rules(weapon, &rules::DEFAULTS)
+    }
+
+    /// [`Special::shot`] reading a live [`rules::RuleBook`].
+    pub fn shot_with_rules(self, mut weapon: Weapon, book: &rules::RuleBook) -> Weapon {
+        let power_blast = &book.feats.specials.power_blast;
+        let sniper_shot = &book.feats.specials.sniper_shot;
         match self {
             Special::PowerBlast(tier) => {
-                let bonus = power_blast::DAMAGE[usize::from(tier.clamp(1, 3) - 1)];
+                let bonus = power_blast.damage[usize::from(tier.clamp(1, 3) - 1)];
                 weapon.damage_bonus = weapon.damage_bonus.saturating_add(bonus);
                 weapon.attack_bonus = weapon
                     .attack_bonus
-                    .saturating_sub(power_blast::ATTACK_PENALTY);
+                    .saturating_sub(power_blast.attack_penalty);
             }
             Special::SniperShot(tier) => {
                 let tier = usize::from(tier.clamp(1, 3) - 1);
                 weapon.crit_threat = weapon
                     .crit_threat
                     .max(1)
-                    .saturating_mul(sniper_shot::THREAT_TIMES[tier]);
+                    .saturating_mul(sniper_shot.threat_times[tier]);
                 weapon.attack_bonus = weapon
                     .attack_bonus
-                    .saturating_add(sniper_shot::ATTACK_BONUS[tier]);
+                    .saturating_add(sniper_shot.attack_bonus[tier]);
             }
             Special::RapidShot(_) => {}
         }
@@ -202,25 +207,25 @@ impl Special {
     }
 
     /// KOTOR's penalties for the round after it: to hit, to defence.
-    fn exposure(self) -> (i8, i8) {
+    fn exposure_with_rules(self, book: &rules::RuleBook) -> (i8, i8) {
         match self {
             Special::PowerBlast(_) => (0, 0),
             Special::RapidShot(tier) => {
                 let penalty =
-                    rules::feats::specials::rapid_shot::PENALTY[usize::from(tier.clamp(1, 3) - 1)];
+                    book.feats.specials.rapid_shot.penalty[usize::from(tier.clamp(1, 3) - 1)];
                 (penalty, penalty)
             }
-            Special::SniperShot(_) => (0, rules::feats::specials::sniper_shot::DEFENCE_PENALTY),
+            Special::SniperShot(_) => (0, book.feats.specials.sniper_shot.defence_penalty),
         }
     }
 
     /// A Rapid Shot's shots: Multi Shot's (its third tier), else Rapid
     /// Shot's.
-    pub(super) fn burst(self) -> u8 {
-        use rules::feats::specials::rapid_shot;
+    pub(super) fn burst_with_rules(self, book: &rules::RuleBook) -> u8 {
+        let rapid_shot = &book.feats.specials.rapid_shot;
         match self {
-            Special::RapidShot(3) => rapid_shot::MULTI_SHOTS,
-            _ => rapid_shot::SHOTS,
+            Special::RapidShot(3) => rapid_shot.multi_shots,
+            _ => rapid_shot.shots,
         }
     }
 }
@@ -229,10 +234,15 @@ impl Special {
 /// of a point of its stamina. A Force user has no stamina under those
 /// rules, and a feat attack never uses Force points, so it pays nothing.
 pub fn cost(sheet: &Sheet) -> i32 {
+    cost_with_rules(sheet, &rules::DEFAULTS)
+}
+
+/// [`cost`] reading a live [`rules::RuleBook`].
+pub fn cost_with_rules(sheet: &Sheet, book: &rules::RuleBook) -> i32 {
     if sheet.max_fp > 0 {
         return 0;
     }
-    i32::from(sheet.pool()) * i32::from(COST_PERCENT)
+    i32::from(sheet.pool_with_rules(book)) * i32::from(book.feats.specials.cost_percent)
 }
 
 /// The bar a feat special is paid from, as `pull` reads it: under Jedi
@@ -250,18 +260,28 @@ pub struct Bar {
 
 impl Bar {
     pub fn of(sheet: &Sheet, fighter: &Fighter, duel: bool) -> Bar {
+        Self::of_with_rules(sheet, fighter, duel, &rules::DEFAULTS)
+    }
+
+    /// [`Bar::of`] reading a live [`rules::RuleBook`].
+    pub fn of_with_rules(
+        sheet: &Sheet,
+        fighter: &Fighter,
+        duel: bool,
+        book: &rules::RuleBook,
+    ) -> Bar {
         if !duel {
             return Bar {
                 pool: fighter.fp,
-                cost: cost(sheet),
+                cost: cost_with_rules(sheet, book),
                 stamina_cap: None,
             };
         }
-        let cap = standing::cap(sheet.level);
-        let cost = standing::special_cost(i32::from(COST_PERCENT), cap);
+        let cap = standing::cap_with_rules(sheet.level, book);
+        let cost = standing::special_cost(i32::from(book.feats.specials.cost_percent), cap);
         let points = meter::meter(fighter);
         Bar {
-            pool: if standing::may_start_special(points, cost) {
+            pool: if standing::may_start_special_with_rules(points, cost, book) {
                 points * 100
             } else {
                 0
@@ -335,17 +355,28 @@ impl Shooting {
     /// so the gun is up after `aim::IN_MS` and down after `aim::OUT_MS`.
     pub const AIM_FULL: u32 = rules::weapons::aim::IN_MS * rules::weapons::aim::OUT_MS;
 
+    /// [`Self::AIM_FULL`] reading a live [`rules::RuleBook`].
+    pub fn aim_full(book: &rules::RuleBook) -> u32 {
+        book.weapons.aim.in_ms * book.weapons.aim.out_ms
+    }
+
     /// Raises the gun for `msec` while [Aim] is `held`, else lowers it.
     pub fn aim_step(&mut self, held: bool, msec: u32) {
+        self.aim_step_with_rules(held, msec, &rules::DEFAULTS);
+    }
+
+    /// [`Shooting::aim_step`] reading a live [`rules::RuleBook`].
+    pub fn aim_step_with_rules(&mut self, held: bool, msec: u32, book: &rules::RuleBook) {
+        let full = Self::aim_full(book);
+        let aim = &book.weapons.aim;
         self.aim = if held {
             self.aim
-                .saturating_add(rules::weapons::aim::OUT_MS.saturating_mul(msec))
-                .min(Self::AIM_FULL)
+                .saturating_add(aim.out_ms.saturating_mul(msec))
+                .min(full)
         } else {
-            self.aim
-                .saturating_sub(rules::weapons::aim::IN_MS.saturating_mul(msec))
+            self.aim.saturating_sub(aim.in_ms.saturating_mul(msec))
         };
-        if self.aim == Self::AIM_FULL {
+        if self.aim == full {
             self.aiming = true;
         } else if self.aim == 0 {
             self.aiming = false;
@@ -354,7 +385,12 @@ impl Shooting {
 
     /// How far the gun is raised, from 0.0 (lowered) to 1.0 (fully raised).
     pub fn aim_share(&self) -> f32 {
-        self.aim as f32 / Self::AIM_FULL as f32
+        self.aim_share_with_rules(&rules::DEFAULTS)
+    }
+
+    /// [`Shooting::aim_share`] reading a live [`rules::RuleBook`].
+    pub fn aim_share_with_rules(&self, book: &rules::RuleBook) -> f32 {
+        self.aim as f32 / Self::aim_full(book) as f32
     }
 
     /// The character moves at walking speed: the gun is raised at all, or
@@ -415,7 +451,12 @@ impl Shooting {
     /// point less, to none at most (TSL's Rapid Shot Bonus items): once a
     /// round, as the penalty is set once a burst.
     pub fn ease(&mut self, now: u64) {
-        if self.exposed.2 == now + ROUND_MS {
+        self.ease_with_rules(now, &rules::DEFAULTS);
+    }
+
+    /// [`Shooting::ease`] reading a live [`rules::RuleBook`].
+    pub fn ease_with_rules(&mut self, now: u64, book: &rules::RuleBook) {
+        if self.exposed.2 == now + book.combat.timing.round_ms {
             self.exposed.0 = (self.exposed.0 + 1).min(0);
         }
     }
@@ -423,14 +464,19 @@ impl Shooting {
     /// KOTOR's Flurry: the Defense `by` points lower for the round after an
     /// attack at `now`, the penalty to hit a special left still standing.
     pub fn lower_defence(&mut self, by: i8, now: u64) {
-        let (attack, _) = self.exposed(now);
-        self.exposed = (attack, -by, now + ROUND_MS);
+        self.lower_defence_with_rules(by, now, &rules::DEFAULTS);
     }
 
-    fn expose(&mut self, special: Special, now: u64) {
-        let (attack, defence) = special.exposure();
+    /// [`Shooting::lower_defence`] reading a live [`rules::RuleBook`].
+    pub fn lower_defence_with_rules(&mut self, by: i8, now: u64, book: &rules::RuleBook) {
+        let (attack, _) = self.exposed(now);
+        self.exposed = (attack, -by, now + book.combat.timing.round_ms);
+    }
+
+    fn expose_with_rules(&mut self, special: Special, now: u64, book: &rules::RuleBook) {
+        let (attack, defence) = special.exposure_with_rules(book);
         if (attack, defence) != (0, 0) {
-            self.exposed = (attack, defence, now + ROUND_MS);
+            self.exposed = (attack, defence, now + book.combat.timing.round_ms);
         }
     }
 
@@ -548,6 +594,27 @@ pub fn pull(
     cost: i32,
     trigger: Trigger,
 ) -> Option<Shot> {
+    pull_with_rules(
+        shooting,
+        timer_ms,
+        pool,
+        special,
+        cost,
+        trigger,
+        &rules::DEFAULTS,
+    )
+}
+
+/// [`pull`] reading a live [`rules::RuleBook`].
+pub fn pull_with_rules(
+    shooting: &mut Shooting,
+    timer_ms: &mut i32,
+    pool: &mut i32,
+    special: Option<Special>,
+    cost: i32,
+    trigger: Trigger,
+    book: &rules::RuleBook,
+) -> Option<Shot> {
     let Trigger {
         attack,
         alt,
@@ -581,22 +648,22 @@ pub fn pull(
             // A press starts a burst, its first shot as soon as the gun is
             // ready.
             if shooting.burst == 0 && press && afford(pool, cost) {
-                shooting.burst = special.burst();
-                shooting.expose(special, now);
+                shooting.burst = special.burst_with_rules(book);
+                shooting.expose_with_rules(special, now, book);
             }
             if shooting.burst > 0 {
                 if !ready {
                     return None;
                 }
                 shooting.burst -= 1;
-                let gap = BURST_GAP_MS.min(refire_ms);
+                let gap = book.feats.specials.rapid_shot.gap_ms.min(refire_ms);
                 let wait = if shooting.burst > 0 {
                     gap
                 } else {
                     // From the first shot the gun waits one of its own
                     // refires in all (with nothing left to wait, ready on
                     // the next step).
-                    let shots = u32::from(special.burst());
+                    let shots = u32::from(special.burst_with_rules(book));
                     refire_ms.saturating_sub((shots - 1) * gap)
                 };
                 *timer_ms += wait as i32;
@@ -607,18 +674,19 @@ pub fn pull(
             }
         }
         Some(special @ Special::PowerBlast(_)) => {
+            let pb = &book.feats.specials.power_blast;
             if let Some(from) = shooting.charging_from {
                 let held = now.saturating_sub(from);
-                if alt && held < CHARGE_LIMIT_MS {
+                if alt && held < pb.limit_ms {
                     return None;
                 }
                 shooting.charging_from = None;
                 // Only whole steps held count: a tap counts none.
-                let steps = (held / CHARGE_STEP_MS).min(CHARGE_STEPS);
+                let steps = (held / pb.step_ms).min(pb.steps);
                 *timer_ms += refire_ms as i32;
                 return Some(Shot {
                     special: Some(special),
-                    cadence_ms: pace_ms + (steps * CHARGE_STEP_MS) as u32,
+                    cadence_ms: pace_ms + (steps * pb.step_ms) as u32,
                 });
             }
             if alt && ready && afford(pool, cost) {
@@ -637,8 +705,7 @@ pub fn pull(
                 // The shot is judged only on the step it is let go, so a
                 // waiting shot stays steady when the gun leaves the aimed
                 // state.
-                let need =
-                    rules::feats::specials::sniper_shot::STEADY_MS[usize::from(shooting.aiming)];
+                let need = book.feats.specials.sniper_shot.steady_ms[usize::from(shooting.aiming)];
                 let steady = !let_go || now.saturating_sub(from) >= need;
                 if steady && !ready {
                     return None;
@@ -649,7 +716,7 @@ pub fn pull(
                     return None;
                 }
                 *timer_ms += refire_ms as i32;
-                shooting.expose(special, now);
+                shooting.expose_with_rules(special, now, book);
                 return Some(Shot {
                     special: Some(special),
                     cadence_ms: pace_ms,
@@ -701,10 +768,21 @@ pub struct Exposure {
 
 /// The d6s of sneak attack `attacker` adds to a weapon's hit on `target`.
 pub fn sneak_dice(attacker: &Sheet, target: &Sheet, exposure: Exposure) -> u8 {
+    sneak_dice_with_rules(attacker, target, exposure, &rules::DEFAULTS)
+}
+
+/// [`sneak_dice`] reading a live [`rules::RuleBook`].
+pub fn sneak_dice_with_rules(
+    attacker: &Sheet,
+    target: &Sheet,
+    exposure: Exposure,
+    book: &rules::RuleBook,
+) -> u8 {
     let tier = attacker.feats.count(&feats::SNEAK_ATTACK);
     let dodges = target.feats.count(&feats::UNCANNY_DODGE) > 0;
     let open = exposure.held || exposure.unaware || (exposure.behind && !dodges);
-    if tier > 0 && open && exposure.distance <= SNEAK_REACH {
+    let reach = book.feats.sneak_attack.reach_m / UNIT;
+    if tier > 0 && open && exposure.distance <= reach {
         tier
     } else {
         0

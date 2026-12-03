@@ -10,9 +10,8 @@
 //! any other `HEALTHY_DEFENCE` higher, so a grab is a finishing move. A
 //! natural 20 always holds and a natural 1 always misses.
 
-use rules::duel::grab;
-
 use crate::combat::damage;
+use crate::combat::passive::Game;
 use crate::combat::sheet::{Sheet, Weapon};
 use crate::snapshot::SimId;
 use crate::wire::{DecodeError, Reader, Writer};
@@ -20,26 +19,40 @@ use crate::wire::{DecodeError, Reader, Writer};
 /// Whether a grab holds: `d20` (1 to 20) plus `attacker`'s unarmed attack
 /// bonus against `target`'s Defense, changed by its health, `target_hp`
 /// hundredths of an HP (see the module documentation).
+#[cfg_attr(not(feature = "probes"), allow(dead_code))]
 pub fn grab_roll(d20: i64, attacker: &Sheet, target: &Sheet, target_hp: i32) -> bool {
+    grab_roll_with_rules(d20, attacker, target, target_hp, &rules::DEFAULTS)
+}
+
+/// [`grab_roll`] reading a live [`rules::RuleBook`].
+pub fn grab_roll_with_rules(
+    d20: i64,
+    attacker: &Sheet,
+    target: &Sheet,
+    target_hp: i32,
+    book: &rules::RuleBook,
+) -> bool {
     match d20 {
         20.. => return true,
         ..=1 => return false,
         _ => {}
     }
-    let (attack, defence) = damage::odds(attacker, &Weapon::UNARMED, target);
-    let defence = defence + defence_change(target, target_hp);
+    // Unarmed attacks never use Finesse, so `Game` makes no difference.
+    let (attack, defence) = damage::odds(attacker, &Weapon::UNARMED, target, Game::K1);
+    let defence = defence + defence_change_with_rules(target, target_hp, book);
     d20 + i64::from(attack) >= i64::from(defence)
 }
 
 /// How much a grab counts `target`'s Defense lower (negative) or higher
 /// at `hp` hundredths of an HP: the comparison `ai::choose_item` makes.
-fn defence_change(target: &Sheet, hp: i32) -> i32 {
+fn defence_change_with_rules(target: &Sheet, hp: i32, book: &rules::RuleBook) -> i32 {
+    let grab = &book.duel.grab;
     let hurt =
-        i64::from(hp) * 100 < i64::from(target.max_hp) * 100 * i64::from(grab::HURT_BELOW_PCT);
+        i64::from(hp) * 100 < i64::from(target.max_hp) * 100 * i64::from(grab.hurt_below_pct);
     if hurt {
-        -grab::HURT_DEFENCE
+        -grab.hurt_defence
     } else {
-        grab::HEALTHY_DEFENCE
+        grab.healthy_defence
     }
 }
 
@@ -105,6 +118,8 @@ impl Grapple {
 
 #[cfg(feature = "probes")]
 pub fn grab_probes() -> crate::probe::Checks {
+    use rules::duel::grab;
+
     use crate::combat::sheet::Ability;
     use crate::probe::check;
 
@@ -115,7 +130,7 @@ pub fn grab_probes() -> crate::probe::Checks {
         let mut grabber = Sheet::commoner();
         let mut target = Sheet::commoner();
         target.max_hp = 100;
-        let (a, d) = damage::odds(&grabber, &Weapon::UNARMED, &target);
+        let (a, d) = damage::odds(&grabber, &Weapon::UNARMED, &target, Game::K1);
         grabber.bab = (i32::from(grabber.bab) + attack - a).clamp(0, 255) as u8;
         target.defence = (i32::from(target.defence) + defence - d).clamp(-128, 127) as i8;
         (grabber, target)

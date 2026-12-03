@@ -36,10 +36,6 @@ pub struct Experience {
     pub balance: Vec<Balance>,
 }
 
-/// The highest row and challenge rating TSL's `CalculateDeathExperience`
-/// reads `xptable.2da` at (`min(level - 1, 30)`, `min(rating, 30)`).
-const TSL_MOST: usize = rules::progression::experience::TSL_MOST;
-
 impl Experience {
     /// Plot row `row`'s XP.
     pub fn plot(&self, row: i32) -> Option<i32> {
@@ -80,6 +76,24 @@ impl Experience {
         autobalanced: Option<(u8, u8)>,
         members: usize,
     ) -> i32 {
+        self.tsl_kill_with_rules(
+            potential,
+            challenge,
+            autobalanced,
+            members,
+            &rules::DEFAULTS,
+        )
+    }
+
+    /// [`Self::tsl_kill`] reading a live [`rules::RuleBook`].
+    pub fn tsl_kill_with_rules(
+        &self,
+        potential: u8,
+        challenge: f32,
+        autobalanced: Option<(u8, u8)>,
+        members: usize,
+        book: &rules::RuleBook,
+    ) -> i32 {
         let rating = match autobalanced {
             Some((set, pc_level)) => {
                 let crmod = self.balance_cr.get(usize::from(set)).copied().unwrap_or(0);
@@ -87,8 +101,9 @@ impl Experience {
             }
             None => challenge as i32,
         };
-        let row = usize::from(potential.max(1) - 1).min(TSL_MOST);
-        let column = usize::try_from(rating).unwrap_or(0).min(TSL_MOST);
+        let tsl_most = book.progression.experience.tsl_most;
+        let row = usize::from(potential.max(1) - 1).min(tsl_most);
+        let column = usize::try_from(rating).unwrap_or(0).min(tsl_most);
         let base = self
             .kills
             .get(row.min(self.kills.len().saturating_sub(1)))
@@ -187,29 +202,34 @@ impl SkillXp {
     /// `CSWSObject::AIActionUnlockObject`). The reward is a multiple of the
     /// level. The higher multiple counts when `dc` is at least the level +
     /// `HARD_OVER`.
+    #[cfg_attr(not(feature = "probes"), allow(dead_code))]
     pub fn worth(self, level: u8, dc: i16) -> i32 {
+        self.worth_with_rules(level, dc, &rules::DEFAULTS)
+    }
+
+    /// [`Self::worth`] reading a live [`rules::RuleBook`].
+    pub fn worth_with_rules(self, level: u8, dc: i16, book: &rules::RuleBook) -> i32 {
+        let skill_xp = &book.progression.skill_xp;
         let [easier, hard] = match self {
-            SkillXp::Mine => rules::progression::skill_xp::MINE,
-            SkillXp::Lock => rules::progression::skill_xp::LOCK,
+            SkillXp::Mine => skill_xp.mine,
+            SkillXp::Lock => skill_xp.lock,
         };
         let level = i16::from(level);
-        let hard_at = level + rules::progression::skill_xp::HARD_OVER;
+        let hard_at = level + skill_xp.hard_over;
         let per_level = if dc >= hard_at { hard } else { easier };
         per_level * i32::from(level)
     }
 }
 
-/// The party gains what a party member's successful use of a skill
-/// against `dc` is worth (`SkillXp::worth`), at the first PC's level, and
-/// every player is told. Only TSL rewards these uses. K1's executable
-/// gives no experience for a disarmed or recovered mine or an opened lock.
-pub(crate) fn reward_skill(
+/// [`reward_skill`] reading a live [`rules::RuleBook`].
+pub(crate) fn reward_skill_with_rules(
     library: &Library,
     view: &View,
     state: &mut State,
     out: &mut Out,
     used: SkillXp,
     dc: i16,
+    book: &rules::RuleBook,
 ) {
     use crate::combat::passive::Game;
     if Game::named(&view.module.game) != Game::Tsl {
@@ -222,14 +242,22 @@ pub(crate) fn reward_skill(
     let Some(level) = level else {
         return;
     };
-    out.reward(state, mentor(view, state, used.worth(level, dc)));
+    out.reward(
+        state,
+        mentor_with_rules(view, state, used.worth_with_rules(level, dc, book), book),
+    );
     tell_pc_level(library, view, state);
 }
 
 /// `amount` with the first active party member's Mentor bonus added, rounded
 /// up (`CSWPartyTable::DistributeExperience`: 3 % up to level 6, 5 % up to
 /// 12, 7 % above that).
-pub(crate) fn mentor(view: &View, state: &State, amount: i32) -> i32 {
+pub(crate) fn mentor_with_rules(
+    view: &View,
+    state: &State,
+    amount: i32,
+    book: &rules::RuleBook,
+) -> i32 {
     if amount <= 0 {
         return amount;
     }
@@ -245,16 +273,16 @@ pub(crate) fn mentor(view: &View, state: &State, amount: i32) -> i32 {
     if level == 0 {
         return amount;
     }
-    mentor_bonus(amount, level)
+    mentor_bonus_with_rules(amount, level, book)
 }
 
 /// `amount` with the Mentor bonus for `level` added, rounded up.
-fn mentor_bonus(amount: i32, level: u8) -> i32 {
+fn mentor_bonus_with_rules(amount: i32, level: u8, book: &rules::RuleBook) -> i32 {
     if amount <= 0 || level == 0 {
         return amount;
     }
-    let [first, second] = rules::progression::experience::MENTOR_LEVELS;
-    let [one, two, three] = rules::progression::experience::MENTOR_SHARE;
+    let [first, second] = book.progression.experience.mentor_levels;
+    let [one, two, three] = book.progression.experience.mentor_share;
     let share = if level <= first {
         one
     } else if level <= second {
@@ -299,6 +327,16 @@ pub(crate) fn tell_pc_level(library: &Library, view: &View, state: &mut State) {
 /// T3-M4 experience that the Exile does not have on Peragus.
 pub const SWITCHED_OUT: u32 = 0x7e00_0004;
 
+/// Base holder for the own XP of a creature added to the party table by
+/// `AddAvailableNPCByObject` before it joins the party (`npc` added to
+/// this base). Stored in `State::xp` so saves carry it without a format
+/// bump.
+const OWN_NPC_XP_BASE: u32 = 0x7e00_0100;
+
+fn own_npc_xp_holder(npc: u8) -> u32 {
+    OWN_NPC_XP_BASE + u32::from(npc)
+}
+
 impl State {
     /// The first seat switches to a companion: its own character's XP, the
     /// party's now, is put aside (`SWITCHED_OUT`).
@@ -315,6 +353,29 @@ impl State {
     pub(crate) fn take_back_xp(&mut self) {
         if let Some(xp) = self.xp.remove(&SWITCHED_OUT) {
             self.xp.insert(PARTY, xp);
+        }
+    }
+
+    /// Records the own XP of a creature added by `AddAvailableNPCByObject`
+    /// while it has not joined the party (`AddPartyMember`).
+    pub(crate) fn keep_npc_own_xp(&mut self, npc: u8, xp: i32) {
+        self.xp.insert(own_npc_xp_holder(npc), xp.max(0));
+    }
+
+    /// Drops the recorded own XP for companion `npc` once it joins the
+    /// party or leaves the party table.
+    pub(crate) fn clear_npc_own_xp(&mut self, npc: u8) {
+        self.xp.remove(&own_npc_xp_holder(npc));
+    }
+
+    /// Applies the XP pool when switching to companion `npc`: an unjoined
+    /// creature added by object uses its own XP rather than the party's,
+    /// while a party companion restores the party's XP from `SWITCHED_OUT`.
+    pub(crate) fn apply_switched_xp(&mut self, npc: u8) {
+        if let Some(own) = self.xp.get(&own_npc_xp_holder(npc)).copied() {
+            self.xp.insert(PARTY, own);
+        } else if let Some(stashed) = self.xp.get(&SWITCHED_OUT).copied() {
+            self.xp.insert(PARTY, stashed);
         }
     }
 
@@ -379,7 +440,7 @@ impl Engine<'_> {
                     _ => amount,
                 };
                 if holder == PARTY && bound == Bound::GiveXPToCreature {
-                    let amount = mentor(self.view, self.state, amount);
+                    let amount = mentor_with_rules(self.view, self.state, amount, self.book);
                     // Told only when it is given a player's character.
                     if self.is_pc(object(args, 0)) {
                         self.out.story_xp(self.state, amount);
@@ -400,7 +461,7 @@ impl Engine<'_> {
                 let xp = experience.plot_named(text(args, 0)).unwrap_or(0);
                 let share = i64::from(xp) * i64::from(int(args, 1)) / 100;
                 let share = share.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
-                let share = mentor(self.view, self.state, share);
+                let share = mentor_with_rules(self.view, self.state, share, self.book);
                 self.out.story_xp(self.state, share);
                 tell_pc_level(self.library, self.view, self.state);
                 Value::Int(0)

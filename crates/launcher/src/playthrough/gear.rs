@@ -9,10 +9,23 @@ use super::*;
 /// player has none of (`feat_limits_met`): Iziz's escape took up a rifle
 /// limited to two feats the Exile lacks, the sim refused it, and the
 /// wall turrets a gun was taken up for were never shot.
-pub(super) fn other_weapon(world: &sim::SimWorld, snapshot: &Snapshot, ranged: bool) -> Option<Action> {
+pub(super) fn other_weapon(
+    world: &sim::SimWorld,
+    snapshot: &Snapshot,
+    actor: Seat,
+    ranged: bool,
+) -> Option<Action> {
+    // Keep shared party weapons for Seat 0's own/switched protagonist: a guest
+    // or temporarily led companion (e.g. Bao-Dur bashing force fields in
+    // `telos_military_base`) fights/bashes with its own gear or fists instead
+    // of wearing away route-expected protagonist weapons like `w_melee_06`.
+    if actor != Seat(0) || sim::lent(&world.script_state().party).is_some() {
+        return None;
+    }
     let catalog = world.level().scripts()?.items();
     let hand = sim::inventory::slots::RIGHT_WEAPON;
-    let feats = crate::cast::me(snapshot, Seat(0))
+    let me = crate::cast::me(snapshot, actor);
+    let feats = me
         .and_then(|me| snapshot.get(me)?.sheet)
         .map(|sheet| sheet.feats);
     let candidates: Vec<(u32, sim::combat::sheet::Weapon, Vec<u16>, u32)> = snapshot
@@ -91,12 +104,17 @@ pub(super) fn strongest(
 /// the party carries or the player wears (by its damage's average, as its
 /// upgrades leave it: the treasure scripts' saber differs with the level
 /// the player has when they make it); any other word, that template.
-pub(super) fn named_item(world: &sim::SimWorld, snapshot: &Snapshot, named: &str) -> Option<String> {
+pub(super) fn named_item(
+    world: &sim::SimWorld,
+    snapshot: &Snapshot,
+    actor: Seat,
+    named: &str,
+) -> Option<String> {
     if named != "saber" {
         return Some(named.to_string());
     }
     let catalog = world.level().scripts()?.items();
-    let me = crate::cast::me(snapshot, Seat(0))?;
+    let me = crate::cast::me(snapshot, actor)?;
     let state = world.script_state();
     state
         .items
@@ -119,9 +137,20 @@ pub(super) fn named_item(world: &sim::SimWorld, snapshot: &Snapshot, named: &str
 /// buys, sold to it: never a plot item nor what a player keeps to use
 /// (grenades, medpacs and the like; spikes, of the base items `kept`: the
 /// Star Forge's computers want them); none without a store open.
-pub(super) fn sale(world: &sim::SimWorld, snapshot: &Snapshot, kept: &[u16]) -> Option<Action> {
-    let me = crate::cast::me(snapshot, Seat(0))?;
-    let (_, trade) = snapshot.goods.trades.iter().find(|(who, _)| *who == me.0)?;
+pub(super) fn sale(
+    world: &sim::SimWorld,
+    snapshot: &Snapshot,
+    actor: Seat,
+    kept: &[u16],
+) -> Option<(Seat, Action)> {
+    let (seat, (_, trade)) = [actor, Seat(0), Seat(1)]
+        .into_iter()
+        .filter_map(|seat| {
+            let me = crate::cast::me(snapshot, seat)?;
+            let found = snapshot.goods.trades.iter().find(|(who, _)| *who == me.0)?;
+            Some((seat, found))
+        })
+        .next()?;
     let catalog = world.level().scripts()?.items();
     snapshot
         .goods
@@ -131,9 +160,14 @@ pub(super) fn sale(world: &sim::SimWorld, snapshot: &Snapshot, kept: &[u16]) -> 
         .filter(|(facts, _)| facts.combat_row().is_none() && !kept.contains(&facts.base_item))
         .map(|(facts, id)| (facts.cost, id))
         .max()
-        .map(|(_, item)| Action::Sell {
-            store: trade.store,
-            item,
+        .map(|(_, item)| {
+            (
+                seat,
+                Action::Sell {
+                    store: trade.store,
+                    item,
+                },
+            )
         })
 }
 
@@ -150,11 +184,20 @@ pub(super) fn carried(snapshot: &Snapshot, template: &str) -> u32 {
 /// One of `template` bought from the store open to the player, as its
 /// screen's buy button sends it: the first of its stock with that
 /// template; why not, with none open or none in its stock.
-pub(super) fn purchase(snapshot: &Snapshot, template: &str) -> Result<Option<Action>, String> {
-    let Some(me) = crate::cast::me(snapshot, Seat(0)) else {
-        return Ok(None);
-    };
-    let Some((_, trade)) = snapshot.goods.trades.iter().find(|(who, _)| *who == me.0) else {
+pub(super) fn purchase(
+    snapshot: &Snapshot,
+    actor: Seat,
+    template: &str,
+) -> Result<Option<(Seat, Action)>, String> {
+    let Some((seat, (_, trade))) = [actor, Seat(0), Seat(1)]
+        .into_iter()
+        .filter_map(|seat| {
+            let me = crate::cast::me(snapshot, seat)?;
+            let found = snapshot.goods.trades.iter().find(|(who, _)| *who == me.0)?;
+            Some((seat, found))
+        })
+        .next()
+    else {
         return Ok(None);
     };
     snapshot
@@ -162,10 +205,13 @@ pub(super) fn purchase(snapshot: &Snapshot, template: &str) -> Result<Option<Act
         .carried(trade.store)
         .find(|(_, item)| item.is(template))
         .map(|(item, _)| {
-            Some(Action::Buy {
-                store: trade.store,
-                item,
-            })
+            Some((
+                seat,
+                Action::Buy {
+                    store: trade.store,
+                    item,
+                },
+            ))
         })
         .ok_or_else(|| {
             let held: Vec<&str> = snapshot
@@ -203,9 +249,15 @@ pub(super) fn creation(world: &sim::SimWorld, bench: &sim::notice::Bench, templa
 /// The item a route's `fit` names (`named_item`'s word), the player's worn
 /// one before one the party carries, and whether `upgrade` is fitted in it
 /// yet.
-pub(super) fn fitted(world: &sim::SimWorld, snapshot: &Snapshot, named: &str, upgrade: &str) -> Option<(u32, bool)> {
-    let me = crate::cast::me(snapshot, Seat(0))?;
-    let named = named_item(world, snapshot, named)?;
+pub(super) fn fitted(
+    world: &sim::SimWorld,
+    snapshot: &Snapshot,
+    actor: Seat,
+    named: &str,
+    upgrade: &str,
+) -> Option<(u32, bool)> {
+    let me = crate::cast::me(snapshot, actor)?;
+    let named = named_item(world, snapshot, actor, named)?;
     let items = &world.script_state().items;
     items
         .iter()
@@ -319,28 +371,33 @@ fn player(world: &sim::SimWorld, snapshot: &Snapshot) -> serde_json::Value {
 /// item in the first slot it fits that the player does not wear yet; or,
 /// `named`, that item in the first slot it fits, worn or not.
 /// Whether the player wears an item of template `named`.
-pub(super) fn wears(world: &sim::SimWorld, snapshot: &Snapshot, named: &str) -> bool {
-    crate::cast::me(snapshot, Seat(0)).is_some_and(|me| {
+pub(super) fn wears(world: &sim::SimWorld, snapshot: &Snapshot, actor: Seat, named: &str) -> bool {
+    crate::cast::me(snapshot, actor).is_some_and(|me| {
         world.script_state().items.values().any(|item| {
             item.holder == me.0 && item.slot.is_some() && item.is(named)
         })
     })
 }
 
-pub(super) fn equip(world: &sim::SimWorld, snapshot: &Snapshot, named: Option<&str>) -> Vec<Action> {
-    let Some(me) = crate::cast::me(snapshot, Seat(0)) else {
+pub(super) fn equip(
+    world: &sim::SimWorld,
+    snapshot: &Snapshot,
+    actor: Seat,
+    named: Option<&str>,
+) -> Vec<Action> {
+    let Some(me) = crate::cast::me(snapshot, actor) else {
         return Vec::new();
     };
     let Some(library) = world.level().scripts() else {
         return Vec::new();
     };
     let race = snapshot.get(me).and_then(|e| e.sheet).map(|sheet| sheet.race);
-    // On the body the player leads: a companion led is dressed as the
-    // equip screen dresses another party member (`Action::Equip` would
-    // dress the seat's own character, and `wears` asks the led body).
+    // On the body `actor` drives: for Seat 0 leading a companion, dress via
+    // `Action::EquipOn` so `own` stays unchanged; for Seat 0's own or Seat 1's
+    // driven companion, `Action::Equip` dresses that seat's body.
     let own = snapshot.own(Seat(0)).map(|own| own.id);
     let put_on = |item: u32, slot: u8| {
-        if own == Some(me) {
+        if own == Some(me) || actor != Seat(0) {
             Action::Equip { item, slot }
         } else {
             Action::EquipOn { who: me.0, item, slot }
@@ -381,8 +438,8 @@ pub(super) fn equip(world: &sim::SimWorld, snapshot: &Snapshot, named: Option<&s
 
 /// The player's body (its script object id), and whether an effect of
 /// power `row` lasts on it (its cast has landed, `Lasting::spell`).
-pub(super) fn under(snapshot: &Snapshot, row: u16) -> Option<(u32, bool)> {
-    let me = crate::cast::me(snapshot, Seat(0))?;
+pub(super) fn under(snapshot: &Snapshot, actor: Seat, row: u16) -> Option<(u32, bool)> {
+    let me = crate::cast::me(snapshot, actor)?;
     let lasts = snapshot.get(me).and_then(|entity| entity.fighter).is_some_and(|fighter| {
         fighter
             .effects
@@ -397,8 +454,8 @@ pub(super) fn under(snapshot: &Snapshot, row: u16) -> Option<(u32, bool)> {
 /// The inventory's Use Item on the body the player leads itself: one of
 /// `template` the party carries, as the button sends it; none when the
 /// party carries none.
-pub(super) fn use_item(snapshot: &Snapshot, template: &str) -> Option<Action> {
-    let me = crate::cast::me(snapshot, Seat(0))?;
+pub(super) fn use_item(snapshot: &Snapshot, actor: Seat, template: &str) -> Option<Action> {
+    let me = crate::cast::me(snapshot, actor)?;
     let (item, _) = snapshot
         .goods
         .carried(sim::inventory::PARTY)

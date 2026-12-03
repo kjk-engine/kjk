@@ -42,41 +42,46 @@ pub struct Stance {
 
 /// The bloom and kick of `blaster`.
 pub fn tune(blaster: Blaster) -> Tune {
+    tune_with_rules(blaster, &rules::DEFAULTS)
+}
+
+/// [`tune`] reading a live [`rules::RuleBook`].
+pub fn tune_with_rules(blaster: Blaster, book: &rules::RuleBook) -> Tune {
     let ([per_shot, max, decay], rest_ms, [kick_up, kick_side]) = match blaster {
         Blaster::Pistol => (
-            rules::weapons::pistol::BLOOM,
-            rules::weapons::pistol::BLOOM_REST_MS,
-            rules::weapons::pistol::KICK,
+            book.weapons.pistol.bloom,
+            book.weapons.pistol.bloom_rest_ms,
+            book.weapons.pistol.kick,
         ),
         Blaster::Rifle => (
-            rules::weapons::rifle::BLOOM,
-            rules::weapons::rifle::BLOOM_REST_MS,
-            rules::weapons::rifle::KICK,
+            book.weapons.rifle.bloom,
+            book.weapons.rifle.bloom_rest_ms,
+            book.weapons.rifle.kick,
         ),
         Blaster::Repeater => (
-            rules::weapons::repeater::BLOOM,
-            rules::weapons::repeater::BLOOM_REST_MS,
-            rules::weapons::repeater::KICK,
+            book.weapons.repeater.bloom,
+            book.weapons.repeater.bloom_rest_ms,
+            book.weapons.repeater.kick,
         ),
         Blaster::Bowcaster => (
-            rules::weapons::bowcaster::BLOOM,
-            rules::weapons::bowcaster::BLOOM_REST_MS,
-            rules::weapons::bowcaster::KICK,
+            book.weapons.bowcaster.bloom,
+            book.weapons.bowcaster.bloom_rest_ms,
+            book.weapons.bowcaster.kick,
         ),
         Blaster::Disruptor => (
-            rules::weapons::disruptor::BLOOM,
-            rules::weapons::disruptor::BLOOM_REST_MS,
-            rules::weapons::disruptor::KICK,
+            book.weapons.disruptor.bloom,
+            book.weapons.disruptor.bloom_rest_ms,
+            book.weapons.disruptor.kick,
         ),
         Blaster::Ion => (
-            rules::weapons::ion::BLOOM,
-            rules::weapons::ion::BLOOM_REST_MS,
-            rules::weapons::ion::KICK,
+            book.weapons.ion.bloom,
+            book.weapons.ion.bloom_rest_ms,
+            book.weapons.ion.kick,
         ),
         Blaster::Sonic => (
-            rules::weapons::sonic::BLOOM,
-            rules::weapons::sonic::BLOOM_REST_MS,
-            rules::weapons::sonic::KICK,
+            book.weapons.sonic.bloom,
+            book.weapons.sonic.bloom_rest_ms,
+            book.weapons.sonic.kick,
         ),
     };
     Tune {
@@ -94,7 +99,12 @@ pub fn tune(blaster: Blaster) -> Tune {
 /// still rising to aim is not aimed yet, so its shot keeps the normal
 /// spread.
 pub fn stance(ps: &MotionState, shooting: &Shooting) -> Stance {
-    let [walking, running] = rules::weapons::bloom::PACE;
+    stance_with_rules(ps, shooting, &rules::DEFAULTS)
+}
+
+/// [`stance`] reading a live [`rules::RuleBook`].
+pub fn stance_with_rules(ps: &MotionState, shooting: &Shooting, book: &rules::RuleBook) -> Stance {
+    let [walking, running] = book.weapons.bloom.pace;
     let speed = math::flat_length(ps.velocity);
     let pace = if speed > running {
         Pace::Running
@@ -131,18 +141,20 @@ pub fn settled(shooting: &Shooting, tune: &Tune, now: u64) -> f32 {
 
 /// A shot's spread: how far it may stray from the aim line, degrees.
 pub fn cone(base: f32, bloom: f32, stance: Stance) -> f32 {
-    let [airborne, aiming, crouched] = rules::weapons::bloom::STANCE;
-    let [walking, running] = rules::weapons::bloom::PACE_SPREAD;
+    cone_with_rules(base, bloom, stance, &rules::DEFAULTS)
+}
+
+/// [`cone`] reading a live [`rules::RuleBook`].
+pub fn cone_with_rules(base: f32, bloom: f32, stance: Stance, book: &rules::RuleBook) -> f32 {
+    let b = &book.weapons.bloom;
+    let [airborne, aiming, crouched] = b.stance;
+    let [walking, running] = b.pace_spread;
     let on_the_move = match stance.pace {
         Pace::Still => 0.0,
         Pace::Walking => walking,
         Pace::Running => running,
     };
-    let hip = if stance.aiming {
-        0.0
-    } else {
-        rules::weapons::bloom::HIP_SPREAD
-    };
+    let hip = if stance.aiming { 0.0 } else { b.hip_spread };
     let by = |on: bool, factor: f32| if on { factor } else { 1.0 };
     (base + bloom + on_the_move + hip)
         * by(stance.airborne, airborne)
@@ -152,7 +164,12 @@ pub fn cone(base: f32, bloom: f32, stance: Stance) -> f32 {
 
 /// The aim's kick at `now`, pitch and yaw degrees.
 pub fn kick_at(shooting: &Shooting, now: u64) -> [f32; 2] {
-    let [_, recover, after] = rules::weapons::bloom::KICK_LIMIT;
+    kick_at_with_rules(shooting, now, &rules::DEFAULTS)
+}
+
+/// [`kick_at`] reading a live [`rules::RuleBook`].
+pub fn kick_at_with_rules(shooting: &Shooting, now: u64, book: &rules::RuleBook) -> [f32; 2] {
+    let [_, recover, after] = book.weapons.bloom.kick_limit;
     let since = now.saturating_sub(shooting.fired_at);
     let fall = fallen(recover, after as u64, since);
     shooting.kick_mdeg.map(|axis| {
@@ -164,9 +181,20 @@ pub fn kick_at(shooting: &Shooting, now: u64) -> [f32; 2] {
 /// A shot leaves at `now`: the bloom grows and the aim kicks up, and
 /// `side` degrees to the side.
 pub fn on_shot(shooting: &mut Shooting, tune: &Tune, now: u64, side: f32) {
-    let most = rules::weapons::bloom::KICK_LIMIT[0];
+    on_shot_with_rules(shooting, tune, now, side, &rules::DEFAULTS);
+}
+
+/// [`on_shot`] reading a live [`rules::RuleBook`].
+pub fn on_shot_with_rules(
+    shooting: &mut Shooting,
+    tune: &Tune,
+    now: u64,
+    side: f32,
+    book: &rules::RuleBook,
+) {
+    let most = book.weapons.bloom.kick_limit[0];
     let bloom = (settled(shooting, tune, now) + tune.per_shot).min(tune.max);
-    let [pitch, yaw] = kick_at(shooting, now);
+    let [pitch, yaw] = kick_at_with_rules(shooting, now, book);
     let kick = [
         (pitch - tune.kick_up).clamp(-most, most),
         (yaw + side).clamp(-most, most),
@@ -179,9 +207,20 @@ pub fn on_shot(shooting: &mut Shooting, tune: &Tune, now: u64, side: f32) {
 /// The spread a player's next shot of `blaster` would have at `now`: what
 /// the crosshair shows.
 pub fn shot_cone(ps: &MotionState, shooting: &Shooting, blaster: Blaster, now: u64) -> f32 {
-    let base = crate::combat::weapons::primary(blaster).spread;
-    let bloom = settled(shooting, &tune(blaster), now);
-    cone(base, bloom, stance(ps, shooting))
+    shot_cone_with_rules(ps, shooting, blaster, now, &rules::DEFAULTS)
+}
+
+/// [`shot_cone`] reading a live [`rules::RuleBook`].
+pub fn shot_cone_with_rules(
+    ps: &MotionState,
+    shooting: &Shooting,
+    blaster: Blaster,
+    now: u64,
+    book: &rules::RuleBook,
+) -> f32 {
+    let base = crate::combat::weapons::primary_with_rules(blaster, book).spread;
+    let bloom = settled(shooting, &tune_with_rules(blaster, book), now);
+    cone_with_rules(base, bloom, stance_with_rules(ps, shooting, book), book)
 }
 
 /// A point inside a disc of `radius`, evenly over its area.

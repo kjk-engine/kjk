@@ -231,3 +231,149 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
     all.extend(crate::world::covert::probes::stealth_xp_loss());
     all
 }
+
+/// Checks `GetHasSkill` against `skills.2da` `untrained` and `droidcanuse`:
+/// untrained skills (Computer Use, Awareness, Persuade, Repair, Treat Injury)
+/// succeed with 0 ranks for a non-droid, while Demolitions, Stealth and
+/// Security require at least one rank and droids lack Persuade and Treat
+/// Injury.
+pub fn untrained_probes() -> Vec<(&'static str, Result<String, String>)> {
+    use crate::action::{Action, Verb};
+    use crate::combat::Sheet;
+    use crate::combat::sheet::{races, skills};
+    use crate::module::{ObjectData, ObjectKind, Placement};
+    use crate::notice::Notice;
+    use crate::{Seat, StepReason, TickInput, WorldConfig};
+    use fmt_odyssey::ncs::{Const, Op};
+    use script_ncs::probes::Asm;
+
+    let catalog = r#"
+// 0
+void SendMessageToPC(object oPlayer, string szMessage);
+// 1
+object GetFirstPC();
+// 2
+int GetHasSkill(int nSkill, object oTarget=OBJECT_INVALID);
+// 3
+string IntToString(int nInteger);
+"#;
+    let mut asm = Asm::default();
+    for skill in 0..8 {
+        asm.op(Op::Action {
+            routine: 1,
+            args: 0,
+        })
+        .op(Op::Const(Const::Int(skill)))
+        .op(Op::Action {
+            routine: 2,
+            args: 2,
+        })
+        .op(Op::Action {
+            routine: 3,
+            args: 1,
+        })
+        .op(Op::Action {
+            routine: 1,
+            args: 0,
+        })
+        .op(Op::Action {
+            routine: 0,
+            args: 2,
+        });
+    }
+    asm.op(Op::Retn);
+    let script = asm.build();
+
+    let floor_at = |[x, y]: [f32; 2]| crate::determinism::ground_point(x, y, 0.0);
+
+    let run = |sheet: Sheet| -> Result<Vec<i32>, String> {
+        let library = crate::probe::library(catalog, [("probe_skills", script.clone())]);
+        let ground = crate::determinism::proving_ground();
+        let mut data = (**ground.module().ok_or("no module")?).clone();
+        let panel_index = data.placements.len() as u32;
+        data.placements.push(Placement::Own(ObjectData {
+            kind: ObjectKind::Placeable,
+            tag: "skill_panel".into(),
+            useable: true,
+            scripts: vec![("OnUsed".into(), "probe_skills".into())],
+            ..ObjectData::unknown("skill_panel", floor_at([-2.0, 0.0]), 0.0)
+        }));
+        let level = ground.with_module(data).with_scripts(library);
+        let mut world = crate::world::SimWorld::new(
+            WorldConfig {
+                seed: 1,
+                seats: 1,
+                wanderers: 0,
+                spawn: floor_at([-3.2, 0.0]),
+                yaw: crate::determinism::TURN_DEGREES,
+                sheet,
+                guests: crate::Guests::Avatars,
+            },
+            level,
+        )
+        .map_err(|e| e.to_string())?;
+        let mut input = TickInput::default();
+        input.act(
+            Seat(0),
+            Action::Use {
+                object: panel_index,
+                verb: Verb::Use,
+            },
+        );
+        crate::step(&mut world, 1, &input, 8, StepReason::Authority);
+        Ok(world
+            .take_notices()
+            .into_iter()
+            .filter_map(|(_, n)| match n {
+                Notice::Said(s) => s.parse::<i32>().ok(),
+                _ => None,
+            })
+            .collect())
+    };
+
+    let human = Sheet {
+        race: races::HUMAN,
+        skills: [0; 8],
+        ..Sheet::commoner()
+    };
+    let mut trained = human;
+    trained.skills[skills::SECURITY] = 1;
+    let droid = Sheet {
+        race: races::DROID,
+        skills: [0; 8],
+        ..Sheet::commoner()
+    };
+
+    vec![
+        (
+            "humanoid_untrained",
+            match run(human) {
+                Ok(values) => check(
+                    values == vec![1, 0, 0, 1, 1, 1, 0, 1],
+                    format!("{values:?}"),
+                ),
+                Err(e) => Err(e),
+            },
+        ),
+        (
+            "humanoid_trained_security",
+            match run(trained) {
+                Ok(values) => check(
+                    values == vec![1, 0, 0, 1, 1, 1, 1, 1],
+                    format!("{values:?}"),
+                ),
+                Err(e) => Err(e),
+            },
+        ),
+        (
+            "droid_untrained",
+            match run(droid) {
+                Ok(values) => check(
+                    values == vec![1, 0, 0, 1, 0, 1, 0, 0],
+                    format!("{values:?}"),
+                ),
+                Err(e) => Err(e),
+            },
+        ),
+    ]
+}

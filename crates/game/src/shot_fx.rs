@@ -24,7 +24,7 @@
 use std::collections::BTreeMap;
 
 use bevy::prelude::*;
-use collision::{Contents, Extents};
+use collision::{CollisionWorld as _, Contents, Extents};
 use sim::combat::sheet::Blaster;
 use sim::combat::{Delivery, Missile, Outcome, grenades, mind, weapons};
 use sim::motion::Anim;
@@ -354,16 +354,22 @@ fn disruptor(
         None => {
             let far = eye + forward * weapons::HITSCAN_RANGE;
             let states = level.states_in(snapshot);
+            let objects = Instances::in_snapshot(level, snapshot);
+            let mines = if snapshot.played(entity) {
+                snapshot.shootable_mines((level, &objects))
+            } else {
+                Vec::new()
+            };
             let trace = level.with_unremembered(states.as_deref(), |world| {
-                world.trace(
+                collision::Bodies::new(world, &mines).trace(
                     (eye * UNIT).to_array(),
                     (far * UNIT).to_array(),
                     &Extents::POINT,
-                    Contents::SOLID,
+                    sim::SHOT,
                 )
             });
             let end = Vec3::from_array(trace.end) / UNIT;
-            if trace.fraction < 1.0 {
+            if trace.fraction < 1.0 && trace.entity.is_none() {
                 shots.walls += 1;
                 shots.last_wall = Some(trace.end);
                 if mine {

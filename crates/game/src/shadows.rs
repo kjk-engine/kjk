@@ -707,6 +707,32 @@ impl Sight {
     fn sees(&self, light: &GpuLight, chest: Vec3, radius: f32) -> Line {
         sight_of(light, chest, |from| self.line(from, chest, radius))
     }
+
+    /// Supporting floor height (Bevy world Y) directly beneath a caster at
+    /// `centre`, traced up to `MAX_JUMP_DROP` metres down, or `fallback` when
+    /// no surface lies within that drop.
+    fn floor_y(&self, centre: Vec3, fallback: f32) -> f32 {
+        const MAX_JUMP_DROP: f32 = 16.0;
+        let to_game = crate::scene::game_to_bevy().inverse();
+        let to_bevy = crate::scene::game_to_bevy();
+        let end = centre - Vec3::Y * MAX_JUMP_DROP;
+        let met = self.level.line(
+            self.doors.as_deref(),
+            (to_game * centre).to_array(),
+            (to_game * end).to_array(),
+        );
+        if met.start_solid || met.fraction >= 1.0 {
+            return fallback;
+        }
+        (to_bevy * Vec3::from_array(met.end)).y.min(fallback)
+    }
+}
+
+/// Extra shadow reach (metres beyond `SHADOW_REACH`) granted to an airborne
+/// caster whose feet stand above its supporting `floor_y`.
+fn airborne_reach(sphere: Vec4, floor_y: f32) -> f32 {
+    let aloft = ((sphere.y - sphere.w) - floor_y).max(0.0);
+    (aloft * 2.5).min(14.0)
 }
 
 /// `Sight::sees`'s rule. `line` says what the line from a point to the
@@ -752,17 +778,15 @@ fn tiles_wanted() -> (bool, bool) {
 /// the light kinds' trial instead: the rooms keep half of their baked
 /// light, so a light added by `KJK_FOUND_LIGHTS` shows how it shines. `8`
 /// is the fitted lights' trial with a bake of their light in the rooms'
-/// lightmaps (`fitted_lights::baked_area`). `None` under the options' Enhanced
-/// Lightmaps with no variable set: the area being drawn decides
-/// (`fitted_lights::trial_of_area`), 8 for an area with a bake the game
-/// shows and 0 for any other.
+/// lightmaps (`fitted_lights::baked_area`). `None` when neither variable is
+/// set: the area being drawn decides (`fitted_lights::trial_of_area`), 8
+/// for an area under the bake of Enhanced Lightmaps and 0 for any other.
 struct ShadowDebug(Option<u32>);
 
 impl Default for ShadowDebug {
     fn default() -> ShadowDebug {
         if std::env::var_os("KJK_SHADOW_DEBUG").is_none()
             && crate::fitted_lights::trial_of_area(false).is_some()
-            && crate::lighting_bakes::chosen()
         {
             return ShadowDebug(None);
         }
@@ -1606,11 +1630,15 @@ fn upload(
         if left_out {
             continue;
         }
+        let fallback_floor = sphere.y - sphere.w;
+        let floor_y = casters.sight.as_ref().map_or(fallback_floor, |sight| {
+            sight.floor_y(sphere.truncate(), fallback_floor)
+        });
         list.casters[list.count as usize] = GpuCaster {
             sphere,
             lights: UVec4::new(bits, placed as u32, count as u32, caster.model as u32),
             unseen,
-            tiles: UVec4::new(first_tile, tile_bits, 0, 0),
+            tiles: UVec4::new(first_tile, tile_bits, floor_y.to_bits(), 0),
         };
         for (slot, &(a, b, r)) in list.capsules[placed..].iter_mut().zip(&caster.capsules) {
             *slot = GpuCapsule {
@@ -1675,9 +1703,11 @@ fn upload(
         list.box_count += 1;
     }
     list.reach = reach_of(
-        list.casters[..list.count as usize]
-            .iter()
-            .map(|caster| caster.sphere),
+        list.casters[..list.count as usize].iter().map(|caster| {
+            let floor_y = f32::from_bits(caster.tiles.z);
+            let extra = airborne_reach(caster.sphere, floor_y);
+            caster.sphere.truncate().extend(caster.sphere.w + extra)
+        }),
         SHADOW_REACH,
     );
     {

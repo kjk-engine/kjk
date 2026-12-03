@@ -741,6 +741,23 @@ pub struct Begun<'a> {
 }
 
 impl Begun<'_> {
+    /// Its sprays lit by the room's light at their emitters, `dt` seconds
+    /// on (`particle_light`). `globals` says where the entities its sprays
+    /// hang from are.
+    pub(crate) fn light(
+        &mut self,
+        room_light: &crate::particle_light::ParticleLight,
+        globals: &Query<&GlobalTransform>,
+        dt: f32,
+    ) {
+        let spawned = &mut *self.spawned;
+        room_light.light_sprays(
+            (&spawned.model.fx, &mut spawned.sprays, &spawned.spaces),
+            globals,
+            dt,
+        );
+    }
+
     pub(crate) fn particles(&self) -> usize {
         (self.spawned.sprays.iter())
             .map(model_fx::Spray::particles)

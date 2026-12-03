@@ -237,8 +237,9 @@ pub(super) fn assign(world: &mut World) {
         .collect();
     members.sort_by_key(|member| member.id);
     // Kept while the window lasts, for a seat the session holds.
+    let keep_ms = world.resource::<super::RuleBookRes>().0.party.seats.keep_ms;
     let mut kept = std::mem::take(&mut world.resource_mut::<Kept>().0);
-    kept.retain(|kept| kept.seat.0 < held && now < kept.at_ms + KEEP_MS);
+    kept.retain(|kept| kept.seat.0 < held && now < kept.at_ms + keep_ms);
     // A seat taking a free companion: its choice is kept for it from now,
     // and no longer for a seat that is away, so the pick below gives it.
     let plays = plays(world, &inputs, &members, &players, held);
@@ -373,6 +374,12 @@ pub(super) fn assign(world: &mut World) {
     for (entity, ..) in released {
         let mut body = world.entity_mut(entity);
         body.remove::<Avatar>();
+        if body.contains::<Object>()
+            && let Some(mut sheet) = body.get_mut::<super::PlayerSheet>()
+        {
+            sheet.0.flags &=
+                !(crate::combat::sheet::flags::IMMORTAL | crate::combat::sheet::flags::MIGHTY);
+        }
         if let Some(mut fighting) = body.get_mut::<Fighting>() {
             fighting.0.mind.driver = None;
         }

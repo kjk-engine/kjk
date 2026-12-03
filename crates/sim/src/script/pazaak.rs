@@ -364,15 +364,15 @@ pub(super) fn step(step: &mut Step) {
             continue;
         };
         let held = state.pazaak[at].wager;
-        placed(step.view, state, at);
+        placed(step.view, state, at, step.book);
         let table = &mut state.pazaak[at];
         for (_, played) in step.view.pazaak.iter().filter(|(body, _)| body.0 == player) {
             if !matches!(played, Move::Wager(wager) if *wager > state.gold) {
-                table.apply(*played, now, step.rng);
+                table.apply_with_rules(*played, now, step.rng, step.book);
             }
         }
         state.gold = state.gold.saturating_sub(table.wager - held);
-        let Some(won) = table.advance(now, step.rng) else {
+        let Some(won) = table.advance_with_rules(now, step.rng, step.book) else {
             continue;
         };
         let table = state.pazaak.remove(at);
@@ -399,8 +399,7 @@ pub(super) fn step(step: &mut Step) {
 /// conversation holds every seat, and from a hurt until its player is out
 /// of combat (`Match::hurt`, apart from the other causes); one player's
 /// match plays on, as the originals' does.
-fn placed(view: &super::View, state: &mut State, at: usize) {
-    use crate::world::drivers::KEEP_MS;
+fn placed(view: &super::View, state: &mut State, at: usize, book: &rules::RuleBook) {
     let now = view.now_ms;
     let talk = &state.talk;
     let player = ObjectId(state.pazaak[at].player);
@@ -424,7 +423,10 @@ fn placed(view: &super::View, state: &mut State, at: usize) {
     if view.seat_of(player).is_some() {
         table.away = None;
     }
-    if table.away.is_some_and(|since| now >= since + KEEP_MS) {
+    if table
+        .away
+        .is_some_and(|since| now >= since + book.party.seats.keep_ms)
+    {
         return table.quit(now);
     }
     let together = view.together();

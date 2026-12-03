@@ -15,6 +15,12 @@ pub fn probes() -> Checks {
         ("reshade overlay mouse", mouse_dropped()),
         ("reshade depth switch", depth_switch()),
         ("reshade depth limits", depth_limits()),
+        ("reshade depth rescale gating", depth_rescale_gating()),
+        (
+            "external upscaler module classification",
+            external_modules(),
+        ),
+        ("external overlay key toggle", overlay_key_toggle()),
     ]
 }
 
@@ -196,18 +202,18 @@ fn depth_switch() -> Result<String, String> {
     )
 }
 
-/// Depth effects work under Off, TAA and DLAA. They do not under MSAA 2 or
-/// 4, nor when the world is drawn smaller than the window.
+/// Depth effects work under Off, TAA, DLAA, and upscaled TAA/DLSS (which
+/// rescale depth in `rescale_depth`). Only MSAA 2/4 remains incompatible.
 fn depth_limits() -> Result<String, String> {
-    use crate::temporal::Upscaler;
+    use crate::temporal::{Scale, Upscaler};
     let cases = [
         (Antialias::Msaa(1), true),
         (Antialias::Taa, true),
         (Antialias::Upscale(Upscaler::Dlss, Scale::Full), true),
+        (Antialias::Upscale(Upscaler::Taa, Scale::Performance), true),
+        (Antialias::Upscale(Upscaler::Dlss, Scale::Quality), true),
         (Antialias::Msaa(2), false),
         (Antialias::Msaa(4), false),
-        (Antialias::Upscale(Upscaler::Taa, Scale::Performance), false),
-        (Antialias::Upscale(Upscaler::Dlss, Scale::Quality), false),
     ];
     let wrong: Vec<String> = cases
         .iter()
@@ -217,5 +223,163 @@ fn depth_limits() -> Result<String, String> {
     check(
         wrong.is_empty(),
         format!("choices (anti-aliasing, depth works) that are wrong: {wrong:?}"),
+    )
+}
+
+/// `should_rescale_depth` activates only when ReShade keeps depth, MSAA is off,
+/// prepass depth exists, and the camera draws at a sub-viewport resolution.
+fn depth_rescale_gating() -> Result<String, String> {
+    let full = UVec2::new(1920, 1080);
+    let drawn = UVec2::new(1114, 626);
+    let cases = [
+        (
+            "upscaled with reshade",
+            true,
+            drawn,
+            full,
+            Msaa::Off,
+            true,
+            true,
+        ),
+        ("reshade off", false, drawn, full, Msaa::Off, true, false),
+        (
+            "native resolution",
+            true,
+            full,
+            full,
+            Msaa::Off,
+            true,
+            false,
+        ),
+        (
+            "msaa enabled",
+            true,
+            drawn,
+            full,
+            Msaa::Sample4,
+            true,
+            false,
+        ),
+        (
+            "no prepass depth",
+            true,
+            drawn,
+            full,
+            Msaa::Off,
+            false,
+            false,
+        ),
+        (
+            "zero drawn",
+            true,
+            UVec2::ZERO,
+            full,
+            Msaa::Off,
+            true,
+            false,
+        ),
+    ];
+    let wrong: Vec<String> = cases
+        .iter()
+        .filter(|(_, keeps, d, f, msaa, prepass, want)| {
+            should_rescale_depth(*keeps, *d, *f, *msaa, *prepass) != *want
+        })
+        .map(|(name, ..)| (*name).to_owned())
+        .collect();
+    check(wrong.is_empty(), format!("wrong gating cases: {wrong:?}"))
+}
+
+fn external_modules() -> Result<String, String> {
+    let none = classify_external_modules(&["kernel32.dll", "dxgi.dll"], false, false);
+    let ini_proxy = classify_external_modules(&["dxgi.dll"], true, false);
+    let file_nr = classify_external_modules(&["dxgi.dll"], true, true);
+    let dlls = classify_external_modules(
+        &["OptiScaler.dll", "nvngx_dlssnr.dll", "NVNGX_DLSSG.DLL"],
+        false,
+        false,
+    );
+    let aa_off_alias = Antialias::named("off") == Antialias::Msaa(1)
+        && Antialias::named("OFF") == Antialias::Msaa(1)
+        && Antialias::Msaa(1).name() == "1";
+    let ok = none == ExternalUpscalers::default()
+        && ini_proxy
+            == ExternalUpscalers {
+                optiscaler: true,
+                dlss_nr: false,
+                dlss_fg: false,
+            }
+        && file_nr
+            == ExternalUpscalers {
+                optiscaler: true,
+                dlss_nr: true,
+                dlss_fg: false,
+            }
+        && dlls
+            == ExternalUpscalers {
+                optiscaler: true,
+                dlss_nr: true,
+                dlss_fg: true,
+            }
+        && aa_off_alias;
+    check(
+        ok,
+        format!(
+            "none={none:?}, ini={ini_proxy:?}, file_nr={file_nr:?}, dlls={dlls:?}, aa_off_alias={aa_off_alias}"
+        ),
+    )
+}
+
+fn overlay_key_toggle() -> Result<String, String> {
+    use crate::visual_settings::{OverlayKey, VisualSettings};
+
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins)
+        .init_resource::<Reshade>()
+        .init_resource::<Overlay>()
+        .insert_resource(ButtonInput::<KeyCode>::default())
+        .insert_resource(VisualSettings {
+            overlay_key: OverlayKey::Insert,
+            ..VisualSettings::default()
+        })
+        .add_systems(Update, sync_overlay);
+
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Insert);
+    app.update();
+    let opened = app.world().resource::<Overlay>().0;
+
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .reset_all();
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Insert);
+    app.update();
+    let closed = !app.world().resource::<Overlay>().0;
+
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .reset_all();
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Insert);
+    app.update();
+    let reopened = app.world().resource::<Overlay>().0;
+
+    app.world_mut().resource_mut::<VisualSettings>().overlay_key = OverlayKey::Off;
+    app.update();
+    let cleared_off = !app.world().resource::<Overlay>().0;
+
+    let codes_ok = overlay_key_code(OverlayKey::Off).is_none()
+        && overlay_key_code(OverlayKey::Insert) == Some(KeyCode::Insert)
+        && overlay_key_code(OverlayKey::Home) == Some(KeyCode::Home)
+        && overlay_key_code(OverlayKey::F11) == Some(KeyCode::F11);
+
+    check(
+        opened && closed && reopened && cleared_off && codes_ok,
+        format!(
+            "opened={opened}, closed={closed}, reopened={reopened}, cleared_off={cleared_off}, codes_ok={codes_ok}"
+        ),
     )
 }

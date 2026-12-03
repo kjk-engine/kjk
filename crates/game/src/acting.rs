@@ -159,12 +159,9 @@ pub fn or_talk(
         return scripted;
     };
     let done = |acting: &Acting| {
-        let clip = stance_of(acting.animation, wield)
-            .into_iter()
-            .flatten()
-            .find_map(|wanted| bound.iter().find(|(a, _)| *a == wanted));
+        let clip = clip_for(bound, acting.animation, wield);
         plays_once(acting.animation)
-            && clip.is_some_and(|(_, animator)| {
+            && clip.is_some_and(|animator| {
                 ms >= acting.since as f64 + f64::from(animator.length()) * 1000.0
             })
     };
@@ -1322,11 +1319,18 @@ impl Throw {
 #[derive(Default)]
 pub struct Shows {
     playing: Option<(Acting, Option<f64>)>,
+    /// When (sim ms) a newly swapped clip began showing in place of a
+    /// previous one, so it blends in smoothly even if its `Acting::since`
+    /// predates the switch (e.g. `or_talk` resuming after a gesture).
+    shown_since: Option<f64>,
     /// When (sim ms) the loop `playing` carries on began: the same looped
     /// animation played again as its time ran out goes on from there
     /// (`CARRIED_MS`), not from its start.
     carried_from: Option<u64>,
-    fading: Option<(Acting, f64)>,
+    /// The replaced or broken-off clip still fading out: its `Acting`,
+    /// when it broke off (sim ms), and when it had started showing if it
+    /// itself had replaced an earlier clip (`shown_since`).
+    fading: Option<(Acting, f64, Option<f64>)>,
     /// The round's clip it last finished, whole: the ready stance it holds
     /// until the next round (`shown`).
     last_round: Option<Acting>,
@@ -1360,6 +1364,7 @@ impl Shows {
         self.first.get_or_insert(ms);
         self.moving = moving;
         if self.playing.map(|(was, _)| was) != acting {
+            let replacing = self.playing.is_some() || self.fading.is_some();
             let carried = match (self.playing, acting) {
                 (Some((was, None)), Some(now)) => carries_on(&was, &now),
                 _ => false,
@@ -1369,8 +1374,14 @@ impl Shows {
                 self.carried_from = self.carried_from.or(was);
             } else {
                 self.carried_from = None;
+                let was_shown_since = self.shown_since;
+                self.shown_since = (replacing && acting.is_some()).then_some(ms);
                 if let Some((was, broke)) = self.playing.take() {
-                    self.fading = Some((was, broke.map_or(ms, |broke| broke.min(ms))));
+                    self.fading = Some((
+                        was,
+                        broke.map_or(ms, |broke| broke.min(ms)),
+                        was_shown_since,
+                    ));
                     self.last_round =
                         (broke.is_none() && blows::of(was.animation).is_some()).then_some(was);
                 }
@@ -1396,8 +1407,8 @@ impl Shows {
     /// nothing again (issue 415).
     pub fn passed<'a>(&mut self, bound: &'a Bound, ms: f64, wield: u8) -> Vec<&'a str> {
         let shown = self.run().and_then(|(acting, broke)| {
-            let (animator, ..) = shown(bound, (&acting, wield), ms, (broke, false))?;
-            Some((acting, animator))
+            let animator = clip_for(bound, acting.animation, wield)?;
+            (clip_end(&acting, animator, broke).0 > ms).then_some((acting, animator))
         });
         let Some((acting, animator)) = shown else {
             self.heard = None;
@@ -1410,7 +1421,12 @@ impl Shows {
         } else {
             played
         };
-        let from = heard_from(self.heard, (acting, at), self.first);
+        let first = self
+            .first
+            .into_iter()
+            .chain(self.shown_since)
+            .reduce(f64::max);
+        let from = heard_from(self.heard, (acting, at), first);
         self.heard = Some((acting, at.max(from)));
         crate::model_fx::passed_since(animator.clip(), (from, at), !once)
     }
@@ -1434,13 +1450,29 @@ impl Shows {
             let (acting, broke) = run.or(self.last_round.map(|round| (round, None)))?;
             ready(bound, (&acting, broke), wield, ms)
         });
-        let playing =
-            run.and_then(|(acting, broke)| shown(bound, (&acting, wield), ms, (broke, false)));
-        let blending_in = run.is_some_and(|(acting, broke)| {
-            broke.is_none() && playing.is_some_and(|(clip, _, _)| rising(clip, &acting, ms))
+        let playing = run.and_then(|(acting, broke)| {
+            shown(bound, (&acting, wield), ms, (broke, None, self.shown_since))
         });
-        let fading = self.fading.and_then(|(acting, broke)| {
-            shown(bound, (&acting, wield), ms, (Some(broke), blending_in))
+        let hold_at = run.and_then(|(acting, broke)| {
+            if broke.is_some() {
+                return None;
+            }
+            let starting = self.shown_since.is_some_and(|since| {
+                ms <= since
+                    && clip_for(bound, acting.animation, wield)
+                        .is_some_and(|clip| clip_end(&acting, clip, None).0 > ms)
+            });
+            let blending = starting
+                || playing.is_some_and(|(clip, _, _)| rising(clip, &acting, self.shown_since, ms));
+            blending.then(|| self.shown_since.unwrap_or(acting.since as f64))
+        });
+        let fading = self.fading.and_then(|(acting, broke, shown_since)| {
+            shown(
+                bound,
+                (&acting, wield),
+                ms,
+                (Some(broke), hold_at, shown_since),
+            )
         });
         ready.into_iter().chain(fading).chain(playing)
     }
@@ -1480,8 +1512,9 @@ fn carries_on(was: &Acting, now: &Acting) -> bool {
 
 /// Whether `clip`, shown for `acting`, is still blending in at `ms`
 /// (`blended_in`).
-fn rising(clip: &Animator, acting: &Acting, ms: f64) -> bool {
-    ((ms - acting.since as f64) / 1000.0) < f64::from(clip.transition())
+fn rising(clip: &Animator, acting: &Acting, shown_since: Option<f64>, ms: f64) -> bool {
+    let from = shown_since.unwrap_or(acting.since as f64);
+    ((ms - from) / 1000.0) < f64::from(clip.transition())
 }
 
 /// Whether `acting`, playing on a body at `ms`, goes on being drawn
@@ -1525,36 +1558,25 @@ pub fn heard_from(
     }
 }
 
-/// What a body of wield number `wield` shows of a scripted animation at
-/// `ms` (sim ms): its clip (`stance_of`), how far in (seconds), and how
-/// much of it over the JA pose (0 to 1). `broke`: when (sim ms) it was
-/// broken off, if it was: it fades out from then, unless `whole` (another
-/// clip blends in over it: it stays as it is under that one).
-fn shown<'a>(
-    bound: &'a Bound,
-    (acting, wield): (&Acting, u8),
-    ms: f64,
-    (broke, whole): (Option<f64>, bool),
-) -> Option<(&'a Animator, f32, f32)> {
-    let animator = stance_of(acting.animation, wield)
+/// The clip of `animation` bound for `wield` in `bound`.
+fn clip_for(bound: &Bound, animation: u16, wield: u8) -> Option<&Animator> {
+    stance_of(animation, wield)
         .into_iter()
         .flatten()
         .find_map(|wanted| bound.iter().find(|(a, _)| *a == wanted))
-        .map(|(_, animator)| animator)?;
+        .map(|(_, animator)| animator)
+}
+
+/// When (sim ms) `acting` finishes fading out and the duration of its fade
+/// (`out`, ms).
+fn clip_end(acting: &Acting, animator: &Animator, broke: Option<f64>) -> (f64, f64) {
     let since = acting.since as f64;
-    let length = animator.length();
-    let transition = animator.transition();
-    let clip_at = ((ms - since) / 1000.0).max(0.0) as f32;
-    let fade = f64::from(transition) * 1000.0;
+    let fade = f64::from(animator.transition()) * 1000.0;
     let once = plays_once(acting.animation);
-    // Whole for its time (a clip played once to its end and held there
-    // while its action lasts, `once_ms`), then it fades: a loop in its
-    // transition time, a clip played once in half of it; a dying clip
-    // stays.
     let end = if acting.animation == DIE {
         f64::INFINITY
     } else if once {
-        since + once_ms(acting, length) + fade / 2.0
+        since + once_ms(acting, animator.length()) + fade / 2.0
     } else {
         since + f64::from(acting.ms) + fade
     };
@@ -1563,14 +1585,36 @@ fn shown<'a>(
     } else {
         fade
     };
-    let end = broke.map_or(end, |broke| end.min(broke + fade));
-    let left = if whole {
-        1.0
-    } else {
-        ((end - ms) / out).clamp(0.0, 1.0) as f32
+    (broke.map_or(end, |broke| end.min(broke + fade)), out)
+}
+
+/// What a body of wield number `wield` shows of a scripted animation at
+/// `ms` (sim ms): its clip (`stance_of`), how far in (seconds), and how
+/// much of it over the JA pose (0 to 1). `broke`: when (sim ms) it was
+/// broken off, if it was: it fades out from then, unless `hold_at` holds
+/// it frozen at `ms.min(at)` while the next clip blends in over it (so it
+/// stays at its weight when replaced and never resurrects once faded).
+fn shown<'a>(
+    bound: &'a Bound,
+    (acting, wield): (&Acting, u8),
+    ms: f64,
+    (broke, hold_at, shown_since): (Option<f64>, Option<f64>, Option<f64>),
+) -> Option<(&'a Animator, f32, f32)> {
+    let animator = clip_for(bound, acting.animation, wield)?;
+    let since = acting.since as f64;
+    let length = animator.length();
+    let transition = animator.transition();
+    let clip_at = ((ms - since) / 1000.0).max(0.0) as f32;
+    let at_ms = match hold_at {
+        Some(at) => ms.min(at),
+        None => ms,
     };
-    let weight = blended_in(clip_at, transition).min(left);
-    let at = if once {
+    let fade_in_ms = broke.map_or(at_ms, |broke| at_ms.min(broke));
+    let fade_in = ((fade_in_ms - shown_since.unwrap_or(since)) / 1000.0).max(0.0) as f32;
+    let (end, out) = clip_end(acting, animator, broke);
+    let left = ((end - at_ms) / out).clamp(0.0, 1.0) as f32;
+    let weight = blended_in(fade_in, transition) * left;
+    let at = if plays_once(acting.animation) {
         clip_at.min(length)
     } else {
         clip_at % length
@@ -1607,11 +1651,7 @@ fn ready<'a>(
         return None;
     }
     blows::of(acting.animation)?;
-    let clip = stance_of(acting.animation, wield)
-        .into_iter()
-        .flatten()
-        .find_map(|wanted| bound.iter().find(|(a, _)| *a == wanted))
-        .map(|(_, clip)| clip)?;
+    let clip = clip_for(bound, acting.animation, wield)?;
     let (_, stance) = bound.iter().find(|(a, _)| *a == READY + u16::from(wield))?;
     let end = acting.since as f64 + f64::from(clip.length()) * 1000.0;
     let fade = f64::from(stance.transition()) * 1000.0;

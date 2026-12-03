@@ -876,15 +876,17 @@ pub struct Bar {
     pub color: [f32; 4],
 }
 
-/// The health bar and the Stamina bar over an enemy's head
-/// (`screens::floaty::bars`): the point over it, as shares of the window
-/// across and down, and how faded with distance (1 near, 0 gone).
+/// The health bar and (for enemies that use Stamina) the Stamina bar over
+/// an enemy's head (`screens::floaty::bars`): the point over it, as shares
+/// of the window across and down, and how faded with distance (1 near, 0
+/// gone).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct OverheadView {
     pub over: [f32; 2],
     pub alpha: f32,
-    pub bars: DuelBars,
-    /// Its vitality, drawn in red above the Stamina bar.
+    pub bars: Option<DuelBars>,
+    /// Its vitality, drawn in red above the Stamina bar (or directly over
+    /// the head when the enemy has no Stamina bar).
     pub health: Bar,
 }
 
@@ -1309,6 +1311,8 @@ pub struct DialogView {
     pub replies: Vec<Vec<u8>>,
     /// The reply highlighted.
     pub focus: u8,
+    /// First visible reply row when the replies overflow the bottom bar.
+    pub scroll: usize,
     /// In a session of more than one seat, who points at which reply (its
     /// place, the seats' names); none alone.
     pub marks: Option<Vec<(u8, Vec<u8>)>>,

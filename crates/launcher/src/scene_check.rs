@@ -152,7 +152,7 @@ const TALENT_MS: u64 = 6000;
 const BLAST_LABELS: [&str; 5] = ["gren", "expl", "blast", "fireball", "deton"];
 
 /// The checks' names, by number.
-const INVARIANTS: [(u8, &str); 21] = [
+const INVARIANTS: [(u8, &str); 25] = [
     (1, "animations resolve"),
     (2, "voice is heard"),
     (3, "cameras frame someone"),
@@ -174,6 +174,10 @@ const INVARIANTS: [(u8, &str); 21] = [
     (19, "what a script orders is done"),
     (20, "cause before effect, in the shot"),
     (21, "scenes end clean"),
+    (22, "scripted moves finish on time"),
+    (23, "scripted moves stay on the walkmesh"),
+    (24, "bodies do not jump in frame"),
+    (25, "speakers face listeners"),
 ];
 
 /// One fault: which check, its cause (what groups it: no ids), where
@@ -591,6 +595,16 @@ struct Watch {
     killed: BTreeMap<u32, (u64, Where)>,
     /// What each conversation saw (`scene_log`).
     scenes: BTreeMap<String, Scene>,
+    /// Living actors' last positions (m) for single-tick in-frustum jump
+    /// detection (24).
+    frame_places: BTreeMap<u32, [f32; 3]>,
+    /// Shown lines checked 500 ms in for speaker facing (25).
+    facing_checked: BTreeSet<(u32, u64)>,
+    /// 1 cm rounded position trajectory hashes per conversation.
+    trajectories: crate::nav_scorecard::TrajectoryHasher,
+    run_label: String,
+    run_seed: u64,
+    position_index: usize,
 }
 
 /// What a module's runs share: the conversations reached, the nodes shown,
@@ -608,6 +622,28 @@ struct Found {
     runs: BTreeMap<String, usize>,
     /// What each conversation saw over all its runs (20).
     scenes: BTreeMap<String, Scene>,
+    moves: Vec<crate::nav_scorecard::MoveRecord>,
+    trajectory_hashes: BTreeMap<String, String>,
+}
+
+impl Found {
+    fn merge(&mut self, other: Found) {
+        self.failures.extend(other.failures);
+        self.notes.extend(other.notes);
+        self.reached.extend(other.reached);
+        self.shown.extend(other.shown);
+        for (k, v) in other.participants {
+            self.participants.entry(k).or_insert(v);
+        }
+        for (script, count) in other.runs {
+            *self.runs.entry(script).or_insert(0) += count;
+        }
+        for (dialog, scene) in other.scenes {
+            self.scenes.entry(dialog).or_default().merge(scene);
+        }
+        self.moves.extend(other.moves);
+        self.trajectory_hashes.extend(other.trajectory_hashes);
+    }
 }
 
 /// One run's checker.
@@ -635,13 +671,20 @@ impl Checker<'_> {
     }
 
     fn failure(&self, invariant: u8, cause: impl Into<String>, at: &Where, detail: impl Into<String>) -> Failure {
+        let mut detail = detail.into();
+        if self.watch.position_index > 0 {
+            detail = format!(
+                "{detail} [seed=0x{:016x} pos={}]",
+                self.watch.run_seed, self.watch.position_index
+            );
+        }
         Failure {
             invariant,
             cause: cause.into(),
             module: self.assets.module.clone(),
             dialog: at.dialog.clone(),
             node: at.node.clone(),
-            detail: detail.into(),
+            detail,
         }
     }
 
@@ -738,8 +781,31 @@ impl Checker<'_> {
             if self.watch.lines.insert((talk.id, talk.shown_ms, offered(talk))) {
                 self.line_start(snapshot, world, &objects, talk);
             }
+            if now >= talk.shown_ms + 500
+                && !offered(talk)
+                && self.watch.facing_checked.insert((talk.id, talk.shown_ms))
+                && let Some((spk, lst, off_deg)) = crate::nav_scorecard::speaker_facing_off_deg(
+                    snapshot,
+                    &objects,
+                    &self.library,
+                    talk,
+                )
+            {
+                let detail = format!(
+                    "{} -> {}: {off_deg:.0} deg past head arc",
+                    self.name(spk),
+                    self.name(lst)
+                );
+                self.fail(
+                    25,
+                    "speaker faces > 30 deg away from listener 500 ms into line",
+                    &Where::of(talk),
+                    detail,
+                );
+            }
             self.shot(snapshot, world, talk, now);
         }
+        self.watch.trajectories.step(snapshot);
         // Routines unbound, called while a conversation runs (10).
         let mut called = Vec::new();
         for (routine, count) in &report.gaps {
@@ -932,14 +998,60 @@ impl Checker<'_> {
         let mut events = Vec::new();
         // The shot cut: its eye jumped.
         let eye = shot.as_ref().map(|(_, eye)| eye.to_array());
+        let first_eye = self.watch.eye.is_none() && eye.is_some();
+        let mut cut = first_eye;
         if let (Some(eye), Some(was)) = (eye, self.watch.eye)
             && Vec3::from_array(eye).distance(Vec3::from_array(was)) > CUT_M
         {
+            cut = true;
             let what = format!("eye {:.1},{:.1},{:.1}", eye[0], eye[1], eye[2]);
             events.push(Event::new(now, "cut", String::new(), what, None, eye));
         }
         self.watch.eye = eye;
         let report = world.script_report();
+        let line_frame_zero =
+            talk.as_ref().is_some_and(|t| now <= t.shown_ms + u64::from(step.msec));
+        let screen_faded = snapshot.fade.is_some();
+        for entity in snapshot.entities.iter().filter(|e| e.is_actor()) {
+            let alive = entity.fighter.as_ref().is_some_and(|f| f.alive());
+            if !alive {
+                self.watch.frame_places.remove(&entity.id.0);
+                continue;
+            }
+            let here = entity.position;
+            let was = self.watch.frame_places.insert(entity.id.0, here);
+            let scripted_jump = report
+                .jumps
+                .iter()
+                .any(|j| j.who.0 == entity.id.0 && j.ms == now);
+            if let (Some(was), true, false, false, false, false) = (
+                was,
+                talk.is_some(),
+                cut,
+                line_frame_zero,
+                screen_faded,
+                scripted_jump,
+            ) {
+                let jump_m = Vec3::from_array(here).distance(Vec3::from_array(was));
+                if jump_m > 0.5 {
+                    let chest_was = [was[0], was[1], was[2] + 1.0];
+                    let chest_here = [here[0], here[1], here[2] + 1.0];
+                    if seen(chest_was) == Some(true) || seen(chest_here) == Some(true) {
+                        let detail = format!(
+                            "{} jumped {jump_m:.2} m in one tick at {:.2} s",
+                            self.name(entity.id.0),
+                            now as f32 / 1000.0
+                        );
+                        self.fail(
+                            24,
+                            "a body moves > 0.5 m in a single tick inside the active camera frustum",
+                            &at,
+                            detail,
+                        );
+                    }
+                }
+            }
+        }
         // Who a script of this conversation directs.
         let began = self.watch.running.last().map_or(u64::MAX, |span| span.0);
         let directed = |who: u32| report.directed.iter().any(|(id, ms)| id.0 == who && *ms >= began);
@@ -1931,9 +2043,71 @@ impl Checker<'_> {
         // Leviathan's cells before the escape).
         let level = world.level();
         for moved in &report.moves {
+            let at = self.directing(report, moved);
+            let where_at = at.clone().unwrap_or_else(Where::out_of_line);
+            let on_mesh = sim::walk::on_mesh(level, moved.at) && sim::walk::on_mesh(level, moved.to);
+            let duration_ms = moved.to_ms.saturating_sub(moved.from_ms);
+            let door_ms = u64::from(moved.door_ticks) * 50;
+            let net_ms = duration_ms.saturating_sub(door_ms);
+            self.found.moves.push(crate::nav_scorecard::MoveRecord {
+                run: self.watch.run_label.clone(),
+                seed: self.watch.run_seed,
+                position_index: self.watch.position_index,
+                who: self.name(moved.who.0),
+                dialog: where_at.dialog.clone(),
+                node: where_at.node.clone(),
+                directed: at.is_some(),
+                ended: crate::nav_scorecard::MoveRecord::ended_label(moved.ended).to_string(),
+                on_mesh,
+                from_ms: moved.from_ms,
+                to_ms: moved.to_ms,
+                duration_ms,
+                expected_ms: moved.expected_ms,
+                route_mm: moved.route_mm,
+                walked_mm: moved.walked_mm,
+                end_gap_mm: moved.end_gap_mm,
+                replans: moved.replans,
+                bumps: moved.bumps,
+                pushes: moved.pushes,
+                stand_ticks: moved.stand_ticks,
+                door_ticks: moved.door_ticks,
+                fallback_ticks: moved.fallback_ticks,
+                slide_ticks: moved.slide_ticks,
+                pass_ticks: moved.pass_ticks,
+                solid_ticks: moved.solid_ticks,
+            });
+            if moved.expected_ms > 0 && net_ms * 2 > u64::from(moved.expected_ms) * 3 {
+                let detail = format!(
+                    "{} took {net_ms} ms vs {} ms expected ({:.2}x)",
+                    self.name(moved.who.0),
+                    moved.expected_ms,
+                    net_ms as f64 / f64::from(moved.expected_ms),
+                );
+                self.fail(
+                    22,
+                    "scripted move duration > 1.5x expected_ms",
+                    &where_at,
+                    detail,
+                );
+            }
+            if on_mesh && moved.fallback_ticks > 0 {
+                let detail = format!(
+                    "{} fallback_ticks={} ({:.1}-{:.1} s)",
+                    self.name(moved.who.0),
+                    moved.fallback_ticks,
+                    moved.from_ms as f32 / 1000.0,
+                    moved.to_ms as f32 / 1000.0,
+                );
+                self.fail(
+                    23,
+                    "on-mesh scripted move dropped to move_body (fallback_ticks > 0)",
+                    &where_at,
+                    detail,
+                );
+            }
             let shut = || self.talked && self.shut_by_door(level, moved);
             let (cause, faithful) = match moved.ended {
-                sim::script::Ended::Arrived => continue,
+                sim::script::Ended::Arrived | sim::script::Ended::ArrivedBeside => continue,
                 sim::script::Ended::NoWay if shut() => (NO_WAY_SHUT, true),
                 sim::script::Ended::NoWay => ("no way leads there", false),
                 sim::script::Ended::GaveUp if shut() => (GAVE_UP_SHUT, true),
@@ -1945,7 +2119,6 @@ impl Checker<'_> {
                     true,
                 ),
             };
-            let at = self.directing(report, moved);
             let detail = format!(
                 "{} {:.1}-{:.1} s",
                 self.name(moved.who.0),
@@ -1958,6 +2131,8 @@ impl Checker<'_> {
                 None => self.note(14, cause, &Where::out_of_line(), detail),
             }
         }
+        let traj = std::mem::take(&mut self.watch.trajectories).finish(&self.watch.run_label);
+        self.found.trajectory_hashes.extend(traj);
         let mut lines: BTreeMap<u32, (String, String, u64, Option<bool>)> = BTreeMap::new();
         for line in &report.talk {
             match line {
@@ -2199,106 +2374,309 @@ fn blow_faults(
 
 /// The runs of `module`: the sweep's (`scene_sweep::hints`), then one for
 /// each conversation of its objects those did not reach.
-fn check_module(discovery: &Discovery, game: Game, module: &str) -> Result<Value, String> {
+fn check_module(
+    discovery: &Discovery,
+    game: Game,
+    module: &str,
+    positions: usize,
+) -> Result<Value, String> {
     let started = std::time::Instant::now();
     let (anims, _) = crate::stage::anims(discovery);
     let installer = Installer::new(discovery, game, Arc::new(anims))?;
     let mut assets = Assets::open(&installer, game, module)?;
     let prepared = installer.prepare_one(module, None)?;
-    let library = prepared
-        .plan
-        .level
+    let level = prepared.plan.level.clone();
+    let library = level
         .scripts()
         .cloned()
         .ok_or("the module has no scripts")?;
-    let objects = conversations(prepared.plan.level.placed());
-    let speakers = crate::speaker_census::census(&library, prepared.plan.level.placed());
+    let objects = conversations(level.placed());
+    let speakers = crate::speaker_census::census(&library, level.placed());
+    let inventory = crate::nav_scorecard::inventory_for_module(
+        &assets.resolver,
+        &assets.base,
+        &library,
+    );
     drop(prepared);
+    let workers = std::thread::available_parallelism()
+        .map_or(4, |n| n.get().clamp(2, 8));
+    let total_positions = positions.max(1);
     let mut found = Found::default();
-    let mut queue: Vec<(String, Run, bool)> = Vec::new();
+    let mut runs = Vec::new();
+
+    // 1. Run module sweep hints first so `found.reached` records which
+    // conversations they already covered.
     for hint in crate::scene_sweep::hints(game.key(), module)? {
         let flags = hint.play_flags().join(" ");
         let label = if flags.is_empty() { "entry".into() } else { flags };
-        queue.push((label, hint.run()?, false));
-    }
-    // Each talk run's tag, the picks it was given and how many runs its
-    // conversation has had.
-    let mut tried: BTreeSet<(String, Vec<u8>)> = BTreeSet::new();
-    let mut branched: BTreeMap<String, usize> = BTreeMap::new();
-    let sweeps = queue.len();
-    let mut runs = Vec::new();
-    let mut at = 0;
-    loop {
-        if at == sweeps {
-            // The objects' conversations those runs did not reach.
-            for (tag, dialog) in objects.iter().filter(|(_, d)| !found.reached.contains(d)) {
-                tried.insert((tag.clone(), Vec::new()));
-                queue.push((format!("--talk {tag} ({dialog})"), talk_run(tag, Vec::new()), true));
+        let base_run = hint.run()?;
+        let Some((run0_found, run0_val, run0_legs, _)) = run_single_position(
+            &installer,
+            &level,
+            &library,
+            &mut assets,
+            module,
+            &label,
+            &base_run,
+            false,
+            0,
+            &[],
+        ) else {
+            continue;
+        };
+        found.merge(run0_found);
+        runs.push(run0_val);
+        if total_positions > 1 {
+            let next_pos = std::sync::atomic::AtomicUsize::new(1);
+            let slots: Vec<Mutex<Option<(Found, Value)>>> =
+                (1..total_positions).map(|_| Mutex::new(None)).collect();
+            let thread_count = workers.min(total_positions - 1);
+            std::thread::scope(|scope| {
+                for _ in 0..thread_count {
+                    scope.spawn(|| {
+                        let Ok(mut local_assets) = Assets::open(&installer, game, module) else {
+                            return;
+                        };
+                        loop {
+                            let pos_idx =
+                                next_pos.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if pos_idx >= total_positions {
+                                break;
+                            }
+                            if let Some((f, r, _, _)) = run_single_position(
+                                &installer,
+                                &level,
+                                &library,
+                                &mut local_assets,
+                                module,
+                                &label,
+                                &base_run,
+                                false,
+                                pos_idx,
+                                &run0_legs,
+                            ) {
+                                *slots[pos_idx - 1]
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                                    Some((f, r));
+                            }
+                        }
+                    });
+                }
+            });
+            for slot in slots {
+                if let Some((f, r)) = slot
+                    .into_inner()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                {
+                    found.merge(f);
+                    runs.push(r);
+                }
             }
         }
-        if at == queue.len() {
-            break;
+    }
+
+    // 2. Run unreached object conversations in parallel across worker threads,
+    // merging results in deterministic `unreached` slice order.
+    let unreached: Vec<(String, String)> = objects
+        .iter()
+        .filter(|(_, d)| !found.reached.contains(d))
+        .cloned()
+        .collect();
+    if !unreached.is_empty() {
+        type ObjSlot = Mutex<Option<(Found, Vec<Value>)>>;
+        let next_obj = std::sync::atomic::AtomicUsize::new(0);
+        let obj_slots: Vec<ObjSlot> =
+            (0..unreached.len()).map(|_| Mutex::new(None)).collect();
+        let thread_count = workers.min(unreached.len());
+        std::thread::scope(|scope| {
+            for _ in 0..thread_count {
+                scope.spawn(|| {
+                    let Ok(mut local_assets) = Assets::open(&installer, game, module) else {
+                        return;
+                    };
+                    loop {
+                        let idx = next_obj.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if idx >= unreached.len() {
+                            break;
+                        }
+                        let (tag, dialog) = &unreached[idx];
+                        let mut obj_found = Found::default();
+                        let mut obj_runs = Vec::new();
+                        let mut tried: BTreeSet<Vec<u8>> = BTreeSet::new();
+                        tried.insert(Vec::new());
+                        let mut done_branches = 0usize;
+                        let mut local_queue: Vec<(String, Run)> = vec![(
+                            format!("--talk {tag} ({dialog})"),
+                            talk_run(tag, Vec::new()),
+                        )];
+                        let mut q_at = 0;
+                        while q_at < local_queue.len() {
+                            let (label, base_run) = local_queue[q_at].clone();
+                            let picks = base_run.picks.clone();
+                            q_at += 1;
+                            let mut offers = Vec::new();
+                            let mut run0_legs = Vec::new();
+                            for pos_idx in 0..total_positions {
+                                if let Some((f, r, legs, off)) = run_single_position(
+                                    &installer,
+                                    &level,
+                                    &library,
+                                    &mut local_assets,
+                                    module,
+                                    &label,
+                                    &base_run,
+                                    true,
+                                    pos_idx,
+                                    &run0_legs,
+                                ) {
+                                    if pos_idx == 0 {
+                                        run0_legs = legs;
+                                        offers = off;
+                                    }
+                                    obj_found.merge(f);
+                                    obj_runs.push(r);
+                                }
+                            }
+                            for next_picks in branches(&picks, &offers) {
+                                if done_branches >= BRANCH_RUNS {
+                                    break;
+                                }
+                                if tried.insert(next_picks.clone()) {
+                                    done_branches += 1;
+                                    let b_label = format!("--talk {tag} --picks {next_picks:?}");
+                                    local_queue.push((b_label, talk_run(tag, next_picks)));
+                                }
+                            }
+                        }
+                        *obj_slots[idx]
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                            Some((obj_found, obj_runs));
+                    }
+                });
+            }
+        });
+        for slot in obj_slots {
+            if let Some((f, r)) = slot
+                .into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+            {
+                found.merge(f);
+                runs.extend(r);
+            }
         }
-        let (label, run, quiet) = &queue[at];
-        let (label, quiet, talk, picks) = (
-            label.clone(),
-            *quiet,
-            run.talk.as_ref().map(|talk| talk.tag.clone()),
-            run.picks.clone(),
+    }
+
+    Ok(module_report(
+        module,
+        started,
+        &runs,
+        (&library, &assets),
+        &mut found,
+        speakers,
+        Some(&inventory),
+    ))
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn run_single_position(
+    installer: &Installer,
+    level: &sim::Level,
+    library: &Arc<Library>,
+    assets: &mut Assets,
+    module: &str,
+    label: &str,
+    base_run: &Run,
+    quiet: bool,
+    pos_idx: usize,
+    run0_legs: &[([f32; 3], [f32; 3])],
+) -> Option<(Found, Value, Vec<([f32; 3], [f32; 3])>, Vec<usize>)> {
+    let seed = crate::nav_scorecard::position_seed(module, label, pos_idx);
+    let mut run = base_run.clone();
+    let pos_label = if pos_idx == 0 {
+        label.to_string()
+    } else {
+        let (anchor, reach_from) = crate::nav_scorecard::run_anchor(
+            level,
+            run.arrive.as_deref(),
+            run.talk.as_ref().map(|t| t.tag.as_str()),
         );
-        at += 1;
-        let mut checker = Checker {
-            assets: &mut assets,
-            found: &mut found,
-            library: library.clone(),
-            watch: Watch { motion: Motion::everyone(), ..Watch::default() },
-            talked: quiet,
-        };
-        let mut offers = Vec::new();
-        let lines = match play_watched(&installer, module, run, &mut |step| checker.step(step, quiet)) {
-            Ok(mut played) => {
-                let end = played.world.snapshot().time_ms;
-                checker.finish(&played.world, end);
-                let talk = &played.world.script_report().talk;
-                offers = talk
+        let spots = crate::nav_scorecard::seeded_party_spots(
+            level,
+            anchor,
+            reach_from,
+            run0_legs,
+            1 + run.party.len(),
+            seed,
+        );
+        if spots.is_empty() {
+            return None;
+        }
+        run.placed_party = spots;
+        format!("{label} [pos={pos_idx} seed=0x{seed:016x}]")
+    };
+    let mut found = Found::default();
+    let mut checker = Checker {
+        assets,
+        found: &mut found,
+        library: library.clone(),
+        watch: Watch {
+            motion: Motion::everyone(),
+            run_label: pos_label.clone(),
+            run_seed: seed,
+            position_index: pos_idx,
+            ..Watch::default()
+        },
+        talked: quiet,
+    };
+    let mut legs_out = Vec::new();
+    let mut offers_out = Vec::new();
+    let lines = match play_watched(installer, module, &run, &mut |step| {
+        checker.step(step, quiet)
+    }) {
+        Ok(mut played) => {
+            let end = played.world.snapshot().time_ms;
+            if pos_idx == 0 {
+                legs_out = played
+                    .world
+                    .script_report()
+                    .moves
+                    .iter()
+                    .map(|m| (m.at, m.to))
+                    .collect();
+            }
+            checker.finish(&played.world, end);
+            let talk_lines = &played.world.script_report().talk;
+            if pos_idx == 0 {
+                offers_out = talk_lines
                     .iter()
                     .filter_map(|line| match line {
                         Line::Offered { replies, .. } => Some(replies.len()),
                         _ => None,
                     })
                     .collect();
-                Ok(talk.iter().filter(|line| matches!(line, Line::Entry { .. })).count())
             }
-            Err(error) => Err(error),
-        };
-        // A talk run's other replies, a few runs more (`BRANCH_RUNS`).
-        if let (true, Some(tag)) = (quiet, talk) {
-            let done = branched.entry(tag.clone()).or_insert(0);
-            for picks in branches(&picks, &offers) {
-                if *done >= BRANCH_RUNS {
-                    break;
-                }
-                if tried.insert((tag.clone(), picks.clone())) {
-                    *done += 1;
-                    let label = format!("--talk {tag} --picks {picks:?}");
-                    queue.push((label, talk_run(&tag, picks), true));
-                }
-            }
+            Ok(talk_lines
+                .iter()
+                .filter(|line| matches!(line, Line::Entry { .. }))
+                .count())
         }
-        drop(checker);
-        if let Err(error) = &lines {
-            found.failures.insert(Failure {
-                invariant: 8,
-                cause: "the run did not start".into(),
-                module: module.to_string(),
-                dialog: "-".into(),
-                node: "-".into(),
-                detail: format!("{label}: {error}"),
-            });
-        }
-        runs.push(json!({ "run": label, "lines": lines.unwrap_or(0) }));
+        Err(error) => Err(error),
+    };
+    drop(checker);
+    if let Err(error) = &lines {
+        found.failures.insert(Failure {
+            invariant: 8,
+            cause: "the run did not start".into(),
+            module: module.to_string(),
+            dialog: "-".into(),
+            node: "-".into(),
+            detail: format!("{pos_label}: {error}"),
+        });
     }
-    Ok(module_report(module, started, &runs, (&library, &assets), &mut found, speakers))
+    let run_val = json!({ "run": pos_label, "lines": lines.unwrap_or(0) });
+    Some((found, run_val, legs_out, offers_out))
 }
 
 /// A module's part of `report.json`: `found` over `runs`.
@@ -2309,6 +2687,7 @@ fn module_report(
     (library, assets): (&Library, &Assets),
     found: &mut Found,
     speakers: Value,
+    inventory: Option<&crate::nav_scorecard::ModuleMoveInventory>,
 ) -> Value {
     for (dialog, node, field) in unread_fields(&assets.resolver, &found.shown) {
         found.failures.insert(Failure {
@@ -2320,6 +2699,10 @@ fn module_report(
             detail: String::new(),
         });
     }
+    let move_inventory = inventory.map_or_else(
+        || crate::nav_scorecard::inventory_for_module(&assets.resolver, &assets.base, library).report_json(&found.runs),
+        |inv| inv.report_json(&found.runs),
+    );
     json!({
         "module": module,
         "ms": started.elapsed().as_millis() as u64,
@@ -2335,6 +2718,9 @@ fn module_report(
         "unraised_hooks": unraised_hooks(found),
         "speakers": speakers,
         "scenes": scene_log::json(&found.scenes),
+        "moves": found.moves,
+        "move_inventory": move_inventory,
+        "trajectory_hashes": found.trajectory_hashes,
     })
 }
 
@@ -2421,7 +2807,7 @@ impl<'a> StoryCheck<'a> {
         let speakers = crate::speaker_census::census(&open.library, world.level().placed());
         let runs = [json!({ "run": self.route, "lines": 0 })];
         let library = open.library.clone();
-        self.reports.push(module_report(&open.module, open.started, &runs, (&library, &open.assets), &mut open.found, speakers));
+        self.reports.push(module_report(&open.module, open.started, &runs, (&library, &open.assets), &mut open.found, speakers, None));
     }
 
     /// The run ends: `scene_check.json`'s text.
@@ -2462,7 +2848,7 @@ pub(crate) fn story_report(game: &str, folder: &Path, routes: &[std::path::PathB
 
 /// `other`'s findings added to `was`, the same module's in another route.
 fn merge_module(was: &mut Value, other: &Value) {
-    for field in ["failures", "notes", "reached", "runs"] {
+    for field in ["failures", "notes", "reached", "runs", "moves"] {
         let (Some(into), Some(from)) = (was[field].as_array_mut(), other[field].as_array()) else {
             continue;
         };
@@ -2470,6 +2856,14 @@ fn merge_module(was: &mut Value, other: &Value) {
             if !into.contains(item) {
                 into.push(item.clone());
             }
+        }
+    }
+    if let (Some(into), Some(from)) = (
+        was["trajectory_hashes"].as_object_mut(),
+        other["trajectory_hashes"].as_object(),
+    ) {
+        for (k, v) in from {
+            into.entry(k.clone()).or_insert_with(|| v.clone());
         }
     }
     for field in ["nodes_shown", "nodes"] {
@@ -2565,23 +2959,28 @@ fn unraised_hooks(found: &Found) -> Vec<Value> {
 /// Checks `modules` of `game` (every module of the install when none),
 /// each in a child `kjk` (`jobs` at once); with `report`, checks the one
 /// module here and writes its JSON there (the child's part).
+#[allow(clippy::too_many_arguments)]
 pub fn check(
     discovery: &Discovery,
     game: &str,
     modules: &[String],
     jobs: usize,
+    positions: usize,
+    scorecard: Option<&Path>,
+    compare: Option<&Path>,
     report: Option<&Path>,
 ) -> ExitCode {
     let Some(game) = Game::from_key(game).filter(|game| *game != Game::JediAcademy) else {
         eprintln!("{game}: k1 or tsl");
         return ExitCode::FAILURE;
     };
+    let positions = positions.max(1);
     if let Some(path) = report {
         let [module] = modules else {
             eprintln!("--report checks one module");
             return ExitCode::FAILURE;
         };
-        let facts = check_module(discovery, game, module).unwrap_or_else(|error| {
+        let facts = check_module(discovery, game, module, positions).unwrap_or_else(|error| {
             json!({ "module": module, "error": error, "failures": [] })
         });
         let text = serde_json::to_string(&facts).expect("json values serialize");
@@ -2593,7 +2992,7 @@ pub fn check(
             }
         };
     }
-    match parent(discovery, game, modules, jobs) {
+    match parent(discovery, game, modules, jobs, positions, scorecard, compare) {
         Ok(code) => code,
         Err(error) => {
             eprintln!("{error}");
@@ -2603,7 +3002,18 @@ pub fn check(
 }
 
 /// The modules checked in children, their reports merged.
-fn parent(discovery: &Discovery, game: Game, modules: &[String], jobs: usize) -> Result<ExitCode, String> {
+fn parent(
+    discovery: &Discovery,
+    game: Game,
+    modules: &[String],
+    jobs: usize,
+    positions: usize,
+    scorecard_out: Option<&Path>,
+    compare_in: Option<&Path>,
+) -> Result<ExitCode, String> {
+    let before = compare_in
+        .map(crate::nav_scorecard::load_scorecard)
+        .transpose()?;
     let started = std::time::Instant::now();
     let modules = if modules.is_empty() {
         let anims = Arc::new(sim::motion::AnimTable::stand_in());
@@ -2616,6 +3026,7 @@ fn parent(discovery: &Discovery, game: Game, modules: &[String], jobs: usize) ->
     let parts = folder.join("modules");
     std::fs::create_dir_all(&parts).map_err(|e| e.to_string())?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let pos_arg = positions.to_string();
     let queue = Mutex::new(modules.iter());
     let done = Mutex::new(0usize);
     std::thread::scope(|scope| {
@@ -2627,7 +3038,15 @@ fn parent(discovery: &Discovery, game: Game, modules: &[String], jobs: usize) ->
                     };
                     let out = parts.join(format!("{module}.json"));
                     let status = Command::new(&exe)
-                        .args(["dialogue", "check", game.key(), module, "--report"])
+                        .args([
+                            "dialogue",
+                            "check",
+                            game.key(),
+                            module,
+                            "--positions",
+                            &pos_arg,
+                            "--report",
+                        ])
                         .arg(&out)
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
@@ -2653,17 +3072,55 @@ fn parent(discovery: &Discovery, game: Game, modules: &[String], jobs: usize) ->
         reports.push(report);
     }
     let seconds = started.elapsed().as_secs();
-    let summary = summary(game, &reports, seconds);
+    let scorecard = crate::nav_scorecard::build_scorecard(game, positions, &reports);
+    let scorecard_text = serde_json::to_string_pretty(&scorecard).expect("json");
+    std::fs::write(folder.join("scorecard.json"), &scorecard_text).map_err(|e| e.to_string())?;
+    if let Some(path) = scorecard_out {
+        if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        std::fs::write(path, &scorecard_text).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    let mut summary = summary(game, &reports, seconds);
+    let inv = &scorecard["totals"]["inventory"];
+    summary.push_str(&format!(
+        "\n## Scripted Navigation Scorecard\n\nMoves seen: {} (Arrived {}, ArrivedBeside {}, GaveUp {}, TimedOut {}, TimedOutWalking {}, NoWay {}); \
+         fallback moves: {}, slide moves: {}, pass-through moves: {}, stand moves: {}; \
+         walk call sites in reached scripts: {} / {} (scripts: {} / {}).\n",
+        scorecard["totals"]["moves_seen"].as_u64().unwrap_or(0),
+        scorecard["totals"]["endings"]["Arrived"].as_u64().unwrap_or(0),
+        scorecard["totals"]["endings"]["ArrivedBeside"].as_u64().unwrap_or(0),
+        scorecard["totals"]["endings"]["GaveUp"].as_u64().unwrap_or(0),
+        scorecard["totals"]["endings"]["TimedOut"].as_u64().unwrap_or(0),
+        scorecard["totals"]["endings"]["TimedOutWalking"].as_u64().unwrap_or(0),
+        scorecard["totals"]["endings"]["NoWay"].as_u64().unwrap_or(0),
+        scorecard["totals"]["moves_with_fallback_ticks"].as_u64().unwrap_or(0),
+        scorecard["totals"]["moves_with_slide_ticks"].as_u64().unwrap_or(0),
+        scorecard["totals"]["moves_with_pass_ticks"].as_u64().unwrap_or(0),
+        scorecard["totals"]["moves_with_stand_ticks"].as_u64().unwrap_or(0),
+        inv["walk_call_sites_in_reached_scripts"].as_u64().unwrap_or(0),
+        inv["walk_call_sites_total"].as_u64().unwrap_or(0),
+        inv["move_scripts_reached"].as_u64().unwrap_or(0),
+        inv["move_scripts_total"].as_u64().unwrap_or(0),
+    ));
+    let mut regressed = false;
+    if let Some(before) = &before {
+        let (diff_md, bad) = crate::nav_scorecard::compare_scorecards(before, &scorecard);
+        summary.push_str(&diff_md);
+        regressed = bad;
+    }
     std::fs::write(folder.join("SUMMARY.md"), &summary).map_err(|e| e.to_string())?;
     std::fs::write(folder.join("SCENES.md"), scene_log::summary(&reports)).map_err(|e| e.to_string())?;
-    let merged = json!({ "seconds": seconds, "modules": reports });
+    let merged = json!({ "seconds": seconds, "positions": positions, "modules": reports });
     std::fs::write(folder.join("report.json"), serde_json::to_string(&merged).expect("json"))
         .map_err(|e| e.to_string())?;
     println!("{summary}");
     println!("report: {}", folder.join("report.json").display());
+    println!("scorecard: {}", scorecard_out.unwrap_or(&folder.join("scorecard.json")).display());
     let _ = std::fs::remove_dir_all(&parts);
     let failures: usize = reports.iter().map(|r| r["failures"].as_array().map_or(0, Vec::len)).sum();
-    Ok(if failures == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+    let errors: usize = reports.iter().filter(|r| r.get("error").is_some()).count();
+    Ok(if failures == 0 && errors == 0 && !regressed { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
 /// The run's summary: coverage, then failures by check and cause, each
@@ -2914,6 +3371,58 @@ pub fn probes() -> sim::probe::Checks {
             unread == [(true, 0, "Unknown".to_string())],
             format!("{unread:?}"),
         ),
+    ));
+    let mut th1 = crate::nav_scorecard::TrajectoryHasher::default();
+    let mut th2 = crate::nav_scorecard::TrajectoryHasher::default();
+    let mut world = sim::SimWorld::new(sim::WorldConfig::one_seat(), sim::Level::arena())
+        .expect("arena world");
+    let mut snap = world.snapshot();
+    snap.time_ms = 100;
+    snap.talk.conversations.push(sim::script::dialogue::Conversation {
+        id: 1,
+        dialog: "cantina_dlg".into(),
+        owner: script_ncs::vm::ObjectId(2),
+        pc: script_ncs::vm::ObjectId(1),
+        asker: script_ncs::vm::ObjectId(1),
+        entry: 0,
+        speaker: script_ncs::vm::ObjectId(2),
+        replies: Vec::new(),
+        shown_ms: 0,
+        until_ms: 1000,
+        auto: false,
+        paused: false,
+        marks: BTreeMap::new(),
+        camera: 0,
+        listener: script_ncs::vm::ObjectId(1),
+        joined: Vec::new(),
+        party: true,
+        locked: false,
+        asking: script_ncs::vm::ObjectId::INVALID,
+        waits_for: script_ncs::vm::ObjectId::INVALID,
+        dealt: script_ncs::vm::ObjectId::INVALID,
+        angle: 0,
+        cursor: -1,
+        step: 1,
+        forward: true,
+        defaults_seen: false,
+        angles: Vec::new(),
+        voice_cursor: -1,
+        voices: Vec::new(),
+        listener_now: script_ncs::vm::ObjectId(1),
+        pair: (script_ncs::vm::ObjectId(2), script_ncs::vm::ObjectId(1)),
+        lock_turn: Vec::new(),
+        lock_head: Vec::new(),
+        clip_from_ms: 0,
+        chosen: None,
+    });
+    snap.entities[0].position = [1.234, 2.344, 0.0];
+    th1.step(&snap);
+    snap.entities[0].position = [1.231, 2.341, 0.0]; // same 1 cm bucket
+    th2.step(&snap);
+    let (h1, h2) = (th1.finish("entry"), th2.finish("entry"));
+    checks.push((
+        "scorecard: 1 cm trajectory hash rounds sub-cm noise",
+        check(h1 == h2 && !h1.is_empty(), format!("{h1:?} vs {h2:?}")),
     ));
     checks
 }

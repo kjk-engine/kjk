@@ -26,8 +26,6 @@ mod weapon;
 
 use collision::{CollisionWorld, Contents, Extents, Shape};
 
-use rules::movement::rolls;
-
 use crate::input::{Command, buttons};
 use crate::math::{self, Vec3, dot, length, mad, normalize, scale};
 #[cfg(feature = "probes")]
@@ -38,26 +36,13 @@ use anim::{Animator, Parts, play_flags};
 pub(crate) use anim::{is_knockdown, is_leap, is_special_move, is_spin, roll_playing};
 #[cfg(feature = "probes")]
 pub(crate) use saber::move_speed;
-pub(crate) use saber::play_speed;
+pub(crate) use saber::play_speed_with_rules;
 pub use weapon::{Arms, Other, gun_ready, gun_shot, shrugs_off_pain};
 
 pub use collision::UNIT;
 pub use collision::player::{
     BASE_SPEED, GRAVITY, HALF_WIDTH, SOLE_Z, STAND_HEIGHT, STEP_HEIGHT, WALKABLE_NORMAL_Z,
 };
-
-/// How far (units) down a steep slope a body must be able to slide for it
-/// to count as a slope, not a crevice (`Move::crevice`).
-const CREVICE_UNITS: f32 = rules::movement::fine::CREVICE_UNITS;
-/// How near straight up a steep slope (the cosine) a body must head for the
-/// crevice rule to stand it there (`Move::crevice`; a walker stepping
-/// aside on its way up still heads up).
-const CREVICE_HEADING: f32 = rules::movement::fine::CREVICE_HEADING;
-
-/// How far (units) a body wedged into the level is looked out of, and by
-/// what step (`free_spot`).
-const UNBURY_REACH: f32 = rules::movement::fine::UNBURY_REACH;
-const UNBURY_STEP: f32 = rules::movement::fine::UNBURY_STEP;
 
 /// A jump's upward speed as it leaves the ground (units/s).
 pub const JUMP_SPEED: f32 = rules::movement::air::JUMP_SPEED;
@@ -68,8 +53,6 @@ pub const EYE_HEIGHT: f32 = rules::movement::body::EYE_HEIGHT;
 pub const CROUCH_EYE_HEIGHT: f32 = rules::movement::body::CROUCH_EYE_HEIGHT;
 /// The share of its speed ground friction takes from a body each second.
 pub const FRICTION: f32 = rules::movement::ground::FRICTION;
-/// Below this speed friction acts as if the body moved this fast.
-const STOP_SPEED: f32 = rules::movement::ground::STOP_SPEED;
 
 /// The most entities one step records as touched.
 const TOUCH_LIMIT: usize = 32;
@@ -78,11 +61,18 @@ const TOUCH_LIMIT: usize = 32;
 /// once nothing drives it: ground friction takes `FRICTION` of its speed a
 /// second, of `STOP_SPEED` below that.
 pub fn stopping_distance(speed: f32) -> f32 {
-    let slow = STOP_SPEED / (2.0 * FRICTION);
-    if speed <= STOP_SPEED {
-        speed * speed / (2.0 * STOP_SPEED * FRICTION)
+    stopping_distance_with_rules(speed, &rules::DEFAULTS)
+}
+
+/// [`stopping_distance`] reading friction parameters from `rules`.
+pub fn stopping_distance_with_rules(speed: f32, rules: &rules::RuleBook) -> f32 {
+    let friction = rules.movement.ground.friction;
+    let stop_speed = rules.movement.ground.stop_speed;
+    let slow = stop_speed / (2.0 * friction);
+    if speed <= stop_speed {
+        speed * speed / (2.0 * stop_speed * friction)
     } else {
-        (speed - STOP_SPEED) / FRICTION + slow
+        (speed - stop_speed) / friction + slow
     }
 }
 /// The movement state's flag bits.
@@ -235,6 +225,17 @@ impl MotionState {
         }
     }
 
+    /// A body lying dead at `origin`, facing `yaw` degrees. Its legs and
+    /// torso hold the first death animation. The view draws a body that is
+    /// dead when it is first seen at the animation's end, lying down.
+    pub fn dead(origin: Vec3, yaw: f32) -> MotionState {
+        let mut motion = MotionState::standing(origin, yaw);
+        motion.flags |= motion_flags::DEAD;
+        motion.legs.anim = Anim::BOTH_DEATH1;
+        motion.torso.anim = Anim::BOTH_DEATH1;
+        motion
+    }
+
     /// Turns the view to `view` (degrees), whatever the commands' angles:
     /// the deltas take up the difference, so the next command keeps it.
     pub fn set_view(&mut self, view: Vec3) {
@@ -259,7 +260,16 @@ impl MotionState {
 /// The view (degrees) a command's `angles` give with the state's `deltas`
 /// added, the pitch held within the rulebook's tilt.
 pub fn view_of(angles: [i16; 3], view_offset: [i16; 3]) -> [f32; 3] {
-    let limit = rules::movement::body::PITCH_MAX;
+    view_of_with_rules(angles, view_offset, &rules::DEFAULTS)
+}
+
+/// [`view_of`] reading `movement.body.pitch_max` from `rules`.
+pub fn view_of_with_rules(
+    angles: [i16; 3],
+    view_offset: [i16; 3],
+    rules: &rules::RuleBook,
+) -> [f32; 3] {
+    let limit = rules.movement.body.pitch_max;
     std::array::from_fn(|axis| {
         let mut short = angles[axis].wrapping_add(view_offset[axis]);
         if axis == 0 {
@@ -375,6 +385,7 @@ struct Move<'a, 'b> {
     arms: Option<&'a mut Arms<'b>>,
     animator: Animator<'a>,
     collision: &'a dyn CollisionWorld,
+    rules: &'a rules::RuleBook,
     time_ms: u64,
     /// The step's length, clamped, in milliseconds and in seconds.
     ms: i32,
@@ -438,7 +449,31 @@ pub fn move_body(
     anims: &AnimTable,
     arms: Option<&mut Arms>,
 ) -> Touches {
-    let mut step = Move::new(ps, command, msec, time_ms, (collision, anims), arms);
+    move_body_with_rules(
+        ps,
+        command,
+        msec,
+        time_ms,
+        collision,
+        anims,
+        arms,
+        &rules::DEFAULTS,
+    )
+}
+
+/// [`move_body`] driven by a runtime [`rules::RuleBook`].
+#[allow(clippy::too_many_arguments)]
+pub fn move_body_with_rules(
+    ps: &mut MotionState,
+    command: &Command,
+    msec: u32,
+    time_ms: u64,
+    collision: &dyn CollisionWorld,
+    anims: &AnimTable,
+    arms: Option<&mut Arms>,
+    rules: &rules::RuleBook,
+) -> Touches {
+    let mut step = Move::new(ps, command, msec, time_ms, (collision, anims), arms, rules);
     step.run();
     step.touches
 }
@@ -460,7 +495,33 @@ pub fn carry(
     arms: Option<&mut Arms>,
     stepped: &crate::walk::Stepped,
 ) {
-    Move::new(ps, command, msec, time_ms, (collision, anims), arms).carried(stepped);
+    carry_with_rules(
+        ps,
+        command,
+        msec,
+        time_ms,
+        collision,
+        anims,
+        arms,
+        stepped,
+        &rules::DEFAULTS,
+    );
+}
+
+/// [`carry`] driven by a runtime [`rules::RuleBook`].
+#[allow(clippy::too_many_arguments)]
+pub fn carry_with_rules(
+    ps: &mut MotionState,
+    command: &Command,
+    msec: u32,
+    time_ms: u64,
+    collision: &dyn CollisionWorld,
+    anims: &AnimTable,
+    arms: Option<&mut Arms>,
+    stepped: &crate::walk::Stepped,
+    rules: &rules::RuleBook,
+) {
+    Move::new(ps, command, msec, time_ms, (collision, anims), arms, rules).carried(stepped);
 }
 
 /// The world a walking body's step traces, as `world::movement` steps it.
@@ -470,15 +531,26 @@ pub fn carry(
 /// moved by its own keys whose box already stands in a shape passes
 /// shapes, so it walks out on the floor rather than being lifted onto the
 /// top. Any other body meets the shapes.
+#[cfg(feature = "probes")]
 pub(crate) fn walker_world<'a>(
     world: &'a dyn CollisionWorld,
     routed: bool,
     at: Vec3,
     maxs_z: f32,
 ) -> collision::Masked<'a> {
+    walker_world_with_rules(world, routed, at, maxs_z, &rules::DEFAULTS)
+}
+
+pub(crate) fn walker_world_with_rules<'a>(
+    world: &'a dyn CollisionWorld,
+    routed: bool,
+    at: Vec3,
+    maxs_z: f32,
+    rules: &rules::RuleBook,
+) -> collision::Masked<'a> {
     if routed {
         collision::Masked::routed(world)
-    } else if in_shape(world, at, maxs_z) {
+    } else if in_shape_with_rules(world, at, maxs_z, rules) {
         collision::Masked::new(world, Contents::SHAPE)
     } else {
         collision::Masked::new(world, Contents::NONE)
@@ -486,17 +558,22 @@ pub(crate) fn walker_world<'a>(
 }
 
 pub(crate) fn body_box(maxs_z: f32) -> Extents {
-    let half = HALF_WIDTH * UNIT;
-    Extents {
-        mins: [-half, -half, SOLE_Z * UNIT],
-        maxs: [half, half, maxs_z * UNIT],
-    }
+    collision::player::body_extents(&rules::DEFAULTS, maxs_z)
 }
 
 /// Whether a standing body's box (its origin `at`, units, and its top
 /// `maxs_z`) stands in a placeable's drawn shape (`Contents::SHAPE`).
 pub(crate) fn in_shape(world: &dyn CollisionWorld, at: Vec3, maxs_z: f32) -> bool {
-    shape_within(world, at, maxs_z, 0.0)
+    in_shape_with_rules(world, at, maxs_z, &rules::DEFAULTS)
+}
+
+pub(crate) fn in_shape_with_rules(
+    world: &dyn CollisionWorld,
+    at: Vec3,
+    maxs_z: f32,
+    rules: &rules::RuleBook,
+) -> bool {
+    shape_within(world, at, maxs_z, 0.0, rules)
 }
 
 /// Whether a standing body's box (its origin `at`, units, and its top
@@ -504,15 +581,21 @@ pub(crate) fn in_shape(world: &dyn CollisionWorld, at: Vec3, maxs_z: f32) -> boo
 /// (`Contents::SHAPE`) but has one within `margin` (units) of it on some
 /// side (`Level::beside_shape`).
 pub fn beside_shape(world: &dyn CollisionWorld, at: Vec3, maxs_z: f32, margin: f32) -> bool {
-    shape_within(world, at, maxs_z, margin) && !in_shape(world, at, maxs_z)
+    shape_within(world, at, maxs_z, margin, &rules::DEFAULTS) && !in_shape(world, at, maxs_z)
 }
 
 /// Whether a placeable's drawn shape stands within `margin` (units) of a
 /// standing body's box, or in it.
-fn shape_within(world: &dyn CollisionWorld, at: Vec3, maxs_z: f32, margin: f32) -> bool {
-    let half = (HALF_WIDTH + margin) * UNIT;
+fn shape_within(
+    world: &dyn CollisionWorld,
+    at: Vec3,
+    maxs_z: f32,
+    margin: f32,
+    rules: &rules::RuleBook,
+) -> bool {
+    let half = (rules.movement.body.half_width + margin) * UNIT;
     let extents = Extents {
-        mins: [-half, -half, SOLE_Z * UNIT],
+        mins: [-half, -half, rules.movement.body.sole_z * UNIT],
         maxs: [half, half, maxs_z * UNIT],
     };
     let from = scale(at, UNIT);
@@ -558,6 +641,7 @@ impl<'a, 'b> Move<'a, 'b> {
         time_ms: u64,
         (collision, anims): (&'a dyn CollisionWorld, &'a AnimTable),
         arms: Option<&'a mut Arms<'b>>,
+        rules: &'a rules::RuleBook,
     ) -> Self {
         let msec = msec.clamp(1, 200) as i32;
         let animator = Animator {
@@ -565,7 +649,9 @@ impl<'a, 'b> Move<'a, 'b> {
             sent_legs: ps.legs.anim,
             sent_torso: ps.torso.anim,
         };
-        let maxs = [HALF_WIDTH, HALF_WIDTH, ps.maxs_z];
+        let half = rules.movement.body.half_width;
+        let sole_z = rules.movement.body.sole_z;
+        let maxs = [half, half, ps.maxs_z];
         Move {
             cmd: *command,
             raw: *command,
@@ -573,10 +659,11 @@ impl<'a, 'b> Move<'a, 'b> {
             arms,
             animator,
             collision,
+            rules,
             time_ms,
             ms: msec,
             seconds: (f64::from(msec) * 0.001) as f32,
-            mins: [-HALF_WIDTH, -HALF_WIDTH, SOLE_Z],
+            mins: [-half, -half, sole_z],
             maxs,
             on_walkable: false,
             ground_plane: None,
@@ -627,7 +714,7 @@ impl Move<'_, '_> {
         if hold_view {
             self.ps.set_view(self.ps.view);
         }
-        let walk_axis = rules::movement::keys::WALK_AXIS;
+        let walk_axis = self.rules.movement.keys.walk_axis;
         if self.ps.flags & motion_flags::PACED == 0
             && (self.cmd.forward.unsigned_abs() > walk_axis
                 || self.cmd.right.unsigned_abs() > walk_axis)
@@ -643,7 +730,7 @@ impl Move<'_, '_> {
         let (forward, right, _) = math::angle_vectors(self.ps.view);
         (self.view_forward, self.view_right) = (forward, right);
 
-        if self.cmd.up < rules::movement::keys::JUMP_AXIS {
+        if self.cmd.up < self.rules.movement.keys.jump_axis {
             self.ps.flags &= !motion_flags::JUMP_PRESSED;
         }
         if self.cmd.forward < 0 {
@@ -708,24 +795,25 @@ impl Move<'_, '_> {
             && self.cmd.buttons & buttons::WALKING == 0
             && self.ps.ground.is_some()
         {
-            speed *= rules::movement::ground::BACKWARD;
+            speed *= self.rules.movement.ground.backward;
         }
         speed = self.saber_speed(speed);
 
+        let rolls = &self.rules.movement.rolls;
         let legs = self.ps.legs;
-        if roll_playing(self.ps, legs.anim) && speed > rolls::LEAST_SPEED {
+        if roll_playing(self.ps, legs.anim) && speed > rolls.least_speed {
             let left = f64::from(legs.timer);
             let divisors = if legs.anim == Anim::BOTH_ROLL_B {
-                rolls::BACK_DIVISORS
+                rolls.back_divisors
             } else {
-                rolls::FORWARD_DIVISORS
+                rolls.forward_divisors
             };
-            let divisor = if legs.timer > rolls::LATE_MS {
+            let divisor = if legs.timer > rolls.late_ms {
                 divisors[0]
             } else {
                 divisors[1]
             };
-            speed = ((left / divisor) as f32).min(rolls::MOST_SPEED);
+            speed = ((left / divisor) as f32).min(rolls.most_speed);
         }
         self.speed = speed;
     }
@@ -733,14 +821,14 @@ impl Move<'_, '_> {
     /// The view from the command, the pitch delta pulled back so the view
     /// never tilts past the limit.
     fn turn_view(&mut self) {
-        let limit = rules::movement::body::PITCH_MAX;
+        let limit = self.rules.movement.body.pitch_max;
         let pitch = self.cmd.angles[0].wrapping_add(self.ps.view_offset[0]);
         if pitch > limit {
             self.ps.view_offset[0] = limit.wrapping_sub(self.cmd.angles[0]);
         } else if pitch < -limit {
             self.ps.view_offset[0] = (-limit).wrapping_sub(self.cmd.angles[0]);
         }
-        self.ps.view = view_of(self.cmd.angles, self.ps.view_offset);
+        self.ps.view = view_of_with_rules(self.cmd.angles, self.ps.view_offset, self.rules);
     }
 
     /// The landing or knockback hold runs down, and the parts' timers.
@@ -794,7 +882,7 @@ impl Move<'_, '_> {
         self.ps.face(stepped.yaw);
         let (forward, right, _) = math::angle_vectors(self.ps.view);
         (self.view_forward, self.view_right) = (forward, right);
-        if self.cmd.up < rules::movement::keys::JUMP_AXIS {
+        if self.cmd.up < self.rules.movement.keys.jump_axis {
             self.ps.flags &= !motion_flags::JUMP_PRESSED;
         }
         self.ps.flags &= !motion_flags::RUNNING_BACK;
@@ -810,8 +898,8 @@ impl Move<'_, '_> {
         self.animator
             .play(self.ps, Parts::LOWER, stepped.legs, play_flags::WHEN_FREE);
         match stepped.legs {
-            Anim::BOTH_WALK1 => self.advance_footsteps(rules::movement::footsteps::CYCLE[0]),
-            Anim::BOTH_RUN1 => self.advance_footsteps(rules::movement::footsteps::CYCLE[1]),
+            Anim::BOTH_WALK1 => self.advance_footsteps(self.rules.movement.footsteps.cycle[0]),
+            Anim::BOTH_RUN1 => self.advance_footsteps(self.rules.movement.footsteps.cycle[1]),
             _ => self.ps.footstep_cycle = 0,
         }
         // Whole units, as JA sends them; the weapon's hops carry it not.
@@ -866,14 +954,15 @@ impl Move<'_, '_> {
     /// Whether the box could stand up here: nine thin slabs over its top,
     /// each swept up to standing height, all get through.
     fn room_to_stand(&self) -> bool {
-        let inset = HALF_WIDTH - 5.0;
+        let body = &self.rules.movement.body;
+        let inset = body.half_width - 5.0;
         let cells = [-inset, 0.0, inset];
         let o = self.ps.origin;
         let (slab_mins, slab_maxs) = ([-5.0, -5.0, -2.5], [5.0, 5.0, 0.0]);
         cells.iter().all(|&x| {
             cells.iter().all(|&y| {
                 let from = [x + o[0], y + o[1], self.maxs[2] + o[2]];
-                let to = [x + o[0], y + o[1], STAND_HEIGHT + o[2]];
+                let to = [x + o[0], y + o[1], body.stand_height + o[2]];
                 let hit = self.trace(from, to, slab_mins, slab_maxs);
                 !hit.all_solid && hit.fraction >= 1.0
             })
@@ -883,31 +972,32 @@ impl Move<'_, '_> {
     /// The box for this step: rolling, crouched or standing, and the eyes'
     /// height with it.
     fn settle_height(&mut self) {
-        self.mins = [-HALF_WIDTH, -HALF_WIDTH, SOLE_Z];
+        let body = &self.rules.movement.body;
+        self.mins = [-body.half_width, -body.half_width, body.sole_z];
         if roll_playing(self.ps, self.ps.legs.anim) {
-            self.maxs[2] = CROUCH_HEIGHT;
-            self.ps.eye_height = EYE_HEIGHT;
+            self.maxs[2] = body.crouch_height;
+            self.ps.eye_height = body.eye_height;
             self.ps.flags &= !motion_flags::DUCKED;
             self.ps.flags |= motion_flags::ROLLING;
             return;
         }
         if self.ps.flags & motion_flags::ROLLING != 0 {
             if self.room_to_stand() {
-                self.maxs[2] = STAND_HEIGHT;
+                self.maxs[2] = body.stand_height;
                 self.ps.flags &= !motion_flags::ROLLING;
             }
         } else if self.cmd.up < 0 || self.floored() {
             self.ps.flags |= motion_flags::DUCKED;
         } else if self.ps.ducked() && self.room_to_stand() {
-            self.maxs[2] = STAND_HEIGHT;
+            self.maxs[2] = body.stand_height;
             self.ps.flags &= !motion_flags::DUCKED;
         }
         let (top, eyes) = if self.ps.ducked() {
-            (CROUCH_HEIGHT, CROUCH_EYE_HEIGHT)
+            (body.crouch_height, body.crouch_eye_height)
         } else if self.ps.flags & motion_flags::ROLLING != 0 {
-            (CROUCH_HEIGHT, EYE_HEIGHT)
+            (body.crouch_height, body.eye_height)
         } else {
-            (STAND_HEIGHT, EYE_HEIGHT)
+            (body.stand_height, body.eye_height)
         };
         self.maxs[2] = top;
         self.ps.eye_height = eyes;
@@ -967,7 +1057,7 @@ impl Move<'_, '_> {
         self.ground_flank = slide::flank(hit.contents);
         self.on_shape = self.ground_flank && !self.at_flank_foot(self.ps.origin);
         let velocity = self.ps.velocity;
-        if velocity[2] > 0.0 && dot(velocity, hit.normal) > rules::movement::air::THROWN_OFF {
+        if velocity[2] > 0.0 && dot(velocity, hit.normal) > self.rules.movement.air.thrown_off {
             // A finisher's throw flies in its own clip (`world::grapples`).
             let thrown = anim::is_grapple(self.ps.legs.anim);
             if !thrown && self.cmd.forward >= 0 {
@@ -980,7 +1070,8 @@ impl Move<'_, '_> {
             self.leave_ground();
             return;
         }
-        if hit.normal[2] < WALKABLE_NORMAL_Z && !self.crevice(hit.normal) {
+        if hit.normal[2] < self.rules.movement.ground.walkable_normal_z && !self.crevice(hit.normal)
+        {
             self.ps.ground = None;
             self.on_walkable = false;
             self.ground_plane = Some(hit.normal);
@@ -991,9 +1082,9 @@ impl Move<'_, '_> {
         self.on_walkable = true;
         if self.ps.ground.is_none() {
             self.land();
-            if self.velocity_before[2] < rules::movement::landing::HOLD_SPEED {
+            if self.velocity_before[2] < self.rules.movement.landing.hold_speed {
                 self.ps.flags |= motion_flags::LAND_HOLD;
-                self.ps.hold_ms = rules::movement::landing::HOLD_MS;
+                self.ps.hold_ms = self.rules.movement.landing.hold_ms;
             }
         }
         self.ps.ground = Some(hit.ground);
@@ -1006,7 +1097,7 @@ impl Move<'_, '_> {
         let stood = self.ps.ground.is_some();
         if stood || !self.ps.in_air_anim {
             let o = self.ps.origin;
-            let drop = [o[0], o[1], o[2] - rules::movement::landing::FALL_DROP];
+            let drop = [o[0], o[1], o[2] - self.rules.movement.landing.fall_drop];
             if self.trace(o, drop, self.mins, self.maxs).fraction == 1.0 {
                 if stood {
                     self.fall_legs();
@@ -1058,7 +1149,7 @@ impl Move<'_, '_> {
     /// Touching down: how hard, the landing's legs, a roll out of it when
     /// crouched, and the event.
     fn land(&mut self) {
-        use rules::movement::landing;
+        let landing = &self.rules.movement.landing;
 
         // The speed at the instant of touchdown, from the fall this step.
         let rise = self.ps.origin[2] - self.origin_before[2];
@@ -1074,7 +1165,7 @@ impl Move<'_, '_> {
         let impact = v0 + t * g;
         let mut severity = (f64::from(impact * impact) * 0.0001) as f32;
         if self.ps.ducked() {
-            severity *= landing::CROUCHED;
+            severity *= landing.crouched;
         }
 
         let rolling = roll_playing(self.ps, self.ps.legs.anim);
@@ -1090,15 +1181,15 @@ impl Move<'_, '_> {
                 Anim::BOTH_LAND1
             };
             self.animator.legs_now(self.ps, anim);
-            self.ps.legs.timer = landing::TIMER;
+            self.ps.legs.timer = landing.timer;
         }
         self.ps.in_air_anim = false;
-        if severity < landing::SOFT {
+        if severity < landing.soft {
             return;
         }
 
         let mut rolled = false;
-        if self.ps.ducked() && severity >= landing::ROLL && !rolling {
+        if self.ps.ducked() && severity >= landing.roll && !rolling {
             if anim::roll_spent(self.ps, self.ps.legs.anim) {
                 self.ps.legs.timer = 0;
                 self.ps.legs.anim = Anim::BOTH_STAND1;
@@ -1108,7 +1199,7 @@ impl Move<'_, '_> {
                     Anim::BOTH_LAND1,
                     play_flags::OVER_ANY | play_flags::HOLD_FULL,
                 );
-                self.ps.legs.timer = landing::TIMER;
+                self.ps.legs.timer = landing.timer;
             } else if let Some(roll) = self.keyed_roll() {
                 self.start_roll(roll);
                 rolled = true;
@@ -1116,7 +1207,7 @@ impl Move<'_, '_> {
         }
         self.ps.events |= if rolled {
             events::ROLL
-        } else if severity > landing::HURT {
+        } else if severity > landing.hurt {
             events::FALL
         } else {
             events::LAND
@@ -1151,17 +1242,18 @@ impl Move<'_, '_> {
         ];
         // Up the slope (within `CREVICE_HEADING` of straight up it), or
         // standing still.
+        let fine = &self.rules.movement.fine;
         let wished = math::flat_length([wish[0], wish[1], 0.0]);
         let level = math::flat_length([down[0], down[1], 0.0]);
         if wished > 0.0
             && level > 1e-3
-            && -(wish[0] * down[0] + wish[1] * down[1]) < CREVICE_HEADING * wished * level
+            && -(wish[0] * down[0] + wish[1] * down[1]) < fine.crevice_heading * wished * level
         {
             return false;
         }
         let o = self.ps.origin;
-        let end = mad(o, CREVICE_UNITS / slope, down);
-        self.trace(o, end, self.mins, self.maxs).fraction < rules::movement::fine::CREVICE_FREE
+        let end = mad(o, fine.crevice_units / slope, down);
+        self.trace(o, end, self.mins, self.maxs).fraction < fine.crevice_free
     }
 
     fn room_nearby_once(&mut self) -> Option<Vec3> {
@@ -1211,13 +1303,15 @@ impl Move<'_, '_> {
     /// up at most: where a body wedged into the level (a blow on the Star
     /// Forge's second deck) is put.
     fn free_spot(&self) -> Option<Vec3> {
+        let fine = &self.rules.movement.fine;
+        let step_height = self.rules.movement.body.step_height;
         let o = self.ps.origin;
-        let rings = (UNBURY_REACH / UNBURY_STEP) as usize;
+        let rings = (fine.unbury_reach / fine.unbury_step) as usize;
         (1..=rings).find_map(|ring| {
-            let r = ring as f32 * UNBURY_STEP;
+            let r = ring as f32 * fine.unbury_step;
             (0..16).find_map(|k| {
                 let (sin, cos) = math::sin_cos_deg(k as f32 * 22.5);
-                [0.0, STEP_HEIGHT / 2.0, STEP_HEIGHT]
+                [0.0, step_height / 2.0, step_height]
                     .into_iter()
                     .find_map(|dz| {
                         let spot = [o[0] + r * cos, o[1] + r * sin, o[2] + dz];
@@ -1235,7 +1329,7 @@ impl Move<'_, '_> {
             return;
         }
         let mut way = self.ps.velocity;
-        let speed = normalize(&mut way) - rules::movement::ground::DEAD_SLOW;
+        let speed = normalize(&mut way) - self.rules.movement.ground.dead_slow;
         self.ps.velocity = if speed <= 0.0 {
             [0.0; 3]
         } else {
@@ -1244,24 +1338,24 @@ impl Move<'_, '_> {
     }
 
     fn friction(&mut self) {
-        use rules::movement::ground;
+        let ground = &self.rules.movement.ground;
         let mut measured = self.ps.velocity;
         if self.on_walkable {
             measured[2] = 0.0;
         }
         let speed = length(measured);
-        if speed < ground::STILL_BELOW {
+        if speed < ground.still_below {
             self.ps.velocity[0] = 0.0;
             self.ps.velocity[1] = 0.0;
             return;
         }
         let drop = if self.on_walkable && self.ps.flags & motion_flags::KNOCKBACK_HOLD == 0 {
-            let control = if speed < STOP_SPEED {
-                STOP_SPEED
+            let control = if speed < ground.stop_speed {
+                ground.stop_speed
             } else {
                 speed
             };
-            control * FRICTION * self.seconds
+            control * ground.friction * self.seconds
         } else {
             0.0
         };
@@ -1311,7 +1405,7 @@ impl Move<'_, '_> {
 
     /// Moving on walkable ground.
     fn ground_move(&mut self) {
-        use rules::movement::ground;
+        let ground = &self.rules.movement.ground;
 
         if self.jump_check() {
             self.air_move();
@@ -1329,7 +1423,7 @@ impl Move<'_, '_> {
         let (forward, right) = (along(self.view_forward), along(self.view_right));
         let (way, mut wanted) = self.wanted(forward, right, false);
 
-        let slow = self.speed * ground::DUCK_SCALE;
+        let slow = self.speed * ground.duck_scale;
         let rising_from_roll =
             self.ps.flags & motion_flags::ROLLING != 0 && !is_roll_anim(self.ps.legs.anim);
         if (self.ps.ducked() || rising_from_roll) && wanted > slow {
@@ -1338,11 +1432,11 @@ impl Move<'_, '_> {
 
         let knocked_back = self.ps.flags & motion_flags::KNOCKBACK_HOLD != 0;
         let rate = if knocked_back {
-            rules::movement::air::AIR_ACCELERATE
+            self.rules.movement.air.air_accelerate
         } else if self.ps.flags & motion_flags::PACED != 0 && wanted > 0.0 {
-            ground::ACCELERATE * (STOP_SPEED / wanted).max(1.0)
+            ground.accelerate * (ground.stop_speed / wanted).max(1.0)
         } else {
-            ground::ACCELERATE
+            ground.accelerate
         };
         self.accelerate(way, wanted, rate);
         if knocked_back {
@@ -1383,7 +1477,7 @@ impl Move<'_, '_> {
         };
         let (forward, right) = (flat(self.view_forward), flat(self.view_right));
         let (way, wanted) = self.wanted(forward, right, true);
-        self.accelerate(way, wanted, rules::movement::air::AIR_ACCELERATE);
+        self.accelerate(way, wanted, self.rules.movement.air.air_accelerate);
         if let Some(plane) = self.ground_plane {
             self.ps.velocity = self.along_plane(self.ps.velocity, plane);
         }
@@ -1400,7 +1494,7 @@ impl Move<'_, '_> {
         if self.force_jump() {
             return false;
         }
-        let jump_axis = rules::movement::keys::JUMP_AXIS;
+        let jump_axis = self.rules.movement.keys.jump_axis;
         if self.cmd.up < jump_axis && self.ps.ground.is_some() {
             return false;
         }
@@ -1412,7 +1506,7 @@ impl Move<'_, '_> {
             return false;
         }
         if self.cmd.up > 0 {
-            self.ps.velocity[2] = JUMP_SPEED;
+            self.ps.velocity[2] = self.rules.movement.air.jump_speed;
         }
         self.ground_plane = None;
         self.on_walkable = false;
@@ -1459,7 +1553,7 @@ impl Move<'_, '_> {
 
     /// The roll the keys ask for, if there is room to roll that way.
     fn keyed_roll(&self) -> Option<Anim> {
-        let room = rolls::ROOM;
+        let room = self.rules.movement.rolls.room;
         let (forward, right, _) = math::angle_vectors([0.0, self.ps.view[1], 0.0]);
         let (roll, way, reach) = if self.cmd.forward != 0 {
             if self.ps.flags & motion_flags::RUNNING_BACK != 0 {
@@ -1474,8 +1568,16 @@ impl Move<'_, '_> {
         } else {
             return None;
         };
-        let mins = [self.mins[0], self.mins[1], self.mins[2] + STEP_HEIGHT];
-        let maxs = [self.maxs[0], self.maxs[1], CROUCH_HEIGHT];
+        let mins = [
+            self.mins[0],
+            self.mins[1],
+            self.mins[2] + self.rules.movement.body.step_height,
+        ];
+        let maxs = [
+            self.maxs[0],
+            self.maxs[1],
+            self.rules.movement.body.crouch_height,
+        ];
         let o = self.ps.origin;
         let hit = self.trace_masked(o, mad(o, reach, way), mins, maxs, Contents::SOLID);
         (hit.fraction >= 1.0).then_some(roll)
@@ -1496,7 +1598,8 @@ impl Move<'_, '_> {
 
     /// The legs' animation for how the body moves, and the footstep cycle.
     fn footsteps(&mut self) {
-        use rules::movement::footsteps::CYCLE;
+        let footsteps = &self.rules.movement.footsteps;
+        let cycle = footsteps.cycle;
 
         let legs = self.ps.legs.anim;
         let keyed = self.cmd.forward != 0 || self.cmd.right != 0;
@@ -1513,14 +1616,14 @@ impl Move<'_, '_> {
 
         if self.spinning_attack() && !keyed {
             self.animator.legs_next(self.ps, self.ps.torso.anim);
-            self.advance_footsteps(CYCLE[0]);
+            self.advance_footsteps(cycle[0]);
             return;
         }
         if self.ps.ground.is_none() {
             return;
         }
         if !keyed {
-            if flat_speed < rules::movement::footsteps::STILL_BELOW {
+            if flat_speed < footsteps.still_below {
                 self.ps.footstep_cycle = 0;
                 if self.ps.ducked() || rolling {
                     self.crouch_in(Anim::BOTH_CROUCH1IDLE, set);
@@ -1537,10 +1640,10 @@ impl Move<'_, '_> {
             if !self.roll_from_crouch(legs, v) {
                 self.crouched_walk(set);
             }
-            CYCLE[2]
+            cycle[2]
         } else if rolling && !is_roll_anim(legs) {
             self.crouched_walk(set);
-            CYCLE[2]
+            cycle[2]
         } else {
             let backward = self.ps.flags & motion_flags::RUNNING_BACK != 0;
             let gait =
@@ -1557,7 +1660,7 @@ impl Move<'_, '_> {
             } else {
                 self.animator.legs_next(self.ps, chosen);
             }
-            if walk_held { CYCLE[0] } else { CYCLE[1] }
+            if walk_held { cycle[0] } else { cycle[1] }
         };
         self.advance_footsteps(pace);
     }
@@ -1566,9 +1669,10 @@ impl Move<'_, '_> {
     /// double-bladed kata) rolls the keys' way when there is room; true
     /// when a roll started.
     fn roll_from_crouch(&mut self, legs: Anim, velocity: Vec3) -> bool {
-        let [kata_from, kata_to] = rules::weapons_in_hand::moves::SOULCAL_ROLL;
+        let [kata_from, kata_to] = self.rules.weapons_in_hand.moves.soulcal_roll;
         let timer = self.ps.legs.timer;
-        let fast = anim::is_run(legs) && dot(velocity, velocity) >= rolls::FROM_SPEED_SQUARED;
+        let fast = anim::is_run(legs)
+            && dot(velocity, velocity) >= self.rules.movement.rolls.from_speed_squared;
         let kata = legs == Anim::BOTH_A7_SOULCAL && timer > kata_from && timer < kata_to;
         if roll_playing(self.ps, legs) || !(fast || kata) {
             return false;
@@ -1578,8 +1682,8 @@ impl Move<'_, '_> {
         };
         self.start_roll(roll);
         self.ps.events |= events::ROLL;
-        self.maxs[2] = CROUCH_HEIGHT;
-        self.ps.eye_height = EYE_HEIGHT;
+        self.maxs[2] = self.rules.movement.body.crouch_height;
+        self.ps.eye_height = self.rules.movement.body.eye_height;
         self.ps.flags &= !motion_flags::DUCKED;
         self.ps.flags |= motion_flags::ROLLING;
         true
@@ -1628,7 +1732,7 @@ impl Move<'_, '_> {
             Some((_, level)) if level >= 2 => {
                 let next = if self.ps.slope_next_ms < self.time_ms {
                     self.ps.slope_next_ms =
-                        self.time_ms + rules::movement::footsteps::SLOPE_BACK_MS;
+                        self.time_ms + self.rules.movement.footsteps.slope_back_ms;
                     legs.offset(-1)
                 } else {
                     legs
@@ -1643,8 +1747,8 @@ impl Move<'_, '_> {
     /// Standing still on uneven ground, one foot higher than the other: the
     /// legs take the stance for the difference; true when they do.
     fn slope_stance(&mut self) -> bool {
-        let slope_step = rules::movement::footsteps::SLOPE_STEP;
-        let slope_ms = rules::movement::footsteps::SLOPE_MS;
+        let slope_step = self.rules.movement.footsteps.slope_step;
+        let slope_ms = self.rules.movement.footsteps.slope_ms;
 
         let legs = self.ps.legs.anim;
         let Some(feet) = self.animator.table.get(legs).feet else {

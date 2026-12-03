@@ -292,29 +292,42 @@ impl Fingerprint {
 
 /// The world group of what KOTOR 2 lends KOTOR 1's data (`crate::lent`).
 pub const LENT_GROUP: &str = crate::lent::LENT;
+/// The world group of active virtual profile mod overlays (`crate::profile`).
+pub const PROFILE_GROUP: &str = "profile";
 
 impl WorldData {
-    /// This world with what another game lent its data (`lent_digest`):
-    /// its digest takes it in, and it is a group of its own, so a refusal
-    /// names it. Where the groups are full, the last group takes it in.
-    pub fn with_lent(mut self, lent: Option<[u8; 32]>) -> WorldData {
-        let Some(lent) = lent else {
+    fn with_group(mut self, group: &str, extra: Option<[u8; 32]>) -> WorldData {
+        let Some(extra) = extra else {
             return self;
         };
         let mixed = |digest: &[u8; 32]| {
             let mut hasher = blake3::Hasher::new();
             hasher.update(digest);
-            hasher.update(LENT_GROUP.as_bytes());
-            hasher.update(&lent);
+            hasher.update(group.as_bytes());
+            hasher.update(&extra);
             *hasher.finalize().as_bytes()
         };
         self.digest = mixed(&self.digest);
         if self.groups.len() < MAX_WORLD_GROUPS {
-            self.groups.push((LENT_GROUP.to_string(), lent));
+            self.groups.push((group.to_string(), extra));
         } else if let Some((_, last)) = self.groups.last_mut() {
             *last = mixed(last);
         }
         self
+    }
+
+    /// This world with what another game lent its data (`lent_digest`):
+    /// its digest takes it in, and it is a group of its own, so a refusal
+    /// names it. Where the groups are full, the last group takes it in.
+    pub fn with_lent(self, lent: Option<[u8; 32]>) -> WorldData {
+        self.with_group(LENT_GROUP, lent)
+    }
+
+    /// This world with the active virtual mod profile overlay digest
+    /// (`ProfileMount::content_digest`): mixed into `digest` and tracked in
+    /// the `"profile"` group so mismatched virtual mod layers fail handshake.
+    pub fn with_profile(self, profile: Option<[u8; 32]>) -> WorldData {
+        self.with_group(PROFILE_GROUP, profile)
     }
 }
 
@@ -403,6 +416,47 @@ pub fn fingerprint_cached(
     cache: &Path,
 ) -> io::Result<Option<Fingerprint>> {
     compute(game, index, Some(cache), Scope::Cached, &mut |_, _| {})
+}
+
+/// Fast metadata-only digest of an install's world files (`path`, `size`,
+/// `mtime`), reading no file contents and skipping voice/movie/music folders.
+/// Used as a local disk-cache key when the full content-hashed fingerprint
+/// cache is cold or incomplete.
+pub fn fast_world_digest(game: Game, index: &DirIndex) -> io::Result<[u8; 32]> {
+    let items = index.workshop().iter().flat_map(|item| {
+        let label = item.label();
+        item.files
+            .iter()
+            .filter(|(key, _)| covered_in_item(key))
+            .map(move |(key, path)| (format!("{label}/{key}"), path))
+    });
+    let mut entries: Vec<(String, u64, u128)> = Vec::new();
+    for (key, path) in index
+        .iter()
+        .filter(|(key, _)| covered(game, key))
+        .map(|(key, path)| (key.to_string(), path))
+        .chain(items)
+        .filter(|(key, _)| in_world(game, key))
+    {
+        let meta = std::fs::metadata(path)?;
+        let modified = meta
+            .modified()?
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos());
+        entries.push((key, meta.len(), modified));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"kjk-fast-world-v1");
+    hasher.update(game.key().as_bytes());
+    hasher.update(&(entries.len() as u64).to_le_bytes());
+    for (key, size, modified) in entries {
+        hasher.update(&(key.len() as u64).to_le_bytes());
+        hasher.update(key.as_bytes());
+        hasher.update(&size.to_le_bytes());
+        hasher.update(&modified.to_le_bytes());
+    }
+    Ok(*hasher.finalize().as_bytes())
 }
 
 /// Which files a fingerprint reads, and whether it hashes the ones the

@@ -212,20 +212,21 @@ impl Corpse {
 
 /// What `thing`'s death leaves, by its appearance (`module::Body`): its
 /// bag's row, how long until it is taken away and how long it fades (ms).
-fn decay(thing: &Thing) -> (u8, u32, u32) {
+fn decay(thing: &Thing, book: &rules::RuleBook) -> (u8, u32, u32) {
     let body = thing.facts.as_ref().and_then(|facts| facts.body);
-    body.map_or((0, DESTROY_MS, FADE_MS), |body| {
-        (body.bag, body.destroy_ms, body.fade_ms.unwrap_or(FADE_MS))
+    let r = &book.items.remains;
+    body.map_or((0, r.destroy_ms, r.fade_ms), |body| {
+        (body.bag, body.destroy_ms, body.fade_ms.unwrap_or(r.fade_ms))
     })
 }
 
 /// Creature `id` died outside the party at `now`: the engine comes for it
 /// after its appearance's delay.
-pub(super) fn died(view: &View, state: &mut State, id: ObjectId, now: u64) {
+pub(super) fn died(view: &View, state: &mut State, id: ObjectId, now: u64, book: &rules::RuleBook) {
     let Some(thing) = view.thing(id) else {
         return;
     };
-    let (_, destroy_ms, _) = decay(thing);
+    let (_, destroy_ms, _) = decay(thing, book);
     state.corpses.insert(
         id.0,
         Corpse {
@@ -247,6 +248,7 @@ pub(super) fn take_away(
     state: &mut State,
     out: &mut Out,
     dead: &[ObjectId],
+    book: &rules::RuleBook,
 ) {
     let now = view.now_ms;
     let due: Vec<(u32, Corpse)> = state
@@ -287,7 +289,7 @@ pub(super) fn take_away(
                 if party || state.kept.contains(&id) {
                     continue;
                 }
-                let (row, _, fade_ms) = decay(thing);
+                let (row, _, fade_ms) = decay(thing, book);
                 // Its components and chemicals go with it, never in its
                 // remains (TSL's own counts).
                 state.hoards.remove(&id);
@@ -324,10 +326,11 @@ pub(super) fn take_away(
                     let feet = [x, y, z + crate::motion::SOLE_Z * collision::UNIT];
                     // A corpse's body does not fade, so its remains wait
                     // only `BAG_AFTER_MS`.
+                    let bag_after_ms = book.items.remains.bag_after_ms;
                     let wait = if corpse {
-                        BAG_AFTER_MS
+                        bag_after_ms
                     } else {
-                        fade_ms.max(BAG_AFTER_MS)
+                        fade_ms.max(bag_after_ms)
                     };
                     state.corpses.insert(
                         id,

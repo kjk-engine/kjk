@@ -1,0 +1,2632 @@
+{
+ "benchmark": "malak",
+ "boss": "Darth Malak",
+ "game": "k1",
+ "source": {
+  "save_name": "Star Forge - Viewing Platform",
+  "module": "sta_m45ad",
+  "saved": 1795293309,
+  "kjk_version": "v0.20.0",
+  "kjk_build": "3f27af6f8018255f37f731e800e87203df0322ff",
+  "formats": {
+   "save": 92,
+   "snapshot": 118,
+   "story": 1
+  },
+  "save_blake3": "761dbcc8c6afb0089ef573b8312a2696326be6c000e98de59370218f51efbc3d"
+ },
+ "place": {
+  "module": "sta_m45ad",
+  "position": [
+   201.77715,
+   295.49353,
+   0.7739093
+  ],
+  "facing": -92.15332,
+  "waypoint": "wp_transabort"
+ },
+ "leader": "player0",
+ "party_ai": 0,
+ "created_character": {
+  "class": 1,
+  "female": false,
+  "portrait": "po_pmhc4",
+  "abilities": [
+   14,
+   10,
+   10,
+   8,
+   16,
+   16
+  ],
+  "skills": [
+   0,
+   0,
+   0,
+   2,
+   2,
+   0,
+   0,
+   2
+  ],
+  "name": "Cant Do Nathaniel",
+  "feats": [
+   8
+  ]
+ },
+ "party": [
+  {
+   "seat": 0,
+   "npc": null,
+   "template": "",
+   "member": true,
+   "leader": true,
+   "influence": null,
+   "base": null,
+   "ai_style": null,
+   "name": "Cant Do Nathaniel",
+   "appearance": 176,
+   "gender": 0,
+   "portrait": 26,
+   "classes": [
+    [
+     0,
+     8
+    ],
+    [
+     3,
+     12
+    ]
+   ],
+   "level": 20,
+   "abilities": [
+    21,
+    20,
+    13,
+    20,
+    20,
+    20
+   ],
+   "skills": [
+    0,
+    0,
+    0,
+    10,
+    23,
+    20,
+    0,
+    6
+   ],
+   "feats": [
+    3,
+    4,
+    5,
+    6,
+    8,
+    9,
+    17,
+    18,
+    19,
+    28,
+    29,
+    32,
+    33,
+    39,
+    40,
+    42,
+    43,
+    44,
+    46,
+    47,
+    55,
+    81,
+    82,
+    83,
+    84,
+    85,
+    101,
+    102,
+    103,
+    107,
+    108,
+    109,
+    113,
+    114,
+    115,
+    116,
+    123,
+    139,
+    140,
+    143,
+    212,
+    213,
+    214,
+    240,
+    241,
+    242,
+    243,
+    244
+   ],
+   "powers": [
+    8,
+    10,
+    22,
+    23,
+    25,
+    28,
+    34,
+    35,
+    37,
+    43,
+    134,
+    138,
+    139
+   ],
+   "hp": 22697,
+   "fp": 24000,
+   "max_hp": 240,
+   "max_fp": 88,
+   "alignment": 93,
+   "xp": 212633,
+   "owner": "player0",
+   "equipment": [
+    {
+     "template": "tar03_brejikband@tar_m03af",
+     "slot": 8,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "tar08_davikmask@tar_m08aa",
+     "slot": 0,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "g_w_lghtsbr03",
+     "slot": 4,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 3072,
+     "fitted": []
+    },
+    {
+     "template": "g_i_gauntlet02",
+     "slot": 3,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "g_i_belt005",
+     "slot": 10,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "g_w_hvyblstr05",
+     "slot": 19,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 917504,
+     "fitted": []
+    },
+    {
+     "template": "g_w_hvyblstr05",
+     "slot": 18,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 655360,
+     "fitted": []
+    },
+    {
+     "template": "g_w_shortsbr05",
+     "slot": 5,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 258,
+     "fitted": []
+    },
+    {
+     "template": "g_i_frarmbnds07",
+     "slot": 7,
+     "stack": 1,
+     "charges": 5,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "g_a_mstrrobe07",
+     "slot": 1,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    }
+   ],
+   "carried": []
+  },
+  {
+   "seat": null,
+   "npc": 1,
+   "template": "p_cand",
+   "member": false,
+   "leader": false,
+   "influence": null,
+   "base": null,
+   "ai_style": null,
+   "name": "",
+   "appearance": 0,
+   "gender": 0,
+   "portrait": 0,
+   "classes": [
+    [
+     0,
+     19
+    ]
+   ],
+   "level": 19,
+   "abilities": [
+    15,
+    14,
+    15,
+    10,
+    14,
+    10
+   ],
+   "skills": [
+    0,
+    11,
+    0,
+    0,
+    0,
+    0,
+    0,
+    11
+   ],
+   "feats": [
+    3,
+    4,
+    5,
+    6,
+    8,
+    9,
+    18,
+    26,
+    28,
+    29,
+    30,
+    35,
+    39,
+    40,
+    42,
+    44,
+    49,
+    82,
+    84,
+    85,
+    92,
+    123,
+    196,
+    240,
+    241,
+    242
+   ],
+   "powers": [],
+   "hp": 24700,
+   "fp": 12000,
+   "max_hp": 247,
+   "max_fp": 0,
+   "alignment": 30,
+   "xp": 0,
+   "owner": "npc1",
+   "equipment": [
+    {
+     "template": "g_i_mask01",
+     "slot": 0,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "tar03_brejikglov@tar_m03af",
+     "slot": 3,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "tar03_brejikbelt@tar_m03af",
+     "slot": 10,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "g_i_crhide007",
+     "slot": 17,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "g_i_frarmbnds01",
+     "slot": 8,
+     "stack": 1,
+     "charges": 5,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "g_a_class9004",
+     "slot": 1,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "g_w_hvyblstr04",
+     "slot": 4,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "g_w_hvyblstr04",
+     "slot": 5,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "g_w_vbrdblswd01",
+     "slot": 18,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    }
+   ],
+   "carried": []
+  },
+  {
+   "seat": null,
+   "npc": 2,
+   "template": "p_carth",
+   "member": false,
+   "leader": false,
+   "influence": null,
+   "base": null,
+   "ai_style": null,
+   "name": "",
+   "appearance": 0,
+   "gender": 0,
+   "portrait": 0,
+   "classes": [
+    [
+     0,
+     15
+    ]
+   ],
+   "level": 15,
+   "abilities": [
+    14,
+    17,
+    12,
+    13,
+    10,
+    12
+   ],
+   "skills": [
+    0,
+    2,
+    0,
+    7,
+    0,
+    1,
+    1,
+    9
+   ],
+   "feats": [
+    3,
+    4,
+    5,
+    6,
+    9,
+    13,
+    18,
+    20,
+    21,
+    28,
+    29,
+    30,
+    31,
+    32,
+    39,
+    40,
+    42,
+    44,
+    46,
+    82,
+    84,
+    85,
+    92,
+    190
+   ],
+   "powers": [],
+   "hp": 18000,
+   "fp": 11000,
+   "max_hp": 180,
+   "max_fp": 0,
+   "alignment": 75,
+   "xp": 0,
+   "owner": "npc2",
+   "equipment": [
+    {
+     "template": "g_a_clothes01",
+     "slot": 1,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "g_w_hvyblstr03",
+     "slot": 4,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "g_w_blstrpstl002",
+     "slot": 5,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    }
+   ],
+   "carried": []
+  },
+  {
+   "seat": null,
+   "npc": 3,
+   "template": "p_hk47",
+   "member": false,
+   "leader": false,
+   "influence": null,
+   "base": null,
+   "ai_style": null,
+   "name": "",
+   "appearance": 0,
+   "gender": 0,
+   "portrait": 0,
+   "classes": [
+    [
+     6,
+     17
+    ]
+   ],
+   "level": 17,
+   "abilities": [
+    16,
+    17,
+    10,
+    14,
+    12,
+    10
+   ],
+   "skills": [
+    3,
+    9,
+    0,
+    15,
+    0,
+    11,
+    0,
+    0
+   ],
+   "feats": [
+    18,
+    20,
+    29,
+    31,
+    33,
+    39,
+    40,
+    42,
+    78,
+    79,
+    80,
+    82,
+    84,
+    110,
+    111,
+    112,
+    240
+   ],
+   "powers": [],
+   "hp": 20900,
+   "fp": 10000,
+   "max_hp": 209,
+   "max_fp": 0,
+   "alignment": 20,
+   "xp": 0,
+   "owner": "npc3",
+   "equipment": [
+    {
+     "template": "g_i_drdcomspk002",
+     "slot": 3,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "g_i_drdsecspk003",
+     "slot": 9,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "g_w_hvyblstr03",
+     "slot": 4,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "g_i_drdutldev011",
+     "slot": 7,
+     "stack": 1,
+     "charges": 9,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "g_i_crhide012",
+     "slot": 17,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    }
+   ],
+   "carried": []
+  },
+  {
+   "seat": null,
+   "npc": 4,
+   "template": "p_jolee",
+   "member": false,
+   "leader": false,
+   "influence": null,
+   "base": null,
+   "ai_style": null,
+   "name": "",
+   "appearance": 0,
+   "gender": 0,
+   "portrait": 0,
+   "classes": [
+    [
+     4,
+     19
+    ]
+   ],
+   "level": 19,
+   "abilities": [
+    12,
+    16,
+    12,
+    12,
+    18,
+    15
+   ],
+   "skills": [
+    0,
+    0,
+    0,
+    5,
+    0,
+    0,
+    0,
+    17
+   ],
+   "feats": [
+    1,
+    10,
+    13,
+    24,
+    39,
+    43,
+    44,
+    55,
+    88,
+    89,
+    90,
+    107,
+    108,
+    109,
+    113,
+    114,
+    143,
+    212,
+    213,
+    214,
+    215,
+    216
+   ],
+   "powers": [
+    4,
+    6,
+    8,
+    10,
+    12,
+    13,
+    17,
+    18,
+    22,
+    23,
+    24,
+    26,
+    27,
+    28,
+    29,
+    34,
+    44,
+    46,
+    47,
+    49,
+    135,
+    138,
+    159,
+    162,
+    173
+   ],
+   "hp": 12000,
+   "fp": 26600,
+   "max_hp": 133,
+   "max_fp": 152,
+   "alignment": 55,
+   "xp": 0,
+   "owner": "npc4",
+   "equipment": [
+    {
+     "template": "g_a_clothes01",
+     "slot": 1,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "g_w_lghtsbr03",
+     "slot": 4,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    }
+   ],
+   "carried": []
+  },
+  {
+   "seat": null,
+   "npc": 5,
+   "template": "p_juhani",
+   "member": false,
+   "leader": false,
+   "influence": null,
+   "base": null,
+   "ai_style": null,
+   "name": "",
+   "appearance": 0,
+   "gender": 0,
+   "portrait": 0,
+   "classes": [
+    [
+     3,
+     19
+    ]
+   ],
+   "level": 19,
+   "abilities": [
+    15,
+    17,
+    14,
+    14,
+    12,
+    13
+   ],
+   "skills": [
+    0,
+    0,
+    5,
+    20,
+    0,
+    0,
+    0,
+    22
+   ],
+   "feats": [
+    8,
+    11,
+    13,
+    21,
+    28,
+    36,
+    39,
+    43,
+    44,
+    50,
+    55,
+    84,
+    91,
+    97,
+    101,
+    102,
+    103,
+    107,
+    108,
+    109,
+    212,
+    213,
+    214,
+    215,
+    216
+   ],
+   "powers": [
+    4,
+    6,
+    8,
+    10,
+    18,
+    23,
+    24,
+    26,
+    27,
+    28,
+    29,
+    40,
+    41,
+    42,
+    44,
+    45,
+    46,
+    49,
+    159,
+    162,
+    173
+   ],
+   "hp": 24700,
+   "fp": 11400,
+   "max_hp": 247,
+   "max_fp": 76,
+   "alignment": 70,
+   "xp": 0,
+   "owner": "npc5",
+   "equipment": [
+    {
+     "template": "g_i_frarmbnds01",
+     "slot": 8,
+     "stack": 1,
+     "charges": 4,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "g_i_mask10",
+     "slot": 0,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "g_i_belt003",
+     "slot": 10,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "g_a_kghtrobe03",
+     "slot": 1,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "g_w_lghtsbr01",
+     "slot": 4,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "g_i_belt008",
+     "slot": 17,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "g_i_gauntlet02",
+     "slot": 3,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    }
+   ],
+   "carried": []
+  },
+  {
+   "seat": null,
+   "npc": 6,
+   "template": "p_mission",
+   "member": false,
+   "leader": false,
+   "influence": null,
+   "base": null,
+   "ai_style": null,
+   "name": "",
+   "appearance": 0,
+   "gender": 0,
+   "portrait": 0,
+   "classes": [
+    [
+     2,
+     7
+    ]
+   ],
+   "level": 7,
+   "abilities": [
+    10,
+    17,
+    12,
+    14,
+    11,
+    10
+   ],
+   "skills": [
+    3,
+    10,
+    8,
+    10,
+    0,
+    0,
+    10,
+    5
+   ],
+   "feats": [
+    5,
+    7,
+    8,
+    31,
+    39,
+    40,
+    44,
+    60,
+    61,
+    62,
+    63,
+    84,
+    104,
+    105,
+    113
+   ],
+   "powers": [],
+   "hp": 5600,
+   "fp": 11000,
+   "max_hp": 56,
+   "max_fp": 0,
+   "alignment": 75,
+   "xp": 0,
+   "owner": "npc6",
+   "equipment": [
+    {
+     "template": "g_a_clothes01",
+     "slot": 1,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "g_i_belt010",
+     "slot": 10,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "g_w_blstrrfl001",
+     "slot": 4,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    }
+   ],
+   "carried": []
+  },
+  {
+   "seat": null,
+   "npc": 7,
+   "template": "p_t3m4",
+   "member": false,
+   "leader": false,
+   "influence": null,
+   "base": null,
+   "ai_style": null,
+   "name": "",
+   "appearance": 0,
+   "gender": 0,
+   "portrait": 0,
+   "classes": [
+    [
+     7,
+     7
+    ]
+   ],
+   "level": 7,
+   "abilities": [
+    10,
+    16,
+    14,
+    20,
+    10,
+    10
+   ],
+   "skills": [
+    10,
+    3,
+    0,
+    3,
+    0,
+    10,
+    10,
+    0
+   ],
+   "feats": [
+    7,
+    12,
+    39,
+    78,
+    79,
+    96,
+    110,
+    111,
+    117,
+    119
+   ],
+   "powers": [],
+   "hp": 7000,
+   "fp": 12000,
+   "max_hp": 70,
+   "max_fp": 0,
+   "alignment": 50,
+   "xp": 0,
+   "owner": "npc7",
+   "equipment": [
+    {
+     "template": "g_i_drdltplat001",
+     "slot": 1,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "g_w_blstrpstl001",
+     "slot": 4,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "g_i_drdutldev003",
+     "slot": 7,
+     "stack": 1,
+     "charges": 10,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "g_i_drdutldev001",
+     "slot": 8,
+     "stack": 1,
+     "charges": 10,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "g_i_drdshld001",
+     "slot": 10,
+     "stack": 1,
+     "charges": 10,
+     "upgrades": 0,
+     "fitted": []
+    },
+    {
+     "template": "g_i_crhide008",
+     "slot": 17,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    }
+   ],
+   "carried": []
+  },
+  {
+   "seat": null,
+   "npc": 8,
+   "template": "p_zaalbar",
+   "member": false,
+   "leader": false,
+   "influence": null,
+   "base": null,
+   "ai_style": null,
+   "name": "",
+   "appearance": 0,
+   "gender": 0,
+   "portrait": 0,
+   "classes": [
+    [
+     1,
+     7
+    ]
+   ],
+   "level": 7,
+   "abilities": [
+    20,
+    13,
+    20,
+    10,
+    12,
+    8
+   ],
+   "skills": [
+    0,
+    9,
+    0,
+    9,
+    0,
+    7,
+    0,
+    5
+   ],
+   "feats": [
+    11,
+    14,
+    15,
+    17,
+    28,
+    29,
+    30,
+    37,
+    39,
+    40,
+    44,
+    56,
+    57,
+    84,
+    95
+   ],
+   "powers": [],
+   "hp": 10400,
+   "fp": 15000,
+   "max_hp": 104,
+   "max_fp": 0,
+   "alignment": 60,
+   "xp": 0,
+   "owner": "npc8",
+   "equipment": [
+    {
+     "template": "g_w_blstrrfl001",
+     "slot": 4,
+     "stack": 1,
+     "charges": 0,
+     "upgrades": 0,
+     "fitted": []
+    }
+   ],
+   "carried": []
+  }
+ ],
+ "shared_inventory": [
+  {
+   "template": "g_i_implant101",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_ionblstr01",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_vbroshort09",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_adrnaline001",
+   "slot": null,
+   "stack": 4,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "ptar_shockstick@tar_m03aa",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_a_class6001",
+   "slot": null,
+   "stack": 2,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_belt004",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_mask02",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_frarmbnds02",
+   "slot": null,
+   "stack": 5,
+   "charges": 3,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_a_class5001",
+   "slot": null,
+   "stack": 2,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_vbroshort08",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 24576,
+   "fitted": []
+  },
+  {
+   "template": "g_a_mstrrobe07",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_a_mstrrobe06",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_a_mstrrobe05",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_drkjdisbr001",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_hvyblstr01",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_upgrade002",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_pazcard_003",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_implant103",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "tar11_powerbelt@tar_m11ab",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_vbrdblswd01",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_dblsbr004",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_hvyblstr01",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_blstrpstl005",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_a_class9041",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_gauntlet01",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_hvyblstr01",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_pazcard_013",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_pazcard_009",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_datapad002@tar_m08aa",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_a_class6007",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_blstrcrbn001",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_mandat2@danm14ac",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_mandat1@danm14ab",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_a_jedirobe01",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_a_kghtrobe04",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "dan_starpad@danm15",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_frarmbnds01",
+   "slot": null,
+   "stack": 1,
+   "charges": 4,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_manaanvis@manm26ac",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_implant202",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_implant203",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_vbroswrd04",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_puzdat@manm27aa",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_drdutldev011",
+   "slot": null,
+   "stack": 1,
+   "charges": 10,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "w_sdatapad@manm27aa",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_mask10",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_implant304",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "w_token@manm27aa",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_cmbtshot002",
+   "slot": null,
+   "stack": 2,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_mask12",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "man_starpad@manm28ad",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_a_class8005",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_hvyblstr02",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_sonicrfl03",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_implant305",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "tat18_wraidplate@tat_m17aa",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "tat17_datapad@tat_m17aa",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_sbrcrstl02",
+   "slot": null,
+   "stack": 2,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_hldoblstr03",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_sbrcrstl18",
+   "slot": null,
+   "stack": 3,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "tat17_huntpermit@tat_m17ag",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "tat20_gaffistick@tat_m18aa",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "tat17_sandperdis",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "tat20aa_westmap@tat_m20aa",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_sbrcrstl06",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_sbrcrstl17",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_a_mstrrobe01",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "tat_starpad@tat_m18ac",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "geno_datapad",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "holocron@tat_m18ac",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_a_class8004",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_a_class9003",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_a_class9010",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_dsrptpstl002",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_hvrptbltr02",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_blstrrfl003",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g1_w_vbroswrd01",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 49152,
+   "fitted": []
+  },
+  {
+   "template": "g1_w_vbroswrd01",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_a_class9009",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 3145728,
+   "fitted": []
+  },
+  {
+   "template": "kas22_resouceid@kas_m22ab",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_lghtsbr05",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "kas22_datapad@kas_m22ab",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_sbrcrstl05",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_bowcstr001",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_dblswrd003",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_a_class4006",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "kas24_droidhead@kas_m24aa",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_a_kghtrobe01",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_upgrade006",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_adhsvgren001",
+   "slot": null,
+   "stack": 7,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "kas_starpad@kas_m25aa",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "kas25_swordhilt@kas_m23ad",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_secspike02",
+   "slot": null,
+   "stack": 4,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_drdmtnsen002",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_drdmdplat002",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_drdutldev006",
+   "slot": null,
+   "stack": 1,
+   "charges": 10,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_drdutldev001",
+   "slot": null,
+   "stack": 1,
+   "charges": 10,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_belt010",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_pazdeck",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_pazcard_018",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_upgrade004",
+   "slot": null,
+   "stack": 2,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_pazcard_001",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_pazcard_002",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_stunbaton01",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_a_class4001",
+   "slot": null,
+   "stack": 2,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_lngswrd01",
+   "slot": null,
+   "stack": 2,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_shortswrd01",
+   "slot": null,
+   "stack": 4,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_medeqpmnt02",
+   "slot": null,
+   "stack": 20,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_cryobgren001",
+   "slot": null,
+   "stack": 11,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_secspike01",
+   "slot": null,
+   "stack": 5,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_parts01",
+   "slot": null,
+   "stack": 53,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_drdrepeqp003",
+   "slot": null,
+   "stack": 12,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_progspike01",
+   "slot": null,
+   "stack": 7,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_medeqpmnt01",
+   "slot": null,
+   "stack": 35,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_fraggren01",
+   "slot": null,
+   "stack": 30,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_medeqpmnt04",
+   "slot": null,
+   "stack": 18,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_blstrpstl001",
+   "slot": null,
+   "stack": 6,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_drdrepeqp001",
+   "slot": null,
+   "stack": 14,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_vbroshort01",
+   "slot": null,
+   "stack": 5,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_adrnaline003",
+   "slot": null,
+   "stack": 5,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_blstrrfl001",
+   "slot": null,
+   "stack": 7,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_stungren01",
+   "slot": null,
+   "stack": 26,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_belt001",
+   "slot": null,
+   "stack": 2,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_sonicgren01",
+   "slot": null,
+   "stack": 21,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_frarmbnds01",
+   "slot": null,
+   "stack": 4,
+   "charges": 5,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_drdrepeqp002",
+   "slot": null,
+   "stack": 11,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_a_mstrrobe02",
+   "slot": null,
+   "stack": 2,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_firegren001",
+   "slot": null,
+   "stack": 10,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_pazcard_008",
+   "slot": null,
+   "stack": 2,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_iongren01",
+   "slot": null,
+   "stack": 15,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_a_class7001",
+   "slot": null,
+   "stack": 2,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_belt002",
+   "slot": null,
+   "stack": 3,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_vbroswrd01",
+   "slot": null,
+   "stack": 3,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_frarmbnds03",
+   "slot": null,
+   "stack": 2,
+   "charges": 5,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_frarmbnds05",
+   "slot": null,
+   "stack": 3,
+   "charges": 5,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_cmbtshot001",
+   "slot": null,
+   "stack": 3,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_sbrcrstl14",
+   "slot": null,
+   "stack": 2,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_sbrcrstl01",
+   "slot": null,
+   "stack": 2,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_sbrcrstl15",
+   "slot": null,
+   "stack": 4,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_poisngren01",
+   "slot": null,
+   "stack": 8,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_dblsbr002",
+   "slot": null,
+   "stack": 4,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_shortsbr02",
+   "slot": null,
+   "stack": 4,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_mask09",
+   "slot": null,
+   "stack": 2,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_sbrcrstl07",
+   "slot": null,
+   "stack": 3,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_frarmbnds07",
+   "slot": null,
+   "stack": 3,
+   "charges": 5,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_a_kghtrobe02",
+   "slot": null,
+   "stack": 3,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_thermldet01",
+   "slot": null,
+   "stack": 12,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_adrnaline006",
+   "slot": null,
+   "stack": 4,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_adrnaline002",
+   "slot": null,
+   "stack": 6,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_dsrptrfl001",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_rptnblstr01",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_a_class9002",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_cmbtshot003",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_a_class7003",
+   "slot": null,
+   "stack": 3,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_a_class8001",
+   "slot": null,
+   "stack": 2,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_blstrcrbn002",
+   "slot": null,
+   "stack": 8,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_drdutldev003",
+   "slot": null,
+   "stack": 1,
+   "charges": 10,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_adrnaline005",
+   "slot": null,
+   "stack": 3,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "lev40_spacesuit@lev_m40ab",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_hvyblstr01",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_mask01",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "k35_itm_sithpass@korr_m35aa",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "k35_itm_sithdata@korr_m35aa",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_frarmbnds08",
+   "slot": null,
+   "stack": 1,
+   "charges": 5,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "kor38a_gauntlet@korr_m38aa",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_sbrcrstl12",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "k37_itm_freednf1@korr_m37aa",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "k37_itm_freednf2@korr_m37aa",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "k37_itm_ajunta@korr_m37aa",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "k39_itm_cersaber@korr_m39aa",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_gauntlet02",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_blstrcrbn003",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_lngswrd03",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "kor_starpad@korr_m39aa",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_head@unk_m41ad",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_medeqpmnt03",
+   "slot": null,
+   "stack": 3,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_vbroswrd002@unk_m43aa",
+   "slot": null,
+   "stack": 2,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_sbrcrstl04",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_w_blstrrfl002",
+   "slot": null,
+   "stack": 2,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "unk44_data@unk_m44ab",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "g_i_belt005",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "custom_disguise",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  },
+  {
+   "template": "custom_disguise",
+   "slot": null,
+   "stack": 1,
+   "charges": 0,
+   "upgrades": 0,
+   "fitted": []
+  }
+ ],
+ "gold": 15183,
+ "components": 0,
+ "chemicals": 0
+}

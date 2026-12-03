@@ -25,7 +25,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use asset_odyssey::texture::{Encoding, TextureIr};
 use bevy::math::{Mat4, Vec2, Vec3};
@@ -42,8 +42,10 @@ fn variable() -> Option<&'static str> {
         .as_deref()
 }
 
-/// Whether an area is drawn under the baked trial, where `has_bake` says
-/// whether it has a bake the game shows (`viewer::takes_bake`). The rooms
+/// Whether an area is drawn under the baked trial, where `lightmaps` says
+/// whether it loads with Enhanced Lightmaps (`lighting_bakes::next_area`)
+/// and `has_bake` whether it has a bake the game shows
+/// (`viewer::takes_bake`). The rooms
 /// then show a bake of the fitted lights in place of their live light. The
 /// rooms' lightmapped surfaces show the baked lightmap whole and take no
 /// fitted light. Doors, placeables and characters are lit as under `on`.
@@ -51,15 +53,14 @@ fn variable() -> Option<&'static str> {
 /// `KJK_FITTED_LIGHTS=baked` puts every area under it, with the baked
 /// lightmaps that `KJK_DETAIL_BAKE` names (`kjk detail-bake --lights`).
 /// Any other value of the variable puts no area under it. Without the
-/// variable, an area is under it when the player chose Enhanced Lightmaps
-/// in the options, a download of them is installed
-/// (`lighting_bakes::chosen`), and the area has a bake the game shows. Any
-/// other area, one the download lacks, one of the other game, or one whose
-/// files differ from the bake's, is drawn as under Enhanced.
-pub fn baked_area(has_bake: bool) -> bool {
+/// variable, an area is under it when it loads with Enhanced Lightmaps and
+/// has a bake the game shows. Any other area, one the download lacks, one
+/// of the other game, or one whose files differ from the bake's, is drawn
+/// as under Enhanced.
+pub fn baked_area(lightmaps: bool, has_bake: bool) -> bool {
     match variable() {
         Some(value) => value == "baked",
-        None => crate::lighting_bakes::chosen() && has_bake,
+        None => lightmaps && has_bake,
     }
 }
 
@@ -74,6 +75,12 @@ pub fn wanted_in(baked: bool) -> bool {
     }
 }
 
+/// Whether the fitted lights grid should be built for an area, including unbaked
+/// areas running under Phase 6 HW RT (`RayStructures` available so live toggles work).
+pub fn wanted_in_rt(baked: bool) -> bool {
+    wanted_in(baked) || (!baked && crate::ray_structures::available())
+}
+
 /// The shaders' trial that `KJK_FITTED_LIGHTS` asks for in every area: 8
 /// for `baked`, 0 for `off` or no variable, and 7 for any other value
 /// (`shadows::ShadowDebug`).
@@ -85,40 +92,42 @@ pub fn trial_of_variable() -> u32 {
     }
 }
 
-/// Whether any area of this run may show a bake: `KJK_FITTED_LIGHTS=baked`,
-/// or the options' Enhanced Lightmaps without the variable. The bakes'
-/// folders are read then (`viewer::baked_folders`).
-pub fn baked_anywhere() -> bool {
+/// Whether an area may show a bake: under `KJK_FITTED_LIGHTS=baked`, or,
+/// without the variable, when the area loads with Enhanced Lightmaps
+/// (`lightmaps`). The download's folders are read then
+/// (`viewer::bake_folders`).
+pub fn baked_anywhere(lightmaps: bool) -> bool {
     match variable() {
         Some(value) => value == "baked",
-        None => crate::lighting_bakes::chosen(),
+        None => lightmaps,
     }
 }
 
-/// Whether this run's shaders hold the fitted lights and the trials that
-/// use them (`odyssey.wgsl`'s `FITTED_LIGHTS`). They do when
-/// `KJK_FITTED_LIGHTS` is set to anything but `off`, when the player chose
-/// Enhanced Lightmaps and a download of them is installed
-/// (`baked_anywhere`), under `KJK_SHADOW_DEBUG=7` (the light kinds' trial),
-/// under `KJK_FOUND_LIGHTS` (whose lights may shine in a cone), and under
-/// `KJK_MODEL_LIGHT`. Otherwise the shaders leave that code out.
+/// Whether the shaders hold the fitted lights and the trials that use them
+/// (`odyssey.wgsl`'s `FITTED_LIGHTS`). They do for the whole run when
+/// `KJK_FITTED_LIGHTS` is set to anything but `off`, under
+/// `KJK_SHADOW_DEBUG=7` (the light kinds' trial), under `KJK_FOUND_LIGHTS`
+/// (whose lights may shine in a cone), and under `KJK_MODEL_LIGHT`. Without
+/// any of these, they do while the area drawn loaded with Enhanced
+/// Lightmaps (`lighting_bakes::chosen`). Otherwise the shaders leave that
+/// code out.
 ///
 /// Left in, that code cost GPU time under Classic and Enhanced lighting,
 /// although none of it ran there. Under Classic on an RTX 4070 Ti SUPER, the
 /// Harbinger's medbay took 1.80 ms of GPU time against 1.41 ms without it.
 /// The crowd brawl's particles took 0.71 ms against 0.14 ms. The calls to
 /// `fitted_lights` and the trials' code each cost about as much alone.
-/// The choice is made once, as kjk starts. A change of the Lighting option
-/// takes effect at the next start in any case.
+/// Each material asks this as it is prepared (`material::OdysseyKey`). When
+/// the answer changes, the game prepares every material again
+/// (`settings::follow_area`).
 pub fn in_shaders() -> bool {
-    static IN: OnceLock<bool> = OnceLock::new();
-    *IN.get_or_init(|| {
+    static ALWAYS: OnceLock<bool> = OnceLock::new();
+    *ALWAYS.get_or_init(|| {
         variable().is_some_and(|value| value != "off")
-            || baked_anywhere()
             || std::env::var("KJK_SHADOW_DEBUG").is_ok_and(|value| value == "7")
             || std::env::var_os("KJK_FOUND_LIGHTS").is_some()
             || crate::light_probes::term_mode() != 0
-    })
+    }) || baked_anywhere(crate::lighting_bakes::chosen())
 }
 
 /// The shaders' trial for area `baked` (`LoadedScene::baked`), when no
@@ -517,6 +526,7 @@ fn texels(texture: &TextureIr, side: usize) -> Option<(usize, usize, Vec<[f32; 3
     let data = &texture.mips[level];
     let rgba = match texture.encoding {
         Encoding::Rgba8 => (data.len() >= width * height * 4).then(|| data.clone())?,
+        Encoding::Rgba16Float => asset_odyssey::lightmap::decode_rgba16f(data, width, height)?,
         Encoding::Bc1 | Encoding::Bc1Holes => dxt::decode(data, width, height, false)?,
         Encoding::Bc3 => dxt::decode(data, width, height, true)?,
     };
@@ -670,7 +680,7 @@ pub fn lights(loaded: &LoadedScene) -> Vec<Light> {
             continue;
         }
         for (index, mesh) in placed.ir.meshes.iter().enumerate() {
-            let share = switched_on(mesh, wanted_in(loaded.baked), || {
+            let share = switched_on(mesh, wanted_in_rt(loaded.baked), || {
                 loaded.stored_lightmap(mesh.lightmap.as_ref()?).cloned()
             });
             if share > 0.0 {
@@ -710,16 +720,44 @@ pub fn lights(loaded: &LoadedScene) -> Vec<Light> {
     };
     let game = if known(tsl) > known(k1) { tsl } else { k1 };
 
-    let mut lamp_textures: BTreeMap<String, Option<(LampTexture, f32)>> = BTreeMap::new();
-    let mut found = Vec::new();
-    // What each light is from, for `KJK_FITTED_DUMP`.
-    let mut sources: Vec<String> = Vec::new();
-    // The room each light is in, where it is from a room's own mesh.
-    let mut rooms: Vec<Option<usize>> = Vec::new();
-    // The rooms that have a fitting's light.
-    let mut lit_rooms: BTreeSet<usize> = BTreeSet::new();
+    // Pre-decode each unique glowing texture once so worker threads only
+    // read shared `LampTexture`s.
+    let mut lamp_textures: HashMap<String, Option<(LampTexture, f32)>> = HashMap::new();
+    for &(model, mesh_index, _) in &glowing {
+        let texture = name(model, mesh_index);
+        lamp_textures.entry(texture).or_insert_with(|| {
+            let mesh = &loaded.models[model].ir.meshes[mesh_index];
+            let ir = loaded.textures.get(mesh.texture.as_ref()?)?;
+            let (width, height, colours) = texels(ir, LAMP_TEXTURE)?;
+            let (_, _, small) = texels(ir, BRIGHTNESS_SIDE)?;
+            let bright = small.iter().filter(|texel| strongest(texel) > BRIGHT);
+            let share = bright.count() as f32 / small.len().max(1) as f32;
+            Some((LampTexture::new(width, height, colours), share))
+        });
+    }
+    let mut whole_textures: HashMap<String, Option<Vec3>> = HashMap::new();
+    for &(model, mesh_index, _) in &glowing {
+        let mesh = &loaded.models[model].ir.meshes[mesh_index];
+        let Some(tex_name) = mesh.texture.as_ref() else {
+            continue;
+        };
+        whole_textures.entry(tex_name.clone()).or_insert_with(|| {
+            let (_, _, texels) = texels(loaded.textures.get(tex_name)?, BRIGHTNESS_SIDE)?;
+            let sum: Vec3 = texels.iter().map(|texel| Vec3::from_array(*texel)).sum();
+            let colour = sum / sum.max_element().max(1e-6);
+            colour.is_finite().then_some(colour)
+        });
+    }
+
+    struct GlowingOut {
+        lights: Vec<Light>,
+        source: String,
+        room: Option<usize>,
+        lit_room: Option<usize>,
+    }
+
     let unnamed = unnamed();
-    for &(model, mesh_index, on) in &glowing {
+    let compute_glowing = |&(model, mesh_index, on): &(usize, usize, bool)| -> Option<GlowingOut> {
         let texture = name(model, mesh_index);
         let door = doors.contains(&model);
         // A texture the data does not name is a screen or a panel
@@ -730,7 +768,7 @@ pub fn lights(loaded: &LoadedScene) -> Vec<Light> {
         // field.
         let (kind, named) = match game.get(&(texture.clone(), on)) {
             Some(Some(kind)) if !door || kind.door => (kind, true),
-            Some(None) => continue,
+            Some(None) => return None,
             None => (&unnamed, false),
             Some(Some(_)) => (&unnamed, false),
         };
@@ -760,27 +798,18 @@ pub fn lights(loaded: &LoadedScene) -> Vec<Light> {
             loaded.rooms[room].floor.is_empty() && loaded.rooms[room].floor_error.is_none()
         });
         if floorless || area > SKY_M2 {
-            continue;
+            return None;
         }
-        let read = lamp_textures.entry(texture).or_insert_with(|| {
-            let ir = loaded.textures.get(mesh.texture.as_ref()?)?;
-            let (width, height, colours) = texels(ir, LAMP_TEXTURE)?;
-            let (_, _, small) = texels(ir, BRIGHTNESS_SIDE)?;
-            let bright = small.iter().filter(|texel| strongest(texel) > BRIGHT);
-            let share = bright.count() as f32 / small.len() as f32;
-            Some((LampTexture::new(width, height, colours), share))
-        });
+        let read = lamp_textures.get(&texture).and_then(Option::as_ref);
         let lightmapped = (mesh.lightmap.as_ref()).is_some_and(|name| {
             mesh.uv2.len() == mesh.positions.len() && loaded.textures.contains_key(name)
         });
-        let bright = (read.as_ref()).is_some_and(|(_, share)| *share >= BRIGHT_SHARE);
+        let bright = read.is_some_and(|(_, share)| *share >= BRIGHT_SHARE);
         if !(lightmapped || bright || kind.dark) {
-            continue;
+            return None;
         }
-        let texture = read.as_ref().map(|(texture, _)| texture);
-        let (mut pieces, mut lamps) = parts(&corners, &corner_uv, texture, false);
-        // A long piece may bend. Its lengths are then the lamps
-        // (`lengths`), and the lamps that were not there before are cut.
+        let lamp_tex = read.map(|(tex, _)| tex);
+        let (mut pieces, mut lamps) = parts(&corners, &corner_uv, lamp_tex, false);
         let place =
             |fitting: &[f32]| [fitting[0], fitting[1], fitting[2]].map(|v| (v * 100.0) as i32);
         let mut uncut: Option<BTreeSet<[i32; 3]>> = None;
@@ -790,7 +819,7 @@ pub fn lights(loaded: &LoadedScene) -> Vec<Light> {
                     .chain(lamps.iter().map(|lamp| place(lamp)))
                     .collect(),
             );
-            (pieces, lamps) = parts(&corners, &corner_uv, texture, true);
+            (pieces, lamps) = parts(&corners, &corner_uv, lamp_tex, true);
         }
         let mut fittings: Vec<[f32; 14]> = if kind.bright {
             lamps
@@ -828,13 +857,13 @@ pub fn lights(loaded: &LoadedScene) -> Vec<Light> {
                     && (door || fitting[6] <= UNNAMED_SMALL)
             };
             let dim = fittings.iter().any(small);
-            let whole = (dim.then_some(mesh.texture.as_ref()).flatten())
-                .and_then(|name| texels(loaded.textures.get(name)?, BRIGHTNESS_SIDE))
-                .map(|(_, _, texels)| {
-                    let sum: Vec3 = texels.iter().map(|texel| Vec3::from_array(*texel)).sum();
-                    sum / sum.max_element().max(1e-6)
-                })
-                .filter(|colour| colour.is_finite());
+            let whole = if dim {
+                mesh.texture
+                    .as_ref()
+                    .and_then(|name| whole_textures.get(name).copied().flatten())
+            } else {
+                None
+            };
             if let Some(whole) = whole {
                 for fitting in &mut fittings {
                     if small(fitting) {
@@ -854,20 +883,73 @@ pub fn lights(loaded: &LoadedScene) -> Vec<Light> {
         let cut: Vec<bool> = (fittings.iter())
             .map(|fitting| (uncut.as_ref()).is_some_and(|uncut| !uncut.contains(&place(fitting))))
             .collect();
-        if !fittings.is_empty() {
-            // A placeable's fitting lights the room it stands in.
-            let at = Vec3::new(fittings[0][0], fittings[0][1], fittings[0][2]);
-            lit_rooms.extend(room.or_else(|| room_over(loaded, at)));
-        }
-        let before = found.len();
-        lights_of(kind, &fittings, &cut, &mut found);
+        let lit_room = (!fittings.is_empty())
+            .then(|| {
+                // A placeable's fitting lights the room it stands in.
+                let at = Vec3::new(fittings[0][0], fittings[0][1], fittings[0][2]);
+                room.or_else(|| room_over(loaded, at))
+            })
+            .flatten();
+        let mut lights = Vec::new();
+        lights_of(kind, &fittings, &cut, &mut lights);
         if let Some(share) = switched.get(&(model, mesh_index)) {
-            for light in &mut found[before..] {
+            for light in &mut lights {
                 light.colour *= *share * SWITCHED_SHARE;
             }
         }
-        sources.extend((before..found.len()).map(|_| name(model, mesh_index)));
-        rooms.resize(found.len(), room);
+        Some(GlowingOut {
+            lights,
+            source: texture,
+            room,
+            lit_room,
+        })
+    };
+
+    let glowing_results: Vec<Option<GlowingOut>> = if glowing.len() <= 1 {
+        glowing.iter().map(compute_glowing).collect()
+    } else {
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(glowing.len());
+        let next = AtomicUsize::new(0);
+        let slots: Vec<std::sync::Mutex<Option<GlowingOut>>> = (0..glowing.len())
+            .map(|_| std::sync::Mutex::new(None))
+            .collect();
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        if i >= glowing.len() {
+                            break;
+                        }
+                        if let Some(out) = compute_glowing(&glowing[i])
+                            && let Ok(mut slot) = slots[i].lock()
+                        {
+                            *slot = Some(out);
+                        }
+                    }
+                });
+            }
+        });
+        slots
+            .into_iter()
+            .map(|slot| slot.into_inner().ok().flatten())
+            .collect()
+    };
+
+    let mut found = Vec::new();
+    // What each light is from, for `KJK_FITTED_DUMP`.
+    let mut sources: Vec<String> = Vec::new();
+    // The room each light is in, where it is from a room's own mesh.
+    let mut rooms: Vec<Option<usize>> = Vec::new();
+    // The rooms that have a fitting's light.
+    let mut lit_rooms: BTreeSet<usize> = BTreeSet::new();
+    for out in glowing_results.into_iter().flatten() {
+        found.extend(out.lights);
+        sources.resize(found.len(), out.source);
+        rooms.resize(found.len(), out.room);
+        lit_rooms.extend(out.lit_room);
     }
     found.extend(placed(&loaded.name));
     sources.resize(found.len(), "placed".to_string());
@@ -1260,7 +1342,7 @@ fn fill(loaded: &LoadedScene, lit_rooms: &BTreeSet<usize>) -> Vec<Light> {
             .collect();
         let (mut sum, mut count) = (0.0, 0usize);
         for name in names {
-            let read = (loaded.textures.get(name)).and_then(|ir| texels(ir, BRIGHTNESS_SIDE));
+            let read = (loaded.stored_lightmap(name)).and_then(|ir| texels(ir, BRIGHTNESS_SIDE));
             if let Some((_, _, map)) = read {
                 sum += map.iter().map(brightness).sum::<f32>();
                 count += map.len();
@@ -2004,6 +2086,309 @@ pub fn grid_handle() -> bevy::asset::Handle<bevy::render::storage::ShaderBuffer>
     } else {
         NO_GRID
     }
+}
+
+/// Prebuilt fitted-lights GPU grid buffer and colocated volumetric light list.
+#[derive(Clone)]
+pub struct Prebuilt {
+    pub grid: Vec<u8>,
+    pub placed: Vec<GridLight>,
+}
+
+/// Builds `(grid, placed)` for `fitted` using `fight`'s room links.
+pub(crate) fn prebuild_from_lights(
+    loaded: &LoadedScene,
+    fight: &crate::fight_rooms::FightRooms,
+    fitted: &[Light],
+) -> Prebuilt {
+    let to_bevy = crate::scene::game_to_bevy();
+    let placed: Vec<GridLight> = (fitted.iter())
+        .map(|light| GridLight {
+            position_radius: (to_bevy * light.at).extend(light.radius),
+            colour: light.colour,
+            way: (to_bevy * light.way).normalize_or_zero().extend(light.half),
+            aim: (to_bevy * light.aim).normalize_or_zero().extend(light.cone),
+            room: fight.room_of(&loaded.rooms, light.at),
+        })
+        .collect();
+    let rooms = loaded.rooms.len().min(crate::material::VIS_ROOMS);
+    let linked: Vec<bevy::math::UVec4> = (0..rooms)
+        .map(|room| {
+            let mut bits = [0u32; 4];
+            for from in 0..rooms {
+                let unseen = fight.unseen(from).to_array();
+                if unseen[room / 32] & (1 << (room % 32)) == 0 {
+                    bits[from / 32] |= 1 << (from % 32);
+                }
+            }
+            bevy::math::UVec4::from_array(bits)
+        })
+        .collect();
+    Prebuilt {
+        grid: grid(&placed, &linked),
+        placed,
+    }
+}
+
+const GRID_CACHE_FORMAT: &str = "fitted-lights-v2";
+
+fn encode_prebuilt(prebuilt: &Prebuilt) -> Vec<u8> {
+    let used = prebuilt
+        .grid
+        .iter()
+        .rposition(|&b| b != 0)
+        .map_or(0, |i| i + 1);
+    let mut out = Vec::with_capacity(4 + prebuilt.placed.len() * 64 + used);
+    out.extend_from_slice(&(prebuilt.placed.len() as u32).to_le_bytes());
+    let push_vec4 = |buf: &mut Vec<u8>, v: bevy::math::Vec4| {
+        for f in v.to_array() {
+            buf.extend_from_slice(&f.to_le_bytes());
+        }
+    };
+    for light in &prebuilt.placed {
+        push_vec4(&mut out, light.position_radius);
+        for f in light.colour.to_array() {
+            out.extend_from_slice(&f.to_le_bytes());
+        }
+        push_vec4(&mut out, light.way);
+        push_vec4(&mut out, light.aim);
+        out.extend_from_slice(&light.room.map_or(u32::MAX, |r| r as u32).to_le_bytes());
+    }
+    out.extend_from_slice(&prebuilt.grid[..used]);
+    out
+}
+
+fn decode_prebuilt(bytes: &[u8]) -> Option<Prebuilt> {
+    if bytes.len() < 4 {
+        return None;
+    }
+    let count = u32::from_le_bytes(bytes[0..4].try_into().ok()?) as usize;
+    let placed_bytes = count.checked_mul(64)?;
+    let body_end = 4usize.checked_add(placed_bytes)?;
+    if bytes.len() < body_end || bytes.len() - body_end > GRID_WORDS * 4 {
+        return None;
+    }
+    let read_f32 = |chunk: &[u8], off: usize| -> Option<f32> {
+        Some(f32::from_le_bytes(
+            chunk.get(off..off + 4)?.try_into().ok()?,
+        ))
+    };
+    let mut placed = Vec::with_capacity(count);
+    for i in 0..count {
+        let c = &bytes[4 + i * 64..4 + (i + 1) * 64];
+        let position_radius = bevy::math::Vec4::new(
+            read_f32(c, 0)?,
+            read_f32(c, 4)?,
+            read_f32(c, 8)?,
+            read_f32(c, 12)?,
+        );
+        let colour = Vec3::new(read_f32(c, 16)?, read_f32(c, 20)?, read_f32(c, 24)?);
+        let way = bevy::math::Vec4::new(
+            read_f32(c, 28)?,
+            read_f32(c, 32)?,
+            read_f32(c, 36)?,
+            read_f32(c, 40)?,
+        );
+        let aim = bevy::math::Vec4::new(
+            read_f32(c, 44)?,
+            read_f32(c, 48)?,
+            read_f32(c, 52)?,
+            read_f32(c, 56)?,
+        );
+        let raw_room = u32::from_le_bytes(c[60..64].try_into().ok()?);
+        let room = (raw_room != u32::MAX).then_some(raw_room as usize);
+        placed.push(GridLight {
+            position_radius,
+            colour,
+            way,
+            aim,
+            room,
+        });
+    }
+    let mut grid = bytes[body_end..].to_vec();
+    grid.resize(GRID_WORDS * 4, 0);
+    Some(Prebuilt { grid, placed })
+}
+
+fn scene_grid_key(loaded: &LoadedScene, game_key: &str) -> store::Key {
+    let mut hasher = blake3::Hasher::new();
+    let hash_str = |h: &mut blake3::Hasher, s: &str| {
+        h.update(&(s.len() as u64).to_le_bytes());
+        h.update(s.as_bytes());
+    };
+    let hash_f32s = |h: &mut blake3::Hasher, vals: &[f32]| {
+        h.update(&(vals.len() as u64).to_le_bytes());
+        for &v in vals {
+            h.update(&v.to_le_bytes());
+        }
+    };
+    hash_str(&mut hasher, GRID_CACHE_FORMAT);
+    hash_str(&mut hasher, game_key);
+    hash_str(&mut hasher, &loaded.name.to_ascii_lowercase());
+    hasher.update(&[
+        u8::from(loaded.lit),
+        u8::from(loaded.baked),
+        u8::from(wanted_in(loaded.baked)),
+    ]);
+    hash_str(&mut hasher, variable().unwrap_or(""));
+    hash_str(&mut hasher, TABLES[0]);
+    hash_str(&mut hasher, TABLES[1]);
+    hash_str(&mut hasher, FITTINGS);
+
+    hasher.update(&(loaded.rooms.len() as u64).to_le_bytes());
+    for room in &loaded.rooms {
+        hash_str(&mut hasher, &room.name.to_ascii_lowercase());
+        hasher.update(&(room.model.unwrap_or(usize::MAX) as u64).to_le_bytes());
+        hasher.update(&(room.visible.len() as u64).to_le_bytes());
+        for vis in &room.visible {
+            hash_str(&mut hasher, &vis.to_ascii_lowercase());
+        }
+        hasher.update(&(room.floor.len() as u64).to_le_bytes());
+        for tri in &room.floor {
+            for pt in tri {
+                hash_f32s(&mut hasher, pt);
+            }
+        }
+    }
+    hasher.update(&(loaded.doors.len() as u64).to_le_bytes());
+    for door in &loaded.doors {
+        hasher.update(&(door.model as u64).to_le_bytes());
+    }
+    hasher.update(&(loaded.instance_models.len() as u64).to_le_bytes());
+    for (&obj, &model) in &loaded.instance_models {
+        hasher.update(&obj.to_le_bytes());
+        hasher.update(&(model as u64).to_le_bytes());
+    }
+
+    let mut relevant: BTreeSet<usize> = loaded.rooms.iter().filter_map(|r| r.model).collect();
+    relevant.extend(loaded.doors.iter().map(|d| d.model));
+    relevant.extend(loaded.instance_models.values().copied());
+    let mut tex_names: BTreeSet<&str> = BTreeSet::new();
+    for idx in relevant {
+        let Some(placed) = loaded.models.get(idx) else {
+            continue;
+        };
+        hasher.update(&(idx as u64).to_le_bytes());
+        hash_str(&mut hasher, &placed.ir.name.to_ascii_lowercase());
+        hash_f32s(&mut hasher, &placed.offset);
+        hasher.update(&placed.facing.to_le_bytes());
+        hasher.update(&(placed.ir.lights.len() as u64).to_le_bytes());
+        for light in &placed.ir.lights {
+            hasher.update(&light.color[0].to_le_bytes());
+            hasher.update(&light.color[1].to_le_bytes());
+            hasher.update(&light.color[2].to_le_bytes());
+            hasher.update(&light.multiplier.to_le_bytes());
+            hasher.update(&light.radius.to_le_bytes());
+            hasher.update(&[u8::from(light.ambient_only)]);
+            if let Some(node) = placed.ir.nodes.get(light.node) {
+                for row in &node.world {
+                    hash_f32s(&mut hasher, row);
+                }
+            }
+        }
+        hasher.update(&(placed.ir.meshes.len() as u64).to_le_bytes());
+        for mesh in &placed.ir.meshes {
+            hash_str(&mut hasher, mesh.texture.as_deref().unwrap_or(""));
+            hash_str(&mut hasher, mesh.lightmap.as_deref().unwrap_or(""));
+            if let Some(name) = mesh.texture.as_deref() {
+                tex_names.insert(name);
+            }
+            if let Some(name) = mesh.lightmap.as_deref() {
+                tex_names.insert(name);
+            }
+            hash_f32s(&mut hasher, &mesh.self_illum);
+            if let Some(node) = placed.ir.nodes.get(mesh.node) {
+                for row in &node.world {
+                    hash_f32s(&mut hasher, row);
+                }
+            }
+            hasher.update(&(mesh.positions.len() as u64).to_le_bytes());
+            for p in &mesh.positions {
+                hash_f32s(&mut hasher, p);
+            }
+            hasher.update(&(mesh.normals.len() as u64).to_le_bytes());
+            for n in &mesh.normals {
+                hash_f32s(&mut hasher, n);
+            }
+            hasher.update(&(mesh.uv1.len() as u64).to_le_bytes());
+            for uv in &mesh.uv1 {
+                hash_f32s(&mut hasher, uv);
+            }
+            hasher.update(&(mesh.uv2.len() as u64).to_le_bytes());
+            for uv in &mesh.uv2 {
+                hash_f32s(&mut hasher, uv);
+            }
+            hasher.update(&(mesh.indices.len() as u64).to_le_bytes());
+            for &i in &mesh.indices {
+                hasher.update(&i.to_le_bytes());
+            }
+        }
+    }
+
+    let hash_tex = |h: &mut blake3::Hasher, name: &str, tex: &TextureIr| {
+        hash_str(h, name);
+        h.update(&tex.width.to_le_bytes());
+        h.update(&tex.height.to_le_bytes());
+        let enc = match tex.encoding {
+            Encoding::Rgba8 => 0u8,
+            Encoding::Bc1 => 1,
+            Encoding::Bc1Holes => 2,
+            Encoding::Bc3 => 3,
+            Encoding::Rgba16Float => 4,
+        };
+        h.update(&[enc]);
+        h.update(&(tex.mips.len() as u64).to_le_bytes());
+        for mip in &tex.mips {
+            h.update(&(mip.len() as u64).to_le_bytes());
+            h.update(mip);
+        }
+    };
+
+    hasher.update(&(tex_names.len() as u64).to_le_bytes());
+    for name in tex_names {
+        if let Some(tex) = loaded.textures.get(name) {
+            hash_tex(&mut hasher, name, tex);
+        }
+    }
+    hasher.update(&(loaded.stored_lightmaps.len() as u64).to_le_bytes());
+    for (name, tex) in &loaded.stored_lightmaps {
+        hash_tex(&mut hasher, name, tex);
+    }
+
+    let digest = hasher.finalize();
+    store::Key::of(GRID_CACHE_FORMAT, &[digest.as_bytes()])
+}
+
+/// Computes (or loads from `store`) the fitted lights GPU grid buffer and
+/// colocated volumetric lights off the main thread.
+pub fn build_for_scene(loaded: &LoadedScene, game_key: &str) -> Prebuilt {
+    let kind = format!("bake/{game_key}/{GRID_CACHE_FORMAT}");
+    let key = scene_grid_key(loaded, game_key);
+    let store = store::Store::open();
+    if let Some(store) = &store
+        && let Some(compressed) = store.get(&kind, &key)
+        && let Ok(bytes) = lz4_flex::decompress_size_prepended(&compressed)
+        && let Some(prebuilt) = decode_prebuilt(&bytes)
+    {
+        return prebuilt;
+    }
+
+    let fitted = if loaded.lit {
+        lights(loaded)
+    } else {
+        Vec::new()
+    };
+    bevy::log::info!("KJK_FITTED_LIGHTS: {} lights", fitted.len());
+    let bounds = crate::scene::room_bounds(loaded);
+    let fight = crate::fight_rooms::FightRooms::new(&loaded.rooms, &bounds);
+    let prebuilt = prebuild_from_lights(loaded, &fight, &fitted);
+
+    if let Some(store) = &store {
+        let raw = encode_prebuilt(&prebuilt);
+        let compressed = lz4_flex::compress_prepend_size(&raw);
+        let _ = store.put(&kind, &key, &compressed);
+    }
+    prebuilt
 }
 
 /// Puts `grid` (`grid`) in `GRID`, and makes `GRID` the first time.

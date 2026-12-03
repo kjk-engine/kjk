@@ -205,20 +205,46 @@ pub fn connect(
     conditions: Conditions,
     remember: bool,
 ) -> Result<Joining, String> {
+    connect_with_rules(
+        host,
+        credentials,
+        key,
+        conditions,
+        remember,
+        Arc::new(rules::RuleBook::defaults()),
+    )
+}
+
+/// [`connect`] passing `rules` into the joined client's prediction and rebase worlds.
+pub fn connect_with_rules(
+    host: Peer,
+    credentials: net::handshake::Credentials,
+    key: Option<net::handshake::JoinKey>,
+    conditions: Conditions,
+    remember: bool,
+    rules: Arc<rules::RuleBook>,
+) -> Result<Joining, String> {
     let kept = if remember {
         crate::seat_tokens::recall(&host)
     } else {
         None
     };
     let joined = match kept {
-        Some(token) => match with_token(host, token, &credentials, key, conditions) {
+        Some(token) => match with_token(
+            host,
+            token,
+            &credentials,
+            key,
+            conditions,
+            Arc::clone(&rules),
+        ) {
             Err(Attempt::Refused(net::handshake::Refusal::InUse)) => {
                 info!(target: "net", "the seat's kept token is in use: joining as a new player");
-                attempt(host, credentials, key, conditions)
+                attempt(host, credentials, key, conditions, rules)
             }
             joined => joined,
         },
-        None => attempt(host, credentials, key, conditions),
+        None => attempt(host, credentials, key, conditions, rules),
     };
     let joining = joined.map_err(|failed| match failed {
         Attempt::Refused(why) => format!("{host}: {}", crate::stance_sets::refusal_text(&why)),
@@ -240,6 +266,7 @@ fn with_token(
     credentials: &net::handshake::Credentials,
     key: Option<net::handshake::JoinKey>,
     conditions: Conditions,
+    rules: Arc<rules::RuleBook>,
 ) -> Result<Joining, Attempt> {
     let started = Instant::now();
     let patience = Duration::from_micros(net::link::TIMEOUT_US);
@@ -249,7 +276,7 @@ fn with_token(
             reconnect: Some(token),
             ..credentials.clone()
         };
-        match attempt(host, credentials, key, conditions) {
+        match attempt(host, credentials, key, conditions, Arc::clone(&rules)) {
             Err(Attempt::Refused(net::handshake::Refusal::InUse))
                 if started.elapsed() < patience =>
             {
@@ -280,8 +307,9 @@ fn attempt(
     credentials: net::handshake::Credentials,
     key: Option<net::handshake::JoinKey>,
     conditions: Conditions,
+    rules: Arc<rules::RuleBook>,
 ) -> Result<Joining, Attempt> {
-    let joined = attempt_through_lobby(host, credentials, key, conditions);
+    let joined = attempt_through_lobby(host, credentials, key, conditions, rules);
     crate::lobby_guest::ended();
     joined
 }
@@ -292,6 +320,7 @@ fn attempt_through_lobby(
     credentials: net::handshake::Credentials,
     key: Option<net::handshake::JoinKey>,
     conditions: Conditions,
+    rules: Arc<rules::RuleBook>,
 ) -> Result<Joining, Attempt> {
     let started = Instant::now();
     let clock = crate::solo::clock();
@@ -314,6 +343,7 @@ fn attempt_through_lobby(
             rebase_on: net::session::client::RebaseOn::Thread,
             rebase_every_us: net::session::client::REBASE_EVERY_US,
             rebuild_beside: true,
+            rules,
             ..ClientConfig::default()
         },
     )

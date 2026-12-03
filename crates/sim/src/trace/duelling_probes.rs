@@ -6,7 +6,7 @@
 mod late;
 mod missed;
 mod reach;
-mod stamina;
+pub(super) mod stamina;
 pub mod targeted;
 mod unguarded;
 
@@ -176,7 +176,9 @@ fn kata_uses_stamina() -> Result<String, String> {
 }
 
 /// Under Jedi Academy's rules the same kata uses up the older bar, a
-/// percentage of the pool, and no Stamina.
+/// percentage of the pool (a Force pool counted as at most
+/// `saber_moves.costs.force_pool_cap` points, `Kit::charged_pool`), and no
+/// Stamina.
 fn kata_uses_force_under_ja() -> Result<String, String> {
     let mut right = true;
     let mut said = Vec::new();
@@ -186,7 +188,8 @@ fn kata_uses_force_under_ja() -> Result<String, String> {
     ] {
         let mut sheet = Sheet::commoner();
         sheet.max_fp = kind.1;
-        let want = i32::from(sheet.pool()) * i32::from(rules::saber_moves::costs::KATA);
+        let pool = crate::combat::saber::Kit::of(&sheet).charged_pool();
+        let want = i32::from(pool) * i32::from(rules::saber_moves::costs::KATA);
         let spent = kata("ja", kind)?;
         right &= spent.older_used() == want && spent.stamina_used() == 0;
         said.push(format!(
@@ -521,13 +524,12 @@ fn speed_by_cause() -> Result<String, String> {
 fn flurry_speed_by_rank() -> Result<String, String> {
     use crate::combat::picks::Melee;
     use rules::saber_moves::styles::FLURRY_SPEED;
-    let kit = |flurry: u8, master: bool, line: Melee| Kit {
+    let kit = |flurry: u8, line: Melee| Kit {
         flurry,
-        master_flurry: master,
         picks: [line; 2],
         ..Kit::default()
     };
-    let ranks = [(1, false), (2, false), (2, true)];
+    let ranks = [1u8, 2, 3];
     let sped = [Move::S_TL2BR, Move::T1_TL_BR, Move::R_TL2BR];
     let mut wrong = Vec::new();
     let mut expect = |what: &str, kit: &Kit, style: Style, next: Move, want: f32| {
@@ -540,8 +542,8 @@ fn flurry_speed_by_rank() -> Result<String, String> {
             ));
         }
     };
-    for (rank, (flurry, master)) in ranks.into_iter().enumerate() {
-        let carrying = kit(flurry, master, Melee::Flurry);
+    for (rank, flurry) in ranks.into_iter().enumerate() {
+        let carrying = kit(flurry, Melee::Flurry);
         let want = f32::from(FLURRY_SPEED[rank]) / 1000.0;
         let what = format!("rank {rank}");
         for style in [Style::Dual, Style::Staff] {
@@ -556,14 +558,14 @@ fn flurry_speed_by_rank() -> Result<String, String> {
     }
     expect(
         "Power Attack",
-        &kit(2, true, Melee::Power),
+        &kit(3, Melee::Power),
         Style::Staff,
         Move::S_TL2BR,
         1.0,
     );
     expect(
         "no Flurry",
-        &kit(0, false, Melee::Flurry),
+        &kit(0, Melee::Flurry),
         Style::Staff,
         Move::S_TL2BR,
         1.0,
@@ -607,7 +609,7 @@ fn runs_after_a_backing_target() -> Result<String, String> {
 
 /// A melee target `apart` units away (centre to centre) that does not
 /// move, seen by a creature that holds its place.
-fn duel_sight(apart: f32) -> Sight {
+pub(crate) fn duel_sight(apart: f32) -> Sight {
     Sight {
         foe: SimId(2),
         gap: apart - TIP,
@@ -654,6 +656,20 @@ fn duel_sight(apart: f32) -> Sight {
         broken: false,
         parried: false,
         pain_until: 0,
+        veteran: false,
+        restrained: false,
+        older: 0,
+        pool: 0,
+        side_cost: 10,
+        can_jump: true,
+        grenade: None,
+        own_running: false,
+        own_rolling: false,
+        own_drawn: true,
+        foe_away: 0.0,
+        foe_around: 0.0,
+        foe_disabled: false,
+        foe_hit_at: 0,
     }
 }
 
@@ -843,7 +859,7 @@ fn pacing_is_saved() -> Result<String, String> {
         ..Pacing::default()
     };
     let mut out = Writer::default();
-    held.encode(&mut out);
+    held.encode_as(&mut out, true);
     let bytes = out.0;
     let again = Pacing::decode(&mut Reader::new("pace", &bytes)).map_err(|e| e.to_string())?;
     let old = bytes.len() - 177;
@@ -1004,8 +1020,9 @@ fn after_sidestep(
 }
 
 /// An Ordinary or Skilled fighter steps away from a kata 120 units off at a
-/// run, and not from one 130 units off, and holds no side key while it does,
-/// even after a sidestep. A boss does not step away.
+/// run, and not from one 130 units off. An Ordinary fighter holds no side key
+/// while it does, even after a sidestep. A boss does not step away. A Skilled
+/// fighter that may escape rolls to a side instead (`ai.choices.escapes`).
 fn steps_away_from_a_kata() -> Result<String, String> {
     let kata = |apart: f32| Sight {
         special: true,
@@ -1018,23 +1035,29 @@ fn steps_away_from_a_kata() -> Result<String, String> {
         (Reaction::StepAway, Reaction::None),
         (Reaction::Guard, Reaction::None),
     ];
-    let run = after_sidestep(|_| kata(120.0), Tier::Skilled, 5);
+    let run = after_sidestep(|_| kata(120.0), Tier::Ordinary, 5);
     let backs = run.iter().all(|(way, _, keys)| {
         *way == Way::Retreat && keys.forward < 0 && !keys.walk && keys.right == 0
     });
+    let escape = after_sidestep(|_| kata(120.0), Tier::Skilled, 1);
+    let rolls = escape
+        .iter()
+        .all(|(_, _, keys)| keys.right != 0 && keys.forward == 0 && !keys.attack);
     check(
-        got == want && backs,
+        got == want && backs && rolls,
         format!(
-            "120 and 130 units by tier {got:?}; backs away at a run, no side key {backs}: {run:?}"
+            "120 and 130 units by tier {got:?}; backs away at a run, no side key {backs}: {run:?}; a Skilled fighter rolls aside {rolls}: {escape:?}"
         ),
     )
 }
 
-/// A boss near a kata stands still with its guard up, and its other reads
-/// still work: a kata that leaves its target reeling is swung at.
+/// A boss near a kata that may not escape (its scripts set it to attack
+/// only) stands still with its guard up, and its other reads still work: a
+/// kata that leaves its target reeling is swung at.
 fn boss_guards_against_a_kata() -> Result<String, String> {
     let kata = |reeling| Sight {
         special: true,
+        restrained: true,
         reeling,
         ..duel_sight(120.0)
     };
@@ -1571,8 +1594,8 @@ fn blocked_charge_gives_up() -> Result<String, String> {
         .iter()
         .position(|(pace, _)| pace.charge == Charge::Run);
     let over = looked.iter().position(|(pace, _)| pace.again_at > 0);
-    let again = looked
-        .last()
+    let again = over
+        .and_then(|at| looked.get(at))
         .map(|(pace, _)| pace.again_at)
         .unwrap_or_default();
     let restarted = looked
@@ -1580,10 +1603,11 @@ fn blocked_charge_gives_up() -> Result<String, String> {
         .enumerate()
         .skip(over.unwrap_or(0))
         .any(|(look, (pace, _))| 1000 + 100 * (look as u64) < again && pace.charge != Charge::None);
+    let [least, most] = rules::ai::duelling::charge::AGAIN_MS;
     check(
         matches!((run, over), (Some(run), Some(over)) if over - run == 30)
-            && (1000 + 100 * over.unwrap_or(0) as u64 + 8_000
-                ..=1000 + 100 * over.unwrap_or(0) as u64 + 15_000)
+            && (1000 + 100 * over.unwrap_or(0) as u64 + least
+                ..=1000 + 100 * over.unwrap_or(0) as u64 + most)
                 .contains(&again)
             && !restarted,
         format!(
@@ -2033,6 +2057,15 @@ fn tiered(tier: Tier, style: Option<Style>, points: i32) -> Sight {
     sight
 }
 
+/// `sight` with its target stunned, so that the long special moves are open
+/// too (`pace::long_allowed`).
+fn disabled(sight: Sight) -> Sight {
+    Sight {
+        foe_disabled: true,
+        ..sight
+    }
+}
+
 /// The special moves a drive pressed the keys of, in the order it began them.
 fn begun(run: &[(Pacing, Keys)]) -> Vec<Special> {
     let before = std::iter::once(0).chain(run.iter().map(|(pace, _)| pace.special));
@@ -2087,7 +2120,8 @@ fn ordinary_stays_plain() -> Result<String, String> {
     )
 }
 
-/// A boss starts the special moves of its style, and a style names them.
+/// A boss starts the special moves of its style, and a style names them. Its
+/// target is stunned, so that the long moves are open too.
 fn boss_uses_its_style() -> Result<String, String> {
     let has = |style: Style, wanted: &[Special]| {
         wanted
@@ -2108,7 +2142,9 @@ fn boss_uses_its_style() -> Result<String, String> {
     let seen: Vec<(Style, Vec<Special>)> = styles
         .into_iter()
         .map(|style| {
-            let run = drive(600, true, |_| tiered(Tier::Boss, Some(style), 100));
+            let run = drive(600, true, |_| {
+                disabled(tiered(Tier::Boss, Some(style), 100))
+            });
             (style, begun(&run))
         })
         .collect();
@@ -2183,9 +2219,11 @@ fn refused_special_gives_up() -> Result<String, String> {
 }
 
 /// A boss never starts the same special move twice in a row when its style has
-/// more than one.
+/// more than one. Its target is stunned, so that the long moves are open too.
 fn no_special_twice() -> Result<String, String> {
-    let run = drive(1200, true, |_| tiered(Tier::Boss, Some(Style::Staff), 100));
+    let run = drive(1200, true, |_| {
+        disabled(tiered(Tier::Boss, Some(Style::Staff), 100))
+    });
     let moves = begun(&run);
     let twice = moves.windows(2).any(|pair| pair[0] == pair[1]);
     check(
@@ -2205,7 +2243,7 @@ fn chain_limits() -> Result<String, String> {
     let longest = TIERS.map(longest_chain);
     let longest: Vec<u8> = longest.into_iter().collect::<Result<_, _>>()?;
     check(
-        pressed == [2, 3, 5] && plain == [2, 2, 2] && longest[..] == pressed[..],
+        pressed == [2, 3, 5] && plain == [2, 2, 3] && longest[..] == pressed[..],
         format!(
             "limits against a tired target {pressed:?}, otherwise {plain:?}; longest chains a staff fighter of each tier made against a tired target {longest:?}"
         ),
@@ -2275,7 +2313,20 @@ fn reads_beat_the_rest() -> Result<String, String> {
 /// A creature rests between attacks for its tier's time: the thinks between
 /// the end of one swing and the start of the next.
 fn rests_between_attacks() -> Result<String, String> {
-    let bounds = [(1500, 3000), (1000, 2000), (500, 1500)];
+    let bounds = [
+        (
+            rules::ai::duelling::tiers::rest_ms::ORDINARY[0],
+            rules::ai::duelling::tiers::rest_ms::ORDINARY[1],
+        ),
+        (
+            rules::ai::duelling::tiers::rest_ms::SKILLED[0],
+            rules::ai::duelling::tiers::rest_ms::SKILLED[1],
+        ),
+        (
+            rules::ai::duelling::tiers::rest_ms::BOSS[0],
+            rules::ai::duelling::tiers::rest_ms::BOSS[1],
+        ),
+    ];
     let got: Vec<(Tier, u64, u64)> = TIERS
         .into_iter()
         .map(|tier| {

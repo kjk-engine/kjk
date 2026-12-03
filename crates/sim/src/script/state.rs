@@ -171,6 +171,14 @@ pub struct State {
     /// Creatures `SetOrientOnClick(FALSE)` keeps from turning in their
     /// conversations (TSL).
     pub unoriented: BTreeSet<u32>,
+    /// Objects `SetLockOrientationInDialog(TRUE)` keeps from turning toward
+    /// the listener in conversations; persists across conversations until
+    /// `SetLockOrientationInDialog(FALSE)` removes them.
+    pub lock_turn: BTreeSet<u32>,
+    /// Objects `SetLockHeadFollowInDialog(TRUE)` keeps from tracking the
+    /// listener with their head; persists across conversations until
+    /// `SetLockHeadFollowInDialog(FALSE)` removes them.
+    pub lock_head: BTreeSet<u32>,
     /// Objects `SetForceAlwaysUpdate(TRUE)` flagged (TSL): a conversation
     /// finds one of them as a line's speaker however far it stands from the
     /// owner (`dialogue::Step::speaker_for`).
@@ -514,6 +522,11 @@ pub struct Watched {
     /// When the last hit it took landed (`Fighter::last_attacker`).
     pub hit_at: u64,
     pub damaged_at: Option<u64>,
+    /// Staged cutscene damage (in hundredths of a hit point) owed since the
+    /// last damaged event (`Source::Script { staged: true, .. }`), which fires
+    /// `Hook::Damaged` even while a conversation holds the world without
+    /// releasing live-combat damage held back in `hp`.
+    pub staged_damage: i32,
 }
 
 /// The galaxy map: the planets scripts made available (shown) and
@@ -692,6 +705,37 @@ impl State {
         }
     }
 
+    /// Ends the forced move that `who` is carrying out when a script jumps
+    /// it (`JumpToLocation`, `JumpToObject`). The move is dropped only when
+    /// it is at the front of the queue and has started. Without this, the
+    /// move's timeout would later jump the body back to the place the move
+    /// was heading for. Brotherhood of Shadow's `vision3` jumps creatures
+    /// that are still on a forced move. The rest of the queue stays,
+    /// because KOTOR's `nwscript.nss` says that both routines add the jump
+    /// to the top of the action queue. A forced move queued but not yet
+    /// started also stays, and it starts after the jump from the new place.
+    pub fn end_forced_move(&mut self, who: ObjectId) {
+        let Some(queue) = self.actions.get_mut(&who.0) else {
+            return;
+        };
+        let forced_under_way = queue.first().is_some_and(|front| {
+            front.started_ms.is_some()
+                && matches!(
+                    front.action,
+                    Action::Move {
+                        force_ms: Some(_),
+                        ..
+                    }
+                )
+        });
+        if forced_under_way {
+            queue.remove(0);
+        }
+        if queue.is_empty() {
+            self.actions.remove(&who.0);
+        }
+    }
+
     /// A location value for `at` (metres) facing `yaw`: the same handle
     /// for the same place.
     pub(super) fn location(&mut self, at: [f32; 3], yaw: f32) -> Handle {
@@ -848,6 +892,14 @@ impl State {
         }
         out.u32(self.always_update.len() as u32);
         for object in &self.always_update {
+            out.u32(*object);
+        }
+        out.u32(self.lock_turn.len() as u32);
+        for object in &self.lock_turn {
+            out.u32(*object);
+        }
+        out.u32(self.lock_head.len() as u32);
+        for object in &self.lock_head {
             out.u32(*object);
         }
         out.u32(self.uncommandable.len() as u32);
@@ -1197,6 +1249,14 @@ impl State {
                 state.always_update.insert(input.u32()?);
             }
         }
+        if input.since(crate::since::save::TSL_CUTSCENE_VALIDATION) {
+            for _ in 0..input.u32()? {
+                state.lock_turn.insert(input.u32()?);
+            }
+            for _ in 0..input.u32()? {
+                state.lock_head.insert(input.u32()?);
+            }
+        }
         for _ in 0..input.u32()? {
             state.uncommandable.insert(input.u32()?);
         }
@@ -1453,9 +1513,14 @@ impl Watch {
         for (id, watched) in &self.seen {
             out.u32(*id);
             out.u32(watched.hp as u32);
-            out.u8(u8::from(watched.alive) | u8::from(watched.dead) << 1);
+            out.u8(u8::from(watched.alive)
+                | u8::from(watched.dead) << 1
+                | u8::from(watched.staged_damage > 0) << 2);
             out.u64(watched.hit_at);
             out.u64(watched.damaged_at.unwrap_or(u64::MAX));
+            if watched.staged_damage > 0 {
+                out.u32(watched.staged_damage as u32);
+            }
         }
         for last in [&self.attacked, &self.spelled] {
             out.u32(last.len() as u32);
@@ -1486,6 +1551,11 @@ impl Watch {
                 dead: life & 2 != 0,
                 hit_at: input.u64()?,
                 damaged_at: Some(input.u64()?).filter(|at| *at != u64::MAX),
+                staged_damage: if life & 4 != 0 {
+                    input.u32()? as i32
+                } else {
+                    0
+                },
             };
             watch.seen.insert(id, watched);
         }
@@ -1588,6 +1658,7 @@ fn decode_cast(input: &mut Reader) -> Result<Option<Cast>, DecodeError> {
         target,
         at,
         caught,
+        rolled: Vec::new(),
     }))
 }
 
@@ -1746,12 +1817,14 @@ fn encode_action(out: &mut Writer, action: &Action) {
             dialog,
             asker,
             cue,
+            after_talk,
         } => {
             out.u8(10);
             out.u32(with.0);
             out.string(dialog);
             out.u32(asker.map_or(u32::MAX, |id| id.0));
             encode_cue(out, *cue);
+            out.u32(after_talk.unwrap_or(u32::MAX));
         }
         Action::Hold { talk } => {
             out.u8(11);
@@ -1883,6 +1956,11 @@ fn decode_action(input: &mut Reader) -> Result<Action, DecodeError> {
             dialog: input.string()?,
             asker: optional_id(input)?,
             cue: decode_cue(input)?,
+            after_talk: if input.since(crate::since::save::FIX_STORY_BUGS_2026_12_01) {
+                optional_talk(input)?
+            } else {
+                None
+            },
         },
         11 => Action::Hold {
             talk: optional_talk(input)?,

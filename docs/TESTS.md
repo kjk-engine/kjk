@@ -80,7 +80,27 @@ hands` check, `stealth_spot`'s `player_sees_foe` check and
 `git_entry_keeps_template_fields` was changed on 2026-11-25 and awaits
 approval. A trigger made from its template now takes its template's tag
 even when its GIT entry writes another, as KOTOR 2's executable does. The
-entry's own tag is kept beside it for the playthrough routes. The
+entry's own tag is kept beside it for the playthrough routes.
+The battle music probe "a blow stamped ahead of the clock: none" and the event
+clock probes (issue 864, https://github.com/kjk-engine/kjk/issues/864) were
+proposed 2026-11-29 and await approval. They are not approved tests, and they
+run only through `kjk sim probes --only "battle music,event clock"`. A fighter
+that carries a blow stamped 5000 steps ahead of the current step starts no
+battle music, even with a hostile creature 12 m from the player. A load drops
+the fighters' events stamped after the loaded step, keeps the others, and keeps
+the events' sequence count.
+`door_template_tag_follows_game_rule` was proposed 2026-11-29 and awaits
+approval. A KOTOR 1 door made from its template keeps its template's tag,
+and a KOTOR 2 door takes the tag its GIT entry writes. In both games the
+door reads the rest of its GIT entry over its template.
+`hilt_stow` was proposed 2026-11-29 and awaits approval. It needs
+`--features rig`. It checks how a holstered lightsaber hangs from its belt
+loop. It measures every lightsaber hilt of the games and four bodies. It
+checks that the hilt's resting pose stays clear of the hips, the thigh and
+the shin while the thigh swings. It checks that the hilt swings in a run,
+settles after a stop, stays still at idle and ends in the same place at 30,
+60, 144 and 240 frames a second. It prints the time one hilt takes a frame.
+Its swing runs on made-up movement, not on the games' animations. The
 minds probe `leash_holds_on_its_edge` (issue 488) was also proposed
 2026-11-16 and awaits approval. It is not an approved test, and it runs
 only through `kjk sim probes`. `placeable_looks`'s `transition_holds_queue`
@@ -114,6 +134,44 @@ awaits approval. It checks that a mesh with a transparency hint above 1 is
 blended only when its texture has alpha, and that a skinned mesh keeps
 blending with the depth kept. It is not an approved test, and it runs only
 through `kjk sim probes`.
+The probe group "room objects" (issues 850 and 820) was proposed 2026-11-28
+and awaits approval. It checks that a mesh under a room model's node named
+after the model with an "a" added counts as an object, and that a mesh beside
+that node does not. It is not an approved test, and it runs only through
+`kjk sim probes --only "room objects"`.
+The probe group "seated characters in the games" (issues 824 and 808) was
+proposed 2026-11-29 and awaits approval. It steps TSLRCM's Iziz cantina
+(`503ond`) and Nar Shaddaa's pazaak den (`306nar`) for 120 ticks with nobody
+giving a command, and checks that the four seated gang members and the four
+seated pazaak players are where the level placed them at placement, after the
+first tick and after the 120th. It also checks that the party's arrival
+stands on the spot of six creatures in `101per` (Atton among them) and
+`301nar`, where a floor is drawn a little over the walkmesh. Each check passes
+and says it did not check when this machine has no KOTOR 2 install. The Iziz
+check also passes without checking when the Steam Workshop item is off
+(`KJK_WORKSHOP=on` turns it on), because only TSLRCM's `503ond` seats these
+characters. It is not an approved test, and it runs only through `kjk sim probes --only
+"seated characters in the games"`. The probes of the group "arrivals" for a
+floor drawn 2 cm, 10 cm and half a metre over the walkmesh were proposed the
+same day and await approval.
+The probe `edge_walls_island_jump` (issue 863) was proposed 2026-11-29 and
+awaits approval. It checks the walls round a low island in open ground. The
+island is a hole in the walkable floor, filled with non-walkable faces and a
+bump 0.1 m high, with floor all round it and no roof. A walker lifted a step is stopped
+at the wall, a jump 1.2 m up crosses it, and a Force jump 3.7 m up is
+stopped. It also checks that the wall stays whole round a bump 1.6 m high, a
+bump on a strip at the floor's edge with no floor beyond it, and a hole with
+no face in it. It fails on upstream/main, where the wall round the low island
+stops the jump. It is not an approved test, and it runs only through
+`kjk collision probes`.
+The probe `island arm in tar_m04aa` (issue 863) was proposed with it on
+2026-11-29 and also awaits approval. It runs only through
+`kjk collision probes k1 tar_m04aa`, and needs the game's files. It runs a
+player south over the arm of the hook-shaped island west of the three metal
+boxes, at x = 228.9, from y = 187.5 to y = 183.5. A player lifted a step is
+stopped at the north wall of the arm. A player at the height of a jump over
+the north grass crosses both walls of the arm. A player at the height of a
+Force jump is stopped. It fails on upstream/main, where the jump is stopped.
 The probe `story_restores_item_fields` of the group "save story" (issue 701)
 was proposed 2026-11-24 and awaits approval. It checks that a story restore
 keeps stacks that differ in upgrades or charges apart, keeps the plot,
@@ -486,6 +544,7 @@ runs.
 | `lighting_downloads` (approved 2026-11-23; fifth probe proposed 2026-11-26, the gate of one area and the sixth and seventh probes proposed 2026-11-26, awaiting approval) | `kjk_game::lighting_bakes::probes` (7, `--features rig`; no installs). A KOTOR 2 and a KOTOR 1 manifest read back from their text. A manifest of another game, one that names the wrong patch and one with no game do not read. A file that is no manifest and a missing file each give their own kind of failure (`the_manifest_reads_back`). A download installs when at least one area matches fully or partly. A report of 1 matching area and 9 that fall back is allowed, and so is a report of 1 partly matching area. A report of none is refused, and its refusal says "your game's files differ" and names "KOTOR II with TSLRCM". The report's sentences count the areas that show the lighting in full, in part and not at all. A refusal says whether the files differ or the bake's format is another (`the_install_needs_one_matching_area`). The check's key stays the same when a voice line is added. It changes when a mod's texture is added or changed, and it is the first key again once the texture is removed (`the_checks_key_follows_the_mods_and_not_the_voices`). An install refuses a zip of the wrong size or BLAKE3 before it writes anything. A right one unpacks into the store's `lighting/tsl` folder area by area, with its manifest. A second install replaces the first whole, and leaves no partial or old folder. The store's gc leaves the download alone. A zip with `../evil.txt` is refused as damaged, and the download can then be removed. A full disk and a denied write each give their own kind of failure (`an_install_unpacks_into_the_store_and_replaces_the_last`). A Steam Workshop item, the override folder and a `.mod` in the modules folder each name their mod, and the game's own files name none. A refusal names each mod that replaces the room files of the areas that differ, the mod with the most areas first, with at most three areas by name. TSLRCM's own Workshop item is never named, and without other mods the refusal is the sentences about the files and the patch alone (`a_refusal_names_the_mods_that_differ`). A second manifest reads back with its exact lines, is not read as a first manifest, and loads by its first line. Exact lines of another version are skipped (`the_second_manifest_reads_back`). A download installed from the first manifest and refreshed with the second keeps every byte of `manifest.txt`. kjk v0.21.0's reader of `fingerprint.txt`, kept unchanged in the probe, reads the same area, format and digests from each area after the refresh, and the game reads the exact lines. A refresh of another zip, or with an area folder missing, is refused as `not_installed` (`a_refresh_keeps_what_v0_21_reads`). |
 | `lighting_bake_in_the_viewer` (approved 2026-11-23) | `kjk_game::viewer::bake_probes` (3, `--features rig`; no installs). Of an area's sets, no set is chosen when all are refused. A set the game may take whole wins over one whose placeables differ, and of two alike the later one wins (`a_whole_bake_wins_over_lightmaps_only_and_the_later_wins`). The stored fill adds to a baked texel in linear light. No fill, or a black stored texel, leaves the lamps' light, and a texel with no lamp light takes the stored light times the fill (`the_stored_fill_adds_to_the_lamps_light`). A texel brighter than its floor keeps its own light. A darker one is raised to the floor, and nothing is added (`the_floor_is_the_least_a_texel_shows`). The sun's share in the alpha is kept in every case. |
 | `lighting_bake_by_lightmap_in_the_viewer` (proposed 2026-11-26, awaiting approval) | `kjk_game::viewer::bake_probes::fit_probes` (3, `--features rig`; no installs). In a set with exact lines, a lightmap whose PNG matches shows its PNG. A room lightmap whose PNG does not match, one that a mod adds and one that a mod renames are drawn from the player's stored lightmap at half its light, which the shader doubles back to its stored light. They take no fill, although `fill.txt` lists one of them, and their picture is the backdrop's bytes exactly. A backdrop that the bake left alone is kept as it is, and a `stored.txt` backdrop is drawn as before. A PNG that no room mesh draws shows as it did, and a set without exact lines leaves a lightmap it does not know alone (`a_room_lightmap_without_a_fitting_png_shows_its_stored_light`). A set is taken in full over the same files and in part when one lightmap differs. It is refused when no lightmap matches, so the area is drawn with the game's own lighting (`an_area_where_no_lightmap_matches_is_not_baked`). A crate that a mod adds first shifts the instance numbers of the others, and they keep their baked light under their old numbers. A table turned in place loses its baked light. A set without exact lines reads each placeable under its own number (`a_placeable_keeps_its_light_by_its_place`). |
+| `lightmaps_not_far_under_stored` (proposed 2026-11-29, issue 861, awaiting approval) | `kjk lighting sweep k1 tar_m02ab <set b>` and `tools/light-kinds/canon/sweep.py`, on a bake of KOTOR 1's `tar_m02ab` made by `tools/light-kinds/canon/canon.sh k1 tar_m02ab`; needs a K1 install, else skipped. The sweep gives each baked lightmap's mean brightness with its fill added, against the mean brightness of the game's own lightmap of the same name, over the texels the game's own lightmap lights. Under the bake rule before 2026-11-29, which judged the fill by the whole room's mean, `m02ab_02d_lm2` showed 0.183 of the game's own and `m02ab_02d_lm3` 0.530, and the test fails. With the fill judged for each lightmap, both show 1.00, and only `m02ab_01b_lm8`, a small lightmap that its room's share leaves at 0.455, is under 0.6 of the game's own, so the test keeps that one lightmap in a short list of lightmaps it allows. Any other lightmap under 0.6 fails the test, as it makes `sweep.py` exit with 1. |
 | `lighting_pack_sets` (approved 2026-11-23) | `kjk::probes::lighting_pack` (3, `--features rig`; no installs), the sets `kjk lighting pack` takes, on folders of bakes made in the test. The pack takes the files the game loads from each finished set `b`. It leaves out set `a`, a set with no fingerprint, and a set baked with the stored backdrop before `stored.txt`. A set whose `stored.txt` names its backdrop is packed. After both games are packed into one folder, `SHA256SUMS` lists the zip and the manifest of each. A second pack writes the same zip and the same `SHA256SUMS` (`the_pack_takes_finished_b_sets_alone`). `modules-k1.txt` bakes `ebo_m40aa` and `ebo_m41aa` with the settings of `ebo_m12aa`, whose area they share. The pack ships the set of `ebo_m12aa` and lists the other two as left out. Two modules the list does not tie together stop the pack (`the_pack_ships_the_set_of_the_module_that_gives_its_settings`). A set of format 1 stops the pack before it writes anything (`the_pack_stops_at_a_set_of_an_old_format`). |
 | `weather_in_scenes` (proposed 2026-10-08, approved on 2026-11-16) | `kjk::probes::weather` (10, `--features rig`): the six copies on a hexagon of 4.5 m round the camera turning with it, a particle folded into the 10 m square, the copies gone in a dry room and back outside, still out 5.9 s after the rain stops and gone at 6 s; Dxun rains, Telos snows, K1 has none; a storm strikes every 5 to 10 s (flashes of clips 1 to 3 within 9.9 m aside and 10 m up, and distant thunder), never at chance 0, its flash light copied into the shared light list and gone after, indoors nothing; TSL's `fx_lightning01` and four thunder sounds load |
 | `script_room_clips` (proposed 2026-10-07, approved on 2026-11-16) | `kjk::probes::script_room_clips` (1, `--features rig`, TSL install else skipped): with the sim playing `scriptloop01` on `103pert` since 0 ms and stepped 2 s, Peragus's room plays it and its emitters have particles; no other room plays a script's clip |

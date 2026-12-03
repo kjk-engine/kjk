@@ -10,3 +10,14 @@
 /.claude/launch.json
 THIRD-PARTY-LICENSES.html
 __pycache__/
+
+# Proprietary NVIDIA NGX / DLSS / Streamline binaries (do not commit or redistribute)
+nvngx*.dll
+nvngx*.so
+nvngx*.lib
+libnvidia-ngx*.so*
+sl.*.dll
+sl.*.so
+sl.*.lib
+dlss_*.dll
+dlss_*.so

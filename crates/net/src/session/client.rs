@@ -111,7 +111,7 @@ const SNAP_UNITS: f32 = 64.0;
 const UNITS_PER_METRE: f32 = 1.0 / sim::motion::UNIT;
 
 /// How a client runs.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone)]
 pub struct ClientConfig {
     pub link: link::Config,
     /// Keeps each rebuilt snapshot's epoch, tick and hash for
@@ -144,6 +144,26 @@ pub struct ClientConfig {
     /// the next frame, or earlier when something reads the snapshots the
     /// client keeps. It is counted and checked as a rebuild made at once.
     pub rebuild_beside: bool,
+    /// Runtime rulebook used when building prediction and rebase worlds.
+    pub rules: Arc<sim::RuleBook>,
+}
+
+impl Default for ClientConfig {
+    fn default() -> Self {
+        Self {
+            link: link::Config::default(),
+            audit: false,
+            keep: false,
+            margins: Margins::default(),
+            rejoin_us: 0,
+            rebase_on: RebaseOn::default(),
+            rebase_every_us: 0,
+            key: None,
+            nonce_key: [0; 32],
+            rebuild_beside: false,
+            rules: Arc::new(sim::RuleBook::defaults()),
+        }
+    }
 }
 
 /// Snapshots since the last `take_snapshots`: the host's, rebuilt, and
@@ -500,6 +520,7 @@ impl Play {
 struct Session {
     link: Link,
     rate: TickRate,
+    rules: Arc<sim::RuleBook>,
     seat: Seat,
     epoch: u16,
     ring: ClientRing,
@@ -619,6 +640,7 @@ impl Client {
         now: NetTime,
         config: ClientConfig,
     ) -> Result<Client, WireError> {
+        let key = config.key;
         Ok(Client {
             config,
             server,
@@ -628,7 +650,7 @@ impl Client {
                 server,
                 nonce,
                 credentials.clone(),
-                config.key,
+                key,
             )?)),
             credentials,
             nonce,
@@ -654,6 +676,7 @@ impl Client {
 
     /// The next thing that happened.
     pub fn poll_event(&mut self) -> Option<ClientEvent> {
+        self.land_rebuild(false);
         self.events.pop_front()
     }
 
@@ -914,6 +937,7 @@ impl Client {
         self.state = State::Connected(Box::new(Session {
             link,
             rate,
+            rules: Arc::clone(&self.config.rules),
             seat: Seat(0),
             epoch: 0,
             ring: ClientRing::new(0, self.ring_size()),
@@ -1343,10 +1367,16 @@ impl Client {
                 let held = tick
                     .and_then(|tick| session.ring.get(tick))
                     .map(|rebuilt| (*rebuilt.snapshot).clone());
+                let needs_start = session.play.is_none();
                 if let (Some(held), Some(play)) = (held, session.play.as_mut()) {
                     play.hold(held);
                 }
-                self.events.push_back(ClientEvent::Held { tick });
+                if needs_start && tick.is_some() {
+                    self.try_start(now);
+                }
+                if matches!(self.state, State::Connected(_)) {
+                    self.events.push_back(ClientEvent::Held { tick });
+                }
             }
             Message::Installed {
                 epoch,
@@ -1509,7 +1539,11 @@ impl Client {
             return;
         };
         let snapshot = newest.snapshot.clone();
-        let world = match SimWorld::from_snapshot(&snapshot, level.clone()) {
+        let world = match SimWorld::from_snapshot_with_rules(
+            &snapshot,
+            level.clone(),
+            Arc::clone(&self.config.rules),
+        ) {
             Ok(world) => world,
             Err(error) => {
                 self.leave(now, Refusal::Level(other_world(&error)));
@@ -1559,7 +1593,14 @@ impl Client {
                     .before
                     .as_ref()
                     .zip(session.level.clone())
-                    .and_then(|(before, old)| SimWorld::from_snapshot(before, old).ok())
+                    .and_then(|(before, old)| {
+                        SimWorld::from_snapshot_with_rules(
+                            before,
+                            old,
+                            Arc::clone(&self.config.rules),
+                        )
+                        .ok()
+                    })
                     .and_then(|mut world| {
                         let after = world.install(level.clone(), announcement.arrival()).ok()?;
                         Some((world, after))
@@ -1891,6 +1932,10 @@ impl Client {
                     self.rejoin_attempt(now, false);
                     return self.poll_transmit(now);
                 }
+                self.land_rebuild(false);
+                let State::Connected(session) = &mut self.state else {
+                    return self.poll_transmit(now);
+                };
                 confirm_idle(session);
                 let bytes = session.link.poll_transmit(now)?;
                 if let Some(newest) = session.pending_newest.take()
@@ -1911,7 +1956,16 @@ impl Client {
         match &self.state {
             State::Ended(_) => None,
             State::Joining(handshake) => handshake.next_deadline(),
-            State::Connected(session) => session.link.next_deadline(),
+            State::Connected(session) => {
+                if session
+                    .rebuilding
+                    .as_ref()
+                    .is_some_and(|rebuilding| rebuilding.thread.is_ready())
+                {
+                    return Some(NetTime(0));
+                }
+                session.link.next_deadline()
+            }
         }
     }
 }
@@ -2343,6 +2397,7 @@ fn start_rebase(session: &mut Session, now: NetTime) {
         spare,
         base,
         level,
+        rules: Arc::clone(&session.rules),
         seat: session.seat,
         others,
         rate: session.rate,

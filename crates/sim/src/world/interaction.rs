@@ -55,7 +55,7 @@ pub(super) fn interact(
     mut players: Query<(&Id, &Avatar, &mut Player, Option<&Fighting>)>,
     mut objects: Query<(&Id, &mut Object)>,
     creatures: Query<(&Id, &Player, &Fighting), Without<Avatar>>,
-    (scripts, tabled): (Res<scripts::Scripts>, Res<Tabled>),
+    (scripts, tabled, rulebook): (Res<scripts::Scripts>, Res<Tabled>, Res<RuleBookRes>),
     (talking, holding, embattled, held): (
         Res<Talking>,
         Res<Holding>,
@@ -101,11 +101,18 @@ pub(super) fn interact(
     let standing: Vec<(SimId, [f32; 3], f32, bool)> = players
         .iter()
         .map(|(id, _, player, fighting)| {
-            let alive = fighting.is_none_or(|fighting| fighting.0.alive());
-            (id.0, player.0.origin, player.0.maxs_z, alive)
+            let talkable = fighting.is_none_or(|fighting| {
+                fighting.0.alive() && !fighting.0.force.stunned(clock.time_ms)
+            });
+            (id.0, player.0.origin, player.0.maxs_z, talkable)
         })
         .chain(creatures.iter().map(|(id, player, fighting)| {
-            (id.0, player.0.origin, player.0.maxs_z, fighting.0.alive())
+            (
+                id.0,
+                player.0.origin,
+                player.0.maxs_z,
+                fighting.0.alive() && !fighting.0.force.stunned(clock.time_ms),
+            )
         }))
         .collect();
     let body_at = |id: SimId| {
@@ -223,13 +230,14 @@ pub(super) fn interact(
             let seated = seated.iter().map(|(id, player)| (*id, player));
             let watchable = watchable((&seats, lent_fighter), at_tables, (who.0, clock.time_ms));
             let met = with_tables(&talkers, seated, &watchable);
-            let pick = key_use(&level.0, &all, &user, &met).filter(|pick| match *pick {
-                KeyUse::Creature(_) => !unclickable(ObjectKind::Creature, Verb::Talk),
-                KeyUse::Object(index) => find(&objects, index).is_none_or(|at| {
-                    let object = &objects[at].1;
-                    !unclickable(object.kind, uses::default_verb(object))
-                }),
-            });
+            let pick =
+                key_use(&level.0, &all, &user, &met, &rulebook.0).filter(|pick| match *pick {
+                    KeyUse::Creature(_) => !unclickable(ObjectKind::Creature, Verb::Talk),
+                    KeyUse::Object(index) => find(&objects, index).is_none_or(|at| {
+                        let object = &objects[at].1;
+                        !unclickable(object.kind, uses::default_verb(object))
+                    }),
+                });
             if let Some(KeyUse::Creature(creature)) = pick {
                 ps.flags |= motion::motion_flags::USE_SPENT;
                 used.0.push((creature, who.0));
@@ -286,14 +294,11 @@ pub(super) fn interact(
             if !uses::applies(&objects[at].1, verb, creature.is_some_and(|c| c.3)) {
                 continue;
             }
+            let book = &rulebook.0;
             let creature = creature.map(|(_, origin, ..)| scale(*origin, UNIT));
             let kind = objects[at].1.kind;
-            let target = uses::Target::new(index, creature, placed).aimed(
-                &level.0,
-                kind,
-                &facts,
-                scale(user.origin, UNIT),
-            );
+            let target = uses::Target::new_with_rules(index, creature, placed, book)
+                .aimed_with_rules(&level.0, kind, &facts, scale(user.origin, UNIT), book);
             let states = states.get_or_insert_with(|| {
                 level.0.states(
                     objects
@@ -304,7 +309,15 @@ pub(super) fn interact(
             if unclickable(kind, verb)
                 || fighting.is_some_and(|fighting| !fighting.0.alive())
                 || reviving.0 & party::bit(seat) != 0
-                || !uses::may_use(&level.0, states.as_deref(), &user, &target, kind, verb)
+                || !uses::may_use_with_rules(
+                    &level.0,
+                    states.as_deref(),
+                    &user,
+                    &target,
+                    kind,
+                    verb,
+                    book,
+                )
             {
                 continue;
             }
@@ -449,6 +462,7 @@ pub(super) fn talkers<'a>(
     let mut talkers: Vec<Body> = creatures
         .filter(|(id, _, fighting)| {
             fighting.0.alive()
+                && !fighting.0.force.stunned(time_ms)
                 && fighting.0.mind.leader.is_none()
                 && fighting.0.combat_until <= time_ms
                 && lent != Some(id.0)
@@ -563,9 +577,10 @@ pub(super) fn key_use(
     objects: &[&Object],
     user: &MotionState,
     talkers: &[Body],
+    book: &rules::RuleBook,
 ) -> Option<KeyUse> {
     use crate::combat::mind;
-    let from = |eye| key_use_from(level, objects, user, talkers, eye);
+    let from = |eye| key_use_from(level, objects, user, talkers, eye, book);
     from(mind::crosshair(user)).or_else(|| from(mind::eye(user)))
 }
 
@@ -576,10 +591,13 @@ fn key_use_from(
     user: &MotionState,
     talkers: &[Body],
     eye: [f32; 3],
+    book: &rules::RuleBook,
 ) -> Option<KeyUse> {
     let states = level.states(objects.iter().map(|object| (object.index, &object.state)));
     let (forward, _, _) = math::angle_vectors(user.view);
-    let reach = math::mad(eye, TALK_DISTANCE, forward);
+    let talk_distance = book.scripts.talk.conversation_range / UNIT;
+    let use_distance = book.interaction.using.distance;
+    let reach = math::mad(eye, talk_distance, forward);
     let mut trace = level.with(states.as_deref(), |world| {
         Bodies::new(world, talkers).trace(
             scale(eye, UNIT),
@@ -589,7 +607,7 @@ fn key_use_from(
         )
     });
     let body = trace.entity.filter(|entity| entity & BODY != 0);
-    let within = USE_DISTANCE / TALK_DISTANCE;
+    let within = use_distance / talk_distance;
     // A creature past the use distance gives way to a usable placeable
     // before it (Davik's ramp, invisible, a companion behind it); talked to
     // when there is none.
@@ -630,14 +648,15 @@ fn key_use_from(
         .iter()
         .filter_map(|object| {
             let facts = object.facts.as_ref()?;
-            let distance = containers::ahead(me, [forward[0], forward[1]], facts.position)?;
+            let distance =
+                containers::ahead_with_rules(me, [forward[0], forward[1]], facts.position, book)?;
             // (Its middle may stand a little inside the wall it is fixed
             // to.)
             let speaks = (trace.fraction >= 1.0 || distance <= open + USE_SLACK_M)
                 && object.kind == ObjectKind::Placeable
                 && facts.useable
                 && crate::script::hooks::speaks(facts)
-                && (facts.position[2] - me[2]).abs() <= uses::HEIGHT_REACH_M;
+                && (facts.position[2] - me[2]).abs() <= book.interaction.using.height_reach_m;
             (facts.container || speaks).then_some((distance, object.index))
         })
         .min_by(|a, b| a.0.total_cmp(&b.0))

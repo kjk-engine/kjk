@@ -48,7 +48,7 @@ const QUIT: &str = "GBL_QUIT_SWOOP";
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(super) fn steer(
-    clock: Res<Clock>,
+    (clock, rulebook): (Res<Clock>, Res<super::RuleBookRes>),
     level: Res<Static>,
     mut inputs: ResMut<Inputs>,
     mut game: ResMut<Minigame>,
@@ -87,11 +87,13 @@ pub(super) fn steer(
         .iter()
         .map(|(seat, command)| (seat.0, *command))
         .collect();
-    // Which of them a conversation holds, by the seat that sent it.
+    // Which of them a conversation holds, by the seat that sent it (every
+    // seat while a party conversation runs, even without a body in the area).
+    let party = scripts.state.talk.party().is_some();
     let talking = talking_seats(&scripts.state.talk, &creatures);
     let held: Vec<bool> = commands
         .iter()
-        .map(|(seat, _)| talking.contains(seat))
+        .map(|(seat, _)| party || talking.contains(seat))
         .collect();
     let alone = course.runs.is_empty() && course.gunners.is_empty();
     if let ([only], true) = (commands.as_mut_slice(), alone) {
@@ -100,7 +102,7 @@ pub(super) fn steer(
     for ((seat, command), _) in commands.iter_mut().zip(held).filter(|(_, held)| *held) {
         *command = course.hold(rules, *seat, command);
     }
-    let raised = course.step(rules, &commands, clock.msec, clock.tick);
+    let raised = course.step_with_rules(rules, &commands, clock.msec, clock.tick, &rulebook.0);
     if world_turret(&level.0, rules) {
         let states = super::door_states(&level.0, &doors);
         let area = Area {

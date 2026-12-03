@@ -90,8 +90,10 @@ pub const LENT_FILES: &str = "kotor2-lent/files";
 
 /// The feats of KOTOR 2's `feat.2da` left out by the owner's ruling,
 /// although a KOTOR 1 class could have them: Droid Interface, which KOTOR
-/// 2 grants its Expert Droid.
-const FEATS_LEFT_OUT: [&str; 1] = ["DROID_INTERFACE"];
+/// 2 grants its Expert Droid, and Finesse: Lightsabers, which is
+/// redundant in KOTOR 1 because lightsabers already use Dexterity when
+/// higher.
+const FEATS_LEFT_OUT: [&str; 2] = ["DROID_INTERFACE", "FINESSE_LIGHTSABERS"];
 
 /// The label every Class Skill feat of KOTOR 2's `feat.2da` starts with.
 /// The rest of the label is its skill's `skills.2da` label in capitals with

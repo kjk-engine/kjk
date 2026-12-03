@@ -87,7 +87,7 @@ pub fn feats(discovery: &Discovery, game: &str, module: &str) -> ExitCode {
                 ..sheet
             };
             let aim = |sheet: &Sheet, hand: u8| {
-                sim::combat::damage::attack_bonus(sheet, &pistol)
+                sim::combat::damage::attack_bonus(sheet, &pistol, passive::Game::named(game))
                     + passive::hand_attack(sheet, hand)
             };
             let single = Sheet {

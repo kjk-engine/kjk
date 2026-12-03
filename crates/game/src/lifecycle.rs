@@ -305,7 +305,22 @@ impl Installer {
         anims: Arc<AnimTable>,
         imported: bool,
     ) -> Result<Self, String> {
-        let install = installs::open(discovery, game)?;
+        Self::open_with_profile(discovery, game, anims, imported, None)
+    }
+
+    /// Opens an installer for `game`, staging `profile` when provided and
+    /// matching `game`.
+    pub fn open_with_profile(
+        discovery: &Discovery,
+        game: Game,
+        anims: Arc<AnimTable>,
+        imported: bool,
+        profile: Option<&crate::profile::LoadedProfile>,
+    ) -> Result<Self, String> {
+        let install = match profile.filter(|loaded| loaded.profile.game == game) {
+            Some(loaded) => installs::open_with_profile(discovery, game, loaded, None)?,
+            None => installs::open(discovery, game)?,
+        };
         let areas = crate::import_verbs::area_cache(&install, imported);
         Ok(Installer {
             game,
@@ -468,7 +483,7 @@ impl Installer {
         resolver: &Resolver,
         level: &sim::Level,
     ) -> std::collections::BTreeMap<String, std::sync::Arc<asset_odyssey::model::ModelIr>> {
-        let names: std::collections::BTreeSet<String> = level
+        let names: Vec<String> = level
             .scripts()
             .into_iter()
             .flat_map(|library| library.dialogues())
@@ -478,14 +493,16 @@ impl Installer {
             })
             .map(|name| name.to_ascii_lowercase())
             .filter(|name| !name.is_empty())
-            .collect();
-        names
+            .collect::<std::collections::BTreeSet<String>>()
             .into_iter()
-            .filter_map(|name| {
-                let model = viewer::model(resolver, &name).ok()??;
-                Some((name, std::sync::Arc::new(model)))
-            })
-            .collect()
+            .collect();
+        viewer::par_map(&names, |name| {
+            let model = viewer::model_arc(resolver, name).ok()??;
+            Some((name.clone(), model))
+        })
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
     /// `module`'s entry area as a scene, with its sound read, and how long

@@ -21,16 +21,25 @@ pub(super) fn fire(
     history: Res<history::History>,
     sent: Res<TorsoSent>,
     mut next_id: ResMut<NextId>,
-    (mut hits, mut battering): (ResMut<Hits>, ResMut<objects::Battering>),
+    (mut hits, mut battering, mut shot_traps): (
+        ResMut<Hits>,
+        ResMut<objects::Battering>,
+        ResMut<traps::Shot>,
+    ),
     mut heals: ResMut<Heals>,
-    (scripts, scene, talking, rules): (
+    (scripts, scene, talking, rules, rulebook): (
         Res<scripts::Scripts>,
         Res<super::scene::Held>,
         Res<super::Talking>,
         Res<super::Rules>,
+        Res<super::RuleBookRes>,
     ),
     (mut casts, mut spent): (ResMut<scripts::Casts>, ResMut<scripts::Spent>),
-    objects: Query<&Object>,
+    (objects, placed, mines): (
+        Query<&Object>,
+        Query<(&Id, &Object)>,
+        Query<(&Id, &Object, &Placed)>,
+    ),
     mut actors: Query<(
         &Id,
         Option<&Avatar>,
@@ -41,6 +50,7 @@ pub(super) fn fire(
     )>,
     mut commands: Commands,
 ) {
+    let rulebook = &rulebook.0;
     let states = door_states(&level.0, &objects);
     let lent = super::lent(&scripts.state.party);
     spent.0.clear();
@@ -75,6 +85,14 @@ pub(super) fn fire(
                 )
             }),
     );
+    let bashable = objects::bodies(
+        placed
+            .iter()
+            .filter(|(_, object)| object.kind == crate::module::ObjectKind::Placeable),
+        objects::Regard::of(&level.0, &scripts.state),
+    );
+    let mines =
+        traps::shootable_bodies_with_rules(&level.0, &scripts.state, mines.iter(), rulebook);
     // Each living character's side and place, for a squad stim's reach.
     let sides: Vec<(SimId, [f32; 3], bool, u8)> = actors
         .iter()
@@ -123,7 +141,7 @@ pub(super) fn fire(
         // The bar's size is the sheet's own (`Sheet::pool`), whatever runs
         // on it; the rest reads what runs on it.
         let base = sheet_of(sheet, object);
-        let sheet = effects::sheet_now(base, fighter, clock.time_ms);
+        let sheet = effects::sheet_now_with_rules(base, fighter, clock.time_ms, rulebook);
         // An item: its use begun on a press (spent then) or from its
         // action (`Pack::queued`, spent as it lands), landing at its
         // end; the weapon waits for it.
@@ -138,13 +156,14 @@ pub(super) fn fire(
             used,
             cast,
             spent: row,
-        } = items::press(
+        } = items::press_with_rules(
             fighter,
             &sheet,
             held_buttons,
             clock.time_ms,
             authority,
             scripted,
+            rulebook,
         );
         // The item leaves its holder's goods as a button's use begins, or
         // as an action's lands (`item_uses::spend`).
@@ -158,15 +177,17 @@ pub(super) fn fire(
                 target: script_ncs::vm::ObjectId(id.0.0),
                 at: player.0.origin.map(|axis| axis * UNIT),
                 caught: Vec::new(),
+                rolled: Vec::new(),
             });
         }
         // A squad stim heals its user's side nearby (the party, or its
         // faction).
         if let Some(points) = squad {
+            let squad_reach = rulebook.items.squad_stim.reach_m / UNIT;
             let mine = sides.iter().find(|(own, ..)| *own == id.0);
             for &(other, at, party, faction) in &sides {
                 let near = mine.is_some_and(|&(_, here, my_party, my_faction)| {
-                    math::length(math::sub(at, here)) <= items::SQUAD_REACH
+                    math::length(math::sub(at, here)) <= squad_reach
                         && party == my_party
                         && (party || faction == my_faction)
                 });
@@ -182,7 +203,7 @@ pub(super) fn fire(
         if used || fighter.pack.using.is_some() {
             // A gun's timer runs on while an item is used (a blade's runs
             // in its own step), so it is ready when the use lands.
-            if !used && held(&sheet, fighter).delivery.ranged() {
+            if !used && held_with_rules(&sheet, fighter, rulebook).delivery.ranged() {
                 weapons::count_down(&mut fighter.weapon_wait_ms, clock.msec);
             }
             fighter.shooting.lower();
@@ -211,12 +232,13 @@ pub(super) fn fire(
         {
             stow_grenade(fighter, items::Readied::Off, false);
         }
-        if let Some((carried, strength)) = grenades::pull(
+        if let Some((carried, strength)) = grenades::pull_with_rules(
             &mut fighter.pack,
             (&usable, sheet.picks.item(items::Shelf::Grenade)),
             fighter.weapon_wait_ms,
             throwing,
             clock.time_ms,
+            rulebook,
         ) {
             if authority {
                 spent.0.push((id.0, carried.row));
@@ -226,8 +248,10 @@ pub(super) fn fire(
             if readied {
                 stow_grenade(fighter, items::Readied::Off, false);
             }
-            fighter.weapon_wait_ms = fighter.weapon_wait_ms.max(0) + grenades::REFIRE_MS;
-            fighter.combat_until = clock.time_ms + COMBAT_MS;
+            let throw_rules = &rulebook.grenades.throw;
+            let fuse_ms_rule = rulebook.grenades.flight.fuse_ms;
+            fighter.weapon_wait_ms = fighter.weapon_wait_ms.max(0) + throw_rules.refire_ms;
+            fighter.combat_until = clock.time_ms + rulebook.combat.timing.combat_ms;
             fighter.covert.attacked(clock.time_ms);
             fighter.force.tricked = 0;
             motion::react(
@@ -238,7 +262,7 @@ pub(super) fn fire(
             );
             let ps = &player.0;
             let (forward, ..) = math::angle_vectors(ps.view);
-            let base = muzzle(ps, grenades::MUZZLE);
+            let base = muzzle(ps, throw_rules.muzzle);
             let row = if launcher {
                 grenades::launched(carried.row)
             } else {
@@ -252,7 +276,8 @@ pub(super) fn fire(
             fighter.pack.last.0 = row;
             let homing = grenades::homing(row);
             let (velocity, fuse_ms) = if homing {
-                let end = math::mad(base, grenades::LAUNCH_REACH, forward);
+                let launch_reach = rulebook.grenades.launched.reach_m / UNIT;
+                let end = math::mad(base, launch_reach, forward);
                 let bodies = shots.met(id.0, targets.met_by(id.0));
                 let met = level.0.with(states.as_deref(), |world| {
                     Bodies::new(world, &bodies).skipping(id.0.0 | BODY).trace(
@@ -262,18 +287,19 @@ pub(super) fn fire(
                         SHOT,
                     )
                 });
-                let speed = grenades::homing_speed(grenades::LAUNCH_REACH * met.fraction);
-                let reach_ms = (grenades::LAUNCH_REACH / speed * 1000.0) as u64;
+                let speed =
+                    grenades::homing_speed_with_rules(launch_reach * met.fraction, rulebook);
+                let reach_ms = (launch_reach / speed * 1000.0) as u64;
                 (scale(forward, speed), reach_ms)
             } else {
-                let mut velocity = scale(forward, grenades::SPEED * strength);
-                velocity[2] += grenades::LIFT;
+                let mut velocity = scale(forward, throw_rules.speed * strength);
+                velocity[2] += throw_rules.lift;
                 let fuse_ms = if scene_throw {
-                    let drop = base[2] - (ps.origin[2] + motion::SOLE_Z) - grenades::HALF_SIZE;
-                    let flight = grenades::lob_seconds(velocity[2], drop);
-                    ((flight * 1000.0) as u64).min(grenades::FUSE_MS)
+                    let drop = base[2] - (ps.origin[2] + motion::SOLE_Z) - throw_rules.half_size;
+                    let flight = grenades::lob_seconds_with_rules(velocity[2], drop, rulebook);
+                    ((flight * 1000.0) as u64).min(fuse_ms_rule)
                 } else {
-                    grenades::FUSE_MS
+                    fuse_ms_rule
                 };
                 (velocity, fuse_ms)
             };
@@ -287,7 +313,7 @@ pub(super) fn fire(
                     base,
                     from_ms: clock.time_ms,
                     velocity: velocity.map(f32::round_ties_even),
-                    half_size: grenades::HALF_SIZE,
+                    half_size: throw_rules.half_size,
                     blockable: false,
                     until_ms: clock.time_ms + fuse_ms,
                     lob: Some(grenades::Lob {
@@ -303,7 +329,7 @@ pub(super) fn fire(
             fighter.shooting.lower();
             continue;
         }
-        let weapon = held(&sheet, fighter);
+        let weapon = held_with_rules(&sheet, fighter, rulebook);
         // The grenade button takes over from the trigger: a gun's timer
         // runs out (a blade's runs in its own step) and the charge begins.
         let readying = throwing
@@ -346,10 +372,13 @@ pub(super) fn fire(
         if switching {
             fighter.shooting.drop_steadying();
         }
-        let blasters = [0, 1].map(|hand| match in_hand(&sheet, fighter, hand).delivery {
-            Delivery::Blaster(own) if pair => own,
-            _ => blaster,
-        });
+        let blasters =
+            [0, 1].map(
+                |hand| match in_hand_with_rules(&sheet, fighter, hand, rulebook).delivery {
+                    Delivery::Blaster(own) if pair => own,
+                    _ => blaster,
+                },
+            );
         let special = specials::Special::of(&sheet, blaster);
         // A creature's mind spaces its shots (`combat::troop`): their damage
         // keeps to that pace (C2), and they spread by its aim. A body a seat
@@ -360,7 +389,14 @@ pub(super) fn fire(
         let paced = (creature && troop.pace_ms > 0).then_some(troop.pace_ms);
         // The aim moves before the trigger, so a shot on the step the gun
         // is fully raised leaves aimed (`specials::pull` reads it).
-        raise_to_aim(fighter, &sheet, creature, clock.time_ms, clock.msec);
+        raise_to_aim(
+            fighter,
+            &sheet,
+            creature,
+            clock.time_ms,
+            clock.msec,
+            rulebook,
+        );
         // A scene's attacker (`CutsceneAttack`, a passive attack) fires the
         // script's shots, and a gunner with a blow decided for it (an
         // assured one) that blow's: what they do is the script's (`fly`),
@@ -381,7 +417,8 @@ pub(super) fn fire(
                 clock.msec
             } else {
                 // Rage fires faster, its recovery slower (as JA's weapon step has it).
-                (weapons::primary(own).refire_ms as f32 * fighter.force.refire(clock.time_ms))
+                (weapons::primary_with_rules(own, rulebook).refire_ms as f32
+                    * fighter.force.refire_with_rules(clock.time_ms, rulebook))
                     as u32
             }
         });
@@ -391,12 +428,12 @@ pub(super) fn fire(
             now: clock.time_ms,
             msec: clock.msec,
             refire_ms: refires[0],
-            pace_ms: paced.unwrap_or_else(|| weapons::pace_ms(blaster)),
+            pace_ms: paced.unwrap_or_else(|| weapons::pace_ms_with_rules(blaster, rulebook)),
         };
         // What each hand fires this step (a Power Blast both at once). A
         // special is paid from the bar it reads (`specials::Bar`).
         let duel = scene.saber_rules(&talking.0, id.0, rules.0).duel();
-        let bar = specials::Bar::of(&base, fighter, duel);
+        let bar = specials::Bar::of_with_rules(&base, fighter, duel, rulebook);
         let mut pool = bar.pool;
         let fired: [Option<(specials::Shot, u8)>; 2] = if pair {
             // A scene's shot leaves the hand its clip fires it from
@@ -406,24 +443,27 @@ pub(super) fn fire(
             }
             let hands = pair::Hands {
                 refires,
-                paces: blasters.map(|own| paced.unwrap_or_else(|| weapons::pace_ms(own))),
+                paces: blasters
+                    .map(|own| paced.unwrap_or_else(|| weapons::pace_ms_with_rules(own, rulebook))),
             };
-            let shots = pair::pull_special(
+            let shots = pair::pull_special_with_rules(
                 &mut fighter.shooting,
                 (&mut fighter.weapon_wait_ms, &mut pool),
                 (special, bar.cost),
                 trigger,
                 hands,
+                rulebook,
             );
             [0, 1].map(|hand| shots[usize::from(hand)].map(|shot| (shot, hand)))
         } else {
-            let shot = specials::pull(
+            let shot = specials::pull_with_rules(
                 &mut fighter.shooting,
                 &mut fighter.weapon_wait_ms,
                 &mut pool,
                 special,
                 bar.cost,
                 trigger,
+                rulebook,
             );
             if shot.is_some() {
                 fighter.shooting.hands = 1 << fighter.hand.min(1);
@@ -444,33 +484,33 @@ pub(super) fn fire(
         for (shot, hand) in fired.into_iter().flatten() {
             let mut weapon = weapon;
             let blaster = if pair {
-                weapon = in_hand(&sheet, fighter, hand);
+                weapon = in_hand_with_rules(&sheet, fighter, hand, rulebook);
                 blasters[usize::from(hand)]
             } else {
                 blaster
             };
-            let spec = weapons::primary(blaster);
+            let spec = weapons::primary_with_rules(blaster, rulebook);
             // A special shapes its shot; the round's penalty to hit after one
             // rides on every shot. TSL's Sniper Bonus items add 4 to a Sniper
             // Shot's to hit; its Rapid Shot Bonus ones take a point off a Rapid
             // Shot's penalty.
             if let Some(special) = shot.special {
-                weapon = special.shot(weapon);
+                weapon = special.shot_with_rules(weapon, rulebook);
                 match special {
                     specials::Special::SniperShot(_) if sheet.gear.has(gear::traits::SNIPER) => {
                         weapon.attack_bonus = weapon
                             .attack_bonus
-                            .saturating_add(rules::world::shots::SNIPER_BONUS);
+                            .saturating_add(rulebook.world.shots.sniper_bonus);
                     }
                     specials::Special::RapidShot(_) if sheet.gear.has(gear::traits::RAPID_SHOT) => {
-                        fighter.shooting.ease(clock.time_ms);
+                        fighter.shooting.ease_with_rules(clock.time_ms, rulebook);
                     }
                     _ => {}
                 }
             }
             let (penalty, _) = fighter.shooting.exposed(clock.time_ms);
             weapon.attack_bonus = weapon.attack_bonus.saturating_add(penalty);
-            fighter.combat_until = clock.time_ms + COMBAT_MS;
+            fighter.combat_until = clock.time_ms + rulebook.combat.timing.combat_ms;
             fighter.covert.attacked(clock.time_ms);
             // Attacking shows a mind-tricking character again (JA).
             fighter.force.tricked = 0;
@@ -485,23 +525,23 @@ pub(super) fn fire(
             let share = (1000 / u16::from(spec.shards.max(1))).max(1);
             // A player's shot meets the others as it saw them (I25, C18).
             let view = match avatar {
-                Some(avatar) if clock.reason != StepReason::Predict => {
-                    history.view_tick(clock.tick, inputs.0.view_lag(avatar.0), clock.msec)
-                }
+                Some(avatar) if clock.reason != StepReason::Predict => history.view_tick(
+                    clock.tick,
+                    inputs.0.view_lag(avatar.0),
+                    clock.msec,
+                    rulebook,
+                ),
                 _ => None,
             };
             let rewound = view.map(|tick| history.targets_at(tick, level.0.friendly_fire));
-            let bodies = shots.met(
-                id.0,
-                rewound
-                    .as_ref()
-                    .map_or(targets.met_by(id.0), |rewound| rewound.met_by(id.0)),
-            );
+            let active_targets = rewound.as_ref().unwrap_or(&targets);
+            let bodies = shots.met(id.0, active_targets.met_by(id.0));
             let lag_ms = view.map_or(0, |tick| (clock.tick - tick) * u64::from(clock.msec));
             // A player (or a body a seat drives) shoots at what its crosshair
-            // line meets, a lit blade too (as its bolts do), from the muzzle (a
-            // bolt) or the eye (a hitscan): the gun is below and beside the line
-            // the screen's middle is on. A creature shoots along its view.
+            // line meets, a hostile lit blade, bashable placeable or found mine
+            // too (as its bolts do), from the muzzle (a bolt) or the eye (a
+            // hitscan): the gun is below and beside the line the screen's
+            // middle is on. A creature shoots along its view.
             // A player's own shots bloom and kick (`combat::bloom`): the
             // spread is the one its crosshair showed, and the kick turns the
             // line it aims along, never the view it looks along.
@@ -515,13 +555,13 @@ pub(super) fn fire(
                 }
                 ([0.0; 2], spec.spread)
             } else {
-                let kick = bloom::kick_at(&step_shooting, now);
-                let cone = bloom::shot_cone(ps, &step_shooting, blaster, now);
-                let tune = bloom::tune(blaster);
+                let kick = bloom::kick_at_with_rules(&step_shooting, now, rulebook);
+                let cone = bloom::shot_cone_with_rules(ps, &step_shooting, blaster, now, rulebook);
+                let tune = bloom::tune_with_rules(blaster, rulebook);
                 let mut side =
                     SimRng::new(clock.tick, u64::from(id.0.0) << 8 | 0x40 | u64::from(hand));
                 let side = side.range(-tune.kick_side, tune.kick_side);
-                bloom::on_shot(&mut fighter.shooting, &tune, now, side);
+                bloom::on_shot_with_rules(&mut fighter.shooting, &tune, now, side, rulebook);
                 (kick, cone)
             };
             let (kick, cone) = if steadied {
@@ -531,10 +571,27 @@ pub(super) fn fire(
             };
             let aim_view = [ps.view[0] + kick[0], ps.view[1] + kick[1], ps.view[2]];
             let (forward, ..) = math::angle_vectors(aim_view);
+            let solid_targets = shot_targets(
+                &bodies,
+                None,
+                (active_targets, &shots),
+                id.0,
+                (!creature, scripted),
+                &bashable,
+                &mines,
+            );
             let aimed_at = (!creature).then(|| {
                 let from = mind::crosshair(ps);
-                let end = math::mad(from, weapons::HITSCAN_RANGE, forward);
-                let seen: Vec<Body> = bodies.iter().copied().chain(blades.bodies(id.0)).collect();
+                let end = math::mad(from, rulebook.weapons.disruptor.range, forward);
+                let seen = shot_targets(
+                    &bodies,
+                    Some(&blades),
+                    (active_targets, &shots),
+                    id.0,
+                    (true, scripted),
+                    &bashable,
+                    &mines,
+                );
                 let met = level.0.with(states.as_deref(), |world| {
                     Bodies::new(world, &seen).skipping(id.0.0 | BODY).shot(
                         scale(from, UNIT),
@@ -572,7 +629,7 @@ pub(super) fn fire(
                 // A creature's aim, wide at first and closing as it keeps a
                 // clear shot (JA's NPCs' `currentAim`).
                 if creature && troop.rated != 0 && !scripted {
-                    let wide = crate::combat::troop::spread(troop.aim);
+                    let wide = crate::combat::troop::spread_with_rules(troop.aim, rulebook);
                     let mut off =
                         SimRng::new(clock.tick, u64::from(id.0.0) << 8 | 0x80 | u64::from(shard));
                     view[0] += off.range(-wide, wide);
@@ -587,20 +644,23 @@ pub(super) fn fire(
                     second: None,
                     sure: false,
                 };
+                let is_mine =
+                    |entity: u32| !creature && mines.iter().any(|body| body.entity == entity);
                 match spec.speed {
                     // A hitscan: from the eye, at once.
                     None => {
-                        let end = math::mad(eye, weapons::HITSCAN_RANGE, direction);
+                        let end = math::mad(eye, rulebook.weapons.disruptor.range, direction);
                         let trace = level.0.with(states.as_deref(), |world| {
-                            Bodies::new(world, &bodies).skipping(id.0.0 | BODY).shot(
-                                scale(eye, UNIT),
-                                scale(end, UNIT),
-                                &Extents::POINT,
-                                SHOT,
-                            )
+                            Bodies::new(world, &solid_targets)
+                                .skipping(id.0.0 | BODY)
+                                .shot(scale(eye, UNIT), scale(end, UNIT), &Extents::POINT, SHOT)
                         });
                         if scripted {
                             // Its script's blow lands when it is due.
+                        } else if let Some(mine) = trace.entity.filter(|&e| is_mine(e)) {
+                            if authority {
+                                shot_traps.0.push(SimId(mine & !BODY));
+                            }
                         } else if let Some(target) =
                             trace.entity.filter(|entity| entity & BODY != 0)
                         {
@@ -630,7 +690,7 @@ pub(super) fn fire(
                             velocity,
                             half_size: spec.half_size,
                             blockable: spec.blockable,
-                            until_ms: clock.time_ms + weapons::BOLT_LIFE_MS,
+                            until_ms: clock.time_ms + rulebook.weapons.flight.life_ms,
                             lob: None,
                             held: None,
                             scripted,
@@ -644,15 +704,17 @@ pub(super) fn fire(
                             };
                             let reach = bolt.at(clock.time_ms);
                             let met = level.0.with(states.as_deref(), |world| {
-                                Bodies::new(world, &bodies).skipping(id.0.0 | BODY).shot(
-                                    scale(muzzle, UNIT),
-                                    scale(reach, UNIT),
-                                    &extents,
-                                    SHOT,
-                                )
+                                Bodies::new(world, &solid_targets)
+                                    .skipping(id.0.0 | BODY)
+                                    .shot(scale(muzzle, UNIT), scale(reach, UNIT), &extents, SHOT)
                             });
                             if met.hit() {
-                                if let Some(target) = met.entity.filter(|entity| entity & BODY != 0)
+                                if let Some(mine) = met.entity.filter(|&e| is_mine(e)) {
+                                    if authority {
+                                        shot_traps.0.push(SimId(mine & !BODY));
+                                    }
+                                } else if let Some(target) =
+                                    met.entity.filter(|entity| entity & BODY != 0)
                                 {
                                     hits.0.push(Hit {
                                         attacker: id.0,
@@ -679,17 +741,21 @@ pub(super) fn fire(
 /// Whether `command` raises the gun in `fighter`'s hand at `now`. The body
 /// must be alive and not a `creature`, the command must hold [Aim], the
 /// weapon in hand must be a blaster, and the gun must not be put away.
-pub(super) fn aims(
+pub(super) fn aims_with_rules(
     command: &Command,
     fighter: &Fighter,
     sheet: &Sheet,
     creature: bool,
     now: u64,
+    book: &rules::RuleBook,
 ) -> bool {
     !creature
         && fighter.alive()
         && command.holds & holds::AIM != 0
-        && matches!(held(sheet, fighter).delivery, Delivery::Blaster(_))
+        && matches!(
+            held_with_rules(sheet, fighter, book).delivery,
+            Delivery::Blaster(_)
+        )
         && !fighter.weapon_away(now)
 }
 
@@ -702,9 +768,10 @@ pub(super) fn raise_to_aim(
     creature: bool,
     now: u64,
     msec: u32,
+    book: &rules::RuleBook,
 ) {
-    let raising = aims(&fighter.last_command, fighter, sheet, creature, now);
-    fighter.shooting.aim_step(raising, msec);
+    let raising = aims_with_rules(&fighter.last_command, fighter, sheet, creature, now, book);
+    fighter.shooting.aim_step_with_rules(raising, msec, book);
 }
 
 /// Where a shot or a throw leaves a character standing as `ps`: `offsets`
@@ -728,7 +795,16 @@ pub fn hand_muzzle(ps: &MotionState, [f, r, u]: [f32; 3], hand: u8) -> [f32; 3] 
 /// The weapon a character holds: its sheet's in the hand it has out, else
 /// its main one; a battle stim's damage rides on it.
 pub(super) fn held(sheet: &Sheet, fighter: &Fighter) -> crate::combat::Weapon {
-    in_hand(sheet, fighter, fighter.hand)
+    held_with_rules(sheet, fighter, &rules::DEFAULTS)
+}
+
+/// [`held`] reading a live [`rules::RuleBook`].
+pub(super) fn held_with_rules(
+    sheet: &Sheet,
+    fighter: &Fighter,
+    book: &rules::RuleBook,
+) -> crate::combat::Weapon {
+    in_hand_with_rules(sheet, fighter, fighter.hand, book)
 }
 
 /// The weapon in `hand` of `sheet` (0 or 1), else its main one, with
@@ -736,7 +812,17 @@ pub(super) fn held(sheet: &Sheet, fighter: &Fighter) -> crate::combat::Weapon {
 /// (two-weapon fighting, Dueling: `combat::passive`) and what TSL's Form in
 /// use does to it (`combat::forms`).
 pub(super) fn in_hand(sheet: &Sheet, fighter: &Fighter, hand: u8) -> crate::combat::Weapon {
-    let mut weapon = crate::combat::damage::in_hand(sheet, hand);
+    in_hand_with_rules(sheet, fighter, hand, &rules::DEFAULTS)
+}
+
+/// [`in_hand`] reading a live [`rules::RuleBook`].
+pub(super) fn in_hand_with_rules(
+    sheet: &Sheet,
+    fighter: &Fighter,
+    hand: u8,
+    book: &rules::RuleBook,
+) -> crate::combat::Weapon {
+    let mut weapon = crate::combat::damage::in_hand_with_rules(sheet, hand, book);
     weapon.damage_bonus = weapon
         .damage_bonus
         .saturating_add(items::stim_damage(&fighter.pack));
@@ -799,6 +885,13 @@ impl Targets {
         targets
     }
 
+    /// Whether `shooter`'s shots may meet `target`'s body or blade.
+    pub(super) fn meets(&self, shooter: SimId, target: SimId) -> bool {
+        !(self.friendly_fire == FriendlyFire::Off
+            && self.party.binary_search(&shooter).is_ok()
+            && self.party.binary_search(&target).is_ok())
+    }
+
     /// The bodies `shooter`'s shots meet.
     pub(super) fn met_by(&self, shooter: SimId) -> &[Body] {
         if self.friendly_fire == FriendlyFire::Off && self.party.binary_search(&shooter).is_ok() {
@@ -807,6 +900,32 @@ impl Targets {
             &self.all
         }
     }
+}
+
+/// What `shooter`'s shot stops on: `creatures`, hostile lit saber boxes (when
+/// `blades` is given), and, when `player` is true, bashable placeables and
+/// (unless `scripted`) shootable `mines`.
+pub(super) fn shot_targets(
+    creatures: &[Body],
+    blades: Option<&sabers::Blades>,
+    (targets, sides): (&Targets, &Sides),
+    shooter: SimId,
+    (player, scripted): (bool, bool),
+    bashable: &[Body],
+    mines: &[Body],
+) -> Vec<Body> {
+    let mut out = creatures.to_vec();
+    if let Some(blades) = blades {
+        out.extend(blades.bodies_for(shooter, targets, sides));
+    }
+    if player {
+        out.extend(bashable.iter().cloned());
+        if !scripted {
+            out.extend(mines.iter().copied());
+        }
+    }
+    out.sort_by_key(|body| body.entity);
+    out
 }
 
 /// Whom a shot may stop on, as KOTOR's attacks reach the one they are made
@@ -849,21 +968,23 @@ impl Sides {
         Some(&self.of[at])
     }
 
+    /// Whether `shooter`'s shots may stop on `target`'s body or blade.
+    pub(super) fn meets(&self, shooter: SimId, target: SimId) -> bool {
+        let Some(&(from, aim)) = self.side(shooter) else {
+            return true;
+        };
+        self.side(target).is_none_or(|&(to, _)| {
+            aim == Some(target)
+                || (from.party && to.party)
+                || self.foes.binary_search(&(from.id, to.id)).is_ok()
+        })
+    }
+
     /// Of `bodies` (`Targets::met_by`'s), those `shooter`'s shot may stop on.
     pub(super) fn met(&self, shooter: SimId, bodies: &[Body]) -> Vec<Body> {
-        let Some(&(from, aim)) = self.side(shooter) else {
-            return bodies.to_vec();
-        };
         bodies
             .iter()
-            .filter(|body| {
-                let target = SimId(body.entity & !BODY);
-                self.side(target).is_none_or(|&(to, _)| {
-                    aim == Some(target)
-                        || (from.party && to.party)
-                        || self.foes.binary_search(&(from.id, to.id)).is_ok()
-                })
-            })
+            .filter(|body| self.meets(shooter, SimId(body.entity & !BODY)))
             .copied()
             .collect()
     }

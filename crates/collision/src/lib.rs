@@ -38,6 +38,7 @@ mod brush;
 mod brushes;
 pub mod clip_file;
 mod digester;
+mod island;
 mod level;
 pub mod libm;
 pub mod nav;
@@ -51,6 +52,7 @@ pub use bodies::{Bodies, Body, Masked};
 pub use boxes::{BoxWorld, Solid};
 pub use brushes::{Brush, BrushWorld};
 pub use digester::Digester;
+pub use island::Island;
 pub use level::{
     ALWAYS, BrushView, DropIndex, GONE, Level, LevelBuilder, LevelStats, Stated, TRIANGLE_DEPTH,
     Tag,
@@ -81,6 +83,16 @@ pub mod player {
     pub const WALKABLE_NORMAL_Z: f32 = rules::movement::ground::WALKABLE_NORMAL_Z;
     /// How high a plain jump rises.
     pub const JUMP_HEIGHT: f32 = rules::force::jump::HEIGHTS[0];
+
+    /// Swept upright player box extents in metres for `maxs_z` (units) using
+    /// the supplied runtime [`rules::RuleBook`].
+    pub fn body_extents(rules: &rules::RuleBook, maxs_z: f32) -> crate::Extents {
+        let half = rules.movement.body.half_width * crate::UNIT;
+        crate::Extents {
+            mins: [-half, -half, rules.movement.body.sole_z * crate::UNIT],
+            maxs: [half, half, maxs_z * crate::UNIT],
+        }
+    }
 }
 
 /// How far a trace stops short of the plane it hits, so the next trace
@@ -123,7 +135,6 @@ impl Contents {
     /// walker meets the placeable's walkmesh (`ROUTED_SOLID`). The player
     /// moving by their own keys meets the shape and not these walls.
     pub const FOOTPRINT_CLIP: Contents = Contents(1 << 6);
-
     /// What stops a player or creature (`MASK_PLAYERSOLID`, and the walkmesh
     /// edge walls).
     pub const PLAYER_SOLID: Contents = Contents(1 | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 5));
@@ -343,6 +354,20 @@ pub trait CollisionWorld {
     /// Sweeps `extents` from `start` to `end`, stopping at contents in
     /// `mask`.
     fn trace(&self, start: [f32; 3], end: [f32; 3], extents: &Extents, mask: Contents) -> Trace;
+
+    /// Sweeps `extents` from `start` to `end`, stopping at contents in
+    /// `mask` and skipping any brush or body whose contents meet `exclude`.
+    fn trace_excluding(
+        &self,
+        start: [f32; 3],
+        end: [f32; 3],
+        extents: &Extents,
+        mask: Contents,
+        exclude: Contents,
+    ) -> Trace {
+        let _ = exclude;
+        self.trace(start, end, extents, mask)
+    }
 
     /// Sweeps `shape` from `start` to `end`. A world that has no capsule
     /// or cylinder clip of its own ([`BoxWorld`], whose solids are all
