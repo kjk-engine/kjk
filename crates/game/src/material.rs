@@ -2937,6 +2937,8 @@ pub struct OdysseyKey {
     /// Enhanced lighting is active (`rolloff::enhanced_in_shaders`), gating
     /// the ray-query shader variant so Classic + TAA stays on the main shader.
     enhanced: bool,
+    /// Ray-traced acceleration structures are actively traced (`ray_structures::traced_in_shaders`).
+    traced: bool,
 }
 
 impl From<&OdysseyMaterial> for OdysseyKey {
@@ -2959,11 +2961,12 @@ impl From<&OdysseyMaterial> for OdysseyKey {
             motion_only: material.motion_only,
             on_top: material.on_top,
             background: material.background,
-            glowing: material.params.glow.x > 1.0,
+            glowing: material.params.glow.x > 1.5,
             water: material.params.flags & WATER != 0,
             ocean_shore: material.params.flags & (OPAQUE_WATER | SHORE_WATER) != 0,
             fitted: crate::fitted_lights::in_shaders(),
             enhanced: crate::rolloff::enhanced_in_shaders(),
+            traced: crate::ray_structures::traced_in_shaders(),
         }
     }
 }
@@ -3220,7 +3223,7 @@ impl Material for OdysseyMaterial {
             // Ultra. A view under MSAA never does, and keeps the shader
             // without ray queries, as on a card that has none.
             let jittered = mesh_key.contains(bevy::pbr::MeshPipelineKey::TEMPORAL_JITTER);
-            let use_rays = crate::ray_structures::available() && jittered && key.enhanced;
+            let use_rays = key.traced && jittered && key.enhanced;
             if use_rays {
                 fragment.shader = RAYS_SHADER;
                 fragment.shader_defs.push("RAY_QUERIES".into());

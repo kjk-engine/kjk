@@ -680,7 +680,7 @@ pub fn lights(loaded: &LoadedScene) -> Vec<Light> {
             continue;
         }
         for (index, mesh) in placed.ir.meshes.iter().enumerate() {
-            let share = switched_on(mesh, wanted_in(loaded.baked), || {
+            let share = switched_on(mesh, wanted_in_rt(loaded.baked), || {
                 loaded.stored_lightmap(mesh.lightmap.as_ref()?).cloned()
             });
             if share > 0.0 {

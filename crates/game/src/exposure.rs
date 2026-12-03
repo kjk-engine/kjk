@@ -142,6 +142,27 @@ impl Plugin for ExposurePlugin {
     }
 }
 
+fn metered_exposure_forced() -> bool {
+    static FORCED: OnceLock<bool> = OnceLock::new();
+    *FORCED.get_or_init(|| {
+        std::env::var("KJK_DLSS_EXPOSURE").ok().is_some_and(|v| {
+            !matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "" | "auto" | "ngx" | "0" | "false" | "off"
+            )
+        })
+    })
+}
+
+fn reactive_mask_forced() -> bool {
+    static FORCED: OnceLock<bool> = OnceLock::new();
+    *FORCED.get_or_init(|| {
+        std::env::var("KJK_DLSS_REACTIVE_MASK")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on"))
+    })
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn mark(
     time: Res<Time>,
@@ -156,15 +177,16 @@ fn mark(
     let dlss = temporal.is_some_and(|t| matches!(t.used, Antialias::Upscale(Upscaler::Dlss, _)));
     let metered = metered_exposure_requested();
     let reactive = reactive_mask_requested();
-    let want_any = metered || reactive;
+    let want_dlss = dlss && (metered || reactive);
+    let want_forced = enhanced && (metered_exposure_forced() || reactive_mask_forced());
 
     frame.dt = time.delta_secs().clamp(0.0, 0.25);
     frame.reset = cut.is_some_and(|c| c.0);
-    frame.metered = metered;
-    frame.reactive_mask = reactive;
+    frame.metered = metered && (dlss || metered_exposure_forced());
+    frame.reactive_mask = reactive && (dlss || reactive_mask_forced());
 
     for (entity, hdr, msaa, had) in &cameras {
-        let active = want_any && hdr && *msaa == Msaa::Off && (enhanced || dlss);
+        let active = hdr && *msaa == Msaa::Off && (want_dlss || want_forced);
         if active && !had {
             commands.entity(entity).try_insert(MeteredExposureEnabled);
         } else if !active && had {

@@ -61,6 +61,10 @@ struct Row {
     /// row grades the frame.
     grade: Option<(f32, [f32; 3])>,
     noise: bool,
+    /// Force-view blur strength (0 none, up to 1.0 full Force Sight / clairvoyance).
+    blur: f32,
+    /// 1.0 weights blur toward screen edges (clairvoyance / fury), 0.0 uniform.
+    vignette_blur: f32,
 }
 
 impl Row {
@@ -73,6 +77,24 @@ impl Row {
                 .unwrap_or(0.0)
         };
         let on = |column: &str| table.int(row, column).is_some_and(|value| value != 0);
+        let clairvoyance = on("enableclairvoyance");
+        let clairvoyance_full = on("enableclairvoyancefull");
+        let forcesight = on("enableforcesight");
+        let fury = on("enablefury");
+        let blur = if clairvoyance_full || forcesight {
+            1.0
+        } else if clairvoyance {
+            0.85
+        } else if fury {
+            0.55
+        } else {
+            0.0
+        };
+        let vignette_blur = if !clairvoyance_full && !forcesight && (clairvoyance || fury) {
+            1.0
+        } else {
+            0.0
+        };
         Row {
             grade: on("enablesaturation").then(|| {
                 (
@@ -81,6 +103,8 @@ impl Row {
                 )
             }),
             noise: on("enablescannoise"),
+            blur,
+            vignette_blur,
         }
     }
 }
@@ -223,6 +247,45 @@ pub fn line_probes() -> sim::probe::Checks {
             check(shown == [Some(0), None, None, None], format!("{shown:?}")),
         ));
     }
+    let cell = |text: &str| text.as_bytes().to_vec();
+    let force_table = TwoDa {
+        columns: [
+            "enablesaturation",
+            "enablescannoise",
+            "enableclairvoyance",
+            "enableclairvoyancefull",
+            "enableforcesight",
+            "enablefury",
+        ]
+        .map(cell)
+        .into(),
+        row_labels: (0..4).map(|r| cell(&r.to_string())).collect(),
+        cells: vec![
+            ["0", "0", "1", "0", "0", "0"].map(cell).into(),
+            ["0", "0", "1", "1", "0", "0"].map(cell).into(),
+            ["0", "0", "0", "0", "1", "0"].map(cell).into(),
+            ["0", "0", "0", "0", "0", "1"].map(cell).into(),
+        ],
+        column_separator: b'\t',
+        row_separator: b'\t',
+    };
+    let rows = (0..4)
+        .map(|r| Row::read(&force_table, r))
+        .collect::<Vec<_>>();
+    checks.push((
+        "TSL Force views enable radial or full-screen blur",
+        check(
+            (rows[0].blur - 0.85).abs() < 1e-4
+                && (rows[0].vignette_blur - 1.0).abs() < 1e-4
+                && (rows[1].blur - 1.0).abs() < 1e-4
+                && rows[1].vignette_blur == 0.0
+                && (rows[2].blur - 1.0).abs() < 1e-4
+                && rows[2].vignette_blur == 0.0
+                && (rows[3].blur - 0.55).abs() < 1e-4
+                && (rows[3].vignette_blur - 1.0).abs() < 1e-4,
+            format!("{rows:?}"),
+        ),
+    ));
     checks
 }
 
@@ -360,18 +423,18 @@ fn grade(
         }
     };
     let wanted = row
-        .filter(|row| row.grade.is_some() || row.noise)
+        .filter(|row| row.grade.is_some() || row.noise || row.blur > 0.0)
         .map(|row| {
             let (saturation, [r, g, b]) = row.grade.unwrap_or((1.0, [1.0; 3]));
-            let noise = if row.noise {
+            let (noise_strength, noise_seed) = if row.noise {
                 *frame = (*frame + 1) % 4096;
-                Vec4::new(NOISE, *frame as f32, 0.0, 0.0)
+                (NOISE, *frame as f32)
             } else {
-                Vec4::ZERO
+                (0.0, 0.0)
             };
             VideoGrade {
                 tint: Vec4::new(r, g, b, saturation),
-                noise,
+                noise: Vec4::new(noise_strength, noise_seed, row.blur, row.vignette_blur),
             }
         });
     if facts.wanted() {
@@ -422,8 +485,8 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
         ),
     );
     let sampler = device.create_sampler(&SamplerDescriptor {
-        mag_filter: FilterMode::Nearest,
-        min_filter: FilterMode::Nearest,
+        mag_filter: FilterMode::Linear,
+        min_filter: FilterMode::Linear,
         ..SamplerDescriptor::default()
     });
     commands.insert_resource(Pipeline {
