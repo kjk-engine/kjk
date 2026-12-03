@@ -67,3 +67,12 @@ impl Screen for Credits {
         self.leave(out);
     }
 }
+
+/// The game's credits.
+pub fn stand_in(
+    source: &mut dyn crate::catalogue::Source,
+    vm: &mut crate::vm::ViewModel,
+) -> Result<(), String> {
+    vm.credits = source.credits();
+    Ok(())
+}

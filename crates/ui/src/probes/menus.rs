@@ -2240,11 +2240,11 @@ pub(super) fn display_options() -> Vec<Check> {
     ];
     let sharpen_under_msaa = option_rows(&graphics, &vm)
         .get(14)
-        .is_some_and(|r| r.greyed)
+        .is_some_and(|r| r.look.greyed)
         && on_row(&vm, 14, Key::Right).is_empty();
     let sharpen_under_taa = !option_rows(&graphics, &temporal)
         .get(14)
-        .is_some_and(|r| r.greyed)
+        .is_some_and(|r| r.look.greyed)
         && on_row(
             &ViewModel {
                 settings: [setting("display.msaa", "taa"), setting(SHARPENING, "0.35")]
@@ -2303,7 +2303,7 @@ pub(super) fn display_options() -> Vec<Check> {
         9, 16, 17, 19, 20, 21, 22, 23, 24, 25, 27, 28, 29, 30, 31, 32,
     ]
     .into_iter()
-    .all(|idx| classic_rows[idx].greyed)
+    .all(|idx| classic_rows[idx].look.greyed)
         && on_row(&classic, 9, Key::Activate).is_empty()
         && on_row(&classic, 16, Key::Activate).is_empty();
     // Under Enhanced lighting with Shadows at Ultra on a card that traces
@@ -2324,7 +2324,7 @@ pub(super) fn display_options() -> Vec<Check> {
             ..vm.clone()
         };
         let rows = option_rows(&graphics, &view);
-        requirement_rows.map(|idx| rows[idx].greyed)
+        requirement_rows.map(|idx| rows[idx].look.greyed)
     };
     let requirements_greyed = [
         ("4", [true; 5]),
@@ -2636,7 +2636,7 @@ pub(super) fn interface_options() -> Vec<Check> {
             (
                 String::from_utf8_lossy(&row.text).into_owned(),
                 row.checked,
-                row.unmarked,
+                row.look.unmarked,
             )
         })
         .collect();
@@ -2799,8 +2799,8 @@ pub(super) fn saber_options() -> Vec<Check> {
                 (
                     String::from_utf8_lossy(&row.text).into_owned(),
                     row.checked,
-                    row.unmarked,
-                    row.greyed,
+                    row.look.unmarked,
+                    row.look.greyed,
                 )
             })
             .collect()
@@ -3089,7 +3089,7 @@ pub(super) fn option_list_rows() -> Vec<Check> {
                     .as_ref()
                     .map(|value| String::from_utf8_lossy(value).into_owned()),
                 row.checked,
-                row.unmarked,
+                row.look.unmarked,
             )
         })
         .collect();
@@ -3161,7 +3161,7 @@ pub(super) fn feedback_options() -> Vec<Check> {
     let rows = option_rows(&page, &vm);
     let shown: Vec<_> = rows
         .iter()
-        .map(|row| (row.told, row.checked, row.greyed))
+        .map(|row| (row.told, row.checked, row.look.greyed))
         .collect();
     let kotor2: Vec<_> = CHOICES
         .iter()
@@ -3641,7 +3641,12 @@ pub(super) fn equip_lists_as_kotor() -> Vec<Check> {
             .map_or(Vec::new(), |list| {
                 list.rows
                     .iter()
-                    .map(|row| (String::from_utf8_lossy(&row.text).into_owned(), row.refused))
+                    .map(|row| {
+                        (
+                            String::from_utf8_lossy(&row.text).into_owned(),
+                            row.look.refused,
+                        )
+                    })
                     .collect()
             })
     };
@@ -3665,7 +3670,12 @@ pub(super) fn equip_lists_as_kotor() -> Vec<Check> {
         .state_of("LB_DESC", &vm)
         .and_then(|state| state.list)
         .and_then(|list| list.rows.first().cloned())
-        .map(|row| (String::from_utf8_lossy(&row.text).into_owned(), row.refused));
+        .map(|row| {
+            (
+                String::from_utf8_lossy(&row.text).into_owned(),
+                row.look.refused,
+            )
+        });
     vec![check("equip_lists_as_kotor", {
         expect(&format!("rows {rows:?}"), rows == wanted)
             .and_then(|()| {
@@ -3717,12 +3727,12 @@ pub(super) fn equip_tells_off_hand() -> Vec<Check> {
         let red = stack
             .state_of("LB_ITEMS", &vm)
             .and_then(|state| state.list)
-            .is_some_and(|list| list.rows.iter().any(|row| row.refused));
+            .is_some_and(|list| list.rows.iter().any(|row| row.look.refused));
         let told = stack
             .state_of("LB_DESC", &vm)
             .and_then(|state| state.list)
             .and_then(|list| list.rows.first().cloned())
-            .filter(|row| row.refused)
+            .filter(|row| row.look.refused)
             .map(|row| String::from_utf8_lossy(&row.text).into_owned());
         (red, told)
     };
@@ -3836,7 +3846,7 @@ pub(super) fn character_stance() -> Vec<Check> {
     let shown = |stack: &Stack, vm: &ViewModel| {
         stack.state_of(STANCE, vm).map(|state| {
             let words = String::from_utf8_lossy(&state.text.unwrap_or(Vec::new())).into_owned();
-            (words, state.greyed, state.hidden)
+            (words, state.look.greyed, state.hidden)
         })
     };
     // The session's rules, whether the level has sets, the saved pick and
@@ -3942,8 +3952,11 @@ pub(super) fn equip_locks_slots() -> Vec<Check> {
         me.locked = 1 << 5;
     }
     let mut stack = opened("equip", &mut assets, &vm);
-    let red = ["BTN_INV_WEAP_L", "BTN_INV_WEAP_L2", "BTN_INV_WEAP_R"]
-        .map(|tag| stack.state_of(tag, &vm).is_some_and(|state| state.refused));
+    let red = ["BTN_INV_WEAP_L", "BTN_INV_WEAP_L2", "BTN_INV_WEAP_R"].map(|tag| {
+        stack
+            .state_of(tag, &vm)
+            .is_some_and(|state| state.look.refused)
+    });
     let raised = press(&mut stack, &mut assets, &vm, "BTN_INV_WEAP_L");
     let told = stack.top().map(|screen| screen.0);
     vec![check("equip_locks_slots", {
@@ -4974,7 +4987,7 @@ fn bar_setup_layout() -> Check {
         let grid_top = stack.extent_of("LBL_GROUP0").map(|rect| rect.top);
         let above = counts[0] == 0 || slots_bottom.zip(grid_top).is_some_and(|(bottom, top)| bottom < top);
         // Grey means hidden from the wheel, and nothing else, on this page.
-        let dimmed = |tag: &str| shown(tag).is_some_and(|state| state.dimmed);
+        let dimmed = |tag: &str| shown(tag).is_some_and(|state| state.look.dimmed);
         let heal_dimmed = counts[0] == 0
             || (dimmed("LBL_PICK0_3") == (counts[0] == 4)
                 && !dimmed("LBL_PICK0_0")

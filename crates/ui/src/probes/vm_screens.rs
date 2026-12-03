@@ -706,7 +706,7 @@ pub(super) fn all() -> Vec<Check> {
         .state_of("LB_ITEMS", &vm)
         .and_then(|state| state.list)
         .map_or(Vec::new(), |list| {
-            list.rows.iter().map(|row| row.dimmed).collect()
+            list.rows.iter().map(|row| row.look.dimmed).collect()
         });
     presses(&mut bench, &mut assets, &vm, &["BTN_BACK"]);
     pick(&mut bench, &mut assets, &vm, ("BTN_UPGRADE33_LS", 2));

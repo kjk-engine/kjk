@@ -37,18 +37,18 @@ use crate::sound::{Added, Cue, Cues, Now};
 use crate::ui_view::Ui;
 use ui::intent::GuiSound;
 
-pub const QUEST_NEW: &str = "gui_quest";
-pub const QUEST_COMPLETE: &str = "gui_complete";
+pub const QUEST_NEW: &str = ui::tokens::sound::QUEST_NEW;
+pub const QUEST_COMPLETE: &str = ui::tokens::sound::QUEST_COMPLETE;
 const LOCKPICK: &str = "gui_lockpick";
 const MINE_DISARM: &str = "gui_minedisarm";
 const MINE_ARM: &str = "gui_minearm";
-pub const PAZAAK_DRAW: &str = "mgs_drawmain";
-pub const PAZAAK_SIDE: &str = "mgs_playside";
-pub const PAZAAK_TURN: &str = "mgs_startturn";
-pub const PAZAAK_SET_WON: &str = "mgs_winset";
-pub const PAZAAK_SET_LOST: &str = "mgs_loseset";
-pub const PAZAAK_MATCH_WON: &str = "mgs_winmatch";
-pub const PAZAAK_MATCH_LOST: &str = "mgs_losematch";
+pub const PAZAAK_DRAW: &str = ui::tokens::sound::PAZAAK_DRAW;
+pub const PAZAAK_SIDE: &str = ui::tokens::sound::PAZAAK_SIDE;
+pub const PAZAAK_TURN: &str = ui::tokens::sound::PAZAAK_TURN;
+pub const PAZAAK_SET_WON: &str = ui::tokens::sound::PAZAAK_SET_WON;
+pub const PAZAAK_SET_LOST: &str = ui::tokens::sound::PAZAAK_SET_LOST;
+pub const PAZAAK_MATCH_WON: &str = ui::tokens::sound::PAZAAK_MATCH_WON;
+pub const PAZAAK_MATCH_LOST: &str = ui::tokens::sound::PAZAAK_MATCH_LOST;
 
 /// The engine's skill animations and the sound each plays.
 const SKILLS: [(u16, &str); 5] = [
@@ -122,7 +122,7 @@ fn level_up(ui: Res<Ui>, mut heard: ResMut<Heard>, mut lit: Local<bool>) {
 
 /// What a sound's label names (`guisounds.2da`), read once.
 #[derive(Default)]
-struct Rows {
+pub(crate) struct Rows {
     resrefs: BTreeMap<GuiSound, Option<String>>,
     /// Those read into the bank.
     read: std::collections::BTreeSet<String>,
@@ -142,8 +142,18 @@ fn screens(
         heard.0.clear();
         return;
     };
-    let rows = &mut *rows;
-    for sound in heard.0.drain(..) {
+    play(assets, heard.0.drain(..), (&mut now, &mut added), &mut rows);
+}
+
+/// `sounds` played now, read from `assets`' install as each is first
+/// played.
+pub(crate) fn play(
+    assets: &mut ui::assets::GuiAssets,
+    sounds: impl Iterator<Item = GuiSound>,
+    (now, added): (&mut Now, &mut Added),
+    rows: &mut Rows,
+) {
+    for sound in sounds {
         let resref = rows
             .resrefs
             .entry(sound)

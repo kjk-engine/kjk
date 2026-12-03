@@ -34,11 +34,11 @@
 //!   corner, and there over the HUD while the host walks (`Dialog::card`).
 
 use fmt_odyssey::gui::align;
-use fmt_odyssey::gui::{Control, Gui, Rect};
+use fmt_odyssey::gui::{Control, Gui, Kind, Rect};
 
 use crate::assets::GuiAssets;
 use crate::draw::{DrawList, Quad, Textures, fill, window_to_layout};
-use crate::paint::{ControlState, ListView, Painter, Palette, Row, row_height, wrap};
+use crate::paint::{ControlState, ListView, Look, Painter, Palette, Row, row_height, wrap};
 use crate::skin::Source;
 use crate::strings;
 use crate::vm::{DialogView, RequestsView};
@@ -397,6 +397,7 @@ impl Card {
         out.size = self.frame;
         out.fill = true;
         out.quads.push(Quad::solid(self.rect, CARD_BACKING));
+        let outer = painter.own("REQUEST_CARD", Kind::Label, self.rect, out);
         painter.source = source;
         let [x, y, width, _] = self.rect;
         let pad = PAD as f32;
@@ -421,6 +422,7 @@ impl Card {
             );
             top += height;
         }
+        painter.close_own(outer);
     }
 }
 
@@ -447,12 +449,18 @@ fn state_at(control: &Control, view: &DialogView, words: [f32; 3], first: usize)
                     .enumerate()
                     .map(|(nth, reply)| Row {
                         text: reply.clone(),
-                        dimmed: view.host_only.get(nth).copied().unwrap_or(false),
+                        look: Look {
+                            dimmed: view.host_only.get(nth).copied().unwrap_or(false),
+                            ..Look::default()
+                        },
                         ..Row::default()
                     })
                     .chain(leave_row(view).map(|text| Row {
                         text,
-                        dimmed: view.leave == Some(false),
+                        look: Look {
+                            dimmed: view.leave == Some(false),
+                            ..Look::default()
+                        },
                         ..Row::default()
                     }))
                     .collect(),

@@ -250,7 +250,7 @@ pub(super) fn duel() -> Vec<Check> {
         bars: Some(DuelBars { points: bar(0.25) }),
         health: bar(0.5),
     };
-    let lying = bars(&[head], OverheadArt { upper: art }, (200.0, 200.0)).quads;
+    let lying = bars(&[head], OverheadArt { upper: art }, (200.0, 200.0), false).quads;
     // Without a Stamina bar, only the health bar is drawn, directly over the head.
     let health_only = bars(
         &[OverheadView {
@@ -261,6 +261,7 @@ pub(super) fn duel() -> Vec<Check> {
         }],
         OverheadArt { upper: art },
         (200.0, 200.0),
+        false,
     )
     .quads;
     // The Stamina bar stands 4 pixels over the head and the health bar
@@ -797,7 +798,7 @@ pub(super) fn all() -> Vec<Check> {
     // The campaign's arrow, pulsing, over KOTOR's backing, which a layout
     // without one gets under its mark.
     let mark = shown("LBL_LEVELUP1");
-    let mark = (mark.fill, mark.pulsing, shown("LBL_LVLUPBG1").hidden);
+    let mark = (mark.fill, mark.look.pulsing, shown("LBL_LVLUPBG1").hidden);
     let arrow = Control {
         border: Some(Border {
             fill: "lbl_levelup".into(),
@@ -889,7 +890,7 @@ pub(super) fn all() -> Vec<Check> {
         own_mark("LBL_LEVELUP1").hidden,
         own_mark("LBL_LVLUPBG1").hidden,
         own_mark("LBL_LEVELUP2").fill,
-        own_mark("LBL_LEVELUP2").pulsing,
+        own_mark("LBL_LEVELUP2").look.pulsing,
         own_mark("LBL_LVLUPBG2").hidden,
         own_mark("LBL_LEVELUP3").hidden,
     );

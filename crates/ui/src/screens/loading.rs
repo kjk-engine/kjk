@@ -50,3 +50,23 @@ impl Screen for Loading {
 
     fn back(&mut self, _: &mut Vec<Intent>) {}
 }
+
+/// A save loading: the K1 route's save of the Taris lower city, or the
+/// TSL route's of Peragus (`data/routes/<game>/saves.list`), its module's
+/// loading image, 60% of the way.
+pub fn stand_in(
+    source: &mut dyn crate::catalogue::Source,
+    vm: &mut crate::vm::ViewModel,
+) -> Result<(), String> {
+    let (save, module) = match source.game() {
+        vfs::Game::Kotor2 => ("Peragus", "101per"),
+        _ => ("Taris: the Lower City", "tar_m03aa"),
+    };
+    vm.session = crate::vm::SessionView {
+        status: format!("Loading {save}"),
+        image: Some(format!("load_{module}")),
+        progress: Some(0.6),
+        ..crate::vm::SessionView::default()
+    };
+    Ok(())
+}

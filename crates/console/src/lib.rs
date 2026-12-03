@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use bevy::app::{AppExit, MainScheduleOrder};
 use bevy::prelude::*;
-use bevy::render::render_resource::{CachedPipelineState, Extent3d, PipelineCache};
+use bevy::render::render_resource::{CachedPipelineState, Extent3d, PipelineCache, TextureFormat};
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use bevy::render::{Render, RenderApp, RenderSystems};
 
@@ -46,6 +46,11 @@ pub enum CaptureTarget {
     PrimaryWindow,
     Image(Handle<Image>),
 }
+
+/// Images other than the frame that `screenshot NAME IMAGE` captures, by
+/// name. The UI catalogue names its virtual screen `screen`.
+#[derive(Resource, Clone, Debug, Default)]
+pub struct Captures(pub BTreeMap<String, Handle<Image>>);
 
 /// Facts other plugins publish for `dump` (render adapter, mode, …), and
 /// whether a dump is due (`DumpDue`, mirrored): facts that change every
@@ -177,6 +182,11 @@ struct Pipelines {
     total: Arc<AtomicUsize>,
 }
 
+/// Commands given while the run goes on, which join the end of its script
+/// (the catalogue's bridge, `console LINE`).
+#[derive(Resource, Default, Debug)]
+pub struct Appended(pub Vec<Command>);
+
 pub struct ConsolePlugin {
     pub commands: Vec<Command>,
     pub exit_when_done: bool,
@@ -196,6 +206,8 @@ impl Plugin for ConsolePlugin {
         })
         .insert_resource(pipelines.clone())
         .init_resource::<DumpFacts>()
+        .init_resource::<Captures>()
+        .init_resource::<Appended>()
         .init_resource::<CameraRequest>()
         .init_resource::<AnimationTime>()
         .init_resource::<HeldTick>()
@@ -361,6 +373,27 @@ impl Recording {
     }
 }
 
+/// Saves a screenshot to `path` as `save_to_disk` does, and also an image
+/// in plain 8-bit RGBA, which Bevy cannot save. The UI catalogue's virtual
+/// screen is such an image, and its bytes are the colours as shown.
+fn save_unorm_too(path: PathBuf) -> impl FnMut(On<ScreenshotCaptured>) {
+    let mut save = save_to_disk(path.clone());
+    move |captured: On<ScreenshotCaptured>| {
+        let image = &captured.image;
+        if image.texture_descriptor.format != TextureFormat::Rgba8Unorm {
+            return save(captured);
+        }
+        let size = image.size();
+        let pixels = image.data.clone().unwrap_or_else(Vec::new);
+        let written = ::image::RgbaImage::from_raw(size.x, size.y, pixels)
+            .ok_or("the image's bytes are not its size".to_string())
+            .and_then(|picture| picture.save(&path).map_err(|error| error.to_string()));
+        if let Err(why) = written {
+            error!(target: "console", "{}: {why}", path.display());
+        }
+    }
+}
+
 /// The screenshot of `target`'s next frame.
 fn screenshot(target: &CaptureTarget) -> Screenshot {
     match target {
@@ -382,7 +415,7 @@ fn run_queue(
     mut commands: Commands,
     mut exit: MessageWriter<AppExit>,
     folder: Res<RunFolder>,
-    target: Option<Res<CaptureTarget>>,
+    (target, captures): (Option<Res<CaptureTarget>>, Res<Captures>),
     mut facts: ResMut<DumpFacts>,
     mut camera: ResMut<CameraRequest>,
     (mut animation, mut held, world_tick): (
@@ -398,7 +431,7 @@ fn run_queue(
         ResMut<LineRequests>,
         ResMut<NetGraphRequests>,
     ),
-    (clock, marks): (Res<GameClock>, Res<AudioMarks>),
+    (clock, marks, mut appended): (Res<GameClock>, Res<AudioMarks>, ResMut<Appended>),
     entities: Query<Entity>,
     (mut images, mut minimized, mut edits): (
         ResMut<Assets<Image>>,
@@ -406,6 +439,7 @@ fn run_queue(
         ResMut<EditRequests>,
     ),
 ) {
+    queue.pending.extend(appended.0.drain(..));
     queue.frame += 1;
     let frame = queue.frame;
     let waiting = pipelines.waiting.load(Ordering::Acquire);
@@ -443,6 +477,15 @@ fn run_queue(
         match &command {
             Command::Screenshot(_) | Command::Film(..) if target.is_none() => {
                 fail(&mut exit, &command, "nothing renders in this run");
+                return;
+            }
+            Command::ScreenshotOf(_, of) if !captures.0.contains_key(of) => {
+                let named: Vec<&str> = captures.0.keys().map(String::as_str).collect();
+                let why = match named[..] {
+                    [] => format!("this run has no image {of}, and no other image to capture"),
+                    _ => format!("this run has no image {of}; it has {}", named.join(", ")),
+                };
+                fail(&mut exit, &command, &why);
                 return;
             }
             Command::Dump(name) => {
@@ -530,6 +573,7 @@ fn run_queue(
             }
             Command::Wait(_)
             | Command::Screenshot(_)
+            | Command::ScreenshotOf(..)
             | Command::Film(..)
             | Command::Until(_)
             | Command::ClipAt(_) => {}
@@ -545,7 +589,7 @@ fn run_queue(
     let finished = match &active.command {
         Command::Wait(WaitFor::Time(duration)) => active.since.elapsed() >= *duration,
         Command::Wait(WaitFor::Frames(frames)) => frame - active.since_frame >= u64::from(*frames),
-        Command::Screenshot(name) => match &active.captured {
+        Command::Screenshot(name) | Command::ScreenshotOf(name, _) => match &active.captured {
             None => {
                 if settled >= SETTLED_FRAMES {
                     if failed > 0 {
@@ -554,8 +598,17 @@ fn run_queue(
                     let path = folder.0.join(format!("{name}.png"));
                     let done = Arc::new(AtomicBool::new(false));
                     let flag = done.clone();
-                    let mut save = save_to_disk(path.clone());
-                    let target = target.as_deref().expect("checked at start");
+                    let mut save = save_unorm_too(path.clone());
+                    let named = match &active.command {
+                        Command::ScreenshotOf(_, of) => {
+                            Some(CaptureTarget::Image(captures.0[of].clone()))
+                        }
+                        _ => None,
+                    };
+                    let target = named
+                        .as_ref()
+                        .or(target.as_deref())
+                        .expect("checked at start");
                     commands.spawn(screenshot(target)).observe(
                         move |captured: On<ScreenshotCaptured>| {
                             save(captured);

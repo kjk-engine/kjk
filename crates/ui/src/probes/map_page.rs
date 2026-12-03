@@ -227,7 +227,7 @@ fn return_button() -> Check {
         (
             state.hidden,
             state.disabled,
-            state.greyed,
+            state.look.greyed,
             state.strref,
             asked,
         )

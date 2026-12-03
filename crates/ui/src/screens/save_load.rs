@@ -13,7 +13,7 @@ use fmt_odyssey::gui::{Control, Gui};
 use crate::draw::Textures;
 use crate::edit::EditBox;
 use crate::intent::{Intent, SessionIntent};
-use crate::paint::{ControlState, ListView, Row};
+use crate::paint::{ControlState, ListView, Look, Row};
 use crate::screen::{Screen, ScreenId};
 use crate::screens::message::Message;
 use crate::screens::tab::{enabled, hidden, image, text};
@@ -32,7 +32,10 @@ const OVERWRITE: u32 = 1591;
 pub(crate) fn list(first: Option<&str>, saves: &[SaveView], pointed: usize) -> ControlState {
     let row = |words: &str, dimmed: bool| Row {
         text: strings::bytes(words),
-        dimmed,
+        look: Look {
+            dimmed,
+            ..Look::default()
+        },
         ..Row::default()
     };
     let mut rows: Vec<Row> = first.map(|first| row(first, false)).into_iter().collect();
