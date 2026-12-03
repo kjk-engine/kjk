@@ -288,6 +288,12 @@ fn prepare_dlss(
                 )
                 .expect("Failed to create KjkDlssRenderContext");
 
+                // The frame NVIDIA recommends for the mode. Versions of
+                // `dlss_wgpu` before 6.0.1 returned the smallest frame the
+                // runtime accepts. The jitter's cycle and this frame's mip
+                // bias are worked out from it. `temporal::drawn_size` then
+                // sets the frame the camera draws to kjk's own size for
+                // the mode.
                 let render_resolution =
                     DlssSuperResolutionFeature::render_resolution(&dlss_context);
                 temporal_jitter.offset = DlssSuperResolutionFeature::suggested_jitter(

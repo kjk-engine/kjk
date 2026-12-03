@@ -48,14 +48,14 @@ DLSS, give the Windows and Linux lines of `release.yml`'s matrix
 `dist: --dlss`. The rest of this section describes such a package.
 
 `dist --dlss` packs Windows and Linux with DLSS: `kjk` built with
-`--no-default-features --features dlss` against NVIDIA's DLSS SDK v310.5.3
+`--no-default-features --features dlss` against NVIDIA's DLSS SDK v310.9.1
 (`DLSS_SDK`, `BUILD.md`, "DLSS"; CI checks out the files it needs through
 `.github/actions/dlss-sdk`), and beside it what NVIDIA's licence and its
 programming guide (sections 4.2 and 9.5) ask a program to ship:
 
 | file | from the SDK |
 |---|---|
-| `nvngx_dlss.dll` (Windows), `libnvidia-ngx-dlss.so.310.5.3` (Linux) | `lib/<platform>/rel/`, the signed release library; never `dev/`'s, nor the frame generation (`dlssg`) or ray reconstruction (`dlssd`) ones, which kjk does not use |
+| `nvngx_dlss.dll` (Windows), `libnvidia-ngx-dlss.so.310.9.1` (Linux) | `lib/<platform>/rel/`, the signed release library; never `dev/`'s, nor the frame generation (`dlssg`) or ray reconstruction (`dlssd`) ones, which kjk does not use |
 | `NVIDIA-RTX-SDK-LICENSE.txt` | `LICENSE.txt` |
 | `NVIDIA-DLSS-NOTICES.txt` | the guide's section 9.5 to 9.6 (notices, trademarks, copyright, the third-party code in the library), read out of `doc/DLSS_Programming_Guide_Release.pdf` by `pdftotext` (poppler-utils; xpdf on Windows) |
 

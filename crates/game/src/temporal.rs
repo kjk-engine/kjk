@@ -365,11 +365,15 @@ fn forget_background_motion(
 
 /// Sets the frame a DLSS camera draws to its mode's share of the window
 /// (`Scale::share`), which is the frame NVIDIA recommends for the
-/// mode. Bevy's DLSS draws the smallest frame NVIDIA's upscaler accepts
-/// for the mode instead. That is half the window's side for Quality,
-/// Balanced and Performance alike, so the three modes drew the same frame.
-/// Bevy keeps the size on the camera's render side, and reads it from there
-/// for the jitter, the passes and the upscale, so it is set there.
+/// mode. The DLSS pass (`dlss_pass`) first sets the frame NVIDIA's runtime
+/// reports for the mode. NVIDIA rounds that frame its own way, so it may
+/// not match kjk's own upscaler's frame to the pixel. kjk sets the size
+/// itself, so both upscalers draw the same frame at the same setting.
+/// Before `dlss_wgpu` 6.0.1, the DLSS pass set the smallest frame the
+/// runtime accepts instead. That was half the window's side for Quality,
+/// Balanced and Performance alike. The size is kept on the camera's render
+/// side, and the passes and the upscale read it from there, so it is set
+/// there.
 #[cfg(dlss)]
 fn drawn_size(
     mut views: Query<(
