@@ -24,6 +24,14 @@ pub fn probes() -> Checks {
             "resting pose on the games' bodies",
             super::rest_probes::rest_poses(),
         ),
+        (
+            "resting pose survey across the games' bodies",
+            super::rest_probes::survey(),
+        ),
+        (
+            "resting pose under pause1 pelvis roll",
+            super::rest_probes::reported_pose(),
+        ),
     ]
     .into_iter()
     .chain(super::swing_probes::probes())
