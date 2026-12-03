@@ -391,7 +391,85 @@ def encode_clip(
     subprocess.run(cmd, check=True)
 
 
-def concat_clips(ffmpeg: str, clips: list[Path], out_mp4: Path) -> None:
+def enforce_max_size(
+    ffmpeg: str,
+    mp4_path: Path,
+    duration_s: float,
+    max_mb: float,
+    scratch_dir: Path,
+) -> None:
+    """Ensure `mp4_path` fits under `max_mb` MB using 2-pass libx264 VBR if needed."""
+    if max_mb <= 0:
+        return
+    max_bytes = int(max_mb * 1_000_000)
+    if mp4_path.stat().st_size <= max_bytes:
+        return
+
+    scratch_dir.mkdir(parents=True, exist_ok=True)
+    src_mp4 = scratch_dir / f"{mp4_path.stem}_raw.mp4"
+    tmp_mp4 = scratch_dir / f"{mp4_path.stem}_capped.mp4"
+    passlog_prefix = scratch_dir / f"pass2_{mp4_path.stem}"
+    shutil.copy2(mp4_path, src_mp4)
+
+    target_bps = max(150_000, int((max_bytes * 0.96 * 8) / max(duration_s, 0.5)))
+    try:
+        for attempt in range(4):
+            for pass_file in scratch_dir.glob(f"{passlog_prefix.name}*"):
+                pass_file.unlink(missing_ok=True)
+            tmp_mp4.unlink(missing_ok=True)
+
+            base_cmd = [
+                ffmpeg,
+                "-y",
+                "-loglevel",
+                "error",
+                "-i",
+                str(src_mp4),
+                "-c:v",
+                "libx264",
+                "-b:v",
+                str(target_bps),
+                "-preset",
+                "slow",
+                "-pix_fmt",
+                "yuv420p",
+                "-an",
+                "-passlogfile",
+                str(passlog_prefix),
+            ]
+            subprocess.run([*base_cmd, "-pass", "1", "-f", "null", os.devnull], check=True)
+            subprocess.run(
+                [*base_cmd, "-pass", "2", "-movflags", "+faststart", str(tmp_mp4)],
+                check=True,
+            )
+
+            actual_bytes = tmp_mp4.stat().st_size
+            if actual_bytes <= max_bytes:
+                shutil.move(str(tmp_mp4), str(mp4_path))
+                return
+
+            if attempt < 3:
+                target_bps = max(150_000, int(target_bps * (max_bytes / actual_bytes) * 0.94))
+
+        raise RuntimeError(
+            f"failed to fit {mp4_path.name} under {max_mb:.2f} MB after 4 attempts "
+            f"(last size: {tmp_mp4.stat().st_size} bytes)"
+        )
+    finally:
+        src_mp4.unlink(missing_ok=True)
+        tmp_mp4.unlink(missing_ok=True)
+        for pass_file in scratch_dir.glob(f"{passlog_prefix.name}*"):
+            pass_file.unlink(missing_ok=True)
+
+
+def concat_clips(
+    ffmpeg: str,
+    clips: list[Path],
+    out_mp4: Path,
+    total_duration_s: float = 0.0,
+    max_mb: float = 0.0,
+    scratch_dir: Path | None = None,
+) -> None:
     list_file = out_mp4.parent / "concat.txt"
     lines = [f"file '{clip.resolve()}'" for clip in clips]
     list_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -409,10 +487,14 @@ def concat_clips(ffmpeg: str, clips: list[Path], out_mp4: Path) -> None:
             str(list_file),
             "-c",
             "copy",
+            "-movflags",
+            "+faststart",
             str(out_mp4),
         ],
         check=True,
     )
+    if max_mb > 0 and total_duration_s > 0:
+        enforce_max_size(ffmpeg, out_mp4, total_duration_s, max_mb, scratch_dir or out_mp4.parent)
 
 
 def build_keyframes_sheet(
@@ -492,6 +574,9 @@ def build_compare_video(
     left_mp4: Path,
     right_mp4: Path,
     out_mp4: Path,
+    total_duration_s: float = 0.0,
+    max_mb: float = 0.0,
+    scratch_dir: Path | None = None,
 ) -> None:
     subprocess.run(
         [
@@ -513,10 +598,14 @@ def build_compare_video(
             "medium",
             "-pix_fmt",
             "yuv420p",
+            "-movflags",
+            "+faststart",
             str(out_mp4),
         ],
         check=True,
     )
+    if max_mb > 0 and total_duration_s > 0:
+        enforce_max_size(ffmpeg, out_mp4, total_duration_s, max_mb, scratch_dir or out_mp4.parent)
 
 
 def main() -> int:
@@ -541,6 +630,12 @@ def main() -> int:
     parser.add_argument("--compare", default=None, help="Earlier reel dir (containing reel.mp4) for side-by-side compare.mp4")
     parser.add_argument("--exe", default=None, help="Path to kjk binary")
     parser.add_argument("--no-overlay", action="store_true", help="Do not draw bottom-left scene captions on clips")
+    parser.add_argument(
+        "--max-mb",
+        type=float,
+        default=19.0,
+        help="Max output size in MB (10^6 bytes) for reel.mp4 / compare.mp4; 0 disables (default: 19.0)",
+    )
     parser.add_argument("--keep-frames", action="store_true", help="Keep per-frame PNGs after encoding MP4 clips")
     parser.add_argument("--timeout", type=int, default=240, help="Seconds per scene capture before timing out")
     parser.add_argument("--dry-run", action="store_true", help="Print commands without running kjk")
@@ -572,6 +667,7 @@ def main() -> int:
 
     results: list[dict] = []
     clip_paths: list[Path] = []
+    clip_durations: list[float] = []
     failed = 0
 
     for idx, scene in enumerate(scenes, start=1):
@@ -672,6 +768,7 @@ def main() -> int:
             out_mp4 = clips_dir / f"{sid}.mp4"
             encode_clip(ffmpeg, run_dir, overlay_png, out_mp4, args.fps, duration)
             clip_paths.append(out_mp4)
+            clip_durations.append(duration)
             entry["clip"] = str(out_mp4.relative_to(out_dir))
             if not args.keep_frames:
                 for _, fname, _ in captures:
@@ -690,9 +787,17 @@ def main() -> int:
     build_keyframes_sheet(ffmpeg, scenes, keyframes_dir, overlays_dir, out_dir / "keyframes.png")
 
     reel_mp4 = out_dir / "reel.mp4"
+    total_duration_s = sum(clip_durations)
     if not args.preview and clip_paths:
-        concat_clips(ffmpeg, clip_paths, reel_mp4)
-        print(f"wrote master reel: {reel_mp4}")
+        concat_clips(
+            ffmpeg,
+            clip_paths,
+            reel_mp4,
+            total_duration_s=total_duration_s,
+            max_mb=args.max_mb,
+            scratch_dir=scratch_dir,
+        )
+        print(f"wrote master reel: {reel_mp4} ({reel_mp4.stat().st_size / 1_000_000:.2f} MB)")
 
         if args.compare:
             base_dir = Path(args.compare).expanduser().resolve()
@@ -700,8 +805,19 @@ def main() -> int:
             if not base_reel.is_file():
                 raise SystemExit(f"--compare target not found: {base_reel}")
             compare_mp4 = out_dir / "compare.mp4"
-            build_compare_video(ffmpeg, base_reel, reel_mp4, compare_mp4)
-            print(f"wrote side-by-side comparison: {compare_mp4}")
+            build_compare_video(
+                ffmpeg,
+                base_reel,
+                reel_mp4,
+                compare_mp4,
+                total_duration_s=total_duration_s,
+                max_mb=args.max_mb,
+                scratch_dir=scratch_dir,
+            )
+            print(
+                f"wrote side-by-side comparison: {compare_mp4} "
+                f"({compare_mp4.stat().st_size / 1_000_000:.2f} MB)"
+            )
 
     summary = {
         "label": args.label,
@@ -710,9 +826,12 @@ def main() -> int:
         "shadows": args.shadows,
         "size": args.size,
         "fps": args.fps,
+        "max_mb": args.max_mb,
         "preview": args.preview,
         "results": results,
     }
+    if reel_mp4.is_file():
+        summary["reel_size_bytes"] = reel_mp4.stat().st_size
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print(f"wrote keyframes: {out_dir / 'keyframes.png'}")
     print(f"wrote summary: {out_dir / 'summary.json'}")
