@@ -2011,6 +2011,11 @@ impl OdysseyMaterial {
         self.params.flags & DISCARD_ZERO_ALPHA != 0
     }
 
+    #[cfg(feature = "probes")]
+    pub(crate) fn has_shadowed_and_opaque_flags(&self) -> bool {
+        self.params.flags & (SHADOWED | OPAQUE_SURFACE) == (SHADOWED | OPAQUE_SURFACE)
+    }
+
     /// Stand-in material matching a `WarmupSpec` for pipeline warm-up.
     pub(crate) fn warmup_stand_in(spec: WarmupSpec) -> OdysseyMaterial {
         let mut mat = crate::lifecycle_view::unlit(Vec4::ZERO, None)
@@ -2411,51 +2416,18 @@ pub fn sort_key_probes() -> sim::probe::Checks {
 /// grows on it.
 #[cfg(feature = "probes")]
 pub fn hint_probes() -> sim::probe::Checks {
-    let opaque_room_depth = || -> Result<String, String> {
-        let mat = OdysseyMaterial::new(
-            Vec4::ONE,
-            None,
-            None,
-            None,
-            Surface::Opaque,
-            &Lighting {
-                self_illum: [0.0; 3],
-                ambient: [1.0; 3],
-                diffuse: [1.0; 3],
-                alpha: 1.0,
-                is_static: true,
-                is_room: true,
-                room_flat: false,
-                fogged: true,
-            },
-            &AreaLight {
-                shadowed: true,
-                ..AreaLight::ambient([0.0; 3])
-            },
-        );
-        let key = OdysseyKey::from(&mat);
-        let ok = writes_depth(Surface::Opaque)
-            && matches!(mat.alpha_mode(), AlphaMode::Opaque)
-            && (mat.params.flags & SHADOWED) != 0
-            && key.depth_write;
-        sim::probe::check(
-            ok,
-            format!(
-                "alpha_mode={:?} flags={:#x} depth_write={}",
-                mat.alpha_mode(),
-                mat.params.flags,
-                key.depth_write
-            ),
-        )
-    };
     vec![
         (
             "a hint blends only a mesh whose texture has alpha",
             hint_blends(),
         ),
         (
-            "opaque room surfaces write depth and keep shadow reception",
-            opaque_room_depth(),
+            "backgroundgeometry MDL meshes write depth, receive shadows, and join RayRoom",
+            crate::scene::background_geometry_probe(),
+        ),
+        (
+            "warmup CORE_PAIRS parse without skipped lines",
+            crate::warmup::core_pairs_probe(),
         ),
     ]
 }
@@ -2944,6 +2916,13 @@ pub struct OdysseyKey {
     enhanced: bool,
     /// Ray-traced acceleration structures are actively traced (`ray_structures::traced_in_shaders`).
     traced: bool,
+}
+
+impl OdysseyKey {
+    #[cfg(feature = "probes")]
+    pub(crate) fn writes_depth(&self) -> bool {
+        self.depth_write
+    }
 }
 
 impl From<&OdysseyMaterial> for OdysseyKey {

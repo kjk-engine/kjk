@@ -191,7 +191,6 @@ fn mesh(
         skin: None,
         dangly: None,
         referenced: false,
-        background: false,
     }
 }
 

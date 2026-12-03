@@ -1082,26 +1082,25 @@ const PAIRS: &str = "warmup/pairs";
 
 fn pairs_key(module: &str) -> store::Key {
     let normalized = module.to_ascii_lowercase();
-    store::Key::of("warmup-pairs-v5", &[normalized.as_bytes()])
+    store::Key::of("warmup-pairs-v6", &[normalized.as_bytes()])
 }
 
 /// Small core set used on a completely cold store before any area pairs have
 /// been learned.
-const CORE_PAIRS: [&str; 14] = [
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour,dangly",
-    "odyssey opaque 1 0 0 0 0 0 1 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque_alpha 1 0 0 1 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque_alpha 1 0 0 1 1 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey cutout 1 0 0 1 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 1 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 0 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
-    "odyssey additive 0 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
-    "odyssey add_one 0 1 1 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey modulate 0 1 1 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+const CORE_PAIRS: [&str; 13] = [
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour,dangly",
+    "odyssey opaque_alpha 1 0 0 1 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque_alpha 1 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey cutout 1 0 0 1 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 0 1 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey additive 0 1 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey add_one 0 1 1 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey modulate 0 1 1 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
 ];
 
 /// A triangle with the screens' vertex layout (`ui_view::run_mesh`).
@@ -1459,4 +1458,80 @@ pub(crate) fn prewarm(
         camera_key,
         pairs,
     ));
+}
+
+/// Verifies every `CORE_PAIRS` entry parses through `spawn_pair_stand_ins` and
+/// round-trips through `format_odyssey_pair` without being silently skipped.
+#[cfg(feature = "probes")]
+pub(crate) fn core_pairs_probe() -> Result<String, String> {
+    use bevy::ecs::system::SystemState;
+
+    let mut world = World::new();
+    world.init_resource::<Assets<Mesh>>();
+    world.init_resource::<Assets<SkinnedMeshInverseBindposes>>();
+    world.init_resource::<Assets<OdysseyMaterial>>();
+    world.init_resource::<Assets<RefractionMaterial>>();
+    world.init_resource::<Assets<GrassMaterial>>();
+    world.init_resource::<Assets<GlowMaterial>>();
+
+    let pairs: Vec<String> = CORE_PAIRS.iter().map(|s| (*s).to_string()).collect();
+    let mut state: SystemState<(
+        Commands,
+        ResMut<Assets<Mesh>>,
+        ResMut<Assets<SkinnedMeshInverseBindposes>>,
+        WarmMaterials,
+    )> = SystemState::new(&mut world);
+    let spawned = {
+        let (mut commands, mut meshes, mut bindposes, mut materials) = state
+            .get_mut(&mut world)
+            .map_err(|e| format!("system state: {e:?}"))?;
+        spawn_pair_stand_ins(
+            &mut commands,
+            &pairs,
+            false,
+            &mut meshes,
+            &mut bindposes,
+            &mut materials,
+        )
+    };
+    state.apply(&mut world);
+    if spawned.len() != CORE_PAIRS.len() {
+        return Err(format!(
+            "spawned {} of {} CORE_PAIRS",
+            spawned.len(),
+            CORE_PAIRS.len()
+        ));
+    }
+    let materials = world.resource::<Assets<OdysseyMaterial>>();
+    for (entity, line) in spawned.iter().zip(&pairs) {
+        let handle = world
+            .get::<MeshMaterial3d<OdysseyMaterial>>(*entity)
+            .ok_or_else(|| format!("missing material on stand-in for {line}"))?;
+        let mat = materials
+            .get(&handle.0)
+            .ok_or_else(|| format!("missing material asset for {line}"))?;
+        let shape = line
+            .split_whitespace()
+            .skip(11)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let round_trip = format_odyssey_pair(mat.warmup_spec(), &shape);
+        let mut round_trip_words: Vec<_> = round_trip.split_whitespace().collect();
+        let mut line_words: Vec<_> = line.split_whitespace().collect();
+        if round_trip_words.len() != 14 || line_words.len() != 14 {
+            return Err(format!("token count mismatch: {round_trip:?} vs {line:?}"));
+        }
+        // `WarmupSpec::cut` only applies to `Opaque | Mask(_)` (`warmup_spec`).
+        if line_words[1] == "opaque_alpha" {
+            round_trip_words[5] = "0";
+            line_words[5] = "0";
+        }
+        if round_trip_words != line_words {
+            return Err(format!("round-trip mismatch: {round_trip:?} != {line:?}"));
+        }
+    }
+    Ok(format!(
+        "{} CORE_PAIRS parsed and round-tripped",
+        spawned.len()
+    ))
 }
