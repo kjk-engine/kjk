@@ -2756,7 +2756,15 @@ pub fn file_probes() -> sim::probe::Checks {
 /// the reflections and the ray-traced light expected afterwards.
 #[cfg(feature = "probes")]
 fn stale_effects_probe() -> Result<String, String> {
-    let cases: [(&str, &[(&str, &str)], &str, &str); 5] = [
+    /// A file's preset, its changes, and the reflections and ray-traced
+    /// light expected.
+    type Case = (
+        &'static str,
+        &'static [(&'static str, &'static str)],
+        &'static str,
+        &'static str,
+    );
+    let cases: [Case; 5] = [
         ("custom", &[], "off", "false"),
         ("custom", &[("display.ssr", "half")], "half", "true"),
         ("custom", &[(GRAPHICS_REVISION, "1")], "full", "true"),
