@@ -3,6 +3,7 @@ use std::io;
 use std::path::PathBuf;
 
 use fmt_odyssey::{FormatError, ResType};
+use vfs::Game;
 
 /// Errors returned while discovering, parsing, executing, caching, or comparing
 /// TSLPatcher mods.
@@ -24,6 +25,10 @@ pub enum PatchError {
         key: String,
         value: String,
     },
+    GameMismatch {
+        expected: Game,
+        actual: Game,
+    },
     MissingRequiredFile {
         path: String,
         message: Option<String>,
@@ -32,6 +37,7 @@ pub enum PatchError {
         index: usize,
         len: usize,
     },
+    TlkWrite(String),
     UndefinedToken(String),
     Unknown2daColumn {
         table: String,
@@ -50,7 +56,6 @@ pub enum PatchError {
         table: String,
         selector: String,
     },
-    LinkLookupFailed(String),
     ResRefTooLong(String),
     MissingModFile(String),
     MissingResource {
@@ -83,11 +88,6 @@ pub enum PatchError {
         offset: usize,
         len: usize,
         file_len: usize,
-    },
-    HackOverlap {
-        file: String,
-        range_a: (usize, usize),
-        range_b: (usize, usize),
     },
     Io {
         context: String,
@@ -130,12 +130,25 @@ impl fmt::Display for PatchError {
             PatchError::InvalidDirectiveValue { key, value } => {
                 write!(f, "invalid directive value for {key:?}: {value:?}")
             }
+            PatchError::GameMismatch { expected, actual } => {
+                write!(
+                    f,
+                    "game mismatch: mod requires {} ({:?}), install is {} ({:?})",
+                    expected.key(),
+                    expected,
+                    actual.key(),
+                    actual
+                )
+            }
             PatchError::MissingRequiredFile { path, message } => match message {
                 Some(msg) => write!(f, "missing required file {path:?}: {msg}"),
                 None => write!(f, "missing required file {path:?}"),
             },
             PatchError::TlkIndexOutOfBounds { index, len } => {
                 write!(f, "TLK index {index} out of bounds (len {len})")
+            }
+            PatchError::TlkWrite(detail) => {
+                write!(f, "failed writing dialog.tlk: {detail}")
             }
             PatchError::UndefinedToken(token) => {
                 write!(f, "undefined patch token: {token:?}")
@@ -152,13 +165,10 @@ impl fmt::Display for PatchError {
             PatchError::RowNotFound { table, selector } => {
                 write!(f, "2DA {table:?} row not found for {selector}")
             }
-            PatchError::LinkLookupFailed(detail) => {
-                write!(f, "2DALINK lookup failed: {detail}")
-            }
             PatchError::ResRefTooLong(name) => {
                 write!(
                     f,
-                    "resref exceeds 16 ASCII bytes or contains non-ASCII: {name:?}"
+                    "resref exceeds 16 ASCII bytes, is empty, or contains NUL/non-ASCII: {name:?}"
                 )
             }
             PatchError::MissingModFile(path) => {
@@ -193,15 +203,6 @@ impl fmt::Display for PatchError {
             } => write!(
                 f,
                 "HACKList write out of bounds in {file:?}: {offset:#x}+{len} > {file_len}"
-            ),
-            PatchError::HackOverlap {
-                file,
-                range_a,
-                range_b,
-            } => write!(
-                f,
-                "HACKList overlapping writes in {file:?}: [{:#x}, {:#x}) overlaps [{:#x}, {:#x})",
-                range_a.0, range_a.1, range_b.0, range_b.1
             ),
             PatchError::Io { context, source } => {
                 write!(f, "{context}: {source}")

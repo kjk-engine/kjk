@@ -17,7 +17,7 @@ pub use error::PatchError;
 pub use exec::{BaseWorld, ModStep, PatchReport, VirtualPatchOutput, run_mod, run_mods};
 pub use ini::{
     ArchiveTargetKind, DestTarget, IniDoc, IniSection, NamespaceSelector, ResolvedNamespace,
-    discover_namespaces, normalize_rel_path, parse_bool, select_namespace,
+    discover_namespaces, normalize_rel_path, parse_bool, safe_join_under, select_namespace,
 };
 pub use parity::{ParityDiff, ParityReport, compare_dirs, compare_overlays, compare_payload};
 pub use tokens::TokenEnv;

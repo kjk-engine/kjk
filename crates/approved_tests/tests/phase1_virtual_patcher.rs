@@ -7,13 +7,13 @@ use fmt_odyssey::ResType;
 use fmt_odyssey::erf::{Erf, ErfKind, write as erf_write};
 use fmt_odyssey::gff::{Gff, GffField, GffStruct, GffValue, LocString};
 use fmt_odyssey::ncs::Ncs;
-use fmt_odyssey::rim::{Rim, write as rim_write};
+use fmt_odyssey::rim::write as rim_write;
 use fmt_odyssey::ssf::Ssf;
 use fmt_odyssey::tlk::{TEXT_PRESENT, Tlk, TlkEntry};
 use fmt_odyssey::twoda::TwoDa;
 use patcher::{
     BaseWorld, IniDoc, ModStep, NamespaceSelector, PatchError, TokenEnv, compare_overlays,
-    discover_namespaces, materialize_cached, run_mod, run_mods,
+    compare_payload, discover_namespaces, materialize_cached, run_mod, run_mods,
 };
 use script_ncs::catalog::{Catalog, Routine};
 use script_ncs::vm::{self, Host, ObjectId, Program, Routines, Value};
@@ -79,7 +79,7 @@ fn make_tlk_entry(text: &str) -> TlkEntry {
     }
 }
 
-fn make_base_utc(tag: &str, name: &str) -> Gff {
+fn make_base_utc(tag: &str, name: &str, comment: &str) -> Gff {
     Gff {
         file_type: *b"UTC ",
         root: GffStruct {
@@ -90,11 +90,25 @@ fn make_base_utc(tag: &str, name: &str) -> Gff {
                     value: GffValue::String(tag.as_bytes().to_vec()),
                 },
                 GffField {
+                    label: b"Comment".to_vec(),
+                    value: GffValue::String(comment.as_bytes().to_vec()),
+                },
+                GffField {
                     label: b"FirstName".to_vec(),
                     value: GffValue::LocString(LocString {
                         strref: 0,
                         strings: vec![(0, name.as_bytes().to_vec()), (2, b"AltName".to_vec())],
                     }),
+                },
+                GffField {
+                    label: b"ClassList".to_vec(),
+                    value: GffValue::List(vec![GffStruct {
+                        id: 0,
+                        fields: vec![GffField {
+                            label: b"Class".to_vec(),
+                            value: GffValue::Int(1),
+                        }],
+                    }]),
                 },
                 GffField {
                     label: b"ItemList".to_vec(),
@@ -143,29 +157,42 @@ fn ini_grammar_bom_crlf_comments_and_single_pass_tokens() {
         .expect("single-pass expand skips #include and stops after 1 pass");
     assert_eq!(out, "#include \"inc\"\nint r = #StrRef99#; // 42\n");
 
+    // Bare token lookup resolves StrRef<n> and 2DAMEMORY<n>, and leaves literals untouched.
+    assert_eq!(env.resolve_bare("StrRef0").expect("bare strref"), "42");
+    assert_eq!(
+        env.resolve_bare("LiteralText").expect("literal"),
+        "LiteralText"
+    );
+
     let err = env
         .expand_str("value=#StrRef99#")
         .expect_err("unbound token fails");
     assert!(matches!(err, PatchError::UndefinedToken(_)));
+    let err = env
+        .resolve_bare("2DAMEMORY99")
+        .expect_err("unbound bare token fails");
+    assert!(matches!(err, PatchError::UndefinedToken(_)));
 }
 
 #[test]
-fn namespaces_multi_option_selection_and_errors() {
+fn namespaces_multi_option_selection_and_path_safety() {
     let root = make_temp_root("namespaces");
     let mod_dir = root.join("multi_mod");
     let install_dir = root.join("install");
     write_fixture_files(&install_dir, &[("chitin.key", &empty_chitin_key())]);
 
+    // Namespace1 points to `[StandardOpt]` (`[<val>]` lookup first),
+    // Namespace2 falls back to `[Namespace2]` (`[<key>]` fallback).
     write_fixture_files(
         &mod_dir,
         &[
             (
                 "tslpatchdata/namespaces.ini",
                 b"[Namespaces]\r\n\
-                Namespace1=Standard Install\r\n\
+                Namespace1=StandardOpt\r\n\
                 Namespace2=Hardcore Variant\r\n\
                 \r\n\
-                [Namespace1]\r\n\
+                [StandardOpt]\r\n\
                 Name=Standard\r\n\
                 DataPath=opt_std\r\n\
                 IniName=std.ini\r\n\
@@ -190,7 +217,9 @@ fn namespaces_multi_option_selection_and_errors() {
 
     let options = discover_namespaces(&mod_dir).expect("discover namespaces");
     assert_eq!(options.len(), 2);
+    assert_eq!(options[0].section_name, "StandardOpt");
     assert_eq!(options[0].name, "Standard");
+    assert_eq!(options[1].section_name, "Namespace2");
     assert_eq!(options[1].name, "Hardcore");
 
     let index = DirIndex::build(&install_dir).expect("build install index");
@@ -198,6 +227,7 @@ fn namespaces_multi_option_selection_and_errors() {
     let world = BaseWorld {
         index: &index,
         resolver: &resolver,
+        mount: None,
     };
 
     // Omitting selector with multiple options must fail clearly.
@@ -221,7 +251,7 @@ fn namespaces_multi_option_selection_and_errors() {
     .expect_err("unknown namespace must fail");
     assert!(matches!(err, PatchError::UnknownNamespace(_)));
 
-    // Selecting by name (or alias / index) selects the right DataPath & IniName.
+    // Selecting by name or index selects the right DataPath & IniName.
     let out_std = run_mod(
         &world,
         &mod_dir,
@@ -240,23 +270,29 @@ fn namespaces_multi_option_selection_and_errors() {
         Some(b"HC_CHOICE".as_slice())
     );
 
-    // Path traversal (`..`) in DataPath must be rejected.
-    let bad_mod = root.join("bad_path_mod");
-    write_fixture_files(
-        &bad_mod,
-        &[(
-            "tslpatchdata/namespaces.ini",
-            b"[Namespaces]\nNamespace1=Bad\n[Namespace1]\nDataPath=..\\escape\n",
-        )],
-    );
-    let err = discover_namespaces(&bad_mod).expect_err(".. in DataPath must fail");
-    assert!(matches!(err, PatchError::InvalidPath(_)));
+    // Path traversal (`..`) and Windows drive prefixes (`C:` / `c:evil.bat`) must be rejected.
+    for bad_data_path in ["..\\escape", "C:\\Windows\\Temp", "c:evil"] {
+        let bad_mod = root.join(format!(
+            "bad_path_{}",
+            bad_data_path.replace(['\\', ':', '.'], "_")
+        ));
+        write_fixture_files(
+            &bad_mod,
+            &[(
+                "tslpatchdata/namespaces.ini",
+                format!("[Namespaces]\nNamespace1=Bad\n[Bad]\nDataPath={bad_data_path}\n")
+                    .as_bytes(),
+            )],
+        );
+        let err = discover_namespaces(&bad_mod).expect_err("invalid DataPath must fail");
+        assert!(matches!(err, PatchError::InvalidPath(_)), "got {err:?}");
+    }
 
     let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
-fn end_to_end_virtual_patch_chain_and_read_only_install() {
+fn end_to_end_real_tslpatcher_syntax_and_read_only_install() {
     let root = make_temp_root("e2e");
     let install_dir = root.join("install");
     let mod_a_dir = root.join("mod_a");
@@ -275,36 +311,56 @@ fn end_to_end_virtual_patch_chain_and_read_only_install() {
         ],
     );
     let base_nwscript = b"\
-void RecordPatchValues(int nSpellRow, int nStrRef, int nLinkVal);
+void RecordPatchValues(int nSpellRow, int nStrRef, int nItemIdx);
 ";
     let base_ssf = Ssf {
         offset: 12,
         strrefs: vec![u32::MAX; 28],
     };
-    let base_erf_npc = make_base_utc("orig_erf", "Original ERF");
+    let base_erf_npc = make_base_utc("orig_erf", "Original ERF", "Orig Comment");
     let base_mod_bytes = erf_write(
         ErfKind::Mod,
         &[("mod_npc".to_string(), ResType::UTC, base_erf_npc.write())],
     )
     .expect("build base .mod");
-    let base_rim_npc = make_base_utc("orig_rim", "Original RIM");
-    let base_rim_bytes = rim_write(&[
+
+    // Module m01aa has ONLY .rim, _s.rim, and _dlg.erf on disk (NO m01aa.mod) to test RIM-seeded .mod!
+    let m01aa_rim_npc = make_base_utc("orig_m01", "M01AA Rim NPC", "Rim Comment");
+    let m01aa_rim_bytes = rim_write(&[
         ("m01aa".to_string(), ResType::ARE, b"ARE V3.2".to_vec()),
-        ("rim_npc".to_string(), ResType::UTC, base_rim_npc.write()),
+        ("m01aa_npc".to_string(), ResType::UTC, m01aa_rim_npc.write()),
     ])
-    .expect("build base .rim");
+    .expect("build m01aa.rim");
+    let m01aa_s_rim_bytes = rim_write(&[(
+        "s_item".to_string(),
+        ResType::UTI,
+        b"S_RIM_RESOURCE".to_vec(),
+    )])
+    .expect("build m01aa_s.rim");
+    let m01aa_dlg_bytes = erf_write(
+        ErfKind::Erf,
+        &[(
+            "m01aa_dlg".to_string(),
+            ResType::DLG,
+            b"DLG_ERF_RESOURCE".to_vec(),
+        )],
+    )
+    .expect("build m01aa_dlg.erf");
 
     write_fixture_files(
         &install_dir,
         &[
             ("chitin.key", &empty_chitin_key()),
-            ("dialog.tlk", &base_tlk.write()),
+            ("dialog.tlk", &base_tlk.write().expect("write base tlk")),
             ("override/spells.2da", &base_spells.write()),
             ("override/nwscript.nss", base_nwscript),
             ("override/keep_me.ncs", b"BASE_KEEP_ME"),
+            ("override/existing_script.ncs", b"EXISTING_NCS"),
             ("override/base_sound.ssf", &base_ssf.write()),
             ("modules/danm13.mod", &base_mod_bytes),
-            ("modules/m01aa.rim", &base_rim_bytes),
+            ("modules/m01aa.rim", &m01aa_rim_bytes),
+            ("modules/m01aa_s.rim", &m01aa_s_rim_bytes),
+            ("modules/m01aa_dlg.erf", &m01aa_dlg_bytes),
         ],
     );
 
@@ -313,15 +369,30 @@ void RecordPatchValues(int nSpellRow, int nStrRef, int nLinkVal);
         entries: vec![
             make_tlk_entry("Mod A Power Name"),
             make_tlk_entry("Mod A Power Desc"),
-            make_tlk_entry("Modified Base Zero"),
         ],
         lent: BTreeMap::new(),
     };
-    let mod_a_injected_utc = make_base_utc("injected", "Injected UTC");
-    let mod_a_hack_bin = vec![0x00u8; 16];
+    let mod_a_extra_tlk = Tlk {
+        language: 0,
+        entries: vec![make_tlk_entry("Extra Append Line")],
+        lent: BTreeMap::new(),
+    };
+    let mod_a_replace_tlk = Tlk {
+        language: 0,
+        entries: vec![
+            make_tlk_entry("Replaced Base Zero"),
+            make_tlk_entry("Replaced Base One"),
+        ],
+        lent: BTreeMap::new(),
+    };
+    let mod_a_injected_utc = make_base_utc("injected", "Injected UTC", "Injected");
+    let mod_a_hack_bin = vec![0x00u8; 12];
+    // Mod-local 2DA copy that must win over base archives when absent from override/.
+    let mod_a_local_2da = make_two_da(&["label", "val"], &[("0", &["LOCAL_ROW", "10"])]);
 
     let mod_a_changes = "\
 [Settings]
+LookupGameNumber=2
 Required=Override\\spells.2da;Modules\\danm13.mod
 PlaintextLog=1
 SaveProcessedScripts=1
@@ -329,16 +400,19 @@ SaveProcessedScripts=1
 [TLKList]
 StrRef0=0
 StrRef1=1
-Modify0=mod_tlk_0
+AppendFile0=extra.tlk
+ReplaceFile0=replace.tlk
 
-[mod_tlk_0]
-StrRef=0
-AppendIndex=2
+[extra.tlk]
+StrRef2=0
+
+[replace.tlk]
+0=0
+Replace1=1
 
 [InstallList]
 install_folder0=Override
 install_folder1=Modules\\danm13.mod
-install_folder2=Modules\\m01aa.rim
 
 [install_folder0]
 File0=keep_me.ncs
@@ -352,13 +426,12 @@ File2=hack_target.bin
 [install_folder1]
 File0=inj_npc.utc
 
-[install_folder2]
-File0=rim_extra.utc
-
 [2DAList]
 Table0=spells.2da
+Table1=modlocal.2da
 
 [spells.2da]
+!ReplaceFile=0
 AddRow0=spell_new
 AddRow1=spell_excl
 CopyRow0=spell_copy
@@ -368,13 +441,12 @@ AddColumn0=spell_col
 [spell_new]
 ExclusiveColumn=label
 label=MOD_A_POWER
-name=#StrRef0#
-cost=High()+1
+name=StrRef0
+cost=High()
 RowLabel=High()
 2DAMEMORY0=RowIndex
 2DAMEMORY1=RowLabel
 2DAMEMORY2=LabelIndex
-Store2DALINK0=RowIndex
 
 [spell_excl]
 ExclusiveColumn=label
@@ -384,41 +456,49 @@ cost=99
 
 [spell_copy]
 RowIndex=0
+NewRowLabel=High()
 label=COPIED_POWER
+cost=High()
 2DAMEMORY3=RowIndex
 
 [spell_change]
-RowLabel=High()
+RowLabel=3
 cost=77
 
 [spell_col]
 ColumnLabel=modflag
 DefaultValue=0
 I0=1
-L2=#2DAMEMORY0#
+L2=2DAMEMORY0
+2DAMEMORY5=L2
+
+[modlocal.2da]
+AddRow0=local_add
+
+[local_add]
+label=MOD_LOCAL_SECOND
+val=High()
 
 [GFFList]
 File0=mod_npc.utc
-File1=rim_npc.utc
+File1=m01aa_npc.utc
 
 [mod_npc.utc]
 !Destination=Modules\\danm13.mod
-ModifyField0=npc_name
+Tag=PATCHED_MOD_NPC
+Comment=2DAMEMORY0
+FirstName(strref)=StrRef0
+FirstName(lang0)=Bastila
+ClassList\\0\\Class=3
 AddField0=npc_add_item
 AddField1=npc_pos
 AddField2=npc_strref
 
-[npc_name]
-Path=
-Label=FirstName
-FieldType=LocString
-StrRef=StrRef0
-lang0=Mod Hero #2DAMEMORY0#
-
 [npc_add_item]
-Path=ItemList
+!FieldPath=ItemList
 FieldType=Struct
 TypeId=0
+2DAMEMORY6=ListIndex
 AddField0=item_resref
 AddField1=item_slot
 
@@ -430,32 +510,31 @@ Value=Mod_Item_01
 [item_slot]
 Label=Repos_PosX
 FieldType=Short
-Value=#2DAMEMORY0#
+Value=2DAMEMORY0
 
 [npc_pos]
-Path=
+!FieldPath=
 Label=Position
 FieldType=Position
-Value=1.5, 2.5, 3.5
+Value=1.5 | 2.5 | 3.5
 
 [npc_strref]
-Path=
+!FieldPath=
 Label=DescRef
 FieldType=StrRef
 Value=StrRef1
 
-[rim_npc.utc]
-!Destination=Modules\\m01aa.rim
-ModifyField0=rim_tag
-
-[rim_tag]
-Label=Tag
-FieldType=ExoString
-Value=PATCHED_RIM_#2DAMEMORY3#
+[m01aa_npc.utc]
+!Destination=Modules\\m01aa.mod
+Tag=SEEDED_MOD_NPC
 
 [CompileList]
-File0=mod_power.nss
-File1=trig_enter.nss
+File0=existing_script.nss
+File1=mod_power.nss
+File2=trig_enter.nss
+
+[existing_script.nss]
+!Destination=Override\\
 
 [mod_power.nss]
 !Destination=Override\\
@@ -469,16 +548,10 @@ File0=hack_target.bin
 
 [hack_target.bin]
 !Destination=Override\\
-0x00=Byte:0xAB
-Patch0=hack_dword_mem
-0x08=StrRef0
-0x0C=DE AD BE EF
-
-[hack_dword_mem]
-Offset=0x04
-Type=DWord
-Endian=little
-Value=#2DAMEMORY0#
+0x00=2DAMEMORY0
+0x04=StrRef0
+0x04=0x0000002A
+0x08=StrRef2
 
 [SSFList]
 File0=base_sound.ssf
@@ -486,31 +559,51 @@ File0=base_sound.ssf
 [base_sound.ssf]
 !Destination=Override\\
 Battlecry 1=StrRef0
-Battlecry2=#StrRef1#
-Death=-1
-Poisoned=#2DAMEMORY0#
+Place mine=StrRef1
+Stealth on=2DAMEMORY0
+Search=StrRef2
+Pick lock start=0
+Pick lock fail=1
+Pick lock done=StrRef0
+Leave party=2DAMEMORY5
+Rejoin party=StrRef1
+Dead=-1
+Poisoned=2DAMEMORY0
 ";
 
     let mod_header_nss = b"const int HEADER_BASE = 100;\n";
     let mod_power_nss = b"\
 #include \"mod_header\"
 void main() {
-    RecordPatchValues(#2DAMEMORY0#, #StrRef0#, #2DALINK0# + HEADER_BASE);
+    RecordPatchValues(#2DAMEMORY0#, #StrRef0#, #2DAMEMORY6# + HEADER_BASE);
 }
 ";
+    let existing_script_nss = b"void main() {}\n";
 
     write_fixture_files(
         &mod_a_dir,
         &[
             ("tslpatchdata/changes.ini", mod_a_changes.as_bytes()),
-            ("tslpatchdata/append.tlk", &mod_a_append.write()),
+            (
+                "tslpatchdata/append.tlk",
+                &mod_a_append.write().expect("write append"),
+            ),
+            (
+                "tslpatchdata/extra.tlk",
+                &mod_a_extra_tlk.write().expect("write extra"),
+            ),
+            (
+                "tslpatchdata/replace.tlk",
+                &mod_a_replace_tlk.write().expect("write replace"),
+            ),
+            ("tslpatchdata/modlocal.2da", &mod_a_local_2da.write()),
             ("tslpatchdata/keep_me.ncs", b"SHOULD_BE_SKIPPED"),
             ("tslpatchdata/mod_header.nss", mod_header_nss),
             ("tslpatchdata/raw_asset.ncs", b"RAW_ASSET"),
             ("tslpatchdata/hack_target.bin", &mod_a_hack_bin),
             ("tslpatchdata/inj_npc.utc", &mod_a_injected_utc.write()),
-            ("tslpatchdata/rim_extra.utc", &mod_a_injected_utc.write()),
             ("tslpatchdata/mod_power.nss", mod_power_nss),
+            ("tslpatchdata/existing_script.nss", existing_script_nss),
         ],
     );
 
@@ -532,14 +625,17 @@ AddRow0=b_spell
 
 [b_spell]
 label=MOD_B_POWER
-name=#StrRef0#
+name=StrRef0
 2DAMEMORY0=RowIndex
 ";
     write_fixture_files(
         &mod_b_dir,
         &[
             ("tslpatchdata/changes.ini", mod_b_changes.as_bytes()),
-            ("tslpatchdata/append.tlk", &mod_b_append.write()),
+            (
+                "tslpatchdata/append.tlk",
+                &mod_b_append.write().expect("write mod b append"),
+            ),
         ],
     );
 
@@ -552,6 +648,7 @@ name=#StrRef0#
     let world = BaseWorld {
         index: &index,
         resolver: &resolver,
+        mount: None,
     };
 
     let output = run_mods(
@@ -574,7 +671,7 @@ name=#StrRef0#
     assert_eq!(snapshot_digests(&mod_a_dir), before_mod_a);
     assert_eq!(snapshot_digests(&mod_b_dir), before_mod_b);
 
-    // Verify skipped existing file (`!ReplaceFile=0`).
+    // Verify skipped existing files (`!ReplaceFile=0` default in InstallList & CompileList).
     assert!(
         output
             .report
@@ -584,7 +681,17 @@ name=#StrRef0#
         "expected override/keep_me.ncs skip, got {:?}",
         output.report.skipped_existing
     );
+    assert!(
+        output
+            .report
+            .skipped_existing
+            .iter()
+            .any(|s| s == "override/existing_script.ncs"),
+        "expected override/existing_script.ncs skip, got {:?}",
+        output.report.skipped_existing
+    );
     assert!(!output.files.contains_key("override/keep_me.ncs"));
+    assert!(!output.files.contains_key("override/existing_script.ncs"));
     assert_eq!(
         output
             .files
@@ -595,16 +702,18 @@ name=#StrRef0#
     assert!(output.report.plaintext_log.is_some());
     assert!(output.report.processed_scripts.contains_key("mod_power"));
 
-    // Verify TLK: 2 base + 2 Mod A + 1 Mod B = 5 entries, entry 0 modified in place.
+    // Verify TLK: 2 base + 2 append.tlk + 1 extra.tlk + 1 Mod B = 6 entries; 0 & 1 replaced in place.
     let patched_tlk =
         Tlk::parse(output.files.get("dialog.tlk").expect("virtual dialog.tlk")).expect("parse tlk");
-    assert_eq!(patched_tlk.entries.len(), 5);
-    assert_eq!(patched_tlk.text(0), Some(b"Modified Base Zero".as_slice()));
+    assert_eq!(patched_tlk.entries.len(), 6);
+    assert_eq!(patched_tlk.text(0), Some(b"Replaced Base Zero".as_slice()));
+    assert_eq!(patched_tlk.text(1), Some(b"Replaced Base One".as_slice()));
     assert_eq!(patched_tlk.text(2), Some(b"Mod A Power Name".as_slice()));
     assert_eq!(patched_tlk.text(3), Some(b"Mod A Power Desc".as_slice()));
-    assert_eq!(patched_tlk.text(4), Some(b"Mod B Followup".as_slice()));
+    assert_eq!(patched_tlk.text(4), Some(b"Extra Append Line".as_slice()));
+    assert_eq!(patched_tlk.text(5), Some(b"Mod B Followup".as_slice()));
 
-    // Verify 2DA: rows 0, 1 (base), 2 (MOD_A_POWER), 3 (COPIED_POWER), 4 (MOD_B_POWER).
+    // Verify 2DA (`!ReplaceFile=0` STILL wrote mutated spells.2da!).
     let patched_2da = TwoDa::parse(
         output
             .files
@@ -617,40 +726,65 @@ name=#StrRef0#
     assert_eq!(patched_2da.text(0, "modflag").as_deref(), Some("1"));
     assert_eq!(patched_2da.text(2, "label").as_deref(), Some("MOD_A_POWER"));
     assert_eq!(patched_2da.text(2, "name").as_deref(), Some("2")); // StrRef0 = 2
-    assert_eq!(patched_2da.text(2, "cost").as_deref(), Some("3")); // High()+1 = 2+1
-    assert_eq!(patched_2da.text(2, "modflag").as_deref(), Some("2")); // L2=#2DAMEMORY0#
+    assert_eq!(patched_2da.text(2, "cost").as_deref(), Some("21")); // High() = max(10, 20) + 1 = 21
+    assert_eq!(patched_2da.row_labels[2], b"2");
+    assert_eq!(patched_2da.text(2, "modflag").as_deref(), Some("2")); // L2=2DAMEMORY0
     assert_eq!(
         patched_2da.text(3, "label").as_deref(),
         Some("COPIED_POWER")
     );
-    assert_eq!(patched_2da.text(3, "cost").as_deref(), Some("77")); // ChangeRow High()
+    assert_eq!(patched_2da.row_labels[3], b"3"); // NewRowLabel=High() = 3
+    assert_eq!(patched_2da.text(3, "cost").as_deref(), Some("77")); // ChangeRow RowLabel=3
     assert_eq!(patched_2da.text(4, "label").as_deref(), Some("MOD_B_POWER"));
-    assert_eq!(patched_2da.text(4, "name").as_deref(), Some("4")); // Mod B StrRef0 = 4
+    assert_eq!(patched_2da.text(4, "name").as_deref(), Some("5")); // Mod B StrRef0 = 5
 
-    // Verify ERF (.mod) copy-on-write injection + GFF + compiled script.
+    // Verify mod-local 2DA loaded from tslpatchdata/
+    let local_2da = TwoDa::parse(
+        output
+            .files
+            .get("override/modlocal.2da")
+            .expect("virtual modlocal.2da"),
+    )
+    .expect("parse modlocal.2da");
+    assert_eq!(local_2da.cells.len(), 2);
+    assert_eq!(local_2da.text(1, "val").as_deref(), Some("11"));
+
+    // Verify ERF (.mod) copy-on-write injection + direct GFF + AddField + compiled script.
     let mod_bytes = output
         .files
         .get("modules/danm13.mod")
         .expect("virtual modules/danm13.mod");
     let parsed_mod = Erf::parse(mod_bytes).expect("parse virtual .mod");
-    let find_erf_entry = |name: &str, rt: ResType| -> Vec<u8> {
-        let e = parsed_mod
+    let find_erf_entry = |parsed: &Erf, raw: &[u8], name: &str, rt: ResType| -> Vec<u8> {
+        let e = parsed
             .entries
             .iter()
             .find(|e| e.resref == name && e.restype == rt)
             .unwrap_or_else(|| panic!("missing {name}.{rt} in .mod"));
-        mod_bytes[e.offset as usize..(e.offset + e.size) as usize].to_vec()
+        raw[e.offset as usize..(e.offset + e.size) as usize].to_vec()
     };
     assert!(parsed_mod.entries.iter().any(|e| e.resref == "inj_npc"));
     assert!(parsed_mod.entries.iter().any(|e| e.resref == "trig_enter"));
-    let patched_utc = Gff::parse(&find_erf_entry("mod_npc", ResType::UTC)).expect("parse mod_npc");
+    let patched_utc = Gff::parse(&find_erf_entry(
+        &parsed_mod,
+        mod_bytes,
+        "mod_npc",
+        ResType::UTC,
+    ))
+    .expect("parse mod_npc");
+    assert_eq!(
+        patched_utc.root.bytes("Tag"),
+        Some(b"PATCHED_MOD_NPC".as_slice())
+    );
+    assert_eq!(patched_utc.root.bytes("Comment"), Some(b"2".as_slice()));
     let loc = patched_utc.root.locstring("FirstName").expect("FirstName");
     assert_eq!(loc.strref, 2);
     assert_eq!(
         loc.strings,
-        vec![(0, b"Mod Hero 2".to_vec()), (2, b"AltName".to_vec()),]
+        vec![(0, b"Bastila".to_vec()), (2, b"AltName".to_vec())]
     );
-    assert_eq!(patched_utc.root.uint("DescRef"), None); // StrRef variant
+    let class_list = patched_utc.root.list("ClassList");
+    assert_eq!(class_list[0].int("Class"), Some(3));
     assert!(matches!(
         patched_utc.root.get("DescRef"),
         Some(GffValue::StrRef(3))
@@ -664,24 +798,36 @@ name=#StrRef0#
     );
     assert_eq!(item_list[0].int("Repos_PosX"), Some(2));
 
-    // Verify RIM copy-on-write injection + GFF modification.
-    let rim_bytes = output
+    // Verify RIM-seeded modules/m01aa.mod contains .rim, _s.rim, _dlg.erf + patched m01aa_npc.utc.
+    let seeded_mod_bytes = output
         .files
-        .get("modules/m01aa.rim")
-        .expect("virtual modules/m01aa.rim");
-    let parsed_rim = Rim::parse(rim_bytes).expect("parse virtual .rim");
-    assert!(parsed_rim.entries.iter().any(|e| e.resref == "rim_extra"));
-    let rim_npc_entry = parsed_rim
-        .entries
-        .iter()
-        .find(|e| e.resref == "rim_npc" && e.restype == ResType::UTC)
-        .expect("rim_npc in rim");
-    let rim_npc = Gff::parse(
-        &rim_bytes
-            [rim_npc_entry.offset as usize..(rim_npc_entry.offset + rim_npc_entry.size) as usize],
-    )
-    .expect("parse rim_npc");
-    assert_eq!(rim_npc.root.bytes("Tag"), Some(b"PATCHED_RIM_3".as_slice()));
+        .get("modules/m01aa.mod")
+        .expect("RIM-seeded modules/m01aa.mod");
+    let seeded_mod = Erf::parse(seeded_mod_bytes).expect("parse seeded m01aa.mod");
+    assert_eq!(seeded_mod.kind, ErfKind::Mod);
+    assert_eq!(
+        find_erf_entry(&seeded_mod, seeded_mod_bytes, "m01aa", ResType::ARE),
+        b"ARE V3.2"
+    );
+    assert_eq!(
+        find_erf_entry(&seeded_mod, seeded_mod_bytes, "s_item", ResType::UTI),
+        b"S_RIM_RESOURCE"
+    );
+    assert_eq!(
+        find_erf_entry(&seeded_mod, seeded_mod_bytes, "m01aa_dlg", ResType::DLG),
+        b"DLG_ERF_RESOURCE"
+    );
+    let seeded_npc = Gff::parse(&find_erf_entry(
+        &seeded_mod,
+        seeded_mod_bytes,
+        "m01aa_npc",
+        ResType::UTC,
+    ))
+    .expect("parse seeded m01aa_npc");
+    assert_eq!(
+        seeded_npc.root.bytes("Tag"),
+        Some(b"SEEDED_MOD_NPC".as_slice())
+    );
 
     // Verify [CompileList] compiled script runs cleanly on script_ncs::vm with expanded tokens!
     #[derive(Default)]
@@ -712,22 +858,22 @@ name=#StrRef0#
     vm::run(&Program::new(ncs), &routines, ObjectId(9), &mut host).expect("vm run");
     assert_eq!(host.calls.len(), 1);
     assert_eq!(host.calls[0].0, "RecordPatchValues");
+    // 2DAMEMORY0=2, StrRef0=2, 2DAMEMORY6=0 (ListIndex 0) + HEADER_BASE(100) = 100
     assert_eq!(
         host.calls[0].2,
-        vec![Value::Int(2), Value::Int(2), Value::Int(102)]
+        vec![Value::Int(2), Value::Int(2), Value::Int(100)]
     );
 
-    // Verify [HACKList] byte patches.
+    // Verify [HACKList] 4-byte big-endian u32 writes with last-write-wins overlap.
     let hacked = output
         .files
         .get("override/hack_target.bin")
         .expect("hacked binary");
-    assert_eq!(hacked[0], 0xAB);
-    assert_eq!(&hacked[4..8], &2u32.to_le_bytes());
-    assert_eq!(&hacked[8..12], &2u32.to_le_bytes());
-    assert_eq!(&hacked[12..16], &[0xDE, 0xAD, 0xBE, 0xEF]);
+    assert_eq!(&hacked[0..4], &2u32.to_be_bytes());
+    assert_eq!(&hacked[4..8], &42u32.to_be_bytes()); // last-write-wins over StrRef0
+    assert_eq!(&hacked[8..12], &4u32.to_be_bytes()); // StrRef2 = 4
 
-    // Verify [SSFList] 28-slot soundset.
+    // Verify [SSFList] real 28-slot soundset names.
     let patched_ssf = Ssf::parse(
         output
             .files
@@ -737,15 +883,22 @@ name=#StrRef0#
     .expect("parse ssf");
     assert_eq!(patched_ssf.strrefs.len(), 28);
     assert_eq!(patched_ssf.strrefs[0], 2); // Battlecry 1 = StrRef0
-    assert_eq!(patched_ssf.strrefs[1], 3); // Battlecry2 = #StrRef1#
-    assert_eq!(patched_ssf.strrefs[15], u32::MAX); // Death = -1
-    assert_eq!(patched_ssf.strrefs[27], 2); // Poisoned = #2DAMEMORY0#
+    assert_eq!(patched_ssf.strrefs[15], u32::MAX); // Dead = -1
+    assert_eq!(patched_ssf.strrefs[18], 3); // Place mine = StrRef1
+    assert_eq!(patched_ssf.strrefs[20], 2); // Stealth on = 2DAMEMORY0
+    assert_eq!(patched_ssf.strrefs[21], 4); // Search = StrRef2
+    assert_eq!(patched_ssf.strrefs[22], 0); // Pick lock start = 0
+    assert_eq!(patched_ssf.strrefs[23], 1); // Pick lock fail = 1
+    assert_eq!(patched_ssf.strrefs[24], 2); // Pick lock done = StrRef0
+    assert_eq!(patched_ssf.strrefs[25], 2); // Leave party = 2DAMEMORY5
+    assert_eq!(patched_ssf.strrefs[26], 3); // Rejoin party = StrRef1
+    assert_eq!(patched_ssf.strrefs[27], 2); // Poisoned = 2DAMEMORY0
 
     let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
-fn hack_list_rejects_overlap_and_out_of_bounds() {
+fn hack_list_rejects_out_of_bounds_and_allows_overlap() {
     let root = make_temp_root("hack_safety");
     let install_dir = root.join("install");
     write_fixture_files(
@@ -760,6 +913,7 @@ fn hack_list_rejects_overlap_and_out_of_bounds() {
     let world = BaseWorld {
         index: &index,
         resolver: &resolver,
+        mount: None,
     };
 
     let oob_mod = root.join("oob_mod");
@@ -767,7 +921,7 @@ fn hack_list_rejects_overlap_and_out_of_bounds() {
         &oob_mod,
         &[(
             "tslpatchdata/changes.ini",
-            b"[HACKList]\nFile0=target.bin\n[target.bin]\n0x06=DWord:1\n",
+            b"[HACKList]\nFile0=target.bin\n[target.bin]\n0x06=1\n",
         )],
     );
     let err = run_mod(&world, &oob_mod, None).expect_err("OOB write must fail");
@@ -786,24 +940,19 @@ fn hack_list_rejects_overlap_and_out_of_bounds() {
         &overlap_mod,
         &[(
             "tslpatchdata/changes.ini",
-            b"[HACKList]\nFile0=target.bin\n[target.bin]\n0x02=DWord:1\n0x04=Word:2\n",
+            b"[HACKList]\nFile0=target.bin\n[target.bin]\n0x02=1\n0x04=0x11223344\n",
         )],
     );
-    let err = run_mod(&world, &overlap_mod, None).expect_err("overlapping write must fail");
-    assert!(matches!(
-        err,
-        PatchError::HackOverlap {
-            range_a: (2, 6),
-            range_b: (4, 6),
-            ..
-        }
-    ));
+    let out = run_mod(&world, &overlap_mod, None).expect("overlapping write uses last-write-wins");
+    let hacked = out.files.get("override/target.bin").expect("hacked bin");
+    assert_eq!(&hacked[2..4], &[0x00, 0x00]);
+    assert_eq!(&hacked[4..8], &0x1122_3344u32.to_be_bytes());
 
     let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
-fn store_cache_hit_and_invalidation_on_mod_change() {
+fn store_cache_manifest_collision_extra_files_and_invalidation() {
     let root = make_temp_root("cache");
     let install_dir = root.join("install");
     let mod_dir = root.join("mod");
@@ -818,20 +967,27 @@ fn store_cache_hit_and_invalidation_on_mod_change() {
         &install_dir,
         &[
             ("chitin.key", &empty_chitin_key()),
-            ("dialog.tlk", &base_tlk.write()),
+            ("dialog.tlk", &base_tlk.write().expect("write base tlk")),
             (
                 "override/base.2da",
                 &make_two_da(&["label"], &[("0", &["STOCK"])]).write(),
             ),
+            ("lips/test.mod", b"LIP_V1"),
+            ("streamwaves/test_line.wav", b"WAVE_V1"),
         ],
     );
+    // Mod installs both `manifest.txt` into root `.` and `override/extra.txt`.
     write_fixture_files(
         &mod_dir,
         &[
             (
                 "tslpatchdata/changes.ini",
-                b"[InstallList]\ninstall_folder0=Override\n[install_folder0]\nFile0=extra.txt\n",
+                b"[Settings]\nPlaintextLog=1\n\
+                [InstallList]\ninstall_folder0=.\ninstall_folder1=Override\n\
+                [install_folder0]\nFile0=manifest.txt\n\
+                [install_folder1]\nFile0=extra.txt\n",
             ),
+            ("tslpatchdata/manifest.txt", b"MOD_MANIFEST_PAYLOAD"),
             ("tslpatchdata/extra.txt", b"VERSION_1"),
         ],
     );
@@ -855,6 +1011,7 @@ fn store_cache_hit_and_invalidation_on_mod_change() {
     let world = BaseWorld {
         index: &index,
         resolver: &resolver,
+        mount: Some(&mount),
     };
     let store = Store::at(&store_dir);
     let steps = [ModStep {
@@ -862,36 +1019,83 @@ fn store_cache_hit_and_invalidation_on_mod_change() {
         selector: None,
     }];
 
-    // Cold miss
-    let first = materialize_cached(&store, &world, Some(&mount), &steps).expect("cold run");
+    // Cold miss: mod's `manifest.txt` is preserved verbatim inside `first.dir`, and `meta.json` sits outside `first.dir`.
+    let first = materialize_cached(&store, &world, &steps).expect("cold run");
     assert!(!first.cache_hit);
-    assert!(first.dir.join("manifest.txt").is_file());
+    assert_eq!(
+        fs::read(first.dir.join("manifest.txt")).expect("read mod manifest.txt"),
+        b"MOD_MANIFEST_PAYLOAD"
+    );
+    assert!(
+        first
+            .dir
+            .parent()
+            .expect("entry dir")
+            .join("meta.json")
+            .is_file()
+    );
     assert_eq!(
         fs::read(first.dir.join("override/extra.txt")).expect("read cached file"),
         b"VERSION_1"
     );
 
-    // Warm hit
-    let second = materialize_cached(&store, &world, Some(&mount), &steps).expect("warm run");
+    // Warm hit returns exact same PatchReport!
+    let second = materialize_cached(&store, &world, &steps).expect("warm run");
     assert!(second.cache_hit);
     assert_eq!(second.digest, first.digest);
     assert_eq!(second.dir, first.dir);
+    assert_eq!(second.report, first.report);
 
-    // Corrupting a cached output triggers automatic re-materialization
+    // Unexpected extra file in cached overlay dir triggers clean rebuild.
+    fs::write(first.dir.join("stale_leftover.txt"), b"EXTRA").expect("write extra file");
+    let cleaned = materialize_cached(&store, &world, &steps).expect("rebuild after extra file");
+    assert!(!cleaned.cache_hit);
+    assert!(!cleaned.dir.join("stale_leftover.txt").exists());
+
+    // Corrupting a cached output triggers automatic re-materialization.
     fs::write(first.dir.join("override/extra.txt"), b"CORRUPTED").expect("corrupt file");
-    let repaired = materialize_cached(&store, &world, Some(&mount), &steps).expect("repair run");
+    let repaired = materialize_cached(&store, &world, &steps).expect("repair run");
     assert!(!repaired.cache_hit);
     assert_eq!(
         fs::read(repaired.dir.join("override/extra.txt")).expect("read repaired file"),
         b"VERSION_1"
     );
 
-    // Modifying mod input invalidates cache key and produces a new directory
+    // Modifying `lips/` or `streamwaves/` invalidates the cache key.
+    fs::write(install_dir.join("lips/test.mod"), b"LIP_V2").expect("mutate lips");
+    let index_lips = DirIndex::build(&install_dir).expect("reindex lips");
+    let resolver_lips =
+        Resolver::base_with_profile(Game::Kotor2, &index_lips, TextureQuality::High, &mount)
+            .expect("resolver");
+    let world_lips = BaseWorld {
+        index: &index_lips,
+        resolver: &resolver_lips,
+        mount: Some(&mount),
+    };
+    let lips_invalidated = materialize_cached(&store, &world_lips, &steps).expect("lips miss");
+    assert!(!lips_invalidated.cache_hit);
+    assert_ne!(lips_invalidated.digest, first.digest);
+
+    fs::write(install_dir.join("streamwaves/test_line.wav"), b"WAVE_V2").expect("mutate stream");
+    let index_stream = DirIndex::build(&install_dir).expect("reindex stream");
+    let resolver_stream =
+        Resolver::base_with_profile(Game::Kotor2, &index_stream, TextureQuality::High, &mount)
+            .expect("resolver");
+    let world_stream = BaseWorld {
+        index: &index_stream,
+        resolver: &resolver_stream,
+        mount: Some(&mount),
+    };
+    let stream_invalidated =
+        materialize_cached(&store, &world_stream, &steps).expect("stream miss");
+    assert!(!stream_invalidated.cache_hit);
+    assert_ne!(stream_invalidated.digest, lips_invalidated.digest);
+
+    // Modifying mod input invalidates cache key and produces a new directory.
     fs::write(mod_dir.join("tslpatchdata/extra.txt"), b"VERSION_2").expect("mutate mod");
-    let invalidated =
-        materialize_cached(&store, &world, Some(&mount), &steps).expect("invalidated run");
+    let invalidated = materialize_cached(&store, &world_stream, &steps).expect("invalidated run");
     assert!(!invalidated.cache_hit);
-    assert_ne!(invalidated.digest, first.digest);
+    assert_ne!(invalidated.digest, stream_invalidated.digest);
     assert_eq!(
         fs::read(invalidated.dir.join("override/extra.txt")).expect("read updated file"),
         b"VERSION_2"
@@ -901,13 +1105,11 @@ fn store_cache_hit_and_invalidation_on_mod_change() {
 }
 
 #[test]
-fn parity_compare_overlays_semantic_equivalence_and_diff_detection() {
+fn parity_compare_overlays_and_damaged_archive_bounds() {
     let root = make_temp_root("parity");
     let dir_a = root.join("overlay_a");
     let dir_b = root.join("overlay_b");
 
-    // Same GFF semantics with fields in different order, same 2DA with blank equivalent (`****` vs ``),
-    // same ERF with entries in reversed order, same TLK/SSF/NCS.
     let gff_a = Gff {
         file_type: *b"UTC ",
         root: GffStruct {
@@ -975,7 +1177,7 @@ fn parity_compare_overlays_semantic_equivalence_and_diff_detection() {
         &dir_a,
         &[
             ("manifest.txt", b"ignored-in-overlay-comparison"),
-            ("dialog.tlk", &tlk.write()),
+            ("dialog.tlk", &tlk.write().expect("write tlk")),
             ("override/test.2da", &two_da_a.write()),
             ("override/test.utc", &gff_a.write()),
             ("override/test.ssf", &ssf.write()),
@@ -985,7 +1187,7 @@ fn parity_compare_overlays_semantic_equivalence_and_diff_detection() {
     write_fixture_files(
         &dir_b,
         &[
-            ("dialog.tlk", &tlk.write()),
+            ("dialog.tlk", &tlk.write().expect("write tlk")),
             ("override/test.2da", &two_da_b.write()),
             ("override/test.utc", &gff_b.write()),
             ("override/test.ssf", &ssf.write()),
@@ -1025,6 +1227,152 @@ fn parity_compare_overlays_semantic_equivalence_and_diff_detection() {
     assert_eq!(diff_report.differences.len(), 1);
     assert_eq!(diff_report.differences[0].path, "override/test.utc");
     assert!(diff_report.differences[0].detail.contains("HitPoints"));
+
+    // Damaged ERF / RIM with an entry offset past the end of the file must return a clean diff, never panic.
+    let mut bad_erf = erf_write(
+        ErfKind::Mod,
+        &[("x".to_string(), ResType::UTC, vec![1, 2, 3])],
+    )
+    .expect("build valid erf");
+    // Truncate payload bytes after header/key/resource tables so entry offset is out of bounds.
+    bad_erf.truncate(bad_erf.len() - 2);
+    let diff = compare_payload(Some(ResType::MOD), &bad_erf, &erf_a)
+        .expect("damaged ERF returns diff string");
+    assert!(
+        diff.contains("out of bounds"),
+        "expected out of bounds diff, got: {diff}"
+    );
+
+    let mut bad_rim =
+        rim_write(&[("x".to_string(), ResType::UTC, vec![1, 2, 3])]).expect("build valid rim");
+    bad_rim.truncate(bad_rim.len() - 2);
+    let valid_rim =
+        rim_write(&[("x".to_string(), ResType::UTC, vec![1, 2, 3])]).expect("valid rim");
+    let diff = compare_payload(Some(ResType::RIM), &bad_rim, &valid_rim)
+        .expect("damaged RIM returns diff string");
+    assert!(
+        diff.contains("out of bounds"),
+        "expected out of bounds diff, got: {diff}"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn negative_and_utf8_safety_regressions() {
+    let root = make_temp_root("regressions");
+    let install_dir = root.join("install");
+    let base_spells = make_two_da(&["label", "desc"], &[("0", &["ROW_ZERO", "orig"])]);
+    let base_utc = make_base_utc("hero", "Hero", "Orig");
+
+    write_fixture_files(
+        &install_dir,
+        &[
+            ("chitin.key", &empty_chitin_key()),
+            ("override/nwscript.nss", b"void main();\n"),
+            ("override/spells.2da", &base_spells.write()),
+            ("override/hero.utc", &base_utc.write()),
+        ],
+    );
+
+    let index = DirIndex::build(&install_dir).expect("index");
+    let resolver = Resolver::base(Game::Kotor2, &index, TextureQuality::High).expect("resolver");
+    let world = BaseWorld {
+        index: &index,
+        resolver: &resolver,
+        mount: None,
+    };
+
+    // 1. Windows `C:` path escape rejection in `!Destination` and `!Filename`.
+    for ini_text in [
+        "[InstallList]\ninstall_folder0=C:\\Windows\\System32\n[install_folder0]\nFile0=f.txt\n",
+        "[InstallList]\ninstall_folder0=Override\n[install_folder0]\nFile0=f.txt\n[f.txt]\n!Filename=c:evil.bat\n",
+    ] {
+        let m = root.join("win_escape");
+        let _ = fs::remove_dir_all(&m);
+        write_fixture_files(
+            &m,
+            &[
+                ("tslpatchdata/changes.ini", ini_text.as_bytes()),
+                ("tslpatchdata/f.txt", b"payload"),
+            ],
+        );
+        let err = run_mod(&world, &m, None).expect_err("Windows drive path must fail");
+        assert!(matches!(err, PatchError::InvalidPath(_)), "got {err:?}");
+    }
+
+    // 2. Self-including GFF cycle rejection (no stack overflow).
+    let cycle_mod = root.join("gff_cycle");
+    write_fixture_files(
+        &cycle_mod,
+        &[(
+            "tslpatchdata/changes.ini",
+            b"[GFFList]\nFile0=hero.utc\n[hero.utc]\nAddField0=self_cycle\n\
+            [self_cycle]\nLabel=Sub\nFieldType=Struct\nAddField0=self_cycle\n",
+        )],
+    );
+    let err = run_mod(&world, &cycle_mod, None).expect_err("GFF cycle must fail cleanly");
+    assert!(
+        matches!(err, PatchError::InvalidGffField { .. }),
+        "got {err:?}"
+    );
+
+    // 3. Accented multi-byte UTF-8 (`Kraftüberlagerung` in 2DA cell + `xé123.nss` in CompileList).
+    let utf8_mod = root.join("utf8_mod");
+    write_fixture_files(
+        &utf8_mod,
+        &[
+            (
+                "tslpatchdata/changes.ini",
+                "[2DAList]\nTable0=spells.2da\n[spells.2da]\nAddRow0=u_row\n\
+                [u_row]\nlabel=KRAFT\ndesc=Kraftüberlagerung\n\
+                [CompileList]\nFile0=xé123.nss\n"
+                    .as_bytes(),
+            ),
+            ("tslpatchdata/xé123.nss", b"void main() {}\n"),
+        ],
+    );
+    let out = run_mod(&world, &utf8_mod, None).expect("UTF-8 2DA cell and .nss name must work");
+    let patched_2da = TwoDa::parse(out.files.get("override/spells.2da").expect("2da")).unwrap();
+    let desc_col = patched_2da.column("desc").expect("desc column");
+    assert_eq!(
+        fmt_odyssey::text::code_page(patched_2da.get(1, desc_col).expect("desc cell")),
+        "Kraftüberlagerung"
+    );
+    assert!(out.files.contains_key("override/xé123.ncs"));
+
+    // 4. LookupGameNumber mismatch (`1` = K1 on a K2/TSL install).
+    let game_mod = root.join("game_mismatch");
+    write_fixture_files(
+        &game_mod,
+        &[(
+            "tslpatchdata/changes.ini",
+            b"[Settings]\nLookupGameNumber=1\n",
+        )],
+    );
+    let err = run_mod(&world, &game_mod, None).expect_err("LookupGameNumber mismatch must fail");
+    assert!(
+        matches!(
+            err,
+            PatchError::GameMismatch {
+                expected: Game::Kotor1,
+                actual: Game::Kotor2
+            }
+        ),
+        "got {err:?}"
+    );
+
+    // 5. Missing TLK file referenced by StrRef / ReplaceFile fails cleanly (no panic).
+    let bad_tlk_mod = root.join("bad_tlk");
+    write_fixture_files(
+        &bad_tlk_mod,
+        &[(
+            "tslpatchdata/changes.ini",
+            b"[TLKList]\nReplaceFile0=missing.tlk\n[missing.tlk]\n0=0\n",
+        )],
+    );
+    let err = run_mod(&world, &bad_tlk_mod, None).expect_err("missing TLK must fail cleanly");
+    assert!(matches!(err, PatchError::MissingModFile(_)), "got {err:?}");
 
     let _ = fs::remove_dir_all(&root);
 }

@@ -10,6 +10,8 @@ publish.workspace = true
 blake3.workspace = true
 fmt_odyssey.workspace = true
 script_ncs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 store.workspace = true
 vfs.workspace = true
 

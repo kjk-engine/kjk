@@ -490,8 +490,14 @@ fn compare_erf(actual: &[u8], expected: &[u8]) -> Option<String> {
     if a.kind != b.kind {
         return Some(format!("ERF kind mismatch: {:?} vs {:?}", a.kind, b.kind));
     }
-    let map_a = slice_archive_entries(actual, &a.entries);
-    let map_b = slice_archive_entries(expected, &b.entries);
+    let map_a = match slice_archive_entries("actual", actual, &a.entries) {
+        Ok(m) => m,
+        Err(msg) => return Some(msg),
+    };
+    let map_b = match slice_archive_entries("expected", expected, &b.entries) {
+        Ok(m) => m,
+        Err(msg) => return Some(msg),
+    };
     compare_archive_maps(&map_a, &map_b)
 }
 
@@ -504,25 +510,42 @@ fn compare_rim(actual: &[u8], expected: &[u8]) -> Option<String> {
         Ok(r) => r,
         Err(err) => return Some(format!("expected RIM parse error: {err}")),
     };
-    let map_a = slice_archive_entries(actual, &a.entries);
-    let map_b = slice_archive_entries(expected, &b.entries);
+    let map_a = match slice_archive_entries("actual", actual, &a.entries) {
+        Ok(m) => m,
+        Err(msg) => return Some(msg),
+    };
+    let map_b = match slice_archive_entries("expected", expected, &b.entries) {
+        Ok(m) => m,
+        Err(msg) => return Some(msg),
+    };
     compare_archive_maps(&map_a, &map_b)
 }
 
 fn slice_archive_entries<'a>(
+    which: &str,
     bytes: &'a [u8],
     entries: &[fmt_odyssey::ArchiveEntry],
-) -> BTreeMap<(String, ResType), &'a [u8]> {
+) -> Result<BTreeMap<(String, ResType), &'a [u8]>, String> {
     let mut map = BTreeMap::new();
     for entry in entries {
         let start = entry.offset as usize;
-        let end = start.saturating_add(entry.size as usize).min(bytes.len());
-        map.insert(
-            (entry.resref.to_ascii_lowercase(), entry.restype),
-            &bytes[start..end],
-        );
+        let end = start.checked_add(entry.size as usize).ok_or_else(|| {
+            format!(
+                "{which} archive entry {}.{} offset overflow",
+                entry.resref, entry.restype
+            )
+        })?;
+        let slice = bytes.get(start..end).ok_or_else(|| {
+            format!(
+                "{which} archive entry {}.{} out of bounds ({start}..{end} > {})",
+                entry.resref,
+                entry.restype,
+                bytes.len()
+            )
+        })?;
+        map.insert((entry.resref.to_ascii_lowercase(), entry.restype), slice);
     }
-    map
+    Ok(map)
 }
 
 fn compare_archive_maps(

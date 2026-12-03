@@ -7,10 +7,8 @@ use crate::PatchError;
 pub struct TokenEnv {
     /// Maps lowercased `strref<n>` -> 0-based `dialog.tlk` index.
     pub strrefs: BTreeMap<String, u32>,
-    /// Maps lowercased `2damemory<n>` -> captured `RowIndex`, `RowLabel`, or cell text.
+    /// Maps lowercased `2damemory<n>` -> captured `RowIndex`, `RowLabel`, cell text, or `ListIndex`.
     pub memory_2da: BTreeMap<String, String>,
-    /// Maps lowercased `2dalink<n>` -> cross-table resolved value or captured link.
-    pub links_2da: BTreeMap<String, String>,
 }
 
 impl TokenEnv {
@@ -25,14 +23,8 @@ impl TokenEnv {
             .insert(key.trim().to_ascii_lowercase(), value);
     }
 
-    /// Binds a `2DALINK<n>` token (case-insensitive key) to `value`.
-    pub fn bind_2da_link(&mut self, key: &str, value: String) {
-        self.links_2da
-            .insert(key.trim().to_ascii_lowercase(), value);
-    }
-
-    /// Looks up a normalized token name (`strref<n>`, `2damemory<n>`, or `2dalink<n>`).
-    /// Returns `Ok(None)` if `name` does not match any of the three token prefixes,
+    /// Looks up a normalized token name (`strref<n>` or `2damemory<n>`).
+    /// Returns `Ok(None)` if `name` does not match either token prefix,
     /// `Err(UndefinedToken)` if it matches a prefix but is unbound, or `Ok(Some(val))`.
     pub fn lookup_token(&self, name: &str) -> Result<Option<String>, PatchError> {
         let lower = name.to_ascii_lowercase();
@@ -61,20 +53,11 @@ impl TokenEnv {
                 .map(|v| Some(v.clone()))
                 .ok_or_else(|| PatchError::UndefinedToken(name.to_string()));
         }
-        if let Some(suffix) = lower.strip_prefix("2dalink")
-            && !suffix.is_empty()
-        {
-            return self
-                .links_2da
-                .get(&lower)
-                .map(|v| Some(v.clone()))
-                .ok_or_else(|| PatchError::UndefinedToken(name.to_string()));
-        }
         Ok(None)
     }
 
-    /// Performs single-pass left-to-right expansion of `#StrRef<n>#`, `#2DAMEMORY<n>#`,
-    /// and `#2DALINK<n>#` delimiters. Substituted values are NOT re-scanned, and unrelated
+    /// Performs single-pass left-to-right expansion of `#StrRef<n>#` and `#2DAMEMORY<n>#`
+    /// delimiters in NWScript sources. Substituted values are NOT re-scanned, and unrelated
     /// `#` characters (such as `#include` or comments) are preserved verbatim.
     pub fn expand_str(&self, input: &str) -> Result<String, PatchError> {
         if !input.contains('#') {
@@ -107,12 +90,10 @@ impl TokenEnv {
         Ok(out)
     }
 
-    /// Resolves a scalar/typed value string: expands `#...#` tokens if `#` is present,
-    /// or resolves a bare `StrRef<n>` / `2DAMEMORY<n>` / `2DALINK<n>` token.
-    pub fn resolve_scalar(&self, raw: &str) -> Result<String, PatchError> {
-        if raw.contains('#') {
-            return self.expand_str(raw);
-        }
+    /// Resolves a bare `StrRef<n>` or `2DAMEMORY<n>` token (case-insensitive, whole
+    /// trimmed value). Unbound tokens fail with `PatchError::UndefinedToken`;
+    /// non-token values are returned unchanged.
+    pub fn resolve_bare(&self, raw: &str) -> Result<String, PatchError> {
         let trimmed = raw.trim();
         if let Some(value) = self.lookup_token(trimmed)? {
             return Ok(value);
@@ -120,14 +101,14 @@ impl TokenEnv {
         Ok(raw.to_string())
     }
 
-    /// Resolves a `StrRef` / SSF slot value (`StrRef<n>`, `#StrRef<n>#`,
-    /// `#2DAMEMORY<n>#`, `#2DALINK<n>#`, integer `u32`, or `-1` / `****` -> `u32::MAX`).
+    /// Resolves a `StrRef` / SSF slot value (`StrRef<n>`, `2DAMEMORY<n>`,
+    /// integer `u32`, or `-1` / `****` / `4294967295` -> `u32::MAX`).
     pub fn resolve_strref(&self, raw: &str) -> Result<u32, PatchError> {
         let trimmed = raw.trim();
         if trimmed == "-1" || trimmed == "****" {
             return Ok(u32::MAX);
         }
-        let resolved = self.resolve_scalar(trimmed)?;
+        let resolved = self.resolve_bare(trimmed)?;
         let res_trim = resolved.trim();
         if res_trim == "-1" || res_trim == "****" {
             return Ok(u32::MAX);
@@ -139,45 +120,15 @@ impl TokenEnv {
     }
 }
 
-/// Evaluates `High()`, `High()+<int>`, or `High()-<int>` against `high`.
-/// Returns `Ok(None)` when `expr` is not a `High()` expression.
-pub fn eval_high(expr: &str, high: usize) -> Result<Option<String>, PatchError> {
-    let trimmed = expr.trim();
-    if trimmed.len() < 6 || !trimmed[..6].eq_ignore_ascii_case("high()") {
-        return Ok(None);
-    }
-    let rest = trimmed[6..].trim();
-    if rest.is_empty() {
-        return Ok(Some(high.to_string()));
-    }
-    let (sign, num_str) = if let Some(after) = rest.strip_prefix('+') {
-        (1isize, after.trim())
-    } else if let Some(after) = rest.strip_prefix('-') {
-        (-1isize, after.trim())
-    } else {
-        return Err(PatchError::InvalidDirectiveValue {
-            key: "High()".to_string(),
-            value: expr.to_string(),
-        });
-    };
-    let delta: isize = num_str
-        .parse()
-        .map_err(|_| PatchError::InvalidDirectiveValue {
-            key: "High()".to_string(),
-            value: expr.to_string(),
-        })?;
-    let base = isize::try_from(high).map_err(|_| PatchError::InvalidDirectiveValue {
-        key: "High()".to_string(),
-        value: expr.to_string(),
-    })?;
-    let result = base
-        .checked_add(sign * delta)
-        .filter(|&v| v >= 0)
-        .ok_or_else(|| PatchError::InvalidDirectiveValue {
-            key: "High()".to_string(),
-            value: expr.to_string(),
-        })?;
-    Ok(Some(result.to_string()))
+/// Returns whether `expr` is the standalone `High()` token (case-insensitive, UTF-8 safe).
+pub fn is_high_token(expr: &str) -> bool {
+    expr.trim().eq_ignore_ascii_case("high()")
+}
+
+/// Evaluates the standalone `High()` token against `high`.
+/// Returns `Some(high.to_string())` when `expr` is `High()` (case-insensitive), else `None`.
+pub fn eval_high(expr: &str, high: usize) -> Option<String> {
+    is_high_token(expr).then(|| high.to_string())
 }
 
 /// Parses a `u32` from decimal or `0x`-prefixed hexadecimal.

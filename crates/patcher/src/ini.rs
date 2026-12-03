@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use fmt_odyssey::erf::ErfKind;
 use fmt_odyssey::text::code_page;
@@ -162,20 +162,41 @@ pub fn parse_bool(key: &str, value: &str) -> Result<bool, PatchError> {
 }
 
 /// Normalizes a relative INI path (`\` -> `/`, collapses slashes and `.`,
-/// rejects `..`, and lowercases). Empty / `.` / `/` / `\` normalize to `""`.
+/// rejects `..`, `:`, and NUL, and lowercases). Empty / `.` / `/` / `\` normalize to `""`.
 pub fn normalize_rel_path(raw: &str) -> Result<String, PatchError> {
+    if raw.bytes().any(|b| b == 0) {
+        return Err(PatchError::InvalidPath(raw.to_string()));
+    }
     let replaced = raw.trim().replace('\\', "/");
     let mut parts = Vec::new();
     for segment in replaced.split('/') {
         if segment.is_empty() || segment == "." {
             continue;
         }
-        if segment == ".." {
+        if segment == ".." || segment.contains(':') {
             return Err(PatchError::InvalidPath(raw.to_string()));
         }
         parts.push(segment.to_ascii_lowercase());
     }
     Ok(parts.join("/"))
+}
+
+/// Safely joins a relative path under `root`, rejecting any `..`, `:`, NUL,
+/// root/prefix components, or paths that escape `root`.
+pub fn safe_join_under(root: &Path, rel: &str) -> Result<PathBuf, PatchError> {
+    let norm = normalize_rel_path(rel)?;
+    let mut joined = root.to_path_buf();
+    for seg in norm.split('/').filter(|s| !s.is_empty()) {
+        let mut comps = Path::new(seg).components();
+        match (comps.next(), comps.next()) {
+            (Some(Component::Normal(part)), None) => joined.push(part),
+            _ => return Err(PatchError::InvalidPath(rel.to_string())),
+        }
+    }
+    if !joined.starts_with(root) {
+        return Err(PatchError::InvalidPath(rel.to_string()));
+    }
+    Ok(joined)
 }
 
 /// Archive kind supported as a virtual patch destination.
@@ -345,11 +366,11 @@ pub fn discover_namespaces(mod_root: &Path) -> Result<Vec<ResolvedNamespace>, Pa
         && !ns_list.entries.is_empty()
     {
         for (key, val) in &ns_list.entries {
-            if let Some(sec) = doc.section(key) {
+            if let Some(sec) = doc.section(val) {
+                ordered_sections.push((sec, None));
+            } else if let Some(sec) = doc.section(key) {
                 let alias = (!val.trim().is_empty()).then(|| val.trim().to_string());
                 ordered_sections.push((sec, alias));
-            } else if let Some(sec) = doc.section(val) {
-                ordered_sections.push((sec, None));
             }
         }
     } else {
@@ -397,9 +418,19 @@ pub fn discover_namespaces(mod_root: &Path) -> Result<Vec<ResolvedNamespace>, Pa
         let resolved_data_dir = if data_path.is_empty() {
             data_root.clone()
         } else if data_path == "tslpatchdata" || data_path.starts_with("tslpatchdata/") {
-            resolve_dir_ci(mod_root, &data_path).unwrap_or_else(|| mod_root.join(&data_path))
+            let candidate = resolve_dir_ci(mod_root, &data_path)
+                .unwrap_or(safe_join_under(mod_root, &data_path)?);
+            if !candidate.starts_with(mod_root) {
+                return Err(PatchError::InvalidPath(raw_data_path.to_string()));
+            }
+            candidate
         } else {
-            resolve_dir_ci(&data_root, &data_path).unwrap_or_else(|| data_root.join(&data_path))
+            let candidate = resolve_dir_ci(&data_root, &data_path)
+                .unwrap_or(safe_join_under(&data_root, &data_path)?);
+            if !candidate.starts_with(&data_root) {
+                return Err(PatchError::InvalidPath(raw_data_path.to_string()));
+            }
+            candidate
         };
 
         let info_name = sec
