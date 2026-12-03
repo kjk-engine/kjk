@@ -1579,10 +1579,10 @@ KOTOR's click on a door, container or creature, made for the JA camera:
   square with a gap in each side (`friendlyreticle`). With the option
   on, a hostile target takes the red one of each (`hostilereticle2`,
   `hostilereticle`). The reticle is drawn adding, as
-  the textures' TXI asks. A creature's is centred on its chest: its
-  model's upper torso node as it is posed now (`torsoupr_g` on people such
-  as Carth and Calo Nord, `torsoupr` on the Hutt, `target_view::CHEST_NODES`,
-  `target_view::body_middle`). A creature whose model has no such node (a
+  the textures' TXI asks. A creature's is centred on its head, as the
+  original games place it: its model's head node as it is posed now
+  (`head_g` on people such as Carth and Calo Nord, `head` on the Hutt,
+  `target_view::HEAD_NODES`, `target_view::body_middle`). A creature whose model has no such node (a
   droid, a beast), and a door or placeable, is centred on the middle of
   its drawn model, the box around its meshes as they rest where the model
   stands (`target_view::object_middle`), so a footlocker's sits low on the

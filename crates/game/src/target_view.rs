@@ -548,14 +548,14 @@ fn project(
     target.point = *last;
 }
 
-/// The upper torso's node, the chest a creature's reticle is centred on
-/// (`body_middle`), by the names the games' models give it: the people's
-/// (`torsoupr_g`, Carth, Calo Nord) and the Hutt's (`torsoupr`, Zax, whose
-/// tail stretches its box to one side).
-const CHEST_NODES: &[&str] = &["torsoupr_g", "torsoupr"];
+/// The head's node, which a creature's reticle is centred on
+/// (`body_middle`), as the original games place it, by the names the games'
+/// models give it: the people's (`head_g`, Carth, Calo Nord) and the Hutt's
+/// (`head`, Zax).
+const HEAD_NODES: &[&str] = &["head_g", "head"];
 
-/// The middle of creature `id`'s drawn body (Bevy's space): its chest node
-/// as it is posed now (`CHEST_NODES`), or, for a model with none (a droid,
+/// Where creature `id`'s reticle is centred (Bevy's space): its head node
+/// as it is posed now (`HEAD_NODES`), or, for a model with none (a droid,
 /// a beast), the middle of the box around its meshes as they rest, where
 /// the model stands now. `None` while the body is not drawn.
 fn body_middle(
@@ -573,9 +573,9 @@ fn body_middle(
         .chain(children.iter_descendants(root))
         .find_map(|entity| models.get(entity).ok())?;
     let ir = &scene.0.models.get(model.index)?.ir;
-    // The chest node, as it is posed now (`CHEST_NODES`).
-    let chest = CHEST_NODES.iter().find_map(|node| ir.node_index(node));
-    if let Some(node) = chest {
+    // The head node, as it is posed now (`HEAD_NODES`).
+    let head = HEAD_NODES.iter().find_map(|node| ir.node_index(node));
+    if let Some(node) = head {
         return Some(globals.get(*model.nodes.get(node)?).ok()?.translation());
     }
     let bounds = ir.rest_bounds()?;
