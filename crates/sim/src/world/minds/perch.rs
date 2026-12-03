@@ -9,7 +9,6 @@ use crate::Level;
 use crate::motion::Ground;
 use crate::walk;
 use pace::Reach;
-use rules::ai::duelling::reach as out_of;
 
 /// What a creature does this step about its target.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -63,22 +62,29 @@ fn on_prop(ps: &MotionState) -> bool {
 /// `from`: on a placeable, or on the level at least `reach.jump_rise` above
 /// the nearest floor of the mesh. A target over a small hole in the mesh is
 /// still on the floor. None while it is in the air.
-fn perched(level: &Level, from: &MotionState, target: &Seen) -> Option<bool> {
+fn perched(
+    level: &Level,
+    from: &MotionState,
+    target: &Seen,
+    book: &rules::RuleBook,
+) -> Option<bool> {
     match target.ps.ground? {
         Ground::Entity(entity) => Some(entity & crate::world::BODY == 0),
-        Ground::World if walk::on_mesh(level, target.ps.origin) => Some(false),
+        Ground::World if walk::on_mesh_with_rules(level, target.ps.origin, book) => Some(false),
         Ground::World => Some(
-            walk::below_perch(level, from.origin, target.ps.origin)
-                .is_none_or(|floor| target.ps.origin[2] - floor[2] >= out_of::JUMP_RISE),
+            walk::below_perch_with_rules(level, from.origin, target.ps.origin, book).is_none_or(
+                |floor| target.ps.origin[2] - floor[2] >= book.ai.duelling.reach.jump_rise,
+            ),
         ),
     }
 }
 
 /// Whether the fighter at `ps` stands up on the perch itself (a placeable, or
 /// the level off the mesh) within a plain jump's height of its target.
-fn atop(level: &Level, ps: &MotionState, target: &Seen) -> bool {
-    let up = on_prop(ps) || (ps.ground.is_some() && !walk::on_mesh(level, ps.origin));
-    up && (target.ps.origin[2] - ps.origin[2]).abs() <= out_of::JUMP_RISE
+fn atop(level: &Level, ps: &MotionState, target: &Seen, book: &rules::RuleBook) -> bool {
+    let up =
+        on_prop(ps) || (ps.ground.is_some() && !walk::on_mesh_with_rules(level, ps.origin, book));
+    up && (target.ps.origin[2] - ps.origin[2]).abs() <= book.ai.duelling.reach.jump_rise
 }
 
 /// The plan for this step, after noting where the target stands. A fighter
@@ -90,18 +96,19 @@ pub(super) fn plan(
     facts: &Facts,
     now: u64,
     swaps: &mut Vec<SimId>,
+    book: &rules::RuleBook,
 ) -> Plan {
-    if let Some(off) = perched(facts.level, ps, target) {
+    if let Some(off) = perched(facts.level, ps, target, book) {
         mind.pace.note_floor(!off, now);
     }
-    if mind.pace.swaps_back(now) {
+    if mind.pace.swaps_back_with_rules(now, book) {
         swaps.push(me);
         mind.pace.swapped = false;
     }
-    let plan = if own.gunner || !mind.pace.target_perched(now) {
+    let plan = if own.gunner || !mind.pace.target_perched_with_rules(now, book) {
         Plan::Floor
     } else {
-        perch_plan((mind, me), (ps, own, target), facts, (now, swaps))
+        perch_plan((mind, me), (ps, own, target), facts, (now, swaps), book)
     };
     if plan != Plan::Hide {
         mind.pace.hide_at = None;
@@ -114,12 +121,13 @@ fn perch_plan(
     (ps, own, target): (&MotionState, &Own, &Seen),
     facts: &Facts,
     (now, swaps): (u64, &mut Vec<SimId>),
+    book: &rules::RuleBook,
 ) -> Plan {
-    if atop(facts.level, ps, target) {
+    if atop(facts.level, ps, target, book) {
         mind.pace.run_up = false;
         return Plan::Atop;
     }
-    let spot = walk::below_perch(facts.level, ps.origin, target.ps.origin);
+    let spot = walk::below_perch_with_rules(facts.level, ps.origin, target.ps.origin, book);
     // Up in the air after its jump it finishes the jump: a walk would carry it
     // through the crate's shape.
     if let Some(spot) =
@@ -133,13 +141,14 @@ fn perch_plan(
         .map(|at| math::length(math::sub(target.ps.origin, at)) - facts.weapon)
         .fold(f32::MAX, f32::min);
     let rise = target.ps.origin[2] - ps.origin[2];
-    let how = pace::reach(
+    let how = pace::reach_with_rules(
         false,
         gap,
         rise,
         own.can_jump,
         own.has_force,
         mind.pace.jump_tries,
+        book,
     );
     match (how, spot) {
         (Reach::Floor, _) => Plan::Floor,
@@ -161,9 +170,9 @@ fn perch_plan(
 }
 
 /// A command that only faces `target`.
-fn face(ps: &MotionState, target: &Seen, msec: u32) -> Command {
+fn face(ps: &MotionState, target: &Seen, msec: u32, book: &rules::RuleBook) -> Command {
     let at = mind::aim(mind::eye(ps), mind::eye(&target.ps));
-    let (pitch, yaw) = mind::turned(ps, at, pace::TURN_RATE, msec);
+    let (pitch, yaw) = mind::turned(ps, at, book.ai.tempo.turn_rate, msec);
     mind::looking(ps, pitch, yaw)
 }
 
@@ -174,10 +183,11 @@ fn route_to(
     goal: Vec3,
     (now, msec): (u64, u32),
     (level, doors): (&Level, &dyn walk::Ways),
+    book: &rules::RuleBook,
 ) -> Command {
     let step = mind.walk_to(goal, 1.0).command(level, ps, now, doors);
     let looks = math::short_to_degrees(step.angles[1].wrapping_add(ps.view_offset[1]));
-    let (pitch, yaw) = mind::turned(ps, (0.0, looks), pace::TURN_RATE, msec);
+    let (pitch, yaw) = mind::turned(ps, (0.0, looks), book.ai.tempo.turn_rate, msec);
     let (forward, right) = walk::rebased(ps, &step, yaw);
     Command {
         forward,
@@ -185,9 +195,6 @@ fn route_to(
         ..mind::looking(ps, pitch, yaw)
     }
 }
-
-/// How far (units) a creature backs off from a perch to run at it.
-const RUN_UP: f32 = 2.5 * rules::ai::duelling::reach::JUMP_FROM;
 
 /// How far (units) above its target's feet a creature that jumps at the perch
 /// lets go of jump: it keeps rising a little after that.
@@ -199,6 +206,8 @@ const FORCE_RUN: f32 = 1.1;
 
 /// The share of its run speed a creature must have toward the perch to jump.
 const RUNNING: f32 = 0.6;
+/// Run-up multiplier on `jump_from`: how far a creature backs off for a run.
+const RUN_UP: f32 = 2.5;
 
 /// A creature that jumps at the perch at `spot`: it runs at the spot, presses
 /// jump within `reach.jump_from` of it with its face to the target, and backs
@@ -208,15 +217,17 @@ pub(super) fn jump(
     spot: Vec3,
     (now, msec): (u64, u32),
     (level, doors): (&Level, &dyn walk::Ways),
+    book: &rules::RuleBook,
 ) -> Command {
+    let reach = &book.ai.duelling.reach;
+    let run_up_dist = RUN_UP * reach.jump_from;
     let toward = math::sub(spot, ps.origin);
     let apart = math::flat_length(toward);
     // A Force jump rises for longer before it comes over the perch: it takes
     // off that much farther back.
-    let rise =
-        (target.ps.origin[2] - ps.origin[2] - rules::ai::duelling::reach::JUMP_RISE).max(0.0);
-    let takeoff = rules::ai::duelling::reach::JUMP_FROM + FORCE_RUN * rise;
-    let mut leap = face(ps, target, msec);
+    let rise = (target.ps.origin[2] - ps.origin[2] - reach.jump_rise).max(0.0);
+    let takeoff = reach.jump_from + FORCE_RUN * rise;
+    let mut leap = face(ps, target, msec, book);
     if ps.ground.is_none() {
         mind.walker = None;
         leap.forward = i8::MAX;
@@ -235,13 +246,13 @@ pub(super) fn jump(
         math::scale(toward, 1.0 / apart.max(f32::EPSILON)),
     );
     if mind.pace.run_up
-        && apart >= takeoff + RUN_UP - rules::ai::duelling::reach::JUMP_FROM - crate::walk::REACHED
+        && apart >= takeoff + run_up_dist - reach.jump_from - crate::walk::REACHED
         && now >= mind.pace.jump_at
     {
         mind.pace.run_up = false;
     }
     if !mind.pace.run_up && apart <= takeoff {
-        if along >= RUNNING * ps.run_speed && mind.pace.try_jump(now) {
+        if along >= RUNNING * ps.run_speed && mind.pace.try_jump_with_rules(now, book) {
             mind.walker = None;
             mind.pace.run_up = true;
             leap.forward = i8::MAX;
@@ -252,15 +263,15 @@ pub(super) fn jump(
     }
     if mind.pace.run_up {
         let away = math::scale(toward, -1.0 / apart.max(f32::EPSILON));
-        let run_up = takeoff + RUN_UP - rules::ai::duelling::reach::JUMP_FROM;
+        let run_up = takeoff + run_up_dist - reach.jump_from;
         let back = math::mad(spot, run_up, [away[0], away[1], 0.0]);
         if apart >= run_up - crate::walk::REACHED {
             mind.walker = None;
             return leap;
         }
-        return route_to(mind, ps, back, (now, msec), (level, doors));
+        return route_to(mind, ps, back, (now, msec), (level, doors), book);
     }
-    route_to(mind, ps, spot, (now, msec), (level, doors))
+    route_to(mind, ps, spot, (now, msec), (level, doors), book)
 }
 
 /// A creature walking toward the spot below its target's perch pushes the
@@ -272,19 +283,20 @@ pub(super) fn push(
     spot: Vec3,
     (now, msec): (u64, u32),
     (level, doors): (&Level, &dyn walk::Ways),
+    book: &rules::RuleBook,
 ) -> Command {
     let arrived = math::flat_distance(ps.origin, spot) <= walk::REACHED;
     let mut command = if arrived {
         mind.walker = None;
-        face(ps, target, msec)
+        face(ps, target, msec, book)
     } else {
-        route_to(mind, ps, spot, (now, msec), (level, doors))
+        route_to(mind, ps, spot, (now, msec), (level, doors), book)
     };
     // It looks up at its target on the way, so that a Force Push started
     // as it arrives or gets a clear angle is aimed.
-    command.angles[0] = face(ps, target, msec).angles[0];
+    command.angles[0] = face(ps, target, msec, book).angles[0];
     let at = mind::aim(mind::eye(ps), mind::eye(&target.ps));
-    let facing = crate::combat::ai::THROW_FACING;
+    let facing = book.minds.powers.throw_facing;
     let aligned = mind::turn(at.1, ps.view[1]).abs() <= facing
         && mind::turn(at.0, ps.view[0]).abs() <= facing;
     let dist = math::length(math::sub(target.ps.origin, ps.origin));
@@ -307,18 +319,19 @@ pub(super) fn hide(
     (now, msec): (u64, u32),
     (level, doors): (&Level, &dyn walk::Ways),
     choose: &dyn Fn() -> Option<Vec3>,
+    book: &rules::RuleBook,
 ) -> Command {
     if mind.pace.hide_at.is_none() || now >= mind.pace.look_at {
-        mind.pace.look_at = now + rules::ai::duelling::reach::LOOK_MS;
+        mind.pace.look_at = now + book.ai.duelling.reach.look_ms;
         mind.pace.hide_at = choose().or(mind.pace.hide_at);
     }
     let mut command = match mind.pace.hide_at {
         Some(spot) if math::flat_distance(ps.origin, spot) > walk::REACHED => {
-            route_to(mind, ps, spot, (now, msec), (level, doors))
+            route_to(mind, ps, spot, (now, msec), (level, doors), book)
         }
         _ => {
             mind.walker = None;
-            face(ps, target, msec)
+            face(ps, target, msec, book)
         }
     };
     command.buttons &= !buttons::ATTACK;

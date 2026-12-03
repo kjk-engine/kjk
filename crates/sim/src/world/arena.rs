@@ -106,6 +106,7 @@ pub(super) fn orders(
     (inputs, used): (&TickInput, &[(SimId, SimId)]),
     seats: &[SeatBody],
     (rules, cheats, out): (Option<&Rules>, &mut super::cheats::Cheats, &mut Out),
+    book: &rules::RuleBook,
 ) -> bool {
     if let Some(rules) = rules {
         place_terminal(library, view, state, rules, out);
@@ -128,7 +129,7 @@ pub(super) fn orders(
             super::cheats::tell(out, own, refused);
             continue;
         }
-        match edit(library, view, state, *seat, order, out) {
+        match edit(library, view, state, *seat, order, out, book) {
             Some(true) => {
                 cheats.used |= rules.is_none();
                 edited = true;
@@ -151,7 +152,8 @@ pub(super) fn orders(
                 };
                 let (sin, cos) = crate::math::sin_cos_deg(body.yaw);
                 let [x, y, z] = body.position;
-                let at = [x + cos * SPAWN_AHEAD, y + sin * SPAWN_AHEAD, z];
+                let ahead = book.world.arena.spawn_ahead_m;
+                let at = [x + cos * ahead, y + sin * ahead, z];
                 let yaw = body.yaw + 180.0;
                 let Some(made) = script::make(library, view, state, out, &template, at, yaw) else {
                     continue;
@@ -282,6 +284,7 @@ fn edit(
     seat: Seat,
     order: &ArenaOrder,
     out: &mut Out,
+    book: &rules::RuleBook,
 ) -> Option<bool> {
     let who = match order {
         ArenaOrder::Rebuild { who, .. }
@@ -301,9 +304,15 @@ fn edit(
     }
     let sheet = out.sheet(who, character.worn);
     let changed = match order {
-        ArenaOrder::Ability { ability, score, .. } => edits::ability(&sheet, *ability, *score),
-        ArenaOrder::Skill { skill, ranks, .. } => edits::skill(&sheet, *skill, *ranks),
-        ArenaOrder::Alignment { good_evil, .. } => Some(edits::alignment(&sheet, *good_evil)),
+        ArenaOrder::Ability { ability, score, .. } => {
+            edits::ability_with_rules(&sheet, *ability, *score, book)
+        }
+        ArenaOrder::Skill { skill, ranks, .. } => {
+            edits::skill_with_rules(&sheet, *skill, *ranks, book)
+        }
+        ArenaOrder::Alignment { good_evil, .. } => {
+            Some(edits::alignment_with_rules(&sheet, *good_evil, book))
+        }
         ArenaOrder::Rebuild {
             class,
             level,

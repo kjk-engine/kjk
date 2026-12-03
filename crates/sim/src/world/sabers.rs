@@ -45,11 +45,11 @@ pub(crate) mod duel;
 use bevy_ecs::prelude::*;
 use collision::{Body, Contents, Extents, UNIT};
 
+use super::firing::{held_with_rules, in_hand_with_rules};
 use super::history::{Fence, History, Stand};
 use super::{
     Avatar, BODY, Bolt, Clock, Fighting, Hit, Hits, Id, Inputs, Object, Player, PlayerSheet,
-    Static, StepReason, Streams, Targets, door_states, faction_of, held, in_hand, in_party,
-    sheet_of,
+    Static, StepReason, Streams, Targets, door_states, faction_of, in_hand, in_party, sheet_of,
 };
 use crate::combat::damage::{self, FriendlyFire, Source};
 use crate::combat::fighter::{Event, Location, Outcome};
@@ -70,17 +70,7 @@ use crate::motion::{self, Anim, MotionState};
 use crate::rng::SimRng;
 use crate::skeleton;
 use crate::snapshot::SimId;
-use rules::saber_locks::contest;
-use rules::saber_locks::start;
-use rules::saber_moves::kicks;
-use rules::saber_throw::down;
-use rules::sabers::smash;
 
-/// A blade is placed when someone else is this near (units): two blades'
-/// reach and a step's travel.
-const NEAR: f32 = rules::sabers::blades::NEAR;
-/// …or a bolt, or a thrown saber (units).
-const BOLT_NEAR: f32 = rules::sabers::blades::BOLT_NEAR;
 /// A saber entity's entity number in bolt traces: its holder's body's with
 /// this bit too.
 pub(super) const SABER: u32 = 1 << 30;
@@ -166,9 +156,12 @@ impl Man {
         self.f.saber.style.unwrap_or(Style::Medium)
     }
 
-    fn offence(&self) -> i32 {
+    fn offence(&self, book: &rules::RuleBook) -> i32 {
         self.blade().map_or(0, |blade| {
-            i32::from(self.kit.offence(self.style(), blade, self.f.hand))
+            i32::from(
+                self.kit
+                    .offence_with_rules(self.style(), blade, self.f.hand, book),
+            )
         })
     }
 
@@ -263,6 +256,8 @@ struct Step<'a> {
     rules: SaberRules,
     /// The session plays with targeted blocks (`world::Rules::targeted`).
     targeted: bool,
+    /// Live runtime rules (`RuleBookRes`).
+    book: &'a rules::RuleBook,
 }
 
 /// The blades system (see the module documentation).
@@ -276,10 +271,11 @@ pub(super) fn sabers(
     mut hits: ResMut<Hits>,
     mut cache: ResMut<Blades>,
     scripts: Res<super::scripts::Scripts>,
-    (scene, talking, rules): (
+    (scene, talking, rules, rulebook): (
         Res<super::scene::Held>,
         Res<super::Talking>,
         Res<super::Rules>,
+        Res<super::RuleBookRes>,
     ),
     objects: Query<&Object>,
     placed: Query<(&Id, &Object)>,
@@ -293,6 +289,7 @@ pub(super) fn sabers(
         &mut Fighting,
     )>,
 ) {
+    let book = &rulebook.0;
     let authority = clock.reason != StepReason::Predict;
     let now = clock.time_ms;
     let mut rows: Vec<_> = actors.iter_mut().collect();
@@ -311,7 +308,7 @@ pub(super) fn sabers(
                     avatar.map(|avatar| avatar.0)
                 };
                 let sheet = sheet_of(*sheet, *object);
-                let mut kit = Kit::of(&sheet);
+                let mut kit = Kit::of_with_rules(&sheet, book);
                 // A throw the items worn bar is not thrown (both executables'
                 // cast action, `ModuleData::power_barred`).
                 let barred = kit.throw.as_ref().zip(level.0.module.as_ref()).is_some_and(
@@ -382,6 +379,7 @@ pub(super) fn sabers(
         history: &history,
         rules: rules.0,
         targeted: rules.targeted(),
+        book: &rulebook.0,
     };
     step.pose();
     step.placed = step.place(&near);
@@ -503,16 +501,24 @@ impl Step<'_> {
             }
             match man.f.saber.lock {
                 Some(lock) if man.f.saber.locked(self.now) => {
-                    man.f.pose.freeze(lock.anim, lock.frame, anims, self.now);
+                    man.f
+                        .pose
+                        .freeze_with_rules(lock.anim, lock.frame, anims, self.now, self.book);
                 }
                 _ => {
-                    let speed = motion::play_speed(man.f.saber.style, man.ps.torso.anim);
+                    let speed = motion::play_speed_with_rules(
+                        man.f.saber.style,
+                        man.ps.torso.anim,
+                        self.book,
+                    );
                     let stance = duel.then(|| blades::Stance {
                         sets: anims.stances(),
                         set: man.f.stance_set,
                         wield: wield(&man.f, self.now),
                     });
-                    man.f.pose.follow(&man.ps, speed, anims, stance, self.now);
+                    man.f
+                        .pose
+                        .follow_with_rules(&man.ps, speed, anims, stance, self.now, self.book);
                 }
             }
         }
@@ -527,10 +533,11 @@ impl Step<'_> {
             let d = math::sub(a, b);
             math::dot(d, d) <= reach * reach
         };
+        let blades = &self.book.sabers.blades;
         self.men
             .iter()
             .map(|man| {
-                let slots = blades::slots(&man.kit, &man.f.saber, man.f.hand);
+                let slots = blades::slots_with_rules(&man.kit, &man.f.saber, man.f.hand, self.book);
                 if !man.f.alive() || slots.iter().all(Option::is_none) {
                     return [None; 2];
                 }
@@ -542,22 +549,29 @@ impl Step<'_> {
                         && close(
                             other.ps.origin,
                             man.ps.origin,
-                            NEAR + other.reach() - motion::HALF_WIDTH,
+                            blades.near + other.reach() - motion::HALF_WIDTH,
                         )
                 });
-                let something = near.iter().any(|at| close(*at, man.ps.origin, BOLT_NEAR));
+                let something = near
+                    .iter()
+                    .any(|at| close(*at, man.ps.origin, blades.bolt_near));
                 if !someone && !something {
                     return [None; 2];
                 }
                 let saber = (&man.f.saber, man.f.alive());
-                let Some((pose, legs_yaw)) = man.f.pose.pose(data, &man.ps, saber, self.now) else {
+                let Some((pose, legs_yaw)) = man
+                    .f
+                    .pose
+                    .pose_with_rules(data, &man.ps, saber, self.now, self.book)
+                else {
                     return [None; 2];
                 };
-                let placement = blades::placement(&man.ps, self.msec, legs_yaw);
+                let placement =
+                    blades::placement_with_rules(&man.ps, self.msec, legs_yaw, self.book);
                 let sweep = |i: usize, slot: &Slot| {
                     let now = blades::place(data, &pose, self.now, &placement, slot)?;
                     Some(Sweep {
-                        before: blades::fresh(man.f.trails[i], self.now),
+                        before: blades::fresh_with_rules(man.f.trails[i], self.now, self.book),
                         now,
                         length: math::length(math::sub(now.tip, now.muzzle)),
                     })
@@ -581,7 +595,7 @@ impl Step<'_> {
                 continue;
             }
             if authority {
-                due.extend(owed(man, self.now, true));
+                due.extend(owed(man, self.now, true, self.book));
             }
             if self.rules.duel() {
                 let before = man.f.swing.saber_move;
@@ -591,7 +605,7 @@ impl Step<'_> {
                 }
             }
             let hold_ms = man.f.weapon_wait_ms.max(1) as u32;
-            let whole_ms = Kit::whole_ms(man.f.saber.style);
+            let whole_ms = Kit::whole_ms_with_rules(man.f.saber.style, self.book);
             man.f.swing = Swing::begin(&man.f.swing, mv, flip, hold_ms, whole_ms, self.now);
         }
         for (by, delivery, swung) in due {
@@ -655,12 +669,16 @@ impl Step<'_> {
         let man = &self.men[at];
         let game = self.level.game();
         let swung = |hand: u8| {
-            man.kit
-                .swing(blow.style, in_hand(&man.sheet, &man.f, hand), game)
+            man.kit.swing_with_rules(
+                blow.style,
+                in_hand_with_rules(&man.sheet, &man.f, hand, self.book),
+                game,
+                self.book,
+            )
         };
         // Both blades out under the duel modes: the second's own attack
         // (`damage::Second`), the pair's other hand, the staff's other end.
-        let second = (blow.style.second_attack())
+        let second = (blow.style.second_attack_with_rules(self.book))
             .filter(|_| rules.duel() && man.f.saber.thrown.is_none())
             .map(|share| damage::Second {
                 weapon: match blow.style {
@@ -674,7 +692,9 @@ impl Step<'_> {
             target: victim,
             source: Source::Weapon {
                 weapon: swung(blow.hand),
-                cadence_ms: man.kit.paced(blow.style, blow.cadence_ms),
+                cadence_ms: man
+                    .kit
+                    .paced_with_rules(blow.style, blow.cadence_ms, self.book),
                 share: blow.share,
                 area: false,
                 second,
@@ -695,11 +715,11 @@ impl Step<'_> {
     /// halves its striker's weapon timer (at least `hits::CONFIRM_LEAST`),
     /// and one on a foe winding up a swing cancels it.
     fn confirmed(&mut self, at: usize, victim: SimId) {
-        use rules::duel::hits;
+        let hits = &self.book.duel.hits;
         let striker = &mut self.men[at].f;
         if striker.weapon_wait_ms > 0 {
-            let halved = (striker.weapon_wait_ms as f32 * hits::CONFIRM) as i32;
-            striker.weapon_wait_ms = halved.max(hits::CONFIRM_LEAST);
+            let halved = (striker.weapon_wait_ms as f32 * hits.confirm) as i32;
+            striker.weapon_wait_ms = halved.max(hits.confirm_least);
         }
         if let Some(d) = self.find(victim)
             && self.men[d].f.saber.current_move.start()
@@ -760,7 +780,7 @@ impl Step<'_> {
     fn deliver(&mut self) {
         let mut due = Vec::new();
         for man in &mut self.men {
-            due.extend(owed(man, self.now, false));
+            due.extend(owed(man, self.now, false, self.book));
         }
         for (by, delivery, swung) in due {
             self.strike(by, delivery, swung);
@@ -773,7 +793,10 @@ impl Step<'_> {
     fn view(&self, a: usize) -> Option<u64> {
         let me = &self.men[a];
         me.avatar
-            .then(|| self.history.view_tick(self.tick, me.lag_ms, self.msec))
+            .then(|| {
+                self.history
+                    .view_tick(self.tick, me.lag_ms, self.msec, self.book)
+            })
             .flatten()
     }
 
@@ -819,7 +842,7 @@ impl Step<'_> {
                     break;
                 }
                 let torso = man.ps.torso;
-                let Some((strength, arcs)) = sweeping(anims, &man.ps, &man.f) else {
+                let Some((strength, arcs)) = sweeping(anims, &man.ps, &man.f, self.book) else {
                     continue;
                 };
                 let (b0, d0) = blade.start();
@@ -843,12 +866,13 @@ impl Step<'_> {
                         continue;
                     }
                 }
-                let segments = sweep::segments(b0, d0, b1, d1, blade.length, arcs);
+                let segments =
+                    sweep::segments_with_rules(b0, d0, b1, d1, blade.length, arcs, self.book);
                 if segments.is_empty() {
                     continue;
                 }
                 self.strike_thrown(a, &segments, strength);
-                let half = sweep_half(&self.men[a].f);
+                let half = sweep_half(&self.men[a].f, self.book);
                 if self.men[a].party {
                     self.bash(a, &segments, half);
                 }
@@ -904,7 +928,14 @@ impl Step<'_> {
     /// `a` saw it at `view` (C18), where the history kept it then.
     fn meets(&self, a: usize, blade: &Sweep, view: Option<u64>) -> Option<(usize, Vec3)> {
         let (b0, d0) = blade.start();
-        let mine = sweep::sweep_quad(b0, d0, blade.now.muzzle, blade.now.direction, blade.length);
+        let mine = sweep::sweep_quad_with_rules(
+            b0,
+            d0,
+            blade.now.muzzle,
+            blade.now.direction,
+            blade.length,
+            self.book,
+        );
         (0..self.men.len())
             .filter(|&d| d != a && self.foes(a, d))
             .find_map(|d| {
@@ -918,12 +949,13 @@ impl Step<'_> {
                 }
                 blades.iter().flatten().find_map(|theirs| {
                     let (c0, e0) = theirs.start();
-                    let quad = sweep::sweep_quad(
+                    let quad = sweep::sweep_quad_with_rules(
                         c0,
                         e0,
                         theirs.now.muzzle,
                         theirs.now.direction,
                         theirs.length,
+                        self.book,
                     );
                     sweep::quads_meet(&mine, &quad).then(|| (d, midpoint(&blade.now, &theirs.now)))
                 })
@@ -936,13 +968,14 @@ impl Step<'_> {
     /// attack) or the stroke would deal JA more than `smash::THRESHOLD`
     /// (SP-style damage, the tick's travel taken over JA's frame).
     fn strike_thrown(&mut self, a: usize, segments: &[sweep::Segment], strength: i32) {
+        let smash = &self.book.sabers.smash;
         let mv = self.men[a].f.saber.current_move;
         let extra = mv.kata()
             || matches!(
                 mv,
                 Move::SPINATTACK | Move::SPINATTACK_DUAL | Move::JUMPATTACK_DUAL
             );
-        let frame = power::JA_FRAME_MS as f32 / self.msec.max(1) as f32;
+        let frame = power::ja_frame_ms(self.book) as f32 / self.msec.max(1) as f32;
         for d in 0..self.men.len() {
             if d == a || !self.foes(a, d) {
                 continue;
@@ -952,22 +985,22 @@ impl Step<'_> {
             };
             let struck = segments.iter().find(|segment| {
                 sweep::distance_to_segment(t.at, segment.from, segment.to)
-                    <= throw::HALF_SIZE + smash::REACH
+                    <= self.book.saber_throw.hits.half_size + smash.reach
             });
             let Some(segment) = struck else {
                 continue;
             };
-            let ja = (smash::PER_POWER
+            let ja = (smash.per_power
                 * strength as f32
-                * smash::OUTSIDE_DUEL
+                * smash.outside_duel
                 * segment.length
                 * frame
-                * smash::SCALE
-                * smash::SHARE)
+                * smash.scale
+                * smash.share)
                 .ceil();
-            if extra || ja > smash::THRESHOLD {
+            if extra || ja > smash.threshold {
                 let (forward, ..) = math::angle_vectors([0.0, self.men[a].ps.view[1], 0.0]);
-                let fall = math::scale(forward, throw::KNOCKED_SPEED);
+                let fall = math::scale(forward, self.book.saber_throw.down.knocked_speed);
                 self.men[d].f.saber.thrown = Some(Thrown::knocked(t.at, fall, self.now));
             }
         }
@@ -979,7 +1012,7 @@ impl Step<'_> {
     fn solid(&self, d: usize) -> bool {
         let man = &self.men[d];
         man.saber_out()
-            && (!man.avatar || man.offence() > 0)
+            && (!man.avatar || man.offence(self.book) > 0)
             && !man.f.saber.current_move.broken()
             && !power::final_break_lost(man.ps.torso.anim)
     }
@@ -1068,14 +1101,25 @@ impl Step<'_> {
     /// `d` (`damage::chance`).
     fn misses(&mut self, a: usize, d: usize) -> bool {
         let (att, def) = (&self.men[a], &self.men[d]);
-        let weapon = att.kit.swing(
+        let weapon = att.kit.swing_with_rules(
             att.style(),
-            in_hand(&att.sheet, &att.f, att.f.hand),
+            in_hand_with_rules(&att.sheet, &att.f, att.f.hand, self.book),
             self.level.game(),
+            self.book,
         );
-        let defending = crate::combat::forms::defending(&def.sheet, def.f.target == Some(att.id));
+        let defending = crate::combat::forms::defending_with_rules(
+            &def.sheet,
+            def.f.target == Some(att.id),
+            self.book,
+        );
         i64::from(self.rng.below(1000))
-            >= damage::chance(&att.sheet, &weapon, &defending, self.level.game())
+            >= damage::chance_with_rules(
+                &att.sheet,
+                &weapon,
+                &defending,
+                self.level.game(),
+                self.book,
+            )
     }
 
     /// The defence level `d`'s block against a blade plays at. Under the
@@ -1103,7 +1147,13 @@ impl Step<'_> {
             return false;
         }
         let level = self.block_level(d);
-        defence::can_block(&man.guard(level, self.now), point, against, self.now)
+        defence::can_block_with_rules(
+            &man.guard(level, self.now),
+            point,
+            against,
+            self.now,
+            self.book,
+        )
     }
 
     /// Whether `d` blocks by state a blade swung from `from` as an attacker
@@ -1112,7 +1162,14 @@ impl Step<'_> {
     fn turns(&self, d: usize, from: Vec3, view: Option<u64>) -> bool {
         match self.seen(d, view) {
             Some(fence) => fence.guard.is_some_and(|guard| {
-                defence::in_arc(guard.origin, guard.yaw, guard.level, from, Against::Blade)
+                defence::in_arc_with_rules(
+                    guard.origin,
+                    guard.yaw,
+                    guard.level,
+                    from,
+                    Against::Blade,
+                    self.book,
+                )
             }),
             None => self.blocks(d, from, Against::Blade),
         }
@@ -1122,11 +1179,12 @@ impl Step<'_> {
     /// sometimes (`start::BLOCK_ODDS`, `start::BLOCK_ODDS_UP` for a defender
     /// well above), else the clash tree from its third branch.
     fn state_block(&mut self, a: usize, d: usize, point: Vec3) {
+        let start = &self.book.saber_locks.start;
         let (att, def) = (&self.men[a], &self.men[d]);
-        let odds = if def.offence() > att.offence() + start::UP_LEVELS {
-            roll_between(self.rng, 1, 10) <= start::BLOCK_ODDS_UP
+        let odds = if def.offence(self.book) > att.offence(self.book) + start.up_levels {
+            roll_between(self.rng, 1, 10) <= start.block_odds_up
         } else {
-            roll_between(self.rng, 1, 20) <= start::BLOCK_ODDS
+            roll_between(self.rng, 1, 20) <= start.block_odds
         };
         let tick = self.tick;
         let (by, weapon) = (self.men[a].id, self.men[a].delivery());
@@ -1172,7 +1230,7 @@ impl Step<'_> {
             || self.men[d].f.saber.current_move.special();
         if met
             && !special
-            && roll_between(self.rng, 1, 20) <= start::CLASH_ODDS
+            && roll_between(self.rng, 1, 20) <= self.book.saber_locks.start.clash_odds
             && !self.men[d].player_at_rest()
             && self.try_lock(a, d)
         {
@@ -1191,17 +1249,22 @@ impl Step<'_> {
             man.f.saber.blocked,
             man.f.weapon_wait_ms,
         );
-        let hilt = hilt_motion(&self.placed[at], self.msec).map(math::length);
+        let hilt = hilt_motion(&self.placed[at], self.msec, self.book).map(math::length);
         Fencer {
             saber: man.f.saber,
             ps: man.ps,
             style: man.style(),
-            offence: man.offence(),
+            offence: man.offence(self.book),
             defence: i32::from(man.defence()),
-            power: power::attack(man.style(), attacking, hilt),
+            power: power::attack_with_rules(man.style(), attacking, hilt, self.book),
             attacking,
-            anim_power: power::animation(anims, torso.anim, torso.timer, defending)
-                + power::kata_bonus(torso.anim),
+            anim_power: power::animation_with_rules(
+                anims,
+                torso.anim,
+                torso.timer,
+                defending,
+                self.book,
+            ) + power::kata_bonus_with_rules(torso.anim, self.book),
             weapon_wait_ms: man.f.weapon_wait_ms,
         }
     }
@@ -1211,7 +1274,7 @@ impl Step<'_> {
     fn tree(&mut self, a: usize, d: usize, point: Vec3, met: bool) {
         let mut att = self.fencer(a, false);
         let mut def = self.fencer(d, true);
-        let result = clash::resolve(&mut att, &mut def, point, met, self.rng);
+        let result = clash::resolve_with_rules(&mut att, &mut def, point, met, self.rng, self.book);
         self.men[a].f.saber = att.saber;
         self.men[d].f.saber = def.saber;
         for man in [a, d] {
@@ -1233,15 +1296,19 @@ impl Step<'_> {
         if !l.saber_out() || !l.blade().is_some_and(|b| b.saber) || l.f.saber.lock.is_some() {
             return;
         }
-        if !clash::disarm(l.style(), w.style(), self.rng) {
+        if !clash::disarm_with_rules(l.style(), w.style(), self.rng, self.book) {
             return;
         }
-        let motion = hilt_motion(&self.placed[winner], self.msec)
-            .or(hilt_motion(&self.placed[loser], self.msec));
+        let motion = hilt_motion(&self.placed[winner], self.msec, self.book).or(hilt_motion(
+            &self.placed[loser],
+            self.msec,
+            self.book,
+        ));
         let (Some(motion), Some(hilt)) = (motion, self.placed[loser][0]) else {
             return;
         };
-        let speed = math::length(motion).max(down::DISARM_LEAST) * down::DISARM_TIMES;
+        let down = &self.book.saber_throw.down;
+        let speed = math::length(motion).max(down.disarm_least) * down.disarm_times;
         let mut way = motion;
         math::normalize(&mut way);
         let knocked = Thrown::knocked(hilt.now.muzzle, math::scale(way, speed), self.now);
@@ -1258,14 +1325,21 @@ impl Step<'_> {
         }
         let now = self.now;
         let (stance_a, stance_d) = (self.men[a].stance(now), self.men[d].stance(now));
-        if !lock::can_lock(&stance_a, &stance_d) {
+        if !lock::can_lock_with_rules(&stance_a, &stance_d, self.book) {
             return false;
         }
-        let Some((a_leads, kind)) = lock::pick(&stance_a, &stance_d, self.rng) else {
+        let Some((a_leads, kind)) =
+            lock::pick_with_rules(&stance_a, &stance_d, self.rng, self.book)
+        else {
             return false;
         };
         let (leader, follower) = if a_leads { (a, d) } else { (d, a) };
-        let opening = lock::opening(kind, self.men[leader].style(), self.men[follower].style());
+        let opening = lock::opening_with_rules(
+            kind,
+            self.men[leader].style(),
+            self.men[follower].style(),
+            self.book,
+        );
         let anims = &self.level.anims;
         if anims.get(opening.attacker.0).missing() || anims.get(opening.defender.0).missing() {
             return false;
@@ -1289,7 +1363,7 @@ impl Step<'_> {
                 pressed: man.f.last_command.buttons & buttons::ATTACK != 0,
                 checked_ms: now,
             });
-            saber.lock_until = now + lock::LOCK_MS;
+            saber.lock_until = now + self.book.saber_locks.contest.lock_ms;
             saber.blocked = Blocked::None;
             saber.current_move = Move::NONE;
             man.f.weapon_wait_ms = 0;
@@ -1391,7 +1465,7 @@ impl Step<'_> {
             || !md.f.alive()
             || !lock::in_lock_pose(ma.ps.torso.anim)
             || !lock::in_lock_pose(md.ps.torso.anim)
-            || !lock::in_reach(ma.ps.origin, md.ps.origin);
+            || !lock::in_reach_with_rules(ma.ps.origin, md.ps.origin, self.book);
         if broken {
             self.end_lock(a, d, false, 0);
             return;
@@ -1409,7 +1483,8 @@ impl Step<'_> {
                 continue;
             }
             mine.advance = false;
-            let strength = self.men[me].offence() + contest::STRENGTH_BONUS;
+            let strength =
+                self.men[me].offence(self.book) + self.book.saber_locks.contest.strength_bonus;
             match lock::advance(anims, &mine, strength) {
                 None => {
                     self.men[me].f.saber.lock = Some(mine);
@@ -1450,18 +1525,20 @@ impl Step<'_> {
     /// A locked fighter's presses: a new press banks hits (more with a
     /// strong arm), and once a JA frame a banked hit is taken up to push.
     fn bank(&mut self, at: usize) {
+        let contest = &self.book.saber_locks.contest;
+        let advance_ms = u64::from(power::ja_frame_ms(self.book));
         let man = &mut self.men[at];
         let Some(mut mine) = man.f.saber.lock else {
             return;
         };
         let held = man.f.last_command.buttons & buttons::ATTACK != 0;
         if held && !mine.pressed {
-            let strong = man.sheet.modifier(Ability::Strength) >= contest::STRONG_ARM;
-            let hits = lock::press_hits(man.style(), strong, self.rng);
+            let strong = man.sheet.modifier(Ability::Strength) >= contest.strong_arm;
+            let hits = lock::press_hits_with_rules(man.style(), strong, self.rng, self.book);
             mine.hits = mine.hits.saturating_add(hits);
         }
         mine.pressed = held;
-        if mine.hits > 0 && self.now >= mine.checked_ms + lock::ADVANCE_MS {
+        if mine.hits > 0 && self.now >= mine.checked_ms + advance_ms {
             mine.checked_ms = self.now;
             if !mine.advance {
                 mine.hits -= 1;
@@ -1482,7 +1559,7 @@ impl Step<'_> {
         let super_break = if duel {
             victory && self.duel_super_break(l, strength)
         } else {
-            lock::super_breaks(strength, banked, self.rng)
+            lock::super_breaks_with_rules(strength, banked, self.rng, self.book)
         };
         let anim_of = |man: &Man| man.f.saber.lock.map_or(man.ps.torso.anim, |mine| mine.anim);
         let (won, lost) = lock::breaks(
@@ -1500,7 +1577,7 @@ impl Step<'_> {
                     man.f.saber.current_move = mv;
                 }
                 if outcome.defenceless {
-                    man.ps.torso.timer += rules::saber_locks::end::DEFENCELESS_MS;
+                    man.ps.torso.timer += self.book.saber_locks.end.defenceless_ms;
                 }
             }
             let saber = &mut man.f.saber;
@@ -1519,14 +1596,15 @@ impl Step<'_> {
         } else if victory {
             if banked > 0 && !super_break && self.men[l].f.alive() {
                 let winner = self.men[w].id;
+                let loss_down_ms = self.book.saber_locks.end.loss_down_ms;
                 let loser = &mut self.men[l];
-                loser.f.knock_down(now, lock::LOSS_DOWN_MS);
-                loser.ps.velocity = lock::shove(from, to, true);
+                loser.f.knock_down(now, loss_down_ms);
+                loser.ps.velocity = lock::shove_with_rules(from, to, true, self.book);
                 loser.f.last_attacker = Some((winner, now));
                 if loser.sheet.flags & flags::PLOT == 0 {
                     let most = i32::from(loser.sheet.max_hp.max(1));
                     let percent = loser.f.hp / most;
-                    if lock::loss_kills(percent, self.rng) {
+                    if lock::loss_kills_with_rules(percent, self.rng, self.book) {
                         self.hits.push(Hit {
                             attacker: winner,
                             target: self.men[l].id,
@@ -1544,8 +1622,8 @@ impl Step<'_> {
                 }
             }
         } else {
-            self.men[l].ps.velocity = lock::shove(from, to, false);
-            self.men[w].ps.velocity = lock::shove(to, from, false);
+            self.men[l].ps.velocity = lock::shove_with_rules(from, to, false, self.book);
+            self.men[w].ps.velocity = lock::shove_with_rules(to, from, false, self.book);
             self.men[l].f.saber.hand = Hand::Risen;
         }
         self.men[w].f.saber.hand = Hand::Risen;
@@ -1559,7 +1637,9 @@ impl Step<'_> {
             if !self.men[a].f.alive() {
                 continue;
             }
-            let Some(kick) = kick::kick(&self.men[a].ps, &self.level.anims, self.now) else {
+            let Some(kick) =
+                kick::kick_with_rules(&self.men[a].ps, &self.level.anims, self.now, self.book)
+            else {
                 continue;
             };
             self.land_kick(a, kick);
@@ -1569,6 +1649,7 @@ impl Step<'_> {
     /// `a`'s kick traced ahead, and what it does to whoever it meets.
     fn land_kick(&mut self, a: usize, kick: kick::Kick) {
         let now = self.now;
+        let kicks = &self.book.saber_moves.kicks;
         let ps = &self.men[a].ps;
         let start = math::add(ps.origin, [0.0, 0.0, ps.maxs_z * 0.5]);
         let segment = sweep::Segment {
@@ -1577,7 +1658,8 @@ impl Step<'_> {
             length: kick.reach,
         };
         let bodies = self.targets(a, kick.reach + 32.0);
-        let Some(&(victim, _, point, _)) = self.cut(&bodies, &[segment], kicks::BOX).first() else {
+        let Some(&(victim, _, point, _)) = self.cut(&bodies, &[segment], kicks.r#box).first()
+        else {
             return;
         };
         let Some(d) = self.find(victim) else {
@@ -1597,8 +1679,8 @@ impl Step<'_> {
         let kicker = &mut self.men[a];
         let legs_ms = u64::try_from(kicker.ps.legs.timer).unwrap_or(0);
         kicker.f.saber.kicked = Some((victim, now + legs_ms));
-        let hardest = roll_between(self.rng, 1, kicks::HARDEST_ONE_IN) == kicks::HARDEST_ONE_IN;
-        let points = kicks::POINTS[usize::from(hardest)];
+        let hardest = roll_between(self.rng, 1, kicks.hardest_one_in) == kicks.hardest_one_in;
+        let points = kicks.points[usize::from(hardest)];
         self.hits.push(Hit {
             attacker: self.men[a].id,
             target: victim,
@@ -1615,14 +1697,14 @@ impl Step<'_> {
         // Under the Advanced rules a kick with bare hands also deals what
         // the kicker's Strength and Unarmed Specialist add to a punch.
         if self.pair_rules(a, d).duel()
-            && let Some(weapon) = kick_bonus(&self.men[a])
+            && let Some(weapon) = kick_bonus(&self.men[a], self.book)
         {
             self.hits.push(Hit {
                 attacker: self.men[a].id,
                 target: victim,
                 source: Source::Weapon {
                     weapon,
-                    cadence_ms: damage::WHOLE_CADENCE_MS,
+                    cadence_ms: damage::whole_cadence_ms(self.book),
                     share: 1000,
                     area: false,
                     second: None,
@@ -1647,8 +1729,8 @@ impl Step<'_> {
         }
         let (low, high) = kick.push;
         let mut shove = self.rng.range(low, high).trunc();
-        if shove >= kicks::SHOVE_FROM && roll_between(self.rng, 0, kicks::SHOVE_ONE_IN - 1) == 0 {
-            shove = kicks::SHOVE;
+        if shove >= kicks.shove_from && roll_between(self.rng, 0, kicks.shove_one_in - 1) == 0 {
+            shove = kicks.shove;
         }
         let kicker = self.men[a].id;
         let victim = &self.men[d];
@@ -1663,9 +1745,9 @@ impl Step<'_> {
         }
         let victim = &mut self.men[d];
         victim.ps.velocity = math::mad(victim.ps.velocity, shove, kick.direction);
-        victim.ps.velocity[2] = kick::LIFT;
+        victim.ps.velocity[2] = kicks.lift;
         if victim.f.alive() && floored {
-            victim.f.knock_down(now, kick::DOWN_MS);
+            victim.f.knock_down(now, kicks.down_ms);
         }
         victim.f.last_attacker = Some((kicker, now));
     }
@@ -1688,37 +1770,43 @@ impl Step<'_> {
             let attack = man.f.last_command.buttons & buttons::ATTACK != 0;
             let cannot = man.f.force.gripped_by.is_some() || man.f.force.stunned(self.now);
             let out_ms = self.now.saturating_sub(t.since);
+            let out = &self.book.saber_throw.out;
+            let back = &self.book.saber_throw.back;
+            let down = &self.book.saber_throw.down;
             match t.flight {
                 Flight::Leaving => {
                     // From the hilt, where the blade last was.
                     t.at = self.placed[a][0]
                         .map(|sweep| sweep.now.muzzle)
-                        .or(blades::fresh(man.f.trails[0], self.now).map(|trail| trail.muzzle))
+                        .or(
+                            blades::fresh_with_rules(man.f.trails[0], self.now, self.book)
+                                .map(|trail| trail.muzzle),
+                        )
                         .unwrap_or(hand);
                     let (forward, ..) = math::angle_vectors(man.ps.view);
-                    t.velocity = math::scale(forward, throw::OUT_SPEED);
+                    t.velocity = math::scale(forward, out.out_speed);
                     t.flight = Flight::Out;
                     t.since = self.now;
                     t.aim_at = self.now
                         + if t.level >= 3 {
-                            throw::AIM_L3_MS
+                            out.aim_l3_ms
                         } else {
-                            throw::AIM_L2_MS
+                            out.aim_l2_ms
                         };
                 }
                 Flight::Out => {
-                    let reach = throw::RANGE_PER_LEVEL * f32::from(t.level.max(1));
+                    let reach = out.range_per_level * f32::from(t.level.max(1));
                     let too_far = math::length(math::sub(t.at, man.ps.origin)) > reach;
-                    let let_go = out_ms >= throw::HOLD_MS && (!alt || out_ms >= throw::MAX_OUT_MS);
+                    let let_go = out_ms >= out.hold_ms && (!alt || out_ms >= out.max_out_ms);
                     if cannot || let_go || too_far {
                         t.turn_back(self.now);
                     } else if t.level >= 2 && self.now >= t.aim_at {
-                        t.steer(self.crosshair(a), throw::AIMED_SPEED);
+                        t.steer(self.crosshair(a), out.aimed_speed);
                         t.aim_at = self.now
                             + if t.level >= 3 {
-                                throw::AIM_L3_MS
+                                out.aim_l3_ms
                             } else {
-                                throw::AIM_L2_MS
+                                out.aim_l2_ms
                             };
                     }
                     if t.flight == Flight::Out && !self.fly(&mut t, dt, false) {
@@ -1727,21 +1815,24 @@ impl Step<'_> {
                 }
                 Flight::Back => {
                     let distance = math::length(math::sub(hand, t.at));
-                    if distance < throw::CATCH {
+                    if distance < back.catch {
                         let f = &mut self.men[a].f;
                         f.saber.thrown = None;
-                        f.weapon_wait_ms = throw::CATCH_MS;
+                        f.weapon_wait_ms = back.catch_ms;
                         continue;
                     }
                     if self.now >= t.aim_at {
-                        t.steer(hand, Thrown::home_speed(t.level, distance));
-                        t.aim_at = self.now + throw::AIM_BACK_MS;
+                        t.steer(
+                            hand,
+                            Thrown::home_speed_with_rules(t.level, distance, self.book),
+                        );
+                        t.aim_at = self.now + back.aim_back_ms;
                     }
                     self.fly(&mut t, dt, true);
                 }
                 Flight::Falling => {
-                    t.velocity[2] -= throw::GRAVITY * dt;
-                    if out_ms >= throw::AUTO_RETURN_MS {
+                    t.velocity[2] -= down.gravity * dt;
+                    if out_ms >= down.auto_return_ms {
                         t.flight = Flight::Back;
                         t.since = self.now;
                         t.aim_at = self.now;
@@ -1752,7 +1843,7 @@ impl Step<'_> {
                     }
                 }
                 Flight::Lying => {
-                    if (out_ms >= throw::RETRIEVE_MS && attack) || out_ms >= throw::AUTO_RETURN_MS {
+                    if (out_ms >= down.retrieve_ms && attack) || out_ms >= down.auto_return_ms {
                         t.flight = Flight::Back;
                         t.since = self.now;
                         t.aim_at = self.now;
@@ -1777,7 +1868,12 @@ impl Step<'_> {
             t.at = next;
             return true;
         }
-        let trace = self.trace(t.at, next, throw::HALF_SIZE, Contents::SOLID);
+        let trace = self.trace(
+            t.at,
+            next,
+            self.book.saber_throw.hits.half_size,
+            Contents::SOLID,
+        );
         if trace.start_solid || trace.fraction < 1.0 {
             t.at = scale(trace.end, 1.0 / UNIT);
             return false;
@@ -1792,7 +1888,12 @@ impl Step<'_> {
     /// A saber that starts inside a solid lies where it is.
     fn fall(&self, t: &mut Thrown, dt: f32) -> bool {
         let next = math::mad(t.at, dt, t.velocity);
-        let trace = self.trace(t.at, next, throw::HALF_SIZE, Contents::SOLID);
+        let trace = self.trace(
+            t.at,
+            next,
+            self.book.saber_throw.hits.half_size,
+            Contents::SOLID,
+        );
         if trace.start_solid {
             return false;
         }
@@ -1802,7 +1903,7 @@ impl Step<'_> {
         }
         let at = scale(trace.end, 1.0 / UNIT);
         let normal = trace.plane.normal;
-        match throw::bounce(t.velocity, normal) {
+        match throw::bounce_with_rules(t.velocity, normal, self.book) {
             Some(velocity) => {
                 // One unit off the surface, as JA's bounce moves it, so the
                 // next trace starts clear.
@@ -1835,7 +1936,8 @@ impl Step<'_> {
     /// reach in clear sight and whom its owner may harm; a block parries
     /// (and may knock it down).
     fn throw_hit(&mut self, a: usize, t: &mut Thrown) {
-        let reach = t.reach();
+        let hits = &self.book.saber_throw.hits;
+        let reach = t.reach_with_rules(self.book);
         let victim = (0..self.men.len())
             .filter(|&d| d != a && self.men[d].f.alive() && self.foes(a, d))
             .map(|d| (d, math::length(math::sub(t.at, self.men[d].ps.origin))))
@@ -1847,7 +1949,7 @@ impl Step<'_> {
         let Some((d, _)) = victim else {
             return;
         };
-        t.hit_until = self.now + throw::HIT_EVERY_MS;
+        t.hit_until = self.now + hits.hit_every_ms;
         let (thrower, weapon) = (self.men[a].id, self.men[a].delivery());
         let duel = self.pair_rules(a, d).duel();
         let parried = if duel {
@@ -1863,11 +1965,21 @@ impl Step<'_> {
             // for every melee weapon in hand (`block_level`).
             let level = self.block_level(d);
             let defender = &mut self.men[d];
-            defender.f.saber.blocked = defence::parry_for(&defender.ps, t.at, false);
+            defender.f.saber.blocked =
+                defence::parry_for_with_rules(&defender.ps, t.at, false, self.book);
             defender.record(thrower, Outcome::Parried, tick, weapon, at);
-            if throw::blocked_down(level, t.level, roll_between(self.rng, 1, 10)) {
+            if throw::blocked_down_with_rules(
+                level,
+                t.level,
+                roll_between(self.rng, 1, 10),
+                self.book,
+            ) {
                 let (forward, ..) = math::angle_vectors([0.0, self.men[d].ps.view[1], 0.0]);
-                *t = Thrown::knocked(t.at, math::scale(forward, throw::KNOCKED_SPEED), self.now);
+                *t = Thrown::knocked(
+                    t.at,
+                    math::scale(forward, self.book.saber_throw.down.knocked_speed),
+                    self.now,
+                );
                 return;
             }
             t.turn_back(self.now);
@@ -1883,8 +1995,8 @@ impl Step<'_> {
             attacker: thrower,
             target: self.men[d].id,
             source: Source::Weapon {
-                weapon: held(&man.sheet, &man.f),
-                cadence_ms: throw::CADENCE_MS,
+                weapon: held_with_rules(&man.sheet, &man.f, self.book),
+                cadence_ms: hits.cadence_ms,
                 share: 1000,
                 area: false,
                 second: None,
@@ -1899,6 +2011,7 @@ impl Step<'_> {
     /// Step 6: The saber boxes bolts clip against: lit lightsabers of those who
     /// block with them, each blade a row of small boxes (`blades::bolt_boxes`).
     fn boxes(&self) -> Vec<(SimId, Vec3, Vec3)> {
+        let book = self.book;
         (0..self.men.len())
             .filter(|&at| self.solid(at) && self.men[at].blade().is_some_and(|b| b.saber))
             .flat_map(|at| {
@@ -1906,7 +2019,7 @@ impl Step<'_> {
                 self.placed[at]
                     .iter()
                     .flatten()
-                    .flat_map(move |slot| blades::bolt_boxes(&slot.now))
+                    .flat_map(move |slot| blades::bolt_boxes_with_rules(&slot.now, book))
                     .map(move |(min, max)| (id, min, max))
             })
             .collect()
@@ -1957,18 +2070,13 @@ impl Step<'_> {
     }
 }
 
-/// Whether `fighter` (with `sheet`) could turn `bolt` at all: able to
-/// defend itself at `now` (`Fighter::can_defend`), a
-/// blockable bolt, and a bolt level of 1 or more (where it stands and
-/// faces aside), from a lit lightsaber in hand or, without one, from TSL's
-/// Force Deflection or Force Redirection (`bare_level`). Under the Advanced
-/// rules the lightsaber's bolt level is the Jedi Defense feat's tier alone.
-pub(super) fn could_turn(
+pub(super) fn could_turn_with_rules(
     rules: SaberRules,
     fighter: &Fighter,
     sheet: &Sheet,
     bolt: &crate::combat::Missile,
     now: u64,
+    book: &rules::RuleBook,
 ) -> bool {
     if !bolt.blockable || !fighter.can_defend(now) {
         return false;
@@ -1979,8 +2087,12 @@ pub(super) fn could_turn(
         .filter(|_| saber_out(fighter, sheet))
     {
         Some(_) if rules.duel() => kit.jedi_defense > 0,
-        Some(blade) => defence::can_turn_bolt(kit.defence(blade), held(sheet, fighter).deflect),
-        None => bare_level(fighter, sheet, 0) > 0,
+        Some(blade) => defence::can_turn_bolt_with_rules(
+            kit.defence(blade),
+            held_with_rules(sheet, fighter, book).deflect,
+            book,
+        ),
+        None => bare_level(fighter, sheet, 0, book) > 0,
     }
 }
 
@@ -1988,25 +2100,32 @@ pub(super) fn could_turn(
 /// (each `msec` long) because of the bolts it turned lately
 /// (`defence::overwhelm_percent`). The roll is made only when the chance is
 /// above 0.
-pub(super) fn overwhelmed(
+pub(super) fn overwhelmed_with_rules(
     fighter: &Fighter,
     sheet: &Sheet,
     (tick, msec): (u64, u32),
     rng: &mut SimRng,
+    book: &rules::RuleBook,
 ) -> bool {
-    let turned = defence::bolts_turned_lately(fighter, tick, msec);
-    let percent = defence::overwhelm_percent(Kit::of(sheet).jedi_defense, turned);
+    let turned = defence::bolts_turned_lately_with_rules(fighter, tick, msec, book);
+    let percent = defence::overwhelm_percent_with_rules(Kit::of(sheet).jedi_defense, turned, book);
     percent > 0 && rng.below(100) < percent
 }
 
 /// A bolt's `fate` after an NPC with `sheet` turned it: a turned bolt
 /// strays by the NPC's spread (`defence::creature_stray`).
-pub(super) fn creature_fate(fate: BoltFate, sheet: &Sheet, rng: &mut SimRng) -> BoltFate {
+pub(super) fn creature_fate_with_rules(
+    fate: BoltFate,
+    sheet: &Sheet,
+    rng: &mut SimRng,
+    book: &rules::RuleBook,
+) -> BoltFate {
     match fate {
-        BoltFate::Turned(way) => BoltFate::Turned(defence::creature_stray(
+        BoltFate::Turned(way) => BoltFate::Turned(defence::creature_stray_with_rules(
             way,
             Kit::of(sheet).jedi_defense,
             rng,
+            book,
         )),
         BoltFate::Absorbed => BoltFate::Absorbed,
     }
@@ -2025,9 +2144,9 @@ fn saber_out(fighter: &Fighter, sheet: &Sheet) -> bool {
 /// Deflection's or Force Redirection's, moved by its weapon's deflection
 /// bonus less `penalty` (the shooter's Precise Shot's, `force::deflection`);
 /// 0 when it knows neither.
-fn bare_level(fighter: &Fighter, sheet: &Sheet, penalty: i8) -> u8 {
-    let deflect = passive::deflect_after(held(sheet, fighter).deflect, penalty);
-    crate::combat::force::deflection::bolt_level(sheet, deflect)
+fn bare_level(fighter: &Fighter, sheet: &Sheet, penalty: i8, book: &rules::RuleBook) -> u8 {
+    let deflect = passive::deflect_after(held_with_rules(sheet, fighter, book).deflect, penalty);
+    crate::combat::force::deflection::bolt_level_with_rules(sheet, deflect, book)
 }
 
 /// A bolt that met `fighter` on its body at `at`, turned without a
@@ -2047,19 +2166,23 @@ fn bare_block(
     (shooter, penalty): (Option<Vec3>, i8),
     (now, tick): (u64, u64),
     rng: &mut SimRng,
+    book: &rules::RuleBook,
 ) -> Option<BoltFate> {
-    let deflect = passive::deflect_after(held(sheet, fighter).deflect, penalty);
-    let level = crate::combat::force::deflection::bolt_level_roll(sheet, deflect, rng);
+    let deflect = passive::deflect_after(held_with_rules(sheet, fighter, book).deflect, penalty);
+    let level =
+        crate::combat::force::deflection::bolt_level_roll_with_rules(sheet, deflect, rng, book);
     let now_level = defence::bolt_level_now(ps, fighter.last_command.forward < 0, level);
     let ready = !fighter.saber.floored()
         && fighter.last_command.buttons & buttons::ATTACK == 0
         && !fighter.force.hand_out(now)
         && fighter.saber.bolt_block_until < now;
-    if !ready || !defence::in_arc(ps.origin, ps.view[1], now_level, at, Against::Bolt) {
+    if !ready
+        || !defence::in_arc_with_rules(ps.origin, ps.view[1], now_level, at, Against::Bolt, book)
+    {
         return None;
     }
     let away = shooter.unwrap_or_else(|| math::sub(math::scale(at, 2.0), ps.origin));
-    let (fate, cooldown) = defence::bolt(ps, now_level, at, away, rng, now);
+    let (fate, cooldown) = defence::bolt_with_rules(ps, now_level, at, away, rng, now, book);
     fighter.saber.bolt_block_until = cooldown;
     fighter.record(Event {
         sequence: 0,
@@ -2091,7 +2214,7 @@ fn bare_block(
 /// Shot takes `penalty` off the deflection bonus under both rule sets
 /// (`passive::deflect_penalty`).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn bolt_block(
+pub(super) fn bolt_block_with_rules(
     (rules, player): (SaberRules, bool),
     fighter: &mut Fighter,
     ps: &MotionState,
@@ -2102,6 +2225,7 @@ pub(super) fn bolt_block(
     (shooter, penalty): (Option<Vec3>, i8),
     (now, tick): (u64, u64),
     rng: &mut SimRng,
+    book: &rules::RuleBook,
 ) -> Option<BoltFate> {
     if !bolt.blockable || !fighter.can_defend(now) {
         return None;
@@ -2116,10 +2240,10 @@ pub(super) fn bolt_block(
         } else {
             2
         };
-        let (fate, _) = defence::bolt(ps, level, at, away, rng, now);
+        let (fate, _) = defence::bolt_with_rules(ps, level, at, away, rng, now, book);
         fighter.saber.bolt_block_until = 0;
         if lit_saber && (!on_blade || fighter.weapon_wait_ms <= 0) {
-            fighter.saber.blocked = defence::parry_for(ps, at, true);
+            fighter.saber.blocked = defence::parry_for_with_rules(ps, at, true, book);
         }
         fighter.record(Event {
             sequence: 0,
@@ -2139,18 +2263,18 @@ pub(super) fn bolt_block(
         // Without a lit lightsaber, only on the body (a blade has no box).
         let shot = (shooter, penalty);
         return (!on_blade)
-            .then(|| bare_block(fighter, ps, sheet, bolt, at, shot, (now, tick), rng))
+            .then(|| bare_block(fighter, ps, sheet, bolt, at, shot, (now, tick), rng, book))
             .flatten();
     }
     let kit = Kit::of(sheet);
     let blade = kit.blade(fighter.hand)?;
-    let deflect = passive::deflect_after(held(sheet, fighter).deflect, penalty);
+    let deflect = passive::deflect_after(held_with_rules(sheet, fighter, book).deflect, penalty);
     if rules.duel() {
         // The Advanced rules decide who turns a bolt (the Jedi Defense feat
         // and its arc, for a player and a creature alike), what it costs,
         // where it goes and the pose. A creature's pause before it blocks a
         // blade again still follows JA's bolt level.
-        let fate = duel::bolt_block(
+        let fate = duel::bolt_block_with_rules(
             player,
             fighter,
             ps,
@@ -2161,15 +2285,16 @@ pub(super) fn bolt_block(
             (shooter, penalty),
             (now, tick),
             rng,
+            book,
         );
         if !player && fate.is_some() {
-            let level = defence::bolt_level_roll(kit.defence(blade), deflect, rng);
+            let level = defence::bolt_level_roll_with_rules(kit.defence(blade), deflect, rng, book);
             let now_level = defence::bolt_level_now(ps, fighter.last_command.forward < 0, level);
-            fighter.saber.bolt_block_until = defence::cooldown(now_level, now);
+            fighter.saber.bolt_block_until = defence::cooldown_with_rules(now_level, now, book);
         }
         return fate;
     }
-    let level = defence::bolt_level_roll(kit.defence(blade), deflect, rng);
+    let level = defence::bolt_level_roll_with_rules(kit.defence(blade), deflect, rng, book);
     let now_level = defence::bolt_level_now(ps, fighter.last_command.forward < 0, level);
     let guard = Guard {
         saber: &fighter.saber,
@@ -2179,14 +2304,16 @@ pub(super) fn bolt_block(
         attack_held: fighter.last_command.buttons & buttons::ATTACK != 0,
         hand_out: fighter.force.hand_out(now),
     };
-    if !(on_blade || (now_level > 0 && defence::can_block(&guard, at, Against::Bolt, now))) {
+    if !(on_blade
+        || (now_level > 0 && defence::can_block_with_rules(&guard, at, Against::Bolt, now, book)))
+    {
         return None;
     }
     let away = shooter.unwrap_or_else(|| math::sub(math::scale(at, 2.0), ps.origin));
-    let (fate, cooldown) = defence::bolt(ps, now_level, at, away, rng, now);
+    let (fate, cooldown) = defence::bolt_with_rules(ps, now_level, at, away, rng, now, book);
     fighter.saber.bolt_block_until = cooldown;
     if !on_blade || fighter.weapon_wait_ms <= 0 {
-        fighter.saber.blocked = defence::parry_for(ps, at, true);
+        fighter.saber.blocked = defence::parry_for_with_rules(ps, at, true, book);
     }
     fighter.record(Event {
         sequence: 0,
@@ -2222,12 +2349,11 @@ pub(super) struct StrikeBlow {
 /// `beasts::BLOCK`, `beasts::BLOCK_STRENGTH` more for each point the beast's
 /// Strength modifier is over the blocker's, and `block::CRITICAL_TIMES`
 /// times that for a critical hit.
-fn strike_cost(blow: &StrikeBlow) -> i32 {
-    use rules::creatures::beasts;
-    use rules::duel::block;
-    let cost = beasts::BLOCK + beasts::BLOCK_STRENGTH * blow.stronger.max(0);
+fn strike_cost(blow: &StrikeBlow, book: &rules::RuleBook) -> i32 {
+    let b = &book.creatures.beasts;
+    let cost = b.block + b.block_strength * blow.stronger.max(0);
     if blow.critical {
-        cost * block::CRITICAL_TIMES
+        cost * book.duel.block.critical_times
     } else {
         cost
     }
@@ -2242,8 +2368,9 @@ fn strike_cost(blow: &StrikeBlow) -> i32 {
 /// and for a creature under either, the blade must be free to block
 /// (`defence::ready`) and KOTOR's attack roll must miss; the roll is drawn
 /// here from `rng`. The blade shows the parry that meets the blow.
+#[cfg(feature = "probes")]
 pub(super) fn strike_block(
-    (rules, player): (SaberRules, bool),
+    mode: (SaberRules, bool),
     fighter: &mut Fighter,
     ps: &MotionState,
     sheet: &Sheet,
@@ -2251,23 +2378,39 @@ pub(super) fn strike_block(
     now: u64,
     rng: &mut SimRng,
 ) -> bool {
+    strike_block_with_rules(mode, fighter, ps, sheet, blow, now, rng, &rules::DEFAULTS)
+}
+
+/// [`strike_block`] reading a live [`rules::RuleBook`].
+#[allow(clippy::too_many_arguments)]
+pub(super) fn strike_block_with_rules(
+    (rules, player): (SaberRules, bool),
+    fighter: &mut Fighter,
+    ps: &MotionState,
+    sheet: &Sheet,
+    blow: StrikeBlow,
+    now: u64,
+    rng: &mut SimRng,
+    book: &rules::RuleBook,
+) -> bool {
     let Some(blade) = Kit::of(sheet).blade(fighter.hand) else {
         return false;
     };
     let in_hand = !blade.saber || (fighter.saber.on && fighter.saber.thrown.is_none());
-    let ahead = crate::combat::saber::duel::in_front(ps.origin, ps.view[1], blow.from);
+    let ahead =
+        crate::combat::saber::duel::in_front_with_rules(ps.origin, ps.view[1], blow.from, book);
     if !in_hand || !ahead || !fighter.can_defend(now) {
         return false;
     }
     use crate::combat::saber::duel::{meter, standing};
     let current = fighter.saber.current_move;
     if rules.duel() && player {
-        let cost = strike_cost(&blow);
+        let cost = strike_cost(&blow, book);
         let steady = !(current.broken() || current.kick() || current.attack());
         if !(fighter.saber.duel.block_held && steady && meter::meter(fighter) >= cost) {
             return false;
         }
-        meter::spend(fighter, cost, standing::cap(sheet.level));
+        meter::spend(fighter, cost, standing::cap_with_rules(sheet.level, book));
     } else {
         let guard = Guard {
             saber: &fighter.saber,
@@ -2282,7 +2425,7 @@ pub(super) fn strike_block(
         }
     }
     if fighter.weapon_wait_ms <= 0 {
-        fighter.saber.blocked = defence::parry_for(ps, blow.at, false);
+        fighter.saber.blocked = defence::parry_for_with_rules(ps, blow.at, false, book);
     }
     true
 }
@@ -2325,13 +2468,18 @@ pub(crate) fn parries_held(f: &Fighter) -> bool {
 /// Whether a fighter (standing as `ps`) sweeps to cut this tick: an
 /// attack, or a special in its animation's power window, a super-break's
 /// win, a spin. Its animation's strength, and whether its sweep arcs.
-fn sweeping(anims: &motion::AnimTable, ps: &MotionState, f: &Fighter) -> Option<(i32, bool)> {
+fn sweeping(
+    anims: &motion::AnimTable,
+    ps: &MotionState,
+    f: &Fighter,
+    book: &rules::RuleBook,
+) -> Option<(i32, bool)> {
     let torso = ps.torso;
     let mv = f.saber.current_move;
     let spin = matches!(torso.anim, Anim::BOTH_SPINATTACK6 | Anim::BOTH_SPINATTACK7);
     let attacking = power::attacking(mv, f.saber.blocked, f.weapon_wait_ms)
         || power::final_break_won(torso.anim);
-    let strength = power::animation(anims, torso.anim, torso.timer, false);
+    let strength = power::animation_with_rules(anims, torso.anim, torso.timer, false, book);
     if !attacking || (strength == 0 && !spin) {
         return None;
     }
@@ -2344,9 +2492,9 @@ fn sweeping(anims: &motion::AnimTable, ps: &MotionState, f: &Fighter) -> Option<
 
 /// How far each way a fighter's sweep traces a box (units): a melee
 /// weapon's `rules::sabers::sweep::MELEE_BOX`, a saber's a line.
-fn sweep_half(f: &Fighter) -> f32 {
+fn sweep_half(f: &Fighter, book: &rules::RuleBook) -> f32 {
     if f.weapon_wait_ms > 0 {
-        rules::sabers::sweep::MELEE_BOX
+        book.sabers.sweep.melee_box
     } else {
         0.0
     }
@@ -2422,6 +2570,30 @@ pub fn seen_cuts(
     now_ms: u64,
     bodies: &[Body],
 ) -> Vec<(SimId, Vec3, Vec3)> {
+    seen_cuts_with_rules(
+        level,
+        states,
+        (ps, sheet),
+        before,
+        now,
+        now_ms,
+        bodies,
+        &rules::DEFAULTS,
+    )
+}
+
+/// [`seen_cuts`] reading a live [`rules::RuleBook`].
+#[allow(clippy::too_many_arguments)]
+pub fn seen_cuts_with_rules(
+    level: &crate::Level,
+    states: Option<&[u8]>,
+    (ps, sheet): (&MotionState, &Sheet),
+    before: &Fighter,
+    now: &Fighter,
+    now_ms: u64,
+    bodies: &[Body],
+    book: &rules::RuleBook,
+) -> Vec<(SimId, Vec3, Vec3)> {
     let anims = &level.anims;
     let Some(data) = anims.skeleton() else {
         return Vec::new();
@@ -2429,23 +2601,29 @@ pub fn seen_cuts(
     if bodies.is_empty() || !now.alive() || now.saber.locked(now_ms) {
         return Vec::new();
     }
-    let Some((_, arcs)) = sweeping(anims, ps, now) else {
+    let Some((_, arcs)) = sweeping(anims, ps, now, book) else {
         return Vec::new();
     };
-    let half = sweep_half(now);
+    let half = sweep_half(now, book);
     let walled = |from: Vec3, to: Vec3| walled(level, states, half, from, to);
-    let slots = blades::slots(&Kit::of(sheet), &now.saber, now.hand);
+    let slots =
+        blades::slots_with_rules(&Kit::of_with_rules(sheet, book), &now.saber, now.hand, book);
     let mut out: Vec<(SimId, Vec3, Vec3)> = Vec::new();
     for (i, slot) in slots.iter().enumerate() {
-        let (Some(slot), Some(trail)) = (slot, blades::fresh(now.trails[i], now_ms)) else {
+        let (Some(slot), Some(trail)) =
+            (slot, blades::fresh_with_rules(now.trails[i], now_ms, book))
+        else {
             continue;
         };
-        let Some(length) = slot.length(data.saber_blade(slot.id).map(|b| b.length)) else {
+        let Some(length) =
+            slot.length_with_rules(data.saber_blade(slot.id).map(|b| b.length), book)
+        else {
             continue;
         };
-        let (b0, d0) = blades::fresh(before.trails[i], now_ms)
+        let (b0, d0) = blades::fresh_with_rules(before.trails[i], now_ms, book)
             .map_or((trail.muzzle, trail.direction), |t| (t.muzzle, t.direction));
-        let segments = sweep::segments(b0, d0, trail.muzzle, trail.direction, length, arcs);
+        let segments =
+            sweep::segments_with_rules(b0, d0, trail.muzzle, trail.direction, length, arcs, book);
         for (victim, _, point, direction) in cut(bodies, &segments, half, walled) {
             if out.iter().all(|(seen, ..)| *seen != victim) {
                 out.push((victim, point, direction));
@@ -2457,11 +2635,16 @@ pub fn seen_cuts(
 
 /// What `man`'s swing owes at `now` (all of it when `ending`): who owes it,
 /// each delivery, and the swing's move.
-fn owed(man: &mut Man, now: u64, ending: bool) -> Vec<(SimId, sweep::Delivery, Move)> {
+fn owed(
+    man: &mut Man,
+    now: u64,
+    ending: bool,
+    book: &rules::RuleBook,
+) -> Vec<(SimId, sweep::Delivery, Move)> {
     let swung = man.f.swing.saber_move;
     man.f
         .swing
-        .due(now, ending)
+        .due_with_rules(now, ending, book)
         .into_iter()
         .map(|delivery| (man.id, delivery, swung))
         .collect()
@@ -2475,10 +2658,10 @@ fn hand_of(man: &Man) -> Vec3 {
 
 /// The first blade's hilt's travel over the last tick, scaled to a JA
 /// server frame (`power::JA_FRAME_MS`), if it had a fresh place.
-fn hilt_motion(sweeps: &[Option<Sweep>; 2], msec: u32) -> Option<Vec3> {
+fn hilt_motion(sweeps: &[Option<Sweep>; 2], msec: u32, book: &rules::RuleBook) -> Option<Vec3> {
     let sweep = sweeps[0]?;
     let before = sweep.before?;
-    let scale = power::JA_FRAME_MS as f32 / msec.max(1) as f32;
+    let scale = power::ja_frame_ms(book) as f32 / msec.max(1) as f32;
     let motion = math::scale(math::sub(sweep.now.muzzle, before.muzzle), scale);
     (motion != [0.0; 3]).then_some(motion)
 }
@@ -2512,13 +2695,13 @@ fn midpoint(a: &crate::skeleton::Blade, b: &crate::skeleton::Blade) -> Vec3 {
 /// adds the kicker's Strength and its Unarmed Specialist dice
 /// (`damage::weapon_roll`). None with a weapon in hand, or with neither a
 /// Strength bonus nor the feat.
-fn kick_bonus(man: &Man) -> Option<crate::combat::sheet::Weapon> {
+fn kick_bonus(man: &Man, book: &rules::RuleBook) -> Option<crate::combat::sheet::Weapon> {
     use crate::combat::sheet::Weapon;
     let fists = Weapon {
         dice: 0,
         ..Weapon::UNARMED
     };
     let adds = man.sheet.modifier(Ability::Strength) > 0
-        || passive::unarmed_dice(&man.sheet.feats, &fists) > 0;
+        || passive::unarmed_dice_with_rules(&man.sheet.feats, &fists, book) > 0;
     (man.delivery() == Delivery::Unarmed && adds).then_some(fists)
 }

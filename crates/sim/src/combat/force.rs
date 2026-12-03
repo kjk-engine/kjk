@@ -211,8 +211,13 @@ pub mod deflection {
     /// What Force Redirection adds to the deflection bonus of every weapon
     /// `sheet` holds: nothing without it.
     pub fn bonus(sheet: &Sheet) -> i8 {
+        bonus_with_rules(sheet, &rules::DEFAULTS)
+    }
+
+    /// [`bonus`] reading a live [`rules::RuleBook`].
+    pub fn bonus_with_rules(sheet: &Sheet, book: &rules::RuleBook) -> i8 {
         if sheet.powers.has(FORCE_POWER_FORCE_REDIRECTION) {
-            rules::force::deflection::REDIRECTION_BONUS
+            book.force.deflection.redirection_bonus
         } else {
             0
         }
@@ -223,11 +228,16 @@ pub mod deflection {
     /// when it knows neither power. Force Deflection never reaches the
     /// level that sends a bolt back at its shooter.
     pub fn bolt_level(sheet: &Sheet, deflect: i8) -> u8 {
-        let [deflection, redirection] = rules::force::deflection::LEVEL;
+        bolt_level_with_rules(sheet, deflect, &rules::DEFAULTS)
+    }
+
+    /// [`bolt_level`] reading a live [`rules::RuleBook`].
+    pub fn bolt_level_with_rules(sheet: &Sheet, deflect: i8, book: &rules::RuleBook) -> u8 {
+        let [deflection, redirection] = book.force.deflection.level;
         if sheet.powers.has(FORCE_POWER_FORCE_REDIRECTION) {
-            defence::bolt_level(redirection, deflect)
+            defence::bolt_level_with_rules(redirection, deflect, book)
         } else if sheet.powers.has(FORCE_POWER_FORCE_REPULSION) {
-            defence::bolt_level(deflection, deflect).min(deflection)
+            defence::bolt_level_with_rules(deflection, deflect, book).min(deflection)
         } else {
             0
         }
@@ -236,11 +246,21 @@ pub mod deflection {
     /// Like `bolt_level`, rolling any remainder out of
     /// `sabers::bolts::DEFLECT_PER_LEVEL` with `rng`.
     pub fn bolt_level_roll(sheet: &Sheet, deflect: i8, rng: &mut crate::rng::SimRng) -> u8 {
-        let [deflection, redirection] = rules::force::deflection::LEVEL;
+        bolt_level_roll_with_rules(sheet, deflect, rng, &rules::DEFAULTS)
+    }
+
+    /// [`bolt_level_roll`] reading a live [`rules::RuleBook`].
+    pub fn bolt_level_roll_with_rules(
+        sheet: &Sheet,
+        deflect: i8,
+        rng: &mut crate::rng::SimRng,
+        book: &rules::RuleBook,
+    ) -> u8 {
+        let [deflection, redirection] = book.force.deflection.level;
         if sheet.powers.has(FORCE_POWER_FORCE_REDIRECTION) {
-            defence::bolt_level_roll(redirection, deflect, rng)
+            defence::bolt_level_roll_with_rules(redirection, deflect, rng, book)
         } else if sheet.powers.has(FORCE_POWER_FORCE_REPULSION) {
-            defence::bolt_level_roll(deflection, deflect, rng).min(deflection)
+            defence::bolt_level_roll_with_rules(deflection, deflect, rng, book).min(deflection)
         } else {
             0
         }
@@ -251,15 +271,20 @@ pub mod deflection {
 /// StrategyWiki's K1 rule): the book's `force.rolls.dc_base` + level +
 /// WIS + CHA + Force Focus (`feats::FORCE_FOCUS_DC` by tier).
 pub fn save_dc(caster: &crate::combat::Sheet) -> i32 {
+    save_dc_with_rules(caster, &rules::DEFAULTS)
+}
+
+/// [`save_dc`] reading a live [`rules::RuleBook`].
+pub fn save_dc_with_rules(caster: &crate::combat::Sheet, book: &rules::RuleBook) -> i32 {
     use crate::combat::sheet::{Ability, feats};
     let focus = feats::FORCE_FOCUS
         .iter()
-        .zip(feats::FORCE_FOCUS_DC)
+        .zip(book.feats.force_focus.dc)
         .filter(|(feat, _)| caster.feats.has(**feat))
         .map(|(_, bonus)| bonus)
         .max()
         .unwrap_or(0);
-    rules::force::rolls::DC_BASE
+    book.force.rolls.dc_base
         + i32::from(caster.level)
         + caster.modifier(Ability::Wisdom)
         + caster.modifier(Ability::Charisma)
@@ -272,11 +297,16 @@ pub fn save_dc(caster: &crate::combat::Sheet) -> i32 {
 /// (`granted`), the higher. A caster breaks it when d20 + its level
 /// reaches it.
 pub fn resistance(level: u8, tier: u8, granted: i32) -> i32 {
+    resistance_with_rules(level, tier, granted, &rules::DEFAULTS)
+}
+
+/// [`resistance`] reading a live [`rules::RuleBook`].
+pub fn resistance_with_rules(level: u8, tier: u8, granted: i32, book: &rules::RuleBook) -> i32 {
     let from_absorb = match tier.min(2) {
         0 => 0,
         tier => {
-            use rules::force::rolls;
-            rolls::RESISTANCE_BASE + rolls::RESISTANCE_PER_TIER * i32::from(tier) + i32::from(level)
+            let rolls = &book.force.rolls;
+            rolls.resistance_base + rolls.resistance_per_tier * i32::from(tier) + i32::from(level)
         }
     };
     from_absorb.max(granted)
@@ -377,9 +407,14 @@ pub mod crowd {
     /// `k_sp1_generic`'s Disable Droid and Destroy Droid strike their
     /// target, then every creature within their spheres of it.
     pub fn splash(row: u16) -> Option<f32> {
+        splash_with_rules(row, &rules::DEFAULTS)
+    }
+
+    /// [`splash`] reading a live [`rules::RuleBook`].
+    pub fn splash_with_rules(row: u16, book: &rules::RuleBook) -> Option<f32> {
         match row {
-            FORCE_POWER_DROID_DISABLE => Some(rules::force::crowd::DISABLE_SPLASH_M),
-            FORCE_POWER_DROID_DESTROY => Some(rules::force::crowd::DESTROY_SPLASH_M),
+            FORCE_POWER_DROID_DISABLE => Some(book.force.crowd.disable_splash_m),
+            FORCE_POWER_DROID_DESTROY => Some(book.force.crowd.destroy_splash_m),
             _ => None,
         }
     }
@@ -426,8 +461,13 @@ pub fn scripted(library: Option<&crate::script::Library>, row: u16) -> bool {
 /// range is personal reaches as far as the crowd control does
 /// (`ja::STUN_RANGE`).
 pub fn scripted_reach(talent: crate::script::Talent) -> f32 {
+    scripted_reach_with_rules(talent, &rules::DEFAULTS)
+}
+
+/// [`scripted_reach`] reading a live [`rules::RuleBook`].
+pub fn scripted_reach_with_rules(talent: crate::script::Talent, book: &rules::RuleBook) -> f32 {
     if talent.reach_dm == 0 {
-        ja::STUN_RANGE
+        book.force.crowd.reach
     } else {
         talent.reach_m() / collision::UNIT
     }
@@ -437,10 +477,15 @@ pub fn scripted_reach(talent: crate::script::Talent) -> f32 {
 /// Pull the one aimed at within `ja::PUSH_PULL_AIMED`, Force Whirlwind and
 /// Force Wave everyone within their rank's `ja::PUSH_PULL_RANGE`.
 pub fn push_pull_reach(level: u8) -> f32 {
+    push_pull_reach_with_rules(level, &rules::DEFAULTS)
+}
+
+/// [`push_pull_reach`] reading a live [`rules::RuleBook`].
+pub fn push_pull_reach_with_rules(level: u8, book: &rules::RuleBook) -> f32 {
     match level {
-        0 | 1 => ja::PUSH_PULL_AIMED,
-        2 => ja::PUSH_PULL_RANGE[0],
-        _ => ja::PUSH_PULL_RANGE[1],
+        0 | 1 => book.force.push.aimed_reach,
+        2 => book.force.push.area_reach[0],
+        _ => book.force.push.area_reach[1],
     }
 }
 
@@ -753,6 +798,18 @@ impl ForceState {
     /// immunity (`ja::IMMUNE_MS`). Nothing while immune, nor after
     /// `ja::MOST_RECENT` recent holds. Whether it took hold.
     pub fn hold(&mut self, now: u64, ms: u64, kind: HoldKind) -> bool {
+        self.hold_with_rules(now, ms, kind, &rules::DEFAULTS)
+    }
+
+    /// [`ForceState::hold`] reading a live [`rules::RuleBook`].
+    pub fn hold_with_rules(
+        &mut self,
+        now: u64,
+        ms: u64,
+        kind: HoldKind,
+        book: &rules::RuleBook,
+    ) -> bool {
+        let crowd = &book.force.crowd;
         if self.immune_until > now {
             return false;
         }
@@ -762,28 +819,28 @@ impl ForceState {
             0
         };
         let (length, save) = match kind {
-            HoldKind::Story | HoldKind::Own => (ms.min(ja::STUN_MS), None),
+            HoldKind::Story | HoldKind::Own => (ms.min(crowd.hold_ms), None),
             HoldKind::Combat(save) => {
-                if recent >= ja::MOST_RECENT {
+                if recent >= crowd.most_recent {
                     return false;
                 }
-                let full = ms.min(ja::LONGEST_MS);
+                let full = ms.min(crowd.longest_ms);
                 let percent = match recent {
                     0 => 100,
-                    1 => ja::SECOND_PERCENT,
-                    _ => ja::THIRD_PERCENT,
+                    1 => crowd.second_percent,
+                    _ => crowd.third_percent,
                 };
-                ((full * percent / 100).max(full.min(ja::ROUND_MS)), save)
+                ((full * percent / 100).max(full.min(crowd.round_ms)), save)
             }
         };
         self.stunned_until = now + length;
-        self.immune_until = self.stunned_until + ja::IMMUNE_MS;
+        self.immune_until = self.stunned_until + crowd.immune_ms;
         self.save = save;
-        self.save_due = now + ja::ROUND_MS;
+        self.save_due = now + crowd.round_ms;
         self.rolls = 0;
         if kind != HoldKind::Story {
             self.recent = recent.saturating_add(1);
-            self.recent_until = self.stunned_until + ja::RECENT_MS;
+            self.recent_until = self.stunned_until + crowd.recent_ms;
         }
         true
     }
@@ -791,19 +848,31 @@ impl ForceState {
     /// The saving throw due now to break free of the running hold, and its
     /// struggle bonus (`ja::STRUGGLE_BONUS` for each roll it failed).
     pub fn due(&self, now: u64) -> Option<(HoldSave, i32)> {
+        self.due_with_rules(now, &rules::DEFAULTS)
+    }
+
+    /// [`ForceState::due`] reading a live [`rules::RuleBook`].
+    pub fn due_with_rules(&self, now: u64, book: &rules::RuleBook) -> Option<(HoldSave, i32)> {
         let save = self.save?;
-        (self.stunned_until > now && now >= self.save_due)
-            .then_some((save, i32::from(self.rolls) * ja::STRUGGLE_BONUS))
+        (self.stunned_until > now && now >= self.save_due).then_some((
+            save,
+            i32::from(self.rolls) * book.force.crowd.struggle_bonus,
+        ))
     }
 
     /// A due roll's outcome: a save that succeeded ends the hold now; one
     /// that failed waits another round (`ja::ROUND_MS`).
     pub fn struggle(&mut self, now: u64, saved: bool) {
+        self.struggle_with_rules(now, saved, &rules::DEFAULTS);
+    }
+
+    /// [`ForceState::struggle`] reading a live [`rules::RuleBook`].
+    pub fn struggle_with_rules(&mut self, now: u64, saved: bool, book: &rules::RuleBook) {
         if saved {
-            self.release(now);
+            self.release_with_rules(now, book);
         } else {
             self.rolls = self.rolls.saturating_add(1);
-            self.save_due += ja::ROUND_MS;
+            self.save_due += book.force.crowd.round_ms;
         }
     }
 
@@ -816,11 +885,22 @@ impl ForceState {
         d20: impl FnOnce() -> i32,
         save: impl FnOnce(usize) -> i32,
     ) -> Option<Struggled> {
-        let (hold, bonus) = self.due(now)?;
+        self.roll_free_with_rules(now, d20, save, &rules::DEFAULTS)
+    }
+
+    /// [`ForceState::roll_free`] reading a live [`rules::RuleBook`].
+    pub fn roll_free_with_rules(
+        &mut self,
+        now: u64,
+        d20: impl FnOnce() -> i32,
+        save: impl FnOnce(usize) -> i32,
+        book: &rules::RuleBook,
+    ) -> Option<Struggled> {
+        let (hold, bonus) = self.due_with_rules(now, book)?;
         let roll = d20();
         let total = save(usize::from(hold.index)) + bonus;
         let saved = crate::combat::check(roll, total, hold.dc);
-        self.struggle(now, saved);
+        self.struggle_with_rules(now, saved, book);
         Some(Struggled {
             save: hold,
             roll,
@@ -832,20 +912,33 @@ impl ForceState {
     /// Whether a combat hold is refused now for the recent holds alone
     /// (`ja::MOST_RECENT`), not for the immunity after a hold.
     pub fn weary(&self, now: u64) -> bool {
-        self.immune_until <= now && self.recent_until > now && self.recent >= ja::MOST_RECENT
+        self.weary_with_rules(now, &rules::DEFAULTS)
+    }
+
+    /// [`ForceState::weary`] reading a live [`rules::RuleBook`].
+    pub fn weary_with_rules(&self, now: u64, book: &rules::RuleBook) -> bool {
+        self.immune_until <= now
+            && self.recent_until > now
+            && self.recent >= book.force.crowd.most_recent
     }
 
     /// Ends the running hold now (a fear's on damage, a save that broke
     /// free): no more rolls, immunity from now, and recent from now.
     pub fn release(&mut self, now: u64) {
+        self.release_with_rules(now, &rules::DEFAULTS);
+    }
+
+    /// [`ForceState::release`] reading a live [`rules::RuleBook`].
+    pub fn release_with_rules(&mut self, now: u64, book: &rules::RuleBook) {
+        let crowd = &book.force.crowd;
         if self.stunned_until <= now {
             return;
         }
-        if self.recent_until == self.stunned_until + ja::RECENT_MS {
-            self.recent_until = now + ja::RECENT_MS;
+        if self.recent_until == self.stunned_until + crowd.recent_ms {
+            self.recent_until = now + crowd.recent_ms;
         }
         self.stunned_until = now;
-        self.immune_until = now + ja::IMMUNE_MS;
+        self.immune_until = now + crowd.immune_ms;
         self.save = None;
     }
 
@@ -854,10 +947,15 @@ impl ForceState {
     /// until `ja::EARS_IMMUNE_MS` after the last covering ended (`deaf`).
     /// Whether it took hold.
     pub fn cover_ears(&mut self, now: u64) -> bool {
-        if self.deaf(now) || self.stunned_until > now {
+        self.cover_ears_with_rules(now, &rules::DEFAULTS)
+    }
+
+    /// [`ForceState::cover_ears`] reading a live [`rules::RuleBook`].
+    pub fn cover_ears_with_rules(&mut self, now: u64, book: &rules::RuleBook) -> bool {
+        if self.deaf_with_rules(now, book) || self.stunned_until > now {
             return false;
         }
-        self.stunned_until = now + ja::EARS_MS;
+        self.stunned_until = now + book.force.crowd.ears_ms;
         self.hold = Hold::Ears;
         self.save = None;
         self.rolls = 0;
@@ -869,13 +967,23 @@ impl ForceState {
     /// now: it covers them, or uncovered them less than
     /// `ja::EARS_IMMUNE_MS` ago.
     pub fn deaf(&self, now: u64) -> bool {
-        self.ears_until > 0 && now < self.ears_until + ja::EARS_IMMUNE_MS
+        self.deaf_with_rules(now, &rules::DEFAULTS)
+    }
+
+    /// [`ForceState::deaf`] reading a live [`rules::RuleBook`].
+    pub fn deaf_with_rules(&self, now: u64, book: &rules::RuleBook) -> bool {
+        self.ears_until > 0 && now < self.ears_until + book.force.crowd.ears_immune_ms
     }
 
     /// Since when this character covers its ears, while it does.
     pub fn covering_ears(&self, now: u64) -> Option<u64> {
+        self.covering_ears_with_rules(now, &rules::DEFAULTS)
+    }
+
+    /// [`ForceState::covering_ears`] reading a live [`rules::RuleBook`].
+    pub fn covering_ears_with_rules(&self, now: u64, book: &rules::RuleBook) -> Option<u64> {
         (self.hold == Hold::Ears && self.stunned_until > now)
-            .then(|| self.stunned_until.saturating_sub(ja::EARS_MS))
+            .then(|| self.stunned_until.saturating_sub(book.force.crowd.ears_ms))
     }
 
     /// When the running hold began (sim ms). `hold` puts the first saving
@@ -884,11 +992,17 @@ impl ForceState {
     /// the next throw. Covering the ears starts `ja::EARS_MS` before it
     /// ends.
     pub fn held_since(&self) -> u64 {
+        self.held_since_with_rules(&rules::DEFAULTS)
+    }
+
+    /// [`ForceState::held_since`] reading a live [`rules::RuleBook`].
+    pub fn held_since_with_rules(&self, book: &rules::RuleBook) -> u64 {
         if self.hold == Hold::Ears {
-            return self.stunned_until.saturating_sub(ja::EARS_MS);
+            return self.stunned_until.saturating_sub(book.force.crowd.ears_ms);
         }
         let rounds = u64::from(self.rolls) + 1;
-        self.save_due.saturating_sub(rounds * ja::ROUND_MS)
+        self.save_due
+            .saturating_sub(rounds * book.force.crowd.round_ms)
     }
 
     /// Whether regeneration stops now: for `CAST_PAUSE_MS` after a power
@@ -949,10 +1063,15 @@ impl ForceState {
     /// The fire time's factor (the weapon step's fire time): `ja::RAGE_REFIRE` raging,
     /// `ja::RECOVER_REFIRE` in rage's recovery.
     pub fn refire(&self, now: u64) -> f32 {
+        self.refire_with_rules(now, &rules::DEFAULTS)
+    }
+
+    /// [`ForceState::refire`] reading a live [`rules::RuleBook`].
+    pub fn refire_with_rules(&self, now: u64, book: &rules::RuleBook) -> f32 {
         if self.rage_until > now {
-            ja::RAGE_REFIRE
+            book.force.rage.refire
         } else if self.recover_until > now {
-            ja::RECOVER_REFIRE
+            book.force.rage.recover_refire
         } else {
             1.0
         }
@@ -1168,12 +1287,23 @@ const POWERS: [Power; 13] = [
 /// Force Points adds what it adds in KOTOR 2 on top: `REGENERATE_FEAT_RATE`
 /// of the pool every `force.k1_regeneration.force_time_s`.
 pub fn regen_every(feats: &crate::combat::sheet::Feats, max_fp: u16) -> u64 {
+    regen_every_with_rules(feats, max_fp, &rules::DEFAULTS)
+}
+
+/// [`regen_every`] reading a live [`rules::RuleBook`].
+pub fn regen_every_with_rules(
+    feats: &crate::combat::sheet::Feats,
+    max_fp: u16,
+    book: &rules::RuleBook,
+) -> u64 {
     let max_fp = max_fp.max(1);
+    let refill_ms = book.force.pool.refill_ms;
     if !feats.has(REGENERATE_FEAT) {
-        return (rules::force::pool::REFILL_MS / u64::from(max_fp)).max(1);
+        return (refill_ms / u64::from(max_fp)).max(1);
     }
-    let pools_per_ms = 1.0 / rules::force::pool::REFILL_MS as f32
-        + REGENERATE_FEAT_RATE / (rules::force::k1_regeneration::FORCE_TIME_S * 1000.0);
+    let pools_per_ms = 1.0 / refill_ms as f32
+        + book.force.tsl_regeneration.force_feat_rate
+            / (book.force.k1_regeneration.force_time_s * 1000.0);
     ((1.0 / (pools_per_ms * f32::from(max_fp))) as u64).max(1)
 }
 
@@ -1204,31 +1334,46 @@ pub fn regenerate_tsl(
     fp: &mut i32,
     sheet: &crate::combat::Sheet,
     table: crate::script::FpRegeneration,
+    step: (bool, i32, i32, i32),
+    msec: u32,
+) {
+    regenerate_tsl_with_rules(state, fp, sheet, table, step, msec, &rules::DEFAULTS);
+}
+
+/// [`regenerate_tsl`] reading a live [`rules::RuleBook`].
+#[allow(clippy::too_many_arguments)]
+pub fn regenerate_tsl_with_rules(
+    state: &mut ForceState,
+    fp: &mut i32,
+    sheet: &crate::combat::Sheet,
+    table: crate::script::FpRegeneration,
     (fighting, effect_percent, rating, over): (bool, i32, i32, i32),
     msec: u32,
+    book: &rules::RuleBook,
 ) {
     use crate::combat::forms;
     use crate::combat::sheet::Ability;
-    const DARK: u8 = rules::force::tsl_regeneration::DARK_BELOW;
-    const LIGHT: u8 = rules::force::tsl_regeneration::LIGHT_FROM;
+    let tsl = &book.force.tsl_regeneration;
+    let dark = tsl.dark_below;
+    let light = tsl.light_from;
     let mut rate = if fighting {
-        forms::fp_base(sheet, table.out_of_combat, table.in_combat)
+        forms::fp_base_with_rules(sheet, table.out_of_combat, table.in_combat, book)
     } else {
         table
             .out_of_combat
-            .max(table.time * 1000.0 / rules::force::pool::REFILL_MS as f32)
+            .max(table.time * 1000.0 / book.force.pool.refill_ms as f32)
     };
     rate += table.wis_bonus * sheet.modifier(Ability::Wisdom) as f32;
     if sheet.feats.has(REGENERATE_FEAT) {
-        rate += REGENERATE_FEAT_RATE;
+        rate += tsl.force_feat_rate;
     }
     rate += effect_percent as f32 / 100.0;
-    rate += forms::fp_bonus(sheet);
+    rate += forms::fp_bonus_with_rules(sheet, book);
     let shift = rating as f32 * rate / 100.0;
-    match sheet.good_evil {
-        ..DARK => rate -= shift,
-        LIGHT.. => rate += shift,
-        _ => {}
+    if sheet.good_evil < dark {
+        rate -= shift;
+    } else if sheet.good_evil >= light {
+        rate += shift;
     }
     let most = i32::from(sheet.force_points()) + over.max(0);
     let max_fp = most * 100;
@@ -1267,11 +1412,23 @@ pub fn regenerate_tsl(
 pub fn regenerate(
     state: &mut ForceState,
     fp: &mut i32,
-    (feats, max_fp): (&crate::combat::sheet::Feats, u16),
+    pool: (&crate::combat::sheet::Feats, u16),
     paused: bool,
     now: u64,
 ) {
-    let every = regen_every(feats, max_fp);
+    regenerate_with_rules(state, fp, pool, paused, now, &rules::DEFAULTS);
+}
+
+/// [`regenerate`] reading a live [`rules::RuleBook`].
+pub fn regenerate_with_rules(
+    state: &mut ForceState,
+    fp: &mut i32,
+    (feats, max_fp): (&crate::combat::sheet::Feats, u16),
+    paused: bool,
+    now: u64,
+    book: &rules::RuleBook,
+) {
+    let every = regen_every_with_rules(feats, max_fp, book);
     let max = i32::from(max_fp) * 100;
     if paused || *fp >= max {
         // Keep drain timers past the normal period, while clearing idle
@@ -1300,10 +1457,18 @@ pub fn regenerate(
 /// never less than `force.pool.combat_rate`. Regeneration effects then add
 /// their `percent` of that rate. The rate is never below 0.
 pub fn combat_rate(sheet: &crate::combat::Sheet, percent: i32) -> i32 {
+    combat_rate_with_rules(sheet, percent, &rules::DEFAULTS)
+}
+
+/// [`combat_rate`] reading a live [`rules::RuleBook`].
+pub fn combat_rate_with_rules(
+    sheet: &crate::combat::Sheet,
+    percent: i32,
+    book: &rules::RuleBook,
+) -> i32 {
     use crate::combat::sheet::Ability;
-    const COMBAT_RATE: i32 = rules::force::pool::COMBAT_RATE;
-    const WISDOM_RATE: i32 = rules::force::pool::WISDOM_RATE;
-    let base = (COMBAT_RATE + WISDOM_RATE * sheet.modifier(Ability::Wisdom)).max(COMBAT_RATE);
+    let p = &book.force.pool;
+    let base = (p.combat_rate + p.wisdom_rate * sheet.modifier(Ability::Wisdom)).max(p.combat_rate);
     (base * (100 + percent) / 100).max(0)
 }
 
@@ -1342,7 +1507,19 @@ pub fn regenerate_fighting(
 /// past its start: a scripted lightning or drain strikes once a use, and a
 /// scripted grip is paid once, when it takes hold.
 pub fn channel_cost(cost: i32, from: u64, now: u64, msec: u32, scripted: bool) -> i32 {
-    if scripted || now < from + ja::CHANNEL_MS {
+    channel_cost_with_rules(cost, from, now, msec, scripted, &rules::DEFAULTS)
+}
+
+/// [`channel_cost`] reading a live [`rules::RuleBook`].
+pub fn channel_cost_with_rules(
+    cost: i32,
+    from: u64,
+    now: u64,
+    msec: u32,
+    scripted: bool,
+    book: &rules::RuleBook,
+) -> i32 {
+    if scripted || now < from + book.force.channel.run_ms {
         0
     } else {
         (cost * i32::try_from(msec).unwrap_or(0) / 1000).max(1)
@@ -1357,15 +1534,28 @@ pub fn channel_cost(cost: i32, from: u64, now: u64, msec: u32, scripted: bool) -
 /// gets through; the part above the cap gets through free (QUIRKS.md
 /// Q-0033).
 pub fn protect(level: u8, damage: i32, max_hp: u16, fp: i32, max_fp: u16) -> (i32, i32) {
+    protect_with_rules(level, damage, max_hp, fp, max_fp, &rules::DEFAULTS)
+}
+
+/// [`protect`] reading a live [`rules::RuleBook`].
+pub fn protect_with_rules(
+    level: u8,
+    damage: i32,
+    max_hp: u16,
+    fp: i32,
+    max_fp: u16,
+    book: &rules::RuleBook,
+) -> (i32, i32) {
     let index = usize::from(level.clamp(1, 3) - 1);
     let max_hp = i64::from(max_hp.max(1));
     let max_fp = i64::from(max_fp.max(1));
     let damage = i64::from(damage);
+    let p = &book.force.protect;
     // Hundredths of JA points.
     let hit = damage * 100 / max_hp;
-    let counted = hit.min(ja::PROTECT_CAP[index] * 100);
-    let owed = counted * ja::PROTECT_RATE[index] / 1000;
-    let stopped = counted * ja::PROTECT_SHARE[index] / 1000;
+    let counted = hit.min(p.cap[index] * 100);
+    let owed = counted * p.rate[index] / 1000;
+    let stopped = counted * p.share[index] / 1000;
     let pool = i64::from(fp) * 100 / max_fp;
     let paid = owed.min(pool);
     let prevented = stopped - (owed - paid);

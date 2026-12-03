@@ -93,6 +93,8 @@ pub(super) struct Job {
     pub generation: u64,
     pub base: Arc<Snapshot>,
     pub level: Level,
+    /// Runtime rulebook used when rebuilding fallback prediction worlds.
+    pub rules: Arc<sim::RuleBook>,
     /// What the world it replaces worked out (`SimWorld::worked_out`),
     /// when that world was home.
     pub worked: Option<WorkedOut>,
@@ -140,10 +142,10 @@ pub(super) fn run(job: Job) -> Option<Done> {
             if world.restore_from(&job.base, &job.level).is_ok() {
                 *world
             } else {
-                SimWorld::from_snapshot(&job.base, job.level).ok()?
+                SimWorld::from_snapshot_with_rules(&job.base, job.level, job.rules).ok()?
             }
         }
-        None => SimWorld::from_snapshot(&job.base, job.level).ok()?,
+        None => SimWorld::from_snapshot_with_rules(&job.base, job.level, job.rules).ok()?,
     };
     if let Some(worked) = job.worked {
         world.use_worked_out(worked);

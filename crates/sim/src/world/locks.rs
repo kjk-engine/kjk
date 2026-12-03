@@ -135,19 +135,34 @@ pub mod lines {
 /// "Impossible". Nothing else floats: not Security's success, nor setting a
 /// mine. The client draws them starred (`*failure*`).
 pub fn floats(skill: u32, roll: Option<u8>, dc: u8, success: bool, sprung: bool) -> Option<u32> {
+    floats_with_rules(skill, roll, dc, success, sprung, &rules::DEFAULTS)
+}
+
+/// [`floats`] reading a live [`rules::RuleBook`].
+pub fn floats_with_rules(
+    skill: u32,
+    roll: Option<u8>,
+    dc: u8,
+    success: bool,
+    sprung: bool,
+    book: &rules::RuleBook,
+) -> Option<u32> {
     let mine = matches!(skill, lines::DISARM_MINE | lines::RECOVER_MINE);
     if !mine && skill != lines::SECURITY {
         return None;
     }
     match (success, roll) {
         (true, _) => mine.then_some(lines::SUCCESS),
-        (false, None) if !mine && dc >= IMPOSSIBLE_DC => Some(lines::IMPOSSIBLE),
+        (false, None) if !mine && dc >= book.interaction.security.impossible_dc => {
+            Some(lines::IMPOSSIBLE)
+        }
         (false, None) => Some(lines::SKILL_TOO_LOW),
         (false, Some(_)) => (!sprung).then_some(lines::FAILURE),
     }
 }
 
 /// The lock DC from which a failure taking 20 floats "Impossible".
+#[cfg(feature = "probes")]
 pub const IMPOSSIBLE_DC: u8 = rules::interaction::security::IMPOSSIBLE_DC;
 
 /// What the step's keys did, for the scripts: each object unlocked and
@@ -172,11 +187,17 @@ struct Refusal {
 impl Refusal {
     /// The player is told it is locked; every player hears its locked
     /// sound and sees "Locked" over it.
-    fn tell(&self, state: &mut State, notices: &mut Vec<(Seat, Notice)>, now: u64) {
+    fn tell(
+        &self,
+        state: &mut State,
+        notices: &mut Vec<(Seat, Notice)>,
+        now: u64,
+        book: &rules::RuleBook,
+    ) {
         notices.push((self.seat, Notice::Line(lines::LOCKED)));
         state
             .talk
-            .bark_line(ObjectId(self.object.0), lines::LOCKED_WORD, now);
+            .bark_line_with_rules(ObjectId(self.object.0), lines::LOCKED_WORD, now, book);
         let sound = Sound::new(self.object.0, crate::notice::LOCKED_SOUND);
         notices.extend(self.seats.iter().map(|seat| (*seat, Notice::Sound(sound))));
     }
@@ -225,6 +246,7 @@ fn locked(state: &ObjectState, facts: &ObjectData) -> bool {
 pub(super) fn locks(
     clock: Res<Clock>,
     level: Res<Static>,
+    rulebook: Res<super::RuleBookRes>,
     mut scripts: ResMut<scripts::Scripts>,
     mut opened: ResMut<scripts::Opened>,
     mut notices: ResMut<Notices>,
@@ -311,7 +333,7 @@ pub(super) fn locks(
             if facts.kind == ObjectKind::Door {
                 locks.refused.push(refusal);
             } else if !super::uses::answers_lock(&facts) {
-                refusal.tell(state, notices, now);
+                refusal.tell(state, notices, now, &rulebook.0);
             }
             continue;
         };
@@ -341,6 +363,7 @@ pub(super) fn locks(
 /// opening nor with its own opening queued.
 pub(super) fn refused(
     clock: Res<Clock>,
+    rulebook: Res<super::RuleBookRes>,
     mut scripts: ResMut<scripts::Scripts>,
     mut locks: ResMut<Locks>,
     mut notices: ResMut<Notices>,
@@ -366,7 +389,7 @@ pub(super) fn refused(
                 })
             });
         if locked(&object.state, facts) && !opening {
-            refusal.tell(state, &mut notices.0, clock.time_ms);
+            refusal.tell(state, &mut notices.0, clock.time_ms, &rulebook.0);
         }
     }
     let told = state.talk.told();
@@ -416,6 +439,7 @@ pub(super) fn begin(
     tell: ObjectId,
     index: u32,
     spike: Option<u32>,
+    book: &rules::RuleBook,
 ) -> Option<SkillUse> {
     let mut refuse = |line| {
         out.notices.push((Some(tell), line));
@@ -425,7 +449,7 @@ pub(super) fn begin(
         return refuse(Notice::Line(lines::NOT_LOCKED));
     };
     let up = user.hp.is_some_and(|(hp, _)| hp > 0) && user.character.is_some_and(|c| !c.downed);
-    if !up || facts.use_distance(user.position) > containers::REACH {
+    if !up || facts.use_distance(user.position) > book.items.containers.reach {
         return refuse(Notice::OutOfReach);
     }
     if target.locked != Some(true) {
@@ -450,7 +474,8 @@ pub(super) fn begin(
         ObjectKind::Door => animations::DOOR,
         _ => animations::PLACEABLE,
     };
-    super::traps::act(out, user, Some(facts.position), animation, UNLOCK_MS);
+    let unlock_ms = book.interaction.security.unlock_ms;
+    super::traps::act(out, user, Some(facts.position), animation, unlock_ms);
     say(out, user, slots::BEGIN_UNLOCK);
     Some(SkillUse {
         kind: UseKind::Unlock,
@@ -458,7 +483,7 @@ pub(super) fn begin(
         object: target.id.0,
         tool: spike,
         from: user.position,
-        until: view.now_ms + UNLOCK_MS,
+        until: view.now_ms + unlock_ms,
     })
 }
 
@@ -475,6 +500,7 @@ pub(super) fn unlock(
     user: &Thing,
     tell: ObjectId,
     used: &SkillUse,
+    book: &rules::RuleBook,
 ) -> bool {
     let target = view.thing(ObjectId(used.object));
     let Some((target, facts)) = target.and_then(|thing| Some((thing, thing.facts.as_deref()?)))
@@ -507,9 +533,8 @@ pub(super) fn unlock(
     let dc = state.lock_dc(facts);
     let roll = character
         .in_combat
-        .then(|| 1 + rng.below(rules::interaction::checks::DIE) as u8);
-    let success =
-        i16::from(roll.unwrap_or(rules::interaction::checks::TAKEN)) + total >= i16::from(dc);
+        .then(|| 1 + rng.below(book.interaction.checks.die) as u8);
+    let success = i16::from(roll.unwrap_or(book.interaction.checks.taken)) + total >= i16::from(dc);
     out.notices.push((
         Some(tell),
         Notice::Check {
@@ -520,8 +545,10 @@ pub(super) fn unlock(
             success,
         },
     ));
-    out.feedback
-        .extend(floats(lines::SECURITY, roll, dc, success, false).map(|words| (user.id, words)));
+    out.feedback.extend(
+        floats_with_rules(lines::SECURITY, roll, dc, success, false, book)
+            .map(|words| (user.id, words)),
+    );
     say(
         out,
         user,
@@ -537,13 +564,14 @@ pub(super) fn unlock(
             locked: false,
         });
         state.last.insert((target.id.0, last::UNLOCKED), user.id.0);
-        crate::script::xp::reward_skill(
+        crate::script::xp::reward_skill_with_rules(
             library,
             view,
             state,
             out,
             crate::script::xp::SkillXp::Lock,
             i16::from(dc),
+            book,
         );
         scripts::raise(view, state, target.id, crate::script::Hook::Unlock, None);
         if facts.kind == ObjectKind::Door && target.open == Some(0) {

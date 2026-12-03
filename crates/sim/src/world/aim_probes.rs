@@ -580,8 +580,8 @@ fn aim_players_only() -> Result<String, String> {
     creature.sheath = Sheath::Drawn;
     let mut player = creature;
     for _ in 0..300 / MSEC {
-        super::firing::raise_to_aim(&mut creature, &sheet, true, 0, MSEC);
-        super::firing::raise_to_aim(&mut player, &sheet, false, 0, MSEC);
+        super::firing::raise_to_aim(&mut creature, &sheet, true, 0, MSEC, &rules::DEFAULTS);
+        super::firing::raise_to_aim(&mut player, &sheet, false, 0, MSEC, &rules::DEFAULTS);
     }
     let ps = MotionState::standing([0.0; 3], 0.0);
     let command = super::command_for(&TickInput::default(), None, &ps, &creature, 0);

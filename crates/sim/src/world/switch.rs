@@ -56,9 +56,14 @@ use crate::snapshot::SimId;
 /// Whether `game` takes the seat's own character out of the area while the
 /// seat plays another (`rules::party::switch`).
 pub fn leaves_area(game: Game) -> bool {
+    leaves_area_with_rules(game, &rules::DEFAULTS)
+}
+
+/// [`leaves_area`] reading a live [`rules::RuleBook`].
+pub fn leaves_area_with_rules(game: Game, book: &rules::RuleBook) -> bool {
     match game {
-        Game::K1 => rules::party::switch::LEAVES_AREA_K1,
-        Game::Tsl => rules::party::switch::LEAVES_AREA_TSL,
+        Game::K1 => book.party.switch.leaves_area_k1,
+        Game::Tsl => book.party.switch.leaves_area_tsl,
     }
 }
 

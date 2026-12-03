@@ -34,6 +34,16 @@ pub enum Side {
 /// below minus that. The bottom quadrant, an attacker standing side-on, and
 /// a move that only a perfect block stops have no side.
 pub fn swing_side(mv: Move, attacker_yaw: f32, blocker_yaw: f32) -> Option<Side> {
+    swing_side_with_rules(mv, attacker_yaw, blocker_yaw, &rules::DEFAULTS)
+}
+
+/// [`swing_side`] reading a live [`rules::RuleBook`].
+pub fn swing_side_with_rules(
+    mv: Move,
+    attacker_yaw: f32,
+    blocker_yaw: f32,
+    book: &rules::RuleBook,
+) -> Option<Side> {
     let mv = if mv.start() || mv.transition() {
         mv.data().chain_attack
     } else {
@@ -50,9 +60,9 @@ pub fn swing_side(mv: Move, attacker_yaw: f32, blocker_yaw: f32) -> Option<Side>
     };
     let right_of = |yaw: f32| math::angle_vectors([0.0, yaw, 0.0]).1;
     let along = toward_right * math::dot(right_of(attacker_yaw), right_of(blocker_yaw));
-    if along > targeted::SIDE_ON {
+    if along > book.duel.targeted.side_on {
         Some(Side::Right)
-    } else if along < -targeted::SIDE_ON {
+    } else if along < -book.duel.targeted.side_on {
         Some(Side::Left)
     } else {
         None
@@ -157,6 +167,17 @@ impl Turn {
     /// whole turn). The angles wrap, so the change is taken the short way
     /// across the wrap.
     pub fn step(&mut self, now: u64, from: [i16; 3], to: [i16; 3]) {
+        self.step_with_rules(now, from, to, &rules::DEFAULTS);
+    }
+
+    /// [`Turn::step`] reading a live [`rules::RuleBook`].
+    pub fn step_with_rules(
+        &mut self,
+        now: u64,
+        from: [i16; 3],
+        to: [i16; 3],
+        book: &rules::RuleBook,
+    ) {
         let part = now / PART_MS;
         // The parts that left the window are emptied. Time that went back
         // (a world loaded from an older snapshot) empties them all.
@@ -174,7 +195,7 @@ impl Turn {
         let [right, up] = (self.parts.iter()).fold([0i64; 2], |[right, up], [r, u]| {
             [right + i64::from(*r), up + i64::from(*u)]
         });
-        let least = f64::from(targeted::TURN_DEG) * 65_536.0 / 360.0;
+        let least = f64::from(book.duel.targeted.turn_deg) * 65_536.0 / 360.0;
         if (right * right + up * up) as f64 > least * least {
             let deg = math::atan2_deg(right as f32, up as f32);
             // A negative angle is turned into the same angle from 0 up to
@@ -257,8 +278,19 @@ pub fn sides(
     attacker: &MotionState,
     mv: Move,
 ) -> (Option<Side>, Option<Side>) {
+    sides_with_rules(blocker, turn, attacker, mv, &rules::DEFAULTS)
+}
+
+/// [`sides`] reading a live [`rules::RuleBook`].
+pub fn sides_with_rules(
+    blocker: &MotionState,
+    turn: &Turn,
+    attacker: &MotionState,
+    mv: Move,
+    book: &rules::RuleBook,
+) -> (Option<Side>, Option<Side>) {
     (
-        swing_side(mv, attacker.view[1], blocker.view[1]),
+        swing_side_with_rules(mv, attacker.view[1], blocker.view[1], book),
         turn.side(),
     )
 }
@@ -307,11 +339,21 @@ pub fn aimed(swing: Option<Side>, turned: Option<Side>) -> bool {
 /// The perfect block window (ms) of a player with targeted blocks on:
 /// `targeted::WINDOW_PERCENT` of the normal window `normal_ms`.
 pub fn window_ms(normal_ms: u64) -> u64 {
-    normal_ms * targeted::WINDOW_PERCENT / 100
+    window_ms_with_rules(normal_ms, &rules::DEFAULTS)
+}
+
+/// [`window_ms`] reading a live [`rules::RuleBook`].
+pub fn window_ms_with_rules(normal_ms: u64, book: &rules::RuleBook) -> u64 {
+    normal_ms * book.duel.targeted.window_percent / 100
 }
 
 /// How far away (units) a hostile fighter can be and still be the threat
 /// whose swing side the reticule shows (`targeted::THREAT_M`).
 pub fn threat_range() -> f32 {
-    targeted::THREAT_M / collision::UNIT
+    threat_range_with_rules(&rules::DEFAULTS)
+}
+
+/// [`threat_range`] reading a live [`rules::RuleBook`].
+pub fn threat_range_with_rules(book: &rules::RuleBook) -> f32 {
+    book.duel.targeted.threat_m / collision::UNIT
 }

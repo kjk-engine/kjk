@@ -1498,8 +1498,13 @@ pub(crate) fn is_kick(anim: Anim) -> bool {
 /// else as authored. The sim holds a slowed clip that much longer, and the
 /// view plays it at this speed.
 pub fn clip_speed(anim: Anim) -> f32 {
+    clip_speed_with_rules(anim, &rules::DEFAULTS)
+}
+
+/// [`clip_speed`] driven by a runtime [`rules::RuleBook`].
+pub fn clip_speed_with_rules(anim: Anim, rules: &rules::RuleBook) -> f32 {
     match anim {
-        Anim::BOTH_A7_KICK_RL => f32::from(rules::duel::kicks::SPLIT_SPEED_PCT) / 100.0,
+        Anim::BOTH_A7_KICK_RL => f32::from(rules.duel.kicks.split_speed_pct) / 100.0,
         _ => 1.0,
     }
 }

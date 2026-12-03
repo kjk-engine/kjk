@@ -58,7 +58,7 @@ impl Engine<'_> {
             .thing(who)
             .and_then(|thing| thing.character)
             .and_then(|c| crate::world::locks::security(self.library, &c.worn, &c.sheet));
-        let taken = i16::from(rules::interaction::checks::TAKEN);
+        let taken = i16::from(self.book.interaction.checks.taken);
         !lock.key_required
             && reaches.is_some_and(|total| {
                 taken + total >= i16::from(lock.difficulty(self.state.pc_level()))

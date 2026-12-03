@@ -23,10 +23,15 @@ pub mod sides {
 
     /// The group `good_evil` (0 dark to 100 light) is in.
     pub fn of(good_evil: u8) -> u8 {
-        use rules::items::alignment;
-        if good_evil <= alignment::DARK_MOST {
+        of_with_rules(good_evil, &rules::DEFAULTS)
+    }
+
+    /// [`of`] reading a live [`rules::RuleBook`].
+    pub fn of_with_rules(good_evil: u8, book: &rules::RuleBook) -> u8 {
+        let alignment = &book.items.alignment;
+        if good_evil <= alignment.dark_most {
             DARK
-        } else if good_evil >= alignment::LIGHT_LEAST {
+        } else if good_evil >= alignment.light_least {
             LIGHT
         } else {
             NEUTRAL
@@ -48,10 +53,20 @@ impl Against {
     /// Whether `foe`, attacking with damage types `damage_types` (a
     /// weapon's `damageflags`), is of it.
     pub fn matches(self, foe: &Sheet, damage_types: u16) -> bool {
+        self.matches_with_rules(foe, damage_types, &rules::DEFAULTS)
+    }
+
+    /// [`Against::matches`] reading a live [`rules::RuleBook`].
+    pub fn matches_with_rules(
+        self,
+        foe: &Sheet,
+        damage_types: u16,
+        book: &rules::RuleBook,
+    ) -> bool {
         match self {
             Against::Race(race) => foe.race == race,
             Against::Side(sides::ALL) => true,
-            Against::Side(side) => sides::of(foe.good_evil) == side,
+            Against::Side(side) => sides::of_with_rules(foe.good_evil, book) == side,
             Against::Type(row) => row < 16 && damage_types & 1 << row != 0,
         }
     }
@@ -349,10 +364,20 @@ impl Gear {
     /// against a foe or an attack of its kind (its dodge defence is in the
     /// sheet's, `effects::sheet_now`).
     pub fn defence_against(&self, attacker: &Sheet, damage_types: u16) -> i32 {
+        self.defence_against_with_rules(attacker, damage_types, &rules::DEFAULTS)
+    }
+
+    /// [`Gear::defence_against`] reading a live [`rules::RuleBook`].
+    pub fn defence_against_with_rules(
+        &self,
+        attacker: &Sheet,
+        damage_types: u16,
+        book: &rules::RuleBook,
+    ) -> i32 {
         self.defence_vs
             .iter()
             .flatten()
-            .filter(|(against, _)| against.matches(attacker, damage_types))
+            .filter(|(against, _)| against.matches_with_rules(attacker, damage_types, book))
             .map(|(_, by)| i32::from(*by))
             .sum()
     }
@@ -434,19 +459,24 @@ pub struct Caps {
 impl Caps {
     /// A sheet's caps, as bonus and penalty.
     pub fn of(sheet: &Sheet) -> Caps {
-        use rules::items::caps;
+        Self::of_with_rules(sheet, &rules::DEFAULTS)
+    }
+
+    /// [`Caps::of`] reading a live [`rules::RuleBook`].
+    pub fn of_with_rules(sheet: &Sheet, book: &rules::RuleBook) -> Caps {
+        let caps = &book.items.caps;
         let times = if sheet.flags & crate::combat::sheet::flags::TSL != 0 {
-            caps::TSL_TIMES
+            caps.tsl_times
         } else {
             1
         };
         let cap = |[bonus, penalty]: [i32; 2]| (bonus * times, penalty * times);
         Caps {
-            ability: cap(caps::ABILITY),
-            skill: cap(caps::SKILL),
-            save: cap(caps::SAVE),
-            attack: cap(caps::ATTACK),
-            damage: cap(caps::DAMAGE),
+            ability: cap(caps.ability),
+            skill: cap(caps.skill),
+            save: cap(caps.save),
+            attack: cap(caps.attack),
+            damage: cap(caps.damage),
         }
     }
 
@@ -537,6 +567,18 @@ pub fn on_hits(
     fighter: &crate::combat::Fighter,
     (now, share): (u64, u32),
     rng: &mut crate::rng::SimRng,
+) -> Vec<Struck> {
+    on_hits_with_rules(weapon, target, fighter, (now, share), rng, &rules::DEFAULTS)
+}
+
+/// [`on_hits`] reading a live [`rules::RuleBook`].
+pub fn on_hits_with_rules(
+    weapon: &crate::combat::Weapon,
+    target: &Sheet,
+    fighter: &crate::combat::Fighter,
+    (now, share): (u64, u32),
+    rng: &mut crate::rng::SimRng,
+    book: &rules::RuleBook,
 ) -> Vec<Struck> {
     use crate::combat::sheet::feats;
     const FORT: usize = 0;
@@ -629,7 +671,7 @@ pub fn on_hits(
             continue;
         }
         let saved = save.is_some_and(|save| {
-            let d20 = rng.below(rules::interaction::checks::DIE) as i32 + 1;
+            let d20 = rng.below(book.interaction.checks.die) as i32 + 1;
             crate::combat::check(d20, target.save(save), i32::from(on_hit.dc))
         });
         if !saved && !blocked {
@@ -642,9 +684,13 @@ pub fn on_hits(
 /// A hit's share of a KOTOR combat round (`damage::ROUND_MS`), in thousandths
 /// (up to 1000 for a full round).
 pub fn round_share(cadence_ms: u32, part: u16) -> u32 {
-    ((u64::from(cadence_ms) * u64::from(part) + crate::combat::ROUND_MS / 2)
-        / crate::combat::ROUND_MS)
-        .min(1000) as u32
+    round_share_with_rules(cadence_ms, part, &rules::DEFAULTS)
+}
+
+/// [`round_share`] reading a live [`rules::RuleBook`].
+pub fn round_share_with_rules(cadence_ms: u32, part: u16, book: &rules::RuleBook) -> u32 {
+    let round_ms = book.combat.timing.round_ms;
+    ((u64::from(cadence_ms) * u64::from(part) + round_ms / 2) / round_ms).min(1000) as u32
 }
 
 /// Attacker feat on-hit effects rolled on a weapon hit that landed (`Echani
@@ -657,22 +703,43 @@ pub fn feat_on_hits(
     (now, share): (u64, u32),
     rng: &mut crate::rng::SimRng,
 ) -> Vec<Struck> {
+    feat_on_hits_with_rules(
+        attacker,
+        weapon,
+        target,
+        fighter,
+        (now, share),
+        rng,
+        &rules::DEFAULTS,
+    )
+}
+
+/// [`feat_on_hits`] reading a live [`rules::RuleBook`].
+pub fn feat_on_hits_with_rules(
+    attacker: &Sheet,
+    weapon: &crate::combat::Weapon,
+    target: &Sheet,
+    fighter: &crate::combat::Fighter,
+    (now, share): (u64, u32),
+    rng: &mut crate::rng::SimRng,
+    book: &rules::RuleBook,
+) -> Vec<Struck> {
     use crate::combat::passive;
     const FORT: usize = 0;
     let level = i32::from(attacker.level);
     let mut struck = Vec::new();
     let entries = [
         (
-            passive::echani_strike_knockdown(&attacker.feats, weapon),
-            rules::feats::echani_strike::DC_BASE + level,
+            passive::echani_strike_knockdown_with_rules(&attacker.feats, weapon, book),
+            book.feats.echani_strike.dc_base + level,
             immunity::KNOCKDOWN,
             Struck::Knockdown,
         ),
         (
-            passive::repulsor_strike_slow(&attacker.feats, weapon),
-            rules::feats::repulsor_strike::DC_BASE + level,
+            passive::repulsor_strike_slow_with_rules(&attacker.feats, weapon, book),
+            book.feats.repulsor_strike.dc_base + level,
             immunity::SLOW,
-            Struck::Slow(rules::feats::repulsor_strike::ROUNDS * crate::combat::ROUND_MS),
+            Struck::Slow(book.feats.repulsor_strike.rounds * book.combat.timing.round_ms),
         ),
     ];
     for (chance, dc, immune, effect) in entries {
@@ -686,7 +753,7 @@ pub fn feat_on_hits(
         if missed {
             continue;
         }
-        let d20 = rng.below(rules::interaction::checks::DIE) as i32 + 1;
+        let d20 = rng.below(book.interaction.checks.die) as i32 + 1;
         let saved = crate::combat::check(d20, target.save(FORT), dc);
         if !saved && !fighter.effects.immune_to(immune, now) {
             struck.push(effect);
@@ -704,17 +771,29 @@ pub fn assassin_protocol_loss(
     share: u32,
     rng: &mut crate::rng::SimRng,
 ) -> i32 {
+    assassin_protocol_loss_with_rules(attacker, target, remaining_hp, share, rng, &rules::DEFAULTS)
+}
+
+/// [`assassin_protocol_loss`] reading a live [`rules::RuleBook`].
+pub fn assassin_protocol_loss_with_rules(
+    attacker: &Sheet,
+    target: &Sheet,
+    remaining_hp: i32,
+    share: u32,
+    rng: &mut crate::rng::SimRng,
+    book: &rules::RuleBook,
+) -> i32 {
     use crate::combat::passive;
     use crate::combat::sheet::flags;
-    use rules::feats::assassin_protocols;
+    let assassin_protocols = &book.feats.assassin_protocols;
     const FORT: usize = 0;
     if remaining_hp <= 0 || target.flags & flags::PLOT != 0 {
         return 0;
     }
-    let Some(divisor) = passive::assassin_protocol_divisor(&attacker.feats) else {
+    let Some(divisor) = passive::assassin_protocol_divisor_with_rules(&attacker.feats, book) else {
         return 0;
     };
-    let chance = u32::from(assassin_protocols::CHANCE);
+    let chance = u32::from(assassin_protocols.chance);
     let missed = match share {
         1000.. => rng.below(100) >= chance,
         _ => rng.below(100 * 1000) >= chance * share,
@@ -722,8 +801,8 @@ pub fn assassin_protocol_loss(
     if missed {
         return 0;
     }
-    let dc = assassin_protocols::DC_BASE + i32::from(attacker.level);
-    let d20 = rng.below(rules::interaction::checks::DIE) as i32 + 1;
+    let dc = assassin_protocols.dc_base + i32::from(attacker.level);
+    let d20 = rng.below(book.interaction.checks.die) as i32 + 1;
     if crate::combat::check(d20, target.save(FORT), dc) {
         return 0;
     }

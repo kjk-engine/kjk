@@ -590,6 +590,7 @@ pub(crate) fn run_bots(spec: &BotsRun<'_>) -> ExitCode {
                                 key,
                                 nonce_key: [0; 32],
                                 rebuild_beside: false,
+                                ..ClientConfig::default()
                             };
                             if let Ok(client) =
                                 Client::connect(creds, Peer::Addr(server_addr), nonce, now, config)

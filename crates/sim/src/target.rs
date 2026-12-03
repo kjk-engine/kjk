@@ -41,8 +41,6 @@ pub const HOLD_MS: u64 = rules::targeting::pick::HOLD_MS;
 /// How high a standing player's eyes are above its feet (metres), for the
 /// near rule's sight.
 pub const EYES: f32 = rules::targeting::pick::EYES;
-/// How near the point it looks at a line of sight may stop (metres; `seen`).
-const SIGHT_SLACK: f32 = rules::targeting::pick::SIGHT_SLACK;
 /// A creature's pick volume: a standing cylinder (metres).
 const CREATURE_RADIUS: f32 = rules::targeting::volumes::CREATURE_RADIUS;
 const CREATURE_HEIGHT: f32 = rules::targeting::volumes::CREATURE_HEIGHT;
@@ -384,11 +382,24 @@ pub fn in_sight_near(
     to: Vec3,
     index: u32,
 ) -> bool {
+    in_sight_near_with_rules(level, states, from, to, index, &rules::DEFAULTS)
+}
+
+/// [`in_sight_near`] reading a live [`rules::RuleBook`].
+pub fn in_sight_near_with_rules(
+    level: &Level,
+    states: Option<&[u8]>,
+    from: Vec3,
+    to: Vec3,
+    index: u32,
+    book: &rules::RuleBook,
+) -> bool {
     let sight = level.sight_states(states, Some(index));
     let trace = level.line(sight.as_deref().or(states), from, to);
     crate::world::unobstructed(&trace)
         || trace.entity == Some(index)
-        || (!trace.start_solid && math::length(math::sub(to, trace.end)) <= SIGHT_SLACK)
+        || (!trace.start_solid
+            && math::length(math::sub(to, trace.end)) <= book.targeting.pick.sight_slack)
 }
 
 /// Whether `candidate` is in sight of `from` (metres) for the crosshair of a
@@ -826,10 +837,19 @@ pub const DOOR_POINT_REACH: f32 = rules::interaction::using::DOOR_POINT_REACH_M;
 /// How far from its action point (metres, across the floor) a player uses
 /// a door: `DOOR_POINT_REACH` past a humanoid's personal space.
 pub fn door_point_reach() -> f32 {
-    DOOR_POINT_REACH + crate::world::strikes::humanoid_space(0.0)
+    door_point_reach_with_rules(&rules::DEFAULTS)
 }
 
-fn floored_point(level: &Level, points: impl IntoIterator<Item = Vec3>) -> Option<Vec3> {
+/// [`door_point_reach`] reading a live [`rules::RuleBook`].
+pub fn door_point_reach_with_rules(book: &rules::RuleBook) -> f32 {
+    book.interaction.using.door_point_reach_m + crate::world::strikes::humanoid_space(0.0)
+}
+
+fn floored_point(
+    level: &Level,
+    points: impl IntoIterator<Item = Vec3>,
+    book: &rules::RuleBook,
+) -> Option<Vec3> {
     let origin = |at: Vec3| {
         let [x, y, z] = math::scale(at, 1.0 / UNIT);
         [x, y, z - crate::motion::SOLE_Z]
@@ -839,11 +859,11 @@ fn floored_point(level: &Level, points: impl IntoIterator<Item = Vec3>) -> Optio
     // Upper Sewers door before the rancor, 0.5 m under its floor).
     let floored: Vec<Vec3> = points
         .into_iter()
-        .map(|point| crate::walk::on_floor(level, origin(point)))
+        .map(|point| crate::walk::on_floor_with_rules(level, origin(point), book))
         .collect();
     let point = floored
         .iter()
-        .find(|point| crate::walk::on_mesh(level, **point))
+        .find(|point| crate::walk::on_mesh_with_rules(level, **point, book))
         .or(floored.first())?;
     Some(feet_at(*point))
 }
@@ -854,10 +874,20 @@ fn floored_point(level: &Level, points: impl IntoIterator<Item = Vec3>) -> Optio
 /// exes' `CSWSDoor::GetNearestActionPoint` picks it; `None` for a door
 /// without them (or anything else).
 pub fn action_point(level: &Level, facts: &crate::module::ObjectData, from: Vec3) -> Option<Vec3> {
+    action_point_with_rules(level, facts, from, &rules::DEFAULTS)
+}
+
+/// [`action_point`] reading a live [`rules::RuleBook`].
+pub fn action_point_with_rules(
+    level: &Level,
+    facts: &crate::module::ObjectData,
+    from: Vec3,
+    book: &rules::RuleBook,
+) -> Option<Vec3> {
     if facts.kind != ObjectKind::Door {
         return None;
     }
-    floored_point(level, facts.action_points(from))
+    floored_point(level, facts.action_points(from), book)
 }
 
 /// A placeable's action point for a user at `from` (feet, metres), on the
@@ -880,7 +910,7 @@ pub fn placeable_point(
         .action_points(from_in_facts)
         .into_iter()
         .map(|point| std::array::from_fn(|axis| point[axis] + shift[axis]));
-    floored_point(level, points)
+    floored_point(level, points, &rules::DEFAULTS)
 }
 
 /// Where a walk to do a choice heads (feet, metres), how near it must

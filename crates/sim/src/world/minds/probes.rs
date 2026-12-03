@@ -52,7 +52,7 @@ pub fn probes() -> crate::probe::Checks {
                 right,
                 ..mind::looking(&ps, 0.0, step.yaw)
             };
-            let kept = on_the_mesh(&level, &ps, command);
+            let kept = on_the_mesh(&level, &ps, command, &rules::DEFAULTS);
             let moved = kept.forward != 0 || kept.right != 0;
             let detail = format!(
                 "at x {:.1} m facing {}°, forward {forward} right {right}: kept forward {} right {}",
