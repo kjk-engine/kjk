@@ -17,6 +17,7 @@
 pub use crate::alignment_look::probes::probes as alignment_looks;
 pub use crate::cast::straighten_probes as straightened;
 pub use crate::dangly::probes as dangly;
+pub use crate::detail_bake::probes as detail_bake;
 pub use crate::fight_rooms::probes::probes as fight_rooms;
 pub use crate::grass::probes as grass;
 pub use crate::kotor1_level_50_probes::probes as kotor1_level_50;

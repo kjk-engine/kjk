@@ -887,6 +887,7 @@ fn scene_camera(scene: &LoadedScene) -> impl Bundle {
 pub(crate) fn camera_view() -> impl Bundle {
     (
         Camera3d::default(),
+        crate::heat_haze::KeepTransmission,
         encoded_view(),
         Projection::Perspective(PerspectiveProjection {
             fov: FOV_DEGREES.to_radians(),
@@ -1403,7 +1404,7 @@ pub(crate) struct BladeLights(pub Vec<GpuLight>);
 const BLADE_LIGHT_AT: [f32; 2] = [0.3, 0.8];
 const BLADE_LIGHT_RADIUS: f32 = 4.5;
 const BLADE_LIGHT_STRENGTH: f32 = 0.5;
-const BLADE_LIGHT_WHITE: f32 = 0.25;
+const BLADE_LIGHT_WHITE: f32 = 0.08;
 /// How many times as bright a blade's core is drawn under the options'
 /// Enhanced lighting (`rolloff`). The core then passes white, and bloom
 /// spreads a glow of the blade's colour around it. This is our chosen

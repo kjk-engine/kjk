@@ -21,7 +21,7 @@ use std::process::ExitCode;
 
 use asset_odyssey::model::multiply;
 use asset_odyssey::module::{AreaIr, ModuleIr};
-use asset_odyssey::texture::{Encoding, TextureIr};
+use asset_odyssey::texture::{Blending, Encoding, TextureFacts, TextureIr};
 use bevy::math::{IVec3, Vec2, Vec3};
 use fmt_odyssey::dxt;
 use vfs::resolver::{Resolver, TextureQuality};
@@ -411,8 +411,27 @@ fn texture_mean(texture: &TextureIr) -> Option<(Vec3, f32)> {
     Some((colour / count, alpha / count))
 }
 
+/// How opaque `facts` is for lightmap occlusion given the raw mean alpha of its
+/// mip (`0.0..=1.0`). Matches `kjk_game::material`: textures with an envmap or
+/// bumpmap repurpose their alpha channel as a reflectivity mask rather than
+/// transparency, so they stay solid (`1.0`). Non-alpha formats are also solid,
+/// whereas additive, decal, and translucent water (`wateralpha < 1.0`) surfaces
+/// are non-occluding (`0.0`).
+fn effective_coverage(facts: &TextureFacts, mean_alpha: f32) -> f32 {
+    if facts.blending == Blending::Additive
+        || facts.decal
+        || facts.water_alpha.is_some_and(|a| a < 1.0)
+    {
+        0.0
+    } else if facts.alpha && facts.envmap.is_none() && facts.bumpmap.is_none() {
+        mean_alpha
+    } else {
+        1.0
+    }
+}
+
 /// The mean colour of a texture in linear light, from a small level, and
-/// the mean of its alpha.
+/// its effective occlusion coverage (`effective_coverage`).
 fn albedo(resolver: &Resolver, name: &str) -> Option<(Vec3, f32)> {
     let texture = TextureIr::from_texture(&resolver.texture(name)?, None)?;
     let size = |level: usize| {
@@ -444,15 +463,21 @@ fn albedo(resolver: &Resolver, name: &str) -> Option<(Vec3, f32)> {
         alpha += f32::from(*a) / 255.0;
         count += 1.0;
     }
-    (count > 0.0).then(|| (sum / count, alpha / count))
+    if count <= 0.0 {
+        return None;
+    }
+    let coverage = effective_coverage(&texture.facts, alpha / count);
+    Some((sum / count, coverage))
 }
 
-/// A mesh with a lightmap whose texture's alpha has a mean under this is a
-/// layer the game draws over another by its alpha: wet sand, foam or a
-/// shore's water. It casts no shadow and walls no texel in. As a solid
-/// sheet the sand layers of unk_m41ac walled in the shore's bottom, and the
-/// bake left hard black shapes there (22 November 2026). A mesh with no
-/// lightmap, such as leaves, still casts its shadow.
+/// A mesh with a lightmap whose effective coverage is under this is a layer
+/// the game draws over another by its alpha: wet sand, foam or a shore's
+/// water. It casts no shadow and walls no texel in. As a solid sheet the sand
+/// layers of unk_m41ac walled in the shore's bottom, and the bake left hard
+/// black shapes there (22 November 2026). A mesh with no lightmap, such as
+/// leaves, still casts its shadow. Surfaces whose alpha is an envmap/bumpmap
+/// reflectivity mask have `effective_coverage == 1.0` so solid panels never
+/// leave holes in baked shadows.
 const LAYER_ALPHA: f32 = 0.9;
 
 // ---------------------------------------------------------------------------
@@ -1834,4 +1859,85 @@ fn write_sets(
         }
     }
     Ok(())
+}
+
+#[cfg(feature = "probes")]
+pub fn probes() -> sim::probe::Checks {
+    use asset_odyssey::texture::{Blending, TextureFacts};
+    use sim::probe::check;
+
+    let envmap = TextureFacts {
+        alpha: true,
+        envmap: Some("cm_manaan".into()),
+        ..Default::default()
+    };
+    let bumpmap = TextureFacts {
+        alpha: true,
+        bumpmap: Some("lma_bump".into()),
+        ..Default::default()
+    };
+    let non_alpha = TextureFacts {
+        alpha: false,
+        ..Default::default()
+    };
+    let layer = TextureFacts {
+        alpha: true,
+        ..Default::default()
+    };
+    let water = TextureFacts {
+        alpha: true,
+        envmap: Some("cm_mfount".into()),
+        bumpmap: Some("lma_water".into()),
+        water_alpha: Some(0.5),
+        ..Default::default()
+    };
+    let ocean = TextureFacts {
+        alpha: true,
+        envmap: Some("cm_manaan".into()),
+        water_alpha: Some(1.0),
+        ..Default::default()
+    };
+    let decal = TextureFacts {
+        alpha: true,
+        decal: true,
+        ..Default::default()
+    };
+    let additive = TextureFacts {
+        alpha: true,
+        blending: Blending::Additive,
+        ..Default::default()
+    };
+
+    let c1 = effective_coverage(&envmap, 0.25);
+    let c2 = effective_coverage(&bumpmap, 0.30);
+    let c3 = effective_coverage(&non_alpha, 0.5);
+    let c4 = effective_coverage(&layer, 0.4);
+    let c5 = effective_coverage(&water, 0.9);
+    let c6 = effective_coverage(&ocean, 0.4);
+    let c7 = effective_coverage(&decal, 0.95);
+    let c8 = effective_coverage(&additive, 0.95);
+
+    vec![
+        (
+            "envmap_and_bumpmap_alpha_masks_stay_solid_occluders",
+            check(
+                c1 == 1.0 && c2 == 1.0,
+                format!("envmap={c1:.2}, bumpmap={c2:.2} (expected 1.0)"),
+            ),
+        ),
+        (
+            "non_alpha_and_opaque_ocean_stay_solid_while_layers_do_not",
+            check(
+                c3 == 1.0
+                    && (c4 - 0.4).abs() < 1e-6
+                    && c5 == 0.0
+                    && c6 == 1.0
+                    && c7 == 0.0
+                    && c8 == 0.0,
+                format!(
+                    "non_alpha={c3:.2}, layer={c4:.2}, water={c5:.2}, ocean={c6:.2}, decal={c7:.2}, additive={c8:.2}"
+                ),
+            ),
+        ),
+    ]
 }
