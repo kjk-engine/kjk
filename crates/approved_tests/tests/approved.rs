@@ -10155,11 +10155,14 @@ const PREPASS_READERS: [(&str, &str); 8] = [
     ),
 ];
 
-const PREPASS_READS: [&str; 5] = [
+/// `prepass_utils::` is the import path in WGSL, and `prepass::utils::` is
+/// the same module's path in WESL (Bevy 0.20).
+const PREPASS_READS: [&str; 6] = [
     "depth_prepass_texture",
     "normal_prepass_texture",
     "motion_vector_prepass_texture",
     "prepass_utils::",
+    "prepass::utils::",
     "ViewPrepassTextures",
 ];
 
@@ -10173,7 +10176,7 @@ fn prepass_readers_declared() {
                 walk(&path, files);
             } else if path
                 .extension()
-                .is_some_and(|ext| ext == "rs" || ext == "wgsl")
+                .is_some_and(|ext| ext == "rs" || ext == "wgsl" || ext == "wesl")
             {
                 files.push(path);
             }
