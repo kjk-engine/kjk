@@ -557,14 +557,12 @@ pub fn pick(
         .map(|(_, index)| index)
 }
 
-/// How far either side of the view a target may stand and still be stepped
-/// to (`stepping`), in degrees across the floor.
-pub const STEP_DEGREES: f32 = 70.0;
-
 /// The objects that Swap to previous and next interaction step through once
-/// the target's own interactions run out, left to right as the view sees
-/// them: those within `pick`'s range, clear of the player's body, in sight,
-/// and no more than `STEP_DEGREES` either side of the view.
+/// the target's own interactions run out: every object within `pick`'s
+/// range of the player and in sight of its eyes, in any direction (a
+/// companion beside or behind the player too), left to right round the
+/// player as the view faces, from straight behind on the left to straight
+/// behind on the right.
 pub fn stepping(
     level: &Level,
     states: Option<&[u8]>,
@@ -578,24 +576,16 @@ pub fn stepping(
         [flat[0] / norm, flat[1] / norm],
         [flat[1] / norm, -flat[0] / norm],
     );
+    let eyes = [looker.feet[0], looker.feet[1], looker.feet[2] + EYES];
     let mut placed: Vec<(f32, u32)> = candidates
         .iter()
         .filter(|candidate| candidate.flat_distance(looker.feet) <= RANGE)
-        .filter(|candidate| {
-            let (dx, dy) = (
-                candidate.feet[0] - looker.feet[0],
-                candidate.feet[1] - looker.feet[1],
-            );
-            !candidate.ahead || dx * looker.facing[0] + dy * looker.facing[1] > candidate.radius
-        })
-        .filter_map(|candidate| {
-            let to = math::sub(candidate.middle(), look.from);
+        .filter(|candidate| seen(level, states, eyes, looker.feet, candidate))
+        .map(|candidate| {
+            let to = math::sub(candidate.middle(), looker.feet);
             let along = to[0] * ahead[0] + to[1] * ahead[1];
             let across = to[0] * right[0] + to[1] * right[1];
-            let bearing = math::atan2_deg(across, along);
-            (bearing.abs() <= STEP_DEGREES
-                && seen(level, states, look.from, looker.feet, candidate))
-            .then_some((bearing, candidate.index))
+            (math::atan2_deg(across, along), candidate.index)
         })
         .collect();
     placed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));

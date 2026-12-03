@@ -1549,8 +1549,8 @@ KOTOR's click on a door, container or creature, made for the JA camera:
   on a pad the D-pad's left and right), on every object alike (a mine's
   Disarm and Recover too). Past the first or the last interaction, they step on to
   the next object along, left to right as the view sees them, within
-  reach, in sight and no more than 70 degrees either side of the view
-  (`sim::target::stepping`): stepping on lands on its first interaction,
+  reach (10 metres) and in sight, in any direction, a companion beside or
+  behind the player too (`sim::target::stepping`): stepping on lands on its first interaction,
   stepping back on its last. The object stepped to stays the target until
   the view picks something else (`Targeted::stepped`). While a pad plays and the target offers more
   than one action, those two actions' bound buttons are drawn beside the
