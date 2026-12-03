@@ -735,13 +735,14 @@ pub const INTERACTION_RETICLE_SHARE: f32 = 0.5;
 /// side, which KOTOR 2 draws. Any target but a hostile one takes the one in
 /// the interface colour. A hostile target has a reticle only while the
 /// Reticle option "Interaction reticle on enemies" is on
-/// (`draw::ENEMY_RETICLE`), and takes the red one.
+/// (`draw::ENEMY_RETICLE`), and takes the games' own combat reticle in both:
+/// four red arrows on the diagonals, pointing in (`combatreticle`; owner,
+/// 2026-12-03).
 pub fn interaction_reticle_texture(game: vfs::Game, hostile: bool) -> &'static str {
     match (game, hostile) {
         (vfs::Game::Kotor1, false) => "friendlyreticle2",
-        (vfs::Game::Kotor1, true) => "hostilereticle2",
+        (_, true) => "combatreticle",
         (_, false) => "friendlyreticle",
-        (_, true) => "hostilereticle",
     }
 }
 

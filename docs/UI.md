@@ -1594,8 +1594,9 @@ KOTOR's click on a door, container or creature, made for the JA camera:
   texture, in the interface colour. KOTOR 1 draws a ring
   (`friendlyreticle2`). KOTOR 2 draws four corner pieces that make a
   square with a gap in each side (`friendlyreticle`). With the option
-  on, a hostile target takes the red one of each (`hostilereticle2`,
-  `hostilereticle`). The reticle is drawn adding, as
+  on, a hostile target takes the games' own combat reticle in both: four
+  red arrows on the diagonals, pointing in (`combatreticle`; owner,
+  2026-12-03). The reticle is drawn adding, as
   the textures' TXI asks. A creature's is centred on its head, as the
   original games place it: its model's head node as it is posed now
   (`head_g` on people such as Carth and Calo Nord, `head` on the Hutt, and

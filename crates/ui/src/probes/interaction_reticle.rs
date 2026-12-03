@@ -47,9 +47,9 @@ pub(super) fn all() -> Vec<Check> {
     let games = textures
         == [
             "friendlyreticle2",
-            "hostilereticle2",
+            "combatreticle",
             "friendlyreticle",
-            "hostilereticle",
+            "combatreticle",
         ];
     vec![
         check(
@@ -68,8 +68,9 @@ pub(super) fn all() -> Vec<Check> {
         ),
         check(
             "interaction_reticle_texture",
-            expect(&format!("{textures:?}"), games)
-                .map(|()| "KOTOR 1's ring, KOTOR 2's square, red on a foe".into()),
+            expect(&format!("{textures:?}"), games).map(|()| {
+                "KOTOR 1's ring, KOTOR 2's square, the red combat reticle on a foe".into()
+            }),
         ),
     ]
 }
