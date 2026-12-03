@@ -17,6 +17,7 @@ pub mod anim_audit;
 // touches its command's file alone.
 mod cli_host;
 mod cli_join;
+pub mod cli_mod;
 mod cli_play;
 mod cli_profile;
 mod commands_verb;
@@ -246,6 +247,11 @@ enum Command {
         /// Check one folder for a game instead: `--check k1 <folder>`
         #[arg(long, num_args = 2, value_names = ["GAME", "FOLDER"])]
         check: Option<Vec<String>>,
+    },
+    /// Scaffold, validate, and parity-check Tier-1 mods. Opens no window.
+    Mod {
+        #[command(subcommand)]
+        cmd: cli_mod::ModCommand,
     },
     /// Inspect and verify mod profiles and install purity. Opens no window.
     Profile {
@@ -913,6 +919,7 @@ pub fn run() -> ExitCode {
         }) => anim_audit::cases::run(&args),
         Some(Command::Games) => games(),
         Some(Command::Installs { json, check }) => installs_report::run(json, check),
+        Some(Command::Mod { cmd }) => cli_mod::run(cmd),
         Some(Command::Profile { cmd }) => cli_profile::run(cmd),
         Some(Command::Modules { game, module }) => {
             modules::run(&discover(), &game, module.as_deref())

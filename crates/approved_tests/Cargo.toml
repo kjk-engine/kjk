@@ -25,6 +25,7 @@ record.workspace = true
 rules.workspace = true
 saves = { workspace = true, features = ["probes"] }
 script_ncs = { workspace = true, features = ["probes"] }
+serde_json.workspace = true
 session.workspace = true
 store.workspace = true
 sim = { workspace = true, features = ["probes"] }

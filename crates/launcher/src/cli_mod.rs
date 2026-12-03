@@ -1,0 +1,751 @@
+//! `kjk mod`: Tier-1 mod scaffolding (`new`), offline schema/rule/record/conflict
+//! validation (`check`), and semantic virtual-vs-legacy parity diffs (`legacy-parity`).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use fmt_odyssey::ResType;
+use kjk_game::profile::LoadedProfile;
+use record::{ConflictDiagnostic, ModManifest, RecordId, parse_record_file, validate_mod_id};
+use rules::RuleBook;
+use serde_json::json;
+use vfs::{DirIndex, Game};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum ModTemplate {
+    #[value(name = "tier1-rules")]
+    Tier1Rules,
+    #[value(name = "tier1-records")]
+    Tier1Records,
+    #[value(name = "tier1-hybrid")]
+    Tier1Hybrid,
+}
+
+impl ModTemplate {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ModTemplate::Tier1Rules => "tier1-rules",
+            ModTemplate::Tier1Records => "tier1-records",
+            ModTemplate::Tier1Hybrid => "tier1-hybrid",
+        }
+    }
+
+    fn files(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            ModTemplate::Tier1Rules => &[
+                (
+                    "mod.toml",
+                    include_str!("../templates/mod/tier1-rules/mod.toml"),
+                ),
+                (
+                    "rules/balance.toml",
+                    include_str!("../templates/mod/tier1-rules/rules/balance.toml"),
+                ),
+                (
+                    "README.md",
+                    include_str!("../templates/mod/tier1-rules/README.md"),
+                ),
+            ],
+            ModTemplate::Tier1Records => &[
+                (
+                    "mod.toml",
+                    include_str!("../templates/mod/tier1-records/mod.toml"),
+                ),
+                (
+                    "records/spells.rec.toml",
+                    include_str!("../templates/mod/tier1-records/records/spells.rec.toml"),
+                ),
+                (
+                    "README.md",
+                    include_str!("../templates/mod/tier1-records/README.md"),
+                ),
+            ],
+            ModTemplate::Tier1Hybrid => &[
+                (
+                    "mod.toml",
+                    include_str!("../templates/mod/tier1-hybrid/mod.toml"),
+                ),
+                (
+                    "rules/balance.toml",
+                    include_str!("../templates/mod/tier1-hybrid/rules/balance.toml"),
+                ),
+                (
+                    "records/spells.rec.toml",
+                    include_str!("../templates/mod/tier1-hybrid/records/spells.rec.toml"),
+                ),
+                (
+                    "README.md",
+                    include_str!("../templates/mod/tier1-hybrid/README.md"),
+                ),
+            ],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum OutputFormat {
+    Text,
+    Json,
+}
+
+#[derive(clap::Subcommand)]
+pub enum ModCommand {
+    /// Scaffold a clean Tier-1 starter mod (`engine_api = "0.1"`).
+    New {
+        /// Target folder for the new mod (must not already contain files).
+        dir: PathBuf,
+        /// Starter template (`tier1-rules`, `tier1-records`, `tier1-hybrid`).
+        #[arg(long, value_enum)]
+        template: ModTemplate,
+        /// Target game key (`k1`, `tsl`, or `ja`).
+        #[arg(long, default_value = "k1")]
+        game: String,
+        /// Optional mod id (`[a-z0-9._-]`); defaults to sanitized folder name.
+        #[arg(long)]
+        id: Option<String>,
+        /// Optional display name; defaults to mod id.
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Validate a Tier-1 mod folder (`mod.toml`) or staging profile (`profiles/*.toml`).
+    Check {
+        /// Path to a mod folder, `mod.toml`, or staging profile `.toml`.
+        path: PathBuf,
+        /// Output format (`text` or `json`).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+        /// Treat record override conflicts or capability warnings as errors (exit 2).
+        #[arg(long)]
+        strict: bool,
+    },
+    /// Compare a virtual/patched mod directory semantically against a legacy reference folder.
+    LegacyParity {
+        /// Materialized virtual overlay or patched source directory.
+        source: PathBuf,
+        /// Reference directory (for example a HoloPatcher/TSLPatcher patched folder).
+        #[arg(long)]
+        against: PathBuf,
+        /// Output format (`text` or `json`).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+    },
+}
+
+pub(crate) fn run(cmd: ModCommand) -> ExitCode {
+    let (code, is_json, output) = match cmd {
+        ModCommand::New {
+            dir,
+            template,
+            game,
+            id,
+            name,
+        } => {
+            let (code, text) = exec_new(&dir, template, &game, id.as_deref(), name.as_deref());
+            (code, false, text)
+        }
+        ModCommand::Check {
+            path,
+            format,
+            strict,
+        } => {
+            let (code, text) = exec_check(&path, format, strict);
+            (code, format == OutputFormat::Json, text)
+        }
+        ModCommand::LegacyParity {
+            source,
+            against,
+            format,
+        } => {
+            let (code, text) = exec_legacy_parity(&source, &against, format);
+            (code, format == OutputFormat::Json, text)
+        }
+    };
+
+    if is_json || code == ExitCode::SUCCESS {
+        outln!("{output}");
+    } else {
+        eprintln!("{output}");
+    }
+    code
+}
+
+/// Scaffolds a Tier-1 starter mod into `dir` cleanly without touching any game install.
+pub fn exec_new(
+    dir: &Path,
+    template: ModTemplate,
+    game_raw: &str,
+    id_override: Option<&str>,
+    name_override: Option<&str>,
+) -> (ExitCode, String) {
+    let Some(game) = Game::from_key(game_raw.trim()) else {
+        return (
+            ExitCode::from(2),
+            format!("invalid --game {game_raw:?}: expected `k1`, `tsl`, or `ja`"),
+        );
+    };
+
+    let derived_id = match id_override {
+        Some(raw) => raw.to_string(),
+        None => {
+            let base = dir
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("kjk_sample_mod");
+            sanitize_mod_id(base)
+        }
+    };
+    let id = match validate_mod_id(&derived_id) {
+        Ok(valid) => valid,
+        Err(err) => return (ExitCode::from(2), format!("invalid --id: {err}")),
+    };
+    let display_name = name_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(id.as_str())
+        .to_string();
+
+    if dir.exists() {
+        if !dir.is_dir() {
+            return (
+                ExitCode::from(2),
+                format!(
+                    "target path {} exists and is not a directory",
+                    dir.display()
+                ),
+            );
+        }
+        match fs::read_dir(dir) {
+            Ok(mut entries) => {
+                if entries.next().is_some() {
+                    return (
+                        ExitCode::from(2),
+                        format!("target directory {} already contains files", dir.display()),
+                    );
+                }
+            }
+            Err(err) => {
+                return (
+                    ExitCode::from(2),
+                    format!("reading target directory {}: {err}", dir.display()),
+                );
+            }
+        }
+    }
+
+    let mut written = Vec::new();
+    for &(rel, raw_content) in template.files() {
+        let rendered = raw_content
+            .replace("{{ID}}", &id)
+            .replace("{{NAME}}", &display_name)
+            .replace("{{GAME}}", game.key());
+        let dst = dir.join(rel);
+        if let Some(parent) = dst.parent()
+            && let Err(err) = fs::create_dir_all(parent)
+        {
+            return (
+                ExitCode::from(2),
+                format!("creating {}: {err}", parent.display()),
+            );
+        }
+        if let Err(err) = fs::write(&dst, rendered) {
+            return (
+                ExitCode::from(2),
+                format!("writing {}: {err}", dst.display()),
+            );
+        }
+        written.push(rel);
+    }
+
+    (
+        ExitCode::SUCCESS,
+        format!(
+            "created {} ({}, game {}, id {}) with {} file(s) at {}",
+            template.as_str(),
+            display_name,
+            game.key(),
+            id,
+            written.len(),
+            dir.display()
+        ),
+    )
+}
+
+/// Validates a Tier-1 mod directory/`mod.toml` or staging profile `.toml`.
+pub fn exec_check(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, String) {
+    if !path.exists() {
+        return check_error(
+            path,
+            "unknown",
+            format,
+            &format!("path does not exist: {}", path.display()),
+        );
+    }
+
+    let is_mod_toml = path.is_file()
+        && path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("mod.toml"));
+
+    if path.is_dir() || is_mod_toml {
+        let mod_dir = if is_mod_toml {
+            path.parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."))
+        } else {
+            path
+        };
+        check_single_mod(path, mod_dir, format, strict)
+    } else {
+        check_profile(path, format, strict)
+    }
+}
+
+fn check_single_mod(
+    display_path: &Path,
+    mod_dir: &Path,
+    format: OutputFormat,
+    strict: bool,
+) -> (ExitCode, String) {
+    let manifest_path = mod_dir.join("mod.toml");
+    let manifest = match ModManifest::from_file(&manifest_path) {
+        Ok(m) => m,
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    };
+
+    let mut book = RuleBook::defaults();
+    let mut warnings = Vec::new();
+
+    let (rule_files, rule_changes) = match validate_mod_rules(mod_dir, &mut book) {
+        Ok(res) => res,
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    };
+
+    let rec_files = match collect_sorted_files(&mod_dir.join("records"), ".rec.toml") {
+        Ok(files) => files,
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    };
+    let mut record_count = 0usize;
+    for (rel, full) in &rec_files {
+        let display = format!("{}/records/{rel}", manifest.id);
+        let patches = match parse_record_file(full, &display) {
+            Ok(p) => p,
+            Err(err) => return check_error(display_path, "mod", format, &err),
+        };
+        for p in &patches {
+            if p.record.game() != manifest.game {
+                return check_error(
+                    display_path,
+                    "mod",
+                    format,
+                    &format!(
+                        "{display}: record {} targets game {}, expected {}",
+                        p.record,
+                        p.record.game().key(),
+                        manifest.game.key()
+                    ),
+                );
+            }
+        }
+        record_count += patches.len();
+    }
+
+    if manifest.capabilities.rules && rule_files.is_empty() {
+        warnings.push("`capabilities.rules = true` but no `rules/*.toml` files found".to_string());
+    }
+    if manifest.capabilities.records && rec_files.is_empty() {
+        warnings.push(
+            "`capabilities.records = true` but no `records/*.rec.toml` files found".to_string(),
+        );
+    }
+
+    let ok = !strict || warnings.is_empty();
+    let code = if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
+    };
+
+    let out = match format {
+        OutputFormat::Json => json!({
+            "status": if ok { "ok" } else { "error" },
+            "kind": "mod",
+            "path": display_path,
+            "id": manifest.id,
+            "name": manifest.name,
+            "version": manifest.version,
+            "game": manifest.game.key(),
+            "tier": manifest.tier,
+            "engine_api": manifest.engine_api,
+            "rule_files": rule_files,
+            "rule_overrides": rule_changes,
+            "record_files": rec_files.iter().map(|(r, _)| r).collect::<Vec<_>>(),
+            "record_patches": record_count,
+            "warnings": warnings,
+        })
+        .to_string(),
+        OutputFormat::Text => format!(
+            "{}: mod {} v{} ({}, tier {}, api {}): {} rule override(s) in {} file(s), {} record patch(es) in {} file(s), {} warning(s)",
+            if ok { "ok" } else { "error" },
+            manifest.id,
+            manifest.version,
+            manifest.game.key(),
+            manifest.tier,
+            manifest.engine_api,
+            rule_changes,
+            rule_files.len(),
+            record_count,
+            rec_files.len(),
+            warnings.len(),
+        ),
+    };
+    (code, out)
+}
+
+fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, String) {
+    let loaded = match LoadedProfile::from_file(path) {
+        Ok(loaded) => loaded,
+        Err(err) => return check_error(path, "profile", format, &err),
+    };
+
+    let mut origins: BTreeMap<(RecordId, String), (String, String)> = BTreeMap::new();
+    let mut conflicts: Vec<ConflictDiagnostic> = Vec::new();
+    let mut record_patches_total = 0usize;
+    let mut record_files_total = 0usize;
+
+    for m in &loaded.solved_mods {
+        let rec_files = match collect_sorted_files(&m.root.join("records"), ".rec.toml") {
+            Ok(files) => files,
+            Err(err) => return check_error(path, "profile", format, &err),
+        };
+        record_files_total += rec_files.len();
+        for (rel, full) in rec_files {
+            let display = format!("{}/records/{rel}", m.manifest.id);
+            let patches = match parse_record_file(&full, &display) {
+                Ok(p) => p,
+                Err(err) => return check_error(path, "profile", format, &err),
+            };
+            for patch in patches {
+                if patch.record.game() != loaded.profile.game {
+                    return check_error(
+                        path,
+                        "profile",
+                        format,
+                        &format!(
+                            "{display}: record {} targets game {}, expected {}",
+                            patch.record,
+                            patch.record.game().key(),
+                            loaded.profile.game.key()
+                        ),
+                    );
+                }
+                record_patches_total += 1;
+                let fields: Vec<String> = if patch.deleted {
+                    vec!["(record)".to_string()]
+                } else {
+                    patch
+                        .fields
+                        .keys()
+                        .map(|k| k.to_ascii_lowercase())
+                        .collect()
+                };
+                for field_lower in fields {
+                    let key = (patch.record.clone(), field_lower.clone());
+                    if let Some((prev_mod, prev_file)) = origins.get(&key)
+                        && prev_mod != &m.manifest.id
+                    {
+                        conflicts.push(ConflictDiagnostic {
+                            record: patch.record.clone(),
+                            field: field_lower,
+                            winner_mod: m.manifest.id.clone(),
+                            winner_file: patch.source_file.clone(),
+                            previous_mod: prev_mod.clone(),
+                            previous_file: prev_file.clone(),
+                        });
+                    }
+                    origins.insert(key, (m.manifest.id.clone(), patch.source_file.clone()));
+                }
+            }
+        }
+    }
+
+    let ok = !strict || conflicts.is_empty();
+    let code = if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
+    };
+
+    let solved_ids: Vec<&str> = loaded
+        .solved_mods
+        .iter()
+        .map(|m| m.manifest.id.as_str())
+        .collect();
+    let out = match format {
+        OutputFormat::Json => json!({
+            "status": if ok { "ok" } else { "error" },
+            "kind": "profile",
+            "path": path,
+            "name": loaded.profile.name,
+            "game": loaded.profile.game.key(),
+            "layers": loaded.profile.layers.len(),
+            "solved_mods": solved_ids,
+            "applied_rule_count": loaded.applied_rule_count,
+            "record_files": record_files_total,
+            "record_patches": record_patches_total,
+            "conflicts": conflicts,
+            "edition": format!("{:016x}", loaded.rules.edition()),
+        })
+        .to_string(),
+        OutputFormat::Text => format!(
+            "{}: profile {} ({}): {} layer(s), {} solved mod(s), {} rule override(s), {} record patch(es), {} field conflict(s)",
+            if ok { "ok" } else { "error" },
+            loaded.profile.name,
+            loaded.profile.game.key(),
+            loaded.profile.layers.len(),
+            solved_ids.len(),
+            loaded.applied_rule_count,
+            record_patches_total,
+            conflicts.len(),
+        ),
+    };
+    (code, out)
+}
+
+/// Compares `source` semantically against `against` across 2DA, GFF, TLK, ERF/MOD,
+/// RIM, SSF, and NCS payloads via `patcher::parity::compare_payload`.
+pub fn exec_legacy_parity(
+    source: &Path,
+    against: &Path,
+    format: OutputFormat,
+) -> (ExitCode, String) {
+    if !source.is_dir() {
+        return parity_error(
+            source,
+            against,
+            format,
+            &format!("source directory does not exist: {}", source.display()),
+        );
+    }
+    if !against.is_dir() {
+        return parity_error(
+            source,
+            against,
+            format,
+            &format!("reference directory does not exist: {}", against.display()),
+        );
+    }
+
+    let src_idx = match DirIndex::build(source) {
+        Ok(idx) => idx,
+        Err(err) => {
+            return parity_error(
+                source,
+                against,
+                format,
+                &format!("indexing source {}: {err}", source.display()),
+            );
+        }
+    };
+    let ref_idx = match DirIndex::build(against) {
+        Ok(idx) => idx,
+        Err(err) => {
+            return parity_error(
+                source,
+                against,
+                format,
+                &format!("indexing reference {}: {err}", against.display()),
+            );
+        }
+    };
+
+    let mut keys: BTreeSet<String> = BTreeSet::new();
+    for (rel, _) in src_idx.iter().chain(ref_idx.iter()) {
+        let name = rel.rsplit('/').next().unwrap_or(rel);
+        if rel == "manifest.txt" || vfs::system_file(name) {
+            continue;
+        }
+        keys.insert(rel.to_string());
+    }
+
+    let mut files_checked = 0usize;
+    let mut differences = Vec::new();
+
+    for rel in keys {
+        files_checked += 1;
+        let Some(src_path) = src_idx.get(&rel) else {
+            differences.push(format!("{rel}: missing in source"));
+            continue;
+        };
+        let Some(ref_path) = ref_idx.get(&rel) else {
+            differences.push(format!("{rel}: missing in reference"));
+            continue;
+        };
+        let src_bytes = match fs::read(src_path) {
+            Ok(b) => b,
+            Err(err) => {
+                differences.push(format!("{rel}: reading source: {err}"));
+                continue;
+            }
+        };
+        let ref_bytes = match fs::read(ref_path) {
+            Ok(b) => b,
+            Err(err) => {
+                differences.push(format!("{rel}: reading reference: {err}"));
+                continue;
+            }
+        };
+        let restype = rel
+            .rsplit_once('.')
+            .and_then(|(_, ext)| ResType::from_extension(ext));
+        if let Some(detail) = patcher::parity::compare_payload(restype, &src_bytes, &ref_bytes) {
+            differences.push(format!("{rel}: {detail}"));
+        }
+    }
+
+    let ok = differences.is_empty();
+    let code = if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
+    };
+    let out = match format {
+        OutputFormat::Json => json!({
+            "status": if ok { "ok" } else { "mismatch" },
+            "source": source,
+            "against": against,
+            "files_checked": files_checked,
+            "differences": differences,
+        })
+        .to_string(),
+        OutputFormat::Text => {
+            if ok {
+                format!(
+                    "ok: {files_checked} resource(s) matched semantically ({} vs {})",
+                    source.display(),
+                    against.display()
+                )
+            } else {
+                format!(
+                    "mismatch: {files_checked} resource(s) compared, {} difference(s): {}",
+                    differences.len(),
+                    differences.join("; ")
+                )
+            }
+        }
+    };
+    (code, out)
+}
+
+fn check_error(path: &Path, kind: &str, format: OutputFormat, err: &str) -> (ExitCode, String) {
+    let out = match format {
+        OutputFormat::Json => json!({
+            "status": "error",
+            "kind": kind,
+            "path": path,
+            "error": err,
+        })
+        .to_string(),
+        OutputFormat::Text => err.to_string(),
+    };
+    (ExitCode::from(2), out)
+}
+
+fn parity_error(
+    source: &Path,
+    against: &Path,
+    format: OutputFormat,
+    err: &str,
+) -> (ExitCode, String) {
+    let out = match format {
+        OutputFormat::Json => json!({
+            "status": "error",
+            "source": source,
+            "against": against,
+            "error": err,
+        })
+        .to_string(),
+        OutputFormat::Text => err.to_string(),
+    };
+    (ExitCode::from(2), out)
+}
+
+fn validate_mod_rules(mod_dir: &Path, book: &mut RuleBook) -> Result<(Vec<String>, usize), String> {
+    let rules_dir = mod_dir.join("rules");
+    if !rules_dir.is_dir() {
+        return Ok((Vec::new(), 0));
+    }
+    let files = collect_sorted_files(&rules_dir, ".toml")?;
+    let mut names = Vec::with_capacity(files.len());
+    let mut changed = 0usize;
+    for (rel, full) in files {
+        let text = fs::read_to_string(&full)
+            .map_err(|err| format!("reading rule file {}: {err}", full.display()))?;
+        let n = book
+            .apply_toml(&text)
+            .map_err(|err| format!("{}: {err}", full.display()))?;
+        names.push(rel);
+        changed += n;
+    }
+    Ok((names, changed))
+}
+
+fn collect_sorted_files(root: &Path, suffix: &str) -> Result<Vec<(String, PathBuf)>, String> {
+    if !root.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    collect_files_rec(root, root, &suffix.to_ascii_lowercase(), &mut out)?;
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+fn collect_files_rec(
+    root: &Path,
+    dir: &Path,
+    suffix_lower: &str,
+    out: &mut Vec<(String, PathBuf)>,
+) -> Result<(), String> {
+    let entries =
+        fs::read_dir(dir).map_err(|err| format!("reading directory {}: {err}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|err| format!("reading entry in {}: {err}", dir.display()))?;
+        let path = entry.path();
+        if path.is_dir() {
+            collect_files_rec(root, &path, suffix_lower, out)?;
+        } else if path.is_file()
+            && path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.to_ascii_lowercase().ends_with(suffix_lower))
+        {
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.push((rel, path));
+        }
+    }
+    Ok(())
+}
+
+fn sanitize_mod_id(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.chars() {
+        let low = ch.to_ascii_lowercase();
+        if low.is_ascii_lowercase() || low.is_ascii_digit() || matches!(low, '.' | '_' | '-') {
+            out.push(low);
+        } else {
+            out.push('_');
+        }
+    }
+    let trimmed = out.trim_matches(|c| c == '.' || c == '-').to_string();
+    if trimmed.is_empty() {
+        "kjk_mod".to_string()
+    } else {
+        trimmed
+    }
+}
