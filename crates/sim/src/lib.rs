@@ -175,6 +175,8 @@ pub use world::party;
 #[cfg(feature = "probes")]
 pub use world::party_fights_probes;
 #[cfg(feature = "probes")]
+pub use world::persuade_roll_probes;
+#[cfg(feature = "probes")]
 pub use world::picks_probes;
 #[cfg(feature = "probes")]
 pub use world::player_probes;

@@ -135,6 +135,8 @@ pub mod party;
 #[cfg(feature = "probes")]
 pub mod party_fights_probes;
 #[cfg(feature = "probes")]
+pub mod persuade_roll_probes;
+#[cfg(feature = "probes")]
 pub mod picks_probes;
 #[cfg(feature = "probes")]
 pub mod player_probes;

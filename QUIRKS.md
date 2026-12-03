@@ -2758,3 +2758,42 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   `sim::world::minds::choices::Chooser::powers`, `sim::world::minds`
 - Evidence:   `kjk sim probes --only "enemy choices"`, the `pulls_fleeing_foe`
   and `throws_saber_at_range` checks.
+
+### Q-0764 — The Sandral and Matale quarrel can end after its "[Success]" line
+
+- Reference:  K1 (BioWare's data in `modules/danm14ad_s.rim`, conversation
+  `dan14_cutscene`; the executable plays it as it is)
+- Behaviour:  in the quarrel between Nurik Sandral and Ahlan Matale, the
+  persuade reply "Children grow up and leave eventually." links first to the
+  entry "[Success] My little Rahasia..." with no condition. Its second link
+  goes to the entry "[Failure] Not with a Matale she won't!". Because the
+  first link has no condition, the player always sees "[Success]". The
+  silent reply after that entry then links to Rahasia's entry "Father..."
+  on the script `k_con_perseasy`, which makes a new persuade roll, and the
+  silent reply has no other link. When that second roll fails, no link
+  holds and the conversation ends right after "[Success]". The scene that
+  ends the quest (`k_pman_scene09`, journal `dan_romance`) never plays, and
+  the quest stays open. The second roll only fails when the main
+  character's Persuade rank divided by their level plus 5 is between 0.5
+  and 0.75, and then it fails 25% of the time. The other persuade replies of
+  this file put the roll on the link to their success entry, with the
+  failure entry as the next link.
+- Expected:   the roll decides between the "[Success]" and the "[Failure]"
+  entries, as in the other persuade replies of the file, so a failed roll
+  shows "[Failure]" and the conversation goes on.
+- Status:     fixed (divergence, approved by David (Superd22) on
+  2026-12-03, pending the maintainer's confirmation): kjk moves the
+  `k_con_perseasy` condition from the silent reply's link to Rahasia's entry
+  onto the persuade reply's link to the "[Success]" entry. The silent reply's
+  link is then unconditional. The change is made only on a conversation
+  named `dan14_cutscene` whose persuade reply, silent reply and three
+  entries have the talk-table lines and links described above. A mod that
+  ships a different file under that name keeps its own links. The K1
+  Community Patch does not fix this conversation.
+- Ours:       `sim::script::dialogue::fixes` (`persuade_on_success_link`),
+  applied by `Library::with_dialogues`
+- Evidence:   `kjk sim probes --only "persuade roll"`: with the roll set to
+  fail, `dan14_cutscene` shows "[Failure]" and goes on, and the same
+  conversation under another name ends after "[Success]". With the roll
+  set to pass, both show "[Success]" and then "Father...". GitHub issue
+  https://github.com/kjk-engine/kjk/issues/960.
