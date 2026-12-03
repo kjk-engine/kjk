@@ -56,7 +56,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec3, Vec3A};
 use ragdoll::closest_on_segment;
 
 use crate::air::{Air, Gusts, Puff};
@@ -2524,9 +2524,34 @@ impl Cloth {
         } = self;
         let weights = &pattern.weights;
         let faces = pattern.faces.iter().zip(&pattern.faces_one_sided);
+        // Nine in ten of a triangle's lines are far from it. They are told
+        // apart first by the box around the line and the box around the
+        // triangle, grown by the most the line can keep the triangle off.
+        let line_boxes: Vec<Option<(Vec3A, Vec3A)>> = (pattern.lines.iter())
+            .map(|line| {
+                let [p, q] = line.at(capsules_now)?;
+                Some((Vec3A::from(p.min(q)), Vec3A::from(p.max(q))))
+            })
+            .collect();
+        let boxed = |positions: &[Vec3], k: [usize; 3]| {
+            let at = k.map(|k| positions[k]);
+            (
+                Vec3A::from(at[0].min(at[1]).min(at[2])),
+                Vec3A::from(at[0].max(at[1]).max(at[2])),
+            )
+        };
         for (corners, (contacts, &loose)) in pattern.triangles.iter().zip(faces) {
             let k = corners.map(|k| k as usize);
+            let mut around = boxed(positions, k);
             for contact in contacts {
+                let Some((line_low, line_high)) = line_boxes[contact.capsule] else {
+                    continue;
+                };
+                let most =
+                    Vec3A::splat(contact.radius.max(contact.bare) + FIT_MOST + fabric.thickness);
+                if line_low.cmpgt(around.1 + most).any() || line_high.cmplt(around.0 - most).any() {
+                    continue;
+                }
                 let line = &pattern.lines[contact.capsule];
                 let Some([p, q]) = line.at(capsules_now) else {
                     continue;
@@ -2614,6 +2639,7 @@ impl Cloth {
                         continue;
                     }
                     positions[k[i]] += way * (depth * (w / sum).min(1.0));
+                    around = boxed(positions, k);
                     touched[k[i]] = Some(Touched {
                         capsule: Some(line.capsule),
                         normal: way,
@@ -3412,6 +3438,8 @@ struct Grid {
     next: Vec<u32>,
     entries: Vec<u32>,
     cells: Vec<(u32, u32)>,
+    /// The last triangle put in each bucket while the grid is filled.
+    last: Vec<u32>,
     /// Each triangle's box, grown by the margin.
     boxes: Vec<(Vec3, Vec3)>,
 }
@@ -3446,9 +3474,9 @@ impl Pairing<'_> {
     /// Each edge of `segments` paired with every later edge whose box,
     /// grown by `fold` and twice `EDGE_SLACK`, overlaps its own, where one
     /// of the two keeps apart from the others (`apart`,
-    /// `Pattern::edges_apart`). The boxes are swept along x in the order of
-    /// their low ends, and each box is tested against those still open
-    /// there.
+    /// `Pattern::edges_apart`). The boxes are swept in the order of their
+    /// low ends along the axis where the fewest of them overlap, and each
+    /// box is tested against those still open there.
     fn find(&mut self, (segments, apart): (&[[u32; 3]], &[bool]), positions: &[Vec3], fold: f32) {
         self.at.clear();
         self.at.extend_from_slice(positions);
@@ -3458,52 +3486,106 @@ impl Pairing<'_> {
             order,
             open,
             found,
+            axis,
+            by_high,
+            counts,
         } = self.sweep;
         boxes.clear();
         boxes.extend(segments.iter().map(|&[p, q, _]| {
             let (p, q) = (self.at[p as usize], self.at[q as usize]);
             (p.min(q) - grown, p.max(q) + grown)
         }));
-        if order.len() != segments.len() {
+        let (mut least, mut most, mut widths) = (Vec3::MAX, Vec3::MIN, Vec3::ZERO);
+        for &(low, high) in boxes.iter() {
+            least = least.min(low);
+            most = most.max(high);
+            widths += high - low;
+        }
+        let crowded = widths / (most - least).max(Vec3::splat(1e-6));
+        let along = (0..3).fold(
+            0,
+            |best, k| if crowded[k] < crowded[best] { k } else { best },
+        );
+        if order.len() != segments.len() || *axis != along {
+            *axis = along;
             order.clear();
             order.extend(0..segments.len() as u32);
+            order.sort_unstable_by(|&a, &b| {
+                boxes[a as usize].0[along].total_cmp(&boxes[b as usize].0[along])
+            });
         }
         // The order of the last sweep is nearly right, so an insertion sort
         // takes about one pass.
         for k in 1..order.len() {
             let mut at = k;
-            while at > 0 && boxes[order[at - 1] as usize].0.x > boxes[order[at] as usize].0.x {
+            while at > 0
+                && boxes[order[at - 1] as usize].0[along] > boxes[order[at] as usize].0[along]
+            {
                 order.swap(at - 1, at);
                 at -= 1;
             }
         }
         open.clear();
         found.clear();
+        // One open box in four meets the new one, which the processor
+        // cannot guess. The test therefore has no branch: every pair is
+        // written, and only a pair that meets is kept.
+        let mut count = 0;
         for &k in order.iter() {
             let (low, high) = boxes[k as usize];
-            open.retain(|&other| boxes[other as usize].1.x >= low.x);
-            for &other in open.iter() {
-                let (l, h) = boxes[other as usize];
-                if (apart[k as usize] || apart[other as usize])
-                    && low.cmple(h).all()
-                    && l.cmple(high).all()
-                {
-                    found.push((k.min(other), k.max(other)));
+            let (low, high) = (Vec3A::from(low), Vec3A::from(high));
+            let keeps = apart[k as usize];
+            let mut at = 0;
+            found.resize(count + open.len(), (0, 0));
+            while at < open.len() {
+                let (other, other_keeps, l, h) = open[at];
+                if h[along] < low[along] {
+                    open.swap_remove(at);
+                    continue;
                 }
+                let meets = (keeps | other_keeps) & low.cmple(h).all() & l.cmple(high).all();
+                found[count] = (k.min(other), k.max(other));
+                count += usize::from(meets);
+                at += 1;
             }
-            open.push(k);
+            open.push((k, keeps, low, high));
         }
-        found.sort_unstable();
+        found.truncate(count);
+        // The pairs sorted by their lower edge, then by their higher one,
+        // in two counting passes: by the higher edge, then by the lower one
+        // with each edge's pairs kept in order.
+        let slots = segments.len() + 1;
+        counts.clear();
+        counts.resize(slots, 0);
+        for &(_, high) in found.iter() {
+            counts[high as usize + 1] += 1;
+        }
+        for k in 1..slots {
+            counts[k] += counts[k - 1];
+        }
+        by_high.clear();
+        by_high.resize(found.len(), (0, 0));
+        for &pair in found.iter() {
+            let slot = &mut counts[pair.1 as usize];
+            by_high[*slot as usize] = pair;
+            *slot += 1;
+        }
         self.starts.clear();
+        self.starts.resize(slots, 0);
+        for &(low, _) in by_high.iter() {
+            self.starts[low as usize + 1] += 1;
+        }
+        for k in 1..slots {
+            self.starts[k] += self.starts[k - 1];
+        }
+        counts.clear();
+        counts.extend_from_slice(self.starts);
         self.pairs.clear();
-        self.starts.push(0);
-        let mut next = 0;
-        for i in 0..segments.len() as u32 {
-            while next < found.len() && found[next].0 == i {
-                self.pairs.push(found[next].1);
-                next += 1;
-            }
-            self.starts.push(self.pairs.len() as u32);
+        self.pairs.resize(by_high.len(), 0);
+        for &(low, high) in by_high.iter() {
+            let slot = &mut counts[low as usize];
+            self.pairs[*slot as usize] = high;
+            *slot += 1;
         }
     }
 }
@@ -3513,12 +3595,19 @@ impl Pairing<'_> {
 struct Sweep {
     /// Each edge's grown box.
     boxes: Vec<(Vec3, Vec3)>,
-    /// The edges in the order of their boxes' low x.
+    /// The edges in the order of their boxes' low ends along `axis`.
     order: Vec<u32>,
-    /// The edges whose boxes are open at the sweep's place.
-    open: Vec<u32>,
+    /// The edges whose boxes are open at the sweep's place, each with
+    /// whether it keeps apart from the others and its box.
+    open: Vec<(u32, bool, Vec3A, Vec3A)>,
     /// The pairs found, the lower edge first.
     found: Vec<(u32, u32)>,
+    /// The axis the boxes were last swept along.
+    axis: usize,
+    /// The pairs sorted by their higher edge.
+    by_high: Vec<(u32, u32)>,
+    /// How many pairs lie before each edge's, while they are sorted.
+    counts: Vec<u32>,
 }
 
 /// The first marked entry from `from` on, cleared.
@@ -3559,23 +3648,28 @@ impl Grid {
         }
         let mean = sum / (3 * triangles.len()).max(1) as f32;
         self.size = (mean + 2.0 * margin).max(1e-3);
+        // The triangles are taken in order, so each bucket's come out in
+        // order with one counting pass and no sort. Two cells of a triangle
+        // can share a bucket, and `last` keeps the second one out.
         self.cells.clear();
+        self.last.clear();
+        self.last.resize(BUCKETS, u32::MAX);
+        self.starts.clear();
+        self.starts.resize(BUCKETS + 1, 0);
         for (index, &(low, high)) in self.boxes.iter().enumerate() {
             let (low, high) = (self.cell(low), self.cell(high));
             for x in low[0]..=high[0] {
                 for y in low[1]..=high[1] {
                     for z in low[2]..=high[2] {
-                        self.cells.push((hash([x, y, z]), index as u32));
+                        let bucket = hash([x, y, z]);
+                        if self.last[bucket as usize] != index as u32 {
+                            self.last[bucket as usize] = index as u32;
+                            self.cells.push((bucket, index as u32));
+                            self.starts[bucket as usize + 1] += 1;
+                        }
                     }
                 }
             }
-        }
-        self.cells.sort_unstable();
-        self.cells.dedup();
-        self.starts.clear();
-        self.starts.resize(BUCKETS + 1, 0);
-        for &(bucket, _) in &self.cells {
-            self.starts[bucket as usize + 1] += 1;
         }
         for bucket in 0..BUCKETS {
             self.starts[bucket + 1] += self.starts[bucket];
