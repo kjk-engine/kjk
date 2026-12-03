@@ -11,8 +11,6 @@
 @group(0) @binding(2) var<uniform> params: vec4<u32>;
 
 const KNEE: f32 = 0.9;
-const MIN_EV: f32 = -12.47393;
-const MAX_EV: f32 = 4.026069;
 
 const AGX_INSET: mat3x3<f32> = mat3x3<f32>(
     vec3<f32>(0.842479062253094, 0.0423282422610123, 0.0423756549057051),
@@ -26,37 +24,37 @@ const AGX_OUTSET: mat3x3<f32> = mat3x3<f32>(
     vec3<f32>(-0.0990297440797205, -0.0989611768448433, 1.15107367264116),
 );
 
-fn agx_default_contrast_approx(x: vec3<f32>) -> vec3<f32> {
-    let x2 = x * x;
-    let x4 = x2 * x2;
-    return 15.5 * x4 * x2
-        - 40.14 * x4 * x
-        + 31.96 * x4
-        - 6.868 * x2 * x
-        + 0.4298 * x2
-        + 0.1191 * x
-        - 0.00232;
+fn filmic_agx_channel(x: vec3<f32>) -> vec3<f32> {
+    return clamp(
+        (x * (2.38 * x + vec3<f32>(0.095))) / (x * (2.34 * x + vec3<f32>(0.63)) + vec3<f32>(0.155)),
+        vec3<f32>(0.0),
+        vec3<f32>(1.0),
+    );
 }
 
 fn agx(value: vec3<f32>, punchy: bool) -> vec3<f32> {
-    var v = AGX_INSET * value;
-    v = max(v, vec3<f32>(1e-10));
-    v = log2(v);
-    v = clamp((v - vec3<f32>(MIN_EV)) / (MAX_EV - MIN_EV), vec3<f32>(0.0), vec3<f32>(1.0));
-    v = agx_default_contrast_approx(v);
-    if punchy {
-        let luma = dot(v, vec3<f32>(0.2126, 0.7152, 0.0722));
-        let punch_t = smoothstep(0.08, 0.34, luma);
-        let boosted = mix(vec3<f32>(luma), pow(max(v, vec3<f32>(0.0)), vec3<f32>(1.35)), 1.4);
-        v = mix(v, boosted, punch_t);
-    }
-    v = clamp(AGX_OUTSET * v, vec3<f32>(0.0), vec3<f32>(1.0));
-    // Preserve deep shadow-toe legibility (such as dimly lit ship interiors)
-    // smoothly into the standard AgX S-curve while maintaining monotonicity.
     let lin = max(value, vec3<f32>(0.0));
-    let luma_in = dot(lin, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let toe = encode_22(lin) * 0.92;
-    return clamp(mix(toe, v, smoothstep(0.002, 0.09, luma_in)), vec3<f32>(0.0), vec3<f32>(1.0));
+    let peak = max(lin.r, max(lin.g, lin.b));
+    // Keep rich SDR & saber-halo color saturation while smoothly engaging AgX's
+    // inset rotation in high HDR (> 1.5) so blazing cores roll gracefully to white.
+    let inset_w = 0.10 + 0.68 * smoothstep(1.5, 6.5, peak);
+    let v = mix(lin, AGX_INSET * lin, inset_w);
+    var mapped = filmic_agx_channel(v);
+    let outset_w = inset_w * (1.0 - 0.55 * smoothstep(1.6, 6.5, peak));
+    mapped = clamp(mix(mapped, AGX_OUTSET * mapped, outset_w), vec3<f32>(0.0), vec3<f32>(1.0));
+    var out = encode_22(mapped);
+    // Luminance-gated Hermite S-curve deepens mid-shadows and lifts crisp highlights
+    // while leaving deep shadow detail (< 0.08 sRGB, e.g. dim ship interiors) untouched.
+    let luma = dot(out, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let contrast_k = select(0.28, 0.46, punchy) * smoothstep(0.08, 0.26, luma);
+    let hermite = out * out * (vec3<f32>(3.0) - 2.0 * out);
+    out = clamp(mix(out, hermite, contrast_k), vec3<f32>(0.0), vec3<f32>(1.0));
+    // Subtle midtone chroma polish; leaves near-black shadows and white HDR cores pure.
+    let luma2 = dot(out, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let sat_boost = select(1.07, 1.18, punchy);
+    let sat_mask = smoothstep(0.06, 0.24, luma2) * (1.0 - 0.60 * smoothstep(0.84, 0.99, luma2));
+    let sat = 1.0 + (sat_boost - 1.0) * sat_mask;
+    return clamp(mix(vec3<f32>(luma2), out, sat), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 fn aces(x: vec3<f32>) -> vec3<f32> {

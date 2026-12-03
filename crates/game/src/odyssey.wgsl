@@ -2586,7 +2586,7 @@ fn fight_highlights_pbr(
             sum = sum + decode(light.color_multiplier.rgb) * spec * (strength * light_visibility(i, light, position, geom_normal, near));
         }
     }
-    return sum * 1.4;
+    return sum * 2.2;
 }
 
 // The highlights a fight's lights leave on a shiny surface at `position`
@@ -4183,12 +4183,13 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             let cs_gamma = pow(max(contact_vis, 1e-4), 1.0 / 2.2);
             colour = keep_glow + (colour - keep_glow) * mix(1.0, cs_gamma, 0.78);
         }
+        let combat_diffuse = select(1.0, (1.0 - pbr.metalness * 0.35) * pbr.cavity, pbr_on);
         if linear_output {
             if max3(fight_added) > 0.0 || max3(hdr_over) > 0.0 {
-                extra = decode_22(base.rgb) * diffuse_scale * (decode_22(fight_added) + hdr_over);
+                extra = decode_22(base.rgb) * (combat_diffuse * decode_22(fight_added) + diffuse_scale * hdr_over);
             }
         } else if max3(fight_added) > 0.0 || max3(hybrid_over) > 0.0 {
-            extra = decode(base.rgb) * diffuse_scale * (decode(fight_added) + hybrid_over);
+            extra = decode(base.rgb) * (combat_diffuse * decode(fight_added) + diffuse_scale * hybrid_over);
         }
         if pbr_on && has_env_shine {
             let ndotv = max(dot(shade_normal, view_dir), 0.0);
@@ -4199,9 +4200,9 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                 baked_room,
             );
             let local_luma = ext_luma;
-            let env_vis = clamp(local_luma * 1.4 + 0.08, 0.08, 1.35);
+            let env_vis = clamp(local_luma * 1.15 + 0.015, 0.015, 1.15);
             let ibl_mask = select(pbr.shiny, max(pbr.shiny, pbr.metalness), (params.flags & HAS_PBR_RM) != 0u);
-            extra = extra + decode_22(env_shine) * f_ibl * (env_vis * ibl_mask * 0.85);
+            extra = extra + decode_22(env_shine) * f_ibl * (env_vis * ibl_mask * 0.65);
         }
         // A shiny surface also mirrors the light itself. The texture's
         // alpha masks that as it masks the env map.
@@ -4308,9 +4309,9 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                 let ndotv = max(dot(shade_normal, view_dir), 0.0);
                 let f_ibl = pbr.f0 + (max(vec3<f32>(1.0 - pbr.roughness), pbr.f0) - pbr.f0) * pow(max(1.0 - ndotv, 0.0), 5.0);
                 let local_luma = dot(rt_irrad + gi_lin, LUMA);
-                let env_vis = clamp(local_luma * 1.4 + 0.08, 0.08, 1.35);
+                let env_vis = clamp(local_luma * 1.15 + 0.015, 0.015, 1.15);
                 let ibl_mask = select(pbr.shiny, max(pbr.shiny, pbr.metalness), (params.flags & HAS_PBR_RM) != 0u);
-                rt_ibl = decode_22(env_shine) * f_ibl * (env_vis * ibl_mask * 0.85);
+                rt_ibl = decode_22(env_shine) * f_ibl * (env_vis * ibl_mask * 0.65);
             }
             let rt_total_light = decode_22(self_lit) + rt_irrad * rt_dir_mod * contact_vis + gi_lin + decode_22(fight_added);
             colour = decode_22(base.rgb) * rt_total_light * diffuse_scale + rt_spec * pbr_specular_scale() + rt_ibl;
