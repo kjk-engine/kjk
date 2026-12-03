@@ -2397,12 +2397,12 @@ pub fn fill_grid(
     grid: Vec<u8>,
 ) {
     if let Some(mut buffer) = buffers.get_mut(&GRID) {
-        buffer.data = Some(grid);
+        let _ = crate::shader_data::replace_bytes(&mut buffer, grid);
     } else {
         let _ = buffers.insert(
             &GRID,
             bevy::render::storage::ShaderBuffer::new(
-                &grid,
+                grid,
                 bevy::asset::RenderAssetUsages::default(),
             ),
         );

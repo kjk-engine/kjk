@@ -43,7 +43,7 @@ use bevy::render::render_resource::{
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::texture::TextureCache;
-use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewDepthTexture, ViewTarget};
+use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewDepthStencilTexture, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderSystems};
 use bevy::shader::ShaderRef;
 
@@ -58,6 +58,7 @@ const RING_DISTORT: Handle<Shader> = uuid_handle!("5d7a2e90-3b18-4c6f-a4d2-9e0b7
 /// `ViewTransmissionTexture` every frame for transparent refraction (modern
 /// water, speed blur, distortions), even when `Transmissive3d` is empty.
 #[derive(Component, ExtractComponent, Clone, Copy, Default)]
+#[extract_app(bevy::render::RenderApp)]
 pub struct KeepTransmission;
 
 pub struct HeatHazePlugin;
@@ -258,7 +259,7 @@ type DrawnView = (
     &'static ExtractedView,
     &'static ViewTarget,
     Option<&'static ViewTransmissionTexture>,
-    &'static ViewDepthTexture,
+    &'static ViewDepthStencilTexture,
     Option<&'static MainPassResolutionOverride>,
 );
 

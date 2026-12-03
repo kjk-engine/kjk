@@ -19,8 +19,11 @@ use bevy::camera::CompositingSpace;
 use bevy::ecs::system::NonSendMarker;
 use bevy::input::gamepad::GamepadButton;
 use bevy::input_focus::AutoFocus;
+use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::text::{EditableText, TextCursorStyle};
+use bevy::ui::Pressed;
+use bevy::ui_widgets::{Button, TextInput};
 use vfs::{Discovery, Game, Source};
 
 use crate::settings::{Settings, install_key};
@@ -248,6 +251,7 @@ fn text(value: impl Into<String>, size: f32, color: Color) -> impl Bundle {
 fn button(act: Act, label: &str) -> impl Bundle {
     (
         Button,
+        Hovered::default(),
         act,
         Node {
             padding: UiRect::axes(px(18), px(9)),
@@ -436,6 +440,8 @@ fn game_row(page: &mut ChildSpawnerCommands, setup: &Setup, game: Game, name: &s
                     border_radius: BorderRadius::all(px(4)),
                     ..default()
                 },
+                // Bevy 0.20 edits the text only with the text input widget.
+                TextInput,
                 EditableText::new(current),
                 TextLayout::no_wrap(),
                 TextFont::from_font_size(17.0),
@@ -529,16 +535,19 @@ fn footer(page: &mut ChildSpawnerCommands, setup: &Setup) {
 }
 
 /// Mouse: a button hovered takes the focus; pressed, it acts.
-fn pointer(mut setup: ResMut<Setup>, buttons: Query<(&Interaction, &Act), Changed<Interaction>>) {
-    for (interaction, act) in &buttons {
-        match interaction {
-            Interaction::Pressed => setup.pending.push(*act),
-            Interaction::Hovered => {
-                if let Some(at) = setup.acts().iter().position(|known| known == act) {
-                    setup.focus = at;
-                }
-            }
-            Interaction::None => {}
+fn pointer(
+    mut setup: ResMut<Setup>,
+    pressed: Query<&Act, Added<Pressed>>,
+    hovered: Query<(&Hovered, &Act), Changed<Hovered>>,
+) {
+    for act in &pressed {
+        setup.pending.push(*act);
+    }
+    for (hovered, act) in &hovered {
+        if hovered.get()
+            && let Some(at) = setup.acts().iter().position(|known| known == act)
+        {
+            setup.focus = at;
         }
     }
 }
@@ -768,17 +777,19 @@ fn import(sender: &Sender<Step>) -> Result<(), String> {
 /// The buttons painted for the focus and the pointer.
 fn paint(
     setup: Res<Setup>,
-    mut buttons: Query<(&Act, &Interaction, &mut BackgroundColor, &mut BorderColor)>,
+    mut buttons: Query<(&Act, Has<Pressed>, &mut BackgroundColor, &mut BorderColor)>,
 ) {
     let acts = setup.acts();
     let focused = acts.get(setup.focus).copied();
-    for (act, interaction, mut background, mut border) in &mut buttons {
+    for (act, pressed, mut background, mut border) in &mut buttons {
         let focus = Some(*act) == focused;
         *border = BorderColor::all(if focus { ACCENT } else { EDGE });
-        background.0 = match interaction {
-            Interaction::Pressed => ACCENT.darker(0.35),
-            _ if focus => PANEL.lighter(0.06),
-            _ => PANEL,
+        background.0 = if pressed {
+            ACCENT.darker(0.35)
+        } else if focus {
+            PANEL.lighter(0.06)
+        } else {
+            PANEL
         };
     }
 }

@@ -615,8 +615,8 @@ fn track_meshes(
     }
     for (entity, tag) in &tagged {
         models.forget(entity);
-        if tag.0 & OWNER_TAG != 0 {
-            let model = tag.0 & !OWNER_TAG;
+        if tag.value & OWNER_TAG != 0 {
+            let model = tag.value & !OWNER_TAG;
             models.of.entry(model).or_default().push(entity);
             models.model_of.insert(entity, model);
         }
@@ -1464,6 +1464,7 @@ fn pipeline(
             ..default()
         },
         fragment: Some(FragmentState {
+            constants: Vec::new(),
             shader: SHADER,
             shader_defs,
             entry_point: None,

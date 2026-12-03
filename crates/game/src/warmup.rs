@@ -874,16 +874,14 @@ struct Stall {
 fn watch(
     cache: Res<PipelineCache>,
     compiled: Res<Compiled>,
-    windows: Option<Res<bevy::render::view::ExtractedWindows>>,
+    windows: Query<&bevy::render::view::ExtractedWindow, With<bevy::window::PrimaryWindow>>,
     mut ready: Local<Vec<bool>>,
     mut stall: Local<Stall>,
 ) {
     let counts = &compiled.0;
-    let minimized = windows.as_deref().is_some_and(|ws| {
-        ws.primary
-            .and_then(|id| ws.windows.get(&id))
-            .is_some_and(|w| w.physical_width == 0 || w.physical_height == 0)
-    });
+    let minimized = windows
+        .iter()
+        .any(|w| w.physical_width == 0 || w.physical_height == 0);
     let warm = counts.stage.load(Ordering::Relaxed) == WARM;
     let stall = &mut *stall;
     let waiting_set: HashSet<usize> = (cache.waiting_pipelines())
@@ -1000,6 +998,7 @@ fn label(pipeline: &bevy::render::render_resource::CachedPipeline) -> String {
     let label = match &pipeline.descriptor {
         PipelineDescriptor::RenderPipelineDescriptor(descriptor) => &descriptor.label,
         PipelineDescriptor::ComputePipelineDescriptor(descriptor) => &descriptor.label,
+        PipelineDescriptor::MeshPipelineDescriptor(descriptor) => &descriptor.label,
     };
     label.as_deref().unwrap_or("(no label)").to_string()
 }
@@ -1017,7 +1016,7 @@ fn key(pipeline: &bevy::render::render_resource::CachedPipeline) -> String {
     let defs = |defs: &[bevy::shader::ShaderDefVal]| {
         defs.iter()
             .map(|def| match def {
-                bevy::shader::ShaderDefVal::Bool(name, true) => name.clone(),
+                bevy::shader::ShaderDefVal::Bool(name, true) => name.to_string(),
                 bevy::shader::ShaderDefVal::Bool(name, false) => format!("{name}=false"),
                 bevy::shader::ShaderDefVal::Int(name, value) => format!("{name}={value}"),
                 bevy::shader::ShaderDefVal::UInt(name, value) => format!("{name}={value}"),
@@ -1071,6 +1070,8 @@ fn key(pipeline: &bevy::render::render_resource::CachedPipeline) -> String {
             shader(&descriptor.shader),
             defs(&descriptor.shader_defs)
         ),
+        // kjk makes no task and mesh shader pipelines.
+        PipelineDescriptor::MeshPipelineDescriptor(_) => "mesh shader pipeline".to_string(),
     }
 }
 

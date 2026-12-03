@@ -59,6 +59,7 @@ pub(crate) struct VolumetricsPass;
 
 /// Marks a single-sample linear HDR scene camera eligible for volumetric scattering.
 #[derive(Component, ExtractComponent, Clone, Copy)]
+#[extract_app(bevy::render::RenderApp)]
 pub(crate) struct VolumetricsEnabled;
 
 /// Fitted lights of the active scene kept on CPU for volumetric selection (`scene.rs`).
@@ -74,6 +75,7 @@ struct VolLight {
 
 /// Extracted frame parameters consumed by `volumetrics.wgsl`.
 #[derive(Resource, ExtractResource, Clone)]
+#[extract_app(bevy::render::RenderApp)]
 struct VolumetricState {
     sun_dir: Vec4,
     sun_color: Vec4,
@@ -433,6 +435,7 @@ fn init(mut commands: Commands, cache: Res<PipelineCache>, fullscreen: Res<Fulls
         layout: vec![march_layout.clone()],
         vertex: fullscreen.to_vertex_state(),
         fragment: Some(FragmentState {
+            constants: Vec::new(),
             shader: SHADER,
             shader_defs: vec![ShaderDefVal::from("VOL_MARCH")],
             entry_point: Some("march_half".into()),
@@ -485,6 +488,7 @@ fn prepare(
                 layout: vec![rt_layout.clone()],
                 vertex: pipeline.fullscreen.to_vertex_state(),
                 fragment: Some(FragmentState {
+                    constants: Vec::new(),
                     shader: SHADER_RT,
                     shader_defs: vec![
                         ShaderDefVal::from("VOL_MARCH"),
@@ -524,6 +528,7 @@ fn prepare(
                     layout: vec![pipeline.composite_layout.clone()],
                     vertex: pipeline.fullscreen.to_vertex_state(),
                     fragment: Some(FragmentState {
+                        constants: Vec::new(),
                         shader: SHADER,
                         shader_defs: vec![ShaderDefVal::from("VOL_COMPOSITE")],
                         entry_point: Some("composite_upsample".into()),

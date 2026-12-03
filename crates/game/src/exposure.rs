@@ -63,9 +63,11 @@ pub struct PreNeuralInputs {
 /// Marks a single-sample scene camera eligible for GPU exposure metering or
 /// reactive-mask generation inside [`PreNeuralSlot`].
 #[derive(Component, ExtractComponent, Clone, Copy)]
+#[extract_app(bevy::render::RenderApp)]
 pub(crate) struct MeteredExposureEnabled;
 
 #[derive(Resource, ExtractResource, Clone, Copy, Default)]
+#[extract_app(bevy::render::RenderApp)]
 pub(crate) struct ExposureFrame {
     pub(crate) dt: f32,
     pub(crate) reset: bool,

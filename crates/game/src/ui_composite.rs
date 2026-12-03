@@ -35,6 +35,7 @@ const SHADER: Handle<Shader> = uuid_handle!("8e0b6a41-27c3-4f5d-9a1e-6c4d2b7f3e9
 /// On the camera that composites: the screens' image, the snapshot image for
 /// seamless menu transitions, and the frame's gamma (1 as drawn).
 #[derive(Component, ExtractComponent, Clone, PartialEq)]
+#[extract_app(bevy::render::RenderApp)]
 pub struct UiComposite {
     pub screens: Handle<Image>,
     pub previous: Handle<Image>,

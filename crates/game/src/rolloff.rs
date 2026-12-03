@@ -98,17 +98,20 @@ impl LightingMode {
 
 /// On a scene camera whose HDR frame is tonemapped into `[0, 1]` sRGB.
 #[derive(Component, ExtractComponent, Clone, Copy)]
+#[extract_app(bevy::render::RenderApp)]
 pub struct RollOff;
 
 /// On an Enhanced scene camera using multi-sample MSAA (`2x`/`4x`), whose
 /// resolved main pass stays gamma-encoded and converts to linear before bloom.
 #[derive(Component, ExtractComponent, Clone, Copy)]
+#[extract_app(bevy::render::RenderApp)]
 pub(crate) struct DecodeBeforeBloom;
 
 /// On a Classic-lighting scene camera using DLSS (`Hdr` float target), which
 /// decodes gamma to linear before DLSS (`PreNeuralSlot`) and re-encodes back
 /// to Classic sRGB `[0, 1]` after DLSS (`RollOffPass`).
 #[derive(Component, ExtractComponent, Clone, Copy)]
+#[extract_app(bevy::render::RenderApp)]
 pub(crate) struct ClassicDlssGuard;
 
 /// Whether the Classic + DLSS linear guard should be active on this camera.

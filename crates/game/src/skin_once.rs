@@ -266,6 +266,7 @@ pub(crate) fn init(mut commands: Commands, cache: Res<PipelineCache>, device: Re
     );
     let pipeline = wanted().then(|| {
         cache.queue_compute_pipeline(ComputePipelineDescriptor {
+            constants: Vec::new(),
             label: Some("skin_once".into()),
             layout: vec![shared_layout.clone(), source_layout.clone()],
             immediate_size: 0,

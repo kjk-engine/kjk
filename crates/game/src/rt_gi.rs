@@ -68,6 +68,7 @@ fn debug_mode() -> u32 {
 /// Marks the one scene camera whose view updates the DDGI volume, so the probe update runs
 /// once per frame and not again for every overlay camera.
 #[derive(Component, ExtractComponent, Clone, Copy)]
+#[extract_app(bevy::render::RenderApp)]
 pub(crate) struct RtGiEnabled;
 
 /// GPU buffer and compute pipeline backing the live DDGI volume.
@@ -90,6 +91,7 @@ impl RtGiResources {
 
 /// Frame parameters extracted from main world into render world for `rt_gi.wgsl`.
 #[derive(Resource, ExtractResource, Clone, Default)]
+#[extract_app(bevy::render::RenderApp)]
 struct RtGiState {
     active: bool,
     flags: i32,

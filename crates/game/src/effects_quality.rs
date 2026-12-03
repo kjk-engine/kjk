@@ -65,7 +65,7 @@ use bevy::render::render_resource::{
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::sync_world::MainEntity;
 use bevy::render::texture::{CachedTexture, TextureCache};
-use bevy::render::view::{ExtractedView, ViewDepthTexture, ViewTarget};
+use bevy::render::view::{ExtractedView, ViewDepthStencilTexture, ViewTarget};
 use bevy::shader::ShaderDefVal;
 
 use crate::material::EMITTERS_LAST;
@@ -112,6 +112,7 @@ impl EffectsQuality {
 
 /// On a 3D camera whose particles are drawn at half size.
 #[derive(Component, ExtractComponent, Clone, Copy)]
+#[extract_app(bevy::render::RenderApp)]
 pub struct HalfSizeParticles;
 
 pub struct EffectsQualityPlugin;
@@ -244,7 +245,7 @@ fn level_particle_facts(
                     made.particles.id() != crate::material::NO_PARTICLES.id() && !made.listed_quads
                 })
                 .and_then(|made| buffers.get(&made.particles))
-                .and_then(|buffer| buffer.data.as_deref())
+                .and_then(crate::shader_data::bytes)
             else {
                 continue;
             };
@@ -466,6 +467,7 @@ fn make_passes(
         layout: vec![downsample_layout.clone()],
         vertex: fullscreen.to_vertex_state(),
         fragment: Some(FragmentState {
+            constants: Vec::new(),
             shader: SHADER,
             shader_defs: defs.clone(),
             entry_point: Some("downsample".into()),
@@ -486,6 +488,7 @@ fn make_passes(
         layout: vec![composite_layout.clone()],
         vertex: fullscreen.to_vertex_state(),
         fragment: Some(FragmentState {
+            constants: Vec::new(),
             shader: SHADER,
             shader_defs: defs,
             entry_point: Some("composite".into()),
@@ -671,7 +674,7 @@ fn hold_back(
 type DrawnView = (
     &'static ExtractedCamera,
     &'static ViewTarget,
-    &'static ViewDepthTexture,
+    &'static ViewDepthStencilTexture,
     Option<&'static MainPassResolutionOverride>,
 );
 
@@ -716,7 +719,7 @@ fn draw_half_size(
     let bindings = device.create_bind_group(
         "half_size_depth",
         &cache.get_bind_group_layout(&frame.passes.downsample_layout),
-        &BindGroupEntries::single(depth.view()),
+        &BindGroupEntries::single(crate::prepasses::depth_view(depth)),
     );
     {
         let mut pass = ctx
@@ -744,7 +747,7 @@ fn draw_half_size(
         "half_size_composite",
         &cache.get_bind_group_layout(&frame.passes.composite_layout),
         &BindGroupEntries::sequential((
-            depth.view(),
+            crate::prepasses::depth_view(depth),
             &frame.colour.default_view,
             &frame.depth.default_view,
         )),

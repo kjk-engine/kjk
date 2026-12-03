@@ -409,17 +409,17 @@ fn read_back(stamps: Res<FrameStamps>, load: Res<GpuLoad>, queue: Res<RenderQueu
         let load = load.clone();
         let began = slot.began;
         slot.read.slice(..).map_async(MapMode::Read, move |result| {
-            if result.is_err() {
-                load.with(|measured| measured.lost.stale += 1);
-            } else {
-                let [begin, end] = {
-                    let data = read.slice(..).get_mapped_range();
+            let stamps = result.is_ok().then(|| {
+                let stamps = read.slice(..).get_mapped_range().ok().map(|data| {
                     let at = |offset: usize| {
                         u64::from_le_bytes(data[offset..offset + 8].try_into().expect("8 bytes"))
                     };
                     [at(0), at(8)]
-                };
+                });
                 read.unmap();
+                stamps
+            });
+            if let Some(Some([begin, end])) = stamps {
                 let was = [
                     last[0].swap(begin, Ordering::Relaxed),
                     last[1].swap(end, Ordering::Relaxed),
@@ -439,6 +439,8 @@ fn read_back(stamps: Res<FrameStamps>, load: Res<GpuLoad>, queue: Res<RenderQueu
                         Reading::Impossible => measured.lost.impossible += 1,
                     }
                 });
+            } else {
+                load.with(|measured| measured.lost.stale += 1);
             }
             state.store(FREE, Ordering::Release);
         });

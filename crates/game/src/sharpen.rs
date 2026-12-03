@@ -68,6 +68,7 @@ pub fn strength(display: &Display) -> f32 {
 /// On the scene camera under a temporal choice: how strongly its resolved
 /// frame is sharpened, from 0 (not at all) to 1.
 #[derive(Component, ExtractComponent, Clone, Copy, Debug, PartialEq)]
+#[extract_app(bevy::render::RenderApp)]
 pub struct Sharpen {
     pub strength: f32,
 }

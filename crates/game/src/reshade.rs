@@ -33,6 +33,7 @@ use bevy::ecs::message::Messages;
 use bevy::input::mouse::{
     AccumulatedMouseMotion, AccumulatedMouseScroll, MouseButtonInput, MouseMotion, MouseWheel,
 };
+use bevy::pbr::ScreenSpaceTransmission;
 use bevy::prelude::*;
 use bevy::render::camera::TemporalJitter;
 use bevy::render::render_resource::binding_types::{texture_depth_2d, uniform_buffer};
@@ -45,7 +46,7 @@ use bevy::render::render_resource::{
     TextureFormat, TextureUsages, TextureViewId,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
-use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewDepthTexture, ViewTarget};
+use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewDepthStencilTexture, ViewTarget};
 use bevy::render::{RenderApp, RenderStartup};
 use bevy::window::CursorMoved;
 
@@ -228,15 +229,20 @@ pub(crate) fn keeps_depth_choice(env: Option<&str>, loaded: bool) -> bool {
 /// world's depth stays in it until the frame is presented. The overlays draw
 /// only blended quads, which neither test nor write depth
 /// (`OdysseyMaterial::on_top`), so they look the same either way.
-pub(crate) fn overlay_camera() -> Camera3d {
-    if KEEPS_DEPTH.load(Ordering::Relaxed) {
+///
+/// The overlays draw `OdysseyMaterial`, whose shader reads the transmission
+/// texture. Bevy binds that texture only for a camera with
+/// `ScreenSpaceTransmission`, which Bevy no longer adds to every `Camera3d`.
+pub(crate) fn overlay_camera() -> (Camera3d, ScreenSpaceTransmission) {
+    let camera = if KEEPS_DEPTH.load(Ordering::Relaxed) {
         Camera3d {
             depth_load_op: Camera3dDepthLoadOp::Load,
             ..default()
         }
     } else {
         Camera3d::default()
-    }
+    };
+    (camera, ScreenSpaceTransmission::default())
 }
 
 /// Maps `VisualSettings::overlay_key` to its Bevy `KeyCode`.
@@ -403,7 +409,7 @@ fn refresh_external_facts(
 /// or `None` when they can.
 ///
 /// Upscaled TAA / DLSS modes rescale `ViewPrepassTextures::depth` into the
-/// full-window `ViewDepthTexture` (`rescale_depth`), so only MSAA > 1 remains
+/// full-window `ViewDepthStencilTexture` (`rescale_depth`), so only MSAA > 1 remains
 /// incompatible with ReShade's depth buffer.
 pub(crate) fn depth_limit(used: Antialias) -> Option<&'static str> {
     match used {
@@ -416,7 +422,7 @@ pub(crate) fn depth_limit(used: Antialias) -> Option<&'static str> {
 }
 
 /// Whether `rescale_depth` should expand the sub-viewport prepass depth into
-/// the full-window `ViewDepthTexture` for ReShade this frame.
+/// the full-window `ViewDepthStencilTexture` for ReShade this frame.
 pub(crate) fn should_rescale_depth(
     keeps_depth: bool,
     drawn: UVec2,
@@ -538,7 +544,7 @@ struct ViewDepthRescaleCache {
 
 type RescaleDepthView = (
     &'static ExtractedView,
-    &'static ViewDepthTexture,
+    &'static ViewDepthStencilTexture,
     &'static Msaa,
     Option<&'static ViewPrepassTextures>,
     Option<&'static MainPassResolutionOverride>,
@@ -546,7 +552,7 @@ type RescaleDepthView = (
 );
 
 /// Expands the sub-viewport prepass depth (`0..drawn`) into the full-window
-/// `ViewDepthTexture` (`0..full`) after upscaling completes, so ReShade's
+/// `ViewDepthStencilTexture` (`0..full`) after upscaling completes, so ReShade's
 /// depth effects line up with the fullscreen upscaled image.
 #[allow(clippy::too_many_arguments)]
 fn rescale_depth(
@@ -559,7 +565,7 @@ fn rescale_depth(
     mut ctx: RenderContext,
 ) {
     let (extracted, view_depth, msaa, prepass, resolution, jitter) = view.into_inner();
-    let tex_size = view_depth.texture.size();
+    let tex_size = view_depth.texture().size();
     let full = UVec2::new(tex_size.width, tex_size.height);
     let drawn = resolution.map_or(full, |r| r.0);
     let prepass_depth = prepass.and_then(|p| p.depth.as_ref());
@@ -575,10 +581,10 @@ fn rescale_depth(
     let (Some(pipelines), Some(prepass_depth)) = (pipelines.as_deref_mut(), prepass_depth) else {
         return;
     };
-    if prepass_depth.texture.texture.id() == view_depth.texture.id() {
+    if prepass_depth.texture.texture.id() == view_depth.texture().id() {
         return;
     }
-    let pipeline_id = pipelines.depth_pipeline(&cache, view_depth.texture.format());
+    let pipeline_id = pipelines.depth_pipeline(&cache, view_depth.texture().format());
     let Some(pipeline) = cache.get_render_pipeline(pipeline_id) else {
         return;
     };
@@ -639,7 +645,10 @@ fn rescale_depth(
         label: Some("reshade_depth_rescale"),
         color_attachments: &[],
         depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
-            view: view_depth.view(),
+            view: view_depth
+                .attachment
+                .depth_stencil_views()
+                .attachment_view(),
             depth_ops: Some(Operations {
                 load: LoadOp::Load,
                 store: StoreOp::Store,
@@ -655,9 +664,9 @@ fn rescale_depth(
     pass.draw(0..3, 0..1);
 }
 
-/// Renders `ViewDepthTexture` onto `ViewTarget` when `KJK_RESHADE_DEPTH_DEBUG=1`.
+/// Renders `ViewDepthStencilTexture` onto `ViewTarget` when `KJK_RESHADE_DEPTH_DEBUG=1`.
 fn debug_view_depth(
-    view: ViewQuery<(&ViewDepthTexture, &ViewTarget, &Msaa)>,
+    view: ViewQuery<(&ViewDepthStencilTexture, &ViewTarget, &Msaa)>,
     mut pipelines: Option<ResMut<DepthRescalePipelines>>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
@@ -669,7 +678,7 @@ fn debug_view_depth(
     let (view_depth, target, msaa) = view.into_inner();
     if *msaa != Msaa::Off
         || !view_depth
-            .texture
+            .texture()
             .usage()
             .contains(TextureUsages::TEXTURE_BINDING)
     {
@@ -686,7 +695,7 @@ fn debug_view_depth(
     let bind_group = device.create_bind_group(
         "reshade_depth_debug",
         &layout,
-        &BindGroupEntries::single(view_depth.view()),
+        &BindGroupEntries::single(crate::prepasses::depth_view(view_depth)),
     );
     let post = target.post_process_write();
     let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {

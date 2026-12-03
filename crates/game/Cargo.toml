@@ -48,6 +48,9 @@ toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 wgpu = { version = "30", default-features = false }
 saves.workspace = true
 image.workspace = true
+# The shadow maps' view matrix (`glam::camera::rh::view::look_at_mat4`),
+# which Bevy does not re-export. It is the glam Bevy itself uses.
+glam.workspace = true
 lz4_flex.workspace = true
 # The window's icon (`src/window_icon.rs`), on bevy's own winit.
 winit = { version = "0.30", default-features = false }

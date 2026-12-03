@@ -1735,9 +1735,7 @@ pub(crate) fn blank_quads(quads: usize) -> Mesh {
 
 /// `bytes` as a pulled spray's list: moved to the GPU, not kept.
 pub(crate) fn particle_list(bytes: Vec<u8>) -> ShaderBuffer {
-    let mut buffer = ShaderBuffer::new(&[], bevy::asset::RenderAssetUsages::RENDER_WORLD);
-    buffer.data = Some(bytes);
-    buffer
+    ShaderBuffer::new(bytes, bevy::asset::RenderAssetUsages::RENDER_WORLD)
 }
 
 /// A spray under `parent` for each emitter of a model (`fx`, `ir`, its
@@ -2099,7 +2097,7 @@ impl Spray {
                 let quads = bytes.len() / (4 * PARTICLE_BYTES);
                 if quads == pulled.quads {
                     if let Some(mut buffer) = buffers.get_mut(&pulled.buffer)
-                        && let Some(spare) = buffer.data.replace(bytes)
+                        && let Some(spare) = crate::shader_data::replace_bytes(&mut buffer, bytes)
                     {
                         self.spare = spare;
                     }

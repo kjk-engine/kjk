@@ -62,6 +62,7 @@ pub(crate) struct SsrPass;
 
 /// Marks a single-sample linear HDR scene camera eligible for Screen-Space Reflections.
 #[derive(Component, ExtractComponent, Clone, Copy)]
+#[extract_app(bevy::render::RenderApp)]
 pub(crate) struct SsrEnabled;
 
 #[derive(Clone, Copy, ShaderType)]
@@ -342,6 +343,7 @@ fn prepare(
                     layout: vec![layout],
                     vertex: pipeline.fullscreen.to_vertex_state(),
                     fragment: Some(FragmentState {
+                        constants: Vec::new(),
                         shader,
                         shader_defs,
                         entry_point: Some("trace_half".into()),
@@ -363,6 +365,7 @@ fn prepare(
                         layout: vec![pipeline.composite_layout.clone()],
                         vertex: pipeline.fullscreen.to_vertex_state(),
                         fragment: Some(FragmentState {
+                            constants: Vec::new(),
                             shader: SHADER,
                             shader_defs: vec![ShaderDefVal::from("SSR_HALF_COMPOSITE")],
                             entry_point: Some("composite_half".into()),

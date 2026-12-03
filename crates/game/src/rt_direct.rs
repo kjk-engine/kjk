@@ -66,6 +66,7 @@ fn debug_mode() -> u32 {
 }
 
 #[derive(Component, ExtractComponent, Clone, Copy)]
+#[extract_app(bevy::render::RenderApp)]
 pub(crate) struct RtDirectEnabled;
 
 type RtDirectBindKey = (usize, [TextureViewId; 3], [BufferId; 2]);
@@ -95,6 +96,7 @@ impl RtDirectResources {
 
 /// Extracted frame state controlling `rt_direct.wgsl`.
 #[derive(Resource, ExtractResource, Clone, Default)]
+#[extract_app(bevy::render::RenderApp)]
 struct RtDirectState {
     active: bool,
     force_baked: bool,

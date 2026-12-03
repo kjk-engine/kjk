@@ -309,6 +309,7 @@ pub fn install(world: &mut World, installer: Option<Arc<Installer>>) {
 /// modulation (xyz) and saturation (w), the noise's strength (x) and the
 /// frame's seed (y).
 #[derive(Component, ExtractComponent, Clone, Copy, PartialEq)]
+#[extract_app(bevy::render::RenderApp)]
 pub struct VideoGrade {
     tint: Vec4,
     noise: Vec4,

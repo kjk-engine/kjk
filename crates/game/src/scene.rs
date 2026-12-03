@@ -233,14 +233,14 @@ impl Culling {
 /// The tag a mesh of room `room` carries. It is the room's index plus 1,
 /// so a mesh with no tag (0) is in no room (`odyssey.wgsl` `mesh_room`).
 fn room_tag(room: usize) -> bevy::mesh::MeshTag {
-    bevy::mesh::MeshTag(room as u32 + 1)
+    bevy::mesh::MeshTag::new(room as u32 + 1)
 }
 
 /// The `MeshTag` of a mesh of model `model`, a character's or a
 /// placeable's: the model with `shadows::OWNER_TAG` set. Its own capsules
 /// or box cast no shadow on it (`odyssey.wgsl`'s `near_casters`).
 fn owner_tag(model: usize) -> bevy::mesh::MeshTag {
-    bevy::mesh::MeshTag(crate::shadows::OWNER_TAG | model as u32)
+    bevy::mesh::MeshTag::new(crate::shadows::OWNER_TAG | model as u32)
 }
 
 pub(crate) fn span(points: impl IntoIterator<Item = Vec3>) -> Option<(Vec3, Vec3)> {
@@ -887,10 +887,14 @@ fn scene_camera(scene: &LoadedScene) -> impl Bundle {
 }
 
 /// What a scene's camera sees with, which every pipeline it draws with
-/// depends on (`warmup::prewarm` makes one the same).
+/// depends on (`warmup::prewarm` makes one the same). Heat haze, glow
+/// shells, refraction, speed blur, ring distortion and the modern water read
+/// the transmission texture, which Bevy binds only for a camera with
+/// `ScreenSpaceTransmission`.
 pub(crate) fn camera_view() -> impl Bundle {
     (
         Camera3d::default(),
+        bevy::pbr::ScreenSpaceTransmission::default(),
         crate::heat_haze::KeepTransmission,
         encoded_view(),
         Projection::Perspective(PerspectiveProjection {
@@ -2503,7 +2507,7 @@ fn update_water_sdf(
     };
     let _ = images.insert(&crate::water_sdf::WATER_SDF, sdf_img);
     if let Some(mut buf) = buffers.get_mut(&crate::water_sdf::WATER_SDF_PARAMS) {
-        buf.set_data(params);
+        crate::shader_data::set(&mut buf, &params);
     }
 }
 
@@ -2713,7 +2717,7 @@ pub(crate) fn spawn_scene(
             // An area under Enhanced Lightmaps with no bake the game shows,
             // after one with a bake: its rooms take no fitted light, as under
             // Enhanced.
-            buffer.data = Some(crate::fitted_lights::no_grid());
+            let _ = crate::shader_data::replace_bytes(&mut buffer, crate::fitted_lights::no_grid());
         }
     }
     let root = commands
@@ -3124,7 +3128,7 @@ pub(crate) fn minimized_frame(
 /// indirect buffers cost the render app 4 to 9 ms a frame (more the more
 /// views: each overlay camera, each shadow map) for nothing a frame here
 /// draws less of; the frames are the same.
-fn lean_camera(add: On<Add, Camera>, mut commands: Commands) {
+fn lean_camera(add: On<Add<Camera>>, mut commands: Commands) {
     commands
         .entity(add.entity)
         .insert((ClusterConfig::None, NoIndirectDrawing));

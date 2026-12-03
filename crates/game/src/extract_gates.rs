@@ -34,7 +34,7 @@ use bevy::render::gpu_readback::Readback;
 use bevy::render::occlusion_culling::OcclusionCulling;
 use bevy::render::{ExtractSchedule, RenderApp};
 use bevy::sprite_render::{
-    ColorMaterial, Material2d, MeshMaterial2d, SpriteMaterial, TilemapChunkMaterial,
+    ColorMaterial, Material2d, MeshMaterial2d, SpriteMeshMaterial, TilemapChunkMaterial,
 };
 use bevy::ui_render::RenderUiSystems;
 
@@ -120,10 +120,6 @@ fn any<F: QueryFilter + 'static>() -> Watch {
         let query = query.get_or_insert_with(|| QueryState::new(world));
         query.iter(world).next().is_some()
     })
-}
-
-fn either(mut first: Watch, mut second: Watch) -> Watch {
-    Box::new(move |world| first(world) || second(world))
 }
 
 fn messages<A: Asset>() -> Watch {
@@ -229,8 +225,8 @@ fn material_2d<M: Material2d>(gates: &mut Gates) {
             last_seen: 0,
         },
         [generic(
-            "bevy_render::render_asset::extract_render_asset",
-            &format!("bevy_sprite_render::mesh2d::material::PreparedMaterial2d<{ty}>"),
+            "bevy_render::erased_render_asset::extract_erased_render_asset",
+            &format!("bevy_sprite_render::mesh2d::material::MeshMaterial2d<{ty}>"),
         )],
     );
     gates.push(
@@ -273,7 +269,7 @@ fn camera_feature<C: Component>(gates: &mut Gates) {
     gates.add(
         any::<With<C>>(),
         [generic(
-            "bevy_render::extract_component::extract_components",
+            "bevy_extract::extract_component::extract_components",
             type_name::<C>(),
         )],
     );
@@ -284,29 +280,30 @@ fn gates() -> Gates {
     let ui = gates.add(any::<With<Node>>(), []);
     debug_assert_eq!(ui, UI);
 
+    // A sprite is drawn as a `Mesh2d` with a `SpriteMeshMaterial`, so the
+    // mesh and material gates below cover it. Only 2D text has its own system.
     gates.add(
-        either(any::<With<Sprite>>(), any::<With<Text2d>>()),
-        [
-            system("bevy_sprite_render::render::extract_sprites"),
-            system("bevy_sprite_render::text2d::extract_text2d_sprite"),
-        ],
+        any::<With<Text2d>>(),
+        [system("bevy_sprite_render::text2d::extract_text2d_sprite")],
     );
     gates.add(
         any::<With<Camera2d>>(),
         [
             system("bevy_core_pipeline::core_2d::extract_core_2d_camera_phases"),
             generic(
-                "bevy_render::extract_component::extract_components",
+                "bevy_extract::extract_component::extract_components",
                 type_name::<Camera2d>(),
             ),
         ],
     );
     gates.add(
         any::<With<Mesh2d>>(),
-        [system("bevy_sprite_render::mesh2d::mesh::extract_mesh2d")],
+        [system(
+            "bevy_sprite_render::mesh2d::mesh::extract_2d_meshes",
+        )],
     );
     material_2d::<ColorMaterial>(&mut gates);
-    material_2d::<SpriteMaterial>(&mut gates);
+    material_2d::<SpriteMeshMaterial>(&mut gates);
     material_2d::<TilemapChunkMaterial>(&mut gates);
 
     let atmosphere = gates.add(
@@ -357,7 +354,7 @@ fn gates() -> Gates {
                 type_name::<EnvironmentMapLight>(),
             ),
             generic(
-                "bevy_render::extract_instances::extract_all",
+                "bevy_extract::extract_instances::extract_all",
                 "bevy_pbr::light_probe::environment_map::EnvironmentMapIds",
             ),
         ],

@@ -402,7 +402,7 @@ impl Plugin for RayStructuresPlugin {
                 .resource_mut::<Assets<bevy::render::storage::ShaderBuffer>>()
                 .get_mut(&crate::dangly::SWAY)
         {
-            list.buffer_description.usage |= BufferUsages::BLAS_INPUT;
+            list.buffer_usage |= BufferUsages::BLAS_INPUT;
         }
         if queries.available {
             app.init_resource::<RayProps>()

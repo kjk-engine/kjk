@@ -112,7 +112,7 @@ impl Plugin for GrassPlugin {
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
-            .insert(&CLOCK, ShaderBuffer::from(Vec4::ZERO));
+            .insert(&CLOCK, crate::shader_data::buffer_of(&Vec4::ZERO));
         app.add_plugins(MaterialPlugin::<GrassMaterial>::default())
             .add_systems(
                 Update,
@@ -696,7 +696,7 @@ fn blow(
     if clock != *written
         && let Some(mut buffer) = buffers.get_mut(&CLOCK)
     {
-        buffer.set_data(clock.extend(0.0));
+        crate::shader_data::set(&mut buffer, &clock.extend(0.0));
         *written = clock;
     }
 }

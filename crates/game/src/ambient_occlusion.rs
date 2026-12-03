@@ -226,9 +226,12 @@ pub(crate) fn active_level(
 pub(crate) fn component(
     quality_level: ScreenSpaceAmbientOcclusionQualityLevel,
 ) -> ScreenSpaceAmbientOcclusion {
+    // Bevy 0.20 added `radius`. Its default is the radius Bevy 0.19's shader
+    // used, so the pass reaches as far as before.
     ScreenSpaceAmbientOcclusion {
         quality_level,
         constant_object_thickness: THICKNESS,
+        ..default()
     }
 }
 
@@ -355,20 +358,10 @@ fn mark(
         // A camera may be gone by the time this is applied.
         match (wanted, existing) {
             (Some(level), None) => {
-                commands
-                    .entity(camera)
-                    .try_insert(ScreenSpaceAmbientOcclusion {
-                        quality_level: level,
-                        constant_object_thickness: THICKNESS,
-                    });
+                commands.entity(camera).try_insert(component(level));
             }
             (Some(level), Some(cur)) if cur.quality_level != level => {
-                commands
-                    .entity(camera)
-                    .try_insert(ScreenSpaceAmbientOcclusion {
-                        quality_level: level,
-                        constant_object_thickness: THICKNESS,
-                    });
+                commands.entity(camera).try_insert(component(level));
             }
             (None, Some(_)) => {
                 commands
@@ -518,7 +511,7 @@ fn init(mut commands: Commands, adapter: Res<RenderAdapter>, cache: Res<Pipeline
             ),
         ),
     );
-    let defs = |pass: &str| {
+    let defs = |pass: &'static str| {
         let mut defs = vec![ShaderDefVal::from(pass)];
         if half_float {
             defs.push("USE_R16FLOAT".into());

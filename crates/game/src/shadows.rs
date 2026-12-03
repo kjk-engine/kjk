@@ -838,11 +838,17 @@ impl Plugin for ShadowsPlugin {
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
-            .insert(&AREA_SHADOWS, ShaderBuffer::from(ShadowList::default()));
+            .insert(
+                &AREA_SHADOWS,
+                crate::shader_data::buffer_of(&ShadowList::default()),
+            );
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
-            .insert(&AREA_BOXES, ShaderBuffer::from(BoxList::default()));
+            .insert(
+                &AREA_BOXES,
+                crate::shader_data::buffer_of(&BoxList::default()),
+            );
         app.init_resource::<RoomSurfaces>()
             .init_resource::<ShadowSettings>()
             .init_resource::<Casters>()
@@ -1093,9 +1099,9 @@ fn tile_view(
     };
     if is_sun(light) {
         let eye = centre + to_light * radius * 2.0;
-        let view = Mat4::look_at_rh(eye, centre, up);
+        let view = glam::camera::rh::view::look_at_mat4(eye, centre, up);
         let projection =
-            Mat4::orthographic_rh(-radius, radius, -radius, radius, radius, radius * 3.0);
+            bevy::math::proj::orthographic(-radius, radius, -radius, radius, radius, radius * 3.0);
         return Some((
             projection * view,
             TileShape {
@@ -1116,8 +1122,8 @@ fn tile_view(
         return None;
     };
     let far = distance + radius;
-    let view = Mat4::look_at_rh(at, centre, up);
-    let projection = Mat4::perspective_rh(half * 2.0, 1.0, near, far);
+    let view = glam::camera::rh::view::look_at_mat4(at, centre, up);
+    let projection = bevy::math::proj::perspective(half * 2.0, 1.0, near, far);
     Some((
         projection * view,
         TileShape {
@@ -1317,7 +1323,7 @@ fn place_boxes(
         *slot = *gpu;
     }
     if let Some(mut buffer) = buffers.get_mut(&AREA_BOXES) {
-        buffer.set_data(*list);
+        crate::shader_data::set(&mut buffer, &*list);
     }
     boxes.shown = now;
     boxes.placed = placed_now;
@@ -1758,7 +1764,7 @@ fn upload(
     if **last != *list
         && let Some(mut buffer) = buffers.get_mut(&AREA_SHADOWS)
     {
-        buffer.set_data(*list);
+        crate::shader_data::set(&mut buffer, &*list);
         *last = list;
     }
     if facts.wanted() {

@@ -1758,7 +1758,10 @@ impl Plugin for LightProbesPlugin {
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
-            .insert(&AREA_PROBES, ShaderBuffer::from(ProbeList::default()));
+            .insert(
+                &AREA_PROBES,
+                crate::shader_data::buffer_of(&ProbeList::default()),
+            );
         app.add_systems(
             PostUpdate,
             (own_armed_meshes, light_objects)
@@ -1798,8 +1801,8 @@ fn own_armed_meshes(
                 break;
             }
         }
-        let want = owner.map(|owner| MeshTag(crate::shadows::OWNER_TAG | owner as u32));
-        if want.as_ref().map(|tag| tag.0) != tag.map(|tag| tag.0) {
+        let want = owner.map(|owner| MeshTag::new(crate::shadows::OWNER_TAG | owner as u32));
+        if want.as_ref().map(|tag| tag.value) != tag.map(|tag| tag.value) {
             match want {
                 Some(want) => commands.entity(mesh).insert(want),
                 None => commands.entity(mesh).remove::<MeshTag>(),
@@ -2103,7 +2106,7 @@ fn light_objects(
             }
         }
         if let Some(mut buffer) = buffers.get_mut(&AREA_PROBES) {
-            buffer.set_data(*list);
+            crate::shader_data::set(&mut buffer, &*list);
         }
     }
     if facts.wanted() {

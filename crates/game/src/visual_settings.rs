@@ -162,6 +162,7 @@ impl OverlayKey {
 
 /// Live reactive visual settings shared between main world and render world.
 #[derive(Resource, ExtractResource, Clone, Copy, Debug, PartialEq)]
+#[extract_app(bevy::render::RenderApp)]
 pub struct VisualSettings {
     pub tonemap: TonemapMode,
     pub bloom_strength: f32,

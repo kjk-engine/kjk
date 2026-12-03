@@ -31,15 +31,17 @@ use bevy::ecs::system::lifetimeless::SRes;
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
+use bevy::render::material_bind_groups::FallbackBuffer;
+use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::{
-    AsBindGroup, AsBindGroupError, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
-    BindGroupLayoutEntry, BindingType, BlendComponent, BlendFactor, BlendOperation, BlendState,
-    BufferBindingType, ColorWrites, CompareFunction, PipelineCache, PreparedBindGroup,
-    RenderPipelineDescriptor, ShaderStages, ShaderType, SpecializedMeshPipelineError,
-    UnpreparedBindGroup,
+    AsBindGroup, AsBindGroupError, BindGroupBuilder, BindGroupEntry, BindGroupLayout,
+    BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResources, BindingType, BlendComponent,
+    BlendFactor, BlendOperation, BlendState, BufferBindingType, ColorWrites, CompareFunction,
+    OwnedBindingResource, OwnedData, PipelineCache, PreparedBindGroup, RenderPipelineDescriptor,
+    ShaderStages, ShaderType, SpecializedMeshPipelineError, UnpreparedBindingResource,
 };
 use bevy::render::renderer::RenderDevice;
-use bevy::render::storage::ShaderBuffer;
+use bevy::render::storage::{GpuShaderBuffer, ShaderBuffer};
 use bevy::shader::{ShaderDefVal, ShaderRef};
 
 pub(crate) const SHADER: Handle<Shader> = uuid_handle!("5d0f3b8e-3f7c-4d8e-9a51-0b7c2e61d4a3");
@@ -392,7 +394,7 @@ pub struct AreaLights(pub LightList);
 impl AreaLights {
     pub fn upload(&self, buffers: &mut Assets<ShaderBuffer>) {
         if let Some(mut buffer) = buffers.get_mut(&AREA_LIGHTS) {
-            buffer.set_data(self.0);
+            crate::shader_data::set(&mut buffer, &self.0);
         }
     }
 }
@@ -585,7 +587,7 @@ pub fn upload_animated(mut animated: ResMut<Animated>, mut buffers: ResMut<Asset
     if std::mem::take(&mut animated.changed)
         && let Some(mut buffer) = buffers.get_mut(&ANIMATED)
     {
-        buffer.set_data(*animated.slots);
+        crate::shader_data::set(&mut buffer, &*animated.slots);
     }
 }
 
@@ -756,14 +758,17 @@ impl Plugin for OdysseyMaterialPlugin {
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
-            .insert(&AREA_LIGHTS, ShaderBuffer::from(LightList::default()));
+            .insert(
+                &AREA_LIGHTS,
+                crate::shader_data::buffer_of(&LightList::default()),
+            );
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
             .insert(
                 &crate::fitted_lights::NO_GRID,
                 ShaderBuffer::new(
-                    &crate::fitted_lights::empty_grid(),
+                    crate::fitted_lights::empty_grid(),
                     bevy::asset::RenderAssetUsages::default(),
                 ),
             );
@@ -772,18 +777,21 @@ impl Plugin for OdysseyMaterialPlugin {
             .resource_mut::<Assets<ShaderBuffer>>()
             .insert(
                 &ANIMATED,
-                ShaderBuffer::from([GpuAnimated::NONE; ANIMATED_SLOTS]),
+                crate::shader_data::buffer_of(&[GpuAnimated::NONE; ANIMATED_SLOTS]),
             );
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
-            .insert(&NO_PARTICLES, ShaderBuffer::from([GpuParticle::default()]));
+            .insert(
+                &NO_PARTICLES,
+                crate::shader_data::buffer_of(&[GpuParticle::default()]),
+            );
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
             .insert(
                 &STAND_IN_PARTICLES,
-                ShaderBuffer::from([GpuParticle::default()]),
+                crate::shader_data::buffer_of(&[GpuParticle::default()]),
             );
         let _ = app.world_mut().resource_mut::<Assets<Image>>().insert(
             &crate::water_spectrum::WATER_SPECTRUM,
@@ -802,7 +810,7 @@ impl Plugin for OdysseyMaterialPlugin {
             .resource_mut::<Assets<ShaderBuffer>>()
             .insert(
                 &crate::water_sdf::WATER_SDF_PARAMS,
-                ShaderBuffer::from(crate::water_sdf::WaterSdfParams::default()),
+                crate::shader_data::buffer_of(&crate::water_sdf::WaterSdfParams::default()),
             );
         crate::dangly::init_sway(app);
         app.init_resource::<AreaLights>()
@@ -847,8 +855,8 @@ fn free_rebound(
     extracted: Res<
         bevy::render::erased_render_asset::ExtractedAssets<MeshMaterial3d<OdysseyMaterial>>,
     >,
-    mut bindings: ResMut<bevy::pbr::RenderMaterialBindings>,
-    mut allocators: ResMut<bevy::pbr::MaterialBindGroupAllocators>,
+    mut bindings: ResMut<bevy::render::material_bind_groups::RenderMaterialBindings>,
+    mut allocators: ResMut<bevy::render::material_bind_groups::MaterialBindGroupAllocators>,
 ) {
     if extracted.extracted.is_empty() {
         return;
@@ -1441,6 +1449,42 @@ impl OdysseyMaterial {
     }
 }
 
+/// The bindings a `BindGroupBuilder` collected, as a `PreparedBindGroup`
+/// keeps them. Bevy's own conversion (`into_binding_resources`) is private
+/// to Bevy, so this does the same.
+fn owned_bindings(builder: BindGroupBuilder) -> BindingResources {
+    let BindGroupBuilder {
+        binding_resources,
+        data_buffer,
+    } = builder;
+    BindingResources(
+        binding_resources
+            .0
+            .into_iter()
+            .map(|(index, binding)| {
+                let owned = match binding {
+                    UnpreparedBindingResource::Buffer(buffer) => {
+                        OwnedBindingResource::Buffer(buffer)
+                    }
+                    UnpreparedBindingResource::ShaderBuffer(handle) => {
+                        OwnedBindingResource::ShaderBuffer(handle)
+                    }
+                    UnpreparedBindingResource::TextureView(dimension, view) => {
+                        OwnedBindingResource::TextureView(dimension, view)
+                    }
+                    UnpreparedBindingResource::Sampler(kind, sampler) => {
+                        OwnedBindingResource::Sampler(kind, sampler)
+                    }
+                    UnpreparedBindingResource::Data(range) => OwnedBindingResource::Data(
+                        OwnedData(data_buffer[range.start as usize..range.end as usize].to_vec()),
+                    ),
+                };
+                (index, owned)
+            })
+            .collect(),
+    )
+}
+
 /// With the structures not available, the bind group is `OdysseyBound`'s
 /// alone, made as Bevy makes a derived one. With them available, Bevy's
 /// bind groups cannot hold an acceleration structure, so the material makes
@@ -1464,18 +1508,19 @@ impl AsBindGroup for OdysseyMaterial {
         self.into()
     }
 
-    fn unprepared_bind_group(
+    fn build_bind_group(
         &self,
         layout: &BindGroupLayout,
         device: &RenderDevice,
         param: &mut SystemParamItem<'_, '_, Self::Param>,
         force_no_bindless: bool,
-    ) -> Result<UnpreparedBindGroup, AsBindGroupError> {
+        output: &mut BindGroupBuilder,
+    ) -> Result<(), AsBindGroupError> {
         if crate::ray_structures::available() {
             return Err(AsBindGroupError::CreateBindGroupDirectly);
         }
         self.bound()
-            .unprepared_bind_group(layout, device, &mut param.0, force_no_bindless)
+            .build_bind_group(layout, device, &mut param.0, force_no_bindless, output)
     }
 
     fn as_bind_group(
@@ -1483,17 +1528,20 @@ impl AsBindGroup for OdysseyMaterial {
         layout_descriptor: &BindGroupLayoutDescriptor,
         device: &RenderDevice,
         cache: &PipelineCache,
+        fallback_buffer: &FallbackBuffer,
+        shader_buffers: &RenderAssets<GpuShaderBuffer>,
         param: &mut SystemParamItem<'_, '_, Self::Param>,
     ) -> Result<PreparedBindGroup, AsBindGroupError> {
         let layout = cache.get_bind_group_layout(layout_descriptor);
-        let UnpreparedBindGroup { bindings } =
-            self.bound()
-                .unprepared_bind_group(&layout, device, &mut param.0, false)?;
-        let mut entries: Vec<BindGroupEntry> = bindings
+        let mut builder = BindGroupBuilder::default();
+        self.bound()
+            .build_bind_group(&layout, device, &mut param.0, false, &mut builder)?;
+        let mut entries: Vec<BindGroupEntry> = builder
+            .binding_resources
             .iter()
             .map(|(index, binding)| BindGroupEntry {
                 binding: *index,
-                resource: binding.get_binding(),
+                resource: binding.get_binding(fallback_buffer, shader_buffers),
             })
             .collect();
         if crate::ray_structures::available() {
@@ -1520,8 +1568,9 @@ impl AsBindGroup for OdysseyMaterial {
             });
         }
         let bind_group = device.create_bind_group(Self::label(), &layout, &entries);
+        drop(entries);
         Ok(PreparedBindGroup {
-            bindings,
+            bindings: owned_bindings(builder),
             bind_group,
         })
     }
@@ -3110,7 +3159,7 @@ fn prune_fragment_defs(defs: &mut Vec<ShaderDefVal>) {
             def,
             ShaderDefVal::Bool(name, _)
                 if matches!(
-                    name.as_str(),
+                    &**name,
                     "SKINNED"
                         | "HAS_PREVIOUS_SKIN"
                         | "SKINS_USE_UNIFORM_BUFFERS"

@@ -32,6 +32,12 @@ pub const CHECKED_BY_DEFAULT: bool = false;
 
 /// A kjk shader from its WGSL source, checked when `checked` says so. It
 /// takes the place of `Shader::from_wgsl` in `load_internal_asset!`.
+///
+/// TODO(shader conversion): Bevy 0.20 ignores shader definitions on a shader
+/// loaded as plain WGSL, so this must load every kjk shader with
+/// `Shader::from_wesl` once the files are converted to `.wesl`. The
+/// conversion also registers the shaders under `embedded://kjk/<name>.wesl`,
+/// so that `import kjk::<name>` resolves.
 pub fn wgsl(source: impl Into<std::borrow::Cow<'static, str>>, path: impl Into<String>) -> Shader {
     let mut shader = Shader::from_wgsl(source, path);
     if checked() {

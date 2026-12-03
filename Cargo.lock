@@ -3137,6 +3137,7 @@ dependencies = [
  "dlss_wgpu",
  "fmt_ja",
  "fmt_odyssey",
+ "glam 0.33.11",
  "image",
  "libc",
  "lz4_flex",
