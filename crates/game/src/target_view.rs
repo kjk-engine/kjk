@@ -117,18 +117,14 @@ pub struct Targeted {
 const TURN_SETTLE_MS: u64 = 400;
 
 /// The view turning onto an object stepped to off the screen
-/// (`Targeted::look_due`), and, once a turn ends, the number of the short
-/// turn that `project` may make next to settle the object in the middle of
-/// the screen (0 for none). `project` works out the whole turn from the
+/// (`Targeted::look_due`). `project` works out the whole turn from the
 /// scene's camera (`camera_turn`) as it starts, and `pick_view` turns the
 /// view by a share of what is left of it each frame, as a mouse would, in
 /// a time as long as the turn is wide (`turn_ms`: a half turn in
-/// `HALF_TURN_MS`). The camera swings round the character rather than
-/// turning where it stands, so a near object may end off the middle: up to
-/// `SETTLES` short turns more, each from where the camera is, bring it
-/// there.
+/// `HALF_TURN_MS`). One turn, straight onto the object: no second turn
+/// after it to correct it.
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
-pub(crate) struct LookTurn(pub Option<Turning>, pub u8);
+pub(crate) struct LookTurn(pub Option<Turning>);
 
 /// A turn under way (`LookTurn`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -138,9 +134,6 @@ pub(crate) struct Turning {
     /// What is left of the turn (degrees, as `pad::Actions::turn` takes
     /// them: x to the right, y down).
     pub rest: Vec2,
-    /// How many short turns that settle the object in the middle came
-    /// before this one, and this one, if it is one (0 for the main turn).
-    pub settles: u8,
 }
 
 /// How long the view takes to turn half round onto an object stepped to
@@ -154,26 +147,18 @@ fn turn_ms(turn: Vec2) -> f32 {
     turn.length() / 180.0 * HALF_TURN_MS
 }
 
-/// The most short turns that settle an object stepped to in the middle of
-/// the screen (`LookTurn`).
-pub(crate) const SETTLES: u8 = 3;
-
-/// Within how far of the middle of the screen (degrees each way) an object
-/// stepped to counts as there, with no turn to settle it (`LookTurn`).
-const SETTLED_DEGREES: f32 = 1.5;
-
-/// How much nearer the middle each short turn that settles an object
-/// stepped to must leave it than the one before (a share of the one
-/// before's turn), or the settling stops (`LookTurn`).
-const SETTLE_NEARER: f32 = 0.8;
+/// How many times `camera_turn` works out where the camera will stand once
+/// it has turned, and aims again from there.
+const AIM_PASSES: usize = 4;
 
 /// The turn that points the scene's camera at `middle` (the game's space,
 /// metres): degrees to the right and down, as `pad::Actions::turn` takes
-/// them. None without a scene camera. It is measured from `pivot`, the
-/// point the camera swings round as the view turns (the character's
-/// crosshair, `sim::combat::mind::crosshair`), so that the camera heads
-/// straight for the object, or else from the camera itself, for the short
-/// turns that settle it in the middle.
+/// them. None without a scene camera. The camera swings round `pivot` (the
+/// character's crosshair, `sim::combat::mind::crosshair`) as the view
+/// turns, its offset from it turning with the view: the turn is aimed from
+/// where the camera will stand when it ends, worked out again from each
+/// aim (`AIM_PASSES`), so that one turn lands on the object, with no
+/// correction after it. Without a pivot it is aimed from the camera.
 fn camera_turn(
     middle: [f32; 3],
     pivot: Option<Vec3>,
@@ -187,9 +172,24 @@ fn camera_turn(
         let flat = d.truncate().length();
         (atan2_deg(-d.z, flat), atan2_deg(d.y, d.x))
     };
+    // The view's turn as a rotation: about Z by its yaw, then down by its
+    // pitch.
+    let facing = |pitch: f32, yaw: f32| {
+        Quat::from_rotation_z(yaw.to_radians()) * Quat::from_rotation_y(pitch.to_radians())
+    };
+    let target = Vec3::from_array(middle);
     let (pitch, yaw) = angles(to_game * *place.forward());
-    let from = pivot.unwrap_or_else(|| to_game * place.translation());
-    let (to_pitch, to_yaw) = angles(Vec3::from_array(middle) - from);
+    let camera = to_game * place.translation();
+    let pivot = pivot.unwrap_or(camera);
+    // The camera's offset from the pivot in the view's own frame, which
+    // the turn carries round.
+    let offset = facing(pitch, yaw).inverse() * (camera - pivot);
+    let mut aim = angles(target - pivot);
+    for _ in 0..AIM_PASSES {
+        let at = pivot + facing(aim.0, aim.1) * offset;
+        aim = angles(target - at);
+    }
+    let (to_pitch, to_yaw) = aim;
     Some(Vec2::new(turn(yaw, to_yaw), turn(to_pitch, pitch)))
 }
 
@@ -601,7 +601,7 @@ fn project(
         Option<Res<PresentedSnapshot>>,
         Option<Res<OwnSeat>>,
     ),
-    (mut last, mut settled_off): (Local<Option<ui::vm::TargetPoint>>, Local<f32>),
+    mut last: Local<Option<ui::vm::TargetPoint>>,
 ) {
     // The point the camera swings round as the view turns: the own body's
     // crosshair (the game's space, metres).
@@ -661,37 +661,13 @@ fn project(
         && let Some((middle, _)) = body
     {
         targeted.look_due = false;
-        look_turn.1 = 0;
-        *settled_off = f32::INFINITY;
         look_turn.0 = (!seen_on_screen(middle, &cameras))
             .then(|| camera_turn(middle, pivot, &cameras))
             .flatten()
             .map(|rest| Turning {
                 left_ms: turn_ms(rest),
                 rest,
-                settles: 0,
             });
-    } else if look_turn.1 > 0 && look_turn.0.is_none() {
-        // A turn has ended: a short one more if the object is not yet in
-        // the middle of the screen, while each comes nearer. One that came
-        // no nearer met the camera's limit (a near object far below, the
-        // most the view looks down): the camera stays where it is.
-        let settles = look_turn.1;
-        look_turn.1 = 0;
-        let off = *settled_off;
-        look_turn.0 = body
-            .filter(|_| stepped_now)
-            .and_then(|(middle, _)| camera_turn(middle, None, &cameras))
-            .filter(|rest| rest.abs().max_element() > SETTLED_DEGREES)
-            .filter(|rest| rest.length() < off * SETTLE_NEARER)
-            .map(|rest| Turning {
-                left_ms: turn_ms(rest),
-                rest,
-                settles,
-            });
-        *settled_off = look_turn
-            .0
-            .map_or(f32::INFINITY, |turning| turning.rest.length());
     }
     target.reticle = targeted
         .object
@@ -1208,7 +1184,7 @@ fn target(
             natural = targeted.hold.update(picked, now);
             // While the view turns onto it, it stays, whatever the view
             // sweeps past, and counts from what the view picks at the end.
-            if look_turn.0.is_some() || look_turn.1 > 0 {
+            if look_turn.0.is_some() {
                 targeted.anchored_until = now + TURN_SETTLE_MS;
             }
             if now < targeted.anchored_until
