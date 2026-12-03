@@ -4764,8 +4764,10 @@ impl Engine<'_> {
                 let who = object(args, 0);
                 if int(args, 1) != 0 {
                     self.state.unoriented.remove(&who.0);
+                    self.state.oriented.insert(who.0);
                 } else {
                     self.state.unoriented.insert(who.0);
+                    self.state.oriented.remove(&who.0);
                 }
                 Value::Int(0)
             }

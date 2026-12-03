@@ -171,6 +171,9 @@ pub struct State {
     /// Creatures `SetOrientOnClick(FALSE)` keeps from turning in their
     /// conversations (TSL).
     pub unoriented: BTreeSet<u32>,
+    /// Creatures `SetOrientOnClick(TRUE)` turned back on although their
+    /// file says `NotReorienting` (`ObjectData::not_reorienting`).
+    pub oriented: BTreeSet<u32>,
     /// Objects `SetLockOrientationInDialog(TRUE)` keeps from turning toward
     /// the listener in conversations; persists across conversations until
     /// `SetLockOrientationInDialog(FALSE)` removes them.
@@ -890,6 +893,10 @@ impl State {
         for object in &self.unoriented {
             out.u32(*object);
         }
+        out.u32(self.oriented.len() as u32);
+        for object in &self.oriented {
+            out.u32(*object);
+        }
         out.u32(self.always_update.len() as u32);
         for object in &self.always_update {
             out.u32(*object);
@@ -1243,6 +1250,11 @@ impl State {
         }
         for _ in 0..input.u32()? {
             state.unoriented.insert(input.u32()?);
+        }
+        if input.since(crate::since::save::FIX_1003_NOT_REORIENTING) {
+            for _ in 0..input.u32()? {
+                state.oriented.insert(input.u32()?);
+            }
         }
         if input.since(crate::since::save::CLAUDE_TSL_ONDERON) {
             for _ in 0..input.u32()? {

@@ -1,0 +1,9 @@
+sim = "a creature whose file says NotReorienting does not turn to face whom it talks with"
+
+[formats]
+pack = "a creature template carries its `NotReorienting` (`ObjectData::not_reorienting`)."
+save = "the script state keeps the creatures a script turned back to facing (`State::oriented`)."
+
+[migrations]
+pack = "old packs read `not_reorienting = false`; the import step writes the store's packs again"
+save = "old saves read no creature turned back on, so each creature's file decides"
