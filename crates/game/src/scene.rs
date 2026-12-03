@@ -2579,7 +2579,7 @@ pub(crate) fn spawn_scene(
     if let Some(warmup_module) = warmup_module.as_deref_mut()
         && !loaded.name.is_empty()
     {
-        warmup_module.0 = Some(loaded.name.to_ascii_lowercase());
+        warmup_module.0 = Some(crate::warmup::module_of(&loaded.name));
     }
     let bounds = room_bounds(loaded);
     *culling = Culling {
