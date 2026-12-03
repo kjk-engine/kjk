@@ -718,10 +718,10 @@ Running and checking:
   reverse box, drawn as the Mouse Settings button is; `optsound`'s layout
   with its sliders hidden and eight copies of its Advanced button in their
   place, `screens::stack_under` and `screens::raise_to`). The eight buttons
-  open the Default Camera, Melee Camera and Guns Camera pages, set
-  whether the camera glides between them, how closely the camera follows
-  and the body's fade (`MOVEMENT.md`), open the Reticle Visibility page
-  (below), and turn the Low Health Vignette on or off
+  open the Default Camera, Melee Camera and Guns Camera pages and the
+  Reticle Visibility page (below), set whether the camera glides between
+  the cameras, how closely the camera follows and the body's fade
+  (`MOVEMENT.md`), and turn the Low Health Vignette on or off
   (`display.low_health_vignette`, on by default). While it is on and the
   HUD shows the player's health at a quarter of its most or less, a red
   vignette creeps in from the screen's edges over a second, and creeps

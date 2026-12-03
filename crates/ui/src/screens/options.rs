@@ -732,10 +732,10 @@ const CAMERA_BUTTONS: &[&str] = &[
     "BTN_DEFAULTCAM",
     "BTN_MELEE",
     "BTN_GUN",
+    "BTN_RETICLE",
     "BTN_GLIDE",
     "BTN_FOLLOW",
     "BTN_FADE",
-    "BTN_RETICLE",
     "BTN_VIGNETTE",
 ];
 
