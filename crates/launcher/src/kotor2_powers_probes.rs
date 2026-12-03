@@ -334,6 +334,7 @@ pub(crate) fn lent_with_mods_row(data: &Data, table: &str, label: &[u8]) -> Resu
         name: "override".into(),
         rank: Rank::Directory,
         resources: [((table.to_string(), ResType::TWO_DA), location)].into(),
+        hidden: Default::default(),
     }));
     let lent = resolver.lend(&data.tsl);
     let after = resolver.two_da(table).map(|parsed| parsed.cells.len());

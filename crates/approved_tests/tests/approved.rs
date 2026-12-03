@@ -10387,6 +10387,7 @@ fn synthetic_layered_resolver(
             name,
             rank,
             resources: map,
+            hidden: Default::default(),
         })
     };
     Resolver {

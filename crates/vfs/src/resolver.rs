@@ -45,7 +45,7 @@
 //! layers below resolve it, with its cells changed, so every reader of a
 //! 2DA reads the game's tables as the rulebook has them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -305,6 +305,8 @@ pub struct Layer {
     pub name: String,
     pub rank: Rank,
     pub resources: BTreeMap<ResKey, Location>,
+    /// Resource keys tombstoned by this layer, hiding any copies in lower layers.
+    pub hidden: BTreeSet<ResKey>,
 }
 
 /// The kinds of source a lookup searches, lowest first: a higher rank
@@ -762,6 +764,7 @@ impl Resolver {
             name: "chitin.key".into(),
             rank: Rank::Key,
             resources,
+            hidden: BTreeSet::new(),
         });
 
         for rim in GLOBAL_RIMS {
@@ -1120,6 +1123,7 @@ impl Resolver {
                 name: RULEBOOK.into(),
                 rank: Rank::Rulebook,
                 resources,
+                hidden: BTreeSet::new(),
             });
         }
     }
@@ -1173,6 +1177,7 @@ impl Resolver {
                     name: relative,
                     rank,
                     resources,
+                    hidden: BTreeSet::new(),
                 });
             }
             Err(error) => self.problem(&relative, error),
@@ -1245,6 +1250,7 @@ impl Resolver {
             name: format!("{label}{relative}"),
             rank: Rank::Directory,
             resources,
+            hidden: BTreeSet::new(),
         })
     }
 
@@ -1284,6 +1290,7 @@ impl Resolver {
             name: label.trim_end_matches('/').to_string(),
             rank: Rank::Directory,
             resources,
+            hidden: BTreeSet::new(),
         })
     }
 
@@ -1408,16 +1415,24 @@ impl Resolver {
 
     fn find_exact(&self, resref: &str, restype: ResType) -> Option<Resolved<'_>> {
         let key = (resref.to_string(), restype);
-        let mut holders = self
-            .layers
-            .iter()
-            .rev()
-            .filter_map(|layer| Some((&**layer, layer.resources.get(&key)?)));
-        let (layer, location) = holders.next()?;
+        let mut winner: Option<(&Layer, &Location)> = None;
+        let mut shadowed = Vec::new();
+        for layer in self.layers.iter().rev() {
+            if let Some(location) = layer.resources.get(&key) {
+                if winner.is_none() {
+                    winner = Some((&**layer, location));
+                } else {
+                    shadowed.push((&**layer, location));
+                }
+            } else if layer.hidden.contains(&key) {
+                break;
+            }
+        }
+        let (layer, location) = winner?;
         Some(Resolved {
             layer,
             location,
-            shadowed: holders.collect(),
+            shadowed,
         })
     }
 
@@ -1568,8 +1583,12 @@ impl Resolver {
     /// Every name in every layer, resolved.
     pub fn all(&self) -> BTreeMap<&ResKey, Resolved<'_>> {
         let mut all = BTreeMap::new();
+        let mut hidden = BTreeSet::new();
         for layer in self.layers.iter().rev().map(|layer| &**layer) {
             for (key, location) in &layer.resources {
+                if hidden.contains(key) {
+                    continue;
+                }
                 all.entry(key)
                     .and_modify(|resolved: &mut Resolved| resolved.shadowed.push((layer, location)))
                     .or_insert(Resolved {
@@ -1577,6 +1596,11 @@ impl Resolver {
                         location,
                         shadowed: Vec::new(),
                     });
+            }
+            for key in &layer.hidden {
+                if !layer.resources.contains_key(key) {
+                    hidden.insert(key);
+                }
             }
         }
         all

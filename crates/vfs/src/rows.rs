@@ -177,6 +177,7 @@ pub(crate) fn layer(resolver: &Resolver, maps: &RowMaps) -> Option<Layer> {
         name: ROWS.into(),
         rank: Rank::Rows,
         resources,
+        hidden: Default::default(),
     })
 }
 

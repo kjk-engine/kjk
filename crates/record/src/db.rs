@@ -15,8 +15,12 @@ use vfs::resolver::{Layer, Location, Rank, ResKey, Resolver};
 use vfs::{DirIndex, Game};
 
 use crate::id::{RecordId, gff_file_type};
-use crate::patch::{FieldOp, FieldValue, RecordPatch, parse_record_file};
+use crate::patch::{
+    FieldOp, FieldValue, RecordPatch, parse_record_file, validate_gff_label, validate_patch_offline,
+};
 use crate::solver::SolvedMod;
+
+const MAX_REC_DIR_DEPTH: usize = 32;
 
 /// Mod & source file provenance of the winning write to one record field.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -120,11 +124,166 @@ struct PendingTwoDaRef {
     mod_id: String,
     file: String,
     record: RecordId,
-    table: String,
-    row_idx: usize,
-    col_idx: usize,
     target_table: String,
     target_label: String,
+}
+
+struct TwoDaState {
+    table: TwoDa,
+    has_label_col: bool,
+    named_rows: BTreeMap<String, usize>,
+    tombstoned_rows: BTreeMap<String, usize>,
+}
+
+#[derive(Default)]
+struct ProvenanceTracker {
+    provenance: BTreeMap<(RecordId, String), FieldOrigin>,
+    add_only_list_fields: BTreeSet<(RecordId, String)>,
+    conflicts: Vec<ConflictDiagnostic>,
+}
+
+impl ProvenanceTracker {
+    fn delete_key(record: &RecordId) -> &'static str {
+        match record {
+            RecordId::TwoDa { .. } => "(row)",
+            RecordId::OverrideGff { .. } | RecordId::ModuleGff { .. } => "(record)",
+        }
+    }
+
+    fn record_delete(&mut self, record: &RecordId, mod_id: &str, file: &str) {
+        let del_key = Self::delete_key(record);
+        let keys: Vec<(RecordId, String)> = self
+            .provenance
+            .keys()
+            .filter(|(r, _)| r == record)
+            .cloned()
+            .collect();
+        let mut reported_mods = BTreeSet::new();
+        for key in keys {
+            self.add_only_list_fields.remove(&key);
+            if let Some(prev) = self.provenance.remove(&key)
+                && prev.mod_id != mod_id
+                && reported_mods.insert(prev.mod_id.clone())
+            {
+                self.conflicts.push(ConflictDiagnostic {
+                    record: record.clone(),
+                    field: del_key.to_string(),
+                    winner_mod: mod_id.to_string(),
+                    winner_file: file.to_string(),
+                    previous_mod: prev.mod_id,
+                    previous_file: prev.file,
+                });
+            }
+        }
+        self.provenance.insert(
+            (record.clone(), del_key.to_string()),
+            FieldOrigin {
+                mod_id: mod_id.to_string(),
+                file: file.to_string(),
+            },
+        );
+    }
+
+    fn record_revive_if_deleted(&mut self, record: &RecordId, mod_id: &str, file: &str) {
+        let del_key = Self::delete_key(record);
+        if let Some(prev) = self
+            .provenance
+            .remove(&(record.clone(), del_key.to_string()))
+            && prev.mod_id != mod_id
+        {
+            self.conflicts.push(ConflictDiagnostic {
+                record: record.clone(),
+                field: del_key.to_string(),
+                winner_mod: mod_id.to_string(),
+                winner_file: file.to_string(),
+                previous_mod: prev.mod_id,
+                previous_file: prev.file,
+            });
+        }
+    }
+
+    fn record_field(
+        &mut self,
+        record: &RecordId,
+        field_lower: &str,
+        mod_id: &str,
+        file: &str,
+        is_gff: bool,
+        is_add_only_list: bool,
+    ) {
+        let key = (record.clone(), field_lower.to_string());
+        if let Some(prev) = self.provenance.get(&key)
+            && prev.mod_id != mod_id
+            && !(is_add_only_list && self.add_only_list_fields.contains(&key))
+        {
+            self.conflicts.push(ConflictDiagnostic {
+                record: record.clone(),
+                field: field_lower.to_string(),
+                winner_mod: mod_id.to_string(),
+                winner_file: file.to_string(),
+                previous_mod: prev.mod_id.clone(),
+                previous_file: prev.file.clone(),
+            });
+        }
+
+        if is_gff {
+            for (idx, _) in field_lower.match_indices('.') {
+                let anc = &field_lower[..idx];
+                if let Some(prev) = self.provenance.get(&(record.clone(), anc.to_string()))
+                    && prev.mod_id != mod_id
+                {
+                    self.conflicts.push(ConflictDiagnostic {
+                        record: record.clone(),
+                        field: field_lower.to_string(),
+                        winner_mod: mod_id.to_string(),
+                        winner_file: file.to_string(),
+                        previous_mod: prev.mod_id.clone(),
+                        previous_file: prev.file.clone(),
+                    });
+                }
+            }
+            let prefix = format!("{field_lower}.");
+            for ((r, k), prev) in &self.provenance {
+                if r == record && k.starts_with(&prefix) && prev.mod_id != mod_id {
+                    self.conflicts.push(ConflictDiagnostic {
+                        record: record.clone(),
+                        field: k.clone(),
+                        winner_mod: mod_id.to_string(),
+                        winner_file: file.to_string(),
+                        previous_mod: prev.mod_id.clone(),
+                        previous_file: prev.file.clone(),
+                    });
+                }
+            }
+        }
+
+        self.provenance.insert(
+            key.clone(),
+            FieldOrigin {
+                mod_id: mod_id.to_string(),
+                file: file.to_string(),
+            },
+        );
+        if is_add_only_list {
+            self.add_only_list_fields.insert(key);
+        } else {
+            self.add_only_list_fields.remove(&key);
+        }
+    }
+}
+
+fn invalid_patch(
+    mod_id: &str,
+    file: &str,
+    record: &RecordId,
+    detail: impl Into<String>,
+) -> RecordError {
+    RecordError::InvalidPatch {
+        mod_id: mod_id.to_string(),
+        file: file.to_string(),
+        record: Box::new(record.clone()),
+        detail: detail.into(),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -170,14 +329,15 @@ impl RecordDB {
         solved_mods: &[SolvedMod],
         mod_patches: &[(String, Vec<RecordPatch>)],
     ) -> Result<Self, RecordError> {
-        let mut twodas: BTreeMap<String, TwoDa> = BTreeMap::new();
+        let mut twodas: BTreeMap<String, TwoDaState> = BTreeMap::new();
         let mut gffs: BTreeMap<GffKey, Option<Gff>> = BTreeMap::new();
         let mut module_resolvers: BTreeMap<String, Resolver> = BTreeMap::new();
+        let mut module_owners_cache: BTreeMap<ResType, BTreeMap<String, String>> = BTreeMap::new();
         let mut raw_twoda_cache: BTreeMap<String, Option<TwoDa>> = BTreeMap::new();
         let mut deleted_records: BTreeSet<RecordId> = BTreeSet::new();
-        let mut provenance: BTreeMap<(RecordId, String), FieldOrigin> = BTreeMap::new();
-        let mut conflicts: Vec<ConflictDiagnostic> = Vec::new();
-        let mut pending_twoda_refs: Vec<PendingTwoDaRef> = Vec::new();
+        let mut tracker = ProvenanceTracker::default();
+        let mut pending_twoda_refs: BTreeMap<(String, usize, usize), PendingTwoDaRef> =
+            BTreeMap::new();
 
         // Validate game alignment first.
         for (mod_id, patches) in mod_patches {
@@ -202,80 +362,77 @@ impl RecordDB {
                     let loaded = load_raw_twoda(base, table)?;
                     twodas.insert(table.clone(), loaded);
                 }
-                let tda = twodas.get_mut(table).expect("inserted above");
-                let row_idx = find_or_insert_twoda_row(tda, label);
+                let state = twodas.get_mut(table).expect("inserted above");
+                let row_idx = find_or_insert_twoda_row_state(state, label, patch.deleted);
 
                 if patch.deleted {
-                    record_origin(
-                        &mut provenance,
-                        &mut conflicts,
-                        &patch.record,
-                        "(row)",
-                        mod_id,
-                        &patch.source_file,
-                    );
-                    if let Some(cells) = tda.cells.get_mut(row_idx) {
+                    tracker.record_delete(&patch.record, mod_id, &patch.source_file);
+                    pending_twoda_refs.retain(|(t, r, _), _| !(t == table && *r == row_idx));
+                    if let Some(cells) = state.table.cells.get_mut(row_idx) {
                         for cell in cells {
                             *cell = b"****".to_vec();
                         }
                     }
+                    state.named_rows.remove(label);
+                    state.tombstoned_rows.insert(label.clone(), row_idx);
                     deleted_records.insert(patch.record.clone());
                     continue;
                 }
                 deleted_records.remove(&patch.record);
+                tracker.record_revive_if_deleted(&patch.record, mod_id, &patch.source_file);
 
                 for (col_name, op) in &patch.fields {
                     let col_lower = col_name.to_ascii_lowercase();
-                    record_origin(
-                        &mut provenance,
-                        &mut conflicts,
+                    tracker.record_field(
                         &patch.record,
                         &col_lower,
                         mod_id,
                         &patch.source_file,
+                        false,
+                        false,
                     );
-                    let col_idx = find_or_insert_twoda_col(tda, &col_lower);
+                    let col_idx = find_or_insert_twoda_col(&mut state.table, &col_lower);
                     match op {
                         FieldOp::Clear => {
-                            tda.cells[row_idx][col_idx] = b"****".to_vec();
+                            pending_twoda_refs.remove(&(table.clone(), row_idx, col_idx));
+                            state.table.cells[row_idx][col_idx] = b"****".to_vec();
                         }
                         FieldOp::ListMut { .. } => {
-                            return Err(RecordError::InvalidPatch {
-                                mod_id: mod_id.clone(),
-                                file: patch.source_file.clone(),
-                                record: Box::new(patch.record.clone()),
-                                detail: format!(
+                            return Err(invalid_patch(
+                                mod_id,
+                                &patch.source_file,
+                                &patch.record,
+                                format!(
                                     "column `{col_name}`: list operations (`add`/`remove`) are not valid for 2DA cells"
                                 ),
-                            });
+                            ));
                         }
                         FieldOp::Set(FieldValue::RefRow {
                             table: target_table,
                             label: target_label,
                         }) => {
-                            pending_twoda_refs.push(PendingTwoDaRef {
-                                mod_id: mod_id.clone(),
-                                file: patch.source_file.clone(),
-                                record: patch.record.clone(),
-                                table: table.clone(),
-                                row_idx,
-                                col_idx,
-                                target_table: target_table.clone(),
-                                target_label: target_label.clone(),
-                            });
+                            pending_twoda_refs.insert(
+                                (table.clone(), row_idx, col_idx),
+                                PendingTwoDaRef {
+                                    mod_id: mod_id.clone(),
+                                    file: patch.source_file.clone(),
+                                    record: patch.record.clone(),
+                                    target_table: target_table.clone(),
+                                    target_label: target_label.clone(),
+                                },
+                            );
                         }
                         FieldOp::Set(val) => {
                             let bytes = scalar_to_twoda_bytes(val).ok_or_else(|| {
-                                RecordError::InvalidPatch {
-                                    mod_id: mod_id.clone(),
-                                    file: patch.source_file.clone(),
-                                    record: Box::new(patch.record.clone()),
-                                    detail: format!(
-                                        "column `{col_name}` requires scalar 2DA cell value"
-                                    ),
-                                }
+                                invalid_patch(
+                                    mod_id,
+                                    &patch.source_file,
+                                    &patch.record,
+                                    format!("column `{col_name}` requires scalar 2DA cell value"),
+                                )
                             })?;
-                            tda.cells[row_idx][col_idx] = bytes;
+                            pending_twoda_refs.remove(&(table.clone(), row_idx, col_idx));
+                            state.table.cells[row_idx][col_idx] = bytes;
                         }
                     }
                 }
@@ -283,7 +440,7 @@ impl RecordDB {
         }
 
         // Stage 2: Resolve all queued 2DA `{ ref_row = "<table>:<label>" }` references.
-        for pending in pending_twoda_refs {
+        for ((table, row_idx, col_idx), pending) in pending_twoda_refs {
             let resolved = resolve_twoda_row(
                 &twodas,
                 base,
@@ -298,8 +455,8 @@ impl RecordDB {
                 table: pending.target_table.clone(),
                 label: pending.target_label.clone(),
             })?;
-            let tda = twodas.get_mut(&pending.table).expect("patched table");
-            tda.cells[pending.row_idx][pending.col_idx] = resolved.to_string().into_bytes();
+            let state = twodas.get_mut(&table).expect("patched table");
+            state.table.cells[row_idx][col_idx] = resolved.to_string().into_bytes();
         }
 
         // Stage 3: Merge GFF records in solved mod order, resolving `{ ref_row }` directly
@@ -316,30 +473,38 @@ impl RecordDB {
                         kind,
                         resref,
                         ..
-                    } => (GffKey::Module(module.clone(), *kind, resref.clone()), *kind),
+                    } => {
+                        ensure_module_resolver(
+                            base,
+                            index,
+                            &mut module_resolvers,
+                            module,
+                            mod_id,
+                            &patch.source_file,
+                            &patch.record,
+                        )?;
+                        (GffKey::Module(module.clone(), *kind, resref.clone()), *kind)
+                    }
                 };
 
                 if patch.deleted {
-                    record_origin(
-                        &mut provenance,
-                        &mut conflicts,
-                        &patch.record,
-                        "(record)",
-                        mod_id,
-                        &patch.source_file,
-                    );
+                    tracker.record_delete(&patch.record, mod_id, &patch.source_file);
                     gffs.insert(key, None);
                     deleted_records.insert(patch.record.clone());
                     continue;
                 }
                 deleted_records.remove(&patch.record);
+                tracker.record_revive_if_deleted(&patch.record, mod_id, &patch.source_file);
 
                 if !matches!(gffs.get(&key), Some(Some(_))) {
                     let loaded = load_raw_gff(
                         base,
                         index,
-                        &mut module_resolvers,
+                        &module_resolvers,
+                        &mut module_owners_cache,
                         &key,
+                        mod_id,
+                        &patch.source_file,
                         &patch.record,
                         kind,
                     )?;
@@ -353,13 +518,15 @@ impl RecordDB {
 
                 for (field_key, op) in &patch.fields {
                     let field_lower = field_key.to_ascii_lowercase();
-                    record_origin(
-                        &mut provenance,
-                        &mut conflicts,
+                    let is_add_only_list =
+                        matches!(op, FieldOp::ListMut { remove, .. } if remove.is_empty());
+                    tracker.record_field(
                         &patch.record,
                         &field_lower,
                         mod_id,
                         &patch.source_file,
+                        true,
+                        is_add_only_list,
                     );
                     apply_gff_op(
                         &mut gff.root,
@@ -381,8 +548,8 @@ impl RecordDB {
         let mut global_resources: BTreeMap<ResKey, Arc<[u8]>> = BTreeMap::new();
         let mut module_resources: BTreeMap<String, BTreeMap<ResKey, Arc<[u8]>>> = BTreeMap::new();
 
-        for (table, tda) in twodas {
-            let bytes: Arc<[u8]> = tda.write().into();
+        for (table, state) in twodas {
+            let bytes: Arc<[u8]> = state.table.write().into();
             global_resources.insert((table, ResType::TWO_DA), bytes);
         }
 
@@ -410,8 +577,8 @@ impl RecordDB {
             global_resources,
             module_resources,
             deleted_records,
-            provenance,
-            conflicts,
+            provenance: tracker.provenance,
+            conflicts: tracker.conflicts,
         })
     }
 
@@ -449,17 +616,39 @@ impl RecordDB {
     }
 
     /// Synthesizes a virtual global `vfs::resolver::Layer` holding all merged
-    /// 2DA tables and override GFF resources (`None` if empty).
+    /// 2DA tables, override GFF resources, and tombstoned override GFFs
+    /// (`None` if both resources and hidden entries are empty).
     pub fn global_layer(&self) -> Option<Layer> {
-        layer_from_map("records", &self.global_resources)
+        let hidden: BTreeSet<ResKey> = self
+            .deleted_records
+            .iter()
+            .filter_map(|id| match id {
+                RecordId::OverrideGff { kind, resref, .. } => Some((resref.clone(), *kind)),
+                _ => None,
+            })
+            .collect();
+        layer_from_parts("records", Some(&self.global_resources), hidden)
     }
 
     /// Synthesizes a virtual module `vfs::resolver::Layer` holding module-scoped
-    /// GFF overrides for `module` (`None` if `module` has no record overrides).
+    /// GFF overrides and tombstoned module GFFs for `module` (`None` if empty).
     pub fn module_layer(&self, module: &str) -> Option<Layer> {
         let key = module.to_ascii_lowercase();
-        let map = self.module_resources.get(&key)?;
-        layer_from_map(&format!("records/mod/{key}"), map)
+        let map = self.module_resources.get(&key);
+        let hidden: BTreeSet<ResKey> = self
+            .deleted_records
+            .iter()
+            .filter_map(|id| match id {
+                RecordId::ModuleGff {
+                    module: m,
+                    kind,
+                    resref,
+                    ..
+                } if *m == key => Some((resref.clone(), *kind)),
+                _ => None,
+            })
+            .collect();
+        layer_from_parts(&format!("records/mod/{key}"), map, hidden)
     }
 
     /// Deterministic BLAKE3 digest of all merged records, tombstones, and mod order.
@@ -501,32 +690,71 @@ impl RecordDB {
     }
 }
 
-fn layer_from_map(name: &str, map: &BTreeMap<ResKey, Arc<[u8]>>) -> Option<Layer> {
-    if map.is_empty() {
+fn layer_from_parts(
+    name: &str,
+    map: Option<&BTreeMap<ResKey, Arc<[u8]>>>,
+    hidden: BTreeSet<ResKey>,
+) -> Option<Layer> {
+    let is_map_empty = map.is_none_or(BTreeMap::is_empty);
+    if is_map_empty && hidden.is_empty() {
         return None;
     }
     let mut resources = BTreeMap::new();
-    for ((resref, restype), bytes) in map {
-        let ext = restype.extension().unwrap_or("bin");
-        resources.insert(
-            (resref.clone(), *restype),
-            Location {
-                path: PathBuf::from(format!("{name}/{resref}.{ext}")),
-                offset: 0,
-                size: bytes.len() as u64,
-                held: Some(bytes.clone()),
-            },
-        );
+    if let Some(map) = map {
+        for ((resref, restype), bytes) in map {
+            let ext = restype.extension().unwrap_or("bin");
+            resources.insert(
+                (resref.clone(), *restype),
+                Location {
+                    path: PathBuf::from(format!("{name}/{resref}.{ext}")),
+                    offset: 0,
+                    size: bytes.len() as u64,
+                    held: Some(bytes.clone()),
+                },
+            );
+        }
     }
     Some(Layer {
         name: name.to_string(),
         rank: Rank::Directory,
         resources,
+        hidden,
     })
 }
 
-fn collect_rec_files(root: &Path, dir: &Path) -> Result<Vec<(String, PathBuf)>, RecordError> {
+/// Recursively collects `*.rec.toml` files under `dir`, returning `(rel_path, full_path)`
+/// pairs sorted deterministically by relative path. Guards against symlink cycles using a
+/// canonicalized visited-directory set and [`MAX_REC_DIR_DEPTH`].
+pub fn collect_rec_files(root: &Path, dir: &Path) -> Result<Vec<(String, PathBuf)>, RecordError> {
     let mut out = Vec::new();
+    let mut visited = BTreeSet::new();
+    collect_rec_files_inner(root, dir, 0, &mut visited, &mut out)?;
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+fn collect_rec_files_inner(
+    root: &Path,
+    dir: &Path,
+    depth: usize,
+    visited: &mut BTreeSet<PathBuf>,
+    out: &mut Vec<(String, PathBuf)>,
+) -> Result<(), RecordError> {
+    if depth > MAX_REC_DIR_DEPTH {
+        return Err(RecordError::Io(format!(
+            "records directory nesting exceeds max depth ({MAX_REC_DIR_DEPTH}) at {}",
+            dir.display()
+        )));
+    }
+    let canonical = fs::canonicalize(dir).map_err(|err| {
+        RecordError::Io(format!(
+            "canonicalizing records dir {}: {err}",
+            dir.display()
+        ))
+    })?;
+    if !visited.insert(canonical) {
+        return Ok(());
+    }
     let entries = fs::read_dir(dir)
         .map_err(|err| RecordError::Io(format!("reading records dir {}: {err}", dir.display())))?;
     for entry in entries {
@@ -535,7 +763,7 @@ fn collect_rec_files(root: &Path, dir: &Path) -> Result<Vec<(String, PathBuf)>, 
         })?;
         let path = entry.path();
         if path.is_dir() {
-            out.extend(collect_rec_files(root, &path)?);
+            collect_rec_files_inner(root, &path, depth + 1, visited, out)?;
         } else if path.is_file()
             && path
                 .file_name()
@@ -550,38 +778,68 @@ fn collect_rec_files(root: &Path, dir: &Path) -> Result<Vec<(String, PathBuf)>, 
             out.push((rel, path));
         }
     }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(out)
+    Ok(())
 }
 
-fn record_origin(
-    provenance: &mut BTreeMap<(RecordId, String), FieldOrigin>,
-    conflicts: &mut Vec<ConflictDiagnostic>,
-    record: &RecordId,
-    field: &str,
-    mod_id: &str,
-    file: &str,
-) {
-    let key = (record.clone(), field.to_string());
-    if let Some(prev) = provenance.get(&key)
-        && prev.mod_id != mod_id
-    {
-        conflicts.push(ConflictDiagnostic {
-            record: record.clone(),
-            field: field.to_string(),
-            winner_mod: mod_id.to_string(),
-            winner_file: file.to_string(),
-            previous_mod: prev.mod_id.clone(),
-            previous_file: prev.file.clone(),
-        });
+/// Scans `records/*.rec.toml` across `solved_mods` without requiring a game
+/// install, validating patches offline and reporting static field-level
+/// override conflicts. Returns `(rec_file_count, patch_count, conflicts)`.
+pub fn scan_static_conflicts(
+    expected_game: Game,
+    solved_mods: &[SolvedMod],
+) -> Result<(usize, usize, Vec<ConflictDiagnostic>), String> {
+    let mut file_count = 0usize;
+    let mut patch_count = 0usize;
+    let mut tracker = ProvenanceTracker::default();
+
+    for m in solved_mods {
+        let records_dir = m.root.join("records");
+        if !records_dir.is_dir() {
+            continue;
+        }
+        let files = collect_rec_files(&records_dir, &records_dir).map_err(|e| e.to_string())?;
+        for (rel, full_path) in files {
+            file_count += 1;
+            let display = format!("{}/records/{rel}", m.manifest.id);
+            let patches = parse_record_file(&full_path, &display)?;
+            for patch in patches {
+                patch_count += 1;
+                if patch.record.game() != expected_game {
+                    return Err(RecordError::WrongGame {
+                        mod_id: m.manifest.id.clone(),
+                        record: Box::new(patch.record.clone()),
+                        expected: expected_game,
+                    }
+                    .to_string());
+                }
+                validate_patch_offline(&patch)?;
+                if patch.deleted {
+                    tracker.record_delete(&patch.record, &m.manifest.id, &patch.source_file);
+                    continue;
+                }
+                tracker.record_revive_if_deleted(&patch.record, &m.manifest.id, &patch.source_file);
+                let is_gff = matches!(
+                    patch.record,
+                    RecordId::OverrideGff { .. } | RecordId::ModuleGff { .. }
+                );
+                for (field_key, op) in &patch.fields {
+                    let field_lower = field_key.to_ascii_lowercase();
+                    let is_add_only_list = is_gff
+                        && matches!(op, FieldOp::ListMut { remove, .. } if remove.is_empty());
+                    tracker.record_field(
+                        &patch.record,
+                        &field_lower,
+                        &m.manifest.id,
+                        &patch.source_file,
+                        is_gff,
+                        is_add_only_list,
+                    );
+                }
+            }
+        }
     }
-    provenance.insert(
-        key,
-        FieldOrigin {
-            mod_id: mod_id.to_string(),
-            file: file.to_string(),
-        },
-    );
+
+    Ok((file_count, patch_count, tracker.conflicts))
 }
 
 /// Reads a raw 2DA below synthetic `Rank::Rulebook` / `Rank::Rows` layers.
@@ -591,11 +849,20 @@ fn find_raw_location<'a>(
     restype: ResType,
 ) -> Option<&'a Location> {
     let key = (resref.to_ascii_lowercase(), restype);
-    base.layers
+    for layer in base
+        .layers
         .iter()
         .rev()
         .filter(|layer| layer.rank < Rank::Rulebook)
-        .find_map(|layer| layer.resources.get(&key))
+    {
+        if let Some(loc) = layer.resources.get(&key) {
+            return Some(loc);
+        }
+        if layer.hidden.contains(&key) {
+            return None;
+        }
+    }
+    None
 }
 
 fn load_raw_twoda_opt(base: &Resolver, table: &str) -> Result<Option<TwoDa>, RecordError> {
@@ -619,16 +886,27 @@ fn load_raw_twoda_opt(base: &Resolver, table: &str) -> Result<Option<TwoDa>, Rec
     Ok(Some(parsed))
 }
 
-fn load_raw_twoda(base: &Resolver, table: &str) -> Result<TwoDa, RecordError> {
+fn load_raw_twoda(base: &Resolver, table: &str) -> Result<TwoDaState, RecordError> {
     if let Some(tda) = load_raw_twoda_opt(base, table)? {
-        return Ok(tda);
+        let has_label_col = tda.column("label").is_some();
+        return Ok(TwoDaState {
+            table: tda,
+            has_label_col,
+            named_rows: BTreeMap::new(),
+            tombstoned_rows: BTreeMap::new(),
+        });
     }
-    Ok(TwoDa {
-        columns: vec![b"label".to_vec()],
-        row_labels: Vec::new(),
-        cells: Vec::new(),
-        column_separator: b'\t',
-        row_separator: b'\t',
+    Ok(TwoDaState {
+        table: TwoDa {
+            columns: vec![b"label".to_vec()],
+            row_labels: Vec::new(),
+            cells: Vec::new(),
+            column_separator: b'\t',
+            row_separator: b'\t',
+        },
+        has_label_col: true,
+        named_rows: BTreeMap::new(),
+        tombstoned_rows: BTreeMap::new(),
     })
 }
 
@@ -643,7 +921,7 @@ fn find_or_insert_twoda_col(tda: &mut TwoDa, col_lower: &str) -> usize {
     tda.columns.len() - 1
 }
 
-fn find_twoda_row(tda: &TwoDa, label_lower: &str) -> Option<usize> {
+fn find_twoda_row_in_table(tda: &TwoDa, label_lower: &str) -> Option<usize> {
     if let Some(label_col) = tda.column("label") {
         tda.cells.iter().enumerate().find_map(|(idx, row)| {
             let cell = row.get(label_col)?;
@@ -658,28 +936,103 @@ fn find_twoda_row(tda: &TwoDa, label_lower: &str) -> Option<usize> {
     }
 }
 
-fn find_or_insert_twoda_row(tda: &mut TwoDa, label_lower: &str) -> usize {
-    if let Some(existing) = find_twoda_row(tda, label_lower) {
-        return existing;
+/// Resolves or appends a 2DA row for `label_lower`.
+///
+/// - On tables with a native `label` column, `<label>` always matches the
+///   `label` column (so numeric strings like `"12"` match/append a row labelled
+///   `"12"` rather than indexing row 12).
+/// - On native `label`-less tables, we never synthesize a `label` column:
+///   numeric strings `< row_count` keep addressing rows by index even after
+///   named rows are inserted into `named_rows`.
+/// - Tombstoned rows retain their `label -> row_idx` mapping in
+///   `tombstoned_rows` so a second deletion reuses the blanked row and a later
+///   edit revives it (restoring its `label` cell if applicable).
+fn find_or_insert_twoda_row_state(
+    state: &mut TwoDaState,
+    label_lower: &str,
+    deleting: bool,
+) -> usize {
+    if state.has_label_col {
+        if let Some(idx) = state.tombstoned_rows.get(label_lower).copied() {
+            if !deleting {
+                state.tombstoned_rows.remove(label_lower);
+                if let Some(label_col) = state.table.column("label") {
+                    state.table.cells[idx][label_col] = label_lower.as_bytes().to_vec();
+                }
+            }
+            return idx;
+        }
+        if let Some(existing) = find_twoda_row_in_table(&state.table, label_lower) {
+            return existing;
+        }
+        let label_col = find_or_insert_twoda_col(&mut state.table, "label");
+        let new_idx = state.table.cells.len();
+        state
+            .table
+            .row_labels
+            .push(new_idx.to_string().into_bytes());
+        let mut row = vec![b"****".to_vec(); state.table.columns.len()];
+        row[label_col] = label_lower.as_bytes().to_vec();
+        state.table.cells.push(row);
+        return new_idx;
     }
-    let label_col = find_or_insert_twoda_col(tda, "label");
-    let new_idx = tda.cells.len();
-    tda.row_labels.push(new_idx.to_string().into_bytes());
-    let mut row = vec![b"****".to_vec(); tda.columns.len()];
-    row[label_col] = label_lower.as_bytes().to_vec();
-    tda.cells.push(row);
+
+    if let Some(idx) = state.tombstoned_rows.get(label_lower).copied() {
+        if !deleting {
+            state.tombstoned_rows.remove(label_lower);
+            if label_lower.parse::<usize>().ok() != Some(idx) {
+                state.named_rows.insert(label_lower.to_string(), idx);
+            }
+        }
+        return idx;
+    }
+    if let Some(idx) = state.named_rows.get(label_lower).copied() {
+        return idx;
+    }
+    if let Ok(idx) = label_lower.parse::<usize>()
+        && idx < state.table.cells.len()
+    {
+        return idx;
+    }
+    let new_idx = state.table.cells.len();
+    state
+        .table
+        .row_labels
+        .push(new_idx.to_string().into_bytes());
+    state
+        .table
+        .cells
+        .push(vec![b"****".to_vec(); state.table.columns.len()]);
+    if !deleting {
+        state.named_rows.insert(label_lower.to_string(), new_idx);
+    }
     new_idx
 }
 
 fn resolve_twoda_row(
-    patched: &BTreeMap<String, TwoDa>,
+    patched: &BTreeMap<String, TwoDaState>,
     base: &Resolver,
     raw_cache: &mut BTreeMap<String, Option<TwoDa>>,
     table: &str,
     label: &str,
 ) -> Result<Option<usize>, RecordError> {
-    if let Some(tda) = patched.get(table) {
-        return Ok(find_twoda_row(tda, label));
+    if let Some(state) = patched.get(table) {
+        if state.has_label_col {
+            return Ok(find_twoda_row_in_table(&state.table, label));
+        }
+        if state.tombstoned_rows.contains_key(label) {
+            return Ok(None);
+        }
+        if let Some(&idx) = state.named_rows.get(label) {
+            return Ok(Some(idx));
+        }
+        if let Ok(idx) = label.parse::<usize>()
+            && idx < state.table.cells.len()
+            && !state.tombstoned_rows.values().any(|&r| r == idx)
+        {
+            return Ok(Some(idx));
+        }
+        return Ok(None);
     }
     if !raw_cache.contains_key(table) {
         raw_cache.insert(table.to_string(), load_raw_twoda_opt(base, table)?);
@@ -687,7 +1040,7 @@ fn resolve_twoda_row(
     Ok(raw_cache
         .get(table)
         .and_then(|opt| opt.as_ref())
-        .and_then(|tda| find_twoda_row(tda, label)))
+        .and_then(|tda| find_twoda_row_in_table(tda, label)))
 }
 
 fn scalar_to_twoda_bytes(val: &FieldValue) -> Option<Vec<u8>> {
@@ -706,35 +1059,71 @@ fn scalar_to_twoda_bytes(val: &FieldValue) -> Option<Vec<u8>> {
     }
 }
 
-fn load_raw_gff(
+fn ensure_module_resolver(
     base: &Resolver,
     index: &DirIndex,
     module_resolvers: &mut BTreeMap<String, Resolver>,
+    module: &str,
+    mod_id: &str,
+    file: &str,
+    record: &RecordId,
+) -> Result<(), RecordError> {
+    if !module_resolvers.contains_key(module) {
+        let mod_res = base
+            .with_module(index, module)
+            .map_err(|err| invalid_patch(mod_id, file, record, err.to_string()))?;
+        module_resolvers.insert(module.to_string(), mod_res);
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn load_raw_gff(
+    base: &Resolver,
+    index: &DirIndex,
+    module_resolvers: &BTreeMap<String, Resolver>,
+    module_owners_cache: &mut BTreeMap<ResType, BTreeMap<String, String>>,
     key: &GffKey,
+    mod_id: &str,
+    file: &str,
     record: &RecordId,
     kind: ResType,
 ) -> Result<Gff, RecordError> {
     let loc_bytes: Option<Vec<u8>> = match key {
-        GffKey::Global(_, resref) => find_raw_location(base, resref, kind)
-            .map(|loc| loc.read())
-            .transpose()
-            .map_err(|err| RecordError::Io(format!("{record}: reading base GFF: {err}")))?,
-        GffKey::Module(module, _, resref) => {
-            if !module_resolvers.contains_key(module)
-                && let Ok(mod_res) = base.with_module(index, module)
-            {
-                module_resolvers.insert(module.clone(), mod_res);
-            }
-            if let Some(mod_res) = module_resolvers.get(module) {
-                find_raw_location(mod_res, resref, kind)
-                    .map(|loc| loc.read())
-                    .transpose()
-                    .map_err(|err| {
-                        RecordError::Io(format!("{record}: reading module GFF: {err}"))
-                    })?
+        GffKey::Global(_, resref) => {
+            if let Some(loc) = find_raw_location(base, resref, kind) {
+                Some(
+                    loc.read().map_err(|err| {
+                        RecordError::Io(format!("{record}: reading base GFF: {err}"))
+                    })?,
+                )
             } else {
+                let owners = module_owners_cache
+                    .entry(kind)
+                    .or_insert_with(|| base.module_owners(index, kind));
+                if let Some(owner_module) = owners.get(resref) {
+                    let ext = kind.extension().unwrap_or("gff");
+                    return Err(invalid_patch(
+                        mod_id,
+                        file,
+                        record,
+                        format!(
+                            "`{resref}.{ext}` is a module-only template (owned by `{owner_module}`) and cannot be patched via `override/`; use `{}:mod/{owner_module}/{ext}/{resref}` instead",
+                            base.game.key()
+                        ),
+                    ));
+                }
                 None
             }
+        }
+        GffKey::Module(module, _, resref) => {
+            let mod_res = module_resolvers
+                .get(module)
+                .expect("module resolver ensured before load_raw_gff");
+            find_raw_location(mod_res, resref, kind)
+                .map(|loc| loc.read())
+                .transpose()
+                .map_err(|err| RecordError::Io(format!("{record}: reading module GFF: {err}")))?
         }
     };
 
@@ -762,31 +1151,26 @@ fn apply_gff_op(
     mod_id: &str,
     file: &str,
     record: &RecordId,
-    twodas: &BTreeMap<String, TwoDa>,
+    twodas: &BTreeMap<String, TwoDaState>,
     base: &Resolver,
     raw_cache: &mut BTreeMap<String, Option<TwoDa>>,
 ) -> Result<(), RecordError> {
-    let parts: Vec<&str> = field_path.split('.').filter(|p| !p.is_empty()).collect();
-    if parts.is_empty() {
-        return Err(RecordError::InvalidPatch {
-            mod_id: mod_id.to_string(),
-            file: file.to_string(),
-            record: Box::new(record.clone()),
-            detail: "empty field path".to_string(),
-        });
+    if field_path.is_empty() {
+        return Err(invalid_patch(mod_id, file, record, "empty field path"));
+    }
+    let parts: Vec<&str> = field_path.split('.').collect();
+    for seg in &parts {
+        if *seg != "__struct_id" {
+            validate_gff_label(seg, field_path)
+                .map_err(|detail| invalid_patch(mod_id, file, record, detail))?;
+        }
     }
 
     let (parents, leaf) = parts.split_at(parts.len() - 1);
     let leaf = leaf[0];
     let create_missing = !matches!(op, FieldOp::Clear);
-    let Some(target_struct) = navigate_struct(root, parents, create_missing).map_err(|detail| {
-        RecordError::InvalidPatch {
-            mod_id: mod_id.to_string(),
-            file: file.to_string(),
-            record: Box::new(record.clone()),
-            detail,
-        }
-    })?
+    let Some(target_struct) = navigate_struct(root, parents, create_missing)
+        .map_err(|detail| invalid_patch(mod_id, file, record, detail))?
     else {
         return Ok(());
     };
@@ -800,14 +1184,8 @@ fn apply_gff_op(
         }
         FieldOp::Set(val) => {
             let resolved = resolve_field_value(val, mod_id, file, record, twodas, base, raw_cache)?;
-            set_struct_field(target_struct, leaf, &resolved).map_err(|detail| {
-                RecordError::InvalidPatch {
-                    mod_id: mod_id.to_string(),
-                    file: file.to_string(),
-                    record: Box::new(record.clone()),
-                    detail,
-                }
-            })
+            set_struct_field(target_struct, leaf, &resolved)
+                .map_err(|detail| invalid_patch(mod_id, file, record, detail))
         }
         FieldOp::ListMut { add, remove } => {
             let mut resolved_remove = Vec::with_capacity(remove.len());
@@ -822,14 +1200,8 @@ fn apply_gff_op(
                     item, mod_id, file, record, twodas, base, raw_cache,
                 )?);
             }
-            mutate_struct_list(target_struct, leaf, &resolved_add, &resolved_remove).map_err(
-                |detail| RecordError::InvalidPatch {
-                    mod_id: mod_id.to_string(),
-                    file: file.to_string(),
-                    record: Box::new(record.clone()),
-                    detail,
-                },
-            )
+            mutate_struct_list(target_struct, leaf, &resolved_add, &resolved_remove)
+                .map_err(|detail| invalid_patch(mod_id, file, record, detail))
         }
     }
 }
@@ -839,7 +1211,7 @@ fn resolve_field_value(
     mod_id: &str,
     file: &str,
     record: &RecordId,
-    twodas: &BTreeMap<String, TwoDa>,
+    twodas: &BTreeMap<String, TwoDaState>,
     base: &Resolver,
     raw_cache: &mut BTreeMap<String, Option<TwoDa>>,
 ) -> Result<FieldValue, RecordError> {
@@ -886,6 +1258,7 @@ fn navigate_struct<'a>(
     create_missing: bool,
 ) -> Result<Option<&'a mut GffStruct>, String> {
     for &seg in parents {
+        validate_gff_label(seg, seg)?;
         let pos = current
             .fields
             .iter()
@@ -913,6 +1286,7 @@ fn navigate_struct<'a>(
 }
 
 fn set_struct_field(target: &mut GffStruct, label: &str, val: &FieldValue) -> Result<(), String> {
+    validate_gff_label(label, label)?;
     if let Some(existing) = target
         .fields
         .iter_mut()
@@ -1047,7 +1421,7 @@ fn new_gff_value(val: &FieldValue, label: &str) -> Result<GffValue, String> {
             Ok(GffValue::List(structs))
         }
         FieldValue::Table(map) => {
-            if map.contains_key("strref") || (map.contains_key("text") && map.len() <= 2) {
+            if is_locstring_table(map) {
                 return Ok(GffValue::LocString(table_to_locstring(map, label)?));
             }
             Ok(GffValue::Struct(Box::new(table_to_struct(map)?)))
@@ -1056,6 +1430,10 @@ fn new_gff_value(val: &FieldValue, label: &str) -> Result<GffValue, String> {
             "`{label}` holds unresolved ref_row `{table}:{row}`"
         )),
     }
+}
+
+fn is_locstring_table(map: &BTreeMap<String, FieldValue>) -> bool {
+    !map.is_empty() && map.keys().all(|k| matches!(k.as_str(), "strref" | "text"))
 }
 
 fn table_to_struct(map: &BTreeMap<String, FieldValue>) -> Result<GffStruct, String> {
@@ -1080,6 +1458,16 @@ fn table_to_locstring(
     map: &BTreeMap<String, FieldValue>,
     label: &str,
 ) -> Result<LocString, String> {
+    if map.is_empty() {
+        return Err(format!("`{label}` LocString table cannot be empty"));
+    }
+    for k in map.keys() {
+        if !matches!(k.as_str(), "strref" | "text") {
+            return Err(format!(
+                "`{label}` LocString table contains unexpected key `{k}` (expected only `strref` and/or `text`)"
+            ));
+        }
+    }
     let strref = match map.get("strref") {
         None => u32::MAX,
         Some(FieldValue::Int(i)) => {
@@ -1103,6 +1491,7 @@ fn mutate_struct_list(
     add: &[FieldValue],
     remove: &[FieldValue],
 ) -> Result<(), String> {
+    validate_gff_label(label, label)?;
     let pos = target
         .fields
         .iter()
@@ -1163,6 +1552,8 @@ fn gff_value_equals(val: &GffValue, expected: &FieldValue) -> bool {
     match (val, expected) {
         (v, FieldValue::Bool(b)) => v.int() == Some(i64::from(*b)),
         (v, FieldValue::Int(i)) => v.int() == Some(*i),
+        (GffValue::Float(bits), FieldValue::Float(f)) => (*f as f32).to_bits() == *bits,
+        (GffValue::Double(bits), FieldValue::Float(f)) => f.to_bits() == *bits,
         (GffValue::String(bytes) | GffValue::ResRef(bytes), FieldValue::Str(s)) => {
             bytes == s.as_bytes()
         }

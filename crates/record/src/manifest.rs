@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use serde::Serialize;
-use toml_edit::{DocumentMut, Item, Table};
+use toml_edit::{DocumentMut, Item, TableLike};
 use vfs::Game;
 
 /// Supported Tier-1 engine API contract version.
@@ -55,7 +55,7 @@ impl ModManifest {
 
         let mod_tbl = doc
             .get("mod")
-            .and_then(Item::as_table)
+            .and_then(Item::as_table_like)
             .ok_or_else(|| "mod.toml missing required `[mod]` table".to_string())?;
 
         for (key, _) in mod_tbl.iter() {
@@ -119,7 +119,7 @@ impl ModManifest {
             None => (Vec::new(), Vec::new()),
             Some(item) => {
                 let tbl = item
-                    .as_table()
+                    .as_table_like()
                     .ok_or_else(|| "mod.toml `[requires]` must be a table".to_string())?;
                 for (key, _) in tbl.iter() {
                     if !matches!(key, "mods" | "conflicts") {
@@ -137,7 +137,7 @@ impl ModManifest {
             None => (Vec::new(), Vec::new(), Vec::new()),
             Some(item) => {
                 let tbl = item
-                    .as_table()
+                    .as_table_like()
                     .ok_or_else(|| "mod.toml `[order]` must be a table".to_string())?;
                 for (key, _) in tbl.iter() {
                     if !matches!(key, "after" | "before" | "optional_after") {
@@ -156,7 +156,7 @@ impl ModManifest {
             None => ModCapabilities::default(),
             Some(item) => {
                 let tbl = item
-                    .as_table()
+                    .as_table_like()
                     .ok_or_else(|| "mod.toml `[capabilities]` must be a table".to_string())?;
                 let mut caps = ModCapabilities::default();
                 for (key, val) in tbl.iter() {
@@ -231,7 +231,7 @@ fn validate_id_list(items: Vec<String>) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-fn required_str(tbl: &Table, key: &str, section: &str) -> Result<String, String> {
+fn required_str(tbl: &dyn TableLike, key: &str, section: &str) -> Result<String, String> {
     let val = tbl
         .get(key)
         .and_then(|v| v.as_str())
@@ -242,7 +242,7 @@ fn required_str(tbl: &Table, key: &str, section: &str) -> Result<String, String>
 }
 
 fn optional_str_array(
-    tbl: &Table,
+    tbl: &dyn TableLike,
     key: &str,
     section: &str,
     lowercase: bool,

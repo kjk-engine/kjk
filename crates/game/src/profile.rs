@@ -58,7 +58,7 @@ impl LoadedProfile {
                     profile_index: Some(idx),
                 });
             } else {
-                plain_folders.push(folder);
+                plain_folders.push((idx, folder));
             }
         }
 
@@ -66,14 +66,29 @@ impl LoadedProfile {
             record::solve_order(&mod_entries, Some(profile.game)).map_err(|err| err.to_string())?;
         let solved_mods = solved.mods;
 
+        // Interleave plain folders (without mod.toml) back into solved mod order
+        // at their original profile_index so `rules/*.toml` precedence honors the
+        // player's profile layer order.
+        let mut ordered_rule_folders = Vec::with_capacity(plain_folders.len() + solved_mods.len());
+        let mut plain_iter = plain_folders.into_iter().peekable();
+        for m in &solved_mods {
+            let mod_idx = m.profile_index.unwrap_or(usize::MAX);
+            while let Some(&(plain_idx, _)) = plain_iter.peek() {
+                if plain_idx < mod_idx {
+                    ordered_rule_folders.push(plain_iter.next().expect("peeked").1);
+                } else {
+                    break;
+                }
+            }
+            ordered_rule_folders.push(m.root.clone());
+        }
+        ordered_rule_folders.extend(plain_iter.map(|(_, path)| path));
+
         let mut book = RuleBook::defaults();
         let mut applied_rule_files = Vec::new();
         let mut applied_rule_count = 0usize;
 
-        for folder in plain_folders
-            .into_iter()
-            .chain(solved_mods.iter().map(|m| m.root.clone()))
-        {
+        for folder in ordered_rule_folders {
             let rules_dir = folder.join("rules");
             if !rules_dir.is_dir() {
                 continue;

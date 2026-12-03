@@ -10,6 +10,12 @@ use vfs::Game;
 /// - `<game>:2da/<table>/<label>`
 /// - `<game>:override/<kind>/<resref>`
 /// - `<game>:mod/<module>/<kind>/<resref>`
+///
+/// For `2da` tables that have a `label` column (such as `spells.2da`, `feat.2da`,
+/// `appearance.2da`), `<label>` matches the `label` column case-insensitively —
+/// numeric strings like `"12"` are treated as row labels rather than row
+/// indices. For tables without a native `label` column (such as `portraits.2da`),
+/// non-negative integers within the row count address rows by 0-based index.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum RecordId {
     TwoDa {

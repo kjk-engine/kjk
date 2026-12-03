@@ -142,10 +142,14 @@ pub fn solve_order(
                 });
             }
         }
-        for after_id in m.after.iter().chain(&m.optional_after) {
-            if let Some(&before_idx) = by_id.get(after_id.as_str())
-                && before_idx != idx
-            {
+        for after_id in &m.after {
+            let Some(&before_idx) = by_id.get(after_id.as_str()) else {
+                return Err(SolveError::MissingDependency {
+                    mod_id: m.id.clone(),
+                    requires: after_id.clone(),
+                });
+            };
+            if before_idx != idx {
                 edges.insert((before_idx, idx));
             }
         }
@@ -154,6 +158,29 @@ pub fn solve_order(
                 && after_idx != idx
             {
                 edges.insert((idx, after_idx));
+            }
+        }
+    }
+
+    // Apply `optional_after` constraints softly: ignore missing targets and skip
+    // any edge that would introduce a cycle with hard constraints or earlier
+    // soft constraints (ordered deterministically by profile_index, then mod id).
+    let mut opt_order: Vec<usize> = (0..n).collect();
+    opt_order.sort_by_key(|&idx| {
+        (
+            entries[idx].profile_index.unwrap_or(usize::MAX),
+            entries[idx].manifest.id.as_str(),
+            idx,
+        )
+    });
+    for idx in opt_order {
+        for opt_id in &entries[idx].manifest.optional_after {
+            if let Some(&before_idx) = by_id.get(opt_id.as_str())
+                && before_idx != idx
+                && !edges.contains(&(before_idx, idx))
+                && !has_path(&edges, n, idx, before_idx)
+            {
+                edges.insert((before_idx, idx));
             }
         }
     }
@@ -205,6 +232,27 @@ pub fn solve_order(
         .collect();
 
     Ok(SolvedOrder { mods })
+}
+
+fn has_path(edges: &BTreeSet<(usize, usize)>, n: usize, start: usize, target: usize) -> bool {
+    if start == target {
+        return true;
+    }
+    let mut visited = vec![false; n];
+    let mut stack = vec![start];
+    visited[start] = true;
+    while let Some(u) = stack.pop() {
+        for &(_, v) in edges.range((u, 0)..=(u, usize::MAX)) {
+            if v == target {
+                return true;
+            }
+            if !visited[v] {
+                visited[v] = true;
+                stack.push(v);
+            }
+        }
+    }
+    false
 }
 
 fn extract_cycle(entries: &[ModEntry], adj: &[Vec<usize>], in_degree: &[usize]) -> Vec<String> {
