@@ -16,8 +16,10 @@ use crate::sheets::{self, Tables};
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Imported {
     pub templates: Templates,
-    /// Each voiced line's length (ms), by lowercase resref.
-    pub voices: BTreeMap<String, u32>,
+    /// `Some(map)` holds precomputed install voice lengths (ms) by lowercase
+    /// resref; `None` means no precomputed voice table was loaded and plans
+    /// measure referenced module voice files directly.
+    pub voices: Option<BTreeMap<String, u32>>,
 }
 
 /// Bump when what `templates` reads changes (with `sim::pack::VERSION`).

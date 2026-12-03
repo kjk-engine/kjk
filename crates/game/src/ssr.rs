@@ -183,7 +183,9 @@ struct Pipeline {
     sampler: Sampler,
     fullscreen: FullscreenShader,
     ids: HashMap<TextureFormat, CachedRenderPipelineId>,
+    rt_ids: HashMap<TextureFormat, CachedRenderPipelineId>,
     half_trace_id: Option<CachedRenderPipelineId>,
+    half_trace_rt_id: Option<CachedRenderPipelineId>,
     half_composite_ids: HashMap<TextureFormat, CachedRenderPipelineId>,
 }
 
@@ -194,7 +196,7 @@ struct PipelineId {
     half_composite: Option<CachedRenderPipelineId>,
 }
 
-type SsrTraceBindKey = ([TextureViewId; 4], BufferId, Option<BufferId>);
+type SsrTraceBindKey = ([TextureViewId; 4], BufferId, Option<BufferId>, bool);
 type SsrCompBindKey = ([TextureViewId; 4], BufferId);
 
 struct ViewSsrCache {
@@ -289,7 +291,9 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
         sampler,
         fullscreen: fullscreen.clone(),
         ids: HashMap::new(),
+        rt_ids: HashMap::new(),
         half_trace_id: None,
+        half_trace_rt_id: None,
         half_composite_ids: HashMap::new(),
     });
 }
@@ -298,27 +302,43 @@ fn prepare(
     mut commands: Commands,
     cache: Res<PipelineCache>,
     visual: Option<Res<crate::visual_settings::VisualSettings>>,
+    queries: Option<Res<RayQueries>>,
     mut pipeline: ResMut<Pipeline>,
     views: Query<(Entity, &ExtractedView), With<SsrEnabled>>,
 ) {
     let pipeline = &mut *pipeline;
     let visual = crate::visual_settings::active(visual.as_deref());
     let half_mode = visual.ssr_quality == crate::visual_settings::SsrQuality::Half;
+    let use_rt = pipeline.rt_layout.is_some()
+        && visual.rt_reflections
+        && queries.as_deref().is_some_and(|q| q.traced && !q.held);
     for (entity, view) in &views {
         let format = view.target_format;
         if half_mode {
-            let half_trace = *pipeline.half_trace_id.get_or_insert_with(|| {
-                let (layout, shader, mut shader_defs) = match pipeline.rt_layout.as_ref() {
-                    Some(rt_layout) => (
-                        rt_layout.clone(),
+            let slot = if use_rt {
+                &mut pipeline.half_trace_rt_id
+            } else {
+                &mut pipeline.half_trace_id
+            };
+            let half_trace = *slot.get_or_insert_with(|| {
+                let (layout, shader, mut shader_defs, label) = if use_rt {
+                    (
+                        pipeline.rt_layout.as_ref().unwrap().clone(),
                         RAYS_SHADER,
                         vec![ShaderDefVal::from("RAY_QUERIES")],
-                    ),
-                    None => (pipeline.layout.clone(), SHADER, Vec::new()),
+                        "ssr_half_trace_rt",
+                    )
+                } else {
+                    (
+                        pipeline.layout.clone(),
+                        SHADER,
+                        Vec::new(),
+                        "ssr_half_trace",
+                    )
                 };
                 shader_defs.push(ShaderDefVal::from("SSR_HALF_TRACE"));
                 cache.queue_render_pipeline(RenderPipelineDescriptor {
-                    label: Some("ssr_half_trace".into()),
+                    label: Some(label.into()),
                     layout: vec![layout],
                     vertex: pipeline.fullscreen.to_vertex_state(),
                     fragment: Some(FragmentState {
@@ -361,13 +381,24 @@ fn prepare(
                 half_composite: Some(half_composite),
             });
         } else {
-            let full = *pipeline.ids.entry(format).or_insert_with(|| {
-                let (layout, shader, shader_defs) = match pipeline.rt_layout.as_ref() {
-                    Some(rt_layout) => (rt_layout.clone(), RAYS_SHADER, vec!["RAY_QUERIES".into()]),
-                    None => (pipeline.layout.clone(), SHADER, Vec::new()),
+            let map = if use_rt {
+                &mut pipeline.rt_ids
+            } else {
+                &mut pipeline.ids
+            };
+            let full = *map.entry(format).or_insert_with(|| {
+                let (layout, shader, shader_defs, label) = if use_rt {
+                    (
+                        pipeline.rt_layout.as_ref().unwrap().clone(),
+                        RAYS_SHADER,
+                        vec!["RAY_QUERIES".into()],
+                        "ssr_rt",
+                    )
+                } else {
+                    (pipeline.layout.clone(), SHADER, Vec::new(), "ssr")
                 };
                 cache.queue_render_pipeline(RenderPipelineDescriptor {
-                    label: Some("ssr".into()),
+                    label: Some(label.into()),
                     layout: vec![layout],
                     vertex: pipeline.fullscreen.to_vertex_state(),
                     fragment: Some(FragmentState {
@@ -461,15 +492,15 @@ fn pass(
     else {
         return;
     };
-    let lights_buf = shader_buffers.get(AREA_LIGHTS.id());
-    if pipeline.rt_layout.is_some()
-        && (structures.is_none() || rt_gi.is_none() || lights_buf.is_none())
-    {
+    let rt_refl_on = pipeline.rt_layout.is_some()
+        && visual.rt_reflections
+        && queries.as_deref().is_some_and(|q| q.traced && !q.held);
+    let lights_buf = rt_refl_on
+        .then(|| shader_buffers.get(AREA_LIGHTS.id()))
+        .flatten();
+    if rt_refl_on && (structures.is_none() || rt_gi.is_none() || lights_buf.is_none()) {
         return;
     }
-
-    let rt_refl_on =
-        visual.rt_reflections && queries.as_deref().is_some_and(|q| q.traced && !q.held);
     let tex_size = target.main_texture().size();
     let bounds = match Viewport::from_viewport_and_override(camera.viewport.as_ref(), resolution) {
         Some(vp) => UVec4::new(
@@ -539,6 +570,7 @@ fn pass(
         ],
         view_buf_id,
         lights_buf.map(|b| b.buffer.id()),
+        rt_refl_on,
     );
     if let Some(pos) = entry
         .trace_bind_groups
@@ -553,12 +585,13 @@ fn pass(
         if entry.trace_bind_groups.len() >= 4 {
             entry.trace_bind_groups.remove(0);
         }
-        let bg = if let (Some(rt_layout), Some(structures), Some(rt_gi), Some(lights_buf)) = (
-            pipeline.rt_layout.as_ref(),
-            structures.as_deref(),
-            rt_gi.as_deref(),
-            lights_buf,
-        ) {
+        let bg = if rt_refl_on
+            && let (Some(rt_layout), Some(structures), Some(rt_gi), Some(lights_buf)) = (
+                pipeline.rt_layout.as_ref(),
+                structures.as_deref(),
+                rt_gi.as_deref(),
+                lights_buf,
+            ) {
             device.create_bind_group(
                 "ssr_rt",
                 &cache.get_bind_group_layout(rt_layout),
