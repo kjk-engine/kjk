@@ -56,6 +56,17 @@ impl<const WORDS: usize> Rows<WORDS> {
         (0..Self::ROWS).filter(|row| self.has(*row))
     }
 
+    /// Rebuilds the set by mapping each row through `map`, dropping unmapped rows.
+    pub(crate) fn remap(self, mut map: impl FnMut(u16) -> Option<u16>) -> Self {
+        let mut out = Self::default();
+        for row in self.rows() {
+            if let Some(new_row) = map(row) {
+                out.insert(new_row);
+            }
+        }
+        out
+    }
+
     /// How many of `rows` are in the set (a feat line's tier).
     pub fn count(&self, rows: &[u16]) -> u8 {
         rows.iter().filter(|row| self.has(**row)).count() as u8

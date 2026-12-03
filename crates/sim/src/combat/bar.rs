@@ -554,10 +554,10 @@ impl Bar {
             }
         }
         self.slots = next_slots;
-        self.hidden = remap_power_bits(&self.hidden, &mut |row| map(row, false));
-        self.unhidden = remap_power_bits(&self.unhidden, &mut |row| map(row, false));
-        self.seen.powers = remap_power_bits(&self.seen.powers, &mut |row| map(row, false));
-        self.seen.devices = remap_power_bits(&self.seen.devices, &mut |row| map(row, false));
+        self.hidden = self.hidden.remap(|row| map(row, false));
+        self.unhidden = self.unhidden.remap(|row| map(row, false));
+        self.seen.powers = self.seen.powers.remap(|row| map(row, false));
+        self.seen.devices = self.seen.devices.remap(|row| map(row, false));
     }
 
     /// Whether the wheel leaves out the power of `row`. It does when the
@@ -758,17 +758,6 @@ impl Bar {
         };
         Ok(bar)
     }
-}
-
-/// Rebuilds a [`Powers`] bitset by mapping each set row through `map`.
-fn remap_power_bits(rows: &Powers, map: &mut impl FnMut(u16) -> Option<u16>) -> Powers {
-    let mut out = Powers::default();
-    for row in rows.rows() {
-        if let Some(new_row) = map(row) {
-            out.insert(new_row);
-        }
-    }
-    out
 }
 
 /// Writes a set as how many rows it has, then each row, lowest first.

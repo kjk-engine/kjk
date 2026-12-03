@@ -4,14 +4,19 @@
 //!
 //! Not a KOTOR save: original save games are out of scope (`ROADMAP.md`).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::combat::Fighter;
 use crate::combat::sheet::{Rows, Sheet, Weapon};
 use crate::install::{InstallError, Restamp};
 use crate::inventory::{ItemFacts, Limit, Property};
 use crate::reconcile::{Held, Party, reconcile};
-use crate::snapshot::{Kind, Snapshot};
+use crate::script::actions::{Action, Queued, Use};
+use crate::script::effects::Applied;
+use crate::script::{Delayed, last};
+use crate::snapshot::{EntityState, Kind, Snapshot};
 use crate::wire::{DecodeError, Prerelease, Reader, Stored, Versions, Writer};
 use crate::world::{Level, LevelId, SimWorld};
 
@@ -299,11 +304,23 @@ pub struct Save {
     pub feat_labels: Vec<(u16, String)>,
 }
 
+fn normalize_label(label: &str) -> Option<Cow<'_, str>> {
+    let trimmed = label.trim();
+    if trimmed.is_empty() || trimmed == "****" {
+        return None;
+    }
+    if trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
+        Some(Cow::Owned(trimmed.to_ascii_lowercase()))
+    } else {
+        Some(Cow::Borrowed(trimmed))
+    }
+}
+
 /// Lookup table mapping old 2DA row numbers to the loaded level's numbers
-/// via lowercase `label` strings.
+/// via normalized lowercase `label` strings.
 struct RowRemap {
-    old_labels: BTreeMap<u16, String>,
-    new_rows: BTreeMap<String, u16>,
+    old_to_new: BTreeMap<u16, u16>,
+    removed_labels: BTreeMap<u16, String>,
     gone: BTreeSet<String>,
 }
 
@@ -312,40 +329,91 @@ impl RowRemap {
         if was.is_empty() || now.is_empty() || was == now {
             return None;
         }
-        let mut old_labels = BTreeMap::new();
+        let mut old_by_row: BTreeMap<u16, Cow<'_, str>> = BTreeMap::new();
         for (row, label) in was {
-            let trimmed = label.trim();
-            if !trimmed.is_empty() {
-                old_labels
-                    .entry(*row)
-                    .or_insert_with(|| trimmed.to_ascii_lowercase());
+            if let Some(clean) = normalize_label(label) {
+                old_by_row.entry(*row).or_insert(clean);
             }
         }
-        let mut new_rows = BTreeMap::new();
+        let mut new_by_row: BTreeMap<u16, Cow<'_, str>> = BTreeMap::new();
         for (row, label) in now {
-            let trimmed = label.trim();
-            if !trimmed.is_empty() {
-                new_rows.entry(trimmed.to_ascii_lowercase()).or_insert(*row);
+            if let Some(clean) = normalize_label(label) {
+                new_by_row.entry(*row).or_insert(clean);
             }
+        }
+        if old_by_row.is_empty() || new_by_row.is_empty() || old_by_row == new_by_row {
+            return None;
+        }
+
+        // Pin rows whose label stayed at the exact same row index first so
+        // unchanged duplicate-label rows never shift onto each other.
+        let mut old_to_new = BTreeMap::new();
+        let mut used_new = BTreeSet::new();
+        let mut unpinned_old: BTreeMap<Cow<'_, str>, Vec<u16>> = BTreeMap::new();
+        for (&row, label) in &old_by_row {
+            if new_by_row
+                .get(&row)
+                .is_some_and(|now_label| now_label == label)
+            {
+                old_to_new.insert(row, row);
+                used_new.insert(row);
+            } else {
+                unpinned_old.entry(label.clone()).or_default().push(row);
+            }
+        }
+
+        let mut avail_new: BTreeMap<Cow<'_, str>, Vec<u16>> = BTreeMap::new();
+        for (&row, label) in &new_by_row {
+            if !used_new.contains(&row) {
+                avail_new.entry(label.clone()).or_default().push(row);
+            }
+        }
+
+        // Pair remaining unpinned rows with the same label 1-to-1 in ascending
+        // row order; any excess old copies have no remaining slot and are removed.
+        let mut removed_labels = BTreeMap::new();
+        for (label, old_rows) in unpinned_old {
+            let new_rows = avail_new.get(&label).map(Vec::as_slice).unwrap_or(&[]);
+            for (idx, &old_row) in old_rows.iter().enumerate() {
+                if let Some(&new_row) = new_rows.get(idx) {
+                    old_to_new.insert(old_row, new_row);
+                } else {
+                    removed_labels.insert(old_row, label.clone().into_owned());
+                }
+            }
+        }
+
+        if removed_labels.is_empty() && old_to_new.iter().all(|(old, new)| old == new) {
+            return None;
         }
         Some(Self {
-            old_labels,
-            new_rows,
+            old_to_new,
+            removed_labels,
             gone: BTreeSet::new(),
         })
     }
 
     fn map_row(&mut self, old: u16, record_gone: bool) -> Option<u16> {
-        let Some(label) = self.old_labels.get(&old) else {
-            return Some(old);
-        };
-        if let Some(&new_row) = self.new_rows.get(label) {
+        if let Some(&new_row) = self.old_to_new.get(&old) {
             return Some(new_row);
         }
-        if record_gone {
-            self.gone.insert(label.clone());
+        if let Some(label) = self.removed_labels.get(&old) {
+            if record_gone {
+                self.gone.insert(label.clone());
+            }
+            return None;
         }
-        None
+        Some(old)
+    }
+
+    fn remap_slot(&mut self, row: &mut u16, record_gone: bool) -> bool {
+        match self.map_row(*row, record_gone) {
+            Some(new_row) => {
+                *row = new_row;
+                true
+            }
+            None => false,
+        }
     }
 
     fn map_bitset<const WORDS: usize>(
@@ -353,13 +421,7 @@ impl RowRemap {
         rows: Rows<WORDS>,
         record_gone: bool,
     ) -> Rows<WORDS> {
-        let mut out = Rows::default();
-        for row in rows.rows() {
-            if let Some(new_row) = self.map_row(row, record_gone) {
-                out.insert(new_row);
-            }
-        }
-        out
+        rows.remap(|row| self.map_row(row, record_gone))
     }
 
     fn finish(self) -> Vec<String> {
@@ -378,18 +440,17 @@ fn remap_weapon_feats(weapon: &mut Weapon, feats: &mut RowRemap) {
 fn remap_sheet(sheet: &mut Sheet, powers: Option<&mut RowRemap>, feats: Option<&mut RowRemap>) {
     if let Some(p) = powers {
         sheet.powers = p.map_bitset(sheet.powers, true);
-        if sheet.form != 0 {
-            sheet.form = p.map_row(sheet.form, true).unwrap_or(0);
+        if sheet.form != 0 && !p.remap_slot(&mut sheet.form, true) {
+            sheet.form = 0;
         }
         for slot in &mut sheet.items {
-            if let Some(mut carried) = *slot {
-                *slot = p.map_row(carried.row, true).map(|new_row| {
-                    carried.row = new_row;
-                    carried
-                });
+            if let Some(carried) = slot.as_mut()
+                && !p.remap_slot(&mut carried.row, true)
+            {
+                *slot = None;
             }
         }
-        sheet.picks.remap_powers(&mut |row| p.map_row(row, false));
+        sheet.picks.remap_powers(&mut |row| p.map_row(row, true));
         sheet
             .bar
             .remap_powers(&mut |row, warn| p.map_row(row, warn));
@@ -403,23 +464,78 @@ fn remap_sheet(sheet: &mut Sheet, powers: Option<&mut RowRemap>, feats: Option<&
     }
 }
 
+fn remap_fighter(fighter: &mut Fighter, powers: &mut RowRemap) -> bool {
+    let before = (
+        fighter.last_command.force,
+        fighter.effects.lasting,
+        fighter.pack,
+    );
+    if fighter.last_command.force != 0 && !powers.remap_slot(&mut fighter.last_command.force, true)
+    {
+        fighter.last_command.force = 0;
+    }
+    for slot in &mut fighter.effects.lasting {
+        if let Some(lasting) = slot.as_mut()
+            && lasting.spell != u16::MAX
+            && !powers.remap_slot(&mut lasting.spell, true)
+        {
+            *slot = None;
+        }
+    }
+    if let Some(shield) = fighter.pack.shield.as_mut()
+        && shield.row != u16::MAX
+        && !powers.remap_slot(&mut shield.row, true)
+    {
+        fighter.pack.shield = None;
+    }
+    if let Some(stim) = fighter.pack.stim.as_mut()
+        && !powers.remap_slot(&mut stim.row, true)
+    {
+        fighter.pack.stim = None;
+        fighter.pack.vitality = 0;
+    }
+    if let Some((row, _)) = fighter.pack.using.as_mut()
+        && !powers.remap_slot(row, true)
+    {
+        fighter.pack.using = None;
+        fighter.pack.ordered = false;
+    }
+    if let Some(row) = fighter.pack.queued.as_mut()
+        && !powers.remap_slot(row, true)
+    {
+        fighter.pack.queued = None;
+    }
+    if fighter.pack.last.1 != 0 && !powers.remap_slot(&mut fighter.pack.last.0, false) {
+        fighter.pack.last = (0, 0);
+    }
+    (
+        fighter.last_command.force,
+        fighter.effects.lasting,
+        fighter.pack,
+    ) != before
+}
+
+fn remap_entity(
+    entity: &mut EntityState,
+    mut powers: Option<&mut RowRemap>,
+    feats: Option<&mut RowRemap>,
+) -> bool {
+    let mut changed = false;
+    if let Some(sheet) = entity.sheet.as_mut() {
+        let before = *sheet;
+        remap_sheet(sheet, powers.as_deref_mut(), feats);
+        changed |= *sheet != before;
+    }
+    if let (Some(fighter), Some(p)) = (entity.fighter.as_mut(), powers) {
+        changed |= remap_fighter(fighter, p);
+    }
+    changed
+}
+
 fn remap_properties(props: &mut Vec<Property>, feats: &mut RowRemap, record_gone: bool) {
     props.retain_mut(|prop| match prop {
-        Property::Feat(row) => {
-            if let Some(new_row) = feats.map_row(*row, record_gone) {
-                *row = new_row;
-                true
-            } else {
-                false
-            }
-        }
-        Property::Limit(Limit::Feat(row)) => {
-            if let Some(new_row) = feats.map_row(*row, record_gone) {
-                *row = new_row;
-                true
-            } else {
-                false
-            }
+        Property::Feat(row) | Property::Limit(Limit::Feat(row)) => {
+            feats.remap_slot(row, record_gone)
         }
         _ => true,
     });
@@ -432,36 +548,20 @@ fn remap_item_facts(
 ) {
     if let Some(p) = powers
         && let Some(spell) = facts.spell.as_mut()
+        && !p.remap_slot(&mut spell.row, true)
     {
-        match p.map_row(spell.row, false) {
-            Some(new_row) => spell.row = new_row,
-            None => facts.spell = None,
-        }
+        facts.spell = None;
     }
     if let Some(f) = feats {
         remap_properties(&mut facts.properties, f, true);
         for upgrade in &mut facts.upgrades {
-            remap_properties(&mut upgrade.properties, f, false);
+            remap_properties(&mut upgrade.properties, f, true);
         }
         facts.limits.retain_mut(|limit| match limit {
-            Limit::Feat(row) => {
-                if let Some(new_row) = f.map_row(*row, true) {
-                    *row = new_row;
-                    true
-                } else {
-                    false
-                }
-            }
+            Limit::Feat(row) => f.remap_slot(row, true),
             _ => true,
         });
-        facts.needs.retain_mut(|row| {
-            if let Some(new_row) = f.map_row(*row, false) {
-                *row = new_row;
-                true
-            } else {
-                false
-            }
-        });
+        facts.needs.retain_mut(|row| f.remap_slot(row, true));
         facts.gear.feats = f.map_bitset(facts.gear.feats, false);
         if let Some(weapon) = facts.weapon.as_mut() {
             remap_weapon_feats(weapon, f);
@@ -470,6 +570,45 @@ fn remap_item_facts(
             remap_weapon_feats(bare, f);
         }
     }
+}
+
+fn remap_use(
+    talent: &mut Use,
+    powers: Option<&mut RowRemap>,
+    feats: Option<&mut RowRemap>,
+) -> bool {
+    match talent {
+        Use::Power(row) => powers.is_none_or(|p| p.remap_slot(row, true)),
+        Use::Feat(row) => feats.is_none_or(|f| f.remap_slot(row, true)),
+    }
+}
+
+fn remap_delayed(delayed: &mut Vec<Delayed>, powers: &mut RowRemap) {
+    delayed.retain_mut(|entry| {
+        let Some(cast) = entry.spell.as_mut() else {
+            return true;
+        };
+        powers.remap_slot(&mut cast.row, true)
+    });
+}
+
+fn remap_queues(
+    actions: &mut BTreeMap<u32, Vec<Queued>>,
+    mut powers: Option<&mut RowRemap>,
+    mut feats: Option<&mut RowRemap>,
+) {
+    actions.retain(|_, queue| {
+        queue.retain_mut(|queued| match &mut queued.action {
+            Action::Cast { row, .. } => powers
+                .as_deref_mut()
+                .is_none_or(|p| p.remap_slot(row, true)),
+            Action::Talent { talent, .. } => {
+                remap_use(talent, powers.as_deref_mut(), feats.as_deref_mut())
+            }
+            _ => true,
+        });
+        !queue.is_empty()
+    });
 }
 
 /// Remaps saved Force power and feat row numbers across mod additions,
@@ -482,15 +621,22 @@ fn fit_powers_and_feats(
     was_feats: &[(u16, String)],
     level: &Level,
 ) -> (Vec<String>, Vec<String>) {
-    let now_powers = level.power_labels();
-    let now_feats = level.feat_labels();
-    let mut power_map = RowRemap::build(was_powers, &now_powers);
-    let mut feat_map = RowRemap::build(was_feats, &now_feats);
+    let (now_powers, now_feats) = level.scripts().map_or((&[][..], &[][..]), |lib| {
+        (lib.power_labels(), lib.feat_labels())
+    });
+    let mut power_map = RowRemap::build(was_powers, now_powers);
+    let mut feat_map = RowRemap::build(was_feats, now_feats);
     if power_map.is_none() && feat_map.is_none() {
         return (Vec::new(), Vec::new());
     }
 
-    snapshot.remap_sheets(|sheet| remap_sheet(sheet, power_map.as_mut(), feat_map.as_mut()));
+    snapshot.remap_entities(|entity| remap_entity(entity, power_map.as_mut(), feat_map.as_mut()));
+    if !snapshot.goods.known.is_empty() {
+        let goods = Arc::make_mut(&mut snapshot.goods);
+        for facts in goods.known.values_mut() {
+            remap_item_facts(facts, power_map.as_mut(), feat_map.as_mut());
+        }
+    }
     for slot in script.party.available.values_mut() {
         if let Some(kept) = slot.kept.as_mut() {
             remap_sheet(&mut kept.sheet, power_map.as_mut(), feat_map.as_mut());
@@ -498,6 +644,55 @@ fn fit_powers_and_feats(
     }
     for facts in script.known.values_mut() {
         remap_item_facts(facts, power_map.as_mut(), feat_map.as_mut());
+    }
+    if let Some(p) = power_map.as_mut() {
+        script.applied.retain_mut(|applied| {
+            matches!(applied.spell, u16::MAX | Applied::BLOW)
+                || p.remap_slot(&mut applied.spell, true)
+        });
+        remap_delayed(&mut script.delayed, p);
+        for (_, spell, _) in &mut script.spell_events {
+            if let Ok(row) = u16::try_from(*spell) {
+                *spell = p.map_row(row, false).map_or(-1, i32::from);
+            }
+        }
+        script.last.retain(|&(_, kind), value| {
+            if kind != last::SPELL {
+                return true;
+            }
+            let Ok(row) = u16::try_from(*value) else {
+                return true;
+            };
+            match p.map_row(row, false) {
+                Some(new_row) => {
+                    *value = u32::from(new_row);
+                    true
+                }
+                None => false,
+            }
+        });
+    }
+    remap_queues(&mut script.actions, power_map.as_mut(), feat_map.as_mut());
+    for left in script.left.values_mut() {
+        if let Some(p) = power_map.as_mut() {
+            remap_delayed(&mut left.delayed, p);
+        }
+        remap_queues(&mut left.actions, power_map.as_mut(), feat_map.as_mut());
+    }
+    for intent in script.intents.values_mut() {
+        if let Some(talent) = intent.talent.as_mut()
+            && !remap_use(talent, power_map.as_mut(), feat_map.as_mut())
+        {
+            intent.talent = None;
+        }
+    }
+    for (_, choices) in &mut script.levelling {
+        if let Some(p) = power_map.as_mut() {
+            choices.powers.retain_mut(|row| p.remap_slot(row, true));
+        }
+        if let Some(f) = feat_map.as_mut() {
+            choices.feats.retain_mut(|row| f.remap_slot(row, true));
+        }
     }
 
     (
@@ -617,8 +812,14 @@ impl Save {
             &self.feat_labels,
             level,
         );
-        self.power_labels = level.power_labels();
-        self.feat_labels = level.feat_labels();
+        let power_labels = level.power_labels();
+        if !power_labels.is_empty() {
+            self.power_labels = power_labels;
+        }
+        let feat_labels = level.feat_labels();
+        if !feat_labels.is_empty() {
+            self.feat_labels = feat_labels;
+        }
         gone
     }
 

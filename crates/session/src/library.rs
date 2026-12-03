@@ -92,7 +92,8 @@ fn row_labels(source: &dyn Source, table_name: &str) -> Vec<(u16, String)> {
             let index = u16::try_from(row).ok()?;
             let label = table.text(row, "label")?;
             let trimmed = label.trim();
-            (!trimmed.is_empty()).then(|| (index, trimmed.to_ascii_lowercase()))
+            (!trimmed.is_empty() && trimmed != "****")
+                .then(|| (index, trimmed.to_ascii_lowercase()))
         })
         .collect()
 }
