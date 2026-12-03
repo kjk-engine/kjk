@@ -728,6 +728,8 @@ fn corpse_lies_on() -> Result<String, String> {
         snapshot: before.clone(),
         script: world.script_state().clone(),
         stances: world.stance_ids(),
+        power_labels: world.power_labels(),
+        feat_labels: world.feat_labels(),
     };
     let back = crate::Save::decode(&save.encode()).map_err(|error| error.to_string())?;
     let mut loaded = back.world(&level, 1, None)?;
@@ -929,6 +931,8 @@ fn scenario() -> Result<Ran, String> {
         snapshot: snapshot.clone(),
         script: world.script_state().clone(),
         stances: world.stance_ids(),
+        power_labels: world.power_labels(),
+        feat_labels: world.feat_labels(),
     };
     let saved = crate::Save::decode(&save.encode())
         .map_err(|error| error.to_string())

@@ -5197,6 +5197,8 @@ impl Ground {
             snapshot: self.last.clone(),
             script: self.world.script_state().clone(),
             stances: self.world.stance_ids(),
+            power_labels: self.world.power_labels(),
+            feat_labels: self.world.feat_labels(),
         };
         let save = crate::Save::decode(&save.encode()).map_err(|why| why.to_string())?;
         let world = save.world(level, self.seats, None)?;

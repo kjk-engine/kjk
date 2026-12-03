@@ -1769,6 +1769,37 @@ impl Snapshot {
         gone
     }
 
+    /// Remaps every [`crate::combat::Sheet`] stored in this snapshot
+    /// (live entities, departing entities, and stashed visited modules).
+    pub(crate) fn remap_sheets(&mut self, mut remap: impl FnMut(&mut crate::combat::Sheet)) {
+        for entity in &mut self.entities {
+            if let Some(sheet) = entity.sheet.as_mut() {
+                remap(sheet);
+            }
+        }
+        for going in &mut self.departing {
+            if let Some(sheet) = going.entity.sheet.as_mut() {
+                remap(sheet);
+            }
+        }
+        if let Stash::Full(left) = &self.stash {
+            let mut stashed = left.modules.to_vec();
+            let mut changed = false;
+            for entry in &mut stashed {
+                for entity in &mut entry.entities {
+                    if let Some(sheet) = entity.sheet.as_mut() {
+                        let before = *sheet;
+                        remap(sheet);
+                        changed |= *sheet != before;
+                    }
+                }
+            }
+            if changed {
+                self.stash = Stash::new(stashed);
+            }
+        }
+    }
+
     pub fn get(&self, id: SimId) -> Option<&EntityState> {
         self.entities
             .binary_search_by_key(&id, |entity| entity.id)

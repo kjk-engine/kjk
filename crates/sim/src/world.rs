@@ -427,6 +427,11 @@ struct Module {
     /// the world loaded from a save (`SimWorld::stances_gone`). This is not
     /// state.
     stances_gone: Vec<String>,
+    /// The lowercase labels of the Force powers and feats the save named
+    /// that this level lacks (`SimWorld::powers_gone`, `SimWorld::feats_gone`).
+    /// This is not state.
+    powers_gone: Vec<String>,
+    feats_gone: Vec<String>,
     /// Where the party stood instead of an arrival over no floor, as it
     /// entered the module (`SimWorld::arrival_fallback`): not state.
     arrival_fallback: Option<String>,

@@ -535,6 +535,31 @@ impl Bar {
         self.slots.get_mut(slot).map(|held| *held = None).is_some()
     }
 
+    /// Remaps every `spells.2da` row held on this bar (`slots`, `hidden`,
+    /// `unhidden`, `seen.powers`, `seen.devices`). The boolean passed to `map`
+    /// is `true` for active bar slots so callers can report removed powers
+    /// without duplicating warnings from historical `seen` bits.
+    pub(crate) fn remap_powers(&mut self, map: &mut impl FnMut(u16, bool) -> Option<u16>) {
+        let mut next_slots: [Option<Content>; SLOTS] = [None; SLOTS];
+        for (idx, slot) in self.slots.iter().enumerate() {
+            let mapped = match slot {
+                Some(Content::Power(row)) => map(*row, true).map(Content::Power),
+                Some(Content::Device(row)) => map(*row, true).map(Content::Device),
+                other => *other,
+            };
+            if let Some(content) = mapped
+                && !next_slots.contains(&Some(content))
+            {
+                next_slots[idx] = Some(content);
+            }
+        }
+        self.slots = next_slots;
+        self.hidden = remap_power_bits(&self.hidden, &mut |row| map(row, false));
+        self.unhidden = remap_power_bits(&self.unhidden, &mut |row| map(row, false));
+        self.seen.powers = remap_power_bits(&self.seen.powers, &mut |row| map(row, false));
+        self.seen.devices = remap_power_bits(&self.seen.devices, &mut |row| map(row, false));
+    }
+
     /// Whether the wheel leaves out the power of `row`. It does when the
     /// player hid the power, or when the power is a lower tier the player
     /// did not choose to show.
@@ -733,6 +758,17 @@ impl Bar {
         };
         Ok(bar)
     }
+}
+
+/// Rebuilds a [`Powers`] bitset by mapping each set row through `map`.
+fn remap_power_bits(rows: &Powers, map: &mut impl FnMut(u16) -> Option<u16>) -> Powers {
+    let mut out = Powers::default();
+    for row in rows.rows() {
+        if let Some(new_row) = map(row) {
+            out.insert(new_row);
+        }
+    }
+    out
 }
 
 /// Writes a set as how many rows it has, then each row, lowest first.

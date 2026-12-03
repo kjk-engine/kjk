@@ -4,10 +4,12 @@
 //!
 //! Not a KOTOR save: original save games are out of scope (`ROADMAP.md`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::combat::sheet::{Rows, Sheet, Weapon};
 use crate::install::{InstallError, Restamp};
+use crate::inventory::{ItemFacts, Limit, Property};
 use crate::reconcile::{Held, Party, reconcile};
 use crate::snapshot::{Kind, Snapshot};
 use crate::wire::{DecodeError, Prerelease, Reader, Stored, Versions, Writer};
@@ -291,6 +293,236 @@ pub struct Save {
     /// rules. A load fits the snapshot's set numbers to the sets its level
     /// has (`fit`).
     pub stances: Vec<(String, [u8; 32])>,
+    /// `spells.2da` `(row, lowercase label)` pairs active when saved.
+    pub power_labels: Vec<(u16, String)>,
+    /// `feat.2da` `(row, lowercase label)` pairs active when saved.
+    pub feat_labels: Vec<(u16, String)>,
+}
+
+/// Lookup table mapping old 2DA row numbers to the loaded level's numbers
+/// via lowercase `label` strings.
+struct RowRemap {
+    old_labels: BTreeMap<u16, String>,
+    new_rows: BTreeMap<String, u16>,
+    gone: BTreeSet<String>,
+}
+
+impl RowRemap {
+    fn build(was: &[(u16, String)], now: &[(u16, String)]) -> Option<Self> {
+        if was.is_empty() || now.is_empty() || was == now {
+            return None;
+        }
+        let mut old_labels = BTreeMap::new();
+        for (row, label) in was {
+            let trimmed = label.trim();
+            if !trimmed.is_empty() {
+                old_labels
+                    .entry(*row)
+                    .or_insert_with(|| trimmed.to_ascii_lowercase());
+            }
+        }
+        let mut new_rows = BTreeMap::new();
+        for (row, label) in now {
+            let trimmed = label.trim();
+            if !trimmed.is_empty() {
+                new_rows.entry(trimmed.to_ascii_lowercase()).or_insert(*row);
+            }
+        }
+        Some(Self {
+            old_labels,
+            new_rows,
+            gone: BTreeSet::new(),
+        })
+    }
+
+    fn map_row(&mut self, old: u16, record_gone: bool) -> Option<u16> {
+        let Some(label) = self.old_labels.get(&old) else {
+            return Some(old);
+        };
+        if let Some(&new_row) = self.new_rows.get(label) {
+            return Some(new_row);
+        }
+        if record_gone {
+            self.gone.insert(label.clone());
+        }
+        None
+    }
+
+    fn map_bitset<const WORDS: usize>(
+        &mut self,
+        rows: Rows<WORDS>,
+        record_gone: bool,
+    ) -> Rows<WORDS> {
+        let mut out = Rows::default();
+        for row in rows.rows() {
+            if let Some(new_row) = self.map_row(row, record_gone) {
+                out.insert(new_row);
+            }
+        }
+        out
+    }
+
+    fn finish(self) -> Vec<String> {
+        self.gone.into_iter().collect()
+    }
+}
+
+fn remap_weapon_feats(weapon: &mut Weapon, feats: &mut RowRemap) {
+    weapon.proficiency = weapon.proficiency.and_then(|row| feats.map_row(row, false));
+    weapon.focus = weapon.focus.and_then(|row| feats.map_row(row, false));
+    weapon.specialization = weapon
+        .specialization
+        .and_then(|row| feats.map_row(row, false));
+}
+
+fn remap_sheet(sheet: &mut Sheet, powers: Option<&mut RowRemap>, feats: Option<&mut RowRemap>) {
+    if let Some(p) = powers {
+        sheet.powers = p.map_bitset(sheet.powers, true);
+        if sheet.form != 0 {
+            sheet.form = p.map_row(sheet.form, true).unwrap_or(0);
+        }
+        for slot in &mut sheet.items {
+            if let Some(mut carried) = *slot {
+                *slot = p.map_row(carried.row, true).map(|new_row| {
+                    carried.row = new_row;
+                    carried
+                });
+            }
+        }
+        sheet.picks.remap_powers(&mut |row| p.map_row(row, false));
+        sheet
+            .bar
+            .remap_powers(&mut |row, warn| p.map_row(row, warn));
+    }
+    if let Some(f) = feats {
+        sheet.feats = f.map_bitset(sheet.feats, true);
+        sheet.gear.feats = f.map_bitset(sheet.gear.feats, true);
+        for weapon in sheet.weapons.iter_mut().flatten() {
+            remap_weapon_feats(weapon, f);
+        }
+    }
+}
+
+fn remap_properties(props: &mut Vec<Property>, feats: &mut RowRemap, record_gone: bool) {
+    props.retain_mut(|prop| match prop {
+        Property::Feat(row) => {
+            if let Some(new_row) = feats.map_row(*row, record_gone) {
+                *row = new_row;
+                true
+            } else {
+                false
+            }
+        }
+        Property::Limit(Limit::Feat(row)) => {
+            if let Some(new_row) = feats.map_row(*row, record_gone) {
+                *row = new_row;
+                true
+            } else {
+                false
+            }
+        }
+        _ => true,
+    });
+}
+
+fn remap_item_facts(
+    facts: &mut ItemFacts,
+    powers: Option<&mut RowRemap>,
+    feats: Option<&mut RowRemap>,
+) {
+    if let Some(p) = powers
+        && let Some(spell) = facts.spell.as_mut()
+    {
+        match p.map_row(spell.row, false) {
+            Some(new_row) => spell.row = new_row,
+            None => facts.spell = None,
+        }
+    }
+    if let Some(f) = feats {
+        remap_properties(&mut facts.properties, f, true);
+        for upgrade in &mut facts.upgrades {
+            remap_properties(&mut upgrade.properties, f, false);
+        }
+        facts.limits.retain_mut(|limit| match limit {
+            Limit::Feat(row) => {
+                if let Some(new_row) = f.map_row(*row, true) {
+                    *row = new_row;
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => true,
+        });
+        facts.needs.retain_mut(|row| {
+            if let Some(new_row) = f.map_row(*row, false) {
+                *row = new_row;
+                true
+            } else {
+                false
+            }
+        });
+        facts.gear.feats = f.map_bitset(facts.gear.feats, false);
+        if let Some(weapon) = facts.weapon.as_mut() {
+            remap_weapon_feats(weapon, f);
+        }
+        if let Some(bare) = facts.bare.as_mut() {
+            remap_weapon_feats(bare, f);
+        }
+    }
+}
+
+/// Remaps saved Force power and feat row numbers across mod additions,
+/// removals, or load-order shifts using the `spells.2da` and `feat.2da`
+/// label tables stored with the save.
+fn fit_powers_and_feats(
+    snapshot: &mut Snapshot,
+    script: &mut ScriptVmState,
+    was_powers: &[(u16, String)],
+    was_feats: &[(u16, String)],
+    level: &Level,
+) -> (Vec<String>, Vec<String>) {
+    let now_powers = level.power_labels();
+    let now_feats = level.feat_labels();
+    let mut power_map = RowRemap::build(was_powers, &now_powers);
+    let mut feat_map = RowRemap::build(was_feats, &now_feats);
+    if power_map.is_none() && feat_map.is_none() {
+        return (Vec::new(), Vec::new());
+    }
+
+    snapshot.remap_sheets(|sheet| remap_sheet(sheet, power_map.as_mut(), feat_map.as_mut()));
+    for slot in script.party.available.values_mut() {
+        if let Some(kept) = slot.kept.as_mut() {
+            remap_sheet(&mut kept.sheet, power_map.as_mut(), feat_map.as_mut());
+        }
+    }
+    for facts in script.known.values_mut() {
+        remap_item_facts(facts, power_map.as_mut(), feat_map.as_mut());
+    }
+
+    (
+        power_map.map_or_else(Vec::new, RowRemap::finish),
+        feat_map.map_or_else(Vec::new, RowRemap::finish),
+    )
+}
+
+fn write_row_labels(out: &mut Writer, labels: &[(u16, String)]) {
+    out.u32(labels.len() as u32);
+    for (row, label) in labels {
+        out.u16(*row);
+        out.string(label);
+    }
+}
+
+fn read_row_labels(input: &mut Reader) -> Result<Vec<(u16, String)>, DecodeError> {
+    let count = input.u32()? as usize;
+    let mut labels = Vec::with_capacity(count.min(4096));
+    for _ in 0..count {
+        let row = input.u16()?;
+        let label = input.string()?;
+        labels.push((row, label));
+    }
+    Ok(labels)
 }
 
 /// Fits `snapshot`, made with the sets `was`, to `level`'s sets
@@ -353,6 +585,8 @@ fn fitted_world(
     level: Level,
     script: ScriptVmState,
     gone: Vec<String>,
+    powers_gone: Vec<String>,
+    feats_gone: Vec<String>,
 ) -> Result<SimWorld, InstallError> {
     let mut script = script;
     if let Some(module) = level.module() {
@@ -364,17 +598,27 @@ fn fitted_world(
     }
     world.set_script_state(script);
     world.stances_gone_with(gone);
+    world.powers_gone_with(powers_gone);
+    world.feats_gone_with(feats_gone);
     Ok(world)
 }
 
 impl Save {
-    /// Fits the save's snapshot to `level`'s sets and takes the level's list
-    /// (`fit_snapshot`). A save made and loaded under JA's rules is left as
-    /// it is. `world` fits its own copy, so a load needs no call to this.
-    /// Returns the names of the sets that are gone.
+    /// Fits the save's snapshot to `level`'s sets, powers, and feats and updates
+    /// its stored label tables (`fit_snapshot`, `fit_powers_and_feats`).
+    /// Returns the names of the stance sets that are gone.
     pub fn fit(&mut self, level: &Level) -> Vec<String> {
         let (now, gone) = fit_snapshot(&mut self.snapshot, &self.stances, level);
         self.stances = now;
+        let _ = fit_powers_and_feats(
+            &mut self.snapshot,
+            &mut self.script,
+            &self.power_labels,
+            &self.feat_labels,
+            level,
+        );
+        self.power_labels = level.power_labels();
+        self.feat_labels = level.feat_labels();
         gone
     }
 
@@ -423,6 +667,14 @@ impl Save {
         let restamp = self.restamp(level)?;
         let mut snapshot = self.snapshot.clone();
         let (_, stances_gone) = fit_snapshot(&mut snapshot, &self.stances, level);
+        let mut script = self.script.clone();
+        let (powers_gone, feats_gone) = fit_powers_and_feats(
+            &mut snapshot,
+            &mut script,
+            &self.power_labels,
+            &self.feat_labels,
+            level,
+        );
         // The companions' kept templates the level lacks, as an install adds
         // them (`install::with_party_templates`).
         let level = crate::install::with_party_templates(level.clone(), &self.script.party);
@@ -485,7 +737,6 @@ impl Save {
                 missile.held = missile.held.map(|held| held.restamped(snapshot.tick));
             }
         }
-        let mut script = self.script.clone();
         let dropped = match (level.scripts(), level.place()) {
             (Some(library), Some(place)) => {
                 crate::reconcile::drop_stale_code(library, &mut script, &place.module)
@@ -529,8 +780,15 @@ impl Save {
                 }
             }
         }
-        let mut world = fitted_world(&snapshot, level, script, stances_gone)
-            .map_err(|error| error.to_string())?;
+        let mut world = fitted_world(
+            &snapshot,
+            level,
+            script,
+            stances_gone,
+            powers_gone,
+            feats_gone,
+        )
+        .map_err(|error| error.to_string())?;
         if let Some(report) = reconciled {
             world.reconciled_with(report);
         }
@@ -601,7 +859,15 @@ impl Save {
     pub fn world_as_saved(&self, level: Level) -> Result<SimWorld, InstallError> {
         let mut snapshot = self.snapshot.clone();
         let (_, gone) = fit_snapshot(&mut snapshot, &self.stances, &level);
-        fitted_world(&snapshot, level, self.script.clone(), gone)
+        let mut script = self.script.clone();
+        let (powers_gone, feats_gone) = fit_powers_and_feats(
+            &mut snapshot,
+            &mut script,
+            &self.power_labels,
+            &self.feat_labels,
+            &level,
+        );
+        fitted_world(&snapshot, level, script, gone, powers_gone, feats_gone)
     }
 
     /// The seats a session asking for `seats` holds going on from this
@@ -629,6 +895,8 @@ impl Save {
         out.u32(crate::pack::VERSION);
         self.level.write(&mut out);
         crate::world::stances::write_ids(&mut out, &self.stances);
+        write_row_labels(&mut out, &self.power_labels);
+        write_row_labels(&mut out, &self.feat_labels);
         // A save holds no droid (`crate::remote`).
         let snapshot = if self.snapshot.remotes.is_empty() {
             self.snapshot.encode()
@@ -683,6 +951,12 @@ impl Save {
         } else {
             Vec::new()
         };
+        let (power_labels, feat_labels) = if input.since(crate::since::save::SAVE_POWER_FEAT_LABELS)
+        {
+            (read_row_labels(&mut input)?, read_row_labels(&mut input)?)
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let mut versions = input.versions();
         versions.pack = pack;
         let snapshot = Snapshot::decode_stored(input.section()?, &mut versions)?;
@@ -705,6 +979,8 @@ impl Save {
             snapshot,
             script,
             stances,
+            power_labels,
+            feat_labels,
         };
         crate::migrate::save(&mut save, versions)?;
         let found = StoredVersions {

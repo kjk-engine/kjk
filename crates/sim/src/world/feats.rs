@@ -1774,6 +1774,8 @@ fn companion_feat_columns() -> (&'static str, Result<String, String>) {
                     snapshot: snap,
                     script,
                     stances: world.stance_ids(),
+                    power_labels: world.power_labels(),
+                    feat_labels: world.feat_labels(),
                 };
                 if let Ok(mut loaded) = save.world(&level, 1, None) {
                     let loaded_snap = loaded.snapshot();

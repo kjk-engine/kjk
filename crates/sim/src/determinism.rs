@@ -645,6 +645,8 @@ pub fn run(setup: &Setup, ticks: u64) -> Report {
                 snapshot: snapshot.clone(),
                 script: a.world.script_state().clone(),
                 stances: a.world.stance_ids(),
+                power_labels: a.world.power_labels(),
+                feat_labels: a.world.feat_labels(),
             }
             .encode();
         }

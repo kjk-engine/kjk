@@ -116,6 +116,8 @@ pub fn kitchen_sink() -> (Level, Save) {
         snapshot: run.world.snapshot(),
         script: run.world.script_state().clone(),
         stances: run.world.stance_ids(),
+        power_labels: run.world.power_labels(),
+        feat_labels: run.world.feat_labels(),
     };
     fill(&mut save, &ground);
     (ground, save)
