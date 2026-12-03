@@ -40,6 +40,18 @@ pub fn wgsl(source: impl Into<std::borrow::Cow<'static, str>>, path: impl Into<S
     shader
 }
 
+/// The path of a shader named `name` in the folder of the Rust file `file`
+/// (pass `file!()`). A shader made a second time from the same file's text
+/// is given a name of its own here. No two registrations may share a path,
+/// because Bevy 0.20 identifies a shader module by its path.
+pub fn path_beside(file: &str, name: &str) -> String {
+    std::path::Path::new(file)
+        .parent()
+        .map_or_else(Default::default, |dir| dir.join(name))
+        .to_string_lossy()
+        .into_owned()
+}
+
 /// Every kjk shader, by its file name.
 pub const SHADERS: &[(&str, &str)] = &[
     (

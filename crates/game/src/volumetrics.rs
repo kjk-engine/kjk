@@ -145,11 +145,7 @@ impl Plugin for VolumetricsPlugin {
         }
         let shader = crate::shader_checks::wgsl(
             concat!("enable wgpu_ray_query;\n", include_str!("volumetrics.wgsl")),
-            std::path::Path::new(file!())
-                .parent()
-                .map_or_else(Default::default, |dir| dir.join("volumetrics.wgsl"))
-                .to_string_lossy()
-                .into_owned(),
+            crate::shader_checks::path_beside(file!(), "volumetrics_rays.wgsl"),
         );
         let _ = app
             .world_mut()

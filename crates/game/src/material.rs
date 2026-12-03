@@ -62,7 +62,8 @@ const NOWHERE_FRAGMENT_SHADER: Handle<Shader> =
 pub(crate) const PARTICLES_SHADER: Handle<Shader> =
     uuid_handle!("a4d81f37-6c2e-4b95-8f03-1e7b9c5d2a68");
 /// It has a handle of its own so that Effects Quality does not take these
-/// quads for particles.
+/// quads for particles. It is `particles.wgsl` registered under the path
+/// `particles_listed_quads.wgsl`, so that no two registrations share a path.
 const LISTED_QUADS_SHADER: Handle<Shader> = uuid_handle!("5b0e3f92-7a41-4c6d-9e18-c2d4a7f60b35");
 /// `kjk::lighting`, the flash and the fog this material and the grass share.
 const LIGHTING: Handle<Shader> = uuid_handle!("c3a7e215-8d4b-4f6e-b0d2-5e91f7a4c836");
@@ -707,28 +708,21 @@ impl Plugin for OdysseyMaterialPlugin {
         load_internal_asset!(app, SHADER, "odyssey.wgsl", crate::shader_checks::wgsl);
         let rays = crate::shader_checks::wgsl(
             concat!("enable wgpu_ray_query;\n", include_str!("odyssey.wgsl")),
-            std::path::Path::new(file!())
-                .parent()
-                .map_or_else(Default::default, |dir| dir.join("odyssey_rays.wgsl"))
-                .to_string_lossy()
-                .into_owned(),
+            crate::shader_checks::path_beside(file!(), "odyssey_rays.wgsl"),
         );
-        let _ = app
-            .world_mut()
-            .resource_mut::<Assets<Shader>>()
-            .insert(&RAYS_SHADER, rays);
         load_internal_asset!(
             app,
             PARTICLES_SHADER,
             "particles.wgsl",
             crate::shader_checks::wgsl
         );
-        load_internal_asset!(
-            app,
-            LISTED_QUADS_SHADER,
-            "particles.wgsl",
-            crate::shader_checks::wgsl
+        let listed_quads = crate::shader_checks::wgsl(
+            include_str!("particles.wgsl"),
+            crate::shader_checks::path_beside(file!(), "particles_listed_quads.wgsl"),
         );
+        let mut shaders = app.world_mut().resource_mut::<Assets<Shader>>();
+        let _ = shaders.insert(&RAYS_SHADER, rays);
+        let _ = shaders.insert(&LISTED_QUADS_SHADER, listed_quads);
         load_internal_asset!(
             app,
             PREPASS_SHADER,
