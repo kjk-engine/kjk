@@ -157,10 +157,11 @@ pub(crate) fn tonemap_mode_from(value: Option<&str>) -> u32 {
 fn bloom(intensity: f32) -> Bloom {
     Bloom {
         intensity,
+        low_frequency_boost: 0.45,
         composite_mode: BloomCompositeMode::Additive,
         prefilter: BloomPrefilter {
-            threshold: 1.0,
-            threshold_softness: 0.2,
+            threshold: 1.08,
+            threshold_softness: 0.06,
         },
         ..Bloom::OLD_SCHOOL
     }
@@ -961,6 +962,15 @@ pub fn probes() -> sim::probe::Checks {
             - 0.00232
     }
 
+    fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+        let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    fn encode_22(c: f32) -> f32 {
+        c.max(0.0).powf(1.0 / 2.2)
+    }
+
     fn agx_ref(rgb: [f32; 3], punchy: bool) -> [f32; 3] {
         let mut v = mul_mat3_cols(AGX_INSET_COLS, rgb);
         for c in &mut v {
@@ -969,20 +979,31 @@ pub fn probes() -> sim::probe::Checks {
         }
         if punchy {
             let luma = 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
+            let punch_t = smoothstep(0.08, 0.34, luma);
             for c in &mut v {
-                let sat = c.max(0.0).powf(1.35);
-                *c = luma + (sat - luma) * 1.4;
+                let sat = luma + (c.max(0.0).powf(1.35) - luma) * 1.4;
+                *c = *c + (sat - *c) * punch_t;
             }
         }
-        let out = mul_mat3_cols(AGX_OUTSET_COLS, v);
-        out.map(|c| c.clamp(0.0, 1.0))
+        let mapped = mul_mat3_cols(AGX_OUTSET_COLS, v).map(|c| c.clamp(0.0, 1.0));
+        let lin = rgb.map(|c| c.max(0.0));
+        let luma_in = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+        let blend = smoothstep(0.002, 0.09, luma_in);
+        [0, 1, 2].map(|i| {
+            let toe = encode_22(lin[i]) * 0.92;
+            (toe + (mapped[i] - toe) * blend).clamp(0.0, 1.0)
+        })
     }
 
     fn aces_ref(rgb: [f32; 3]) -> [f32; 3] {
-        rgb.map(|x| {
-            let x = x.max(0.0);
+        let lin = rgb.map(|c| c.max(0.0));
+        let luma_in = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+        let blend = smoothstep(0.001, 0.055, luma_in);
+        lin.map(|x| {
             let mapped = ((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0);
-            encode_srgb(mapped)
+            let encoded = encode_srgb(mapped);
+            let toe = encode_22(x) * 0.90;
+            (toe + (encoded - toe) * blend).clamp(0.0, 1.0)
         })
     }
 
@@ -1001,7 +1022,10 @@ pub fn probes() -> sim::probe::Checks {
             (0..3).all(|i| (back[i] - basis[i]).abs() < 1e-3)
         });
 
-    let levels = [0.0_f32, 0.18, 1.0, 4.0, 16.0];
+    let levels = [
+        0.0_f32, 0.0005, 0.0014, 0.003, 0.0063, 0.015, 0.03, 0.05, 0.08, 0.12, 0.18, 0.5, 1.0, 4.0,
+        16.0,
+    ];
     let agx_ok = [false, true].into_iter().all(|punchy| {
         let mut prev = -1.0_f32;
         levels.into_iter().all(|l| {
@@ -1018,6 +1042,13 @@ pub fn probes() -> sim::probe::Checks {
         prev = mapped[0];
         valid
     });
+    let dark_toe_ok = [0.05_f32, 0.10_f32].into_iter().all(|srgb| {
+        let lin = srgb.powf(2.2);
+        let floor = if srgb < 0.08 { 0.040 } else { 0.082 };
+        agx_ref([lin; 3], false)[0] >= floor
+            && agx_ref([lin; 3], true)[0] >= floor
+            && aces_ref([lin; 3])[0] >= floor
+    });
 
     vec![
         (
@@ -1031,8 +1062,8 @@ pub fn probes() -> sim::probe::Checks {
         (
             "tonemappers_are_bounded_and_monotonic_on_luminance_ramp",
             check(
-                agx_ok && aces_ok,
-                format!("agx_ok={agx_ok} aces_ok={aces_ok}"),
+                agx_ok && aces_ok && dark_toe_ok,
+                format!("agx_ok={agx_ok} aces_ok={aces_ok} dark_toe_ok={dark_toe_ok}"),
             ),
         ),
     ]

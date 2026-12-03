@@ -46,7 +46,10 @@ use sim::motion::AnimTable;
 use sim::{Announcement, InstallError, Level, Mismatch, SimWorld, WorldConfig};
 
 pub use items::item_catalog;
-pub use library::{clip_names, clip_probes, gather_probes, health_regeneration, regeneration};
+pub use library::{
+    clip_names, clip_probes, gather_probes, health_regeneration, regeneration,
+    voice_resolution_probes,
+};
 pub use objects::{lock as lock_facts, module_data};
 pub use sheets::{
     BulkRow, blade_probes, bulk_census, bulk_probes, force_cost_probes, placeable_facts,
@@ -556,7 +559,7 @@ pub fn plan_with(
         .collect();
     let scripts = data.objects().map(|object| object.scripts.len()).sum();
     let bakes = cache.and_then(|cache| cache.bakes.as_ref());
-    let voices = imported.map(|imported| &imported.voices);
+    let voices = imported.and_then(|imported| imported.voices.as_ref());
     let area_ir = &ir.areas[area];
     // Collision/nav build and script/dialogue gathering touch disjoint state,
     // so run them side by side when either is cold.

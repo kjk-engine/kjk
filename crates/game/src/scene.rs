@@ -432,7 +432,6 @@ impl Plugin for ScenePlugin {
                         .in_set(LightsPicked)
                         .before(console::ConsoleQueue),
                     scroll_uvs,
-                    sync_lighting_mode_materials,
                     cycle_flipbooks,
                     animate,
                 )
@@ -441,10 +440,12 @@ impl Plugin for ScenePlugin {
             .add_systems(
                 PostUpdate,
                 // Before the meshes' changes are sent on: drawn after it,
-                // a blade would show where its hilt was a frame earlier.
-                (retire_blades, draw_blades)
-                    .chain()
-                    .in_set(BladesDrawn)
+                // a blade would show where its hilt was a frame earlier, and
+                // material mode changes must touch materials before asset extraction.
+                (
+                    sync_lighting_mode_materials,
+                    (retire_blades, draw_blades).chain().in_set(BladesDrawn),
+                )
                     .after(bevy::transform::TransformSystems::Propagate)
                     .before(bevy::asset::AssetEventSystems),
             )
@@ -1408,7 +1409,9 @@ const BLADE_LIGHT_WHITE: f32 = 0.25;
 /// spreads a glow of the blade's colour around it. This is our chosen
 /// value. The glow sprites around the core and the trail are drawn as they
 /// are. The sprites overlap, so their sum already passes white there.
-const BLADE_CORE_GLOW: f32 = 2.5;
+const BLADE_CORE_GLOW: f32 = 2.6;
+/// Outer saber sheath gamma-space boost (`<= 1.5` stays in `legacy_blend` for saturated skirt + bloom).
+const BLADE_GLOW: f32 = 1.35;
 
 /// Extra reach added to every light's radius: a light is a candidate while
 /// the camera is within its radius plus this, so it eases in before the
@@ -2460,7 +2463,7 @@ impl<'t> Spawner<'t> {
             );
             QuadList::new(made, coloured, assets)
         };
-        let glow = list(material(&spec.glow, true, 1.0), false);
+        let glow = list(material(&spec.glow, true, BLADE_GLOW), false);
         let core = list(material(&spec.core, true, BLADE_CORE_GLOW), false);
         let trail_quads = list(material(&spec.trail_texture, false, 1.0), true);
         let trail_core_name = crate::viewer_ja::second_stage(&spec.trail_texture);
@@ -3411,10 +3414,11 @@ fn pick_lights(
         all[index].kind.x == 0 && all[index].position_radius.w >= crate::shadows::SUN_RADIUS
     };
     near.sort_by(|a, b| {
+        let rank = |index: usize, d2: f32| d2.sqrt() - all[index].position_radius.w;
         (!combat(a.0))
             .cmp(&!combat(b.0))
             .then((!sun(a.0)).cmp(&!sun(b.0)))
-            .then(a.1.total_cmp(&b.1))
+            .then(rank(a.0, a.1).total_cmp(&rank(b.0, b.1)))
     });
     let active: Vec<usize> = near
         .iter()
@@ -3424,10 +3428,11 @@ fn pick_lights(
     if lights.active.as_ref() == Some(&active) && !moved {
         return;
     }
-    // The flash stays as the lightning left it, and the lighting as the
-    // options set it (`rolloff`).
+    // The flash stays as the lightning left it, and the lighting and visual scales
+    // stay as the options set them (`rolloff`).
     let flash = (area.0.flash_at, area.0.flash_colour);
     let enhanced = area.0.enhanced;
+    let visual_scales = area.0.visual_scales;
     // A fight's light keeps out of the rooms not linked with its own. Each
     // fight's light's room is looked up once, and both the list and the
     // facts use it.
@@ -3464,6 +3469,7 @@ fn pick_lights(
     }));
     (area.0.flash_at, area.0.flash_colour) = flash;
     area.0.enhanced = enhanced;
+    area.0.visual_scales = visual_scales;
     area.upload(&mut buffers);
     let round = |x: f32| (x * 100.0).round() / 100.0;
     let fights = fight_rooms.iter().map(|&(index, room)| {
@@ -3577,50 +3583,55 @@ fn forget_animated(mut animated: ResMut<material::Animated>) {
 }
 
 /// Rebuilds `wateralpha >= 1.0` materials and re-specializes shader keys when
-/// `LightingMode` changes between Classic and Enhanced.
+/// `LightingMode` changes between Classic and Enhanced or `RayQueries::traced` toggles.
 fn sync_lighting_mode_materials(
     lighting: Option<Res<crate::rolloff::LightingMode>>,
+    queries: Option<Res<crate::ray_structures::RayQueries>>,
     mut moving: ResMut<AnimatedMaterials>,
     mut materials: ResMut<Assets<OdysseyMaterial>>,
-    mut last_enhanced: Local<Option<bool>>,
+    mut last_state: Local<Option<(bool, bool)>>,
 ) {
     let Some(lighting) = lighting else { return };
     let enhanced = lighting.enhanced();
-    if *last_enhanced == Some(enhanced) {
+    let traced = queries.as_deref().is_some_and(|q| q.traced);
+    let prev = *last_state;
+    if prev == Some((enhanced, traced)) {
         return;
     }
-    *last_enhanced = Some(enhanced);
+    *last_state = Some((enhanced, traced));
     crate::rolloff::set_enhanced_in_shaders(enhanced);
-    for entry in &moving.mode_water {
-        let wanted = if enhanced {
-            &entry.enhanced
-        } else {
-            &entry.classic
-        };
-        if let Some(mut mat) = materials.get_mut(entry.id) {
-            *mat = wanted.clone();
-        }
-    }
-    let updates: Vec<_> = moving
-        .mode_water
-        .iter()
-        .map(|entry| {
-            let fb = if enhanced {
-                entry.enhanced_flipbook.clone()
+    crate::ray_structures::set_traced_in_shaders(traced);
+    if prev.map(|p| p.0) != Some(enhanced) {
+        for entry in &moving.mode_water {
+            let wanted = if enhanced {
+                &entry.enhanced
             } else {
-                entry.classic_flipbook.clone()
+                &entry.classic
             };
-            (entry.id, fb)
-        })
-        .collect();
-    for (id, fb) in updates {
-        moving.flipbooks.retain(|(fid, ..)| *fid != id);
-        if let Some((frames, fps)) = fb {
-            moving.flipbooks.push((id, frames, fps));
+            if let Some(mut mat) = materials.get_mut(entry.id) {
+                *mat = wanted.clone();
+            }
+        }
+        let updates: Vec<_> = moving
+            .mode_water
+            .iter()
+            .map(|entry| {
+                let fb = if enhanced {
+                    entry.enhanced_flipbook.clone()
+                } else {
+                    entry.classic_flipbook.clone()
+                };
+                (entry.id, fb)
+            })
+            .collect();
+        for (id, fb) in updates {
+            moving.flipbooks.retain(|(fid, ..)| *fid != id);
+            if let Some((frames, fps)) = fb {
+                moving.flipbooks.push((id, frames, fps));
+            }
         }
     }
-    // Touch materials so `OdysseyKey::enhanced` re-specializes (e.g. Classic+TAA
-    // switching to/from `RAYS_SHADER`).
+    // Touch materials so `OdysseyKey::{enhanced, traced}` re-specializes in-frame.
     for (_, _) in materials.iter_mut() {}
 }
 

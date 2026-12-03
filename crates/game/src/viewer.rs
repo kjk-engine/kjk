@@ -3584,7 +3584,13 @@ pub fn module_scene(
             textures.insert(name.clone(), texture);
         }
     }
-    let stored_lightmaps = baked_lightmaps(&used, &room_lightmaps(&rooms, &models), &mut textures);
+    let lm_names = room_lightmaps(&rooms, &models);
+    let stored_lightmaps = baked_lightmaps(&used, &lm_names, &mut textures);
+    for (name, tex) in &mut textures {
+        if lm_names.contains(&name.to_ascii_lowercase()) {
+            tex.facts.clamp = true;
+        }
+    }
     laps.lap("textures");
     let stored = Stored {
         resolver,

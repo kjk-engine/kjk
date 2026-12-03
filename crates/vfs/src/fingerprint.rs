@@ -292,29 +292,42 @@ impl Fingerprint {
 
 /// The world group of what KOTOR 2 lends KOTOR 1's data (`crate::lent`).
 pub const LENT_GROUP: &str = crate::lent::LENT;
+/// The world group of active virtual profile mod overlays (`crate::profile`).
+pub const PROFILE_GROUP: &str = "profile";
 
 impl WorldData {
-    /// This world with what another game lent its data (`lent_digest`):
-    /// its digest takes it in, and it is a group of its own, so a refusal
-    /// names it. Where the groups are full, the last group takes it in.
-    pub fn with_lent(mut self, lent: Option<[u8; 32]>) -> WorldData {
-        let Some(lent) = lent else {
+    fn with_group(mut self, group: &str, extra: Option<[u8; 32]>) -> WorldData {
+        let Some(extra) = extra else {
             return self;
         };
         let mixed = |digest: &[u8; 32]| {
             let mut hasher = blake3::Hasher::new();
             hasher.update(digest);
-            hasher.update(LENT_GROUP.as_bytes());
-            hasher.update(&lent);
+            hasher.update(group.as_bytes());
+            hasher.update(&extra);
             *hasher.finalize().as_bytes()
         };
         self.digest = mixed(&self.digest);
         if self.groups.len() < MAX_WORLD_GROUPS {
-            self.groups.push((LENT_GROUP.to_string(), lent));
+            self.groups.push((group.to_string(), extra));
         } else if let Some((_, last)) = self.groups.last_mut() {
             *last = mixed(last);
         }
         self
+    }
+
+    /// This world with what another game lent its data (`lent_digest`):
+    /// its digest takes it in, and it is a group of its own, so a refusal
+    /// names it. Where the groups are full, the last group takes it in.
+    pub fn with_lent(self, lent: Option<[u8; 32]>) -> WorldData {
+        self.with_group(LENT_GROUP, lent)
+    }
+
+    /// This world with the active virtual mod profile overlay digest
+    /// (`ProfileMount::content_digest`): mixed into `digest` and tracked in
+    /// the `"profile"` group so mismatched virtual mod layers fail handshake.
+    pub fn with_profile(self, profile: Option<[u8; 32]>) -> WorldData {
+        self.with_group(PROFILE_GROUP, profile)
     }
 }
 

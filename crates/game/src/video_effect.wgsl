@@ -33,7 +33,21 @@ fn random(pixel: vec2<u32>, seed: u32) -> vec3<f32> {
 
 @fragment
 fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
-    let drawn = textureSample(scene, nearest, in.uv);
+    var drawn = textureSample(scene, nearest, in.uv);
+    if grade.noise.z > 0.001 {
+        let dims = max(vec2<f32>(textureDimensions(scene, 0)), vec2<f32>(1.0));
+        let delta = in.uv - vec2<f32>(0.5);
+        let radial = clamp(length(delta) * 1.4142135, 0.0, 1.0);
+        let mask = mix(1.0, smoothstep(0.18, 0.95, radial), grade.noise.w);
+        let radius = (4.5 / dims) * grade.noise.z * mask;
+        var sum = drawn.rgb;
+        for (var i = 0; i < 8; i++) {
+            let ang = f32(i) * 0.78539816;
+            let tap = clamp(in.uv + vec2<f32>(cos(ang), sin(ang)) * radius, vec2<f32>(0.0), vec2<f32>(1.0));
+            sum = sum + textureSample(scene, nearest, tap).rgb;
+        }
+        drawn = vec4<f32>(sum * (1.0 / 9.0), drawn.a);
+    }
     let grey = vec3<f32>(dot(drawn.rgb, GREY));
     var shown = mix(grey, drawn.rgb, grade.tint.a) * grade.tint.rgb;
     let pixel = vec2<u32>(in.position.xy);

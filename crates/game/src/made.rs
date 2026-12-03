@@ -660,9 +660,9 @@ impl Made {
         }));
     }
 
-    /// Starts reading the hologram filter texture, once a session.
+    /// Starts reading the hologram filter texture once a KOTOR 2 level runs.
     fn load_hologram_filter(&mut self, level: &sim::Level) {
-        if self.hologram_tried {
+        if self.hologram_tried || level.game() != sim::combat::passive::Game::Tsl {
             return;
         }
         let Some(installer) = self.setup.installer.clone() else {

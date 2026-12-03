@@ -455,7 +455,7 @@ pub fn host_session(
         xp,
         globals,
         made: spec.made.map(persona::Made::Desc),
-        profile: spec.profile,
+        profile: spec.profile.clone(),
         ..net_play_options(spec.stage, spec.arrive, spec.moves, spec.seats, spec.sheet)
     };
     let mut loaded = play::load(discovery, &play_options)?;
@@ -472,7 +472,7 @@ pub fn host_session(
         .collect();
     let credentials = solo::credentials_with_rules(
         "host",
-        world_data(discovery, &games, spec.status)?,
+        world_data_with_profile(discovery, &games, spec.profile.as_deref(), spec.status)?,
         &active_rules,
     );
     if solo::dirty() {
@@ -552,14 +552,29 @@ pub fn world_data(
     games: &[Game],
     status: &dyn Fn(String),
 ) -> Result<Vec<net::handshake::GameFingerprint>, String> {
+    world_data_with_profile(discovery, games, None, status)
+}
+
+/// Like [`world_data`], opening matching installs with `profile` so active
+/// virtual mod overlays are included in the shared `"profile"` fingerprint group.
+pub fn world_data_with_profile(
+    discovery: &vfs::Discovery,
+    games: &[Game],
+    profile: Option<&profile::LoadedProfile>,
+    status: &dyn Fn(String),
+) -> Result<Vec<net::handshake::GameFingerprint>, String> {
     games
         .iter()
         .filter_map(|&game| discovery.get(game))
         .map(|install| {
             let started = std::time::Instant::now();
             let game = install.game;
-            let opened = installs::open(discovery, game)
-                .map_err(|error| format!("{}: {error}", install.data_root.display()))?;
+            let matching_profile = profile.filter(|loaded| loaded.profile.game == game);
+            let opened = match matching_profile {
+                Some(loaded) => installs::open_with_profile(discovery, game, loaded, None),
+                None => installs::open(discovery, game),
+            }
+            .map_err(|error| format!("{}: {error}", install.data_root.display()))?;
             // Told in tenths, so the loading screen shows it moving.
             let mut told = None;
             let mut progress = |done: u64, total: u64| {
@@ -648,7 +663,8 @@ pub fn join_session(
         .iter()
         .map(|install| install.game)
         .collect();
-    let mut data = world_data(discovery, &games, spec.status)?;
+    let mut data =
+        world_data_with_profile(discovery, &games, spec.profile.as_deref(), spec.status)?;
     // A guest with stance sets names them, for a host under MDA that plays
     // stance sets to compare with its own.
     if stance_sets::wanted() {

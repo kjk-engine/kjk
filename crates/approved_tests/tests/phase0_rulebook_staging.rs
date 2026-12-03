@@ -1147,5 +1147,317 @@ fn game_loaded_profile_rules_and_install_isolation() {
             .contains(&format!("{:016x}", loaded.rules.handshake_edition()))
     );
 
+    // Co-op world/fast digests isolate profiled installs from vanilla ones.
+    let fp = vfs::fingerprint::world_fingerprint(
+        Game::Kotor1,
+        &vanilla.index,
+        &root.join("k1.world.fp"),
+        &mut |_, _| {},
+    )
+    .expect("k1 world fingerprint");
+    let vanilla_world = vanilla.world(&fp);
+    let profiled_world = profiled.world(&fp);
+    assert_ne!(vanilla_world.digest, profiled_world.digest);
+    assert!(
+        !vanilla_world
+            .groups
+            .iter()
+            .any(|(g, _)| g == vfs::fingerprint::PROFILE_GROUP)
+    );
+    assert!(
+        profiled_world
+            .groups
+            .iter()
+            .any(|(g, _)| g == vfs::fingerprint::PROFILE_GROUP)
+    );
+    assert_ne!(vanilla.fast_world_digest(), profiled.fast_world_digest());
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn vfs_profile_world_data_coop_fingerprint() {
+    use net::NetTime;
+    use net::handshake::{Credentials, GameFingerprint, Refusal};
+    use net::link::Config as LinkConfig;
+    use net::session::{Client, ClientConfig, ClientEvent, LevelRequest, Server, ServerConfig};
+    use vfs::fingerprint::{PROFILE_GROUP, world_fingerprint};
+
+    let root = std::env::temp_dir().join(format!("kjk-phase1-0-coop-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let install_dir = root.join("install");
+    write_fixture_files(
+        &install_dir,
+        &[
+            ("chitin.key", &empty_chitin_key()),
+            ("dialog.tlk", b"TLK V3.0"),
+            ("modules/placeholder.txt", b"module-data"),
+            ("override/base.dlg", b"BASE"),
+        ],
+    );
+    let idx = DirIndex::build(&install_dir).expect("install idx");
+    let base_print = world_fingerprint(Game::Kotor1, &idx, &root.join("world.fp"), &mut |_, _| {})
+        .expect("world fingerprint");
+    let vanilla_world = base_print.world();
+
+    let mod_1 = root.join("host_mods/a");
+    let mod_2 = root.join("host_mods/b");
+    let mirror_1 = root.join("guest_mods/renamed_first");
+    let mirror_2 = root.join("guest_mods/renamed_second");
+    let diff_2 = root.join("bad_guest_mods/b");
+
+    write_fixture_files(&mod_1, &[("override/shared.dlg", b"MOD1")]);
+    write_fixture_files(&mod_2, &[("override/extra.dlg", b"MOD2")]);
+    write_fixture_files(&mirror_1, &[("override/shared.dlg", b"MOD1")]);
+    write_fixture_files(&mirror_2, &[("override/extra.dlg", b"MOD2")]);
+    write_fixture_files(&diff_2, &[("override/extra.dlg", b"MOD2_DIFFERENT")]);
+
+    let stock_layers = vec![
+        ProfileLayer {
+            name: "base".into(),
+            kind: LayerKind::Install,
+            path: None,
+            enabled: true,
+        },
+        ProfileLayer {
+            name: "override".into(),
+            kind: LayerKind::Override,
+            path: None,
+            enabled: true,
+        },
+        ProfileLayer {
+            name: "workshop".into(),
+            kind: LayerKind::Workshop,
+            path: None,
+            enabled: true,
+        },
+    ];
+
+    // 1) Stock-equivalent profile leaves content_digest() as None and WorldData untouched.
+    let stock_profile = Profile {
+        schema_version: Profile::SCHEMA_VERSION,
+        name: "stock-equiv".into(),
+        game: Game::Kotor1,
+        rules_override: None,
+        layers: stock_layers.clone(),
+    };
+    let stock_mount =
+        ProfileMount::stage(stock_profile, Some(&root), &install_dir, None).expect("stage stock");
+    assert_eq!(stock_mount.content_digest().expect("digest"), None);
+    assert_eq!(vanilla_world.clone().with_profile(None), vanilla_world);
+
+    // 2) Disabling Override without ModFolders still produces a distinct profile digest.
+    let mut no_ovr_layers = stock_layers.clone();
+    no_ovr_layers[1].enabled = false;
+    let no_ovr_profile = Profile {
+        schema_version: Profile::SCHEMA_VERSION,
+        name: "no-override".into(),
+        game: Game::Kotor1,
+        rules_override: None,
+        layers: no_ovr_layers,
+    };
+    let no_ovr_mount =
+        ProfileMount::stage(no_ovr_profile, Some(&root), &install_dir, None).expect("no override");
+    let no_ovr_digest = no_ovr_mount
+        .content_digest()
+        .expect("digest")
+        .expect("override disabled must change profile digest");
+
+    let make_mount = |name: &str, folders: &[(&str, PathBuf)]| {
+        let mut layers = stock_layers.clone();
+        for (layer_name, path) in folders {
+            layers.push(ProfileLayer {
+                name: (*layer_name).to_string(),
+                kind: LayerKind::ModFolder,
+                path: Some(path.clone()),
+                enabled: true,
+            });
+        }
+        ProfileMount::stage(
+            Profile {
+                schema_version: Profile::SCHEMA_VERSION,
+                name: name.into(),
+                game: Game::Kotor1,
+                rules_override: None,
+                layers,
+            },
+            Some(&root),
+            &install_dir,
+            None,
+        )
+        .expect("stage mod profile")
+    };
+
+    let host_mount = make_mount("host", &[("alpha", mod_1.clone()), ("beta", mod_2.clone())]);
+    let ok_guest_mount = make_mount(
+        "guest-mirror",
+        &[("custom-1", mirror_1), ("custom-2", mirror_2)],
+    );
+    let swapped_mount = make_mount("swapped", &[("beta", mod_2), ("alpha", mod_1.clone())]);
+    let bad_guest_mount = make_mount("guest-bad", &[("alpha", mod_1), ("beta", diff_2)]);
+
+    let d_host = host_mount.content_digest().expect("host").expect("some");
+    let d_mirror = ok_guest_mount
+        .content_digest()
+        .expect("mirror")
+        .expect("some");
+    let d_swapped = swapped_mount
+        .content_digest()
+        .expect("swapped")
+        .expect("some");
+    let d_bad = bad_guest_mount
+        .content_digest()
+        .expect("bad")
+        .expect("some");
+
+    assert_eq!(
+        d_host, d_mirror,
+        "identical files in identical order must hash identically across folder/layer names"
+    );
+    assert_ne!(d_host, d_swapped, "swapping layer order must change digest");
+    assert_ne!(d_host, d_bad, "modified mod file must change digest");
+    assert_ne!(d_host, no_ovr_digest);
+
+    let host_world = vanilla_world.clone().with_profile(Some(d_host));
+    let ok_world = vanilla_world.clone().with_profile(Some(d_mirror));
+    let bad_world = vanilla_world.clone().with_profile(Some(d_bad));
+    assert_eq!(host_world, ok_world);
+    assert_ne!(host_world.digest, vanilla_world.digest);
+    assert_ne!(host_world.digest, bad_world.digest);
+    assert!(
+        host_world
+            .groups
+            .iter()
+            .any(|(g, d)| g == PROFILE_GROUP && *d == d_host)
+    );
+
+    // 3) Co-op handshake with identical RuleBook refuses mismatched ModFolder via Refusal::GameData
+    // and accepts matching ModFolder.
+    let creds = |name: &str, world: &vfs::fingerprint::WorldData| Credentials {
+        build: format!("phase1-0-coop:rules-{:016x}", rules::EDITION),
+        games: vec![GameFingerprint {
+            game: Game::Kotor1.key().to_string(),
+            digest: world.digest,
+            groups: world.groups.clone(),
+        }],
+        name: name.to_string(),
+        reconnect: None,
+    };
+
+    let host_peer = net::Peer::Local(0);
+    let bad_peer = net::Peer::Local(1);
+    let ok_peer = net::Peer::Local(2);
+    let level = Level::arena();
+    let cfg = WorldConfig {
+        seed: 9,
+        seats: 1,
+        wanderers: 0,
+        spawn: [0.0; 3],
+        yaw: 90.0,
+        sheet: Sheet::dev_soldier(),
+        guests: sim::Guests::Avatars,
+    };
+    let mut host_sim = SimWorld::new(cfg, level.clone()).expect("host arena");
+    let mut server = Server::new(
+        ServerConfig {
+            seats: 2,
+            rate: TickRate::default(),
+            every: 1,
+            link: LinkConfig::loopback(),
+            load_wait_us: 1_000_000,
+            secret: [0x33; 32],
+            join_key: None,
+            credentials: creds("host", &host_world),
+            stances: Vec::new(),
+            collision: 1,
+            quorum_percent: 100,
+        },
+        LevelRequest::Stage(level.id()),
+    );
+    let mut now = NetTime(0);
+    server.stepped_shared(now, &TickInput::default(), Arc::new(host_sim.snapshot()));
+
+    let mut bad_client = Client::connect(
+        creds("bad-guest", &bad_world),
+        host_peer,
+        11,
+        now,
+        ClientConfig {
+            link: LinkConfig::loopback(),
+            ..ClientConfig::default()
+        },
+    )
+    .expect("bad client connect");
+    let mut refused = None;
+    for _ in 0..64 {
+        server.can_step(now);
+        while let Some((to, bytes)) = server.poll_transmit(now) {
+            if to == bad_peer {
+                bad_client.receive(now, host_peer, &bytes);
+            }
+        }
+        while let Some((_, bytes)) = bad_client.poll_transmit(now) {
+            server.receive(now, bad_peer, &bytes);
+        }
+        while let Some(ev) = bad_client.poll_event() {
+            if let ClientEvent::Ended(why) = ev {
+                refused = Some(why);
+            }
+        }
+        if refused.is_some() {
+            break;
+        }
+        now = now.plus(1_000);
+    }
+    assert_eq!(
+        refused,
+        Some(Refusal::GameData {
+            game: "k1".to_string(),
+            groups: vec![PROFILE_GROUP.to_string()],
+        })
+    );
+
+    let mut ok_client = Client::connect(
+        creds("ok-guest", &ok_world),
+        host_peer,
+        12,
+        now,
+        ClientConfig {
+            link: LinkConfig::loopback(),
+            ..ClientConfig::default()
+        },
+    )
+    .expect("ok client connect");
+    ok_client.in_process();
+    server.in_process(ok_peer);
+    for _ in 0..128 {
+        server.can_step(now);
+        while let Some((to, bytes)) = server.poll_transmit(now) {
+            if to == ok_peer {
+                ok_client.receive(now, host_peer, &bytes);
+            }
+        }
+        while let Some((_, bytes)) = ok_client.poll_transmit(now) {
+            server.receive(now, ok_peer, &bytes);
+        }
+        while let Some(ev) = ok_client.poll_event() {
+            if matches!(ev, ClientEvent::NeedLevel(_)) {
+                ok_client.provide_level(now, Ok(level.clone()));
+            }
+        }
+        if ok_client.awaits_level() {
+            ok_client.provide_level(now, Ok(level.clone()));
+        }
+        if ok_client.running() {
+            break;
+        }
+        now = now.plus(1_000);
+    }
+    assert!(
+        ok_client.running(),
+        "matching profile guest must reach Running"
+    );
+    assert_eq!(ok_client.seat(), Some(Seat(0)));
+
     let _ = std::fs::remove_dir_all(&root);
 }

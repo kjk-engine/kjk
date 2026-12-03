@@ -464,9 +464,11 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
     var found = false;
     var hit_uv = vec2<f32>(0.0);
     var hit_t = 0.0;
-    let max_steps = select(18u, 22u, is_water_ssr);
-    let max_dist = select(18.0, 140.0, is_water_ssr);
-    let step_mult = select(1.20, 1.24, is_water_ssr);
+    var best_delta = 0.0;
+    var best_thick = 1.0;
+    let max_steps = select(select(18u, 10u, half_mode), select(22u, 14u, half_mode), is_water_ssr);
+    let max_dist = select(select(18.0, 12.0, half_mode), 140.0, is_water_ssr);
+    let step_mult = select(select(1.20, 1.32, half_mode), select(1.24, 1.32, half_mode), is_water_ssr);
     let min_depth_val = select(1e-6, 1e-4, is_water_ssr);
     let clip_origin = view.clip_from_world * vec4<f32>(origin, 1.0);
     let clip_dir = view.clip_from_world * vec4<f32>(refl_dir, 0.0);
@@ -499,6 +501,8 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
                 found = true;
                 hit_uv = uv;
                 hit_t = ray_t;
+                best_delta = delta;
+                best_thick = thickness;
                 break;
             }
         }
@@ -533,11 +537,12 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
         return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
     }
 
-    // 3 binary refinement steps for sub-step contact accuracy.
+    // Binary refinement steps for sub-step contact accuracy.
     var lo_t = prev_t;
     var hi_t = hit_t;
     let binary_thick = select(1.35, 4.0, is_water_ssr);
-    for (var j = 0u; j < 3u; j++) {
+    let bin_steps = select(3u, 2u, half_mode);
+    for (var j = 0u; j < bin_steps; j++) {
         let mid_t = 0.5 * (lo_t + hi_t);
         let clip_pos = clip_origin + clip_dir * mid_t;
         if clip_pos.w <= 1e-4 {
@@ -551,17 +556,20 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
         let tap = clamp(vec2<i32>(vp_origin + uv * vp_size), vec2<i32>(ssr.bounds.xy), vec2<i32>(ssr.bounds.zw) - vec2<i32>(1));
         let tap_depth = textureLoad(depth_tex, tap, 0i);
         var hit_mid = false;
+        var mid_delta = 0.0;
         if tap_depth > min_depth_val {
             let ray_dist = view_distance(clip_pos.z / clip_pos.w);
             let occ_dist = view_distance(tap_depth);
             let delta = ray_dist - occ_dist;
             if delta > 0.01 && delta < binary_thick && !(is_water_ssr && abs(textureLoad(scene_tex, tap, 0i).a - 17.0) < 0.6) {
                 hit_mid = true;
+                mid_delta = delta;
             }
         }
         if hit_mid {
             hi_t = mid_t;
             hit_uv = uv;
+            best_delta = mid_delta;
         } else {
             lo_t = mid_t;
         }
@@ -580,9 +588,10 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
         }
         return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
     }
+    let max_refl = mix(4.0, 1.4, smoothstep(0.05, 0.52, roughness));
     let hit_col = sanitize_hdr(min(
         textureSampleLevel(scene_tex, linear_sampler, sample_texel / whole_size, 0.0).rgb,
-        vec3<f32>(6.0),
+        vec3<f32>(max_refl),
     ));
 
     // Reject hits whose surface faces away from our incoming reflection vector slightly.
@@ -598,12 +607,13 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
     let dist_fade = 1.0 - smoothstep(max_dist * 0.55, max_dist, hi_t);
     let cam_fade = select(1.0, 1.0 - smoothstep(85.0, 145.0, cam_dist), is_water_ssr);
     let rough_fade = 1.0 - smoothstep(0.06, 0.58, roughness);
+    let thick_fade = 1.0 - smoothstep(best_thick * 0.45, best_thick, best_delta);
     let ndotv = max(dot(surf_n, view_dir), 0.0);
     let f0 = select(mix(0.04, 0.72, refl_str), 0.07, is_water_ssr);
     let fresnel = f0 + (1.0 - f0) * pow(max(1.0 - ndotv, 0.0), select(5.0, 4.0, is_water_ssr));
     let max_w = select(0.78, 0.82, is_water_ssr);
     let str_scale = clamp(select(ssr.wave_time.y, 1.0, ssr.wave_time.y <= 0.0), 0.0, 2.0);
-    let weight = clamp(fresnel * refl_str * rough_fade * edge_u * edge_v * dist_fade * cam_fade * back_fade * str_scale, 0.0, max_w * max(str_scale, 1.0));
+    let weight = clamp(fresnel * refl_str * rough_fade * edge_u * edge_v * dist_fade * cam_fade * back_fade * thick_fade * str_scale, 0.0, max_w * max(str_scale, 1.0));
 
     let refl = sanitize_hdr(hit_col * weight);
     let atten_base = select(0.42, 0.65, is_water_ssr);

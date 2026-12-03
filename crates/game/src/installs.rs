@@ -29,6 +29,7 @@ pub struct Install {
     /// log is set up, so a line logged there is lost.
     notes: Vec<String>,
     profile_mount: Option<ProfileMount>,
+    profile_digest: Option<[u8; 32]>,
     purity: InstallPurity,
     fingerprint: OnceLock<Fingerprint>,
     base: OnceLock<(Result<Resolver, String>, f64)>,
@@ -120,12 +121,13 @@ fn opened(
     if let Some(install) = &*opening {
         return Ok(install.clone());
     }
-    let (profile_mount, purity) = match profile {
+    let (profile_mount, profile_digest, purity) = match profile {
         Some((_, mount)) => {
             let purity = mount.purity.clone();
-            (Some(mount), purity)
+            let profile_digest = mount.content_digest().map_err(|error| error.to_string())?;
+            (Some(mount), profile_digest, purity)
         }
-        None => (None, InstallPurity::Unknown),
+        None => (None, None, InstallPurity::Unknown),
     };
     let started = Instant::now();
     let index = DirIndex::of_install(found).map_err(|error| error.to_string())?;
@@ -138,6 +140,7 @@ fn opened(
             .flatten()
             .collect(),
         profile_mount,
+        profile_digest,
         purity,
         fingerprint: OnceLock::new(),
         base: OnceLock::new(),
@@ -384,13 +387,18 @@ impl Install {
 
     /// The world data the areas' bakes are keyed by (`Fingerprint::world`),
     /// with what KOTOR 2 lends KOTOR 1's data in it
-    /// (`WorldData::with_lent`) and what the mods for kjk, or a level
+    /// (`WorldData::with_lent`), any active virtual profile mod layers
+    /// (`WorldData::with_profile`), and what the mods for kjk, or a level
     /// editor project, change beyond the games' own files
     /// (`WorldData::with_kjk`).
     pub fn world(&self, print: &Fingerprint) -> vfs::fingerprint::WorldData {
         let lent = self.base().ok().and_then(Resolver::lent_digest);
         let kjk = level_edit::active::world_digest(self.game.key());
-        print.world().with_lent(lent).with_kjk(kjk)
+        print
+            .world()
+            .with_lent(lent)
+            .with_profile(self.profile_digest)
+            .with_kjk(kjk)
     }
 
     /// The world data two machines that play together compare: `world`'s,
@@ -401,17 +409,60 @@ impl Install {
     pub fn compared(&self, print: &Fingerprint) -> vfs::fingerprint::WorldData {
         let lent = self.base().ok().and_then(Resolver::lent_digest);
         let kjk = level_edit::active::compared_digest(self.game.key());
-        print.world().with_lent(lent).with_kjk(kjk)
+        print
+            .world()
+            .with_lent(lent)
+            .with_profile(self.profile_digest)
+            .with_kjk(kjk)
+    }
+
+    /// Whether this install was opened with a virtual profile mount.
+    pub fn is_profiled(&self) -> bool {
+        self.profile_mount.is_some()
     }
 
     /// Fast metadata-only world digest for local disk caching when
     /// `fingerprint()` is unavailable (never imported or files changed).
     pub fn fast_world_digest(&self) -> Option<[u8; 32]> {
         let mut world = vfs::fingerprint::fast_world_digest(self.game, &self.index).ok()?;
-        if let Some(lent) = self.base().ok().and_then(Resolver::lent_digest) {
+        let lent = self.base().ok().and_then(Resolver::lent_digest);
+        if lent.is_some() || self.profile_mount.is_some() {
             let mut hasher = blake3::Hasher::new();
             hasher.update(&world);
-            hasher.update(&lent);
+            if let Some(lent) = lent {
+                hasher.update(&lent);
+            }
+            if let Some(mount) = &self.profile_mount {
+                hasher.update(b"kjk-profile-v1");
+                hasher.update(&mount.profile.digest());
+                for layer in &mount.active_layers {
+                    if layer.kind != vfs::profile::LayerKind::ModFolder {
+                        continue;
+                    }
+                    let index = DirIndex::build(&layer.path).ok()?;
+                    hasher.update(&(layer.name.len() as u64).to_le_bytes());
+                    hasher.update(layer.name.as_bytes());
+                    for (rel, path) in index.iter() {
+                        let meta = std::fs::metadata(path).ok()?;
+                        let modified = meta
+                            .modified()
+                            .ok()?
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |since| since.as_nanos());
+                        hasher.update(&(rel.len() as u64).to_le_bytes());
+                        hasher.update(rel.as_bytes());
+                        hasher.update(&meta.len().to_le_bytes());
+                        hasher.update(&modified.to_le_bytes());
+                    }
+                }
+            }
+            world = *hasher.finalize().as_bytes();
+        }
+        if let Some(profile) = self.profile_digest {
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(&world);
+            hasher.update(vfs::fingerprint::PROFILE_GROUP.as_bytes());
+            hasher.update(&profile);
             world = *hasher.finalize().as_bytes();
         }
         Some(world)

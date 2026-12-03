@@ -472,8 +472,17 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
             let l_bias = 0.035 + lin_depth * 0.002 + (1.0 - l_ndotl) * 0.035;
             let l_origin = world_pos + surf_n * l_bias;
             let l_tmin = max(0.03, lin_depth * 0.0012);
-            let source_tan = min(0.38 / max(ev.dist, 0.45), 0.50);
-            vis = trace_vis_jittered(l_origin, ev.to_dir, min(ev.dist, 36.0), l_tmin, 0.35, source_tan, pcg_next(&rng), pcg_next(&rng));
+            let source_tan = min(0.14 / max(ev.dist, 0.50), 0.22);
+            let u1 = pcg_next(&rng);
+            let u2 = pcg_next(&rng);
+            let v0 = trace_vis_jittered(l_origin, ev.to_dir, min(ev.dist, 36.0), l_tmin, 0.35, source_tan, u1, u2);
+            let v1 = trace_vis_jittered(l_origin, ev.to_dir, min(ev.dist, 36.0), l_tmin, 0.35, source_tan, 1.0 - u1, fract(u2 + 0.5));
+            let vis_cur = 0.5 * (v0 + v1);
+            if chosen == center.light_data.x && center.light_data.y > 0u {
+                vis = mix(center.weights.w, vis_cur, 0.35);
+            } else {
+                vis = vis_cur;
+            }
             let eff_w = min(ev.irrad * (big_w * vis), vec3<f32>(16.0));
             direct_rad = direct_rad + eff_w;
             let l_w = luma3(eff_w);
@@ -492,7 +501,7 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
         ),
     );
 
-    // Evaluate Twin Suns with 1 jittered HW RT shadow ray each.
+    // Evaluate Twin Suns with 2 opposed stratified HW RT shadow rays each.
     var sun1_vis = 1.0;
     if di_params.header.sun1_dir_on.w > 0.5 && has_n {
         let s1_dir = di_params.header.sun1_dir_on.xyz;
@@ -501,7 +510,11 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
             let sun_bias = 0.04 + lin_depth * 0.003 + (1.0 - ndotl) * 0.05;
             let sun_origin = world_pos + surf_n * sun_bias;
             let sun_tmin = max(0.04, lin_depth * 0.0015);
-            sun1_vis = trace_vis_jittered(sun_origin, s1_dir, SUN_REACH, sun_tmin, 0.0, 0.012, pcg_next(&rng), pcg_next(&rng));
+            let s1_u1 = pcg_next(&rng);
+            let s1_u2 = pcg_next(&rng);
+            let s1_v0 = trace_vis_jittered(sun_origin, s1_dir, SUN_REACH, sun_tmin, 0.0, 0.008, s1_u1, s1_u2);
+            let s1_v1 = trace_vis_jittered(sun_origin, s1_dir, SUN_REACH, sun_tmin, 0.0, 0.008, 1.0 - s1_u1, fract(s1_u2 + 0.5));
+            sun1_vis = 0.5 * (s1_v0 + s1_v1);
             let s1_col = di_params.header.sun1_col_sun2.rgb * (ndotl * sun1_vis);
             direct_rad = direct_rad + s1_col;
             let s1_lum = luma3(s1_col);
@@ -519,7 +532,11 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
             let sun_bias = 0.04 + lin_depth * 0.003 + (1.0 - ndotl) * 0.05;
             let sun_origin = world_pos + surf_n * sun_bias;
             let sun_tmin = max(0.04, lin_depth * 0.0015);
-            let sun2_vis = trace_vis_jittered(sun_origin, s2_dir, SUN_REACH, sun_tmin, 0.0, 0.012, pcg_next(&rng), pcg_next(&rng));
+            let s2_u1 = pcg_next(&rng);
+            let s2_u2 = pcg_next(&rng);
+            let s2_v0 = trace_vis_jittered(sun_origin, s2_dir, SUN_REACH, sun_tmin, 0.0, 0.008, s2_u1, s2_u2);
+            let s2_v1 = trace_vis_jittered(sun_origin, s2_dir, SUN_REACH, sun_tmin, 0.0, 0.008, 1.0 - s2_u1, fract(s2_u2 + 0.5));
+            let sun2_vis = 0.5 * (s2_v0 + s2_v1);
             let s2_col = di_params.sun2_col_reset.rgb * (ndotl * sun2_vis);
             direct_rad = direct_rad + s2_col;
             let s2_lum = luma3(s2_col);

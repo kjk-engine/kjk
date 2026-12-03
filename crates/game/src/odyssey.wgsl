@@ -553,8 +553,12 @@ fn ddgi_sample(world_pos: vec3<f32>, surf_n: vec3<f32>, view_dir: vec3<f32>, dyn
             }
         }
     }
+    let grid_min = vec3<f32>(origin);
+    let grid_max = grid_min + vec3<f32>(f32(DDGI_DIM_X), f32(DDGI_DIM_Y), f32(DDGI_DIM_Z)) - vec3<f32>(1.0);
+    let border_dist = min(grid_f - grid_min, grid_max - grid_f);
+    let edge_fade = smoothstep(0.0, 3.5, min(border_dist.x, min(border_dist.y, border_dist.z)));
     let out_irr = select(vec3<f32>(0.0), (sum_irr / max(sum_w, 1e-4)) * strength, sum_w > 1e-4);
-    return vec4<f32>(out_irr, clamp(cov_w, 0.0, 1.0));
+    return vec4<f32>(out_irr, clamp(cov_w * edge_fade, 0.0, 1.0));
 }
 
 struct RtDirectSample {
@@ -570,8 +574,7 @@ fn rt_direct_sample(pixel_xy: vec2<f32>, view_dist: f32) -> RtDirectSample {
     let vp_size = max(rt_direct.header.vp_bounds.zw, vec2<f32>(1.0));
     let uv = clamp((pixel_xy - vp_origin) / vp_size, vec2<f32>(0.0), vec2<f32>(0.9999));
     let coord = uv * vec2<f32>(dims) - vec2<f32>(0.5);
-    let base = vec2<i32>(floor(coord));
-    let frac = coord - vec2<f32>(base);
+    let base = vec2<i32>(round(coord));
 
     var acc_irr = vec3<f32>(0.0);
     var acc_dom = vec3<f32>(0.0);
@@ -579,17 +582,18 @@ fn rt_direct_sample(pixel_xy: vec2<f32>, view_dist: f32) -> RtDirectSample {
     var acc_w = 0.0;
     let d_scale = max(view_dist * 0.07, 0.10);
 
-    for (var dy = 0; dy <= 1; dy++) {
-        for (var dx = 0; dx <= 1; dx++) {
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
             let p = clamp(base + vec2<i32>(dx, dy), vec2<i32>(0), vec2<i32>(dims) - vec2<i32>(1));
             let idx = u32(p.y) * dims.x + u32(p.x);
             let texel = rt_direct.texels[min(idx, RT_DI_PIXELS - 1u)];
             if texel.irrad_depth.w <= 1e-4 {
                 continue;
             }
-            let bi = select(1.0 - frac.x, frac.x, dx == 1) * select(1.0 - frac.y, frac.y, dy == 1);
+            let off = vec2<f32>(base + vec2<i32>(dx, dy)) - coord;
+            let spatial = exp(-dot(off, off) * 1.15);
             let dw = exp(-abs(texel.irrad_depth.w - view_dist) / d_scale);
-            let w = bi * dw;
+            let w = spatial * dw;
             acc_irr = acc_irr + texel.irrad_depth.rgb * w;
             acc_dom = acc_dom + texel.dom_sun.xyz * w;
             acc_sun = acc_sun + texel.dom_sun.w * w;
@@ -1474,9 +1478,9 @@ fn ray_noise() -> vec3<f32> {
 // the last of its reach, as `ease` against a noise of the frame. A room's
 // mesh, and a door that is not the fragment's own, stop a fight's light
 // (`fight`). A door stops no other light. Only a fight's ray meets a room.
-fn ray_blocks(number: u32, position: vec3<f32>, near: Near, lights: u32, ease: f32, fight: bool) -> bool {
+fn ray_blocks(number: u32, position: vec3<f32>, near: Near, lights: u32, fight: bool) -> f32 {
     if (number & RAY_ROOM) != 0u {
-        return fight;
+        return select(0.0, 1.0, fight);
     }
     let model = number & RAY_MODEL;
     if (number & RAY_PROP) == 0u {
@@ -1488,23 +1492,23 @@ fn ray_blocks(number: u32, position: vec3<f32>, near: Near, lights: u32, ease: f
             }
             let caster = caster_at(slot);
             if lights != 0u && (caster.lights.x & lights) == 0u {
-                return false;
+                return 0.0;
             }
             let gap = max(length(caster.sphere.xyz - position) - caster.sphere.w, 0.0);
             let reach = caster_reach(caster);
-            return 1.0 - smoothstep(reach - SHADOW_EASE, reach, gap) > ease;
+            return 1.0 - smoothstep(reach - SHADOW_EASE, reach, gap);
         }
-        return false;
+        return 0.0;
     }
     // A model number of 1,024 or more keeps only its low 10 bits in the
     // instance's number. A placeable whose low bits are the fragment's own
     // is left out, so a body never shades itself, at the cost of a missing
     // shadow in the rare case of two such models side by side.
     if near.owner != NO_OWNER && model == (near.owner & RAY_MODEL) {
-        return false;
+        return 0.0;
     }
     if (number & RAY_DOOR) != 0u {
-        return fight;
+        return select(0.0, 1.0, fight);
     }
     var placeables = near.box_at;
     for (var k = 0u; k < near_box_count(near); k++) {
@@ -1513,35 +1517,18 @@ fn ray_blocks(number: u32, position: vec3<f32>, near: Near, lights: u32, ease: f
             continue;
         }
         if lights != 0u && (near_box.y & lights) == 0u {
-            return false;
+            return 0.0;
         }
         let b = box_at(near_box.x);
         let gap = max(length(b.centre.xyz - position) - b.centre.w, 0.0);
-        return 1.0 - smoothstep(BOX_REACH - 1.0, BOX_REACH, gap) > ease;
+        return 1.0 - smoothstep(BOX_REACH - 1.0, BOX_REACH, gap);
     }
-    return false;
+    return 0.0;
 }
 
-// How much of a light along `direction`, `distance` away, reaches
-// `position` past the casters `near` it, by one ray. The light's source
-// spans `source` radians across its half. Each frame
-// the ray goes to another point of the source's disc (`ray_noise`), and the
-// temporal resolve blends the frames into an edge that widens with the
-// distance from the caster. The ray walks its candidate hits, and keeps
-// the first that `ray_blocks` lets stop it. A mesh cut by a texture stops
-// it as a whole mesh. For a lamp or the sun, only a caster or box `near`
-// the fragment that the light casts from can stop it, so a fragment with
-// none of those traces no ray.
-//
-// A fight's light (`fight`) is traced against the rooms and the doors too,
-// so its ray always runs. It starts `RAY_LIFT` off the surface along the
-// surface's normal `normal`, on the side that faces the light, and ends
-// `RAY_LIFT` short of the light. A wall seen from behind stops the ray as
-// one seen from the front does. A room's mesh is often one-sided and not
-// closed, so a light behind a wall would otherwise reach through the
-// wall's back. A surface turned away from the light starts its ray behind
-// itself, so a thin sheet with nothing behind it does not darken its own
-// far side. A mesh without normals starts its ray `RAY_LIFT` along the ray.
+// How much of a light along `direction`, `distance` away and `source`
+// radians across its half, reaches `position` past the casters `near`
+// it, using 2 opposed stratified rays and analytical distance fade.
 fn ray_visibility(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, distance: f32, source: f32, near: Near, lights: u32, fight: bool) -> f32 {
     if !fight && lights != 0u {
         var any = false;
@@ -1558,46 +1545,55 @@ fn ray_visibility(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, 
         }
     }
     let noise = ray_noise();
-    // A point on the source's disc, as seen from the fragment: uniform
-    // over the disc's area.
     let side = normalize(select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(direction.x) > 0.9));
     let across = normalize(cross(direction, side));
     let up = cross(across, direction);
-    let turn = 6.2831853 * noise.y;
-    let offset = (across * cos(turn) + up * sin(turn)) * (sqrt(noise.x) * tan(source));
-    let way = direction + offset;
-    let length_of_way = max(length(way), 1e-6);
-    var toward = way / length_of_way;
-    var reach = min(distance * length_of_way, RAY_REACH);
-    var origin = position;
-    var start = RAY_START;
-    var mask = RAY_CASTERS;
-    if fight {
-        // The point of the source this frame's ray goes to, seen from the
-        // lifted start.
-        let lift = normal * (RAY_LIFT * select(-1.0, 1.0, dot(normal, toward) >= 0.0));
-        let light_at = position + toward * reach;
-        origin = position + lift;
-        let path = light_at - origin;
-        let path_length = length(path);
-        toward = path / max(path_length, 1e-4);
-        reach = path_length - RAY_LIFT;
-        start = select(RAY_START, RAY_LIFT, dot(normal, normal) < 1e-8);
-        mask = RAY_WALLS;
-        if reach <= start {
-            return 1.0;
+    var vis_sum = 0.0;
+    for (var s = 0u; s < 2u; s++) {
+        let r = select(vec2<f32>(noise.x, noise.y), vec2<f32>(1.0 - noise.x, fract(noise.y + 0.5)), s == 1u);
+        let turn = 6.2831853 * r.y;
+        let offset = (across * cos(turn) + up * sin(turn)) * (sqrt(r.x) * tan(source));
+        let way = direction + offset;
+        let length_of_way = max(length(way), 1e-6);
+        var toward = way / length_of_way;
+        var reach = min(distance * length_of_way, RAY_REACH);
+        var origin = position;
+        var start = RAY_START;
+        var mask = RAY_CASTERS;
+        if fight {
+            // The point of the source this sample's ray goes to, seen from the
+            // lifted start.
+            let lift = normal * (RAY_LIFT * select(-1.0, 1.0, dot(normal, toward) >= 0.0));
+            let light_at = position + toward * reach;
+            origin = position + lift;
+            let path = light_at - origin;
+            let path_length = length(path);
+            toward = path / max(path_length, 1e-4);
+            reach = path_length - RAY_LIFT;
+            start = select(RAY_START, RAY_LIFT, dot(normal, normal) < 1e-8);
+            mask = RAY_WALLS;
+            if reach <= start {
+                vis_sum = vis_sum + 1.0;
+                continue;
+            }
         }
-    }
-    var query: ray_query;
-    rayQueryInitialize(&query, scene_rays, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, start, reach, origin, toward));
-    while rayQueryProceed(&query) {
-        let hit = rayQueryGetCandidateIntersection(&query);
-        if ray_blocks(ray_number(hit.instance_custom_data, hit.geometry_index), position, near, lights, noise.z, fight) {
-            rayQueryConfirmIntersection(&query);
+        var soft_block = 0.0;
+        var query: ray_query;
+        rayQueryInitialize(&query, scene_rays, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, start, reach, origin, toward));
+        while rayQueryProceed(&query) {
+            let hit = rayQueryGetCandidateIntersection(&query);
+            let block = ray_blocks(ray_number(hit.instance_custom_data, hit.geometry_index), position, near, lights, fight);
+            if block >= 0.99 {
+                soft_block = 1.0;
+                rayQueryConfirmIntersection(&query);
+            } else {
+                soft_block = max(soft_block, block);
+            }
         }
+        let hit = rayQueryGetCommittedIntersection(&query);
+        vis_sum = vis_sum + select(1.0 - soft_block, 0.0, hit.kind != RAY_QUERY_INTERSECTION_NONE);
     }
-    let hit = rayQueryGetCommittedIntersection(&query);
-    return select(1.0, 0.0, hit.kind != RAY_QUERY_INTERSECTION_NONE);
+    return vis_sum * 0.5;
 }
 #endif
 
@@ -2166,11 +2162,20 @@ fn compute_shading_normal(
         perturbed = safe_normalize((tangent * xy.x + bitangent * xy.y) * inv_max + geom_n * nz, geom_n);
     } else {
         let dims = max(textureDimensions(bump_normal_texture, 0), vec2<u32>(1u));
-        let step_uv = 1.0 / vec2<f32>(dims);
-        let h0 = textureSampleLevel(bump_normal_texture, base_sampler, uv, 0.0).r;
-        let hu = textureSampleLevel(bump_normal_texture, base_sampler, uv + vec2<f32>(step_uv.x, 0.0), 0.0).r - h0;
-        let hv = textureSampleLevel(bump_normal_texture, base_sampler, uv + vec2<f32>(0.0, step_uv.y), 0.0).r - h0;
-        let strength = params.glow.y * BUMP_STRENGTH;
+        let tex_size = vec2<f32>(dims);
+        let step_uv = 1.0 / tex_size;
+        let footprint = max(length(duv1 * tex_size), length(duv2 * tex_size));
+        let mip_fade = 1.0 - smoothstep(1.2, 3.5, footprint);
+        if mip_fade <= 0.001 {
+            return geom_n;
+        }
+        let hx_p = textureSampleGrad(bump_normal_texture, base_sampler, uv + vec2<f32>(step_uv.x, 0.0), duv1, duv2).r;
+        let hx_n = textureSampleGrad(bump_normal_texture, base_sampler, uv - vec2<f32>(step_uv.x, 0.0), duv1, duv2).r;
+        let hy_p = textureSampleGrad(bump_normal_texture, base_sampler, uv + vec2<f32>(0.0, step_uv.y), duv1, duv2).r;
+        let hy_n = textureSampleGrad(bump_normal_texture, base_sampler, uv - vec2<f32>(0.0, step_uv.y), duv1, duv2).r;
+        let hu = clamp((hx_p - hx_n) * 0.5, -0.35, 0.35);
+        let hv = clamp((hy_p - hy_n) * 0.5, -0.35, 0.35);
+        let strength = params.glow.y * BUMP_STRENGTH * mip_fade;
         perturbed = safe_normalize(geom_n - strength * (hu * tangent + hv * bitangent) * inv_max, geom_n);
     }
     if dot(perturbed, geom_n) < 0.15 {
@@ -2182,9 +2187,8 @@ fn compute_shading_normal(
 // At most this many fitted lights cast shadows at one fragment: the ones
 // that give it the most.
 const FITTED_CAST: u32 = 4u;
-// A fitted light's source is this wide across its half (metres). A fitting
-// is a strip or a panel, wider than a lamp of the light list.
-const FITTED_SOURCE: f32 = 0.35;
+// A fitted light's source is this wide across its half (metres).
+const FITTED_SOURCE: f32 = 0.16;
 // The traced lights' shadows count for at most this many times their own
 // light, in the place of the lights not traced.
 const FITTED_REST: f32 = 2.0;
@@ -2202,9 +2206,9 @@ const FITTED_BOX_SOURCE: f32 = 0.25;
 // Whether a candidate ray hit against `scene_rays` stops a fitted light's
 // ray from reaching `position`. When `block_rooms` is true (hybrid characters
 // and dynamic objects), walls/rooms and other closed doors also block rays.
-fn ray_blocks_fitted(number: u32, position: vec3<f32>, direction: vec3<f32>, distance: f32, near: Near, ease: f32, block_rooms: bool) -> bool {
+fn ray_blocks_fitted(number: u32, position: vec3<f32>, direction: vec3<f32>, distance: f32, near: Near, block_rooms: bool) -> f32 {
     if (number & RAY_ROOM) != 0u {
-        return block_rooms;
+        return select(0.0, 1.0, block_rooms);
     }
     let model = number & RAY_MODEL;
     if (number & RAY_PROP) == 0u {
@@ -2217,15 +2221,15 @@ fn ray_blocks_fitted(number: u32, position: vec3<f32>, direction: vec3<f32>, dis
             let caster = caster_at(slot);
             let gap = max(length(caster.sphere.xyz - position) - caster.sphere.w, 0.0);
             let reach = caster_reach(caster);
-            return 1.0 - smoothstep(reach - SHADOW_EASE, reach, gap) > ease;
+            return 1.0 - smoothstep(reach - SHADOW_EASE, reach, gap);
         }
-        return false;
+        return 0.0;
     }
     if near.owner != NO_OWNER && model == (near.owner & RAY_MODEL) {
-        return false;
+        return 0.0;
     }
     if (number & RAY_DOOR) != 0u {
-        return block_rooms;
+        return select(0.0, 1.0, block_rooms);
     }
     var placeables = near.box_at;
     for (var k = 0u; k < near_box_count(near); k++) {
@@ -2239,9 +2243,9 @@ fn ray_blocks_fitted(number: u32, position: vec3<f32>, direction: vec3<f32>, dis
             continue;
         }
         let gap = max(length(b.centre.xyz - position) - b.centre.w, 0.0);
-        return 1.0 - smoothstep(BOX_REACH - 1.0, BOX_REACH, gap) > ease;
+        return 1.0 - smoothstep(BOX_REACH - 1.0, BOX_REACH, gap);
     }
-    return false;
+    return 0.0;
 }
 #endif
 
@@ -2259,28 +2263,42 @@ fn fitted_visibility(position: vec3<f32>, surface_normal: vec3<f32>, direction: 
         let side = normalize(select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(direction.x) > 0.9));
         let across = normalize(cross(direction, side));
         let up = cross(across, direction);
-        let turn = 6.2831853 * noise.y;
-        let offset = (across * cos(turn) + up * sin(turn)) * (sqrt(noise.x) * tan(source));
-        let way = direction + offset;
-        let length_of_way = max(length(way), 1e-6);
-        let toward = way / length_of_way;
         let origin = select(position, position + surface_normal * 0.04, block_rooms);
         let trimmed = select(distance, max(distance - 0.25, 0.0), block_rooms);
-        let reach = min(trimmed * length_of_way, RAY_REACH);
-        if block_rooms && reach <= RAY_START {
+        if block_rooms && trimmed * 1.05 <= RAY_START {
             return 1.0;
         }
         let mask = select(RAY_CASTERS, RAY_WALLS, block_rooms);
-        var query: ray_query;
-        rayQueryInitialize(&query, scene_rays, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, RAY_START, reach, origin, toward));
-        while rayQueryProceed(&query) {
-            let hit = rayQueryGetCandidateIntersection(&query);
-            if ray_blocks_fitted(ray_number(hit.instance_custom_data, hit.geometry_index), position, direction, distance, near, noise.z, block_rooms) {
-                rayQueryConfirmIntersection(&query);
+        var vis_sum = 0.0;
+        for (var s = 0u; s < 2u; s++) {
+            let r = select(vec2<f32>(noise.x, noise.y), vec2<f32>(1.0 - noise.x, fract(noise.y + 0.5)), s == 1u);
+            let turn = 6.2831853 * r.y;
+            let offset = (across * cos(turn) + up * sin(turn)) * (sqrt(r.x) * tan(source));
+            let way = direction + offset;
+            let length_of_way = max(length(way), 1e-6);
+            let toward = way / length_of_way;
+            let reach = min(trimmed * length_of_way, RAY_REACH);
+            if block_rooms && reach <= RAY_START {
+                vis_sum = vis_sum + 1.0;
+                continue;
             }
+            var soft_block = 0.0;
+            var query: ray_query;
+            rayQueryInitialize(&query, scene_rays, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, RAY_START, reach, origin, toward));
+            while rayQueryProceed(&query) {
+                let hit = rayQueryGetCandidateIntersection(&query);
+                let block = ray_blocks_fitted(ray_number(hit.instance_custom_data, hit.geometry_index), position, direction, distance, near, block_rooms);
+                if block >= 0.99 {
+                    soft_block = 1.0;
+                    rayQueryConfirmIntersection(&query);
+                } else {
+                    soft_block = max(soft_block, block);
+                }
+            }
+            let hit = rayQueryGetCommittedIntersection(&query);
+            vis_sum = vis_sum + select(1.0 - soft_block, 0.0, hit.kind != RAY_QUERY_INTERSECTION_NONE);
         }
-        let hit = rayQueryGetCommittedIntersection(&query);
-        return select(1.0, 0.0, hit.kind != RAY_QUERY_INTERSECTION_NONE);
+        return vis_sum * 0.5;
     }
 #endif
     var casters = near.at;
@@ -2660,15 +2678,15 @@ fn screen_contact_shadow(
 #ifdef DEPTH_PREPASS
 #ifndef MULTISAMPLED
     let cam_dist = length(view.world_position - world_pos);
-    if cam_dist > 28.0 || dot(surf_normal, light_dir) <= 0.05 {
+    if cam_dist > 22.0 || dot(surf_normal, light_dir) <= 0.05 {
         return 1.0;
     }
-    let dist_fade = 1.0 - smoothstep(18.0, 28.0, cam_dist);
+    let dist_fade = 1.0 - smoothstep(12.0, 22.0, cam_dist);
     let origin = world_pos + surf_normal * (0.015 + cam_dist * 0.0012);
     let max_len = clamp(0.32 + cam_dist * 0.012, 0.32, 0.65);
     let cs_steps: u32 = 6u;
     let step_len = max_len / f32(cs_steps);
-    let jitter = ign_noise(pixel_xy, f32(globals.frame_count & 63u));
+    let jitter = ign_noise(pixel_xy, 0.0);
     let min_thick = 0.012 + cam_dist * 0.0015;
     let max_thick = 0.14 + cam_dist * 0.012;
     let vp_origin = view.main_pass_viewport.xy;
@@ -2708,7 +2726,7 @@ fn screen_contact_shadow(
             }
         }
     }
-    return 1.0 - occluded * 0.52 * dist_fade;
+    return 1.0 - occluded * 0.36 * dist_fade;
 #else
     return 1.0;
 #endif
@@ -3315,18 +3333,21 @@ fn sample_lightmap_bicubic(
     let f1 = w3 / max(s1, vec2<f32>(1e-6));
     let t0 = (i - vec2<f32>(0.5) + f0) * inv_size;
     let t1 = (i + vec2<f32>(1.5) + f1) * inv_size;
-    var c00 = textureSampleGrad(lightmap_texture, lightmap_sampler, vec2<f32>(t0.x, t0.y), dux, duy);
-    var c10 = textureSampleGrad(lightmap_texture, lightmap_sampler, vec2<f32>(t1.x, t0.y), dux, duy);
-    var c01 = textureSampleGrad(lightmap_texture, lightmap_sampler, vec2<f32>(t0.x, t1.y), dux, duy);
-    var c11 = textureSampleGrad(lightmap_texture, lightmap_sampler, vec2<f32>(t1.x, t1.y), dux, duy);
-    // Guard against black unused UV-atlas gutters bleeding onto lit chart borders.
-    if max3(center.rgb) > 0.02 {
-        if max3(c00.rgb) < 0.001 { c00 = center; }
-        if max3(c10.rgb) < 0.001 { c10 = center; }
-        if max3(c01.rgb) < 0.001 { c01 = center; }
-        if max3(c11.rgb) < 0.001 { c11 = center; }
-    }
-    let cubic = (c00 * s0.x + c10 * s1.x) * s0.y + (c01 * s0.x + c11 * s1.x) * s1.y;
+    let c00 = textureSampleGrad(lightmap_texture, lightmap_sampler, vec2<f32>(t0.x, t0.y), dux, duy);
+    let c10 = textureSampleGrad(lightmap_texture, lightmap_sampler, vec2<f32>(t1.x, t0.y), dux, duy);
+    let c01 = textureSampleGrad(lightmap_texture, lightmap_sampler, vec2<f32>(t0.x, t1.y), dux, duy);
+    let c11 = textureSampleGrad(lightmap_texture, lightmap_sampler, vec2<f32>(t1.x, t1.y), dux, duy);
+    // Edge-stopping bilateral corner weights suppress both unused black UV gutters
+    // and sharp seam ringing across tile boundaries.
+    let c_lum = dot(center.rgb, LUMA);
+    let edge_scale = max(c_lum * 0.45, 0.08);
+    let lit_center = max3(center.rgb) > 0.02;
+    let w00 = s0.x * s0.y * exp(-abs(dot(c00.rgb, LUMA) - c_lum) / edge_scale) * select(1.0, 0.0, lit_center && max3(c00.rgb) < 0.001);
+    let w10 = s1.x * s0.y * exp(-abs(dot(c10.rgb, LUMA) - c_lum) / edge_scale) * select(1.0, 0.0, lit_center && max3(c10.rgb) < 0.001);
+    let w01 = s0.x * s1.y * exp(-abs(dot(c01.rgb, LUMA) - c_lum) / edge_scale) * select(1.0, 0.0, lit_center && max3(c01.rgb) < 0.001);
+    let w11 = s1.x * s1.y * exp(-abs(dot(c11.rgb, LUMA) - c_lum) / edge_scale) * select(1.0, 0.0, lit_center && max3(c11.rgb) < 0.001);
+    let w_sum = w00 + w10 + w01 + w11;
+    let cubic = select(center, (c00 * w00 + c10 * w10 + c01 * w01 + c11 * w11) / max(w_sum, 1e-5), w_sum > 1e-4);
     let blend = 1.0 - smoothstep(0.85, 1.25, footprint);
     return mix(center, cubic, blend);
 }
@@ -3612,6 +3633,11 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         } else if hybrid_probe {
             let probe_n = select(vec3<f32>(0.0), normal, has_normal);
             indirect_raw = probe_indirect_linear(owner, probe_n);
+            if probe_list.sun_way.w > 0.5 {
+                let hemi = select(0.75, 0.55 + 0.45 * clamp(normal.y * 0.5 + 0.5, 0.0, 1.0), has_normal);
+                let sky_floor = max(decode_22(params.world_ambient.rgb), decode_22(params.fog_color.rgb) * 0.35);
+                indirect_raw = max(indirect_raw, sky_floor * (0.45 * hemi));
+            }
             hybrid_ao = mix(vec3<f32>(1.0), decode_22(room_kept), LIGHTMAP_OCCLUDED);
             indirect_lin = indirect_raw * ambient_colour * hybrid_ao;
             from_probes = true;
@@ -4106,12 +4132,22 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         var cs_dir = vec3<f32>(0.0, 1.0, 0.0);
         var cs_weight = 0.0;
         let is_room = (params.flags & ROOM) != 0u;
-        if probe_list.sun_way.w > 0.5 && (!baked_room || (probe_list.sun_curve.w < 0.5 && lightmap_texel.a > 0.05)) {
-            cs_dir = probe_list.sun_way.xyz;
-            cs_weight = 0.85;
-        } else if baked_room && (params.flags & HAS_DIR_LIGHTMAP) != 0u && dir_str > 0.12 {
-            cs_dir = dom_dir;
-            cs_weight = clamp(dir_str * 0.85, 0.32, 0.80);
+        var room_cs_dir = vec3<f32>(0.0, 1.0, 0.0);
+        var room_cs_weight = 0.0;
+        if baked_room && (params.flags & HAS_DIR_LIGHTMAP) != 0u && dir_str > 0.12 {
+            room_cs_dir = dom_dir;
+            room_cs_weight = clamp(dir_str * 0.85, 0.32, 0.80);
+        } else if is_room {
+            room_cs_weight = 0.38;
+        }
+        let has_baked_sun = probe_list.sun_way.w > 0.5 && (!baked_room || probe_list.sun_curve.w < 0.5);
+        if has_baked_sun {
+            let sun_t = select(1.0, smoothstep(0.02, 0.28, lightmap_texel.a), baked_room);
+            cs_dir = safe_normalize(mix(room_cs_dir, probe_list.sun_way.xyz, sun_t), probe_list.sun_way.xyz);
+            cs_weight = mix(room_cs_weight, 0.85, sun_t);
+        } else if room_cs_weight > 0.0 {
+            cs_dir = room_cs_dir;
+            cs_weight = room_cs_weight;
         } else if (params.flags & PROBED) != 0u && !is_room {
             let rl = probe_list.room_lights[min(mesh_owner(in.instance_index), PROBE_SLOTS - 1u)];
             if rl.w > 0.0 && dot(rl.xyz, rl.xyz) > 1e-4 {
@@ -4120,8 +4156,6 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             } else {
                 cs_weight = 0.45;
             }
-        } else if is_room {
-            cs_weight = 0.38;
         }
         if cs_weight > 0.01 {
             let raw_cs = screen_contact_shadow(in.world_position.xyz, geom_normal, cs_dir, in.position.xy);
@@ -4183,7 +4217,9 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             && (lights.enhanced & RT_DIRECT_BIT) != 0u
             && (rt_direct.header.dims_flags.z & 1u) != 0u
             && !is_room_emissive
-            && (params.flags & ON_TOP) == 0u;
+            && (params.flags & ON_TOP) == 0u
+            && (params.flags & ROOM) != 0u
+            && (params.flags & PROBED) == 0u;
         if rt_direct_on {
             rt_handled = true;
             let rt_di = rt_direct_sample(in.position.xy, view_distance(in.position.z));
@@ -4240,10 +4276,14 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                 let s_ndotl = max(dot(shade_normal, d_dir), 0.0);
                 rt_dir_mod = clamp(s_ndotl / g_ndotl, 0.35, 1.85);
             }
-            let ddgi_res = ddgi_sample(in.world_position.xyz, shade_normal, view_dir, false);
+            var ddgi_res = vec4<f32>(0.0);
+            if (lights.enhanced & RT_GI_BIT) != 0u && (ddgi.header.origin_flags.w & 1) != 0 {
+                ddgi_res = ddgi_sample(in.world_position.xyz, shade_normal, view_dir, false);
+            }
             let gi_cov = smoothstep(0.0, 0.4, ddgi_res.w);
-            let distant_fill = decode_22(lighting) * 0.42;
-            let gi_lin = mix(distant_fill, ddgi_res.rgb, gi_cov) * decode_22(room_kept);
+            let base_indirect = decode_22(lighting) * 0.48;
+            let ddgi_lit = max(ddgi_res.rgb * decode_22(room_kept), base_indirect * 0.55);
+            let gi_lin = mix(base_indirect, ddgi_lit, gi_cov);
 
             var rt_spec = vec3<f32>(0.0);
             if pbr_on && raw_has_normal {
@@ -4466,8 +4506,18 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     let fog_active = (params.flags & FOG) != 0u
         && (enhanced || (params.flags & (OPAQUE_SURFACE | DISCARD_ZERO_ALPHA)) != 0u);
     if fog_active {
-        let fog_col = select(params.fog_color.rgb, decode_22(params.fog_color.rgb), linear_output);
-        colour = fog(colour, in.world_position.xyz, params.fog_range, fog_col);
+        let fog_dist = length(in.world_position.xyz - view.world_position);
+        let fog_amount = 1.0 - clamp((params.fog_range.y - fog_dist) / max(params.fog_range.y - params.fog_range.x, 1e-4), 0.0, 1.0);
+        if linear_output {
+            // Blend [0, 1] perceptually so distant fog matches Classic contrast
+            // instead of washing out shadow detail in linear light.
+            let base_lin = clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0));
+            let over_lin = max(colour - vec3<f32>(1.0), vec3<f32>(0.0));
+            let fogged_gamma = mix(encode_22(base_lin), params.fog_color.rgb, fog_amount);
+            colour = decode_22(fogged_gamma) + over_lin * (1.0 - fog_amount);
+        } else {
+            colour = mix(colour, params.fog_color.rgb, fog_amount);
+        }
     }
     // Alpha 0 (the vertex's included: a punch-through particle faded out)
     // hides nothing behind it.
@@ -4531,10 +4581,10 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             var ssr_refl = 0.0;
             if (params.flags & (ENVMAP | HAS_PBR_RM)) != 0u || pbr.shiny > 0.05 || pbr.metalness > 0.15 {
                 ssr_refl = clamp(max(pbr.shiny, pbr.metalness * 0.85), 0.12, 1.0);
-            } else if pbr.roughness < 0.38 {
-                ssr_refl = clamp((0.38 - pbr.roughness) * 1.35, 0.0, 0.36);
+            } else if pbr.roughness < 0.36 {
+                ssr_refl = clamp((0.36 - pbr.roughness) * 1.45, 0.0, 0.36);
             }
-            if pbr.roughness < 0.52 && ssr_refl > 0.04 {
+            if pbr.roughness < 0.36 && ssr_refl > 0.08 {
                 let r_bin = u32(clamp(round((pbr.roughness / 0.52) * 15.0), 0.0, 15.0));
                 let s_bin = u32(clamp(round(ssr_refl * 15.0), 1.0, 15.0));
                 alpha = 2.0 + f32(r_bin * 16u + s_bin);

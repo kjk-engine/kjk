@@ -139,36 +139,50 @@ fn screen_sun_tap_vis(
     return 1.0;
 }
 
-// Multi-step screen-space ray toward the sun with thickness cap and foreground wall block.
+// Check once per ray whether a foreground wall stands immediately behind `scene_dist`
+// in the sun direction so the sun loop never repeats this check per march step.
+fn screen_sun_wall_blocked(
+    scene_dist: f32,
+    ray_dir: vec3<f32>,
+    sun_dir: vec3<f32>,
+    clip_sun: vec4<f32>,
+    vp_origin: vec2<f32>,
+    vp_size: vec2<f32>,
+) -> bool {
+    if dot(ray_dir, sun_dir) <= 0.35 {
+        return false;
+    }
+    let clip_behind = (view.clip_from_world * vec4<f32>(view.world_position + ray_dir * (scene_dist + 2.0), 1.0)) + clip_sun * 1.5;
+    if clip_behind.w <= 1e-4 {
+        return false;
+    }
+    let ndc_xy = clip_behind.xy / clip_behind.w;
+    if abs(ndc_xy.x) > 1.0 || abs(ndc_xy.y) > 1.0 {
+        return false;
+    }
+    let uv = clamp(vec2<f32>(ndc_xy.x * 0.5 + 0.5, 0.5 - ndc_xy.y * 0.5), vec2<f32>(0.0), vec2<f32>(1.0));
+    let tap = clamp(vec2<i32>(vp_origin + uv * vp_size), vec2<i32>(vol.bounds.xy), vec2<i32>(vol.bounds.zw) - vec2<i32>(1));
+    let occ_depth = textureLoad(depth_tex, tap, 0i);
+    return occ_depth > 1e-6 && view_distance(occ_depth) < SKY_MESH_CUTOFF;
+}
+
+// Multi-step screen-space ray toward the sun with thickness cap and early-out.
 fn screen_sun_vis_clip(
     clip_p: vec4<f32>,
     clip_sun: vec4<f32>,
     march_t: f32,
-    scene_dist: f32,
-    ray_dir: vec3<f32>,
-    sun_dir: vec3<f32>,
     vp_origin: vec2<f32>,
     vp_size: vec2<f32>,
 ) -> f32 {
-    if dot(ray_dir, sun_dir) > 0.35 {
-        let clip_behind = (view.clip_from_world * vec4<f32>(view.world_position + ray_dir * (scene_dist + 2.0), 1.0)) + clip_sun * 1.5;
-        if clip_behind.w > 1e-4 {
-            let ndc_xy = clip_behind.xy / clip_behind.w;
-            if abs(ndc_xy.x) <= 1.0 && abs(ndc_xy.y) <= 1.0 {
-                let uv = clamp(vec2<f32>(ndc_xy.x * 0.5 + 0.5, 0.5 - ndc_xy.y * 0.5), vec2<f32>(0.0), vec2<f32>(1.0));
-                let tap = clamp(vec2<i32>(vp_origin + uv * vp_size), vec2<i32>(vol.bounds.xy), vec2<i32>(vol.bounds.zw) - vec2<i32>(1));
-                let occ_depth = textureLoad(depth_tex, tap, 0i);
-                if occ_depth > 1e-6 && view_distance(occ_depth) < SKY_MESH_CUTOFF {
-                    return 0.0;
-                }
-            }
-        }
-    }
     var vis = 1.0;
-    let probe_steps = array<f32, 4>(2.0, 5.5, 13.0, 28.0);
-    for (var i = 0u; i < 4u; i++) {
+    let probe_count = select(3u, 2u, vol.counts.w == 1u);
+    let probe_steps = array<f32, 3>(2.5, 8.0, 22.0);
+    for (var i = 0u; i < probe_count; i++) {
         let step_d = probe_steps[i] * (0.65 + 0.02 * march_t);
         vis = min(vis, screen_sun_tap_vis(clip_p + clip_sun * step_d, vp_origin, vp_size));
+        if vis <= 0.02 {
+            return 0.0;
+        }
     }
     return vis;
 }
@@ -223,39 +237,48 @@ fn march_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 
         // 1. Directional sun shafts (only along rays oriented within the forward phase lobe).
         if (has_sun1 && sun1_phase > 0.002) || (has_sun2 && sun2_phase > 0.002) {
-            let sun_steps: u32 = select(10u, 6u, vol.counts.w == 1u);
+            let sun_steps: u32 = select(8u, 5u, vol.counts.w == 1u);
             let sun_step_len = scene_dist / f32(sun_steps);
 #ifndef VOL_RT_OCCLUSION
             let clip_cam = view.clip_from_world * vec4<f32>(view.world_position, 1.0);
             let clip_ray = view.clip_from_world * vec4<f32>(ray_dir, 0.0);
             let clip_sun1 = select(vec4<f32>(0.0), view.clip_from_world * vec4<f32>(vol.sun_dir.xyz, 0.0), has_sun1 && sun1_phase > 0.002);
             let clip_sun2 = select(vec4<f32>(0.0), view.clip_from_world * vec4<f32>(vol.sun2_dir.xyz, 0.0), has_sun2 && sun2_phase > 0.002);
+            let sun1_active = has_sun1 && sun1_phase > 0.002
+                && !screen_sun_wall_blocked(scene_dist, ray_dir, vol.sun_dir.xyz, clip_sun1, vp_origin, vp_size);
+            let sun2_active = has_sun2 && sun2_phase > 0.002
+                && !screen_sun_wall_blocked(scene_dist, ray_dir, vol.sun2_dir.xyz, clip_sun2, vp_origin, vp_size);
+#else
+            let sun1_active = has_sun1 && sun1_phase > 0.002;
+            let sun2_active = has_sun2 && sun2_phase > 0.002;
 #endif
 
-            for (var s = 0u; s < sun_steps; s++) {
-                let march_t = (f32(s) + 0.2 + 0.8 * jitter) * sun_step_len;
-                let dist_fade = 1.0 - smoothstep(vol.settings.w * 0.6, vol.settings.w, march_t);
+            if sun1_active || sun2_active {
+                for (var s = 0u; s < sun_steps; s++) {
+                    let march_t = (f32(s) + 0.2 + 0.8 * jitter) * sun_step_len;
+                    let dist_fade = 1.0 - smoothstep(vol.settings.w * 0.6, vol.settings.w, march_t);
 #ifdef VOL_RT_OCCLUSION
-                let sample_pos = view.world_position + ray_dir * march_t;
-                if has_sun1 && sun1_phase > 0.002 {
-                    let vis = rt_sun_vis(sample_pos, vol.sun_dir.xyz);
-                    scatter = scatter + vol.sun_color.rgb * (vis * sun1_phase * sun_step_len * vol.settings.z * dist_fade);
-                }
-                if has_sun2 && sun2_phase > 0.002 {
-                    let vis2 = rt_sun_vis(sample_pos, vol.sun2_dir.xyz);
-                    scatter = scatter + vol.sun2_color.rgb * (vis2 * sun2_phase * sun_step_len * vol.settings.z * dist_fade);
-                }
+                    let sample_pos = view.world_position + ray_dir * march_t;
+                    if sun1_active {
+                        let vis = rt_sun_vis(sample_pos, vol.sun_dir.xyz);
+                        scatter = scatter + vol.sun_color.rgb * (vis * sun1_phase * sun_step_len * vol.settings.z * dist_fade);
+                    }
+                    if sun2_active {
+                        let vis2 = rt_sun_vis(sample_pos, vol.sun2_dir.xyz);
+                        scatter = scatter + vol.sun2_color.rgb * (vis2 * sun2_phase * sun_step_len * vol.settings.z * dist_fade);
+                    }
 #else
-                let clip_p = clip_cam + clip_ray * march_t;
-                if has_sun1 && sun1_phase > 0.002 {
-                    let vis = screen_sun_vis_clip(clip_p, clip_sun1, march_t, scene_dist, ray_dir, vol.sun_dir.xyz, vp_origin, vp_size);
-                    scatter = scatter + vol.sun_color.rgb * (vis * sun1_phase * sun_step_len * vol.settings.z * dist_fade);
-                }
-                if has_sun2 && sun2_phase > 0.002 {
-                    let vis2 = screen_sun_vis_clip(clip_p, clip_sun2, march_t, scene_dist, ray_dir, vol.sun2_dir.xyz, vp_origin, vp_size);
-                    scatter = scatter + vol.sun2_color.rgb * (vis2 * sun2_phase * sun_step_len * vol.settings.z * dist_fade);
-                }
+                    let clip_p = clip_cam + clip_ray * march_t;
+                    if sun1_active {
+                        let vis = screen_sun_vis_clip(clip_p, clip_sun1, march_t, vp_origin, vp_size);
+                        scatter = scatter + vol.sun_color.rgb * (vis * sun1_phase * sun_step_len * vol.settings.z * dist_fade);
+                    }
+                    if sun2_active {
+                        let vis2 = screen_sun_vis_clip(clip_p, clip_sun2, march_t, vp_origin, vp_size);
+                        scatter = scatter + vol.sun2_color.rgb * (vis2 * sun2_phase * sun_step_len * vol.settings.z * dist_fade);
+                    }
 #endif
+                }
             }
         }
 
@@ -278,7 +301,7 @@ fn march_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
                 continue;
             }
             let chord_len = t_end - t_start;
-            let local_steps: u32 = select(6u, 4u, vol.counts.w == 1u);
+            let local_steps: u32 = select(4u, 3u, vol.counts.w == 1u);
             let step_len = chord_len / f32(local_steps);
             let inv_r2 = 1.0 / r2;
             let core_scale = 1.0 / max(radius * radius * 0.1764, 0.0225);
@@ -330,27 +353,32 @@ fn composite_upsample(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let half_max = max(vec2<i32>(textureDimensions(half_tex)) - vec2<i32>(1), vec2<i32>(0));
     let h_coord = max((in.position.xy - vp_origin - vec2<f32>(0.5)) * 0.5, vec2<f32>(0.0));
     let center = vec2<i32>(round(h_coord));
-    let inv_sigma = 1.0 / max(pixel_dist * 0.08, 0.35);
+    let inv_sigma = 1.0 / max(pixel_dist * 0.035, 0.25);
 
     var acc = vec3<f32>(0.0);
     var w_sum = 0.0;
     var best_w = -1.0;
     var best_rgb = vec3<f32>(0.0);
-    for (var dy = -1i; dy <= 1i; dy++) {
-        for (var dx = -1i; dx <= 1i; dx++) {
-            let tap = center + vec2<i32>(dx, dy);
-            let hc = clamp(tap, vec2<i32>(0), half_max);
-            let s = textureLoad(half_tex, hc, 0i);
-            let delta = vec2<f32>(tap) - h_coord;
-            let spatial_w = exp(-dot(delta, delta) * 0.75);
-            let depth_w = exp(-abs(pixel_dist - s.a) * inv_sigma);
-            let w = spatial_w * depth_w;
-            acc = acc + s.rgb * w;
-            w_sum = w_sum + w;
-            if depth_w > best_w {
-                best_w = depth_w;
-                best_rgb = s.rgb;
-            }
+    let offsets = array<vec2<i32>, 5>(
+        vec2<i32>(0, 0),
+        vec2<i32>(-1, 0),
+        vec2<i32>(1, 0),
+        vec2<i32>(0, -1),
+        vec2<i32>(0, 1),
+    );
+    for (var k = 0u; k < 5u; k++) {
+        let tap = center + offsets[k];
+        let hc = clamp(tap, vec2<i32>(0), half_max);
+        let s = textureLoad(half_tex, hc, 0i);
+        let delta = vec2<f32>(tap) - h_coord;
+        let spatial_w = exp(-dot(delta, delta) * 0.75);
+        let depth_w = exp(-abs(pixel_dist - s.a) * inv_sigma);
+        let w = spatial_w * depth_w;
+        acc = acc + s.rgb * w;
+        w_sum = w_sum + w;
+        if depth_w > best_w {
+            best_w = depth_w;
+            best_rgb = s.rgb;
         }
     }
 
