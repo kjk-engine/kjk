@@ -595,8 +595,12 @@ fn project(
         Query<&GlobalTransform>,
     ),
     mut ui: ResMut<Ui>,
-    (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
-    (presented, own): (Option<Res<PresentedSnapshot>>, Option<Res<OwnSeat>>),
+    (mut facts, dump_due, presented, own): (
+        ResMut<DumpFacts>,
+        Res<DumpDue>,
+        Option<Res<PresentedSnapshot>>,
+        Option<Res<OwnSeat>>,
+    ),
     (mut last, mut settled_off): (Local<Option<ui::vm::TargetPoint>>, Local<f32>),
 ) {
     // The point the camera swings round as the view turns: the own body's
