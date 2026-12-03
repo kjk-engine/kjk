@@ -46,16 +46,25 @@ fn agx(value: vec3<f32>, punchy: bool) -> vec3<f32> {
     v = agx_default_contrast_approx(v);
     if punchy {
         let luma = dot(v, vec3<f32>(0.2126, 0.7152, 0.0722));
-        v = pow(max(v, vec3<f32>(0.0)), vec3<f32>(1.35));
-        v = mix(vec3<f32>(luma), v, 1.4);
+        let punch_t = smoothstep(0.08, 0.34, luma);
+        let boosted = mix(vec3<f32>(luma), pow(max(v, vec3<f32>(0.0)), vec3<f32>(1.35)), 1.4);
+        v = mix(v, boosted, punch_t);
     }
-    v = AGX_OUTSET * v;
-    return clamp(v, vec3<f32>(0.0), vec3<f32>(1.0));
+    v = clamp(AGX_OUTSET * v, vec3<f32>(0.0), vec3<f32>(1.0));
+    // Preserve deep shadow-toe legibility (such as dimly lit ship interiors)
+    // smoothly into the standard AgX S-curve while maintaining monotonicity.
+    let lin = max(value, vec3<f32>(0.0));
+    let luma_in = dot(lin, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let toe = encode_22(lin) * 0.92;
+    return clamp(mix(toe, v, smoothstep(0.002, 0.09, luma_in)), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 fn aces(x: vec3<f32>) -> vec3<f32> {
-    let mapped = saturate((x * (2.51 * x + vec3<f32>(0.03))) / (x * (2.43 * x + vec3<f32>(0.59)) + vec3<f32>(0.14)));
-    return encode(mapped);
+    let lin = max(x, vec3<f32>(0.0));
+    let mapped = saturate((lin * (2.51 * lin + vec3<f32>(0.03))) / (lin * (2.43 * lin + vec3<f32>(0.59)) + vec3<f32>(0.14)));
+    let luma_in = dot(lin, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let toe = encode_22(lin) * 0.90;
+    return clamp(mix(toe, encode(mapped), smoothstep(0.001, 0.055, luma_in)), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 fn roll_off(value: vec3<f32>) -> vec3<f32> {

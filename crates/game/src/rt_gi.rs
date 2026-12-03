@@ -38,7 +38,7 @@ use crate::lifecycle_view::SceneCamera;
 use crate::light_probes::fallback_suns;
 use crate::material::{AREA_LIGHTS, LightList};
 use crate::ray_structures::{RayQueries, RayStructures};
-use crate::rolloff::{LightingMode, linear_main_active, rt_direct_active_for};
+use crate::rolloff::{LightingMode, linear_main_active};
 use crate::scene::{SceneContent, SceneLights};
 
 const SHADER: Handle<Shader> = uuid_handle!("9f4c2a18-7d3e-4b02-9a61-3e8d7f5b2c19");
@@ -170,9 +170,8 @@ fn update_state(
     let linear = linear_main_active(lighting.as_deref(), &msaa_q);
     let baked = scene.as_ref().is_some_and(|s| s.0.baked);
     let gi_on = visual.rt_gi;
-    let direct_on = rt_direct_active_for(baked, traced, visual.rt_direct);
     // The RT reflection fallback samples the DDGI volume, so the volume stays live for it too.
-    let active = linear && traced && (gi_on || direct_on || visual.rt_reflections);
+    let active = linear && traced && (gi_on || visual.rt_reflections);
 
     // Only the first scene camera, the one the volume is centred on, carries the marker.
     for (index, (entity, _, has_marker)) in cam_q.iter().enumerate() {
@@ -252,7 +251,8 @@ fn update_state(
                 .clamp(Vec3::ZERO, Vec3::splat(1.2));
             (sky_col.extend(1.0), false)
         } else {
-            (Vec4::ZERO, true)
+            let indoor_fill = amb_lin.max(Vec3::splat(0.012)) * 0.30;
+            (indoor_fill.extend(1.0), true)
         }
     } else {
         (Vec4::ZERO, true)

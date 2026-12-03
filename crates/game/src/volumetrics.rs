@@ -330,10 +330,14 @@ fn gather_volumetric_lights(
     }
 
     candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let budget = match visual.volumetrics_quality {
+        crate::visual_settings::VolumetricsQuality::Low => 10,
+        _ => 16,
+    };
     let mut packed = [VolLight::default(); MAX_LIGHTS];
-    let count = candidates.len().min(MAX_LIGHTS);
-    let cutoff_score = candidates.get(MAX_LIGHTS).map_or(0.0, |c| c.0);
-    for (dst, &(score, src)) in packed.iter_mut().zip(candidates.iter().take(MAX_LIGHTS)) {
+    let count = candidates.len().min(budget);
+    let cutoff_score = candidates.get(budget).map_or(0.0, |c| c.0);
+    for (dst, &(score, src)) in packed.iter_mut().zip(candidates.iter().take(budget)) {
         let mut light = src;
         if cutoff_score > 0.0 && score < cutoff_score * 1.25 {
             let fade = ((score / cutoff_score - 1.0) / 0.25).clamp(0.0, 1.0);
