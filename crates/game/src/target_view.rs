@@ -815,11 +815,12 @@ fn target(
         Option<Res<crate::shots::OwnFire>>,
     ),
     mut ui: ResMut<Ui>,
-    (mut wheel, actions, picking, power_wheel): (
+    (mut wheel, actions, picking, power_wheel, pad_map): (
         MessageReader<MouseWheel>,
         Option<Res<crate::pad::Actions>>,
         Option<Res<crate::pick_view::Picking>>,
         Option<Res<crate::wheel_view::Wheel>>,
+        Option<Res<crate::pad::PadMap>>,
     ),
     (mut autopilot, mut acted, mut outgoing, mut told): (
         ResMut<Autopilot>,
@@ -837,8 +838,13 @@ fn target(
     ),
     (mut made, mut spread): (Local<sim::walk::MadeWalls>, Local<Option<f32>>),
 ) {
-    // The pad's D-pad left and right turn it as the mouse wheel does.
-    let cycled = actions.as_ref().map_or(0, |actions| actions.cycle);
+    // Swap to previous and next interaction (the comma and the period, the
+    // D-pad's left and right by default) turn it as the mouse wheel does.
+    let cycled = actions.as_ref().map_or(0, |actions| {
+        use crate::settings::Action;
+        i8::from(actions.pressed(Action::NextInteraction))
+            - i8::from(actions.pressed(Action::PreviousInteraction))
+    });
     let turned: f32 = wheel.read().map(|event| event.y).sum::<f32>() - f32::from(cycled);
     // An item key held has the wheel (`pick_view`), the camera's orbit held
     // zooms with it (`camera_tune`), and the power wheel open steps with it
@@ -1291,7 +1297,7 @@ fn target(
     // A pad's buttons for choosing among more than one action, shown beside
     // the slots (the mouse wheel has no hint).
     let cycle = (choices.len() > 1)
-        .then(|| crate::pad::cycle_badges(actions.as_deref()))
+        .then(|| crate::pad::cycle_badges(actions.as_deref(), pad_map.as_deref()))
         .flatten();
     let actions = choices
         .iter()

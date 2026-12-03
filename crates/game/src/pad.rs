@@ -91,7 +91,7 @@ pub(crate) fn names_rb(chord: &str) -> bool {
 /// A, B, X or Y uses the action bar's first four slots. LB held with the
 /// right trigger attacks while the block is held (`UNDER_BLOCK`), which
 /// aims the block. The D-pad's left and right turn the target's action
-/// (`CYCLE`), as KOTOR's pad does. The right stick's click is both Saber
+/// (Swap to previous and next interaction), as KOTOR's pad does. The right stick's click is both Saber
 /// style and the camera's orbit. Held, it orbits, and its stick pushed up
 /// or down zooms. Tapped, it changes the style as it is let go
 /// (`TAP_ON_ORBIT`).
@@ -101,7 +101,7 @@ pub(crate) fn names_rb(chord: &str) -> bool {
 /// (`HELD_UNDER_BLOCK`). The weapon in hand picks which one counts, because
 /// a blaster aims and makes the feat attack, and a blade uses the alternate
 /// attack and attacks while blocking.
-const PAD: [(Action, Chord); 28] = {
+const PAD: [(Action, Chord); 30] = {
     use GamepadButton::*;
     [
         (Action::Attack, alone(RightTrigger2)),
@@ -112,6 +112,8 @@ const PAD: [(Action, Chord); 28] = {
         (Action::Crouch, alone(East)),
         (Action::LeaveTalk, alone(East)),
         (Action::Use, alone(West)),
+        (Action::PreviousInteraction, alone(DPadLeft)),
+        (Action::NextInteraction, alone(DPadRight)),
         (Action::Leader, alone(North)),
         (Action::Stealth, alone(LeftThumb)),
         (Action::SaberStyle, alone(RightThumb)),
@@ -162,22 +164,21 @@ const SHARED: [(Action, Chord); 2] = [
     (Action::EndCall, shifted(GamepadButton::RightThumb)),
 ];
 
-/// The target's action back and on (`target_view`, the mouse wheel's). The
-/// D-pad's left and right do not move it while they step through an
-/// item's kinds (`PICK_STEPS`).
-const CYCLE: [(Chord, i8); 2] = [
-    (alone(GamepadButton::DPadLeft), -1),
-    (alone(GamepadButton::DPadRight), 1),
-];
-
-/// The target's `CYCLE` chords as the target block shows them: back, then
-/// on, drawn as the buttons of the pad that plays. None while the keys play
-/// (the mouse wheel has no hint).
-pub(crate) fn cycle_badges(actions: Option<&Actions>) -> Option<[String; 2]> {
+/// The chords of Swap to previous and next interaction as the target block
+/// shows them: back, then on, drawn as the buttons of the pad that plays.
+/// None while the keys play (the mouse wheel has no hint), or while either
+/// action has no chord.
+pub(crate) fn cycle_badges(
+    actions: Option<&Actions>,
+    pad_map: Option<&PadMap>,
+) -> Option<[String; 2]> {
     let Device::Pad(kind) = actions?.device else {
         return None;
     };
-    Some(CYCLE.map(|(chord, _)| ui::icons::pad_texture(kind.key(), &chord.name())))
+    let map = pad_map.unwrap_or_else(|| PadMap::defaults());
+    let back = map.chord(Action::PreviousInteraction)?;
+    let on = map.chord(Action::NextInteraction)?;
+    Some([back, on].map(|chord| ui::icons::pad_texture(kind.key(), &chord.name())))
 }
 
 /// The power wheel's bumper badges as the wheel shows them beside its two
@@ -370,8 +371,8 @@ impl PadMap {
     /// `pad`. Prefers a held modifier that actually forms a chord with
     /// `button` (starting with the configured `self.modifier`), then falls
     /// back to `self.modifier` if it is held so `self.modifier` stays a
-    /// dedicated second layer (suppressing `CYCLE` and other `Alone`
-    /// bindings, except `UNDER_BLOCK`).
+    /// dedicated second layer (suppressing the `Alone` bindings, except
+    /// `UNDER_BLOCK`).
     fn chord_modifier_for(&self, pad: &Gamepad, button: GamepadButton) -> Option<GamepadButton> {
         if pad.pressed(self.modifier)
             && button != self.modifier
@@ -779,8 +780,6 @@ pub struct Actions {
     /// Degrees the right stick turns the view this frame (x to the right,
     /// y down, as `Look::turn` takes them).
     pub turn: Vec2,
-    /// The target's action moved on (1) or back (-1) this frame (`CYCLE`).
-    pub cycle: i8,
     /// Steps the item key held takes through its kinds this frame
     /// (`PICK_STEPS`, `pick_view`).
     pub pick_step: i8,
@@ -1497,14 +1496,6 @@ pub(crate) fn sample(
             {
                 next.pressed |= bit(TAP_ON_ORBIT);
             }
-        }
-        // The D-pad's left and right step through an item's kinds instead
-        // while a pick is under way (`PICK_STEPS`).
-        let cycle = CYCLE
-            .iter()
-            .filter(|(chord, _)| !*stepping && Some(chord.modifier) == layer(chord.button));
-        for (chord, step) in cycle {
-            next.cycle += step * i8::from(pad.just_pressed(chord.button));
         }
         let stick = rest(left, feel.dead);
         if stick.length() > next.stick.length() {

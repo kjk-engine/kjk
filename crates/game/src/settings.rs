@@ -44,6 +44,10 @@ pub enum Action {
     /// blaster ignores the alternate attack and only a blade blocks.
     Aim,
     Use,
+    /// The target's interaction before or after the one chosen
+    /// (`target_view`), as the mouse wheel turns it.
+    PreviousInteraction,
+    NextInteraction,
     Security,
     SaberStyle,
     /// The next feat attack of the weapon in hand (`feat_view`).
@@ -165,7 +169,7 @@ pub(crate) const UNBOUND: &str = "none";
 /// Each action: its settings name, its label, its default key or mouse
 /// button (none for an action that has no key until the player binds one),
 /// and whether it is a movement key.
-pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 63] = [
+pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 65] = [
     (
         Action::Forward,
         "forward",
@@ -241,6 +245,20 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 63] = [
         "use",
         "Use",
         Some(Input::Key(KeyCode::KeyE)),
+        false,
+    ),
+    (
+        Action::PreviousInteraction,
+        "previous_interaction",
+        "Swap to previous interaction",
+        Some(Input::Key(KeyCode::Comma)),
+        false,
+    ),
+    (
+        Action::NextInteraction,
+        "next_interaction",
+        "Swap to next interaction",
+        Some(Input::Key(KeyCode::Period)),
         false,
     ),
     (
@@ -1211,7 +1229,13 @@ pub(crate) const HOST_ID: &str = "host.id";
 /// Layout 6 added the action bar's slots 7 to 10 on the keys 7, 8, 9 and 0
 /// (`ADDED_SLOTS`). Layout 7 added Aim (`aim_on_alt`, `ADDED_7`). Layout 8
 /// made Feat attack and Saber throw and kata one action (`one_alt_feat`).
-const KEY_LAYOUT: (&str, &str) = ("keys.layout", "8");
+/// Layout 9 added Swap to previous interaction and Swap to next interaction
+/// (`ADDED_9`), on the comma and the period and on the D-pad's left and
+/// right, which had turned the target's interaction without a binding.
+const KEY_LAYOUT: (&str, &str) = ("keys.layout", "9");
+
+/// The settings' names of the actions layout 9 added.
+const ADDED_9: [&str; 2] = ["previous_interaction", "next_interaction"];
 
 /// The settings' names of the action bar slots that layout 6 added.
 const ADDED_SLOTS: [&str; 4] = ["bar_7", "bar_8", "bar_9", "bar_10"];
@@ -2405,6 +2429,7 @@ fn relayout(read: &mut BTreeMap<String, String>) -> bool {
     let placed = |name: &str| {
         (saved < 7 && (ADDED_7.contains(&name) || name == MERGED_8.0))
             || (saved < 8 && ADDED_SLOTS.contains(&name))
+            || (saved < 9 && ADDED_9.contains(&name))
     };
     place_defaults(read, placed, &["key.", "pad."]);
     read.insert(key.into(), layout.into());
