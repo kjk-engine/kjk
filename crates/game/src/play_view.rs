@@ -649,6 +649,10 @@ struct View {
     seen_view: Option<([f32; 2], [f32; 2])>,
     /// The shoulder swapped to the other side (`Action::SwapShoulder`).
     swapped: bool,
+    /// The camera goes straight to where it should be this frame, with no
+    /// chase or easing (`follow_camera` at no frame time): while the view
+    /// turns onto an object stepped to (`target_view::LookTurn`).
+    snap_camera: bool,
     /// The third-person camera had the view last frame: the own player's,
     /// no conversation's, the own eyes' or a fixed one's.
     following: bool,
@@ -1001,6 +1005,7 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             owed: [0.0; 2],
             seen_view: None,
             swapped: false,
+            snap_camera: false,
             following: false,
             holstered: true,
             grenade_kept_ms: None,
@@ -1646,6 +1651,9 @@ impl View {
             framing.shoulder
         };
         let orbit = [self.orbit[0] + self.owed[0], self.orbit[1] + self.owed[1]];
+        // A turn onto an object stepped to: straight to where it should be
+        // (`snap_camera`).
+        let frame_ms = if self.snap_camera { 0.0 } else { frame_ms };
         follow_camera(
             &mut self.camera,
             (&at, &framing, damps, orbit),
@@ -2080,7 +2088,7 @@ fn draw(
         (mut sim_blades, mut audit),
         (mut aim, mut camera_aim, mut near, mut taken),
         watching,
-        (mut taken_shot, photo),
+        (mut taken_shot, photo, look_turn),
     ): (
         ResMut<LiveBlades>,
         (Option<ResMut<SimBlades>>, Option<ResMut<AuditLog>>),
@@ -2091,7 +2099,11 @@ fn draw(
             ResMut<CameraTaken>,
         ),
         Option<ResMut<crate::dialogue_view::Watching>>,
-        (ResMut<ShotTaken>, Option<Res<crate::photo_mode::PhotoMode>>),
+        (
+            ResMut<ShotTaken>,
+            Option<Res<crate::photo_mode::PhotoMode>>,
+            Option<Res<crate::target_view::LookTurn>>,
+        ),
     ),
     mut cameras: Query<(Entity, &mut Projection), SceneCamera>,
     (mut facts, dump_due, mut cues, mut cuts, mut hooks, mut body_clips, mut steps, doors): (
@@ -2107,6 +2119,9 @@ fn draw(
     mut commands: Commands,
 ) {
     let view = &mut *view;
+    // A turn onto an object stepped to, and a while after it, puts the
+    // camera where it should be each frame, with nothing to ease out.
+    view.snap_camera = look_turn.is_some_and(|turn| turn.0.is_some() || turn.1 > 0.0);
     // No ray, nor a camera near the own body, until it is placed this frame.
     aim.0 = None;
     near.0 = None;

@@ -1558,7 +1558,11 @@ KOTOR's click on a door, container or creature, made for the JA camera:
   eighth for a quarter turn (`target_view::LookTurn`), aimed from where the
   camera will stand when it ends (it swings round the character's
   crosshair), so that one turn lands on the object, with no second turn
-  to correct it. The chosen action's frame is gold, the others' blue. While a pad plays and the target offers more
+  to correct it. The camera goes straight to where it should be while the
+  view turns and for 300 ms after (`play_view::View::snap_camera`), so it
+  does not ease up or down after it. An object at the screen's edge (past
+  80% of the way out) is turned onto too. With no target, a step takes the
+  object nearest the way the view faces (`sim::target::nearest_step`). While a pad plays and the target offers more
   than one action, those two actions' bound buttons are drawn beside the
   first and the last slot (`pad::cycle_badges`). A locked door or container: Open (its key, else its
   fail-to-open script and "Locked"), Security, Security with the best

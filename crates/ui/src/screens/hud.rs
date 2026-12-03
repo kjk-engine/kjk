@@ -123,10 +123,6 @@ const FLOAT_AREA: [&str; 3] = ["LBL_ARROW_MARGIN", "LBL_MENUBG", "TB_PAUSE"];
 /// A foe's name, its backing and its vitality bar (KOTOR's red).
 const HOSTILE: [f32; 3] = [0.86, 0.16, 0.12];
 
-/// The tint of the target block's chosen action's frame: gold, as its
-/// highlight art is drawn (`lbl_miscroll_hi`), beside the others' blue.
-const CHOSEN_ACTION: [f32; 3] = [1.0, 0.82, 0.25];
-
 /// A portrait's vitality bar as both games' executables colour it, over
 /// the layout's red: their own red, green while a poison runs.
 const VITALITY: [f32; 3] = [0.74, 0.11, 0.0];
@@ -1344,14 +1340,8 @@ fn target_state(tag: &str, target: Option<&TargetView>) -> Option<ControlState> 
         _ => {
             if let Some(n) = slot("BTN_TARGET") {
                 if n < target.actions.len() && !target.busy {
-                    // The chosen action's frame in gold (`CHOSEN_ACTION`):
-                    // its highlight art (`lbl_miscroll_hi`, yellow, greyed
-                    // with the skin) drew grey beside the others' blue
-                    // frames, which then read as the chosen.
-                    let chosen = n == target.selected;
                     ControlState {
-                        selected: chosen,
-                        tint: chosen.then_some(CHOSEN_ACTION),
+                        selected: n == target.selected,
                         ..ControlState::default()
                     }
                 } else {

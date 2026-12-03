@@ -637,14 +637,20 @@ fn pick(
     }
     // The view turning onto an object stepped to off the screen
     // (`target_view::LookTurn`, worked out as it starts): a share of what
-    // is left of it each frame, so that it ends on time.
+    // is left of it each frame, so that it ends on time; then the camera
+    // stays put where it should be for a while (`SNAP_AFTER_MS`).
+    let dt_ms = time.delta_secs() * 1000.0;
+    look_turn.1 = (look_turn.1 - dt_ms).max(0.0);
     if let Some(mut turning) = look_turn.0 {
-        let dt_ms = time.delta_secs() * 1000.0;
         let share = (dt_ms / turning.left_ms.max(1.0)).min(1.0);
         picking.look_by_script += turning.rest * share;
         turning.rest *= 1.0 - share;
         turning.left_ms -= dt_ms;
-        look_turn.0 = (turning.left_ms > 0.0).then_some(turning);
+        let done = turning.left_ms <= 0.0;
+        if done {
+            look_turn.1 = crate::target_view::SNAP_AFTER_MS;
+        }
+        look_turn.0 = (!done).then_some(turning);
     }
     let body = (!busy)
         .then_some(())

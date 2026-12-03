@@ -570,6 +570,37 @@ pub fn stepping(
     looker: &Looker,
     candidates: &[Candidate],
 ) -> Vec<u32> {
+    stepping_placed(level, states, look, looker, candidates)
+        .into_iter()
+        .map(|(_, index)| index)
+        .collect()
+}
+
+/// The object of `stepping` nearest the way the view faces (the least
+/// turn across the floor): the one Swap to previous or next interaction
+/// picks while there is no target.
+pub fn nearest_step(
+    level: &Level,
+    states: Option<&[u8]>,
+    look: &Look,
+    looker: &Looker,
+    candidates: &[Candidate],
+) -> Option<u32> {
+    stepping_placed(level, states, look, looker, candidates)
+        .into_iter()
+        .min_by(|a, b| a.0.abs().total_cmp(&b.0.abs()).then(a.1.cmp(&b.1)))
+        .map(|(_, index)| index)
+}
+
+/// `stepping`'s objects in its order, each with its bearing from the way
+/// the view faces (degrees across the floor, to the right above 0).
+fn stepping_placed(
+    level: &Level,
+    states: Option<&[u8]>,
+    look: &Look,
+    looker: &Looker,
+    candidates: &[Candidate],
+) -> Vec<(f32, u32)> {
     let flat = [look.forward[0], look.forward[1]];
     let norm = (flat[0] * flat[0] + flat[1] * flat[1]).sqrt().max(1e-6);
     let (ahead, right) = (
@@ -589,7 +620,7 @@ pub fn stepping(
         })
         .collect();
     placed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    placed.into_iter().map(|(_, index)| index).collect()
+    placed
 }
 
 /// Those of `candidates` that `pick` may choose for `looker`: within its

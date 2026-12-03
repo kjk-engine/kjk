@@ -122,9 +122,16 @@ const TURN_SETTLE_MS: u64 = 400;
 /// view by a share of what is left of it each frame, as a mouse would, in
 /// a time as long as the turn is wide (`turn_ms`: a half turn in
 /// `HALF_TURN_MS`). One turn, straight onto the object: no second turn
-/// after it to correct it.
+/// after it to correct it. The second field is how long the camera stays
+/// put where it should be once the turn has ended (ms, `SNAP_AFTER_MS`,
+/// `play_view::View::snap_camera`).
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
-pub(crate) struct LookTurn(pub Option<Turning>);
+pub(crate) struct LookTurn(pub Option<Turning>, pub f32);
+
+/// How long after a turn onto an object stepped to the camera keeps going
+/// straight to where it should be (ms, `LookTurn`), so that its chase and
+/// its rise under a ceiling have nothing to ease out after the turn.
+pub(crate) const SNAP_AFTER_MS: f32 = 300.0;
 
 /// A turn under way (`LookTurn`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -764,7 +771,8 @@ fn body_middle(
 /// not with the angle the target is seen at. None while the middle is
 /// behind the camera, or there is no scene camera.
 /// Whether the scene's camera sees `middle` (the game's space, metres) on
-/// the screen: in front of it and inside the window's edges.
+/// the screen: in front of it and inside `SEEN_SHARE` of the way to the
+/// window's edges.
 fn seen_on_screen(
     middle: [f32; 3],
     cameras: &Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
@@ -778,8 +786,13 @@ fn seen_on_screen(
     }
     camera
         .world_to_ndc(place, at)
-        .is_some_and(|ndc| ndc.x.abs() <= 1.0 && ndc.y.abs() <= 1.0)
+        .is_some_and(|ndc| ndc.x.abs() <= SEEN_SHARE && ndc.y.abs() <= SEEN_SHARE)
 }
+
+/// How far out from the middle of the screen (a share of the way to each
+/// edge) an object stepped to counts as seen, with no turn onto it
+/// (`seen_on_screen`): one at the very edge is turned onto too.
+const SEEN_SHARE: f32 = 0.8;
 
 fn reticle_on_screen(
     (middle, width): ([f32; 3], f32),
@@ -1202,6 +1215,24 @@ fn target(
             targeted.stepped.map(|stepped| stepped.object).or(natural)
         }
     };
+    // With no target, Swap to previous or next interaction (or the mouse
+    // wheel) takes the object nearest the way the view faces, as a step
+    // would (`sim::target::nearest_step`), and turns the view onto it when
+    // the camera does not see it.
+    if object.is_none()
+        && turned != 0.0
+        && walking.is_none()
+        && reviving.is_none()
+        && let Some(nearest) =
+            sim::target::nearest_step(level, states.as_deref(), &look, &looker, &candidates)
+    {
+        targeted.stepped = Some(Stepped {
+            object: nearest,
+            from: natural,
+        });
+        targeted.enter_last = false;
+        targeted.look_due = true;
+    }
     let retargeted = object != targeted.object;
     if retargeted {
         targeted.object = object;
