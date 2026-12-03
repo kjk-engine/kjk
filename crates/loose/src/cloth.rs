@@ -1534,7 +1534,7 @@ pub struct Cloth {
     /// each.
     tangle_marks: Vec<u64>,
     /// Each edge's box grown by `separate_edges`'s reach, at its start.
-    edge_reach: Vec<(Vec3, Vec3)>,
+    edge_reach: Vec<(Vec3A, Vec3A)>,
     /// The edges after each edge that `separate_edges` tests against it,
     /// as they were last found. Edge `i`'s run of
     /// `edge_pairs` starts at `edge_pair_starts[i]`.
@@ -2233,14 +2233,14 @@ impl Cloth {
         edge_reach.clear();
         edge_reach.extend(segments.iter().map(|&[p, q, _]| {
             let (p, q) = (positions[p as usize], positions[q as usize]);
-            (p.min(q) - reach, p.max(q) + reach)
+            (Vec3A::from(p.min(q) - reach), Vec3A::from(p.max(q) + reach))
         }));
         if pairing.moved(positions, None) {
             pairing.find((segments, kept), positions, fabric.fold);
         }
         for (i, edge) in pattern.edges.iter().enumerate() {
             let (a, b) = (edge.a as usize, edge.b as usize);
-            let middle = (positions[a] + positions[b]) / 2.0;
+            let middle = Vec3A::from((positions[a] + positions[b]) / 2.0);
             let mut after = i;
             'gather: loop {
                 let (first, last) = (pairing.starts[i] as usize, pairing.starts[i + 1] as usize);
@@ -2250,7 +2250,7 @@ impl Cloth {
                         continue;
                     }
                     let (low, high) = edge_reach[j];
-                    if !(middle.cmpge(low).all() && middle.cmple(high).all()) {
+                    if !(middle.cmpge(low) & middle.cmple(high)).all() {
                         continue;
                     }
                     let [c, d, _] = segments[j].map(|k| k as usize);
@@ -2607,6 +2607,15 @@ impl Cloth {
                     }
                     None => bound,
                 };
+                // A triangle that is nearest to the line at an edge or a
+                // corner, and farther than the line keeps it, is not pushed
+                // whichever side it started on. The side is not worked out
+                // for it.
+                let crossed = crosses(p, q, at[0], at[1], at[2]);
+                let facing = shares.iter().all(|&share| share > FACING);
+                if !crossed && !facing && radius - away.length() <= 0.0 {
+                    continue;
+                }
                 let (start_shares, start_line) = nearest_to_segment(was, start);
                 let start_on = start[0] * start_shares[0]
                     + start[1] * start_shares[1]
@@ -2614,9 +2623,9 @@ impl Cloth {
                 let start_normal = (start[1] - start[0]).cross(start[2] - start[0]);
                 let side = (start_on - start_line).dot(start_normal) * normal.dot(start_normal);
                 let way = if side < 0.0 { -normal } else { normal };
-                let (way, depth) = if crosses(p, q, at[0], at[1], at[2]) {
+                let (way, depth) = if crossed {
                     (way, (p - on).dot(way).max((q - on).dot(way)) + radius)
-                } else if shares.iter().all(|&share| share > FACING) {
+                } else if facing {
                     (way, radius - away.dot(way))
                 } else {
                     let distance = away.length();
