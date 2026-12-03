@@ -179,11 +179,12 @@ where they part, the choice is ours and named.
   less the arc and 1°, and not at all within the arc (its head follows,
   view side); a body on the head-follow lock list, or with no arc
   ([verify] a 0 arc read as a head that can't follow), turns fully; one
-  on the lock-orientation list does not turn, nor does one kept from
-  turning: `SetOrientOnClick(FALSE)` (`State::unoriented`), or a creature
-  file's `NotReorienting` of 1 (`ObjectData::not_reorienting`) until a
-  script calls `SetOrientOnClick(TRUE)` on it (`State::oriented`; both
-  games' creature field and routine set one flag, on by default). Between starts nothing turns them, so a script's
+  on the lock-orientation list does not turn. A creature turns by default.
+  A script's `SetOrientOnClick(FALSE)` stops it (`State::unoriented`), and
+  so does a `NotReorienting` of 1 in its creature file
+  (`ObjectData::not_reorienting`). Both games use one flag for the file field and
+  the routine, so `SetOrientOnClick(TRUE)` turns it on again, even for a
+  creature whose file says 1 (`State::oriented`). Between starts nothing turns them, so a script's
   `SetFacing` holds until the next line. In every conversation, holding
   the world or not (a body turned short of its listener leaves the rest
   to its head), the pair's heads turn toward each other within their

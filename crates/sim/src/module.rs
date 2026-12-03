@@ -363,9 +363,9 @@ pub struct ObjectData {
     /// say): a hurt listener's conversation with it is cut short
     /// (`script::dialogue`, R7). The games' scripted captives are not.
     pub interruptable: bool,
-    /// A creature's `NotReorienting` (false where its template does not say):
-    /// it starts without turning to face whom it talks with, as after
-    /// `SetOrientOnClick(FALSE)` (`script::dialogue`, S2).
+    /// A creature's `NotReorienting` (false where its template does not say).
+    /// The creature does not turn to face whoever talks with it until a
+    /// script calls `SetOrientOnClick(TRUE)` on it (`script::dialogue`, S2).
     pub not_reorienting: bool,
     /// A sound object's `PitchVariation` (its UTS;
     /// `SoundObjectGetPitchVariance`); 0 for the rest.

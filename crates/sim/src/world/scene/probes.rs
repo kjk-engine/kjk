@@ -893,7 +893,6 @@ struct Stage {
     talk: Dlg,
     dialog: &'static str,
     arc: f32,
-    /// The talker's creature file says `NotReorienting`.
     not_reorienting: bool,
     pc_arc: f32,
     /// The host's persona's appearance's `driveanimwalk` (m/s, row 0 of

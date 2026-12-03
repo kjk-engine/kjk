@@ -6207,7 +6207,12 @@ fn dialogue_coop() {
 /// (`load_fades_in`), both issue 645, await approval. The check that a
 /// looping animation played until stopped outlives a `ClearAllActions` on
 /// its body (`loop_outlives_a_clear`, the broken droid 3CFD on Peragus)
-/// awaits approval.
+/// awaits approval. The checks that a creature whose file says
+/// `NotReorienting` does not turn at a line's start until a script calls
+/// `SetOrientOnClick` with TRUE on it, and that `SetOrientOnClick` with
+/// FALSE stops any creature from turning (`not_reorienting_no_turn`,
+/// `orient_on_click_over_file`, `orient_off_without_file`, issue 1003, the
+/// Exile's body on the Ebon Hawk's medbay bed), await approval.
 #[test]
 fn scene_mode() {
     probed("scene", &sim::scene_probes::all(), 82);
