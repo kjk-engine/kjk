@@ -196,7 +196,9 @@ the view's:
   past `MaxDistance`, placed if `Positional`, else in both ears alike.
   A wall or closed door between the camera and a positional sound object
   lowers its gain by 12 dB. A held loop checks the path as the camera moves
-  or a door opens. A single sound checks its sampled position when it starts.
+  or a door opens, gliding between levels over 300 ms. The trace can leave the solid
+  containing the sound source. A single sound checks its
+  sampled position when it starts. Other sound sources keep their own mix.
   `Hours` and `Times` are not read (no time of day yet). A script's
   `SoundObjectPlay` starts one at once from its first sound, each time it
   is called (`ObjectState::plays`), not within its first interval. In a minigame one
