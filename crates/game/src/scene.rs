@@ -26,13 +26,13 @@ use bevy::light::cluster::{ClusterConfig, GlobalClusterSettings};
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
+use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::{
     BlendState, Extent3d, TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
     TextureViewDimension,
 };
 use bevy::render::renderer::RenderDevice;
 use bevy::render::storage::ShaderBuffer;
-use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::view::{
     NoIndirectDrawing, ResolveCompositingSpaces, ResolvedCompositingSpace, prepare_view_targets,
 };
@@ -959,9 +959,7 @@ pub(crate) struct EncodedView;
 
 /// Puts back the sRGB space of every view made by `encoded_view`, after Bevy
 /// resolved it to linear. The clear and the final copy to the window read it.
-fn keep_encoded_views(
-    mut views: Query<&mut ResolvedCompositingSpace, With<EncodedView>>,
-) {
+fn keep_encoded_views(mut views: Query<&mut ResolvedCompositingSpace, With<EncodedView>>) {
     for mut space in &mut views {
         if space.0 != Some(CompositingSpace::Srgb) {
             space.0 = Some(CompositingSpace::Srgb);
