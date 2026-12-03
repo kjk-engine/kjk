@@ -130,7 +130,8 @@ impl ClothPhysics {
 /// How a body's robe moves this frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Tier {
-    /// Stepped at the solver's full rate, 240 substeps a second.
+    /// Stepped at the solver's full rate, 240 substeps a second while the
+    /// body moves fast and fewer otherwise (`loose::Settings::rate`).
     Full,
     /// Stepped at `REDUCED_RATE`.
     Reduced,

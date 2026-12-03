@@ -19,7 +19,8 @@ use crate::{Body, Frame, Place, Rig, Skeleton};
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Settings {
     /// Substeps per second of game time. A frame of 1/60 s takes 4 of the
-    /// default 240, and a frame of 1/30 s takes 8.
+    /// default 240, and a frame of 1/30 s takes 8. The cloth takes a half or
+    /// a quarter of them while its body moves slowly (`Cloth::paced`).
     pub rate: f32,
     /// The most substeps in one frame. A longer frame loses the rest of its
     /// time.

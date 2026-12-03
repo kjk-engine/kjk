@@ -36,6 +36,13 @@
 //! the world by `Fabric::inertia`. Each substep makes one pass over the
 //! edges' lengths and the bends across them, then limits each particle's
 //! move, its stretch, its tether and its distance from its skinned place.
+//!
+//! The rate follows the body (`Cloth::paced`). A limb in a flip moves
+//! several centimetres in 1/240 s, and the cloth needs every one of those
+//! substeps to keep out of it. A body that walks or stands moves a few
+//! millimetres, and the collisions hold with a half or a quarter of the
+//! substeps. Such a substep makes two or four passes over the edges and the
+//! bends, so the cloth stays as stiff as it is at the full rate.
 //! The cloth then keeps out of itself, and last out of the body, so no
 //! particle ends a substep inside a capsule. A contact keeps none of its
 //! push as speed, and its friction works against the moving surface
@@ -1543,6 +1550,13 @@ pub struct Cloth {
     /// Whether each particle is part of a crossing of the sheet through
     /// itself, found at the start of the frame (`find_tangles`).
     tangled: Vec<bool>,
+    /// The substeps a second that the body's movement asks for, and for how
+    /// long it has asked for fewer than that (seconds, `paced`).
+    pace: (f32, f32),
+    /// The passes over the edges and the bends in each substep of the
+    /// frame, and how many times `Settings::max_step` a particle may move
+    /// in one.
+    passes: u32,
     frames: Vec<Frame>,
     bone_matrices: Vec<Mat4>,
     before: Option<Before>,
@@ -1599,6 +1613,8 @@ impl Cloth {
             edge_pair_starts: Vec::new(),
             edge_pairs: Vec::new(),
             tangled: vec![false; count],
+            pace: (FULL, 0.0),
+            passes: 1,
             frames: Vec::new(),
             bone_matrices: Vec::with_capacity(pattern.bones.len()),
             before: None,
@@ -1734,7 +1750,11 @@ impl Cloth {
             return ClothStep::default();
         }
         let most = self.settings.most.max(1);
-        let (substeps, h, span) = schedule(&mut self.carried, seconds, self.settings.rate, most);
+        let rate = self.paced(seconds, anchor, capsules);
+        self.passes = ((self.settings.rate / rate).round() as u32).max(1);
+        // The longest frame that a step solves stays the same at every rate.
+        let most = most.div_ceil(self.passes);
+        let (substeps, h, span) = schedule(&mut self.carried, seconds, rate, most);
         self.waist_slide = WAIST_SPEED * h * substeps as f32;
         let before = self
             .before
@@ -1794,7 +1814,51 @@ impl Cloth {
         }
     }
 
+    /// The substeps a second for a frame `seconds` long that ends with the
+    /// body at `anchor` and `capsules`: `Settings::rate` at most, and fewer
+    /// while the body moves slowly. The speed is the fastest end of a
+    /// capsule in the anchor's space, plus the anchor's turn in the world at
+    /// 1 m from it. Above `FAST` it asks for `FULL` substeps a second,
+    /// above `SLOW` for half of them, and below for a quarter.
+    ///
+    /// The rate rises as soon as the body is faster, and falls only after
+    /// the body has been slower for `CALM`. A sword stroke that slows
+    /// between two swings therefore keeps its rate. The switch `steady`
+    /// keeps `Settings::rate`, to compare.
+    fn paced(&mut self, seconds: f32, anchor: Frame, capsules: &[Capsule]) -> f32 {
+        let Some(before) = &self.before else {
+            return self.settings.rate;
+        };
+        if crate::switches::on("steady") {
+            return self.settings.rate;
+        }
+        let limb = (capsules.iter().zip(&before.capsules))
+            .map(|(now, was)| {
+                (now.ends[0].distance(was.ends[0])).max(now.ends[1].distance(was.ends[1]))
+            })
+            .fold(0.0, f32::max);
+        let turn = before.anchor.rotation.angle_between(anchor.rotation);
+        let speed = (limb + turn) / seconds.max(1e-4);
+        let asked = if speed > FAST {
+            FULL
+        } else if speed > SLOW {
+            FULL / 2.0
+        } else {
+            FULL / 4.0
+        };
+        if asked >= self.pace.0 {
+            self.pace = (asked, 0.0);
+        } else {
+            self.pace.1 += seconds;
+            if self.pace.1 > CALM {
+                self.pace = (asked, 0.0);
+            }
+        }
+        self.pace.0.min(self.settings.rate)
+    }
+
     fn start_over(&mut self, anchor: Frame, capsules: &[Capsule]) {
+        self.pace = (FULL, 0.0);
         self.pinned_ways.fill([None; 2]);
         self.drawn_ways.fill([None; 2]);
         self.waist_slide = f32::INFINITY;
@@ -1935,7 +1999,9 @@ impl Cloth {
             self.previous[index] = start;
             self.positions[index] = start + velocity * h;
         }
-        self.constrain(h);
+        for _ in 0..self.passes {
+            self.constrain(h);
+        }
         self.limit();
         // The body pushes the cloth before the cloth keeps off itself, so
         // the body cannot push one layer through another and leave it there.
@@ -2041,7 +2107,8 @@ impl Cloth {
             }
             let start = self.previous[index];
             let moved = self.positions[index] - start;
-            self.positions[index] = start + moved.clamp_length_max(self.settings.max_step);
+            let most = self.settings.max_step * self.passes as f32;
+            self.positions[index] = start + moved.clamp_length_max(most);
         }
         let most = 1.0 + self.fabric.most_stretch;
         for &edge in &self.pattern.edges {
@@ -3016,6 +3083,20 @@ pub enum Limb {
     /// A leg's or the head's.
     Other,
 }
+
+/// The substeps a second that a fast body's cloth takes (`Cloth::paced`).
+const FULL: f32 = 240.0;
+
+/// A body with a limb faster than this (metres a second) takes `FULL`
+/// substeps a second.
+const FAST: f32 = 8.0;
+
+/// A body with no limb faster than this (metres a second) takes a quarter
+/// of `FULL`.
+const SLOW: f32 = 3.0;
+
+/// How long a body has to be slower before its rate falls (seconds).
+const CALM: f32 = 0.25;
 
 /// How many times a particle goes over the capsules it meets in a substep,
 /// as the strand solver's `CONTACT_PASSES`.
