@@ -241,7 +241,7 @@ fn still_picture(
             return Err("the catalogue closed".into());
         }
         if !file.exists() {
-            render(stage, pixels, file)?;
+            render(stage, pixels, file, stopped)?;
         }
     }
     let decoded = image::open(file)
@@ -259,8 +259,13 @@ fn still_picture(
 /// A headless `kjk play` on `stage`, its HUD hidden, whose picture of the
 /// world is moved to `file`. The run's own folder is made apart, named
 /// after the still and this program, and taken away when the picture is
-/// out of it.
-fn render(stage: &str, pixels: (u32, u32), file: &Path) -> Result<(), String> {
+/// out of it. It is not started once the catalogue has closed.
+fn render(
+    stage: &str,
+    pixels: (u32, u32),
+    file: &Path,
+    stopped: &AtomicBool,
+) -> Result<(), String> {
     let folder = file.parent().ok_or("the cache has no folder")?;
     std::fs::create_dir_all(folder).map_err(|error| why(folder, error))?;
     let folder = std::fs::canonicalize(folder).map_err(|error| why(folder, error))?;
@@ -271,6 +276,14 @@ fn render(stage: &str, pixels: (u32, u32), file: &Path) -> Result<(), String> {
     let work = folder.join(format!("making-{still}-{}", std::process::id()));
     std::fs::create_dir_all(&work).map_err(|error| why(&work, error))?;
     let program = std::env::current_exe().map_err(|error| error.to_string())?;
+    // Checked with `RUNNING` held, as `Stills::drop` takes it after it
+    // stops, so that a run started as the catalogue closes is not missed.
+    let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+    if stopped.load(Ordering::Relaxed) {
+        drop(running);
+        let _ = std::fs::remove_dir_all(&work);
+        return Err("the catalogue closed".into());
+    }
     let child = std::process::Command::new(program)
         .current_dir(&work)
         .args([
@@ -292,7 +305,8 @@ fn render(stage: &str, pixels: (u32, u32), file: &Path) -> Result<(), String> {
         .stderr(std::process::Stdio::null())
         .spawn()
         .map_err(|error| format!("kjk play: {error}"))?;
-    *RUNNING.lock().unwrap_or_else(PoisonError::into_inner) = Some(child);
+    *running = Some(child);
+    drop(running);
     let status = loop {
         let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(child) = running.as_mut() else {

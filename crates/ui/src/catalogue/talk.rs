@@ -120,8 +120,8 @@ pub struct TalkIndex {
     /// their words after each token.
     filled: std::collections::HashMap<Vec<u8>, Vec<Filled>>,
     /// The lines that start with a token, by the first `LED_KEY` bytes of
-    /// their words after it, spaces at the start left out, with their words
-    /// after each token.
+    /// their words after it, with and without the spaces at their start,
+    /// with their words after each token.
     led: std::collections::HashMap<Vec<u8>, Vec<Filled>>,
 }
 
@@ -193,11 +193,15 @@ impl TalkIndex {
                         .entry(parts[0].to_vec())
                         .or_default()
                         .push((line, after));
-                } else if parts[0].is_empty()
-                    && let Some(key) = parts[1].trim_ascii_start().get(..LED_KEY)
-                    && words_like(parts[1])
-                {
-                    led.entry(key.to_vec()).or_default().push((line, after));
+                } else if parts[0].is_empty() && words_like(parts[1]) {
+                    let spaced = parts[1].get(..LED_KEY);
+                    let unspaced = parts[1].trim_ascii_start().get(..LED_KEY);
+                    let keys = [spaced, unspaced.filter(|key| Some(*key) != spaced)];
+                    for key in keys.into_iter().flatten() {
+                        led.entry(key.to_vec())
+                            .or_default()
+                            .push((line, after.clone()));
+                    }
                 }
             }
         }
@@ -385,6 +389,12 @@ const PARTS_KEY: &str = "$parts";
 /// own keys and values.
 const PLAIN: &str = "settings";
 
+/// The fields whose text of one word may be the game's: a save's area name
+/// and its name, and the lines of the logs. Elsewhere, text of one word is
+/// a name of kjk's, such as an item's kind ("Weapon") or a pad's button
+/// ("Start"), even when the talk table has a line with those words.
+const WORD_FIELDS: [&str; 5] = ["area", "name", "dialog_log", "combat_log", "feedback"];
+
 /// A piece of a run of words: a line of the talk table, or words that are
 /// in no line.
 #[derive(Debug, Clone, PartialEq)]
@@ -476,10 +486,12 @@ fn words_like(bytes: &[u8]) -> bool {
 }
 
 /// The words `value` holds, and whether it holds them as text: a list of
-/// numbers from 0 to 255 in the game's code page, or text. A list of other
-/// numbers, or text with a letter outside the code page, holds none.
+/// numbers from 0 to 255 in the game's code page, or text. Text of one word
+/// holds words only in a field of `WORD_FIELDS` (`word_field`). A list of
+/// other numbers, or text with a letter outside the code page, holds none.
 fn words_in(
     value: &serde_json::Value,
+    word_field: bool,
     code_page: fmt_odyssey::text::CodePage,
 ) -> Option<(Vec<u8>, bool)> {
     use serde_json::Value;
@@ -488,7 +500,7 @@ fn words_in(
             .map(|item| item.as_u64().and_then(|byte| u8::try_from(byte).ok()))
             .collect::<Option<Vec<u8>>>()
             .map(|bytes| (bytes, false)),
-        Value::String(text) => (text.chars())
+        Value::String(text) if word_field || text.contains(char::is_whitespace) => (text.chars())
             .map(|ch| code_page.byte(ch))
             .collect::<Option<Vec<u8>>>()
             .map(|bytes| (bytes, true)),
@@ -500,8 +512,14 @@ fn words_in(
 /// Each run of words in `value` that holds lines of `talk` written as
 /// those lines and the words between them.
 pub(super) fn name_lines(value: &mut serde_json::Value, talk: &dyn Talk) {
+    named_lines(value, false, talk);
+}
+
+/// `name_lines` on `value`, which is in a field of `WORD_FIELDS` when
+/// `word_field`.
+fn named_lines(value: &mut serde_json::Value, word_field: bool, talk: &dyn Talk) {
     use serde_json::Value;
-    if let Some((words, text)) = words_in(value, talk.code_page()) {
+    if let Some((words, text)) = words_in(value, word_field, talk.code_page()) {
         let pieces = pieces(&words, talk);
         if pieces.iter().any(|piece| matches!(piece, Piece::Line(..))) {
             *value = named(&pieces, text, talk);
@@ -509,10 +527,12 @@ pub(super) fn name_lines(value: &mut serde_json::Value, talk: &dyn Talk) {
         }
     }
     match value {
-        Value::Array(items) => (items.iter_mut()).for_each(|item| name_lines(item, talk)),
+        Value::Array(items) => {
+            (items.iter_mut()).for_each(|item| named_lines(item, word_field, talk))
+        }
         Value::Object(fields) => (fields.iter_mut())
             .filter(|(key, _)| *key != PLAIN)
-            .for_each(|(_, field)| name_lines(field, talk)),
+            .for_each(|(key, field)| named_lines(field, WORD_FIELDS.contains(&key.as_str()), talk)),
         _ => {}
     }
 }
@@ -651,10 +671,15 @@ pub(super) fn words_for_lines(
 /// words. A capture holds none: this is the check that it does, against
 /// the talk table of each game installed.
 pub fn game_words(text: &str, talk: &dyn Talk) -> Result<Vec<String>, String> {
-    fn walk(value: &serde_json::Value, path: &str, talk: &dyn Talk, found: &mut Vec<String>) {
+    fn walk(
+        value: &serde_json::Value,
+        (path, word_field): (&str, bool),
+        talk: &dyn Talk,
+        found: &mut Vec<String>,
+    ) {
         use serde_json::Value;
         let check = |value: &Value, path: &str| {
-            if let Some((words, _)) = words_in(value, talk.code_page())
+            if let Some((words, _)) = words_in(value, word_field, talk.code_page())
                 && (pieces(&words, talk).iter()).any(|piece| matches!(piece, Piece::Line(..)))
             {
                 Some(format!("{path}: {:?}", talk.code_page().readable(&words)))
@@ -676,13 +701,14 @@ pub fn game_words(text: &str, talk: &dyn Talk) -> Result<Vec<String>, String> {
                         Value::String(_) => {
                             found.extend(check(part, &path));
                         }
-                        _ => walk(part, &path, talk, found),
+                        _ => walk(part, (&path, word_field), talk, found),
                     }
                 }
             }
             Value::Object(fields) => {
                 for (key, field) in fields.iter().filter(|(key, _)| *key != PLAIN) {
-                    walk(field, &format!("{path}.{key}"), talk, found);
+                    let word_field = WORD_FIELDS.contains(&key.as_str());
+                    walk(field, (&format!("{path}.{key}"), word_field), talk, found);
                 }
             }
             Value::Array(items) => {
@@ -690,7 +716,7 @@ pub fn game_words(text: &str, talk: &dyn Talk) -> Result<Vec<String>, String> {
                     found.push(words);
                 } else {
                     for (at, item) in items.iter().enumerate() {
-                        walk(item, &format!("{path}[{at}]"), talk, found);
+                        walk(item, (&format!("{path}[{at}]"), word_field), talk, found);
                     }
                 }
             }
@@ -702,6 +728,6 @@ pub fn game_words(text: &str, talk: &dyn Talk) -> Result<Vec<String>, String> {
     }
     let value: serde_json::Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
     let mut found = Vec::new();
-    walk(&value, "", talk, &mut found);
+    walk(&value, ("", false), talk, &mut found);
     Ok(found)
 }

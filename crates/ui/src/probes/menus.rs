@@ -2240,11 +2240,11 @@ pub(super) fn display_options() -> Vec<Check> {
     ];
     let sharpen_under_msaa = option_rows(&graphics, &vm)
         .get(14)
-        .is_some_and(|r| r.greyed)
+        .is_some_and(|r| r.look.greyed)
         && on_row(&vm, 14, Key::Right).is_empty();
     let sharpen_under_taa = !option_rows(&graphics, &temporal)
         .get(14)
-        .is_some_and(|r| r.greyed)
+        .is_some_and(|r| r.look.greyed)
         && on_row(
             &ViewModel {
                 settings: [setting("display.msaa", "taa"), setting(SHARPENING, "0.35")]
@@ -2303,7 +2303,7 @@ pub(super) fn display_options() -> Vec<Check> {
         9, 16, 17, 19, 20, 21, 22, 23, 24, 25, 27, 28, 29, 30, 31, 32,
     ]
     .into_iter()
-    .all(|idx| classic_rows[idx].greyed)
+    .all(|idx| classic_rows[idx].look.greyed)
         && on_row(&classic, 9, Key::Activate).is_empty()
         && on_row(&classic, 16, Key::Activate).is_empty();
     // Under Enhanced lighting with Shadows at Ultra on a card that traces
@@ -2324,7 +2324,7 @@ pub(super) fn display_options() -> Vec<Check> {
             ..vm.clone()
         };
         let rows = option_rows(&graphics, &view);
-        requirement_rows.map(|idx| rows[idx].greyed)
+        requirement_rows.map(|idx| rows[idx].look.greyed)
     };
     let requirements_greyed = [
         ("4", [true; 5]),
