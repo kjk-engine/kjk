@@ -4,7 +4,7 @@
 //! changes, so a different file of the same name, from a mod, is left as
 //! it is. `QUIRKS.md` has an entry for each.
 
-use fmt_odyssey::dlg::{Dlg, Link, Node};
+use fmt_odyssey::dlg::{Dlg, Link};
 
 type Fix = fn(&mut Dlg);
 
@@ -17,29 +17,31 @@ pub(crate) fn apply(name: &str, dlg: &mut Dlg) {
     }
 }
 
-const ENTRY_SUCCESS: u32 = 83;
-const ENTRY_FAILURE: u32 = 81;
-const ENTRY_RAHASIA: u32 = 84;
-const REPLY_PERSUADE: usize = 99;
-const REPLY_SILENT: usize = 102;
-const STRREFS: [(u32, u32); 3] = [
+pub(crate) const ENTRY_SUCCESS: usize = 83;
+pub(crate) const ENTRY_FAILURE: usize = 81;
+pub(crate) const ENTRY_RAHASIA: usize = 84;
+pub(crate) const REPLY_PERSUADE: usize = 99;
+pub(crate) const REPLY_SILENT: usize = 102;
+/// The talk-table lines of the three entries and of the persuade reply.
+pub(crate) const ENTRY_STRREFS: [(usize, u32); 3] = [
     (ENTRY_SUCCESS, 8870),
     (ENTRY_FAILURE, 8868),
     (ENTRY_RAHASIA, 8871),
 ];
-const PERSUADE_STRREF: u32 = 8984;
-const CHECK: &str = "k_con_perseasy";
+pub(crate) const PERSUADE_STRREF: u32 = 8984;
+pub(crate) const ROLL: &str = "k_con_perseasy";
 
-fn plain(link: &Link, index: u32) -> bool {
-    link.index == index && link.active.script.is_empty() && link.active2.script.is_empty()
+fn unconditional_to(link: &Link, entry: usize) -> bool {
+    link.index as usize == entry
+        && link.active.script.is_empty()
+        && link.active2.script.is_empty()
+        && !link.not
+        && !link.not2
 }
 
-/// K1's Sandral and Matale quarrel (`danm14ad`). Reply 99 links to the
-/// "[Success]" entry with no condition. The silent reply 102 after it
-/// links to Rahasia's entry only if the persuade roll `k_con_perseasy`
-/// passes, so a second roll that fails ends the conversation. The roll
-/// moves to the link out of reply 99, which falls back to the "[Failure]"
-/// entry, as the other persuade replies of the file are built.
+/// K1's Sandral and Matale quarrel (`danm14ad`). The roll moves from the
+/// silent reply's link to Rahasia's entry onto the persuade reply's link to
+/// the "[Success]" entry, which then falls back to the "[Failure]" entry.
 fn persuade_on_success_link(dlg: &mut Dlg) {
     let (Some(persuade), Some(silent)) = (
         dlg.replies.get(REPLY_PERSUADE),
@@ -47,25 +49,25 @@ fn persuade_on_success_link(dlg: &mut Dlg) {
     ) else {
         return;
     };
-    let texts_match = persuade.text.strref == PERSUADE_STRREF
-        && silent.is_silent()
-        && STRREFS.iter().all(|&(index, strref)| {
-            dlg.entries
-                .get(index as usize)
-                .is_some_and(|entry: &Node| entry.text.strref == strref)
-        });
     let [success, failure] = persuade.links.as_slice() else {
         return;
     };
     let [rahasia] = silent.links.as_slice() else {
         return;
     };
-    let as_built = texts_match
-        && plain(success, ENTRY_SUCCESS)
-        && plain(failure, ENTRY_FAILURE)
-        && rahasia.index == ENTRY_RAHASIA
+    let lines_match = persuade.text.strref == PERSUADE_STRREF
+        && ENTRY_STRREFS.iter().all(|&(index, strref)| {
+            dlg.entries
+                .get(index)
+                .is_some_and(|entry| entry.text.strref == strref)
+        });
+    let as_built = lines_match
+        && silent.is_silent()
+        && unconditional_to(success, ENTRY_SUCCESS)
+        && unconditional_to(failure, ENTRY_FAILURE)
+        && rahasia.index as usize == ENTRY_RAHASIA
         && !rahasia.not
-        && rahasia.active.script == CHECK
+        && rahasia.active.script == ROLL
         && rahasia.active2.script.is_empty();
     if !as_built {
         return;

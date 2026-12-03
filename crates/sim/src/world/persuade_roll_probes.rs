@@ -14,6 +14,10 @@ use crate::combat::Sheet;
 use crate::input::{Command, Seat, TickInput};
 use crate::module::ObjectData;
 use crate::probe::{Checks, check};
+use crate::script::dialogue::fixes::{
+    ENTRY_FAILURE, ENTRY_RAHASIA, ENTRY_STRREFS, ENTRY_SUCCESS, PERSUADE_STRREF, REPLY_PERSUADE,
+    REPLY_SILENT, ROLL,
+};
 use crate::script::dialogue::{Pick, Start};
 use crate::script::dialogue_probes::talking;
 use fmt_odyssey::dlg::{Dlg, Link};
@@ -23,11 +27,7 @@ use script_ncs::vm::ObjectId;
 use std::collections::BTreeMap;
 
 const ENTRY_START: usize = 78;
-const ENTRY_SUCCESS: usize = 83;
-const ENTRY_FAILURE: usize = 81;
-const ENTRY_RAHASIA: usize = 84;
 
-/// A condition that returns `value`.
 fn returns(value: i32) -> fmt_odyssey::ncs::Ncs {
     let mut asm = Asm::default();
     asm.op(Op::Rsadd(Ty::Int))
@@ -44,11 +44,7 @@ fn returns(value: i32) -> fmt_odyssey::ncs::Ncs {
     asm.build()
 }
 
-/// The quarrel as the data has it: the nodes the rule reads at their places
-/// with their talk-table lines, the persuade reply (99) linking to the
-/// "[Success]" entry (83) and the "[Failure]" entry (81) with no condition,
-/// and the silent reply (102) after the first linking to Rahasia's entry
-/// (84) on `k_con_perseasy`.
+/// The quarrel's nodes as the data has them, at the places the rule reads.
 fn quarrel() -> Dlg {
     let mut dlg = talking(1, "");
     let (entry, reply, start) = (
@@ -72,30 +68,34 @@ fn quarrel() -> Dlg {
     for reply in &mut dlg.replies {
         reply.links.clear();
     }
-    for (index, strref) in [
-        (ENTRY_SUCCESS, 8870),
-        (ENTRY_FAILURE, 8868),
-        (ENTRY_RAHASIA, 8871),
-    ] {
+    for (index, strref) in ENTRY_STRREFS {
         dlg.entries[index].text.strref = strref;
     }
     dlg.starts = vec![link(ENTRY_START, "")];
-    dlg.entries[ENTRY_START].links = vec![link(99, "")];
-    dlg.replies[99].text.strref = 8984;
-    dlg.replies[99].links = vec![link(ENTRY_SUCCESS, ""), link(ENTRY_FAILURE, "")];
-    dlg.entries[ENTRY_SUCCESS].links = vec![link(102, "")];
-    dlg.replies[102].text.strings.clear();
-    dlg.replies[102].links = vec![link(ENTRY_RAHASIA, "k_con_perseasy")];
+    dlg.entries[ENTRY_START].links = vec![link(REPLY_PERSUADE, "")];
+    dlg.replies[REPLY_PERSUADE].text.strref = PERSUADE_STRREF;
+    dlg.replies[REPLY_PERSUADE].links = vec![link(ENTRY_SUCCESS, ""), link(ENTRY_FAILURE, "")];
+    dlg.entries[ENTRY_SUCCESS].links = vec![link(REPLY_SILENT, "")];
+    dlg.replies[REPLY_SILENT].text.strings.clear();
+    dlg.replies[REPLY_SILENT].links = vec![link(ENTRY_RAHASIA, ROLL)];
     dlg
 }
 
 /// The entries shown, in order, when the player takes the persuade reply
 /// of `dialog` and the roll `k_con_perseasy` is `roll`.
-fn shown(dialog: &str, roll: i32) -> Result<Vec<u32>, String> {
-    let dialogues: BTreeMap<String, Dlg> = ["dan14_cutscene", "mod_quarrel"]
-        .map(|name| (name.to_string(), quarrel()))
-        .into();
-    let library = crate::probe::library(CATALOG, [("k_con_perseasy", returns(roll))])
+fn shown(dialog: &str, roll: i32, altered: bool) -> Result<Vec<u32>, String> {
+    let mut other_line = quarrel();
+    other_line.replies[REPLY_PERSUADE].text.strref += 1;
+    let dialogues: BTreeMap<String, Dlg> = [
+        (
+            "dan14_cutscene",
+            if altered { other_line } else { quarrel() },
+        ),
+        ("mod_quarrel", quarrel()),
+    ]
+    .map(|(name, dlg)| (name.to_string(), dlg))
+    .into();
+    let library = crate::probe::library(CATALOG, [(ROLL, returns(roll))])
         .with_dialogues(dialogues, BTreeMap::new());
     let owner = ObjectData::creature("owner", "owner", by_entry(1.5, 0.0), Sheet::commoner());
     let (mut world, first) = world_with(vec![owner], None, library)?;
@@ -149,26 +149,30 @@ pub fn probes() -> Checks {
         ENTRY_FAILURE as u32,
         ENTRY_RAHASIA as u32,
     );
-    let expect = |dialog: &str, roll: i32, want: &[u32]| {
-        shown(dialog, roll)
+    let expect = |dialog: &str, roll: i32, altered: bool, want: &[u32]| {
+        shown(dialog, roll, altered)
             .and_then(|entries| check(entries == want, format!("entries shown {entries:?}")))
     };
     vec![
         (
             "persuade_roll_failed_ends_after_success_in_other_file",
-            expect("mod_quarrel", 0, &[start, success]),
+            expect("mod_quarrel", 0, false, &[start, success]),
         ),
         (
             "persuade_roll_passed_in_other_file",
-            expect("mod_quarrel", 1, &[start, success, rahasia]),
+            expect("mod_quarrel", 1, false, &[start, success, rahasia]),
         ),
         (
             "persuade_roll_failed_shows_failure",
-            expect("dan14_cutscene", 0, &[start, failure]),
+            expect("dan14_cutscene", 0, false, &[start, failure]),
         ),
         (
             "persuade_roll_passed_shows_success_then_rahasia",
-            expect("dan14_cutscene", 1, &[start, success, rahasia]),
+            expect("dan14_cutscene", 1, false, &[start, success, rahasia]),
+        ),
+        (
+            "persuade_roll_other_talk_table_line_in_same_name_untouched",
+            expect("dan14_cutscene", 0, true, &[start, success]),
         ),
     ]
 }
