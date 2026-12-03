@@ -888,8 +888,8 @@ Running and checking:
     blaster's own reticle while it is not aimed down its sights. Off,
     no crosshair shows with a blaster.
   - Reticle using blaster ADS (`display.reticle.blaster_ads`, on): the
-    blaster's reticle while it is aimed down its sights
-    (`Shooting::aiming`).
+    blaster's reticle while it is aimed down its sights, from the moment
+    the blaster starts to rise (`Shooting::aim`).
   - Reticle using Force powers (`display.reticle.force`, off): with a
     melee weapon or a blaster readied, while a power is under way (a
     channel, a busy hand, or the second after a power is paid for:

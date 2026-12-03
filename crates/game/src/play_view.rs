@@ -337,7 +337,8 @@ pub enum Hands {
     Melee,
     /// A blaster readied, not aimed down its sights.
     Blaster,
-    /// A blaster aimed down its sights (`Shooting::aiming`).
+    /// A blaster aimed down its sights: from the first frame it rises, not
+    /// only once it is fully raised (`Shooting::aim`, `Shooting::aiming`).
     BlasterAds,
     /// A Force power under way (`casting`) with a weapon's camera: one
     /// used with the weapons away goes by `Away`.
@@ -1596,7 +1597,7 @@ impl View {
             Hands::Away
         } else if fighter.is_some_and(|f| casting(f, ms as u64)) {
             Hands::Force
-        } else if gun && fighter.is_some_and(|f| f.shooting.aiming) {
+        } else if gun && fighter.is_some_and(|f| f.shooting.aiming || f.shooting.aim > 0) {
             Hands::BlasterAds
         } else if gun {
             Hands::Blaster
