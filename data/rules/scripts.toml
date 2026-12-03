@@ -516,7 +516,7 @@ type = "f32"
 value = 10.0
 unit = "m"
 range = [0.0, 100.0]
-summary = "Companions arriving in an area stand within {scripts.jumps.party_m:bare} meters of the arrival point. Their place does not need a straight walk back to that point. Each companion's place has room for its whole body, so a companion never arrives half inside a wall or a closed door."
+summary = "Companions arriving in an area stand within {scripts.jumps.party_m:bare} meters of the arrival point. Their place does not need a straight walk back to that point. A place with a route back to the arrival point is chosen before one with none, so a companion is not left in a pocket the party cannot leave. Each companion's place has room for its whole body, with the ground under it allowed to rise up to one step, so a companion never arrives half inside a wall or a closed door."
 source = "ours [verify in K1's executable]"
 see = "sim::install::stand_among"
 

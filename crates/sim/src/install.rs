@@ -600,7 +600,16 @@ pub(crate) fn assemble(
     // The companions follow, made anew in this module from their templates,
     // each where the safe-location search stands it within `PARTY` of the
     // arrival (`PARTY`), clear of the seats, the area's living creatures and
-    // the companions before it; none found, on the last seat's place.
+    // the companions before it, from a place with a route back to the
+    // arrival where there is one; none found, on the last seat's place.
+    let arrival = {
+        let [x, y, z] = soles;
+        [x / UNIT, y / UNIT, z / UNIT - motion::SOLE_Z]
+    };
+    let doors: std::collections::HashMap<u32, ObjectState> = objects(&entities)
+        .map(|(index, state)| (index, *state))
+        .collect();
+    let object_state = |index: u32| doors.get(&index).copied().unwrap_or_default();
     let mut stood: Vec<([f32; 3], f32)> = origins
         .iter()
         .map(|origin| (*origin, crate::world::strikes::humanoid_space(0.0)))
@@ -628,7 +637,9 @@ pub(crate) fn assemble(
         );
         let origin = level
             .with(states.as_deref(), |world| {
-                stand_among(level, world, soles, &stood, (space, PARTY))
+                stand_among_reachable(level, world, soles, &stood, (space, PARTY), &|stand| {
+                    crate::walk::leads(level, stand, arrival, &object_state)
+                })
             })
             .or_else(|| origins.last().copied())
             .unwrap_or_else(|| {
@@ -1146,6 +1157,9 @@ pub(crate) struct Reach {
     metres: f32,
     walks_back: bool,
     whole_body: bool,
+    /// Whether the whole body's box may stand on ground that rises up to a
+    /// step within its width, as a walking body does.
+    over_steps: bool,
 }
 
 /// A script's jump, a GIT creature's or a script-made one's place, with
@@ -1154,6 +1168,7 @@ pub(crate) const JUMP: Reach = Reach {
     metres: rules::scripts::jumps::SEARCH_M,
     walks_back: true,
     whole_body: false,
+    over_steps: false,
 };
 /// The walker's column alone can fit where half of the box is inside a wall,
 /// and a body placed there stays stuck.
@@ -1170,6 +1185,7 @@ pub(crate) const PARTY: Reach = Reach {
     metres: rules::scripts::jumps::PARTY_M,
     walks_back: false,
     whole_body: true,
+    over_steps: true,
 };
 /// The half width (metres) of a search's first ring.
 const JUMP_FIRST_RING_M: f32 = rules::scripts::jumps::RING_M;
@@ -1229,11 +1245,24 @@ pub(crate) fn stand_among(
     stood: &[([f32; 3], f32)],
     (space, reach): (f32, Reach),
 ) -> Option<[f32; 3]> {
+    stand_among_reachable(level, world, to, stood, (space, reach), &|_| true)
+}
+
+/// [`stand_among`], preferring a place from which `reachable` holds
+/// (`jump_place_reachable`).
+pub(crate) fn stand_among_reachable(
+    level: &Level,
+    world: &dyn CollisionWorld,
+    to: [f32; 3],
+    stood: &[([f32; 3], f32)],
+    (space, reach): (f32, Reach),
+    reachable: &dyn Fn([f32; 3]) -> bool,
+) -> Option<[f32; 3]> {
     let taken: Vec<([f32; 3], f32)> = stood
         .iter()
         .map(|(origin, theirs)| (*origin, (space + theirs) / UNIT))
         .collect();
-    jump_place(level, world, to, &taken, (space, reach))
+    jump_place_reachable(level, world, to, &taken, (space, reach), reachable)
 }
 
 /// Whether `level`'s walkmesh lies anywhere under or over `to` (soles,
@@ -1250,8 +1279,11 @@ pub(crate) fn on_walkmesh(level: &Level, to: [f32; 3]) -> bool {
 #[cfg(feature = "probes")]
 pub fn probe_party_place(level: &Level, to: [f32; 3]) -> Option<[f32; 3]> {
     let space = crate::world::strikes::humanoid_space(0.0);
+    let arrival = [to[0] / UNIT, to[1] / UNIT, to[2] / UNIT - motion::SOLE_Z];
     level.with(None, |world| {
-        jump_place(level, world, to, &[], (space, PARTY))
+        stand_among_reachable(level, world, to, &[], (space, PARTY), &|stand| {
+            crate::walk::leads(level, stand, arrival, &|_| ObjectState::default())
+        })
     })
 }
 
@@ -1275,7 +1307,9 @@ pub fn probe_party_place(level: &Level, to: [f32; 3]) -> Option<[f32; 3]> {
 /// unless the place is inside that shape (a seated character in its chair),
 /// where it stays at the walkmesh's height. A `reach` of the
 /// whole body (`ARENA`, `PARTY`) also needs room in the level for the
-/// body's standing box there, drawn shapes included. When no place is
+/// body's standing box there, drawn shapes included; `PARTY`'s box starts a
+/// step over the floor, so the drawn ground's bumps do not keep a body from
+/// the open ground it stands on. When no place is
 /// free, there is no jump, and the jumper stays where it is.
 pub(crate) fn jump_place(
     level: &Level,
@@ -1315,6 +1349,18 @@ pub(crate) fn jump_place_reachable(
     };
     let body_extents = motion::body_box(motion::STAND_HEIGHT);
     let whole_body = reach.whole_body;
+    let whole_extents = if reach.over_steps {
+        Extents {
+            mins: [
+                body_extents.mins[0],
+                body_extents.mins[1],
+                (motion::SOLE_Z + motion::STEP_HEIGHT) * UNIT,
+            ],
+            maxs: body_extents.maxs,
+        }
+    } else {
+        body_extents
+    };
     let nav = level.nav();
     let height = |[x, y, z]: [f32; 3]| match nav {
         Some(nav) => nav.height([x, y, z], JUMP_COLUMN_M, JUMP_COLUMN_M),
@@ -1413,7 +1459,7 @@ pub(crate) fn jump_place_reachable(
             dx * dx + dy * dy >= apart * apart
         });
         let whole = || {
-            !whole_body || world.fits(end, &Shape::Upright(body_extents), Contents::PLAYER_SOLID)
+            !whole_body || world.fits(end, &Shape::Upright(whole_extents), Contents::PLAYER_SOLID)
         };
         (stands && clear && whole()).then_some(stand)
     };
