@@ -161,8 +161,12 @@ fn update_state(
     let visual = crate::visual_settings::active(visual.as_deref());
     let traced = queries.is_some_and(|q| q.traced);
     let baked = scene.as_ref().is_some_and(|s| s.0.baked);
-    let enhanced = lighting.is_some_and(|l| l.enhanced());
-    let direct_wanted = rt_direct_active_for(baked, traced, visual.rt_direct);
+    let lighting_mode = lighting
+        .as_deref()
+        .copied()
+        .unwrap_or(LightingMode::Classic);
+    let enhanced = lighting_mode.enhanced();
+    let direct_wanted = rt_direct_active_for(lighting_mode, baked, traced, visual.rt_direct);
 
     let mut any_on = false;
     for (entity, hdr, msaa, has_comp) in &cameras {

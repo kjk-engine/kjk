@@ -671,8 +671,13 @@ impl SceneCameraFeatures<'_> {
             && hdr
             && msaa == Msaa::Off
             && (enhanced || dlss);
+        let lighting_mode = self
+            .lighting
+            .as_deref()
+            .copied()
+            .unwrap_or(crate::rolloff::LightingMode::Classic);
         let rt_direct_wanted =
-            crate::rolloff::rt_direct_active_for(baked, traced, visual.rt_direct);
+            crate::rolloff::rt_direct_active_for(lighting_mode, baked, traced, visual.rt_direct);
         let rt_direct_on = legacy_blend && rt_direct_wanted;
         let rt_gi_on =
             legacy_blend && traced && (visual.rt_gi || rt_direct_wanted || visual.rt_reflections);

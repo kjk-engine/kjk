@@ -3811,8 +3811,8 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             }
         }
 #ifdef FITTED_LIGHTS
-        // The area's light fittings light it as they light the rooms.
-        if !probed_bake && !(stands_in && baked_trial) {
+        // The area's light fittings light it as they light the rooms (only under fitted-light trials).
+        if trial && !probed_bake && !(stands_in && baked_trial) {
             let fitted_res = fitted_lights(position, fight_normal, surface_normal, has_normal, VIS_ROOMS, no_casters(), 1.0, COMBAT_WRAP, false, pbr_on && has_normal, view_dir, pbr.roughness, pbr.f0);
             fight = fight + fitted_res.lit * params.diffuse.rgb;
             if pbr_on {
@@ -4005,13 +4005,13 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         // The fittings' own shadows of the characters and placeables near.
 #ifdef FITTED_LIGHTS
         let surf_normal = select(vec3<f32>(0.0), fitted_normal, has_normal);
-        if !baked_room {
+        if trial && !baked_room {
             let fitted_res = fitted_lights(in.world_position.xyz, spec_normal, surf_normal, has_normal, room, near, 1.0, COMBAT_WRAP, false, pbr_on && has_normal, view_dir, pbr.roughness, pbr.f0);
             fight = fight + fitted_res.lit * unshadowed;
             if pbr_on && !is_room_emissive {
                 pbr_spec = pbr_spec + fitted_res.spec * unshadowed;
             }
-        } else {
+        } else if baked_room {
             if near.count != 0u {
                 // The bake holds the fittings' light and static placeables' shadows,
                 // so only dynamic character casters shadow the fitted lights here.
@@ -4597,7 +4597,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         // (`particle_light.rs`) skip the area's flat ambient. The numbers
         // of this tint are copied in `particle_light::old_tint`.
         if (params.flags & VERTEX_ALPHA) != 0u && (params.flags & UNLIT) != 0u && params.glow.x <= 1.0
-            && params.glow.z < 0.5
+            && params.glow.z < 0.5 && params.glow.w <= 0.5
         {
             let amb_src = select(params.world_ambient.rgb, decode_22(params.world_ambient.rgb), linear_output);
             let amb_tint = clamp(amb_src * 1.45 + vec3<f32>(0.22), vec3<f32>(0.24), vec3<f32>(1.0));

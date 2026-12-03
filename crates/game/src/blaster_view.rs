@@ -147,6 +147,8 @@ const WHITE_LIGHT_SPREAD: f32 = 0.05;
 /// pass white, and bloom spreads a glow around them. These are our chosen
 /// values. Under Classic lighting both are 1.
 const BOLT_GLOW: f32 = 3.0;
+const TRACER_GLOW: f32 = 4.0;
+const TRACER_ENHANCED_SCALE: f32 = 1.5;
 const FLASH_GLOW: f32 = 2.0;
 
 /// A light that flares and dies at `at` (game space, metres) from `ms` (the
@@ -521,6 +523,9 @@ struct Shown {
     /// The line its light lights from (a flying bolt's or tracer's). `None`
     /// for a light at a point.
     line: Option<Line>,
+    /// Initial flight speed (m/s) along `way` so `Motion_Blur` emitters streak
+    /// on their very first frame.
+    speed: Option<f32>,
 }
 
 /// The line a flying shot's light lights from. It runs along `way` (game
@@ -689,6 +694,7 @@ fn draw(
             tint: Vec3::splat(bolt_glow),
             light: bolt.tint,
             line: Some(Line::of(bolt.way, bolt.flown, bolt.left)),
+            speed: None,
         })
         .collect();
     let mut counts = [shown.len(), 0, 0];
@@ -712,6 +718,7 @@ fn draw(
             tint: Vec3::ONE,
             light: Vec3::ONE,
             line: None,
+            speed: None,
         })
     }));
     // A flash lasts its clip, one cut short until its particles die out; a
@@ -784,6 +791,7 @@ fn draw(
                     tint: tint * if glow > 0.0 { flash_glow } else { 1.0 },
                     light: Vec3::ONE,
                     line: None,
+                    speed: None,
                 }
             }
             LiveKind::Tracer { from, to } => {
@@ -795,15 +803,16 @@ fn draw(
                     key,
                     at: from + way * flown,
                     way,
-                    scale: 1.0,
+                    scale: if enhanced { TRACER_ENHANCED_SCALE } else { 1.0 },
                     clip: TRAVEL,
                     since: live.since,
                     hold_ms: None,
                     ended_by: None,
                     reach: None,
-                    tint: Vec3::splat(bolt_glow),
+                    tint: Vec3::splat(if enhanced { TRACER_GLOW } else { 1.0 }),
                     light: Vec3::ONE,
                     line: Some(Line::of(way, flown, from.distance(to) - flown)),
+                    speed: Some(TRACER_SPEED),
                 }
             }
         });
@@ -859,6 +868,9 @@ fn draw(
             for spray in &mut copy.sprays {
                 spray.grow(item.scale);
                 spray.tint(item.tint);
+                if new && let Some(speed) = item.speed {
+                    spray.seed_moving(item.way * speed);
+                }
             }
             // A copy new to this keeps no other's reach; one held reaches out.
             if new || item.reach.is_some() {

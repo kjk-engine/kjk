@@ -291,8 +291,9 @@ type MarkedCamera = (
 );
 
 /// Whether Phase 6 live ReSTIR DI fitted-light + twin-sun shading is active
-/// for the current area (`baked`), RT trace state (`traced`), and `mode`.
+/// for the active `lighting`, area (`baked`), RT trace state (`traced`), and `mode`.
 pub(crate) fn rt_direct_active_for(
+    lighting: LightingMode,
     baked: bool,
     traced: bool,
     mode: crate::material::RtDirectMode,
@@ -302,7 +303,9 @@ pub(crate) fn rt_direct_active_for(
     }
     match mode {
         crate::material::RtDirectMode::Off => false,
-        crate::material::RtDirectMode::Auto => !baked,
+        // Only synthesize live direct lighting for unbaked areas when Enhanced Lightmaps
+        // (`LightingMode::Baked`) is selected; plain `Enhanced` keeps BioWare's lightmaps.
+        crate::material::RtDirectMode::Auto => lighting == LightingMode::Baked && !baked,
         crate::material::RtDirectMode::All => true,
     }
 }
@@ -321,8 +324,8 @@ fn mark(
     let visual = crate::visual_settings::active(visual.as_deref());
     let traced = queries.is_some_and(|q| q.traced);
     let baked = scene.as_ref().is_some_and(|s| s.0.baked);
-    let rt_needs =
-        traced && (rt_direct_active_for(baked, traced, visual.rt_direct) || visual.rt_gi);
+    let rt_needs = traced
+        && (rt_direct_active_for(*lighting, baked, traced, visual.rt_direct) || visual.rt_gi);
     let bloom_wanted = visual.bloom_strength > 0.0;
     let dlss = temporal.is_some_and(|t| {
         matches!(
@@ -466,7 +469,7 @@ fn tell_shader(
         };
         let traced = linear_on && queries.is_some_and(|q| q.traced);
         let baked = scene.as_ref().is_some_and(|s| s.0.baked);
-        let rt_direct = if rt_direct_active_for(baked, traced, visual.rt_direct) {
+        let rt_direct = if rt_direct_active_for(*lighting, baked, traced, visual.rt_direct) {
             RT_DIRECT_BIT
         } else {
             0
@@ -1107,6 +1110,38 @@ pub fn probes() -> sim::probe::Checks {
     let saber_sat_ok =
         hsv_sat(purple_std) >= 0.65 && hsv_sat(purple_pnch) >= 0.65 && hsv_sat(core_std) < 0.12;
 
+    let rt_direct_ok = rt_direct_active_for(
+        LightingMode::Baked,
+        false,
+        true,
+        crate::material::RtDirectMode::Auto,
+    ) && !rt_direct_active_for(
+        LightingMode::Baked,
+        true,
+        true,
+        crate::material::RtDirectMode::Auto,
+    ) && !rt_direct_active_for(
+        LightingMode::Enhanced,
+        false,
+        true,
+        crate::material::RtDirectMode::Auto,
+    ) && !rt_direct_active_for(
+        LightingMode::Classic,
+        false,
+        true,
+        crate::material::RtDirectMode::Auto,
+    ) && rt_direct_active_for(
+        LightingMode::Enhanced,
+        false,
+        true,
+        crate::material::RtDirectMode::All,
+    ) && !rt_direct_active_for(
+        LightingMode::Baked,
+        false,
+        false,
+        crate::material::RtDirectMode::All,
+    );
+
     vec![
         (
             "tonemap_mode_parses_env_names",
@@ -1137,6 +1172,10 @@ pub fn probes() -> sim::probe::Checks {
                 off_identity_ok && rolloff_ok,
                 format!("off_identity_ok={off_identity_ok} rolloff_ok={rolloff_ok}"),
             ),
+        ),
+        (
+            "rt_direct_auto_requires_baked_lighting_mode",
+            check(rt_direct_ok, format!("rt_direct_ok={rt_direct_ok}")),
         ),
     ]
 }
