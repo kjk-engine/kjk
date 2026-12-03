@@ -1,4 +1,5 @@
 use fmt_odyssey::ResType;
+use fmt_odyssey::erf::{ErfKind, write as erf_write};
 use fmt_odyssey::rim::{Rim, write as rim_write};
 use fmt_odyssey::ssf::Ssf;
 use fmt_odyssey::tlk::{
@@ -49,8 +50,8 @@ fn tlk_write_and_append_roundtrip() {
     });
     assert_eq!(appended_idx, 3);
 
-    let bytes_a = tlk.write();
-    let bytes_b = tlk.write();
+    let bytes_a = tlk.write().expect("Tlk::write succeeds");
+    let bytes_b = tlk.write().expect("deterministic Tlk::write");
     assert_eq!(bytes_a, bytes_b, "Tlk::write must be deterministic");
 
     let parsed = Tlk::parse(&bytes_a).expect("Tlk::parse roundtrip");
@@ -68,6 +69,31 @@ fn tlk_write_and_append_roundtrip() {
 
     tlk.entries[1].sound = "v_sound01".to_string();
     assert_eq!(parsed, tlk);
+}
+
+#[test]
+fn tlk_write_rejects_invalid_sound_resref() {
+    let make_tlk = |sound: &str| Tlk {
+        language: 0,
+        entries: vec![TlkEntry {
+            flags: SOUND_PRESENT,
+            sound: sound.to_string(),
+            volume_variance: 0,
+            pitch_variance: 0,
+            text: Vec::new(),
+            sound_length: 0,
+        }],
+        lent: BTreeMap::new(),
+    };
+
+    // Exact 16 ASCII bytes and empty string are valid.
+    assert!(make_tlk("").write().is_ok());
+    assert!(make_tlk("sound_16_chars_x").write().is_ok());
+
+    // >16 bytes, non-ASCII, and embedded NUL are rejected.
+    assert!(make_tlk("vo_extremely_long1").write().is_err());
+    assert!(make_tlk("café_sound").write().is_err());
+    assert!(make_tlk("bad\0sound").write().is_err());
 }
 
 #[test]
@@ -112,9 +138,23 @@ fn rim_write_roundtrip_and_validation() {
     let empty_parsed = Rim::parse(&empty_bytes).expect("empty Rim::parse");
     assert!(empty_parsed.entries.is_empty());
 
-    // Validation errors.
-    assert!(rim_write(&[("too_long_for_resref".to_string(), ResType::UTC, vec![])]).is_err());
-    assert!(rim_write(&[("café".to_string(), ResType::UTC, vec![])]).is_err());
+    // Validation errors: empty, NUL, >16, non-ASCII, restype > u16, duplicate.
+    for invalid in [
+        (String::new(), ResType::UTC, vec![]),
+        ("bad\0name".to_string(), ResType::UTC, vec![]),
+        ("too_long_for_resref".to_string(), ResType::UTC, vec![]),
+        ("café".to_string(), ResType::UTC, vec![]),
+        ("valid_name".to_string(), ResType(0x1_0000), vec![]),
+    ] {
+        assert!(
+            rim_write(std::slice::from_ref(&invalid)).is_err(),
+            "rim::write must reject {invalid:?}"
+        );
+        assert!(
+            erf_write(ErfKind::Mod, std::slice::from_ref(&invalid)).is_err(),
+            "erf::write must reject {invalid:?}"
+        );
+    }
     assert!(
         rim_write(&[
             ("Dup".to_string(), ResType::UTC, vec![1]),

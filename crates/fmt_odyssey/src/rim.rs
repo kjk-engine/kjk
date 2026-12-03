@@ -61,40 +61,56 @@ impl Rim {
 }
 
 /// Serializes `resources` `(resref, restype, bytes)` into a `RIM V1.0` archive.
-/// Refused if any resref exceeds 16 ASCII bytes or two entries share `(resref, restype)`.
+/// Refused if any resref is empty, exceeds 16 ASCII bytes, or contains NUL,
+/// two entries share `(resref, restype)`, `restype` exceeds `u16`, or
+/// sizes/offsets exceed `u32`.
 pub fn write(resources: &[(String, ResType, Vec<u8>)]) -> Result<Vec<u8>, String> {
-    let mut seen = std::collections::BTreeSet::new();
-    for (name, restype, _) in resources {
-        if name.len() > 16 || !name.is_ascii() {
-            return Err(format!("{name:?} is not a resref of 16 characters at most"));
-        }
-        if !seen.insert((name.to_ascii_lowercase(), restype.0)) {
-            return Err(format!("{name}.{restype} is in the archive twice"));
-        }
-    }
+    crate::validate_archive_resources(resources)?;
 
     let count = resources.len();
+    let count_u32 =
+        u32::try_from(count).map_err(|_| format!("RIM entry count {count} exceeds u32 range"))?;
     let table_offset = WRITE_HEADER_LEN;
-    let mut data_offset = table_offset + count * RECORD;
-    let payload_len: usize = resources.iter().map(|(_, _, bytes)| bytes.len()).sum();
-    let mut out = Vec::with_capacity(data_offset + payload_len);
+    let table_offset_u32 =
+        u32::try_from(table_offset).map_err(|_| "RIM table offset exceeds u32 range")?;
+    let mut data_offset = count
+        .checked_mul(RECORD)
+        .and_then(|n| table_offset.checked_add(n))
+        .ok_or_else(|| "RIM data offset overflows usize".to_string())?;
+    let payload_len = resources
+        .iter()
+        .try_fold(0usize, |acc, (_, _, bytes)| acc.checked_add(bytes.len()))
+        .ok_or_else(|| "RIM payload size overflows usize".to_string())?;
+    let total_len = data_offset
+        .checked_add(payload_len)
+        .ok_or_else(|| "RIM total size overflows usize".to_string())?;
+    let mut out = Vec::with_capacity(total_len);
 
     out.extend_from_slice(b"RIM V1.0");
     out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&(count as u32).to_le_bytes());
-    out.extend_from_slice(&(table_offset as u32).to_le_bytes());
+    out.extend_from_slice(&count_u32.to_le_bytes());
+    out.extend_from_slice(&table_offset_u32.to_le_bytes());
     out.resize(WRITE_HEADER_LEN, 0);
 
     for (id, (name, restype, bytes)) in resources.iter().enumerate() {
         let mut resref_buf = [0u8; 16];
         resref_buf[..name.len()].copy_from_slice(name.to_ascii_lowercase().as_bytes());
+        let restype_u16 = u16::try_from(restype.0)
+            .map_err(|_| format!("restype {restype} ({}) exceeds u16 range", restype.0))?;
+        let id_u32 = u32::try_from(id).map_err(|_| format!("RIM entry id {id} exceeds u32"))?;
+        let offset_u32 = u32::try_from(data_offset)
+            .map_err(|_| format!("RIM data offset {data_offset} exceeds u32 range"))?;
+        let size_u32 = u32::try_from(bytes.len())
+            .map_err(|_| format!("RIM resource size {} exceeds u32 range", bytes.len()))?;
         out.extend_from_slice(&resref_buf);
-        out.extend_from_slice(&(restype.0 as u16).to_le_bytes());
+        out.extend_from_slice(&restype_u16.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&(id as u32).to_le_bytes());
-        out.extend_from_slice(&(data_offset as u32).to_le_bytes());
-        out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-        data_offset += bytes.len();
+        out.extend_from_slice(&id_u32.to_le_bytes());
+        out.extend_from_slice(&offset_u32.to_le_bytes());
+        out.extend_from_slice(&size_u32.to_le_bytes());
+        data_offset = data_offset
+            .checked_add(bytes.len())
+            .ok_or_else(|| "RIM data offset overflows usize".to_string())?;
     }
 
     for (_, _, bytes) in resources {
