@@ -724,8 +724,8 @@ Running and checking:
   (`MOVEMENT.md`), and turn the Low Health Vignette on or off
   (`display.low_health_vignette`, on by default). While it is on and the
   HUD shows the player's health at a quarter of its most or less, a red
-  vignette creeps in from the screen's edges over a second, and creeps
-  back out over a second once the health rises above a quarter
+  vignette creeps in from the screen's edges over half a second, and
+  creeps back out over a second once the health rises above a quarter
   (`display::low_health`). The composite pass draws it into the world
   under every screen and HUD element (`ui_composite.wgsl`): red at the
   edges, thinning towards the middle, at most 60% opaque, never more than

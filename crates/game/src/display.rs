@@ -1522,15 +1522,19 @@ fn brightness(display: Res<Display>, mut composites: Query<&mut UiComposite>) {
 /// vignette creeps in.
 const LOW_HEALTH: f32 = 0.25;
 
-/// How long the low health vignette takes to creep in or out (seconds).
-const LOW_HEALTH_CREEP_SECONDS: f32 = 1.0;
+/// How long the low health vignette takes to creep in (seconds).
+const LOW_HEALTH_IN_SECONDS: f32 = 0.5;
+
+/// How long the low health vignette takes to creep back out (seconds).
+const LOW_HEALTH_OUT_SECONDS: f32 = 1.0;
 
 /// The low health vignette (`UiComposite::vignette`, drawn by
 /// `ui_composite.wgsl` under every screen): while the HUD shows the player's
 /// health at a quarter of its most or less, and the camera page's "Low
 /// Health Vignette" is on (`ui::draw::low_health_vignette`), it creeps in
-/// from the screen's edges over a second; otherwise it creeps back out over
-/// a second. A run's `dump` writes how far it is in (`low_health`).
+/// from the screen's edges over half a second (`LOW_HEALTH_IN_SECONDS`);
+/// otherwise it creeps back out over a second (`LOW_HEALTH_OUT_SECONDS`).
+/// A run's `dump` writes how far it is in (`low_health`).
 fn low_health(
     time: Res<Time>,
     ui: Option<Res<Ui>>,
@@ -1544,13 +1548,12 @@ fn low_health(
                 most > 0 && (hp as f32) <= LOW_HEALTH * most as f32
             })
     });
-    let step = time.delta_secs() / LOW_HEALTH_CREEP_SECONDS;
+    let seconds = time.delta_secs();
     for mut composite in &mut composites {
-        let toward = if low { 1.0 } else { 0.0 };
         let now = if low {
-            (composite.vignette + step).min(toward)
+            (composite.vignette + seconds / LOW_HEALTH_IN_SECONDS).min(1.0)
         } else {
-            (composite.vignette - step).max(toward)
+            (composite.vignette - seconds / LOW_HEALTH_OUT_SECONDS).max(0.0)
         };
         if composite.vignette != now {
             composite.vignette = now;
