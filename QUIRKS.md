@@ -2572,7 +2572,7 @@ Numbers are never reused. A quirk that turns out not to be one is marked
 - Evidence:   `kjk sim probes --only "force points"`: the check
   `kata_cost`.
 
-### Q-0750 — A scripted lightning or drain power strikes once per use
+### Q-0750 — A scripted lightning or drain power strikes on a balanced interval while held
 
 - Reference:  JA (a held lightning or drain power runs as long as its key is
   held); KOTOR (each power is one cast with one cost)
@@ -2580,16 +2580,23 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   keeps going while the key is held, and its cost is charged again for
   every second it continues. kjk used to run the power's KOTOR impact
   script again every second the key was held and to charge the cost every
-  second.
-- Expected:   one use of Shock, Force Lightning, Force Storm, Drain Life,
-  Death Field or Drain Force would be one cast with one cost, as in KOTOR.
-- Status:     changed (the Force rebalance, owner's decision of
-  2026-11-29). Where the power's script runs, one use lasts 0.5 seconds,
-  runs the script once and costs the listed Force points once. A player
-  who keeps the key pressed uses the power again when its delay is over.
-  The delay is 3 seconds for Shock and Drain Life and 1.5 seconds for the
-  higher ranks, so a held Force Storm strikes once every 2 seconds. Where
-  no script runs, the power keeps Jedi Academy's held behaviour.
+  second. PR #947 then cut every scripted use off after 0.5 seconds so
+  held rank 2–3 powers stopped channeling altogether.
+- Expected:   rank 2 and 3 lightning and drain powers stay continuously
+  channeled while their key is held (matching JA's channeling feel),
+  while pacing scripted damage and Force point drain to match KOTOR's
+  Force rebalance.
+- Status:     changed (restored continuous channeling with Force rebalance
+  pacing). Rank 1 (`Shock`, `Drain Force`) remains a 0.5 s single-strike
+  use. At ranks 2 and 3 (`Force Lightning`, `Force Storm`, `Drain Life`,
+  `Death Field`, `Improved Drain Force`, `Master Drain Force`), where
+  the power's script runs, holding the key keeps the channel going past
+  its first 0.5 s: it strikes immediately on start (retrying every
+  50 ms if no target is yet caught) and then once every
+  `force.channel.impact_every_ms` (2 seconds), paying its listed cost
+  once for the first 0.5 seconds and the same amount again over each
+  `impact_every_ms` it continues. Where no script runs, the power keeps
+  Jedi Academy's per-second held drain and 50 ms strikes.
 - Ours:       `sim::world::powers::Cast::run`, `sim::combat::force::channel_cost`
 - Evidence:   `kjk sim probes --only "tsl force"`, the
   `lightning_and_drain_strike_once` check.
