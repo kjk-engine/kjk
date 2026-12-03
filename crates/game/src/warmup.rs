@@ -1475,12 +1475,13 @@ pub(crate) fn core_pairs_probe() -> Result<String, String> {
     world.init_resource::<Assets<GlowMaterial>>();
 
     let pairs: Vec<String> = CORE_PAIRS.iter().map(|s| (*s).to_string()).collect();
-    let mut state: SystemState<(
-        Commands,
-        ResMut<Assets<Mesh>>,
-        ResMut<Assets<SkinnedMeshInverseBindposes>>,
-        WarmMaterials,
-    )> = SystemState::new(&mut world);
+    type StandInParams<'w, 's> = (
+        Commands<'w, 's>,
+        ResMut<'w, Assets<Mesh>>,
+        ResMut<'w, Assets<SkinnedMeshInverseBindposes>>,
+        WarmMaterials<'w>,
+    );
+    let mut state: SystemState<StandInParams<'_, '_>> = SystemState::new(&mut world);
     let spawned = {
         let (mut commands, mut meshes, mut bindposes, mut materials) = state
             .get_mut(&mut world)
