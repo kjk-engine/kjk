@@ -52,10 +52,6 @@ pub(crate) const SHADER: Handle<Shader> = uuid_handle!("5d0f3b8e-3f7c-4d8e-9a51-
 const RAYS_SHADER: Handle<Shader> = uuid_handle!("9e3c6a14-58d2-4b7f-a0e9-2d4f81c5b736");
 const PREPASS_SHADER: Handle<Shader> = uuid_handle!("e2a7c5d1-0b84-4f3e-9c26-7d1f8a3b5e90");
 const DANGLY_SHADER: Handle<Shader> = uuid_handle!("41c8e6b2-9d37-4a05-b8f1-6e2a0c7d93b4");
-/// Vertex stage for MDL `backgroundgeometry` skybox meshes (#938): pins
-/// reverse-Z clip depth to the far plane (`0.0`) so foreground rooms always
-/// occlude them.
-const BACKGROUND_SHADER: Handle<Shader> = uuid_handle!("8c3f1a4b-6e29-4d70-9a12-5f7b3e8c4d19");
 /// A motion proxy's vertex stage outside the prepass: every vertex off the
 /// screen, so it draws nothing there (`motion_proxy`).
 const NOWHERE_SHADER: Handle<Shader> = uuid_handle!("d93a0f57-2b6e-4c18-a7d4-85e1b3c6f209");
@@ -747,12 +743,6 @@ impl Plugin for OdysseyMaterialPlugin {
         );
         load_internal_asset!(
             app,
-            BACKGROUND_SHADER,
-            "background.wgsl",
-            crate::shader_checks::wgsl
-        );
-        load_internal_asset!(
-            app,
             NOWHERE_SHADER,
             "nowhere.wgsl",
             crate::shader_checks::wgsl
@@ -1313,11 +1303,6 @@ pub struct OdysseyMaterial {
     /// world (the HUD, the loading screen, a movie, the fade) are, so that
     /// those cameras can keep the world's depth for ReShade (`reshade`).
     pub on_top: bool,
-    /// MDL `backgroundgeometry` skybox mesh (#938): drawn at the reverse-Z far
-    /// plane (`0.0`) after opaque/cutout/opaque-alpha geometry and before
-    /// foreground transparents, without writing depth, so foreground room
-    /// walls always occlude it.
-    pub background: bool,
 }
 
 /// What a surface changes in a material: the surface, the shader flags and
@@ -1836,7 +1821,6 @@ impl OdysseyMaterial {
             listed_quads: false,
             looks: None,
             on_top: false,
-            background: false,
         }
     }
 
@@ -1981,17 +1965,6 @@ impl OdysseyMaterial {
         self
     }
 
-    /// Marks this material as an MDL `backgroundgeometry` skybox mesh (#938):
-    /// drawn at the reverse-Z far plane (`0.0`) without writing depth or
-    /// receiving character shadows.
-    pub fn background(mut self, yes: bool) -> OdysseyMaterial {
-        if yes {
-            self.background = true;
-            self.params.flags &= !(SHADOWED | OPAQUE_SURFACE);
-        }
-        self
-    }
-
     /// Marks this material as an overlay/fade layer drawn over the world,
     /// keeping stored gamma-encoded values.
     pub fn set_on_top(&mut self) {
@@ -2012,7 +1985,7 @@ impl OdysseyMaterial {
     }
 
     /// The fields of this material that affect render pipeline specialization:
-    /// `(surface, culled, particles, listed_quads, cut, motion_only, on_top, background, glowing, water, ocean_shore)`.
+    /// `(surface, culled, particles, listed_quads, cut, motion_only, on_top, glowing, water, ocean_shore)`.
     pub(crate) fn warmup_spec(&self) -> WarmupSpec {
         let particles = self.particles.id() != NO_PARTICLES.id();
         let cut = (self.params.flags & DISCARD_ZERO_ALPHA != 0)
@@ -2028,7 +2001,6 @@ impl OdysseyMaterial {
             cut,
             motion_only: self.motion_only,
             on_top: self.on_top,
-            background: self.background,
             glowing,
             water,
             ocean_shore,
@@ -2037,6 +2009,11 @@ impl OdysseyMaterial {
 
     pub(crate) fn has_discard_zero_alpha(&self) -> bool {
         self.params.flags & DISCARD_ZERO_ALPHA != 0
+    }
+
+    #[cfg(feature = "probes")]
+    pub(crate) fn has_shadowed_and_opaque_flags(&self) -> bool {
+        self.params.flags & (SHADOWED | OPAQUE_SURFACE) == (SHADOWED | OPAQUE_SURFACE)
     }
 
     /// Stand-in material matching a `WarmupSpec` for pipeline warm-up.
@@ -2055,9 +2032,6 @@ impl OdysseyMaterial {
         mat.on_top = spec.on_top;
         if !spec.on_top {
             mat.params.flags &= !ON_TOP;
-        }
-        if spec.background {
-            mat = mat.background(true);
         }
         if spec.glowing {
             mat = mat.glowing(2.0);
@@ -2092,7 +2066,6 @@ impl OdysseyMaterial {
     pub fn wants_proxy_with(&self, modern_water: bool) -> bool {
         self.surface == Surface::OpaqueAlpha
             && !self.motion_only
-            && !self.background
             && self.particles.id() == NO_PARTICLES.id()
             && ((self.params.flags & SHORE_WATER) == 0 || !modern_water)
     }
@@ -2443,10 +2416,20 @@ pub fn sort_key_probes() -> sim::probe::Checks {
 /// grows on it.
 #[cfg(feature = "probes")]
 pub fn hint_probes() -> sim::probe::Checks {
-    vec![(
-        "a hint blends only a mesh whose texture has alpha",
-        hint_blends(),
-    )]
+    vec![
+        (
+            "a hint blends only a mesh whose texture has alpha",
+            hint_blends(),
+        ),
+        (
+            "backgroundgeometry MDL meshes write depth, receive shadows, and join RayRoom",
+            crate::scene::background_geometry_probe(),
+        ),
+        (
+            "warmup CORE_PAIRS parse without skipped lines",
+            crate::warmup::core_pairs_probe(),
+        ),
+    ]
 }
 
 /// Phase 4 PBR material, bump/normal parsing, directional map encoding, and GGX checks.
@@ -2879,10 +2862,6 @@ pub const OBJECTS_RANK: f32 = 2.0;
 /// `depth_bias` of the grass. It sorts after every blended opaque surface of
 /// a room, whose ranks run from 0 to 1.
 pub const GRASS_AFTER_MESHES: f32 = OPAQUE_FIRST + RANK_STEP;
-/// `depth_bias` of an MDL `backgroundgeometry` skybox mesh (#938): after
-/// opaque/cutout/opaque-alpha geometry (which have written depth `> 0.0`) and
-/// before foreground transparents (glass, haze, particles at `0.0..EMITTERS_LAST`).
-pub const BACKGROUND_AFTER_OPAQUE: f32 = -5.0e4;
 
 /// `depth_bias` of an emitter's particles: nearer than anything in view,
 /// so they are drawn after the meshes, as KOTOR draws its emitters after
@@ -2906,7 +2885,6 @@ pub(crate) struct WarmupSpec {
     pub cut: bool,
     pub motion_only: bool,
     pub on_top: bool,
-    pub background: bool,
     pub glowing: bool,
     pub water: bool,
     pub ocean_shore: bool,
@@ -2927,7 +2905,6 @@ pub struct OdysseyKey {
     cut: bool,
     motion_only: bool,
     on_top: bool,
-    background: bool,
     glowing: bool,
     water: bool,
     ocean_shore: bool,
@@ -2941,12 +2918,19 @@ pub struct OdysseyKey {
     traced: bool,
 }
 
+impl OdysseyKey {
+    #[cfg(feature = "probes")]
+    pub(crate) fn writes_depth(&self) -> bool {
+        self.depth_write
+    }
+}
+
 impl From<&OdysseyMaterial> for OdysseyKey {
     fn from(material: &OdysseyMaterial) -> OdysseyKey {
         let surface = material.surface;
         OdysseyKey {
             blend: blend(surface),
-            depth_write: writes_depth(surface) && !material.background,
+            depth_write: writes_depth(surface),
             culled: material.culled,
             particles: material.particles.id() != NO_PARTICLES.id(),
             listed_quads: material.listed_quads,
@@ -2960,7 +2944,6 @@ impl From<&OdysseyMaterial> for OdysseyKey {
                 ),
             motion_only: material.motion_only,
             on_top: material.on_top,
-            background: material.background,
             glowing: material.params.glow.x > 1.5,
             water: material.params.flags & WATER != 0,
             ocean_shore: material.params.flags & (OPAQUE_WATER | SHORE_WATER) != 0,
@@ -3095,12 +3078,6 @@ impl Material for OdysseyMaterial {
         if self.motion_only {
             return AlphaMode::Mask(PROXY_SOLID);
         }
-        // MDL `backgroundgeometry` skybox meshes (#938) skip the prepass and
-        // run in the sorted phase after `OpaqueAlpha` depth writes and before
-        // foreground transparents (`BACKGROUND_AFTER_OPAQUE`).
-        if self.background {
-            return AlphaMode::Blend;
-        }
         match self.surface {
             // Blended opaque surfaces go to the sorted phase as well, with
             // depth writes kept: xoreos draws its opaque pass far to near,
@@ -3125,9 +3102,6 @@ impl Material for OdysseyMaterial {
     /// over the field (TSL's Telos cells: the Exile's bare body, whose texture
     /// has alpha, not Kreia's robe, which has none).
     fn depth_bias(&self) -> f32 {
-        if self.background {
-            return BACKGROUND_AFTER_OPAQUE;
-        }
         match self.surface {
             Surface::OpaqueAlpha => OPAQUE_FIRST + self.rank * RANK_STEP,
             _ => self
@@ -3210,8 +3184,6 @@ impl Material for OdysseyMaterial {
         }
         if key.particles {
             descriptor.vertex.shader = list_shader(key);
-        } else if key.background {
-            descriptor.vertex.shader = BACKGROUND_SHADER;
         } else {
             swayed(descriptor, layout)?;
         }
@@ -3265,11 +3237,9 @@ impl Material for OdysseyMaterial {
             }
         }
         if let Some(depth) = descriptor.depth_stencil.as_mut() {
-            depth.depth_write_enabled = Some(key.depth_write && !key.on_top && !key.background);
+            depth.depth_write_enabled = Some(key.depth_write && !key.on_top);
             if key.on_top {
                 depth.depth_compare = Some(CompareFunction::Always);
-            } else if key.background {
-                depth.depth_compare = Some(CompareFunction::GreaterEqual);
             }
         }
         Ok(())
