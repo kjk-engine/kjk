@@ -1600,7 +1600,8 @@ KOTOR's click on a door, container or creature, made for the JA camera:
   original games place it: its model's head node as it is posed now
   (`head_g` on people such as Carth and Calo Nord, `head` on the Hutt, and
   the middle of the head model hung on the `headhook` of a body such as
-  the Republic soldier's, Trask, `target_view::HEAD_NODES`,
+  the Republic soldier's, Trask, the two-headed alien's top head
+  (`headsml_g`, Ja'Gatcha, `target_view::MODEL_HEAD_NODES`), `target_view::HEAD_NODES`,
   `target_view::body_middle`). A creature whose model has no such node (a
   droid, a beast), and a door or placeable, is centred on the middle of
   its drawn model, the box around its meshes as they rest where the model

@@ -711,6 +711,13 @@ fn project(
 /// middle of the head model hung there (`hung_middle`), else the hook.
 const HEAD_NODES: &[&str] = &["head_g", "head", "headhook"];
 
+/// The node a model's reticle is centred on in `HEAD_NODES`' place, for a
+/// model whose head node is not where its head is drawn: the two-headed
+/// alien's (`c_twohead`, Ja'Gatcha on Taris): its `head_g` is in the hunched
+/// body below, and the head that shows on top, with the mouth, is
+/// `headsml_g`.
+const MODEL_HEAD_NODES: &[(&str, &str)] = &[("c_twohead", "headsml_g")];
+
 /// The middle of the box around the first model hung on `node` as it
 /// rests, where it stands now: the head on a body's `headhook`.
 fn hung_middle(
@@ -750,8 +757,17 @@ fn body_middle(
         .chain(children.iter_descendants(root))
         .find_map(|entity| models.get(entity).ok())?;
     let ir = &scene.0.models.get(model.index)?.ir;
-    // The head node, as it is posed now (`HEAD_NODES`).
-    let head = HEAD_NODES.iter().find_map(|node| ir.node_index(node));
+    // The head node, as it is posed now (`HEAD_NODES`, or the model's own,
+    // `MODEL_HEAD_NODES`).
+    let own = MODEL_HEAD_NODES
+        .iter()
+        .find(|(name, _)| {
+            ir.nodes
+                .first()
+                .is_some_and(|root| root.name.eq_ignore_ascii_case(name))
+        })
+        .and_then(|(_, node)| ir.node_index(node));
+    let head = own.or_else(|| HEAD_NODES.iter().find_map(|node| ir.node_index(node)));
     if let Some(node) = head {
         let node = *model.nodes.get(node)?;
         if let Some(middle) = hung_middle(node, scene, (models, children, globals)) {
