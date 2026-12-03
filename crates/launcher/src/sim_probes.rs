@@ -43,7 +43,10 @@ const GROUPS: &[Group] = &[
     ("light probes", kjk_game::light_probes::probes::probes),
     ("particle light", kjk_game::particle_light::probes),
     ("ui material", kjk_game::ui_material::probes),
-    ("catalogue commands", kjk_game::catalogue_view::command_probes),
+    (
+        "catalogue commands",
+        kjk_game::catalogue_view::command_probes,
+    ),
     ("cut-out surfaces", kjk_game::material::cutout_probes),
     ("texture sort key", kjk_game::material::sort_key_probes),
     ("room objects", kjk_game::material::room_object_probes),
@@ -85,6 +88,10 @@ const GROUPS: &[Group] = &[
     ),
     ("conversation voice", kjk_game::dialogue_view::voice_probes),
     ("shown names", kjk_game::dialogue_view::name_probes),
+    (
+        "subtitle chunks",
+        kjk_game::dialogue_view::subtitle_chunk_probes,
+    ),
     ("bark range", kjk_game::bark_view::probes),
     ("transcript tokens", kjk_game::transcript::probes),
     ("dialogue check", crate::scene_check::probes),
@@ -112,7 +119,10 @@ const GROUPS: &[Group] = &[
     ("render facts", kjk_game::render_facts::probes),
     ("autosave", kjk_game::sim_host::autosave_probes),
     ("solo reload", kjk_game::solo_reload_probes),
-    ("perfect-block slow motion", kjk_game::sim_host::slow_motion_probes),
+    (
+        "perfect-block slow motion",
+        kjk_game::sim_host::slow_motion_probes,
+    ),
     ("look", kjk_game::sim_host::look_probes),
     ("loading hold", kjk_game::sim_host::loading_hold_probes),
     ("sim worker queue", kjk_game::sim_worker::queue_probes),
@@ -166,7 +176,10 @@ const GROUPS: &[Group] = &[
     ("commands", commands::probes::probes),
     ("block reticle view", kjk_game::block_reticle_view::probes),
     ("equip numbers", kjk_game::character::probes),
-    ("target block point", kjk_game::target_view::menu_node_probes),
+    (
+        "target block point",
+        kjk_game::target_view::menu_node_probes,
+    ),
     ("hitmarkers", kjk_game::hitmarker_view::probes),
     ("perfect block feedback", kjk_game::blade_fx::probes),
     ("bulks", sim::bulk_probes::probes),
@@ -206,7 +219,10 @@ const GROUPS: &[Group] = &[
         crate::ute_encounter_probes::probes,
     ),
     ("talk walks in the games", crate::talk_walk_probes::probes),
-    ("seated characters in the games", crate::seated_probes::probes),
+    (
+        "seated characters in the games",
+        crate::seated_probes::probes,
+    ),
     ("influence", sim::script::influence::probes),
     ("presentation", sim::presentation_probes::probes),
     ("sheath", sim::strikes::sheath_probes),
@@ -391,7 +407,10 @@ pub fn probes(only: Option<&str>) -> ExitCode {
     let wanted: Option<Vec<&str>> = only.map(|only| only.split(',').map(str::trim).collect());
     let picked = |name: &str| wanted.as_ref().is_none_or(|wanted| wanted.contains(&name));
     let groups_only = wanted.as_ref().is_some_and(|wanted| {
-        !wanted.is_empty() && wanted.iter().all(|name| GROUPS.iter().any(|(g, _)| g == name))
+        !wanted.is_empty()
+            && wanted
+                .iter()
+                .all(|name| GROUPS.iter().any(|(g, _)| g == name))
     });
     let mut failed = 0;
     let mut facts = Vec::new();

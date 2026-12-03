@@ -179,6 +179,7 @@ pub fn install(app: &mut World, setup: Setup) {
         warned_voices: BTreeSet::new(),
         face: None,
         models: BTreeMap::new(),
+        chunks: SubtitleChunks::default(),
     });
 }
 
@@ -239,6 +240,84 @@ pub(crate) struct Screen {
     /// The speaker's mouth posed with its `talk` clip.
     face: Option<Face>,
     models: BTreeMap<String, Option<ModelIr>>,
+    chunks: SubtitleChunks,
+}
+
+const MAX_SUBTITLE_CHUNKS: usize = 8;
+
+/// Splits a dialogue subtitle on `##` break markers into queued display
+/// segments when the string has between 2 and `MAX_SUBTITLE_CHUNKS` segments.
+fn split_subtitle_chunks(raw: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i + 1 < raw.len() {
+        if &raw[i..i + 2] == b"##" {
+            parts.push(raw[start..i].trim_ascii().to_vec());
+            i += 2;
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    if start == 0 {
+        return None;
+    }
+    parts.push(raw[start..].trim_ascii().to_vec());
+    if (2..=MAX_SUBTITLE_CHUNKS).contains(&parts.len()) {
+        Some(parts)
+    } else {
+        None
+    }
+}
+
+/// Per-conversation queue of subtitle segments split at `##` break markers so
+/// follow-up silent entries advance through the remaining segments.
+#[derive(Default)]
+struct SubtitleChunks {
+    conversation: Option<u32>,
+    line: Option<(u32, u32, u64)>,
+    current: Option<Vec<u8>>,
+    remaining: VecDeque<Vec<u8>>,
+}
+
+impl SubtitleChunks {
+    fn clear(&mut self) {
+        self.conversation = None;
+        self.line = None;
+        self.current = None;
+        self.remaining.clear();
+    }
+
+    fn resolve(&mut self, talk_id: u32, entry: u32, shown_ms: u64, raw: &[u8]) -> Vec<u8> {
+        let key = (talk_id, entry, shown_ms);
+        if self.line == Some(key)
+            && let Some(current) = &self.current
+        {
+            return current.clone();
+        }
+        if self.conversation != Some(talk_id) {
+            self.clear();
+            self.conversation = Some(talk_id);
+        }
+        self.line = Some(key);
+        let next = if let Some(queued) = self.remaining.pop_front() {
+            queued
+        } else if let Some(parts) = split_subtitle_chunks(raw) {
+            let mut iter = parts.into_iter();
+            match iter.next() {
+                Some(first) => {
+                    self.remaining.extend(iter);
+                    first
+                }
+                None => raw.to_vec(),
+            }
+        } else {
+            raw.to_vec()
+        };
+        self.current = Some(next.clone());
+        next
+    }
 }
 
 struct PendingVoice {
@@ -761,14 +840,19 @@ fn show(
     let talk = shown(snapshot, own.0, watching.0);
     let leaves = talk.and_then(|talk| snapshot.may_leave(own.0, talk));
     let objects = sim::Instances::in_snapshot(&swap.level, snapshot);
+    let entry_said = talk.map(|talk| {
+        let fill = Fill::to(snapshot, talk.pc);
+        let (raw, _) = words(&screen, talk, &swap, fill);
+        screen
+            .chunks
+            .resolve(talk.id, talk.entry, talk.shown_ms, &raw)
+    });
     // The line said: the entry's, by its speaker, or the reply a player took
     // while it is shown before it runs, by that player's character.
-    let line = talk.map(|talk| {
+    let line = talk.and_then(|talk| {
         let fill = Fill::to(snapshot, talk.pc);
-        match chosen_words(&screen, talk, &swap, fill) {
-            Some((by, said)) => (by, said),
-            None => (talk.speaker, words(&screen, talk, &swap, fill).0),
-        }
+        chosen_words(&screen, talk, &swap, fill)
+            .or_else(|| entry_said.as_ref().map(|said| (talk.speaker, said.clone())))
     });
     let view = talk.filter(|talk| !computer(&swap, talk)).map(|talk| {
         let fill = Fill::to(snapshot, talk.pc);
@@ -850,6 +934,7 @@ fn show(
         if screen.marks.take().is_some() {
             facts.0.remove("dialogue_marks");
         }
+        screen.chunks.clear();
         stop_active_line(&mut screen, &mut hush.0);
         return;
     };
@@ -1010,7 +1095,10 @@ fn show(
             }
         }
     }
-    let (said, replies) = words(&screen, talk, &swap, Fill::to(snapshot, talk.pc));
+    let (_, replies) = words(&screen, talk, &swap, Fill::to(snapshot, talk.pc));
+    let Some(said) = entry_said else {
+        return;
+    };
     facts.0.insert(
         "dialogue".into(),
         serde_json::json!({
@@ -1693,6 +1781,7 @@ pub fn stop_line_probes() -> sim::probe::Checks {
         warned_voices: BTreeSet::new(),
         face: None,
         models: BTreeMap::new(),
+        chunks: SubtitleChunks::default(),
     };
 
     let mut pending_screen = test_screen();
@@ -1732,6 +1821,109 @@ pub fn stop_line_probes() -> sim::probe::Checks {
                     speaking_screen.pending_voice.is_some(),
                     speaking_screen.lip.is_some(),
                     speaking_screen.speaking,
+                ),
+            ),
+        ),
+    ]
+}
+
+/// Probes that `SubtitleChunks` splits `##` dialogue lines across silent
+/// follow-up entries and resets on conversation changes.
+#[cfg(feature = "probes")]
+pub fn subtitle_chunk_probes() -> sim::probe::Checks {
+    let s = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let mut chunks = SubtitleChunks::default();
+    let plain = chunks.resolve(1, 0, 100, b"A normal subtitle line.");
+
+    chunks.clear();
+    let e6 = chunks.resolve(2, 6, 200, b"First line.##Second line for silent follow-up.");
+    let e7 = chunks.resolve(2, 7, 300, b"");
+    let e8 = chunks.resolve(2, 8, 400, b"After queue drains.");
+
+    chunks.clear();
+    let b1 = chunks.resolve(3, 13, 100, b"Part 1 ##   ## Part 3 ## Part 4");
+    let b2 = chunks.resolve(3, 14, 200, b"");
+    let b3 = chunks.resolve(3, 15, 300, b"");
+    let b4 = chunks.resolve(3, 16, 400, b"");
+
+    chunks.clear();
+    let frame1 = chunks.resolve(4, 0, 500, b"Head##Tail");
+    let frame2 = chunks.resolve(4, 0, 500, b"Head##Tail");
+    let frame3 = chunks.resolve(4, 1, 600, b"");
+
+    chunks.clear();
+    let _ = chunks.resolve(5, 0, 100, b"Alpha##Beta");
+    chunks.clear();
+    let after_clear = chunks.resolve(5, 1, 200, b"Fresh");
+    let _ = chunks.resolve(6, 0, 100, b"ConvA##QueuedA");
+    let switched = chunks.resolve(7, 0, 200, b"ConvB");
+
+    chunks.clear();
+    let nine = b"1##2##3##4##5##6##7##8##9";
+    let nine_first = chunks.resolve(8, 0, 100, nine);
+    let nine_next = chunks.resolve(8, 1, 200, b"After nine");
+
+    vec![
+        (
+            "plain subtitle passes through unchanged",
+            sim::probe::check(
+                plain == b"A normal subtitle line.",
+                format!("got {:?}", s(&plain)),
+            ),
+        ),
+        (
+            "two-part ## subtitle advances into silent follow-up entry",
+            sim::probe::check(
+                e6 == b"First line."
+                    && e7 == b"Second line for silent follow-up."
+                    && e8 == b"After queue drains.",
+                format!("e6={:?}, e7={:?}, e8={:?}", s(&e6), s(&e7), s(&e8)),
+            ),
+        ),
+        (
+            "whitespace-only ## segment yields blank beat",
+            sim::probe::check(
+                b1 == b"Part 1" && b2.is_empty() && b3 == b"Part 3" && b4 == b"Part 4",
+                format!(
+                    "b1={:?}, b2={:?}, b3={:?}, b4={:?}",
+                    s(&b1),
+                    s(&b2),
+                    s(&b3),
+                    s(&b4)
+                ),
+            ),
+        ),
+        (
+            "repeated calls for same entry stay on current chunk",
+            sim::probe::check(
+                frame1 == b"Head" && frame2 == b"Head" && frame3 == b"Tail",
+                format!(
+                    "frame1={:?}, frame2={:?}, frame3={:?}",
+                    s(&frame1),
+                    s(&frame2),
+                    s(&frame3)
+                ),
+            ),
+        ),
+        (
+            "clear and conversation change drop queued chunks",
+            sim::probe::check(
+                after_clear == b"Fresh" && switched == b"ConvB",
+                format!(
+                    "after_clear={:?}, switched={:?}",
+                    s(&after_clear),
+                    s(&switched)
+                ),
+            ),
+        ),
+        (
+            "more than eight ## chunks remain unsplit",
+            sim::probe::check(
+                nine_first == nine && nine_next == b"After nine",
+                format!(
+                    "nine_first={:?}, nine_next={:?}",
+                    s(&nine_first),
+                    s(&nine_next)
                 ),
             ),
         ),
