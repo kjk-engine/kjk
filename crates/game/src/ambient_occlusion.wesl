@@ -2,9 +2,9 @@
 // (`ambient_occlusion`). Three compute passes, one after another, each built
 // from this file with its own shader def.
 //
-// These are Bevy 0.19.1's own passes (`bevy_pbr/src/ssao/`, MIT or Apache
-// 2.0): `preprocess_depth.wgsl` as DEPTH_PASS, `ssao.wgsl` as
-// OCCLUSION_PASS and `spatial_denoise.wgsl` as DENOISE_PASS. The occlusion
+// These are Bevy 0.20.1's own passes (`bevy_pbr/src/ssao/`, MIT or Apache
+// 2.0): `preprocess_depth.wesl` as DEPTH_PASS, `ssao.wesl` as
+// OCCLUSION_PASS and `spatial_denoise.wesl` as DENOISE_PASS. The occlusion
 // is Bevy's visibility bitmask method, which is based on Intel's XeGTAO.
 //
 // Two things are changed. The first is the size of the frame. Bevy measures
@@ -18,6 +18,11 @@
 // (`textureDimensions`). At the window's size the three sizes are the same.
 // The passes also run over the drawn frame only. The second change is how a
 // span of the horizon is counted (`updateSectors`).
+//
+// The occlusion pass also leaves the sky unoccluded, fades the occlusion out
+// between 48 and 65 metres from the camera, and works out a point's place
+// in the room exactly under a perspective projection
+// (`reconstruct_view_space_position`).
 
 import bevy_render::view::View;
 import bevy_render::globals::Globals;
@@ -87,7 +92,7 @@ fn preprocess_depth(@builtin(global_invocation_id) global_id: vec3<u32>, @builti
     let pixel_coordinates2 = pixel_coordinates0 + vec2<i32>(0i, 1i);
     let pixel_coordinates3 = pixel_coordinates0 + vec2<i32>(1i, 1i);
     // Changed from Bevy: the depth texture's own size.
-    let depths_uv = vec2<f32>(pixel_coordinates0) / vec2<f32>(textureDimensions(input_depth));
+    let depths_uv = (vec2<f32>(pixel_coordinates0) + view.viewport.xy) / vec2<f32>(textureDimensions(input_depth));
     let depths = textureGather(input_depth, point_clamp_sampler, depths_uv, vec2<i32>(1i, 1i));
     textureStore(preprocessed_depth_mip0, pixel_coordinates0, vec4<f32>(depths.w, 0.0, 0.0, 0.0));
     textureStore(preprocessed_depth_mip0, pixel_coordinates1, vec4<f32>(depths.z, 0.0, 0.0, 0.0));
@@ -148,7 +153,11 @@ fn preprocess_depth(@builtin(global_invocation_id) global_id: vec3<u32>, @builti
 }
 @group(0) @binding(4) var depth_differences: texture_storage_2d<r32uint, write>;
 @group(0) @binding(5) var<uniform> globals: Globals;
-@group(0) @binding(6) var<uniform> thickness: f32;
+struct SsaoSettings {
+    radius: f32,
+    thickness: f32,
+}
+@group(0) @binding(6) var<uniform> settings: SsaoSettings;
 
 fn load_noise(pixel_coordinates: vec2<i32>) -> vec2<f32> {
     var index = textureLoad(hilbert_index_lut, pixel_coordinates % 64, 0).r;
@@ -224,8 +233,10 @@ fn calculate_pair_depth_differences(left_px: vec2<i32>, right_px: vec2<i32>, has
 }
 
 fn load_normal_view_space_px(pixel_coordinates: vec2<i32>) -> vec3<f32> {
+    // As in Bevy 0.20, the normals are read at the view's offset in the texture.
     let max_px = vec2<i32>(textureDimensions(normals, 0)) - vec2<i32>(1);
-    var world_normal = textureLoad(normals, clamp(pixel_coordinates, vec2<i32>(0), max_px), 0).xyz;
+    let at_px = clamp(pixel_coordinates + vec2<i32>(view.viewport.xy), vec2<i32>(0), max_px);
+    var world_normal = textureLoad(normals, at_px, 0).xyz;
     world_normal = (world_normal * 2.0) - 1.0;
     let view_from_world = mat3x3<f32>(
         view.view_from_world[0].xyz,
@@ -290,8 +301,9 @@ fn processSample(
     let dv = dot(delta_position, view_vec);
     let d2 = dot(delta_position, delta_position);
     let cos_front = dv * inverseSqrt(max(d2, 1e-12));
-    let d2_back = d2 + thickness * (thickness - 2.0 * dv);
-    let cos_back = (dv - thickness) * inverseSqrt(max(d2_back, 1e-12));
+    let t = settings.thickness;
+    let d2_back = d2 + t * (t - 2.0 * dv);
+    let cos_back = (dv - t) * inverseSqrt(max(d2_back, 1e-12));
 
     var front_back_horizon = vec2(
         fast_acos(clamp(cos_front, -1.0, 1.0)),
@@ -341,7 +353,6 @@ fn ssao(@builtin(global_invocation_id) global_id: vec3<u32>) {
 }
     let slice_count = f32(constants::SLICE_COUNT);
     let samples_per_slice_side = f32(constants::SAMPLES_PER_SLICE_SIDE);
-    let effect_radius = 0.5 * 1.457;
 
     if pixel_depth <= 1e-6 {
         textureStore(ambient_occlusion, pixel_coordinates, vec4<f32>(1.0, 0.0, 0.0, 0.0));
@@ -371,7 +382,8 @@ fn ssao(@builtin(global_invocation_id) global_id: vec3<u32>) {
     let view_vec = normalize(-pixel_position);
 
     let noise = load_noise(pixel_coordinates);
-    let sample_scale = (-0.5 * effect_radius * proj[0][0]) / pixel_position.z;
+    let safe_radius = max(settings.radius, 0.0001);
+    let sample_scale = (-0.5 * safe_radius * proj[0][0]) / pixel_position.z;
 
     let min_uv = 0.5 * inv_drawn_size;
     let max_uv = vec2<f32>(1.0) - min_uv;

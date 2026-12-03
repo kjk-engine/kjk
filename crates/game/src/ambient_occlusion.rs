@@ -15,7 +15,7 @@
 //! has none either, as Bevy's own pass has none there.
 //!
 //! The occlusion is worked out from the scene camera's depth and normal
-//! prepass, before the main pass, by Bevy 0.19.1's own method: its
+//! prepass, before the main pass, by Bevy 0.20.1's own method: its
 //! `ScreenSpaceAmbientOcclusion` pass. Its three compute passes are run here
 //! from a copy of its shaders (`ambient_occlusion.wesl`), for one reason.
 //! Bevy's passes measure a place on the frame by the window's size. Under an
@@ -72,7 +72,7 @@ use bevy::render::render_resource::binding_types::{
 use bevy::render::render_resource::{
     BindGroupLayoutDescriptor, BindGroupLayoutEntries, CachedComputePipelineId,
     ComputePassDescriptor, ComputePipelineDescriptor, PipelineCache, SamplerBindingType,
-    ShaderStages, StorageTextureAccess, TextureFormat, TextureSampleType, TextureUsages,
+    ShaderStages, ShaderType, StorageTextureAccess, TextureFormat, TextureSampleType, TextureUsages,
 };
 use bevy::render::renderer::{RenderAdapter, RenderContext, RenderDevice, ViewQuery};
 use bevy::render::view::{ViewUniform, ViewUniformOffset};
@@ -226,8 +226,8 @@ pub(crate) fn active_level(
 pub(crate) fn component(
     quality_level: ScreenSpaceAmbientOcclusionQualityLevel,
 ) -> ScreenSpaceAmbientOcclusion {
-    // Bevy 0.20 added `radius`. Its default is the radius Bevy 0.19's shader
-    // used, so the pass reaches as far as before.
+    // Bevy 0.20 added `radius`. Its default, 0.7285 metres, is the radius
+    // that Bevy 0.19's shader used, so the pass reaches as far as before.
     ScreenSpaceAmbientOcclusion {
         quality_level,
         constant_object_thickness: THICKNESS,
@@ -441,6 +441,14 @@ struct Pipelines {
     half_float: bool,
 }
 
+/// The layout of Bevy's settings buffer, which Bevy keeps private: the
+/// radius and the thickness, `ambient_occlusion.wesl`'s `SsaoSettings`.
+#[derive(ShaderType)]
+struct SettingsUniform {
+    radius: f32,
+    thickness: f32,
+}
+
 /// A view's occlusion pipeline.
 #[derive(Component)]
 struct OcclusionPipeline {
@@ -496,7 +504,7 @@ fn init(mut commands: Commands, adapter: Res<RenderAdapter>, cache: Res<Pipeline
                 texture_storage_2d(format, StorageTextureAccess::WriteOnly),
                 texture_storage_2d(TextureFormat::R32Uint, StorageTextureAccess::WriteOnly),
                 uniform_buffer::<GlobalsUniform>(false),
-                uniform_buffer::<f32>(false),
+                uniform_buffer::<SettingsUniform>(false),
             ),
         ),
     );
