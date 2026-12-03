@@ -32,7 +32,11 @@ use bevy::render::render_resource::{
 };
 use bevy::render::renderer::RenderDevice;
 use bevy::render::storage::ShaderBuffer;
-use bevy::render::view::NoIndirectDrawing;
+use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
+use bevy::render::view::{
+    NoIndirectDrawing, ResolveCompositingSpaces, ResolvedCompositingSpace, prepare_view_targets,
+};
+use bevy::render::{Render, RenderApp, RenderSystems};
 use console::{AnimationTime, CameraPose, CameraRequest, CaptureTarget, DumpFacts};
 
 use crate::material::{
@@ -360,6 +364,16 @@ impl Plugin for ScenePlugin {
         // still hold the world as drawn, and resolving them over the frame
         // undid every pass between whenever it drew anything.
         app.add_plugins(bevy_post_process::msaa_writeback::MsaaWritebackPlugin);
+        app.add_plugins(ExtractComponentPlugin::<EncodedView>::default());
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render_app.add_systems(
+                Render,
+                keep_encoded_views
+                    .in_set(RenderSystems::CreateViews)
+                    .after(ResolveCompositingSpaces)
+                    .before(prepare_view_targets),
+            );
+        }
         app.add_plugins(crate::visual_settings::VisualSettingsPlugin)
             .add_plugins((
                 OdysseyMaterialPlugin,
@@ -927,7 +941,32 @@ pub(crate) fn encoded_view() -> impl Bundle {
         Tonemapping::None,
         DebandDither::Disabled,
         CompositingSpace::Srgb,
+        EncodedView,
     )
+}
+
+/// On a camera made by `encoded_view`.
+///
+/// Bevy 0.20 accepts `CompositingSpace::Srgb` only on a `Camera2d` and its
+/// stack. On a `Camera3d` it still gives the view its `Rgba8Unorm` texture,
+/// but it resolves the view's space to linear. Bevy would then clear the
+/// texture with linear values and copy it to the window without decoding it,
+/// so every encoded value would be encoded a second time.
+/// `keep_encoded_views` resolves these views to sRGB again after Bevy.
+#[derive(Component, ExtractComponent, Clone, Copy)]
+#[extract_app(bevy::render::RenderApp)]
+pub(crate) struct EncodedView;
+
+/// Puts back the sRGB space of every view made by `encoded_view`, after Bevy
+/// resolved it to linear. The clear and the final copy to the window read it.
+fn keep_encoded_views(
+    mut views: Query<&mut ResolvedCompositingSpace, With<EncodedView>>,
+) {
+    for mut space in &mut views {
+        if space.0 != Some(CompositingSpace::Srgb) {
+            space.0 = Some(CompositingSpace::Srgb);
+        }
+    }
 }
 
 /// A camera drawing over the world on its target, at `order` (the fade,
