@@ -633,7 +633,7 @@ fn find_in_resolver_ranks<'a>(
 fn find_mount_file(base: &BaseWorld<'_>, rel: &str) -> Option<std::path::PathBuf> {
     let mount = base.mount?;
     let norm = normalize_rel_path(rel).ok()?;
-    let folders: Vec<_> = mount.mod_folders().collect();
+    let folders: Vec<_> = mount.overlay_dirs().collect();
     for (_, dir) in folders.into_iter().rev() {
         if let Ok(idx) = DirIndex::build(dir)
             && let Some(p) = idx.get(&norm)

@@ -1000,6 +1000,7 @@ fn store_cache_manifest_collision_extra_files_and_invalidation() {
             name: "install".to_string(),
             kind: LayerKind::Install,
             path: None,
+            namespace: None,
             enabled: true,
         }],
         rules_override: None,

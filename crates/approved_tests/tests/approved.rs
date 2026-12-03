@@ -10397,6 +10397,7 @@ fn synthetic_layered_resolver(
         talk,
         lent: None,
         rows: Arc::default(),
+        overlay_dirs: Vec::new(),
     }
 }
 

@@ -24,6 +24,7 @@ bevy_post_process.workspace = true
 vfs.workspace = true
 fmt_odyssey.workspace = true
 script_ncs.workspace = true
+patcher.workspace = true
 store.workspace = true
 ui.workspace = true
 fmt_ja.workspace = true
