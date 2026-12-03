@@ -659,9 +659,14 @@ impl Plugin for ShadowTilesPlugin {
             .add_systems(ExtractSchedule, extract)
             .add_systems(RenderStartup, (init, skin_once::init))
             .add_systems(Render, prepare.in_set(RenderSystems::PrepareBindGroups))
+            // The GPU load meter's first timestamp is queued in `Begin`. The
+            // atlas pass must be queued after it, or the meter leaves the pass
+            // out of the frame's GPU time. The two systems share no data, so
+            // only this explicit order keeps them in turn on Bevy 0.20.
             .add_systems(
                 RenderGraph,
                 draw.in_set(RenderGraphSystems::Render)
+                    .after(RenderGraphSystems::Begin)
                     .before(bevy::core_pipeline::schedule::camera_driver),
             );
     }

@@ -109,8 +109,13 @@ pub(crate) fn graph_ended(render: Res<RenderTimes>) {
     }
 }
 
-pub(crate) fn render_started(render: Res<RenderTimes>) {
-    if let Ok(mut samples) = render.0.lock() {
+/// Takes the whole world, although it only reads `RenderTimes`. Bevy 0.20
+/// keeps the render sets in turn only for systems whose data conflict, and
+/// an exclusive system conflicts with every other system. So this system
+/// runs before every system of the later render sets, and the render time
+/// covers the whole schedule. The same holds for `render_ended`.
+pub(crate) fn render_started(world: &mut World) {
+    if let Ok(mut samples) = world.resource::<RenderTimes>().0.lock() {
         samples.started = Some(Instant::now());
     }
 }
@@ -204,8 +209,11 @@ pub(crate) fn count_gpu_objects(
     samples.gpu_objects = Some(serde_json::Value::Object(counts));
 }
 
-pub(crate) fn render_ended(render: Res<RenderTimes>) {
-    if let Ok(mut samples) = render.0.lock()
+/// Exclusive for the reason given at `render_started`. It runs after
+/// every system of the earlier render sets, including `graph_ended`,
+/// `render_views` and `count_gpu_objects`, whose samples it keeps.
+pub(crate) fn render_ended(world: &mut World) {
+    if let Ok(mut samples) = world.resource::<RenderTimes>().0.lock()
         && let Some(started) = samples.started.take()
     {
         let ms = started.elapsed().as_secs_f32() * 1000.0;
