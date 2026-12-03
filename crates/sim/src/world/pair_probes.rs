@@ -724,31 +724,39 @@ fn raise_ms() -> u64 {
     rules::DEFAULTS.weapons_in_hand.change.raise_ms as u64
 }
 
-/// One right-gun shot, then the pair put away and an [Attack] tap draws it:
-/// no bolt leaves before the raise ends, and the first one is the right
-/// gun's.
+/// One right-gun shot, then the pair put away and drawn again by [Attack].
+/// A tap fires no bolt before the raise ends. Held through the raise, the
+/// first bolt is the right gun's and leaves after the raise.
 fn holster_draw() -> Result<String, String> {
-    let mut range = Range::new(pair())?;
-    range.run(200, idle());
-    while range.fired.is_empty() {
-        range.run(MSEC, firing());
-    }
-    range.run(1000, idle());
-    holster(&mut range);
-    range.run(500, idle());
-    let before = range.fired.len();
-    let pressed = range.tick * u64::from(MSEC);
-    range.run(MSEC, firing());
-    range.run(2000, idle());
-    let sides = range.sides(before);
-    let first = range.fired.get(before).map(|bolt| bolt.ms);
-    check(
-        sides.first() != Some(&true) && first.is_none_or(|ms| ms >= pressed + raise_ms()),
-        format!(
-            "drawn at {pressed} ms, raise {} ms, first bolt at {first:?}, sides {sides:?}",
+    let mut out = String::new();
+    let mut failed = false;
+    for held in [false, true] {
+        let mut range = Range::new(pair())?;
+        range.run(200, idle());
+        while range.fired.is_empty() {
+            range.run(MSEC, firing());
+        }
+        range.run(1000, idle());
+        holster(&mut range);
+        range.run(500, idle());
+        let before = range.fired.len();
+        let pressed = range.tick * u64::from(MSEC);
+        if held {
+            range.run(2000, firing());
+        } else {
+            range.run(MSEC, firing());
+            range.run(2000, idle());
+        }
+        let sides = range.sides(before);
+        let first = range.fired.get(before).map(|bolt| bolt.ms);
+        let early = first.is_some_and(|ms| ms < pressed + raise_ms());
+        failed |= early || sides.first() == Some(&true) || (held && sides.is_empty());
+        out += &format!(
+            "held {held}: drawn at {pressed} ms, raise {} ms, first bolt at {first:?}, sides {sides:?}; ",
             raise_ms()
-        ),
-    )
+        );
+    }
+    check(!failed, out)
 }
 
 /// A Rapid Shot cut short by the holster fires no more bolts. Drawn again
@@ -757,7 +765,7 @@ fn holster_draw() -> Result<String, String> {
 fn holster_burst() -> Result<String, String> {
     let mut out = String::new();
     let mut failed = false;
-    for draw in ["key", "attack"] {
+    for key in [true, false] {
         let mut range = Range::new(trained(&feats::RAPID_SHOT[..1]))?;
         range.run(200, idle());
         while range.fired.is_empty() {
@@ -766,20 +774,21 @@ fn holster_burst() -> Result<String, String> {
         holster(&mut range);
         range.run(2000, idle());
         let away = range.fired.len();
-        if draw == "key" {
+        if key {
             range.fighter(|fighter, _| fighter.sheath = crate::combat::Sheath::Drawn);
         }
         let pressed = range.tick * u64::from(MSEC);
-        range.run(2000, if draw == "key" { idle() } else { firing() });
+        range.run(2000, if key { idle() } else { firing() });
         let sides = range.sides(away);
         let first = range.fired.get(away).map(|bolt| bolt.ms);
-        let bad = match draw {
-            "key" => !sides.is_empty(),
-            _ => sides.first() != Some(&false) || first.is_some_and(|ms| ms < pressed + raise_ms()),
+        let bad = if key {
+            !sides.is_empty()
+        } else {
+            sides.first() != Some(&false) || first.is_some_and(|ms| ms < pressed + raise_ms())
         };
         failed |= bad || away != 1;
         out += &format!(
-            "{draw}: {away} bolt(s) before the holster ended, then {sides:?} from {first:?}, pressed at {pressed}; "
+            "Draw key {key}: {away} bolt(s) before the holster ended, then {sides:?} from {first:?}, pressed at {pressed}; "
         );
     }
     check(!failed, out)

@@ -615,9 +615,12 @@ impl Move<'_, '_> {
                 play_flags::OVER_ANY,
             );
             let timer = arms.fighter.weapon_wait_ms.max(0);
-            let raise = self.rules.weapons_in_hand.change.raise_ms;
-            arms.fighter.weapon_wait_ms = timer + raise;
-            arms.fighter.shooting.off_ms = arms.fighter.shooting.off_ms.max(0) + raise;
+            arms.fighter.weapon_wait_ms = timer + self.rules.weapons_in_hand.change.raise_ms;
+            arms.fighter.shooting.off_ms = arms
+                .fighter
+                .shooting
+                .off_ms
+                .max(arms.fighter.weapon_wait_ms);
             // The gun was down, so a Sniper Shot that was steadying is
             // dropped.
             arms.fighter.shooting.lower();
