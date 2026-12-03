@@ -114,6 +114,15 @@ impl Plugin for HeatHazePlugin {
 /// removing an older frame's `ViewTransmissionTexture`). Also clears any
 /// stale `ViewTransmissionTexture` left on non-scene cameras whose transmissive
 /// phase emptied.
+type TransmissionViewItem = (
+    Entity,
+    &'static ExtractedCamera,
+    &'static ExtractedView,
+    Option<&'static ScreenSpaceTransmission>,
+    Has<KeepTransmission>,
+    Has<ViewTransmissionTexture>,
+);
+
 #[allow(clippy::too_many_arguments)]
 fn maintain_transmission_texture(
     mut commands: Commands,
@@ -123,14 +132,7 @@ fn maintain_transmission_texture(
     alpha_mask_3d_phases: Res<ViewBinnedRenderPhases<AlphaMask3d>>,
     transmissive_3d_phases: Res<ViewSortedRenderPhases<Transmissive3d>>,
     transparent_3d_phases: Res<ViewSortedRenderPhases<Transparent3d>>,
-    views_3d: Query<(
-        Entity,
-        &ExtractedCamera,
-        &ExtractedView,
-        Option<&ScreenSpaceTransmission>,
-        Has<KeepTransmission>,
-        Has<ViewTransmissionTexture>,
-    )>,
+    views_3d: Query<TransmissionViewItem>,
 ) {
     let mut textures = HashMap::new();
     for (entity, camera, view, transmission, keep, has_transmission) in &views_3d {
