@@ -4,7 +4,7 @@
 use bevy::prelude::*;
 
 use super::hang::{Around, CONTACT_MARGIN, Pose, rest_pose};
-use super::{HiltStowShape, HipRig};
+use super::{HiltKind, HiltStowShape, HipRig, closest_between_tapered};
 use crate::probe_kit::{check, not_installed};
 use crate::viewer::{self, Placed};
 use crate::weapons::arm;
@@ -163,5 +163,253 @@ pub(super) fn rest_poses() -> Result<String, String> {
     check(
         wrong.is_empty(),
         format!("wrong: {wrong:?}; {}", lines.join("; ")),
+    )
+}
+
+/// The deepest (metres) any point of `pose`'s whole length lies inside
+/// `around`'s capsules.
+fn whole_length_sink(shape: &HiltStowShape, pose: &Pose, around: &Around) -> f32 {
+    let (from, to) = pose.ends(shape);
+    let min_dist = around
+        .capsules
+        .iter()
+        .map(|capsule| closest_between_tapered(from, to, capsule).distance)
+        .fold(f32::INFINITY, f32::min);
+    (shape.radius - min_dist).max(0.0)
+}
+
+/// Every player body (`pfb*`, `pmb*`) in K1 and TSL, on both hips, with
+/// K1's single, short and double-bladed hilts, across a 2° grid of lateral
+/// pelvis tilt (-20°..+20°) and thigh spread (-10°..+40°).
+pub(super) fn survey() -> Result<String, String> {
+    const TILT_MAX_HALF: i32 = 10; // -20..=+20 in 2° steps
+    const SPREAD_RANGE: (i32, i32) = (-5, 20); // -10..=+40 in 2° steps
+    const TILT_JUMP_MOST: f32 = 4.0;
+    const SPREAD_JUMP_MOST: f32 = 8.0;
+    const ZERO_LEAN_TOL: f32 = 1.5;
+
+    let Some(k1) = crate::k1_resolver() else {
+        return Ok(not_installed(vfs::Game::Kotor1));
+    };
+    let shapes = HILTS
+        .iter()
+        .map(|name| shape_of(&k1, name).map(|shape| (*name, shape)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let discovery = crate::discover();
+    let games = [
+        ("K1", vfs::Game::Kotor1, Some(k1)),
+        (
+            "TSL",
+            vfs::Game::Kotor2,
+            crate::installs::open(&discovery, vfs::Game::Kotor2)
+                .and_then(|install| install.resolver(None))
+                .ok(),
+        ),
+    ];
+
+    let tilts: Vec<i32> = (-TILT_MAX_HALF..=TILT_MAX_HALF).map(|i| i * 2).collect();
+    let spreads: Vec<i32> = (SPREAD_RANGE.0..=SPREAD_RANGE.1).map(|i| i * 2).collect();
+
+    let mut bodies_checked = 0usize;
+    let mut wrong = Vec::new();
+    let mut worst_tilt_jump = (0.0_f32, String::new());
+    let mut worst_spread_jump = (0.0_f32, String::new());
+    let mut worst_zero = (0.0_f32, String::new());
+    let mut worst_sink = [(0.0_f32, String::new()), (0.0_f32, String::new())];
+
+    for (game_name, _game, resolver) in &games {
+        let Some(resolver) = resolver else {
+            continue;
+        };
+        let mut names: Vec<String> = resolver
+            .names(fmt_odyssey::ResType::MDL)
+            .into_iter()
+            .filter(|name| name.starts_with("pfb") || name.starts_with("pmb"))
+            .collect();
+        names.sort();
+        names.dedup();
+        for body in names {
+            let Some(ir) = viewer::model(resolver, &body)? else {
+                continue;
+            };
+            let Some(rig) = HipRig::of(&ir) else {
+                continue;
+            };
+            bodies_checked += 1;
+            let rest = crate::cast::rest_of(&ir);
+            let local = |node: usize| {
+                let (_, translation, rotation) = rest[node];
+                Transform::from_translation(translation).with_rotation(rotation)
+            };
+            for (hilt_name, shape) in &shapes {
+                let sink_slot = usize::from(shape.kind == HiltKind::Double);
+                for side in 0..2 {
+                    let (thigh, shin) = (local(rig.thighs[side]), local(rig.shins[side]));
+                    let fit = super::fit::of(&rig, shape, side);
+                    let fit_lean = fit.lean.0.hypot(fit.lean.1);
+                    let mut grid: Vec<Vec<(f32, Pose)>> = Vec::with_capacity(tilts.len());
+                    for &tilt in &tilts {
+                        let pelvis_rot = Quat::from_rotation_y((tilt as f32).to_radians());
+                        let gravity = pelvis_rot.inverse() * Vec3::NEG_Z;
+                        let mut row = Vec::with_capacity(spreads.len());
+                        for &spread in &spreads {
+                            let spread_hip = Quat::from_rotation_y(
+                                (-(spread as f32) * rig.out[side]).to_radians(),
+                            );
+                            let spread_thigh = rig.turn * spread_hip * rig.turn.inverse();
+                            let posed_thigh = Transform {
+                                rotation: spread_thigh * thigh.rotation,
+                                ..thigh
+                            };
+                            let around =
+                                Around::of(&rig, shape, side, (posed_thigh, shin), gravity);
+                            let pose = rest_pose(shape, &rig, side, &around);
+                            let turn_deg = pose.along.angle_between(around.down).to_degrees();
+                            let sink = whole_length_sink(shape, &pose, &around);
+                            let tag = format!(
+                                "{game_name} {body} {hilt_name} s{side} tilt {tilt}° spread {spread}°"
+                            );
+                            if sink > worst_sink[sink_slot].0 {
+                                worst_sink[sink_slot] = (sink, tag);
+                            }
+                            if tilt == 0 && spread == 0 {
+                                let diff = (turn_deg - fit_lean).abs();
+                                if diff > worst_zero.0 {
+                                    worst_zero =
+                                        (diff, format!("{game_name} {body} {hilt_name} s{side}"));
+                                }
+                                if diff > ZERO_LEAN_TOL {
+                                    wrong.push(format!(
+                                        "{game_name} {body} {hilt_name} s{side} zero {turn_deg:.2}° vs fit {fit_lean:.2}°"
+                                    ));
+                                }
+                            }
+                            row.push((turn_deg, pose));
+                        }
+                        grid.push(row);
+                    }
+                    let mut max_tilt_jump = 0.0_f32;
+                    let mut tilt_jump_at = String::new();
+                    let mut max_spread_jump = 0.0_f32;
+                    let mut spread_jump_at = String::new();
+                    for ti in 0..tilts.len() {
+                        for si in 0..spreads.len() {
+                            let cur = grid[ti][si].0;
+                            if ti + 1 < tilts.len() {
+                                let d = (grid[ti + 1][si].0 - cur).abs();
+                                if d > max_tilt_jump {
+                                    max_tilt_jump = d;
+                                    tilt_jump_at = format!(
+                                        "tilt {}..{}° spread {}°",
+                                        tilts[ti],
+                                        tilts[ti + 1],
+                                        spreads[si]
+                                    );
+                                }
+                            }
+                            if si + 1 < spreads.len() {
+                                let d = (grid[ti][si + 1].0 - cur).abs();
+                                if d > max_spread_jump {
+                                    max_spread_jump = d;
+                                    spread_jump_at = format!(
+                                        "tilt {}° spread {}..{}°",
+                                        tilts[ti],
+                                        spreads[si],
+                                        spreads[si + 1]
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    if max_tilt_jump > worst_tilt_jump.0 {
+                        worst_tilt_jump = (
+                            max_tilt_jump,
+                            format!("{game_name} {body} {hilt_name} s{side} ({tilt_jump_at})"),
+                        );
+                    }
+                    if max_spread_jump > worst_spread_jump.0 {
+                        worst_spread_jump = (
+                            max_spread_jump,
+                            format!("{game_name} {body} {hilt_name} s{side} ({spread_jump_at})"),
+                        );
+                    }
+                    if max_tilt_jump > TILT_JUMP_MOST {
+                        wrong.push(format!(
+                            "{game_name} {body} {hilt_name} s{side} tilt jump {max_tilt_jump:.2}° at {tilt_jump_at}"
+                        ));
+                    }
+                    if max_spread_jump > SPREAD_JUMP_MOST {
+                        wrong.push(format!(
+                            "{game_name} {body} {hilt_name} s{side} spread jump {max_spread_jump:.2}° at {spread_jump_at}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    check(
+        bodies_checked > 0 && wrong.is_empty(),
+        format!(
+            "bodies={bodies_checked}, wrong={wrong:?}, worst tilt jump {:.2}° ({}), worst spread jump {:.2}° ({}), worst zero diff {:.2}° ({}), worst whole-length sink single/short {:.2} cm ({}) double {:.2} cm ({})",
+            worst_tilt_jump.0,
+            worst_tilt_jump.1,
+            worst_spread_jump.0,
+            worst_spread_jump.1,
+            worst_zero.0,
+            worst_zero.1,
+            worst_sink[0].0 * 100.0,
+            worst_sink[0].1,
+            worst_sink[1].0 * 100.0,
+            worst_sink[1].1,
+        ),
+    )
+}
+
+/// On K1's `pfbam`, `pfbcm`, `pfbdm` and `pfbem`, with `s_female03`
+/// `pause1`'s lateral pelvis roll (-13.5°) and the standing right thigh
+/// held vertical in world space, the resting turn stays within 3° of the
+/// fitted lean.
+pub(super) fn reported_pose() -> Result<String, String> {
+    const REPORTED: [&str; 4] = ["pfbam", "pfbcm", "pfbdm", "pfbem"];
+    const PAUSE1_ROLL: f32 = -13.5;
+    const TOLERANCE: f32 = 3.0;
+
+    let Some(k1) = crate::k1_resolver() else {
+        return Ok(not_installed(vfs::Game::Kotor1));
+    };
+    let shape = shape_of(&k1, "w_lghtsbr_001")?;
+    let pelvis_rot = Quat::from_rotation_y(PAUSE1_ROLL.to_radians());
+    let gravity = pelvis_rot.inverse() * Vec3::NEG_Z;
+    let mut lines = Vec::new();
+    let mut wrong = Vec::new();
+    for body in REPORTED {
+        let ir = viewer::model(&k1, body)?.ok_or(format!("{body}: no model"))?;
+        let rig = HipRig::of(&ir).ok_or(format!("{body}: no rig"))?;
+        let rest = crate::cast::rest_of(&ir);
+        let local = |node: usize| {
+            let (_, translation, rotation) = rest[node];
+            Transform::from_translation(translation).with_rotation(rotation)
+        };
+        let (thigh, shin) = (local(rig.thighs[0]), local(rig.shins[0]));
+        let counter = rig.turn * pelvis_rot.inverse() * rig.turn.inverse();
+        let posed_thigh = Transform {
+            rotation: counter * thigh.rotation,
+            ..thigh
+        };
+        let around = Around::of(&rig, &shape, 0, (posed_thigh, shin), gravity);
+        let pose = rest_pose(&shape, &rig, 0, &around);
+        let fit = super::fit::of(&rig, &shape, 0);
+        let fit_lean = fit.lean.0.hypot(fit.lean.1);
+        let turn = pose.along.angle_between(around.down).to_degrees();
+        let diff = (turn - fit_lean).abs();
+        lines.push(format!("{body}: turn {turn:.2}° (fit {fit_lean:.2}°)"));
+        if diff > TOLERANCE {
+            wrong.push(format!("{body}: {turn:.2}° vs fit {fit_lean:.2}°"));
+        }
+    }
+    check(
+        wrong.is_empty(),
+        format!("wrong: {wrong:?}; {}", lines.join(", ")),
     )
 }

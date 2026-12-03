@@ -21,6 +21,10 @@ use super::{HiltStowShape, HipRig, closest_between_tapered};
 pub struct Fit {
     /// Where its belt loop hangs (hip frame).
     pub belt: Vec3,
+    /// The point of the hilt's axis at the loop's height in the fitted
+    /// pose (hip frame). The hilt turns about this point at rest and in
+    /// its swing, however the pelvis tilts.
+    pub top: Vec3,
     /// How far it leans back and out at rest (degrees).
     pub lean: (f32, f32),
     /// How much narrower (metres) the capsules of the hips, the thigh and
@@ -179,6 +183,7 @@ pub fn fit(rig: &HipRig, shape: &HiltStowShape, side: usize) -> Fit {
     });
     Fit {
         belt,
+        top: pose.top,
         lean,
         narrower,
         clears_arm,
