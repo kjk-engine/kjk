@@ -119,8 +119,9 @@ pub struct MeshIr {
     pub skinned: bool,
     /// The mesh header's shadow flag: the mesh casts shadows.
     pub shadow: bool,
-    /// The mesh header's `backgroundgeometry` flag: drawn behind room walls
-    /// (skyboxes / backdrops) rather than occluding foreground interiors.
+    /// The mesh header's `backgroundgeometry` flag. Note: TSL sets this flag
+    /// on foreground terrain, buildings, and trees (e.g. `601danb`, `605danj`),
+    /// so renderers must keep normal depth testing and depth writes.
     pub background: bool,
     /// Rest-pose self-illumination, (0, 0, 0) when the node has none.
     pub self_illum: [f32; 3],

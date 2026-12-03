@@ -321,7 +321,7 @@ fn canonical_surface(surface: Surface) -> Surface {
 fn format_odyssey_pair(spec: WarmupSpec, shape: &str) -> String {
     let b = |v: bool| u8::from(v);
     format!(
-        "odyssey {} {} {} {} {} {} {} {} {} {} {} {shape}",
+        "odyssey {} {} {} {} {} {} {} {} {} {} {shape}",
         canonical_surface(spec.surface).name(),
         b(spec.culled),
         b(spec.particles),
@@ -329,7 +329,6 @@ fn format_odyssey_pair(spec: WarmupSpec, shape: &str) -> String {
         b(spec.cut),
         b(spec.motion_only),
         b(spec.on_top),
-        b(spec.background),
         b(spec.glowing),
         b(spec.water),
         b(spec.ocean_shore),
@@ -407,7 +406,6 @@ fn spawn_pair_stand_ins(
                 cut,
                 motion_only,
                 on_top,
-                background,
                 glowing,
                 water,
                 ocean_shore,
@@ -423,7 +421,6 @@ fn spawn_pair_stand_ins(
                     Some(cut),
                     Some(motion_only),
                     Some(on_top),
-                    Some(background),
                     Some(glowing),
                     Some(water),
                     Some(ocean_shore),
@@ -436,7 +433,6 @@ fn spawn_pair_stand_ins(
                     parse_bool_flag(cut),
                     parse_bool_flag(motion_only),
                     parse_bool_flag(on_top),
-                    parse_bool_flag(background),
                     parse_bool_flag(glowing),
                     parse_bool_flag(water),
                     parse_bool_flag(ocean_shore),
@@ -453,7 +449,6 @@ fn spawn_pair_stand_ins(
                     cut,
                     motion_only,
                     on_top,
-                    background,
                     glowing,
                     water,
                     ocean_shore,
