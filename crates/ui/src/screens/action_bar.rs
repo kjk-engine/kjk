@@ -12,7 +12,7 @@ use fmt_odyssey::gui::{Border, Control, Gui, Kind as ControlKind, Rect};
 use crate::draw::{DrawList, Quad};
 use crate::input::Key;
 use crate::intent::{BarContent, BarEdit, GameAction, Intent};
-use crate::paint::{ControlState, Painter, rect_of};
+use crate::paint::{ControlState, Look, Painter, rect_of};
 use crate::screen::Pointer;
 use crate::screens::hud::{CROSS_SLOTS, cross};
 use crate::screens::next_id;
@@ -69,10 +69,9 @@ fn row_slot_wide(wide: i32) -> i32 {
 /// controller plays (layout pixels). It is a third of the row's gap, so the
 /// four slots stand close together, as the face buttons do.
 const CROSS_GAP: i32 = SLOT_GAP / 3;
-/// KOTOR 2's square item frame (the equip page's `BTN_INV_HEAD`): its
-/// corner and edge pictures, its thickness, and its colour at rest and
-/// with the focus. Each icon of the grid stands in one.
-const PICK_FRAME: (&str, &str, i32) = ("uibit_brdr_16wc", "uibit_brdr_16we", 16);
+/// KOTOR 2's square item frame (the equip page's `BTN_INV_HEAD`), which is
+/// its rim: its colour at rest and with the focus. Each icon of the grid
+/// stands in one.
 const PICK_COLOR: [[f32; 3]; 2] = [
     [0.050_980_393, 0.349_019_62, 0.270_588_25],
     [0.698_039_23, 0.698_039_23, 0.6],
@@ -513,7 +512,10 @@ impl Page for ActionBar {
             return match ActionBar::pick(view, place) {
                 Some((_, entry, hidden_from_wheel)) => ControlState {
                     fill: Some(entry.icon.clone()),
-                    dimmed: hidden_from_wheel,
+                    look: Look {
+                        dimmed: hidden_from_wheel,
+                        ..Look::default()
+                    },
                     ..ControlState::default()
                 },
                 None => hidden(),
@@ -937,12 +939,9 @@ impl Page for ActionBar {
             ..Border::default()
         };
         let square = |color: [f32; 3]| Border {
-            corner: PICK_FRAME.0.into(),
-            edge: PICK_FRAME.1.into(),
             fill_style: STRETCHED,
-            dimension: PICK_FRAME.2,
             color: Some(color),
-            ..Border::default()
+            ..crate::tokens::border::RIM.border()
         };
         let framed = |tag: String, extent: Rect, [border, hilight]: [Border; 2]| Control {
             kind: ControlKind::Button,

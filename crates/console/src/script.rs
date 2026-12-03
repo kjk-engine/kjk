@@ -10,6 +10,10 @@ pub enum Command {
     Wait(WaitFor),
     /// Captures the rendered frame to `<name>.png` in the run folder.
     Screenshot(String),
+    /// Captures an image the run names (`Captures`) to `<name>.png` in the
+    /// run folder, at the image's own size: `screenshot NAME screen` is the
+    /// UI catalogue's virtual screen alone, without the device around it.
+    ScreenshotOf(String, String),
     /// Captures every rendered frame for a duration of wall time to
     /// `<name>.rgb` (raw RGB, one frame after another), with `<name>.txt`
     /// giving their size (`1280x720`), then each frame's ms since the first:
@@ -123,6 +127,7 @@ impl fmt::Display for Command {
             Command::Wait(WaitFor::Time(duration)) => write!(f, "wait {}ms", duration.as_millis()),
             Command::Wait(WaitFor::Frames(frames)) => write!(f, "wait {frames}f"),
             Command::Screenshot(name) => write!(f, "screenshot {name}"),
+            Command::ScreenshotOf(name, of) => write!(f, "screenshot {name} {of}"),
             Command::Film(name, duration) => {
                 write!(f, "film {}ms {name}", duration.as_millis())
             }
@@ -246,6 +251,10 @@ pub fn parse(script: &str) -> Result<Vec<Command>, ParseError> {
             }
             ("screenshot", [name]) => Command::Screenshot(
                 file_stem(name).ok_or_else(|| error("names use letters, digits, '-' and '_'"))?,
+            ),
+            ("screenshot", [name, of]) => Command::ScreenshotOf(
+                file_stem(name).ok_or_else(|| error("names use letters, digits, '-' and '_'"))?,
+                of.to_ascii_lowercase(),
             ),
             ("film", [amount, rest @ ..]) if rest.len() <= 1 => {
                 let Some(WaitFor::Time(duration)) = wait_for(amount) else {
@@ -381,7 +390,7 @@ pub fn parse(script: &str) -> Result<Vec<Command>, ParseError> {
                 continue;
             }
             ("clip", _) => return Err(error(CLIP_USAGE)),
-            ("screenshot" | "dump" | "quit" | "crash", _) => {
+            ("dump" | "quit" | "crash", _) | ("screenshot", [_, _, _, ..]) => {
                 return Err(error("too many arguments"));
             }
             _ => Command::Line(text.to_string()),

@@ -15,12 +15,12 @@
 //! portrait bar art lying on its side, thin, sloped at its top corners
 //! (`OverheadArt`). The health bar stands right over the Stamina bar.
 
-use crate::draw::DrawList;
+use crate::draw::{DrawList, Mark};
 use crate::paint::Painter;
 use crate::screens::hud::{BarArt, Stand, meter};
 use crate::skin::Source;
 use crate::vm::{FloatyView, OverheadView};
-use fmt_odyssey::gui::align;
+use fmt_odyssey::gui::{Kind, align};
 
 const FONT: &str = crate::paint::NUMBER_FONT;
 const WIDTH: f32 = 200.0;
@@ -53,8 +53,14 @@ pub struct OverheadArt {
 
 /// The health bar and (when present) the Stamina bar under it over enemies'
 /// heads (`overhead`) for a window of `window` pixels, in the HUD's portrait
-/// bar art (`art`) lying down, filling rightward.
-pub fn bars(overhead: &[OverheadView], art: OverheadArt, window: (f32, f32)) -> DrawList {
+/// bar art (`art`) lying down, filling rightward. With `marked`, each bar
+/// leaves a mark for a control tree.
+pub fn bars(
+    overhead: &[OverheadView],
+    art: OverheadArt,
+    window: (f32, f32),
+    marked: bool,
+) -> DrawList {
     let mut out = DrawList {
         size: window,
         ..DrawList::default()
@@ -64,27 +70,24 @@ pub fn bars(overhead: &[OverheadView], art: OverheadArt, window: (f32, f32)) -> 
         let [x, y] = [head.over[0] * window.0, head.over[1] * window.1];
         let bottom = y - BARS_OVER - thick;
         let health_top = match &head.bars {
-            Some(bars) => {
-                let rect = [x - wide / 2.0, bottom, wide, thick];
-                out.quads.extend(meter(
-                    art.upper,
-                    &bars.points,
-                    rect,
-                    Stand::Lying,
-                    head.alpha,
-                ));
-                bottom - BARS_GAP - thick
-            }
+            Some(_) => bottom - BARS_GAP - thick,
             None => bottom,
         };
-        let rect = [x - wide / 2.0, health_top, wide, thick];
-        out.quads.extend(meter(
-            art.upper,
-            &head.health,
-            rect,
-            Stand::Lying,
-            head.alpha,
-        ));
+        let stamina = head
+            .bars
+            .as_ref()
+            .map(|bars| ("STAMINA_BAR", &bars.points, bottom));
+        for (tag, bar, top) in stamina
+            .into_iter()
+            .chain([("HEALTH_BAR", &head.health, health_top)])
+        {
+            let rect = [x - wide / 2.0, top, wide, thick];
+            let quads = meter(art.upper, bar, rect, Stand::Lying, head.alpha);
+            if marked {
+                out.marks.extend(Mark::drawn(tag, Kind::Progress, &quads));
+            }
+            out.quads.extend(quads);
+        }
     }
     out
 }
