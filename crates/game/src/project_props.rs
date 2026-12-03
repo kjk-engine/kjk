@@ -535,7 +535,6 @@ pub fn model(name: &str, md3: &fmt_ja::md3::Md3) -> ModelIr {
             transparency_hint: 0,
             skinned: false,
             shadow: true,
-            background: false,
             self_illum: [PROP_GLOW; 3],
             alpha: 1.0,
             ambient: [1.0; 3],

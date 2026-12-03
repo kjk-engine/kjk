@@ -1990,14 +1990,8 @@ impl<'t> Spawner<'t> {
         let area = self.area;
         // A mesh with baked light draws with a material of its own, which
         // reads the light from its vertex colours.
-        // `backgroundgeometry` skybox depth-pinning (#938) applies only to
-        // room/skybox models, never to doors, placeables, or creatures (e.g.
-        // TSL's `dor_per03` accidentally has `backgroundgeometry` set on its
-        // `door1`/`door2` panels).
-        let is_background = is_room && !hung && part.background;
         let mut bits = lighting.bits();
         bits[10] |= u32::from(light.is_some()) << 4;
-        bits[10] |= u32::from(is_background) << 5;
         // A prop's glow that stands in for the room's light
         // (`Placed::room_glow`) takes a material of its own too.
         bits[10] |= u32::from(placed.room_glow) << 6;
@@ -2094,7 +2088,6 @@ impl<'t> Spawner<'t> {
                     .lamp_texels(switched > 0.0)
                     .vertex_light(light.is_some())
                     .room_glow(placed.room_glow)
-                    .background(is_background)
                     .culled(culled)
                     .ranked(match (is_room, surface) {
                         (true, Surface::OpaqueAlpha) => texture
@@ -2301,7 +2294,6 @@ impl<'t> Spawner<'t> {
                 // whole mesh. A mesh that a skin or its dangles move is left
                 // out, as its structure would not follow it.
                 if self.walled
-                    && !part.background
                     && material::writes_depth(surface)
                     && surface != Surface::Cutout
                     && skinned.is_none()
@@ -2358,9 +2350,9 @@ impl<'t> Spawner<'t> {
                     }
                 }
             }
-            // A solid surface of a door or placeable: see-through, glowing, or
-            // background skybox ones cast no shadow.
-            if self.area.shadowed && !is_room && !part.background && surface.is_opaque() {
+            // A solid surface of a door or placeable: see-through or glowing
+            // ones cast no shadow.
+            if self.area.shadowed && !is_room && surface.is_opaque() {
                 self.solid = true;
             }
             commands.entity(nodes[part.node]).add_child(child);
@@ -4676,4 +4668,186 @@ fn blade_lights(origin: Vec3, blade: Vec3, colour: [f32; 3]) -> impl Iterator<It
         kind: material::fight_kind(false),
         ..Default::default()
     })
+}
+
+/// Spawns a synthetic `backgroundgeometry` (`background: true`) MDL through
+/// `ModelIr::from_model` and `Spawner::model` and verifies that room meshes
+/// write depth, stay opaque, keep shadow reception, and join `RayRoom`, and
+/// that non-room opaque meshes remain shadow casters.
+#[cfg(feature = "probes")]
+pub(crate) fn background_geometry_probe() -> Result<String, String> {
+    use std::collections::BTreeMap;
+
+    use asset_odyssey::model::ModelIr;
+    use asset_odyssey::texture::TextureIr;
+    use bevy::ecs::system::SystemState;
+    use fmt_odyssey::mdl::{Face, Mesh as MdlMesh, Model, Node};
+    use fmt_odyssey::texture::{Mip, PixelFormat, Texture};
+    use fmt_odyssey::txi::Txi;
+
+    let mesh = MdlMesh {
+        bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+        textures: ["dan_grass07".into(), "".into(), "".into(), "".into()],
+        diffuse: [1.0; 3],
+        ambient: [1.0; 3],
+        transparency_hint: 0,
+        render: true,
+        shadow: false,
+        lightmapped: false,
+        background: true,
+        beaming: false,
+        rotate_texture: false,
+        animate_uv: None,
+        positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        normals: vec![[0.0, 0.0, 1.0]; 3],
+        uv1: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+        uv2: Vec::new(),
+        faces: vec![Face {
+            normal: [0.0, 0.0, 1.0],
+            distance: 0.0,
+            material: 0,
+            adjacent: [0xffff; 3],
+            vertices: [0, 1, 2],
+        }],
+        indices: Vec::new(),
+        skin: None,
+        dangly: None,
+        aabb: None,
+        saber: false,
+    };
+    let model = Model {
+        name: "601danb".into(),
+        classification: 0,
+        subclassification: 0,
+        affected_by_fog: true,
+        supermodel: None,
+        bounding_box: [0.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+        radius: 1.0,
+        animation_scale: 1.0,
+        root: Node {
+            flags: 0x0021,
+            number: 0,
+            name: "hillgtop".into(),
+            position: [0.0; 3],
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            controllers: Vec::new(),
+            light: None,
+            reference: None,
+            emitter: None,
+            mesh: Some(mesh),
+            children: Vec::new(),
+            animated: false,
+        },
+        animations: Vec::new(),
+    };
+    let ir = ModelIr::from_model(&model);
+    let mut textures = BTreeMap::new();
+    let tex = TextureIr::from_texture(
+        &Texture {
+            format: PixelFormat::Rgb8,
+            layers: vec![vec![Mip {
+                width: 4,
+                height: 4,
+                data: vec![128; 48],
+            }]],
+            cube: false,
+            txi: Txi::default(),
+            bottom_up: true,
+            missing_mips: 0,
+            declared_size: None,
+            mips_stored: true,
+            header_key: None,
+        },
+        None,
+    )
+    .ok_or_else(|| "failed to build test TextureIr".to_string())?;
+    textures.insert("dan_grass07".to_string(), tex);
+
+    let mut world = World::new();
+    world.init_resource::<Assets<Mesh>>();
+    world.init_resource::<Assets<OdysseyMaterial>>();
+    world.init_resource::<Assets<Image>>();
+    world.init_resource::<Assets<SkinnedMeshInverseBindposes>>();
+    world.init_resource::<Assets<ShaderBuffer>>();
+    world.init_resource::<crate::dangly::SwaySlots>();
+
+    let parent = world.spawn_empty().id();
+    let area = AreaLight {
+        shadowed: true,
+        ..AreaLight::ambient([0.5; 3])
+    };
+    let mut room_placed = Placed::at(ir.clone(), [0.0; 3]);
+    room_placed.is_static = true;
+    let obj_placed = Placed::at(ir, [0.0; 3]);
+
+    let mut state: SystemState<(Commands, ModelAssets)> = SystemState::new(&mut world);
+    {
+        let (mut commands, mut assets) = state
+            .get_mut(&mut world)
+            .map_err(|e| format!("system state: {e:?}"))?;
+        let (images, mut stores) = assets.split();
+        let mut spawner = Spawner::new(&textures, area, images);
+        spawner.room = Some(0);
+        spawner.walled = true;
+        let _ = spawner.model(
+            &mut commands,
+            &mut stores,
+            (&room_placed, 0, true),
+            (parent, Transform::IDENTITY),
+        );
+    }
+    state.apply(&mut world);
+
+    let mut q = world.query::<(
+        Entity,
+        &MeshMaterial3d<OdysseyMaterial>,
+        Option<&crate::ray_structures::RayRoom>,
+    )>();
+    let spawned_meshes: Vec<_> = q
+        .iter(&world)
+        .map(|(e, mat, rr)| (e, mat.0.clone(), rr.map(|r| r.0)))
+        .collect();
+    if spawned_meshes.len() != 1 {
+        return Err(format!(
+            "expected 1 spawned room mesh, got {}",
+            spawned_meshes.len()
+        ));
+    }
+    let (_, handle, ray_room) = &spawned_meshes[0];
+    let mat = world
+        .resource::<Assets<OdysseyMaterial>>()
+        .get(handle)
+        .ok_or_else(|| "missing OdysseyMaterial asset".to_string())?;
+    let key = crate::material::OdysseyKey::from(mat);
+    let room_ok = matches!(mat.alpha_mode(), AlphaMode::Opaque)
+        && key.writes_depth()
+        && mat.has_shadowed_and_opaque_flags()
+        && *ray_room == Some(0);
+    let room_diag = format!(
+        "alpha_mode={:?} depth_write={} flags_ok={} ray_room={ray_room:?}",
+        mat.alpha_mode(),
+        key.writes_depth(),
+        mat.has_shadowed_and_opaque_flags(),
+    );
+
+    let obj_solid = {
+        let (mut commands, mut assets) = state
+            .get_mut(&mut world)
+            .map_err(|e| format!("system state: {e:?}"))?;
+        let (images, mut stores) = assets.split();
+        let mut spawner = Spawner::new(&textures, area, images);
+        let _ = spawner.model(
+            &mut commands,
+            &mut stores,
+            (&obj_placed, 1, false),
+            (parent, Transform::IDENTITY),
+        );
+        spawner.solid
+    };
+    state.apply(&mut world);
+
+    sim::probe::check(
+        room_ok && obj_solid,
+        format!("{room_diag} obj_solid={obj_solid}"),
+    )
 }

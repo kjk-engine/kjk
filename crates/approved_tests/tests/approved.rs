@@ -15192,7 +15192,6 @@ fn lamp_light_mesh() {
         skin: None,
         dangly: None,
         referenced: false,
-        background: false,
         positions,
     };
     let room = ModelIr {

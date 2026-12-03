@@ -964,7 +964,6 @@ fn floor() -> (ModelIr, asset_odyssey::texture::TextureIr) {
             uv_scroll: None,
             dangly: None,
             referenced: false,
-            background: false,
             skin: None,
         }],
         lights: Vec::new(),

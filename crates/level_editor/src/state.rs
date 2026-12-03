@@ -1220,7 +1220,6 @@ fn flat_model(name: &str, triangles: &[[[f32; 3]; 3]], texture: &str, glow: bool
             transparency_hint: 0,
             skinned: false,
             shadow: false,
-            background: false,
             self_illum: if glow { [1.0; 3] } else { [0.0; 3] },
             alpha: 1.0,
             ambient: [1.0; 3],
