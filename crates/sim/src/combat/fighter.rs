@@ -264,10 +264,11 @@ pub struct Event {
 pub const EVENTS: usize = 8;
 
 impl Event {
-    /// Hit points shown by the combat log and floating numbers. A scripted
-    /// kill can record i32::MAX hundredths before rounding.
-    pub fn whole_damage(&self) -> i32 {
-        ((i64::from(self.damage) + 50) / 100) as i32
+    /// Hit points shown by the combat log and floating numbers. A death
+    /// effect records a sentinel instead of a measured amount.
+    pub fn whole_damage(&self) -> Option<i32> {
+        (self.damage != super::damage::DEATH_BLOW)
+            .then(|| ((i64::from(self.damage) + 50) / 100) as i32)
     }
 
     /// What an empty slot holds on the wire.

@@ -71,7 +71,7 @@ impl Damages {
                     && me.is_some_and(|me| event.by == Some(me) || id == me)
             });
             let new: Vec<_> = hits
-                .map(|event| (id.0, event.whole_damage(), now))
+                .filter_map(|event| Some((id.0, event.whole_damage()?, now)))
                 .collect();
             // Newest first in the events; floated in the order dealt.
             self.shown.extend(new.into_iter().rev());
@@ -289,18 +289,30 @@ pub fn damage_probes() -> sim::probe::Checks {
         wild: false,
     };
     fighters[1].1.record(hit(me, 649));
+    fighters[1].1.record(hit(me, i32::MAX));
     fighters[0].1.record(hit(foe, 300));
     fighters[2].1.record(hit(foe, 500));
     follow(&mut damages, &fighters, 100);
     let shown = damages.shown.clone();
+    let death = hit(me, i32::MAX).whole_damage();
+    let ordinary = hit(me, i32::MAX - 1).whole_damage();
     follow(&mut damages, &fighters, 1600);
-    vec![(
-        "the player's own hits and the hits on it float",
-        check(
-            shown == [(me.0, 3, 100), (foe.0, 6, 100)] && damages.shown.is_empty(),
-            format!("{shown:?}, after 1.5 s {:?}", damages.shown),
+    vec![
+        (
+            "the player's own hits and the hits on it float",
+            check(
+                shown == [(me.0, 3, 100), (foe.0, 6, 100)] && damages.shown.is_empty(),
+                format!("{shown:?}, after 1.5 s {:?}", damages.shown),
+            ),
         ),
-    )]
+        (
+            "a death effect has no numeric damage and large ordinary hits still round",
+            check(
+                death.is_none() && ordinary == Some(21_474_836),
+                format!("death {death:?}, ordinary {ordinary:?}"),
+            ),
+        ),
+    ]
 }
 
 /// A skill check's outcome floating over its user (`sim::locks::floats`),
