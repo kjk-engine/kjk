@@ -3389,6 +3389,114 @@ fn sample_lightmap_bicubic(
     return mix(center, cubic, blend);
 }
 
+// The flags of a surface that `shade` draws from its texture, tint and
+// vertex colour alone: it is unlit and blended, and none of the other
+// flags here is set.
+const PLAIN_UNLIT_MASK: u32 = UNLIT | ROOM | ENVMAP | HAS_LIGHTMAP | WATER | OPAQUE_WATER
+    | SHORE_WATER | SHADOWED | HAS_PBR_RM | OPAQUE_SURFACE;
+
+// The last steps of a surface's colour and alpha, after its light: the
+// vertex colour, fog, the cut-outs, a clip's fade, the soft particles and
+// an effect's glow. `lit` is the lit colour and `coverage` the alpha so
+// far.
+fn finish_surface(
+    in: VertexOutput,
+    lit: vec3<f32>,
+    coverage: f32,
+    tint: vec4<f32>,
+    linear_output: bool,
+    enhanced: bool,
+    water: bool,
+) -> vec4<f32> {
+    var colour = lit;
+    var alpha = coverage;
+#ifdef VERTEX_COLORS
+    // Effect primitives carry a colour and fading alpha per vertex (the
+    // saber trail); on additive surfaces the alpha scales what is added,
+    // on vertex-alpha ones it fades the blend. A placeable's baked light is
+    // no colour of its surface (`VERTEX_LIGHT`).
+    if (params.flags & VERTEX_LIGHT) != 0u {
+    } else if (params.flags & VERTEX_ALPHA) != 0u {
+        let vcol = select(in.color.rgb, decode_22(in.color.rgb), linear_output);
+        colour = colour * vcol;
+        alpha = alpha * in.color.a;
+    } else {
+        let vcol = select(in.color.rgb, decode_22(in.color.rgb), linear_output);
+        colour = colour * vcol * in.color.a;
+    }
+#endif
+    let fog_active = (params.flags & FOG) != 0u
+        && (enhanced || (params.flags & (OPAQUE_SURFACE | DISCARD_ZERO_ALPHA)) != 0u);
+    if fog_active {
+        let fog_dist = length(in.world_position.xyz - view.world_position);
+        let fog_amount = 1.0 - clamp((params.fog_range.y - fog_dist) / max(params.fog_range.y - params.fog_range.x, 1e-4), 0.0, 1.0);
+        if linear_output {
+            // Blend [0, 1] perceptually so distant fog matches Classic contrast
+            // instead of washing out shadow detail in linear light.
+            let base_lin = clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0));
+            let over_lin = max(colour - vec3<f32>(1.0), vec3<f32>(0.0));
+            let fogged_gamma = mix(encode_22(base_lin), params.fog_color.rgb, fog_amount);
+            colour = decode_22(fogged_gamma) + over_lin * (1.0 - fog_amount);
+        } else {
+            colour = mix(colour, params.fog_color.rgb, fog_amount);
+        }
+    }
+    // Alpha 0 (the vertex's included: a punch-through particle faded out)
+    // hides nothing behind it.
+    if (params.flags & DISCARD_ZERO_ALPHA) != 0u && alpha == 0.0 {
+        discard;
+    }
+    if (params.flags & PUNCH_THROUGH) != 0u && alpha <= PUNCH_THROUGH_CUT {
+        discard;
+    }
+    // An added surface a clip fades (the swoop's thruster cards, its start
+    // lights' flares) adds by the alpha it keys (`faded_additive`).
+    if (params.flags & ADD_FADE) != 0u {
+        colour = colour * clamp(tint.a, 0.0, 1.0);
+    }
+    if enhanced && (lights.enhanced & SOFT_PARTICLES_BIT) != 0u && !water
+        && (params.flags & (OPAQUE_SURFACE | DISCARD_ZERO_ALPHA | PUNCH_THROUGH | OPAQUE_ALPHA)) == 0u
+        && (params.flags & ON_TOP) == 0u
+    {
+        // Only an emitter's particles fade where they meet the scene behind
+        // them. A decal or a pane of glass is also blended and sits a few
+        // centimetres in front of a wall, so the same fade would hide it.
+#ifdef PARTICLE_SURFACE
+#ifdef DEPTH_PREPASS
+#ifndef MULTISAMPLED
+        if params.glow.w <= 0.5 {
+            let sp_max = vec2<i32>(textureDimensions(depth_prepass_texture)) - vec2<i32>(1);
+            let sp_tap = clamp(vec2<i32>(in.position.xy), vec2<i32>(0), sp_max);
+            let bg_depth = textureLoad(depth_prepass_texture, sp_tap, 0i);
+            if bg_depth > 1e-6 {
+                let depth_diff = view_distance(bg_depth) - view_distance(in.position.z);
+                let soft = smoothstep(0.0, 0.42, max(depth_diff, 0.0));
+                alpha = alpha * soft;
+            }
+        }
+#endif
+#endif
+#endif
+        // Particles whose vertex colours hold the room's light already
+        // (`particle_light.rs`) skip the area's flat ambient. The numbers
+        // of this tint are copied in `particle_light::old_tint`.
+        if (params.flags & VERTEX_ALPHA) != 0u && (params.flags & UNLIT) != 0u && params.glow.x <= 1.0
+            && params.glow.z < 0.5 && params.glow.w <= 0.5
+        {
+            let amb_src = select(params.world_ambient.rgb, decode_22(params.world_ambient.rgb), linear_output);
+            let amb_tint = clamp(amb_src * 1.45 + vec3<f32>(0.22), vec3<f32>(0.24), vec3<f32>(1.0));
+            colour = colour * mix(vec3<f32>(1.0), amb_tint, 0.45);
+        }
+    }
+    // An effect that glows is brighter than white under Enhanced lighting,
+    // and bloom spreads what is above white (`rolloff.rs`).
+    if enhanced {
+        let glow_scale = select(params.glow.x, pow(max(params.glow.x, 0.0), 2.2), linear_output);
+        colour = colour * glow_scale;
+    }
+    return vec4<f32>(colour, alpha);
+}
+
 fn shade(in: VertexOutput) -> vec4<f32> {
 #ifdef RAY_QUERIES
     ray_pixel = floor(in.position.xy);
@@ -3426,6 +3534,38 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         shade = vec4<f32>(1.0, 1.0, 1.0, tint.a);
     }
     let base = texel * shade;
+    let enhanced = (lights.enhanced & ENHANCED_BIT) != 0u;
+#ifdef LEGACY_BLEND
+    let linear_output = false;
+#else
+    let linear_output = (lights.enhanced & LINEAR_MAIN_BIT) != 0u && (params.flags & ON_TOP) == 0u;
+#endif
+    // An unlit, blended surface without a room's light, an env map, a
+    // lightmap, water or a shadow (the menus' smoke and mist, an emitter's
+    // particles) takes its colour from here alone. The rest of `shade`
+    // leaves it as it is, but running through that code made such a
+    // fragment about twice as slow on an Apple M4 Pro. The K1 main menu's
+    // smoke covers each pixel of its view about 76 times.
+#ifndef AO_DEBUG
+#ifndef AO_DEBUG_NORMALS
+    if (params.flags & PLAIN_UNLIT_MASK) == UNLIT
+#ifdef RAY_QUERIES
+        && shadows.debug != 5u && shadows.debug != 6u
+#endif
+    {
+        let plain = finish_surface(
+            in,
+            select(base.rgb, decode_22(base.rgb), linear_output),
+            select(base.a, 1.0, (params.flags & OPAQUE_ALPHA) != 0u),
+            tint,
+            linear_output,
+            enhanced,
+            false,
+        );
+        return vec4<f32>(select(plain.rgb, sanitize_hdr(plain.rgb), linear_output), plain.a);
+    }
+#endif
+#endif
     let dp1 = dpdx(in.world_position.xyz);
     let dp2 = dpdy(in.world_position.xyz);
     let duv1 = dpdx(uv);
@@ -3447,16 +3587,10 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     if (params.flags & HAS_PBR_RM) != 0u {
         rm_texel = textureSampleBias(pbr_rm_texture, base_sampler, uv, view.mip_bias);
     }
-    let enhanced = (lights.enhanced & ENHANCED_BIT) != 0u;
     if enhanced && (params.flags & HAS_LIGHTMAP) != 0u {
         lightmap_texel = sample_lightmap_bicubic(uv2, dlm_x, dlm_y, lightmap_texel);
     }
     let lightmap = lightmap_texel.rgb;
-#ifdef LEGACY_BLEND
-    let linear_output = false;
-#else
-    let linear_output = (lights.enhanced & LINEAR_MAIN_BIT) != 0u && (params.flags & ON_TOP) == 0u;
-#endif
     let pbr_on = enhanced && (lights.enhanced & PBR_BIT) != 0u && (params.flags & WATER) == 0u && (params.flags & ON_TOP) == 0u;
     let raw_has_normal = dot(in.world_normal, in.world_normal) > 1e-8;
     let geom_normal = select(vec3<f32>(0.0, 1.0, 0.0), normalize(in.world_normal), raw_has_normal);
@@ -4525,91 +4659,17 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         water_alpha,
         modern_water,
     );
-    var alpha = select(coverage, 1.0, (params.flags & OPAQUE_ALPHA) != 0u) * shore_edge_fade;
-#ifdef VERTEX_COLORS
-    // Effect primitives carry a colour and fading alpha per vertex (the
-    // saber trail); on additive surfaces the alpha scales what is added,
-    // on vertex-alpha ones it fades the blend. A placeable's baked light is
-    // no colour of its surface (`VERTEX_LIGHT`).
-    if (params.flags & VERTEX_LIGHT) != 0u {
-    } else if (params.flags & VERTEX_ALPHA) != 0u {
-        let vcol = select(in.color.rgb, decode_22(in.color.rgb), linear_output);
-        colour = colour * vcol;
-        alpha = alpha * in.color.a;
-    } else {
-        let vcol = select(in.color.rgb, decode_22(in.color.rgb), linear_output);
-        colour = colour * vcol * in.color.a;
-    }
-#endif
-    let fog_active = (params.flags & FOG) != 0u
-        && (enhanced || (params.flags & (OPAQUE_SURFACE | DISCARD_ZERO_ALPHA)) != 0u);
-    if fog_active {
-        let fog_dist = length(in.world_position.xyz - view.world_position);
-        let fog_amount = 1.0 - clamp((params.fog_range.y - fog_dist) / max(params.fog_range.y - params.fog_range.x, 1e-4), 0.0, 1.0);
-        if linear_output {
-            // Blend [0, 1] perceptually so distant fog matches Classic contrast
-            // instead of washing out shadow detail in linear light.
-            let base_lin = clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0));
-            let over_lin = max(colour - vec3<f32>(1.0), vec3<f32>(0.0));
-            let fogged_gamma = mix(encode_22(base_lin), params.fog_color.rgb, fog_amount);
-            colour = decode_22(fogged_gamma) + over_lin * (1.0 - fog_amount);
-        } else {
-            colour = mix(colour, params.fog_color.rgb, fog_amount);
-        }
-    }
-    // Alpha 0 (the vertex's included: a punch-through particle faded out)
-    // hides nothing behind it.
-    if (params.flags & DISCARD_ZERO_ALPHA) != 0u && alpha == 0.0 {
-        discard;
-    }
-    if (params.flags & PUNCH_THROUGH) != 0u && alpha <= PUNCH_THROUGH_CUT {
-        discard;
-    }
-    // An added surface a clip fades (the swoop's thruster cards, its start
-    // lights' flares) adds by the alpha it keys (`faded_additive`).
-    if (params.flags & ADD_FADE) != 0u {
-        colour = colour * clamp(tint.a, 0.0, 1.0);
-    }
-    if enhanced && (lights.enhanced & SOFT_PARTICLES_BIT) != 0u && !water
-        && (params.flags & (OPAQUE_SURFACE | DISCARD_ZERO_ALPHA | PUNCH_THROUGH | OPAQUE_ALPHA)) == 0u
-        && (params.flags & ON_TOP) == 0u
-    {
-        // Only an emitter's particles fade where they meet the scene behind
-        // them. A decal or a pane of glass is also blended and sits a few
-        // centimetres in front of a wall, so the same fade would hide it.
-#ifdef PARTICLE_SURFACE
-#ifdef DEPTH_PREPASS
-#ifndef MULTISAMPLED
-        if params.glow.w <= 0.5 {
-            let sp_max = vec2<i32>(textureDimensions(depth_prepass_texture)) - vec2<i32>(1);
-            let sp_tap = clamp(vec2<i32>(in.position.xy), vec2<i32>(0), sp_max);
-            let bg_depth = textureLoad(depth_prepass_texture, sp_tap, 0i);
-            if bg_depth > 1e-6 {
-                let depth_diff = view_distance(bg_depth) - view_distance(in.position.z);
-                let soft = smoothstep(0.0, 0.42, max(depth_diff, 0.0));
-                alpha = alpha * soft;
-            }
-        }
-#endif
-#endif
-#endif
-        // Particles whose vertex colours hold the room's light already
-        // (`particle_light.rs`) skip the area's flat ambient. The numbers
-        // of this tint are copied in `particle_light::old_tint`.
-        if (params.flags & VERTEX_ALPHA) != 0u && (params.flags & UNLIT) != 0u && params.glow.x <= 1.0
-            && params.glow.z < 0.5 && params.glow.w <= 0.5
-        {
-            let amb_src = select(params.world_ambient.rgb, decode_22(params.world_ambient.rgb), linear_output);
-            let amb_tint = clamp(amb_src * 1.45 + vec3<f32>(0.22), vec3<f32>(0.24), vec3<f32>(1.0));
-            colour = colour * mix(vec3<f32>(1.0), amb_tint, 0.45);
-        }
-    }
-    // An effect that glows is brighter than white under Enhanced lighting,
-    // and bloom spreads what is above white (`rolloff.rs`).
-    if enhanced {
-        let glow_scale = select(params.glow.x, pow(max(params.glow.x, 0.0), 2.2), linear_output);
-        colour = colour * glow_scale;
-    }
+    let finished = finish_surface(
+        in,
+        colour,
+        select(coverage, 1.0, (params.flags & OPAQUE_ALPHA) != 0u) * shore_edge_fade,
+        tint,
+        linear_output,
+        enhanced,
+        water,
+    );
+    colour = finished.rgb;
+    var alpha = finished.a;
     if linear_output && (lights.enhanced & SSR_BIT) != 0u && !water
         && (params.flags & OPAQUE_SURFACE) != 0u && (params.flags & ON_TOP) == 0u
     {

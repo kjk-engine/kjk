@@ -599,10 +599,14 @@ KOTOR crowd control); a character's best row of a chain is its JA level.
 on the press, and grip, lightning and drain run while their buttons are
 held. Costs are `spells.2da` `forcepoints` (`ModuleData::force_costs`; in
 TSL as its executable adjusts them, below), paid at the cast; a held power
-with no script pays it again per second after its first half second. Where
-a power's script runs, a lightning or drain use is half a second, paid
-once and striking once, and a grip is paid once when it takes hold
-(Q-0750, Q-0751). Force Push, Force Pull, Force Wave, lightning and drain
+at ranks 2 and 3 stays active while kept held, paying its cost again per
+second when unscripted, or over each `force.channel.impact_every_ms` (2 s)
+when scripted. Where a power's script runs, a rank 1 lightning or drain
+use is half a second, paid once and striking once, a rank 2 or 3
+lightning or drain strikes at once and every `impact_every_ms` while held
+(retrying every 50 ms if no target is yet caught), and a grip is paid
+once when it takes hold (Q-0750, Q-0751). Force Push, Force Pull, Force
+Wave, lightning and drain
 in a line and the crowd control reach 15 m; Force Whirlwind, Force Storm,
 Death Field and the grips reach 10 m (Q-0754). Out of combat
 the pool refills in 20 s. In a K1 fight a character with Force points
@@ -694,8 +698,9 @@ step, decides everything else, damage included: `GetSpellId`, `…Target…`,
 `GetSpellSaveDC` (`force::save_dc`), `ResistForce` (`force::resistance`),
 the saves (d20 + `Sheet::save`; immune: 2), its
 `GetFirst/NextObjectInShape` the caught. Push, lightning, drain, grip and
-crowd control so; a lightning or drain impacts once a use (a held key
-uses it again after its delay, Q-0750), a grip at its latch. Choke, Kill and Wound tick from code
+crowd control so; a rank 2–3 lightning or drain impacts immediately and
+every `force.channel.impact_every_ms` while held (rank 1 once, Q-0750), a
+grip at its latch. Choke, Kill and Wound tick from code
 their impact defers (K1's iterative damage, 1, 3 and 5 s in), and the grip
 is that damage: it holds while the code waits (no level's time limit), and
 let go (released, out of reach or sight, knocked down) its ticks still to
