@@ -2346,6 +2346,8 @@ struct Body {
     /// where the dialog camera finds its head (`play_view::head_point`);
     /// without one, how high its model stands (`model_height`).
     camera: Option<Entity>,
+    /// Whether `camera` is the hung head's, which moves with the head.
+    camera_hung: bool,
     /// Its own model's `rbullet` and `lbullet` nodes: where a creature with
     /// a built-in gun (a mining droid's lasers, T3-M4's) fires from with
     /// its right and left hand. Both games' executables fire a shot from
@@ -3282,6 +3284,17 @@ impl Cast {
         self.members.get(&id)?.as_ref()?.body.camera
     }
 
+    /// `id`'s head node and how high it stands over its soles at rest
+    /// (metres), where its `camerahook` is the body's own and so stays at
+    /// the standing head height whatever the pose.
+    pub fn standing_head(&self, id: SimId) -> Option<(Entity, f32)> {
+        let body = &self.members.get(&id)?.as_ref()?.body;
+        if body.camera_hung {
+            return None;
+        }
+        Some((body.head_node?, body.head_height()?))
+    }
+
     /// How high `id`'s body stands over its soles (metres), if it is drawn
     /// with meshes (`model_height`).
     pub fn model_height(&self, id: SimId) -> Option<f32> {
@@ -3540,6 +3553,7 @@ impl Cast {
             camera: None,
             bullets: [None; 2],
             height: None,
+            camera_hung: false,
             head_node: None,
             head_rise: None,
             flinch_nodes: ([None; LOCATIONS], None),
@@ -3637,7 +3651,9 @@ impl Cast {
             Location::ALL.map(|location| spot(location).nodes.iter().find_map(|name| index(name))),
             index(UPPER_TORSO),
         );
-        body.camera = node(hooks::CAMERA_HOOK).or_else(|| hung_camera(body.model, scene, models));
+        let own_camera = node(hooks::CAMERA_HOOK);
+        body.camera_hung = own_camera.is_none();
+        body.camera = own_camera.or_else(|| hung_camera(body.model, scene, models));
         body.bullets = BULLET_NODES.map(node);
         body.height = model_height(body.model, scene);
         let head = spot(Location::Head)
