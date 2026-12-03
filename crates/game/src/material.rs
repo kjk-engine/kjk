@@ -1437,7 +1437,17 @@ impl OdysseyMaterial {
 /// The bindings a `BindGroupBuilder` collected, as a `PreparedBindGroup`
 /// keeps them. Bevy's own conversion (`into_binding_resources`) is private
 /// to Bevy, so this does the same.
-fn owned_bindings(builder: BindGroupBuilder) -> BindingResources {
+///
+/// A shader buffer is kept as the buffer it is on the card now, not as its
+/// handle. Bevy 0.20 makes a bind group anew from these bindings alone when
+/// a shader buffer it binds is made anew, and the four bindings that
+/// `as_bind_group` adds for ray queries are not among them. A bind group
+/// with no handle in its bindings is never made anew, so the material keeps
+/// the buffers it was prepared with, as it did on Bevy 0.19.
+fn owned_bindings(
+    builder: BindGroupBuilder,
+    shader_buffers: &RenderAssets<GpuShaderBuffer>,
+) -> BindingResources {
     let BindGroupBuilder {
         binding_resources,
         data_buffer,
@@ -1452,7 +1462,10 @@ fn owned_bindings(builder: BindGroupBuilder) -> BindingResources {
                         OwnedBindingResource::Buffer(buffer)
                     }
                     UnpreparedBindingResource::ShaderBuffer(handle) => {
-                        OwnedBindingResource::ShaderBuffer(handle)
+                        match shader_buffers.get(handle.id()) {
+                            Some(prepared) => OwnedBindingResource::Buffer(prepared.buffer.clone()),
+                            None => OwnedBindingResource::ShaderBuffer(handle),
+                        }
                     }
                     UnpreparedBindingResource::TextureView(dimension, view) => {
                         OwnedBindingResource::TextureView(dimension, view)
@@ -1521,6 +1534,17 @@ impl AsBindGroup for OdysseyMaterial {
         let mut builder = BindGroupBuilder::default();
         self.bound()
             .build_bind_group(&layout, device, &mut param.0, false, &mut builder)?;
+        // Bevy 0.20 binds a stand-in for a shader buffer that is not on the
+        // card yet, and makes the bind group anew once it is. This bind
+        // group is not made anew (`owned_bindings`), so the material waits
+        // for its buffers, as it did on Bevy 0.19.
+        let waiting = builder.binding_resources.iter().any(|(_, binding)| {
+            matches!(binding, UnpreparedBindingResource::ShaderBuffer(handle)
+                if shader_buffers.get(handle.id()).is_none())
+        });
+        if waiting {
+            return Err(AsBindGroupError::RetryNextUpdate);
+        }
         let mut entries: Vec<BindGroupEntry> = builder
             .binding_resources
             .iter()
@@ -1555,7 +1579,7 @@ impl AsBindGroup for OdysseyMaterial {
         let bind_group = device.create_bind_group(Self::label(), &layout, &entries);
         drop(entries);
         Ok(PreparedBindGroup {
-            bindings: owned_bindings(builder),
+            bindings: owned_bindings(builder, shader_buffers),
             bind_group,
         })
     }
