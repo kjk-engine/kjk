@@ -72,7 +72,8 @@ use bevy::render::render_resource::binding_types::{
 use bevy::render::render_resource::{
     BindGroupLayoutDescriptor, BindGroupLayoutEntries, CachedComputePipelineId,
     ComputePassDescriptor, ComputePipelineDescriptor, PipelineCache, SamplerBindingType,
-    ShaderStages, ShaderType, StorageTextureAccess, TextureFormat, TextureSampleType, TextureUsages,
+    ShaderStages, ShaderType, StorageTextureAccess, TextureFormat, TextureSampleType,
+    TextureUsages,
 };
 use bevy::render::renderer::{RenderAdapter, RenderContext, RenderDevice, ViewQuery};
 use bevy::render::view::{ViewUniform, ViewUniformOffset};
