@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `0b4d61a3c6b10354`.
+Edition `b1de79d549be22e2`.
 
 ## Contents
 
@@ -14397,9 +14397,9 @@ A character that jumps, or that an area places or a script creates, finds a free
 
 <a id="scripts-jumps-party-m"></a>**Party Arrival Search** = **10 m** · `scripts.jumps.party_m`
 
-Companions arriving in an area stand within 10 meters of the arrival point. Their place does not need a straight walk back to that point. A place with a route back to the arrival point is chosen before one with none, so a companion is not left in a pocket the party cannot leave. Each companion's place has room for its whole body, with the ground under it allowed to rise up to one step, so a companion never arrives half inside a wall or a closed door.
+Companions arriving in an area stand within 10 meters of the arrival point. Each companion's place has room for its whole body, so a companion never arrives half inside a wall or a closed door. A companion is placed where a route leads back to the arrival point whenever such a place exists, so the party cannot leave a companion in a pocket it cannot get out of. The route may bend, and the place does not need a straight walk back.
 
-<sub>Source: ours [verify in K1's executable]. Code: `sim::install::stand_among`.</sub>
+<sub>Source: ours [verify in K1's executable]. Code: `sim::install::stand_among_reachable`.</sub>
 
 <a id="scripts-jumps-ring-m"></a>**Jump Search Step** = **1 m** · `scripts.jumps.ring_m`
 

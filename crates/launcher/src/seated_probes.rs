@@ -219,8 +219,7 @@ fn party_stands(game: &str, module: &str, spots: &[(&str, f32, f32)]) -> Result<
 
 /// The party's arrival at Unknown World's shore (`unk41_sw41ada`): a
 /// companion stands within 3 m of the arrival, on ground a route leads back
-/// from. The place had been a pocket 9.75 m away in each axis that no way
-/// led out of (issue 955).
+/// from.
 fn party_on_unknown_world_shore() -> Result<String, String> {
     if crate::scenes::installer(&crate::discover(), "k1").is_err() {
         return Ok("no k1 install: not checked".into());

@@ -600,16 +600,14 @@ pub(crate) fn assemble(
     // The companions follow, made anew in this module from their templates,
     // each where the safe-location search stands it within `PARTY` of the
     // arrival (`PARTY`), clear of the seats, the area's living creatures and
-    // the companions before it, from a place with a route back to the
-    // arrival where there is one; none found, on the last seat's place.
-    let arrival = {
-        let [x, y, z] = soles;
-        [x / UNIT, y / UNIT, z / UNIT - motion::SOLE_Z]
-    };
-    let doors: std::collections::HashMap<u32, ObjectState> = objects(&entities)
+    // the companions before it. The search takes a place with a route back
+    // to the arrival where there is one. When it finds none, the companion
+    // stands on the last seat's place.
+    let arrival = origin_at(soles);
+    let states_by_index: std::collections::HashMap<u32, ObjectState> = objects(&entities)
         .map(|(index, state)| (index, *state))
         .collect();
-    let object_state = |index: u32| doors.get(&index).copied().unwrap_or_default();
+    let object_state = |index: u32| states_by_index.get(&index).copied().unwrap_or_default();
     let mut stood: Vec<([f32; 3], f32)> = origins
         .iter()
         .map(|origin| (*origin, crate::world::strikes::humanoid_space(0.0)))
@@ -910,6 +908,11 @@ fn objects(entities: &[EntityState]) -> impl Iterator<Item = (u32, &ObjectState)
         })
 }
 
+/// The box origin (units) of a body whose soles are at `soles` (metres).
+fn origin_at([x, y, z]: [f32; 3]) -> [f32; 3] {
+    [x / UNIT, y / UNIT, z / UNIT - motion::SOLE_Z]
+}
+
 /// Where arriving by `tag` puts the party: the module's own door or
 /// waypoint with that tag (`ModuleData::entry_for`), else one a script made
 /// in the area before the party left it, else the module's entry. KOTOR's
@@ -1176,8 +1179,8 @@ pub(crate) const ARENA: Reach = Reach {
     whole_body: true,
     ..JUMP
 };
-/// The party's members around their leader as they arrive, with no walk
-/// back, each with room for its whole body: an arrival next to a door
+/// The party's members around their leader as they arrive, each with room
+/// for its whole body, and no straight walk back needed: an arrival next to a door
 /// (the elevator into Gadon's room in Taris's hidden Bek base) put a
 /// companion's box half inside the shut door, and the push out of it sent
 /// the companion back into the elevator.
@@ -1307,7 +1310,7 @@ pub fn probe_party_place(level: &Level, to: [f32; 3]) -> Option<[f32; 3]> {
 /// unless the place is inside that shape (a seated character in its chair),
 /// where it stays at the walkmesh's height. A `reach` of the
 /// whole body (`ARENA`, `PARTY`) also needs room in the level for the
-/// body's standing box there, drawn shapes included; `PARTY`'s box starts a
+/// body's standing box there, drawn shapes included. `PARTY`'s box starts a
 /// step over the floor, so the drawn ground's bumps do not keep a body from
 /// the open ground it stands on. When no place is
 /// free, there is no jump, and the jumper stays where it is.
@@ -1349,15 +1352,16 @@ pub(crate) fn jump_place_reachable(
     };
     let body_extents = motion::body_box(motion::STAND_HEIGHT);
     let whole_body = reach.whole_body;
+    let ring_extents = Extents {
+        mins: [
+            body_extents.mins[0],
+            body_extents.mins[1],
+            (motion::SOLE_Z + motion::STEP_HEIGHT) * UNIT,
+        ],
+        maxs: body_extents.maxs,
+    };
     let whole_extents = if reach.over_steps {
-        Extents {
-            mins: [
-                body_extents.mins[0],
-                body_extents.mins[1],
-                (motion::SOLE_Z + motion::STEP_HEIGHT) * UNIT,
-            ],
-            maxs: body_extents.maxs,
-        }
+        ring_extents
     } else {
         body_extents
     };
@@ -1500,14 +1504,6 @@ pub(crate) fn jump_place_reachable(
     // 2 cm column spot that walks back when no ring spot fits the whole body.
     const RING_FIT: Contents =
         Contents((Contents::PLAYER_SOLID.0 | Contents::ROUTED_SOLID.0) & !Contents::BODY.0);
-    let ring_extents = Extents {
-        mins: [
-            body_extents.mins[0],
-            body_extents.mins[1],
-            (motion::SOLE_Z + motion::STEP_HEIGHT) * UNIT,
-        ],
-        maxs: body_extents.maxs,
-    };
     let body_fits = |stand: [f32; 3]| {
         whole_body
             || world.fits(
