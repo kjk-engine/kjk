@@ -37,14 +37,46 @@ fn sdk_docs_and_skill_exist_with_tier1_contracts() {
 
     let readme = fs::read_to_string(repo.join("docs/modding-sdk/README.md")).expect("sdk README");
     let spec = fs::read_to_string(repo.join("docs/modding-sdk/tier1-spec.md")).expect("tier1-spec");
-    let skill = fs::read_to_string(repo.join("skills/kjk-mod-tier1.md")).expect("skill");
+    let skill =
+        fs::read_to_string(repo.join("skills/kjk-mod-tier1/SKILL.md")).expect("skill SKILL.md");
+    assert!(
+        !repo.join("skills/kjk-mod-tier1.md").exists(),
+        "legacy top-level skill file must be removed"
+    );
 
     assert!(readme.contains("engine_api = \"0.1\""));
+    assert!(readme.contains("--only-source"));
+    assert!(readme.contains("rules-only"));
     assert!(spec.contains("ref_row"));
     assert!(spec.contains("[records.fields]"));
     assert!(spec.contains("kjk mod check"));
+    assert!(spec.contains("--only-source"));
+    assert!(spec.contains("vpatch-v2"));
+    assert!(spec.contains("[capabilities]"));
+    assert!(spec.contains("informational metadata"));
+    assert!(spec.contains("optional_after"));
+    assert!(spec.contains("top-level"));
     assert!(skill.contains("kjk mod new"));
     assert!(skill.contains("kjk mod legacy-parity"));
+    assert!(skill.contains("--only-source"));
+
+    for doc in [&readme, &spec] {
+        for forbidden in [
+            "RuleBook",
+            "RecordDB",
+            "ConflictDiagnostic",
+            "WorldData",
+            "patcher::parity",
+            "Kahn",
+            "handshake_edition",
+            "TslPatch",
+        ] {
+            assert!(
+                !doc.contains(forbidden),
+                "modder docs must not leak internal Rust symbol `{forbidden}`"
+            );
+        }
+    }
 }
 
 #[test]
@@ -110,7 +142,52 @@ fn tier1_templates_and_parity_contracts_validate() {
 fn cli_mod_new_check_and_legacy_parity_smoke() {
     use std::process::ExitCode;
 
-    use kjk::cli_mod::{ModTemplate, OutputFormat, exec_check, exec_legacy_parity, exec_new};
+    use kjk::cli_mod::{
+        ModCommand, ModTemplate, OutputFormat, exec_check, exec_legacy_parity, exec_new,
+        parse_mod_args,
+    };
+
+    // Finding 13 & 9: CLI flag aliases (`--json`, `--only-source`) parse and conflict cleanly.
+    match parse_mod_args(&["mod", "check", "./m", "--json", "--strict"]).expect("check --json") {
+        ModCommand::Check {
+            json,
+            format,
+            strict,
+            ..
+        } => {
+            assert!(json);
+            assert_eq!(format, OutputFormat::Text);
+            assert!(strict);
+        }
+        _ => panic!("expected Check"),
+    }
+    match parse_mod_args(&[
+        "mod",
+        "legacy-parity",
+        "./src",
+        "--against",
+        "./ref",
+        "--only-source",
+        "--json",
+    ])
+    .expect("legacy-parity --only-source --json")
+    {
+        ModCommand::LegacyParity {
+            only_source,
+            json,
+            format,
+            ..
+        } => {
+            assert!(only_source);
+            assert!(json);
+            assert_eq!(format, OutputFormat::Text);
+        }
+        _ => panic!("expected LegacyParity"),
+    }
+    assert!(
+        parse_mod_args(&["mod", "check", "./m", "--json", "--format", "text"]).is_err(),
+        "--json must conflict with explicit --format"
+    );
 
     let root = make_temp_root("rig");
     let mods_dir = root.join("mods");
@@ -259,17 +336,308 @@ enabled = true
         ..tda_a.clone()
     };
     write_files(&src_dir, &[("override/test.2da", &tda_a.write())]);
-    write_files(&ref_dir, &[("override/test.2da", &tda_a.write())]);
-    let (par_ok, par_ok_json) = exec_legacy_parity(&src_dir, &ref_dir, OutputFormat::Json);
-    assert_eq!(par_ok, ExitCode::SUCCESS, "parity ok: {par_ok_json}");
+    write_files(
+        &ref_dir,
+        &[
+            ("override/test.2da", &tda_a.write()),
+            ("override/vanilla_untouched.2da", &tda_a.write()),
+        ],
+    );
+    // Full-tree mode reports untouched file in `against` as missing in `source`.
+    let (par_full_diff, par_full_json) =
+        exec_legacy_parity(&src_dir, &ref_dir, false, OutputFormat::Json);
+    assert_eq!(
+        par_full_diff,
+        ExitCode::from(2),
+        "full parity with extra file: {par_full_json}"
+    );
+    assert!(par_full_json.contains("vanilla_untouched.2da: missing in source"));
+
+    // `--only-source` ignores extra untouched files in `against`.
+    let (par_ok, par_ok_json) = exec_legacy_parity(&src_dir, &ref_dir, true, OutputFormat::Json);
+    assert_eq!(
+        par_ok,
+        ExitCode::SUCCESS,
+        "only-source parity ok: {par_ok_json}"
+    );
 
     write_files(&ref_dir, &[("override/test.2da", &tda_b.write())]);
-    let (par_bad, par_bad_json) = exec_legacy_parity(&src_dir, &ref_dir, OutputFormat::Json);
+    let (par_bad, par_bad_json) = exec_legacy_parity(&src_dir, &ref_dir, true, OutputFormat::Json);
     assert_eq!(
         par_bad,
         ExitCode::from(2),
         "parity mismatch: {par_bad_json}"
     );
+
+    // Finding 1: TOML-escape `--name` with quotes and backslashes, round-tripping through `exec_check`.
+    let special_dir = mods_dir.join("special_name");
+    let special_name = r#"Revan "Reborn" \ 2"#;
+    let (sp_new_code, sp_new_msg) = exec_new(
+        &special_dir,
+        ModTemplate::Tier1Rules,
+        "k1",
+        Some("revan.reborn"),
+        Some(special_name),
+    );
+    assert_eq!(
+        sp_new_code,
+        ExitCode::SUCCESS,
+        "special name new: {sp_new_msg}"
+    );
+    let (sp_chk_code, sp_chk_json) = exec_check(&special_dir, OutputFormat::Json, true);
+    assert_eq!(
+        sp_chk_code,
+        ExitCode::SUCCESS,
+        "special name check: {sp_chk_json}"
+    );
+    let sp_val: serde_json::Value = serde_json::from_str(&sp_chk_json).unwrap();
+    assert_eq!(sp_val["name"], special_name);
+
+    // Finding 2: `rules/` subfolder `.toml` files are NOT loaded (matching `LoadedProfile`).
+    let sub_rules_dir = mods_dir.join("sub_rules");
+    write_files(
+        &sub_rules_dir,
+        &[
+            (
+                "mod.toml",
+                b"[mod]\nid = \"sub_rules\"\nname = \"Sub Rules\"\nversion = \"1\"\ngame = \"k1\"\nengine_api = \"0.1\"\n",
+            ),
+            ("rules/top.toml", b"[movement.ground]\nbase_speed = 320.0\n"),
+            (
+                "rules/combat/ignored.toml",
+                b"[movement.ground]\nbase_speed = 999999.0\n",
+            ),
+        ],
+    );
+    let (sub_code, sub_json) = exec_check(&sub_rules_dir, OutputFormat::Json, true);
+    assert_eq!(sub_code, ExitCode::SUCCESS, "sub rules ignored: {sub_json}");
+    let sub_val: serde_json::Value = serde_json::from_str(&sub_json).unwrap();
+    assert_eq!(sub_val["rule_files"], serde_json::json!(["top.toml"]));
+    assert_eq!(sub_val["rule_overrides"], 1);
+
+    // Finding 3: missing `mod_folder` and `tsl_patch` paths in profile fail with exit 2.
+    let prof_missing = root.join("missing_mod_folder.toml");
+    fs::write(
+        &prof_missing,
+        r#"
+schema_version = 1
+name = "missing-folder"
+game = "k1"
+
+[[layers]]
+name = "typo"
+kind = "mod_folder"
+path = "mods/does_not_exist"
+enabled = true
+"#,
+    )
+    .unwrap();
+    let (miss_code, miss_json) = exec_check(&prof_missing, OutputFormat::Json, false);
+    assert_eq!(miss_code, ExitCode::from(2), "missing folder: {miss_json}");
+
+    let empty_tsl_dir = mods_dir.join("empty_tsl");
+    fs::create_dir_all(&empty_tsl_dir).unwrap();
+    let prof_empty_tsl = root.join("empty_tsl_profile.toml");
+    fs::write(
+        &prof_empty_tsl,
+        r#"
+schema_version = 1
+name = "empty-tsl"
+game = "k1"
+
+[[layers]]
+name = "tsl"
+kind = "tsl_patch"
+path = "mods/empty_tsl"
+enabled = true
+"#,
+    )
+    .unwrap();
+    let (empty_tsl_code, empty_tsl_json) = exec_check(&prof_empty_tsl, OutputFormat::Json, false);
+    assert_eq!(
+        empty_tsl_code,
+        ExitCode::from(2),
+        "empty tsl_patch: {empty_tsl_json}"
+    );
+
+    // Finding 4: offline record validation catches 2DA list ops and >16-byte GFF labels in both mod and profile checks.
+    let bad_2da_op = mods_dir.join("bad_2da_op");
+    write_files(
+        &bad_2da_op,
+        &[
+            (
+                "mod.toml",
+                b"[mod]\nid = \"bad_2da_op\"\nname = \"Bad 2DA\"\nversion = \"1\"\ngame = \"k1\"\nengine_api = \"0.1\"\n",
+            ),
+            (
+                "records/bad.rec.toml",
+                b"record = \"k1:2da/spells/x\"\n[fields]\nforcepoints = { add = [\"a\"] }\n",
+            ),
+        ],
+    );
+    let (bad_2da_code, bad_2da_json) = exec_check(&bad_2da_op, OutputFormat::Json, false);
+    assert_eq!(
+        bad_2da_code,
+        ExitCode::from(2),
+        "2DA list op: {bad_2da_json}"
+    );
+
+    let prof_bad_2da = root.join("bad_2da_profile.toml");
+    fs::write(
+        &prof_bad_2da,
+        r#"
+schema_version = 1
+name = "bad-2da"
+game = "k1"
+
+[[layers]]
+name = "bad"
+kind = "mod_folder"
+path = "mods/bad_2da_op"
+enabled = true
+"#,
+    )
+    .unwrap();
+    let (prof_bad_2da_code, prof_bad_2da_json) =
+        exec_check(&prof_bad_2da, OutputFormat::Json, false);
+    assert_eq!(
+        prof_bad_2da_code,
+        ExitCode::from(2),
+        "profile 2DA list op: {prof_bad_2da_json}"
+    );
+
+    let bad_gff_lbl = mods_dir.join("bad_gff_lbl");
+    write_files(
+        &bad_gff_lbl,
+        &[
+            (
+                "mod.toml",
+                b"[mod]\nid = \"bad_gff_lbl\"\nname = \"Bad GFF\"\nversion = \"1\"\ngame = \"k1\"\nengine_api = \"0.1\"\n",
+            ),
+            (
+                "records/bad.rec.toml",
+                b"record = \"k1:override/uti/my_item\"\n[fields]\nLabelExceedsSixteenBytes = 1\n",
+            ),
+        ],
+    );
+    let (bad_gff_code, bad_gff_json) = exec_check(&bad_gff_lbl, OutputFormat::Json, false);
+    assert_eq!(
+        bad_gff_code,
+        ExitCode::from(2),
+        "long GFF label: {bad_gff_json}"
+    );
+
+    // Finding 5: `--game ja` rejected for `tier1-records` and `tier1-hybrid`, accepted for `tier1-rules`.
+    let ja_rules = mods_dir.join("ja_rules");
+    let (ja_ok_code, ja_ok_msg) = exec_new(
+        &ja_rules,
+        ModTemplate::Tier1Rules,
+        "ja",
+        None,
+        Some("JA Rules"),
+    );
+    assert_eq!(ja_ok_code, ExitCode::SUCCESS, "ja rules new: {ja_ok_msg}");
+    let (ja_chk_code, ja_chk_json) = exec_check(&ja_rules, OutputFormat::Json, true);
+    assert_eq!(
+        ja_chk_code,
+        ExitCode::SUCCESS,
+        "ja rules check: {ja_chk_json}"
+    );
+
+    let (ja_rec_code, _) = exec_new(
+        &mods_dir.join("ja_rec"),
+        ModTemplate::Tier1Records,
+        "ja",
+        None,
+        None,
+    );
+    assert_eq!(ja_rec_code, ExitCode::from(2));
+    let (ja_hyb_code, _) = exec_new(
+        &mods_dir.join("ja_hyb"),
+        ModTemplate::Tier1Hybrid,
+        "ja",
+        None,
+        None,
+    );
+    assert_eq!(ja_hyb_code, ExitCode::from(2));
+
+    // Hand-authored JA mod with `records/*.rec.toml` also rejected by `exec_check`.
+    let ja_bad_rec = mods_dir.join("ja_bad_rec");
+    write_files(
+        &ja_bad_rec,
+        &[
+            (
+                "mod.toml",
+                b"[mod]\nid = \"ja_bad_rec\"\nname = \"JA Bad\"\nversion = \"1\"\ngame = \"ja\"\nengine_api = \"0.1\"\n",
+            ),
+            (
+                "records/x.rec.toml",
+                b"record = \"ja:2da/spells/x\"\n[fields]\ncost = 1\n",
+            ),
+        ],
+    );
+    let (ja_bad_code, ja_bad_json) = exec_check(&ja_bad_rec, OutputFormat::Json, false);
+    assert_eq!(
+        ja_bad_code,
+        ExitCode::from(2),
+        "ja records rejected: {ja_bad_json}"
+    );
+
+    // Finding 11: conflict field label consistency (`"(row)"` for 2DA row delete vs edit).
+    let d1 = mods_dir.join("d1");
+    let d2 = mods_dir.join("d2");
+    write_files(
+        &d1,
+        &[
+            (
+                "mod.toml",
+                b"[mod]\nid = \"d1\"\nname = \"D1\"\nversion = \"1\"\ngame = \"k1\"\nengine_api = \"0.1\"\n",
+            ),
+            (
+                "records/a.rec.toml",
+                b"record = \"k1:2da/spells/del_target\"\n[fields]\nforcepoints = \"10\"\n",
+            ),
+        ],
+    );
+    write_files(
+        &d2,
+        &[
+            (
+                "mod.toml",
+                b"[mod]\nid = \"d2\"\nname = \"D2\"\nversion = \"1\"\ngame = \"k1\"\nengine_api = \"0.1\"\n",
+            ),
+            (
+                "records/b.rec.toml",
+                b"record = \"k1:2da/spells/del_target\"\ndeleted = true\n",
+            ),
+        ],
+    );
+    let prof_del = root.join("del_conflict_profile.toml");
+    fs::write(
+        &prof_del,
+        r#"
+schema_version = 1
+name = "sdk-del-conflict"
+game = "k1"
+
+[[layers]]
+name = "d1"
+kind = "mod_folder"
+path = "mods/d1"
+enabled = true
+
+[[layers]]
+name = "d2"
+kind = "mod_folder"
+path = "mods/d2"
+enabled = true
+"#,
+    )
+    .unwrap();
+    let (del_code, del_json) = exec_check(&prof_del, OutputFormat::Json, false);
+    assert_eq!(del_code, ExitCode::SUCCESS, "del conflict json: {del_json}");
+    let del_val: serde_json::Value = serde_json::from_str(&del_json).unwrap();
+    assert_eq!(del_val["conflicts"][0]["field"], "(row)");
 
     let _ = fs::remove_dir_all(&root);
 }

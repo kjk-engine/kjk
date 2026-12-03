@@ -1,16 +1,20 @@
 //! `kjk mod`: Tier-1 mod scaffolding (`new`), offline schema/rule/record/conflict
 //! validation (`check`), and semantic virtual-vs-legacy parity diffs (`legacy-parity`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use fmt_odyssey::ResType;
 use kjk_game::profile::LoadedProfile;
-use record::{ConflictDiagnostic, ModManifest, RecordId, parse_record_file, validate_mod_id};
+use record::{
+    ModManifest, collect_rec_files, parse_record_file, scan_static_conflicts, validate_mod_id,
+    validate_patch_offline,
+};
 use rules::RuleBook;
 use serde_json::json;
+use vfs::profile::LayerKind;
 use vfs::{DirIndex, Game};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -116,7 +120,10 @@ pub enum ModCommand {
         /// Output format (`text` or `json`).
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
-        /// Treat record override conflicts or capability warnings as errors (exit 2).
+        /// Shorthand for `--format json`.
+        #[arg(long = "json", conflicts_with = "format")]
+        json: bool,
+        /// Treat record field conflicts and mod capability warnings as errors (exit 2).
         #[arg(long)]
         strict: bool,
     },
@@ -127,9 +134,15 @@ pub enum ModCommand {
         /// Reference directory (for example a HoloPatcher/TSLPatcher patched folder).
         #[arg(long)]
         against: PathBuf,
+        /// Only compare files present in `source` (ignore untouched files in `against`).
+        #[arg(long)]
+        only_source: bool,
         /// Output format (`text` or `json`).
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
+        /// Shorthand for `--format json`.
+        #[arg(long = "json", conflicts_with = "format")]
+        json: bool,
     },
 }
 
@@ -148,18 +161,23 @@ pub(crate) fn run(cmd: ModCommand) -> ExitCode {
         ModCommand::Check {
             path,
             format,
+            json,
             strict,
         } => {
-            let (code, text) = exec_check(&path, format, strict);
-            (code, format == OutputFormat::Json, text)
+            let effective = if json { OutputFormat::Json } else { format };
+            let (code, text) = exec_check(&path, effective, strict);
+            (code, effective == OutputFormat::Json, text)
         }
         ModCommand::LegacyParity {
             source,
             against,
+            only_source,
             format,
+            json,
         } => {
-            let (code, text) = exec_legacy_parity(&source, &against, format);
-            (code, format == OutputFormat::Json, text)
+            let effective = if json { OutputFormat::Json } else { format };
+            let (code, text) = exec_legacy_parity(&source, &against, only_source, effective);
+            (code, effective == OutputFormat::Json, text)
         }
     };
 
@@ -185,6 +203,20 @@ pub fn exec_new(
             format!("invalid --game {game_raw:?}: expected `k1`, `tsl`, or `ja`"),
         );
     };
+    if game == Game::JediAcademy
+        && matches!(
+            template,
+            ModTemplate::Tier1Records | ModTemplate::Tier1Hybrid
+        )
+    {
+        return (
+            ExitCode::from(2),
+            format!(
+                "template `{}` is not supported for Jedi Academy (`ja`); only `tier1-rules` supports `--game ja`",
+                template.as_str()
+            ),
+        );
+    }
 
     let derived_id = match id_override {
         Some(raw) => raw.to_string(),
@@ -234,12 +266,23 @@ pub fn exec_new(
         }
     }
 
+    let toml_id = toml_escape_basic(&id);
+    let toml_name = toml_escape_basic(&display_name);
+    let toml_game = toml_escape_basic(game.key());
+
     let mut written = Vec::new();
     for &(rel, raw_content) in template.files() {
-        let rendered = raw_content
-            .replace("{{ID}}", &id)
-            .replace("{{NAME}}", &display_name)
-            .replace("{{GAME}}", game.key());
+        let rendered = if rel.ends_with(".toml") {
+            raw_content
+                .replace("{{ID}}", &toml_id)
+                .replace("{{NAME}}", &toml_name)
+                .replace("{{GAME}}", &toml_game)
+        } else {
+            raw_content
+                .replace("{{ID}}", &id)
+                .replace("{{NAME}}", &display_name)
+                .replace("{{GAME}}", game.key())
+        };
         let dst = dir.join(rel);
         if let Some(parent) = dst.parent()
             && let Err(err) = fs::create_dir_all(parent)
@@ -323,10 +366,23 @@ fn check_single_mod(
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
 
-    let rec_files = match collect_sorted_files(&mod_dir.join("records"), ".rec.toml") {
-        Ok(files) => files,
-        Err(err) => return check_error(display_path, "mod", format, &err),
+    let records_dir = mod_dir.join("records");
+    let rec_files = if records_dir.is_dir() {
+        match collect_rec_files(&records_dir, &records_dir) {
+            Ok(files) => files,
+            Err(err) => return check_error(display_path, "mod", format, &err.to_string()),
+        }
+    } else {
+        Vec::new()
     };
+    if manifest.game == Game::JediAcademy && !rec_files.is_empty() {
+        return check_error(
+            display_path,
+            "mod",
+            format,
+            "Jedi Academy (`ja`) mods do not support `records/*.rec.toml` patches; only `rules/*.toml` overlays are supported",
+        );
+    }
     let mut record_count = 0usize;
     for (rel, full) in &rec_files {
         let display = format!("{}/records/{rel}", manifest.id);
@@ -347,6 +403,9 @@ fn check_single_mod(
                         manifest.game.key()
                     ),
                 );
+            }
+            if let Err(err) = validate_patch_offline(p) {
+                return check_error(display_path, "mod", format, &err);
             }
         }
         record_count += patches.len();
@@ -372,7 +431,7 @@ fn check_single_mod(
         OutputFormat::Json => json!({
             "status": if ok { "ok" } else { "error" },
             "kind": "mod",
-            "path": display_path,
+            "path": display_path.to_string_lossy(),
             "id": manifest.id,
             "name": manifest.name,
             "version": manifest.version,
@@ -410,65 +469,81 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
         Err(err) => return check_error(path, "profile", format, &err),
     };
 
-    let mut origins: BTreeMap<(RecordId, String), (String, String)> = BTreeMap::new();
-    let mut conflicts: Vec<ConflictDiagnostic> = Vec::new();
-    let mut record_patches_total = 0usize;
-    let mut record_files_total = 0usize;
-
-    for m in &loaded.solved_mods {
-        let rec_files = match collect_sorted_files(&m.root.join("records"), ".rec.toml") {
-            Ok(files) => files,
-            Err(err) => return check_error(path, "profile", format, &err),
-        };
-        record_files_total += rec_files.len();
-        for (rel, full) in rec_files {
-            let display = format!("{}/records/{rel}", m.manifest.id);
-            let patches = match parse_record_file(&full, &display) {
-                Ok(p) => p,
-                Err(err) => return check_error(path, "profile", format, &err),
+    for layer in &loaded.profile.layers {
+        if !layer.enabled {
+            continue;
+        }
+        if matches!(layer.kind, LayerKind::ModFolder | LayerKind::TslPatch) {
+            let Some(rel) = &layer.path else {
+                return check_error(
+                    path,
+                    "profile",
+                    format,
+                    &format!(
+                        "{} layer {:?} is missing `path`",
+                        layer.kind.as_str(),
+                        layer.name
+                    ),
+                );
             };
-            for patch in patches {
-                if patch.record.game() != loaded.profile.game {
+            let dir = resolve_profile_path(&loaded.base_dir, rel);
+            if !dir.is_dir() {
+                return check_error(
+                    path,
+                    "profile",
+                    format,
+                    &format!(
+                        "virtual {} folder {:?} not found: {}",
+                        layer.kind.as_str(),
+                        layer.name,
+                        dir.display()
+                    ),
+                );
+            }
+            if layer.kind == LayerKind::TslPatch {
+                if loaded.profile.game == Game::JediAcademy {
                     return check_error(
                         path,
                         "profile",
                         format,
                         &format!(
-                            "{display}: record {} targets game {}, expected {}",
-                            patch.record,
-                            patch.record.game().key(),
-                            loaded.profile.game.key()
+                            "Jedi Academy (`ja`) profiles do not support `tsl_patch` layer {:?}",
+                            layer.name
                         ),
                     );
                 }
-                record_patches_total += 1;
-                let fields: Vec<String> = if patch.deleted {
-                    vec!["(record)".to_string()]
-                } else {
-                    patch
-                        .fields
-                        .keys()
-                        .map(|k| k.to_ascii_lowercase())
-                        .collect()
-                };
-                for field_lower in fields {
-                    let key = (patch.record.clone(), field_lower.clone());
-                    if let Some((prev_mod, prev_file)) = origins.get(&key)
-                        && prev_mod != &m.manifest.id
-                    {
-                        conflicts.push(ConflictDiagnostic {
-                            record: patch.record.clone(),
-                            field: field_lower,
-                            winner_mod: m.manifest.id.clone(),
-                            winner_file: patch.source_file.clone(),
-                            previous_mod: prev_mod.clone(),
-                            previous_file: prev_file.clone(),
-                        });
+                match has_tsl_patch_payload(&dir) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        return check_error(
+                            path,
+                            "profile",
+                            format,
+                            &format!(
+                                "tsl_patch layer {:?} ({}) has no `tslpatchdata/` directory or `changes.ini`/`namespaces.ini`",
+                                layer.name,
+                                dir.display()
+                            ),
+                        );
                     }
-                    origins.insert(key, (m.manifest.id.clone(), patch.source_file.clone()));
+                    Err(err) => return check_error(path, "profile", format, &err),
                 }
             }
         }
+    }
+
+    let (record_files_total, record_patches_total, conflicts) =
+        match scan_static_conflicts(loaded.profile.game, &loaded.solved_mods) {
+            Ok(res) => res,
+            Err(err) => return check_error(path, "profile", format, &err),
+        };
+    if loaded.profile.game == Game::JediAcademy && record_files_total > 0 {
+        return check_error(
+            path,
+            "profile",
+            format,
+            "Jedi Academy (`ja`) profiles do not support `records/*.rec.toml` patches",
+        );
     }
 
     let ok = !strict || conflicts.is_empty();
@@ -487,7 +562,7 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
         OutputFormat::Json => json!({
             "status": if ok { "ok" } else { "error" },
             "kind": "profile",
-            "path": path,
+            "path": path.to_string_lossy(),
             "name": loaded.profile.name,
             "game": loaded.profile.game.key(),
             "layers": loaded.profile.layers.len(),
@@ -516,9 +591,13 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
 
 /// Compares `source` semantically against `against` across 2DA, GFF, TLK, ERF/MOD,
 /// RIM, SSF, and NCS payloads via `patcher::parity::compare_payload`.
+///
+/// When `only_source` is true, only files present in `source` are checked (useful
+/// when comparing a virtual overlay directory directly against a full patched install).
 pub fn exec_legacy_parity(
     source: &Path,
     against: &Path,
+    only_source: bool,
     format: OutputFormat,
 ) -> (ExitCode, String) {
     if !source.is_dir() {
@@ -562,7 +641,12 @@ pub fn exec_legacy_parity(
     };
 
     let mut keys: BTreeSet<String> = BTreeSet::new();
-    for (rel, _) in src_idx.iter().chain(ref_idx.iter()) {
+    let iter = if only_source {
+        Box::new(src_idx.iter()) as Box<dyn Iterator<Item = (&str, &Path)>>
+    } else {
+        Box::new(src_idx.iter().chain(ref_idx.iter())) as Box<dyn Iterator<Item = (&str, &Path)>>
+    };
+    for (rel, _) in iter {
         let name = rel.rsplit('/').next().unwrap_or(rel);
         if rel == "manifest.txt" || vfs::system_file(name) {
             continue;
@@ -614,8 +698,9 @@ pub fn exec_legacy_parity(
     let out = match format {
         OutputFormat::Json => json!({
             "status": if ok { "ok" } else { "mismatch" },
-            "source": source,
-            "against": against,
+            "source": source.to_string_lossy(),
+            "against": against.to_string_lossy(),
+            "only_source": only_source,
             "files_checked": files_checked,
             "differences": differences,
         })
@@ -644,7 +729,7 @@ fn check_error(path: &Path, kind: &str, format: OutputFormat, err: &str) -> (Exi
         OutputFormat::Json => json!({
             "status": "error",
             "kind": kind,
-            "path": path,
+            "path": path.to_string_lossy(),
             "error": err,
         })
         .to_string(),
@@ -662,8 +747,8 @@ fn parity_error(
     let out = match format {
         OutputFormat::Json => json!({
             "status": "error",
-            "source": source,
-            "against": against,
+            "source": source.to_string_lossy(),
+            "against": against.to_string_lossy(),
             "error": err,
         })
         .to_string(),
@@ -677,7 +762,25 @@ fn validate_mod_rules(mod_dir: &Path, book: &mut RuleBook) -> Result<(Vec<String
     if !rules_dir.is_dir() {
         return Ok((Vec::new(), 0));
     }
-    let files = collect_sorted_files(&rules_dir, ".toml")?;
+    let entries = fs::read_dir(&rules_dir)
+        .map_err(|err| format!("reading directory {}: {err}", rules_dir.display()))?;
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    for entry in entries {
+        let entry =
+            entry.map_err(|err| format!("reading entry in {}: {err}", rules_dir.display()))?;
+        let path = entry.path();
+        if path.is_file()
+            && path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+        {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            files.push((name, path));
+        }
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+
     let mut names = Vec::with_capacity(files.len());
     let mut changed = 0usize;
     for (rel, full) in files {
@@ -692,44 +795,51 @@ fn validate_mod_rules(mod_dir: &Path, book: &mut RuleBook) -> Result<(Vec<String
     Ok((names, changed))
 }
 
-fn collect_sorted_files(root: &Path, suffix: &str) -> Result<Vec<(String, PathBuf)>, String> {
-    if !root.is_dir() {
-        return Ok(Vec::new());
+fn resolve_profile_path(base: &Path, path: &Path) -> PathBuf {
+    if path.is_relative() {
+        base.join(path)
+    } else {
+        path.to_path_buf()
     }
-    let mut out = Vec::new();
-    collect_files_rec(root, root, &suffix.to_ascii_lowercase(), &mut out)?;
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(out)
 }
 
-fn collect_files_rec(
-    root: &Path,
-    dir: &Path,
-    suffix_lower: &str,
-    out: &mut Vec<(String, PathBuf)>,
-) -> Result<(), String> {
-    let entries =
-        fs::read_dir(dir).map_err(|err| format!("reading directory {}: {err}", dir.display()))?;
+fn has_tsl_patch_payload(dir: &Path) -> Result<bool, String> {
+    let entries = fs::read_dir(dir)
+        .map_err(|err| format!("reading tsl_patch folder {}: {err}", dir.display()))?;
     for entry in entries {
-        let entry = entry.map_err(|err| format!("reading entry in {}: {err}", dir.display()))?;
-        let path = entry.path();
-        if path.is_dir() {
-            collect_files_rec(root, &path, suffix_lower, out)?;
-        } else if path.is_file()
-            && path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.to_ascii_lowercase().ends_with(suffix_lower))
-        {
-            let rel = path
-                .strip_prefix(root)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            out.push((rel, path));
+        let entry =
+            entry.map_err(|err| format!("reading tsl_patch entry in {}: {err}", dir.display()))?;
+        let Some(name) = entry.file_name().to_str().map(str::to_ascii_lowercase) else {
+            continue;
+        };
+        let p = entry.path();
+        if name == "tslpatchdata" && p.is_dir() {
+            return Ok(true);
+        }
+        if matches!(name.as_str(), "changes.ini" | "namespaces.ini") && p.is_file() {
+            return Ok(true);
         }
     }
-    Ok(())
+    Ok(false)
+}
+
+fn toml_escape_basic(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c == '\x7f' => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "\\u{:04X}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 fn sanitize_mod_id(raw: &str) -> String {
@@ -748,4 +858,19 @@ fn sanitize_mod_id(raw: &str) -> String {
     } else {
         trimmed
     }
+}
+
+/// Parses `kjk mod ...` CLI arguments (used by `approved_tests` to verify flag aliases).
+pub fn parse_mod_args(args: &[&str]) -> Result<ModCommand, String> {
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct ModCli {
+        #[command(subcommand)]
+        cmd: ModCommand,
+    }
+
+    ModCli::try_parse_from(args)
+        .map(|parsed| parsed.cmd)
+        .map_err(|err| err.to_string())
 }

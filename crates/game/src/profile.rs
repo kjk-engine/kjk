@@ -42,23 +42,48 @@ impl LoadedProfile {
         let mut plain_folders = Vec::new();
 
         for (idx, layer) in profile.layers.iter().enumerate() {
-            if !layer.enabled || layer.kind != LayerKind::ModFolder {
+            if !layer.enabled {
                 continue;
             }
-            let Some(rel) = &layer.path else {
-                continue;
-            };
-            let folder = resolve_path(&base_dir, rel);
-            let manifest_path = folder.join("mod.toml");
-            if manifest_path.is_file() {
-                let manifest = record::ModManifest::from_file(&manifest_path)?;
-                mod_entries.push(record::ModEntry {
-                    manifest,
-                    root: folder,
-                    profile_index: Some(idx),
-                });
-            } else {
-                plain_folders.push((idx, folder));
+            match layer.kind {
+                LayerKind::ModFolder => {
+                    let Some(rel) = &layer.path else {
+                        continue;
+                    };
+                    let folder = resolve_path(&base_dir, rel);
+                    if !folder.is_dir() {
+                        return Err(format!(
+                            "virtual mod_folder {:?} not found: {}",
+                            layer.name,
+                            folder.display()
+                        ));
+                    }
+                    let manifest_path = folder.join("mod.toml");
+                    if manifest_path.is_file() {
+                        let manifest = record::ModManifest::from_file(&manifest_path)?;
+                        mod_entries.push(record::ModEntry {
+                            manifest,
+                            root: folder,
+                            profile_index: Some(idx),
+                        });
+                    } else {
+                        plain_folders.push((idx, folder));
+                    }
+                }
+                LayerKind::TslPatch => {
+                    let Some(rel) = &layer.path else {
+                        continue;
+                    };
+                    let folder = resolve_path(&base_dir, rel);
+                    if !folder.is_dir() {
+                        return Err(format!(
+                            "virtual tsl_patch folder {:?} not found: {}",
+                            layer.name,
+                            folder.display()
+                        ));
+                    }
+                }
+                _ => {}
             }
         }
 
