@@ -1425,16 +1425,16 @@ const GRAPHICS: [Line; 38] = [
         strings::RT_DIRECT,
         strings::RT_DIRECT_HELP,
         "display.rt_direct",
-        Values::Choice(RT_DIRECTS, "auto"),
+        Values::Choice(RT_DIRECTS, "off"),
     ),
-    ticked_on_by("display.rt_gi", strings::RT_GI, strings::RT_GI_HELP),
+    ticked_by("display.rt_gi", strings::RT_GI, strings::RT_GI_HELP),
     stepped_with_arrows(
         strings::RT_GI_STRENGTH,
         strings::RT_GI_STRENGTH_HELP,
         "display.rt_gi_strength",
         Values::Choice(PERCENT_25_150, "1.00"),
     ),
-    ticked_on_by(
+    ticked_by(
         "display.rt_reflections",
         strings::RT_REFLECTIONS,
         strings::RT_REFLECTIONS_HELP,
@@ -1450,7 +1450,7 @@ const GRAPHICS: [Line; 38] = [
         strings::SSR,
         strings::SSR_HELP,
         "display.ssr",
-        Values::Choice(SSRS, "full"),
+        Values::Choice(SSRS, "off"),
     ),
     stepped_with_arrows(
         strings::SSR_STRENGTH,
@@ -1462,7 +1462,7 @@ const GRAPHICS: [Line; 38] = [
         strings::VOLUMETRICS,
         strings::VOLUMETRICS_HELP,
         "display.volumetrics",
-        Values::Choice(VOLUMETRICS, "high"),
+        Values::Choice(VOLUMETRICS, "low"),
     ),
     stepped_with_arrows(
         strings::VOLUMETRICS_STRENGTH,
@@ -1844,10 +1844,11 @@ fn graphics_greyed(vm: &ViewModel, key: &str) -> bool {
         AO_KEY => !ao,
         "display.ao_strength" => !ao || ao_is_off(vm),
         "display.contact_shadows" | "display.ssr" | "display.volumetrics" => !screen_space,
+        "display.effects" => screen_space,
         "display.ssr_strength" => !screen_space || ssr_is_off(vm),
         "display.volumetrics_strength" => !screen_space || volumetrics_is_off(vm),
         "display.rt_direct" | "display.rt_gi" => !rays,
-        "display.rt_gi_strength" => !rays || !set_or(vm, "display.rt_gi", true),
+        "display.rt_gi_strength" => !rays || !set_or(vm, "display.rt_gi", false),
         "display.rt_reflections" => !rays || ssr_is_off(vm),
         _ => false,
     }

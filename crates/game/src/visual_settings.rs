@@ -15,7 +15,7 @@ pub use crate::ambient_occlusion::AmbientOcclusion;
 pub use crate::material::RtDirectMode;
 
 /// Baseline Bevy bloom intensity (`1.00` in `display.bloom`).
-pub const BLOOM_BASE: f32 = 0.12;
+pub const BLOOM_BASE: f32 = 0.16;
 
 /// Filmic tonemapping operator (`display.tonemap`, `rolloff.wgsl`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -193,15 +193,15 @@ impl VisualSettings {
             ao_strength: 1.0,
             contact_shadows: true,
             modern_water: true,
-            ssr_quality: SsrQuality::Full,
+            ssr_quality: SsrQuality::Off,
             ssr_strength: 1.0,
-            volumetrics_quality: VolumetricsQuality::High,
+            volumetrics_quality: VolumetricsQuality::Low,
             volumetrics_strength: 1.0,
             soft_particles: true,
-            rt_direct: RtDirectMode::Auto,
-            rt_gi: true,
+            rt_direct: RtDirectMode::Off,
+            rt_gi: false,
             rt_gi_strength: 1.0,
-            rt_reflections: true,
+            rt_reflections: false,
             overlay_key: OverlayKey::Off,
         }
     }
@@ -428,15 +428,15 @@ pub fn probes() -> sim::probe::Checks {
         && (defaults.ao_strength - 1.0).abs() < 1e-6
         && defaults.contact_shadows
         && defaults.modern_water
-        && defaults.ssr_quality == SsrQuality::Full
+        && defaults.ssr_quality == SsrQuality::Off
         && (defaults.ssr_strength - 1.0).abs() < 1e-6
-        && defaults.volumetrics_quality == VolumetricsQuality::High
+        && defaults.volumetrics_quality == VolumetricsQuality::Low
         && (defaults.volumetrics_strength - 1.0).abs() < 1e-6
         && defaults.soft_particles
-        && defaults.rt_direct == RtDirectMode::Auto
-        && defaults.rt_gi
+        && defaults.rt_direct == RtDirectMode::Off
+        && !defaults.rt_gi
         && (defaults.rt_gi_strength - 1.0).abs() < 1e-6
-        && defaults.rt_reflections
+        && !defaults.rt_reflections
         && defaults.overlay_key == OverlayKey::Off;
 
     let ao_mig_ok = AmbientOcclusion::named("on") == AmbientOcclusion::High

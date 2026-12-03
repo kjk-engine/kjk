@@ -1052,15 +1052,15 @@ const DEFAULTS: [(&str, &str); 72] = [
     ("display.ao_strength", "1.00"),
     ("display.contact_shadows", "true"),
     ("display.water", "enhanced"),
-    ("display.ssr", "full"),
+    ("display.ssr", "off"),
     ("display.ssr_strength", "1.00"),
-    ("display.volumetrics", "high"),
+    ("display.volumetrics", "low"),
     ("display.volumetrics_strength", "1.00"),
     ("display.soft_particles", "true"),
-    ("display.rt_direct", "auto"),
-    ("display.rt_gi", "true"),
+    ("display.rt_direct", "off"),
+    ("display.rt_gi", "false"),
     ("display.rt_gi_strength", "1.00"),
-    ("display.rt_reflections", "true"),
+    ("display.rt_reflections", "false"),
     ("display.overlay_key", "off"),
     (ANISOTROPY, "16"),
     (ui::draw::SmallFonts::SETTING, "auto"),
@@ -1625,7 +1625,7 @@ impl Settings {
                 ("display.soft_particles", "false"),
                 (EFFECTS, "low"),
                 ("display.grass", "true"),
-                (ANISOTROPY, "4"),
+                (ANISOTROPY, "8"),
             ],
             "medium" => [
                 ("display.lighting", enhanced_lighting),
@@ -1639,12 +1639,12 @@ impl Settings {
                 ("display.rt_gi", "false"),
                 ("display.rt_reflections", "false"),
                 ("display.water", "enhanced"),
-                ("display.ssr", "half"),
+                ("display.ssr", "off"),
                 ("display.volumetrics", "low"),
                 ("display.soft_particles", "true"),
                 (EFFECTS, "high"),
                 ("display.grass", "true"),
-                (ANISOTROPY, "8"),
+                (ANISOTROPY, "16"),
             ],
             "high" => [
                 ("display.lighting", enhanced_lighting),
@@ -1658,8 +1658,8 @@ impl Settings {
                 ("display.rt_gi", "false"),
                 ("display.rt_reflections", "false"),
                 ("display.water", "enhanced"),
-                ("display.ssr", "full"),
-                ("display.volumetrics", "high"),
+                ("display.ssr", "half"),
+                ("display.volumetrics", "low"),
                 ("display.soft_particles", "true"),
                 (EFFECTS, "high"),
                 ("display.grass", "true"),
@@ -2793,13 +2793,13 @@ fn graphics_preset_probe() -> Result<String, String> {
     let custom_flip_ok = s.value("display.preset") == Some("custom");
     s.apply("display.preset", "high");
     let baked_kept = s.value("display.lighting") == Some(crate::lighting_bakes::SETTING_VALUE)
-        && s.value("display.ssr") == Some("full")
+        && s.value("display.ssr") == Some("half")
         && s.value(AMBIENT_OCCLUSION) == Some("high");
 
     // "custom" changes nothing else.
     s.apply("display.preset", "custom");
     let custom_noop = s.value("display.preset") == Some("custom")
-        && s.value("display.ssr") == Some("full")
+        && s.value("display.ssr") == Some("half")
         && s.value(AMBIENT_OCCLUSION) == Some("high");
 
     // Resetting options_graphics restores defaults without touching display.mode/size.

@@ -29,7 +29,10 @@ const GROWTH_RANGE: (f64, f64) = (1.0, 4.0);
 const WINDOW: Duration = Duration::from_millis(250);
 const MIN_READINGS: usize = 3;
 const MAX_WINDOW: Duration = Duration::from_secs(1);
-const HOLD: Duration = Duration::from_secs(2);
+/// Holds `full` on after a spike asks for the prepass, avoiding rapid flips.
+const HOLD: Duration = Duration::from_secs(4);
+/// Consecutive low-load windows required before dropping the full prepass.
+const DROP_WINDOWS: u8 = 2;
 /// A frame's GPU time can be longer than its render frame only while
 /// frames queue up behind the GPU, and not by this many render frames.
 const MAX_FRAMES_SPANNED: f64 = 2.0;
@@ -222,6 +225,7 @@ pub(crate) struct LoadCheck {
     hold_until: Instant,
     growth: f64,
     dropped_from: Option<Dropped>,
+    low_windows: u8,
 }
 
 /// What the check measured since the run began. A bench takes the
@@ -258,6 +262,7 @@ impl Default for LoadCheck {
             hold_until: now,
             growth: FIRST_GROWTH,
             dropped_from: None,
+            low_windows: 0,
         }
     }
 }
@@ -330,15 +335,22 @@ impl LoadCheck {
         let share = gpu / render.max(1e-6);
         if self.full {
             if now >= self.hold_until && share * self.growth < DROP_SHARE {
-                self.full = false;
-                self.dropped_from = Some(Dropped {
-                    gpu,
-                    share,
-                    settled: false,
-                });
+                self.low_windows = self.low_windows.saturating_add(1);
+                if self.low_windows >= DROP_WINDOWS {
+                    self.full = false;
+                    self.low_windows = 0;
+                    self.dropped_from = Some(Dropped {
+                        gpu,
+                        share,
+                        settled: false,
+                    });
+                }
+            } else {
+                self.low_windows = 0;
             }
             return;
         }
+        self.low_windows = 0;
         let grown = |before: &Dropped| gpu / before.gpu.max(1e-6);
         if share >= NEED_SHARE {
             // The drop bounced. The growth then becomes at least what
@@ -757,11 +769,13 @@ pub fn load_check_probes() -> sim::probe::Checks {
             {
                 let mut probe = opened();
                 probe.update(Measured::probe(&[2.0; 5], 20.0), at(300), true, true, true);
-                let dropped = !probe.full;
+                let held_one = probe.full;
+                probe.update(Measured::probe(&[2.0; 5], 20.0), at(600), true, true, true);
+                let dropped = held_one && !probe.full;
                 probe.growth = 4.0;
                 probe.update(
                     Measured::probe(&[2.0; 5], 20.0),
-                    at(400),
+                    at(700),
                     false,
                     true,
                     false,
@@ -772,7 +786,7 @@ pub fn load_check_probes() -> sim::probe::Checks {
                         && probe.growth == FIRST_GROWTH
                         && probe.last.is_none()
                         && probe.reason() == "no GPU reading yet"
-                        && probe.run.timed.0 == 1,
+                        && probe.run.timed.0 == 2,
                     format!(
                         "dropped {dropped}, then full {}, growth {}, reason {:?}, timed windows {}",
                         probe.full,

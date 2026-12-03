@@ -176,11 +176,26 @@ pub fn asked() -> Option<bool> {
 /// functions read it, as they cannot read a resource.
 static AVAILABLE: AtomicBool = AtomicBool::new(false);
 
+/// Whether ray-traced acceleration structures are actively traced this frame
+/// (`RayQueries::traced`). Material specialization reads it alongside `available()`.
+static TRACED_IN_SHADERS: AtomicBool = AtomicBool::new(false);
+
 /// Whether the structures can be built this run (`RayQueries::available`).
 /// The Odyssey material's layout then has the top-level structure, and a
 /// build can read Bevy's buffers.
 pub fn available() -> bool {
     AVAILABLE.load(Ordering::Relaxed)
+}
+
+/// Whether ray-traced structures are actively traced (`RayQueries::traced`).
+pub fn traced_in_shaders() -> bool {
+    TRACED_IN_SHADERS.load(Ordering::Relaxed)
+}
+
+/// Records whether ray-traced structures are actively traced for material
+/// key specialization.
+pub fn set_traced_in_shaders(traced: bool) {
+    TRACED_IN_SHADERS.store(traced, Ordering::Relaxed);
 }
 
 /// Whether the card offers ray queries, whether the structures can be
@@ -419,6 +434,7 @@ fn choose(
     let ultra = *settings == crate::shadows::ShadowSettings::Ultra || asked() == Some(true);
     let blended = temporal.is_some_and(|temporal| temporal.used.temporal());
     let traced = queries.available && ultra && blended;
+    TRACED_IN_SHADERS.store(traced, Ordering::Relaxed);
     if queries.traced != traced {
         info!(traced, "ray-traced shadows");
         queries.traced = traced;
