@@ -3394,11 +3394,12 @@ impl LineShots {
 }
 
 /// Where `id`'s head is for the dialog camera (game space, metres): its
-/// `camerahook` as last drawn (`Cast::camera_node`), lowered by how far its
-/// drawn head has dropped below its rest height, else its soles raised
+/// `camerahook` as last drawn (`Cast::camera_node`), else its soles raised
 /// by its model's height (`Cast::model_height`, the top of its meshes at
 /// rest; KOTOR raises the body's position by 0.1 m and a height of the
-/// model's own [verify]), else by a human's (`cast::HEAD_M`). The own body
+/// model's own [verify]), else by a human's (`cast::HEAD_M`). A model's own
+/// hook stays at the standing head height in any pose, so it is lowered by
+/// how far the drawn head has dropped below its rest height. The own body
 /// stands at `soles`, as predicted.
 fn head_point(
     view: &View,
@@ -3418,7 +3419,7 @@ fn head_point(
         let drop = view
             .cast
             .standing_head(id)
-            .and_then(|(node, rest)| Some(feet.z + rest - drawn(node)?.z))
+            .and_then(|(head, root, rest)| Some(drawn(root)?.z + rest - drawn(head)?.z))
             .unwrap_or(0.0);
         hook - Vec3::Z * drop.max(0.0)
     });

@@ -1149,14 +1149,15 @@ conversation).
     lands (`a_262imprison`'s cell, under its own fade). Each line cuts.
   - *Heads*: a body's `camerahook` as last drawn (its model's, else its
     head's, `Cast::fit`). A model's own `camerahook` hangs off the root, so
-    no pose moves it. It is lowered by how far the posed head node has
-    dropped below its height at rest, so a crouching, sitting or kneeling
-    character (the Jedi saber stance, 0.24 m lower) is framed by its head.
-    A standing character keeps the hook's height, and the aim is never
-    raised above it. Else its soles raised by its model's height, the
-    top of its meshes and its head's at rest (`Cast::model_height`;
-    KOTOR raises the body's position by 0.1 m and a height of the model's
-    own [verify]), else 1.7 m.
+    no pose moves it. The camera therefore lowers the aim by how far the
+    posed head node has dropped below its height at rest. A crouching,
+    sitting or kneeling character is framed by its head this way, for
+    example one in the Jedi saber stance. A standing character keeps the
+    hook's height, and the aim is never raised above it. A body with no
+    `camerahook` is aimed at its soles raised by its model's height, the
+    top of its meshes and its head's at rest (`Cast::model_height`; KOTOR
+    raises the body's position by 0.1 m and a height of the model's own
+    [verify]), else by 1.7 m.
   - *Side* (`Sides::side`): chosen as a pair first appears, and remembered
     for four pairs a conversation, the first slot overwritten. The pair
     reversed takes the other side, which keeps the camera on the same
