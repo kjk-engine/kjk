@@ -1571,6 +1571,9 @@ fn ray_blocks(number: u32, position: vec3<f32>, near: Near, lights: u32, fight: 
 // radians across its half, reaches `position` past the casters `near`
 // it, using 2 opposed stratified rays and analytical distance fade.
 fn ray_visibility(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, distance: f32, source: f32, near: Near, lights: u32, fight: bool) -> f32 {
+    // Declared here, not in the loop: naga's Metal output fails on a ray
+    // query declared in a nested block.
+    var query: ray_query;
     if !fight && lights != 0u && (near_lights_mask(near) & lights) == 0u {
         return 1.0;
     }
@@ -1608,7 +1611,6 @@ fn ray_visibility(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, 
             }
         }
         var soft_block = 0.0;
-        var query: ray_query;
         rayQueryInitialize(&query, scene_rays, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, start, reach, origin, toward));
         while rayQueryProceed(&query) {
             let hit = rayQueryGetCandidateIntersection(&query);
@@ -2401,6 +2403,9 @@ fn ray_blocks_fitted(number: u32, position: vec3<f32>, direction: vec3<f32>, dis
 // and (when `block_rooms`) room walls/doors via `scene_rays`.
 fn fitted_visibility(position: vec3<f32>, surface_normal: vec3<f32>, direction: vec3<f32>, distance: f32, source: f32, near: Near, block_rooms: bool) -> f32 {
 @if(RAY_QUERIES) {
+    // Declared here, not in the loop: naga's Metal output fails on a ray
+    // query declared in a nested block.
+    var query: ray_query;
     if shadows.rays != 0u {
         if !block_rooms && near.count == 0u && near.boxes == 0u {
             return 1.0;
@@ -2429,7 +2434,6 @@ fn fitted_visibility(position: vec3<f32>, surface_normal: vec3<f32>, direction: 
                 continue;
             }
             var soft_block = 0.0;
-            var query: ray_query;
             rayQueryInitialize(&query, scene_rays, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, RAY_START, reach, origin, toward));
             while rayQueryProceed(&query) {
                 let hit = rayQueryGetCandidateIntersection(&query);
