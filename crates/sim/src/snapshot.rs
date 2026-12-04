@@ -458,7 +458,10 @@ const MAGIC: &[u8; 4] = b"KJKS";
 /// power it paid for (`ForceState::cast_pause_until`). Old saves: old saves
 /// read `cast_pause_until = 0`: no character in an old save is in the pause
 /// after a power.
-pub const VERSION: u32 = 129 + crate::pending::SNAPSHOT;
+/// 130: a door keeps whether a player closed it (`ObjectState::player_closed`).
+/// Old saves: old saves read `player_closed = false`: no door in an old save
+/// was closed by a player.
+pub const VERSION: u32 = 130 + crate::pending::SNAPSHOT;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 

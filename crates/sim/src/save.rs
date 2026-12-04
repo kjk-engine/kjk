@@ -257,7 +257,15 @@ const MAGIC: &[u8; 4] = b"KJKV";
 /// (`lock_turn`, `lock_head`) across conversations instead of living only on
 /// active conversations. Old saves: old saves read empty `lock_turn` and
 /// `lock_head` sets.
-pub const VERSION: u32 = 102 + crate::pending::SAVE;
+/// 103: the script state keeps the creatures a script turned back to facing
+/// (`State::orient_on_click`). Old saves: old saves read no creature turned
+/// back on, so each creature's file decides.
+/// 104: State keeps whether credits or an ending movie rolled
+/// (`State::credits_started`); Talk keeps pending reply-paused entries
+/// (`Talk::pending_entry`) and conversations that hit a missing action script
+/// (`Talk::missed_script`). Old saves: old saves read `credits_started =
+/// false`, no pending paused entries, and no missed dialogue scripts.
+pub const VERSION: u32 = 104 + crate::pending::SAVE;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 
