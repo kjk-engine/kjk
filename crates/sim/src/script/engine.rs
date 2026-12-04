@@ -2371,7 +2371,7 @@ impl Engine<'_> {
             // Without it the game is over and the players go to the main
             // menu: K1's ending once its credits started, Manaan's sentence.
             EndGame => {
-                if int(args, 0) != 0 {
+                if int(args, 0) != 0 || !self.state.credits_started {
                     self.out.lost = true;
                     Value::Int(0)
                 } else {
@@ -2379,9 +2379,12 @@ impl Engine<'_> {
                 }
             }
             // The credits roll on each player's screen; the game the scripts
-            // end under them (`EndGame` once none rolls) is over for a player
-            // when its own have rolled.
-            StartCreditSequence => self.tell(None, Notice::Show(Screen::Credits)),
+            // end under them (`EndGame` once credits roll) is over for a
+            // player when its own have rolled.
+            StartCreditSequence => {
+                self.state.credits_started = true;
+                self.tell(None, Notice::Show(Screen::Credits))
+            }
             IsCreditSequenceInProgress => truth(false),
             // A player's character has no name yet (no character creation).
             GetName => {
@@ -5738,7 +5741,11 @@ impl Engine<'_> {
             PlayMovie => {
                 let movie = text(args, 0);
                 self.trace(&format!("  plays the movie {movie}"));
-                self.tell(None, Notice::Show(Screen::movie(movie)))
+                let screen = Screen::movie(movie);
+                if screen.rolls_credits() {
+                    self.state.credits_started = true;
+                }
+                self.tell(None, Notice::Show(screen))
             }
             // Seconds of wait and of ramp, then the colour; from as covered
             // as the screen is now.
@@ -5803,7 +5810,11 @@ impl Engine<'_> {
                 // the others.
                 if !super::minigame::leave(self, caller, (&module, tag), &movies) {
                     for movie in &movies {
-                        self.tell(None, Notice::Show(Screen::movie(movie)));
+                        let screen = Screen::movie(movie);
+                        if screen.rolls_credits() {
+                            self.state.credits_started = true;
+                        }
+                        self.tell(None, Notice::Show(screen));
                     }
                     self.out.new_module = Some(super::NewModule {
                         by: caller,

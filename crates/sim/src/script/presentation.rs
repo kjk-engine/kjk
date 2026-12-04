@@ -393,7 +393,11 @@ impl Engine<'_> {
         self.state.movie_runs = run;
         for (movie, skippable) in movies.iter().filter(|(movie, _)| !movie.is_empty()) {
             self.trace(&format!("  plays the queued movie {movie}"));
-            self.tell_all(Notice::Show(Screen::queued_movie(movie, *skippable, run)));
+            let screen = Screen::queued_movie(movie, *skippable, run);
+            if screen.rolls_credits() {
+                self.state.credits_started = true;
+            }
+            self.tell_all(Notice::Show(screen));
         }
         Value::Int(0)
     }

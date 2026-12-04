@@ -1,0 +1,7 @@
+sim = "non-credits EndGame(0) loses the game instead of exiting to the main menu, reply-script ActionPauseConversation holds the next entry until resume, direct creature dialogue start clears stale queued ambient actions, and a conversation that hit a missing action script lifts an unlocked fade on end"
+
+[formats]
+save = "State keeps whether credits or an ending movie rolled (`State::credits_started`); Talk keeps pending reply-paused entries (`Talk::pending_entry`) and conversations that hit a missing action script (`Talk::missed_script`)."
+
+[migrations]
+save = "old saves read `credits_started = false`, no pending paused entries, and no missed dialogue scripts"

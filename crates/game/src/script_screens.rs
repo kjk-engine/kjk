@@ -371,14 +371,25 @@ fn open(
         ResMut<UiIntents>,
     ),
     (mut bench, settings, presented, swap): InPlay,
-    (prompts, mut party_was_open, mut in_game_was, mut page_was, mut bench_was_open): (
+    (
+        prompts,
+        mut party_was_open,
+        mut in_game_was,
+        mut page_was,
+        mut bench_was_open,
+        mut credits_rolled,
+    ): (
         crate::pad::Prompts,
         Local<bool>,
         Local<bool>,
         Local<u8>,
         Local<bool>,
+        Local<bool>,
     ),
 ) {
+    if own.is_none() {
+        *credits_rolled = false;
+    }
     let ui = &mut *ui;
     // A page's tokens: the scripts' and the player's as a line's
     // (`dialogue_view::said`), and the controls' as this player binds them.
@@ -411,6 +422,9 @@ fn open(
     for screen in std::mem::take(&mut shown.0) {
         match screen {
             Screen::Movie { .. } => {
+                if screen.rolls_credits() {
+                    *credits_rolled = true;
+                }
                 movies.0.extend(crate::movie_view::Queued::of(&screen));
                 continue;
             }
@@ -445,15 +459,22 @@ fn open(
                 continue;
             }
             Screen::Credits => {
+                *credits_rolled = true;
                 if let Some(assets) = ui.assets.as_mut() {
                     ui.vm.credits = credits(assets);
                 }
             }
             // Credits rolling, or waiting to, take the player there.
             Screen::End => {
-                // Won: the main menu stands the game's end there next.
-                commands.queue(crate::menu_figure::note_won);
+                let won = *credits_rolled
+                    || waiting.contains(&Screen::Credits)
+                    || ui.stack.has("credits");
+                if won {
+                    // Won: the main menu stands the game's end there next.
+                    commands.queue(crate::menu_figure::note_won);
+                }
                 if !waiting.contains(&Screen::Credits) && !ui.stack.has("credits") {
+                    *credits_rolled = false;
                     info!(target: "ui", "the game is over");
                     intents.0.push(ui::intent::Intent::Session(
                         ui::intent::SessionIntent::ToMenu,

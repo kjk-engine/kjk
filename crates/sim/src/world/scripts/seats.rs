@@ -570,6 +570,9 @@ pub(super) fn talk_to(view: &View, state: &mut State, object: ObjectId, user: Ob
         pending.asker = Some(user);
         state.pending.push(pending);
     } else if let Some(dialog) = view.conversation(object) {
+        if kind == Some(ObjectKind::Creature) {
+            state.clear_queue(object, host);
+        }
         state.talk.asked.push(script::dialogue::Start {
             owner: object,
             pc: player,
