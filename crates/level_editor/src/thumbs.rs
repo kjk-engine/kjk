@@ -29,6 +29,8 @@ pub enum AssetKind {
     Placeable,
     Creature,
     Prop,
+    /// A model of the level's own game, placed as a prop.
+    KotorProp,
     /// A room of the install, by its model, for a new map.
     Room,
     /// A door template (`.utd`).
@@ -43,6 +45,7 @@ impl AssetKind {
             AssetKind::Placeable => "placeable",
             AssetKind::Creature => "creature",
             AssetKind::Prop => "prop",
+            AssetKind::KotorProp => "kotor-prop",
             AssetKind::Room => "room",
             AssetKind::Door => "door",
             AssetKind::Lamp => "lamp",

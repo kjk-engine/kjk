@@ -41,11 +41,12 @@ pub mod nav;
 pub mod project;
 pub mod scripts;
 pub mod settings;
+pub mod shipped;
 pub mod template;
 
 use std::path::PathBuf;
 
-pub use area::{BoxRole, CollisionBox, KjkArea, Prop};
+pub use area::{BoxRole, CollisionBox, KjkArea, Prop, PropKind};
 pub use editor::{Edit, Editor, Target};
 pub use git::{Entry, Kind};
 pub use lamps::PlacedLamp;

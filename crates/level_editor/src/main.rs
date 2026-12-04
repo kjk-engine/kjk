@@ -232,10 +232,15 @@ fn kjk_program() -> Result<PathBuf, String> {
 }
 
 /// The project in `folder` made for `game`'s `module`: its entry area's GIT
-/// as the install has it, and no kjk-only content.
+/// as the install has it, and the additions kjk ships for the level
+/// (`level_edit::shipped`) as its kjk-only content, so the project keeps
+/// them while it takes their place.
 fn make(folder: &Path, game: Game, module: &str) -> Result<Project, String> {
     let (area, git) = install_area(game, module)?;
-    let project = Project::new(folder, game.key(), module, &area, git);
+    let mut project = Project::new(folder, game.key(), module, &area, git);
+    if let Some(shipped) = level_edit::shipped::of(game.key(), module) {
+        project.kjk = shipped.kjk;
+    }
     project.save(&format!("kjk {}", kjk_game::GIT_SHA))?;
     Ok(project)
 }

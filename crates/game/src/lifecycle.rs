@@ -533,8 +533,9 @@ impl Installer {
         });
         let mut scene = scene?;
         scene.sound = sound;
-        // A level editor project's Jedi Academy props (`--project`).
-        crate::project_props::add_active(&mut scene, self.game, module);
+        // The props in force for the level: a level editor project's
+        // (`--project`), the mods' or the ones kjk ships for it.
+        crate::project_props::add_active(&mut scene, resolver, module);
         // And its Jedi Academy ambient effects (`ambient_fx`).
         scene.ambient_effects = level_edit::active::effects(self.game.key(), module).to_vec();
         Ok((scene, started.elapsed().as_secs_f64() * 1000.0))

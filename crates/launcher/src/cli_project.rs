@@ -52,6 +52,15 @@ pub(crate) fn activate_mods() {
             );
         }
     }
+    shipped_notes();
+}
+
+/// Says why each file of shipped additions (`level_edit::shipped`) that
+/// does not read is left out.
+fn shipped_notes() {
+    for note in level_edit::active::shipped_notes() {
+        eprintln!("kjk's level additions: {note}");
+    }
 }
 
 /// Makes the project `name` this run's (`level_edit::active`), before any
@@ -83,5 +92,6 @@ pub(crate) fn activate(name: &str) -> Result<(), String> {
     for note in kjk_game::ja_made::make_project(&discover(), &active.project) {
         eprintln!("project {}: {note}", active.project.name);
     }
+    shipped_notes();
     Ok(())
 }

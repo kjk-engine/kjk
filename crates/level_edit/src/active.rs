@@ -12,6 +12,11 @@
 //! A run without `--project` takes what the mods in each game's
 //! `override/` hold for kjk in the same way (`activate_mods`, `mods`): the
 //! levels they change are one project a game, read from that folder.
+//!
+//! A level that no project and no mod holds takes the additions kjk ships
+//! for it (`shipped`): its props, boxes, links and effects are then the
+//! shipped file's. Every question below that names a level answers for the
+//! content in force for it (`in_force`).
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -19,7 +24,7 @@ use std::sync::OnceLock;
 use collision::clip_file::{Added, ClipFile};
 use vfs::{Discovery, Game};
 
-use crate::area::Prop;
+use crate::area::{KjkArea, Prop, PropKind};
 use crate::project::Project;
 
 /// The active project, with what it adds to the collision.
@@ -84,20 +89,129 @@ fn of_game(game: &str) -> Option<&'static Active> {
         .find(|active| active.project.game.eq_ignore_ascii_case(game))
 }
 
-/// The kjk-only content the active project of `game` holds for its level
-/// `module`.
-pub fn kjk_of(game: &str, module: &str) -> Option<&'static crate::area::KjkArea> {
-    of_game(game)?.project.kjk_of(module)
+/// A level's shipped additions (`shipped`), with what they add to the
+/// collision, worked out when it is first asked for.
+struct ShippedLevel {
+    level: crate::shipped::Shipped,
+    added: OnceLock<Added>,
 }
 
-/// What the active project adds to the collision of `game`'s `module`;
-/// `None` when no project is active or it edits another module.
-pub fn added(game: &str, module: &str) -> Option<&'static Added> {
-    let active = of_game(game)?;
-    if active.project.module.eq_ignore_ascii_case(module) {
-        return Some(&active.added);
+/// The shipped additions this run plays with, and Jedi Academy's install,
+/// whose archives a solid Jedi Academy prop's model is read from.
+struct ShippedLevels {
+    levels: Vec<ShippedLevel>,
+    ja: Option<vfs::Install>,
+    notes: Vec<String>,
+}
+
+/// Set when the run takes its project or its mods (`activate`,
+/// `activate_mods`). A run that takes neither plays without the shipped
+/// additions, as a check that builds an area on its own does.
+static SHIPPED: OnceLock<ShippedLevels> = OnceLock::new();
+
+/// Reads the shipped additions built into the program, once.
+fn take_shipped(discovery: &Discovery) {
+    SHIPPED.get_or_init(|| {
+        let (levels, notes) = crate::shipped::read();
+        ShippedLevels {
+            levels: (levels.into_iter())
+                .map(|level| ShippedLevel {
+                    level,
+                    added: OnceLock::new(),
+                })
+                .collect(),
+            ja: discovery.get(Game::JediAcademy).cloned(),
+            notes,
+        }
+    });
+}
+
+/// Why each shipped file that does not read is left out.
+pub fn shipped_notes() -> &'static [String] {
+    SHIPPED
+        .get()
+        .map_or(&[], |shipped| shipped.notes.as_slice())
+}
+
+/// The modules of `game` (`k1` or `tsl`) that have shipped additions.
+pub fn shipped_modules(game: &str) -> Vec<&'static str> {
+    (SHIPPED.get().into_iter())
+        .flat_map(|shipped| &shipped.levels)
+        .filter(|level| level.level.game.eq_ignore_ascii_case(game))
+        .map(|level| level.level.module.as_str())
+        .collect()
+}
+
+impl ShippedLevel {
+    /// What the level's solid props and boxes add to the collision. A
+    /// solid Jedi Academy prop's model is read from Jedi Academy's
+    /// archives, which are opened only for a level that has one.
+    fn added(&self) -> &Added {
+        self.added.get_or_init(|| {
+            let needs_ja = (self.level.kjk.props.iter())
+                .any(|prop| prop.solid && prop.kind == PropKind::JediAcademy);
+            let stack = (SHIPPED.get().filter(|_| needs_ja))
+                .and_then(|shipped| shipped.ja.clone())
+                .and_then(|install| {
+                    ja_stack(&Discovery {
+                        installs: vec![install],
+                        ..Discovery::default()
+                    })
+                });
+            kjk_collision(&self.level.kjk, stack.as_ref()).0
+        })
     }
-    active.parked_added.get(&module.to_ascii_lowercase())
+}
+
+/// The kjk-only content in force for a level: a project's or the mods',
+/// or the shipped additions.
+enum InForce {
+    Held(&'static Active, &'static Added, &'static KjkArea),
+    Shipped(&'static ShippedLevel),
+}
+
+impl InForce {
+    fn kjk(&self) -> &'static KjkArea {
+        match self {
+            InForce::Held(_, _, kjk) => kjk,
+            InForce::Shipped(level) => &level.level.kjk,
+        }
+    }
+}
+
+/// The content in force for `game`'s `module`: what the active project or
+/// the mods of `game` hold for that level, else what kjk ships for it.
+fn in_force(game: &str, module: &str) -> Option<InForce> {
+    if let Some(active) = of_game(game) {
+        let added = if active.project.module.eq_ignore_ascii_case(module) {
+            Some(&active.added)
+        } else {
+            active.parked_added.get(&module.to_ascii_lowercase())
+        };
+        if let (Some(added), Some(kjk)) = (added, active.project.kjk_of(module)) {
+            return Some(InForce::Held(active, added, kjk));
+        }
+    }
+    (SHIPPED.get()?.levels.iter())
+        .find(|level| {
+            level.level.game.eq_ignore_ascii_case(game)
+                && level.level.module.eq_ignore_ascii_case(module)
+        })
+        .map(InForce::Shipped)
+}
+
+/// The kjk-only content in force for `game`'s level `module`.
+pub fn kjk_of(game: &str, module: &str) -> Option<&'static KjkArea> {
+    in_force(game, module).map(|level| level.kjk())
+}
+
+/// What the content in force adds to the collision of `game`'s `module`;
+/// `None` when no project, no mod and no shipped file holds that level.
+pub fn added(game: &str, module: &str) -> Option<&'static Added> {
+    match in_force(game, module)? {
+        InForce::Held(_, added, _) => Some(added),
+        InForce::Shipped(level) => Some(level.added()),
+    }
 }
 
 /// The game's journal `jrl` with the quests of `game`'s mods added
@@ -161,39 +275,41 @@ pub fn with_scripts(digest: &[u8; 32], folder: &Path) -> [u8; 32] {
     *hasher.finalize().as_bytes()
 }
 
-/// The active project's digest, for `game`'s `module`.
+/// The digest of the content in force for `game`'s `module`: the active
+/// project's, or the shipped file's.
 pub fn digest(game: &str, module: &str) -> Option<[u8; 32]> {
-    added(game, module)
-        .and(of_game(game))
-        .map(|active| active.digest)
+    match in_force(game, module)? {
+        InForce::Held(active, _, _) => Some(active.digest),
+        InForce::Shipped(level) => Some(level.level.digest),
+    }
 }
 
-/// The props the active project places in `game`'s `module`.
+/// The props placed in `game`'s `module` by the content in force.
 pub fn props(game: &str, module: &str) -> &'static [Prop] {
-    added(game, module)
-        .and(of_game(game))
-        .and_then(|active| active.project.kjk_of(module))
-        .map_or(&[], |kjk| kjk.props.as_slice())
+    kjk_of(game, module).map_or(&[], |kjk| kjk.props.as_slice())
 }
 
-/// The Jedi Academy ambient effects the active project places in `game`'s
-/// `module`.
+/// The Jedi Academy ambient effects placed in `game`'s `module` by the
+/// content in force.
 pub fn effects(game: &str, module: &str) -> &'static [crate::effects::AmbientEffect] {
-    added(game, module)
-        .and(of_game(game))
-        .and_then(|active| active.project.kjk_of(module))
-        .map_or(&[], |kjk| kjk.effects.as_slice())
+    kjk_of(game, module).map_or(&[], |kjk| kjk.effects.as_slice())
 }
 
 /// The name the game plays each effect by (`AmbientEffect::played_name`)
-/// that any level of the active projects of `game` places, each once.
+/// that any level of the active projects of `game` or any shipped level of
+/// `game` places, each once.
 pub fn effect_names(game: &str) -> Vec<String> {
+    let shipped = (SHIPPED.get().into_iter())
+        .flat_map(|shipped| &shipped.levels)
+        .filter(|level| level.level.game.eq_ignore_ascii_case(game))
+        .map(|level| &level.level.kjk);
     let mut names: Vec<String> = of_game(game)
         .into_iter()
         .flat_map(|active| {
             std::iter::once(&active.project.kjk)
                 .chain(active.project.parked.values().map(|level| &level.kjk))
         })
+        .chain(shipped)
         .flat_map(|kjk| kjk.effects.iter().map(|effect| effect.played_name()))
         .collect();
     names.sort();
@@ -261,16 +377,21 @@ pub fn collision_of(project: &Project, stack: Option<&vfs::ja::JaStack>) -> (Add
 
 /// What a level's kjk-only content (`kjk`) adds to the collision, as
 /// `collision_of` says.
-pub fn kjk_collision(
-    kjk: &crate::area::KjkArea,
-    stack: Option<&vfs::ja::JaStack>,
-) -> (Added, Vec<String>) {
+pub fn kjk_collision(kjk: &KjkArea, stack: Option<&vfs::ja::JaStack>) -> (Added, Vec<String>) {
     let mut added = Added::default();
     let mut notes = Vec::new();
     for shape in kjk.boxes.iter().filter(|shape| shape.role.solid()) {
         added.hulls.push(shape.hull());
     }
     for prop in kjk.props.iter().filter(|prop| prop.solid) {
+        // A KOTOR prop is solid as the box round its model, and a panel as
+        // itself: no file is read for either.
+        if prop.kind != PropKind::JediAcademy {
+            added
+                .hulls
+                .extend(prop.solid_box().map(|shape| shape.hull()));
+            continue;
+        }
         let Some(stack) = stack else {
             notes.push(format!("prop {}: Jedi Academy is not installed", prop.name));
             continue;
@@ -296,6 +417,7 @@ pub fn with_added(clip: Option<ClipFile>, added: &Added) -> ClipFile {
 /// refused). Its folder joins every resolver of its game made from now on
 /// (`vfs::project::activate`).
 pub fn activate(discovery: &Discovery, folder: &Path) -> Result<&'static Active, String> {
+    take_shipped(discovery);
     let project = Project::open(folder)?;
     let game = Game::from_key(&project.game)
         .filter(|game| matches!(game, Game::Kotor1 | Game::Kotor2))
@@ -339,6 +461,7 @@ pub fn activate(discovery: &Discovery, folder: &Path) -> Result<&'static Active,
 /// bakes. The games' own files of the mods are read from `override/` as
 /// any mod's are. A game with no such mod has no project.
 pub fn activate_mods(discovery: &Discovery) -> &'static [Active] {
+    take_shipped(discovery);
     if ACTIVE.get().is_some() {
         return all();
     }
@@ -440,15 +563,14 @@ fn made(
     bakes: std::collections::BTreeMap<String, std::path::PathBuf>,
     mut notes: Vec<String>,
 ) -> Active {
-    let stack = if project.kjk.props.is_empty()
-        && project
-            .parked
-            .values()
-            .all(|level| level.kjk.props.is_empty())
+    // Jedi Academy's archives are opened only for a project that places a
+    // Jedi Academy prop.
+    let from_ja = |kjk: &KjkArea| (kjk.props.iter()).any(|prop| prop.kind == PropKind::JediAcademy);
+    let stack = if from_ja(&project.kjk) || project.parked.values().any(|level| from_ja(&level.kjk))
     {
-        None
-    } else {
         ja_stack(discovery)
+    } else {
+        None
     };
     let (added, own_notes) = collision_of(&project, stack.as_ref());
     notes.extend(own_notes);
@@ -493,10 +615,7 @@ pub fn clip_for(game: &str, module: &str, clip: Option<ClipFile>) -> Option<Clip
 /// navigation mesh of `game`'s `module` (`nav::edited`); as it is when no
 /// project is active or it edits another module.
 pub fn nav_faces(game: &str, module: &str, floor: Vec<[[f32; 3]; 3]>) -> Vec<[[f32; 3]; 3]> {
-    match added(game, module)
-        .and(of_game(game))
-        .and_then(|active| active.project.kjk_of(module))
-    {
+    match kjk_of(game, module) {
         Some(kjk) => crate::nav::edited(floor, &kjk.boxes),
         None => floor,
     }
@@ -506,15 +625,12 @@ pub fn nav_faces(game: &str, module: &str, floor: Vec<[[f32; 3]; 3]>) -> Vec<[[f
 /// mesh of `game`'s `module` (`collision::nav::NavMesh::add_links`): each
 /// its kind, where it leaves and where it lands.
 pub fn nav_links(game: &str, module: &str) -> Vec<(collision::nav::LinkKind, [f32; 3], [f32; 3])> {
-    added(game, module)
-        .and(of_game(game))
-        .and_then(|active| active.project.kjk_of(module))
-        .map_or_else(Vec::new, |kjk| {
-            kjk.links
-                .iter()
-                .map(|link| (link.kind, link.from, link.to))
-                .collect()
-        })
+    kjk_of(game, module).map_or_else(Vec::new, |kjk| {
+        kjk.links
+            .iter()
+            .map(|link| (link.kind, link.from, link.to))
+            .collect()
+    })
 }
 
 /// The folder of the bake that the active project of `game` (`k1` or

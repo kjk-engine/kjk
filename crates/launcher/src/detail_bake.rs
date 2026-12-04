@@ -1056,8 +1056,9 @@ type Claims = Vec<Vec<Option<Claim>>>;
 /// the corners, their places on the lightmap and their normals.
 type Waiting = (usize, [Vec3; 3], [[f32; 2]; 3], Option<[Vec3; 3]>);
 
-/// Adds the Jedi Academy props that the active project places in `module`
-/// (`level_edit::active::props`) to the bake. Each one's triangles block
+/// Adds the props in force for `module` (`level_edit::active::props`: a
+/// project's, the mods' or the shipped file's) to the bake: Jedi Academy
+/// props, KOTOR props and panels. Each one's triangles block
 /// rays, as a room's do, so it shades the rooms and the other props. Each
 /// gets a lightmap of its own, laid out as the game lays it out
 /// (`project_props::lay_out`), so the bake lights it as it lights a room.
@@ -1078,14 +1079,25 @@ fn prop_texels(
     if props.is_empty() {
         return Vec::new();
     }
-    let stack = match kjk_game::viewer_ja::stack(&kjk_game::discover()) {
-        Ok(stack) => stack,
-        Err(why) => {
-            outln!("  the project's props are not baked: {why}");
-            return Vec::new();
+    // Jedi Academy's archives are opened only for a level that has a Jedi
+    // Academy prop.
+    let from_ja = |prop: &level_edit::Prop| prop.kind == level_edit::PropKind::JediAcademy;
+    let stack = if props.iter().any(from_ja) {
+        match kjk_game::viewer_ja::stack(&kjk_game::discover()) {
+            Ok(stack) => Some(stack),
+            Err(why) => {
+                outln!("  the level's Jedi Academy props are not baked: {why}");
+                None
+            }
         }
+    } else {
+        None
     };
-    let files = kjk_game::viewer_ja::Files::base(&stack);
+    let files = stack.as_ref().map(kjk_game::viewer_ja::Files::base);
+    let sources = project_props::Sources {
+        ja: files.as_ref(),
+        game: Some(resolver),
+    };
     let mut models: BTreeMap<String, Result<project_props::PropModel, String>> = BTreeMap::new();
     let mut means: HashMap<String, (Vec3, f32)> = HashMap::new();
     // The room a place is in: the first room with a walkable face whose box
@@ -1112,8 +1124,8 @@ fn prop_texels(
     let mut baked = Vec::new();
     for prop in props {
         let model = models
-            .entry(prop.model.clone())
-            .or_insert_with(|| project_props::read(&files, &prop.model));
+            .entry(prop.key())
+            .or_insert_with(|| project_props::read_prop(sources, prop));
         let model = match model {
             Ok(model) => model,
             Err(why) => {

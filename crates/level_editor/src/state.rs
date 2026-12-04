@@ -20,7 +20,9 @@ use bevy::prelude::*;
 use console::DumpFacts;
 use fmt_odyssey::ResType;
 use level_edit::editor::{ADDABLE, EDITABLE};
-use level_edit::{BoxRole, Change, CollisionBox, Edit, Editor, Entry, Kind, Prop, Target};
+use level_edit::{
+    BoxRole, Change, CollisionBox, Edit, Editor, Entry, Kind, Prop, PropKind, Target,
+};
 use vfs::Game;
 use vfs::resolver::{Layer, Location, Rank, Resolver};
 
@@ -361,6 +363,12 @@ pub struct EditorState {
     pub(crate) dragging: bool,
     /// A click `edit pick` asks for, at a point of the view (pixels).
     pub(crate) pending_pick: Option<Vec2>,
+    /// A panel waiting to be matched to the level's surface nearest to it
+    /// (`match_surface`), which the drawn scene is asked for.
+    pub(crate) pending_match: Option<PanelMatch>,
+    /// The game's models that the picker offers as KOTOR props
+    /// (`kotor_models`), once they are listed.
+    pub(crate) kotor_models: Option<std::sync::Arc<Vec<String>>>,
     /// Whether that pick joins the selection (Ctrl held), or leaves it.
     pub(crate) pending_pick_adds: bool,
     /// Objects copied (`edit copy`), for the window's clipboard.
@@ -564,6 +572,8 @@ impl EditorState {
             nav_facts: None,
             dragging: false,
             pending_pick: None,
+            pending_match: None,
+            kotor_models: None,
             pending_pick_adds: false,
             copied: None,
             pending_commands: Vec::new(),
@@ -1397,20 +1407,20 @@ fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
         }
     }
 
-    // Props.
+    // Props: Jedi Academy's from its archives, and KOTOR props and panels
+    // from the level's own game.
     let files = state
         .setup
         .ja
         .as_ref()
         .map(kjk_game::viewer_ja::Files::base);
     let props = state.editor.project.kjk.props.clone();
-    let (prop_models, mut notes) = project_props::add(
-        &mut scene,
-        &module,
-        files.as_ref(),
-        &mut state.prop_models,
-        &props,
-    );
+    let sources = project_props::Sources {
+        ja: files.as_ref(),
+        game: Some(&state.setup.resolver),
+    };
+    let (prop_models, mut notes) =
+        project_props::add(&mut scene, &module, sources, &mut state.prop_models, &props);
     // Jedi Academy's ambient effects, played round a loop (`ambient_fx`).
     if let Some(files) = files.as_ref() {
         let effects = state.editor.project.kjk.effects.clone();
@@ -3214,6 +3224,19 @@ fn command_words(
         }
         // The level's lights and lamps given to kjk's light data, then the
         // project saved without them.
+        // The level's props, panels, boxes, links and effects written as
+        // the additions kjk ships for it (`level_edit::shipped`).
+        ["publish", "areas"] => {
+            if state.from_link {
+                return Err(
+                    "Publish is not available through the agent link, because it changes the \
+                     levels kjk ships for all players. Publish from the editor window."
+                        .into(),
+                );
+            }
+            command(state, &["save"], cameras)?;
+            publish_areas(state)?;
+        }
         ["publish"] => {
             if state.from_link {
                 return Err(
@@ -3668,7 +3691,78 @@ fn command_words(
                 yaw: 0.0,
                 scale,
                 solid: true,
+                kind: PropKind::JediAcademy,
             }));
+        }
+        ["kotor-prop", model, rest @ ..] => {
+            let (position, scale) = match rest {
+                [] => (place_point(state, cameras), 1.0),
+                [x, y, z] => (point(&[x, y, z])?, 1.0),
+                [x, y, z, scale] => (point(&[x, y, z])?, number(scale)?),
+                _ => return Err("kotor-prop takes a model, then x y z and a scale".into()),
+            };
+            add_kotor_prop(state, model, position, scale)?;
+        }
+        // A new panel that takes the texture of the surface it is placed on.
+        ["panel"] => {
+            let at = place_point(state, cameras);
+            state.pending_match = Some(PanelMatch::New(at));
+        }
+        ["panel", "at", x, y, z] => {
+            state.pending_match = Some(PanelMatch::New(point(&[x, y, z])?));
+        }
+        ["panel", "match"] => {
+            let (at, _, _) = selected_panel(state)?;
+            state.pending_match = Some(PanelMatch::Of(at));
+        }
+        ["panel", "texture", texture] => {
+            let (at, mut prop, _) = selected_panel(state)?;
+            prop.model = known_texture(state, texture)?;
+            state.apply(Edit::SetProp(at, prop));
+        }
+        ["panel", "size", x, y, z] => {
+            let (at, mut prop, (_, tile, offset)) = selected_panel(state)?;
+            let size = point(&[x, y, z])?;
+            prop.kind = PropKind::Panel { size, tile, offset };
+            state.apply(Edit::SetProp(at, prop));
+        }
+        ["panel", "tile", tile] => {
+            let (at, mut prop, (size, _, offset)) = selected_panel(state)?;
+            let tile = number(tile)?;
+            prop.kind = PropKind::Panel { size, tile, offset };
+            state.apply(Edit::SetProp(at, prop));
+        }
+        ["panel", "offset", u, v] => {
+            let (at, mut prop, (size, tile, _)) = selected_panel(state)?;
+            let offset = [number(u)?, number(v)?];
+            prop.kind = PropKind::Panel { size, tile, offset };
+            state.apply(Edit::SetProp(at, prop));
+        }
+        // A new panel with a texture named here, matched to nothing.
+        ["panel", texture, x, y, z] => {
+            let texture = known_texture(state, texture)?;
+            let name = state.editor.project.kjk.free_name("panel");
+            state.apply(Edit::AddProp(Prop::panel(
+                name,
+                &texture,
+                point(&[x, y, z])?,
+            )));
+        }
+        ["panel", ..] => {
+            return Err(
+                "panel takes nothing, at X Y Z, match, texture NAME, size X Y Z, tile M, \
+                 offset U V, or a texture and x y z"
+                    .into(),
+            );
+        }
+        ["solid", on @ ("on" | "off")] => {
+            let Target::Prop(at) = selected(state)? else {
+                return Err("only a prop is solid or not".into());
+            };
+            let mut prop = (state.editor.project.kjk.props.get(at).cloned())
+                .ok_or("the selected prop is gone")?;
+            prop.solid = *on == "on";
+            state.apply(Edit::SetProp(at, prop));
         }
         ["box", rest @ ..] => {
             let (centre, size, yaw) = match rest {
@@ -6614,6 +6708,301 @@ pub(crate) fn lights_own(state: &EditorState) -> bool {
             || project.kjk.lamps != state.shipped_lights.1)
 }
 
+/// kjk's `data` folder, which Publish to data/areas writes under: the one
+/// that holds the light data folder (`EditSetup::light_data`).
+pub(crate) fn area_data(state: &EditorState) -> Option<PathBuf> {
+    let lights = state.setup.light_data.as_ref()?;
+    lights.parent().map(std::path::Path::to_path_buf)
+}
+
+/// Whether the level has anything that ships as additions
+/// (`level_edit::shipped::kept`).
+pub(crate) fn areas_own(state: &EditorState) -> bool {
+    let project = &state.editor.project;
+    project.map.is_none()
+        && level_edit::shipped::kept(&project.kjk).0 != level_edit::KjkArea::default()
+}
+
+/// Writes an installed level's props, panels, collision boxes, links and
+/// ambient effects to kjk's data (`data/areas/<game>/<module>.toml`), where
+/// the next build of kjk takes them for every player
+/// (`level_edit::shipped`). The project keeps them: it stays a full copy of
+/// the level, and it takes the shipped file's place while it is played.
+fn publish_areas(state: &mut EditorState) -> Result<(), String> {
+    let project = &state.editor.project;
+    if project.map.is_some() {
+        return Err("A new map ships as a mod. Use Export instead.".into());
+    }
+    let data = area_data(state)
+        .ok_or("Data folder not found (requires source checkout or KJK_LIGHT_DATA).")?;
+    let (kept, left) = level_edit::shipped::kept(&project.kjk);
+    if kept == level_edit::KjkArea::default() {
+        return Err(
+            "Nothing to publish. This level has no props, panels, collision boxes, links, or \
+             effects."
+                .into(),
+        );
+    }
+    let path = level_edit::shipped::path(&data, &project.game, &project.module);
+    let text = level_edit::shipped::text(&project.module, &project.area, &kept);
+    // What is written must read as a shipped file does.
+    level_edit::shipped::parse(&project.game, &project.module, &text)
+        .map_err(|why| format!("The additions do not read back: {why}."))?;
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)
+            .map_err(|error| format!("{}: {error}", folder.display()))?;
+    }
+    std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))?;
+    let message = format!(
+        "Published {} props and panels, {} collision boxes, {} links, and {} effects to {}. \
+         Rebuild kjk to play with them.",
+        kept.props.len(),
+        kept.boxes.len(),
+        kept.links.len(),
+        kept.effects.len(),
+        path.display()
+    );
+    state.say(message);
+    if !left.is_empty() {
+        state.say(format!(
+            "Not published: {}. Lights and lamps go to data/lights.",
+            left.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+/// A panel waiting for the drawn scene (`EditorState::pending_match`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum PanelMatch {
+    /// A new panel, placed at this point of the level.
+    New([f32; 3]),
+    /// The panel at this place among the level's props.
+    Of(usize),
+}
+
+/// How far from a panel a surface may be for the panel to match it, in
+/// metres.
+const MATCH_REACH: f32 = 3.0;
+
+/// The point of the triangle `a` `b` `c` nearest to `p` (Ericson,
+/// "Real-Time Collision Detection", 5.1.5).
+fn nearest_on_triangle(p: Vec3, [a, b, c]: [Vec3; 3]) -> Vec3 {
+    let (ab, ac, ap) = (b - a, c - a, p - a);
+    let (d1, d2) = (ab.dot(ap), ac.dot(ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = p - b;
+    let (d3, d4) = (ab.dot(bp), ac.dot(bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return a + ab * (d1 / (d1 - d3));
+    }
+    let cp = p - c;
+    let (d5, d6) = (ab.dot(cp), ac.dot(cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return a + ac * (d2 / (d2 - d6));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        return b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
+    }
+    let denominator = 1.0 / (va + vb + vc);
+    a + ab * (vb * denominator) + ac * (vc * denominator)
+}
+
+/// The textured surface of the level's rooms nearest to `at`, within
+/// `MATCH_REACH`: its texture, how many metres its texture takes to repeat
+/// there, and the way the surface faces.
+pub(crate) fn surface_near(scene: &LoadedScene, at: [f32; 3]) -> Option<(String, f32, Vec3)> {
+    let at = Vec3::from_array(at);
+    let mut best: Option<(f32, String, f32, Vec3)> = None;
+    for room in &scene.rooms {
+        let Some(placed) = room.model.and_then(|model| scene.models.get(model)) else {
+            continue;
+        };
+        let frame = kjk_game::scene::placement(placed);
+        for mesh in &placed.ir.meshes {
+            let Some(texture) = mesh.texture.as_ref().filter(|name| !name.is_empty()) else {
+                continue;
+            };
+            if mesh.uv1.len() != mesh.positions.len() {
+                continue;
+            }
+            let Some(node) = placed.ir.nodes.get(mesh.node) else {
+                continue;
+            };
+            let node = frame * kjk_game::scene::to_mat4(&node.world);
+            let points: Vec<Vec3> = (mesh.positions.iter())
+                .map(|point| node.transform_point3(Vec3::from_array(*point)))
+                .collect();
+            for face in mesh.indices.as_chunks::<3>().0 {
+                let [i, j, k] = face.map(|corner| corner as usize);
+                let (Some(a), Some(b), Some(c)) = (points.get(i), points.get(j), points.get(k))
+                else {
+                    continue;
+                };
+                let away = nearest_on_triangle(at, [*a, *b, *c]).distance(at);
+                if away > MATCH_REACH || best.as_ref().is_some_and(|(nearest, ..)| away >= *nearest)
+                {
+                    continue;
+                }
+                let across = (*b - *a).cross(*c - *a);
+                let [ua, ub, uc] = [i, j, k].map(|corner| Vec2::from_array(mesh.uv1[corner]));
+                let mapped = (ub - ua).perp_dot(uc - ua).abs();
+                if across.length() < 1e-6 || mapped < 1e-9 {
+                    continue;
+                }
+                let tile = (across.length() / mapped).sqrt();
+                best = Some((away, texture.to_ascii_lowercase(), tile, across.normalize()));
+            }
+        }
+    }
+    best.map(|(_, texture, tile, facing)| (texture, tile, facing))
+}
+
+/// Matches a panel to the level's surface nearest to it (`surface_near`).
+/// A new panel takes that surface's texture and how often it repeats, and
+/// lies along the surface: flat on a floor or under a ceiling, upright
+/// against a wall, with its middle at the point. A panel the level has
+/// takes the texture and how often it repeats, and stays as it lies.
+pub(crate) fn match_surface(
+    state: &mut EditorState,
+    scene: &LoadedScene,
+    wanted: PanelMatch,
+) -> Result<(), String> {
+    let none = || format!("No textured surface within {MATCH_REACH} m to match.");
+    let tiles = level_edit::area::TILES;
+    match wanted {
+        PanelMatch::New(at) => {
+            let (texture, tile, facing) = surface_near(scene, at).ok_or_else(none)?;
+            let name = state.editor.project.kjk.free_name("panel");
+            let mut panel = Prop::panel(name, &texture, at);
+            let ([wide, thick, tall], _) = level_edit::area::NEW_PANEL;
+            let tile = tile.clamp(tiles.0, tiles.1);
+            let offset = [0.0; 2];
+            if facing.z.abs() > 0.7 {
+                let size = [wide, tall, thick];
+                panel.kind = PropKind::Panel { size, tile, offset };
+            } else {
+                // Its thin side along the way the wall faces.
+                panel.yaw = (-facing.x).atan2(facing.y).to_degrees();
+                panel.position[2] -= tall * 0.5;
+                let size = [wide, thick, tall];
+                panel.kind = PropKind::Panel { size, tile, offset };
+            }
+            state.apply(Edit::AddProp(panel));
+            state.say(format!(
+                "Panel matched to {texture}, repeating every {tile:.2} m."
+            ));
+        }
+        PanelMatch::Of(index) => {
+            let mut panel = (state.editor.project.kjk.props.get(index).cloned())
+                .ok_or("The panel to match is gone.")?;
+            let PropKind::Panel { size, offset, .. } = panel.kind else {
+                return Err("Only a panel matches a surface.".into());
+            };
+            let mut middle = panel.position;
+            middle[2] += size[2] * panel.scale * 0.5;
+            let (texture, tile, _) = surface_near(scene, middle).ok_or_else(none)?;
+            let tile = tile.clamp(tiles.0, tiles.1);
+            panel.model = texture.clone();
+            panel.kind = PropKind::Panel { size, tile, offset };
+            state.apply(Edit::SetProp(index, panel));
+            state.say(format!(
+                "Panel matched to {texture}, repeating every {tile:.2} m."
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The selected panel: its place among the props, the prop, and its size,
+/// tile and offset.
+#[allow(clippy::type_complexity)]
+fn selected_panel(state: &EditorState) -> Result<(usize, Prop, ([f32; 3], f32, [f32; 2])), String> {
+    let Target::Prop(at) = selected(state)? else {
+        return Err("select a panel first".into());
+    };
+    let prop = (state.editor.project.kjk.props.get(at).cloned()).ok_or("select a panel first")?;
+    let PropKind::Panel { size, tile, offset } = prop.kind else {
+        return Err("the selected prop is not a panel".into());
+    };
+    Ok((at, prop, (size, tile, offset)))
+}
+
+/// `texture` in lowercase if the game has a texture of that name.
+fn known_texture(state: &EditorState, texture: &str) -> Result<String, String> {
+    let texture = texture.to_ascii_lowercase();
+    match kjk_game::viewer::texture(&state.setup.resolver, &texture) {
+        Some(_) => Ok(texture),
+        None => Err(format!("The game has no texture {texture}.")),
+    }
+}
+
+/// Places the game's model `model` as a prop, solid as the box round it.
+pub(crate) fn add_kotor_prop(
+    state: &mut EditorState,
+    model: &str,
+    position: [f32; 3],
+    scale: f32,
+) -> Result<(), String> {
+    let mut prop = Prop {
+        name: state.editor.project.kjk.free_name("prop"),
+        model: model.to_ascii_lowercase(),
+        position,
+        yaw: 0.0,
+        scale,
+        solid: true,
+        kind: PropKind::Kotor {
+            low: [0.0; 3],
+            high: [0.0; 3],
+        },
+    };
+    let key = prop.key();
+    if !state.prop_models.contains_key(&key) {
+        let read = project_props::kotor_model(&state.setup.resolver, &prop.model);
+        state.prop_models.insert(key.clone(), read);
+    }
+    let read = state.prop_models[&key].as_ref().map_err(String::clone)?;
+    let (low, high) = project_props::bounds(read)
+        .ok_or_else(|| format!("the model {} has no mesh to draw", prop.model))?;
+    prop.kind = PropKind::Kotor { low, high };
+    state.apply(Edit::AddProp(prop));
+    Ok(())
+}
+
+/// The game's models that the picker offers as KOTOR props: each model a
+/// row of `placeables.2da` names that the game has, once, by name.
+pub(crate) fn kotor_models(state: &mut EditorState) -> std::sync::Arc<Vec<String>> {
+    if let Some(models) = &state.kotor_models {
+        return models.clone();
+    }
+    let resolver = &state.setup.resolver;
+    let names: std::collections::BTreeSet<String> = (resolver.two_da("placeables").into_iter())
+        .flat_map(|table| {
+            (0..table.cells.len())
+                .filter_map(|row| table.resref(row, "modelname"))
+                .map(|name| name.to_ascii_lowercase())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let models: Vec<String> = (names.into_iter())
+        .filter(|name| resolver.find(name, ResType::MDL).is_some())
+        .collect();
+    let models = std::sync::Arc::new(models);
+    state.kotor_models = Some(models.clone());
+    models
+}
+
 /// Writes an installed level's lights and lamps placed by hand to kjk's
 /// light data (`fittings.toml`), where a build of kjk takes them for every
 /// player. They are then the light data's, and the next save leaves them
@@ -6880,8 +7269,20 @@ pub(crate) fn describe(state: &EditorState, target: Target) -> serde_json::Value
             let prop = state.editor.project.kjk.props.get(at);
             // Where its model's corners stand, lowest and highest.
             let bounds = prop.and_then(|prop| {
-                let model = state.prop_models.get(&prop.model)?.as_ref().ok()?;
-                let points = model.ir.meshes.iter().flat_map(|mesh| &mesh.positions);
+                let model = state.prop_models.get(&prop.key())?.as_ref().ok()?;
+                // A panel's mesh is its own (`project_props::placed`).
+                let own = match prop.kind {
+                    PropKind::Panel { size, tile, offset } => {
+                        vec![project_props::panel_mesh(&prop.model, size, tile, offset)]
+                    }
+                    _ => Vec::new(),
+                };
+                let meshes = if own.is_empty() {
+                    &model.ir.meshes
+                } else {
+                    &own
+                };
+                let points = meshes.iter().flat_map(|mesh| &mesh.positions);
                 kjk_game::scene::span(points.map(|point| {
                     let ja = point.map(|value| value / collision::UNIT);
                     Vec3::from_array(prop.place(ja))
@@ -6891,9 +7292,27 @@ pub(crate) fn describe(state: &EditorState, target: Target) -> serde_json::Value
             serde_json::json!({
                 "bounds": bounds,
                 "kind": "prop",
+                "source": prop.map(|p| match p.kind {
+                    PropKind::JediAcademy => "jedi-academy",
+                    PropKind::Kotor { .. } => "kotor",
+                    PropKind::Panel { .. } => "panel",
+                }),
                 "index": at,
                 "name": prop.map(|p| p.name.clone()),
-                "model": prop.map(|p| p.model.clone()),
+                "model": prop
+                    .filter(|p| !matches!(p.kind, PropKind::Panel { .. }))
+                    .map(|p| p.model.clone()),
+                "texture": prop
+                    .filter(|p| matches!(p.kind, PropKind::Panel { .. }))
+                    .map(|p| p.model.clone()),
+                "panel": prop.and_then(|p| match p.kind {
+                    PropKind::Panel { size, tile, offset } => Some(serde_json::json!({
+                        "size": size,
+                        "tile": tile,
+                        "offset": offset,
+                    })),
+                    _ => None,
+                }),
                 "scale": prop.map(|p| p.scale),
                 "solid": prop.map(|p| p.solid),
                 "position": position,

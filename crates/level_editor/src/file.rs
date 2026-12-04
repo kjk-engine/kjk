@@ -304,6 +304,24 @@ pub(crate) fn menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut Ui
             state.pending_commands.push("export".into());
             ui.close();
         }
+        if ui
+            .add_enabled(
+                crate::state::areas_own(state) && crate::state::area_data(state).is_some(),
+                egui::Button::new("Publish to data/areas"),
+            )
+            .on_hover_text(
+                "Save and write this level's props, panels, collision boxes, links, and effects \
+                 to kjk's data/areas folder. The next build of kjk includes them for all players.",
+            )
+            .on_disabled_hover_text(
+                "Requires props, panels, collision boxes, links, or effects in a game level, and \
+                 a data folder (source checkout or KJK_LIGHT_DATA).",
+            )
+            .clicked()
+        {
+            state.pending_commands.push("publish areas".into());
+            ui.close();
+        }
         ui.separator();
         if ui
             .button("Keyboard shortcuts…")

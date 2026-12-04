@@ -1,19 +1,26 @@
-//! Jedi Academy props that a level editor project places in a KOTOR area
-//! (`level_edit`, `docs/LEVEL-EDIT.md`), drawn in the area's scene. Play
-//! draws the active project's (`add_active`); the editor draws the props
-//! as it has them.
+//! The props that a level editor project, a mod or a shipped file places
+//! in a KOTOR area (`level_edit`, `docs/LEVEL-EDIT.md`), drawn in the
+//! area's scene. Play draws the ones in force for the level
+//! (`add_active`); the editor draws the props as it has them.
 //!
-//! A prop's model is an MD3 from Jedi Academy's `base/` archives. Its
-//! surfaces become meshes of one node, in Jedi Academy's units turned to
-//! metres (`collision::UNIT`) and scaled by the prop's scale. Its textures
-//! are read through the surfaces' shaders, as the Jedi Academy viewer reads
-//! them (`viewer_ja::textures`).
+//! A Jedi Academy prop's model is an MD3 from Jedi Academy's `base/`
+//! archives. Its surfaces become meshes of one node, in Jedi Academy's
+//! units turned to metres (`collision::UNIT`) and scaled by the prop's
+//! scale. Its textures are read through the surfaces' shaders, as the Jedi
+//! Academy viewer reads them (`viewer_ja::textures`).
+//!
+//! A KOTOR prop's model is one of the area's own game's models
+//! (`kotor_model`), drawn at rest: its meshes are moved to where its nodes
+//! hold them and become meshes of one node, so it scales and is lit as a
+//! Jedi Academy prop is. A panel is a box with one of the game's textures
+//! (`panel_mesh`).
 
 use std::collections::BTreeMap;
 
 use asset_odyssey::model::{IDENTITY, MeshIr, ModelIr, NodeIr};
 use asset_odyssey::texture::TextureIr;
-use level_edit::Prop;
+use level_edit::{Prop, PropKind};
+use vfs::resolver::Resolver;
 
 use crate::viewer::{LoadedScene, Placed};
 use crate::viewer_ja::Files;
@@ -364,12 +371,16 @@ pub fn baked_name(prop: &Prop) -> String {
 /// place (three numbers), its yaw, its scale and its model.
 pub const BAKED_PROPS: &str = level_edit::lighting::PROPS;
 
-/// The line of `BAKED_PROPS` for `prop`, whose lightmap is `name`.
+/// The line of `BAKED_PROPS` for `prop`, whose lightmap is `name`. Its
+/// last word tells the prop's model and shape (`Prop::shape_key`): a Jedi
+/// Academy prop's is its model's path, as before props had kinds.
 pub fn baked_line(prop: &Prop, name: &str) -> String {
     let [x, y, z] = prop.position;
     format!(
         "{name} {x:.3} {y:.3} {z:.3} {:.2} {:.3} {}",
-        prop.yaw, prop.scale, prop.model
+        prop.yaw,
+        prop.scale,
+        prop.shape_key()
     )
 }
 
@@ -567,6 +578,205 @@ pub fn model(name: &str, md3: &fmt_ja::md3::Md3) -> ModelIr {
     }
 }
 
+/// Where props' models and textures are read from: Jedi Academy's
+/// archives for a Jedi Academy prop, and the area's own game for a KOTOR
+/// prop and for a panel.
+#[derive(Clone, Copy)]
+pub struct Sources<'a> {
+    pub ja: Option<&'a Files<'a>>,
+    pub game: Option<&'a Resolver>,
+}
+
+/// `prop`'s model, read from where its kind keeps it. A panel's is a panel
+/// of the size a new one has, with its texture: `placed` shapes it.
+pub fn read_prop(sources: Sources, prop: &Prop) -> Result<PropModel, String> {
+    let game = || {
+        sources
+            .game
+            .ok_or_else(|| "its game is not open".to_string())
+    };
+    match prop.kind {
+        PropKind::JediAcademy => match sources.ja {
+            Some(files) => read(files, &prop.model),
+            None => Err("Jedi Academy is not installed".to_string()),
+        },
+        PropKind::Kotor { .. } => kotor_model(game()?, &prop.model),
+        PropKind::Panel { .. } => panel_model(game()?, &prop.model),
+    }
+}
+
+/// A point moved by a node's matrix (`NodeIr::world`).
+fn moved(matrix: &asset_odyssey::model::Matrix, point: [f32; 3], translate: bool) -> [f32; 3] {
+    [0, 1, 2].map(|row| {
+        (0..3).map(|k| matrix[row][k] * point[k]).sum::<f32>()
+            + if translate { matrix[row][3] } else { 0.0 }
+    })
+}
+
+/// The game's model `name` as scenery, with its textures: its drawn meshes
+/// at rest, each moved to where its node holds it, as meshes of one node.
+/// Its lights, emitters and clips are left out. A skinned mesh stands as
+/// its bones hold it at rest, so a character's model is a statue.
+pub fn kotor_model(resolver: &Resolver, name: &str) -> Result<PropModel, String> {
+    let read = crate::viewer::model(resolver, name)?
+        .ok_or_else(|| format!("the game has no model {name}"))?;
+    let meshes: Vec<MeshIr> = (read.meshes.iter())
+        .filter(|mesh| !mesh.referenced)
+        .map(|mesh| {
+            let world = read
+                .nodes
+                .get(mesh.node)
+                .map_or(IDENTITY, |node| node.world);
+            let mut flat = mesh.clone();
+            flat.node = 0;
+            flat.positions = (mesh.positions.iter())
+                .map(|point| moved(&world, *point, true))
+                .collect();
+            flat.normals = (mesh.normals.iter())
+                .map(|normal| moved(&world, *normal, false))
+                .collect();
+            flat.lightmap = None;
+            flat.uv2 = Vec::new();
+            flat.skinned = false;
+            flat.skin = None;
+            flat.dangly = None;
+            flat
+        })
+        .collect();
+    if meshes.is_empty() {
+        return Err(format!("the model {name} has no mesh to draw"));
+    }
+    let ir = ModelIr {
+        meshes,
+        ..one_node(name)
+    };
+    let (textures, _) = crate::viewer::textures(resolver, [&Placed::at(ir.clone(), [0.0; 3])]);
+    Ok(PropModel { ir, textures })
+}
+
+/// The box round `model`'s meshes (its own space, metres): its low and its
+/// high corner. What a solid KOTOR prop is solid as (`PropKind::Kotor`).
+pub fn bounds(model: &PropModel) -> Option<([f32; 3], [f32; 3])> {
+    let mut points = (model.ir.meshes.iter()).flat_map(|mesh| mesh.positions.iter().copied());
+    let first = points.next()?;
+    Some(points.fold((first, first), |(low, high), point| {
+        (
+            [0, 1, 2].map(|axis| low[axis].min(point[axis])),
+            [0, 1, 2].map(|axis| high[axis].max(point[axis])),
+        )
+    }))
+}
+
+/// A panel's model with the game's texture `texture`: a panel of the size
+/// a new one has (`placed` gives each panel its own shape).
+pub fn panel_model(resolver: &Resolver, texture: &str) -> Result<PropModel, String> {
+    let read = crate::viewer::texture(resolver, texture)
+        .ok_or_else(|| format!("the game has no texture {texture}"))?;
+    let (size, tile) = level_edit::area::NEW_PANEL;
+    Ok(PropModel {
+        ir: ModelIr {
+            meshes: vec![panel_mesh(texture, size, tile, [0.0; 2])],
+            ..one_node(texture)
+        },
+        textures: BTreeMap::from([(texture.to_string(), read)]),
+    })
+}
+
+/// A panel's mesh: a box `size` long along X, Y and Z, its underside's
+/// middle at the origin, drawn with `texture`. The texture repeats every
+/// `tile` metres along each face and is shifted by `offset` (in tiles). On
+/// a side it stands upright, and it runs on round a corner of the box.
+pub fn panel_mesh(texture: &str, size: [f32; 3], tile: f32, offset: [f32; 2]) -> MeshIr {
+    let half = [size[0] * 0.5, size[1] * 0.5];
+    let middle = [0.0, 0.0, size[2] * 0.5];
+    // Each face: the way it faces and the way the texture stands on it.
+    const FACES: [([f32; 3], [f32; 3]); 6] = [
+        ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+        ([-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+        ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+        ([0.0, -1.0, 0.0], [0.0, 0.0, 1.0]),
+        ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
+        ([0.0, 0.0, -1.0], [0.0, 1.0, 0.0]),
+    ];
+    let reach = [half[0], half[1], size[2] * 0.5];
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let tile = tile.max(level_edit::area::TILES.0);
+    let mut positions = Vec::with_capacity(24);
+    let mut normals = Vec::with_capacity(24);
+    let mut uv1 = Vec::with_capacity(24);
+    let mut indices = Vec::with_capacity(36);
+    for (normal, up) in FACES {
+        // To the right of someone who looks at the face from outside.
+        let right = [
+            up[1] * normal[2] - up[2] * normal[1],
+            up[2] * normal[0] - up[0] * normal[2],
+            up[0] * normal[1] - up[1] * normal[0],
+        ];
+        let along = |way: [f32; 3]| dot(way.map(f32::abs), reach);
+        let first = positions.len() as u32;
+        for (side, height) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            let point: [f32; 3] = std::array::from_fn(|axis| {
+                middle[axis]
+                    + normal[axis] * along(normal)
+                    + right[axis] * along(right) * side
+                    + up[axis] * along(up) * height
+            });
+            positions.push(point);
+            normals.push(normal);
+            uv1.push([
+                dot(point, right) / tile + offset[0],
+                dot(point, up) / tile + offset[1],
+            ]);
+        }
+        indices.extend([first, first + 1, first + 2, first, first + 2, first + 3]);
+    }
+    MeshIr {
+        node: 0,
+        positions,
+        normals,
+        uv1,
+        uv2: Vec::new(),
+        indices,
+        texture: Some(texture.to_string()),
+        lightmap: None,
+        transparency_hint: 0,
+        skinned: false,
+        shadow: true,
+        self_illum: [PROP_GLOW; 3],
+        alpha: 1.0,
+        ambient: [1.0; 3],
+        diffuse: [1.0; 3],
+        uv_scroll: None,
+        skin: None,
+        dangly: None,
+        referenced: false,
+    }
+}
+
+/// A model named `name` with one node at rest and nothing else.
+fn one_node(name: &str) -> ModelIr {
+    ModelIr {
+        name: name.to_string(),
+        supermodel: None,
+        nodes: vec![NodeIr {
+            name: name.to_string(),
+            parent: None,
+            translation: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            world: IDENTITY,
+            animated: false,
+        }],
+        meshes: Vec::new(),
+        lights: Vec::new(),
+        emitters: Vec::new(),
+        animations: Vec::new(),
+        animation_scale: 1.0,
+        affected_by_fog: true,
+        refusals: Vec::new(),
+        folded: Vec::new(),
+    }
+}
+
 /// The model at `path` in Jedi Academy's archives, with its textures.
 pub fn read(files: &Files, path: &str) -> Result<PropModel, String> {
     let bytes = files
@@ -579,12 +789,18 @@ pub fn read(files: &Files, path: &str) -> Result<PropModel, String> {
     Ok(PropModel { ir, textures })
 }
 
-/// `prop` placed: its model scaled, at its position, turned by its yaw.
+/// `prop` placed: its model scaled, at its position, turned by its yaw. A
+/// panel's model is shaped here, to its own size, tile and offset.
 pub fn placed(model: &PropModel, prop: &Prop) -> Placed {
     let mut ir = model.ir.clone();
-    for mesh in &mut ir.meshes {
-        for point in &mut mesh.positions {
-            *point = point.map(|value| value * prop.scale);
+    if let PropKind::Panel { size, tile, offset } = prop.kind {
+        let size = size.map(|side| side * prop.scale);
+        ir.meshes = vec![panel_mesh(&prop.model, size, tile, offset)];
+    } else {
+        for mesh in &mut ir.meshes {
+            for point in &mut mesh.positions {
+                *point = point.map(|value| value * prop.scale);
+            }
         }
     }
     Placed {
@@ -599,7 +815,7 @@ pub fn placed(model: &PropModel, prop: &Prop) -> Placed {
 pub fn add(
     scene: &mut LoadedScene,
     module: &str,
-    files: Option<&Files>,
+    sources: Sources,
     cache: &mut BTreeMap<String, Result<PropModel, String>>,
     props: &[Prop],
 ) -> (Vec<Option<usize>>, Vec<String>) {
@@ -619,14 +835,11 @@ pub fn add(
         _ => Vec::new(),
     };
     for prop in props {
-        if !cache.contains_key(&prop.model) {
-            let read = match files {
-                Some(files) => read(files, &prop.model),
-                None => Err("Jedi Academy is not installed".to_string()),
-            };
-            cache.insert(prop.model.clone(), read);
+        let key = prop.key();
+        if !cache.contains_key(&key) {
+            cache.insert(key.clone(), read_prop(sources, prop));
         }
-        match &cache[&prop.model] {
+        match &cache[&key] {
             Ok(model) => {
                 for (name, texture) in &model.textures {
                     scene
@@ -736,23 +949,32 @@ pub fn add(
     (indices, notes)
 }
 
-/// Adds the props of the active project (`level_edit::active`) for
-/// `game`'s `module` to its scene: what play draws.
-pub fn add_active(scene: &mut LoadedScene, game: vfs::Game, module: &str) {
-    let props = level_edit::active::props(game.key(), module);
+/// Adds the props in force for `game`'s `module` (`level_edit::active`:
+/// a project's, the mods' or the shipped file's) to its scene: what play
+/// draws. `resolver` is the game's, which a KOTOR prop's model and a
+/// panel's texture are read from. Jedi Academy's archives are opened only
+/// for a level that has a Jedi Academy prop.
+pub fn add_active(scene: &mut LoadedScene, resolver: &Resolver, module: &str) {
+    let props = level_edit::active::props(resolver.game.key(), module);
     if props.is_empty() {
         return;
     }
-    let stack = match crate::viewer_ja::stack(&crate::discover()) {
-        Ok(stack) => stack,
-        Err(why) => {
-            bevy::log::warn!("the project's props are not drawn: {why}");
-            return;
-        }
+    let stack = (props.iter().any(|prop| prop.kind == PropKind::JediAcademy))
+        .then(|| crate::viewer_ja::stack(&crate::discover()))
+        .and_then(|stack| match stack {
+            Ok(stack) => Some(stack),
+            Err(why) => {
+                bevy::log::warn!("the level's Jedi Academy props are not drawn: {why}");
+                None
+            }
+        });
+    let files = stack.as_ref().map(Files::base);
+    let sources = Sources {
+        ja: files.as_ref(),
+        game: Some(resolver),
     };
-    let files = Files::base(&stack);
     let mut cache = BTreeMap::new();
-    let (_, notes) = add(scene, module, Some(&files), &mut cache, props);
+    let (_, notes) = add(scene, module, sources, &mut cache, props);
     for note in notes {
         bevy::log::warn!("{note}");
     }

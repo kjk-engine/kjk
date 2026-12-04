@@ -7,7 +7,8 @@ The level editor opens an area of KOTOR or The Sith Lords and lets you change
 it in a window laid out like a scene editor's. You can move, turn,
 copy and delete the area's creatures, placeables, doors,
 waypoints, triggers, sounds, stores and encounters, and add new ones from
-the install's templates. You can also place Jedi Academy props and
+the install's templates. You can also place Jedi Academy props, KOTOR
+props, textured panels and
 boxes of invisible collision, change what an object does, write scripts
 and conversations, and light the level. The changes are saved into your own
 project. `kjk play --project NAME` then plays the
@@ -803,9 +804,9 @@ The folder holds these files.
   as `[module, area]`.
 - `AREA.git` is the area's object list as the editor changed it. It is a
   KOTOR file, and the original games could read it.
-- `kjk-area.toml` holds what only kjk understands: the Jedi Academy props
-  and the collision boxes. The original games never read it. Each further
-  level's is `kjk-area-AREA.toml`.
+- `kjk-area.toml` holds what only kjk understands: the Jedi Academy
+  props, the KOTOR props, the panels and the collision boxes. The original
+  games never read it. Each further level's is `kjk-area-AREA.toml`.
 - `kje1_metalbox001.utp` and the like are templates of the project's
   (below, "An object's behavior"). They are KOTOR files too.
 - `NAME.nss` files are the project's scripts, and `NAME.ncs` each one
@@ -817,9 +818,11 @@ The folder holds these files.
   project leads elsewhere, listed in `project.toml` as `others` (below,
   "Doors and the ways between levels").
 
-A prop is stored as the path of its model inside Jedi Academy's archives.
-The project never holds a copy of a Jedi Academy file, so anyone who plays
-an area with props needs Jedi Academy installed.
+A Jedi Academy prop is stored as the path of its model inside Jedi
+Academy's archives. A KOTOR prop is stored as the name of its model, and a
+panel as the name of its texture ("KOTOR props and panels", below). The
+project never holds a copy of a file of any game. kjk reads each model and
+texture from the player's own installs.
 
 ## How a project reaches play
 
@@ -840,9 +843,11 @@ any install (`level_edit::active`).
 - The area's baked collision in the store is keyed by the project's
   digest, so a project's area is never taken for the module's own.
 
-Without `--project` none of this happens, and kjk reads, builds and plays
-every module as before. The sim's hash does not move, and no format
-changes.
+Without `--project`, kjk does the same for a level that a mod in the
+game's `override/` changes ("Sharing a level") and for a level that kjk
+ships additions for ("Additions that ship with kjk"). It reads, builds and
+plays every other module as before. The sim's hash does not move, and no
+format changes.
 
 ## An object's behavior
 
@@ -1757,7 +1762,8 @@ folder can send the editor commands. The editor saves only on
   Undo and Redo. On the right it has Save, Audit, the lighting that Play
   uses, Play here and Play. It also says how far a bake or an audit is.
 - **The File menu** opens another level without starting the editor by
-  hand. "Back to picker" shows the picker, "Open recent" lists the other
+  hand. "Publish to data/areas" is for kjk's developers ("Additions that
+  ship with kjk"). "Back to picker" shows the picker, "Open recent" lists the other
   projects, newest first, and "New map..." asks for a name and creates a new map
   whose light, fog and sound are this level's (a new map's own base, for a
   new map). It also saves and quits. A project is opened once in a
@@ -1772,14 +1778,17 @@ folder can send the editor commands. The editor saves only on
   double-click also moves the camera to it.
 - **The details panel**, on the right, shows the selected object's kind,
   template, tag or name, and its position and facing as numbers that can be
-  typed or dragged. A prop also has its scale, and a box its size. An
+  typed or dragged. A prop also has its scale and whether it is solid. A
+  panel also has its texture, size, tile size and offset. A box has its
+  size. An
   object of the area has its Behavior section (above). Below are
   Duplicate, Delete and Frame, the editor's last messages, and the
   containment audit's result. The panel scrolls. The script viewer, when it
   is open, keeps the panel's lower part, and its top edge can be dragged.
 - **The asset picker**, along the bottom, has eight tabs: the install's
   placeable templates, its creature templates, Jedi Academy's map objects
-  (`models/map_objects/`), collision shapes (a ledge, a platform, a wall, a
+  (`models/map_objects/`), KOTOR props and the panel ("KOTOR props and
+  panels"), collision shapes (a ledge, a platform, a wall, a
   pillar, a step, a nav blocker and a nav floor), and the install's
   waypoint, trigger, sound and store
   templates. A search box filters the tab. Each asset is a tile with a
@@ -2010,6 +2019,12 @@ about 20 frames (`wait 20f`) before a screenshot of the result.
 | `edit area script LABEL SCRIPT`, `edit area module script LABEL SCRIPT` | an area script (`OnEnter`), or a new map's module script (`Mod_OnModLoad`); `-` for none |
 | `edit tag TAG` | sets the selected object's tag |
 | `edit prop MODEL [X Y Z [SCALE]]` | places a Jedi Academy model (`models/map_objects/...md3`), solid |
+| `edit kotor-prop MODEL [X Y Z [SCALE]]` | places a model of the level's own game as a prop, solid as the box round it |
+| `edit panel`, `edit panel at X Y Z` | places a panel at the middle of the view or at a point; it takes the texture of the nearest surface within 3 meters |
+| `edit panel TEXTURE X Y Z` | places an upright panel with a texture of the game, matched to nothing |
+| `edit panel match` | gives the selected panel the texture and tile size of the nearest surface within 3 meters |
+| `edit panel texture NAME`, `edit panel size X Y Z`, `edit panel tile M`, `edit panel offset U V` | sets the selected panel's texture, its size in meters, the distance after which its texture repeats, and its texture's shift in tiles |
+| `edit solid on\|off` | makes the selected prop or panel solid or not |
 | `edit box [CX CY CZ SX SY SZ [YAW]]` | places a collision box: its center, its size and its yaw |
 | `edit script LABEL SCRIPT` | sets the selected object's event script (`OnUsed`, `ScriptHeartbeat`); `-` for none |
 | `edit script new NAME`, `edit script new NAME conditional` | creates a project script, a `main` or a `StartingConditional`, and opens it in the viewer |
@@ -2066,6 +2081,7 @@ about 20 frames (`wait 20f`) before a screenshot of the result.
 | `edit lamp kind room\|placeable`, `edit lamp pitch DEGREES`, `edit lamp roll DEGREES`, `edit lamp reason TEXT` | changes the selected lamp |
 | `edit lamps list` | looks through the install at once and lists every lamp the Lamps tab offers |
 | `edit ui tab lamps` | shows the Lamps tab |
+| `edit ui tab kotor-props` | shows the KOTOR props tab |
 | `edit walk` | saves, then starts play's walk mode lit as the viewport is |
 | `edit kind strength S`, `reach R`, `colour R G B`, `cone C`, `lamp on`, `lamp off`, `reason TEXT` | changes the kind of the selected fitted light |
 | `edit level ROOM LEVEL`, `edit level ROOM none` | sets or clears the level a room of the bake aims at |
@@ -2106,6 +2122,7 @@ about 20 frames (`wait 20f`) before a screenshot of the result.
 | `edit drop` | puts everything selected on the walkable floor under it, as one edit |
 | `edit markers KIND on`, `edit markers KIND off`, `edit markers all on` | shows or hides the markers and labels of a kind of object (`creature`, `placeable`, `door`, `waypoint`, `trigger`, `sound`, `store`, `encounter`), or of every kind |
 | `edit publish` | writes the project's lights, lamps, kinds of fitting and room levels to kjk's light data, then saves the project without them |
+| `edit publish areas` | saves, then writes the level's props, panels, collision boxes, links and effects to kjk's `data/areas` folder ("Additions that ship with kjk") |
 | `edit export [FOLDER]` | saves, then writes the project as a mod of the game to the folder, or to `exports/<project>` in kjk's own folder |
 | `edit recover`, `edit recover discard` | takes the work an editor that did not close left, as one edit, or removes it |
 | `edit recover write` | writes the recovery copy now, not at its next turn |
@@ -2208,6 +2225,79 @@ names it, or a place as three numbers.
 
 An edit or a command that does nothing says why in a red notice at the
 top of the viewport for five seconds, as well as among the messages.
+
+## KOTOR props and panels
+
+The asset picker's **KOTOR props** tab places two things that need no
+template and no Jedi Academy model.
+
+A **KOTOR prop** is a model of the level's own game, drawn as scenery.
+The tab lists every model that the game's `placeables.2da` names. `edit
+kotor-prop MODEL` places any model of the game by its name. A KOTOR prop
+is not an object of the level. It has no template, no tag and no script,
+and a character cannot use it. The original game does not see it. It is
+drawn at rest, without its animations, its lights and its emitters. A
+character's model stands as a statue. A
+solid KOTOR prop is solid as the box round its model, which the editor
+measures when the prop is placed. Place a placeable instead when the thing
+must be used, opened or scripted.
+
+A **panel** is a box with one of the game's textures on it. It covers a
+gap in a level, such as a slit between two walls that shows the sky. The
+tab's first tile places one. A new panel is 2 meters wide, 2 meters tall
+and 0.1 meters thick. It takes the texture of the surface it is dropped
+on, and the distance after which that texture repeats there. It lies along
+that surface: flat on a floor or under a ceiling, and upright against a
+wall. The surface must be a room's, and within 3 meters of the point. The
+details panel has a panel's fields.
+
+- **Texture** is the name of a texture of the game. **Match surface**
+  takes the texture and the tile size of the nearest surface again, within
+  3 meters of the panel's middle.
+- **Size** is the panel's size along X, Y and Z, in meters. A side is at
+  least 0.02 meters.
+- **Tile size** is the distance in meters after which the texture repeats,
+  from 0.05 to 100.
+- **Offset** shifts the texture along each of its two directions, in
+  tiles. 0.5 shifts it by half a tile.
+- **Solid** says whether characters and shots are stopped by the panel. A
+  solid panel is solid as the box it is.
+
+Matching does not line the panel's pattern up with the wall's. Change the
+offset until the seams meet. A panel's position is the middle of its
+underside. A panel and a KOTOR prop are moved, turned, scaled, copied and
+deleted as a Jedi Academy prop is, and they are lit and baked as one
+("How props are lit").
+
+Without a bake, a panel takes the light of the floor under it, as every
+prop does. A panel on a wall can therefore be lighter or darker than the
+wall beside it. A bake lights the panel as it lights the wall.
+
+`kjk-area.toml` holds a KOTOR prop as a `[[prop]]` with `source = "kotor"`
+and the box round its model, and a panel as a `[[panel]]`.
+
+```toml
+[[prop]]
+name = "prop-2"
+source = "kotor"
+model = "plc_footlker"
+position = [168.0, 76.0, 12.86]
+yaw = 0.0
+scale = 1.0
+solid = true
+box_low = [-0.6, -0.3, 0.0]
+box_high = [0.6, 0.3, 0.5]
+
+[[panel]]
+name = "panel-1"
+texture = "lda_wall01"
+position = [173.0, 76.0, 12.86]
+size = [3.0, 0.1, 1.0]
+yaw = 90.0
+tile = 2.5
+offset = [0.5, 0.0]
+solid = false
+```
 
 ## Sharing a level
 
@@ -2366,6 +2456,68 @@ What to know:
   kjk.
 - **The project's folder is not the mod.** It also holds the project's
   own notes, which the export leaves out.
+
+## Additions that ship with kjk
+
+kjk can ship small additions to a game's own level with a release. An
+addition covers a hole in a level, blocks a place where a character falls
+out of it, or sets a prop. This is for kjk's developers. A bigger change,
+such as a new object, a template, a script, a conversation or a new map,
+stays a mod ("Sharing a level").
+
+The additions of one level are one text file,
+`data/areas/<game>/<module>.toml`, such as `data/areas/tsl/303nar.toml`.
+The file holds the level's Jedi Academy props, KOTOR props, panels,
+collision boxes, links between floors and Jedi Academy ambient effects. It
+is written as `kjk-area.toml` is, with the level's `module` and `area`
+named at its top. It holds no file of any game. A prop names a model and a
+panel names a texture, and kjk reads each from the player's own installs.
+kjk needs Jedi Academy, KOTOR and The Sith Lords installed, so every
+player has them.
+
+The files are built into the program (`crates/level_edit/build.rs`,
+`level_edit::shipped`), as the clip files are. Every machine on the same
+build plays the same levels. A changed file takes effect in the next
+build.
+
+A level's shipped additions are in force while no project and no mod
+changes that level. A project opened with `--project` that holds the
+level takes their place with its own `kjk-area.toml`, and so does a mod in
+`override/` that brings a `kjk-area-<area>.toml` for the level. The level
+editor starts a new project of the level with the shipped additions, so
+the project keeps them. A project made before the additions were
+published does not have them.
+
+In play, shipped additions do what a project's do ("How a project reaches
+play"). The props and panels are drawn. The solid ones and the collision
+boxes join the level's collision. The links join its navigation, and the
+effects play. The level's baked collision is keyed by the file's digest,
+so changed additions never meet an old bake. Two players of a co-op game
+have the same build of kjk and so the same additions. The additions are
+not part of what co-op compares of the players' mods.
+
+**Publish to data/areas** (in the File menu, `edit publish areas`) saves
+the project and writes the open level's additions to the file. It needs
+kjk built from source, or the `data` folder that holds the folder
+`KJK_LIGHT_DATA` names. It is not available through the agent link, and a
+new map is refused. Publishing leaves these out.
+
+- The level's lights and lamps placed by hand. They ship in kjk's light
+  data ("Publishing to kjk's light data"). The editor says how many it
+  left out.
+- The level's sun. The editor says so.
+- Everything of the project that is a file of the game: its objects,
+  templates, scripts, conversations and area settings. Only a mod brings
+  those.
+
+The project keeps what was published. To change a level's shipped
+additions later, open its project, or a new project of the level, change
+them and publish again. To remove them, delete the file. Each change is a
+diff of one text file that a maintainer reviews.
+
+A shipped file that does not read is left out, and kjk says why when it
+starts. A file must name the module its own name gives, and it may hold
+only what ships.
 
 ## Jedi Academy levels
 

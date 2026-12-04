@@ -14,7 +14,7 @@ use bevy_egui::{
 use console::{CameraPose, CameraRequest, ConsoleQueue};
 use fmt_odyssey::ResType;
 use level_edit::editor::EDITABLE;
-use level_edit::{BoxRole, Change, CollisionBox, Edit, Kind, Prop, Target};
+use level_edit::{BoxRole, Change, CollisionBox, Edit, Kind, Prop, PropKind, Target};
 use transform_gizmo_egui::math::Transform as GizmoTransform;
 use transform_gizmo_egui::{
     EnumSet, Gizmo, GizmoConfig, GizmoExt, GizmoMode, GizmoOrientation, GizmoResult, mint,
@@ -54,6 +54,7 @@ enum Tab {
     Creatures,
     Doors,
     Props,
+    KotorProps,
     Shapes,
     Waypoints,
     Triggers,
@@ -97,6 +98,9 @@ fn role_label(role: BoxRole) -> &'static str {
 enum Asset {
     Template(AssetKind, String),
     Shape(usize),
+    /// A panel, which takes the texture of the surface it is placed on
+    /// (`state::match_surface`).
+    Panel,
     /// An object with no model of its own: a waypoint, a trigger, a sound
     /// or a store, by its template.
     Object(Kind, String),
@@ -371,6 +375,7 @@ pub fn install(app: &mut App, state: EditorState, headless: bool) {
                 attach_egui,
                 state::commands_from_console.after(ConsoleQueue),
                 pick_pending,
+                match_pending,
                 state::follow,
                 crate::listen::hold,
                 make_thumbnails,
@@ -468,6 +473,26 @@ fn take_shot(
         .observe(bevy::render::view::screenshot::save_to_disk(path));
 }
 
+/// A panel matched to the level's surface nearest to it
+/// (`state::match_surface`): a new one placed from the picker, or the one
+/// `edit panel match` named. The drawn scene has the rooms' surfaces.
+fn match_pending(
+    mut state: ResMut<EditorState>,
+    scene: Option<Res<kjk_game::scene::SceneContent>>,
+) {
+    let Some(scene) = scene else { return };
+    if state.pending_match.is_none() {
+        return;
+    }
+    let state = &mut *state;
+    let Some(wanted) = state.pending_match.take() else {
+        return;
+    };
+    if let Err(why) = state::match_surface(state, &scene.0, wanted) {
+        state.say(why);
+    }
+}
+
 /// A click `edit pick` asked for, or the view's, at a point of the window.
 fn pick_pending(
     mut state: ResMut<EditorState>,
@@ -533,7 +558,7 @@ fn thumbnail(
         AssetKind::Creature => resolver.read(name, fmt_odyssey::ResType::UTC)?,
         AssetKind::Door => resolver.read(name, fmt_odyssey::ResType::UTD)?,
         AssetKind::Prop => level_edit::active::ja_read(state.setup.ja.as_ref()?, name).ok()?,
-        AssetKind::Room => resolver.read(name, fmt_odyssey::ResType::MDL)?,
+        AssetKind::KotorProp | AssetKind::Room => resolver.read(name, fmt_odyssey::ResType::MDL)?,
         AssetKind::Lamp => {
             let (model, _) = crate::lamps::LampAsset::of_key(name);
             resolver.read(&model, fmt_odyssey::ResType::MDL)?
@@ -568,6 +593,15 @@ fn thumbnail(
                 state.prop_models.insert(name.to_string(), read);
             }
             thumbs::of_prop(state.prop_models[name].as_ref().ok()?)
+        }
+        // As it is placed: at rest, as one node (`project_props::kotor_model`).
+        AssetKind::KotorProp => {
+            let key = format!("kotor:{name}");
+            if !state.prop_models.contains_key(&key) {
+                let read = kjk_game::project_props::kotor_model(resolver, name);
+                state.prop_models.insert(key.clone(), read);
+            }
+            thumbs::of_prop(state.prop_models[&key].as_ref().ok()?)
         }
         AssetKind::Room => {
             let ir = kjk_game::viewer::model(resolver, name).ok()??;
@@ -941,6 +975,126 @@ fn place_at(
     }
 }
 
+/// The rows of a prop's own fields in the details grid: whether it is
+/// solid, and a panel's texture, size, tile and offset. Returns whether a
+/// field is being dragged and whether one was let go.
+fn prop_fields(
+    ui: &mut egui::Ui,
+    state: &mut EditorState,
+    ui_state: &mut UiState,
+    edits: &mut Vec<Edit>,
+    at: usize,
+    prop: &Prop,
+) -> (bool, bool) {
+    let (mut dragging, mut released) = (false, false);
+    ui.label("Solid");
+    let mut solid = prop.solid;
+    if ui
+        .checkbox(&mut solid, "")
+        .on_hover_text("Characters and shots are stopped by this prop.")
+        .changed()
+    {
+        edits.push(Edit::SetProp(
+            at,
+            Prop {
+                solid,
+                ..prop.clone()
+            },
+        ));
+    }
+    ui.end_row();
+    let PropKind::Panel { size, tile, offset } = prop.kind else {
+        return (dragging, released);
+    };
+    let (mut size, mut tile, mut offset) = (size, tile, offset);
+    let mut changed = false;
+    ui.label("Texture");
+    ui.horizontal(|ui| {
+        let typed = ui_state
+            .typed
+            .entry(format!("panel texture {}", prop.name))
+            .or_insert_with(|| prop.model.clone());
+        let field = ui
+            .add(egui::TextEdit::singleline(typed).desired_width(120.0))
+            .on_hover_text("Name of a game texture.");
+        if field.lost_focus() {
+            if *typed != prop.model && !typed.trim().is_empty() {
+                state
+                    .pending_commands
+                    .push(format!("panel texture {}", typed.trim()));
+            }
+        } else if !field.has_focus() {
+            // A change made elsewhere (an undo, a match) shows in the field.
+            *typed = prop.model.clone();
+        }
+        if ui
+            .button("Match surface")
+            .on_hover_text(
+                "Use the texture and tile size of the nearest wall, floor, or ceiling within 3 m.",
+            )
+            .clicked()
+        {
+            state.pending_commands.push("panel match".into());
+        }
+    });
+    ui.end_row();
+    ui.label("Size");
+    ui.horizontal(|ui| {
+        for (axis, label) in ["X", "Y", "Z"].iter().enumerate() {
+            let response = ui.add(
+                egui::DragValue::new(&mut size[axis])
+                    .prefix(format!("{label} "))
+                    .range(level_edit::area::SMALLEST_SIDE..=100.0)
+                    .speed(0.01)
+                    .suffix(" m"),
+            );
+            changed |= response.changed();
+            dragging |= response.dragged();
+            released |= response.drag_stopped() || response.lost_focus();
+        }
+    });
+    ui.end_row();
+    ui.label("Tile size");
+    let response = ui
+        .add(
+            egui::DragValue::new(&mut tile)
+                .range(level_edit::area::TILES.0..=level_edit::area::TILES.1)
+                .speed(0.01)
+                .suffix(" m"),
+        )
+        .on_hover_text("Distance after which the texture repeats.");
+    changed |= response.changed();
+    dragging |= response.dragged();
+    released |= response.drag_stopped() || response.lost_focus();
+    ui.end_row();
+    ui.label("Offset");
+    ui.horizontal(|ui| {
+        for (axis, label) in ["U", "V"].iter().enumerate() {
+            let response = ui
+                .add(
+                    egui::DragValue::new(&mut offset[axis])
+                        .prefix(format!("{label} "))
+                        .speed(0.01),
+                )
+                .on_hover_text("Shifts the texture, in tiles.");
+            changed |= response.changed();
+            dragging |= response.dragged();
+            released |= response.drag_stopped() || response.lost_focus();
+        }
+    });
+    ui.end_row();
+    if changed {
+        edits.push(Edit::SetProp(
+            at,
+            Prop {
+                kind: PropKind::Panel { size, tile, offset },
+                ..prop.clone()
+            },
+        ));
+    }
+    (dragging, released)
+}
+
 /// Places `asset` at `at`.
 fn place(state: &mut EditorState, asset: &Asset, at: [f32; 3], snapping: bool) {
     match asset {
@@ -978,8 +1132,15 @@ fn place(state: &mut EditorState, asset: &Asset, at: [f32; 3], snapping: bool) {
                 yaw: 0.0,
                 scale: 1.0,
                 solid: true,
+                kind: PropKind::JediAcademy,
             }));
         }
+        Asset::Template(AssetKind::KotorProp, model) => {
+            if let Err(why) = state::add_kotor_prop(state, model, at, 1.0) {
+                state.say(why);
+            }
+        }
+        Asset::Panel => state.pending_match = Some(state::PanelMatch::New(at)),
         Asset::Light(shape) => {
             if let Some(light) = state::light_shape(shape, at) {
                 state.apply(Edit::AddLight(light));
@@ -1037,6 +1198,7 @@ pub(crate) fn ui_command(
         ["tab", "creatures"] => ui.tab = Tab::Creatures,
         ["tab", "doors"] => ui.tab = Tab::Doors,
         ["tab", "props"] => ui.tab = Tab::Props,
+        ["tab", "kotor-props"] => ui.tab = Tab::KotorProps,
         ["tab", "shapes"] => ui.tab = Tab::Shapes,
         ["tab", "waypoints"] => ui.tab = Tab::Waypoints,
         ["tab", "triggers"] => ui.tab = Tab::Triggers,
@@ -1760,7 +1922,7 @@ fn outliner(
                 let kjk = &state.editor.project.kjk;
                 for (label, names) in [
                     (
-                        "Jedi Academy props",
+                        "Props",
                         kjk.props
                             .iter()
                             .map(|p| format!("{}  ({})", p.name, p.model))
@@ -1791,7 +1953,7 @@ fn outliner(
                         .show(ui, |ui| {
                             for (at, text) in rows {
                                 let target = match label {
-                                    "Jedi Academy props" => Target::Prop(at),
+                                    "Props" => Target::Prop(at),
                                     "Jedi Academy effects" => Target::Effect(at),
                                     _ => Target::Box(at),
                                 };
@@ -2006,9 +2168,16 @@ fn details(
                     }
                     let facts = state::describe(state, target);
                     let text = |key: &str| facts[key].as_str().map(str::to_string);
+                    // A prop is shown by what it is.
+                    let kind = match facts["source"].as_str() {
+                        Some("jedi-academy") => Some("Jedi Academy prop".to_string()),
+                        Some("kotor") => Some("KOTOR prop".to_string()),
+                        Some("panel") => Some("Panel".to_string()),
+                        _ => text("kind"),
+                    };
                     egui::Grid::new("facts").num_columns(2).show(ui, |ui| {
                         for (label, value) in [
-                            ("Kind", text("kind")),
+                            ("Kind", kind),
                             ("Template", text("template")),
                             ("Tag", text("tag")),
                             ("Name", text("name")),
@@ -2101,6 +2270,10 @@ fn details(
                                         released |=
                                             response.drag_stopped() || response.lost_focus();
                                         ui.end_row();
+                                        let (held, let_go) =
+                                            prop_fields(ui, state, ui_state, &mut edits, at, &prop);
+                                        dragging |= held;
+                                        released |= let_go;
                                     }
                                 }
                                 Target::Box(at) => {
@@ -2223,7 +2396,10 @@ fn details(
                     for edit in edits {
                         let set = matches!(
                             edit,
-                            Edit::SetLight(..) | Edit::SetLamp(..) | Edit::SetEffect(..)
+                            Edit::SetLight(..)
+                                | Edit::SetLamp(..)
+                                | Edit::SetEffect(..)
+                                | Edit::SetProp(..)
                         );
                         if typed && set {
                             state.apply_run(&format!("details {target:?}"), edit);
@@ -5947,6 +6123,7 @@ fn assets(
                     (Tab::Creatures, "Creatures"),
                     (Tab::Doors, "Doors"),
                     (Tab::Props, "Jedi Academy props"),
+                    (Tab::KotorProps, "KOTOR props"),
                     (Tab::Shapes, "Collision shapes"),
                     (Tab::Waypoints, "Waypoints"),
                     (Tab::Triggers, "Triggers"),
@@ -6048,6 +6225,15 @@ fn assets(
                                     .to_string();
                                 (Asset::Template(AssetKind::Prop, path.clone()), shown)
                             })
+                            .collect(),
+                        // A panel first, then the game's own models.
+                        Tab::KotorProps => std::iter::once((Asset::Panel, "Panel".to_string()))
+                            .chain(state::kotor_models(state).iter().map(|model| {
+                                (
+                                    Asset::Template(AssetKind::KotorProp, model.clone()),
+                                    model.clone(),
+                                )
+                            }))
                             .collect(),
                         Tab::Waypoints
                         | Tab::Triggers
@@ -6339,6 +6525,14 @@ fn tile(
                         crate::markers::Icon::Light,
                         shown,
                         egui::Color32::from_rgb(255, 230, 160),
+                    );
+                }
+                Asset::Panel => {
+                    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                    ui.painter().rect_filled(
+                        rect.shrink2(egui::vec2(14.0, 26.0)),
+                        1.0,
+                        egui::Color32::from_rgb(170, 160, 140),
                     );
                 }
                 Asset::Shape(_) => {

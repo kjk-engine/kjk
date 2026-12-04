@@ -12283,6 +12283,7 @@ fn level_edit_selection() {
             yaw: 0.0,
             scale: 1.0,
             solid: false,
+            kind: level_edit::PropKind::JediAcademy,
         }))
         .unwrap();
     let (chair, other, guard, prop) = (
@@ -12843,6 +12844,7 @@ fn level_edit_round_trip() {
             yaw: 10.0,
             scale: 1.5,
             solid: true,
+            kind: level_edit::PropKind::JediAcademy,
         }))
         .unwrap();
     editor
@@ -14803,6 +14805,7 @@ fn level_edit_real_numbers() {
             yaw,
             scale,
             solid: false,
+            kind: level_edit::PropKind::JediAcademy,
         })
     };
     let object = |kind: Kind, position: [f32; 3], facing: f32| Edit::AddObject {
@@ -16188,4 +16191,177 @@ fn cut_clip_separates_body_29_from_camera_39() {
     assert_eq!(camera_cut_clip(1628), Some(("cut039wl".into(), true)));
     assert_eq!(cut_clip(1038), Some(("cut039".into(), false)));
     assert_eq!(camera_cut_clip(1038), Some(("cut039".into(), false)));
+}
+
+/// `level_edit::shipped`, the additions kjk ships for the games' own levels
+/// (`docs/LEVEL-EDIT.md`, "Additions that ship with kjk"), and the two
+/// kinds of prop made for them. A level's kjk-only content reads back with
+/// a Jedi Academy prop, a KOTOR prop with its box and a panel with its
+/// size, tile and offset, and a Jedi Academy prop is written as it was
+/// before props had kinds. A shipped file's text reads back as the
+/// additions it was written from. A file that names another module, or
+/// that holds a light, is refused, and what ships of a level leaves out
+/// its lights, its lamps and its sun and names each. The editor names a
+/// new panel `panel-1`, changes a panel and keeps its name, undoes the
+/// change, and refuses a panel without a texture, with a side under 2 cm
+/// or with a tile of 0. A solid panel is solid as itself, a solid KOTOR
+/// prop as its box at its scale, and a Jedi Academy prop has no box.
+/// Every shipped file built into the program reads. No installs.
+#[test]
+fn level_edit_shipped_additions() {
+    use level_edit::area::NEW_PANEL;
+    use level_edit::lights::PlacedLight;
+    use level_edit::{Edit, Editor, KjkArea, Project, Prop, PropKind, Target, git, shipped};
+
+    let crate_prop = Prop {
+        name: "crate".into(),
+        model: "models/map_objects/factory/s_crate_01.md3".into(),
+        position: [1.0, 2.0, 3.0],
+        yaw: 90.0,
+        scale: 1.5,
+        solid: true,
+        kind: PropKind::JediAcademy,
+    };
+    let chair = Prop {
+        name: "chair".into(),
+        model: "plc_chair1".into(),
+        position: [4.0, 5.0, 6.0],
+        yaw: 0.0,
+        scale: 2.0,
+        solid: true,
+        kind: PropKind::Kotor {
+            low: [-0.5, -0.25, 0.0],
+            high: [0.5, 0.25, 1.0],
+        },
+    };
+    let mut panel = Prop::panel("cover".into(), "LDA_Wall01", [1.0, 2.0, 3.0]);
+    panel.solid = false;
+    panel.kind = PropKind::Panel {
+        size: [3.0, 0.1, 1.5],
+        tile: 2.5,
+        offset: [0.25, -0.5],
+    };
+    // A panel's texture is kept in lowercase, as the games name files.
+    assert_eq!(panel.model, "lda_wall01");
+
+    // A level's kjk-only content reads back with each kind of prop.
+    let before = KjkArea {
+        props: vec![crate_prop.clone()],
+        ..KjkArea::default()
+    };
+    let old_text = before.write();
+    assert!(!old_text.contains("source"), "{old_text}");
+    assert!(!old_text.contains("[[panel]]"), "{old_text}");
+    let kjk = KjkArea {
+        props: vec![crate_prop.clone(), panel.clone(), chair.clone()],
+        ..KjkArea::default()
+    };
+    let text = kjk.write();
+    assert_eq!(KjkArea::parse(&text).unwrap(), kjk, "{text}");
+
+    // A shipped file reads back as the additions it was written from.
+    let file = shipped::text("DANM13", "M13AA", &kjk);
+    let read = shipped::parse("K1", "danm13", &file).unwrap();
+    assert_eq!((read.game.as_str(), read.module.as_str()), ("k1", "danm13"));
+    assert_eq!(read.area, "m13aa");
+    assert_eq!(read.kjk, kjk);
+    // Another text has another digest, so a bake made for one never meets
+    // the other.
+    let other = shipped::text("danm13", "m13aa", &before);
+    assert_ne!(
+        shipped::parse("k1", "danm13", &other).unwrap().digest,
+        read.digest
+    );
+    // The file must be its module's, and may hold only what ships.
+    let refused = shipped::parse("k1", "danm14aa", &file).unwrap_err();
+    assert!(refused.contains("danm13"), "{refused}");
+    let lit = KjkArea {
+        lights: vec![PlacedLight {
+            at: [4.0, 5.0, 2.5],
+            colour: [1.0, 0.9, 0.7],
+            radius: 6.0,
+            ..PlacedLight::default()
+        }],
+        sun: Some(level_edit::area::SunLight {
+            at: [0.0, 0.0, 500.0],
+            colour: [0.4, 0.4, 0.4],
+            multiplier: 1.0,
+            radius: 2000.0,
+        }),
+        ..kjk.clone()
+    };
+    let (kept, left) = shipped::kept(&lit);
+    assert_eq!(kept, kjk);
+    assert_eq!(left, ["1 light", "1 sun"]);
+    let refused = shipped::parse("k1", "danm13", &shipped::text("danm13", "m13aa", &lit));
+    assert!(refused.unwrap_err().contains("1 light"));
+
+    // The editor: a new panel's name, a change, an undo and the refusals.
+    let folder = std::env::temp_dir().join(format!("kjk-shipped-{}", std::process::id()));
+    let mut editor = Editor::new(Project::new(&folder, "k1", "danm13", "m13aa", git::empty()));
+    let new = Prop::panel(String::new(), "lda_wall01", [0.0; 3]);
+    editor.apply(Edit::AddProp(new.clone())).unwrap();
+    assert_eq!(editor.selected, Some(Target::Prop(0)));
+    assert_eq!(editor.project.kjk.props[0].name, "panel-1");
+    let (size, tile) = NEW_PANEL;
+    let changed = Prop {
+        name: "another name".into(),
+        kind: PropKind::Panel {
+            size,
+            tile: tile * 2.0,
+            offset: [0.5, 0.0],
+        },
+        ..new.clone()
+    };
+    editor.apply(Edit::SetProp(0, changed.clone())).unwrap();
+    assert_eq!(editor.project.kjk.props[0].name, "panel-1");
+    assert_eq!(editor.project.kjk.props[0].kind, changed.kind);
+    assert!(editor.undo());
+    assert_eq!(editor.project.kjk.props[0].kind, new.kind);
+    assert!(editor.apply(Edit::SetProp(3, changed.clone())).is_err());
+    for bad in [
+        Prop {
+            model: String::new(),
+            ..new.clone()
+        },
+        Prop {
+            kind: PropKind::Panel {
+                size: [2.0, 0.01, 2.0],
+                tile,
+                offset: [0.0; 2],
+            },
+            ..new.clone()
+        },
+        Prop {
+            kind: PropKind::Panel {
+                size,
+                tile: 0.0,
+                offset: [0.0; 2],
+            },
+            ..new.clone()
+        },
+    ] {
+        assert!(editor.apply(Edit::AddProp(bad.clone())).is_err(), "{bad:?}");
+        assert!(editor.apply(Edit::SetProp(0, bad)).is_err());
+    }
+    assert_eq!(editor.project.kjk.props.len(), 1);
+
+    // What each kind is solid as.
+    assert_eq!(crate_prop.solid_box(), None);
+    let solid = Prop {
+        solid: true,
+        ..panel.clone()
+    }
+    .solid_box()
+    .unwrap();
+    assert_eq!(solid.size, [3.0, 0.1, 1.5]);
+    assert_eq!(solid.centre, [1.0, 2.0, 3.75]);
+    let solid = chair.solid_box().unwrap();
+    assert_eq!(solid.size, [2.0, 1.0, 2.0]);
+    assert_eq!(solid.centre, [4.0, 5.0, 7.0]);
+
+    // Every shipped file built into the program reads.
+    let (_, notes) = shipped::read();
+    assert_eq!(notes, Vec::<String>::new());
+    let _ = std::fs::remove_dir_all(&folder);
 }

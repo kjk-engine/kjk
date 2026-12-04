@@ -7,7 +7,7 @@
 //! project with many templates, so the editor keeps the last `UNDO_STEPS`
 //! of them and forgets the older ones.
 
-use crate::area::{CollisionBox, Prop, SCALES, SMALLEST_SIDE};
+use crate::area::{CollisionBox, Prop, PropKind, SCALES, SMALLEST_SIDE, TILES};
 use crate::git::{self, Entry, Kind};
 use crate::project::Project;
 
@@ -75,6 +75,10 @@ pub enum Edit {
     Resize(usize, [f32; 3]),
     /// A prop to a new scale.
     Scale(usize, f32),
+    /// A prop changed: whether it is solid, a panel's texture, size, tile
+    /// and offset, a KOTOR prop's model and box (`Move`, `Turn` and `Scale`
+    /// place, turn and scale it). It keeps its name.
+    SetProp(usize, Prop),
     /// A room of the install added to the project's new map.
     AddRoom(crate::map::Room),
     /// A box given another role (`area::BoxRole`).
@@ -1090,24 +1094,26 @@ impl Editor {
                 Ok(Some(Target::Object(kind, index)))
             }
             Edit::AddProp(mut prop) => {
-                if prop.model.is_empty() {
-                    return Err("a prop needs a model".into());
-                }
-                finite(
-                    prop.position.into_iter().chain([prop.yaw, prop.scale]),
-                    "a prop's place, turn and scale",
-                )?;
-                if !(SCALES.0..=SCALES.1).contains(&prop.scale) {
-                    return Err(format!(
-                        "a prop's scale must be from {} to {}",
-                        SCALES.0, SCALES.1
-                    ));
-                }
+                prop_problem(&prop)?;
                 if prop.name.is_empty() || kjk.props.iter().any(|p| p.name == prop.name) {
-                    prop.name = kjk.free_name("prop");
+                    let stem = match prop.kind {
+                        PropKind::Panel { .. } => "panel",
+                        _ => "prop",
+                    };
+                    prop.name = kjk.free_name(stem);
                 }
                 kjk.props.push(prop);
                 Ok(Some(Target::Prop(kjk.props.len() - 1)))
+            }
+            Edit::SetProp(at, mut prop) => {
+                prop_problem(&prop)?;
+                let slot = kjk
+                    .props
+                    .get_mut(at)
+                    .ok_or_else(|| missing(Target::Prop(at)))?;
+                prop.name = slot.name.clone();
+                *slot = prop;
+                Ok(Some(Target::Prop(at)))
             }
             Edit::Paste { clip, at, taken } => {
                 finite(at, "the place a copy is pasted at")?;
@@ -1781,6 +1787,51 @@ fn finite(numbers: impl IntoIterator<Item = f32>, what: &str) -> Result<(), Stri
     } else {
         Err(format!("{what} must be finite"))
     }
+}
+
+/// Why `prop` cannot be one of a level's props, if it cannot.
+fn prop_problem(prop: &Prop) -> Result<(), String> {
+    if prop.model.is_empty() {
+        return Err(match prop.kind {
+            PropKind::Panel { .. } => "a panel needs a texture".into(),
+            _ => "a prop needs a model".into(),
+        });
+    }
+    finite(
+        prop.position.into_iter().chain([prop.yaw, prop.scale]),
+        "a prop's place, turn and scale",
+    )?;
+    if !(SCALES.0..=SCALES.1).contains(&prop.scale) {
+        return Err(format!(
+            "a prop's scale must be from {} to {}",
+            SCALES.0, SCALES.1
+        ));
+    }
+    match prop.kind {
+        PropKind::JediAcademy => {}
+        PropKind::Kotor { low, high } => {
+            finite(low.into_iter().chain(high), "a prop's box")?;
+            if prop.model.len() > git::RESREF_LEN || !prop.model.is_ascii() {
+                return Err(format!("{:?} is not a model's name", prop.model));
+            }
+        }
+        PropKind::Panel { size, tile, offset } => {
+            if (size.iter()).any(|side| !side.is_finite() || *side < SMALLEST_SIDE) {
+                return Err(format!("a panel's sides must be {SMALLEST_SIDE} m or more"));
+            }
+            finite(offset, "a panel's offset")?;
+            if !tile.is_finite() || !(TILES.0..=TILES.1).contains(&tile) {
+                return Err(format!(
+                    "a panel's texture must repeat every {} to {} m",
+                    TILES.0, TILES.1
+                ));
+            }
+            if prop.model.len() > git::RESREF_LEN || !prop.model.is_ascii() {
+                return Err(format!("{:?} is not a texture's name", prop.model));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn light_problem(light: &crate::lights::PlacedLight) -> Result<(), String> {

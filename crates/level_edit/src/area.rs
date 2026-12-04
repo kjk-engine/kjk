@@ -1,6 +1,6 @@
 //! The content of an area that only kjk understands (`kjk-area.toml`):
-//! Jedi Academy props and collision boxes. The original games never read
-//! this file.
+//! props, panels and collision boxes. The original games never read this
+//! file.
 //!
 //! ```toml
 //! [[prop]]
@@ -9,6 +9,27 @@
 //! position = [10.5, 2.0, 0.0]
 //! yaw = 90.0
 //! scale = 1.0
+//! solid = true
+//!
+//! [[prop]]
+//! name = "crate-2"
+//! source = "kotor"
+//! model = "plc_crate01"
+//! position = [8.0, 2.0, 0.0]
+//! yaw = 0.0
+//! scale = 1.0
+//! solid = true
+//! box_low = [-0.5, -0.5, 0.0]
+//! box_high = [0.5, 0.5, 1.0]
+//!
+//! [[panel]]
+//! name = "panel-1"
+//! texture = "nar_wall03"
+//! position = [12.4, -3.1, 0.0]
+//! size = [1.5, 0.2, 4.0]
+//! yaw = 90.0
+//! tile = 2.0
+//! offset = [0.0, 0.0]
 //! solid = true
 //!
 //! [[box]]
@@ -28,6 +49,11 @@
 //! drawn at `scale` times its size in Jedi Academy, whose unit is
 //! `collision::UNIT` (an inch). A solid prop's triangles are solid for every
 //! body, as a room's are.
+//!
+//! A prop with `source = "kotor"` is one of the area's own game's models,
+//! named by its resref and drawn as scenery (`PropKind::Kotor`). A panel is
+//! a box that kjk draws with one of the game's textures (`PropKind::Panel`).
+//! Both are kept with the props, in the order the file lists them.
 
 use collision::trig;
 
@@ -122,18 +148,57 @@ pub struct NavLink {
     pub to: [f32; 3],
 }
 
-/// A Jedi Academy model placed in the area.
+/// A thing kjk draws in the area that is no object of the game: a Jedi
+/// Academy model, one of the game's own models, or a panel (`PropKind`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Prop {
     pub name: String,
-    /// The model's path in Jedi Academy's archives (an MD3), lowercase,
-    /// with `/` between folders.
+    /// What it is drawn from, lowercase. A Jedi Academy prop's is its
+    /// model's path in Jedi Academy's archives (an MD3), with `/` between
+    /// folders. A KOTOR prop's is its model's resref. A panel's is its
+    /// texture's resref.
     pub model: String,
+    /// Where it stands. A panel's is the middle of its underside.
     pub position: [f32; 3],
     pub yaw: f32,
     pub scale: f32,
     pub solid: bool,
+    pub kind: PropKind,
 }
+
+/// What a prop is drawn from.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum PropKind {
+    /// A model of Jedi Academy's archives, read from the player's own
+    /// Jedi Academy.
+    #[default]
+    JediAcademy,
+    /// A model of the area's own game, drawn at rest as scenery. It is no
+    /// object of the level: nothing uses it, it holds nothing, it runs no
+    /// script and no save keeps it. `low` and `high` are the opposite
+    /// corners of the box round the model at scale 1 (metres, the model's
+    /// own space), which the level editor measures when it places the prop.
+    /// A solid one is solid as that box, so the game reads no model to
+    /// build the area's collision. Both zero when they were never measured:
+    /// such a prop is not solid.
+    Kotor { low: [f32; 3], high: [f32; 3] },
+    /// A box drawn with one texture of the area's own game. `size` is its
+    /// length along its own X, Y and Z (metres) at scale 1. The texture
+    /// repeats every `tile` metres along each face, shifted by `offset`
+    /// (in tiles), so it keeps one scale whatever the panel's size.
+    Panel {
+        size: [f32; 3],
+        tile: f32,
+        offset: [f32; 2],
+    },
+}
+
+/// A new panel's size and how often its texture repeats (metres).
+pub const NEW_PANEL: ([f32; 3], f32) = ([2.0, 0.1, 2.0], 2.0);
+
+/// The shortest and the longest stretch a panel's texture may repeat over,
+/// in metres.
+pub const TILES: (f32, f32) = (0.05, 100.0);
 
 /// A box the area adds, invisible in play: by its role, solid collision,
 /// or a change to where the game's characters find their way.
@@ -288,6 +353,88 @@ impl CollisionBox {
 }
 
 impl Prop {
+    /// What tells this prop's model from every other's: a Jedi Academy
+    /// prop's model path, a KOTOR prop's model after `kotor:`, and a
+    /// panel's texture after `panel:`. It has no space in it. A model read
+    /// once is kept by it, and a bake lists a prop by it with the prop's
+    /// shape (`shape_key`).
+    pub fn key(&self) -> String {
+        match self.kind {
+            PropKind::JediAcademy => self.model.clone(),
+            PropKind::Kotor { .. } => format!("kotor:{}", self.model),
+            PropKind::Panel { .. } => format!("panel:{}", self.model),
+        }
+    }
+
+    /// `key` with what else shapes the prop's mesh: a panel's size, its
+    /// tile and its offset. Two props with one shape key at one scale have
+    /// the same mesh. It has no space in it.
+    pub fn shape_key(&self) -> String {
+        match self.kind {
+            PropKind::Panel { size, tile, offset } => format!(
+                "{}:{:?}x{:?}x{:?}:{:?}:{:?},{:?}",
+                self.key(),
+                size[0],
+                size[1],
+                size[2],
+                tile,
+                offset[0],
+                offset[1]
+            ),
+            _ => self.key(),
+        }
+    }
+
+    /// A new panel named `name` with the texture `texture`, its underside's
+    /// middle at `position`.
+    pub fn panel(name: String, texture: &str, position: [f32; 3]) -> Prop {
+        Prop {
+            name,
+            model: texture.to_ascii_lowercase(),
+            position,
+            yaw: 0.0,
+            scale: 1.0,
+            solid: true,
+            kind: PropKind::Panel {
+                size: NEW_PANEL.0,
+                tile: NEW_PANEL.1,
+                offset: [0.0; 2],
+            },
+        }
+    }
+
+    /// The box a KOTOR prop or a panel is solid as, where it stands: the
+    /// box round the model, or the panel itself. `None` for a Jedi Academy
+    /// prop, which is solid as its triangles (`triangles`), and for a KOTOR
+    /// prop whose box was never measured.
+    pub fn solid_box(&self) -> Option<CollisionBox> {
+        let (low, high) = match self.kind {
+            PropKind::JediAcademy => return None,
+            PropKind::Kotor { low, high } => (low, high),
+            PropKind::Panel { size, .. } => (
+                [-size[0] * 0.5, -size[1] * 0.5, 0.0],
+                [size[0] * 0.5, size[1] * 0.5, size[2]],
+            ),
+        };
+        let sides = [0, 1, 2].map(|axis| (high[axis] - low[axis]) * self.scale);
+        if !sides.iter().any(|side| *side >= SMALLEST_SIDE) {
+            return None;
+        }
+        let middle = [0, 1, 2].map(|axis| (low[axis] + high[axis]) * 0.5 * self.scale);
+        let (sin, cos) = trig::sin_cos_deg(self.yaw);
+        Some(CollisionBox {
+            name: self.name.clone(),
+            centre: [
+                self.position[0] + middle[0] * cos - middle[1] * sin,
+                self.position[1] + middle[0] * sin + middle[1] * cos,
+                self.position[2] + middle[2],
+            ],
+            size: sides.map(|side| side.max(SMALLEST_SIDE)),
+            yaw: self.yaw,
+            role: BoxRole::Solid,
+        })
+    }
+
     /// A point of the model (Jedi Academy units, its own space) where the
     /// prop stands in the area: scaled, turned by its yaw, moved to its
     /// position.
@@ -371,6 +518,94 @@ fn text(item: Option<&toml_edit::Item>, what: &str) -> Result<String, String> {
         .ok_or_else(|| bad(format!("{what} is missing")))
 }
 
+fn pair(item: Option<&toml_edit::Item>, what: &str) -> Result<[f32; 2], String> {
+    let array = item
+        .and_then(toml_edit::Item::as_array)
+        .ok_or_else(|| bad(format!("{what} is not a list of two numbers")))?;
+    let values: Vec<f32> = array
+        .iter()
+        .filter_map(|value| {
+            value
+                .as_float()
+                .map(|value| value as f32)
+                .or_else(|| value.as_integer().map(|value| value as f32))
+        })
+        .filter(|value| value.is_finite())
+        .collect();
+    <[f32; 2]>::try_from(values).map_err(|_| bad(format!("{what} is not a list of two numbers")))
+}
+
+fn flag(item: Option<&toml_edit::Item>, what: &str) -> Result<bool, String> {
+    item.and_then(toml_edit::Item::as_bool)
+        .ok_or_else(|| bad(format!("{what} is not true or false")))
+}
+
+/// A `[[prop]]` table's prop.
+fn read_prop(table: &toml_edit::Table) -> Result<Prop, String> {
+    let kind = match table.get("source") {
+        None => PropKind::JediAcademy,
+        Some(item) => match item.as_str() {
+            Some("jedi-academy") => PropKind::JediAcademy,
+            Some("kotor") => {
+                let corner = |key: &str, what: &str| match table.get(key) {
+                    None => Ok([0.0; 3]),
+                    item => triple(item, what),
+                };
+                PropKind::Kotor {
+                    low: corner("box_low", "a prop's box_low")?,
+                    high: corner("box_high", "a prop's box_high")?,
+                }
+            }
+            _ => return Err(bad("a prop's source is not jedi-academy or kotor")),
+        },
+    };
+    Ok(Prop {
+        name: text(table.get("name"), "a prop's name")?,
+        model: text(table.get("model"), "a prop's model")?.to_ascii_lowercase(),
+        position: triple(table.get("position"), "a prop's position")?,
+        yaw: number(table.get("yaw"), "a prop's yaw")?,
+        scale: number(table.get("scale"), "a prop's scale")?,
+        solid: flag(table.get("solid"), "a prop's solid")?,
+        kind,
+    })
+}
+
+/// A `[[panel]]` table's panel.
+fn read_panel(table: &toml_edit::Table) -> Result<Prop, String> {
+    let size = triple(table.get("size"), "a panel's size")?;
+    if size.iter().any(|side| *side < SMALLEST_SIDE) {
+        return Err(bad(format!(
+            "a panel's size has a side under {SMALLEST_SIDE} metres"
+        )));
+    }
+    let tile = number(table.get("tile"), "a panel's tile")?;
+    if !(TILES.0..=TILES.1).contains(&tile) {
+        return Err(bad(format!(
+            "a panel's tile is not from {} to {} metres",
+            TILES.0, TILES.1
+        )));
+    }
+    Ok(Prop {
+        name: text(table.get("name"), "a panel's name")?,
+        model: text(table.get("texture"), "a panel's texture")?.to_ascii_lowercase(),
+        position: triple(table.get("position"), "a panel's position")?,
+        yaw: number(table.get("yaw"), "a panel's yaw")?,
+        scale: match table.get("scale") {
+            None => 1.0,
+            item => number(item, "a panel's scale")?,
+        },
+        solid: flag(table.get("solid"), "a panel's solid")?,
+        kind: PropKind::Panel {
+            size,
+            tile,
+            offset: match table.get("offset") {
+                None => [0.0; 2],
+                item => pair(item, "a panel's offset")?,
+            },
+        },
+    })
+}
+
 impl KjkArea {
     /// Reads the file's text. Every entry must have all its fields.
     pub fn parse(source: &str) -> Result<KjkArea, String> {
@@ -389,17 +624,19 @@ impl KjkArea {
                 .map(|tables| tables.iter().collect::<Vec<_>>())
                 .unwrap_or_else(Vec::new)
         };
-        for table in tables("prop") {
-            area.props.push(Prop {
-                name: text(table.get("name"), "a prop's name")?,
-                model: text(table.get("model"), "a prop's model")?.to_ascii_lowercase(),
-                position: triple(table.get("position"), "a prop's position")?,
-                yaw: number(table.get("yaw"), "a prop's yaw")?,
-                scale: number(table.get("scale"), "a prop's scale")?,
-                solid: table
-                    .get("solid")
-                    .and_then(toml_edit::Item::as_bool)
-                    .ok_or_else(|| bad("a prop's solid is not true or false"))?,
+        // The props and the panels are one list, in the file's order: a
+        // prop keeps its number in the list when the file is written and
+        // read again.
+        let mut drawn: Vec<(Option<isize>, bool, &toml_edit::Table)> = (tables("prop").into_iter())
+            .map(|table| (table.position(), false, table))
+            .chain((tables("panel").into_iter()).map(|table| (table.position(), true, table)))
+            .collect();
+        drawn.sort_by_key(|(position, panel, _)| (*position, *panel));
+        for (_, panel, table) in drawn {
+            area.props.push(if panel {
+                read_panel(table)?
+            } else {
+                read_prop(table)?
             });
         }
         for table in tables("box") {
@@ -455,7 +692,7 @@ impl KjkArea {
     /// bits.
     pub fn write(&self) -> String {
         let mut out = String::from(
-            "# What only kjk understands in this area: Jedi Academy props and\n\
+            "# What only kjk understands in this area: props, panels and\n\
              # collision boxes. Written by kjk's level editor (docs/LEVEL-EDIT.md).\n",
         );
         let quote = |text: &str| crate::quoted(text);
@@ -468,15 +705,47 @@ impl KjkArea {
             );
         }
         for prop in &self.props {
-            out.push_str(&format!(
-                "\n[[prop]]\nname = {}\nmodel = {}\nposition = {}\nyaw = {:?}\nscale = {:?}\nsolid = {}\n",
-                quote(&prop.name),
-                quote(&prop.model),
-                triple(prop.position),
-                prop.yaw,
-                prop.scale,
-                prop.solid,
-            ));
+            match prop.kind {
+                PropKind::JediAcademy | PropKind::Kotor { .. } => {
+                    out.push_str(&format!("\n[[prop]]\nname = {}\n", quote(&prop.name)));
+                    if matches!(prop.kind, PropKind::Kotor { .. }) {
+                        out.push_str("source = \"kotor\"\n");
+                    }
+                    out.push_str(&format!(
+                        "model = {}\nposition = {}\nyaw = {:?}\nscale = {:?}\nsolid = {}\n",
+                        quote(&prop.model),
+                        triple(prop.position),
+                        prop.yaw,
+                        prop.scale,
+                        prop.solid,
+                    ));
+                    if let PropKind::Kotor { low, high } = prop.kind {
+                        out.push_str(&format!(
+                            "box_low = {}\nbox_high = {}\n",
+                            triple(low),
+                            triple(high)
+                        ));
+                    }
+                }
+                PropKind::Panel { size, tile, offset } => {
+                    out.push_str(&format!(
+                        "\n[[panel]]\nname = {}\ntexture = {}\nposition = {}\nsize = {}\nyaw = {:?}\n",
+                        quote(&prop.name),
+                        quote(&prop.model),
+                        triple(prop.position),
+                        triple(size),
+                        prop.yaw,
+                    ));
+                    // A panel at its own size is written without a scale.
+                    if prop.scale != 1.0 {
+                        out.push_str(&format!("scale = {:?}\n", prop.scale));
+                    }
+                    out.push_str(&format!(
+                        "tile = {:?}\noffset = [{:?}, {:?}]\nsolid = {}\n",
+                        tile, offset[0], offset[1], prop.solid,
+                    ));
+                }
+            }
         }
         for shape in &self.boxes {
             out.push_str(&format!(
