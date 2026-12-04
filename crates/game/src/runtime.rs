@@ -213,16 +213,24 @@ pub fn run(options: RunOptions) -> AppExit {
         filter: log_filter(),
         ..default()
     };
+    // Windows' Vulkan path can expose the experimental ray-query features
+    // that have caused device-watchdog losses on NVIDIA drivers. DX12 is the
+    // tested Windows fallback; an explicit WGPU_BACKEND still wins.
+    let mut render_settings = bevy::render::settings::WgpuSettings::default();
+    #[cfg(windows)]
+    if std::env::var_os("WGPU_BACKEND").is_none() {
+        render_settings.backends = Some(bevy::render::settings::Backends::DX12);
+    }
     // `KJK_RAYS=off` makes the render device without ray queries, as on a
     // card that has none (`ray_structures`).
     let render = bevy::render::RenderPlugin {
         render_creation: match crate::ray_structures::asked() {
             Some(false) => bevy::render::settings::WgpuSettings {
                 disabled_features: Some(crate::ray_structures::RAY_FEATURES),
-                ..default()
+                ..render_settings
             }
             .into(),
-            _ => default(),
+            _ => render_settings.into(),
         },
         ..default()
     };
