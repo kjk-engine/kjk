@@ -14,7 +14,7 @@
 //! pass to the end of the pass's own last pass ("tied" in the log).
 //!
 //! Each frame's timestamps are resolved into a buffer of one of a few slots
-//! and read back a few frames later. Every 600 frames the log gives each
+//! and read back a few frames later. Every 300 readings the log gives each
 //! pass's mean GPU time over the frames that had a reading. It gives the
 //! tied time, the sum of the pass's own start-to-end times, and the time
 //! from the start of its first pass to the end of its last.
@@ -36,8 +36,9 @@ use bevy::render::{Render, RenderApp, RenderSystems};
 const SLOTS: usize = 6;
 /// Timestamp pairs one frame can write.
 const PAIRS: u32 = 48;
-/// Frames a logged mean is taken over.
-const WINDOW: u32 = 600;
+/// Readings a logged mean is taken over. A frame is read only while a slot
+/// is free, so a slow frame rate reads fewer than every frame.
+const WINDOW: u32 = 300;
 
 const FREE: u8 = 0;
 const RECORDED: u8 = 1;
@@ -439,7 +440,7 @@ fn add(
         for (name, (tied, sum, span, frames)) in names {
             let count = f64::from((*frames).max(1));
             info!(
-                "pass times: {name} tied {:.3} ms, own passes {:.3} ms, first start to last end {:.3} ms, over {} of {} frames",
+                "pass times: {name} tied {:.3} ms, own passes {:.3} ms, first start to last end {:.3} ms, over {} of {} readings",
                 tied / count,
                 sum / count,
                 span / count,
