@@ -10,7 +10,7 @@
 //! The player comes in as a level-20 Jedi who knows every K1 Force power
 //! (`sheet`), carries every item K1 has (`gear`), and is back on
 //! its feet at the start `RESPAWN_MS` after going down. Keys
-//! (`ArenaPlugin`): F2 calls in the chosen foe ahead of the player, F3
+//! (`ArenaPlugin`): F7 calls in the chosen foe ahead of the player, F3
 //! chooses the next in `ROSTER`, F4 turns god mode on or off, F6 takes
 //! every foe away; a panel under the minimap says so
 //! (`ui::screens::arena_panel`).
@@ -230,7 +230,7 @@ pub fn on_floor(
         .with_arena(rules()))
 }
 
-/// The foes F2 calls in, by name and K1 template, in F3's order.
+/// The foes F7 calls in, by name and K1 template, in F3's order.
 pub const ROSTER: [(&str, &str); 11] = [
     ("Sith Trooper", "g_sithtroop01"),
     ("Sith Trooper (elite)", "g_sithtroop05"),
@@ -402,7 +402,7 @@ pub fn gear(library: &sim::script::Library) -> Vec<(String, u16)> {
 /// The arena's keys and its panel.
 pub struct ArenaPlugin;
 
-/// The foe F2 calls in (`ROSTER`'s index).
+/// The foe F7 calls in (`ROSTER`'s index).
 #[derive(Resource, Default)]
 struct Chosen {
     foe: usize,
@@ -422,7 +422,7 @@ type Shown<'w> = (
     Option<Res<'w, crate::sim_host::OwnSeat>>,
 );
 
-/// F2 to F6 (see the module documentation), only on the arena's level;
+/// The arena hotkeys (see the module documentation), only on the arena's level;
 /// the line says whether the player's body is in god mode now.
 fn keys(
     keys: Option<Res<ButtonInput<KeyCode>>>,
@@ -435,6 +435,12 @@ fn keys(
     ),
 ) {
     let Some(swap) = swap.filter(|swap| swap.level.arena_rules().is_some()) else {
+        if let Some(ui) = ui.as_mut()
+            && (ui.vm.arena.is_some() || ui.vm.arena_panel.is_some())
+        {
+            ui.vm.arena = None;
+            ui.vm.arena_panel = None;
+        }
         return;
     };
     let me = presented
@@ -454,7 +460,7 @@ fn keys(
                 outgoing.0.push(Action::Arena(order));
             }
         };
-        if keys.just_pressed(KeyCode::F2) {
+        if keys.just_pressed(KeyCode::F7) {
             order(ArenaOrder::Spawn(ROSTER[chosen.foe].1.to_string()));
         }
         if keys.just_pressed(KeyCode::F3) {
@@ -476,6 +482,7 @@ fn keys(
         return;
     };
     if swap.level.name() == crate::floor_arena::NAME {
+        ui.vm.arena_panel = None;
         ui.vm.arena = Some(crate::floor_arena::line(at.unwrap_or([0.0; 3])).into_bytes());
     } else {
         // The terminal's row names the key that uses it, on a map that has one.
@@ -485,12 +492,13 @@ fn keys(
         let terminal = (swap.level.arena_rules())
             .is_some_and(|rules| rules.terminal.is_some())
             .then(|| map.shown(crate::settings::Action::Use));
+        ui.vm.arena = None;
         ui.vm.arena_panel = Some(panel(ROSTER[chosen.foe].0, god, terminal));
     }
 }
 
 /// The panel's title and rows (`ui::screens::arena_panel`): `foe` the one
-/// F2 calls in, `god` whether the player's body is in god mode, and the
+/// F7 calls in, `god` whether the player's body is in god mode, and the
 /// key that uses the Debug Mode terminal on a map that has one.
 fn panel(foe: &str, god: bool, terminal: Option<Vec<u8>>) -> ui::vm::ArenaPanelView {
     let row = |key: &[u8], words: &str, state: &str, on: bool| ui::vm::ArenaRow {
@@ -503,7 +511,7 @@ fn panel(foe: &str, god: bool, terminal: Option<Vec<u8>>) -> ui::vm::ArenaPanelV
     ui::vm::ArenaPanelView {
         title: b"COMBAT DEBUG".to_vec(),
         rows: [
-            row(b"F2", "Spawn", foe, true),
+            row(b"F7", "Spawn", foe, true),
             row(b"F3", "Next foe", "", false),
             row(b"F4", "God mode", if god { "ON" } else { "off" }, god),
             row(b"F6", "Clear foes", "", false),
