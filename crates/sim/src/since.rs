@@ -52,6 +52,7 @@ pub mod save {
     pub const TSL_CUTSCENE_VALIDATION: crate::Since = crate::Since(crate::Stored::Save, 102);
     pub const FIX_1003_NOT_REORIENTING: crate::Since = crate::Since(crate::Stored::Save, 103);
     pub const FIX_MANAAN_BUGS: crate::Since = crate::Since(crate::Stored::Save, 104);
+    pub const SAVE_POWER_FEAT_LABELS: crate::Since = crate::Since(crate::Stored::Save, 105);
     #[allow(unused_imports)]
     pub use crate::pending::since::save::*;
 }
@@ -116,6 +117,7 @@ pub mod snapshot {
     pub const FORCE_REBALANCE_FIXES: crate::Since = crate::Since(crate::Stored::Snapshot, 128);
     pub const FORCE_REBALANCE_POINTS: crate::Since = crate::Since(crate::Stored::Snapshot, 129);
     pub const DOOR_REOPEN_QUIET: crate::Since = crate::Since(crate::Stored::Snapshot, 130);
+    pub const CUTSCENE_FIXES: crate::Since = crate::Since(crate::Stored::Snapshot, 131);
     #[allow(unused_imports)]
     pub use crate::pending::since::snapshot::*;
 }

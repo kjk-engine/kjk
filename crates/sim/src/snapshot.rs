@@ -461,7 +461,11 @@ const MAGIC: &[u8; 4] = b"KJKS";
 /// 130: a door keeps whether a player closed it (`ObjectState::player_closed`).
 /// Old saves: old saves read `player_closed = false`: no door in an old save
 /// was closed by a player.
-pub const VERSION: u32 = 130 + crate::pending::SNAPSHOT;
+/// 131: a placed object keeps a script-assigned faction override
+/// (`ObjectState::faction`). Old saves: old saves read `faction = None`: the
+/// object uses its template faction (and any script faction override is
+/// restored from script state on load).
+pub const VERSION: u32 = 131 + crate::pending::SNAPSHOT;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 
