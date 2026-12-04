@@ -931,7 +931,7 @@ impl Pattern {
                     })
                     .filter_map(|(index, line)| {
                         let [p, q] = line.at(&posed)?;
-                        let (shares, on_line) = nearest_to_segment([p, q], at);
+                        let (shares, on_line, _) = nearest_to_segment([p, q], at);
                         let on = at[0] * shares[0] + at[1] * shares[1] + at[2] * shares[2];
                         let share = (on_line - p).dot(q - p) / (q - p).length_squared().max(1e-12);
                         let [near, far] = line.radii;
@@ -2499,6 +2499,9 @@ impl Cloth {
                 now[k].radius = radius;
                 Some(radius)
             };
+            // Whether the last pass tried every contact where the particle
+            // ends, so that each one's radius is already known or not needed.
+            let mut settled = false;
             for _ in 0..CONTACT_PASSES {
                 let start = at;
                 let sides = &self.pattern.sides[index];
@@ -2530,11 +2533,14 @@ impl Cloth {
                     }
                 }
                 if at == start {
+                    settled = !self.pattern.one_sided[index];
                     break;
                 }
             }
-            for k in 0..rest.len() {
-                kept(&mut now, k, at);
+            if !settled {
+                for k in 0..rest.len() {
+                    kept(&mut now, k, at);
+                }
             }
             if let Some(way) = between(at, target, &now, &self.capsules_now) {
                 for k in 0..rest.len() {
@@ -2652,6 +2658,7 @@ impl Cloth {
             targets_now,
             fabric,
             line_most,
+            shape_most,
             ..
         } = self;
         let weights = &pattern.weights;
@@ -2748,6 +2755,46 @@ impl Cloth {
                     if p.min(q).cmpgt(high).any() || p.max(q).cmplt(low).any() {
                         continue;
                     }
+                    // A triangle wholly farther from the line than it keeps
+                    // is pushed only when an end of the line faces its
+                    // inside from the wrong side. Most triangles near a
+                    // line are neither that near nor faced by an end, and
+                    // the nearest points need not be found for them.
+                    let middle = (at[0] + at[1] + at[2]) / 3.0;
+                    let wide = (at[0].distance_squared(middle))
+                        .max(at[1].distance_squared(middle))
+                        .max(at[2].distance_squared(middle));
+                    let most = match shaped {
+                        Some(_) => (contact.radius.max(contact.bare))
+                            .max(shape_most[line.capsule] + fabric.thickness),
+                        None => bound,
+                    };
+                    let clear = most + wide.sqrt() + CLEAR;
+                    if middle.distance_squared(closest_on_segment(middle, p, q)) > clear * clear {
+                        let flat = (at[1] - at[0]).cross(at[2] - at[0]);
+                        let area = flat.length_squared();
+                        let beside = |end: Vec3| {
+                            let off = end - middle;
+                            off.length_squared() * area - off.dot(flat) * off.dot(flat)
+                                > wide * area * BESIDE
+                        };
+                        if beside(p) && beside(q) {
+                            continue;
+                        }
+                    }
+                    let (shares, on_line, crossed) = nearest_to_segment([p, q], at);
+                    let on = at[0] * shares[0] + at[1] * shares[1] + at[2] * shares[2];
+                    let away = on - on_line;
+                    // A triangle that is nearest to the line at an edge or a
+                    // corner, and farther than the line keeps it, is not pushed
+                    // whichever side it started on. The side is not worked out
+                    // for it, nor the radius when it is farther than the most
+                    // the line can keep it.
+                    let facing = shares.iter().all(|&share| share > FACING);
+                    let apart = !crossed && !facing;
+                    if apart && away.length_squared() >= most * most {
+                        continue;
+                    }
                     let Some(was) = line.at(capsules_was) else {
                         continue;
                     };
@@ -2758,9 +2805,6 @@ impl Cloth {
                     let Some(normal) = (at[1] - at[0]).cross(at[2] - at[0]).try_normalize() else {
                         continue;
                     };
-                    let (shares, on_line) = nearest_to_segment([p, q], at);
-                    let on = at[0] * shares[0] + at[1] * shares[1] + at[2] * shares[2];
-                    let away = on - on_line;
                     let radius = match shaped {
                         Some(posed) => {
                             let thick = fabric.thickness;
@@ -2770,16 +2814,10 @@ impl Cloth {
                         }
                         None => bound,
                     };
-                    // A triangle that is nearest to the line at an edge or a
-                    // corner, and farther than the line keeps it, is not pushed
-                    // whichever side it started on. The side is not worked out
-                    // for it.
-                    let crossed = crosses(p, q, at[0], at[1], at[2]);
-                    let facing = shares.iter().all(|&share| share > FACING);
-                    if !crossed && !facing && radius - away.length() <= 0.0 {
+                    if apart && radius - away.length() <= 0.0 {
                         continue;
                     }
-                    let (start_shares, start_line) = nearest_to_segment(was, start);
+                    let (start_shares, start_line, _) = nearest_to_segment(was, start);
                     let start_on = start[0] * start_shares[0]
                         + start[1] * start_shares[1]
                         + start[2] * start_shares[2];
@@ -3241,7 +3279,12 @@ fn skinned(matrices: &[Mat4], skin: &[(u32, f32); 4], place: impl Fn(&Mat4) -> V
 /// line has no steady way, and the way is straight out from where they meet.
 /// `None` when the point is inside fewer than two.
 fn between(at: Vec3, target: Vec3, contacts: &[Contact], posed: &[Capsule]) -> Option<Vec3> {
+    // A contact whose radius was never worked out (`Cloth::collide`) is one
+    // that the point is outside of.
     let mut inside = contacts.iter().filter_map(|contact| {
+        if contact.radius.is_nan() {
+            return None;
+        }
         let capsule = posed.get(contact.capsule)?;
         let on_axis = closest_on_segment(at, capsule.ends[0], capsule.ends[1]);
         (at.distance(on_axis) < contact.radius).then_some((contact.capsule, on_axis))
@@ -3474,20 +3517,31 @@ fn lines_of(body: &Body) -> Vec<Line> {
     lines
 }
 
+/// How much farther than it keeps a triangle must lie from a line to be
+/// left alone without its nearest points being found (metres), against
+/// rounding.
+const CLEAR: f32 = 1e-3;
+
+/// An end of a line lies beside a triangle, and does not face its inside,
+/// when it is farther from the triangle's middle across the triangle's face
+/// than the farthest corner is, by this share of the distance squared.
+const BESIDE: f32 = 1.01;
+
 /// A triangle's corner shares are each above this where a line faces the
 /// triangle's inside, rather than an edge or a corner.
 const FACING: f32 = 1e-4;
 
 /// The shares of the corners `at` in the point of the triangle nearest to
-/// the segment `p`..`q`, and the segment's point nearest to it.
-fn nearest_to_segment([p, q]: [Vec3; 2], at: [Vec3; 3]) -> ([f32; 3], Vec3) {
+/// the segment `p`..`q`, the segment's point nearest to it, and whether the
+/// segment passes through the triangle (`crosses`).
+fn nearest_to_segment([p, q]: [Vec3; 2], at: [Vec3; 3]) -> ([f32; 3], Vec3, bool) {
     let [a, b, c] = at;
     let normal = (b - a).cross(c - a);
     let (dp, dq) = ((p - a).dot(normal), (q - a).dot(normal));
     if dp * dq <= 0.0 && dp != dq {
         let x = p + (q - p) * (dp / (dp - dq));
         if let Some(shares) = inside(x, a, b, c) {
-            return (shares, x);
+            return (shares, x, true);
         }
     }
     let mut best = (f32::MAX, [1.0, 0.0, 0.0], p);
@@ -3509,7 +3563,7 @@ fn nearest_to_segment([p, q]: [Vec3; 2], at: [Vec3; 3]) -> ([f32; 3], Vec3) {
             best = (distance, shares, on_line);
         }
     }
-    (best.1, best.2)
+    (best.1, best.2, false)
 }
 
 /// Whether the segment `p`..`q` passes through the triangle `a`, `b`, `c`.
@@ -3645,7 +3699,11 @@ struct Grid {
     /// The last triangle put in each bucket while the grid is filled.
     last: Vec<u32>,
     /// Each triangle's box, grown by the margin.
-    boxes: Vec<(Vec3, Vec3)>,
+    boxes: Vec<(Vec3A, Vec3A)>,
+    /// The number of buckets, a power of two: about four for each triangle,
+    /// and `BUCKETS` at most. Every bucket is cleared at each fill, so a
+    /// small sheet takes few.
+    buckets: usize,
 }
 
 /// How far a particle moves in `Cloth::separate_edges` before its grid is
@@ -3678,7 +3736,7 @@ impl Pairing<'_> {
     /// Each edge of `segments` paired with every later edge whose box,
     /// grown by `fold` and twice `EDGE_SLACK`, overlaps its own, where one
     /// of the two keeps apart from the others (`apart`,
-    /// `Pattern::edges_apart`). The boxes are swept in the order of their
+    /// `Pattern::edges_apart`) and the two share no end. The boxes are swept in the order of their
     /// low ends along the axis where the fewest of them overlap, and each
     /// box is tested against those still open there.
     fn find(&mut self, (segments, apart): (&[[u32; 3]], &[bool]), positions: &[Vec3], fold: f32) {
@@ -3739,20 +3797,23 @@ impl Pairing<'_> {
             let (low, high) = boxes[k as usize];
             let (low, high) = (Vec3A::from(low), Vec3A::from(high));
             let keeps = apart[k as usize];
+            let [p, q, _] = segments[k as usize];
             let mut at = 0;
             found.resize(count + open.len(), (0, 0));
             while at < open.len() {
-                let (other, other_keeps, l, h) = open[at];
+                let (other, other_keeps, l, h, [c, d]) = open[at];
                 if h[along] < low[along] {
                     open.swap_remove(at);
                     continue;
                 }
-                let meets = (keeps | other_keeps) & low.cmple(h).all() & l.cmple(high).all();
+                let joined = (p == c) | (p == d) | (q == c) | (q == d);
+                let meets =
+                    (keeps | other_keeps) & !joined & low.cmple(h).all() & l.cmple(high).all();
                 found[count] = (k.min(other), k.max(other));
                 count += usize::from(meets);
                 at += 1;
             }
-            open.push((k, keeps, low, high));
+            open.push((k, keeps, low, high, [p, q]));
         }
         found.truncate(count);
         // The pairs sorted by their lower edge, then by their higher one,
@@ -3802,8 +3863,8 @@ struct Sweep {
     /// The edges in the order of their boxes' low ends along `axis`.
     order: Vec<u32>,
     /// The edges whose boxes are open at the sweep's place, each with
-    /// whether it keeps apart from the others and its box.
-    open: Vec<(u32, bool, Vec3A, Vec3A)>,
+    /// whether it keeps apart from the others, its box and its ends.
+    open: Vec<(u32, bool, Vec3A, Vec3A, [u32; 2])>,
     /// The pairs found, the lower edge first.
     found: Vec<(u32, u32)>,
     /// The axis the boxes were last swept along.
@@ -3832,7 +3893,7 @@ fn take_mark(marks: &mut [u64], from: usize) -> Option<usize> {
 /// How much `Cloth::find_tangles` grows each box, against rounding.
 const TANGLE_MARGIN: f32 = 1e-3;
 
-/// The grid's number of buckets.
+/// The most buckets a grid takes.
 const BUCKETS: usize = 1 << 12;
 
 impl Grid {
@@ -3846,8 +3907,8 @@ impl Grid {
             let [a, b, c] = corners.map(|k| positions[k as usize]);
             sum += a.distance(b) + b.distance(c) + c.distance(a);
             self.boxes.push((
-                a.min(b).min(c) - Vec3::splat(margin),
-                a.max(b).max(c) + Vec3::splat(margin),
+                Vec3A::from(a.min(b).min(c) - Vec3::splat(margin)),
+                Vec3A::from(a.max(b).max(c) + Vec3::splat(margin)),
             ));
         }
         let mean = sum / (3 * triangles.len()).max(1) as f32;
@@ -3857,15 +3918,17 @@ impl Grid {
         // can share a bucket, and `last` keeps the second one out.
         self.cells.clear();
         self.last.clear();
-        self.last.resize(BUCKETS, u32::MAX);
+        self.buckets = (4 * triangles.len()).next_power_of_two().clamp(64, BUCKETS);
+        let buckets = self.buckets;
+        self.last.resize(buckets, u32::MAX);
         self.starts.clear();
-        self.starts.resize(BUCKETS + 1, 0);
+        self.starts.resize(buckets + 1, 0);
         for (index, &(low, high)) in self.boxes.iter().enumerate() {
-            let (low, high) = (self.cell(low), self.cell(high));
+            let (low, high) = (self.cell(low.into()), self.cell(high.into()));
             for x in low[0]..=high[0] {
                 for y in low[1]..=high[1] {
                     for z in low[2]..=high[2] {
-                        let bucket = hash([x, y, z]);
+                        let bucket = hash([x, y, z], buckets);
                         if self.last[bucket as usize] != index as u32 {
                             self.last[bucket as usize] = index as u32;
                             self.cells.push((bucket, index as u32));
@@ -3875,7 +3938,7 @@ impl Grid {
                 }
             }
         }
-        for bucket in 0..BUCKETS {
+        for bucket in 0..buckets {
             self.starts[bucket + 1] += self.starts[bucket];
         }
         self.entries.clear();
@@ -3896,19 +3959,21 @@ impl Grid {
             return;
         }
         let (from, to) = (self.cell(low), self.cell(high));
+        let (low, high) = (Vec3A::from(low), Vec3A::from(high));
         for x in from[0]..=to[0] {
             for y in from[1]..=to[1] {
                 for z in from[2]..=to[2] {
-                    let bucket = hash([x, y, z]) as usize;
+                    let bucket = hash([x, y, z], self.buckets) as usize;
                     let (first, last) = (
                         self.starts[bucket] as usize,
                         self.starts[bucket + 1] as usize,
                     );
+                    // About one entry in three overlaps, so the mark is
+                    // written without a branch.
                     for &k in &self.entries[first..last] {
                         let (l, h) = self.boxes[k as usize];
-                        if high.cmpge(l).all() && low.cmple(h).all() {
-                            marks[k as usize / 64] |= 1 << (k % 64);
-                        }
+                        let overlaps = (high.cmpge(l) & low.cmple(h)).all();
+                        marks[k as usize / 64] |= u64::from(overlaps) << (k % 64);
                     }
                 }
             }
@@ -3921,7 +3986,8 @@ impl Grid {
 
     /// The triangles whose grown box holds `p`.
     fn near(&self, p: Vec3) -> impl Iterator<Item = usize> + '_ {
-        let bucket = hash(self.cell(p)) as usize;
+        let bucket = hash(self.cell(p), self.buckets) as usize;
+        let p = Vec3A::from(p);
         let (low, high) = (
             self.starts[bucket] as usize,
             self.starts[bucket + 1] as usize,
@@ -3931,14 +3997,14 @@ impl Grid {
             .map(|&t| t as usize)
             .filter(move |&t| {
                 let (low, high) = self.boxes[t];
-                p.cmpge(low).all() && p.cmple(high).all()
+                (p.cmpge(low) & p.cmple(high)).all()
             })
     }
 }
 
-fn hash([x, y, z]: [i32; 3]) -> u32 {
+fn hash([x, y, z]: [i32; 3], buckets: usize) -> u32 {
     let h = (x as u32).wrapping_mul(73_856_093)
         ^ (y as u32).wrapping_mul(19_349_663)
         ^ (z as u32).wrapping_mul(83_492_791);
-    h & (BUCKETS as u32 - 1)
+    h & (buckets as u32 - 1)
 }
