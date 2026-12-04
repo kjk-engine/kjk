@@ -15,7 +15,8 @@
 //! `KJK_FSR_FP16=off` makes the thread use FSR's 32-bit shaders on a card
 //! that has 16-bit ones. `KJK_FSR_COPY=1` makes FSR's context only as large
 //! as the drawn frame, and copies the drawn frame into a texture of that
-//! size each frame.
+//! size each frame. `KJK_FSR_VERSION=2` runs the port's FSR 2 instead of
+//! its FSR 3.1 upscaler.
 
 use bevy::prelude::*;
 
