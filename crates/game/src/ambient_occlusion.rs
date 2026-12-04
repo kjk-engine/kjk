@@ -198,10 +198,6 @@ fn debug() -> u32 {
         .unwrap_or(0)
 }
 
-pub(crate) fn debug_active() -> bool {
-    debug() != 0
-}
-
 /// Whether the card can run the pass: Bevy's own pass needs 5 storage
 /// textures in one shader, and Bevy leaves it out on a card without them.
 #[derive(Resource, Clone, Copy, Default)]

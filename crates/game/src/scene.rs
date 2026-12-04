@@ -385,7 +385,6 @@ impl Plugin for ScenePlugin {
                 crate::ambient_occlusion::AmbientOcclusionPlugin,
                 crate::prepasses::PrepassesPlugin,
                 crate::legacy_blend::LegacyBlendPlugin,
-                crate::contact_shadows::ContactShadowsPlugin,
                 crate::ssr::SsrPlugin,
                 crate::volumetrics::VolumetricsPlugin,
                 crate::exposure::ExposurePlugin,

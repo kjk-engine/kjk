@@ -69,7 +69,6 @@ pub const SHADERS: &[(&str, &str)] = &[
     ("shell.wgsl", include_str!("shell.wgsl")),
     ("skin_once.wgsl", include_str!("skin_once.wgsl")),
     ("speed_blur.wgsl", include_str!("speed_blur.wgsl")),
-    ("contact_shadows.wgsl", include_str!("contact_shadows.wgsl")),
     ("ssr.wgsl", include_str!("ssr.wgsl")),
     ("sway.wgsl", include_str!("sway.wgsl")),
     ("ui.wgsl", include_str!("ui.wgsl")),
