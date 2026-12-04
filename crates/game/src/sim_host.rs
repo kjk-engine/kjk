@@ -132,6 +132,17 @@ pub struct Lifecycle {
 pub struct StepPolicy {
     pub batch: bool,
     pub async_queue: bool,
+    pub landing: Landing,
+}
+
+/// How long a frame waits for the ticks it has just queued.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Landing {
+    /// Up to `LANDING_WAIT`, and only when the ticks look able to land in it.
+    Timed,
+    /// Until every queued tick has landed, so a probe's frames do not hang
+    /// on how the machine schedules the step thread.
+    Always,
 }
 
 fn env_switch(name: &str, default: bool) -> bool {
@@ -150,6 +161,7 @@ impl Default for StepPolicy {
         Self {
             batch: true,
             async_queue: true,
+            landing: Landing::Timed,
         }
     }
 }
@@ -158,7 +170,11 @@ impl StepPolicy {
     pub fn from_env() -> Self {
         let batch = env_switch("KJK_STEP_BATCH", true);
         let async_queue = batch && env_switch("KJK_STEP_ASYNC", true);
-        Self { batch, async_queue }
+        Self {
+            batch,
+            async_queue,
+            landing: Landing::Timed,
+        }
     }
 }
 
@@ -1860,16 +1876,22 @@ impl Authority {
     /// step thread was idle as the frame began and its recent ticks say they
     /// can land in time. A frame never waits behind an earlier frame's ticks.
     fn wait_landed(&mut self, queued_now: usize) {
-        let expected_us = queued_now as f64 * self.tick_us_ema;
-        if self.saturated_frames > 0
-            || self.in_flight() == 0
-            || expected_us > LANDING_WAIT.as_micros() as f64
-        {
+        if self.in_flight() == 0 {
             return;
         }
+        let within = match self.step_policy.landing {
+            Landing::Timed => {
+                let expected_us = queued_now as f64 * self.tick_us_ema;
+                if self.saturated_frames > 0 || expected_us > LANDING_WAIT.as_micros() as f64 {
+                    return;
+                }
+                Some(LANDING_WAIT)
+            }
+            Landing::Always => None,
+        };
         let _span = bevy::log::info_span!("sim.wait").entered();
         let started = Instant::now();
-        let drained = Stepper::wait_landed(&mut self.world, &mut self.stepper, LANDING_WAIT);
+        let drained = Stepper::wait_landed(&mut self.world, &mut self.stepper, within);
         self.metrics.record_wait(started.elapsed());
         self.finish_drained(drained);
     }
@@ -2360,6 +2382,7 @@ fn probe_host_clock_offset(
         step_policy: StepPolicy {
             batch: true,
             async_queue: true,
+            landing: Landing::Always,
         },
         rules: Arc::new(rules::RuleBook::defaults()),
     };
@@ -2376,9 +2399,6 @@ fn probe_host_clock_offset(
             .resource_mut::<Time<Real>>()
             .advance_by(Duration::from_micros(16_667));
         app.update();
-        // Give the async worker a brief window to finish its ~0.1 ms arena ticks
-        // between frames, matching an unsaturated 60 fps session.
-        std::thread::sleep(Duration::from_millis(2));
 
         let authority = app.world().resource::<Authority>();
         if !authority.solo.playing() {

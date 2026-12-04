@@ -710,11 +710,12 @@ impl Stepper {
         out
     }
 
-    /// Takes the ticks that land within `within`, returning once none is in flight.
+    /// Takes the ticks that land within `within` (with no limit when `None`),
+    /// returning once none is in flight.
     pub(crate) fn wait_landed(
         slot: &mut WorldSlot,
         stepper: &mut Option<Stepper>,
-        within: Duration,
+        within: Option<Duration>,
     ) -> Drained {
         let mut out = Drained::empty();
         let Some(stepper) = stepper
@@ -723,15 +724,22 @@ impl Stepper {
         else {
             return out;
         };
-        let deadline = Instant::now() + within;
+        let deadline = within.map(|within| Instant::now() + within);
         while stepper.in_flight() > 0 && !out.ended {
-            let left = deadline.saturating_duration_since(Instant::now());
             let rx = stepper.done.get_mut().expect("the step thread's channel");
-            match rx.recv_timeout(left) {
-                Ok(event) => Self::apply_event(&mut stepper.mode, event, &mut out),
-                Err(RecvTimeoutError::Timeout) => break,
-                Err(RecvTimeoutError::Disconnected) => panic!("the sim's step thread exited"),
-            }
+            let event = match deadline {
+                Some(deadline) => {
+                    match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                        Ok(event) => event,
+                        Err(RecvTimeoutError::Timeout) => break,
+                        Err(RecvTimeoutError::Disconnected) => {
+                            panic!("the sim's step thread exited")
+                        }
+                    }
+                }
+                None => rx.recv().expect("the sim's step thread answers"),
+            };
+            Self::apply_event(&mut stepper.mode, event, &mut out);
         }
         if out.ended {
             stepper.drain_cut(&mut out);
