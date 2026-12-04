@@ -36,6 +36,10 @@
 //! the world by `Fabric::inertia`. Each substep makes one pass over the
 //! edges' lengths and the bends across them, then limits each particle's
 //! move, its stretch, its tether and its distance from its skinned place.
+//! The cloth then keeps out of itself, and last out of the body, so no
+//! particle ends a substep inside a capsule. A contact keeps none of its
+//! push as speed, and its friction works against the moving surface
+//! (`body::respond`).
 //!
 //! The rate follows the body (`Cloth::paced`). A limb in a flip moves
 //! several centimetres in 1/240 s, and the cloth needs every one of those
@@ -43,10 +47,6 @@
 //! millimetres, and the collisions hold with a half or a quarter of the
 //! substeps. Such a substep makes two or four passes over the edges and the
 //! bends, so the cloth stays as stiff as it is at the full rate.
-//! The cloth then keeps out of itself, and last out of the body, so no
-//! particle ends a substep inside a capsule. A contact keeps none of its
-//! push as speed, and its friction works against the moving surface
-//! (`body::respond`).
 //!
 //! The cloth keeps out of itself with each free particle against the
 //! sheet's triangles near it, on the side the particle was on when the
@@ -1509,6 +1509,12 @@ pub struct Cloth {
     capsules: Vec<Capsule>,
     capsules_now: Vec<Capsule>,
     capsules_was: Vec<Capsule>,
+    /// The widest radius of each body part's shape (`Shape::extent`), or
+    /// zero for a part without one.
+    shape_most: Vec<f32>,
+    /// The most that any triangle keeps from each line of the body,
+    /// without the fit and the cloth's thickness (`keep_off_lines`).
+    line_most: Vec<f32>,
     h_was: f32,
     /// With fixed substeps (`schedule`), the time from the last substep's
     /// end to the last frame's end. `before` then holds the body at the
@@ -1593,6 +1599,17 @@ impl Cloth {
             capsules: Vec::new(),
             capsules_now: Vec::new(),
             capsules_was: Vec::new(),
+            shape_most: (pattern.body.parts.iter())
+                .map(|part| part.shape.as_ref().map_or(0.0, |shape| shape.extent()[1]))
+                .collect(),
+            line_most: {
+                let mut most = vec![0.0f32; pattern.lines.len()];
+                for contact in pattern.faces.iter().flatten() {
+                    most[contact.capsule] =
+                        most[contact.capsule].max(contact.radius.max(contact.bare));
+                }
+                most
+            },
             h_was: 1.0 / settings.rate,
             carried: 0.0,
             uncollided: vec![Vec3::ZERO; count],
@@ -2433,38 +2450,62 @@ impl Cloth {
                 }
             }
             let outward = self.normals[index].normalize_or_zero();
+            // A contact's radius is worked out only once the particle comes
+            // within the most that it can be (`reach`). Until then the
+            // capsule cannot push the particle, and most of a particle's
+            // capsules are that far from it in any one substep.
+            let thick = self.fabric.thickness;
+            let entry = at;
             now.clear();
             now.extend(collision.contacts[index].iter().map(|contact| Contact {
-                radius: (self.capsules_now.get(contact.capsule)).map_or(contact.radius, |posed| {
-                    let thick = self.fabric.thickness;
-                    pattern
-                        .body
-                        .keep(contact, (contact.capsule, posed), (at, target), thick)
-                }),
+                radius: f32::NAN,
                 ..*contact
             }));
-            let contacts = &now;
+            let rest = &collision.contacts[index];
+            let capsules = &self.capsules_now;
+            let shape_most = &self.shape_most;
+            let kept = |now: &mut [Contact], k: usize, at: Vec3| -> Option<f32> {
+                let contact = &rest[k];
+                let posed = capsules.get(contact.capsule)?;
+                if !now[k].radius.is_nan() {
+                    return Some(now[k].radius);
+                }
+                let reach =
+                    (contact.radius.max(contact.bare)).max(shape_most[contact.capsule] + thick);
+                let [a, b] = posed.ends;
+                if at.distance_squared(closest_on_segment(at, a, b)) >= reach * reach {
+                    return None;
+                }
+                let radius =
+                    (pattern.body).keep(contact, (contact.capsule, posed), (entry, target), thick);
+                now[k].radius = radius;
+                Some(radius)
+            };
             for _ in 0..CONTACT_PASSES {
                 let start = at;
                 let sides = &self.pattern.sides[index];
-                for (contact, side) in contacts.iter().zip(sides) {
+                for (k, side) in (0..rest.len()).zip(sides) {
+                    let contact = rest[k];
                     let Some(capsule) = self.capsules_now.get(contact.capsule) else {
                         continue;
                     };
                     if self.pattern.one_sided[index] && !on_own_side(at, target, capsule.ends) {
                         continue;
                     }
+                    let Some(radius) = kept(&mut now, k, at) else {
+                        continue;
+                    };
                     let was = at;
                     let along = (self.pattern.body.lower_leg(contact.capsule))
-                        .then(|| out_along(at, capsule, contact.radius, outward))
+                        .then(|| out_along(at, capsule, radius, outward))
                         .flatten()
                         .unwrap_or(at);
-                    at = pushed_out(along, target, capsule, contact.radius);
+                    at = pushed_out(along, target, capsule, radius);
                     if at != was
                         && let Some(side) = turned(*side, self.turns.get(contact.capsule))
                         && on_far_half(at, side, capsule)
                     {
-                        at = out_toward(at, side, capsule, contact.radius);
+                        at = out_toward(at, side, capsule, radius);
                     }
                     if at != was {
                         self.touched[index] = Touched::capsule(contact.capsule, capsule, at);
@@ -2474,14 +2515,19 @@ impl Cloth {
                     break;
                 }
             }
-            if let Some(way) = between(at, target, contacts, &self.capsules_now) {
-                for contact in contacts {
-                    if let Some(posed) = self.capsules_now.get(contact.capsule)
-                        && let Some(out) = out_along(at, posed, contact.radius, way)
+            for k in 0..rest.len() {
+                kept(&mut now, k, at);
+            }
+            if let Some(way) = between(at, target, &now, &self.capsules_now) {
+                for k in 0..rest.len() {
+                    let capsule = rest[k].capsule;
+                    if let Some(posed) = self.capsules_now.get(capsule)
+                        && let Some(radius) = kept(&mut now, k, at)
+                        && let Some(out) = out_along(at, posed, radius, way)
                     {
                         at = out;
                         self.touched[index] = Some(Touched {
-                            capsule: Some(contact.capsule),
+                            capsule: Some(capsule),
                             normal: way,
                             along: axis_share(at, posed),
                         });
@@ -2587,6 +2633,7 @@ impl Cloth {
             touched,
             targets_now,
             fabric,
+            line_most,
             ..
         } = self;
         let weights = &pattern.weights;
@@ -2607,120 +2654,153 @@ impl Cloth {
                 Vec3A::from(at[0].max(at[1]).max(at[2])),
             )
         };
+        // Each line's box grown by the most that any triangle keeps from
+        // it. A triangle's lines are first told apart against these boxes
+        // without a branch, sixty-four lines at a time, because the
+        // processor cannot guess which one in ten is near.
+        let thick = fabric.thickness;
+        let line_grown: Vec<(Vec3A, Vec3A)> = (line_boxes.iter().zip(line_most.iter()))
+            .map(|(line, &most)| match line {
+                Some((low, high)) => {
+                    let grow = Vec3A::splat(most + FIT_MOST + thick);
+                    (*low - grow, *high + grow)
+                }
+                None => (Vec3A::MAX, Vec3A::MIN),
+            })
+            .collect();
+        let near = |around: (Vec3A, Vec3A), contacts: &[Contact], from: usize| -> u64 {
+            let mut near = 0;
+            for (c, contact) in contacts.iter().enumerate().skip(from) {
+                let (low, high) = line_grown[contact.capsule];
+                let apart = low.cmpgt(around.1).bitmask() | high.cmplt(around.0).bitmask();
+                near |= u64::from(apart == 0) << c;
+            }
+            near
+        };
         for (corners, (contacts, &loose)) in pattern.triangles.iter().zip(faces) {
             let k = corners.map(|k| k as usize);
             let mut around = boxed(positions, k);
-            for contact in contacts {
-                let Some((line_low, line_high)) = line_boxes[contact.capsule] else {
-                    continue;
-                };
-                let most =
-                    Vec3A::splat(contact.radius.max(contact.bare) + FIT_MOST + fabric.thickness);
-                if line_low.cmpgt(around.1 + most).any() || line_high.cmplt(around.0 - most).any() {
-                    continue;
-                }
-                let line = &pattern.lines[contact.capsule];
-                let Some([p, q]) = line.at(capsules_now) else {
-                    continue;
-                };
-                let goal = k.map(|k| targets_now[k]);
-                let goal = (goal[0] + goal[1] + goal[2]) / 3.0;
-                let shaped = (line.ends == [(line.capsule, 0), (line.capsule, 1)])
-                    .then(|| capsules_now.get(line.capsule))
-                    .flatten()
-                    .filter(|_| pattern.body.parts[line.capsule].shape.is_some());
-                let line_now = Capsule {
-                    ends: [p, q],
-                    radius: 0.0,
-                    turn: Quat::IDENTITY,
-                };
-                let bound = match shaped {
-                    Some(_) => contact.radius.max(contact.bare) + FIT_MOST + fabric.thickness,
-                    None => contact.now(&line_now, goal),
-                };
-                let at = k.map(|k| positions[k]);
-                if loose {
-                    let middle = (at[0] + at[1] + at[2]) / 3.0;
+            for contacts in contacts.chunks(64) {
+                let mut left = near(around, contacts, 0);
+                while left != 0 {
+                    let c = left.trailing_zeros() as usize;
+                    left &= left - 1;
+                    let contact = &contacts[c];
+                    let Some((line_low, line_high)) = line_boxes[contact.capsule] else {
+                        continue;
+                    };
+                    let most = Vec3A::splat(
+                        contact.radius.max(contact.bare) + FIT_MOST + fabric.thickness,
+                    );
+                    if line_low.cmpgt(around.1 + most).any()
+                        || line_high.cmplt(around.0 - most).any()
+                    {
+                        continue;
+                    }
+                    let line = &pattern.lines[contact.capsule];
+                    let Some([p, q]) = line.at(capsules_now) else {
+                        continue;
+                    };
                     let goal = k.map(|k| targets_now[k]);
-                    if !on_own_side(middle, (goal[0] + goal[1] + goal[2]) / 3.0, [p, q]) {
+                    let goal = (goal[0] + goal[1] + goal[2]) / 3.0;
+                    let shaped = (line.ends == [(line.capsule, 0), (line.capsule, 1)])
+                        .then(|| capsules_now.get(line.capsule))
+                        .flatten()
+                        .filter(|_| pattern.body.parts[line.capsule].shape.is_some());
+                    let line_now = Capsule {
+                        ends: [p, q],
+                        radius: 0.0,
+                        turn: Quat::IDENTITY,
+                    };
+                    let bound = match shaped {
+                        Some(_) => contact.radius.max(contact.bare) + FIT_MOST + fabric.thickness,
+                        None => contact.now(&line_now, goal),
+                    };
+                    let at = k.map(|k| positions[k]);
+                    if loose {
+                        let middle = (at[0] + at[1] + at[2]) / 3.0;
+                        let goal = k.map(|k| targets_now[k]);
+                        if !on_own_side(middle, (goal[0] + goal[1] + goal[2]) / 3.0, [p, q]) {
+                            continue;
+                        }
+                    }
+                    let grow = Vec3::splat(bound);
+                    let low = at[0].min(at[1]).min(at[2]) - grow;
+                    let high = at[0].max(at[1]).max(at[2]) + grow;
+                    if p.min(q).cmpgt(high).any() || p.max(q).cmplt(low).any() {
                         continue;
                     }
-                }
-                let grow = Vec3::splat(bound);
-                let low = at[0].min(at[1]).min(at[2]) - grow;
-                let high = at[0].max(at[1]).max(at[2]) + grow;
-                if p.min(q).cmpgt(high).any() || p.max(q).cmplt(low).any() {
-                    continue;
-                }
-                let Some(was) = line.at(capsules_was) else {
-                    continue;
-                };
-                let start = k.map(|k| previous[k]);
-                if crosses(was[0], was[1], start[0], start[1], start[2]) {
-                    continue;
-                }
-                let Some(normal) = (at[1] - at[0]).cross(at[2] - at[0]).try_normalize() else {
-                    continue;
-                };
-                let (shares, on_line) = nearest_to_segment([p, q], at);
-                let on = at[0] * shares[0] + at[1] * shares[1] + at[2] * shares[2];
-                let away = on - on_line;
-                let radius = match shaped {
-                    Some(posed) => {
-                        let thick = fabric.thickness;
-                        pattern
-                            .body
-                            .keep(contact, (line.capsule, posed), (on, goal), thick)
-                    }
-                    None => bound,
-                };
-                // A triangle that is nearest to the line at an edge or a
-                // corner, and farther than the line keeps it, is not pushed
-                // whichever side it started on. The side is not worked out
-                // for it.
-                let crossed = crosses(p, q, at[0], at[1], at[2]);
-                let facing = shares.iter().all(|&share| share > FACING);
-                if !crossed && !facing && radius - away.length() <= 0.0 {
-                    continue;
-                }
-                let (start_shares, start_line) = nearest_to_segment(was, start);
-                let start_on = start[0] * start_shares[0]
-                    + start[1] * start_shares[1]
-                    + start[2] * start_shares[2];
-                let start_normal = (start[1] - start[0]).cross(start[2] - start[0]);
-                let side = (start_on - start_line).dot(start_normal) * normal.dot(start_normal);
-                let way = if side < 0.0 { -normal } else { normal };
-                let (way, depth) = if crossed {
-                    (way, (p - on).dot(way).max((q - on).dot(way)) + radius)
-                } else if facing {
-                    (way, radius - away.dot(way))
-                } else {
-                    let distance = away.length();
-                    if away.dot(way) <= 0.0 || distance < 1e-6 {
+                    let Some(was) = line.at(capsules_was) else {
+                        continue;
+                    };
+                    let start = k.map(|k| previous[k]);
+                    if crosses(was[0], was[1], start[0], start[1], start[2]) {
                         continue;
                     }
-                    (away / distance, radius - distance)
-                };
-                let depth = depth.min(settings.max_step);
-                let sum: f32 = (0..3).map(|i| weights[k[i]] * shares[i] * shares[i]).sum();
-                if depth <= 0.0 || sum < 1e-9 {
-                    continue;
-                }
-                let along = capsules_now
-                    .get(line.capsule)
-                    .map_or(0.0, |posed| axis_share(on_line, posed));
-                for i in 0..3 {
-                    let w = weights[k[i]] * shares[i];
-                    if w == 0.0 {
+                    let Some(normal) = (at[1] - at[0]).cross(at[2] - at[0]).try_normalize() else {
+                        continue;
+                    };
+                    let (shares, on_line) = nearest_to_segment([p, q], at);
+                    let on = at[0] * shares[0] + at[1] * shares[1] + at[2] * shares[2];
+                    let away = on - on_line;
+                    let radius = match shaped {
+                        Some(posed) => {
+                            let thick = fabric.thickness;
+                            pattern
+                                .body
+                                .keep(contact, (line.capsule, posed), (on, goal), thick)
+                        }
+                        None => bound,
+                    };
+                    // A triangle that is nearest to the line at an edge or a
+                    // corner, and farther than the line keeps it, is not pushed
+                    // whichever side it started on. The side is not worked out
+                    // for it.
+                    let crossed = crosses(p, q, at[0], at[1], at[2]);
+                    let facing = shares.iter().all(|&share| share > FACING);
+                    if !crossed && !facing && radius - away.length() <= 0.0 {
                         continue;
                     }
-                    positions[k[i]] += way * (depth * (w / sum).min(1.0));
-                    around = boxed(positions, k);
-                    touched[k[i]] = Some(Touched {
-                        capsule: Some(line.capsule),
-                        normal: way,
-                        along,
-                    });
+                    let (start_shares, start_line) = nearest_to_segment(was, start);
+                    let start_on = start[0] * start_shares[0]
+                        + start[1] * start_shares[1]
+                        + start[2] * start_shares[2];
+                    let start_normal = (start[1] - start[0]).cross(start[2] - start[0]);
+                    let side = (start_on - start_line).dot(start_normal) * normal.dot(start_normal);
+                    let way = if side < 0.0 { -normal } else { normal };
+                    let (way, depth) = if crossed {
+                        (way, (p - on).dot(way).max((q - on).dot(way)) + radius)
+                    } else if facing {
+                        (way, radius - away.dot(way))
+                    } else {
+                        let distance = away.length();
+                        if away.dot(way) <= 0.0 || distance < 1e-6 {
+                            continue;
+                        }
+                        (away / distance, radius - distance)
+                    };
+                    let depth = depth.min(settings.max_step);
+                    let sum: f32 = (0..3).map(|i| weights[k[i]] * shares[i] * shares[i]).sum();
+                    if depth <= 0.0 || sum < 1e-9 {
+                        continue;
+                    }
+                    let along = capsules_now
+                        .get(line.capsule)
+                        .map_or(0.0, |posed| axis_share(on_line, posed));
+                    for i in 0..3 {
+                        let w = weights[k[i]] * shares[i];
+                        if w == 0.0 {
+                            continue;
+                        }
+                        positions[k[i]] += way * (depth * (w / sum).min(1.0));
+                        around = boxed(positions, k);
+                        touched[k[i]] = Some(Touched {
+                            capsule: Some(line.capsule),
+                            normal: way,
+                            along,
+                        });
+                    }
+                    left = near(around, contacts, c + 1);
                 }
             }
         }
