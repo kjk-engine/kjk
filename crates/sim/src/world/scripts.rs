@@ -87,9 +87,25 @@ pub const HEARTBEAT_MS: u64 = rules::world::timings::HEARTBEAT_MS;
 pub const DAMAGED_EVERY_MS: u64 = rules::world::timings::DAMAGED_EVERY_MS;
 
 /// Doors the step opened or failed to open (`interact`): the door, who
-/// (a player; none for a creature running into it), whether it opened.
+/// (a player; none for a creature running into it), and how it went.
 #[derive(Resource, Default)]
-pub(crate) struct Opened(pub Vec<(SimId, Option<SimId>, bool)>);
+pub(crate) struct Opened(pub Vec<(SimId, Option<SimId>, Opening)>);
+
+/// How a door or container's opening went (`Opened`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Opening {
+    Opened,
+    /// A player opened a door a player closed last: it opened, but its
+    /// `OnOpen` does not run.
+    Reopened,
+    Failed,
+}
+
+impl Opening {
+    pub(crate) fn opened(self) -> bool {
+        self != Opening::Failed
+    }
+}
 
 /// Creatures whose walk ran into a shut door this step (`interact`): who,
 /// the door. Their `OnBlocked` (`GetBlockingDoor`).
@@ -1460,13 +1476,19 @@ pub(super) fn scripts(
             state.pending.push(pending);
         }
     }
-    for (door, by, ok) in &opened.0 {
+    for &(door, by, opening) in &opened.0 {
         let door = ObjectId(door.0);
-        let hook = if *ok { Hook::Open } else { Hook::FailToOpen };
+        let hook = if opening.opened() {
+            Hook::Open
+        } else {
+            Hook::FailToOpen
+        };
         match by {
             Some(by) => {
                 state.last.insert((door.0, script::last::OPENED), by.0);
-                raise_by(&view, state, door, hook, None, ObjectId(by.0));
+                if opening != Opening::Reopened {
+                    raise_by(&view, state, door, hook, None, ObjectId(by.0));
+                }
             }
             None => raise(&view, state, door, hook, None),
         }
@@ -1477,7 +1499,8 @@ pub(super) fn scripts(
     // stays shut.
     let blocked_every_ms = book.scripts.hooks.blocked_every_ms;
     for &(who, door) in &blocked.0 {
-        let opens = opened.0.contains(&(door, Some(who), true));
+        let opens = (opened.0.iter())
+            .any(|&(at, by, opening)| at == door && by == Some(who) && opening.opened());
         let again = moment(now, clock.msec, blocked_every_ms, u64::from(who.0));
         if opens || again {
             let who = ObjectId(who.0);

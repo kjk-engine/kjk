@@ -1719,13 +1719,25 @@ fn draw(
         (ResMut<ShotTaken>, Option<Res<crate::photo_mode::PhotoMode>>),
     ),
     mut cameras: Query<(Entity, &mut Projection), SceneCamera>,
-    (mut facts, dump_due, mut cues, mut cuts, mut hooks, mut body_clips, mut steps, doors): (
+    (
+        mut facts,
+        dump_due,
+        mut cues,
+        mut cuts,
+        mut hooks,
+        (mut body_clips, mut staged_models),
+        mut steps,
+        doors,
+    ): (
         ResMut<DumpFacts>,
         Res<DumpDue>,
         ResMut<Cues>,
         ResMut<crate::severing::Cuts>,
         Option<ResMut<crate::script_fx::HookVisuals>>,
-        Option<ResMut<crate::own_fx::BodyClips>>,
+        (
+            Option<ResMut<crate::own_fx::BodyClips>>,
+            Option<ResMut<crate::own_fx::StagedModels>>,
+        ),
         ResMut<crate::ambience::ClipSteps>,
         Res<crate::sim_host::PresentedDoors>,
     ),
@@ -2039,7 +2051,16 @@ fn draw(
     if let Some(body_clips) = &mut body_clips {
         body_clips.0 = std::mem::take(&mut view.cast.body_clips);
     }
-    let staged = stage_stunts(view, ms, &scene.0, &mut transforms);
+    if let Some(staged_models) = &mut staged_models {
+        staged_models.0.clear();
+    }
+    let staged = stage_stunts(
+        view,
+        ms,
+        &scene.0,
+        &mut transforms,
+        staged_models.as_deref_mut(),
+    );
     // The hilts on the belts hang from the bodies as posed, a cutscene's
     // stunts too.
     view.cast
@@ -3397,7 +3418,9 @@ impl LineShots {
 /// `camerahook` as last drawn (`Cast::camera_node`), else its soles raised
 /// by its model's height (`Cast::model_height`, the top of its meshes at
 /// rest; KOTOR raises the body's position by 0.1 m and a height of the
-/// model's own [verify]), else by a human's (`cast::HEAD_M`). The own body
+/// model's own [verify]), else by a human's (`cast::HEAD_M`). A model's own
+/// hook stays at the standing head height in any pose, so it is lowered by
+/// how far the drawn head has dropped below its rest height. The own body
 /// stands at `soles`, as predicted.
 fn head_point(
     view: &View,
@@ -3413,7 +3436,10 @@ fn head_point(
             None => Vec3::from_array(cast::entity(view.history.last()?, id)?.position),
         }
     };
-    let hook = view.cast.camera_node(id).and_then(drawn);
+    let hook = view.cast.camera_node(id).and_then(drawn).map(|hook| {
+        let head_drop = view.cast.head_drop(id, drawn).unwrap_or(0.0);
+        hook - Vec3::Z * head_drop.max(0.0)
+    });
     let height = view.cast.model_height(id).unwrap_or(cast::HEAD_M);
     Some(
         hook.filter(|hook| hook.distance(feet) <= HOOK_REACH)
@@ -4150,6 +4176,7 @@ fn stage_stunts(
     ms: f64,
     scene: &crate::viewer::LoadedScene,
     transforms: &mut Query<&mut Transform>,
+    mut staged_models: Option<&mut crate::own_fx::StagedModels>,
 ) -> Vec<(SimId, crate::clip_events::Heard)> {
     let mut heard = Vec::new();
     let Some(latest) = view.history.last() else {
@@ -4221,13 +4248,16 @@ fn stage_stunts(
                 .and_then(|(number, _)| scene.instance_models.get(&number))
                 .and_then(|&index| {
                     let (root, nodes) = view.models.get(index)?.as_ref()?;
-                    Some((scene.models.get(index)?, *root, nodes.as_slice()))
+                    Some((index, scene.models.get(index)?, *root, nodes.as_slice()))
                 });
-            if let Some((placed, root, nodes)) = placeable
-                && !on_mark((placed, root, nodes), mark, transforms)
-                && let Ok(mut t) = transforms.get_mut(root)
-            {
-                *t = Transform::from_translation(place).with_rotation(turn);
+            if let Some((index, placed, root, nodes)) = placeable {
+                if on_mark((placed, root, nodes), mark, transforms) {
+                    if let Some(staged_models) = &mut staged_models {
+                        staged_models.0.insert(index);
+                    }
+                } else if let Ok(mut t) = transforms.get_mut(root) {
+                    *t = Transform::from_translation(place).with_rotation(turn);
+                }
             }
             continue;
         };

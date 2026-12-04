@@ -183,9 +183,10 @@ pub struct GpuTile {
     /// layer (`shadow_tiles::CHARACTERS_LAYER` or `KEPT_LAYER`).
     pub span: Vec4,
     /// The depth range's near and far ends, as distances from the light
-    /// (metres), and 1 for the sun's flat projection or 0 for a lamp's. The
+    /// (metres), 1 for the sun's flat projection or 0 for a lamp's, and the
+    /// light's maximum reach along the tile view axis (`1e9` for suns). The
     /// shader turns a depth into metres with them, to soften the shadow by
-    /// how far it falls behind what casts it.
+    /// how far it falls behind what casts it, and skips points beyond reach.
     pub depth: Vec4,
 }
 
@@ -1020,10 +1021,18 @@ fn casting_lights(
     bits
 }
 
-/// A tile's shape: x how wide it is at its caster's centre (metres), y
-/// and z its depth range's near and far ends (metres from the light), w 1
-/// for the sun's flat projection or 0 for a lamp's.
-type TileShape = Vec4;
+/// A tile's shape: `width` at its caster's centre (metres), its depth range's
+/// `near` and `far` ends (metres from the light), `sun` for the sun's flat
+/// projection, and `reach` for the light's maximum reach along the tile view
+/// axis (`1e9` for suns).
+#[derive(Clone, Copy, Debug)]
+struct TileShape {
+    width: f32,
+    near: f32,
+    far: f32,
+    sun: bool,
+    reach: f32,
+}
 
 /// A light with a tile of a caster: its place in its list, its view and
 /// projection, and the tile's shape.
@@ -1036,8 +1045,13 @@ fn gpu_tile(view_proj: Mat4, rect: UVec4, shape: TileShape, layer: u32) -> GpuTi
     GpuTile {
         view_proj,
         rect: rect.as_vec4() / atlas,
-        span: Vec4::new(shape.x, 1.0 / atlas, layer as f32, 0.0),
-        depth: Vec4::new(shape.y, shape.z, shape.w, 0.0),
+        span: Vec4::new(shape.width, 1.0 / atlas, layer as f32, 0.0),
+        depth: Vec4::new(
+            shape.near,
+            shape.far,
+            if shape.sun { 1.0 } else { 0.0 },
+            shape.reach,
+        ),
     }
 }
 
@@ -1076,7 +1090,13 @@ fn tile_view(
             Mat4::orthographic_rh(-radius, radius, -radius, radius, radius, radius * 3.0);
         return Some((
             projection * view,
-            Vec4::new(radius * 2.0, radius, radius * 3.0, 1.0),
+            TileShape {
+                width: radius * 2.0,
+                near: radius,
+                far: radius * 3.0,
+                sun: true,
+                reach: 1e9,
+            },
         ));
     }
     let distance = at.distance(centre);
@@ -1092,7 +1112,13 @@ fn tile_view(
     let projection = Mat4::perspective_rh(half * 2.0, 1.0, near, far);
     Some((
         projection * view,
-        Vec4::new(2.0 * distance * half.tan(), near, far, 0.0),
+        TileShape {
+            width: 2.0 * distance * half.tan(),
+            near,
+            far,
+            sun: false,
+            reach: light.position_radius.w + 2.0 * light.way.w,
+        },
     ))
 }
 

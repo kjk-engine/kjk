@@ -217,7 +217,7 @@ pub(super) fn offered(snapshot: &Snapshot) -> bool {
 }
 
 /// The seat's command answering `pick`.
-fn picking(pick: Pick) -> TickInput {
+pub(super) fn picking(pick: Pick) -> TickInput {
     let mut input = TickInput::default();
     input.insert(
         Seat(0),

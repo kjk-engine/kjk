@@ -600,7 +600,21 @@ pub(crate) fn assemble(
     // The companions follow, made anew in this module from their templates,
     // each where the safe-location search stands it within `PARTY` of the
     // arrival (`PARTY`), clear of the seats, the area's living creatures and
-    // the companions before it; none found, on the last seat's place.
+    // the companions before it. The search takes a place with a route back
+    // to the arrival where there is one. When it finds none, the companion
+    // stands on the last seat's place. The route leads to where the first
+    // seat stands, which is on the floor even when the arrival point itself
+    // is above it or inside a door.
+    let arrival = origins.first().copied().unwrap_or_else(|| origin_at(soles));
+    let states_by_index: std::collections::HashMap<u32, ObjectState> = objects(&entities)
+        .map(|(index, state)| (index, *state))
+        .collect();
+    let object_state = |index: u32| {
+        states_by_index
+            .get(&index)
+            .copied()
+            .unwrap_or(ObjectState::default())
+    };
     let mut stood: Vec<([f32; 3], f32)> = origins
         .iter()
         .map(|origin| (*origin, crate::world::strikes::humanoid_space(0.0)))
@@ -628,7 +642,9 @@ pub(crate) fn assemble(
         );
         let origin = level
             .with(states.as_deref(), |world| {
-                stand_among(level, world, soles, &stood, (space, PARTY))
+                stand_among_reachable(level, world, soles, &stood, (space, PARTY), &|stand| {
+                    crate::walk::leads(level, stand, arrival, &object_state)
+                })
             })
             .or_else(|| origins.last().copied())
             .unwrap_or_else(|| {
@@ -899,6 +915,11 @@ fn objects(entities: &[EntityState]) -> impl Iterator<Item = (u32, &ObjectState)
         })
 }
 
+/// The box origin (units) of a body whose soles are at `soles` (metres).
+pub fn origin_at([x, y, z]: [f32; 3]) -> [f32; 3] {
+    [x / UNIT, y / UNIT, z / UNIT - motion::SOLE_Z]
+}
+
 /// Where arriving by `tag` puts the party: the module's own door or
 /// waypoint with that tag (`ModuleData::entry_for`), else one a script made
 /// in the area before the party left it, else the module's entry. KOTOR's
@@ -1139,13 +1160,25 @@ fn at_spot(spot: &Spot, count: usize) -> Vec<[f32; 3]> {
 }
 
 /// How far a safe-location search looks around its mark (`jump_place`):
-/// its rings' reach (metres), and whether a ring's place needs a straight
-/// walk on the walkmesh back to the mark.
+/// its rings' reach (metres), whether a ring's place needs a straight
+/// walk on the walkmesh back to the mark, and what must fit there.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Reach {
     metres: f32,
     walks_back: bool,
-    whole_body: bool,
+    fit: Fit,
+}
+
+/// What a safe-location search needs room for at a place (`Reach`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Fit {
+    /// The walker's column.
+    Column,
+    /// The whole body's standing box.
+    WholeBody,
+    /// The whole body's standing box, which may stand on ground that rises
+    /// up to a step within its width, as a walking body does.
+    WholeBodyOverSteps,
 }
 
 /// A script's jump, a GIT creature's or a script-made one's place, with
@@ -1153,23 +1186,23 @@ pub(crate) struct Reach {
 pub(crate) const JUMP: Reach = Reach {
     metres: rules::scripts::jumps::SEARCH_M,
     walks_back: true,
-    whole_body: false,
+    fit: Fit::Column,
 };
 /// The walker's column alone can fit where half of the box is inside a wall,
 /// and a body placed there stays stuck.
 pub(crate) const ARENA: Reach = Reach {
-    whole_body: true,
+    fit: Fit::WholeBody,
     ..JUMP
 };
-/// The party's members around their leader as they arrive, with no walk
-/// back, each with room for its whole body: an arrival next to a door
+/// The party's members around their leader as they arrive. Each needs room
+/// for its whole body, and no straight walk back. An arrival next to a door
 /// (the elevator into Gadon's room in Taris's hidden Bek base) put a
 /// companion's box half inside the shut door, and the push out of it sent
 /// the companion back into the elevator.
 pub(crate) const PARTY: Reach = Reach {
     metres: rules::scripts::jumps::PARTY_M,
     walks_back: false,
-    whole_body: true,
+    fit: Fit::WholeBodyOverSteps,
 };
 /// The half width (metres) of a search's first ring.
 const JUMP_FIRST_RING_M: f32 = rules::scripts::jumps::RING_M;
@@ -1229,11 +1262,24 @@ pub(crate) fn stand_among(
     stood: &[([f32; 3], f32)],
     (space, reach): (f32, Reach),
 ) -> Option<[f32; 3]> {
+    stand_among_reachable(level, world, to, stood, (space, reach), &|_| true)
+}
+
+/// [`stand_among`], preferring a place from which `reachable` holds
+/// (`jump_place_reachable`).
+pub(crate) fn stand_among_reachable(
+    level: &Level,
+    world: &dyn CollisionWorld,
+    to: [f32; 3],
+    stood: &[([f32; 3], f32)],
+    (space, reach): (f32, Reach),
+    reachable: &dyn Fn([f32; 3]) -> bool,
+) -> Option<[f32; 3]> {
     let taken: Vec<([f32; 3], f32)> = stood
         .iter()
         .map(|(origin, theirs)| (*origin, (space + theirs) / UNIT))
         .collect();
-    jump_place(level, world, to, &taken, (space, reach))
+    jump_place_reachable(level, world, to, &taken, (space, reach), reachable)
 }
 
 /// Whether `level`'s walkmesh lies anywhere under or over `to` (soles,
@@ -1250,8 +1296,11 @@ pub(crate) fn on_walkmesh(level: &Level, to: [f32; 3]) -> bool {
 #[cfg(feature = "probes")]
 pub fn probe_party_place(level: &Level, to: [f32; 3]) -> Option<[f32; 3]> {
     let space = crate::world::strikes::humanoid_space(0.0);
+    let arrival = origin_at(to);
     level.with(None, |world| {
-        jump_place(level, world, to, &[], (space, PARTY))
+        stand_among_reachable(level, world, to, &[], (space, PARTY), &|stand| {
+            crate::walk::leads(level, stand, arrival, &|_| ObjectState::default())
+        })
     })
 }
 
@@ -1275,7 +1324,9 @@ pub fn probe_party_place(level: &Level, to: [f32; 3]) -> Option<[f32; 3]> {
 /// unless the place is inside that shape (a seated character in its chair),
 /// where it stays at the walkmesh's height. A `reach` of the
 /// whole body (`ARENA`, `PARTY`) also needs room in the level for the
-/// body's standing box there, drawn shapes included. When no place is
+/// body's standing box there, drawn shapes included. `PARTY`'s box starts a
+/// step over the floor, so the drawn ground's bumps do not keep a body from
+/// the open ground it stands on. When no place is
 /// free, there is no jump, and the jumper stays where it is.
 pub(crate) fn jump_place(
     level: &Level,
@@ -1314,7 +1365,20 @@ pub(crate) fn jump_place_reachable(
         maxs: [half_width, half_width, motion::SOLE_Z * UNIT],
     };
     let body_extents = motion::body_box(motion::STAND_HEIGHT);
-    let whole_body = reach.whole_body;
+    let ring_extents = Extents {
+        mins: [
+            body_extents.mins[0],
+            body_extents.mins[1],
+            (motion::SOLE_Z + motion::STEP_HEIGHT) * UNIT,
+        ],
+        maxs: body_extents.maxs,
+    };
+    let whole_extents = match reach.fit {
+        Fit::Column => None,
+        Fit::WholeBody => Some(body_extents),
+        Fit::WholeBodyOverSteps => Some(ring_extents),
+    };
+    let whole_body = whole_extents.is_some();
     let nav = level.nav();
     let height = |[x, y, z]: [f32; 3]| match nav {
         Some(nav) => nav.height([x, y, z], JUMP_COLUMN_M, JUMP_COLUMN_M),
@@ -1413,7 +1477,9 @@ pub(crate) fn jump_place_reachable(
             dx * dx + dy * dy >= apart * apart
         });
         let whole = || {
-            !whole_body || world.fits(end, &Shape::Upright(body_extents), Contents::PLAYER_SOLID)
+            whole_extents.is_none_or(|extents| {
+                world.fits(end, &Shape::Upright(extents), Contents::PLAYER_SOLID)
+            })
         };
         (stands && clear && whole()).then_some(stand)
     };
@@ -1454,14 +1520,6 @@ pub(crate) fn jump_place_reachable(
     // 2 cm column spot that walks back when no ring spot fits the whole body.
     const RING_FIT: Contents =
         Contents((Contents::PLAYER_SOLID.0 | Contents::ROUTED_SOLID.0) & !Contents::BODY.0);
-    let ring_extents = Extents {
-        mins: [
-            body_extents.mins[0],
-            body_extents.mins[1],
-            (motion::SOLE_Z + motion::STEP_HEIGHT) * UNIT,
-        ],
-        maxs: body_extents.maxs,
-    };
     let body_fits = |stand: [f32; 3]| {
         whole_body
             || world.fits(

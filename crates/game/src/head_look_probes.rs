@@ -56,6 +56,10 @@ pub fn probes() -> Checks {
             npc_glance_range(),
         ),
         ("glance lets go and rests", glance_rests()),
+        (
+            "blended clip on unkeyed head bone does not compound",
+            blended_clip_does_not_compound(),
+        ),
         ("heads' eyes", eyes()),
     ];
     checks.extend(crate::recoil::look_seams());
@@ -578,5 +582,81 @@ fn eyes() -> Result<String, String> {
             "{looked} heads, {eyeballs} with eyeballs of their own: {}",
             found.join("; ")
         ),
+    )
+}
+
+/// An unkeyed head bone (`held_nodes`, as on Master Vandar whose `pause1` leaves
+/// `Hturn_g` unkeyed) blended toward an overlaid clip (`pose_over` at weight < 1)
+/// must have `Head::undo` applied before the clip poses it, or each frame's
+/// head-look turn compounds onto the previous frame's blended transform.
+fn blended_clip_does_not_compound() -> Result<String, String> {
+    let mut made = Made::new(false);
+    let head_entity = made.rest[3].0;
+    let mut head = Head::default();
+    let (eyes, _) = made.facing();
+    // Target ~25 deg left and ~12 deg up, within (30, 15) deg arcs.
+    let gaze = Gaze {
+        at: eyes + Vec3::new(-0.7, 1.5, 0.32),
+        arc: (30.0, 15.0),
+        speed: TALK_TURN_DEG_S,
+    };
+    let mut state: SystemState<Query<&mut Transform>> = SystemState::new(&mut made.world);
+    let mut max_angle = 0.0f32;
+    let mut ms = 0.0;
+    // Settle the gaze for a few frames first, then fade an overlaid clip out
+    // over 20 frames without calling at_rest on the unkeyed head bone.
+    for step in 0..35 {
+        let mut transforms = state.get_mut(&mut made.world).expect("transforms");
+        head.undo(&made.bone, &mut transforms);
+        for &(entity, at) in &made.rest {
+            if entity != head_entity
+                && let Ok(mut t) = transforms.get_mut(entity)
+            {
+                *t = at;
+            }
+        }
+        if step >= 15 {
+            let weight = 1.0 - (step - 15) as f32 / 20.0;
+            if let Ok(mut t) = transforms.get_mut(head_entity) {
+                t.rotation = t.rotation.slerp(Quat::IDENTITY, weight);
+            }
+        }
+        head.turn(
+            (Some(gaze), Vec3::Y, ms),
+            (None, None, None),
+            &made.bone,
+            &mut transforms,
+        );
+        let (_, face) = made
+            .bone
+            .facing(&transforms)
+            .unwrap_or((Vec3::ZERO, Vec3::Y));
+        max_angle = max_angle.max(face.angle_between(Vec3::Y).to_degrees());
+        ms += FRAME_MS;
+    }
+    // Clear the gaze and let the head return to rest.
+    for _ in 0..40 {
+        let mut transforms = state.get_mut(&mut made.world).expect("transforms");
+        head.undo(&made.bone, &mut transforms);
+        for &(entity, at) in &made.rest {
+            if entity != head_entity
+                && let Ok(mut t) = transforms.get_mut(entity)
+            {
+                *t = at;
+            }
+        }
+        head.turn(
+            (None, Vec3::Y, ms),
+            (None, None, None),
+            &made.bone,
+            &mut transforms,
+        );
+        ms += FRAME_MS;
+    }
+    let (_, face_after) = made.facing();
+    let end_angle = face_after.angle_between(Vec3::Y).to_degrees();
+    check(
+        max_angle < 40.0 && end_angle < 1.0,
+        format!("peak {max_angle:.1}° during clip blend, settled {end_angle:.1}° after"),
     )
 }

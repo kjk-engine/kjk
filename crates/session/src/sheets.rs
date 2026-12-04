@@ -548,6 +548,7 @@ pub(crate) fn bags(tables: &mut Tables, talk: Option<&Tlk>) -> Vec<sim::remains:
 /// whether it is interruptable.
 fn creature(tables: &mut Tables, root: &GffStruct, object: &mut ObjectData) {
     object.interruptable = root.int("Interruptable").is_none_or(|flag| flag != 0);
+    object.not_reorienting = root.int("NotReorienting").is_some_and(|flag| flag != 0);
     object.inventory = items::held(tables, root, false);
     object.sheet = sheet(tables, root, &object.inventory);
     object.senses = senses(tables, root);
@@ -962,6 +963,7 @@ pub(crate) fn creature_template(tables: &mut Tables, template: &str) -> Option<O
         trap: None,
         conversation: utc.root.resref("Conversation").unwrap_or_else(String::new),
         interruptable: true,
+        not_reorienting: false,
         pitch_variation: 0.0,
         encounter: None,
         spared_locks: Vec::new(),
@@ -1050,6 +1052,7 @@ pub(crate) fn placeable_template(tables: &mut Tables, template: &str) -> Option<
         body: None,
         map_note: None,
         interruptable: true,
+        not_reorienting: false,
         pitch_variation: 0.0,
         encounter: None,
         spared_locks: Vec::new(),
@@ -1118,6 +1121,7 @@ fn marker(kind: ObjectKind, template: &str, root: &GffStruct) -> ObjectData {
         body: None,
         map_note: None,
         interruptable: true,
+        not_reorienting: false,
         pitch_variation: 0.0,
         encounter: None,
         spared_locks: Vec::new(),

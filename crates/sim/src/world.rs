@@ -135,6 +135,8 @@ pub mod party;
 #[cfg(feature = "probes")]
 pub mod party_fights_probes;
 #[cfg(feature = "probes")]
+pub mod persuade_roll_probes;
+#[cfg(feature = "probes")]
 pub mod picks_probes;
 #[cfg(feature = "probes")]
 pub mod player_probes;
@@ -1351,8 +1353,8 @@ impl SimWorld {
         let heard = |object: SimId, by: SimId, came: UseCame| UseHeard { object, by, came };
         used.iter()
             .map(|&(object, by)| heard(object, by, UseCame::Used))
-            .chain(opened.iter().filter_map(|&(object, by, ok)| {
-                let came = if ok {
+            .chain(opened.iter().filter_map(|&(object, by, opening)| {
+                let came = if opening.opened() {
                     UseCame::Opened
                 } else {
                     UseCame::Refused

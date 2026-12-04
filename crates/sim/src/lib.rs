@@ -81,9 +81,9 @@ mod wire;
 mod world;
 
 pub use input::{Command, Seat, TickInput, buttons, holds};
-#[cfg(feature = "probes")]
-pub use install::probe_party_place;
 pub use install::{Announcement, InstallError, Mismatch, Restamp, WALKER_HALF_WIDTH_M, counts};
+#[cfg(feature = "probes")]
+pub use install::{origin_at, probe_party_place};
 pub use instance::Instances;
 pub use rate::{Accumulator, MAX_CATCH_UP, TICK_HZ, TickRate};
 pub use replay::{Divergence, RecordedTick, Recorder, Recording};
@@ -174,6 +174,8 @@ pub use world::pair_probes;
 pub use world::party;
 #[cfg(feature = "probes")]
 pub use world::party_fights_probes;
+#[cfg(feature = "probes")]
+pub use world::persuade_roll_probes;
 #[cfg(feature = "probes")]
 pub use world::picks_probes;
 #[cfg(feature = "probes")]

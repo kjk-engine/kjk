@@ -2335,6 +2335,15 @@ impl Look {
     }
 }
 
+/// Where a body's `camerahook` comes from.
+#[derive(Clone, Copy)]
+enum CameraHook {
+    /// The body model's own node.
+    Own(Entity),
+    /// The hung head's node, which moves with the head.
+    Hung(Entity),
+}
+
 /// A character's body in the scene: its model's root and node entities,
 /// how it is posed, and the ragdoll it falls as (`ragdolls`).
 struct Body {
@@ -2345,7 +2354,7 @@ struct Body {
     /// Its `camerahook` node, its model's else the head's hung on it:
     /// where the dialog camera finds its head (`play_view::head_point`);
     /// without one, how high its model stands (`model_height`).
-    camera: Option<Entity>,
+    camera: Option<CameraHook>,
     /// Its own model's `rbullet` and `lbullet` nodes: where a creature with
     /// a built-in gun (a mining droid's lasers, T3-M4's) fires from with
     /// its right and left hand. Both games' executables fire a shot from
@@ -3279,7 +3288,21 @@ impl Cast {
 
     /// `id`'s body's `camerahook` node, if it is drawn and has one.
     pub fn camera_node(&self, id: SimId) -> Option<Entity> {
-        self.members.get(&id)?.as_ref()?.body.camera
+        match self.members.get(&id)?.as_ref()?.body.camera? {
+            CameraHook::Own(node) | CameraHook::Hung(node) => Some(node),
+        }
+    }
+
+    /// How far `id`'s drawn head has dropped below its height at rest
+    /// (metres), where its `camerahook` is the body's own and so stays at
+    /// the standing head height whatever the pose. `drawn` is where a node
+    /// of the body is drawn.
+    pub fn head_drop(&self, id: SimId, drawn: impl Fn(Entity) -> Option<Vec3>) -> Option<f32> {
+        let body = &self.members.get(&id)?.as_ref()?.body;
+        let Some(CameraHook::Own(_)) = body.camera else {
+            return None;
+        };
+        Some(drawn(body.root)?.z + body.head_height()? - drawn(body.head_node?)?.z)
     }
 
     /// How high `id`'s body stands over its soles (metres), if it is drawn
@@ -3637,7 +3660,9 @@ impl Cast {
             Location::ALL.map(|location| spot(location).nodes.iter().find_map(|name| index(name))),
             index(UPPER_TORSO),
         );
-        body.camera = node(hooks::CAMERA_HOOK).or_else(|| hung_camera(body.model, scene, models));
+        body.camera = node(hooks::CAMERA_HOOK)
+            .map(CameraHook::Own)
+            .or_else(|| hung_camera(body.model, scene, models).map(CameraHook::Hung));
         body.bullets = BULLET_NODES.map(node);
         body.height = model_height(body.model, scene);
         let head = spot(Location::Head)
@@ -5862,6 +5887,9 @@ fn place<T: Transforms>(
             if !pose {
                 return None;
             }
+            if let Some(bone) = &body.head {
+                figure.head.undo(bone, transforms);
+            }
             at_rest((&body.nodes, &rig.rest, &rig.held), transforms);
             let face = body.face.as_ref();
             if let Some(face) = face {
@@ -6310,6 +6338,9 @@ fn place<T: Transforms>(
                     .with_rotation(leans * Quat::from_rotation_z(faces.to_radians() - quarter));
             });
             if pose {
+                if let Some(bone) = &body.head {
+                    figure.head.undo(bone, transforms);
+                }
                 at_rest((&body.nodes, &clips.rest, &clips.held), transforms);
                 let playing = body.playing.as_mut();
                 let face = body.face.as_ref();
