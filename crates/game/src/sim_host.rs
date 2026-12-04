@@ -81,6 +81,10 @@ const RECORD_EVERY: u64 = 100;
 /// in time, the frame draws them as the frame would without the step thread.
 const LANDING_WAIT: Duration = Duration::from_millis(2);
 
+/// How much each landed tick's step time moves the running mean that
+/// `Pacing` keeps, against what the mean held before.
+const TICK_US_WEIGHT: f64 = 0.2;
+
 /// Degrees of view per unit of mouse motion (JA's `m_yaw` 0.022 at
 /// `sensitivity` 5).
 pub(crate) const MOUSE_DEGREES: f32 = 0.11;
@@ -144,6 +148,35 @@ pub enum Landing {
     /// Until every queued tick has landed, so a probe's frames do not depend
     /// on how the machine schedules the step thread.
     Always,
+}
+
+/// The running mean of the step thread's time per tick, which decides
+/// whether a frame waits for the ticks it has just queued.
+#[derive(Default)]
+struct Pacing {
+    tick_us_ema: f64,
+}
+
+impl Pacing {
+    fn stepped(&mut self, step_us: u64) {
+        self.tick_us_ema += (step_us as f64 - self.tick_us_ema) * TICK_US_WEIGHT;
+    }
+
+    /// How long a frame that has just queued `queued` ticks waits for them.
+    /// With `Landing::Timed`, it does not wait when the step thread is
+    /// `behind` (ticks queued by an earlier frame had not all landed when
+    /// this frame began), nor when the mean time per tick says they would
+    /// not all land within `LANDING_WAIT`.
+    fn wait_for(&self, landing: Landing, queued: usize, behind: bool) -> Option<Wait> {
+        match landing {
+            Landing::Timed => {
+                let expected_us = queued as f64 * self.tick_us_ema;
+                (!behind && expected_us <= LANDING_WAIT.as_micros() as f64)
+                    .then(|| Wait::Until(Instant::now() + LANDING_WAIT))
+            }
+            Landing::Always => Some(Wait::Unbounded),
+        }
+    }
 }
 
 fn env_switch(name: &str, default: bool) -> bool {
@@ -828,7 +861,7 @@ struct Authority {
     step_policy: StepPolicy,
     saturated_frames: u32,
     landed_per_frame_ema: f64,
-    tick_us_ema: f64,
+    pacing: Pacing,
     metrics: StepMetrics,
     lifecycle: Option<Lifecycle>,
     job: Option<Job>,
@@ -1266,7 +1299,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             step_policy,
             saturated_frames: 0,
             landed_per_frame_ema: 1.0,
-            tick_us_ema: 0.0,
+            pacing: Pacing::default(),
             metrics: StepMetrics::default(),
             lifecycle,
             job: None,
@@ -1832,7 +1865,7 @@ impl Authority {
         }
         for stepped in stepped {
             self.metrics.step_busy_us_total += stepped.step_us;
-            self.tick_us_ema += (stepped.step_us as f64 - self.tick_us_ema) * 0.2;
+            self.pacing.stepped(stepped.step_us);
             if let Source::Live {
                 recorder: Some(recorder),
             } = &mut self.source
@@ -1873,21 +1906,18 @@ impl Authority {
         self.finish_drained(drained);
     }
 
-    /// With `Landing::Timed`, a frame waits only when its own ticks are the
-    /// only ones queued, so it never waits behind an earlier frame's ticks.
+    /// Waits for the `queued_now` ticks this frame has just queued, as long
+    /// as `Pacing::wait_for` says.
     fn wait_landed(&mut self, queued_now: usize) {
         if self.in_flight() == 0 {
             return;
         }
-        let wait = match self.step_policy.landing {
-            Landing::Timed => {
-                let expected_us = queued_now as f64 * self.tick_us_ema;
-                if self.saturated_frames > 0 || expected_us > LANDING_WAIT.as_micros() as f64 {
-                    return;
-                }
-                Wait::Until(Instant::now() + LANDING_WAIT)
-            }
-            Landing::Always => Wait::Unbounded,
+        let Some(wait) = self.pacing.wait_for(
+            self.step_policy.landing,
+            queued_now,
+            self.saturated_frames > 0,
+        ) else {
+            return;
         };
         let _span = bevy::log::info_span!("sim.wait").entered();
         let started = Instant::now();
@@ -3659,6 +3689,7 @@ fn advance(
     }
     let queue_depth = authority.in_flight();
     let mut any_landed = any_landed_initial;
+    let mut held_while_waiting = false;
     if queued && due_len > 0 && authority.job.is_none() {
         authority.wait_landed(due_len);
         let caught = ingest_landed(
@@ -3673,6 +3704,13 @@ fn advance(
         stepped += caught.stepped;
         frame_step_us += caught.step_us;
         any_landed |= caught.stepped > 0;
+        // A tick that landed during the wait started a transition or a
+        // break, which the frame's earlier checks did not see.
+        held_while_waiting = caught.held_up
+            && (authority.job.is_some()
+                || (live
+                    && authority.last.paused_by.is_some()
+                    && !authority.solo.resume_waiting()));
     }
     // Where the play is, for a crash's report.
     let last = &authority.last;
@@ -3699,7 +3737,7 @@ fn advance(
         .and_then(Stepper::issued_tick)
         .unwrap_or(authority.last.tick)
         .max(authority.last.tick);
-    let paused_view = waiting || installing || !playing;
+    let paused_view = waiting || installing || held_while_waiting || !playing;
     let unlanded = crate::view_clock::in_flight(
         rate,
         &authority.last,
