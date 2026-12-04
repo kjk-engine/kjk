@@ -272,7 +272,12 @@ const MAGIC: &[u8; 4] = b"KJKV";
 /// (`Talk::pending_entry`) and conversations that hit a missing action script
 /// (`Talk::missed_script`). Old saves: old saves read `credits_started =
 /// false`, no pending paused entries, and no missed dialogue scripts.
-pub const VERSION: u32 = 104 + crate::pending::SAVE;
+/// 105: a save records `spells.2da` and `feat.2da` row labels
+/// (`Save::power_labels`, `Save::feat_labels`) so powers and feats remap by
+/// label across mod load-order changes. Old saves: old saves read empty
+/// `power_labels` and `feat_labels`, leaving their saved row numbers
+/// untouched..
+pub const VERSION: u32 = 105 + crate::pending::SAVE;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 

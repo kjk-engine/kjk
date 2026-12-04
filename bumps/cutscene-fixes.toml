@@ -1,7 +1,0 @@
-sim = "hostile placeables track script-assigned factions and receive offensive Force powers and Lightsaber Throw"
-
-[formats]
-snapshot = "a placed object keeps a script-assigned faction override (`ObjectState::faction`)."
-
-[migrations]
-snapshot = "old saves read `faction = None`: the object uses its template faction (and any script faction override is restored from script state on load)"
