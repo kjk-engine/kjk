@@ -22,7 +22,6 @@ use sp_fidelity::fsr3upscaler::{
     FFX_FSR3UPSCALER_ENABLE_DEPTH_INVERTED, FFX_FSR3UPSCALER_ENABLE_HIGH_DYNAMIC_RANGE,
     ffx_fsr3_upscaler_get_jitter_offset, ffx_fsr3_upscaler_get_jitter_phase_count,
 };
-use sp_fidelity::types::FfxEffect;
 
 use super::Fsr;
 use super::worker::{self, ContextKey, ContextReply, Dispatch, DispatchReply, Request};
@@ -88,14 +87,15 @@ fn log_device(device: &wgpu::Device) {
     let features = device.features();
     let required = sp_fidelity_wgpu::required_features();
     info!(
-        "fsr: the device has the features the port asks for: {}. Missing: {:?}. The port would ask for {:?}. Resource set {:?}. 16-bit shaders: {}. Storage textures a shader stage: {} (FSR 3 needs {:?}).",
+        "fsr: the device has the features the port asks for: {}. Missing: {:?}. The port would ask for {:?}. Resource set {:?}. 16-bit shaders: {}. Storage textures a shader stage: {} (FSR {} needs {:?}).",
         features.contains(required),
         required - features,
         sp_fidelity_wgpu::features_for(features),
         sp_fidelity_wgpu::resource_set(features),
         features.contains(wgpu::Features::SHADER_F16),
         device.limits().max_storage_textures_per_shader_stage,
-        sp_fidelity_wgpu::storage_textures_per_stage(FfxEffect::Fsr3Upscaler),
+        worker::version(),
+        sp_fidelity_wgpu::storage_textures_per_stage(worker::effect()),
     );
     info!(
         "fsr: timestamp queries {}, inside encoders {}, inside passes {}",
@@ -198,6 +198,14 @@ fn flags() -> u32 {
         | FFX_FSR3UPSCALER_ENABLE_DEPTH_INFINITE
         | FFX_FSR3UPSCALER_ENABLE_AUTO_EXPOSURE
 }
+
+// FSR 2 reads the same flags and the same jitter sequence as FSR 3.1.
+const _: () = assert!(
+    sp_fidelity::fsr2::FFX_FSR2_ENABLE_HIGH_DYNAMIC_RANGE == FFX_FSR3UPSCALER_ENABLE_HIGH_DYNAMIC_RANGE
+        && sp_fidelity::fsr2::FFX_FSR2_ENABLE_DEPTH_INVERTED == FFX_FSR3UPSCALER_ENABLE_DEPTH_INVERTED
+        && sp_fidelity::fsr2::FFX_FSR2_ENABLE_DEPTH_INFINITE == FFX_FSR3UPSCALER_ENABLE_DEPTH_INFINITE
+        && sp_fidelity::fsr2::FFX_FSR2_ENABLE_AUTO_EXPOSURE == FFX_FSR3UPSCALER_ENABLE_AUTO_EXPOSURE
+);
 
 fn context_key(window: UVec2, drawn: UVec2) -> ContextKey {
     ContextKey {
