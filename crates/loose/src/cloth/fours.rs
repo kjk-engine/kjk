@@ -8,12 +8,15 @@
 //! had. Solving the groups in turn, each in four lanes of one register,
 //! then moves every particle exactly as solving the items one by one does:
 //! the lanes do the same arithmetic in the same order.
+//!
+//! The search for the pairs of edges that can meet (`Open`) tests a box
+//! against four open boxes at once.
 
 use std::f32::consts::{PI, TAU};
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
 use glam::Vec3;
-use wide::f32x4;
+use wide::{f32x4, u32x4};
 
 use super::{Hinge, Pair, THIN};
 
@@ -352,4 +355,159 @@ fn angles(sine: f32x4, cosine: f32x4, lanes: usize) -> f32x4 {
         angle[lane] = sine[lane].atan2(cosine[lane]);
     }
     f32x4::new(angle)
+}
+
+/// Four of the boxes that are open at a sweep's place. A lane that holds no
+/// box has its low and high corners at infinity, so it meets nothing and
+/// never ends.
+#[derive(Debug, Clone, Copy)]
+struct OpenFour {
+    low: [f32x4; 3],
+    high: [f32x4; 3],
+    /// The two ends of each box's edge.
+    ends: [u32x4; 2],
+    /// Whether each box's edge keeps apart from the others, in every bit.
+    keeps: u32x4,
+    edge: [u32; 4],
+}
+
+impl OpenFour {
+    const EMPTY: OpenFour = OpenFour {
+        low: [f32x4::splat(f32::INFINITY); 3],
+        high: [f32x4::splat(f32::INFINITY); 3],
+        ends: [u32x4::splat(u32::MAX); 2],
+        keeps: u32x4::splat(0),
+        edge: [0; 4],
+    };
+
+    fn lane(&self, lane: usize) -> OpenBox {
+        OpenBox {
+            edge: self.edge[lane],
+            keeps: self.keeps.to_array()[lane] != 0,
+            low: Vec3::from_array(self.low.map(|axis| axis.to_array()[lane])),
+            high: Vec3::from_array(self.high.map(|axis| axis.to_array()[lane])),
+            ends: self.ends.map(|end| end.to_array()[lane]),
+        }
+    }
+
+    fn set(&mut self, lane: usize, open: OpenBox) {
+        for axis in 0..3 {
+            self.low[axis].as_mut_array()[lane] = open.low[axis];
+            self.high[axis].as_mut_array()[lane] = open.high[axis];
+        }
+        for end in 0..2 {
+            self.ends[end].as_mut_array()[lane] = open.ends[end];
+        }
+        self.keeps.as_mut_array()[lane] = if open.keeps { u32::MAX } else { 0 };
+        self.edge[lane] = open.edge;
+    }
+
+    fn empty(&mut self, lane: usize) {
+        for axis in 0..3 {
+            self.low[axis].as_mut_array()[lane] = f32::INFINITY;
+            self.high[axis].as_mut_array()[lane] = f32::INFINITY;
+        }
+        for end in 0..2 {
+            self.ends[end].as_mut_array()[lane] = u32::MAX;
+        }
+        self.keeps.as_mut_array()[lane] = 0;
+    }
+}
+
+/// An edge's box in a sweep: the edge, whether it keeps apart from the
+/// others, the box's corners and the edge's two ends.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct OpenBox {
+    pub(super) edge: u32,
+    pub(super) keeps: bool,
+    pub(super) low: Vec3,
+    pub(super) high: Vec3,
+    pub(super) ends: [u32; 2],
+}
+
+/// The boxes that are open at a sweep's place, four to a group.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Open {
+    fours: Vec<OpenFour>,
+    boxes: usize,
+}
+
+impl Open {
+    pub(super) fn clear(&mut self) {
+        self.fours.clear();
+        self.boxes = 0;
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.boxes
+    }
+
+    /// Drops the open boxes that end before `new` starts along the axis
+    /// `along`. Each one left that meets `new`, where one of the two edges
+    /// keeps apart and the two share no end, is written to `found` from
+    /// `count` on as the pair of the two edges, the lower first. Then opens
+    /// `new`. Returns the count after the pairs written. `found` holds at
+    /// least four more places than `count` and the open boxes.
+    pub(super) fn meet(
+        &mut self,
+        along: usize,
+        new: OpenBox,
+        found: &mut [(u32, u32)],
+        mut count: usize,
+    ) -> usize {
+        let low = new.low.to_array().map(f32x4::splat);
+        let high = new.high.to_array().map(f32x4::splat);
+        let ends = new.ends.map(u32x4::splat);
+        let keeps = u32x4::splat(if new.keeps { u32::MAX } else { 0 });
+        let mut four = 0;
+        while four * 4 < self.boxes {
+            let open = &self.fours[four];
+            let reaches = low[along].simd_le(open.high[along]);
+            if !reaches.all() {
+                let ended = !reaches.to_bitmask();
+                for lane in (0..4).rev().filter(|lane| ended >> lane & 1 != 0) {
+                    self.remove(four * 4 + lane);
+                }
+                continue;
+            }
+            let meets = low[0].simd_le(open.high[0])
+                & low[1].simd_le(open.high[1])
+                & low[2].simd_le(open.high[2])
+                & open.low[0].simd_le(high[0])
+                & open.low[1].simd_le(high[1])
+                & open.low[2].simd_le(high[2]);
+            let joined = open.ends[0].simd_eq(ends[0])
+                | open.ends[0].simd_eq(ends[1])
+                | open.ends[1].simd_eq(ends[0])
+                | open.ends[1].simd_eq(ends[1]);
+            let meets: u32x4 = wide::bytemuck::cast(meets);
+            let pairs = (meets & !joined & (keeps | open.keeps)).to_bitmask();
+            // One open box in four meets the new one, which the processor
+            // cannot guess. So every lane's pair is written, and only a
+            // pair that meets is kept.
+            for lane in 0..4 {
+                let other = open.edge[lane];
+                found[count] = (new.edge.min(other), new.edge.max(other));
+                count += (pairs >> lane & 1) as usize;
+            }
+            four += 1;
+        }
+        if self.boxes == self.fours.len() * 4 {
+            self.fours.push(OpenFour::EMPTY);
+        }
+        self.fours[self.boxes / 4].set(self.boxes % 4, new);
+        self.boxes += 1;
+        count
+    }
+
+    /// Puts the last box in the place of the box at `index`.
+    fn remove(&mut self, index: usize) {
+        let last = self.boxes - 1;
+        let moved = self.fours[last / 4].lane(last % 4);
+        self.fours[last / 4].empty(last % 4);
+        if index != last {
+            self.fours[index / 4].set(index % 4, moved);
+        }
+        self.boxes = last;
+    }
 }

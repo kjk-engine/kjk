@@ -2530,8 +2530,8 @@ impl Cloth {
                 }
             }
             if let Some(way) = between(at, target, &now, &self.capsules_now) {
-                for k in 0..rest.len() {
-                    let capsule = rest[k].capsule;
+                for (k, contact) in rest.iter().enumerate() {
+                    let capsule = contact.capsule;
                     if let Some(posed) = self.capsules_now.get(capsule)
                         && let Some(radius) = kept(&mut now, k, at)
                         && let Some(out) = out_along(at, posed, radius, way)
@@ -3673,9 +3673,10 @@ impl Pairing<'_> {
     /// Each edge of `segments` paired with every later edge whose box,
     /// grown by `fold` and twice `EDGE_SLACK`, overlaps its own, where one
     /// of the two keeps apart from the others (`apart`,
-    /// `Pattern::edges_apart`) and the two share no end. The boxes are swept in the order of their
-    /// low ends along the axis where the fewest of them overlap, and each
-    /// box is tested against those still open there.
+    /// `Pattern::edges_apart`) and the two share no end. The boxes are swept
+    /// in the order of their low ends along the axis where the fewest of
+    /// them overlap, and each box is tested against those still open there,
+    /// four at a time (`fours::Open`).
     fn find(&mut self, (segments, apart): (&[[u32; 3]], &[bool]), positions: &[Vec3], fold: f32) {
         self.at.clear();
         self.at.extend_from_slice(positions);
@@ -3726,31 +3727,19 @@ impl Pairing<'_> {
         }
         open.clear();
         found.clear();
-        // One open box in four meets the new one, which the processor
-        // cannot guess. The test therefore has no branch: every pair is
-        // written, and only a pair that meets is kept.
         let mut count = 0;
         for &k in order.iter() {
             let (low, high) = boxes[k as usize];
-            let (low, high) = (Vec3A::from(low), Vec3A::from(high));
-            let keeps = apart[k as usize];
             let [p, q, _] = segments[k as usize];
-            let mut at = 0;
-            found.resize(count + open.len(), (0, 0));
-            while at < open.len() {
-                let (other, other_keeps, l, h, [c, d]) = open[at];
-                if h[along] < low[along] {
-                    open.swap_remove(at);
-                    continue;
-                }
-                let joined = (p == c) | (p == d) | (q == c) | (q == d);
-                let meets =
-                    (keeps | other_keeps) & !joined & low.cmple(h).all() & l.cmple(high).all();
-                found[count] = (k.min(other), k.max(other));
-                count += usize::from(meets);
-                at += 1;
-            }
-            open.push((k, keeps, low, high, [p, q]));
+            found.resize(count + open.len() + 4, (0, 0));
+            let new = fours::OpenBox {
+                edge: k,
+                keeps: apart[k as usize],
+                low,
+                high,
+                ends: [p, q],
+            };
+            count = open.meet(along, new, found, count);
         }
         found.truncate(count);
         // The pairs sorted by their lower edge, then by their higher one,
@@ -3799,9 +3788,8 @@ struct Sweep {
     boxes: Vec<(Vec3, Vec3)>,
     /// The edges in the order of their boxes' low ends along `axis`.
     order: Vec<u32>,
-    /// The edges whose boxes are open at the sweep's place, each with
-    /// whether it keeps apart from the others, its box and its ends.
-    open: Vec<(u32, bool, Vec3A, Vec3A, [u32; 2])>,
+    /// The edges whose boxes are open at the sweep's place.
+    open: fours::Open,
     /// The pairs found, the lower edge first.
     found: Vec<(u32, u32)>,
     /// The axis the boxes were last swept along.
