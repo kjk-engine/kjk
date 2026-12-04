@@ -1156,14 +1156,14 @@ fn hold_nearest(count: ptr<function, u32>, at: ptr<function, array<u32, 6>>, far
 
 // Whether `position` falls inside one of `caster`'s tiles, seen from its
 // light, and within the light's reach (`tile.depth.w`) in front of its
-// near plane (`clip.z >= 0.0`). A point past the tile's far end still
+// near plane (`clip.z > 0.0`). A point past the tile's far end still
 // counts while inside the light's reach (`tile_visibility`).
 fn in_tiles(position: vec3<f32>, caster: GpuCaster) -> bool {
     let count = min(countOneBits(caster.tiles.y), TILES);
     for (var t = 0u; t < count; t++) {
         let tile = tile_at(caster.tiles.x + t);
         let clip = tile.view_proj * vec4<f32>(position, 1.0);
-        if clip.w > 1e-4 && clip.w < tile.depth.w && clip.z >= 0.0
+        if clip.w > 1e-4 && clip.w < tile.depth.w && clip.z > 0.0
             && abs(clip.x) < clip.w && abs(clip.y) < clip.w {
             return true;
         }
@@ -1193,9 +1193,11 @@ fn near_casters(position: vec3<f32>, normal: vec3<f32>, room: u32, owner: u32) -
                 || !may_shade_caster(caster, position, normal, room) {
                 continue;
             }
-            // With Shadows at Low a caster shades only what its tiles
-            // cover, so a point outside them all leaves it out.
-            if shadows.low != 0u && !in_tiles(position, caster) {
+            // With Shadows at Low a caster casts only inside its tiles,
+            // and darkens surfaces within `CONTACT_REACH` of its sphere.
+            // A point outside both leaves the caster out.
+            let contact_reach = caster.sphere.w + CONTACT_REACH;
+            if shadows.low != 0u && apart2 >= contact_reach * contact_reach && !in_tiles(position, caster) {
                 continue;
             }
             hold_nearest(&count, &at, &far, NEAR_CASTERS, c, apart2);
@@ -1934,12 +1936,11 @@ fn room_shadow(position: vec3<f32>, normal: vec3<f32>, room: u32, lighting: vec3
     }
     var weights = vec3<f32>(FILL_WEIGHT);
     var blocked = vec3<f32>(0.0);
-    var use_probe_suns = false;
 #ifdef FITTED_LIGHTS
     // Baked outdoor areas store their exact directional suns in `probe_list.sun_way`
     // (`sun_curve.w < 0.5`); trace character shadows directly along those directions
     // rather than relying on legacy AreaLights that may sit at a different angle or be evicted.
-    use_probe_suns = baked_room && probe_list.sun_way.w > 0.5 && probe_list.sun_curve.w < 0.5;
+    let use_probe_suns = baked_room && probe_list.sun_way.w > 0.5 && probe_list.sun_curve.w < 0.5;
     if use_probe_suns {
         let facing1 = max(0.0, dot(normal, probe_list.sun_way.xyz));
         let weight1 = probe_list.sun_colour.rgb * facing1;
@@ -1964,7 +1965,7 @@ fn room_shadow(position: vec3<f32>, normal: vec3<f32>, room: u32, lighting: vec3
     }
 #endif
     var cast_mask = 0u;
-    if !use_probe_suns && !baked_room {
+    if !baked_room {
         var casters = cast_near.at;
         for (var k = 0u; k < near_count(cast_near); k++) {
             cast_mask |= caster_at(casters[k]).lights.x;
@@ -2019,7 +2020,7 @@ fn room_shadow(position: vec3<f32>, normal: vec3<f32>, room: u32, lighting: vec3
     }
     // Non-casting lights only normalize `taken` when something is actually
     // blocked (or debug mode 2 asks for total weights).
-    if !use_probe_suns && !baked_room && (max3(blocked) > 0.0 || shadows.debug == 2u) {
+    if !baked_room && (max3(blocked) > 0.0 || shadows.debug == 2u) {
         let n_lights = light_count();
         for (var i = 0u; i < n_lights; i++) {
             if (cast_mask & (1u << i)) != 0u {

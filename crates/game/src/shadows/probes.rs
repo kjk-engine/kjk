@@ -334,9 +334,9 @@ fn held_light_casts_none() -> Result<String, String> {
     )
 }
 
-/// Each tile records its light's reach in `GpuTile::depth.w` and clips
-/// surfaces between the light and the near plane (`clip.z < 0.0`) or beyond
-/// the light's radius (`clip.w >= depth.w`).
+/// `tile_view` and `gpu_tile` record each light's reach in `GpuTile::depth.w`,
+/// and their clip matrix puts a point in front of the near plane at `z < 0.0`
+/// and a point past the light's radius at `w >= depth.w`.
 fn tile_reach_bounds() -> Result<String, String> {
     let centre = Vec3::new(0.0, 1.0, 2.0);
     let radius = 1.0;
