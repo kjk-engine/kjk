@@ -46,7 +46,7 @@ lightning and how to see them).
   whole number below its random birthrate, the fraction of a birth kept
   for the next step (QUIRKS Q-0279: the executable's count follows the
   frame rate);
-  `Single` keeps one particle (another when it dies, if it loops);
+  `Single` keeps one particle when `BIRTHRATE` (default 1) truncates to non-zero and `births` holds (another when it dies, if it loops), and deletes any live particle at once when `BIRTHRATE` truncates to zero;
   `Explosion` bursts on a clip's `detonate` event (one at a loop's last
   frame too, as the clip wraps); `Lightning` draws bolts (below).
 - An emitter keeps as many particles as its stream holds, none more

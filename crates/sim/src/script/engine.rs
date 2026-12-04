@@ -3512,6 +3512,7 @@ impl Engine<'_> {
                     }
                     (false, Ok(faction), _) if situated => {
                         self.state.factions.insert(who.0, faction);
+                        self.out.changes.push(Change::Faction { who, faction });
                     }
                     _ => {}
                 }

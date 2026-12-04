@@ -899,7 +899,10 @@ fn target(
             .trap
             .as_ref()
             .and_then(|trap| level.module()?.traps.get(usize::from(trap.row)).cloned());
-        let hostile = hostile || (row.is_some() && hostile_to_player(facts.faction));
+        let standing = level.module().map(|module| snapshot.standings(module));
+        let hostile = hostile
+            || (row.is_some() && hostile_to_player(facts.faction))
+            || sim::target::hostile_placeable(facts, &state, standing);
         let stunned = fighter.is_some_and(|fighter| fighter.force.stunned(snapshot.time_ms));
         let choices = sim::target::choices(
             facts.kind,

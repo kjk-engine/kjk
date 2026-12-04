@@ -1032,12 +1032,6 @@ fn play(
                 minigame_music,
             );
         }
-        // In a minigame the camera rides the course away from where the
-        // area's sound objects stand: one not positional (the swoop's
-        // engine, gears, countdown) is heard in both ears at its volume
-        // wherever the camera is (xoreos and reone give such a sound no
-        // place).
-        let anywhere = current.minigame.is_some();
         // A co-op race: this seat hears its own run's sound objects (M10).
         let run = current
             .minigame
@@ -1048,7 +1042,6 @@ fn play(
             (&instances, swap.level.module().map(|module| &**module)),
             (current, run),
             now,
-            anywhere,
             (&mut loops, &mut cues),
         );
         footsteps(
@@ -1410,7 +1403,6 @@ fn objects(
     (instances, module): (&Instances, Option<&sim::module::ModuleData>),
     (current, run): (&Snapshot, Option<&sim::minigame::Course>),
     now: f64,
-    anywhere: bool,
     (loops, cues): (&mut Loops, &mut Cues),
 ) {
     let made = made_placeables(ambience, (instances, module), current);
@@ -1482,7 +1474,7 @@ fn objects(
                 }
                 if emit(
                     (emitter, tables),
-                    (volume, anywhere && !emitter.positional, fixed),
+                    (volume, !emitter.positional, fixed),
                     at,
                     now,
                     turn,
@@ -1541,8 +1533,10 @@ fn placeable_sound(moves: &Moves, from: u8, to: u8) -> &Option<String> {
 /// in turn; whether one was cued. Each plays at its volume in the group the
 /// executables give it: a looping sound is streamed in the positional or
 /// the area-wide ambients' group, a single sound plays in the positional or
-/// the global single shots' group. The object's own distances replace its
-/// group's.
+/// the global single shots' group. Non-positional sound objects (`!positional`)
+/// use `Falloff::Everywhere`, matching `CSWCSoundObject::SetPositional(0)` in
+/// both executables (`GetWithinRangeOfListener` ignores distance and plays 2D);
+/// positional objects use their own near/far range.
 #[allow(clippy::too_many_arguments)]
 fn emit(
     (emitter, tables): (&Emitter, &Tables),
@@ -1883,4 +1877,81 @@ fn step_row(
         },
         _ => None,
     }
+}
+
+/// Non-positional sound objects (`!emitter.positional`, e.g. `302nar`
+/// `blaster.uts`) use `Falloff::Everywhere` regardless of `MaxDistance`, while
+/// positional objects use `Falloff::Range`.
+#[cfg(feature = "probes")]
+pub(crate) fn non_positional_everywhere_probe() -> Result<String, String> {
+    let base = Emitter {
+        active: true,
+        continuous: false,
+        looping: false,
+        positional: false,
+        random_position: false,
+        range: [0.0; 2],
+        random: false,
+        elevation: 0.0,
+        near: 30.0,
+        far: 30.0,
+        interval_ms: 0,
+        interval_variation_ms: 0,
+        pitch_variation: 0.0,
+        sounds: vec!["blaster".into()],
+        volume: 127,
+        volume_variation: 0,
+    };
+    let tables = Tables::default();
+    let clips = BTreeMap::from([("blaster".to_string(), 1.0)]);
+    let mut cues = Cues::default();
+    let mut loops = Loops::default();
+    let mut rng = Rng(1);
+
+    let mut turn_non_pos = Turn {
+        next: Some(0.0),
+        ..Turn::default()
+    };
+    let emitted_non_pos = emit(
+        (&base, &tables),
+        (127, !base.positional, None),
+        Vec3::new(100.0, 0.0, 0.0),
+        0.0,
+        &mut turn_non_pos,
+        &mut rng,
+        &clips,
+        &mut loops,
+        &mut cues,
+    );
+    let pos = Emitter {
+        positional: true,
+        ..base
+    };
+    let mut turn_pos = Turn {
+        next: Some(0.0),
+        ..Turn::default()
+    };
+    let emitted_pos = emit(
+        (&pos, &tables),
+        (127, !pos.positional, None),
+        Vec3::new(100.0, 0.0, 0.0),
+        0.0,
+        &mut turn_pos,
+        &mut rng,
+        &clips,
+        &mut loops,
+        &mut cues,
+    );
+    let non_pos_everywhere = cues
+        .0
+        .first()
+        .is_some_and(|cue| matches!(cue.falloff, Falloff::Everywhere));
+    let pos_ranged = cues
+        .0
+        .get(1)
+        .is_some_and(|cue| matches!(cue.falloff, Falloff::Range { placed: true, .. }));
+    sim::probe::check(
+        emitted_non_pos && emitted_pos && non_pos_everywhere && pos_ranged,
+        format!("non_pos_everywhere={non_pos_everywhere}, pos_ranged={pos_ranged}"),
+    )
 }

@@ -239,6 +239,8 @@ struct Step<'a> {
     msec: u32,
     rng: &'a mut SimRng,
     hits: &'a mut Vec<Hit>,
+    spells: &'a mut Vec<super::scripts::SpellAt>,
+    authority: bool,
     /// The tick's blades, by character (step 2).
     placed: Vec<[Option<Sweep>; 2]>,
     /// The bodies as they stand after the moves (`Targets`).
@@ -250,6 +252,8 @@ struct Step<'a> {
     /// blade meets of one with no brushes of its own (a locker, a
     /// footlocker), as a fist or a bolt does.
     bashable_bodies: Vec<Body>,
+    /// Hostile placeables and their pick centres (JA units), in id order.
+    hostile_placeables: Vec<(SimId, Vec3)>,
     history: &'a History,
     /// The rules the blades play by (the session's): a duel mode's paths
     /// run only under one (`duel`).
@@ -269,6 +273,7 @@ pub(super) fn sabers(
     mut history: ResMut<History>,
     mut streams: ResMut<Streams>,
     mut hits: ResMut<Hits>,
+    mut spells: ResMut<super::scripts::SpellsAt>,
     mut cache: ResMut<Blades>,
     scripts: Res<super::scripts::Scripts>,
     (scene, talking, rules, rulebook): (
@@ -353,6 +358,19 @@ pub(super) fn sabers(
         .iter()
         .map(super::objects::middle),
     );
+    let regard = super::objects::Regard::of(&level.0, &scripts.state);
+    let (_, placeable_height) = super::objects::PLACEABLE_BODY;
+    let mut hostile_placeables: Vec<(SimId, Vec3)> = placed
+        .iter()
+        .filter_map(|(id, object)| {
+            let facts = object.facts.as_deref()?;
+            regard.attacks(id.0, facts, &object.state).then(|| {
+                let [x, y, z] = scale(facts.position, 1.0 / UNIT);
+                (id.0, [x, y, z + placeable_height / (2.0 * UNIT)])
+            })
+        })
+        .collect();
+    hostile_placeables.sort_by_key(|(id, _)| *id);
     let mut step = Step {
         level: &level.0,
         standing: (level.0.module.as_ref())
@@ -364,18 +382,18 @@ pub(super) fn sabers(
         msec: clock.msec,
         rng: &mut streams.authority,
         hits: &mut hits.0,
+        spells: &mut spells.0,
+        authority,
         placed: Vec::new(),
         bodies: None,
-        bashable: super::objects::bashable(
-            placed.iter(),
-            super::objects::Regard::of(&level.0, &scripts.state),
-        ),
+        bashable: super::objects::bashable(placed.iter(), regard),
         bashable_bodies: super::objects::bodies(
             placed
                 .iter()
                 .filter(|(_, object)| object.kind == crate::module::ObjectKind::Placeable),
-            super::objects::Regard::of(&level.0, &scripts.state),
+            regard,
         ),
+        hostile_placeables,
         history: &history,
         rules: rules.0,
         targeted: rules.targeted(),
@@ -1946,6 +1964,54 @@ impl Step<'_> {
                 (self.level).sees(self.states.as_deref(), t.at, self.men[d].ps.origin)
             })
             .min_by(|x, y| x.1.total_cmp(&y.1));
+        let placeable = self.men[a]
+            .party
+            .then(|| {
+                self.hostile_placeables
+                    .iter()
+                    .map(|&(oid, pos)| (oid, math::length(math::sub(t.at, pos)), pos))
+                    .filter(|&(_, distance, _)| distance <= reach)
+                    .filter(|&(_, _, pos)| self.level.sees(self.states.as_deref(), t.at, pos))
+                    .min_by(|x, y| x.1.total_cmp(&y.1))
+            })
+            .flatten();
+        if let Some((oid, p_dist, _)) = placeable
+            && victim.is_none_or(|(_, c_dist)| p_dist < c_dist)
+        {
+            t.hit_until = self.now + hits.hit_every_ms;
+            let man = &self.men[a];
+            let mut direction = t.velocity;
+            math::normalize(&mut direction);
+            self.hits.push(Hit {
+                attacker: man.id,
+                target: oid,
+                source: Source::Weapon {
+                    weapon: held_with_rules(&man.sheet, &man.f, self.book),
+                    cadence_ms: hits.cadence_ms,
+                    share: 1000,
+                    area: false,
+                    second: None,
+                    sure: false,
+                },
+                point: Some(t.at),
+                direction: Some(direction),
+            });
+            if self.authority {
+                let row = if t.level >= 2 {
+                    crate::combat::spells::FORCE_POWER_LIGHT_SABER_THROW_ADVANCED
+                } else {
+                    crate::combat::spells::FORCE_POWER_LIGHT_SABER_THROW
+                };
+                self.spells.push(super::scripts::SpellAt {
+                    caster: man.id,
+                    target: oid,
+                    row,
+                    harmful: true,
+                });
+            }
+            t.turn_back(self.now);
+            return;
+        }
         let Some((d, _)) = victim else {
             return;
         };

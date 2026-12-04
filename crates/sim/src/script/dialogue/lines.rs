@@ -196,6 +196,7 @@ impl Step<'_> {
             c.locked |= story_line(library, dlg, entry);
             c.angle = c.entry_angle(entry, node);
         }
+        let prev_pair = self.state.talk.conversations[at].pair;
         let listener = self.listener_for(node, speaker, &self.state.talk.conversations[at], player);
         self.says(at, speaker, listener);
         self.line(Line::Entry {
@@ -208,6 +209,22 @@ impl Step<'_> {
         });
         self.progress(node);
         self.node_fade(&node.fade);
+        if !dlg.animated_cut && !dlg.staged() {
+            let mut seen = [ObjectId::INVALID; 4];
+            let mut count = 0;
+            for who in [prev_pair.0, prev_pair.1, speaker, listener] {
+                if who == ObjectId::INVALID || seen[..count].contains(&who) {
+                    continue;
+                }
+                seen[count] = who;
+                count += 1;
+                if !gestures.iter().any(|&(g, _)| g == who) {
+                    self.out
+                        .changes
+                        .push(crate::script::Change::ResetDialogPose { who });
+                }
+            }
+        }
         for (who, animation) in before {
             if !gestures.contains(&(who, animation)) {
                 self.out
