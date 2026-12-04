@@ -153,26 +153,24 @@ impl Default for Fabric {
         Fabric {
             stretch: 0.0,
             most_stretch: 0.1,
-            bend: 3e-2,
+            bend: 4.5e-2,
             damping: 0.5,
             edge_damping: 30.0,
             inertia: 1.0,
-            aero: 2.0,
+            aero: 1.05,
             thickness: 0.02,
             fold: 0.012,
             self_friction: 0.3,
             untangle: 3e-5,
-            along: 1.0,
+            along: 0.25,
         }
     }
 }
 
 impl Fabric {
-    /// The defaults with the values that `spec` names changed, as
-    /// `bend=1e-1,damping=2`. It is a tuning aid. Returns the names it
-    /// does not know.
-    pub fn with(spec: &str) -> (Fabric, Vec<String>) {
-        let mut fabric = Fabric::default();
+    /// Applies the comma-separated `name=value` overrides in `spec` to `self`.
+    /// Returns the modified `Fabric` and any unknown `name=value` tokens.
+    pub fn apply_spec(mut self, spec: &str) -> (Fabric, Vec<String>) {
         let mut unknown = Vec::new();
         for pair in spec.split(',').filter(|pair| !pair.trim().is_empty()) {
             let parsed = pair
@@ -180,18 +178,18 @@ impl Fabric {
                 .and_then(|(name, value)| Some((name.trim(), value.trim().parse::<f32>().ok()?)));
             let field = parsed.and_then(|(name, value)| {
                 let field = match name {
-                    "stretch" => &mut fabric.stretch,
-                    "most_stretch" => &mut fabric.most_stretch,
-                    "bend" => &mut fabric.bend,
-                    "damping" => &mut fabric.damping,
-                    "edge_damping" => &mut fabric.edge_damping,
-                    "inertia" => &mut fabric.inertia,
-                    "aero" => &mut fabric.aero,
-                    "thickness" => &mut fabric.thickness,
-                    "fold" => &mut fabric.fold,
-                    "self_friction" => &mut fabric.self_friction,
-                    "untangle" => &mut fabric.untangle,
-                    "along" => &mut fabric.along,
+                    "stretch" => &mut self.stretch,
+                    "most_stretch" => &mut self.most_stretch,
+                    "bend" => &mut self.bend,
+                    "damping" => &mut self.damping,
+                    "edge_damping" => &mut self.edge_damping,
+                    "inertia" => &mut self.inertia,
+                    "aero" => &mut self.aero,
+                    "thickness" => &mut self.thickness,
+                    "fold" => &mut self.fold,
+                    "self_friction" => &mut self.self_friction,
+                    "untangle" => &mut self.untangle,
+                    "along" => &mut self.along,
                     _ => return None,
                 };
                 Some((field, value))
@@ -201,7 +199,14 @@ impl Fabric {
                 None => unknown.push(pair.to_string()),
             }
         }
-        (fabric, unknown)
+        (self, unknown)
+    }
+
+    /// The defaults with the values that `spec` names changed, as
+    /// `bend=1e-1,damping=2`. It is a tuning aid. Returns the names it
+    /// does not know.
+    pub fn with(spec: &str) -> (Fabric, Vec<String>) {
+        Fabric::default().apply_spec(spec)
     }
 }
 
@@ -769,20 +774,27 @@ impl Pattern {
         if outer.is_empty() {
             return Err("no vertex is the skirt".into());
         }
+        let mut used = vec![false; count];
+        for corner in outer.iter().flatten() {
+            used[*corner as usize] = true;
+        }
+        let (owner_tree_of, is_inner_apron) = classify_outer_components(
+            &vertices,
+            &welded,
+            &outer,
+            &used,
+            (&on_loose, &on_robe, &cape),
+        );
         let mut number = vec![u32::MAX; count];
         let mut places = Vec::new();
         let mut skins = Vec::new();
         let mut rest_at = Vec::new();
         let mut hangs = Vec::new();
         let mut garments: Vec<Garment> = Vec::new();
-        // Each garment's name and class as derived, before a profiles file
-        // changes its class.
-        let mut derived: Vec<(String, Class)> = Vec::new();
+        // Each garment's name, class and inner-apron flag as derived, before a
+        // profiles file changes its class.
+        let mut derived: Vec<(String, Class, bool)> = Vec::new();
         let mut garment_of = Vec::new();
-        let mut used = vec![false; count];
-        for corner in outer.iter().flatten() {
-            used[*corner as usize] = true;
-        }
         for (vertex, &particle) in vertices.iter().zip(&welded) {
             let p = particle as usize;
             if !used[p] || number[p] != u32::MAX {
@@ -800,19 +812,28 @@ impl Pattern {
                 (false, true, false) => Class::Flap,
                 (false, false, _) => Class::RobeSkirt,
             };
-            let name = match (vertex.legs_skirt, vertex.source) {
+            let inner_apron = is_inner_apron[p];
+            let source = match inner_apron {
+                true => vertex.source.or(owner_tree_of[p]),
+                false => vertex.source,
+            };
+            let name = match (vertex.legs_skirt, source) {
                 (true, _) => sheets[vertex.sheet].name.clone(),
                 (false, Some(tree)) => trees[tree].name.clone(),
                 (false, None) => String::from("body"),
             };
             let index = (derived.iter())
-                .position(|(n, c)| *n == name && *c == class)
+                .position(|(n, c, a)| *n == name && *c == class && *a == inner_apron)
                 .unwrap_or_else(|| {
-                    derived.push((name.clone(), class));
+                    derived.push((name.clone(), class, inner_apron));
                     let mut garment = Garment {
                         name,
                         class,
-                        values: class.values(),
+                        values: if inner_apron {
+                            class.inner_apron_values()
+                        } else {
+                            class.values()
+                        },
                         set: Vec::new(),
                     };
                     for one in overrides {
@@ -881,11 +902,23 @@ impl Pattern {
             with_role(&[Role::Free, Role::Held]),
         );
         let values = |particle: usize| &garments[usize::from(garment_of[particle])].values;
+        const WAIST_STIFF: f32 = 3.5;
+        const WAIST_BLEND: f32 = 0.28;
         for hinge in &mut bends {
             hinge.damping = (hinge.corners.iter())
                 .filter(|&&k| hangs[k as usize] < 1.0)
                 .map(|&k| values(k as usize).fold_damping)
                 .fold(0.0, f32::max);
+            let taper = hinge
+                .corners
+                .iter()
+                .all(|&k| !values(k as usize).drawn_limbs && values(k as usize).reach == 0.0);
+            if taper {
+                let d = 0.5 * (along[hinge.corners[0] as usize] + along[hinge.corners[1] as usize]);
+                let t = (d / WAIST_BLEND).clamp(0.0, 1.0);
+                let s = 1.0 - t * t * (3.0 - 2.0 * t);
+                hinge.shape *= 1.0 + (WAIST_STIFF - 1.0) * s;
+            }
         }
         let lifts = (0..particles).map(|k| values(k).lift).collect();
         let floor_drops = (0..particles)
@@ -1220,8 +1253,17 @@ impl Pattern {
         let hang_limited: Vec<(u32, f32)> = (0..particles as u32)
             .filter_map(|k| {
                 let p = k as usize;
-                (weights[p] > 0.0 && hangs[p] < 1.0)
-                    .then(|| (k, along[p] * hangs[p] / (1.0 - hangs[p])))
+                if weights[p] <= 0.0 {
+                    return None;
+                }
+                let from_hang = (hangs[p] < 1.0).then(|| along[p] * hangs[p] / (1.0 - hangs[p]));
+                let from_reach = (values(p).reach > 0.0).then(|| along[p] * values(p).reach);
+                let limit = match (from_hang, from_reach) {
+                    (Some(a), Some(b)) => a.min(b),
+                    (Some(a), None) | (None, Some(a)) => a,
+                    (None, None) => return None,
+                };
+                Some((k, limit))
             })
             .collect();
         let active_edges: Vec<ActiveEdge> = edges
@@ -1596,6 +1638,83 @@ fn pin_hinged_pieces(facing: &[[u32; 3]], at: &[Vec3], pinned: &mut [bool]) -> u
         }
     }
     count
+}
+
+/// Finds connected components of `outer` triangles and detects any single-tree
+/// `RobeSkirt` inner front apron/tabard living alongside a multi-tree outer
+/// robe skirt. Returns `(owner_tree_of_particle, is_inner_apron_particle)`.
+fn classify_outer_components(
+    vertices: &[Vertex],
+    welded: &[u32],
+    outer: &[[u32; 3]],
+    used: &[bool],
+    (on_loose, on_robe, cape): (&[bool], &[bool], &[bool]),
+) -> (Vec<Option<usize>>, Vec<bool>) {
+    let count = used.len();
+    let mut comp: Vec<u32> = (0..count as u32).collect();
+    fn root(comp: &mut [u32], mut p: u32) -> u32 {
+        while comp[p as usize] != p {
+            comp[p as usize] = comp[comp[p as usize] as usize];
+            p = comp[p as usize];
+        }
+        p
+    }
+    for &[a, b, c] in outer {
+        for (one, other) in [(a, b), (b, c)] {
+            let (ra, rb) = (root(&mut comp, one), root(&mut comp, other));
+            comp[ra as usize] = rb;
+        }
+    }
+    let mut first_vertex = vec![None; count];
+    for (v_idx, &particle) in welded.iter().enumerate() {
+        let p = particle as usize;
+        if used[p] {
+            first_vertex[p].get_or_insert(v_idx);
+        }
+    }
+    let mut comp_trees: Vec<Vec<usize>> = vec![Vec::new(); count];
+    let mut only_robe_skirt = vec![true; count];
+    let mut any_used = vec![false; count];
+    for p in 0..count {
+        let Some(v_idx) = first_vertex[p] else {
+            continue;
+        };
+        let v = &vertices[v_idx];
+        let free = on_loose[p] && !v.legs_skirt;
+        let class = match (v.legs_skirt, free, cape[p] && !on_robe[p]) {
+            (true, ..) => Class::LegsSkirt,
+            (false, true, true) => Class::Cape,
+            (false, true, false) => Class::Flap,
+            (false, false, _) => Class::RobeSkirt,
+        };
+        let r = root(&mut comp, p as u32) as usize;
+        any_used[r] = true;
+        if class != Class::RobeSkirt {
+            only_robe_skirt[r] = false;
+        }
+        if let Some(tree) = v.source
+            && !comp_trees[r].contains(&tree)
+        {
+            comp_trees[r].push(tree);
+        }
+    }
+    let has_outer_robe =
+        (0..count).any(|r| any_used[r] && only_robe_skirt[r] && comp_trees[r].len() >= 2);
+    let mut owner_tree_of = vec![None; count];
+    let mut is_inner_apron = vec![false; count];
+    if has_outer_robe {
+        for p in 0..count {
+            if !used[p] {
+                continue;
+            }
+            let r = root(&mut comp, p as u32) as usize;
+            if only_robe_skirt[r] && comp_trees[r].len() == 1 {
+                owner_tree_of[p] = Some(comp_trees[r][0]);
+                is_inner_apron[p] = true;
+            }
+        }
+    }
+    (owner_tree_of, is_inner_apron)
 }
 
 /// Each particle's shortest path along the edges from a pinned particle,
@@ -2259,6 +2378,24 @@ impl Cloth {
         let keep = (-self.fabric.damping * h).exp();
         let still_air = self.air.is_still();
         let same_frame = inertia == 1.0 && felt == delta;
+        const WAKE_MIN_SPEED: f32 = 0.5;
+        const WAKE_FULL_SPEED: f32 = 2.5;
+        const WAKE_SHARE: f32 = 0.38;
+        let body_vel_local = to_anchor * ((anchor_to.translation - anchor_from.translation) / h);
+        let wake_speed = body_vel_local.length();
+        let wake = (wake_speed > WAKE_MIN_SPEED).then(|| {
+            let t = ((wake_speed - WAKE_MIN_SPEED) / (WAKE_FULL_SPEED - WAKE_MIN_SPEED))
+                .clamp(0.0, 1.0);
+            let amp = wake_speed * (t * t * (3.0 - 2.0 * t)) * WAKE_SHARE;
+            let flow = -body_vel_local / wake_speed;
+            let up = (to_anchor * Vec3::Z).normalize_or(Vec3::Z);
+            let side = flow
+                .cross(up)
+                .try_normalize()
+                .unwrap_or_else(|| flow.any_orthonormal_vector());
+            let up_perp = side.cross(flow);
+            (amp, flow, side, up_perp, self.air.clock())
+        });
         let weights = &self.pattern.weights;
         for (index, &w) in weights.iter().enumerate() {
             let start = self.positions[index];
@@ -2281,7 +2418,7 @@ impl Cloth {
                     // A particle's speed is against the world for the share of
                     // the anchor's movement it feels (`Fabric::inertia`), so the
                     // air moves only by the rest of that movement.
-                    let air = if still_air && same_frame {
+                    let mut air = if still_air && same_frame {
                         Vec3::ZERO
                     } else {
                         let wind = if still_air {
@@ -2296,6 +2433,15 @@ impl Cloth {
                             (delta.point(start) - start - felt_move) / h + wind
                         }
                     };
+                    if let Some((wake_amp, flow, side, up_perp, clock)) = wake {
+                        let s = start.dot(flow);
+                        let u = start.dot(side);
+                        let wave_v = 0.65 * (5.2 * s - 11.5 * clock + 1.6 * u).sin()
+                            + 0.35 * (9.0 * s - 19.5 * clock - 3.2 * u + 1.3).sin();
+                        let wave_s = 0.60 * (4.5 * s - 9.5 * clock - 2.4 * u + 2.1).sin()
+                            + 0.40 * (8.2 * s - 17.0 * clock + 3.8 * u + 0.5).sin();
+                        air += up_perp * (wave_v * wake_amp) + side * (wave_s * wake_amp * 0.75);
+                    }
                     let lift = self.pattern.lifts[index];
                     velocity = aerodynamic(
                         velocity,

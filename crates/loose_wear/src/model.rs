@@ -16,7 +16,7 @@ use asset_odyssey::model::ModelIr;
 use glam::{Mat4, Vec3};
 use loose::{
     Body, Class, Fabric, Frame, Link, Pattern, Place, Point, Rig, Settings, Sheet, Skeleton,
-    Override, Solver, Worn,
+    Solver, Worn,
 };
 use ragdoll::Template;
 use std::sync::Arc;
@@ -164,6 +164,7 @@ pub struct Model {
 /// sheets is.
 pub struct Skirt {
     pub pattern: Arc<Pattern>,
+    pub fabric: Fabric,
     pub meshes: Vec<usize>,
     /// Each sheet's node and its number of vertices, to find its mesh's
     /// entity in play.
@@ -303,8 +304,7 @@ impl Model {
             ..Settings::default()
         };
         let hair = crate::hair::hairdo((ir, head), &skeleton, body.as_ref(), settings);
-        let sheet = (body.as_ref())
-            .and_then(|body| skirt(ir, &found, &skeleton, body, &profile.garments));
+        let sheet = (body.as_ref()).and_then(|body| skirt(ir, &found, &skeleton, body, &profile));
         let kinds: &[Kind] = match sheet {
             Some(_) => &BESIDE_SHEET,
             None => &SIMULATED,
@@ -367,18 +367,36 @@ impl Model {
     }
 }
 
+/// The raw `KJK_CLOTH_TUNE` string (validated once).
+fn tune_spec() -> &'static str {
+    static SPEC: OnceLock<String> = OnceLock::new();
+    SPEC.get_or_init(|| {
+        let spec = std::env::var("KJK_CLOTH_TUNE").unwrap_or_default();
+        let (_, unknown) = Fabric::with(&spec);
+        if !unknown.is_empty() {
+            warn!("KJK_CLOTH_TUNE does not understand {unknown:?}");
+        }
+        spec
+    })
+}
+
 /// The cloth's values, with those that `KJK_CLOTH_TUNE` names changed
 /// (`loose::Fabric::with`), a tuning aid.
 pub fn fabric() -> Fabric {
     static FABRIC: OnceLock<Fabric> = OnceLock::new();
-    *FABRIC.get_or_init(|| {
-        let spec = std::env::var("KJK_CLOTH_TUNE").unwrap_or(String::new());
-        let (fabric, unknown) = Fabric::with(&spec);
-        if !unknown.is_empty() {
-            warn!("KJK_CLOTH_TUNE does not understand {unknown:?}");
-        }
-        fabric
-    })
+    *FABRIC.get_or_init(|| Fabric::with(tune_spec()).0)
+}
+
+/// Resolves a body's `Fabric` from defaults, its profile `[<body>.fabric]`,
+/// and `KJK_CLOTH_TUNE` (which always wins).
+fn fabric_for(overrides: &crate::profiles::FabricOverride) -> Fabric {
+    let base = overrides.apply(Fabric::default());
+    let spec = tune_spec();
+    if spec.is_empty() {
+        base
+    } else {
+        base.apply_spec(spec).0
+    }
 }
 
 fn has_legs_skirt(name: &str) -> bool {
@@ -394,8 +412,9 @@ fn skirt(
     found: &finder::Rig,
     skeleton: &Skeleton,
     body: &Body,
-    overrides: &[Override],
+    profile: &crate::profiles::Profile,
 ) -> Option<Skirt> {
+    let overrides = &profile.garments;
     let trees: Vec<Worn> = (found.trees.iter())
         .filter_map(|tree| {
             let class = match tree.kind {
@@ -487,12 +506,13 @@ fn skirt(
     }
     let hangs: Vec<Vec<Option<f32>>> = sheets.iter().map(|sheet| sheet.hangs.clone()).collect();
     let in_legs = hangs.iter().flatten().filter(|hang| hang.is_some()).count();
+    let cloth_fabric = fabric_for(&profile.fabric);
     let pattern = Pattern::new(
         &sheets,
         skeleton,
         body,
         (&trees, &hung_from, overrides),
-        &fabric(),
+        &cloth_fabric,
         &Settings::default(),
     )
     .inspect_err(|why| warn!("{}: no cloth sheet: {why}", ir.name))
@@ -525,6 +545,7 @@ fn skirt(
         .collect();
     Some(Skirt {
         pattern: Arc::new(pattern),
+        fabric: cloth_fabric,
         meshes,
         sheets,
         hangs,

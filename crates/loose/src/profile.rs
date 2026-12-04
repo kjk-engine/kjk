@@ -53,9 +53,22 @@ impl Class {
             self_collision: !flap,
             edge_separation: !legs,
             fold_damping: if legs { FOLD_DAMPING } else { 0.0 },
+            reach: 0.0,
             floor_follows_skin: legs,
             one_sided_body: cape || flap,
             drawn_limbs: cape,
+        }
+    }
+
+    /// Values for a single-tree inner front apron/tabard inside a multi-tree
+    /// outer robe skirt (`RobeSkirt`). Prevents flipping up and trapping over
+    /// the chest/belly capsules or poking through the back of the outer robe.
+    pub(crate) fn inner_apron_values(self) -> Values {
+        Values {
+            lift: FLAP_LIFT,
+            self_collision: false,
+            reach: INNER_APRON_REACH,
+            ..self.values()
         }
     }
 }
@@ -63,6 +76,10 @@ impl Class {
 /// The share of the air's lift that a flap feels. With all of it, the
 /// wind held Revan's front flap out sideways in a stiff slant.
 const FLAP_LIFT: f32 = 0.1;
+
+/// Maximum travel from skinned place (as a share of chain rest length along
+/// the sheet) for an inner apron/flap inside a multi-tree outer robe skirt.
+const INNER_APRON_REACH: f32 = 0.65;
 
 /// The damping coefficient β of a legs skirt's folds (seconds). Its folds
 /// held between particles on the legs rang against the edges' hard limit.
@@ -88,6 +105,9 @@ pub struct Values {
     /// The damping of the garment's folds where a corner hangs from the
     /// legs (`Pattern::hangs`).
     pub fold_damping: f32,
+    /// The share of its rest length along the sheet that a free particle may
+    /// move away from its skinned place (metres per metre, 0 for no cap).
+    pub reach: f32,
     /// Whether the floor drops under a particle that hangs from the legs
     /// to where its leg is, by up to a stair.
     pub floor_follows_skin: bool,
@@ -129,6 +149,7 @@ pub struct Override {
     pub self_collision: Option<bool>,
     pub edge_separation: Option<bool>,
     pub fold_damping: Option<f32>,
+    pub reach: Option<f32>,
     pub floor_follows_skin: Option<bool>,
     pub one_sided_body: Option<bool>,
     pub drawn_limbs: Option<bool>,
@@ -163,6 +184,7 @@ impl Override {
         };
         put("lift", self.lift, &mut v.lift);
         put("fold damping", self.fold_damping, &mut v.fold_damping);
+        put("reach", self.reach, &mut v.reach);
         let mut put = |name: &'static str, value: Option<bool>, field: &mut bool| {
             if let Some(value) = value {
                 *field = value;
@@ -171,7 +193,11 @@ impl Override {
         };
         put("self collision", self.self_collision, &mut v.self_collision);
         put("edges apart", self.edge_separation, &mut v.edge_separation);
-        put("floor follows skin", self.floor_follows_skin, &mut v.floor_follows_skin);
+        put(
+            "floor follows skin",
+            self.floor_follows_skin,
+            &mut v.floor_follows_skin,
+        );
         put("one-sided body", self.one_sided_body, &mut v.one_sided_body);
         put("drawn limbs", self.drawn_limbs, &mut v.drawn_limbs);
     }
@@ -239,17 +265,22 @@ pub(crate) fn print(
         );
         let _ = writeln!(
             out,
-            "    lift {:.2}  self collision {}  edges apart {}  fold damping {:.2}  floor follows skin {}  one-sided body {}  drawn limbs {}",
+            "    lift {:.2}  self collision {}  edges apart {}  fold damping {:.2}  reach {:.2}  floor follows skin {}  one-sided body {}  drawn limbs {}",
             v.lift,
             yes(v.self_collision),
             yes(v.edge_separation),
             v.fold_damping,
+            v.reach,
             yes(v.floor_follows_skin),
             yes(v.one_sided_body),
             yes(v.drawn_limbs),
         );
         if !garment.set.is_empty() {
-            let _ = writeln!(out, "    set by the profiles file: {}", garment.set.join(", "));
+            let _ = writeln!(
+                out,
+                "    set by the profiles file: {}",
+                garment.set.join(", ")
+            );
         }
     }
     let _ = writeln!(out, "sheets (drawn vertices)");

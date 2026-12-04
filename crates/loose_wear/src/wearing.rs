@@ -3,7 +3,7 @@
 use glam::Vec3;
 use loose::{Cloth, Frame, Gusts, Puff, Settings, Solver, Tress};
 
-use crate::model::{KEYS_FAKE, Model, fabric};
+use crate::model::{KEYS_FAKE, Model};
 
 /// One body's solvers between frames, in play or in a viewer, and the
 /// turns of its loose bones from its last step.
@@ -34,7 +34,7 @@ impl Wearing {
         Wearing {
             solver: model.solver.clone(),
             cloth: (model.sheet.as_ref())
-                .map(|sheet| Cloth::new(sheet.pattern.clone(), fabric(), Settings::default())),
+                .map(|sheet| Cloth::new(sheet.pattern.clone(), sheet.fabric, Settings::default())),
             tress: (model.hair.as_ref()).map(|hair| Tress::new(hair.tresses.clone())),
             nodes: model.nodes,
             head_rest: (model.hair.as_ref()).map_or(Vec::new(), |hair| hair.head_rest.clone()),

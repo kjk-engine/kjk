@@ -14,12 +14,51 @@
 #   self_collision = false    # whether it keeps off the rest of the cloth
 #   edge_separation = true    # whether its edges keep apart from the others
 #   fold_damping = 0.0        # seconds, for folds that hang from the legs
+#   reach = 0.65              # max move from skinned place (share of rest length)
 #   floor_follows_skin = false
 #   one_sided_body = true     # keeps off the body only on its own side
 #   drawn_limbs = false       # keeps off the arms and hands as drawn
+#
+#   [pmbmm.fabric]            # overrides for loose::Fabric fields
+#   bend = 0.0025
+#   aero = 0.35
+#   along = 0.3
+#   damping = 1.8
 #
 #   [n_darthrevan.body."thigh left"]
 #   radius_offset = 0.025     # metres added to every radius of the part
 #
 # KJK_LOOSE_PROFILES=<file> reads that file in place of this one, to try a
 # change without building kjk again.
+
+# Jal Shey Neophyte / Zeison Sha plated armor: heavier, stiffer linked plates
+# rather than light woven cloth blowing loosely in wind.
+[pmbmm.fabric]
+bend = 0.0025
+aero = 0.35
+along = 0.3
+damping = 1.8
+
+[pmbmm.garment.lrobe1_g]
+lift = 0.15
+
+[pmbmm.garment.mrobe1_g]
+lift = 0.15
+
+[pmbmm.garment.rrobe1_g]
+lift = 0.15
+
+[pfbmm.fabric]
+bend = 0.0025
+aero = 0.35
+along = 0.3
+damping = 1.8
+
+[pfbmm.garment.lrobe1_g]
+lift = 0.15
+
+[pfbmm.garment.mrobe1_g]
+lift = 0.15
+
+[pfbmm.garment.rrobe1_g]
+lift = 0.15

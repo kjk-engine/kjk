@@ -224,6 +224,11 @@ impl Air {
         self.wind
     }
 
+    #[inline]
+    pub(crate) fn clock(&self) -> f32 {
+        self.gusts.clock
+    }
+
     /// The air's speed at `point` (metres a second, world space, +Z up).
     #[inline]
     pub(crate) fn at(&self, point: Vec3) -> Vec3 {
