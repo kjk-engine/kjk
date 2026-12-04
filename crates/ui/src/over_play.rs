@@ -402,7 +402,7 @@ impl OverPlay {
         let block = match &state.floating {
             Some(placed) => placed.block,
             None => {
-                fresh = self.hud.target_block(frame, window, None);
+                fresh = self.hud.target_overlay(frame, window, None).0;
                 fresh.as_ref()
             }
         };

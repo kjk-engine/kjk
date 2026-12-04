@@ -15,6 +15,7 @@ mod formats;
 mod galaxy;
 mod hitmarker;
 mod hud;
+mod interaction_reticle;
 mod layout_files;
 mod lobby;
 mod map_page;
@@ -88,6 +89,7 @@ pub fn all() -> Vec<Check> {
     checks.extend(vm_screens::all());
     checks.extend(hud::all());
     checks.extend(reticle::all());
+    checks.extend(interaction_reticle::all());
     checks.extend(block_reticle::all());
     checks.extend(hitmarker::all());
     checks.extend(minimap::all());
@@ -118,6 +120,8 @@ pub fn all() -> Vec<Check> {
     }
     checks.extend(menus::display_options());
     checks.extend(menus::interface_options());
+    checks.extend(menus::camera_options());
+    checks.extend(menus::reticle_options());
     checks.extend(menus::saber_options());
     checks.extend(menus::option_list_rows());
     checks.extend(menus::feedback_options());

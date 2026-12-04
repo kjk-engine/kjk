@@ -8,7 +8,15 @@
 //! `camera.height`, `camera.shoulder`, `camera.fov`), a choice
 //! (`camera.tracking`) and a check box (`camera.body_fade`); a preset
 //! (`camera.preset`) sets the four sliders at once, and names the one they
-//! match (`custom` when none).
+//! match (`custom` when none). The melee camera (`camera.melee.…`) and the
+//! guns' camera (`camera.gun.…`) each have the same four sliders and the
+//! same presets. Each also has a check box (`camera.melee.same`,
+//! `camera.gun.same`) that makes it use the default camera's settings
+//! instead of its own.
+//! The default camera's page also has Always Face Forward
+//! (`camera.face_forward`, off by default). Off, the character stands
+//! still with its weapons put away while the mouse turns the camera around
+//! it, and turns to face where the camera looks once it moves.
 
 use bevy::prelude::*;
 
@@ -79,9 +87,24 @@ const SLIDERS: [&Slider; 4] = [&RANGE, &HEIGHT, &SHOULDER, &FOV];
 pub(crate) const PRESET: &str = "camera.preset";
 pub(crate) const TRACKING: &str = "camera.tracking";
 pub(crate) const BODY_FADE: &str = "camera.body_fade";
-/// Where the camera goes while a gun is in hand: a preset's framing, or
-/// `same` for the camera's own.
+/// Whether the camera glides between the default, melee and guns cameras
+/// (`true`), or jumps to the next one at once (`false`).
+pub(crate) const GLIDE: &str = "camera.glide";
+/// Whether the watched character always faces where the camera looks
+/// (`true`), or, with its weapons put away, stands still while the camera
+/// turns around it until it moves (`false`, the default, also while unset:
+/// `Orbit::standing`).
+pub(crate) const FACE_FORWARD: &str = "camera.face_forward";
+/// The guns' camera preset.
 pub(crate) const GUN: &str = "camera.gun";
+/// Whether the guns use the default camera's settings (`true`) or their
+/// own.
+pub(crate) const GUN_SAME: &str = "camera.gun.same";
+/// The melee camera's preset.
+pub(crate) const MELEE_PRESET: &str = "camera.melee";
+/// Whether melee weapons and the fists use the default camera's settings
+/// (`true`) or their own.
+pub(crate) const MELEE_SAME: &str = "camera.melee.same";
 
 /// The presets: each one's name and where it puts the range, height,
 /// shoulder and field of view sliders.
@@ -101,26 +124,57 @@ const PRESETS: [(&str, [&str; 4]); 4] = [
 ];
 
 /// The guns' range slider's setting (the zoom moves it while a gun is
-/// readied).
+/// readied and the guns have their own camera).
 pub(crate) const GUN_RANGE_KEY: &str = "camera.gun.range";
+/// The melee camera's range slider's setting (the zoom moves it while a
+/// melee weapon or the fists are readied and melee has its own camera).
+pub(crate) const MELEE_RANGE_KEY: &str = "camera.melee.range";
 
-/// A camera's four sliders and the preset they are named by: the camera's
-/// own (melee, empty hands) and the guns'.
+/// A camera's four sliders, the preset they are named by, and the check
+/// box that makes it use the default camera's settings instead, with that
+/// check box's default (none for the default camera itself); and a setting
+/// of its own page besides, with its default (the default camera's Always
+/// Face Forward).
 pub(crate) struct Profile {
     pub(crate) preset: &'static str,
+    same: Option<(&'static str, &'static str)>,
+    own: Option<(&'static str, &'static str)>,
     keys: [&'static str; 4],
     defaults: [&'static str; 4],
 }
 
-pub(crate) const MELEE: Profile = Profile {
+/// The default camera. The camera uses it while the watched character's
+/// weapons are put away, and for every weapon whose camera uses the
+/// default camera's settings.
+pub(crate) const DEFAULT: Profile = Profile {
     preset: PRESET,
+    same: None,
+    own: Some((FACE_FORWARD, "false")),
     keys: [RANGE.key, HEIGHT.key, SHOULDER.key, FOV.key],
     defaults: PRESETS[0].1,
 };
 
-/// Over the shoulder by default.
+/// The melee camera, for lightsabers, vibroblades, stun batons and the
+/// fists. It uses the default camera's settings by default.
+pub(crate) const MELEE: Profile = Profile {
+    preset: MELEE_PRESET,
+    same: Some((MELEE_SAME, "true")),
+    own: None,
+    keys: [
+        MELEE_RANGE_KEY,
+        "camera.melee.height",
+        "camera.melee.shoulder",
+        "camera.melee.fov",
+    ],
+    defaults: PRESETS[0].1,
+};
+
+/// The guns' camera, for blasters. It has its own settings by default,
+/// over the shoulder.
 pub(crate) const GUNS: Profile = Profile {
     preset: GUN,
+    same: Some((GUN_SAME, "false")),
+    own: None,
     keys: [
         GUN_RANGE_KEY,
         "camera.gun.height",
@@ -130,9 +184,10 @@ pub(crate) const GUNS: Profile = Profile {
     defaults: PRESETS[1].1,
 };
 
-const PROFILES: [&Profile; 2] = [&MELEE, &GUNS];
+const PROFILES: [&Profile; 3] = [&DEFAULT, &MELEE, &GUNS];
 
-/// The guns' preset that turns their framing off: the camera's own.
+/// The guns' preset that an older settings file used for "the camera's
+/// own framing" (`retire_same`).
 const SAME: &str = "same";
 
 impl Profile {
@@ -146,11 +201,24 @@ impl Profile {
         }))
     }
 
+    /// Its own framing as `value` reads it, or none while its check box
+    /// says it uses the default camera's settings.
+    fn own_framing<'a>(&self, value: &impl Fn(&str) -> Option<&'a str>) -> Option<Framing> {
+        let uses_default = self
+            .same
+            .is_some_and(|(key, default)| value(key).unwrap_or(default) == "true");
+        (!uses_default).then(|| self.framing(value))
+    }
+
     /// Its settings and their defaults.
     pub(crate) fn defaults(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
         let preset = PRESETS.iter().find(|(_, shares)| *shares == self.defaults);
         let named = preset.map_or("custom", |(name, _)| name);
-        std::iter::once((self.preset, named)).chain(self.keys.into_iter().zip(self.defaults))
+        self.same
+            .into_iter()
+            .chain(self.own)
+            .chain(std::iter::once((self.preset, named)))
+            .chain(self.keys.into_iter().zip(self.defaults))
     }
 
     /// The settings `name`'s preset sets: its sliders (none for a name no
@@ -187,17 +255,37 @@ pub(crate) fn slider_of(key: &str) -> Option<&'static Profile> {
         .find(|profile| profile.keys.contains(&key))
 }
 
-/// The camera page's settings and their defaults: the camera's own
-/// profile, how it follows, the body's fade.
-pub(crate) fn camera_defaults() -> impl Iterator<Item = (&'static str, &'static str)> {
-    MELEE
-        .defaults()
-        .chain([(TRACKING, "ja"), (BODY_FADE, "true")])
+/// Every camera setting and its default: whether the camera glides between
+/// cameras, how it follows, whether the body fades, and all three cameras.
+/// The camera page's Default button puts all of them back.
+pub(crate) fn defaults() -> impl Iterator<Item = (&'static str, &'static str)> {
+    [
+        (GLIDE, "true"),
+        (TRACKING, "ja"),
+        (BODY_FADE, "true"),
+        (ui::draw::LOW_HEALTH_VIGNETTE, "true"),
+    ]
+    .into_iter()
+    .chain(PROFILES.into_iter().flat_map(Profile::defaults))
 }
 
-/// Every camera setting and its default, for the settings' table.
-pub(crate) fn defaults() -> impl Iterator<Item = (&'static str, &'static str)> {
-    camera_defaults().chain(GUNS.defaults())
+/// An older settings file's guns preset `same` (the guns using the
+/// camera's own framing) becomes the guns' check box turned on, and the
+/// guns' preset is named again from their sliders. True when it changed
+/// something.
+pub(crate) fn retire_same(read: &mut std::collections::BTreeMap<String, String>) -> bool {
+    if read.get(GUN).map(String::as_str) != Some(SAME) {
+        return false;
+    }
+    let named = GUNS.preset_named(|key| {
+        read.get(key).map(String::as_str).or_else(|| {
+            let i = GUNS.keys.iter().position(|own| *own == key)?;
+            Some(GUNS.defaults[i])
+        })
+    });
+    read.insert(GUN.into(), named.into());
+    read.insert(GUN_SAME.into(), "true".into());
+    true
 }
 
 /// How closely the camera follows: JA's damping, a stiffer one, or none.
@@ -301,11 +389,23 @@ impl Framing {
 /// The camera the options ask for.
 #[derive(Resource, Debug, Clone, Copy, PartialEq)]
 pub struct CameraTune {
+    /// The default camera's framing.
     pub framing: Framing,
-    /// While a gun is in the watched character's hand (none: `framing`).
+    /// While a melee weapon or the fists are readied in the watched
+    /// character's hands (none: `framing`).
+    pub melee: Option<Framing>,
+    /// While a gun is readied in the watched character's hand (none:
+    /// `framing`).
     pub gun: Option<Framing>,
+    /// Whether the camera glides between the default, melee and guns
+    /// cameras; off, it jumps to the next one at once.
+    pub glide: bool,
     pub tracking: Tracking,
     pub body_fade: bool,
+    /// Whether the watched character always faces where the camera looks
+    /// (`FACE_FORWARD`, off unless set to `true`); off, it stands still while the camera turns
+    /// around it, with its weapons put away, until it moves.
+    pub face_forward: bool,
 }
 
 impl Default for CameraTune {
@@ -318,10 +418,15 @@ impl CameraTune {
     /// From the settings `value` reads (none: each default).
     pub fn from_settings<'a>(value: impl Fn(&str) -> Option<&'a str>) -> CameraTune {
         CameraTune {
-            framing: MELEE.framing(&value),
-            gun: (value(GUN) != Some(SAME)).then(|| GUNS.framing(&value)),
+            framing: DEFAULT.framing(&value),
+            melee: MELEE.own_framing(&value),
+            gun: GUNS
+                .own_framing(&value)
+                .filter(|_| value(GUN) != Some(SAME)),
+            glide: value(GLIDE).is_none_or(|on| on != "false"),
             tracking: Tracking::named(value(TRACKING).unwrap_or("ja")),
             body_fade: value(BODY_FADE).is_none_or(|on| on != "false"),
+            face_forward: value(FACE_FORWARD) == Some("true"),
         }
     }
 }
@@ -349,8 +454,9 @@ pub(crate) const NEAREST: &str = "0.00";
 
 /// The camera turned around the character while the orbit key is held
 /// (degrees over the view: yaw to the left, pitch down), easing back
-/// behind it once let go; and the zoom asked for and not taken yet (steps,
-/// in above 0).
+/// behind it once let go, or while the character stands (`standing`),
+/// staying where it is turned; and the zoom asked for and not taken yet
+/// (steps, in above 0).
 #[derive(Resource, Debug, Default)]
 pub struct Orbit {
     pub yaw: f32,
@@ -366,6 +472,34 @@ pub struct Orbit {
     /// A run's commands hold the orbit, turning to this yaw and pitch
     /// (`script`).
     scripted: Option<[f32; 2]>,
+    /// The character may stand still while the camera turns around it
+    /// (`play_view` says so each frame): the third-person camera has the
+    /// view, the weapons are put away, and Always Face Forward is off
+    /// (`CameraTune::face_forward`).
+    pub(crate) may_stand: bool,
+    /// The character stands still while the mouse (a pad's right stick, a
+    /// run's `ui look`) turns the camera around it, not the character
+    /// (`PlayerInput::read`). It ends as the character moves.
+    pub(crate) standing: bool,
+    /// The character moves with the keys or the left stick while it may
+    /// stand: it faces the way they point from where the camera looks, and
+    /// runs forward that way, never backward or aside (`PlayerInput::read`
+    /// sends their push as forward only).
+    pub(crate) running: bool,
+    /// The orbit's turn belongs to standing or running (`may_stand`), and
+    /// goes to the character once it may stand no longer.
+    loose: bool,
+    /// The turn the character takes this frame (x to the right, y down, as
+    /// `Look::turn` takes them): as it starts to move, or the keys point
+    /// another way, it faces the way they point from where the camera
+    /// looks; as it may stand no longer, it faces where the camera looks.
+    /// The camera stays where it was either way (`play_view` holds its
+    /// heading while the view catches up).
+    pub(crate) hand: Vec2,
+    /// The mouse's (the right stick's) turn this frame, as `hand`, of the
+    /// character or of the camera around it: the camera holding its
+    /// heading through a hand turns with it (`play_view`).
+    pub(crate) turned: Vec2,
 }
 
 /// How fast a run's commands turn the orbit (degrees a second).
@@ -425,25 +559,63 @@ pub(crate) struct CameraInput<'w, 's> {
     motion: Option<Res<'w, bevy::input::mouse::AccumulatedMouseMotion>>,
     wheel: MessageReader<'w, 's, bevy::input::mouse::MouseWheel>,
     screens: Option<Res<'w, crate::ui_view::UiOpen>>,
+    power_wheel: Option<Res<'w, crate::wheel_view::Wheel>>,
     cursors: Query<'w, 's, &'static bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>,
+    autopilot: Option<Res<'w, crate::target_view::Autopilot>>,
+}
+
+/// Whether the player moves the character this frame: a movement key held,
+/// the left stick pushed, or a walk to a target under way (`target_view`).
+fn moving(actions: &crate::pad::Actions, walking: bool) -> bool {
+    use crate::settings::Action;
+    let keys = [
+        Action::Forward,
+        Action::Backward,
+        Action::Left,
+        Action::Right,
+    ];
+    walking || actions.stick != Vec2::ZERO || keys.into_iter().any(|key| actions.held(key))
+}
+
+/// The way the movement keys or the left stick move the character this
+/// frame, degrees from where the camera looks (to the left above 0, back
+/// toward the camera at 180), none while they do not move it.
+fn going(actions: &crate::pad::Actions) -> Option<f32> {
+    use crate::settings::Action;
+    let key = |action| f32::from(u8::from(actions.held(action)));
+    let ahead = key(Action::Forward) - key(Action::Backward) + actions.stick.y;
+    let right = key(Action::Right) - key(Action::Left) + actions.stick.x;
+    (ahead != 0.0 || right != 0.0).then(|| (-right).atan2(ahead).to_degrees())
 }
 
 /// The orbit and the zoom from this frame's input: the zoom keys; with the
 /// orbit held, the mouse turning the camera around (a pad's right stick
-/// across, its push up or down zooming) and the wheel zooming.
+/// across, its push up or down zooming) and the wheel zooming. While the
+/// character may stand (`Orbit::may_stand`) and does not move, the mouse
+/// turns the camera around it too, and the camera stays there; as it moves,
+/// it faces the way the keys point from where the camera looks and runs
+/// forward; once it may stand no longer, it faces where the camera looks
+/// (`Orbit::hand`).
 pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<Orbit>) {
     use crate::settings::Action;
     let wheel = crate::pick_view::turned(&mut input.wheel);
+    orbit.hand = Vec2::ZERO;
+    orbit.turned = Vec2::ZERO;
     if let Some(to) = orbit.scripted {
         let most = SCRIPT_TURN * time.delta_secs();
         orbit.held = true;
+        orbit.standing = false;
+        orbit.running = false;
         orbit.yaw += (to[0] - orbit.yaw).clamp(-most, most);
         orbit.pitch += (to[1].clamp(-ORBIT_PITCH, ORBIT_PITCH) - orbit.pitch).clamp(-most, most);
         return;
     }
-    let open = input.screens.as_ref().is_some_and(|open| open.0);
+    let open = input.screens.as_ref().is_some_and(|open| open.0)
+        || input.power_wheel.as_ref().is_some_and(|wheel| wheel.open);
     let Some(actions) = input.actions.as_deref().filter(|_| !open) else {
         orbit.held = false;
+        orbit.standing = false;
+        orbit.running = false;
         return;
     };
     orbit.zoom += f32::from(u8::from(actions.pressed(Action::ZoomIn)))
@@ -456,15 +628,65 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
         orbit.zoom += wheel;
     }
     orbit.held = orbit.free && key;
-    if orbit.held {
-        let mouse = crate::sim_host::mouse_look(
+    let mouse = || {
+        crate::sim_host::mouse_look(
             input.motion.as_deref(),
             input.feel.as_deref(),
             crate::sim_host::grabbed(input.cursors.iter()),
-        );
+        )
+    };
+    if orbit.held {
+        let mouse = mouse();
+        orbit.standing = false;
+        orbit.running = false;
+        orbit.turned = Vec2::new(mouse.x + actions.turn.x, mouse.y);
         orbit.yaw = around(orbit.yaw - mouse.x - actions.turn.x);
         orbit.pitch = (orbit.pitch + mouse.y).clamp(-ORBIT_PITCH, ORBIT_PITCH);
         orbit.zoom -= actions.turn.y * PAD_ZOOM;
+        return;
+    }
+    let walking = (input.autopilot.as_deref()).is_some_and(|pilot| pilot.command.is_some());
+    orbit.turned = mouse() + actions.turn + actions.look;
+    orbit.running = false;
+    if orbit.may_stand {
+        orbit.loose = true;
+        orbit.standing = !moving(actions, walking);
+        if orbit.standing {
+            // Standing, the mouse and the right stick turn the camera
+            // around the character, and it stays where they leave it.
+            let turn = orbit.turned;
+            orbit.yaw = around(orbit.yaw - turn.x);
+            orbit.pitch = (orbit.pitch + turn.y).clamp(-ORBIT_PITCH, ORBIT_PITCH);
+            return;
+        }
+        // Moving, the character faces the way the keys or the stick point
+        // from where the camera looks, and runs forward that way
+        // (`running`, `PlayerInput::read`): never backward or aside. The
+        // camera turns around it as far the other way, so it stays put; the
+        // mouse turns both. A walk to a target faces where the camera looks.
+        let way = going(actions);
+        orbit.running = way.is_some();
+        let way = way.unwrap_or(0.0);
+        let turn = around(way + orbit.yaw);
+        if turn.abs() > ORBIT_DONE || orbit.pitch != 0.0 {
+            orbit.hand = Vec2::new(-turn, orbit.pitch);
+        }
+        orbit.yaw = -way;
+        orbit.pitch = 0.0;
+        return;
+    }
+    orbit.standing = false;
+    if std::mem::take(&mut orbit.loose) {
+        // The character may stand no longer (a weapon drawn, Always Face
+        // Forward on): it turns to face where the camera looks, and the
+        // camera stays put. Once another camera has the view (a
+        // conversation's, the own eyes), the character keeps its facing
+        // and the third-person camera comes back behind it.
+        if orbit.free {
+            orbit.hand = Vec2::new(-orbit.yaw, orbit.pitch);
+        }
+        orbit.yaw = 0.0;
+        orbit.pitch = 0.0;
         return;
     }
     let back = (time.delta_secs() * ORBIT_RETURN).min(1.0);
@@ -557,13 +779,42 @@ pub(crate) fn fade_near(
     }
 }
 
+/// The orbit in a run's `dump`: its turn, and whether the orbit key holds
+/// it, the character may stand and stands (`Orbit`).
+fn orbit_fact(
+    orbit: Res<Orbit>,
+    facts: Option<ResMut<console::DumpFacts>>,
+    due: Option<Res<console::DumpDue>>,
+) {
+    let (Some(mut facts), true) = (facts, due.is_some_and(|due| due.0)) else {
+        return;
+    };
+    facts.0.insert(
+        "orbit".into(),
+        serde_json::json!({
+            "yaw": orbit.yaw,
+            "pitch": orbit.pitch,
+            "held": orbit.held,
+            "may_stand": orbit.may_stand,
+            "standing": orbit.standing,
+            "running": orbit.running,
+        }),
+    );
+}
+
 pub struct CameraTunePlugin;
 
 impl Plugin for CameraTunePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Orbit>()
             .init_resource::<OwnNear>()
-            .add_systems(PreUpdate, steer.after(crate::pad::Sampled))
+            // After the run's commands put their keys and turns in the actions
+            // (`pick_view`), so standing sees them the same frame.
+            .add_systems(
+                PreUpdate,
+                steer.after(crate::pad::Sampled).after(crate::pick_view::Picked),
+            )
+            .add_systems(Update, orbit_fact)
             .add_systems(
                 PostUpdate,
                 fade_near

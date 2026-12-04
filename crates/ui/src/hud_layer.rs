@@ -212,13 +212,17 @@ pub fn target_top(vm: &ViewModel) -> bool {
 }
 
 /// Whether the HUD draws its crosshair dot (`hud::crosshair`). A blaster
-/// draws its own crosshair instead. A character with a melee weapon readied
-/// has no crosshair. While the main character blocks with targeted blocks on, the
-/// arcs of targeted blocks take the dot's place. The HUD's redraw key
-/// (`Drawn::crosshair`) holds this value, so the HUD is drawn again when it
-/// changes.
+/// draws its own crosshair instead. The Reticle page hides it for what the
+/// character uses (`ViewModel::dot_hidden`, `ViewModel::melee_out`). While
+/// the main character blocks with targeted blocks on, the arcs of targeted
+/// blocks take the dot's place. The HUD's redraw key (`Drawn::crosshair`)
+/// holds this value, so the HUD is drawn again when it changes.
 pub fn dot_shown(vm: &ViewModel) -> bool {
-    vm.crosshair && vm.reticle.is_none() && vm.block_reticle.is_none() && !vm.melee_out
+    vm.crosshair
+        && !vm.dot_hidden
+        && vm.reticle.is_none()
+        && vm.block_reticle.is_none()
+        && !vm.melee_out
 }
 
 impl Hud {
@@ -358,6 +362,56 @@ impl Hud {
         })
     }
 
+    /// The reticle round the target for a window of `window` pixels, in the
+    /// HUD's frame as placed for the window (`hud::interaction_reticle`), while
+    /// there is a target in sight that is not hostile, or a hostile one while
+    /// the Reticle option "Interaction reticle on enemies" is on. It is the
+    /// campaign's own reticle texture: a ring in KOTOR 1, a square with a gap in
+    /// each side in KOTOR 2, red on a foe. It shows whether the target block
+    /// floats or stands at the top centre.
+    pub fn target_reticle(&mut self, frame: &mut Frame<'_>, window: (f32, f32)) -> Option<Quad> {
+        use crate::draw::Textures;
+        let target = frame.vm.target.as_ref()?;
+        let (reticle, hostile) = (target.reticle?, target.hostile);
+        let placed = self.gui(frame.assets, frame.vm, window)?;
+        let name = hud::interaction_reticle_texture(frame.assets.game, hostile);
+        let texture = frame.assets.texture(Source::Campaign, name)?;
+        let additive = frame.assets.additive(texture);
+        Some(hud::interaction_reticle(
+            placed.gui.frame(),
+            reticle,
+            texture,
+            additive,
+        ))
+    }
+
+    /// The interaction reticle and the floating target block for a window of
+    /// `window` pixels, drawn afresh each frame (`Hud::target_reticle` and
+    /// `Hud::target_block`), plus whether the target block itself floated.
+    pub fn target_overlay(
+        &mut self,
+        frame: &mut Frame<'_>,
+        window: (f32, f32),
+        pointer: Option<[f32; 2]>,
+    ) -> (Option<DrawList>, bool) {
+        let reticle = self.target_reticle(frame, window);
+        let floats = self.target_block(frame, window, pointer);
+        let floating = floats.is_some();
+        // The reticle round the target lies under the block.
+        let combined = match (reticle, floats) {
+            (Some(reticle), Some(mut block)) => {
+                block.quads.insert(0, reticle);
+                Some(block)
+            }
+            (Some(reticle), None) => Some(DrawList {
+                quads: vec![reticle],
+                ..DrawList::default()
+            }),
+            (None, block) => block,
+        };
+        (combined, floating)
+    }
+
     /// The power wheel for a window of `window` pixels, in the frame of the
     /// HUD's layout as placed for the window, while the wheel is open
     /// (`crate::screens::wheel`).
@@ -410,6 +464,7 @@ impl Hud {
             party: vm.party.clone(),
             target: vm.target.clone().map(|target| crate::vm::TargetView {
                 point: None,
+                reticle: None,
                 ..target
             }),
             target_top: target_top(vm),

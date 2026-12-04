@@ -985,6 +985,10 @@ pub struct TargetView {
     /// Where the target's menu point is on the screen (`TargetPoint`), for
     /// KOTOR 2's target block that floats over it (`screens::hud::floated`).
     pub point: Option<TargetPoint>,
+    /// Where the middle of the target is on the screen and how large it
+    /// looks there (`TargetReticle`), for the reticle drawn round it
+    /// (`screens::hud::interaction_reticle`).
+    pub reticle: Option<TargetReticle>,
     /// The pad's buttons that move the chosen action back and on, as two
     /// textures (`icons::pad_texture`). The game fills them only while a pad
     /// plays and the target offers more than one action, and the block
@@ -1002,6 +1006,18 @@ pub struct TargetView {
 pub struct TargetPoint {
     pub at: [f32; 2],
     pub behind: bool,
+}
+
+/// The target as the reticle round it sees it on the screen. `at` is the
+/// middle of the target's pick volume, in shares of the window across and
+/// down. `tall` is how high the volume's width looks at that distance, as a
+/// share of the window's height. The game leaves the reticle out while the
+/// middle is behind the camera.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TargetReticle {
+    pub at: [f32; 2],
+    pub tall: f32,
 }
 
 /// One thing that may be done to a target: its icon and its words.
@@ -1689,12 +1705,17 @@ pub struct ViewModel {
     pub transition: Option<Vec<u8>>,
     /// The crosshair shows (the game in play, its camera behind).
     pub crosshair: bool,
+    /// The crosshair is hidden: the Reticle page's option for what the
+    /// character uses is off (`draw::RETICLES`). A blaster's reticle is
+    /// hidden with it. A landed shot's mark and the targeted blocks' arcs
+    /// show as ever.
+    pub dot_hidden: bool,
     /// With a blaster in hand, the crosshair is its reticle in place of
     /// the dot (`screens::hud::reticle`).
     pub reticle: Option<ReticleView>,
-    /// The player's character has a melee weapon readied: a lightsaber, a
-    /// sword, a stun baton or bare fists. The crosshair's dot is not drawn
-    /// then.
+    /// The player's character has a melee weapon readied (a lightsaber, a
+    /// sword, a stun baton or bare fists) and the Reticle page's "Reticle
+    /// using melee" is off. The crosshair's dot is not drawn then.
     pub melee_out: bool,
     /// The mark a landed own blaster shot flashes about the crosshair, and
     /// how long ago it came (ms; `screens::hud::hitmarker`).

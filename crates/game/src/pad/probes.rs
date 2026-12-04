@@ -262,7 +262,7 @@ fn item_step() -> Result<String, String> {
         world.button(pad, button, true);
         let actions = world.actions();
         world.button(pad, button, false);
-        (actions.pick_step, actions.held(slot), actions.cycle)
+        (actions.pick_step, actions.held(slot), cycled(&actions))
     };
     let seen = [step(DPadRight), step(DPadLeft)];
     check(
@@ -659,9 +659,6 @@ fn chords_apart() -> Result<String, String> {
                 clashes.push(format!("{a:?} and {b:?} on {}", y.name()));
             }
         }
-        if CYCLE.iter().any(|(chord, _)| chord == x) {
-            clashes.push(format!("{a:?} on the cycle"));
-        }
     }
     if let Some(attack) = map
         .chord(UNDER_BLOCK)
@@ -775,7 +772,7 @@ fn remapped_modifier() -> Result<String, String> {
     // 5. LT+DPadRight does not cycle target; wheel badges show LT.
     world.button(pad, Lt, true);
     world.button(pad, DPadRight, true);
-    let cycled = world.actions().cycle;
+    let cycled = cycled(&world.actions());
     world.button(pad, DPadRight, false);
     world.button(pad, Lt, false);
     let badges = wheel_badges(Some(&world.actions()), Some(&pad_map));
@@ -860,13 +857,13 @@ fn remapped_modifier() -> Result<String, String> {
 fn target_cycle() -> Result<String, String> {
     use GamepadButton::{DPadLeft, DPadRight};
     let (mut world, pad) = PadWorld::sampling();
-    let keys_hint = cycle_badges(world.0.world().get_resource::<Actions>());
+    let keys_hint = cycle_badges(world.0.world().get_resource::<Actions>(), None);
     let cycle = |world: &mut PadWorld, shift: bool, button: GamepadButton| {
         if shift {
             world.button(pad, SHIFT, true);
         }
         world.button(pad, button, true);
-        let moved = world.actions().cycle;
+        let moved = cycled(&world.actions());
         world.button(pad, button, false);
         if shift {
             world.button(pad, SHIFT, false);
@@ -878,10 +875,17 @@ fn target_cycle() -> Result<String, String> {
         cycle(&mut world, false, DPadLeft),
         cycle(&mut world, true, DPadRight),
     ];
-    let pad_hint = cycle_badges(world.0.world().get_resource::<Actions>());
+    let pad_hint = cycle_badges(world.0.world().get_resource::<Actions>(), None);
     let wanted = ["kjkpad_xbox_dpadleft", "kjkpad_xbox_dpadright"].map(String::from);
     check(
         moved == [1, -1, 0] && keys_hint.is_none() && pad_hint.as_ref() == Some(&wanted),
         format!("moved {moved:?}; hint with the keys {keys_hint:?}, with the pad {pad_hint:?}"),
     )
+}
+
+/// The target's interaction moved on (1) or back (-1) this frame: Swap to
+/// next interaction less Swap to previous interaction.
+fn cycled(actions: &Actions) -> i8 {
+    i8::from(actions.pressed(Action::NextInteraction))
+        - i8::from(actions.pressed(Action::PreviousInteraction))
 }

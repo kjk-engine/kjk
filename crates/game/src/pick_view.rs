@@ -147,9 +147,19 @@ fn look_toward(
     Some(turn(pitch, yaw))
 }
 
-/// The fighting keys a run's commands can hold (`ui key hold aim`), by
-/// the word that names each: [Aim] raises a blaster, [Attack] fires it.
-const SCRIPTED_FIGHT: [(&str, Key); 2] = [("aim", Key::Aim), ("attack", Key::Attack)];
+/// The fighting and moving keys a run's commands can hold (`ui key hold
+/// aim`), by the word that names each: [Aim] raises a blaster, [Attack]
+/// fires it, the movement keys move the character, and `switch` exchanges
+/// the weapon sets.
+const SCRIPTED_FIGHT: [(&str, Key); 7] = [
+    ("aim", Key::Aim),
+    ("attack", Key::Attack),
+    ("forward", Key::Forward),
+    ("backward", Key::Backward),
+    ("left", Key::Left),
+    ("right", Key::Right),
+    ("switch", Key::SwitchWeapons),
+];
 
 /// The item key held, the presses due, what the player picked and what the
 /// label says.
@@ -171,6 +181,9 @@ pub struct Picking {
     was_by_script: [bool; SHELVES],
     wheel_by_script: f32,
     feat_by_script: bool,
+    /// Swap to previous (-1) or next (1) interaction pressed by a run's
+    /// commands (`ui key interaction next`).
+    interaction_by_script: i8,
     /// The bar slots a run's commands hold (`ui key hold slot N`), and the
     /// frame before's.
     slots_by_script: [bool; BAR.len()],
@@ -284,6 +297,8 @@ impl Picking {
         };
         match words {
             ["key", "feat"] => self.feat_by_script = true,
+            ["key", "interaction", "next"] => self.interaction_by_script = 1,
+            ["key", "interaction", "previous"] => self.interaction_by_script = -1,
             ["key", verb @ ("hold" | "up"), "slot", number] => match number.parse::<usize>() {
                 Ok(number) if (1..=BAR.len()).contains(&number) => {
                     self.slots_by_script[number - 1] = *verb == "hold";
@@ -344,10 +359,15 @@ impl Picking {
             actions.set_held(Key::NextFeat, true);
             actions.set_pressed(Key::NextFeat);
         }
+        match std::mem::take(&mut self.interaction_by_script) {
+            1 => actions.set_pressed(Key::NextInteraction),
+            -1 => actions.set_pressed(Key::PreviousInteraction),
+            _ => {}
+        }
         self.was_by_script = self.held_by_script;
         self.slots_were = self.slots_by_script;
         self.fight_were = self.fight_by_script;
-        actions.turn += std::mem::take(&mut self.look_by_script);
+        actions.look += std::mem::take(&mut self.look_by_script);
         std::mem::take(&mut self.wheel_by_script)
     }
 
@@ -593,7 +613,11 @@ fn pick(
         Option<ResMut<Outgoing>>,
         Option<ResMut<Ui>>,
     ),
-    (time, power_wheel): (Res<Time<Real>>, Option<Res<crate::wheel_view::Wheel>>),
+    (time, power_wheel, mut look_turn): (
+        Res<Time<Real>>,
+        Option<Res<crate::wheel_view::Wheel>>,
+        ResMut<crate::target_view::LookTurn>,
+    ),
 ) {
     let turned = turned(&mut wheel);
     let busy = busy(ui.as_deref(), replies.as_deref(), showing.as_deref());
@@ -609,6 +633,28 @@ fn pick(
         match toward {
             Some(turn) => picking.look_by_script += turn,
             None => warn!(target: "console", "ui look: nothing to turn to for {at:?}"),
+        }
+    }
+    // The view turning onto an object stepped to off the screen
+    // (`target_view::LookTurn`, worked out as it starts): a share of what
+    // is left of it each frame, so that it ends on time; then the camera
+    // stays put where it should be for a while (`SNAP_AFTER_MS`).
+    let dt_ms = time.delta_secs() * 1000.0;
+    if busy {
+        look_turn.0 = None;
+        look_turn.1 = 0.0;
+    } else {
+        look_turn.1 = (look_turn.1 - dt_ms).max(0.0);
+        if let Some(mut turning) = look_turn.0 {
+            let share = (dt_ms / turning.left_ms.max(1.0)).min(1.0);
+            picking.look_by_script += turning.rest * share;
+            turning.rest *= 1.0 - share;
+            turning.left_ms -= dt_ms;
+            let done = turning.left_ms <= 0.0;
+            if done {
+                look_turn.1 = crate::target_view::SNAP_AFTER_MS;
+            }
+            look_turn.0 = (!done).then_some(turning);
         }
     }
     let body = (!busy)

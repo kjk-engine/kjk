@@ -125,7 +125,8 @@ pub struct Ui {
 struct Floating {
     /// The window `step` laid the frame's layers out in.
     window: (f32, f32),
-    /// The floating target block as last placed, while there is one.
+    /// The floating target block and the reticle round the target, as last
+    /// placed, while either shows.
     block: Option<DrawList>,
     /// The floating words as last placed, while there are any.
     words: Option<DrawList>,
@@ -1284,8 +1285,9 @@ fn float_layers(mut ui: ResMut<Ui>) {
     if let Some(at) = ui.floating.block_at {
         // Called once a frame, which `hud::FloatHold` counts on.
         let pointer = ui.float_pointer;
-        let block = over_parts(ui)
-            .and_then(|(over, mut frame)| over.hud.target_block(&mut frame, window, pointer));
+        let (block, floating) = over_parts(ui)
+            .map(|(over, mut frame)| over.hud.target_overlay(&mut frame, window, pointer))
+            .unwrap_or((None, false));
         if shown
             && block != before
             && let Some(hud) = ui.layers.first_mut()
@@ -1295,7 +1297,7 @@ fn float_layers(mut ui: ResMut<Ui>) {
             hud.quads.splice(at..at + was, quads);
             ui.floating.changed = true;
         }
-        if block.is_some() {
+        if floating {
             ui.floating.point = ui.vm.target.as_ref().and_then(|target| target.point);
         }
         ui.floating.block = block;

@@ -18,7 +18,9 @@
 //! each frame (`floated`), and the chosen action is spelt out where KOTOR
 //! 2's layout puts its action words. With kjk's Interface option "Target
 //! block at the top centre", the block stands at the top centre instead,
-//! its action spelt out beneath it (`to_top`, `docs/UI.md`). There is also
+//! its action spelt out beneath it (`to_top`, `docs/UI.md`). A reticle is
+//! drawn round the target, centred on it: KOTOR 1's ring or KOTOR 2's
+//! square with a gap in each side (`interaction_reticle`). There is also
 //! a crosshair dot at the middle in play; a downed party member's block
 //! offers Revive, and while one is revived (I30 P11) its bar is how far
 //! along, "Reviving" beneath (the downed player's own block too, its
@@ -66,7 +68,7 @@ use crate::screens::tab::hidden;
 use crate::skin::Source;
 use crate::vm::{
     Bar, BarSlot, BlockReticleView, Busy, HudView, KeyLabel, MemberView, MinimapView, Swing,
-    TargetView, ViewModel,
+    TargetReticle, TargetView, ViewModel,
 };
 // The side of an enemy that a swing comes from or that the crosshair is on.
 use crate::vm::Side as EnemySide;
@@ -717,6 +719,64 @@ const RETICLE_DOT_RADIUS: f32 = 1.0;
 /// pixels (`draw::Sizing::pixel`).
 pub fn crosshair(gui: &Gui, pixel: f32, tint: [f32; 3]) -> Vec<Quad> {
     dot(gui.frame(), DOT_RADIUS, pixel, tint)
+}
+
+/// The smallest and the largest side of the interaction reticle, in pixels
+/// at a 1080-high layout, so at any resolution the same share of the
+/// screen's height. A target far away keeps a reticle large enough to
+/// see, and one close by does not cover the screen.
+pub const INTERACTION_RETICLE: (f32, f32) = (20.0, 120.0);
+
+/// The interaction reticle's side as a share of the target's width as it
+/// looks on the screen.
+pub const INTERACTION_RETICLE_SHARE: f32 = 0.5;
+
+/// The texture of the reticle drawn round the target in `game`, from the
+/// campaign's own interface textures. Both games name the same four. The
+/// ones ending in 2 are a whole ring, which KOTOR 1 draws round a target.
+/// The others are four corner pieces that make a square with a gap in each
+/// side, which KOTOR 2 draws. Any target but a hostile one takes the one in
+/// the interface colour. A hostile target has a reticle only while the
+/// Reticle option "Interaction reticle on enemies" is on
+/// (`draw::ENEMY_RETICLE`), and takes the games' own combat reticle in both:
+/// four red arrows on the diagonals, pointing in (`combatreticle`; owner,
+/// 2026-12-03).
+pub fn interaction_reticle_texture(game: vfs::Game, hostile: bool) -> &'static str {
+    match (game, hostile) {
+        (vfs::Game::Kotor1, false) => "friendlyreticle2",
+        (_, true) => "combatreticle",
+        (_, false) => "friendlyreticle",
+    }
+}
+
+/// The reticle round the target in a layout `frame` (width, height) big:
+/// `texture` as a square centred on the target's middle (`reticle.at`).
+/// Its side is half the target's width as it looks on the screen
+/// (`reticle.tall`, `INTERACTION_RETICLE_SHARE`), kept between the two
+/// sides of `INTERACTION_RETICLE`. Both are shares of the layout's height,
+/// so the reticle looks the same size at 720p, 4K or an ultrawide screen.
+/// It is drawn adding when the texture's TXI asks for it (`additive`), as
+/// the games' reticles do.
+pub fn interaction_reticle(
+    frame: (i32, i32),
+    reticle: TargetReticle,
+    texture: TextureId,
+    additive: bool,
+) -> Quad {
+    let (width, height) = (frame.0 as f32, frame.1 as f32);
+    let scale = height / 1080.0;
+    let (least, most) = INTERACTION_RETICLE;
+    let side =
+        (INTERACTION_RETICLE_SHARE * reticle.tall * height).clamp(least * scale, most * scale);
+    let [x, y] = [reticle.at[0] * width, reticle.at[1] * height];
+    Quad {
+        additive,
+        ..Quad::image(
+            [x - side / 2.0, y - side / 2.0, side, side],
+            texture,
+            [1.0; 4],
+        )
+    }
 }
 
 /// A filled circle around `middle` in `color`, `radius` physical pixels in

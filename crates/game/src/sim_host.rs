@@ -1450,6 +1450,17 @@ impl PlayerInput<'_, '_> {
                         .is_some_and(|picking| picking.keys_scripted())
             })
             .map(|actions| if held { Actions::default() } else { *actions });
+        // Running with Always Face Forward off, the character faces the way
+        // the keys point (`camera_tune::Orbit::running`), so it runs that
+        // way forward: never backward or aside.
+        let running = !held && self.orbit.as_ref().is_some_and(|orbit| orbit.running);
+        let actions = actions.map(|actions| {
+            if running {
+                forward_only(actions)
+            } else {
+                actions
+            }
+        });
         let mouse = mouse_look(self.motion.as_deref(), self.feel.as_deref(), grabbed);
         let pad = actions.map_or(Vec2::ZERO, |actions| actions.turn);
         let pad = if headless || pad == Vec2::ZERO {
@@ -1462,8 +1473,15 @@ impl PlayerInput<'_, '_> {
                 .map_or(0.0, |fighter| fighter.shooting.aim_share());
             crate::pad::aimed_turn(pad, raised)
         };
-        // The orbit held turns the camera, not the player (`camera_tune`).
-        let orbiting = self.orbit.as_ref().is_some_and(|orbit| orbit.held);
+        let direct = actions.map_or(Vec2::ZERO, |actions| actions.look);
+        let stick = pad + direct;
+        // The orbit held, or the player standing with Always Face Forward
+        // off, turns the camera, not the player (`camera_tune`). As the
+        // player moves, it turns to face where the camera looks (`hand`).
+        let orbit = self.orbit.as_deref();
+        let standing = orbit.is_some_and(|orbit| orbit.standing);
+        let orbiting = orbit.is_some_and(|orbit| orbit.held) || standing;
+        let hand = orbit.map_or(Vec2::ZERO, |orbit| orbit.hand);
         // The power wheel open takes the mouse and the right stick for its
         // pointer (`wheel_view`).
         let wheeling = self.wheel.as_ref().is_some_and(|wheel| wheel.open);
@@ -1471,13 +1489,39 @@ impl PlayerInput<'_, '_> {
             !headless && !self.movie_up() && !orbiting && !wheeling && self.photo().is_none();
         // A headless run's commands turn the view (`ui look`) through the
         // stick's turn.
-        let scripted = headless && pad != Vec2::ZERO;
+        let scripted = headless && stick != Vec2::ZERO && !standing;
+        // The mouse while it holds the cursor, the stick while it turns.
+        let turn =
+            (turning && (grabbed || stick != Vec2::ZERO) || scripted).then_some(mouse + stick);
         Read {
-            // The mouse while it holds the cursor, the stick while it turns.
-            turn: (turning && (grabbed || pad != Vec2::ZERO) || scripted).then_some(mouse + pad),
+            turn: match (turn, hand != Vec2::ZERO) {
+                (Some(turn), _) => Some(turn + hand),
+                (None, true) => Some(hand),
+                (None, false) => None,
+            },
             actions,
         }
     }
+}
+
+/// `actions` with their movement turned straight ahead: the movement keys
+/// as [Forward] alone, the left stick pushed as far forward as it was
+/// pushed any way.
+fn forward_only(mut actions: Actions) -> Actions {
+    let keyed = [
+        Action::Forward,
+        Action::Backward,
+        Action::Left,
+        Action::Right,
+    ]
+    .into_iter()
+    .any(|key| actions.held(key));
+    for key in [Action::Backward, Action::Left, Action::Right] {
+        actions.set_held(key, false);
+    }
+    actions.set_held(Action::Forward, keyed && actions.stick == Vec2::ZERO);
+    actions.stick = Vec2::new(0.0, actions.stick.length().min(1.0));
+    actions
 }
 
 /// What photo mode does to the cursor this frame: holds and hides it while

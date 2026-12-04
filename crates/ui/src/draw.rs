@@ -465,10 +465,79 @@ pub const CORNER_NOTICES: &str = "display.corner_notices";
 /// to place it. `false` floats it over the target, as KOTOR 2 does.
 pub const TARGET_TOP: &str = "display.target_top";
 
+/// The settings of kjk's Reticle page (Interface, then Reticle): whether the
+/// crosshair shows while the character has its weapons away, a melee
+/// weapon readied, a blaster readied or aimed down its sights (the blaster's
+/// own reticle), a Force
+/// power under way, or a grenade readied. Each is `true` or `false`, and its
+/// default while unset (`RETICLES`). A medpac, a stim or an energy shield
+/// in use keeps the setting of what the character held when it was used.
+pub const RETICLE_AWAY: &str = "display.reticle.away";
+pub const RETICLE_MELEE: &str = "display.reticle.melee";
+pub const RETICLE_BLASTER: &str = "display.reticle.blaster";
+pub const RETICLE_BLASTER_ADS: &str = "display.reticle.blaster_ads";
+pub const RETICLE_FORCE: &str = "display.reticle.force";
+pub const RETICLE_GRENADE: &str = "display.reticle.grenade";
+
+/// The Reticle page's settings and their defaults, in the page's order: the
+/// crosshair shows with a blaster, aimed or not, or a grenade, and not
+/// otherwise.
+pub const RETICLES: [(&str, bool); 6] = [
+    (RETICLE_AWAY, false),
+    (RETICLE_MELEE, false),
+    (RETICLE_BLASTER, true),
+    (RETICLE_BLASTER_ADS, true),
+    (RETICLE_FORCE, false),
+    (RETICLE_GRENADE, true),
+];
+
+/// Whether the Reticle option `key` is on in `settings`: `true` or `false`
+/// as set, else its default (`RETICLES`).
+pub fn reticle_on(settings: &std::collections::BTreeMap<String, String>, key: &str) -> bool {
+    match settings.get(key).map(String::as_str) {
+        Some("true") => true,
+        Some("false") => false,
+        _ => RETICLES.iter().any(|(reticle, on)| *reticle == key && *on),
+    }
+}
+
+/// The setting of the camera page's "Low Health Vignette": `false` turns
+/// off the red vignette round the screen's edges at a quarter of the
+/// player's health or less (`game::low_health`). It is on unless the
+/// setting says `false`.
+pub const LOW_HEALTH_VIGNETTE: &str = "display.low_health_vignette";
+
+/// Whether "Low Health Vignette" is on in `settings`: on unless its setting
+/// says `false`.
+pub fn low_health_vignette(settings: &std::collections::BTreeMap<String, String>) -> bool {
+    settings.get(LOW_HEALTH_VIGNETTE).map(String::as_str) != Some("false")
+}
+
+/// The setting of kjk's Reticle option "Interaction reticle on enemies":
+/// `true` draws the reticle round a hostile target too, in the games' red
+/// (`screens::hud::interaction_reticle_texture`). `false` draws it only
+/// round what the player may use or talk to. It is off unless set.
+pub const ENEMY_RETICLE: &str = "display.enemy_reticle";
+
+/// The setting of kjk's Reticle option "Interaction reticle on
+/// non-enemies": `false` takes the reticle away from every target that is
+/// not hostile (a door, a container, a corpse, a character the player may
+/// talk to). It is on unless the setting says `false`
+/// (`interact_reticle`), as the reticle is the games' own.
+pub const INTERACT_RETICLE: &str = "display.interact_reticle";
+
+/// Whether "Interaction reticle on non-enemies" is on in `settings`: on
+/// unless its setting says `false`.
+pub fn interact_reticle(settings: &std::collections::BTreeMap<String, String>) -> bool {
+    settings.get(INTERACT_RETICLE).map(String::as_str) != Some("false")
+}
+
 /// Whether kjk's own Interface option `key` is on in `settings`. Each one is
 /// off unless its setting says `true`, so that an unset setting behaves as
-/// KOTOR 2 does. kjk's settings file starts with all of them on
-/// (`settings::DEFAULTS` in the game), as they suit its real-time play.
+/// KOTOR 2 does. kjk's settings file starts with all of them on but
+/// `ENEMY_RETICLE` (`settings::DEFAULTS` in the game), as they suit its
+/// real-time play. `INTERACT_RETICLE` is read the other way
+/// (`interact_reticle`).
 pub fn kjk_option(settings: &std::collections::BTreeMap<String, String>, key: &str) -> bool {
     settings.get(key).map(String::as_str) == Some("true")
 }

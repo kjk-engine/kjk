@@ -54,6 +54,10 @@ pub struct UiComposite {
     /// world alone with the brightness still applied (a photo mode
     /// screenshot: `photo_mode::bare_shot`).
     pub bare: bool,
+    /// How far the low health vignette has crept in, from 0 (none) to 1
+    /// (in full): the world under the screens reddens at its edges
+    /// (`low_health`).
+    pub vignette: f32,
 }
 
 impl UiComposite {
@@ -68,6 +72,7 @@ impl UiComposite {
             tint: [0.0; 3],
             held: false,
             bare: false,
+            vignette: 0.0,
         }
     }
 }
@@ -209,7 +214,7 @@ fn composite(
         composite.tint[0],
         composite.tint[1],
         composite.tint[2],
-        0.0,
+        composite.vignette,
     ];
     let settings = device.create_buffer_with_data(&BufferInitDescriptor {
         label: Some("ui_composite"),

@@ -247,7 +247,10 @@ pub const SCREENS: &[Registered] = &[
     page("options_sabers"),
     page("options_sound"),
     page("options_camera"),
+    page("options_camera_default"),
+    page("options_camera_melee"),
     page("options_camera_guns"),
+    page("options_reticle"),
     page(crate::feedback::PAGE),
 ];
 
@@ -409,6 +412,46 @@ pub(crate) fn stack_under(
         } else if below == Some(control.id) && links.up == after.id {
             links.up = last;
         }
+    }
+}
+
+/// `gui`'s controls `tags` moved up or down together, so that the first of
+/// them starts where the control `to` starts. Nothing without both.
+pub(crate) fn raise_to(gui: &mut fmt_odyssey::gui::Gui, tags: &[&str], to: &str) {
+    let (Some(first), Some(to)) = (tags.first().and_then(|tag| gui.find(tag)), gui.find(to)) else {
+        return;
+    };
+    let by = to.extent.top - first.extent.top;
+    shift(gui, tags, by);
+}
+
+/// `gui`'s controls `tags` moved down by the height of the control `like`
+/// and `gap`: room for one more such control above them. Nothing without
+/// `like`.
+pub(crate) fn lower_by(gui: &mut fmt_odyssey::gui::Gui, tags: &[&str], like: &str, gap: i32) {
+    let Some(like) = gui.find(like) else {
+        return;
+    };
+    let by = like.extent.height + gap;
+    shift(gui, tags, by);
+}
+
+/// `gui`'s controls `tags` moved `by` pixels down (up below 0).
+fn shift(gui: &mut fmt_odyssey::gui::Gui, tags: &[&str], by: i32) {
+    for control in &mut gui.controls {
+        if tags.contains(&control.tag.as_str()) {
+            control.extent.top += by;
+        }
+    }
+}
+
+/// Every focus link of `gui`'s controls cleared, so the arrows and the pad
+/// move the focus to the nearest control in the direction pressed. A page
+/// whose controls were moved around uses this, as its layout's links no
+/// longer match where the controls stand.
+pub(crate) fn unlink(gui: &mut fmt_odyssey::gui::Gui) {
+    for control in &mut gui.controls {
+        control.moveto = None;
     }
 }
 

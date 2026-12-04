@@ -152,8 +152,11 @@ struct ThirdPerson {
     location: [f32; 3],
     shown: [f32; 3],
     side: f32,
-    /// How far the camera is into the gun's framing (0 to 1, `GUN_IN_MS`, `GUN_OUT_MS`)
-    /// and the framing it had this frame.
+    /// How far the camera is from the default camera's framing into the
+    /// weapon's (`armed`), and how far the weapon's framing is from the
+    /// melee camera's into the guns' (`gun`), each 0 to 1 (`GLIDE_MS`); and
+    /// the framing it had this frame.
+    armed: f32,
     gun: f32,
     framing: crate::camera_tune::Framing,
     last_yaw: f32,
@@ -182,11 +185,92 @@ impl ThirdPerson {
     }
 }
 
-/// How long the camera takes into the gun's framing (ms; Movie Duels'
-/// aiming camera takes 250), and back out of it once the gun is put away,
-/// slower: the fight is over.
-const GUN_IN_MS: f32 = 300.0;
-const GUN_OUT_MS: f32 = 1200.0;
+/// How long the camera takes to glide into the melee camera's or the
+/// guns' framing when the watched character readies that kind of weapon,
+/// and to glide between them when it swaps one for the other (ms). The way
+/// back to the default camera takes a single-bladed lightsaber's put-away
+/// time instead (`saber_put_away_ms`), or this when that is unknown.
+const GLIDE_MS: f32 = 500.0;
+
+/// The longest the camera keeps a weapon's framing after a grenade thrown
+/// over it, while the weapon comes out again (ms).
+const GRENADE_KEEP_MS: f32 = 2000.0;
+/// How long the camera keeps the melee camera's framing after a grenade
+/// thrown with the weapons away, while the throw plays out (ms): about as
+/// long as the throw's animation, after which a weapon readying it holstered
+/// comes out again.
+const GRENADE_THROW_MS: f32 = 700.0;
+/// The longest the camera keeps a weapon's camera after a medpac or a
+/// stim used over it, until the weapon counts as readied again (ms).
+const ITEM_KEEP_MS: f32 = 500.0;
+
+/// How long the camera holds its heading for the view to arrive there as
+/// the character takes the orbit's turn (`View::pay_owed`, ms): a few
+/// ticks of the snapshots' lag.
+const OWED_MS: f32 = 250.0;
+/// After that, the share of what is still owed eased out each second, as
+/// a let-go orbit comes back (`camera_tune`).
+const OWED_RETURN: f32 = 6.0;
+/// Within this (degrees) the view has arrived, and nothing is owed.
+const OWED_DONE: f32 = 0.5;
+
+/// `blend` (0 to 1) moved toward 1 while `toward` holds, else toward 0,
+/// over `GLIDE_MS`. A frame of no time (a restart) puts it at its end.
+fn glide(blend: f32, toward: bool, frame_ms: f32) -> f32 {
+    glide_over(blend, toward, frame_ms, GLIDE_MS)
+}
+
+/// `glide`, its whole way taking `over_ms`.
+fn glide_over(blend: f32, toward: bool, frame_ms: f32, over_ms: f32) -> f32 {
+    let step = frame_ms / over_ms.max(1.0);
+    match (toward, frame_ms > 0.0) {
+        (true, true) => (blend + step).min(1.0),
+        (false, true) => (blend - step).max(0.0),
+        (on, false) => f32::from(u8::from(on)),
+    }
+}
+
+/// How long a single-bladed lightsaber's put-away animation plays (ms):
+/// the put-away move's animation at its own pace, held as the move's row
+/// holds it (`sim::motion`'s `begin_saber_move`). A gun put away takes the
+/// camera back over this time too, which reads as smoother than the
+/// shorter glide. `GLIDE_MS` when the level's animations lack it (no JA
+/// install).
+fn saber_put_away_ms(level: &sim::Level) -> f32 {
+    use sim::combat::saber::{Hold, Move};
+    let row = Move::PUTAWAY.data();
+    let info = level.anims().get(row.anim);
+    let held = match row.hold {
+        Hold::Active => info.move_hold_ms(1.0),
+        Hold::Finish => info.length_ms(),
+        Hold::Idle => 0,
+    };
+    if held > 0 { held as f32 } else { GLIDE_MS }
+}
+
+/// How many milliseconds of the lightsaber's put-away animation are left
+/// for `fighter`, while it plays: the blade is off, the put-away move is the
+/// saber's move, and the weapon's timer still runs (the put-away sets
+/// it to the animation's length in `sim::motion`).
+fn saber_putting_away(fighter: &sim::combat::Fighter) -> Option<f32> {
+    let saber = &fighter.saber;
+    let playing = !saber.on
+        && saber.current_move == sim::combat::saber::Move::PUTAWAY
+        && fighter.weapon_wait_ms > 0;
+    playing.then_some(fighter.weapon_wait_ms as f32)
+}
+
+/// The camera's `blend` into the weapon's framing while a lightsaber's
+/// put-away animation has `left_ms` to play. The camera starts back toward
+/// the default camera as the animation starts and arrives as it ends: each
+/// frame closes the share of the way left that the frame is of the time
+/// left.
+fn glide_with_put_away(blend: f32, left_ms: f32, frame_ms: f32) -> f32 {
+    if frame_ms <= 0.0 || frame_ms >= left_ms {
+        return 0.0;
+    }
+    blend * (1.0 - frame_ms / left_ms)
+}
 
 /// How long the camera takes to move most (63%) of the way to a new
 /// shoulder (seconds): across in about a fifth of a second.
@@ -233,9 +317,66 @@ struct CeilingSearch {
 
 /// Where the crosshair looks this frame (the third-person camera's ray,
 /// metres), none while a conversation or a fixed camera has the view
-/// (`target_view`).
+/// (`target_view`); and what the watched character uses, whose Reticle
+/// option says whether the crosshair shows (`Hands`). While the character
+/// may stand with Always Face Forward off (`camera_tune::Orbit::may_stand`),
+/// the camera picks what to use along its own line, wherever it is turned.
 #[derive(Resource, Default)]
-pub struct Aim(pub Option<sim::target::Look>);
+pub struct Aim(pub Option<sim::target::Look>, pub Hands);
+
+/// What the watched character uses, for the crosshair: each has its option
+/// on the Reticle page (`ui::draw::RETICLES`). A medpac, a stim, an energy
+/// shield or Security on a lock keeps what the character held when it was
+/// used, as the camera does (`View::item_kept_ms`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Hands {
+    /// The weapons away.
+    #[default]
+    Away,
+    /// A lightsaber, another melee weapon or the fists readied.
+    Melee,
+    /// A blaster readied, not aimed down its sights.
+    Blaster,
+    /// A blaster aimed down its sights: from the first frame it rises, not
+    /// only once it is fully raised (`Shooting::aim`, `Shooting::aiming`).
+    BlasterAds,
+    /// A Force power under way (`casting`) with a weapon's camera: one
+    /// used with the weapons away goes by `Away`.
+    Force,
+    /// A grenade readied.
+    Grenade,
+}
+
+impl Hands {
+    /// The Reticle page's setting that shows or hides the crosshair.
+    pub fn setting(self) -> &'static str {
+        match self {
+            Hands::Away => ui::draw::RETICLE_AWAY,
+            Hands::Melee => ui::draw::RETICLE_MELEE,
+            Hands::Blaster => ui::draw::RETICLE_BLASTER,
+            Hands::BlasterAds => ui::draw::RETICLE_BLASTER_ADS,
+            Hands::Force => ui::draw::RETICLE_FORCE,
+            Hands::Grenade => ui::draw::RETICLE_GRENADE,
+        }
+    }
+}
+
+/// Whether `fighter` is using a Force power at `now` (sim ms): a channel
+/// under way (lightning, drain), its hand busy with a push, a pull, a mind
+/// trick or a scripted power's cast, or a power paid for within the last
+/// second (`ForceState::cast_pause_until`): a buff, a heal or a thrown
+/// lightsaber, which take no time of their own. A grip's victim's hand
+/// (`Choke`) is not its own power.
+fn casting(fighter: &sim::combat::Fighter, now: u64) -> bool {
+    use sim::combat::force::Gesture;
+    let force = &fighter.force;
+    force.channel.is_some()
+        || force
+            .hand
+            .is_some_and(|(gesture, until)| gesture != Gesture::Choke && until > now)
+        || force.cast_loop.is_some_and(|(_, _, ends)| ends > now)
+        || force.cast_pause_until > now
+}
 
 /// Whether a conversation, a fixed camera or another player's view has the
 /// camera this frame. The player's own camera modes, a side camera
@@ -466,6 +607,21 @@ struct View {
     render_ms: f64,
     started: bool,
     camera: ThirdPerson,
+    /// The watched character's weapons are put away (none readied, no swap
+    /// under way, no grenade readied): the default camera's, where it may
+    /// stand while the camera turns around it
+    /// (`camera_tune::Orbit::may_stand`).
+    holstered: bool,
+    /// How long the camera has kept a weapon's framing for a grenade thrown
+    /// over it while the weapon comes out again (ms, `third_person`).
+    grenade_kept_ms: Option<f32>,
+    /// What the watched character uses, for the crosshair (`Aim`, `Hands`).
+    hands: Hands,
+    /// The camera was a weapon's last frame: an item in use keeps it so.
+    was_armed: bool,
+    /// How long the camera has kept a weapon's camera since an item use
+    /// over it ended, while the weapon counts as readied again (ms).
+    item_kept_ms: Option<f32>,
     /// The camera the options ask for, and its turn around the watched
     /// character while the orbit key is held (yaw, pitch over the view).
     tune: crate::camera_tune::CameraTune,
@@ -473,8 +629,30 @@ struct View {
     /// or a headless run named a settings file; else JA's camera.
     tuned: bool,
     orbit: [f32; 2],
+    /// The character may stand with Always Face Forward off
+    /// (`camera_tune::Orbit::may_stand`): the camera aims along its own
+    /// line, turned or not, and the crosshair is hidden (`Aim`).
+    loose: bool,
+    /// A turn just handed to the character (`camera_tune::Orbit::hand`)
+    /// and the camera not holding its heading for it yet: the mouse's
+    /// turns since (yaw and pitch), for the heading to take.
+    handed: Option<[f32; 2]>,
+    /// The heading the camera holds (yaw and pitch) while the view it
+    /// follows catches up with the character's turn, and for how long it
+    /// has held it (ms, `pay_owed`).
+    hold: Option<([f32; 2], f32)>,
+    /// What the camera adds to the view this frame (yaw and pitch): the
+    /// way to the heading held, or what is left of it easing out.
+    owed: [f32; 2],
+    /// The view (yaw and pitch) the camera followed last frame, and the
+    /// orbit it added to it.
+    seen_view: Option<([f32; 2], [f32; 2])>,
     /// The shoulder swapped to the other side (`Action::SwapShoulder`).
     swapped: bool,
+    /// The camera goes straight to where it should be this frame, with no
+    /// chase or easing (`follow_camera` at no frame time): while the view
+    /// turns onto an object stepped to (`target_view::LookTurn`).
+    snap_camera: bool,
     /// The third-person camera had the view last frame: the own player's,
     /// no conversation's, the own eyes' or a fixed one's.
     following: bool,
@@ -821,8 +999,19 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             tune: crate::camera_tune::CameraTune::default(),
             tuned: windowed,
             orbit: [0.0; 2],
+            loose: false,
+            handed: None,
+            hold: None,
+            owed: [0.0; 2],
+            seen_view: None,
             swapped: false,
+            snap_camera: false,
             following: false,
+            holstered: true,
+            grenade_kept_ms: None,
+            hands: Hands::Away,
+            was_armed: false,
+            item_kept_ms: None,
             first: FirstPerson::default(),
             fixed: false,
             trace,
@@ -910,22 +1099,31 @@ fn chase(ideal: [f32; 3], old: [f32; 3], keep: f32) -> [f32; 3] {
     std::array::from_fn(|k| ideal[k] - keep * (ideal[k] - old[k]))
 }
 
-/// The third-person camera's framing. It starts from the options' own
-/// framing and goes `gun` of the way (0 to 1, eased here) to the guns'
+/// The third-person camera's framing. The weapon's framing is `gun` of the
+/// way (0 to 1, eased here) from the melee camera's framing to the guns'.
+/// The camera goes `armed` of the way from the default camera's framing to
+/// the weapon's. A swap from one weapon to the other moves `gun` alone, so
+/// the camera glides straight between the two and never through the
+/// default camera, and two cameras with the same settings do not move. A
+/// camera that uses the default camera's settings has the default
 /// framing. The `watched` body's raise of its gun (`Shooting::aim_share`)
 /// then takes it as far into the aimed framing (`Framing::aimed`), eased
 /// the way the aim pose eases it.
 fn watched_framing(
     tune: &crate::camera_tune::CameraTune,
-    gun: f32,
+    (armed, gun): (f32, f32),
     watched: Option<&sim::combat::Fighter>,
 ) -> crate::camera_tune::Framing {
     let own = tune.framing;
     let raised = watched
         .filter(|fighter| fighter.alive())
         .map_or(0.0, |fighter| fighter.shooting.aim_share());
-    own.toward(tune.gun.unwrap_or(own), crate::aim_pose::eased(gun))
-        .aimed(crate::aim_pose::eased(raised))
+    let eased = crate::aim_pose::eased;
+    let weapon = tune
+        .melee
+        .unwrap_or(own)
+        .toward(tune.gun.unwrap_or(own), eased(gun));
+    own.toward(weapon, eased(armed)).aimed(eased(raised))
 }
 
 /// The shoulder eases toward `shoulder` (units, left below 0) over
@@ -1261,6 +1459,50 @@ impl View {
         }
     }
 
+    /// Drops any heading held while the camera catches up with a turn.
+    fn clear_owed(&mut self) {
+        self.handed = None;
+        self.hold = None;
+        self.owed = [0.0; 2];
+        self.seen_view = None;
+    }
+
+    /// What the camera adds to the view it follows (`view`, pitch and yaw)
+    /// and the orbit this frame (`owed`). As the character takes a turn
+    /// (`handed`: facing where the camera looks as it moves, or the way it
+    /// was moving as it stops), the camera holds the heading it had last
+    /// frame (last frame's view, orbit and what it owed then), turned by
+    /// the mouse since. It owes the way from the view and the orbit to that
+    /// heading, whichever way the view turns to get there, until the view
+    /// arrives. What is left after `OWED_MS` (a pitch held at its limit)
+    /// eases out as a let-go orbit does.
+    fn pay_owed(&mut self, view: [f32; 3], frame_ms: f32) {
+        let now = [view[1], view[0]];
+        let orbit = self.orbit;
+        let (seen, seen_orbit) = self.seen_view.replace((now, orbit)).unwrap_or((now, orbit));
+        if let Some(turned) = self.handed.take() {
+            let held = std::array::from_fn(|i| seen[i] + seen_orbit[i] + self.owed[i] + turned[i]);
+            self.hold = Some((held, 0.0));
+        }
+        if let Some((held, ms)) = self.hold.as_mut() {
+            *ms += frame_ms;
+            let over = *ms > OWED_MS;
+            self.owed = [
+                crate::camera_tune::around(held[0] - now[0] - orbit[0]),
+                held[1] - now[1] - orbit[1],
+            ];
+            if over || self.owed.iter().all(|owed| owed.abs() < OWED_DONE) {
+                self.hold = None;
+            }
+        } else if self.owed != [0.0; 2] {
+            let back = (frame_ms / 1000.0 * OWED_RETURN).min(1.0);
+            self.owed = self.owed.map(|owed| owed * (1.0 - back));
+        }
+        if self.hold.is_none() && self.owed.iter().all(|owed| owed.abs() < OWED_DONE) {
+            self.owed = [0.0; 2];
+        }
+    }
+
     /// Moves the third-person camera along with the watched player as the
     /// view shows them (`follow_camera`), kept out of the level and its
     /// doors by the camera's box. Nothing happens with no one to watch.
@@ -1269,22 +1511,152 @@ impl View {
         let Some(at) = self.subject(ms, own.as_ref()) else {
             return;
         };
+        self.pay_owed(at.view, frame_ms);
         let walls = (&self.level, self.doors.as_deref());
         let trace = |from, to| stop_short(walls, from, to);
-        // A gun readied in the watched hand (drawn for a fight, not only
-        // carried) takes the camera to the gun's framing briskly, and once
-        // it is put away back at leisure (`GUN_IN_MS`, `GUN_OUT_MS`), eased
-        // in and out (smootherstep). The camera keeps following as damped
-        // throughout: no change of damping to snap at either end.
-        let gun_out =
-            self.tune.gun.is_some() && self.watched.is_some_and(|id| self.cast.gun_readied(id));
-        let blend = &mut self.camera.gun;
-        *blend = match (gun_out, frame_ms > 0.0) {
-            (true, true) => (*blend + frame_ms / GUN_IN_MS).min(1.0),
-            (false, true) => (*blend - frame_ms / GUN_OUT_MS).max(0.0),
-            (out, false) => f32::from(u8::from(out)),
+        // A weapon readied in the watched hand (drawn for a fight, not only
+        // carried), or the fists raised, glides the camera from the default
+        // camera to the weapon's framing: the guns' for a gun, the melee
+        // camera's for anything else. Once the weapon is put away the
+        // camera glides back to the default camera (`GLIDE_MS`, eased in
+        // and out: smootherstep). A lightsaber is the exception on the way
+        // back: the camera starts back as its put-away animation starts
+        // and takes as long as the animation does (`glide_with_put_away`).
+        // A swap from one weapon to another (the weapon change in
+        // progress, or a lightsaber's put-away while the weapons stay out)
+        // keeps the camera on the weapon's side, and glides it straight
+        // from the melee camera's framing to the guns' or back. The camera
+        // keeps following as damped throughout: no change of damping to
+        // snap at either end.
+        let fighter = at.fighter.as_ref();
+        let changing = fighter.is_some_and(|f| f.saber.change != sim::combat::saber::Change::None);
+        let readied = self.watched.filter(|id| self.cast.readied(*id));
+        // A grenade readied counts as a weapon out: the character faces
+        // where the camera looks and the crosshair shows to throw by.
+        let grenade = fighter.is_some_and(|f| f.pack.readied == sim::combat::items::Readied::On);
+        // A grenade in hand takes a weapon's camera. Readied over a drawn
+        // weapon, it holsters the weapon until the throw is done or the
+        // grenade is put away (`Pack::redraw`), and the camera keeps that
+        // weapon's framing, melee or guns, meanwhile: it neither glides back
+        // to the default camera nor follows the put-away. Readied with the
+        // weapons away, it takes the melee camera. After the throw the
+        // camera keeps that framing while the throw plays out
+        // (`GRENADE_THROW_MS`), and while the weapon comes out again
+        // (`GRENADE_KEEP_MS` at most; a weapon the holster key kept away lets
+        // it go). A weapon readied meanwhile has the framing anyway. The
+        // throw itself can count a lightsaber as readied for a frame before
+        // it is out again, so that frame does not end the keeping.
+        let grenade_redraw = fighter.is_some_and(|f| f.pack.redraw);
+        let grenade_out = grenade || grenade_redraw;
+        let coming_back = fighter.is_some_and(|f| !f.weapon_away(ms as u64));
+        self.grenade_kept_ms = if grenade_out {
+            Some(0.0)
+        } else {
+            self.grenade_kept_ms
+                .map(|kept| kept + frame_ms)
+                .filter(|kept| *kept < GRENADE_THROW_MS || coming_back && *kept < GRENADE_KEEP_MS)
         };
-        let framing = watched_framing(&self.tune, *blend, at.fighter.as_ref());
+        let grenade_out = grenade_out || self.grenade_kept_ms.is_some();
+        let holstered_grenade = grenade_out && readied.is_none() && !grenade_redraw && !coming_back;
+        // An item in use (a medpac, a stim, `Pack::busy`) lowers the weapon
+        // for the use, but changes no camera: the one in use stays, and so
+        // does standing or facing forward. So does a clip that hides the
+        // weapons while it plays (`acting::hides_items`: Security on a lock,
+        // setting, disarming or recovering a mine). After the use the
+        // weapon's camera stays until the weapon counts as readied again
+        // (`ITEM_KEEP_MS` at most), so the frame between them does not jump
+        // the camera.
+        let using = fighter.is_some_and(|f| {
+            f.pack.busy()
+                || f.pack.queued.is_some()
+                || f.acting
+                    .is_some_and(|acting| crate::acting::hides_items(&acting, ms))
+        });
+        self.item_kept_ms = match (using && self.was_armed, readied.is_some()) {
+            (true, _) => Some(0.0),
+            (false, true) => None,
+            (false, false) => self
+                .item_kept_ms
+                .map(|kept| kept + frame_ms)
+                .filter(|kept| *kept < ITEM_KEEP_MS),
+        };
+        let armed = readied.is_some() || changing || grenade_out || self.item_kept_ms.is_some();
+        self.was_armed = armed;
+        self.holstered = !armed && !grenade;
+        let holstering = fighter
+            .filter(|f| !changing && !grenade_out && f.weapon_away(ms as u64))
+            .and_then(saber_putting_away);
+        // Which weapon's framing: it follows the weapon in hand while one
+        // is readied, keeps the last one's while the camera glides back,
+        // and takes the next one's at once from the default camera. A
+        // grenade from the default camera takes the melee camera's.
+        if let Some(id) = readied {
+            let gun = self.cast.gun_readied(id);
+            self.camera.gun = if self.camera.armed <= 0.0 {
+                f32::from(u8::from(gun))
+            } else {
+                glide(self.camera.gun, gun, frame_ms)
+            };
+        } else if holstered_grenade {
+            self.camera.gun = if self.camera.armed <= 0.0 || !self.tune.glide {
+                0.0
+            } else {
+                glide(self.camera.gun, false, frame_ms)
+            };
+        }
+        // What the crosshair goes by (`Hands`): a grenade readied, else the
+        // weapons away (a Force power used so goes by them too, and the wait
+        // after throwing a grenade readied with the weapons away), else a
+        // Force power under way, else the weapon whose camera this is. An
+        // item in use keeps the weapon's camera, and so the weapon's
+        // crosshair, and with the weapons away it keeps none.
+        let gun = readied.map_or(self.camera.gun >= 0.5, |id| self.cast.gun_readied(id));
+        self.hands = if grenade {
+            Hands::Grenade
+        } else if !armed || holstered_grenade {
+            Hands::Away
+        } else if fighter.is_some_and(|f| casting(f, ms as u64)) {
+            Hands::Force
+        } else if gun && fighter.is_some_and(|f| f.shooting.aiming || f.shooting.aim > 0) {
+            Hands::BlasterAds
+        } else if gun {
+            Hands::Blaster
+        } else {
+            Hands::Melee
+        };
+        // Every weapon put away (the weapons away, no swap) takes the camera
+        // back over a single-bladed lightsaber's put-away time
+        // (`saber_put_away_ms`), not `GLIDE_MS`: a gun, a vibroblade, a
+        // stun baton and the fists. So do a double-bladed lightsaber and a
+        // pair of lightsabers: their put-away animations are longer, but
+        // the camera starts back as they start and takes the single-bladed
+        // lightsaber's time. A single-bladed lightsaber follows its own
+        // animation (`glide_with_put_away`).
+        let two_blades = fighter.is_some_and(|f| {
+            use sim::combat::saber::Style;
+            matches!(f.saber.style, Some(Style::Dual | Style::Staff))
+        });
+        let single_put_away = || saber_put_away_ms(&self.level);
+        self.camera.armed = match holstering {
+            Some(_) if two_blades => {
+                glide_over(self.camera.armed, false, frame_ms, single_put_away())
+            }
+            Some(left_ms) => glide_with_put_away(self.camera.armed, left_ms, frame_ms),
+            None if !armed => glide_over(self.camera.armed, false, frame_ms, single_put_away()),
+            None => glide(self.camera.armed, true, frame_ms),
+        };
+        // With Camera Glide off the camera jumps to where each glide would
+        // end, at the moment it would start: a lightsaber's put-away moves
+        // it back to the default camera as the animation starts.
+        if !self.tune.glide {
+            let out = armed && holstering.is_none();
+            self.camera.armed = f32::from(u8::from(out));
+            if let Some(id) = readied {
+                self.camera.gun = f32::from(u8::from(self.cast.gun_readied(id)));
+            }
+        }
+        let blends = (self.camera.armed, self.camera.gun);
+        let framing = watched_framing(&self.tune, blends, at.fighter.as_ref());
         let damps = self.tune.tracking.damps();
         self.camera.framing = framing;
         // The swap key puts the shoulder on the other side.
@@ -1293,9 +1665,13 @@ impl View {
         } else {
             framing.shoulder
         };
+        let orbit = [self.orbit[0] + self.owed[0], self.orbit[1] + self.owed[1]];
+        // A turn onto an object stepped to: straight to where it should be
+        // (`snap_camera`).
+        let frame_ms = if self.snap_camera { 0.0 } else { frame_ms };
         follow_camera(
             &mut self.camera,
-            (&at, &framing, damps, self.orbit),
+            (&at, &framing, damps, orbit),
             shoulder,
             self.cast.rig.quirks,
             frame_ms,
@@ -1400,6 +1776,7 @@ impl View {
         // The shoulder stays where it was: a new module does not slide it in.
         self.camera = ThirdPerson {
             side: self.camera.side,
+            armed: self.camera.armed,
             gun: self.camera.gun,
             ..ThirdPerson::default()
         };
@@ -1410,6 +1787,11 @@ impl View {
         self.close.clear();
         self.own = OwnTimeline::default();
         self.departed.clear();
+        self.clear_owed();
+        self.grenade_kept_ms = None;
+        self.item_kept_ms = None;
+        self.was_armed = false;
+        self.holstered = true;
         retired
     }
 
@@ -1578,7 +1960,26 @@ fn view_keys(
     }
     let zoom = orbit.map_or(0.0, |mut orbit| {
         orbit.free = view.following;
+        // The character stands while the camera turns around it only with
+        // its weapons put away, the player's options standing and Always
+        // Face Forward off: the melee and guns cameras always face forward.
+        orbit.may_stand = view.following && view.tuned && view.holstered && !view.tune.face_forward;
         view.orbit = [orbit.yaw, orbit.pitch];
+        view.loose = orbit.may_stand;
+        // A turn just handed to the character: the camera holds its heading
+        // until the view it follows has turned there. The mouse's turns
+        // meanwhile, of the character or the camera around it, turn the
+        // heading held too, so the camera turns with the mouse and nothing
+        // else.
+        if view.following {
+            let turned = [-orbit.turned.x, orbit.turned.y];
+            if orbit.hand != Vec2::ZERO || view.handed.is_some() {
+                let [yaw, pitch] = view.handed.unwrap_or([0.0; 2]);
+                view.handed = Some([yaw + turned[0], pitch + turned[1]]);
+            } else if let Some((held, _)) = view.hold.as_mut() {
+                *held = [held[0] + turned[0], held[1] + turned[1]];
+            }
+        }
         view.swapped = orbit.swapped;
         let zoom = orbit.take_zoom();
         if view.tuned { zoom } else { 0.0 }
@@ -1590,12 +1991,16 @@ fn view_keys(
         return;
     }
     let mut first = view.camera_mode == CameraMode::First;
-    // The zoom moves the range of the camera in use: the guns' while one
-    // is readied (most of the way into their framing), else the camera's own.
-    let range = if view.camera.gun >= 0.5 && view.tune.gun.is_some() {
-        crate::camera_tune::GUN_RANGE_KEY
-    } else {
-        crate::camera_tune::RANGE_KEY
+    // The zoom moves the range of the camera in use (the one the camera is
+    // most of the way into): the guns' while one is readied, the melee
+    // camera's while a melee weapon or the fists are, else the default
+    // camera's. A weapon's camera that uses the default camera's settings
+    // zooms the default camera.
+    let armed = view.camera.armed >= 0.5;
+    let range = match (armed, view.camera.gun >= 0.5) {
+        (true, true) if view.tune.gun.is_some() => crate::camera_tune::GUN_RANGE_KEY,
+        (true, false) if view.tune.melee.is_some() => crate::camera_tune::MELEE_RANGE_KEY,
+        _ => crate::camera_tune::RANGE_KEY,
     };
     let mut ranged = None;
     match view.camera_mode {
@@ -1705,7 +2110,7 @@ fn draw(
         (mut sim_blades, mut audit),
         (mut aim, mut camera_aim, mut near, mut taken),
         watching,
-        (mut taken_shot, photo),
+        (mut taken_shot, photo, look_turn),
     ): (
         ResMut<LiveBlades>,
         (Option<ResMut<SimBlades>>, Option<ResMut<AuditLog>>),
@@ -1716,7 +2121,11 @@ fn draw(
             ResMut<CameraTaken>,
         ),
         Option<ResMut<crate::dialogue_view::Watching>>,
-        (ResMut<ShotTaken>, Option<Res<crate::photo_mode::PhotoMode>>),
+        (
+            ResMut<ShotTaken>,
+            Option<Res<crate::photo_mode::PhotoMode>>,
+            Option<Res<crate::target_view::LookTurn>>,
+        ),
     ),
     mut cameras: Query<(Entity, &mut Projection), SceneCamera>,
     (
@@ -1744,6 +2153,9 @@ fn draw(
     mut commands: Commands,
 ) {
     let view = &mut *view;
+    // A turn onto an object stepped to, and a while after it, puts the
+    // camera where it should be each frame, with nothing to ease out.
+    view.snap_camera = look_turn.is_some_and(|turn| turn.0.is_some() || turn.1 > 0.0);
     // No ray, nor a camera near the own body, until it is placed this frame.
     aim.0 = None;
     near.0 = None;
@@ -2258,8 +2670,6 @@ fn draw(
             .filter(|_| !watching && talk.is_none())
             .and_then(|me| own_at(view, me));
         fire.reticle = own.and_then(|(own, ms)| crate::reticle_view::of(own, &objects, ms, fov));
-        fire.melee_out =
-            own.is_some_and(|(own, ms)| crate::reticle_view::melee_out(own, &objects, ms));
     }
     let shaken = camera_turn(
         shaken,
@@ -2277,6 +2687,9 @@ fn draw(
         && photo.is_none()
         && view.camera_mode == CameraMode::Third;
     view.following = following;
+    if !following {
+        view.clear_owed();
+    }
     near.0 = view.me.filter(|_| following && view.tuned).map(|me| {
         let eye = [
             at.origin[0],
@@ -2297,6 +2710,7 @@ fn draw(
     );
     taken_shot.shot = shot;
     aim.0 = aimed.filter(|_| !watching);
+    aim.1 = view.hands;
     // Walk mode starts where play's own camera first stands, behind the
     // player. From then on the fly camera has it, as a `camera` command
     // would.
@@ -2315,10 +2729,12 @@ fn draw(
     }
     // The own commands' crosshair line: the camera's ray off the player's
     // third-person line, while a camera of the player's looks along its
-    // view (its eyes', JA's); none for a conversation's or a fixed one.
+    // view (its eyes', JA's); none for a conversation's or a fixed one, nor
+    // while the camera is free of the character (`View::loose`: no weapon
+    // out, and the camera beside it would skew the line).
     camera_aim.0 = aim
         .0
-        .filter(|_| talk.is_none() && !view.fixed)
+        .filter(|_| talk.is_none() && !view.fixed && !view.loose)
         .map_or([0; 3], |look| {
             let player = sim::motion::MotionState {
                 origin: at.origin,
@@ -2334,6 +2750,20 @@ fn draw(
     let frames = view.frames.len().max(1) as f32;
     let p = at.state;
     if facts.wanted() {
+        let framing = view.camera.framing;
+        facts.0.insert(
+            "camera_frame".into(),
+            serde_json::json!({
+                "range": framing.range,
+                "height": framing.height,
+                "shoulder": framing.shoulder,
+                "fov": framing.fov,
+                "eye_height": at.state.eye_height,
+                "view": at.view,
+            }),
+        );
+    }
+    if facts.wanted() {
         facts.0.insert(
             "play".into(),
             serde_json::json!({
@@ -2348,6 +2778,12 @@ fn draw(
                 "legs_yaw": view.me.and_then(|me| view.cast.figure(me)?.yaw()),
                 "camera_units": view.camera.location,
                 "camera_target_units": view.camera.target,
+                "camera_looking": view.camera.looking(),
+                "camera_owed": view.owed,
+                "camera_armed": view.camera.armed,
+                "camera_gun": view.camera.gun,
+                "camera_was_armed": view.was_armed,
+                "camera_holstered": view.holstered,
                 "soles_m": soles.to_array(),
                 "watching": view.watched != view.me,
                 "follows": view.watched.map(|id| id.0),
@@ -2957,7 +3393,7 @@ fn aim_frames() -> Result<Vec<(crate::camera_tune::Framing, ThirdPerson)>, Strin
     for step in 0..settle + aim {
         fighter.shooting.aim_step(step >= settle, AIM_STEP_MS);
         at.fighter = Some(fighter);
-        let framing = watched_framing(&tune, 1.0, at.fighter.as_ref());
+        let framing = watched_framing(&tune, (1.0, 1.0), at.fighter.as_ref());
         let frame_ms = AIM_STEP_MS as f32;
         let damps = tune.tracking.damps();
         follow_camera(
@@ -4501,8 +4937,11 @@ fn place_camera(
     if view.fixed && photo.is_none() {
         return (None, None);
     }
+    // Free of the character (`View::loose`), the camera aims along its own
+    // line however far it is turned around it.
+    let orbit = if view.loose { [0.0; 2] } else { view.orbit };
     let (shot, aim) = camera_shot(
-        (&view.camera, view.orbit, view.camera_mode),
+        (&view.camera, orbit, view.camera_mode),
         (photo, talk, first),
         (soles, fov),
     );

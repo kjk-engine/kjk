@@ -2763,6 +2763,214 @@ pub(super) fn interface_options() -> Vec<Check> {
     })]
 }
 
+/// kjk's Reticle Visibility page: the camera page's Reticle Visibility
+/// button opens it. It is a list on the Feedback page's layout under its own title. Its eight rows are
+/// the interaction reticle on non-enemies and on enemies, then whether the
+/// crosshair shows with the weapons away, a melee weapon, a
+/// blaster, a blaster aimed down its sights, a Force power and a grenade.
+/// With nothing set, the non-enemies reticle, the two blaster rows and
+/// the grenade's are ticked and the others not (`draw::RETICLES`), and the
+/// game reads them so (`draw::reticle_on`). Activating each row turns its
+/// setting the other way, and Default puts the page back.
+pub(super) fn reticle_options() -> Vec<Check> {
+    use crate::draw::{
+        ENEMY_RETICLE, INTERACT_RETICLE, RETICLE_AWAY, RETICLE_BLASTER, RETICLE_BLASTER_ADS,
+        RETICLE_FORCE, RETICLE_GRENADE, RETICLE_MELEE, RETICLES, interact_reticle, kjk_option,
+        reticle_on,
+    };
+    let mut assets = Fake::new();
+    assets.layouts.insert("optfeedback", option_list_layout());
+    let vm = settings_vm(&[]);
+    let mut page = opened("options_reticle", &mut assets, &vm);
+    let title = page
+        .text_of("LBL_TITLE", &vm)
+        .map(|text| String::from_utf8_lossy(&text).into_owned());
+    let shown: Vec<_> = option_rows(&page, &vm)
+        .iter()
+        .map(|row| (String::from_utf8_lossy(&row.text).into_owned(), row.checked))
+        .collect();
+    let rows = [
+        (crate::strings::INTERACT_RETICLE, true),
+        (crate::strings::ENEMY_RETICLE, false),
+        (crate::strings::RETICLE_AWAY, false),
+        (crate::strings::RETICLE_MELEE, false),
+        (crate::strings::RETICLE_BLASTER, true),
+        (crate::strings::RETICLE_BLASTER_ADS, true),
+        (crate::strings::RETICLE_FORCE, false),
+        (crate::strings::RETICLE_GRENADE, true),
+    ]
+    .map(|(words, checked)| (words.to_string(), checked));
+    let unset = std::collections::BTreeMap::new();
+    let read: Vec<bool> = RETICLES
+        .iter()
+        .map(|(key, _)| reticle_on(&unset, key))
+        .collect();
+    let interaction = (interact_reticle(&unset), kjk_option(&unset, ENEMY_RETICLE));
+    let mut activated = Vec::new();
+    for row in 0..rows.len() {
+        if row > 0 {
+            page.step(&mut assets, &vm, &keys(&[Key::Down]));
+        }
+        let raised = page.step(&mut assets, &vm, &keys(&[Key::Activate])).intents;
+        activated.extend(settings_of(&raised));
+    }
+    let wanted = [
+        (INTERACT_RETICLE, "false"),
+        (ENEMY_RETICLE, "true"),
+        (RETICLE_AWAY, "true"),
+        (RETICLE_MELEE, "true"),
+        (RETICLE_BLASTER, "false"),
+        (RETICLE_BLASTER_ADS, "false"),
+        (RETICLE_FORCE, "true"),
+        (RETICLE_GRENADE, "false"),
+    ]
+    .map(|(key, value)| (key.to_string(), value.to_string()));
+    let reset = press(&mut page, &mut assets, &vm, "BTN_DEFAULT");
+    // The camera page's Reticle Visibility button, made under its preset
+    // button as its other buttons are, opens the page.
+    assets.layouts.insert(
+        "optsound",
+        root(
+            640,
+            480,
+            vec![
+                button("LBL_MUSIC", [300, 60, 200, 20], b"?"),
+                slider("SLI_MUSIC", 0, 100),
+                slider("SLI_MOVIE", 1, 140),
+                linked("BTN_ADVANCED", 2, 200, -1, -1),
+                linked("BTN_BACK", 3, 400, -1, -1),
+            ],
+        ),
+    );
+    let mut camera = opened("options_camera", &mut assets, &vm);
+    let button_label = camera
+        .text_of("BTN_RETICLE", &vm)
+        .map(|text| String::from_utf8_lossy(&text).into_owned());
+    press(&mut camera, &mut assets, &vm, "BTN_RETICLE");
+    let reached = camera.top().map(|screen| screen.0);
+    vec![check("reticle_options", {
+        expect(
+            &format!("the camera page's {button_label:?} button opens the page: {reached:?}"),
+            button_label.as_deref() == Some(crate::strings::RETICLE)
+                && reached == Some("options_reticle"),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("the page's title is its own: {title:?}"),
+                title.as_deref() == Some(crate::strings::RETICLE),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the eight rows, ticked as their defaults: {shown:?}"),
+                shown == rows,
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the game reads the defaults while unset: {read:?}"),
+                read == [false, false, true, true, false, true],
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the interaction reticle is on and the enemy reticle off while unset: {interaction:?}"),
+                interaction == (true, false),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("each row activated turns its setting the other way: {activated:?}"),
+                activated == wanted,
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Default puts the page back: {reset:?}"),
+                reset == [Intent::Setting("reset".into(), "options_reticle".into())],
+            )
+        })
+        .map(|()| "the camera page opens it, title, eight rows ticked as their defaults, activate, default".into())
+    })]
+}
+
+/// The camera page and its three camera subpages: Default Camera, Melee
+/// Camera, and Guns Camera. With nothing set, the melee camera uses the
+/// default camera's settings (its sliders and preset grayed), and the
+/// guns camera uses its own settings (its sliders and preset enabled).
+pub(super) fn camera_options() -> Vec<Check> {
+    let mut assets = Fake::new();
+    assets.layouts.insert(
+        "optsound",
+        root(
+            640,
+            480,
+            vec![
+                button("LBL_MUSIC", [300, 60, 200, 20], b"?"),
+                slider("SLI_MUSIC", 0, 100),
+                button("LBL_VO", [300, 110, 200, 20], b"?"),
+                slider("SLI_VO", 1, 140),
+                button("LBL_FX", [300, 150, 200, 20], b"?"),
+                slider("SLI_FX", 2, 180),
+                button("LBL_MOVIE", [300, 190, 200, 20], b"?"),
+                slider("SLI_MOVIE", 3, 220),
+                linked("BTN_ADVANCED", 4, 260, -1, -1),
+                linked("BTN_DEFAULT", 5, 340, -1, -1),
+                linked("BTN_BACK", 6, 400, -1, -1),
+            ],
+        ),
+    );
+    let vm = settings_vm(&[]);
+    let mut opened_pages = Vec::new();
+    for button_tag in ["BTN_DEFAULTCAM", "BTN_MELEE", "BTN_GUN"] {
+        let mut camera = opened("options_camera", &mut assets, &vm);
+        press(&mut camera, &mut assets, &vm, button_tag);
+        opened_pages.push(camera.top().map(|screen| screen.0.to_string()));
+    }
+    let text = |page: &Stack, tag: &str| {
+        page.text_of(tag, &vm)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+    };
+    let disabled =
+        |page: &Stack, tag: &str| page.state_of(tag, &vm).is_some_and(|state| state.disabled);
+    let melee = opened("options_camera_melee", &mut assets, &vm);
+    let melee_same = text(&melee, "BTN_SAME");
+    let melee_gated = ["SLI_MUSIC", "SLI_VO", "SLI_FX", "SLI_MOVIE", "BTN_ADVANCED"]
+        .into_iter()
+        .all(|tag| disabled(&melee, tag));
+    let guns = opened("options_camera_guns", &mut assets, &vm);
+    let guns_same = text(&guns, "BTN_SAME");
+    let guns_enabled = ["SLI_MUSIC", "SLI_VO", "SLI_FX", "SLI_MOVIE", "BTN_ADVANCED"]
+        .into_iter()
+        .all(|tag| !disabled(&guns, tag));
+    vec![check("camera_options", {
+        expect(
+            &format!("the camera page opens all three subpages: {opened_pages:?}"),
+            opened_pages
+                == [
+                    Some("options_camera_default".into()),
+                    Some("options_camera_melee".into()),
+                    Some("options_camera_guns".into()),
+                ],
+        )
+        .and_then(|()| {
+            expect(
+                &format!("melee defaults to Use Default Camera Settings On ({melee_same:?}) with sliders and preset grayed ({melee_gated})"),
+                melee_same.as_deref() == Some(crate::strings::USE_DEFAULT_CAMERA_ON)
+                    && melee_gated,
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("guns defaults to Use Default Camera Settings Off ({guns_same:?}) with sliders and preset enabled ({guns_enabled})"),
+                guns_same.as_deref() == Some(crate::strings::USE_DEFAULT_CAMERA_OFF)
+                    && guns_enabled,
+            )
+        })
+        .map(|()| "camera subpages open, melee gated on unset default, guns enabled on unset default".into())
+    })]
+}
+
 /// kjk's sabers' page: the gameplay page opens it from its button in the
 /// unused reverse box's place (`options`). It is a list on the Feedback
 /// page's layout under its own title. Its seven rows are the saber rules,
