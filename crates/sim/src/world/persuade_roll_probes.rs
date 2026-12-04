@@ -1,4 +1,4 @@
-//! The probes of K1's Sandral and Matale quarrel (`kjk sim probes
+//! The probes of K1's Sandral and Matale quarrel (`kjk sim probes --only
 //! "persuade roll"`), on the proving ground, no install: a conversation
 //! shaped as `dan14_cutscene` is, with its persuade roll `k_con_perseasy`
 //! set to fail or to pass (`QUIRKS.md` Q-0764).
@@ -81,7 +81,7 @@ fn quarrel() -> Dlg {
     dlg
 }
 
-/// The entries shown, in order, when the player takes the persuade reply
+/// The entries shown, in order, when the main character takes the persuade reply
 /// of `dialog` and the roll `k_con_perseasy` is `roll`.
 fn shown(dialog: &str, roll: i32, altered: bool) -> Result<Vec<u32>, String> {
     let mut other_line = quarrel();
@@ -100,15 +100,15 @@ fn shown(dialog: &str, roll: i32, altered: bool) -> Result<Vec<u32>, String> {
     let owner = ObjectData::creature("owner", "owner", by_entry(1.5, 0.0), Sheet::commoner());
     let (mut world, first) = world_with(vec![owner], None, library)?;
     let owner = id_of(&mut world, first)?;
-    let player = step(&mut world, 1, &TickInput::default())
+    let main_character = step(&mut world, 1, &TickInput::default())
         .body(Seat(0))
         .map(|entity| entity.id.0)
-        .ok_or("no player")?;
+        .ok_or("no main character")?;
     let mut state = world.script_state().clone();
     state.talk.asked.push(Start {
         owner: ObjectId(owner),
-        pc: ObjectId(player),
-        asker: ObjectId(player),
+        pc: ObjectId(main_character),
+        asker: ObjectId(main_character),
         dialog: dialog.into(),
         bark: false,
         cue: None,

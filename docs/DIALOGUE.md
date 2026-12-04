@@ -186,8 +186,8 @@ where they part, the choice is ours and named.
   field and the routine, so `SetOrientOnClick(TRUE)` turns it on again,
   even for a creature whose file says 1. A script's last call wins over
   the file (`State::orient_on_click`). Between starts nothing turns them,
-  so a script's `SetFacing` holds until the next line. In every conversation, holding
-  the world or not (a body turned short of its listener leaves the rest
+  so a script's `SetFacing` holds until the next line. In every
+  conversation, holding the world or not (a body turned short of its listener leaves the rest
   to its head), the pair's heads turn toward each other within their
   arcs, view side (`game::cast`'s `Head`): eased at 10 rad/s
   [verify the exe's "10"], after the body's pose, back ahead once the

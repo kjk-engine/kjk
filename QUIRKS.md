@@ -1967,22 +1967,24 @@ Numbers are never reused. A quirk that turns out not to be one is marked
 
 - Reference:  K1 and TSL (the executables run a door's `OnOpen` on every
   open, and no player can close a door, so no player opens one twice).
-  Taris's Sith base is where it matters: the script of `ptar_trapdoor2`
-  starts a dialog that locks `ptar_trapdoor` and brings a shield droid, and
-  only the droid's death unlocks the door again.
-- Behaviour:  a player who closes `ptar_trapdoor2` (Q-0330) and opens it
-  again springs the trap a second time. That can lock the other door with
-  no droid left to unlock it (kjk-engine/kjk issue 635, "Stuck in Taris Sith
+- Behaviour:  since a player can close a door (Q-0330), a player who
+  closes a door and opens it again runs its `OnOpen` a second time. This
+  matters in Taris's Sith base. The script of `ptar_trapdoor2` starts a
+  dialog that locks `ptar_trapdoor` and brings a shield droid, and only
+  the droid's death unlocks the door again. When the trap springs a second
+  time, it can lock the other door with no droid left to unlock it
+  (https://github.com/kjk-engine/kjk/issues/635, "Stuck in Taris Sith
   Base").
-- Expected:   the original never runs the script twice for one player.
-- Status:     fixed. David (Superd22) approved it on 2026-12-04, pending
-  the maintainer's confirmation. A door remembers that a player closed it,
-  and the memory is saved with the door. When any player opens the door
-  again, it opens without running its `OnOpen`, and the memory ends. The
-  memory also ends when a script or another character opens the door, when
-  a key opens it, and when a blow breaks it open. Each of those runs
-  `OnOpen` as before. A script locking or unlocking the door does not end
-  the memory. A door no player closed behaves as before.
+- Expected:   the original never runs the script twice for one player. A
+  door remembers that a player closed it, and the memory is saved with the
+  door. When any player opens the door again, it opens without running its
+  `OnOpen`, and the memory ends. The memory also ends when a script or
+  another character opens the door, when a key opens it, and when a blow
+  breaks it open. Each of those runs `OnOpen` as before. A script locking
+  or unlocking the door does not end the memory. A door no player closed
+  behaves as before.
+- Status:     fixed (approved 2026-12-04 by David (Superd22), pending the
+  maintainer's confirmation)
 - Ours:       `sim::world::uses::use_object`, `ObjectState::player_closed`
 - Evidence:   the probe `door_reopened_quietly` (`use_walk`).
 
