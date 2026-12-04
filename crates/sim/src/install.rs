@@ -914,7 +914,7 @@ fn objects(entities: &[EntityState]) -> impl Iterator<Item = (u32, &ObjectState)
 }
 
 /// The box origin (units) of a body whose soles are at `soles` (metres).
-fn origin_at([x, y, z]: [f32; 3]) -> [f32; 3] {
+pub fn origin_at([x, y, z]: [f32; 3]) -> [f32; 3] {
     [x / UNIT, y / UNIT, z / UNIT - motion::SOLE_Z]
 }
 
@@ -1158,16 +1158,25 @@ fn at_spot(spot: &Spot, count: usize) -> Vec<[f32; 3]> {
 }
 
 /// How far a safe-location search looks around its mark (`jump_place`):
-/// its rings' reach (metres), and whether a ring's place needs a straight
-/// walk on the walkmesh back to the mark.
+/// its rings' reach (metres), whether a ring's place needs a straight
+/// walk on the walkmesh back to the mark, and what must fit there.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Reach {
     metres: f32,
     walks_back: bool,
-    whole_body: bool,
-    /// Whether the whole body's box may stand on ground that rises up to a
-    /// step within its width, as a walking body does.
-    over_steps: bool,
+    fit: Fit,
+}
+
+/// What a safe-location search needs room for at a place (`Reach`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Fit {
+    /// The walker's column.
+    Column,
+    /// The whole body's standing box.
+    WholeBody,
+    /// The whole body's standing box, which may stand on ground that rises
+    /// up to a step within its width, as a walking body does.
+    WholeBodyOverSteps,
 }
 
 /// A script's jump, a GIT creature's or a script-made one's place, with
@@ -1175,25 +1184,23 @@ pub(crate) struct Reach {
 pub(crate) const JUMP: Reach = Reach {
     metres: rules::scripts::jumps::SEARCH_M,
     walks_back: true,
-    whole_body: false,
-    over_steps: false,
+    fit: Fit::Column,
 };
 /// The walker's column alone can fit where half of the box is inside a wall,
 /// and a body placed there stays stuck.
 pub(crate) const ARENA: Reach = Reach {
-    whole_body: true,
+    fit: Fit::WholeBody,
     ..JUMP
 };
-/// The party's members around their leader as they arrive, each with room
-/// for its whole body, and no straight walk back needed: an arrival next to a door
+/// The party's members around their leader as they arrive. Each needs room
+/// for its whole body, and no straight walk back. An arrival next to a door
 /// (the elevator into Gadon's room in Taris's hidden Bek base) put a
 /// companion's box half inside the shut door, and the push out of it sent
 /// the companion back into the elevator.
 pub(crate) const PARTY: Reach = Reach {
     metres: rules::scripts::jumps::PARTY_M,
     walks_back: false,
-    whole_body: true,
-    over_steps: true,
+    fit: Fit::WholeBodyOverSteps,
 };
 /// The half width (metres) of a search's first ring.
 const JUMP_FIRST_RING_M: f32 = rules::scripts::jumps::RING_M;
@@ -1287,7 +1294,7 @@ pub(crate) fn on_walkmesh(level: &Level, to: [f32; 3]) -> bool {
 #[cfg(feature = "probes")]
 pub fn probe_party_place(level: &Level, to: [f32; 3]) -> Option<[f32; 3]> {
     let space = crate::world::strikes::humanoid_space(0.0);
-    let arrival = [to[0] / UNIT, to[1] / UNIT, to[2] / UNIT - motion::SOLE_Z];
+    let arrival = origin_at(to);
     level.with(None, |world| {
         stand_among_reachable(level, world, to, &[], (space, PARTY), &|stand| {
             crate::walk::leads(level, stand, arrival, &|_| ObjectState::default())
@@ -1356,7 +1363,7 @@ pub(crate) fn jump_place_reachable(
         maxs: [half_width, half_width, motion::SOLE_Z * UNIT],
     };
     let body_extents = motion::body_box(motion::STAND_HEIGHT);
-    let whole_body = reach.whole_body;
+    let whole_body = reach.fit != Fit::Column;
     let ring_extents = Extents {
         mins: [
             body_extents.mins[0],
@@ -1365,7 +1372,7 @@ pub(crate) fn jump_place_reachable(
         ],
         maxs: body_extents.maxs,
     };
-    let whole_extents = if reach.over_steps {
+    let whole_extents = if reach.fit == Fit::WholeBodyOverSteps {
         ring_extents
     } else {
         body_extents

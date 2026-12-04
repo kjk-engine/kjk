@@ -228,8 +228,8 @@ fn party_on_unknown_world_shore() -> Result<String, String> {
     let level = world.level().clone();
     let arrival = [163.67, 132.02, 35.45];
     let at = sim::probe_party_place(&level, arrival).ok_or("no place for a companion")?;
-    let (units, soles) = (collision::UNIT, sim::motion::SOLE_Z);
-    let origin = [arrival[0] / units, arrival[1] / units, arrival[2] / units - soles];
+    let units = collision::UNIT;
+    let origin = sim::origin_at(arrival);
     let apart = flat([at[0] * units, at[1] * units, 0.0], arrival);
     let routed = sim::walk::leads(&level, at, origin, &|_| sim::ObjectState::default());
     if apart <= 3.0 && routed {
