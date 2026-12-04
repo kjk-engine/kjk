@@ -471,7 +471,7 @@ fn hilt_stow() {
     #[cfg(not(feature = "rig"))]
     println!("hilt_stow skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
-    probed("hilt stow", &kjk_game::hilt_stow::probes(), 12);
+    probed("hilt stow", &kjk_game::hilt_stow::probes(), 18);
 }
 
 /// A walker at a dung heap (`sim::motion::prop_step_probes::heap_probes`).
@@ -4257,6 +4257,20 @@ fn dialogue_state() {
     passed("dialogue state", &sim::script::dialogue_probes::kept(), 4);
 }
 
+/// K1's Sandral and Matale quarrel (`sim::persuade_roll_probes`, also
+/// `kjk sim probes --only "persuade roll"`, `QUIRKS.md` Q-0764), on the
+/// proving ground with a conversation shaped as `dan14_cutscene` is. With
+/// the persuade roll set to fail, `dan14_cutscene` shows "[Failure]" and
+/// goes on. The same conversation under another name ends after
+/// "[Success]". With the roll set to pass, both show "[Success]" and then
+/// Rahasia's line. A `dan14_cutscene` whose persuade reply has another
+/// talk-table line is left as it is. Proposed 2026-12-04, awaiting
+/// approval. The sim alone.
+#[test]
+fn persuade_roll() {
+    probed("persuade roll", &sim::persuade_roll_probes::probes(), 5);
+}
+
 /// A save against a module whose placements changed: where each old number
 /// stands in the new list, the roster's encoding, and saves loaded and
 /// modules left entered again on the proving ground after a placement was
@@ -4965,7 +4979,7 @@ fn holster_weapon() {
 /// (approved 2026-10-25)
 #[test]
 fn dual_pistols() {
-    probed("dual pistols", &sim::pair_probes::probes(), 12);
+    probed("dual pistols", &sim::pair_probes::probes(), 18);
 }
 
 /// Hold to aim (`sim::aim_probes`). A player's shots go where the middle of
@@ -6217,7 +6231,7 @@ fn dialogue_coop() {
 /// Exile's body on the Ebon Hawk's medbay bed), await approval.
 #[test]
 fn scene_mode() {
-    probed("scene", &sim::scene_probes::all(), 82);
+    probed("scene", &sim::scene_probes::all(), 164);
 }
 
 /// The party's calls (I31): `sim::party::probes`, among them in combat,
