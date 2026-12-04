@@ -2972,24 +2972,24 @@ fn door_scenario() -> Result<([f32; 2], bool, bool), String> {
     ))
 }
 
-/// How the gate's `OnOpen` ran through the player's closes and opens
-/// (QUIRKS.md Q-0330a): the total heard after each step.
+/// What the gate's `OnOpen` told the player through the player's closes
+/// and opens (QUIRKS.md Q-0330a).
 struct Reopened {
-    /// After the player opens the gate.
-    opened: usize,
-    /// After the player closes it and opens it again.
-    reopened: usize,
-    /// After the player closes it again and its heartbeat script opens it.
-    scripted: usize,
-    /// Whether the gate still remembered a player's close then.
+    /// The opener's tag each run of `OnOpen` told, in order.
+    told: Vec<String>,
+    /// How many runs had been told after the player's first open, after the
+    /// player's reopen, after the gate's heartbeat opened it, and after the
+    /// player's last reopen.
+    after: [usize; 4],
+    /// Whether the gate still remembered a player's close once its heartbeat
+    /// had opened it.
     remembered: bool,
-    /// After the player closes it once more and opens it again.
-    reopened_again: usize,
 }
 
 fn reopen_scenario() -> Result<Reopened, String> {
     use crate::module::Placement;
     use crate::notice::Notice;
+    use crate::target::Choice::{Close, Open};
     use crate::{StepReason, TickInput};
 
     const SETTLE_STEPS: usize = 100;
@@ -3018,84 +3018,69 @@ fn reopen_scenario() -> Result<Reopened, String> {
             .and_then(|entity| entity.object)
             .unwrap_or_default()
     };
-    let choose = |stand, choice| Choosing {
-        stand,
-        run_in: 0,
-        object: GATE,
-        kind: ObjectKind::Door,
-        choice,
-        cancel_at: None,
+    let hear = |told: &mut Vec<String>, notices: &[(Seat, Notice)]| {
+        for (_, notice) in notices {
+            if let Notice::Said(tag) = notice {
+                told.push(tag.clone());
+            }
+        }
     };
-    let heard_in = |notices: &[(Seat, Notice)]| {
-        notices
-            .iter()
-            .filter(|(_, notice)| matches!(notice, Notice::Said(_)))
-            .count()
-    };
-    let mut heard = 0;
+    let mut told = Vec::new();
     let by_player = |world: &mut super::super::SimWorld,
-                     heard: &mut usize,
+                     told: &mut Vec<String>,
                      choice,
                      stand,
                      until_open: bool|
      -> Result<usize, String> {
+        let how = Choosing {
+            stand,
+            run_in: 0,
+            object: GATE,
+            kind: ObjectKind::Door,
+            choice,
+            cancel_at: None,
+        };
         let mut settled = 0;
-        walk_and_choose(&kept, world, &choose(stand, choice), |_, last, notices| {
-            *heard += heard_in(notices);
+        walk_and_choose(&kept, world, &how, |_, last, notices| {
+            hear(told, notices);
             if (gate_of(last).state != 0) == until_open {
                 settled += 1;
             }
             settled >= SETTLE_STEPS
         })?;
-        Ok(*heard)
+        Ok(told.len())
     };
-    use crate::target::Choice::{Close, Open};
-    let opened = by_player(&mut world, &mut heard, Open, Some(ALONG_WALL), true)?;
-    by_player(&mut world, &mut heard, Close, None, false)?;
-    let reopened = by_player(&mut world, &mut heard, Open, None, true)?;
-    by_player(&mut world, &mut heard, Close, None, false)?;
+    let opened = by_player(&mut world, &mut told, Open, Some(ALONG_WALL), true)?;
+    by_player(&mut world, &mut told, Close, None, false)?;
+    let reopened = by_player(&mut world, &mut told, Open, None, true)?;
+    by_player(&mut world, &mut told, Close, None, false)?;
     let mut tick = world.tick();
-    let mut last = None;
-    for _ in 0..HEARTBEAT_STEPS {
+    let mut idle = |world: &mut super::super::SimWorld, told: &mut Vec<String>| {
         tick += 1;
-        let step = crate::step(
-            &mut world,
-            tick,
-            &TickInput::default(),
-            8,
-            StepReason::Authority,
-        );
-        heard += heard_in(&world.take_notices());
-        let open = gate_of(&step).state != 0;
-        last = Some(step);
-        if open {
+        let step = crate::step(world, tick, &TickInput::default(), 8, StepReason::Authority);
+        hear(told, &world.take_notices());
+        gate_of(&step)
+    };
+    let mut after_script = crate::ObjectState::default();
+    for _ in 0..HEARTBEAT_STEPS {
+        if after_script.state != 0 {
             break;
         }
+        after_script = idle(&mut world, &mut told);
     }
-    let after_script = gate_of(&last.ok_or("no step ran")?);
     if after_script.state == 0 {
         return Err("the gate's heartbeat never opened it".into());
     }
     for _ in 0..SETTLE_STEPS {
-        tick += 1;
-        crate::step(
-            &mut world,
-            tick,
-            &TickInput::default(),
-            8,
-            StepReason::Authority,
-        );
-        heard += heard_in(&world.take_notices());
+        idle(&mut world, &mut told);
     }
-    let scripted = heard;
-    by_player(&mut world, &mut heard, Close, None, false)?;
-    let reopened_again = by_player(&mut world, &mut heard, Open, None, true)?;
+    let scripted = told.len();
+    by_player(&mut world, &mut told, Close, None, false)?;
+    let reopened_again = by_player(&mut world, &mut told, Open, None, true)?;
     Ok(Reopened {
-        opened,
-        reopened,
-        scripted,
+        told,
+        after: [opened, reopened, scripted, reopened_again],
         remembered: after_script.player_closed,
-        reopened_again,
     })
 }
 
@@ -3140,12 +3125,16 @@ pub fn walk_probes() -> Vec<(&'static str, Result<String, String>)> {
         .chain([(
             "door_reopened_quietly",
             reopen_scenario().and_then(|ran| {
-                let heard = [ran.opened, ran.reopened, ran.scripted, ran.reopened_again];
+                let by_gate = |at: usize| ran.told.get(at).is_some_and(|tag| tag == "gate");
                 check(
-                    heard == [1, 1, 2, 2] && !ran.remembered,
+                    ran.after == [1, 1, 2, 2]
+                        && ran.told.len() == 2
+                        && !by_gate(0)
+                        && by_gate(1)
+                        && !ran.remembered,
                     format!(
-                        "OnOpen heard {heard:?} after the player's open, the player's reopen, the gate's own heartbeat opening it, and the player's reopen after closing it again; the gate still remembered a player's close after its heartbeat opened it: {}",
-                        ran.remembered
+                        "OnOpen told {:?} in all. The runs told by each step were {:?}. The gate still remembered a player's close after its heartbeat opened it: {}.",
+                        ran.told, ran.after, ran.remembered
                     ),
                 )
             }),
