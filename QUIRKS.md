@@ -1963,6 +1963,29 @@ Numbers are never reused. A quirk that turns out not to be one is marked
 - Evidence:   the probes `target_close_offered` (approved test `use_actions`)
   and `door_closed_by_choice` (`use_walk`).
 
+### Q-0330a — a door a player closed does not run its OnOpen script when a player reopens it
+
+- Reference:  K1 and TSL (the executables run a door's `OnOpen` on every
+  open, and no player can close a door, so no door is ever opened twice by
+  one); Taris's Sith base (`ptar_trapdoor2`'s `k_ptar_droidtrap` starts
+  the dialog that runs `k_ptar_springtrp`, which locks `ptar_trapdoor` and
+  brings the shield droid that only its death unlocks again)
+- Behaviour:  a door runs its open script on every open, so a player who
+  closes `ptar_trapdoor2` (Q-0330) and opens it again springs the trap a
+  second time, which can lock the other door with no droid left to unlock
+  it (kjk-engine/kjk issue 635, "Stuck in Taris Sith Base").
+- Expected:   the original never runs the script twice for one player.
+- Status:     fixed (approved 2026-12-04, David (Superd22), pending the
+  maintainer's confirmation): a door remembers that a player closed it
+  (`ObjectState::player_closed`, saved with the door). When any player
+  opens it again, it opens without running its `OnOpen`, and the memory
+  ends. The memory also ends when a script or another character opens the
+  door (which runs `OnOpen` as before), when a key or a blow opens it, and
+  when a script locks or unlocks it. A door no player closed behaves as
+  before.
+- Ours:       `sim::world::uses::use_object`, `ObjectState::player_closed`
+- Evidence:   the probe `door_reopened_quietly` (`use_walk`).
+
 ### Q-0335 — out of combat a failed skill use floats "Skill Too Low", even one that sets the mine off
 
 - Reference:  K1 (the executable's disarm, recover and open-lock actions

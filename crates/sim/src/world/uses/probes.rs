@@ -2962,6 +2962,67 @@ fn door_scenario() -> Result<([f32; 2], bool, bool), String> {
     ))
 }
 
+/// How many times the gate's `OnOpen` ran while the player opened it,
+/// closed it and opened it again (QUIRKS.md Q-0330):
+/// the runs heard after the first open, and after the reopen. Each open is
+/// given a hundred steps for the script to be heard.
+fn reopen_scenario() -> Result<(usize, usize), String> {
+    use crate::module::Placement;
+    use crate::notice::Notice;
+
+    const SETTLE_STEPS: usize = 100;
+    let ground = crate::determinism::proving_ground();
+    let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
+    let Some(Placement::Own(gate)) = data.placements.first_mut() else {
+        return Err("the ground's first object is not its door".into());
+    };
+    gate.use_points = GATE_POINTS.to_vec();
+    gate.scripts = vec![
+        ("OnOpen".into(), "probe_opened".into()),
+        ("OnClosed".into(), "probe_closed".into()),
+    ];
+    let (kept, mut world) = walk_world(data, crate::combat::Sheet::dev_soldier())?;
+    let gate_state = |snapshot: &crate::Snapshot| {
+        snapshot
+            .entities
+            .iter()
+            .find(|entity| matches!(entity.kind, crate::Kind::Object(_, GATE)))
+            .and_then(|entity| entity.object)
+            .map_or(0, |gate| gate.state)
+    };
+    let choose = |stand, choice| Choosing {
+        stand,
+        run_in: 0,
+        object: GATE,
+        kind: ObjectKind::Door,
+        choice,
+        cancel_at: None,
+    };
+    let mut runs = |choice, stand, until_open: bool| -> Result<usize, String> {
+        let (mut heard, mut settled) = (0, 0);
+        walk_and_choose(
+            &kept,
+            &mut world,
+            &choose(stand, choice),
+            |_, last, notices| {
+                heard += notices
+                    .iter()
+                    .filter(|(_, notice)| *notice == Notice::Said("opened".into()))
+                    .count();
+                if (gate_state(last) != 0) == until_open {
+                    settled += 1;
+                }
+                settled >= SETTLE_STEPS
+            },
+        )?;
+        Ok(heard)
+    };
+    let first = runs(crate::target::Choice::Open, Some(ALONG_WALL), true)?;
+    runs(crate::target::Choice::Close, None, false)?;
+    let again = runs(crate::target::Choice::Open, None, true)?;
+    Ok((first, again))
+}
+
 /// The walk's checks: from the entry the player walks to a panel out of
 /// reach, steered by `target::Walk` in place of its keys, and uses it on
 /// arriving (its `OnUsed` tells it); its own forward key on the way
@@ -2998,6 +3059,18 @@ pub fn walk_probes() -> Vec<(&'static str, Result<String, String>)> {
         }
         Err(why) => vec![("door_scenario", Err(why))],
     };
+    let door = door
+        .into_iter()
+        .chain([(
+            "door_reopened_quietly",
+            reopen_scenario().and_then(|(first, again)| {
+                check(
+                    first == 1 && again == 0,
+                    format!("OnOpen ran {first} time on the first open and {again} on the reopen"),
+                )
+            }),
+        )])
+        .collect::<Vec<_>>();
     let ((used, walked), (cancel_used, cancelled)) =
         match (walk_scenario(None), walk_scenario(Some(20))) {
             (Ok(walked), Ok(cancelled)) => (walked, cancelled),

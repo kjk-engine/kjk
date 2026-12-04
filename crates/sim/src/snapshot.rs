@@ -458,6 +458,9 @@ const MAGIC: &[u8; 4] = b"KJKS";
 /// power it paid for (`ForceState::cast_pause_until`). Old saves: old saves
 /// read `cast_pause_until = 0`: no character in an old save is in the pause
 /// after a power.
+/// Pending: a door keeps whether a player closed it
+/// (`ObjectState::player_closed`). Old saves: old saves read `player_closed =
+/// false`: no door in an old save was closed by a player.
 pub const VERSION: u32 = 129 + crate::pending::SNAPSHOT;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
@@ -562,6 +565,9 @@ pub struct ObjectState {
     pub trap: u8,
     /// Hidden by `EnableRendering(oObject, FALSE)`: not drawn or targeted.
     pub hidden: bool,
+    /// A door a player closed (`world::uses`): that player opening it again
+    /// does not run its `OnOpen`. Whoever else opens it clears this.
+    pub player_closed: bool,
 }
 
 /// `ObjectState::trap`'s bits.
@@ -597,6 +603,7 @@ impl ObjectState {
         damage: 0,
         trap: 0,
         hidden: false,
+        player_closed: false,
     };
 
     /// Whether the door or placeable is locked: as it was last locked or
@@ -3657,6 +3664,7 @@ fn encode_entity_hot(entity: &EntityState, out: &mut Writer) {
             out.u16(object.damage);
             out.u8(object.trap);
             out.u8(u8::from(object.hidden));
+            out.u8(u8::from(object.player_closed));
         }
         None => out.u8(0),
     }
@@ -3824,6 +3832,11 @@ fn decode_entity(
                 }
             },
             hidden: if input.since(crate::since::snapshot::MOD_COMPAT_2026_11_28) {
+                input.u8()? != 0
+            } else {
+                false
+            },
+            player_closed: if input.since(crate::since::snapshot::DOOR_REOPEN_QUIET) {
                 input.u8()? != 0
             } else {
                 false

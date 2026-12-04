@@ -144,6 +144,7 @@ pub(super) fn interact(
             blocked.0.push((by, door));
             if let Some(state) = opening {
                 object.state.state = state;
+                object.state.player_closed = false;
                 opened.0.push((door, Some(by), true));
             }
         }

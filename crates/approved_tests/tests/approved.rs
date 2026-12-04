@@ -4832,7 +4832,7 @@ fn use_scripts() {
 /// within a talk's reach, and not past it (issue 204). The sim alone.
 #[test]
 fn use_walk() {
-    probed("walk", &sim::uses::walk_probes(), 9);
+    probed("walk", &sim::uses::walk_probes(), 10);
 }
 
 /// Security in one press (owner's playtest, 2026-10-25: "Security

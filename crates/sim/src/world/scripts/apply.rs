@@ -692,6 +692,9 @@ pub(in crate::world) fn apply(
                     Some(facts) if open => facts.opening(from),
                     _ => u8::from(open),
                 };
+                if open {
+                    object.state.player_closed = false;
+                }
                 if !open {
                     shut.0 = true;
                 }
@@ -706,6 +709,7 @@ pub(in crate::world) fn apply(
             Change::Lock { door, locked } => {
                 if let Some((_, mut object)) = objects.iter_mut().find(|(id, _)| id.0.0 == door.0) {
                     object.state.lock = if locked { lock::LOCKED } else { lock::UNLOCKED };
+                    object.state.player_closed = false;
                 }
             }
             Change::Reveal(how) => {
