@@ -146,14 +146,13 @@ incremental = true
 
 # What players get (docs/RELEASE.md): `cargo build --profile dist -p
 # launcher --no-default-features`. Built once, so no incremental state;
-# fat LTO in one codegen unit, no symbols: 67 MB where thin LTO made 99 MB
-# (28 and 33 MB packed), for 16.5 minutes of build where thin took 7.5
-# (macOS arm64, 2026-10-27). Fat LTO is the owner's choice (2026-11-13):
-# the fastest kjk, though its last step runs on one core and took 29.5
-# minutes of the Windows release build of v0.18.1.
+# thin LTO across parallel codegen units (default 16) at opt-level 3 with
+# symbols stripped: preserves whole-program cross-crate optimization while
+# parallelising across all cores and staying within GitHub's 7 GB macOS
+# runner RAM (fat LTO in 1 CGU ran single-threaded and thrashed swap on
+# macOS, taking 63+ min there and 32+ min on Windows).
 [profile.dist]
 inherits = "release"
 incremental = false
-lto = "fat"
-codegen-units = 1
+lto = "thin"
 strip = true
