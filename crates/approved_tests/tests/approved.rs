@@ -4706,7 +4706,8 @@ fn destroy_fades() {
 /// opens and closes the door within reach and not from afar, drops a
 /// stale verb, runs the door's `OnOpen` once since the player's later
 /// reopening of the door they closed is quiet (`QUIRKS.md` Q-0330a;
-/// amended 2026-12-04 for issue 635, awaiting approval), opens a container, fails a locked one (its script and the
+/// amended 2026-12-04 for issue 635, awaiting approval), opens a
+/// container, fails a locked one (its script and the
 /// "locked" line), uses a placeable, talks to a creature at conversation
 /// range, and one behind a wall within it (KOTOR's conversation needs
 /// no sight: Dantooine's Administrator across her desk), one on a ledge

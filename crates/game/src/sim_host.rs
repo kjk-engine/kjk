@@ -158,10 +158,10 @@ pub enum Landing {
     Always,
 }
 
-/// How the step thread keeps up with the frames: the frames in a row that
-/// began with ticks still in flight (behind frames), the mean ticks landed
-/// per behind frame, and the mean step time per tick. It decides how many
-/// ticks a frame may queue and whether it waits for them.
+/// How the step thread keeps up with the frames. It counts the frames in a
+/// row that began with ticks still in flight (behind frames), and keeps the
+/// mean ticks landed per behind frame and the mean step time per tick. It
+/// decides how many ticks a frame may queue and whether it waits for them.
 struct Pacing {
     behind_frames: u32,
     landed_per_frame_ema: f64,
@@ -205,10 +205,11 @@ impl Pacing {
         self.behind_frames >= SATURATED_AFTER
     }
 
-    /// The most ticks that may be in flight: while saturated, one more than
-    /// the frames land on average (at least 2), else `sim::MAX_CATCH_UP`.
-    fn queue_cap(&self) -> u32 {
-        if self.saturated() {
+    /// The most ticks that may be in flight. When the step thread was
+    /// `saturated` as the frame began, that is one more than the frames land
+    /// on average, and at least 2. Otherwise it is `sim::MAX_CATCH_UP`.
+    fn queue_cap(&self, saturated: bool) -> u32 {
+        if saturated {
             (self.landed_per_frame_ema.ceil() as u32 + 1).clamp(2, sim::MAX_CATCH_UP)
         } else {
             sim::MAX_CATCH_UP
@@ -3377,7 +3378,7 @@ fn advance(
         }
         Vec::new()
     } else if matches!(step_mode, StepMode::Queued) {
-        let queue_cap = authority.pacing.queue_cap();
+        let queue_cap = authority.pacing.queue_cap(saturated);
         let room = queue_cap.saturating_sub(authority.in_flight() as u32);
         // Under saturation, drop unsteppable catch-up time instead of banking
         // multi-frame debt in `residual_ns` (which keeps `in_flight` stuffed
@@ -3745,8 +3746,9 @@ fn advance(
         stepped += caught.stepped;
         frame_step_us += caught.step_us;
         any_landed |= caught.stepped > 0;
-        // Whether a tick that landed during the wait started a transition
-        // or a break, which the frame's earlier checks did not see.
+        // This says whether a tick that landed during the wait started a
+        // transition or a break, which the frame's earlier checks did not
+        // see.
         held_while_waiting =
             caught.held_up && (authority.job.is_some() || (live && authority.on_break()));
     }
