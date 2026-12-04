@@ -14,7 +14,7 @@ use crate::combat::Sheet;
 use crate::input::{Command, Seat, TickInput};
 use crate::module::ObjectData;
 use crate::probe::{Checks, check};
-use crate::script::dialogue::fixes::{
+use crate::script::dialogue::fixes::dan14::{
     ENTRY_FAILURE, ENTRY_RAHASIA, ENTRY_STRREFS, ENTRY_SUCCESS, PERSUADE_STRREF, REPLY_PERSUADE,
     REPLY_SILENT, ROLL,
 };
