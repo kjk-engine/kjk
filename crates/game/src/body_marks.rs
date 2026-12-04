@@ -399,6 +399,13 @@ type MarkPieces = (
     Option<&'static SkinnedMesh>,
 );
 
+type ClothMarkPieces = (
+    Entity,
+    &'static Mesh3d,
+    &'static ChildOf,
+    &'static ClothMark,
+);
+
 #[allow(clippy::too_many_arguments)]
 fn mark(
     presented: Res<PresentedSnapshot>,
@@ -411,10 +418,7 @@ fn mark(
     (roots, wielders, drawn, records, hitboxes): FightReads,
     (children, scene_meshes, places): (Query<&'static Children>, SceneMeshes, Places),
     (mut meshes, bindposes, mut materials): MarkAssets,
-    (marks, cloth_marks): (
-        Query<MarkPieces>,
-        Query<(Entity, &Mesh3d, &ChildOf, &ClothMark)>,
-    ),
+    (marks, cloth_marks): (Query<MarkPieces>, Query<ClothMarkPieces>),
     mut facts: ResMut<console::DumpFacts>,
     mut commands: Commands,
 ) {
