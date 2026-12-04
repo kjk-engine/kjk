@@ -326,12 +326,13 @@ impl HipRig {
     }
 }
 
-/// Body model `ir` without its robe: every mesh hung from a robe bone
+/// Body model `ir` without its robe: every mesh on or under a robe bone
 /// (`ROBE`), and every skinned mesh of which robe bones move at least
 /// `ROBE_SHARE` of the vertices, its upper edge on the torso included.
 /// TSL's Jedi robes hang such a coat over the body, open in front, and its
 /// armours `pfbmm` and `pmbmm` a skirt behind. The hilt hangs from the belt
-/// under them.
+/// under them. A body that would be left with no skinned mesh, as a mod
+/// that merges body and coat into one mesh would be, keeps them all.
 fn without_robe(ir: &ModelIr) -> Cow<'_, ModelIr> {
     let robe_bone = |node: usize| ir.nodes[node].name.to_ascii_lowercase().contains(ROBE);
     let hangs_from_robe = |mesh: &MeshIr| match &mesh.skin {
@@ -342,7 +343,7 @@ fn without_robe(ir: &ModelIr) -> Cow<'_, ModelIr> {
             moved > 0 && moved as f32 >= ROBE_SHARE * skin.vertex_joints.len() as f32
         }
         None => {
-            let mut at = ir.nodes[mesh.node].parent;
+            let mut at = Some(mesh.node);
             while let Some(node) = at {
                 if robe_bone(node) {
                     return true;
@@ -357,6 +358,9 @@ fn without_robe(ir: &ModelIr) -> Cow<'_, ModelIr> {
     }
     let mut body = ir.clone();
     body.meshes.retain(|mesh| !hangs_from_robe(mesh));
+    if !body.meshes.iter().any(|mesh| mesh.skin.is_some()) {
+        return Cow::Borrowed(ir);
+    }
     Cow::Owned(body)
 }
 
