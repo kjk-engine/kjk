@@ -399,6 +399,20 @@ impl PhotoMode {
         self.on.is_some()
     }
 
+    #[cfg(feature = "probes")]
+    pub(crate) fn set_probe_on(&mut self, on: bool) {
+        self.on = on.then(|| Photo {
+            camera: Camera::of(([0.0; 3], [0.0; 3], crate::play_view::FOV_DEGREES)),
+            start_fov: crate::play_view::FOV_DEGREES,
+            speed: Speed::Stopped,
+            hide_own: false,
+            called_break: false,
+            seen_break: false,
+            idle: 0.0,
+            generation: 0,
+        });
+    }
+
     /// The photo camera's shot while photo mode is on.
     pub fn shot(&self) -> Option<TalkShot> {
         self.on.map(|photo| photo.camera.shot())
