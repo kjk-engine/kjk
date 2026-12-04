@@ -136,11 +136,12 @@ pub struct StepPolicy {
 }
 
 /// How long a frame waits for the ticks it has just queued.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Landing {
     /// Up to `LANDING_WAIT`, and only when the ticks look able to land in it.
+    #[default]
     Timed,
-    /// Until every queued tick has landed, so a probe's frames do not hang
+    /// Until every queued tick has landed, so a probe's frames do not depend
     /// on how the machine schedules the step thread.
     Always,
 }
@@ -161,7 +162,7 @@ impl Default for StepPolicy {
         Self {
             batch: true,
             async_queue: true,
-            landing: Landing::Timed,
+            landing: Landing::default(),
         }
     }
 }
@@ -173,7 +174,7 @@ impl StepPolicy {
         Self {
             batch,
             async_queue,
-            landing: Landing::Timed,
+            landing: Landing::default(),
         }
     }
 }
@@ -1872,9 +1873,10 @@ impl Authority {
         self.finish_drained(drained);
     }
 
-    /// Waits up to `LANDING_WAIT` for the ticks this frame queued, when the
+    /// Waits for the ticks in flight as `StepPolicy::landing` says. With
+    /// `Landing::Timed` a frame waits up to `LANDING_WAIT`, and only when the
     /// step thread was idle as the frame began and its recent ticks say they
-    /// can land in time. A frame never waits behind an earlier frame's ticks.
+    /// can land in time, so it never waits behind an earlier frame's ticks.
     fn wait_landed(&mut self, queued_now: usize) {
         if self.in_flight() == 0 {
             return;
