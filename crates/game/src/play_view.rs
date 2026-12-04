@@ -1459,6 +1459,14 @@ impl View {
         }
     }
 
+    /// Drops any heading held while the camera catches up with a turn.
+    fn clear_owed(&mut self) {
+        self.handed = None;
+        self.hold = None;
+        self.owed = [0.0; 2];
+        self.seen_view = None;
+    }
+
     /// What the camera adds to the view it follows (`view`, pitch and yaw)
     /// and the orbit this frame (`owed`). As the character takes a turn
     /// (`handed`: facing where the camera looks as it moves, or the way it
@@ -1538,7 +1546,8 @@ impl View {
         // it go). A weapon readied meanwhile has the framing anyway. The
         // throw itself can count a lightsaber as readied for a frame before
         // it is out again, so that frame does not end the keeping.
-        let grenade_out = grenade || fighter.is_some_and(|f| f.pack.redraw);
+        let grenade_redraw = fighter.is_some_and(|f| f.pack.redraw);
+        let grenade_out = grenade || grenade_redraw;
         let coming_back = fighter.is_some_and(|f| !f.weapon_away(ms as u64));
         self.grenade_kept_ms = if grenade_out {
             Some(0.0)
@@ -1548,6 +1557,7 @@ impl View {
                 .filter(|kept| *kept < GRENADE_THROW_MS || coming_back && *kept < GRENADE_KEEP_MS)
         };
         let grenade_out = grenade_out || self.grenade_kept_ms.is_some();
+        let holstered_grenade = grenade_out && readied.is_none() && !grenade_redraw && !coming_back;
         // An item in use (a medpac, a stim, `Pack::busy`) lowers the weapon
         // for the use, but changes no camera: the one in use stays, and so
         // does standing or facing forward. So does a clip that hides the
@@ -1587,18 +1597,23 @@ impl View {
             } else {
                 glide(self.camera.gun, gun, frame_ms)
             };
-        } else if grenade_out && self.camera.armed <= 0.0 {
-            self.camera.gun = 0.0;
+        } else if holstered_grenade {
+            self.camera.gun = if self.camera.armed <= 0.0 || !self.tune.glide {
+                0.0
+            } else {
+                glide(self.camera.gun, false, frame_ms)
+            };
         }
         // What the crosshair goes by (`Hands`): a grenade readied, else the
-        // weapons away (a Force power used so goes by them too), else a
+        // weapons away (a Force power used so goes by them too, and the wait
+        // after throwing a grenade readied with the weapons away), else a
         // Force power under way, else the weapon whose camera this is. An
         // item in use keeps the weapon's camera, and so the weapon's
         // crosshair, and with the weapons away it keeps none.
         let gun = readied.map_or(self.camera.gun >= 0.5, |id| self.cast.gun_readied(id));
         self.hands = if grenade {
             Hands::Grenade
-        } else if !armed {
+        } else if !armed || holstered_grenade {
             Hands::Away
         } else if fighter.is_some_and(|f| casting(f, ms as u64)) {
             Hands::Force
@@ -1772,6 +1787,11 @@ impl View {
         self.close.clear();
         self.own = OwnTimeline::default();
         self.departed.clear();
+        self.clear_owed();
+        self.grenade_kept_ms = None;
+        self.item_kept_ms = None;
+        self.was_armed = false;
+        self.holstered = true;
         retired
     }
 
@@ -1951,12 +1971,14 @@ fn view_keys(
         // meanwhile, of the character or the camera around it, turn the
         // heading held too, so the camera turns with the mouse and nothing
         // else.
-        let turned = [-orbit.turned.x, orbit.turned.y];
-        if orbit.hand != Vec2::ZERO || view.handed.is_some() {
-            let [yaw, pitch] = view.handed.unwrap_or([0.0; 2]);
-            view.handed = Some([yaw + turned[0], pitch + turned[1]]);
-        } else if let Some((held, _)) = view.hold.as_mut() {
-            *held = [held[0] + turned[0], held[1] + turned[1]];
+        if view.following {
+            let turned = [-orbit.turned.x, orbit.turned.y];
+            if orbit.hand != Vec2::ZERO || view.handed.is_some() {
+                let [yaw, pitch] = view.handed.unwrap_or([0.0; 2]);
+                view.handed = Some([yaw + turned[0], pitch + turned[1]]);
+            } else if let Some((held, _)) = view.hold.as_mut() {
+                *held = [held[0] + turned[0], held[1] + turned[1]];
+            }
         }
         view.swapped = orbit.swapped;
         let zoom = orbit.take_zoom();
@@ -2665,6 +2687,9 @@ fn draw(
         && photo.is_none()
         && view.camera_mode == CameraMode::Third;
     view.following = following;
+    if !following {
+        view.clear_owed();
+    }
     near.0 = view.me.filter(|_| following && view.tuned).map(|me| {
         let eye = [
             at.origin[0],

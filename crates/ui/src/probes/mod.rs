@@ -120,6 +120,7 @@ pub fn all() -> Vec<Check> {
     }
     checks.extend(menus::display_options());
     checks.extend(menus::interface_options());
+    checks.extend(menus::camera_options());
     checks.extend(menus::reticle_options());
     checks.extend(menus::saber_options());
     checks.extend(menus::option_list_rows());

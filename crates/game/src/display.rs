@@ -1537,17 +1537,23 @@ const LOW_HEALTH_OUT_SECONDS: f32 = 1.0;
 /// A run's `dump` writes how far it is in (`low_health`).
 fn low_health(
     time: Res<Time>,
-    ui: Option<Res<Ui>>,
+    (ui, photo): (Option<Res<Ui>>, Option<Res<crate::photo_mode::PhotoMode>>),
     mut composites: Query<&mut UiComposite>,
     (mut facts, dump_due): (ResMut<console::DumpFacts>, Res<console::DumpDue>),
 ) {
-    let low = ui.as_deref().is_some_and(|ui| {
-        ui::draw::low_health_vignette(&ui.vm.settings)
-            && ui.vm.hud.as_ref().is_some_and(|hud| {
-                let (hp, most) = hud.hp;
-                most > 0 && (hp as f32) <= LOW_HEALTH * most as f32
-            })
-    });
+    let photo_on = photo
+        .as_deref()
+        .is_some_and(crate::photo_mode::PhotoMode::is_on);
+    let low = !photo_on
+        && ui.as_deref().is_some_and(|ui| {
+            !ui.stack.is_open()
+                && ui.vm.dialog.is_none()
+                && ui::draw::low_health_vignette(&ui.vm.settings)
+                && ui.vm.hud.as_ref().is_some_and(|hud| {
+                    let (hp, most) = hud.hp;
+                    hp > 0 && most > 0 && (hp as f32) <= LOW_HEALTH * most as f32
+                })
+        });
     let seconds = time.delta_secs();
     for mut composite in &mut composites {
         let now = if low {

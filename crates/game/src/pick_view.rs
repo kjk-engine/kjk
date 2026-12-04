@@ -640,17 +640,22 @@ fn pick(
     // is left of it each frame, so that it ends on time; then the camera
     // stays put where it should be for a while (`SNAP_AFTER_MS`).
     let dt_ms = time.delta_secs() * 1000.0;
-    look_turn.1 = (look_turn.1 - dt_ms).max(0.0);
-    if let Some(mut turning) = look_turn.0 {
-        let share = (dt_ms / turning.left_ms.max(1.0)).min(1.0);
-        picking.look_by_script += turning.rest * share;
-        turning.rest *= 1.0 - share;
-        turning.left_ms -= dt_ms;
-        let done = turning.left_ms <= 0.0;
-        if done {
-            look_turn.1 = crate::target_view::SNAP_AFTER_MS;
+    if busy {
+        look_turn.0 = None;
+        look_turn.1 = 0.0;
+    } else {
+        look_turn.1 = (look_turn.1 - dt_ms).max(0.0);
+        if let Some(mut turning) = look_turn.0 {
+            let share = (dt_ms / turning.left_ms.max(1.0)).min(1.0);
+            picking.look_by_script += turning.rest * share;
+            turning.rest *= 1.0 - share;
+            turning.left_ms -= dt_ms;
+            let done = turning.left_ms <= 0.0;
+            if done {
+                look_turn.1 = crate::target_view::SNAP_AFTER_MS;
+            }
+            look_turn.0 = (!done).then_some(turning);
         }
-        look_turn.0 = (!done).then_some(turning);
     }
     let body = (!busy)
         .then_some(())

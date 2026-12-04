@@ -14,7 +14,7 @@
 //! `camera.gun.same`) that makes it use the default camera's settings
 //! instead of its own.
 //! The default camera's page also has Always Face Forward
-//! (`camera.face_forward`, on by default). Off, the character stands
+//! (`camera.face_forward`, off by default). Off, the character stands
 //! still with its weapons put away while the mouse turns the camera around
 //! it, and turns to face where the camera looks once it moves.
 
@@ -559,6 +559,7 @@ pub(crate) struct CameraInput<'w, 's> {
     motion: Option<Res<'w, bevy::input::mouse::AccumulatedMouseMotion>>,
     wheel: MessageReader<'w, 's, bevy::input::mouse::MouseWheel>,
     screens: Option<Res<'w, crate::ui_view::UiOpen>>,
+    power_wheel: Option<Res<'w, crate::wheel_view::Wheel>>,
     cursors: Query<'w, 's, &'static bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>,
     autopilot: Option<Res<'w, crate::target_view::Autopilot>>,
 }
@@ -603,13 +604,18 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
     if let Some(to) = orbit.scripted {
         let most = SCRIPT_TURN * time.delta_secs();
         orbit.held = true;
+        orbit.standing = false;
+        orbit.running = false;
         orbit.yaw += (to[0] - orbit.yaw).clamp(-most, most);
         orbit.pitch += (to[1].clamp(-ORBIT_PITCH, ORBIT_PITCH) - orbit.pitch).clamp(-most, most);
         return;
     }
-    let open = input.screens.as_ref().is_some_and(|open| open.0);
+    let open = input.screens.as_ref().is_some_and(|open| open.0)
+        || input.power_wheel.as_ref().is_some_and(|wheel| wheel.open);
     let Some(actions) = input.actions.as_deref().filter(|_| !open) else {
         orbit.held = false;
+        orbit.standing = false;
+        orbit.running = false;
         return;
     };
     orbit.zoom += f32::from(u8::from(actions.pressed(Action::ZoomIn)))
@@ -631,6 +637,8 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
     };
     if orbit.held {
         let mouse = mouse();
+        orbit.standing = false;
+        orbit.running = false;
         orbit.turned = Vec2::new(mouse.x + actions.turn.x, mouse.y);
         orbit.yaw = around(orbit.yaw - mouse.x - actions.turn.x);
         orbit.pitch = (orbit.pitch + mouse.y).clamp(-ORBIT_PITCH, ORBIT_PITCH);

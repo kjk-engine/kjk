@@ -780,12 +780,6 @@ fn body_middle(
     Some(globals.get(entity).ok()?.transform_point(middle))
 }
 
-/// The middle of the target's pick volume on the screen as the scene's
-/// camera sees it now, and how high the volume's width looks there
-/// (`Targeted::body`), for the reticle round the target. The width is
-/// measured along the camera's up, so it shrinks with distance alone and
-/// not with the angle the target is seen at. None while the middle is
-/// behind the camera, or there is no scene camera.
 /// Whether the scene's camera sees `middle` (the game's space, metres) on
 /// the screen: in front of it and inside `SEEN_SHARE` of the way to the
 /// window's edges.
@@ -810,6 +804,12 @@ fn seen_on_screen(
 /// (`seen_on_screen`): one at the very edge is turned onto too.
 const SEEN_SHARE: f32 = 0.8;
 
+/// The middle of the target's pick volume on the screen as the scene's
+/// camera sees it now, and how high the volume's width looks there
+/// (`Targeted::body`), for the reticle round the target. The width is
+/// measured along the camera's up, so it shrinks with distance alone and
+/// not with the angle the target is seen at. None while the middle is
+/// behind the camera, or there is no scene camera.
 fn reticle_on_screen(
     (middle, width): ([f32; 3], f32),
     cameras: &Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
@@ -1207,7 +1207,7 @@ fn target(
     // What the view picks, unless an object stepped to overrides it while
     // the view still picks what it did then.
     let mut natural = None;
-    let object = match walking.or(reviving) {
+    let mut object = match walking.or(reviving) {
         Some(object) => Some(object),
         None => {
             natural = targeted.hold.update(picked, now);
@@ -1248,6 +1248,7 @@ fn target(
         });
         targeted.enter_last = false;
         targeted.look_due = true;
+        object = Some(nearest);
     }
     let retargeted = object != targeted.object;
     if retargeted {

@@ -1342,7 +1342,7 @@ impl PlayerInput<'_, '_> {
         // Running with Always Face Forward off, the character faces the way
         // the keys point (`camera_tune::Orbit::running`), so it runs that
         // way forward: never backward or aside.
-        let running = self.orbit.as_ref().is_some_and(|orbit| orbit.running);
+        let running = !held && self.orbit.as_ref().is_some_and(|orbit| orbit.running);
         let actions = actions.map(|actions| {
             if running {
                 forward_only(actions)
@@ -1394,10 +1394,18 @@ impl PlayerInput<'_, '_> {
 /// as [Forward] alone, the left stick pushed as far forward as it was
 /// pushed any way.
 fn forward_only(mut actions: Actions) -> Actions {
+    let keyed = [
+        Action::Forward,
+        Action::Backward,
+        Action::Left,
+        Action::Right,
+    ]
+    .into_iter()
+    .any(|key| actions.held(key));
     for key in [Action::Backward, Action::Left, Action::Right] {
         actions.set_held(key, false);
     }
-    actions.set_held(Action::Forward, actions.stick == Vec2::ZERO);
+    actions.set_held(Action::Forward, keyed && actions.stick == Vec2::ZERO);
     actions.stick = Vec2::new(0.0, actions.stick.length().min(1.0));
     actions
 }

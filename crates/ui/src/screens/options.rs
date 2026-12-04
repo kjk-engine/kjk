@@ -60,8 +60,8 @@ enum Role {
     /// Shown, not usable yet.
     Greyed,
     /// The role given, drawn grayed and not usable while the setting
-    /// named first is `true`.
-    Unless(&'static str, &'static Role),
+    /// named first is on (reading its default when unset).
+    Unless(&'static str, bool, &'static Role),
     Hidden,
     Back,
     /// The page's settings to their defaults (the launcher knows them).
@@ -710,6 +710,10 @@ const USE_DEFAULT: &[(&str, &str)] = &[
     ("true", strings::USE_DEFAULT_CAMERA_ON),
     ("false", strings::USE_DEFAULT_CAMERA_OFF),
 ];
+const USE_DEFAULT_OFF: &[(&str, &str)] = &[
+    ("false", strings::USE_DEFAULT_CAMERA_OFF),
+    ("true", strings::USE_DEFAULT_CAMERA_ON),
+];
 
 /// The settings that make the melee and guns cameras use the default
 /// camera's (`camera_tune::MELEE_SAME`, `camera_tune::GUN_SAME`).
@@ -1127,27 +1131,39 @@ const PAGES: [Spec; 14] = [
             ("BTN_SAME", Cycle(MELEE_SAME, USE_DEFAULT)),
             (
                 "LBL_MUSIC",
-                Unless(MELEE_SAME, &Text(strings::CAMERA_DISTANCE)),
+                Unless(MELEE_SAME, true, &Text(strings::CAMERA_DISTANCE)),
             ),
             (
                 "SLI_MUSIC",
-                Unless(MELEE_SAME, &Slider("camera.melee.range")),
+                Unless(MELEE_SAME, true, &Slider("camera.melee.range")),
             ),
-            ("LBL_VO", Unless(MELEE_SAME, &Text(strings::CAMERA_HEIGHT))),
-            ("SLI_VO", Unless(MELEE_SAME, &Slider("camera.melee.height"))),
+            (
+                "LBL_VO",
+                Unless(MELEE_SAME, true, &Text(strings::CAMERA_HEIGHT)),
+            ),
+            (
+                "SLI_VO",
+                Unless(MELEE_SAME, true, &Slider("camera.melee.height")),
+            ),
             (
                 "LBL_FX",
-                Unless(MELEE_SAME, &Text(strings::CAMERA_SHOULDER)),
+                Unless(MELEE_SAME, true, &Text(strings::CAMERA_SHOULDER)),
             ),
             (
                 "SLI_FX",
-                Unless(MELEE_SAME, &Slider("camera.melee.shoulder")),
+                Unless(MELEE_SAME, true, &Slider("camera.melee.shoulder")),
             ),
-            ("LBL_MOVIE", Unless(MELEE_SAME, &Text(strings::CAMERA_FOV))),
-            ("SLI_MOVIE", Unless(MELEE_SAME, &Slider("camera.melee.fov"))),
+            (
+                "LBL_MOVIE",
+                Unless(MELEE_SAME, true, &Text(strings::CAMERA_FOV)),
+            ),
+            (
+                "SLI_MOVIE",
+                Unless(MELEE_SAME, true, &Slider("camera.melee.fov")),
+            ),
             (
                 "BTN_ADVANCED",
-                Unless(MELEE_SAME, &Cycle("camera.melee", CAMERA_PRESETS)),
+                Unless(MELEE_SAME, true, &Cycle("camera.melee", CAMERA_PRESETS)),
             ),
             ("BTN_DEFAULT", Defaults),
             ("BTN_BACK", Back),
@@ -1170,21 +1186,42 @@ const PAGES: [Spec; 14] = [
         layout: "optsound",
         roles: &[
             ("LBL_TITLE", Text(strings::GUN_CAMERA_OPTIONS)),
-            ("BTN_SAME", Cycle(GUN_SAME, USE_DEFAULT)),
+            ("BTN_SAME", Cycle(GUN_SAME, USE_DEFAULT_OFF)),
             (
                 "LBL_MUSIC",
-                Unless(GUN_SAME, &Text(strings::CAMERA_DISTANCE)),
+                Unless(GUN_SAME, false, &Text(strings::CAMERA_DISTANCE)),
             ),
-            ("SLI_MUSIC", Unless(GUN_SAME, &Slider("camera.gun.range"))),
-            ("LBL_VO", Unless(GUN_SAME, &Text(strings::CAMERA_HEIGHT))),
-            ("SLI_VO", Unless(GUN_SAME, &Slider("camera.gun.height"))),
-            ("LBL_FX", Unless(GUN_SAME, &Text(strings::CAMERA_SHOULDER))),
-            ("SLI_FX", Unless(GUN_SAME, &Slider("camera.gun.shoulder"))),
-            ("LBL_MOVIE", Unless(GUN_SAME, &Text(strings::CAMERA_FOV))),
-            ("SLI_MOVIE", Unless(GUN_SAME, &Slider("camera.gun.fov"))),
+            (
+                "SLI_MUSIC",
+                Unless(GUN_SAME, false, &Slider("camera.gun.range")),
+            ),
+            (
+                "LBL_VO",
+                Unless(GUN_SAME, false, &Text(strings::CAMERA_HEIGHT)),
+            ),
+            (
+                "SLI_VO",
+                Unless(GUN_SAME, false, &Slider("camera.gun.height")),
+            ),
+            (
+                "LBL_FX",
+                Unless(GUN_SAME, false, &Text(strings::CAMERA_SHOULDER)),
+            ),
+            (
+                "SLI_FX",
+                Unless(GUN_SAME, false, &Slider("camera.gun.shoulder")),
+            ),
+            (
+                "LBL_MOVIE",
+                Unless(GUN_SAME, false, &Text(strings::CAMERA_FOV)),
+            ),
+            (
+                "SLI_MOVIE",
+                Unless(GUN_SAME, false, &Slider("camera.gun.fov")),
+            ),
             (
                 "BTN_ADVANCED",
-                Unless(GUN_SAME, &Cycle("camera.gun", CAMERA_PRESETS)),
+                Unless(GUN_SAME, false, &Cycle("camera.gun", CAMERA_PRESETS)),
             ),
             ("BTN_DEFAULT", Defaults),
             ("BTN_BACK", Back),
@@ -1874,17 +1911,16 @@ impl Page {
             .iter()
             .find(|(control, _)| *control == tag)
             .map(|(_, role)| match role {
-                Unless(_, role) => **role,
+                Unless(_, _, role) => **role,
                 role => *role,
             })
     }
 
     /// Whether the control `tag` is grayed by its setting (`Unless`).
     fn gated(&self, tag: &str, vm: &ViewModel) -> bool {
-        self.spec
-            .roles
-            .iter()
-            .any(|(control, role)| *control == tag && matches!(role, Unless(key, _) if on(vm, key)))
+        self.spec.roles.iter().any(|(control, role)| {
+            *control == tag && matches!(role, Unless(key, default, _) if set_or(vm, key, *default))
+        })
     }
 
     /// The page's list of option rows, if it has one: its tag and its rows.

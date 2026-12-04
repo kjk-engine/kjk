@@ -2894,6 +2894,83 @@ pub(super) fn reticle_options() -> Vec<Check> {
     })]
 }
 
+/// The camera page and its three camera subpages: Default Camera, Melee
+/// Camera, and Guns Camera. With nothing set, the melee camera uses the
+/// default camera's settings (its sliders and preset grayed), and the
+/// guns camera uses its own settings (its sliders and preset enabled).
+pub(super) fn camera_options() -> Vec<Check> {
+    let mut assets = Fake::new();
+    assets.layouts.insert(
+        "optsound",
+        root(
+            640,
+            480,
+            vec![
+                button("LBL_MUSIC", [300, 60, 200, 20], b"?"),
+                slider("SLI_MUSIC", 0, 100),
+                button("LBL_VO", [300, 110, 200, 20], b"?"),
+                slider("SLI_VO", 1, 140),
+                button("LBL_FX", [300, 150, 200, 20], b"?"),
+                slider("SLI_FX", 2, 180),
+                button("LBL_MOVIE", [300, 190, 200, 20], b"?"),
+                slider("SLI_MOVIE", 3, 220),
+                linked("BTN_ADVANCED", 4, 260, -1, -1),
+                linked("BTN_DEFAULT", 5, 340, -1, -1),
+                linked("BTN_BACK", 6, 400, -1, -1),
+            ],
+        ),
+    );
+    let vm = settings_vm(&[]);
+    let mut opened_pages = Vec::new();
+    for button_tag in ["BTN_DEFAULTCAM", "BTN_MELEE", "BTN_GUN"] {
+        let mut camera = opened("options_camera", &mut assets, &vm);
+        press(&mut camera, &mut assets, &vm, button_tag);
+        opened_pages.push(camera.top().map(|screen| screen.0.to_string()));
+    }
+    let text = |page: &Stack, tag: &str| {
+        page.text_of(tag, &vm)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+    };
+    let disabled =
+        |page: &Stack, tag: &str| page.state_of(tag, &vm).is_some_and(|state| state.disabled);
+    let melee = opened("options_camera_melee", &mut assets, &vm);
+    let melee_same = text(&melee, "BTN_SAME");
+    let melee_gated = ["SLI_MUSIC", "SLI_VO", "SLI_FX", "SLI_MOVIE", "BTN_ADVANCED"]
+        .into_iter()
+        .all(|tag| disabled(&melee, tag));
+    let guns = opened("options_camera_guns", &mut assets, &vm);
+    let guns_same = text(&guns, "BTN_SAME");
+    let guns_enabled = ["SLI_MUSIC", "SLI_VO", "SLI_FX", "SLI_MOVIE", "BTN_ADVANCED"]
+        .into_iter()
+        .all(|tag| !disabled(&guns, tag));
+    vec![check("camera_options", {
+        expect(
+            &format!("the camera page opens all three subpages: {opened_pages:?}"),
+            opened_pages
+                == [
+                    Some("options_camera_default".into()),
+                    Some("options_camera_melee".into()),
+                    Some("options_camera_guns".into()),
+                ],
+        )
+        .and_then(|()| {
+            expect(
+                &format!("melee defaults to Use Default Camera Settings On ({melee_same:?}) with sliders and preset grayed ({melee_gated})"),
+                melee_same.as_deref() == Some(crate::strings::USE_DEFAULT_CAMERA_ON)
+                    && melee_gated,
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("guns defaults to Use Default Camera Settings Off ({guns_same:?}) with sliders and preset enabled ({guns_enabled})"),
+                guns_same.as_deref() == Some(crate::strings::USE_DEFAULT_CAMERA_OFF)
+                    && guns_enabled,
+            )
+        })
+        .map(|()| "camera subpages open, melee gated on unset default, guns enabled on unset default".into())
+    })]
+}
+
 /// kjk's sabers' page: the gameplay page opens it from its button in the
 /// unused reverse box's place (`options`). It is a list on the Feedback
 /// page's layout under its own title. Its seven rows are the saber rules,
