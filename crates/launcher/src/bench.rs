@@ -68,6 +68,32 @@ macro_rules! held_area_fight {
     };
 }
 
+/// How the game is started for the robed acrobat of `robe_acrobatics` and
+/// `robe_solo`: the Trayus Academy, a robed player seen from the side, and
+/// five rounds of the acrobat's moves.
+const ACROBAT: &[&str] = &[
+    "play",
+    "--stage",
+    "arena@903mal",
+    "--class",
+    "jedi",
+    "--body",
+    "pmbim",
+    "--head",
+    "pmha01",
+    "--camera",
+    "side",
+    "--moves",
+    concat!(
+        "300ms attack; 1s; ",
+        acrobat_round!(),
+        acrobat_round!(),
+        acrobat_round!(),
+        acrobat_round!(),
+        acrobat_round!(),
+    ),
+];
+
 /// A scene: its name, how the game is started, and the commands run once
 /// the world is up, before the warm-up.
 pub struct Scene {
@@ -267,34 +293,25 @@ pub const SCENES: &[Scene] = &[
     Scene {
         name: "robe_acrobatics",
         why: "TSL arena@903mal, held out: a robed player (pmbim) flipping, cartwheeling and rolling among 70 Sith and 40 added robed Sith",
-        args: &[
-            "play",
-            "--stage",
-            "arena@903mal",
-            "--class",
-            "jedi",
-            "--body",
-            "pmbim",
-            "--head",
-            "pmha01",
-            "--camera",
-            "side",
-            "--moves",
-            concat!(
-                "300ms attack; 1s; ",
-                acrobat_round!(),
-                acrobat_round!(),
-                acrobat_round!(),
-                acrobat_round!(),
-                acrobat_round!(),
-            ),
-        ],
+        args: ACROBAT,
         setup: concat!(
             "tick 125; arena god; ",
             ten_robed_foes!(),
             ten_robed_foes!(),
             ten_robed_foes!(),
             ten_robed_foes!(),
+            "wait 10f; tick run"
+        ),
+        held_out: true,
+    },
+    Scene {
+        name: "robe_solo",
+        why: "TSL arena@903mal, held out: the robed player of robe_acrobatics among 70 Sith and 4 added robed Sith, about as many robes as play alone shows",
+        args: ACROBAT,
+        setup: concat!(
+            "tick 125; arena god; ",
+            "arena spawn g_dark_jed01m001; arena spawn g_dark_jed01f001; ",
+            "arena spawn g_dark_jed01m001; arena spawn g_dark_jed01f001; ",
             "wait 10f; tick run"
         ),
         held_out: true,

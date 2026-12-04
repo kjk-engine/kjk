@@ -248,6 +248,14 @@ follows the player from the side.
 kjk bench --headless --scenes robe_acrobatics
 ```
 
+The scene `robe_solo` is the same scene with 4 robed Sith called in, in
+place of 40. That is about as many robes as a player alone meets at once.
+It also runs only when named.
+
+```bash
+kjk bench --headless --scenes robe_solo
+```
+
 The table's last two columns give the mean time per frame spent posing
 the characters (`game::cast`) and how many were posed per frame. A `kjk`
 whose dumps do not sum them shows `-`.
