@@ -93,6 +93,93 @@ impl Tlk {
         };
         (entry.flags & TEXT_PRESENT != 0).then_some(entry.text.as_slice())
     }
+
+    /// Appends `entry` to the end of `self.entries` and returns its assigned
+    /// 0-based `u32` strref.
+    pub fn append(&mut self, entry: TlkEntry) -> u32 {
+        let strref = self.entries.len() as u32;
+        self.entries.push(entry);
+        strref
+    }
+
+    /// Serializes this talk table in binary `TLK V3.0` format (`self.lent`
+    /// is runtime-only and not written). Refused if any entry's `sound`
+    /// exceeds 16 ASCII bytes, is non-ASCII, or contains NUL, or if entry
+    /// count / string offsets / sizes exceed `u32`.
+    pub fn write(&self) -> Result<Vec<u8>, String> {
+        for (idx, entry) in self.entries.iter().enumerate() {
+            if entry.sound.len() > 16
+                || !entry.sound.is_ascii()
+                || entry.sound.bytes().any(|b| b == 0)
+            {
+                return Err(format!(
+                    "TLK entry {idx} sound {:?} must be ASCII of at most 16 bytes without NUL",
+                    entry.sound
+                ));
+            }
+        }
+
+        let count = self.entries.len();
+        let count_u32 = u32::try_from(count)
+            .map_err(|_| format!("TLK entry count {count} exceeds u32 range"))?;
+        let strings_offset = count
+            .checked_mul(ENTRY_LEN)
+            .and_then(|n| HEADER_LEN.checked_add(n))
+            .ok_or_else(|| "TLK string table offset overflows usize".to_string())?;
+        let strings_offset_u32 = u32::try_from(strings_offset)
+            .map_err(|_| "TLK string table offset exceeds u32 range".to_string())?;
+        let string_bytes = self
+            .entries
+            .iter()
+            .filter(|e| e.flags & TEXT_PRESENT != 0)
+            .try_fold(0usize, |acc, e| acc.checked_add(e.text.len()))
+            .ok_or_else(|| "TLK string data size overflows usize".to_string())?;
+        let total_len = strings_offset
+            .checked_add(string_bytes)
+            .ok_or_else(|| "TLK total size overflows usize".to_string())?;
+
+        let mut out = Vec::with_capacity(total_len);
+        out.extend_from_slice(b"TLK V3.0");
+        out.extend_from_slice(&self.language.to_le_bytes());
+        out.extend_from_slice(&count_u32.to_le_bytes());
+        out.extend_from_slice(&strings_offset_u32.to_le_bytes());
+
+        let mut offset = 0u32;
+        for (idx, entry) in self.entries.iter().enumerate() {
+            out.extend_from_slice(&entry.flags.to_le_bytes());
+            let mut sound = [0u8; 16];
+            let lower = entry.sound.to_ascii_lowercase();
+            let raw = lower.as_bytes();
+            sound[..raw.len()].copy_from_slice(raw);
+            out.extend_from_slice(&sound);
+            out.extend_from_slice(&entry.volume_variance.to_le_bytes());
+            out.extend_from_slice(&entry.pitch_variance.to_le_bytes());
+            if entry.flags & TEXT_PRESENT != 0 {
+                let size = u32::try_from(entry.text.len()).map_err(|_| {
+                    format!(
+                        "TLK entry {idx} text length {} exceeds u32 range",
+                        entry.text.len()
+                    )
+                })?;
+                out.extend_from_slice(&offset.to_le_bytes());
+                out.extend_from_slice(&size.to_le_bytes());
+                offset = offset
+                    .checked_add(size)
+                    .ok_or_else(|| "TLK string data offset exceeds u32 range".to_string())?;
+            } else {
+                out.extend_from_slice(&0u32.to_le_bytes());
+                out.extend_from_slice(&0u32.to_le_bytes());
+            }
+            out.extend_from_slice(&entry.sound_length.to_le_bytes());
+        }
+
+        for entry in &self.entries {
+            if entry.flags & TEXT_PRESENT != 0 {
+                out.extend_from_slice(&entry.text);
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// A talk-table string as the games show it: what it holds in braces out

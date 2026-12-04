@@ -52,6 +52,34 @@ pub fn resref(raw: &[u8]) -> String {
     String::from_utf8_lossy(&raw[..end]).to_ascii_lowercase()
 }
 
+/// Validates a list of archive `(resref, restype, bytes)` entries before
+/// serialization (`erf::write`, `rim::write`):
+/// - `resref` is non-empty, ASCII, at most 16 bytes, and contains no NUL byte
+/// - `restype.0` fits in `u16`
+/// - no two entries share `(resref.to_ascii_lowercase(), restype.0)`
+pub(crate) fn validate_archive_resources(
+    resources: &[(String, ResType, Vec<u8>)],
+) -> Result<(), String> {
+    let mut seen = std::collections::BTreeSet::new();
+    for (name, restype, _) in resources {
+        if name.is_empty() || name.len() > 16 || !name.is_ascii() || name.bytes().any(|b| b == 0) {
+            return Err(format!(
+                "{name:?} is not a non-empty ASCII resref of 1..=16 characters without NUL"
+            ));
+        }
+        if u16::try_from(restype.0).is_err() {
+            return Err(format!(
+                "restype {restype} ({}) exceeds u16 range",
+                restype.0
+            ));
+        }
+        if !seen.insert((name.to_ascii_lowercase(), restype.0)) {
+            return Err(format!("{name}.{restype} is in the archive twice"));
+        }
+    }
+    Ok(())
+}
+
 /// What joins a module's own file's resref to its module in a template
 /// (`own_template`): no resref holds it.
 const OWN: char = '@';

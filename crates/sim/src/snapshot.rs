@@ -1803,6 +1803,30 @@ impl Snapshot {
         gone
     }
 
+    /// Remaps every [`EntityState`] stored in this snapshot
+    /// (live entities, departing entities, and stashed visited modules).
+    /// The callback returns whether the entity was modified.
+    pub(crate) fn remap_entities(&mut self, mut remap: impl FnMut(&mut EntityState) -> bool) {
+        for entity in &mut self.entities {
+            remap(entity);
+        }
+        for going in &mut self.departing {
+            remap(&mut going.entity);
+        }
+        if let Stash::Full(left) = &self.stash {
+            let mut stashed = left.modules.to_vec();
+            let mut changed = false;
+            for entry in &mut stashed {
+                for entity in &mut entry.entities {
+                    changed |= remap(entity);
+                }
+            }
+            if changed {
+                self.stash = Stash::new(stashed);
+            }
+        }
+    }
+
     pub fn get(&self, id: SimId) -> Option<&EntityState> {
         self.entities
             .binary_search_by_key(&id, |entity| entity.id)

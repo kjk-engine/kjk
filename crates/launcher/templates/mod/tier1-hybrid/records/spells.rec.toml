@@ -1,0 +1,6 @@
+[[records]]
+record = "{{GAME}}:2da/spells/kjk_hybrid_spark"
+
+[records.fields]
+name = "90011"
+forcepoints = "20"

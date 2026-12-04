@@ -276,11 +276,14 @@ dependencies = [
  "launcher",
  "net",
  "original_find",
+ "patcher",
  "ragdoll",
+ "record",
  "rules",
  "save_editor",
  "saves",
  "script_ncs",
+ "serde_json",
  "session",
  "sim",
  "store",
@@ -3143,7 +3146,9 @@ dependencies = [
  "lz4_flex",
  "movie",
  "net",
+ "patcher",
  "ragdoll",
+ "record",
  "rfd",
  "rules",
  "saves",
@@ -3916,6 +3921,8 @@ dependencies = [
  "movie",
  "net",
  "original_hook",
+ "patcher",
+ "record",
  "reflink-copy",
  "rules",
  "saves",
@@ -5058,6 +5065,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
 
 [[package]]
+name = "patcher"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "fmt_odyssey",
+ "script_ncs",
+ "serde",
+ "serde_json",
+ "store",
+ "vfs",
+]
+
+[[package]]
 name = "peniko"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5407,6 +5427,19 @@ dependencies = [
  "bytemuck",
  "font-types",
  "once_cell",
+]
+
+[[package]]
+name = "record"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "fmt_odyssey",
+ "rules",
+ "serde",
+ "serde_json",
+ "toml_edit",
+ "vfs",
 ]
 
 [[package]]

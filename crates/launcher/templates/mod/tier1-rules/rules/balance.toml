@@ -1,0 +1,5 @@
+[movement.ground]
+base_speed = 300.0
+
+[combat.damage]
+pace = 2

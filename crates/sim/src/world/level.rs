@@ -518,6 +518,20 @@ impl Level {
             })
     }
 
+    /// `spells.2da` `(row, lowercase label)` pairs held by this level's scripts.
+    pub fn power_labels(&self) -> Vec<(u16, String)> {
+        self.scripts
+            .as_ref()
+            .map_or_else(Vec::new, |lib| lib.power_labels().to_vec())
+    }
+
+    /// `feat.2da` `(row, lowercase label)` pairs held by this level's scripts.
+    pub fn feat_labels(&self) -> Vec<(u16, String)> {
+        self.scripts
+            .as_ref()
+            .map_or_else(Vec::new, |lib| lib.feat_labels().to_vec())
+    }
+
     /// The module this level is, as a snapshot names it.
     pub fn place(&self) -> Option<Place> {
         self.module.as_ref().map(|module| Place {

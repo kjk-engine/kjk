@@ -6105,6 +6105,8 @@ fn save(root: &std::path::Path, world: &mut sim::SimWorld, slot: Option<&str>) -
         script: world.script_state().clone(),
         snapshot,
         stances: world.stance_ids(),
+        power_labels: world.power_labels(),
+        feat_labels: world.feat_labels(),
     };
     saves::write(root, slot, &save, &meta).expect("the save is written")
 }
@@ -10472,6 +10474,7 @@ fn synthetic_layered_resolver(
             name,
             rank,
             resources: map,
+            hidden: Default::default(),
         })
     };
     Resolver {
@@ -10484,6 +10487,7 @@ fn synthetic_layered_resolver(
         talk,
         lent: None,
         rows: Arc::default(),
+        overlay_dirs: Vec::new(),
     }
 }
 
