@@ -154,6 +154,14 @@ const PROBES: &[Probe] = &[
     ("loop_ends_on_walk", loop_ends_on_walk),
     ("looping_row_plays_on", looping_row_plays_on),
     ("loop_outlives_a_clear", loop_outlives_a_clear),
+    (
+        "dialog_stands_up_speaker_and_keeps_bystander",
+        dialog_stands_up_speaker_and_keeps_bystander,
+    ),
+    (
+        "dialog_keeps_entry_script_animation",
+        dialog_keeps_entry_script_animation,
+    ),
     ("wait_for_gestures", wait_for_gestures),
     (
         "looping_gesture_holds_its_entry",
@@ -5147,6 +5155,65 @@ fn loop_outlives_a_clear() -> Found {
     check(
         looping(before) && looping(after),
         format!("before the clear {before:?}, 1 s after it {after:?}"),
+    )
+}
+
+/// Starting a normal conversation clears any indefinite ambient loop (`u32::MAX`)
+/// on its speaker and listener so seated or meditating NPCs stand up, while
+/// leaving uninvolved bystanders' ambient loops undisturbed.
+fn dialog_stands_up_speaker_and_keeps_bystander() -> Found {
+    let stage = Stage {
+        talk: line("Hi.", None, 0, None).talk,
+        clips: [((0, TALK), TALK_MS)].into(),
+        ..Stage::default()
+    };
+    let mut ground = Ground::staged(1, stage)?;
+    ground.run_script("probe_talk_on", TALKER)?;
+    ground.run_script("probe_talk_on", BUDDY)?;
+    let talker = ground.object(TALKER)?;
+    let buddy = ground.object(BUDDY)?;
+    let acting = |ground: &Ground, id| ground.entity(id).and_then(|e| e.fighter?.acting);
+    ground.idle(1500);
+    let before = (acting(&ground, talker), acting(&ground, buddy));
+    ground.cutscene()?;
+    ground.idle(300);
+    let during = (acting(&ground, talker), acting(&ground, buddy));
+    ground.goodbye()?;
+    ground.step();
+    let after = (acting(&ground, talker), acting(&ground, buddy));
+    let looping = |act: Option<Acting>| {
+        act.is_some_and(|acting| acting.animation == TALK && acting.ms == u32::MAX)
+    };
+    check(
+        looping(before.0)
+            && looping(before.1)
+            && during.0.is_none()
+            && looping(during.1)
+            && after.0.is_none()
+            && looping(after.1),
+        format!("before {before:?}, during {during:?}, after {after:?}"),
+    )
+}
+
+/// Resetting a speaker's ambient pose on entry runs before the entry script, so
+/// an animation started by the entry script is preserved.
+fn dialog_keeps_entry_script_animation() -> Found {
+    let mut stage = line("Hi.", None, 0, None);
+    stage.talk.entries[0].script.script = "probe_victory".into();
+    stage.clips = [((0, TALK), TALK_MS), ((0, VICTORY), BOW_MS)].into();
+    let mut ground = Ground::staged(1, stage)?;
+    ground.run_script("probe_talk_on", TALKER)?;
+    let talker = ground.object(TALKER)?;
+    let acting = |ground: &Ground| ground.entity(talker).and_then(|e| e.fighter?.acting);
+    ground.idle(1500);
+    let before = acting(&ground);
+    ground.cutscene()?;
+    ground.step();
+    let shown = acting(&ground);
+    check(
+        before.is_some_and(|a| a.animation == TALK && a.ms == u32::MAX)
+            && shown.is_some_and(|a| a.animation == VICTORY),
+        format!("before {before:?}, shown {shown:?}"),
     )
 }
 

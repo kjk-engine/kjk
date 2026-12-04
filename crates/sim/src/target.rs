@@ -272,7 +272,16 @@ pub fn candidates(level: &Level, snapshot: &Snapshot, me: Option<SimId>) -> Vec<
                 ObjectKind::Door if facts.opens != Opens::Never || facts.exit().is_some() => {
                     (DOOR_RADIUS, DOOR_HEIGHT)
                 }
-                ObjectKind::Placeable if facts.useable => (PLACEABLE_RADIUS, PLACEABLE_HEIGHT),
+                ObjectKind::Placeable
+                    if facts.useable
+                        || hostile_placeable(
+                            facts,
+                            &entity.object.unwrap_or_default(),
+                            level.module().map(|module| snapshot.standings(module)),
+                        ) =>
+                {
+                    (PLACEABLE_RADIUS, PLACEABLE_HEIGHT)
+                }
                 ObjectKind::Creature => {
                     entity.fighter.as_ref()?.alive().then_some(())?;
                     (CREATURE_RADIUS, CREATURE_HEIGHT)
@@ -637,6 +646,21 @@ pub struct Demolitions {
     pub lock_mine: bool,
 }
 
+/// Whether `facts` in `state` is a placeable with a `hostile` appearance whose
+/// effective faction is currently hostile to the player under `standing`.
+pub fn hostile_placeable(
+    facts: &crate::module::ObjectData,
+    state: &crate::snapshot::ObjectState,
+    standing: Option<crate::module::Standing>,
+) -> bool {
+    crate::world::objects::attackable(
+        facts,
+        state,
+        state.faction.unwrap_or(facts.faction),
+        standing,
+    )
+}
+
 /// What may be done to an object of `kind` with `facts` in `state`: a
 /// locked door or container is opened (tried with the party's key, else
 /// its fail-to-open script) or unlocked by a character with `security`
@@ -686,6 +710,7 @@ pub fn choices(
             vec![Choice::Close, Choice::Use]
         }
         ObjectKind::Door => vec![Choice::Use],
+        ObjectKind::Placeable if hostile => Vec::new(),
         ObjectKind::Placeable if facts.container && locked => mined(unlock()),
         ObjectKind::Placeable if locked => mined(vec![Choice::Use]),
         ObjectKind::Placeable if facts.container => vec![Choice::Open],

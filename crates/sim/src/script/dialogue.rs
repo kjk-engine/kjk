@@ -1514,6 +1514,23 @@ impl Step<'_> {
         // script, which may play its own.
         let player = self.player(&self.state.talk.conversations[at]);
         let owner = self.state.talk.conversations[at].owner;
+        let staged_or_cut = self
+            .library
+            .dialogue(&self.state.talk.conversations[at].dialog)
+            .is_some_and(|dlg| dlg.animated_cut || dlg.staged());
+        if !staged_or_cut {
+            let pair = self.state.talk.conversations[at].pair;
+            if pair.0 != ObjectId::INVALID {
+                self.out
+                    .changes
+                    .push(super::Change::ResetDialogPose { who: pair.0 });
+            }
+            if pair.1 != ObjectId::INVALID && pair.1 != pair.0 {
+                self.out
+                    .changes
+                    .push(super::Change::ResetDialogPose { who: pair.1 });
+            }
+        }
         for (who, animation) in self.held_gestures(at, (owner, player)) {
             self.out
                 .changes

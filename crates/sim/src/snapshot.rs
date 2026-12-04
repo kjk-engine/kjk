@@ -567,6 +567,10 @@ pub struct ObjectState {
     /// that opens it clears this: a script, a character outside the party, a
     /// key or a blow.
     pub player_closed: bool,
+    /// A door's or placeable's faction a script set
+    /// (`ChangeToStandardFaction`), so views on snapshots see it without
+    /// reading script state; `None` keeps its template's `faction`.
+    pub faction: Option<u8>,
 }
 
 /// `ObjectState::trap`'s bits.
@@ -603,6 +607,7 @@ impl ObjectState {
         trap: 0,
         hidden: false,
         player_closed: false,
+        faction: None,
     };
 
     /// A door opened to `state` by anything but a player's use. The door
@@ -3684,6 +3689,13 @@ fn encode_entity_hot(entity: &EntityState, out: &mut Writer) {
             out.u8(object.trap);
             out.u8(u8::from(object.hidden));
             out.u8(u8::from(object.player_closed));
+            match object.faction {
+                Some(faction) => {
+                    out.u8(1);
+                    out.u8(faction);
+                }
+                None => out.u8(0),
+            }
         }
         None => out.u8(0),
     }
@@ -3859,6 +3871,16 @@ fn decode_entity(
                 input.u8()? != 0
             } else {
                 false
+            },
+            faction: if input.since(crate::since::snapshot::CUTSCENE_FIXES) {
+                let at = input.at();
+                match input.u8()? {
+                    0 => None,
+                    1 => Some(input.u8()?),
+                    _ => return Err(input.invalid("object faction flag", at)),
+                }
+            } else {
+                None
             },
         }),
         _ => return Err(input.invalid("object flag", at)),

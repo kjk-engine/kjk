@@ -21,7 +21,7 @@ use collision::{Bodies, Extents, UNIT};
 
 use super::{
     Avatar, BODY, Clock, Fighting, Hit, Hits, Id, Inputs, Object, Player, PlayerSheet, SHOT,
-    Static, Streams, Targets, command_for, door_states, faction_of, sheet_of,
+    Static, Streams, Targets, command_for, faction_of, sheet_of,
 };
 use crate::combat::damage::{Relation, Source};
 use crate::combat::effects::Modifies;
@@ -108,7 +108,18 @@ impl Person {
     }
 }
 
-/// What the casters look through: the level, the doors, everyone.
+/// A placeable a party member may target with an offensive power (JA units),
+/// kept in id order (`SimId`) for deterministic splash/area lists.
+#[derive(Clone, Copy)]
+struct HostilePlaceable {
+    id: SimId,
+    pos: Vec3,
+    min: Vec3,
+    max: Vec3,
+}
+
+/// What the casters look through: the level, the doors, everyone, and any
+/// placeables the party currently regards as hostile.
 struct Scene<'a> {
     level: &'a crate::Level,
     /// How the factions stand (none without a module).
@@ -119,6 +130,7 @@ struct Scene<'a> {
     /// The bodies each player saw, when it saw the world behind the
     /// authority (I25, C18): its aimed powers find their target there.
     views: Vec<Option<Targets>>,
+    hostile_placeables: Vec<HostilePlaceable>,
 }
 
 impl Scene<'_> {
@@ -193,32 +205,112 @@ impl Scene<'_> {
         field: Option<f32>,
         front: f32,
     ) -> Vec<usize> {
-        let me = &self.people[caster];
-        let forward = me.forward();
         (0..self.people.len())
             .filter(|&at| at != caster && self.people[at].alive)
             .filter(|&at| {
                 let them = &self.people[at];
-                if let Some(field) = field {
-                    let (pitch, yaw) = mind::aim(me.eye(), them.ps.origin);
-                    if mind::turn(me.ps.view[1], yaw).abs() > field
-                        || mind::turn(me.ps.view[0], pitch).abs() > field
-                    {
-                        return false;
-                    }
-                }
-                let centre = them.centre();
-                let mut toward = math::sub(centre, from);
-                math::normalize(&mut toward);
-                if math::dot(toward, forward) < front {
-                    return false;
-                }
                 let (min, max) = them.bounds();
-                let nearest: Vec3 =
-                    std::array::from_fn(|axis| from[axis].clamp(min[axis], max[axis]));
-                math::length(math::sub(nearest, from)) < range
-                    && (self.clear(me.ps.origin, centre) || self.clear(me.eye(), centre))
+                self.box_in_area(
+                    caster,
+                    from,
+                    range,
+                    field,
+                    front,
+                    them.ps.origin,
+                    them.centre(),
+                    min,
+                    max,
+                )
             })
+            .collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn box_in_area(
+        &self,
+        caster: usize,
+        from: Vec3,
+        range: f32,
+        field: Option<f32>,
+        front: f32,
+        aim_at: Vec3,
+        centre: Vec3,
+        min: Vec3,
+        max: Vec3,
+    ) -> bool {
+        let me = &self.people[caster];
+        if let Some(field) = field {
+            let (pitch, yaw) = mind::aim(me.eye(), aim_at);
+            if mind::turn(me.ps.view[1], yaw).abs() > field
+                || mind::turn(me.ps.view[0], pitch).abs() > field
+            {
+                return false;
+            }
+        }
+        let mut toward = math::sub(centre, from);
+        math::normalize(&mut toward);
+        if math::dot(toward, me.forward()) < front {
+            return false;
+        }
+        let nearest: Vec3 = std::array::from_fn(|axis| from[axis].clamp(min[axis], max[axis]));
+        math::length(math::sub(nearest, from)) < range
+            && (self.clear(me.ps.origin, centre) || self.clear(me.eye(), centre))
+    }
+
+    fn ray_aabb(from: Vec3, forward: Vec3, range: f32, min: Vec3, max: Vec3) -> Option<Vec3> {
+        let (mut enter, mut leave) = (0.0_f32, range);
+        for axis in 0..3 {
+            let (origin, dir) = (from[axis], forward[axis]);
+            if dir.abs() < f32::EPSILON {
+                if origin < min[axis] || origin > max[axis] {
+                    return None;
+                }
+                continue;
+            }
+            let (a, b) = ((min[axis] - origin) / dir, (max[axis] - origin) / dir);
+            enter = enter.max(a.min(b));
+            leave = leave.min(a.max(b));
+        }
+        (enter <= leave).then(|| math::mad(from, enter.max(0.0), forward))
+    }
+
+    /// Nearest hostile placeable aimed at by `caster` from `from` within `range`
+    /// (JA units), returning `(id, centre_units, hit_distance_units)`.
+    fn aimed_placeable(&self, caster: usize, from: Vec3, range: f32) -> Option<(SimId, Vec3, f32)> {
+        if !self.people[caster].party {
+            return None;
+        }
+        let forward = self.people[caster].forward();
+        self.hostile_placeables
+            .iter()
+            .filter_map(|hp| {
+                let hit = Self::ray_aabb(from, forward, range, hp.min, hp.max)?;
+                (self.clear(from, hit) || self.clear(from, hp.pos))
+                    .then(|| (hp.id, hp.pos, math::length(math::sub(hit, from))))
+            })
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+    }
+
+    /// Hostile placeables reached in an area/cone from `from` (JA units).
+    fn placeables_around(
+        &self,
+        caster: usize,
+        from: Vec3,
+        range: f32,
+        field: Option<f32>,
+        front: f32,
+    ) -> Vec<(SimId, Vec3)> {
+        if !self.people[caster].party {
+            return Vec::new();
+        }
+        self.hostile_placeables
+            .iter()
+            .filter(|hp| {
+                self.box_in_area(
+                    caster, from, range, field, front, hp.pos, hp.pos, hp.min, hp.max,
+                )
+            })
+            .map(|hp| (hp.id, hp.pos))
             .collect()
     }
 }
@@ -261,7 +353,7 @@ pub(super) fn force(
         Res<super::InCombat>,
         Res<super::RuleBookRes>,
     ),
-    objects: Query<&Object>,
+    objects: Query<(&Id, &Object)>,
     mut actors: Query<(
         &Id,
         Option<&Avatar>,
@@ -322,7 +414,33 @@ pub(super) fn force(
         .collect();
     let mut bodies: Vec<MotionState> = people.iter().map(|person| person.ps).collect();
     let mut fighters: Vec<Fighter> = actors.iter().map(|row| row.5.0).collect();
-    let states = door_states(&level.0, &objects);
+    let states = level.0.states(
+        objects
+            .iter()
+            .map(|(_, object)| (object.index, &object.state)),
+    );
+    let regard = super::objects::Regard::of(&level.0, &scripts.state);
+    let (half, height) = super::objects::PLACEABLE_BODY;
+    let (half, height) = (half / UNIT, height / UNIT);
+    let mut hostile_placeables: Vec<HostilePlaceable> = objects
+        .iter()
+        .filter(|(id, object)| {
+            object
+                .facts
+                .as_deref()
+                .is_some_and(|facts| regard.attacks(id.0, facts, &object.state))
+        })
+        .filter_map(|(id, object)| {
+            let [x, y, z] = scale(object.facts.as_deref()?.position, 1.0 / UNIT);
+            Some(HostilePlaceable {
+                id: id.0,
+                pos: [x, y, z + height * 0.5],
+                min: [x - half, y - half, z],
+                max: [x + half, y + half, z + height],
+            })
+        })
+        .collect();
+    hostile_placeables.sort_by_key(|hp| hp.id);
     let scene = Scene {
         level: &level.0,
         standing: (level.0.module.as_ref())
@@ -347,6 +465,7 @@ pub(super) fn force(
                 Some(history.targets_at(view, level.0.friendly_fire()))
             })
             .collect(),
+        hostile_placeables,
     };
     let mut cast = Cast {
         scene: &scene,
@@ -528,6 +647,13 @@ struct Cast<'a, 'b> {
     book: &'a rules::RuleBook,
 }
 
+/// What an aimed power strikes first: a creature by index or a hostile
+/// placeable by id and centre (JA units).
+enum AimTarget {
+    Creature(usize),
+    Placeable(SimId, Vec3),
+}
+
 impl Cast<'_, '_> {
     fn person(&self, at: usize) -> &Person {
         &self.scene.people[at]
@@ -595,37 +721,72 @@ impl Cast<'_, '_> {
             }
     }
 
+    /// `at`'s cast of the power it uses now, at `target` (id and position in
+    /// JA units) catching `caught` (ids), for its impact script (authority
+    /// only).
+    fn cast_at_ids(&mut self, at: usize, target: Option<(SimId, Vec3)>, caught: &[SimId]) {
+        if !self.authority {
+            return;
+        }
+        let where_at = target.map_or(self.person(at).ps.origin, |(_, pos)| pos);
+        self.casts.push(crate::script::Cast {
+            caster: script_ncs::vm::ObjectId(self.person(at).id.0),
+            row: self.row,
+            target: target.map_or(script_ncs::vm::ObjectId::INVALID, |(id, _)| {
+                script_ncs::vm::ObjectId(id.0)
+            }),
+            at: scale(where_at, collision::UNIT),
+            caught: caught
+                .iter()
+                .map(|id| script_ncs::vm::ObjectId(id.0))
+                .collect(),
+            rolled: Vec::new(),
+        });
+    }
+
     /// `at`'s cast of the power it uses now, at `target` (the one aimed
     /// at, if any) catching `caught`, for its impact script (authority
     /// only).
     fn cast_at(&mut self, at: usize, target: Option<usize>, caught: &[usize]) {
-        if !self.authority {
-            return;
+        let target = target.map(|them| (self.person(them).id, self.person(them).ps.origin));
+        let caught: Vec<SimId> = caught.iter().map(|&them| self.person(them).id).collect();
+        self.cast_at_ids(at, target, &caught);
+    }
+
+    /// That `at`'s power (`row`) reached `target` (authority only); a scripted
+    /// power's impact script signals this itself.
+    fn reached_id(&mut self, at: usize, target: SimId, harmful: bool) {
+        if self.authority && self.person(at).id != target && !self.scripted() {
+            self.spells.push(super::scripts::SpellAt {
+                caster: self.person(at).id,
+                target,
+                row: self.row,
+                harmful,
+            });
         }
-        let id = |them: usize| script_ncs::vm::ObjectId(self.person(them).id.0);
-        let where_at = target.map_or(self.person(at).ps.origin, |them| {
-            self.person(them).ps.origin
-        });
-        self.casts.push(crate::script::Cast {
-            caster: id(at),
-            row: self.row,
-            target: target.map_or(script_ncs::vm::ObjectId::INVALID, id),
-            at: scale(where_at, collision::UNIT),
-            caught: caught.iter().map(|&them| id(them)).collect(),
-            rolled: Vec::new(),
-        });
     }
 
     /// That `at`'s power (`row`) reached `them` (authority only); a
     /// scripted power's impact script signals this itself.
     fn reached(&mut self, at: usize, them: usize, harmful: bool) {
-        if self.authority && at != them && !self.scripted() {
-            self.spells.push(super::scripts::SpellAt {
-                caster: self.person(at).id,
-                target: self.person(them).id,
-                row: self.row,
-                harmful,
-            });
+        self.reached_id(at, self.person(them).id, harmful);
+    }
+
+    /// Nearest creature or hostile placeable along `at`'s aim from `eye`
+    /// within `reach` (JA units).
+    fn aimed_creature_or_placeable(&self, at: usize, eye: Vec3, reach: f32) -> Option<AimTarget> {
+        let creature = self
+            .scene
+            .aimed(at, eye, reach)
+            .map(|(them, hit)| (them, math::length(math::sub(hit, eye))));
+        let placeable = self.scene.aimed_placeable(at, eye, reach);
+        match (creature, placeable) {
+            (Some((_, cd)), Some((oid, pos, pd))) if pd < cd => {
+                Some(AimTarget::Placeable(oid, pos))
+            }
+            (Some((them, _)), _) => Some(AimTarget::Creature(them)),
+            (None, Some((oid, pos, _))) => Some(AimTarget::Placeable(oid, pos)),
+            (None, None) => None,
         }
     }
 
@@ -780,8 +941,25 @@ impl Cast<'_, '_> {
         if power == Power::Grip {
             let grip = &self.book.force.grip;
             let eye = self.person(at).eye();
-            let Some((victim, _)) = self.scene.aimed(at, eye, grip.range) else {
-                return false;
+            let victim = match self.aimed_creature_or_placeable(at, eye, grip.range) {
+                Some(AimTarget::Placeable(oid, pos)) => {
+                    if !self.pay(at, cost) {
+                        return false;
+                    }
+                    let hand_ms = self.book.force.casting.hand_ms;
+                    let force = &mut self.fighters[at].force;
+                    force.hand = Some((Gesture::Push, self.now + hand_ms));
+                    force.grip_ready = self.now + grip.cooldown_ms;
+                    force.tricked = 0;
+                    if self.scripted() {
+                        self.cast_at_ids(at, Some((oid, pos)), &[oid]);
+                    } else {
+                        self.reached_id(at, oid, true);
+                    }
+                    return true;
+                }
+                Some(AimTarget::Creature(victim)) => victim,
+                None => return false,
             };
             let them = &self.fighters[victim];
             // Wound, Choke, Kill and Crush take only the living: a droid has
@@ -1080,12 +1258,12 @@ impl Cast<'_, '_> {
         let l_points = l.points;
         let l_extra = l.extra;
         let tick_gain = self.book.force.absorb.tick_gain;
-        let caught = self.caught(at, level, l.radius);
+        let (caught, placeables) = self.beam_targets(at, level, l.radius);
         if self.scripted() {
             // Its impact script's damage, once per `impact_every_ms` (`impact`).
-            if impact && !caught.is_empty() {
-                let them: Vec<usize> = caught.iter().map(|(them, _)| *them).collect();
-                self.cast_at(at, Some(them[0]), &them);
+            let (target, all) = self.combine_beam_targets(at, &caught, &placeables);
+            if impact && !all.is_empty() {
+                self.cast_at_ids(at, target, &all);
                 return true;
             }
             return false;
@@ -1110,7 +1288,61 @@ impl Cast<'_, '_> {
                 );
             }
         }
+        for (oid, _) in placeables {
+            self.reached_id(at, oid, true);
+        }
         false
+    }
+
+    /// Creatures and hostile placeables caught by a line (`level < 3`, preferring
+    /// whichever is closer along aim) or level-3 cone power.
+    fn beam_targets(
+        &self,
+        at: usize,
+        level: u8,
+        radius: f32,
+    ) -> (Vec<(usize, Vec3)>, Vec<(SimId, Vec3)>) {
+        let ch = &self.book.force.channel;
+        let eye = self.person(at).eye();
+        if level < 3 {
+            if let Some(AimTarget::Placeable(oid, pos)) =
+                self.aimed_creature_or_placeable(at, eye, ch.line_range)
+            {
+                return (Vec::new(), vec![(oid, pos)]);
+            }
+            return (self.caught(at, level, radius), Vec::new());
+        }
+        (
+            self.caught(at, level, radius),
+            self.scene
+                .placeables_around(at, eye, radius, None, ch.cone_dot),
+        )
+    }
+
+    /// Combines caught creature indices and hostile placeables into `(primary, all_ids)`
+    /// for scripted beam/cone powers (`lightning`, `drain`).
+    fn combine_beam_targets(
+        &self,
+        at: usize,
+        creatures: &[(usize, Vec3)],
+        placeables: &[(SimId, Vec3)],
+    ) -> (Option<(SimId, Vec3)>, Vec<SimId>) {
+        let primary = placeables
+            .first()
+            .copied()
+            .filter(|_| creatures.is_empty())
+            .or_else(|| {
+                creatures
+                    .first()
+                    .map(|&(them, _)| (self.person(them).id, self.person(them).ps.origin))
+            });
+        let all: Vec<SimId> = creatures
+            .iter()
+            .map(|&(them, _)| self.person(them).id)
+            .chain(placeables.iter().map(|&(oid, _)| oid))
+            .collect();
+        let _ = at;
+        (primary, all)
     }
 
     /// A drain tick (I23 4.6.6): the caster's own regeneration waits; each
@@ -1128,16 +1360,17 @@ impl Cast<'_, '_> {
         let rested = self.now + d.caster_wait_ms;
         let own = &mut self.fighters[at].force;
         own.regen_at = own.regen_at.max(rested);
-        let caught = self.caught(at, level, drain_radius);
+        let (caught, placeables) = self.beam_targets(at, level, drain_radius);
         if self.scripted() {
             // Its impact script's work, once per `impact_every_ms` (`impact`).
-            let harmed: Vec<usize> = caught
+            let harmed: Vec<(usize, Vec3)> = caught
                 .iter()
-                .map(|&(them, _)| them)
-                .filter(|&them| self.scene.harms(at, them))
+                .copied()
+                .filter(|&(them, _)| self.scene.harms(at, them))
                 .collect();
-            if impact && let Some(&first) = harmed.first() {
-                self.cast_at(at, Some(first), &harmed);
+            let (target, all) = self.combine_beam_targets(at, &harmed, &placeables);
+            if impact && !all.is_empty() {
+                self.cast_at_ids(at, target, &all);
                 return true;
             }
             return false;
@@ -1164,6 +1397,9 @@ impl Cast<'_, '_> {
             let max_hp = self.person(at).sheet.max_hp;
             let caster = &mut self.fighters[at];
             caster.hp = (caster.hp + points(amount, max_hp)).min(i32::from(max_hp) * 100);
+        }
+        for (oid, _) in placeables {
+            self.reached_id(at, oid, true);
         }
         false
     }
@@ -1736,8 +1972,11 @@ impl Cast<'_, '_> {
             return;
         }
         let droid = |cast: &Self, them: usize| cast.person(them).sheet.flags & flags::DROID != 0;
-        let caught = self.crowd_caught(at, row);
-        if crowd::droids(row) && caught.first().is_none_or(|&them| !droid(self, them)) {
+        let (caught, aimed_placeable, placeables) = self.crowd_targets(at, row);
+        let valid_droid_target = caught.first().is_some_and(|&them| droid(self, them))
+            || aimed_placeable.is_some()
+            || (crowd::area(row) && !placeables.is_empty());
+        if crowd::droids(row) && !valid_droid_target {
             return;
         }
         if !self.pay(at, cost) {
@@ -1759,10 +1998,21 @@ impl Cast<'_, '_> {
         if self.scripted() {
             // Its impact script decides each one (droids or the living,
             // saves, holds).
-            let aimed = (!crowd::area(row))
-                .then(|| alive.first().copied())
-                .flatten();
-            self.cast_at(at, aimed, &alive);
+            let aimed = if crowd::area(row) {
+                None
+            } else {
+                aimed_placeable.or_else(|| {
+                    alive
+                        .first()
+                        .map(|&them| (self.person(them).id, self.person(them).ps.origin))
+                })
+            };
+            let ids: Vec<SimId> = alive
+                .iter()
+                .map(|&them| self.person(them).id)
+                .chain(placeables.iter().map(|&(oid, _)| oid))
+                .collect();
+            self.cast_at_ids(at, aimed, &ids);
             return;
         }
         let dc = self.power_dc(at);
@@ -1802,6 +2052,61 @@ impl Cast<'_, '_> {
                 Hold::Stun
             };
         }
+        for (oid, _) in placeables {
+            self.reached_id(at, oid, true);
+        }
+    }
+
+    /// Whom crowd control row `row` from `at` catches: creatures (using
+    /// `crowd_caught` when a creature or area is aimed at, or splash around
+    /// a targeted hostile placeable), the aimed hostile placeable if any, and
+    /// all caught hostile placeables.
+    fn crowd_targets(
+        &self,
+        at: usize,
+        row: u16,
+    ) -> (Vec<usize>, Option<(SimId, Vec3)>, Vec<(SimId, Vec3)>) {
+        let crowd_rules = &self.book.force.crowd;
+        if crowd::area(row) {
+            let placeables = self.scene.placeables_around(
+                at,
+                self.person(at).ps.origin,
+                crowd_rules.reach,
+                Some(crowd_rules.area_field),
+                self.book.force.push.front_dot,
+            );
+            return (self.crowd_caught(at, row), None, placeables);
+        }
+        let eye = self.person(at).eye();
+        let splash = crowd::splash_with_rules(row, self.book);
+        if let Some(AimTarget::Placeable(oid, pos)) =
+            self.aimed_creature_or_placeable(at, eye, crowd_rules.reach)
+        {
+            let (creatures, mut placeables) = match splash {
+                Some(metres) => (
+                    self.scene.around_from(at, pos, metres / UNIT, None, -1.0),
+                    self.scene
+                        .placeables_around(at, pos, metres / UNIT, None, -1.0),
+                ),
+                None => (Vec::new(), Vec::new()),
+            };
+            if !placeables.iter().any(|&(id, _)| id == oid) {
+                placeables.insert(0, (oid, pos));
+            }
+            return (creatures, Some((oid, pos)), placeables);
+        }
+        let caught = self.crowd_caught(at, row);
+        let placeables = match (caught.first(), splash) {
+            (Some(&them), Some(metres)) => self.scene.placeables_around(
+                at,
+                self.person(them).ps.origin,
+                metres / UNIT,
+                None,
+                -1.0,
+            ),
+            _ => Vec::new(),
+        };
+        (caught, None, placeables)
     }
 
     /// Whom crowd control row `row` from `at` catches: the one aimed at
@@ -1907,9 +2212,16 @@ impl Cast<'_, '_> {
             }
             crate::script::Menu::Hostile => {
                 let reach = force::scripted_reach_with_rules(library.spell(self.row), self.book);
-                if let Some(aimed) = self.aim_effect(at, cost, reach) {
-                    self.cast_clips(at, library.spell(self.row));
-                    self.cast_at(at, Some(aimed), &[]);
+                match self.aim_effect_target(at, cost, reach) {
+                    Some(AimTarget::Creature(aimed)) => {
+                        self.cast_clips(at, library.spell(self.row));
+                        self.cast_at(at, Some(aimed), &[]);
+                    }
+                    Some(AimTarget::Placeable(oid, pos)) => {
+                        self.cast_clips(at, library.spell(self.row));
+                        self.cast_at_ids(at, Some((oid, pos)), &[oid]);
+                    }
+                    None => {}
                 }
             }
             crate::script::Menu::None => {}
@@ -1948,10 +2260,9 @@ impl Cast<'_, '_> {
             (first == once && looped != 0 && first_ms < ms).then_some((looped, conjured, now + ms));
     }
 
-    /// The one a KOTOR effect power aims at within `reach` (units), if it is
-    /// not on the caster's side and lives; the hand (`ja::TRICK_HAND_MS`),
-    /// the cost paid either way.
-    fn aim_effect(&mut self, at: usize, cost: i32, reach: f32) -> Option<usize> {
+    /// The creature or hostile placeable a KOTOR effect power aims at within
+    /// `reach` (units); the hand (`ja::TRICK_HAND_MS`), the cost paid either way.
+    fn aim_effect_target(&mut self, at: usize, cost: i32, reach: f32) -> Option<AimTarget> {
         if !self.free_hand(at, false) || !self.pay(at, cost) {
             return None;
         }
@@ -1959,13 +2270,31 @@ impl Cast<'_, '_> {
         force.hand = Some((Gesture::Push, self.now + self.book.force.casting.hand_ms));
         force.tricked = 0;
         let eye = self.person(at).eye();
-        let (them, _) = self.scene.aimed(at, eye, reach)?;
-        let reached =
-            !self.scene.side(at, them) && !self.spared(at, them) && self.fighters[them].alive();
-        if reached {
-            self.reached(at, them, true);
+        match self.aimed_creature_or_placeable(at, eye, reach)? {
+            AimTarget::Creature(them) => {
+                let reached = !self.scene.side(at, them)
+                    && !self.spared(at, them)
+                    && self.fighters[them].alive();
+                if reached {
+                    self.reached(at, them, true);
+                }
+                reached.then_some(AimTarget::Creature(them))
+            }
+            AimTarget::Placeable(oid, pos) => {
+                self.reached_id(at, oid, true);
+                Some(AimTarget::Placeable(oid, pos))
+            }
         }
-        reached.then_some(them)
+    }
+
+    /// The one a KOTOR effect power aims at within `reach` (units), if it is
+    /// a creature not on the caster's side and alive; the hand
+    /// (`ja::TRICK_HAND_MS`), the cost paid either way.
+    fn aim_effect(&mut self, at: usize, cost: i32, reach: f32) -> Option<usize> {
+        match self.aim_effect_target(at, cost, reach) {
+            Some(AimTarget::Creature(them)) => Some(them),
+            _ => None,
+        }
     }
 
     /// The caster's DC for its powers, KOTOR's engine rule (`GetSpellSaveDC`;
@@ -2008,8 +2337,14 @@ impl Cast<'_, '_> {
     /// also by a Will save, Affliction by a Fortitude save at
     /// `effects::AFFLICTION_DC`, Plague by none (authority only).
     fn slow(&mut self, at: usize, level: u8, cost: i32) {
-        let Some(them) = self.aim_effect(at, cost, self.book.force.crowd.reach) else {
-            return;
+        let target = self.aim_effect_target(at, cost, self.book.force.crowd.reach);
+        let them = match target {
+            Some(AimTarget::Placeable(oid, pos)) if self.scripted() => {
+                self.cast_at_ids(at, Some((oid, pos)), &[oid]);
+                return;
+            }
+            Some(AimTarget::Creature(them)) => them,
+            _ => return,
         };
         if self.scripted() {
             self.cast_at(at, Some(them), &[them]);
@@ -2053,19 +2388,23 @@ impl Cast<'_, '_> {
     fn dispel(&mut self, at: usize, level: u8, cost: i32) {
         // The cost and the hand are predicted; another's powers end on the
         // authority (I22 section 10).
-        if let Some(them) = self.aim_effect(at, cost, self.book.force.crowd.reach)
-            && self.authority
-        {
-            if self.scripted() {
-                self.cast_at(at, Some(them), &[them]);
-            } else {
-                effects::dispel_with_rules(
-                    &mut self.fighters[them],
-                    level >= 2,
-                    self.now,
-                    self.book,
-                );
+        match self.aim_effect_target(at, cost, self.book.force.crowd.reach) {
+            Some(AimTarget::Creature(them)) if self.authority => {
+                if self.scripted() {
+                    self.cast_at(at, Some(them), &[them]);
+                } else {
+                    effects::dispel_with_rules(
+                        &mut self.fighters[them],
+                        level >= 2,
+                        self.now,
+                        self.book,
+                    );
+                }
             }
+            Some(AimTarget::Placeable(oid, pos)) if self.authority && self.scripted() => {
+                self.cast_at_ids(at, Some((oid, pos)), &[oid]);
+            }
+            _ => {}
         }
     }
 
