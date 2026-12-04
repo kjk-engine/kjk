@@ -29,6 +29,7 @@ use crate::wire::{DecodeError, Reader, Writer};
 mod told;
 pub use told::*;
 mod answers;
+pub(crate) mod fixes;
 mod interrupts;
 mod lines;
 mod pass;

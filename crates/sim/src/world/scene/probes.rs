@@ -110,6 +110,9 @@ const PROBES: &[Probe] = &[
     ("player_head_arc", player_head_arc),
     ("lock_head_turns_fully", lock_head_turns_fully),
     ("locks_persist", locks_persist),
+    ("not_reorienting_no_turn", not_reorienting_no_turn),
+    ("orient_on_click_over_file", orient_on_click_over_file),
+    ("orient_off_without_file", orient_off_without_file),
     ("animated_cut_no_turn", animated_cut_no_turn),
     ("listener_tag", listener_tag),
     ("listener_tag_missing", listener_tag_missing),
@@ -373,6 +376,8 @@ effect EffectVisualEffect(int nVisualEffectId, int nMissEffect=FALSE);
 effect EffectLinkEffects(effect eChildEffect, effect eParentEffect);
 // 40
 void JumpToLocation(location lDestination);
+// 41
+void SetOrientOnClick(object oCreature, int nState);
 "#;
 
 /// K1's `visualeffects.2da` row of `VFX_DUR_HOLD`, the stasis field's look
@@ -454,6 +459,8 @@ fn tagged(tag: &str) -> [Op; 3] {
 ///   `probe_hold_push_dummy` applies the same push permanently, linked to
 ///   the stasis field's look (`HOLD_ROW`);
 /// - `probe_face_zero` turns its caller to 0° (`SetFacing`);
+/// - `probe_orient_on` and `probe_orient_off` call the talker's
+///   `SetOrientOnClick` with TRUE and FALSE;
 /// - `probe_lock_turn` and `probe_lock_head` put the talker on the
 ///   conversation's lock-orientation and head-follow lock lists;
 /// - `probe_pause` pauses its caller's conversation, waits 3 s and resumes
@@ -773,6 +780,8 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
             ("probe_face_zero", face_zero),
             ("probe_lock_turn", lock(7, 1)),
             ("probe_unlock_turn", lock(7, 0)),
+            ("probe_orient_on", lock(41, 1)),
+            ("probe_orient_off", lock(41, 0)),
             ("probe_lock_head", lock(8, 1)),
             ("probe_pause", pause),
             ("probe_pause_late", pause_late),
@@ -884,6 +893,7 @@ struct Stage {
     talk: Dlg,
     dialog: &'static str,
     arc: f32,
+    not_reorienting: bool,
     pc_arc: f32,
     /// The host's persona's appearance's `driveanimwalk` (m/s, row 0 of
     /// the library's `drive_walks`; none where 0).
@@ -953,6 +963,7 @@ impl Default for Stage {
             talk: crate::script::dialogue_probes::talking(2, ""),
             dialog: "probe_talk",
             arc: 0.0,
+            not_reorienting: false,
             pc_arc: 0.0,
             pc_walk: 0.0,
             voices: BTreeMap::new(),
@@ -1067,6 +1078,7 @@ impl Ground {
             [
                 ObjectData {
                     body: (stage.arc > 0.0 || !stage.clips.is_empty()).then(|| body(stage.arc)),
+                    not_reorienting: stage.not_reorienting,
                     ..creature("talker", Sheet::commoner(), stage.dialog)
                 },
                 creature("buddy", companion, ""),
@@ -4259,6 +4271,53 @@ fn locks_persist() -> Found {
             "locked first {first:?}, second {second:?} (turned {stayed_locked:.1}°), \
              third {third:?} ({off:.1}° off the host)"
         ),
+    )
+}
+
+/// S2: a talker whose creature file says `NotReorienting` does not turn at
+/// a line's start, while the host does (the medbay body of `treatinj`).
+fn not_reorienting_no_turn() -> Found {
+    let stage = Stage {
+        not_reorienting: true,
+        ..Stage::default()
+    };
+    let (ground, [talker, host, _]) = facing(stage, FACING_SOUTH)?;
+    let turned = apart(ground.yaw(talker), east());
+    let off = ground.off(host, talker);
+    check(
+        turned < 1.0 && off < 1.0,
+        format!("the talker turned {turned:.1}°, the host {off:.1}° off it"),
+    )
+}
+
+/// S2: `SetOrientOnClick(talker, TRUE)` makes a talker whose creature file
+/// says `NotReorienting` turn again.
+fn orient_on_click_over_file() -> Found {
+    let stage = Stage {
+        not_reorienting: true,
+        ..Stage::default()
+    };
+    let (mut ground, [talker, host, _]) = placed(stage, FACING_SOUTH)?;
+    ground.run_script("probe_orient_on", TALKER)?;
+    begin(&mut ground)?;
+    let off = [ground.off(talker, host), ground.off(host, talker)];
+    check(
+        off.iter().all(|off| *off < 1.0),
+        format!("the talker and the host off each other: {}", degrees(&off)),
+    )
+}
+
+/// S2: `SetOrientOnClick(talker, FALSE)` keeps a talker whose file does not
+/// say `NotReorienting` from turning.
+fn orient_off_without_file() -> Found {
+    let (mut ground, [talker, host, _]) = placed(Stage::default(), FACING_SOUTH)?;
+    ground.run_script("probe_orient_off", TALKER)?;
+    begin(&mut ground)?;
+    let turned = apart(ground.yaw(talker), east());
+    let off = ground.off(host, talker);
+    check(
+        turned < 1.0 && off < 1.0,
+        format!("the talker turned {turned:.1}°, the host {off:.1}° off it"),
     )
 }
 

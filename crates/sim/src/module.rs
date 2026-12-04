@@ -363,6 +363,10 @@ pub struct ObjectData {
     /// say): a hurt listener's conversation with it is cut short
     /// (`script::dialogue`, R7). The games' scripted captives are not.
     pub interruptable: bool,
+    /// A creature's `NotReorienting` (false where its template does not say).
+    /// The creature does not turn to face whoever talks with it until a
+    /// script calls `SetOrientOnClick(TRUE)` on it (`script::dialogue`, S2).
+    pub not_reorienting: bool,
     /// A sound object's `PitchVariation` (its UTS;
     /// `SoundObjectGetPitchVariance`); 0 for the rest.
     pub pitch_variation: f32,
@@ -809,6 +813,9 @@ impl ObjectData {
         if !self.interruptable {
             out.string("uninterruptable");
         }
+        if self.not_reorienting {
+            out.string("not reorienting");
+        }
         if self.pitch_variation != 0.0 {
             out.string("pitch variation");
             out.f32(self.pitch_variation);
@@ -916,6 +923,7 @@ impl ObjectData {
             map_note: None,
             trap: None,
             interruptable: true,
+            not_reorienting: false,
             pitch_variation: 0.0,
             encounter: None,
             spared_locks: Vec::new(),

@@ -213,7 +213,8 @@ fn fill(save: &mut Save, ground: &Level) {
     script.heartless.insert(2);
     script.listening.insert(2);
     script.uncommandable.insert(2);
-    script.unoriented.insert(2);
+    script.orient_on_click.insert(2, false);
+    script.orient_on_click.insert(3, true);
     script.lock_turn.insert(2);
     script.lock_head.insert(2);
     script.always_update.insert(2);
@@ -429,7 +430,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         locations: _,
         last: _,
         uncommandable: _,
-        unoriented: _,
+        orient_on_click: _,
         lock_turn: _,
         lock_head: _,
         always_update: _,
@@ -499,7 +500,8 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
     } = &save.script;
     check!("script", save.script, blank;
         numbers, booleans, strings, places, unescapable, left, locals, pending,
-        delayed, next, bench_up, actions, locations, last, uncommandable, unoriented,
+        delayed, next, bench_up, actions, locations, last, uncommandable,
+        orient_on_click,
         lock_turn, lock_head, always_update, occupants, spawned, perceived, rounds, effects,
         spell_events, applied,
         removed, bashes, next_effect, listening, patterns, items, next_item,

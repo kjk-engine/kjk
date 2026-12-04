@@ -3418,7 +3418,9 @@ impl LineShots {
 /// `camerahook` as last drawn (`Cast::camera_node`), else its soles raised
 /// by its model's height (`Cast::model_height`, the top of its meshes at
 /// rest; KOTOR raises the body's position by 0.1 m and a height of the
-/// model's own [verify]), else by a human's (`cast::HEAD_M`). The own body
+/// model's own [verify]), else by a human's (`cast::HEAD_M`). A model's own
+/// hook stays at the standing head height in any pose, so it is lowered by
+/// how far the drawn head has dropped below its rest height. The own body
 /// stands at `soles`, as predicted.
 fn head_point(
     view: &View,
@@ -3434,7 +3436,10 @@ fn head_point(
             None => Vec3::from_array(cast::entity(view.history.last()?, id)?.position),
         }
     };
-    let hook = view.cast.camera_node(id).and_then(drawn);
+    let hook = view.cast.camera_node(id).and_then(drawn).map(|hook| {
+        let head_drop = view.cast.head_drop(id, drawn).unwrap_or(0.0);
+        hook - Vec3::Z * head_drop.max(0.0)
+    });
     let height = view.cast.model_height(id).unwrap_or(cast::HEAD_M);
     Some(
         hook.filter(|hook| hook.distance(feet) <= HOOK_REACH)

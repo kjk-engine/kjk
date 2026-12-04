@@ -258,7 +258,10 @@ pub(super) fn locks(
     locks.unlocked.clear();
     locks.used_items = false;
     locks.refused.clear();
-    let failed = opened.0.iter().any(|(_, by, ok)| !ok && by.is_some());
+    let failed = opened
+        .0
+        .iter()
+        .any(|(_, by, opening)| !opening.opened() && by.is_some());
     let Some(library) = level.0.scripts().cloned().filter(|_| failed) else {
         return;
     };
@@ -296,7 +299,7 @@ pub(super) fn locks(
         .0
         .iter()
         .enumerate()
-        .filter(|(_, (_, _, ok))| !ok)
+        .filter(|(_, (_, _, opening))| !opening.opened())
         .filter_map(|(at, (object, by, _))| Some((at, *object, (*by)?)))
         .collect();
     let mut dropped = Vec::new();
@@ -346,8 +349,8 @@ pub(super) fn locks(
         locks.unlocked.push((id.0, by));
         dropped.push(at);
         if facts.kind == ObjectKind::Door {
-            object.state.state = facts.opening(Some(picker.at));
-            opened.0.push((id.0, Some(by), true));
+            object.state.open_by_other(facts.opening(Some(picker.at)));
+            opened.0.push((id.0, Some(by), scripts::Opening::Opened));
         } else if facts.container {
             containers::hold(id.0, &mut object.state, picker.seat, by, &mut opened);
         }
