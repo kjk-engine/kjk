@@ -126,7 +126,7 @@ jobs:
       # rust-cache does not hash the root Cargo.toml).
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: dist-fat-v2
+          shared-key: dist-fat-v3
           save-if: ${{ github.ref_type != 'tag' }}
 
       # The cache brings back what is left of the folder of the package
