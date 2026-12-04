@@ -4157,6 +4157,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     // shadows leave at this surface.
     var unshadowed = 1.0;
     var fitted_kept = 1.0;
+    var run_room_shadow = (params.flags & SHADOWED) != 0u;
 @if(!ROOM_SURFACE) {
     // Under `KJK_PROBES=only`, a probed model's probe light, shown alone in
     // place of the colour (its w then 1).
@@ -4173,6 +4174,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     var term_fitted = vec3<f32>(0.0);
     var has_term_fitted = false;
     if (params.flags & UNLIT) == 0u {
+        run_room_shadow = false;
         // Fixed-function lighting, per fragment: an ambient sum, which the
         // material's ambient colour scales, and a diffuse sum, which its
         // diffuse colour scales, starting from the surface's own glow.
@@ -4494,17 +4496,10 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             let headroom = 1.0 - dot(lighting, LUMA);
             lighting = add_fight_light(lighting, fight * FIGHT_GAIN * headroom);
         }
-@if(!TRANSPARENT_SURFACE) {
-    } else if (params.flags & SHADOWED) != 0u {
-} @else {
     }
 }
-} @else {
 @if(!TRANSPARENT_SURFACE) {
-    if (params.flags & SHADOWED) != 0u {
-}
-}
-@if(!TRANSPARENT_SURFACE) {
+    if run_room_shadow {
         // A room's light is baked, so a shadow takes the blocked lights'
         // share of it. A mesh without normals (some rooms' walls) takes no
         // shadow. A fight's light is shadowed where it is added (below).
