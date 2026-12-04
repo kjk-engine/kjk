@@ -143,9 +143,8 @@ pub(crate) struct ViewClock {
 }
 
 /// One frame's move of the drawn time from `render_ms` toward `target_ms`.
-/// The drawn time moves by `step_ms` plus `gain` of the remaining error. It
-/// moves at most `VIEW_SLEW_FAST` faster and `VIEW_SLEW_SLOW` slower than
-/// `step_ms`, unless it is more than `VIEW_SNAP_BEHIND_MS` behind.
+/// A drawn time more than `VIEW_SNAP_BEHIND_MS` behind jumps to the target,
+/// because catching up at a bounded pace would take too long.
 fn slew(render_ms: f64, step_ms: f64, target_ms: f64, gain: f64) -> f64 {
     let base_ms = render_ms + step_ms;
     let err = target_ms - base_ms;
@@ -170,15 +169,7 @@ impl ViewClock {
     }
 
     pub(crate) fn reset(&mut self, initial: Arc<Snapshot>) {
-        let start_ms = initial.time_ms as f64;
-        self.history.clear();
-        self.history.push_back(initial);
-        self.mode = ViewMode::Sync;
-        self.render_ms = start_ms;
-        self.recent_frames.clear();
-        self.landing_rate = 1.0;
-        self.last_newest_ms = start_ms;
-        self.caught_up_ms = VIEW_SETTLE_MS;
+        *self = Self::new(initial);
     }
 
     pub(crate) fn push(&mut self, snapshot: Arc<Snapshot>) {
@@ -243,36 +234,39 @@ impl ViewClock {
         feed: Feed,
     ) -> bool {
         self.note_frame(dt_ms);
-        if feed == Feed::Paused || dt_ms <= 0.0 || scale <= 0.0 {
-            self.last_newest_ms = newest_ms;
+        let last_newest_ms = std::mem::replace(&mut self.last_newest_ms, newest_ms);
+        if dt_ms <= 0.0 || scale <= 0.0 {
             return false;
         }
         let requested_dt_ms = dt_ms * f64::from(scale);
-        let measured = if feed == Feed::Saturated {
-            ((newest_ms - self.last_newest_ms).max(0.0) / requested_dt_ms).clamp(VIEW_RATE_MIN, 1.0)
-        } else {
-            1.0
-        };
-        self.landing_rate += (measured - self.landing_rate) * VIEW_RATE_ALPHA;
-        self.last_newest_ms = newest_ms;
-        self.caught_up_ms = if feed == Feed::CaughtUp {
-            self.caught_up_ms + dt_ms
-        } else {
-            0.0
-        };
-
-        let step_ms = requested_dt_ms * self.landing_rate;
-        let (target_ms, gain) = match feed {
+        let trailing_ms = issued_ms - self.cadence_ms() - VIEW_JITTER_TICKS * tick_ms;
+        let (measured, target_ms, gain) = match feed {
+            Feed::Paused => return false,
             // The newest landed tick is already behind issued time by the
             // ticks in flight, so a margin for landing a tick early or late is
             // enough.
-            Feed::Saturated => (newest_ms - VIEW_JITTER_TICKS * tick_ms, VIEW_ERR_GAIN),
-            Feed::CaughtUp if self.caught_up_ms >= VIEW_SETTLE_MS => (issued_ms - tick_ms, 1.0),
-            _ => (
-                issued_ms - self.cadence_ms() - VIEW_JITTER_TICKS * tick_ms,
-                VIEW_ERR_GAIN,
-            ),
+            Feed::Saturated => {
+                self.caught_up_ms = 0.0;
+                let measured = ((newest_ms - last_newest_ms).max(0.0) / requested_dt_ms)
+                    .clamp(VIEW_RATE_MIN, 1.0);
+                let target_ms = newest_ms - VIEW_JITTER_TICKS * tick_ms;
+                (measured, target_ms, VIEW_ERR_GAIN)
+            }
+            Feed::CaughtUp => {
+                self.caught_up_ms += dt_ms;
+                if self.caught_up_ms >= VIEW_SETTLE_MS {
+                    (1.0, issued_ms - tick_ms, 1.0)
+                } else {
+                    (1.0, trailing_ms, VIEW_ERR_GAIN)
+                }
+            }
+            Feed::Trailing => {
+                self.caught_up_ms = 0.0;
+                (1.0, trailing_ms, VIEW_ERR_GAIN)
+            }
         };
+        self.landing_rate += (measured - self.landing_rate) * VIEW_RATE_ALPHA;
+        let step_ms = requested_dt_ms * self.landing_rate;
         let next_ms = slew(self.render_ms, step_ms, target_ms, gain);
         let held = next_ms > newest_ms;
         self.render_ms = next_ms.clamp(self.render_ms, newest_ms);
@@ -387,6 +381,10 @@ pub fn probes() -> sim::probe::Checks {
     use sim::action::Action;
     use sim::{Level, Seat, SimWorld, StepReason, TickInput, step};
 
+    let pending = |pending_ms: f64| InFlight {
+        pending_ms,
+        fraction_ms: 0.0,
+    };
     let mut world = SimWorld::new(sim::WorldConfig::one_seat(), Level::arena()).expect("arena");
     let mut snaps = vec![Arc::new(world.snapshot())];
     for tick in 1..=35u64 {
@@ -438,10 +436,7 @@ pub fn probes() -> sim::probe::Checks {
             dt_ms: 8.0,
             scale: 1.0,
             tick_ms: 8.0,
-            in_flight: InFlight {
-                pending_ms: (frame as f64) * 12.0 - newest_ms,
-                fraction_ms: 0.0,
-            },
+            in_flight: pending((frame as f64) * 12.0 - newest_ms),
             newest_landed: &snaps[1],
             queued: true,
             saturated: false,
@@ -479,7 +474,7 @@ pub fn probes() -> sim::probe::Checks {
     // Three clocks start at 16 ms with the newest landed tick at 56 ms and
     // ticks issued up to 64 ms. One is paused, one runs at full speed and one
     // at a quarter speed.
-    let scaled = |dt_ms: f64, scale: f32, paused: bool| {
+    let one_frame = |dt_ms: f64, scale: f32, paused: bool| {
         let mut clock = ViewClock::new(snaps[2].clone());
         for snap in &snaps[3..=7] {
             clock.push(snap.clone());
@@ -488,10 +483,7 @@ pub fn probes() -> sim::probe::Checks {
             dt_ms,
             scale,
             tick_ms: 8.0,
-            in_flight: InFlight {
-                pending_ms: 8.0,
-                fraction_ms: 0.0,
-            },
+            in_flight: pending(8.0),
             newest_landed: &snaps[7],
             queued: true,
             saturated: false,
@@ -501,9 +493,9 @@ pub fn probes() -> sim::probe::Checks {
         });
         (clock, out.held)
     };
-    let (pause_clock, paused_held) = scaled(16.0, 1.0, true);
-    let (full_clock, _) = scaled(8.0, 1.0, false);
-    let (slow_clock, _) = scaled(8.0, 0.25, false);
+    let (pause_clock, paused_held) = one_frame(16.0, 1.0, true);
+    let (full_clock, _) = one_frame(8.0, 1.0, false);
+    let (slow_clock, _) = one_frame(8.0, 0.25, false);
     let scale_pass = !paused_held
         && (pause_clock.render_ms - 16.0).abs() < 1e-9
         && slow_clock.render_ms > 16.0
@@ -555,10 +547,7 @@ pub fn probes() -> sim::probe::Checks {
             dt_ms: 19.0,
             scale: 1.0,
             tick_ms: 8.0,
-            in_flight: InFlight {
-                pending_ms: 16.0,
-                fraction_ms: 0.0,
-            },
+            in_flight: pending(16.0),
             newest_landed: newest,
             queued: true,
             saturated: frame >= 3,
@@ -619,10 +608,7 @@ pub fn probes() -> sim::probe::Checks {
             dt_ms: 34.0,
             scale: 1.0,
             tick_ms: 8.0,
-            in_flight: InFlight {
-                pending_ms: 32.0,
-                fraction_ms: 0.0,
-            },
+            in_flight: pending(32.0),
             newest_landed: newest,
             queued: true,
             saturated: frame >= 3,
@@ -651,10 +637,7 @@ pub fn probes() -> sim::probe::Checks {
         dt_ms: 8.0,
         scale: 1.0,
         tick_ms: 8.0,
-        in_flight: InFlight {
-            pending_ms: 0.0,
-            fraction_ms: 0.0,
-        },
+        in_flight: pending(0.0),
         newest_landed: &snaps[1],
         queued: false,
         saturated: false,
@@ -669,10 +652,7 @@ pub fn probes() -> sim::probe::Checks {
         dt_ms: 8.0,
         scale: 1.0,
         tick_ms: 8.0,
-        in_flight: InFlight {
-            pending_ms: 16.0,
-            fraction_ms: 0.0,
-        },
+        in_flight: pending(16.0),
         newest_landed: &snaps[3],
         queued: true,
         saturated: false,
@@ -684,10 +664,7 @@ pub fn probes() -> sim::probe::Checks {
         dt_ms: 8.0,
         scale: 1.0,
         tick_ms: 8.0,
-        in_flight: InFlight {
-            pending_ms: 0.0,
-            fraction_ms: 0.0,
-        },
+        in_flight: pending(0.0),
         newest_landed: &snaps[3],
         queued: false,
         saturated: false,
@@ -699,10 +676,7 @@ pub fn probes() -> sim::probe::Checks {
         dt_ms: 8.0,
         scale: 1.0,
         tick_ms: 8.0,
-        in_flight: InFlight {
-            pending_ms: 0.0,
-            fraction_ms: 0.0,
-        },
+        in_flight: pending(0.0),
         newest_landed: &snaps[3],
         queued: false,
         saturated: false,
@@ -926,12 +900,9 @@ pub fn probes() -> sim::probe::Checks {
     // and the frames with a tick due are not.
     let alternating = run_waits(&vec![16.67; 130], &|idx, _| idx % 2 == 0);
     let fast_display = run_waits(&vec![1000.0 / 240.0; 400], &|_, _| false);
-    let alternating_pass = [&alternating, &fast_display].iter().all(|run| {
-        run.mono
-            && run.held == 0
-            && run.pace.0 >= 1.0 - VIEW_SLEW_SLOW - 1e-6
-            && run.pace.1 <= 1.0 + VIEW_SLEW_FAST + 1e-6
-    });
+    let alternating_pass = [&alternating, &fast_display]
+        .iter()
+        .all(|run| run.mono && run.held == 0 && run.pace.0 >= 0.96 && run.pace.1 <= 1.04);
 
     // Campaign history with tactical breaks > VIEW_SNAP_BEHIND_MS (20 paused ticks = 160 ms skew
     // between `rate.time_ms(tick)` and `snapshot.time_ms`).

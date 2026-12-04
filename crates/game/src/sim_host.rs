@@ -3700,14 +3700,14 @@ fn advance(
         .unwrap_or(authority.last.tick)
         .max(authority.last.tick);
     let paused_view = waiting || installing || !playing;
-    let in_flight = crate::view_clock::in_flight(
+    let unlanded = crate::view_clock::in_flight(
         rate,
         &authority.last,
         issued_tick,
         authority.clock.alpha(),
         paused_view,
     );
-    let in_flight_ms = in_flight.ms();
+    let in_flight_ms = unlanded.ms();
     let (previous, newest) = match &presented.1[fresh..] {
         [] => (None, None),
         [only] => (None, Some(only.clone())),
@@ -3745,7 +3745,7 @@ fn advance(
         dt_ms,
         scale,
         tick_ms,
-        in_flight,
+        in_flight: unlanded,
         newest_landed: &authority.last,
         queued,
         saturated,

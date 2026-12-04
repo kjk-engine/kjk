@@ -732,7 +732,10 @@ impl Stepper {
     /// The step thread's next event, or `None` once `Wait::Until` has passed.
     /// The deadline is kept by yielding rather than by a timed block, because a
     /// timed block is only as precise as the system timer. On Windows that is
-    /// 15.6 ms unless a process asks for a finer one.
+    /// 15.6 ms unless the process asks for 1 ms with `timeBeginPeriod`, which
+    /// the game would then hold for its whole life and pay for in power. A
+    /// frame waits only when its ticks are expected to land within the
+    /// deadline, so the yielding usually lasts only as long as they take.
     fn next_event(&mut self, wait: Wait) -> Option<StepEvent> {
         let rx = self.done.get_mut().expect("the step thread's channel");
         let Wait::Until(deadline) = wait else {
